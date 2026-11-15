@@ -1494,6 +1494,7 @@ function _genAgentConnect(sess) {
 
   sess.ws = new WebSocket(url);
   sess.ws.onopen = () => {
+    _ocNoteEcho(sess);
     _genAgentClearReconnecting(sess);
     // Force a size push to the PTY on every (re)connect, even when xterm's own
     // size is unchanged: the PTY's size is independent of xterm's and may be
@@ -1524,8 +1525,10 @@ function _genAgentConnect(sess) {
       // this terminal already shows instead of replaying the whole buffer.
       if (typeof msg.seq === 'number') sess._outputSeq = msg.seq;
       sess._outputChars = (sess._outputChars || 0) + String(msg.data || '').length;
-      sess._lastOutputAt = Date.now();
-      if (window.agentHistory && agentHistory.isViewing(sess)) sess._viewedAt = sess._lastOutputAt;
+      if (Date.now() >= (sess._quietUntil || 0)) {
+        sess._lastOutputAt = Date.now();
+        if (window.agentHistory && agentHistory.isViewing(sess)) sess._viewedAt = sess._lastOutputAt;
+      }
       if (window.agentHandoff) {
         // Whether the agent has switched bracketed paste on (ESC[?2004h); the
         // handoff prompt is only drafted into a terminal that has.
