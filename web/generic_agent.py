@@ -434,6 +434,33 @@ def build_command(
     return cmd
 
 
+_RESUME_VERBS = {"claude": ("--resume",), "codex": ("resume",)}
+
+
+def build_resume_command(
+    agent: str,
+    repo_path: str,
+    session_id: str,
+    source: str = "windows",
+    extra_args: tuple[str, ...] = (),
+) -> list[str] | None:
+    """argv that reopens a stored session in the agent's own resume mode, in the
+    place the session lives. A WSL session resumes inside its distro with the
+    Linux path, never a UNC path."""
+    verb = _RESUME_VERBS.get(agent)
+    if not verb:
+        return None
+    if source == "windows":
+        resolved = find_agent_binary(agent)
+        if not resolved:
+            return None
+        return [resolved, *SUPPORTED_AGENTS[agent][1:], *extra_args, *verb, session_id]
+    distro, _found = wsl_agents()
+    if not distro or source != f"wsl:{distro}":
+        return None
+    return _wsl_command(agent, repo_path, (*verb, session_id))
+
+
 # (project_id, agent) -> pty_session_id of that project+agent's current
 # terminal. In-memory only: a backend restart empties it, but the agent keeps
 # running in the PTY host, which holds the same (project, agent) labels, so the
@@ -478,6 +505,12 @@ def pin_session(agent: str, command: list[str], pty_session_id: str) -> list[str
     transcript_id = str(uuid.uuid4())
     _pinned_sessions[pty_session_id] = transcript_id
     return [*command, "--session-id", transcript_id]
+
+
+def pin_resume(agent: str, command: list[str], pty_session_id: str, session_id: str) -> list[str]:
+    if agent == "claude" and command and Path(command[0]).stem.lower() != "wsl":
+        _pinned_sessions[pty_session_id] = session_id
+    return command
 
 
 def pinned_session_id(pty_session_id: str) -> str | None:
