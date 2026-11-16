@@ -434,7 +434,16 @@ def build_command(
     return cmd
 
 
-_RESUME_VERBS = {"claude": ("--resume",), "codex": ("resume",)}
+_RESUME_VERBS = {
+    "claude": ("--resume",),
+    "codex": ("resume",),
+    "crush": ("--session",),
+    OPENCODE_BARE_AGENT: ("--session",),
+}
+
+
+def can_resume(agent: str) -> bool:
+    return agent in _RESUME_VERBS
 
 
 def build_resume_command(
@@ -548,7 +557,7 @@ def unpin_session(pty_session_id: str) -> None:
     _linked_sessions.pop(pty_session_id, None)
 
 
-def build_opencode_bare_command(repo_path: str) -> list[str] | None:
+def build_opencode_bare_command(repo_path: str, session_id: str | None = None) -> list[str] | None:
     """argv for a single bare `opencode` process rooted at repo_path — no
     `serve`, no `attach`. None if opencode can't be found (mirrors
     build_command's contract for the route layer's "not installed" error).
@@ -562,22 +571,26 @@ def build_opencode_bare_command(repo_path: str) -> list[str] | None:
       2. Bundled binary via find_bundled_opencode() — the dev fallback, where the
          repo ships node\\opencode.cmd next to web/ (WakeGator provisions it).
 
-    No --session resume: a lost/restarted PTY just starts a fresh OpenCode
-    session, same tradeoff _active_sessions already documents for every other
-    agent here.
+    A lost/restarted PTY just starts a fresh OpenCode session, same tradeoff
+    _active_sessions already documents for every other agent here; only a
+    History "Resume" passes session_id.
     """
     import shutil
 
     resolved = shutil.which("opencode")
-    if resolved:
-        return [_wrap_windows_cmd(resolved), repo_path]
+    if not resolved:
+        from skills.opencode_agent.binary import find_bundled_opencode
 
-    from skills.opencode_agent.binary import find_bundled_opencode
-
-    bundled = find_bundled_opencode()
-    if bundled:
-        return [str(bundled), repo_path]
-    return None
+        # A resume needs the session store of the binary the user installed; the bundled dev
+        # fallback has never seen those sessions, so it only ever serves a fresh start.
+        if session_id:
+            return None
+        bundled = find_bundled_opencode()
+        if bundled:
+            return [str(bundled), repo_path]
+        return None
+    resume = [*_RESUME_VERBS[OPENCODE_BARE_AGENT], session_id] if session_id else []
+    return [_wrap_windows_cmd(resolved), *resume, repo_path]
 
 
 def _wrap_windows_cmd(path: str) -> str:
