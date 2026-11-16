@@ -503,6 +503,7 @@ function _genAgentBeginRename(sess, labelEl) {
     if (commit && live && next) {
       sess.label = next;
       sess._manualRename = true;
+      sess.userLabel = next;
     }
     labelEl.textContent = sess.label;
     window.getSelection().removeAllRanges();
