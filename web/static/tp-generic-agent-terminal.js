@@ -779,7 +779,9 @@ function _genAgentActivateSession(tabId, ptyId) {
 
 // Folder new terminals open in: the worktree selected in Changes, else the project folder.
 function _genAgentFolder(state) {
-  return (typeof _caActiveFolder === 'function' && _caActiveFolder(state.projectId)) || state.repoPath;
+  return (
+    (typeof _caActiveFolder === 'function' && _caActiveFolder(state.projectId)) || state.repoPath
+  );
 }
 
 // "+" menu choice - always spawns an independent new process of the chosen agent. The project's
@@ -999,11 +1001,17 @@ async function _genAgentRestartSession(tabId, ptyId) {
     return false;
   }
   _genAgentCloseSession(tabId, ptyId, true);
-  _genAgentStart(tabId, sess.agent || state.agent, state.projectId, sess.cwd || _genAgentFolder(state), {
-    forceNew: hadOthers,
-    keepStateAgent: sess.agent !== state.agent,
-    resumeId: sess._resumeId || undefined,
-  });
+  _genAgentStart(
+    tabId,
+    sess.agent || state.agent,
+    state.projectId,
+    sess.cwd || _genAgentFolder(state),
+    {
+      forceNew: hadOthers,
+      keepStateAgent: sess.agent !== state.agent,
+      resumeId: sess._resumeId || undefined,
+    },
+  );
   return true;
 }
 
