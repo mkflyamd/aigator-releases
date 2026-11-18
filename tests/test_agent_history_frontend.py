@@ -215,7 +215,7 @@ def test_history_list_has_a_valid_list_structure_and_named_rows():
     assert "section.setAttribute('aria-labelledby', label.id);" in HISTORY
     row = HISTORY.split("function buildRow(")[1].split("function ")[0]
     assert "item.setAttribute('role', 'listitem');" in row
-    assert "head.setAttribute('role', 'group');" in row
+    assert "head.setAttribute('role', 'button');" in row
     assert "'aria-label'," in row
 
 
@@ -296,3 +296,15 @@ def test_a_process_gator_will_not_close_shows_manual_instructions_instead_of_a_d
     body = HISTORY[start : HISTORY.index("async function takeover", start)]
     assert body.index("if (!canTakeOver(target))") < body.index("_showConfirmModal(")
     assert "ui.notice[row.key] = manualCloseText(target)" in body
+
+
+def test_whole_row_activates_primary_action_and_marks_active_terminal():
+    bind = HISTORY.split("function bindList()")[1].split("\n  }\n")[0]
+    assert "e.target.closest('button, a, input')" in bind
+    assert "e.key !== 'Enter' && e.key !== ' '" in bind
+    assert "activateRow(" in bind
+    assert "primaryAction(row, rowViewing(row))" in HISTORY
+    assert "'aria-current'" in HISTORY
+    assert "rowActive(r)," in HISTORY
+    css = _history_css()
+    assert ".ah-item.ah-active::before" in css
