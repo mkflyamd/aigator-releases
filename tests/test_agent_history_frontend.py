@@ -268,3 +268,11 @@ def test_every_tick_polls_the_agent_reported_state_for_live_agent_tabs():
     assert "'/api/agent-state?'" in poll
     assert "t.agent !== 'terminal'" in poll
     assert "t._hookState = " in poll
+
+
+def test_a_session_open_elsewhere_is_taken_over_never_duplicated():
+    assert "allow_duplicate" not in TERM and "allowDuplicate" not in TERM
+    assert "allowDuplicate" not in HISTORY and "Open anyway" not in HISTORY
+    assert "/api/generic-agent/takeover" in HISTORY
+    assert "Close and open here" in HISTORY
+    assert "failure.where" in TERM

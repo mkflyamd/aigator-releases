@@ -70,6 +70,8 @@ def _join_live_processes(records: list[dict], redact) -> list[dict]:
         # Emit the flag on every live record (not only the true case) so /api/agent-sessions
         # responses are key-consistent: a client can read live_elsewhere without a has-key check.
         rec["live_elsewhere"] = "pty_session_id" not in rec
+        if rec["live_elsewhere"]:
+            rec["live_elsewhere_in"] = {"app": agent_liveness.location_label(proc["pid"]), "pid": proc["pid"]}
         out.append(rec)
     return out
 
