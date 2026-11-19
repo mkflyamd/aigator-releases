@@ -48,10 +48,13 @@ def _live_terminals(pty: list[str]) -> list[dict]:
 
 def _join_live_processes(records: list[dict], redact) -> list[dict]:
     """Mark sessions open outside Gator and show the live process's own name for any live session."""
+    from routes import terminal
+
     newest = {}
     for agent in {r["agent"] for r in records}:
         for proc in sorted(agent_liveness.live_processes(agent), key=lambda p: p["started_at"]):
             newest[(agent, proc["session_id"])] = proc
+    owners = terminal.pty_pid_map() if newest else {}
     out = []
     for rec in records:
         proc = newest.get((rec["agent"], rec["id"]))
@@ -61,6 +64,9 @@ def _join_live_processes(records: list[dict], redact) -> list[dict]:
         rec = dict(rec)
         if proc["name"]:
             rec["title"] = redact(proc["name"])
+        owner = agent_liveness.owning_pty(proc["pid"], owners)
+        if owner:
+            rec["pty_session_id"] = owner
         # Emit the flag on every live record (not only the true case) so /api/agent-sessions
         # responses are key-consistent: a client can read live_elsewhere without a has-key check.
         rec["live_elsewhere"] = "pty_session_id" not in rec

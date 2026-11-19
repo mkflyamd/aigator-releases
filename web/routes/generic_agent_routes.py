@@ -193,6 +193,7 @@ async def _open_terminal(
         find_host_session,
         get_pty_session,
         host_session_labels,
+        pty_pid_map,
     )
 
     if not generic_agent.is_supported(req.agent):
@@ -227,9 +228,17 @@ async def _open_terminal(
                 generic_agent.relink_session(req.agent, host_id, resume["id"])
                 generic_agent.set_active_session(req.project_id, req.agent, host_id)
                 return {"pty_session_id": host_id, "created": False}
-        if not req.allow_duplicate:
-            elsewhere = await asyncio.to_thread(agent_liveness.live_processes, req.agent, resume["id"])
-            if elsewhere:
+        elsewhere = await asyncio.to_thread(agent_liveness.live_processes, req.agent, resume["id"])
+        if elsewhere:
+            # A restart empties the in-memory pins, but the process is still a child of the
+            # Gator terminal that started it: reattach to that terminal rather than duplicate it.
+            owners = await asyncio.to_thread(pty_pid_map)
+            for proc in elsewhere:
+                owner = agent_liveness.owning_pty(proc["pid"], owners)
+                entry = owner and await asyncio.to_thread(get_pty_session, owner)
+                if entry and not entry.done:
+                    return {"pty_session_id": owner, "created": False}
+            if not req.allow_duplicate:
                 raise HTTPException(
                     status_code=409,
                     detail={
