@@ -118,8 +118,8 @@ function setup() {
   vm.runInContext(functionSource('_showAlert'), ctx);
   vm.runInContext(functionSource('_showPromptModal'), ctx);
   const confirmed = [];
-  const open = () =>
-    ctx._showConfirmModal('Open elsewhere', 'Already open.', 'Take over', () => confirmed.push(1));
+  const open = (opts) =>
+    ctx._showConfirmModal('Open elsewhere', 'Already open.', 'Take over', () => confirmed.push(1), opts);
   const alert = (msg) => ctx._showAlert(msg, 'error');
   const prompt = () => ctx._showPromptModal('Rename', 'New name', '', '', () => {});
   return { doc, press, opener, open, alert, prompt, confirmed };
@@ -141,6 +141,13 @@ const buttonNamed = (doc, name) => doc.body.all().find((e) => e.className.includ
   assert(described && described.textContent === 'Already open.', 'body describes the dialog');
   assert.strictEqual(doc.activeElement, buttonNamed(doc, 'confirm-modal-ok'));
   assert.strictEqual(buttonNamed(doc, 'confirm-modal-ok').type, 'button');
+}
+
+// A destructive caller can start on Cancel instead of the confirm button.
+{
+  const { doc, open } = setup();
+  open({ cancelFirst: true });
+  assert.strictEqual(doc.activeElement, buttonNamed(doc, 'confirm-modal-cancel'));
 }
 
 // Escape closes without confirming and returns focus to the opener, and the key handler is gone.

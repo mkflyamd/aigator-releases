@@ -1083,3 +1083,16 @@ def test_pty_pid_map_includes_host_sessions_this_backend_has_not_adopted(host, m
         assert _wait(lambda: terminal.pty_pid_map() == {})
     finally:
         terminal._pty_sessions.pop("s-unadopted", None)
+
+
+def test_a_host_from_before_pid_reporting_is_refused_so_takeover_cannot_trust_it(host):
+    import socket
+
+    info, _ = host
+    assert pty_host.PROTOCOL_VERSION >= 2
+    with socket.create_connection(("127.0.0.1", info["port"]), 5) as s:
+        s.sendall(
+            (json.dumps({"op": "hello", "token": TOKEN, "proto": pty_host.PROTOCOL_VERSION - 1}) + "\n").encode()
+        )
+        reply = json.loads(s.makefile("rb").readline())
+    assert reply["ok"] is False and reply["error"] == "proto"
