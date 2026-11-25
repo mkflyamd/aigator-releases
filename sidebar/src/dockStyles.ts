@@ -3,6 +3,12 @@
 
 const css = String.raw;
 
+/**
+ * Height in px of the faded edge that says the apps go on. An entry brought into view stops
+ * clear of it.
+ */
+export const EDGE = 18;
+
 const LIGHT = css`
   --bg: var(--aigator-dock-bg, #ffffff);
   --border: var(--aigator-dock-border, #cbd5e1);
@@ -41,8 +47,13 @@ export const dockStyles = css`
     --icon: var(--aigator-dock-icon-size, 28px);
     --gap: var(--aigator-dock-gap, 6px);
     --badge-bg: var(--aigator-dock-badge-bg, var(--indicator));
-    display: inline-block;
+    /* A column that may not grow past the room it is given: with more apps than fit, the apps
+       scroll inside the capsule. The room is the height of the container or, where that has
+       none, a max-height the host sets on the outer element. */
+    display: inline-flex;
+    flex-direction: column;
     vertical-align: top;
+    max-height: 100%;
     box-sizing: border-box;
     /* Text properties inherit across the shadow boundary; pin them so page styles stay out. */
     font: 400 13px / 1.3
@@ -93,10 +104,17 @@ export const dockStyles = css`
     display: block;
   }
 
+  .frame {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
   .dock {
     display: flex;
     flex-direction: column;
     align-items: center;
+    min-height: 0;
     gap: var(--gap);
     padding: var(--pad);
     border: 1px solid var(--border);
@@ -105,13 +123,67 @@ export const dockStyles = css`
     box-shadow: var(--shadow);
   }
   .rule {
+    flex: none;
     width: 60%;
     height: 1px;
     background: var(--border);
   }
+  /* The apps: the part that scrolls. The pinned entry above it always stays in view. The
+     padding (taken back by the margin) keeps the active mark and the focus ring inside the
+     scrolling box, where they are not clipped. */
+  .apps {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--gap);
+    min-height: 0;
+    margin: -3px calc(-1 * var(--pad));
+    padding: 3px var(--pad);
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    /* An entry scrolled into view by keyboard focus stops clear of the faded edge. */
+    scroll-padding-block: ${EDGE}px;
+    scrollbar-width: none;
+  }
+  .apps::-webkit-scrollbar {
+    display: none;
+  }
+  /* However little room there is, one app shows. */
+  .apps:not(:empty) {
+    min-height: calc(var(--icon) + 18px);
+  }
+  .apps:focus {
+    outline: none;
+  }
+  .apps.more-up {
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 ${EDGE}px);
+    mask-image: linear-gradient(to bottom, transparent, #000 ${EDGE}px);
+  }
+  .apps.more-down {
+    -webkit-mask-image: linear-gradient(to top, transparent, #000 ${EDGE}px);
+    mask-image: linear-gradient(to top, transparent, #000 ${EDGE}px);
+  }
+  .apps.more-up.more-down {
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent,
+      #000 ${EDGE}px,
+      #000 calc(100% - ${EDGE}px),
+      transparent
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent,
+      #000 ${EDGE}px,
+      #000 calc(100% - ${EDGE}px),
+      transparent
+    );
+  }
 
   .entry {
     position: relative;
+    flex: none;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -155,32 +227,40 @@ export const dockStyles = css`
     height: 55%;
   }
 
-  /* The name, shown beside the dock on hover and on keyboard focus. */
-  .entry::after {
-    content: attr(data-tip);
+  /* The name of the entry under the pointer or with keyboard focus, shown beside the dock,
+     level with its entry. One element, outside the scrolling part. Where the browser has a top
+     layer it is a popover, placed in the viewport above everything on the page; elsewhere it is
+     placed inside the frame. The reset lines undo the browser's own popover look. */
+  .tip {
     position: absolute;
-    top: 50%;
     z-index: 1;
+    inset: auto;
+    width: max-content;
+    height: auto;
+    margin: 0;
     padding: 4px 8px;
+    border: 0;
     border-radius: 6px;
+    overflow: visible;
     background: var(--tip-bg);
     color: var(--tip-text);
     font-size: 12px;
     white-space: nowrap;
-    opacity: 0;
     pointer-events: none;
     transform: translateY(-50%);
-    transition: opacity 0.12s;
+    animation: tip-in 0.12s;
   }
-  .right .entry::after {
-    right: calc(100% + var(--pad) + 8px);
+  .tip[popover] {
+    position: fixed;
   }
-  .left .entry::after {
-    left: calc(100% + var(--pad) + 8px);
+  /* The dock is on the right: the label ends where the dock begins. */
+  .tip.right {
+    transform: translate(-100%, -50%);
   }
-  .entry:hover::after,
-  .entry:focus-visible::after {
-    opacity: 1;
+  @keyframes tip-in {
+    from {
+      opacity: 0;
+    }
   }
 
   .glyph,
@@ -285,12 +365,12 @@ export const dockStyles = css`
 
   @media (prefers-reduced-motion: reduce) {
     .skeleton,
+    .tip,
     .entry[aria-busy='true'] .avatar {
       animation: none;
     }
     .entry,
-    .entry::before,
-    .entry::after {
+    .entry::before {
       transition: none;
     }
   }

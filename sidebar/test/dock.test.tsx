@@ -1,10 +1,11 @@
-import { act, render, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState, type ReactElement } from 'react';
 import {
   AIGatorDock,
   AIGatorSidebar,
   AIGatorSidebarProvider,
+  type DockHandle,
   type DockView,
   type SidebarView,
 } from '../src/index.js';
@@ -206,6 +207,327 @@ describe('AIGatorDock', () => {
     for (const name of ['bg', 'radius', 'icon-size', 'gap', 'indicator', 'border', 'padding']) {
       expect(rules).toContain(`--aigator-dock-${name}`);
     }
+  });
+});
+
+describe('a dock with more apps than fit', () => {
+  const MANY = Array.from({ length: 14 }, (_, index) => ({
+    id: `app-${index + 1}`,
+    label: `App ${index + 1}`,
+    connected: true,
+  }));
+  async function renderMany(props: { active?: SidebarView | null; side?: 'left' | 'right' } = {}) {
+    const { data, pins } = makeHost([ISSUES[0]!]);
+    data.listSources.mockResolvedValue(MANY);
+    const ui = (active: SidebarView | null) => (
+      <AIGatorDock data={data} pins={pins} side={props.side} active={active} onSelect={vi.fn()} />
+    );
+    const view = renderDock(ui(props.active ?? null));
+    await view.dock.findByRole('button', { name: 'App 14' });
+    const apps = view.root.querySelector<HTMLElement>('.apps')!;
+    const entry = (name: string) => view.dock.getByRole('button', { name });
+    const tip = () => view.root.querySelector<HTMLElement>('.tip');
+    return { ...view, apps, entry, tip, ui };
+  }
+  /** Give the scrolling box a size, as a layout engine would. */
+  function sized(apps: HTMLElement, clientHeight: number, scrollHeight: number) {
+    Object.defineProperty(apps, 'clientHeight', { configurable: true, value: clientHeight });
+    Object.defineProperty(apps, 'scrollHeight', { configurable: true, value: scrollHeight });
+  }
+  /** Say where an element is on screen, as a layout engine would. Returns a way to move it. */
+  function placed(el: Element, top: number, height: number, left = 900, width = 54) {
+    const at = (y: number) => new DOMRect(left, y, width, height);
+    const spy = vi.spyOn(el, 'getBoundingClientRect').mockReturnValue(at(top));
+    return (y: number) => spy.mockReturnValue(at(y));
+  }
+  /** A dock 300 high at the right of the page; the apps scroll in its lower 250. */
+  function laidOut(view: Awaited<ReturnType<typeof renderMany>>) {
+    placed(view.root.querySelector('.frame')!, 100, 300);
+    placed(view.toolbar, 100, 300);
+    placed(view.apps, 150, 250);
+  }
+  const scroll = (apps: HTMLElement) => fireEvent.scroll(apps);
+
+  it('scrolls the apps inside the capsule and keeps the pinned entry out of the scrolling part', async () => {
+    const { root, apps, toolbar, entry } = await renderMany();
+
+    expect(apps.querySelectorAll('.entry')).toHaveLength(14);
+    const pinnedEntry = entry('Pinned, 1 item');
+    expect(apps.contains(pinnedEntry)).toBe(false);
+    expect(pinnedEntry.parentElement).toBe(toolbar);
+    expect(pinnedEntry.querySelector('.badge')?.textContent).toBe('1');
+    // The entries are the tab stops; the box that scrolls is not one.
+    expect(apps.tabIndex).toBe(-1);
+
+    const rules = [...root.adoptedStyleSheets[0]!.cssRules].map((rule) => rule.cssText);
+    const ruleFor = (selector: string) => rules.find((rule) => rule.startsWith(`${selector} {`))!;
+    // The outer element may not outgrow its container; the list takes what is left and scrolls.
+    expect(ruleFor(':host')).toContain('max-height: 100%');
+    expect(ruleFor(':host')).toContain('display: inline-flex');
+    // (Written as two properties; the CSSOM may hand them back as the `overflow` shorthand.)
+    expect(ruleFor('.apps')).toMatch(/overflow-y: auto|overflow: hidden auto/);
+    expect(ruleFor('.apps')).toContain('min-height: 0');
+    // Entries keep their size instead of being squeezed.
+    expect(ruleFor('.entry')).toMatch(/flex: (none|0 0 auto)/);
+  });
+
+  it('shows with faded edges which way there are more apps', async () => {
+    const { apps } = await renderMany();
+    const scrollTo = (top: number) => {
+      apps.scrollTop = top;
+      scroll(apps);
+    };
+    sized(apps, 200, 600);
+
+    scrollTo(0);
+    expect(apps.className).toBe('apps more-down');
+    scrollTo(150);
+    expect(apps.className).toBe('apps more-up more-down');
+    scrollTo(400);
+    expect(apps.className).toBe('apps more-up');
+
+    sized(apps, 600, 600);
+    scrollTo(0);
+    expect(apps.className).toBe('apps');
+  });
+
+  it('labels the entry under the pointer or with keyboard focus, outside the scrolling part', async () => {
+    const user = userEvent.setup();
+    const { root, apps, toolbar, entry, tip } = await renderMany();
+    expect(tip()).toBeNull();
+
+    await user.hover(entry('App 12'));
+    expect(tip()?.textContent).toBe('App 12');
+    // Not inside anything that clips, and not read twice by a screen reader.
+    expect(apps.contains(tip())).toBe(false);
+    expect(toolbar.contains(tip())).toBe(false);
+    expect(tip()?.getAttribute('aria-hidden')).toBe('true');
+    // Pressing the entry does not take its label away.
+    await user.click(entry('App 12'));
+    expect(tip()?.textContent).toBe('App 12');
+    act(() => (root.activeElement as HTMLElement).blur());
+
+    await user.hover(entry('Pinned, 1 item'));
+    expect(tip()?.textContent).toBe('Pinned');
+    await user.unhover(entry('Pinned, 1 item'));
+    expect(tip()).toBeNull();
+
+    act(() => entry('Pinned, 1 item').focus());
+    expect(tip()?.textContent).toBe('Pinned');
+    await user.keyboard('{End}');
+    expect(root.activeElement?.getAttribute('aria-label')).toBe('App 14');
+    expect(tip()?.textContent).toBe('App 14');
+    await user.keyboard('{ArrowUp}');
+    expect(tip()?.textContent).toBe('App 13');
+    // Pointer and keyboard: the label goes with whichever moved last.
+    await user.hover(entry('App 2'));
+    expect(tip()?.textContent).toBe('App 2');
+    await user.keyboard('{ArrowUp}');
+    expect(tip()?.textContent).toBe('App 12');
+    await user.hover(entry('App 3'));
+    expect(tip()?.textContent).toBe('App 3');
+    await user.unhover(entry('App 3'));
+    expect(tip()?.textContent).toBe('App 12');
+    act(() => (root.activeElement as HTMLElement).blur());
+    expect(tip()).toBeNull();
+  });
+
+  it('keeps the label level with its entry while the apps scroll, and drops it once the entry is out of view', async () => {
+    const user = userEvent.setup();
+    const view = await renderMany();
+    const { apps, entry, tip } = view;
+    laidOut(view);
+    const move = placed(entry('App 3'), 200, 40);
+
+    await user.hover(entry('App 3'));
+    // Beside the dock (8px off its edge), level with the middle of the entry. Without a top
+    // layer the label is placed inside the dock's frame.
+    expect(tip()?.className).toBe('tip right');
+    expect(tip()?.hasAttribute('popover')).toBe(false);
+    expect(tip()?.style.left).toBe('-8px');
+    expect(tip()?.style.top).toBe('120px');
+
+    move(160);
+    scroll(apps);
+    expect(tip()?.style.top).toBe('80px');
+
+    // Scrolled above the visible part of the list: no label floating beside nothing.
+    move(100);
+    scroll(apps);
+    expect(tip()).toBeNull();
+    move(380);
+    scroll(apps);
+    expect(tip()?.textContent).toBe('App 3');
+    expect(tip()?.style.top).toBe('300px');
+    // And below it.
+    move(390);
+    scroll(apps);
+    expect(tip()).toBeNull();
+  });
+
+  it('labels an entry where keyboard focus scrolled it to', async () => {
+    const user = userEvent.setup();
+    const view = await renderMany();
+    const { root, entry, tip } = view;
+    laidOut(view);
+    // The last app is below the visible part of the list until focus brings it into view.
+    const last = entry('App 14');
+    const move = placed(last, 700, 40);
+    const focus = last.focus.bind(last);
+    vi.spyOn(last, 'focus').mockImplementation(() => {
+      focus();
+      move(342);
+    });
+
+    act(() => entry('Pinned, 1 item').focus());
+    await user.keyboard('{End}');
+    expect(root.activeElement).toBe(last);
+    expect(tip()?.textContent).toBe('App 14');
+    expect(tip()?.style.top).toBe('262px');
+  });
+
+  describe('where the browser has a top layer', () => {
+    const showPopover = vi.fn();
+    beforeEach(() => {
+      (HTMLElement.prototype as { showPopover?: unknown }).showPopover = showPopover;
+    });
+    afterEach(() => {
+      delete (HTMLElement.prototype as { showPopover?: unknown }).showPopover;
+      showPopover.mockReset();
+    });
+
+    it('draws the label there, placed in the viewport, so that nothing around the dock clips it', async () => {
+      const user = userEvent.setup();
+      const view = await renderMany();
+      const { entry, tip } = view;
+      laidOut(view);
+      placed(entry('App 3'), 200, 40);
+
+      await user.hover(entry('App 3'));
+      expect(tip()?.getAttribute('popover')).toBe('manual');
+      expect(showPopover).toHaveBeenCalledTimes(1);
+      expect(showPopover.mock.contexts[0]).toBe(tip());
+      expect(tip()?.style.left).toBe('892px');
+      expect(tip()?.style.top).toBe('220px');
+
+      // The label of the next entry is opened there as well.
+      placed(entry('App 4'), 246, 40);
+      await user.hover(entry('App 4'));
+      expect(tip()?.textContent).toBe('App 4');
+      expect(tip()?.style.top).toBe('266px');
+      expect(showPopover.mock.contexts.at(-1)).toBe(tip());
+    });
+
+    it('puts the label on the other side of a dock at the left edge', async () => {
+      const user = userEvent.setup();
+      const view = await renderMany({ side: 'left' });
+      const { entry, tip } = view;
+      laidOut(view);
+      placed(entry('App 3'), 200, 40);
+
+      await user.hover(entry('App 3'));
+      expect(tip()?.className).toBe('tip left');
+      expect(tip()?.style.left).toBe('962px');
+    });
+
+    it('shows no label, and breaks nothing, when the browser refuses to open it', async () => {
+      const user = userEvent.setup();
+      showPopover.mockImplementation(() => {
+        throw new DOMException('Not connected', 'InvalidStateError');
+      });
+      const { entry, tip } = await renderMany();
+
+      await user.hover(entry('App 3'));
+      expect(tip()?.getAttribute('popover')).toBe('manual');
+      await user.click(entry('App 3'));
+      expect(entry('App 3')).toBeTruthy();
+    });
+  });
+
+  it('brings the active entry into view inside the capsule, without scrolling the page', async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      const view = await renderMany();
+      const { apps, entry, rerender, ui } = view;
+      laidOut(view);
+      placed(entry('App 13'), 600, 40);
+      placed(entry('App 2'), 120, 40);
+      placed(entry('App 5'), 250, 40);
+
+      // Below the visible part: up until it is clear of the faded edge (18px) at the bottom.
+      rerender(ui({ source: 'app-13' }));
+      expect(apps.scrollTop).toBe(600 + 40 - (150 + 250) + 18);
+      // Above it: down until it is clear of the faded edge at the top.
+      rerender(ui({ source: 'app-2' }));
+      expect(apps.scrollTop).toBe(258 - (150 + 18 - 120));
+      // Already in view: nothing moves.
+      rerender(ui({ source: 'app-5' }));
+      expect(apps.scrollTop).toBe(210);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
+  it('brings the active entry into view when the apps arrive after it was set', async () => {
+    const { data, pins } = makeHost();
+    let arrive!: (sources: typeof MANY) => void;
+    data.listSources.mockReturnValue(new Promise((resolve) => (arrive = resolve)));
+    const { root, dock } = renderDock(
+      <AIGatorDock data={data} pins={pins} active={{ source: 'app-13' }} onSelect={vi.fn()} />,
+    );
+    await waitFor(() => expect(root.querySelector('.apps')).not.toBeNull());
+    const apps = root.querySelector<HTMLElement>('.apps')!;
+    placed(apps, 150, 250);
+    // Every entry the list will hold is 600 down the page: stand in for the layout to come.
+    vi.spyOn(HTMLButtonElement.prototype, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(900, 600, 40, 40),
+    );
+
+    await act(async () => arrive(MANY));
+    await dock.findByRole('button', { name: 'App 13' });
+    expect(apps.scrollTop).toBe(258);
+  });
+});
+
+describe('the label of a dock entry', () => {
+  it('follows what the entry says while it is showing', async () => {
+    const user = userEvent.setup();
+    const { data, pins } = makeHost();
+    let signedIn!: () => void;
+    const onConnect = vi.fn(() => new Promise<void>((resolve) => (signedIn = resolve)));
+    const { dock, root } = renderDock(
+      <AIGatorDock data={data} pins={pins} onSelect={vi.fn()} onConnect={onConnect} />,
+    );
+    const tip = () => root.querySelector<HTMLElement>('.tip');
+    const mail = await dock.findByRole('button', { name: 'Mail, not connected' });
+
+    await user.hover(mail);
+    expect(tip()?.textContent).toBe('Connect Mail');
+    await user.click(mail);
+    expect(tip()?.textContent).toBe('Mail: connecting…');
+
+    data.listSources.mockResolvedValueOnce([{ id: 'mail', label: 'Mail', connected: true }]);
+    await act(async () => signedIn());
+    await dock.findByRole('button', { name: 'Mail' });
+    expect(tip()?.textContent).toBe('Mail');
+  });
+
+  it('goes when its entry does', async () => {
+    const user = userEvent.setup();
+    const { data, pins } = makeHost();
+    const ref = { current: null as DockHandle | null };
+    const { dock, root } = renderDock(
+      <AIGatorDock ref={ref} data={data} pins={pins} onSelect={vi.fn()} />,
+    );
+    await user.hover(await dock.findByRole('button', { name: 'Docs' }));
+    expect(root.querySelector('.tip')?.textContent).toBe('Docs');
+
+    data.listSources.mockResolvedValueOnce([{ id: 'jira', label: 'Jira', connected: true }]);
+    await act(async () => ref.current!.refresh());
+    await waitFor(() => expect(dock.queryByRole('button', { name: 'Docs' })).toBeNull());
+    expect(root.querySelector('.tip')).toBeNull();
   });
 });
 

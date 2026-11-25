@@ -161,7 +161,11 @@ export interface AIGatorDockProps {
   ref?: Ref<DockHandle>;
   /** `auto` (default) follows the `prefers-color-scheme` of the device. */
   theme?: SidebarTheme;
-  /** Class and style of the outer element, for position. They do not reach the content. */
+  /**
+   * Class and style of the outer element, for position and for how tall the dock may get: it has
+   * `max-height: 100%`, and with more apps than fit in that, the apps scroll inside the dock.
+   * They do not reach the content.
+   */
   className?: string;
   style?: CSSProperties;
   /** CSP nonce for the `<style>` element used where constructable stylesheets are unavailable. */
