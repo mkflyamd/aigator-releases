@@ -7,6 +7,7 @@ function createPartnerRail({ electron, backendRequest, backendUrl, log = () => {
   const { BrowserWindow, dialog, screen } = electron;
   let timer = null;
   let running = false;
+  let stopped = false;
   let csrf = null;
   let rail = null;
   let wanted = false;
@@ -38,6 +39,7 @@ function createPartnerRail({ electron, backendRequest, backendUrl, log = () => {
   function ensureRail() {
     if (rail && !rail.isDestroyed()) return rail;
     const origin = new URL(backendUrl).origin;
+    lastBounds = null;
     rail = new BrowserWindow({
       width: RAIL_WIDTH,
       height: 600,
@@ -52,7 +54,9 @@ function createPartnerRail({ electron, backendRequest, backendUrl, log = () => {
     rail.webContents.on('will-navigate', (event, url) => {
       if (new URL(url).origin !== origin) event.preventDefault();
     });
-    rail.loadURL(`${backendUrl}/static/partner_rail.html`);
+    Promise.resolve(rail.loadURL(`${backendUrl}/static/partner_rail.html`)).catch((err) =>
+      log('partner rail page failed to load: ' + err.message),
+    );
     return rail;
   }
 
@@ -91,6 +95,7 @@ function createPartnerRail({ electron, backendRequest, backendUrl, log = () => {
 
   async function tick() {
     const polled = await post('/api/sdk/shell/poll');
+    if (stopped) return;
     for (const request of polled.approvals || []) {
       if (asked.has(request.id)) continue;
       asked.add(request.id);
@@ -122,6 +127,7 @@ function createPartnerRail({ electron, backendRequest, backendUrl, log = () => {
       loop();
     },
     stop() {
+      stopped = true;
       running = false;
       clearTimeout(timer);
       closeRail();

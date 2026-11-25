@@ -1165,6 +1165,9 @@ function createWindow() {
     webPreferences: { contextIsolation: true, nodeIntegration: false },
   });
   win.loadURL('data:text/html,<html><body style="margin:0;background:transparent"></body></html>');
+  win.on('closed', () => {
+    if (partnerRail) partnerRail.stop();
+  });
 
   // ΓöÇΓöÇ Gator view ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
   // Gator has no explicit partition, so it (and any window.open() popup it
@@ -5934,6 +5937,8 @@ app.whenReady().then(() => {
         log: (message) => console.warn(message),
       });
       partnerRail.start();
+    } else if (process.env.AIGATOR_PARTNER_SDK === '1') {
+      console.warn('partner rail not started: the shell did not spawn the backend (no shell key)');
     }
   });
 });

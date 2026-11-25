@@ -7,7 +7,7 @@ const BASE = 'http://127.0.0.1:8002';
 const HOST = { alive: true, minimized: false, rect: { left: 100, top: 50, right: 900, bottom: 650 } };
 const empty = { approvals: [], commands: [], host: null };
 
-function setup(polls) {
+function setup(polls, response = 0) {
   const calls = [];
   const windows = [];
   const dialogs = [];
@@ -49,7 +49,7 @@ function setup(polls) {
     dialog: {
       showMessageBox: async (opts) => {
         dialogs.push(opts);
-        return { response: 0 };
+        return { response };
       },
     },
     screen: {
@@ -169,7 +169,7 @@ test('commands run in order: open then close leaves no rail', async () => {
   assert.strictEqual(windows.length, 0);
 });
 
-test('the pairing dialog defaults to Deny and closing it means Deny', async () => {
+test('the pairing dialog defaults to Deny and Allow relays allow true', async () => {
   const request = { id: 'p2', host_name: 'Synapse', origin: 'https://synapse.example' };
   const { rail, calls, dialogs } = setup([{ ...empty, approvals: [request] }]);
   await rail.tick();
@@ -177,5 +177,38 @@ test('the pairing dialog defaults to Deny and closing it means Deny', async () =
   assert.strictEqual(dialogs[0].defaultId, 1);
   assert.strictEqual(dialogs[0].cancelId, 1);
   assert.deepStrictEqual(dialogs[0].buttons, ['Allow', 'Deny']);
-  assert(calls.some((c) => c.path === '/api/sdk/shell/approve'));
+  const approve = calls.find((c) => c.path === '/api/sdk/shell/approve');
+  assert.deepStrictEqual(approve.body, { id: 'p2', allow: true });
+});
+
+test('closing the pairing dialog (the Deny response) relays allow false', async () => {
+  const request = { id: 'p3', host_name: 'Synapse', origin: 'https://synapse.example' };
+  const { rail, calls } = setup([{ ...empty, approvals: [request] }], 1);
+  await rail.tick();
+  await flush();
+  const approve = calls.find((c) => c.path === '/api/sdk/shell/approve');
+  assert.deepStrictEqual(approve.body, { id: 'p3', allow: false });
+});
+
+test('a rail window destroyed externally is recreated at the host bounds', async () => {
+  const { rail, windows } = setup([open(HOST), follow(HOST)]);
+  await rail.tick();
+  windows[0].closed = true;
+  await rail.tick();
+  assert.strictEqual(windows.length, 2);
+  assert.deepStrictEqual(windows[1].bounds, { x: 900, y: 50, width: 340, height: 600 });
+});
+
+test('stop() while a poll is pending prevents a window from being created', async () => {
+  let release;
+  const pending = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { rail, windows } = setup([pending]);
+  const ticking = rail.tick();
+  await flush();
+  rail.stop();
+  release(open(HOST));
+  await ticking;
+  assert.strictEqual(windows.length, 0);
 });
