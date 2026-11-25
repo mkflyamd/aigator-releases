@@ -4,14 +4,13 @@
 //   npm run demo                                        in-memory host (below)
 //   AIGATOR_URL=http://127.0.0.1:8003 npm run demo      AI Gator's backend, through the adapter
 
-import { StrictMode, useEffect, useMemo, useRef, useState } from 'react';
+import { StrictMode, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createAIGatorHost } from '../src/adapters/aigator.js';
 import {
   AIGatorSidebar,
   itemKey,
   type SidebarData,
-  type SidebarHandle,
   type SidebarItem,
   type SidebarPins,
   type SidebarTheme,
@@ -108,7 +107,13 @@ function useMemoryHost() {
     [stored],
   );
 
-  return { data, pins, connected, connect: () => setConnected(true) };
+  /** A sign-in that takes a moment. The sidebar asks for the apps again when it is over. */
+  const connect = async () => {
+    await wait(800);
+    setConnected(true);
+  };
+
+  return { data, pins, connect };
 }
 
 /** The demo host's own fetch: it adds the CSRF header, as AI Gator's page does for its calls. */
@@ -136,13 +141,9 @@ function App() {
   const [chips, setChips] = useState<SidebarItem[]>([]);
   const [theme, setTheme] = useState<SidebarTheme>('auto');
   const [branded, setBranded] = useState(false);
+  const [seeThrough, setSeeThrough] = useState(false);
+  const [open, setOpen] = useState(true);
   const [log, setLog] = useState('');
-
-  // After a sign-in the host tells the sidebar to ask for the apps again.
-  const sidebar = useRef<SidebarHandle>(null);
-  useEffect(() => {
-    if (memory.connected) void sidebar.current?.refresh();
-  }, [memory.connected]);
 
   const pins: SidebarPins = {
     ...host.pins,
@@ -174,6 +175,19 @@ function App() {
             <input type="checkbox" checked={branded} onChange={() => setBranded(!branded)} /> host
             colours
           </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={seeThrough}
+              onChange={() => setSeeThrough(!seeThrough)}
+            />{' '}
+            see-through panel
+          </label>
+          {!open && (
+            <button type="button" onClick={() => setOpen(true)}>
+              Show sidebar
+            </button>
+          )}
         </div>
         <p>{log}</p>
         <div className="composer" aria-label="Message box">
@@ -192,19 +206,30 @@ function App() {
           Ask something…
         </div>
       </main>
-      <AIGatorSidebar
-        ref={sidebar}
-        className={branded ? 'slot branded' : 'slot'}
-        data={host.data}
-        pins={pins}
-        inUse={chips.map(itemKey)}
-        theme={theme}
-        onConnect={(source) => {
-          setLog(`The host would start sign-in for ${source.label}.`);
-          if (!live) memory.connect();
-        }}
-        onOpenUrl={(url) => setLog(`The host would open ${url}`)}
-      />
+      {open && (
+        <AIGatorSidebar
+          className={['slot', branded && 'branded', seeThrough && 'see-through']
+            .filter(Boolean)
+            .join(' ')}
+          data={host.data}
+          pins={pins}
+          inUse={chips.map(itemKey)}
+          theme={theme}
+          // The host's own control, styled by this page, shown in the sidebar's header.
+          headerActions={
+            <button type="button" onClick={() => setLog('The host would pop the panel out.')}>
+              Pop out
+            </button>
+          }
+          onClose={() => setOpen(false)}
+          onConnect={(source) => {
+            setLog(`The host would start sign-in for ${source.label}.`);
+            // Returning the promise is all it takes: the sidebar re-reads the apps when it settles.
+            return live ? undefined : memory.connect();
+          }}
+          onOpenUrl={(url) => setLog(`The host would open ${url}`)}
+        />
+      )}
     </div>
   );
 }
