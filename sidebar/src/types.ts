@@ -90,9 +90,23 @@ export interface SidebarHandle {
 
 export type SidebarTheme = 'auto' | 'light' | 'dark';
 
-export interface AIGatorSidebarProps {
+/** Props of `AIGatorSidebarProvider`. */
+export interface AIGatorSidebarProviderProps {
   data: SidebarData;
   pins: SidebarPins;
+  /**
+   * Identity of the chat (or tab) the pins belong to. When it changes, the pins are dropped and
+   * `getPins()` is asked again. Leave it out when pins are not kept per chat.
+   */
+  contextKey?: string | number;
+  children?: ReactNode;
+}
+
+export interface AIGatorSidebarProps {
+  /** Required unless an `AIGatorSidebarProvider` above supplies it. */
+  data?: SidebarData;
+  /** Required unless an `AIGatorSidebarProvider` above supplies it. */
+  pins?: SidebarPins;
   /**
    * {@link itemKey} values of the pins that are in use in the current chat. The switch in the
    * sidebar always shows exactly this.
@@ -100,7 +114,8 @@ export interface AIGatorSidebarProps {
   inUse?: readonly string[];
   /**
    * Identity of the chat (or tab) the pins belong to. When it changes, the sidebar drops the pins
-   * it shows and asks `getPins()` again. Leave it out when pins are not kept per chat.
+   * it shows and asks `getPins()` again. Leave it out when pins are not kept per chat. Ignored
+   * under an `AIGatorSidebarProvider`, which has its own.
    */
   contextKey?: string | number;
   ref?: Ref<SidebarHandle>;
