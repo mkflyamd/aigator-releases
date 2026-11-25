@@ -276,7 +276,9 @@ export function createAIGatorHost(options: AIGatorHostOptions): AIGatorHost {
       }
       case 'onedrive': {
         const path = query ? `/api/onedrive/search?q=${q}` : '/api/onedrive/recent';
-        return list((await get(path, signal)).items).map(driveItem);
+        return list((await get(path, signal)).items)
+          .map(driveItem)
+          .map(asPinned);
       }
       case 'teams': {
         const path = query ? `/api/teams/search?q=${q}` : '/api/teams/chats';
@@ -295,6 +297,20 @@ export function createAIGatorHost(options: AIGatorHostOptions): AIGatorHost {
     for (const item of items) known.set(key(item.source, item.id), item);
     return items;
   };
+
+  // OneDrive only. AI Gator looks the file up when it is pinned and may store the pin under
+  // another id than the row it was pinned from. The sidebar must keep seeing one id per file, or
+  // the row would offer "Pin" again. These translate between the row's id and the stored one.
+  const rowIdOf = new Map<string, string>(); // stored id -> id the sidebar knows
+  const storedIdOf = new Map<string, string>(); // id the sidebar knows -> stored id
+  let drivePins: SidebarItem[] = [];
+  /** A listed file that is already pinned under another id (same link) takes the pin's identity. */
+  function asPinned(file: SidebarItem): SidebarItem {
+    const pin = drivePins.find((entry) => entry.url && entry.url === file.url);
+    return pin && pin.id !== file.id
+      ? { ...file, id: pin.id, meta: { ...file.meta, ...pin.meta } }
+      : file;
+  }
 
   const data: SidebarData = {
     async listSources({ signal }: RequestOptions = {}): Promise<SidebarSource[]> {
@@ -385,12 +401,19 @@ export function createAIGatorHost(options: AIGatorHostOptions): AIGatorHost {
         }
         case 'onedrive': {
           const drive = text(listed?.meta?.drive_id);
-          const path = `/api/onedrive/items/${encoded}`;
-          const file = await get(
-            drive ? `${path}?drive_id=${encodeURIComponent(drive)}` : path,
-            signal,
-          );
-          return { ...listed, ...driveItem({ ...file, id, drive_id: drive }) };
+          const path = `/api/onedrive/items/${encodeURIComponent(storedIdOf.get(id) ?? id)}`;
+          try {
+            const file = await get(
+              drive ? `${path}?drive_id=${encodeURIComponent(drive)}` : path,
+              signal,
+            );
+            return { ...listed, ...driveItem({ ...file, id, drive_id: drive }) };
+          } catch (error) {
+            // The recent list does not say which drive a file is on, so a file on a shared drive
+            // cannot be looked up. What the list said about it is enough to show and open it.
+            if (listed) return listed;
+            throw error;
+          }
         }
         case 'teams': {
           const thread = await get(
@@ -418,20 +441,37 @@ export function createAIGatorHost(options: AIGatorHostOptions): AIGatorHost {
   const pins: SidebarPins = {
     async getPins({ signal }: RequestOptions = {}) {
       const stored = await request(withContext('/api/context/pins'), signal ? { signal } : {});
-      return remember(list(stored).map(pinItem));
+      const items = list(stored)
+        .map(pinItem)
+        .map((pin) => {
+          const rowId = pin.source === 'onedrive' ? rowIdOf.get(pin.id) : undefined;
+          return rowId ? { ...pin, id: rowId } : pin;
+        });
+      drivePins = items.filter((pin) => pin.source === 'onedrive');
+      return remember(items);
     },
     async onPin(item) {
-      await send('POST', '/api/context/pin', {
+      const saved = await send('POST', '/api/context/pin', {
         source: item.source,
         id: item.id,
         label: item.label,
         meta: item.meta ?? {},
         context_id: contextId(),
       });
+      const storedId = saved && typeof saved === 'object' ? text((saved as Json).id) : '';
+      if (item.source === 'onedrive' && storedId && storedId !== item.id) {
+        rowIdOf.set(storedId, item.id);
+        storedIdOf.set(item.id, storedId);
+      }
     },
     async onUnpin(item) {
-      const path = `/api/context/pin/${encodeURIComponent(item.source)}/${encodeURIComponent(item.id)}`;
+      const storedId = (item.source === 'onedrive' && storedIdOf.get(item.id)) || item.id;
+      const path = `/api/context/pin/${encodeURIComponent(item.source)}/${encodeURIComponent(storedId)}`;
       await send('DELETE', withContext(path));
+      if (storedId !== item.id) {
+        rowIdOf.delete(storedId);
+        storedIdOf.delete(item.id);
+      }
     },
   };
 

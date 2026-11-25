@@ -359,6 +359,74 @@ describe('createAIGatorHost', () => {
     });
   });
 
+  it('keeps a OneDrive pin on its row when AI Gator stores it under another id', async () => {
+    const link = 'https://files.example.com/shared/Plan.docx';
+    const { fetch, calls } = backend({
+      'GET /api/onedrive/recent': () => ({
+        items: [{ id: 'row-1', name: 'Plan.docx', web_url: link }],
+      }),
+      // AI Gator resolved the file when it was pinned and kept it under the resolved id.
+      'POST /api/context/pin': () => ({ pinned: true, source: 'onedrive', id: 'stored-1' }),
+      'GET /api/context/pins': () => [
+        {
+          source: 'onedrive',
+          id: 'stored-1',
+          label: 'Plan.docx',
+          meta: { file_path: 'Plan.docx', web_url: link, drive_id: 'b!drive' },
+        },
+      ],
+      'GET /api/onedrive/items/stored-1': () => ({
+        id: 'stored-1',
+        name: 'Plan.docx',
+        web_url: link,
+      }),
+      'DELETE /api/context/pin/onedrive/stored-1': () => ({ unpinned: true }),
+    });
+    const { data, pins } = createAIGatorHost({ fetch });
+    const [row] = await data.search('onedrive', '');
+
+    await pins.onPin(row!);
+    // The sidebar still sees the id of the row, so the row shows as pinned.
+    expect((await pins.getPins()).map((pin) => pin.id)).toEqual(['row-1']);
+
+    // Opening and unpinning use the id AI Gator stored, on the drive it found.
+    await data.getItem('onedrive', 'row-1');
+    expect(calls.at(-1)).toMatchObject({
+      path: '/api/onedrive/items/stored-1',
+      search: '?drive_id=b!drive',
+    });
+    await pins.onUnpin(row!);
+    expect(calls.at(-1)).toMatchObject({
+      method: 'DELETE',
+      path: '/api/context/pin/onedrive/stored-1',
+    });
+
+    // A later session has no memory of the row: the listed file takes the pin's id instead.
+    const later = createAIGatorHost({ fetch });
+    expect((await later.pins.getPins()).map((pin) => pin.id)).toEqual(['stored-1']);
+    expect(await later.data.search('onedrive', '')).toEqual([
+      expect.objectContaining({ id: 'stored-1', label: 'Plan.docx', url: link }),
+    ]);
+  });
+
+  it('shows what the list said about a file that cannot be looked up', async () => {
+    const { fetch } = backend({
+      'GET /api/onedrive/recent': () => ({
+        items: [{ id: 'f2', name: 'Shared.xlsx', web_url: 'https://files.example.com/f2' }],
+      }),
+      'GET /api/onedrive/items/f2': () =>
+        Response.json({ detail: 'The resource could not be found.' }, { status: 500 }),
+      'GET /api/onedrive/items/f3': () =>
+        Response.json({ detail: 'The resource could not be found.' }, { status: 500 }),
+    });
+    const { data } = createAIGatorHost({ fetch });
+    const [row] = await data.search('onedrive', '');
+
+    expect(await data.getItem('onedrive', 'f2')).toEqual(row);
+    // A file the sidebar was never told about still fails.
+    await expect(data.getItem('onedrive', 'f3')).rejects.toThrow('could not be found');
+  });
+
   it('reads, adds and removes pins in AI Gator’s pin store', async () => {
     const stored = [
       {
