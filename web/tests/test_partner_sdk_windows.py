@@ -63,3 +63,24 @@ def test_host_state_gone():
 @pytest.mark.skipif(sys.platform != "win32", reason="Win32 only")
 def test_real_api_says_a_bogus_handle_is_gone():
     assert windows.host_state(1)["alive"] is False
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 only")
+def test_rect_restores_the_thread_dpi_context():
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    user32.GetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+    user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+    user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+    user32.GetDesktopWindow.restype = ctypes.c_void_p
+
+    original = user32.GetThreadDpiAwarenessContext()
+    try:
+        # DPI_AWARENESS_CONTEXT_UNAWARE: a known starting point that is not PER_MONITOR_AWARE_V2.
+        user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-1))
+        before = user32.GetThreadDpiAwarenessContext()
+        windows._RealWin32().rect(user32.GetDesktopWindow())
+        assert user32.GetThreadDpiAwarenessContext() == before
+    finally:
+        user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(original))

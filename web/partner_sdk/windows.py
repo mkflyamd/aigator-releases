@@ -47,14 +47,18 @@ class _RealWin32:
         return bool(self._user32.IsIconic(hwnd))
 
     def rect(self, hwnd: int):
-        self._user32.SetThreadDpiAwarenessContext(self._ct.c_void_p(_PER_MONITOR_AWARE_V2))
-        r = self._wt.RECT()
-        hr = self._dwm.DwmGetWindowAttribute(
-            hwnd, _DWMWA_EXTENDED_FRAME_BOUNDS, self._ct.byref(r), self._ct.sizeof(r)
-        )
-        if hr != 0:
-            self._user32.GetWindowRect(hwnd, self._ct.byref(r))
-        return (r.left, r.top, r.right, r.bottom)
+        prev = self._user32.SetThreadDpiAwarenessContext(self._ct.c_void_p(_PER_MONITOR_AWARE_V2))
+        try:
+            r = self._wt.RECT()
+            hr = self._dwm.DwmGetWindowAttribute(
+                hwnd, _DWMWA_EXTENDED_FRAME_BOUNDS, self._ct.byref(r), self._ct.sizeof(r)
+            )
+            if hr != 0:
+                self._user32.GetWindowRect(hwnd, self._ct.byref(r))
+            return (r.left, r.top, r.right, r.bottom)
+        finally:
+            if prev:
+                self._user32.SetThreadDpiAwarenessContext(self._ct.c_void_p(prev))
 
 
 _api = None
