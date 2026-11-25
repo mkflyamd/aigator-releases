@@ -109,6 +109,7 @@ export function AIGatorSidebar({
   data,
   pins,
   inUse,
+  contextKey,
   ref,
   theme = 'auto',
   title = 'Context',
@@ -188,13 +189,24 @@ export function AIGatorSidebar({
     return () => sourcesRequest.current?.abort();
   }, [loadSources]);
 
-  // Pins are read on mount and again after every change. Doing it from an effect means the host
-  // has re-rendered first, so a host that keeps its pins in React state answers with the new list.
+  // Pins belong to one chat. When the host says the chat changed, the pins on screen are the
+  // other chat's: drop them at once, so nothing can be unpinned against the wrong chat.
+  const [pinsContext, setPinsContext] = useState(contextKey);
+  if (pinsContext !== contextKey) {
+    setPinsContext(contextKey);
+    setPinned([]);
+    setPinsStatus({ status: 'loading' });
+  }
+  const contextRef = useLatest(contextKey);
+
+  // Pins are read on mount, after every change and when the chat changes. Doing it from an effect
+  // means the host has re-rendered first, so a host that keeps its pins in React state answers
+  // with the new list.
   const [pinsTick, setPinsTick] = useState(0);
   useEffect(() => {
     void loadPins();
     return () => pinsRequest.current?.abort();
-  }, [loadPins, pinsTick]);
+  }, [loadPins, pinsTick, contextKey]);
 
   useImperativeHandle(
     ref,
@@ -300,6 +312,7 @@ export function AIGatorSidebar({
     const key = itemKey(target);
     if (busyRef.current.has(key)) return;
     const existing = pinnedRef.current.get(key);
+    const context = contextRef.current;
     setItemBusy(key, true);
     setNotice(null);
     try {
@@ -314,6 +327,8 @@ export function AIGatorSidebar({
           await pinsRef.current.onUnpin(existing);
         } catch (error) {
           setPinned((prev) => {
+            // The list now on screen may be another chat's; this pin does not belong in it.
+            if (contextRef.current !== context) return prev;
             if (prev.some((p) => itemKey(p) === key)) return prev;
             const next = [...prev];
             next.splice(Math.min(index, next.length), 0, existing);

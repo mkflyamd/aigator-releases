@@ -242,6 +242,34 @@ describe('pins', () => {
     expect(panel.queryByRole('list', { name: 'Pinned' })).toBeNull();
   });
 
+  it('drops the pins of one chat and reads the next chat’s when contextKey changes', async () => {
+    const user = userEvent.setup();
+    const { data } = makeHost();
+    const other = ISSUES[1]!;
+    const stores: Record<string, SidebarItem[]> = { 'chat-1': [PINNED], 'chat-2': [other] };
+    let chat = 'chat-1';
+    const pins = {
+      getPins: vi.fn(async () => stores[chat]!),
+      onPin: vi.fn(),
+      onUnpin: vi.fn(async (item: SidebarItem) => {
+        stores[chat] = stores[chat]!.filter((pin) => itemKey(pin) !== itemKey(item));
+      }),
+    };
+    const ui = () => <AIGatorSidebar data={data} pins={pins} contextKey={chat} />;
+    const { panel, rerender } = renderInShadow(ui());
+    await panel.findByRole('button', { name: /^Unpin PROJ-123/ });
+
+    chat = 'chat-2';
+    rerender(ui());
+    // Gone at once, not after the answer: nothing of chat 1 is left to click.
+    expect(panel.queryByRole('button', { name: /^Unpin PROJ-123/ })).toBeNull();
+    await user.click(await panel.findByRole('button', { name: /^Unpin PROJ-124/ }));
+
+    await waitFor(() => expect(pins.onUnpin).toHaveBeenCalledWith(other));
+    expect(stores).toEqual({ 'chat-1': [PINNED], 'chat-2': [] });
+    expect(pins.getPins).toHaveBeenCalledTimes(3);
+  });
+
   it('shows what the host has, including pins made elsewhere, after refresh()', async () => {
     const { data, pins, store } = makeHost();
     const ref = createRef<SidebarHandle>();

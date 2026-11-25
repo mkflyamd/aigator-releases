@@ -98,6 +98,11 @@ export interface AIGatorSidebarProps {
    * sidebar always shows exactly this.
    */
   inUse?: readonly string[];
+  /**
+   * Identity of the chat (or tab) the pins belong to. When it changes, the sidebar drops the pins
+   * it shows and asks `getPins()` again. Leave it out when pins are not kept per chat.
+   */
+  contextKey?: string | number;
   ref?: Ref<SidebarHandle>;
   /** `auto` (default) follows the `prefers-color-scheme` of the device. */
   theme?: SidebarTheme;
