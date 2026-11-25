@@ -372,7 +372,7 @@ export function AIGatorSidebar({
   const sourceById = useMemo(() => new Map(sources.list.map((s) => [s.id, s])), [sources.list]);
   const canUse = typeof pins.onToggleUse === 'function';
 
-  const pinButton = (item: SidebarItem) => {
+  const renderPinButton = (item: SidebarItem) => {
     const key = itemKey(item);
     const isPinned = pinnedByKey.has(key);
     const label = `${isPinned ? 'Unpin' : 'Pin'} ${item.label}`;
@@ -391,7 +391,7 @@ export function AIGatorSidebar({
     );
   };
 
-  const useSwitch = (item: SidebarItem, text?: string) => {
+  const renderUseSwitch = (item: SidebarItem, text?: string) => {
     const on = inUseSet.has(itemKey(item));
     return (
       <button
@@ -447,8 +447,8 @@ export function AIGatorSidebar({
                     </span>
                   </span>
                 </button>
-                {canUse && useSwitch(item)}
-                {pinButton(item)}
+                {canUse && renderUseSwitch(item)}
+                {renderPinButton(item)}
               </li>
             ))}
           </ul>
@@ -556,7 +556,7 @@ export function AIGatorSidebar({
                           {item.subtitle && <span className="row-sub">{item.subtitle}</span>}
                         </span>
                       </button>
-                      {pinButton(item)}
+                      {renderPinButton(item)}
                     </li>
                   ))}
                 </ul>
@@ -592,7 +592,7 @@ export function AIGatorSidebar({
           >
             {isPinned ? 'Unpin' : 'Pin'}
           </button>
-          {isPinned && canUse && useSwitch(pinnedByKey.get(key) ?? item, 'Use in this chat')}
+          {isPinned && canUse && renderUseSwitch(pinnedByKey.get(key) ?? item, 'Use in this chat')}
           {link && (
             <a
               className="btn"
