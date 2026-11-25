@@ -281,6 +281,39 @@ describe('pins', () => {
     expect((await panel.findByRole('list', { name: 'Pinned' })).textContent).toContain('PROJ-123');
   });
 
+  it('keeps a pin that is still being saved when another pin is re-read first', async () => {
+    const user = userEvent.setup();
+    const { data, pins, store } = makeHost();
+    const slow = ISSUES[1]!;
+    let finishSlow!: () => void;
+    pins.onPin.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSlow = () => {
+            store.set(itemKey(slow), slow);
+            resolve();
+          };
+        }),
+    );
+    const { panel } = renderInShadow(<AIGatorSidebar data={data} pins={pins} />);
+    await panel.findByText(/Nothing pinned yet/);
+    await user.click(await panel.findByRole('button', { name: 'Jira' }));
+
+    await user.click(await panel.findByRole('button', { name: /^Pin PROJ-124/ }));
+    await user.click(panel.getByRole('button', { name: /^Pin PROJ-123/ }));
+    // The second pin is saved and re-read; the host's answer does not have the first one yet.
+    await waitFor(() => expect(pins.getPins).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      await pins.getPins.mock.results[1]!.value;
+    });
+    expect(panel.getByRole('button', { name: /^Unpin PROJ-124/ })).toBeTruthy();
+
+    await act(async () => finishSlow());
+    await waitFor(() => expect(pins.getPins).toHaveBeenCalledTimes(3));
+    expect(await panel.findByRole('button', { name: /^Unpin PROJ-123/ })).toBeTruthy();
+    expect(panel.getByRole('button', { name: /^Unpin PROJ-124/ })).toBeTruthy();
+  });
+
   it('undoes a pin the host rejects and says why', async () => {
     const user = userEvent.setup();
     const { data, pins } = makeHost();

@@ -175,10 +175,12 @@ export function AIGatorSidebar({
         await pinsRef.current.getPins({ signal: request.signal }),
         'getPins',
       );
-      if (!request.signal.aborted) {
-        setPinned(list);
-        setPinsStatus({ status: 'ready' });
-      }
+      if (request.signal.aborted) return;
+      // A pin that is still being saved is on screen but not in this answer yet. Leave the list
+      // alone; that change reads the pins again when it is done.
+      if (busyRef.current.size > 0) return;
+      setPinned(list);
+      setPinsStatus({ status: 'ready' });
     } catch (error) {
       if (!request.signal.aborted) setPinsStatus({ status: 'error', message: errorText(error) });
     }
