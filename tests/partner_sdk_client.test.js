@@ -145,3 +145,29 @@ test('on("context") delivers shelf events from the stream', async () => {
   assert.deepStrictEqual(received, event);
   client.close();
 });
+
+test('a throwing listener does not stop other listeners or the stream', async () => {
+  const first = { type: 'context', action: 'added', item: { id: 'i1', label: 'One' } };
+  const second = { type: 'context', action: 'added', item: { id: 'i2', label: 'Two' } };
+  const fetch = fakeFetch({
+    ...pairingHandlers(),
+    'GET /api/sdk/events': {
+      stream: [`data: ${JSON.stringify(first)}\n\n`, `data: ${JSON.stringify(second)}\n\n`],
+    },
+  });
+  globalThis.fetch = fetch;
+  const client = await connect({ hostName: 'Synapse', pollMs: 1, storage: null });
+  client.on('context', () => {
+    throw new Error('host bug');
+  });
+  const received = await new Promise((resolve) => {
+    const seen = [];
+    client.on('context', (e) => {
+      seen.push(e);
+      if (seen.length === 2) resolve(seen);
+    });
+  });
+  assert.deepStrictEqual(received, [first, second]);
+  assert.strictEqual(fetch.calls.filter((c) => c.key === 'GET /api/sdk/events').length, 1);
+  client.close();
+});

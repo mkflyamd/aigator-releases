@@ -107,7 +107,11 @@
             const parsed = parseSse(buffer);
             buffer = parsed.rest;
             for (const event of parsed.events) {
-              if (event.type === 'context') listeners.forEach((cb) => cb(event));
+              if (event.type === 'context') {
+                listeners.forEach((cb) => {
+                  try { cb(event); } catch {}
+                });
+              }
             }
           }
         } catch {}
