@@ -58,7 +58,10 @@ describe('outside the AI Gator shell', () => {
   });
 
   it('has no shell, page-global or backend reference in the component source', () => {
-    const component = sources(SRC).filter(({ file }) => !file.includes('adapters'));
+    // Not the adapter (it is the AI Gator host) and not generated data (the built-in logos).
+    const component = sources(SRC).filter(
+      ({ file }) => !file.includes('adapters') && !file.includes('.generated.'),
+    );
     expect(component.length).toBeGreaterThan(4);
     for (const { file, code } of component) {
       for (const banned of [

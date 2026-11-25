@@ -250,7 +250,14 @@ export const styles = css`
     font-weight: 700;
     overflow: hidden;
   }
-  .avatar img {
+  /* A logo stands on its own; only the monogram gets the tile behind it. */
+  .avatar.logo {
+    border-radius: 0;
+    background: none;
+    color: var(--text);
+  }
+  .avatar > img,
+  .avatar > svg {
     width: 100%;
     height: 100%;
     object-fit: contain;

@@ -2,6 +2,7 @@
 
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ShadowHost } from './ShadowHost.js';
+import { SourceIcon } from './SourceIcon.js';
 import {
   BackIcon,
   ChevronIcon,
@@ -293,7 +294,7 @@ function SidebarPanel({
             {pinned.map((item) => (
               <li className="row" key={itemKey(item)}>
                 <button type="button" className="row-main" onClick={() => setOpenItem(item)}>
-                  <SourceIcon source={sourceById.get(item.source)} fallback={item.source} />
+                  <SourceIcon source={sourceById.get(item.source)} id={item.source} />
                   <span className="row-text">
                     <span className="row-label">{item.label}</span>
                     <span className="row-sub">
@@ -327,7 +328,7 @@ function SidebarPanel({
                         className="row-main"
                         onClick={() => goTo({ source: source.id })}
                       >
-                        <SourceIcon source={source} fallback={source.id} />
+                        <SourceIcon source={source} id={source.id} />
                         <span className="row-text">
                           <span className="row-label">{source.label}</span>
                         </span>
@@ -338,7 +339,7 @@ function SidebarPanel({
                     ) : (
                       <>
                         <div className="row-main">
-                          <SourceIcon source={source} fallback={source.id} />
+                          <SourceIcon source={source} id={source.id} />
                           <span className="row-text">
                             <span className="row-label">{source.label}</span>
                             <span className="row-sub">Not connected</span>
@@ -594,16 +595,5 @@ function Problem({ text, onRetry }: { text: string; onRetry: () => void }) {
         Try again
       </button>
     </div>
-  );
-}
-
-function SourceIcon({ source, fallback }: { source: SidebarSource | undefined; fallback: string }) {
-  const [broken, setBroken] = useState<string | null>(null);
-  const icon = source?.icon;
-  const letter = (source?.label ?? fallback).trim().charAt(0).toUpperCase() || '?';
-  return (
-    <span className="avatar" aria-hidden="true">
-      {icon && broken !== icon ? <img src={icon} alt="" onError={() => setBroken(icon)} /> : letter}
-    </span>
   );
 }

@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode, Ref } from 'react';
+import type { CSSProperties, ReactElement, ReactNode, Ref } from 'react';
 
 /**
  * One thing the sidebar can list, open, pin and offer to the chat: a ticket, a page, a file,
@@ -35,8 +35,13 @@ export interface SidebarSource {
   label: string;
   /** False when the user still has to sign in. A source that is not connected cannot be opened. */
   connected: boolean;
-  /** URL of an icon image. Without it the sidebar shows the first letter of the label. */
-  icon?: string;
+  /**
+   * The app's logo: the URL of an image, or a React element (an inline `<svg>`, say). An element
+   * is rendered inside the component's shadow root, where page styles do not reach, so it must
+   * carry its own look. Left out, a well-known app id gets the built-in logo and any other the
+   * first letter of the label; `null` asks for the letter.
+   */
+  icon?: string | ReactElement | null;
   /** Set to false when the source can list items but not search them. Default true. */
   searchable?: boolean;
   /** Placeholder for the search box. Default `Search <label>`. */
