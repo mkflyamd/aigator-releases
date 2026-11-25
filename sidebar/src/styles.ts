@@ -14,6 +14,8 @@ const LIGHT = css`
   --accent: var(--aigator-sidebar-accent, #15803d);
   --on-accent: var(--aigator-sidebar-on-accent, #ffffff);
   --danger: var(--aigator-sidebar-danger, #b91c1c);
+  --switch-track: var(--aigator-sidebar-switch-track, #64748b);
+  --switch-knob: var(--aigator-sidebar-switch-knob, #ffffff);
   color-scheme: light;
 `;
 
@@ -26,6 +28,8 @@ const DARK = css`
   --accent: var(--aigator-sidebar-accent, #4ade80);
   --on-accent: var(--aigator-sidebar-on-accent, #052e16);
   --danger: var(--aigator-sidebar-danger, #f87171);
+  --switch-track: var(--aigator-sidebar-switch-track, #64748b);
+  --switch-knob: var(--aigator-sidebar-switch-knob, #0b1220);
   color-scheme: dark;
 `;
 
@@ -33,6 +37,9 @@ export const styles = css`
   :host {
     ${LIGHT}
     --radius: var(--aigator-sidebar-radius, 8px);
+    /* The switch has colours of its own: a host may make the background transparent or the
+       border a faint hairline, and the switch must stay visible either way. */
+    --switch-track-on: var(--aigator-sidebar-switch-track-on, var(--accent));
     display: block;
     box-sizing: border-box;
     min-width: 0;
@@ -301,7 +308,7 @@ export const styles = css`
     width: 2.2em;
     height: 1.25em;
     border-radius: 999px;
-    background: var(--border);
+    background: var(--switch-track);
     transition: background 0.15s;
   }
   .switch-track::after {
@@ -312,14 +319,14 @@ export const styles = css`
     width: 0.95em;
     height: 0.95em;
     border-radius: 50%;
-    background: var(--bg);
+    background: var(--switch-knob);
     transition: inset-inline-start 0.15s;
   }
   .switch[aria-checked='true'] {
     color: var(--text);
   }
   .switch[aria-checked='true'] .switch-track {
-    background: var(--accent);
+    background: var(--switch-track-on);
   }
   .switch[aria-checked='true'] .switch-track::after {
     inset-inline-start: 1.1em;

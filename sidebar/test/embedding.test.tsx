@@ -156,6 +156,29 @@ describe('styles', () => {
     expect(other.root.adoptedStyleSheets[0]).toBe(root.adoptedStyleSheets[0]);
   });
 
+  it('paints the switch from its own variables, not from the background or the border', async () => {
+    const { data, pins } = makeHost();
+    const { root, panel } = renderInShadow(<AIGatorSidebar data={data} pins={pins} />);
+    await panel.findByRole('button', { name: 'Jira' });
+    const rules = [...root.adoptedStyleSheets[0]!.cssRules].map((rule) => rule.cssText);
+    const switchRules = rules.filter((rule) => rule.includes('.switch-track'));
+
+    expect(switchRules.length).toBeGreaterThanOrEqual(3);
+    for (const rule of switchRules) {
+      expect(rule).not.toMatch(/var\(--(bg|border)\)/);
+    }
+    expect(switchRules.join('\n')).toMatch(/var\(--switch-track\)/);
+    expect(switchRules.join('\n')).toMatch(/var\(--switch-knob\)/);
+    expect(switchRules.join('\n')).toMatch(/var\(--switch-track-on\)/);
+    // Each has a fallback that does not depend on the general theme variables.
+    const all = rules.join('\n');
+    expect(all).toMatch(/--switch-track:\s*var\(--aigator-sidebar-switch-track,\s*#[0-9a-f]{6}\)/);
+    expect(all).toMatch(/--switch-knob:\s*var\(--aigator-sidebar-switch-knob,\s*#[0-9a-f]{6}\)/);
+    expect(all).toMatch(
+      /--switch-track-on:\s*var\(--aigator-sidebar-switch-track-on,\s*var\(--accent\)\)/,
+    );
+  });
+
   it('puts the theme on the host element, where the stylesheet reads it', async () => {
     const { data, pins } = makeHost();
     const auto = renderInShadow(<AIGatorSidebar data={data} pins={pins} />);
