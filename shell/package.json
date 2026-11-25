@@ -35,6 +35,8 @@
       "media-permissions.js",
       "menu.js",
       "navigation-policy.js",
+      "partner-rail-geometry.js",
+      "partner-rail.js",
       "preload.js",
       "sandbox-repair.js",
       "splash.html",

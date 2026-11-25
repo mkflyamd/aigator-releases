@@ -1,0 +1,181 @@
+const assert = require('assert');
+const test = require('node:test');
+
+const { createPartnerRail } = require('../shell/partner-rail');
+
+const BASE = 'http://127.0.0.1:8002';
+const HOST = { alive: true, minimized: false, rect: { left: 100, top: 50, right: 900, bottom: 650 } };
+const empty = { approvals: [], commands: [], host: null };
+
+function setup(polls) {
+  const calls = [];
+  const windows = [];
+  const dialogs = [];
+  class FakeWindow {
+    constructor(opts) {
+      this.opts = opts;
+      this.visible = false;
+      this.closed = false;
+      this.setBoundsCount = 0;
+      this.webContents = { setWindowOpenHandler() {}, on() {} };
+      windows.push(this);
+    }
+    on() {}
+    loadURL(url) {
+      this.url = url;
+    }
+    setBounds(b) {
+      this.bounds = b;
+      this.setBoundsCount += 1;
+    }
+    isVisible() {
+      return this.visible;
+    }
+    showInactive() {
+      this.visible = true;
+    }
+    hide() {
+      this.visible = false;
+    }
+    isDestroyed() {
+      return this.closed;
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+  const electron = {
+    BrowserWindow: FakeWindow,
+    dialog: {
+      showMessageBox: async (opts) => {
+        dialogs.push(opts);
+        return { response: 0 };
+      },
+    },
+    screen: {
+      screenToDipRect: (_win, rect) => rect,
+      getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }),
+    },
+  };
+  const backendRequest = async (method, path, opts = {}) => {
+    calls.push({ method, path, headers: opts.headers, body: opts.body });
+    if (path === '/api/csrf') return { csrf_token: 'aigator-fake-api-key' };
+    if (path === '/api/sdk/shell/poll') return polls.shift() || empty;
+    return { ok: true };
+  };
+  const rail = createPartnerRail({ electron, backendRequest, backendUrl: BASE });
+  return { rail, calls, windows, dialogs };
+}
+
+const open = (host) => ({ approvals: [], commands: [{ type: 'rail.open' }], host });
+const follow = (host) => ({ approvals: [], commands: [], host });
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+test('asks about a pairing request once and relays the answer', async () => {
+  const request = { id: 'p1', host_name: 'Synapse', origin: 'https://synapse.example' };
+  const { rail, calls, dialogs } = setup([
+    { ...empty, approvals: [request] },
+    { ...empty, approvals: [request] },
+  ]);
+  await rail.tick();
+  await rail.tick();
+  await flush();
+  assert.strictEqual(dialogs.length, 1);
+  assert(dialogs[0].message.includes('https://synapse.example'));
+  const approve = calls.find((c) => c.path === '/api/sdk/shell/approve');
+  assert.deepStrictEqual(approve.body, { id: 'p1', allow: true });
+  assert.strictEqual(approve.headers['X-CSRF-Token'], 'aigator-fake-api-key');
+});
+
+test('rail.open creates a locked-down rail window docked beside the host', async () => {
+  const { rail, windows } = setup([open(HOST)]);
+  await rail.tick();
+  assert.strictEqual(windows.length, 1);
+  const win = windows[0];
+  assert.strictEqual(win.url, BASE + '/static/partner_rail.html');
+  assert.strictEqual(win.opts.webPreferences.nodeIntegration, false);
+  assert.strictEqual(win.opts.webPreferences.contextIsolation, true);
+  assert.strictEqual(win.opts.webPreferences.sandbox, true);
+  assert.deepStrictEqual(win.bounds, { x: 900, y: 50, width: 340, height: 600 });
+  assert.strictEqual(win.visible, true);
+});
+
+test('the rail follows the host and only repositions when it moved', async () => {
+  const moved = { ...HOST, rect: { left: 200, top: 80, right: 1000, bottom: 700 } };
+  const { rail, windows } = setup([open(HOST), follow(HOST), follow(moved)]);
+  await rail.tick();
+  await rail.tick();
+  assert.strictEqual(windows[0].setBoundsCount, 1);
+  await rail.tick();
+  assert.strictEqual(windows[0].setBoundsCount, 2);
+  assert.deepStrictEqual(windows[0].bounds, { x: 1000, y: 80, width: 340, height: 620 });
+});
+
+test('the rail hides while the host is minimized and returns with it', async () => {
+  const minimized = { alive: true, minimized: true, rect: null };
+  const { rail, windows } = setup([open(HOST), follow(minimized), follow(HOST)]);
+  await rail.tick();
+  await rail.tick();
+  assert.strictEqual(windows[0].visible, false);
+  await rail.tick();
+  assert.strictEqual(windows[0].visible, true);
+});
+
+test('the rail closes when the host goes away', async () => {
+  const gone = { alive: false, minimized: false, rect: null };
+  const { rail, windows } = setup([open(HOST), follow(gone)]);
+  await rail.tick();
+  await rail.tick();
+  assert.strictEqual(windows[0].closed, true);
+});
+
+test('rail.close closes the rail', async () => {
+  const { rail, windows } = setup([
+    open(HOST),
+    { approvals: [], commands: [{ type: 'rail.close' }], host: null },
+  ]);
+  await rail.tick();
+  await rail.tick();
+  assert.strictEqual(windows[0].closed, true);
+});
+
+test('a window is not created before rail.open', async () => {
+  const { rail, windows } = setup([follow(HOST)]);
+  await rail.tick();
+  assert.strictEqual(windows.length, 0);
+});
+
+test('repeated rail.open reuses the one window and rail.close with none open is a no-op', async () => {
+  const { rail, windows } = setup([
+    { approvals: [], commands: [{ type: 'rail.close' }], host: null },
+    { approvals: [], commands: [{ type: 'rail.open' }, { type: 'rail.open' }], host: HOST },
+    open(HOST),
+  ]);
+  await rail.tick();
+  assert.strictEqual(windows.length, 0);
+  await rail.tick();
+  await rail.tick();
+  assert.strictEqual(windows.length, 1);
+  assert.strictEqual(windows[0].setBoundsCount, 1);
+});
+
+test('commands run in order: open then close leaves no rail', async () => {
+  const { rail, windows } = setup([
+    { approvals: [], commands: [{ type: 'rail.open' }, { type: 'rail.close' }], host: HOST },
+    follow(HOST),
+  ]);
+  await rail.tick();
+  await rail.tick();
+  assert.strictEqual(windows.length, 0);
+});
+
+test('the pairing dialog defaults to Deny and closing it means Deny', async () => {
+  const request = { id: 'p2', host_name: 'Synapse', origin: 'https://synapse.example' };
+  const { rail, calls, dialogs } = setup([{ ...empty, approvals: [request] }]);
+  await rail.tick();
+  await flush();
+  assert.strictEqual(dialogs[0].defaultId, 1);
+  assert.strictEqual(dialogs[0].cancelId, 1);
+  assert.deepStrictEqual(dialogs[0].buttons, ['Allow', 'Deny']);
+  assert(calls.some((c) => c.path === '/api/sdk/shell/approve'));
+});

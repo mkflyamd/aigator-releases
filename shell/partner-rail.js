@@ -1,0 +1,133 @@
+const { RAIL_WIDTH, railBounds, rectToBounds, sameBounds } = require('./partner-rail-geometry');
+
+const IDLE_MS = 500;
+const ACTIVE_MS = 100;
+
+function createPartnerRail({ electron, backendRequest, backendUrl, log = () => {} }) {
+  const { BrowserWindow, dialog, screen } = electron;
+  let timer = null;
+  let running = false;
+  let csrf = null;
+  let rail = null;
+  let wanted = false;
+  let lastBounds = null;
+  let lastError = '';
+  const asked = new Set();
+
+  async function post(pathname, body) {
+    if (!csrf) csrf = (await backendRequest('GET', '/api/csrf')).csrf_token;
+    const res = await backendRequest('POST', pathname, {
+      headers: { 'X-CSRF-Token': csrf },
+      body: body === undefined ? {} : body,
+    });
+    if (res && typeof res.detail === 'string' && /CSRF/.test(res.detail)) {
+      csrf = null;
+      throw new Error(res.detail);
+    }
+    return res;
+  }
+
+  function closeRail() {
+    wanted = false;
+    lastBounds = null;
+    const win = rail;
+    rail = null;
+    if (win && !win.isDestroyed()) win.close();
+  }
+
+  function ensureRail() {
+    if (rail && !rail.isDestroyed()) return rail;
+    const origin = new URL(backendUrl).origin;
+    rail = new BrowserWindow({
+      width: RAIL_WIDTH,
+      height: 600,
+      show: false,
+      frame: false,
+      skipTaskbar: true,
+      resizable: false,
+      alwaysOnTop: true,
+      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+    });
+    rail.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    rail.webContents.on('will-navigate', (event, url) => {
+      if (new URL(url).origin !== origin) event.preventDefault();
+    });
+    rail.loadURL(`${backendUrl}/static/partner_rail.html`);
+    return rail;
+  }
+
+  function applyHost(host) {
+    if (!wanted || !host) return;
+    if (!host.alive) {
+      closeRail();
+      return;
+    }
+    const win = ensureRail();
+    if (host.minimized || !host.rect) {
+      if (win.isVisible()) win.hide();
+      return;
+    }
+    const dip = screen.screenToDipRect(null, rectToBounds(host.rect));
+    const bounds = railBounds(dip, screen.getDisplayMatching(dip).workArea);
+    if (!sameBounds(bounds, lastBounds)) {
+      win.setBounds(bounds);
+      lastBounds = bounds;
+    }
+    if (!win.isVisible()) win.showInactive();
+  }
+
+  async function askApproval(request) {
+    const { response } = await dialog.showMessageBox({
+      type: 'question',
+      buttons: ['Allow', 'Deny'],
+      defaultId: 1,
+      cancelId: 1,
+      title: 'Connect an app',
+      message: `Allow ${request.origin} to connect?`,
+      detail: `It calls itself "${request.host_name}". It will be able to open the rail and read and add pinned items.`,
+    });
+    await post('/api/sdk/shell/approve', { id: request.id, allow: response === 0 });
+  }
+
+  async function tick() {
+    const polled = await post('/api/sdk/shell/poll');
+    for (const request of polled.approvals || []) {
+      if (asked.has(request.id)) continue;
+      asked.add(request.id);
+      askApproval(request).catch((err) => log('partner rail approval failed: ' + err.message));
+    }
+    for (const command of polled.commands || []) {
+      if (command.type === 'rail.open') wanted = true;
+      if (command.type === 'rail.close') closeRail();
+    }
+    applyHost(polled.host);
+  }
+
+  async function loop() {
+    if (!running) return;
+    try {
+      await tick();
+      lastError = '';
+    } catch (err) {
+      if (err.message !== lastError) log('partner rail poll failed: ' + err.message);
+      lastError = err.message;
+    }
+    if (running) timer = setTimeout(loop, wanted ? ACTIVE_MS : IDLE_MS);
+  }
+
+  return {
+    start() {
+      if (running) return;
+      running = true;
+      loop();
+    },
+    stop() {
+      running = false;
+      clearTimeout(timer);
+      closeRail();
+    },
+    tick,
+  };
+}
+
+module.exports = { createPartnerRail };

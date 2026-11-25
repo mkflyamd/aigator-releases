@@ -8,11 +8,13 @@
   ipcMain,
   globalShortcut,
   screen,
+  dialog,
 } = require('electron');
 const { applyMediaPermissions } = require('./media-permissions');
 const { applyNavigationPolicy, setToolbarAttacher } = require('./navigation-policy');
 const { resolveAtlassianUrls } = require('./atlassian-urls');
 const { createHudRecorder } = require('./hud_recorder');
+const { createPartnerRail } = require('./partner-rail');
 const path = require('path');
 const { spawn } = require('child_process');
 const http = require('http');
@@ -5883,6 +5885,7 @@ ipcMain.handle('widget:open-hud', (_e, html, opts) => {
   return { ok: true };
 });
 
+let partnerRail = null;
 app.whenReady().then(() => {
   // Show a splash window IMMEDIATELY — before the backend starts — so the
   // user sees the gator chomping instead of a blank screen during the
@@ -5922,6 +5925,16 @@ app.whenReady().then(() => {
     }
     _fetchAppConfig(); // get Atlassian URLs from config before creating views
     createWindow();
+    // Without a shell key the backend leaves the shell routes open to any local process.
+    if (process.env.AIGATOR_PARTNER_SDK === '1' && SHELL_KEY) {
+      partnerRail = createPartnerRail({
+        electron: { BrowserWindow, dialog, screen },
+        backendRequest: _backendRequest,
+        backendUrl: GATOR_URL,
+        log: (message) => console.warn(message),
+      });
+      partnerRail.start();
+    }
   });
 });
 app.on('activate', () => {
@@ -6023,6 +6036,9 @@ app.on('will-quit', () => {
   } catch (_) {}
 });
 function quit() {
+  try {
+    if (partnerRail) partnerRail.stop();
+  } catch {}
   // If we spawned our own backend (packaged app), kill it.
   try {
     if (pyProc) pyProc.kill();
