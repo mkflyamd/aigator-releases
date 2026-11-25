@@ -5,12 +5,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from partner_sdk import windows
 from partner_sdk.auth import require_browser_origin, require_scope
 from partner_sdk.store import Grant, store
 from pydantic import BaseModel, Field
+from security import require_shell_key, verify_csrf
 
 router = APIRouter(prefix="/api/sdk")
 
@@ -84,3 +87,47 @@ async def events(grant: Grant = Depends(require_scope("context:read"))):
     return StreamingResponse(
         stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"}
     )
+
+
+class ApprovalAnswer(BaseModel):
+    id: str
+    allow: bool
+
+
+@router.post("/rail/open")
+async def rail_open(grant: Grant = Depends(require_scope("rail"))):
+    hwnd = windows.capture_foreground({os.getpid(), os.getppid()})
+    if hwnd is None:
+        raise HTTPException(status_code=409, detail="No host window in the foreground")
+    store.set_host_window(hwnd)
+    store.enqueue_shell_command({"type": "rail.open"})
+    return {"ok": True}
+
+
+@router.post("/rail/close")
+async def rail_close(grant: Grant = Depends(require_scope("rail"))):
+    store.set_host_window(None)
+    store.enqueue_shell_command({"type": "rail.close"})
+    return {"ok": True}
+
+
+@router.post("/shell/poll", dependencies=[Depends(require_shell_key), Depends(verify_csrf)])
+async def shell_poll():
+    hwnd = store.host_window()
+    host = None
+    if hwnd is not None:
+        host = windows.host_state(hwnd)
+        if not host["alive"]:
+            store.set_host_window(None)
+    return {
+        "approvals": store.pending_approvals(),
+        "commands": store.drain_shell_commands(),
+        "host": host,
+    }
+
+
+@router.post("/shell/approve", dependencies=[Depends(require_shell_key), Depends(verify_csrf)])
+async def shell_approve(body: ApprovalAnswer):
+    if not store.resolve(body.id, body.allow):
+        raise HTTPException(status_code=404, detail="No such pending request")
+    return {"ok": True}
