@@ -22,7 +22,14 @@
     return res.json();
   }
 
+  let lastRendered = null;
+  let refreshing = false;
+  let rerun = false;
+
   function render(items) {
+    const key = JSON.stringify(items);
+    if (key === lastRendered) return;
+    lastRendered = key;
     const list = $('items');
     list.replaceChildren();
     for (const item of items) {
@@ -45,11 +52,22 @@
   }
 
   async function refresh() {
+    if (refreshing) {
+      rerun = true;
+      return;
+    }
+    refreshing = true;
     try {
       render((await api('GET', '/context')).items);
       $('status').textContent = '';
     } catch (e) {
       $('status').textContent = 'Gator is not reachable';
+    } finally {
+      refreshing = false;
+      if (rerun) {
+        rerun = false;
+        refresh();
+      }
     }
   }
 
