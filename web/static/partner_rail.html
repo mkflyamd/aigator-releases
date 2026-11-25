@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Context</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0a0f1a; color: #e6edf7; font: 13px system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; border-bottom: 1px solid #1e2a3d; }
+  h1 { font-size: 13px; margin: 0; font-weight: 600; }
+  button { background: #16233a; color: #e6edf7; border: 1px solid #27385a; border-radius: 6px; padding: 4px 8px; cursor: pointer; }
+  form { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-bottom: 1px solid #1e2a3d; }
+  input { background: #0f1726; color: #e6edf7; border: 1px solid #27385a; border-radius: 6px; padding: 6px; }
+  #status { padding: 6px 12px; color: #f2b8b5; min-height: 16px; }
+  ul { list-style: none; margin: 0; padding: 0 12px; flex: 1; overflow: auto; }
+  li { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid #16233a; }
+  .label { word-break: break-word; }
+  .meta { color: #7d8ba3; font-size: 11px; word-break: break-all; }
+  footer { padding: 6px 12px; color: #4d5b73; font-size: 10px; text-align: center; }
+</style>
+</head>
+<body>
+<header><h1>Context</h1><button id="close" type="button" title="Close">&times;</button></header>
+<form id="pin-form">
+  <input id="label" placeholder="Label" maxlength="200" required>
+  <input id="url" placeholder="URL (optional)" maxlength="2000">
+  <button type="submit">Pin</button>
+</form>
+<div id="status" role="status"></div>
+<ul id="items"></ul>
+<footer>AI Gator</footer>
+<script src="/static/partner_rail.js"></script>
+</body>
+</html>
