@@ -1,4 +1,4 @@
-import type { CSSProperties, Ref } from 'react';
+import type { CSSProperties, ReactNode, Ref } from 'react';
 
 /**
  * One thing the sidebar can list, open, pin and offer to the chat: a ticket, a page, a file,
@@ -108,6 +108,14 @@ export interface AIGatorSidebarProps {
   theme?: SidebarTheme;
   /** Heading of the panel. Default `Context`. */
   title?: string;
+  /**
+   * Host controls for the sidebar's header, placed between the heading and Refresh. They stay in
+   * the page's own DOM (shown through a slot), so the page's styles apply to them, not the
+   * sidebar's.
+   */
+  headerActions?: ReactNode;
+  /** Adds a Close button at the end of the header and is called when the user presses it. */
+  onClose?(): void;
   /**
    * Called instead of opening a new browser tab when the user follows an item's link, for hosts
    * that open links their own way.

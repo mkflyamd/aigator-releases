@@ -8,6 +8,11 @@ interface ShadowHostProps {
   className?: string;
   style?: CSSProperties;
   theme: string;
+  /**
+   * Host content shown through a `<slot>` in `children`. It stays in the page's own DOM, as a
+   * child of the outer element, so the page's styles apply to it.
+   */
+  slotted?: ReactNode;
   children: ReactNode;
 }
 
@@ -43,7 +48,15 @@ function adoptStyles(root: ShadowRoot, css: string): boolean {
  * Renders `children` inside an open shadow root on a plain `<div>`. On the server and during
  * hydration only the empty `<div>` is rendered; the content appears once the root is attached.
  */
-export function ShadowHost({ css, nonce, className, style, theme, children }: ShadowHostProps) {
+export function ShadowHost({
+  css,
+  nonce,
+  className,
+  style,
+  theme,
+  slotted,
+  children,
+}: ShadowHostProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [mount, setMount] = useState<{ root: ShadowRoot; adopted: boolean } | null>(null);
 
@@ -57,6 +70,8 @@ export function ShadowHost({ css, nonce, className, style, theme, children }: Sh
 
   return (
     <div ref={hostRef} className={className} style={style} data-theme={theme}>
+      {/* Only once the shadow root exists: before that, slotted content would show unplaced. */}
+      {mount && slotted}
       {mount &&
         createPortal(
           <>

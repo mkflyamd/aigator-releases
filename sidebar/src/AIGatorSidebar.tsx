@@ -113,6 +113,8 @@ export function AIGatorSidebar({
   ref,
   theme = 'auto',
   title = 'Context',
+  headerActions,
+  onClose,
   onOpenUrl,
   onConnect,
   className,
@@ -632,8 +634,24 @@ export function AIGatorSidebar({
     );
   }
 
+  const hasHeaderActions = headerActions != null && typeof headerActions !== 'boolean';
+
   return (
-    <ShadowHost css={styles} nonce={styleNonce} className={className} style={style} theme={theme}>
+    <ShadowHost
+      css={styles}
+      nonce={styleNonce}
+      className={className}
+      style={style}
+      theme={theme}
+      slotted={
+        hasHeaderActions && (
+          // `display: contents` lets the host's controls line up in the header as its own items.
+          <div slot="header-actions" style={{ display: 'contents' }}>
+            {headerActions}
+          </div>
+        )
+      }
+    >
       <div className="panel">
         <div className="header">
           {view.name !== 'home' && (
@@ -650,6 +668,7 @@ export function AIGatorSidebar({
           <h2 className="title" tabIndex={-1} ref={titleRef}>
             {heading}
           </h2>
+          {hasHeaderActions && <slot name="header-actions" />}
           <button
             type="button"
             className="icon-btn"
@@ -659,6 +678,17 @@ export function AIGatorSidebar({
           >
             <RefreshIcon />
           </button>
+          {onClose && (
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Close"
+              title="Close"
+              onClick={() => onClose()}
+            >
+              <CloseIcon />
+            </button>
+          )}
         </div>
         {notice && (
           <div className="notice" role="alert">

@@ -77,6 +77,58 @@ describe('outside the AI Gator shell', () => {
   });
 });
 
+describe('header', () => {
+  it('shows the host’s own controls through a slot, in the page’s DOM', async () => {
+    const user = userEvent.setup();
+    const { data, pins } = makeHost();
+    const onHostAction = vi.fn();
+    const { host, root, panel } = renderInShadow(
+      <AIGatorSidebar
+        data={data}
+        pins={pins}
+        headerActions={
+          <button type="button" className="host-button" onClick={onHostAction}>
+            Pop out
+          </button>
+        }
+      />,
+    );
+    await panel.findByRole('button', { name: 'Jira' });
+
+    // The control is a child of the outer element, where page styles reach it …
+    const control = document.querySelector<HTMLElement>('.host-button');
+    expect(control).not.toBeNull();
+    expect(root.querySelector('.host-button')).toBeNull();
+    // … and the header shows it between the heading and Refresh.
+    const slot = root.querySelector('slot');
+    expect(slot?.assignedElements()).toEqual([control!.parentElement]);
+    expect(control!.parentElement!.parentElement).toBe(host);
+    const header = [...root.querySelector('.header')!.children].map(
+      (el) => el.getAttribute('aria-label') ?? el.tagName,
+    );
+    expect(header).toEqual(['H2', 'SLOT', 'Refresh']);
+
+    await user.click(control!);
+    expect(onHostAction).toHaveBeenCalledTimes(1);
+  });
+
+  it('has a Close button only when the host handles onClose', async () => {
+    const user = userEvent.setup();
+    const { data, pins } = makeHost();
+    const onClose = vi.fn();
+    const closable = renderInShadow(<AIGatorSidebar data={data} pins={pins} onClose={onClose} />);
+    await closable.panel.findByRole('button', { name: 'Jira' });
+    await user.click(closable.panel.getByRole('button', { name: 'Close' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    const plain = renderInShadow(<AIGatorSidebar data={data} pins={pins} />);
+    await plain.panel.findByRole('button', { name: 'Jira' });
+    expect(plain.panel.queryByRole('button', { name: 'Close' })).toBeNull();
+    expect(plain.root.querySelector('slot')).toBeNull();
+    expect(plain.host.children).toHaveLength(0);
+  });
+});
+
 describe('styles', () => {
   it('lives in a shadow root and adds nothing to the page', async () => {
     const { data, pins } = makeHost();
