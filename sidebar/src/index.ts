@@ -12,4 +12,5 @@ export type {
   SidebarPins,
   SidebarSource,
   SidebarTheme,
+  SidebarView,
 } from './types.js';

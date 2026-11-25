@@ -7,6 +7,7 @@ import {
   type SidebarData,
   type SidebarHandle,
   type SidebarItem,
+  type SidebarView,
 } from '../src/index.js';
 import { ISSUES, makeHost, renderInShadow } from './helpers.js';
 
@@ -132,6 +133,87 @@ describe('sources', () => {
     rerender(<AIGatorSidebar data={{ ...data }} pins={{ ...pins }} />);
     expect(data.listSources).toHaveBeenCalledTimes(1);
     expect(pins.getPins).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a view chosen by the host', () => {
+  it('opens straight to an app, with no way back to a home the host does not show', async () => {
+    const user = userEvent.setup();
+    const { data, pins } = makeHost();
+    const { panel } = renderInShadow(
+      <AIGatorSidebar data={data} pins={pins} view={{ source: 'jira' }} />,
+    );
+
+    expect(await panel.findByRole('button', { name: /^PROJ-123/ })).toBeTruthy();
+    expect(panel.getByRole('heading', { level: 2 }).textContent).toBe('Jira');
+    expect(panel.queryByRole('button', { name: 'Back' })).toBeNull();
+
+    // Opening an item and coming back from it stays inside the sidebar.
+    await user.click(panel.getByRole('button', { name: /^PROJ-123/ }));
+    await panel.findByText('Users land on a blank page after signing in.');
+    await user.click(panel.getByRole('button', { name: 'Back' }));
+    expect(await panel.findByRole('searchbox', { name: 'Search Jira' })).toBeTruthy();
+    expect(panel.queryByRole('button', { name: 'Back' })).toBeNull();
+  });
+
+  it('follows the host from one app to another and starts each one clean', async () => {
+    const user = userEvent.setup();
+    const { data, pins } = makeHost();
+    const ui = (source: string) => <AIGatorSidebar data={data} pins={pins} view={{ source }} />;
+    const { panel, rerender } = renderInShadow(ui('jira'));
+    typeInto(await panel.findByRole('searchbox'), 'login');
+    await user.click(await panel.findByRole('button', { name: /^PROJ-123/ }));
+    await panel.findByText('Users land on a blank page after signing in.');
+
+    rerender(ui('docs'));
+    expect(await panel.findByRole('button', { name: 'Release checklist' })).toBeTruthy();
+    expect((panel.getByRole('searchbox', { name: 'Search Docs' }) as HTMLInputElement).value).toBe(
+      '',
+    );
+    expect(data.search).toHaveBeenLastCalledWith('docs', '', expect.anything());
+  });
+
+  it('reports the app the person chose and Back, and moves only when the host says so', async () => {
+    const user = userEvent.setup();
+    const { data, pins } = makeHost();
+    const onViewChange = vi.fn();
+    const ui = (view: SidebarView) => (
+      <AIGatorSidebar data={data} pins={pins} view={view} onViewChange={onViewChange} />
+    );
+    const { panel, rerender } = renderInShadow(ui('home'));
+
+    await user.click(await panel.findByRole('button', { name: 'Jira' }));
+    expect(onViewChange).toHaveBeenLastCalledWith({ source: 'jira' });
+    // The host has not passed the new view yet: still home.
+    expect(panel.getByRole('button', { name: 'Jira' })).toBeTruthy();
+
+    rerender(ui({ source: 'jira' }));
+    await panel.findByRole('button', { name: /^PROJ-123/ });
+    await user.click(panel.getByRole('button', { name: 'Back' }));
+    expect(onViewChange).toHaveBeenLastCalledWith('home');
+  });
+
+  it('shows the pinned list on its own for the pins view', async () => {
+    const { data, pins } = makeHost([PINNED]);
+    const { panel } = renderInShadow(<AIGatorSidebar data={data} pins={pins} view="pins" />);
+
+    expect((await panel.findByRole('list', { name: 'Pinned' })).textContent).toContain('PROJ-123');
+    expect(panel.getByRole('heading', { level: 2 }).textContent).toBe('Pinned');
+    expect(panel.queryByRole('list', { name: 'Apps' })).toBeNull();
+    expect(panel.queryByRole('heading', { name: 'Apps' })).toBeNull();
+  });
+
+  it('tells the host about the chosen app without a view prop too', async () => {
+    const user = userEvent.setup();
+    const { data, pins } = makeHost();
+    const onViewChange = vi.fn();
+    const { panel } = renderInShadow(
+      <AIGatorSidebar data={data} pins={pins} onViewChange={onViewChange} />,
+    );
+
+    await user.click(await panel.findByRole('button', { name: 'Docs' }));
+    expect(await panel.findByRole('button', { name: 'Release checklist' })).toBeTruthy();
+    expect(onViewChange).toHaveBeenLastCalledWith({ source: 'docs' });
   });
 });
 

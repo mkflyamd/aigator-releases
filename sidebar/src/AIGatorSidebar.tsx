@@ -16,16 +16,12 @@ import { WithHostState, type HostState } from './state.js';
 import { styles } from './styles.js';
 import type {
   AIGatorSidebarProps,
+  SidebarView,
   SidebarItem,
   SidebarItemDetail,
   SidebarSource,
 } from './types.js';
 import { asList, errorText, toItem, useLatest, webUrl, type Status } from './util.js';
-
-type View =
-  | { name: 'home' }
-  | { name: 'source'; sourceId: string }
-  | { name: 'item'; item: SidebarItem };
 
 interface ResultsState {
   sourceId: string;
@@ -40,7 +36,6 @@ interface DetailState {
   message?: string;
 }
 
-const HOME: View = { name: 'home' };
 /** Wait this long after the last keystroke before asking the host to search. */
 const SEARCH_DELAY_MS = 250;
 
@@ -80,6 +75,8 @@ function SidebarPanel({
   ref,
   theme = 'auto',
   title = 'Context',
+  view,
+  onViewChange,
   headerActions,
   onClose,
   onOpenUrl,
@@ -104,7 +101,13 @@ function SidebarPanel({
     refresh,
   } = state;
 
-  const [stack, setStack] = useState<View[]>([HOME]);
+  // The root is what the host asked for, or what the person chose when the host leaves it to
+  // them. One item can be open on top of it.
+  const [ownRoot, setOwnRoot] = useState<SidebarView>('home');
+  const root = view ?? ownRoot;
+  const rootSource = typeof root === 'object' ? root.source : null;
+  const rootKey = rootSource === null ? String(root) : `source:${rootSource}`;
+  const [openItem, setOpenItem] = useState<SidebarItem | null>(null);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<ResultsState | null>(null);
   const [resultsTick, setResultsTick] = useState(0);
@@ -112,7 +115,13 @@ function SidebarPanel({
   const [detailTick, setDetailTick] = useState(0);
   const [ownInUse, setOwnInUse] = useState<readonly string[]>([]);
 
-  const view = stack[stack.length - 1] ?? HOME;
+  // A new root starts clean: no open item and no search text left over from the last one.
+  const [shownRoot, setShownRoot] = useState(rootKey);
+  if (shownRoot !== rootKey) {
+    setShownRoot(rootKey);
+    setOpenItem(null);
+    setQuery('');
+  }
   const inUseSet = useMemo(() => new Set(inUse ?? ownInUse), [inUse, ownInUse]);
 
   useImperativeHandle(ref, () => ({ setInUse: (keys) => setOwnInUse([...keys]), refresh }), [
@@ -121,8 +130,7 @@ function SidebarPanel({
 
   /* ── Browse and search one source ─────────────────────────── */
 
-  let browsingId: string | null = null;
-  for (const entry of stack) if (entry.name === 'source') browsingId = entry.sourceId;
+  const browsingId = rootSource;
   const trimmedQuery = query.trim();
 
   useEffect(() => {
@@ -157,7 +165,6 @@ function SidebarPanel({
 
   /* ── One open item ────────────────────────────────────────── */
 
-  const openItem = view.name === 'item' ? view.item : null;
   const openKey = openItem ? itemKey(openItem) : null;
   const openItemRef = useLatest(openItem);
 
@@ -185,19 +192,25 @@ function SidebarPanel({
   /* ── Navigation ───────────────────────────────────────────── */
 
   const titleRef = useRef<HTMLHeadingElement>(null);
-  const lastView = useRef(view);
+  const place = `${rootKey}|${openKey ?? ''}`;
+  const lastPlace = useRef(place);
   useEffect(() => {
-    if (lastView.current === view) return;
-    lastView.current = view;
+    if (lastPlace.current === place) return;
+    lastPlace.current = place;
     // The control the user just activated is gone; put focus on the new view's heading.
     titleRef.current?.focus();
-  }, [view]);
+  }, [place]);
 
-  const push = (next: View) => setStack((prev) => [...prev, next]);
-  const back = () => setStack((prev) => (prev.length > 1 ? prev.slice(0, -1) : prev));
-  const openSource = (source: SidebarSource) => {
-    setQuery('');
-    push({ name: 'source', sourceId: source.id });
+  // Moving to another root is the person's request. Without `view` the sidebar follows it; with
+  // `view` the host decides, and nothing moves until it passes the new one.
+  const goTo = (next: SidebarView) => {
+    if (view === undefined) setOwnRoot(next);
+    onViewChange?.(next);
+  };
+  const canLeaveRoot = root !== 'home' && (view === undefined || onViewChange !== undefined);
+  const back = () => {
+    if (openItem) setOpenItem(null);
+    else goTo('home');
   };
 
   const connect = (source: SidebarSource) => {
@@ -254,29 +267,32 @@ function SidebarPanel({
   };
   let content: ReactNode;
 
-  if (view.name === 'home') {
+  if (!openItem && rootSource === null) {
+    // 'pins' is the pinned list on its own, for hosts that list the apps elsewhere (a dock).
+    const pinsOnly = root === 'pins';
+    if (pinsOnly) heading = 'Pinned';
     content = (
       <>
-        <h3 className="section-head">
-          Pinned {pinned.length > 0 && <span className="count">{pinned.length}</span>}
-        </h3>
+        {!pinsOnly && (
+          <h3 className="section-head">
+            Pinned {pinned.length > 0 && <span className="count">{pinned.length}</span>}
+          </h3>
+        )}
         {pinsStatus.status === 'loading' ? (
           <Loading rows={1} />
         ) : pinsStatus.status === 'error' ? (
           <Problem text={`Could not load pins. ${pinsStatus.message}`} onRetry={loadPins} />
         ) : pinned.length === 0 ? (
           <p className="empty">
-            Nothing pinned yet. Open an app below and pin what the chat needs.
+            {pinsOnly
+              ? 'Nothing pinned yet. Open an app and pin what the chat needs.'
+              : 'Nothing pinned yet. Open an app below and pin what the chat needs.'}
           </p>
         ) : (
           <ul aria-label="Pinned">
             {pinned.map((item) => (
               <li className="row" key={itemKey(item)}>
-                <button
-                  type="button"
-                  className="row-main"
-                  onClick={() => push({ name: 'item', item })}
-                >
+                <button type="button" className="row-main" onClick={() => setOpenItem(item)}>
                   <SourceIcon source={sourceById.get(item.source)} fallback={item.source} />
                   <span className="row-text">
                     <span className="row-label">{item.label}</span>
@@ -292,59 +308,67 @@ function SidebarPanel({
           </ul>
         )}
 
-        <h3 className="section-head">Apps</h3>
-        {sources.status === 'error' ? (
-          <Problem text={`Could not load apps. ${sources.message}`} onRetry={loadSources} />
-        ) : sources.status === 'loading' && sources.list.length === 0 ? (
-          <Loading rows={3} />
-        ) : sources.list.length === 0 ? (
-          <p className="empty">No apps are available.</p>
-        ) : (
-          <ul aria-label="Apps">
-            {sources.list.map((source) => (
-              <li className="row" key={source.id}>
-                {source.connected ? (
-                  <button type="button" className="row-main" onClick={() => openSource(source)}>
-                    <SourceIcon source={source} fallback={source.id} />
-                    <span className="row-text">
-                      <span className="row-label">{source.label}</span>
-                    </span>
-                    <span className="chevron">
-                      <ChevronIcon />
-                    </span>
-                  </button>
-                ) : (
-                  <>
-                    <div className="row-main">
-                      <SourceIcon source={source} fallback={source.id} />
-                      <span className="row-text">
-                        <span className="row-label">{source.label}</span>
-                        <span className="row-sub">Not connected</span>
-                      </span>
-                    </div>
-                    {onConnect && (
+        {!pinsOnly && (
+          <>
+            <h3 className="section-head">Apps</h3>
+            {sources.status === 'error' ? (
+              <Problem text={`Could not load apps. ${sources.message}`} onRetry={loadSources} />
+            ) : sources.status === 'loading' && sources.list.length === 0 ? (
+              <Loading rows={3} />
+            ) : sources.list.length === 0 ? (
+              <p className="empty">No apps are available.</p>
+            ) : (
+              <ul aria-label="Apps">
+                {sources.list.map((source) => (
+                  <li className="row" key={source.id}>
+                    {source.connected ? (
                       <button
                         type="button"
-                        className="btn"
-                        aria-label={`Connect ${source.label}`}
-                        disabled={connecting.has(source.id)}
-                        onClick={() => connect(source)}
+                        className="row-main"
+                        onClick={() => goTo({ source: source.id })}
                       >
-                        {connecting.has(source.id) ? 'Connecting…' : 'Connect'}
+                        <SourceIcon source={source} fallback={source.id} />
+                        <span className="row-text">
+                          <span className="row-label">{source.label}</span>
+                        </span>
+                        <span className="chevron">
+                          <ChevronIcon />
+                        </span>
                       </button>
+                    ) : (
+                      <>
+                        <div className="row-main">
+                          <SourceIcon source={source} fallback={source.id} />
+                          <span className="row-text">
+                            <span className="row-label">{source.label}</span>
+                            <span className="row-sub">Not connected</span>
+                          </span>
+                        </div>
+                        {onConnect && (
+                          <button
+                            type="button"
+                            className="btn"
+                            aria-label={`Connect ${source.label}`}
+                            disabled={connecting.has(source.id)}
+                            onClick={() => connect(source)}
+                          >
+                            {connecting.has(source.id) ? 'Connecting…' : 'Connect'}
+                          </button>
+                        )}
+                      </>
                     )}
-                  </>
-                )}
-              </li>
-            ))}
-          </ul>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
         )}
       </>
     );
-  } else if (view.name === 'source') {
-    const source = sourceById.get(view.sourceId);
-    const label = source?.label ?? view.sourceId;
-    const shown = results?.sourceId === view.sourceId ? results : null;
+  } else if (!openItem && rootSource !== null) {
+    const source = sourceById.get(rootSource);
+    const label = source?.label ?? rootSource;
+    const shown = results?.sourceId === rootSource ? results : null;
     const loading = !shown || shown.status === 'loading';
     heading = label;
     onRefresh = () => setResultsTick((tick) => tick + 1);
@@ -385,11 +409,7 @@ function SidebarPanel({
                 <ul aria-label={run.group || `${label} items`}>
                   {run.items.map((item) => (
                     <li className="row" key={itemKey(item)}>
-                      <button
-                        type="button"
-                        className="row-main"
-                        onClick={() => push({ name: 'item', item })}
-                      >
+                      <button type="button" className="row-main" onClick={() => setOpenItem(item)}>
                         <span className="row-text">
                           <span className="row-label">{item.label}</span>
                           {item.subtitle && <span className="row-sub">{item.subtitle}</span>}
@@ -405,8 +425,8 @@ function SidebarPanel({
         )}
       </>
     );
-  } else {
-    const base = view.item;
+  } else if (openItem) {
+    const base = openItem;
     const key = itemKey(base);
     const loaded = detail?.key === key ? detail : null;
     // Whatever the host returns, the open item keeps the identity it was opened (and pinned) under.
@@ -491,7 +511,7 @@ function SidebarPanel({
     >
       <div className="panel">
         <div className="header">
-          {view.name !== 'home' && (
+          {(openItem || canLeaveRoot) && (
             <button
               type="button"
               className="icon-btn"

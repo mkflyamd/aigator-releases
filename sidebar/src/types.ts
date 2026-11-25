@@ -90,6 +90,12 @@ export interface SidebarHandle {
 
 export type SidebarTheme = 'auto' | 'light' | 'dark';
 
+/**
+ * What the sidebar shows at its root: `'home'` (the pinned list and the apps), `'pins'` (the
+ * pinned list on its own) or one app.
+ */
+export type SidebarView = 'home' | 'pins' | { source: string };
+
 /** Props of `AIGatorSidebarProvider`. */
 export interface AIGatorSidebarProviderProps {
   data: SidebarData;
@@ -123,6 +129,18 @@ export interface AIGatorSidebarProps {
   theme?: SidebarTheme;
   /** Heading of the panel. Default `Context`. */
   title?: string;
+  /**
+   * Which root view to show. Leave it out and the sidebar starts at `'home'` and follows the
+   * person. Set it and the host decides: the sidebar shows exactly this view, and opening an item
+   * and going back from it still happen inside.
+   */
+  view?: SidebarView;
+  /**
+   * The person asked for another root view: an app chosen in the list of apps, or Back from an
+   * app (`'home'`). With `view` set, nothing moves until the host passes the new one, and Back is
+   * only offered at the root when this is given.
+   */
+  onViewChange?(view: SidebarView): void;
   /**
    * Host controls for the sidebar's header, placed between the heading and Refresh. They stay in
    * the page's own DOM (shown through a slot), so the page's styles apply to them, not the
