@@ -1,0 +1,137 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { AIGatorSidebar } from '../src/index.js';
+import { makeHost, renderInShadow } from './helpers.js';
+
+const SRC = join(import.meta.dirname, '..', 'src');
+
+function sources(dir: string): Array<{ file: string; code: string }> {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const file = join(dir, entry.name);
+    if (entry.isDirectory()) return sources(file);
+    return /\.tsx?$/.test(entry.name) ? [{ file, code: readFileSync(file, 'utf8') }] : [];
+  });
+}
+
+describe('outside the AI Gator shell', () => {
+  afterEach(() => {
+    delete (window as { gatorShell?: unknown }).gatorShell;
+    vi.unstubAllGlobals();
+  });
+
+  it('works with no window.gatorShell, and makes no request of its own', async () => {
+    expect('gatorShell' in window).toBe(false);
+    const fetchSpy = vi.fn(() => Promise.reject(new Error('The sidebar must not fetch.')));
+    vi.stubGlobal('fetch', fetchSpy);
+    const user = userEvent.setup();
+    const { data, pins } = makeHost();
+    const { panel } = renderInShadow(<AIGatorSidebar data={data} pins={pins} inUse={[]} />);
+
+    await user.click(await panel.findByRole('button', { name: 'Jira' }));
+    await user.click(await panel.findByRole('button', { name: /^Pin PROJ-123/ }));
+    await user.click(await panel.findByRole('button', { name: /^PROJ-123/ }));
+    await panel.findByText('Users land on a blank page after signing in.');
+    await user.click(panel.getByRole('button', { name: 'Unpin' }));
+    await waitFor(() => expect(pins.onUnpin).toHaveBeenCalledTimes(1));
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not touch the shell even when one is present', async () => {
+    const touched = vi.fn();
+    Object.defineProperty(window, 'gatorShell', {
+      configurable: true,
+      get() {
+        touched();
+        return { isShell: true };
+      },
+    });
+    const user = userEvent.setup();
+    const { data, pins } = makeHost();
+    const { panel } = renderInShadow(<AIGatorSidebar data={data} pins={pins} />);
+
+    await user.click(await panel.findByRole('button', { name: 'Jira' }));
+    await panel.findByRole('button', { name: /^PROJ-123/ });
+    expect(touched).not.toHaveBeenCalled();
+  });
+
+  it('has no shell, page-global or backend reference in the component source', () => {
+    const component = sources(SRC).filter(({ file }) => !file.includes('adapters'));
+    expect(component.length).toBeGreaterThan(4);
+    for (const { file, code } of component) {
+      for (const banned of [
+        'gatorShell',
+        'fetch(',
+        'XMLHttpRequest',
+        '/api/',
+        'localStorage',
+        'sessionStorage',
+        '__CSRF_TOKEN__',
+        '_activeTabId',
+      ]) {
+        expect(code.includes(banned), `${file} mentions ${banned}`).toBe(false);
+      }
+    }
+  });
+});
+
+describe('styles', () => {
+  it('lives in a shadow root and adds nothing to the page', async () => {
+    const { data, pins } = makeHost();
+    const { host, root, panel } = renderInShadow(
+      <AIGatorSidebar data={data} pins={pins} className="host-slot" />,
+    );
+    await panel.findByRole('button', { name: 'Jira' });
+
+    expect(document.head.querySelectorAll('style, link[rel="stylesheet"]')).toHaveLength(0);
+    expect(document.querySelectorAll('style')).toHaveLength(0);
+    expect(document.adoptedStyleSheets).toHaveLength(0);
+    // The host's class sizes the outer element; the content is not reachable by page selectors.
+    expect(host.className).toBe('host-slot');
+    expect(document.querySelector('.panel')).toBeNull();
+    expect(root.querySelector('.panel')).not.toBeNull();
+
+    // One constructable stylesheet, shared by every sidebar on the page.
+    expect(root.querySelector('style')).toBeNull();
+    expect(root.adoptedStyleSheets).toHaveLength(1);
+    const rules = [...root.adoptedStyleSheets[0]!.cssRules].map((rule) => rule.cssText).join('\n');
+    expect(rules).toContain(':host');
+    expect(rules).toContain('--aigator-sidebar-bg');
+    const other = renderInShadow(<AIGatorSidebar data={data} pins={pins} />);
+    await other.panel.findByRole('button', { name: 'Jira' });
+    expect(other.root.adoptedStyleSheets[0]).toBe(root.adoptedStyleSheets[0]);
+  });
+
+  it('puts the theme on the host element, where the stylesheet reads it', async () => {
+    const { data, pins } = makeHost();
+    const auto = renderInShadow(<AIGatorSidebar data={data} pins={pins} />);
+    await auto.panel.findByRole('button', { name: 'Jira' });
+    expect(auto.host.dataset.theme).toBe('auto');
+    const dark = renderInShadow(<AIGatorSidebar data={data} pins={pins} theme="dark" />);
+    await dark.panel.findByRole('button', { name: 'Jira' });
+    expect(dark.host.dataset.theme).toBe('dark');
+  });
+
+  it('falls back to a <style> element, with the nonce, without constructable stylesheets', async () => {
+    const proto = CSSStyleSheet.prototype as { replaceSync?: unknown };
+    const replaceSync = Object.getOwnPropertyDescriptor(proto, 'replaceSync')!;
+    delete proto.replaceSync;
+    try {
+      const { data, pins } = makeHost();
+      const { root, panel } = renderInShadow(
+        <AIGatorSidebar data={data} pins={pins} styleNonce="page-nonce" />,
+      );
+      await panel.findByRole('button', { name: 'Jira' });
+
+      expect(root.adoptedStyleSheets).toHaveLength(0);
+      const style = root.querySelector('style');
+      expect(style?.textContent).toContain('--aigator-sidebar-bg');
+      expect(style?.nonce).toBe('page-nonce');
+      expect(document.querySelectorAll('style')).toHaveLength(0);
+    } finally {
+      Object.defineProperty(proto, 'replaceSync', replaceSync);
+    }
+  });
+});
