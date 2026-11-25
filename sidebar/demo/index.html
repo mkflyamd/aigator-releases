@@ -23,10 +23,18 @@
       .row {
         display: none;
       }
+      /* The chat, then the panel while one is open, then the dock at the right-most edge. */
       .app {
-        display: grid;
-        grid-template-columns: 1fr 360px;
+        display: flex;
         height: 100vh;
+      }
+      .chat {
+        flex: 1;
+      }
+      .dock-slot {
+        flex: none;
+        align-self: center;
+        margin: 0 10px;
       }
       .chat {
         display: flex;
@@ -69,6 +77,8 @@
         cursor: pointer;
       }
       .slot {
+        flex: none;
+        width: 360px;
         border-left: 1px solid gray;
         min-width: 0;
       }
@@ -78,6 +88,8 @@
         --aigator-sidebar-border: rgba(128, 128, 128, 0.12);
       }
       .branded {
+        --aigator-dock-radius: 8px;
+        --aigator-dock-icon-size: 24px;
         --aigator-sidebar-accent: #7c3aed;
         --aigator-sidebar-on-accent: #ffffff;
         --aigator-sidebar-radius: 2px;

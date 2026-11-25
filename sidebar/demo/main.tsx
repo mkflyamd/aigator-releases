@@ -1,5 +1,6 @@
-// A stand-in host application: a chat with a message box on the left, the sidebar on the right.
-// The host owns the data, the pins and what is "in use"; the sidebar only asks and reports.
+// A stand-in host application: a chat with a message box, a dock of apps at the right-most edge,
+// and the sidebar opening beside the dock for the app that was chosen. The host owns the data,
+// the pins, what is "in use" and which view is open; the components only ask and report.
 //
 //   npm run demo                                        in-memory host (below)
 //   AIGATOR_URL=http://127.0.0.1:8003 npm run demo      AI Gator's backend, through the adapter
@@ -8,11 +9,15 @@ import { StrictMode, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createAIGatorHost } from '../src/adapters/aigator.js';
 import {
+  AIGatorDock,
   AIGatorSidebar,
+  AIGatorSidebarProvider,
   itemKey,
+  type DockView,
   type SidebarData,
   type SidebarItem,
   type SidebarPins,
+  type SidebarSource,
   type SidebarTheme,
 } from '../src/index.js';
 
@@ -49,6 +54,12 @@ const ITEMS: SidebarItem[] = [
     subtitle: 'Engineering',
   },
   {
+    source: 'slack',
+    id: 'C01',
+    label: '#release-planning',
+    subtitle: '12 new messages',
+  },
+  {
     source: 'docs',
     id: '43',
     label: 'Onboarding guide',
@@ -56,6 +67,41 @@ const ITEMS: SidebarItem[] = [
     subtitle: 'People',
   },
 ];
+
+const DOCS_LOGO = (
+  <svg viewBox="0 0 24 24" fill="none" stroke="#7c3aed" strokeWidth="2" strokeLinejoin="round">
+    <path d="M6 3h8l4 4v14H6z" />
+    <path d="M14 3v4h4M9 12h6M9 16h6" />
+  </svg>
+);
+
+const TICKET_BODY = `## Summary
+\`libfoo\` 2.6 is incompatible with \\*\\*urllib3 >= 2.0\\*\\*. Its generated REST layer calls \`getheaders()\` / \`getheader()\`, both **removed in urllib3 2.0**.
+Net effect: the library cannot report \\*why\\* a call failed. See the [migration guide](https://docs.example.com/migration).
+
+## Environment
+|Component|Version|Installed from|Notes|
+|---|---|---|---|
+|libfoo|2.6|https://packages.example.com/simple/libfoo/|generated REST layer|
+|urllib3|2.2.1|https://packages.example.com/simple/urllib3/|removed \`getheaders()\`|
+
+## To reproduce
+1. Install both packages
+2. Run the snippet
+   - with a wrong token
+   - against any endpoint
+
+\`\`\`python
+client = libfoo.Client(token="aigator-fake-api-key")
+client.projects.get("PROJ")  # AttributeError: 'HTTPResponse' object has no attribute 'getheaders'
+\`\`\`
+
+> Pinning urllib3 below 2.0 hides the problem; it does not fix it.
+
+- [x] Reproduced
+- [ ] Fix released
+
+<script>alert('raw HTML in a body is shown as text')</script>`;
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -68,8 +114,18 @@ function useMemoryHost() {
       async listSources() {
         await wait(150);
         return [
+          // A well-known id: the logo is built in.
           { id: 'jira', label: 'Jira', connected: true },
-          { id: 'docs', label: 'Docs', connected: true, searchPlaceholder: 'Search pages' },
+          // The host's own logo, as an element. It is drawn inside the sidebar's shadow root.
+          {
+            id: 'docs',
+            label: 'Docs',
+            connected: true,
+            searchPlaceholder: 'Search pages',
+            icon: DOCS_LOGO,
+          },
+          { id: 'slack', label: 'Slack', connected: true },
+          // No icon and not a well-known id: the first letter of the name.
           { id: 'mail', label: 'Mail', connected },
         ];
       },
@@ -90,7 +146,12 @@ function useMemoryHost() {
             { label: 'Owner', value: 'Sam Example' },
             { label: 'Updated', value: 'Yesterday' },
           ],
-          body: 'Users land on a blank page after signing in.\n\nSteps:\n1. Sign out\n2. Sign in again',
+          // The first ticket's text is Markdown; everything else is plain text.
+          ...(id === 'PROJ-123'
+            ? { body: TICKET_BODY, bodyFormat: 'markdown' as const }
+            : {
+                body: 'Users land on a blank page after signing in.\n\nSteps:\n1. Sign out\n2. Sign in again',
+              }),
         };
       },
     }),
@@ -139,10 +200,11 @@ function App() {
 
   // The chips in the message box. This state is the host's; the sidebar mirrors it.
   const [chips, setChips] = useState<SidebarItem[]>([]);
+  // Which view is open in the panel, if any. The dock sets it; the panel shows it.
+  const [view, setView] = useState<DockView | null>(null);
   const [theme, setTheme] = useState<SidebarTheme>('auto');
   const [branded, setBranded] = useState(false);
   const [seeThrough, setSeeThrough] = useState(false);
-  const [open, setOpen] = useState(true);
   const [log, setLog] = useState('');
 
   const pins: SidebarPins = {
@@ -153,84 +215,91 @@ function App() {
         return on ? [...rest, item] : rest;
       }),
   };
+  const onConnect = (source: SidebarSource) => {
+    setLog(`The host would start sign-in for ${source.label}.`);
+    // Returning the promise is all it takes: the apps are read again when it settles.
+    return live ? undefined : memory.connect();
+  };
+  const look = [branded && 'branded', seeThrough && 'see-through'].filter(Boolean).join(' ');
 
   return (
-    <div className="app">
-      <main className="chat">
-        <h1>Host application {live ? '(AI Gator backend)' : '(in-memory data)'}</h1>
-        <div className="bar">
-          Theme
-          {(['auto', 'light', 'dark'] as const).map((value) => (
-            <label key={value}>
-              <input
-                type="radio"
-                name="theme"
-                checked={theme === value}
-                onChange={() => setTheme(value)}
-              />{' '}
-              {value}
+    // One provider reads the host once; the panel and the dock below both use what it read.
+    <AIGatorSidebarProvider data={host.data} pins={pins}>
+      <div className="app">
+        <main className="chat">
+          <h1>Host application {live ? '(AI Gator backend)' : '(in-memory data)'}</h1>
+          <div className="bar">
+            Theme
+            {(['auto', 'light', 'dark'] as const).map((value) => (
+              <label key={value}>
+                <input
+                  type="radio"
+                  name="theme"
+                  checked={theme === value}
+                  onChange={() => setTheme(value)}
+                />{' '}
+                {value}
+              </label>
+            ))}
+            <label>
+              <input type="checkbox" checked={branded} onChange={() => setBranded(!branded)} /> host
+              colours
             </label>
-          ))}
-          <label>
-            <input type="checkbox" checked={branded} onChange={() => setBranded(!branded)} /> host
-            colours
-          </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={seeThrough}
-              onChange={() => setSeeThrough(!seeThrough)}
-            />{' '}
-            see-through panel
-          </label>
-          {!open && (
-            <button type="button" onClick={() => setOpen(true)}>
-              Show sidebar
-            </button>
-          )}
-        </div>
-        <p>{log}</p>
-        <div className="composer" aria-label="Message box">
-          {chips.map((chip) => (
-            <span className="chip" key={itemKey(chip)}>
-              {chip.label}
-              <button
-                type="button"
-                aria-label={`Remove ${chip.label}`}
-                onClick={() => setChips((prev) => prev.filter((entry) => entry !== chip))}
-              >
-                ×
+            <label>
+              <input
+                type="checkbox"
+                checked={seeThrough}
+                onChange={() => setSeeThrough(!seeThrough)}
+              />{' '}
+              see-through panel
+            </label>
+          </div>
+          <p>{log}</p>
+          <div className="composer" aria-label="Message box">
+            {chips.map((chip) => (
+              <span className="chip" key={itemKey(chip)}>
+                {chip.label}
+                <button
+                  type="button"
+                  aria-label={`Remove ${chip.label}`}
+                  onClick={() => setChips((prev) => prev.filter((entry) => entry !== chip))}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+            Ask something…
+          </div>
+        </main>
+
+        {/* The panel is only mounted while something is open, beside the dock. */}
+        {view && (
+          <AIGatorSidebar
+            className={`slot ${look}`}
+            view={view}
+            inUse={chips.map(itemKey)}
+            theme={theme}
+            // The host's own control, styled by this page, shown in the sidebar's header.
+            headerActions={
+              <button type="button" onClick={() => setLog('The host would pop the panel out.')}>
+                Pop out
               </button>
-            </span>
-          ))}
-          Ask something…
-        </div>
-      </main>
-      {open && (
-        <AIGatorSidebar
-          className={['slot', branded && 'branded', seeThrough && 'see-through']
-            .filter(Boolean)
-            .join(' ')}
-          data={host.data}
-          pins={pins}
-          inUse={chips.map(itemKey)}
+            }
+            onClose={() => setView(null)}
+            onConnect={onConnect}
+            onOpenUrl={(url) => setLog(`The host would open ${url}`)}
+          />
+        )}
+
+        <AIGatorDock
+          className={`dock-slot ${look}`}
+          active={view}
+          onSelect={setView}
+          onConnect={onConnect}
           theme={theme}
-          // The host's own control, styled by this page, shown in the sidebar's header.
-          headerActions={
-            <button type="button" onClick={() => setLog('The host would pop the panel out.')}>
-              Pop out
-            </button>
-          }
-          onClose={() => setOpen(false)}
-          onConnect={(source) => {
-            setLog(`The host would start sign-in for ${source.label}.`);
-            // Returning the promise is all it takes: the sidebar re-reads the apps when it settles.
-            return live ? undefined : memory.connect();
-          }}
-          onOpenUrl={(url) => setLog(`The host would open ${url}`)}
         />
-      )}
-    </div>
+      </div>
+    </AIGatorSidebarProvider>
   );
 }
 
