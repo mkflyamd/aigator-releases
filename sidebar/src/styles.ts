@@ -37,6 +37,9 @@ export const styles = css`
   :host {
     ${LIGHT}
     --radius: var(--aigator-sidebar-radius, 8px);
+    /* Lines between parts of the panel. Controls (fields, buttons) keep the border colour, so a
+       host can have hairline dividers and still a clear edge on what can be clicked. */
+    --divider: var(--aigator-sidebar-divider, var(--border));
     /* The switch has colours of its own: a host may make the background transparent or the
        border a faint hairline, and the switch must stay visible either way. */
     --switch-track-on: var(--aigator-sidebar-switch-track-on, var(--accent));
@@ -129,7 +132,7 @@ export const styles = css`
     gap: 0.4em;
     min-height: 3em;
     padding: 0.4em 0.6em;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--divider);
   }
   .title {
     flex: 1;
@@ -430,7 +433,7 @@ export const styles = css`
   .body-text {
     margin: 0.8em 0 0;
     padding-top: 0.8em;
-    border-top: 1px solid var(--border);
+    border-top: 1px solid var(--divider);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }

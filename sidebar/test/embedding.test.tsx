@@ -182,6 +182,24 @@ describe('styles', () => {
     );
   });
 
+  it('draws dividers from their own variable, which falls back to the border colour', async () => {
+    const { data, pins } = makeHost();
+    const { root, panel } = renderInShadow(<AIGatorSidebar data={data} pins={pins} />);
+    await panel.findByRole('button', { name: 'Jira' });
+    const rules = [...root.adoptedStyleSheets[0]!.cssRules].map((rule) => rule.cssText);
+    const ruleFor = (selector: string) => rules.find((rule) => rule.startsWith(`${selector} {`))!;
+
+    expect(rules.join('\n')).toMatch(
+      /--divider:\s*var\(--aigator-sidebar-divider,\s*var\(--border\)\)/,
+    );
+    // Lines between parts of the panel …
+    expect(ruleFor('.header')).toContain('var(--divider)');
+    expect(ruleFor('.body-text')).toContain('var(--divider)');
+    // … but not the edge of a control.
+    expect(ruleFor('.btn')).toContain('var(--border)');
+    expect(ruleFor('.search')).toContain('var(--border)');
+  });
+
   it('puts the theme on the host element, where the stylesheet reads it', async () => {
     const { data, pins } = makeHost();
     const auto = renderInShadow(<AIGatorSidebar data={data} pins={pins} />);
