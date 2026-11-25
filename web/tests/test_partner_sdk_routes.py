@@ -151,6 +151,29 @@ def test_wrong_csrf_token_is_rejected(client):
     assert r.status_code == 403
 
 
+def test_csrf_path_refuses_a_dns_rebound_host(client):
+    host = "evil.example:8000"
+    headers = {
+        "Host": host,
+        "Origin": "http://evil.example:8000",
+        "X-CSRF-Token": get_csrf_token(host),
+    }
+    r = client.post("/api/sdk/context/pin", json={"label": "x"}, headers=headers)
+    assert r.status_code == 403
+    assert store.items() == []
+    assert client.delete("/api/sdk/context/pin/abc", headers=headers).status_code == 403
+
+
+def test_csrf_path_accepts_a_loopback_origin(client):
+    host = "127.0.0.1:8000"
+    headers = {
+        "Host": host,
+        "Origin": "http://127.0.0.1:8000",
+        "X-CSRF-Token": get_csrf_token(host),
+    }
+    assert client.post("/api/sdk/context/pin", json={"label": "x"}, headers=headers).status_code == 201
+
+
 @pytest.mark.parametrize(
     "body",
     [
@@ -175,6 +198,62 @@ def test_full_shelf_is_a_409(client):
 
 def test_events_require_auth(client):
     assert client.get("/api/sdk/events").status_code == 401
+
+
+async def test_events_stream_opens_with_a_token_and_unsubscribes_on_close():
+    from routes.partner_sdk import events
+
+    grant = Grant(ORIGIN, "Synapse", ("context:read",))
+    response = await events(grant)
+    assert response.status_code == 200
+    assert response.media_type == "text/event-stream"
+    stream = response.body_iterator
+    assert await stream.__anext__() == ": connected\n\n"
+    assert len(store._subscribers) == 1
+    await stream.aclose()
+    assert store._subscribers == set()
+
+
+async def test_events_return_200_with_a_valid_token_and_clean_up_on_disconnect():
+    # TestClient would wait forever for the endless stream, so drive the ASGI app directly.
+    import asyncio
+
+    token = "aigator-fake-api-key"
+    store._grants[_hash(token)] = Grant(ORIGIN, "Synapse", ("context:read",))
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/api/sdk/events",
+        "raw_path": b"/api/sdk/events",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"host", b"127.0.0.1:8000"),
+            (b"origin", ORIGIN.encode()),
+            (b"authorization", f"Bearer {token}".encode()),
+        ],
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 8000),
+    }
+    sent = []
+    connected = asyncio.Event()
+
+    async def receive():
+        await connected.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+        if message["type"] == "http.response.body" and message.get("body"):
+            connected.set()
+
+    await asyncio.wait_for(app(scope, receive, send), 5)
+    assert sent[0]["type"] == "http.response.start" and sent[0]["status"] == 200
+    assert (b"content-type", b"text/event-stream; charset=utf-8") in sent[0]["headers"]
+    assert store._subscribers == set()
 
 
 async def test_sse_frames_emit_events_and_heartbeats():

@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from fastapi import Header, HTTPException, Request
 from partner_sdk.store import SCOPES, Grant, store
-from security import get_csrf_token
+from security import get_csrf_token, origin_allowed
 
 UI_GRANT = Grant(origin="", host_name="rail", scopes=SCOPES, is_ui=True)
 
@@ -26,6 +26,11 @@ def require_scope(scope: str):
             expected = get_csrf_token(request.headers.get("host", ""))
             if not secrets.compare_digest(x_csrf_token.encode("utf-8"), expected.encode("utf-8")):
                 raise HTTPException(status_code=403, detail="CSRF token missing or invalid")
+            # _origin_guard skips /api/sdk/, so repeat its check here: a DNS-rebound page can
+            # fetch a token for its own Host but cannot present a loopback Origin matching it.
+            h = request.headers
+            if not origin_allowed(request.method, h.get("host"), h.get("origin"), h.get("referer")):
+                raise HTTPException(status_code=403, detail="Cross-origin request blocked")
             return UI_GRANT
         scheme, _, token = (authorization or "").partition(" ")
         grant = None

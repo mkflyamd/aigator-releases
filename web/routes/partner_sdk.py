@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -70,13 +71,13 @@ async def sse_frames(queue: asyncio.Queue, heartbeat_s: float = 15.0):
 
 @router.get("/events")
 async def events(grant: Grant = Depends(require_scope("context:read"))):
-    queue = store.subscribe()
-
     async def stream():
+        queue = store.subscribe()
         try:
             yield ": connected\n\n"
-            async for frame in sse_frames(queue):
-                yield frame
+            async with contextlib.aclosing(sse_frames(queue)) as frames:
+                async for frame in frames:
+                    yield frame
         finally:
             store.unsubscribe(queue)
 
