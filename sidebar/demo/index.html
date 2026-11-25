@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AI Gator sidebar — host demo</title>
+    <style>
+      /* A host page with opinions of its own. None of this may change the sidebar, and nothing
+         in the sidebar may change the page. */
+      :root {
+        color-scheme: light dark;
+      }
+      body {
+        margin: 0;
+        font-family: Georgia, serif;
+        letter-spacing: 0.02em;
+      }
+      button {
+        border: 2px dashed crimson;
+        text-transform: uppercase;
+      }
+      .panel,
+      .row {
+        display: none;
+      }
+      .app {
+        display: grid;
+        grid-template-columns: 1fr 360px;
+        height: 100vh;
+      }
+      .chat {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        padding: 16px;
+        min-width: 0;
+      }
+      .chat h1 {
+        font-size: 18px;
+        margin: 0;
+      }
+      .bar {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        flex-wrap: wrap;
+        font-size: 13px;
+      }
+      .composer {
+        margin-top: auto;
+        border: 1px solid gray;
+        border-radius: 8px;
+        padding: 10px;
+        min-height: 64px;
+      }
+      .chip {
+        display: inline-flex;
+        gap: 6px;
+        align-items: center;
+        margin: 0 6px 6px 0;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(74, 222, 128, 0.25);
+        font-size: 13px;
+      }
+      .chip button {
+        border: 0;
+        background: none;
+        cursor: pointer;
+      }
+      .slot {
+        border-left: 1px solid gray;
+        min-width: 0;
+      }
+      .branded {
+        --aigator-sidebar-accent: #7c3aed;
+        --aigator-sidebar-on-accent: #ffffff;
+        --aigator-sidebar-radius: 2px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./main.tsx"></script>
+  </body>
+</html>
