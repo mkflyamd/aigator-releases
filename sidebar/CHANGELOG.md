@@ -2,6 +2,15 @@
 
 Changes to the `aigator-sidebar` package. The AI Gator desktop app has its own releases.
 
+## 0.2.0 (unreleased)
+
+- `AIGatorDock`: a vertical dock of app logos with a pinned entry and count badge. It reports the chosen view through `onSelect` and marks the view passed as `active`. Themed through `--aigator-dock-*` variables.
+- `AIGatorSidebarProvider`: reads the host once for every sidebar and dock below it. `data` and `pins` are optional on components under a provider.
+- `view` and `onViewChange` on the sidebar: the host can open it at one app (`{ source }`) or at the pinned list (`'pins'`), and is told when the person asks for another view.
+- Logos: `SidebarSource.icon` may be an image URL, a React element or `null`. Without an icon, the ids `jira`, `confluence`, `outlook`, `email`, `teams`, `onedrive` and `slack` get the logo the desktop app ships; other apps get a monogram. Pinned rows show the logo of their app.
+- Markdown: `getItem` may return `bodyFormat: 'markdown'`. The body is rendered as elements; raw HTML stays text, only `http(s)` links are links, images are not loaded. New runtime dependency: `marked`, loaded on first use.
+- `--aigator-sidebar-divider` for the lines between parts of the panel; it falls back to `--aigator-sidebar-border`, which now only paints controls.
+
 ## 0.1.0 (unreleased)
 
 First version.
