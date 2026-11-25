@@ -286,13 +286,18 @@ describe('pins', () => {
     const { data, pins } = makeHost();
     pins.onPin.mockRejectedValueOnce(new Error('Pin limit reached'));
     const { panel } = renderInShadow(<AIGatorSidebar data={data} pins={pins} />);
+    await panel.findByText(/Nothing pinned yet/);
     await user.click(await panel.findByRole('button', { name: 'Jira' }));
-    await user.click(await panel.findByRole('button', { name: /^Pin PROJ-123/ }));
+    const pin = await panel.findByRole('button', { name: /^Pin PROJ-123/ });
+    // The host never answers the re-read, so only the sidebar's own undo can put the row back.
+    pins.getPins.mockImplementation(() => new Promise(() => {}));
+    await user.click(pin);
 
     expect((await panel.findByRole('alert')).textContent).toContain('Pin limit reached');
     // Back to "Pin": the row no longer offers "Unpin".
     expect(panel.getByRole('button', { name: /^Pin PROJ-123/ })).toBeTruthy();
     expect(panel.queryByRole('button', { name: /^Unpin PROJ-123/ })).toBeNull();
+    expect(pins.getPins).toHaveBeenCalledTimes(2);
   });
 
   it('unpins through the host', async () => {
@@ -313,11 +318,14 @@ describe('pins', () => {
     const { data, pins } = makeHost([PINNED]);
     pins.onUnpin.mockRejectedValueOnce(new Error('Read only'));
     const { panel } = renderInShadow(<AIGatorSidebar data={data} pins={pins} />);
-
-    await user.click(await panel.findByRole('button', { name: /^Unpin PROJ-123/ }));
+    const unpin = await panel.findByRole('button', { name: /^Unpin PROJ-123/ });
+    // The host never answers the re-read, so only the sidebar's own undo can put the pin back.
+    pins.getPins.mockImplementation(() => new Promise(() => {}));
+    await user.click(unpin);
 
     expect((await panel.findByRole('alert')).textContent).toContain('Read only');
     expect(panel.getByRole('list', { name: 'Pinned' }).textContent).toContain('PROJ-123');
+    expect(pins.getPins).toHaveBeenCalledTimes(2);
   });
 });
 
