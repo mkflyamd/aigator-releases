@@ -241,6 +241,7 @@ class StdioMCPClient:
         self._queued_lock = threading.Lock()
         self._limit_error: str | None = None
         self._reader: threading.Thread | None = None
+        self._active_call_id: int | None = None
         try:
             self._connect()
         except Exception:
@@ -455,6 +456,7 @@ class StdioMCPClient:
         _bucket = trace.safe_bucket(str(self._cfg.get("connection_id", "")), str(self._cfg.get("command", "")))
         _call_t = trace.Call()
         _label = str(tool_label(tool)) or "tool"
+        self._active_call_id = self._next_id
         try:
             _t_rpc = time.perf_counter_ns()
             resp = self._send("tools/call", {"name": tool, "arguments": arguments or {}})
@@ -474,6 +476,14 @@ class StdioMCPClient:
                          tool=_label)
             schedule_mcp_call(self._cfg, tool, "error", started_at, "mcp_error")
             raise
+        finally:
+            self._active_call_id = None
+
+    def cancel_active_call(self, reason: str = "cancelled") -> None:
+        """Tell the server we stopped waiting for the call in flight (MCP notifications/cancelled). Best effort."""
+        request_id = self._active_call_id
+        if request_id is not None:
+            self._send_notification("notifications/cancelled", {"requestId": request_id, "reason": reason})
 
     def close(self) -> None:
         proc = self._proc
