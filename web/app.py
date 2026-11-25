@@ -67,6 +67,7 @@ logger = logging.getLogger(__name__)
 # ── Route imports ─────────────────────────────────────────────────────────────
 from routes.email import router as email_router
 from routes.partner_sdk import router as partner_sdk_router
+from partner_sdk.cors import sdk_cors
 from routes.drafts import router as drafts_router
 from routes.slack import router as slack_router
 from routes.teams import router as teams_router
@@ -978,3 +979,6 @@ async def _latency_logger(request, call_next):
     except Exception:
         pass
     return response
+
+
+app.middleware("http")(sdk_cors)  # registered last, so it is outermost and answers preflights first
