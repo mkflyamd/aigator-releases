@@ -31,10 +31,13 @@
       .chat {
         flex: 1;
       }
+      /* The dock floats at the edge and may be as tall as the page allows. (The second limit is
+         only here so that the demo's apps do not all fit on a tall screen either.) */
       .dock-slot {
         flex: none;
         align-self: center;
         margin: 0 10px;
+        max-height: min(100% - 20px, 420px);
       }
       .chat {
         display: flex;

@@ -1,6 +1,7 @@
-// A stand-in host application: a chat with a message box, a dock of apps at the right-most edge,
-// and the sidebar opening beside the dock for the app that was chosen. The host owns the data,
-// the pins, what is "in use" and which view is open; the components only ask and report.
+// A stand-in host application: a chat with a message box, a dock of apps at the right-most edge
+// (more apps than fit, so the dock scrolls), and the sidebar opening beside the dock for the app
+// that was chosen. The host owns the data, the pins, what is "in use" and which view is open;
+// the components only ask and report.
 //
 //   npm run demo                                        in-memory host (below)
 //   AIGATOR_URL=http://127.0.0.1:8003 npm run demo      AI Gator's backend, through the adapter
@@ -66,6 +67,13 @@ const ITEMS: SidebarItem[] = [
     url: 'https://docs.example.com/43',
     subtitle: 'People',
   },
+  {
+    source: 'notes',
+    id: 'n1',
+    label: 'Planning notes',
+    url: 'https://notes.example.com/n1',
+    subtitle: 'Edited today',
+  },
 ];
 
 const DOCS_LOGO = (
@@ -74,6 +82,28 @@ const DOCS_LOGO = (
     <path d="M14 3v4h4M9 12h6M9 16h6" />
   </svg>
 );
+
+// A mark in a single colour, as a host often has it: one file for light surfaces and one for
+// dark ones. (Data URLs here, so the demo needs no network; a host passes its own file URLs.)
+const mark = (colour: string) =>
+  `data:image/svg+xml,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${colour}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V4l8 11 8-11v16"/></svg>`,
+  )}`;
+const NOTES_LOGO = { light: mark('#000000'), dark: mark('#ffffff') };
+
+// Enough further apps that the dock has more entries than it has room for.
+const MORE_APPS: SidebarSource[] = [
+  ...['Confluence', 'Outlook', 'Teams', 'OneDrive'].map((label) => ({
+    id: label.toLowerCase(),
+    label,
+    connected: true,
+  })),
+  ...['Calendar', 'Builds', 'Reviews', 'Alerts', 'Wiki'].map((label) => ({
+    id: label.toLowerCase(),
+    label,
+    connected: true,
+  })),
+];
 
 const TICKET_BODY = `## Summary
 \`libfoo\` 2.6 is incompatible with \\*\\*urllib3 >= 2.0\\*\\*. Its generated REST layer calls \`getheaders()\` / \`getheader()\`, both **removed in urllib3 2.0**.
@@ -124,9 +154,12 @@ function useMemoryHost() {
             searchPlaceholder: 'Search pages',
             icon: DOCS_LOGO,
           },
+          // A light and a dark image: the one for the theme on screen is shown.
+          { id: 'notes', label: 'Notes', connected: true, icon: NOTES_LOGO },
           { id: 'slack', label: 'Slack', connected: true },
           // No icon and not a well-known id: the first letter of the name.
           { id: 'mail', label: 'Mail', connected },
+          ...MORE_APPS,
         ];
       },
       async search(source, query) {
