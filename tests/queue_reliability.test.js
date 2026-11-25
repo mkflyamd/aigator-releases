@@ -83,7 +83,10 @@ function world({ heads = [], submit } = {}) {
     },
   };
   vm.createContext(ctx);
-  vm.runInContext(`${constSource('_COMPOSER_TEXT')}\n${FUNCTIONS.map(functionSource).join('\n')}`, ctx);
+  vm.runInContext(
+    `${constSource('_COMPOSER_TEXT')}\n${FUNCTIONS.map(functionSource).join('\n')}`,
+    ctx,
+  );
   // Timers still waiting to fire (a cleared timer, such as the busy expiry, is not one).
   const pending = () => timers.filter((t) => t.fn);
   const fire = async (index) => {
