@@ -121,8 +121,12 @@ export interface AIGatorSidebarProps {
    * that open links their own way.
    */
   onOpenUrl?(url: string, item: SidebarItem): void;
-  /** Called when the user asks to connect a source. Without it there is no Connect button. */
-  onConnect?(source: SidebarSource): void;
+  /**
+   * Called when the user asks to connect a source. Without it there is no Connect button. Return
+   * a promise that settles when the sign-in is over and the sidebar asks for the sources again by
+   * itself; a rejection is shown as an error. Return nothing and the host calls `refresh()`.
+   */
+  onConnect?(source: SidebarSource): unknown;
   /** Class and style of the outer element, for size and position. They do not reach the content. */
   className?: string;
   style?: CSSProperties;

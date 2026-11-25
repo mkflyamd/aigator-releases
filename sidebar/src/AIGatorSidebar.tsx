@@ -188,10 +188,13 @@ export function AIGatorSidebar({
     }
   }, [pinsRef]);
 
+  // Read on mount and again after a connect. As with pins, reading from an effect lets a host
+  // that keeps "connected" in React state re-render before it is asked.
+  const [sourcesTick, setSourcesTick] = useState(0);
   useEffect(() => {
     void loadSources();
     return () => sourcesRequest.current?.abort();
-  }, [loadSources]);
+  }, [loadSources, sourcesTick]);
 
   // Pins belong to one chat. When the host says the chat changed, the pins on screen are the
   // other chat's: drop them at once, so nothing can be unpinned against the wrong chat.
@@ -302,6 +305,38 @@ export function AIGatorSidebar({
   const openSource = (source: SidebarSource) => {
     setQuery('');
     push({ name: 'source', sourceId: source.id });
+  };
+
+  const [connecting, setConnecting] = useState<ReadonlySet<string>>(new Set());
+  const connect = (source: SidebarSource) => {
+    if (!onConnect) return;
+    const failed = (error: unknown) =>
+      setNotice(`Could not connect ${source.label}. ${errorText(error)}`);
+    const markConnecting = (on: boolean) =>
+      setConnecting((prev) => {
+        const next = new Set(prev);
+        if (on) next.add(source.id);
+        else next.delete(source.id);
+        return next;
+      });
+    setNotice(null);
+    let outcome: unknown;
+    try {
+      outcome = onConnect(source);
+    } catch (error) {
+      failed(error);
+      return;
+    }
+    // A host that returns a promise is saying when the sign-in is over. Whether it worked or
+    // not, ask for the apps again then, so the person does not have to press Refresh.
+    if (typeof (outcome as PromiseLike<unknown> | null)?.then !== 'function') return;
+    markConnecting(true);
+    void Promise.resolve(outcome)
+      .catch(failed)
+      .then(() => {
+        markConnecting(false);
+        setSourcesTick((tick) => tick + 1);
+      });
   };
 
   /* ── Pin, unpin, use ──────────────────────────────────────── */
@@ -491,9 +526,10 @@ export function AIGatorSidebar({
                         type="button"
                         className="btn"
                         aria-label={`Connect ${source.label}`}
-                        onClick={() => onConnect(source)}
+                        disabled={connecting.has(source.id)}
+                        onClick={() => connect(source)}
                       >
-                        Connect
+                        {connecting.has(source.id) ? 'Connecting…' : 'Connect'}
                       </button>
                     )}
                   </>

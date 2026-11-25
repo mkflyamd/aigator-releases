@@ -1,7 +1,13 @@
 import { act, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createRef, useState } from 'react';
-import { AIGatorSidebar, itemKey, type SidebarHandle, type SidebarItem } from '../src/index.js';
+import {
+  AIGatorSidebar,
+  itemKey,
+  type SidebarData,
+  type SidebarHandle,
+  type SidebarItem,
+} from '../src/index.js';
 import { ISSUES, makeHost, renderInShadow } from './helpers.js';
 
 const PINNED = ISSUES[0]!;
@@ -37,6 +43,71 @@ describe('sources', () => {
 
     await user.click(await panel.findByRole('button', { name: 'Connect Mail' }));
     expect(onConnect).toHaveBeenCalledWith({ id: 'mail', label: 'Mail', connected: false });
+    // Nothing was returned, so the host says when to ask again (ref.refresh()).
+    expect(data.listSources).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for the apps again when the promise onConnect returned settles', async () => {
+    const user = userEvent.setup();
+    const { data, pins } = makeHost();
+    let signedIn!: () => void;
+    const onConnect = vi.fn(() => new Promise<void>((resolve) => (signedIn = resolve)));
+    const { panel } = renderInShadow(
+      <AIGatorSidebar data={data} pins={pins} onConnect={onConnect} />,
+    );
+    await user.click(await panel.findByRole('button', { name: 'Connect Mail' }));
+
+    // While the sign-in runs the button cannot start a second one, and nothing is re-read yet.
+    const pending = panel.getByRole('button', { name: 'Connect Mail' }) as HTMLButtonElement;
+    expect(pending.disabled).toBe(true);
+    expect(pending.textContent).toBe('Connecting…');
+    expect(data.listSources).toHaveBeenCalledTimes(1);
+
+    data.listSources.mockResolvedValueOnce([{ id: 'mail', label: 'Mail', connected: true }]);
+    await act(async () => signedIn());
+
+    expect(await panel.findByRole('button', { name: 'Mail' })).toBeTruthy();
+    expect(data.listSources).toHaveBeenCalledTimes(2);
+  });
+
+  it('sees the new state of a host that keeps "connected" in React state', async () => {
+    const user = userEvent.setup();
+    const { pins } = makeHost();
+    function Host() {
+      const [connected, setConnected] = useState(false);
+      // A new object on every render, closing over the state of that render.
+      const data: SidebarData = {
+        listSources: async () => [{ id: 'mail', label: 'Mail', connected }],
+        search: async () => [],
+        getItem: async (source, id) => ({ source, id, label: id }),
+      };
+      const onConnect = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        setConnected(true);
+      };
+      return <AIGatorSidebar data={data} pins={pins} onConnect={onConnect} />;
+    }
+    const { panel } = renderInShadow(<Host />);
+    await user.click(await panel.findByRole('button', { name: 'Connect Mail' }));
+
+    expect(await panel.findByRole('button', { name: 'Mail' })).toBeTruthy();
+  });
+
+  it('says why a connect failed, and still asks for the apps again', async () => {
+    const user = userEvent.setup();
+    const { data, pins } = makeHost();
+    const onConnect = vi.fn(() => Promise.reject(new Error('Sign-in was cancelled')));
+    const { panel } = renderInShadow(
+      <AIGatorSidebar data={data} pins={pins} onConnect={onConnect} />,
+    );
+    await user.click(await panel.findByRole('button', { name: 'Connect Mail' }));
+
+    expect((await panel.findByRole('alert')).textContent).toBe(
+      'Could not connect Mail. Sign-in was cancelled',
+    );
+    await waitFor(() => expect(data.listSources).toHaveBeenCalledTimes(2));
+    const again = panel.getByRole('button', { name: 'Connect Mail' }) as HTMLButtonElement;
+    expect(again.disabled).toBe(false);
   });
 
   it('shows the host error and retries', async () => {
