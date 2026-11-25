@@ -20,6 +20,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./aigator": {
+      "types": "./dist/adapters/aigator.d.ts",
+      "import": "./dist/adapters/aigator.js"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {
