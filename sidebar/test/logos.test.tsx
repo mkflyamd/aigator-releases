@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fireEvent } from '@testing-library/react';
-import { AIGatorSidebar, type SidebarSource } from '../src/index.js';
+import { act, fireEvent, render, waitFor } from '@testing-library/react';
+import { AIGatorDock, AIGatorSidebar, type SidebarSource } from '../src/index.js';
 import { builtinLogos } from '../src/builtinLogos.generated.js';
 import { ISSUES, makeHost, renderInShadow } from './helpers.js';
 
@@ -86,6 +86,108 @@ describe('app logos', () => {
     fireEvent.error(logoOf('Jira').querySelector('img')!);
     expect(logoOf('Jira').querySelector('img')).toBeNull();
     expect(logoOf('Jira').textContent).toBe('J');
+  });
+
+  describe('with a light and a dark image', () => {
+    const PAIR = {
+      light: 'https://cdn.example.com/mark-black.svg',
+      dark: 'https://cdn.example.com/mark-white.svg',
+    };
+    const NOTES: SidebarSource = { id: 'notes', label: 'Notes', connected: true, icon: PAIR };
+
+    /** Stand in for the device setting that `theme="auto"` follows. */
+    function device(dark: boolean) {
+      const listeners = new Set<() => void>();
+      const query = {
+        matches: dark,
+        addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+        removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+      };
+      vi.stubGlobal('matchMedia', () => query);
+      return {
+        set(next: boolean) {
+          query.matches = next;
+          act(() => listeners.forEach((listener) => listener()));
+        },
+      };
+    }
+    afterEach(() => vi.unstubAllGlobals());
+
+    async function logoFor(theme: 'auto' | 'light' | 'dark', source = NOTES) {
+      const { data, pins } = makeHost();
+      data.listSources.mockResolvedValue([source]);
+      const panel = renderInShadow(<AIGatorSidebar data={data} pins={pins} theme={theme} />);
+      await panel.panel.findByRole('list', { name: 'Apps' });
+      const dockView = render(
+        <AIGatorDock data={data} pins={pins} theme={theme} onSelect={vi.fn()} />,
+      );
+      const dockRoot = (dockView.container.firstElementChild as HTMLElement).shadowRoot!;
+      await waitFor(() => expect(dockRoot.querySelector('.apps .entry')).not.toBeNull());
+      const src = (root: ShadowRoot, selector: string) =>
+        root.querySelector(`${selector} .avatar img`)?.getAttribute('src') ?? null;
+      return {
+        inSidebar: () => src(panel.root, 'ul[aria-label="Apps"]'),
+        inDock: () => src(dockRoot, '.apps'),
+        sidebarLogo: () => panel.root.querySelector<HTMLElement>('ul[aria-label="Apps"] .avatar')!,
+      };
+    }
+
+    it('shows the image for the theme the host set', async () => {
+      const light = await logoFor('light');
+      expect(light.inSidebar()).toBe(PAIR.light);
+      expect(light.inDock()).toBe(PAIR.light);
+
+      const dark = await logoFor('dark');
+      expect(dark.inSidebar()).toBe(PAIR.dark);
+      expect(dark.inDock()).toBe(PAIR.dark);
+    });
+
+    it('follows the device with theme="auto", also when the device changes', async () => {
+      const setting = device(true);
+      const logo = await logoFor('auto');
+      expect(logo.inSidebar()).toBe(PAIR.dark);
+      expect(logo.inDock()).toBe(PAIR.dark);
+
+      setting.set(false);
+      expect(logo.inSidebar()).toBe(PAIR.light);
+      expect(logo.inDock()).toBe(PAIR.light);
+    });
+
+    it('is light with theme="auto" where the device setting cannot be read', async () => {
+      const logo = await logoFor('auto');
+      expect(logo.inSidebar()).toBe(PAIR.light);
+    });
+
+    it('falls back like any other image when the one for the theme does not load', async () => {
+      const logo = await logoFor('dark', { ...NOTES, id: 'jira', label: 'Jira' });
+      expect(logo.inSidebar()).toBe(PAIR.dark);
+
+      fireEvent.error(logo.sidebarLogo().querySelector('img')!);
+      // Not the light image: on a dark panel that is the one that cannot be seen.
+      expect(logo.inSidebar()).toBe(builtinLogos.jira);
+      fireEvent.error(logo.sidebarLogo().querySelector('img')!);
+      expect(logo.sidebarLogo().textContent).toBe('J');
+    });
+
+    it('falls back the same way when the pair has no image for the theme', async () => {
+      // Host data that did not go through the type checker, such as a pair read from JSON.
+      const half = { light: PAIR.light } as typeof PAIR;
+      const logo = await logoFor('dark', { ...NOTES, icon: half });
+      expect(logo.inSidebar()).toBeNull();
+      expect(logo.sidebarLogo().textContent).toBe('N');
+      expect(logo.inDock()).toBeNull();
+    });
+
+    it('is on the pinned rows of its app as well', async () => {
+      const { data, pins } = makeHost([{ source: 'notes', id: 'n1', label: 'Planning notes' }]);
+      data.listSources.mockResolvedValue([NOTES]);
+      const { root } = renderInShadow(<AIGatorSidebar data={data} pins={pins} theme="dark" />);
+      await waitFor(() =>
+        expect(root.querySelector('ul[aria-label="Pinned"] .avatar img')?.getAttribute('src')).toBe(
+          PAIR.dark,
+        ),
+      );
+    });
   });
 
   it('puts the app’s logo on each pinned row, even for an app that is not listed', async () => {

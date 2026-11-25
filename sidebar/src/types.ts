@@ -35,6 +35,18 @@ export interface SidebarItemDetail extends SidebarItem {
   bodyFormat?: 'text' | 'markdown';
 }
 
+/**
+ * A logo with one image for a light panel and one for a dark panel, for marks in a single
+ * colour that would vanish on one of them. The sidebar and the dock each show the one for their
+ * own `theme`.
+ */
+export interface SidebarThemedIcon {
+  /** URL of the image to show on a light panel. */
+  light: string;
+  /** URL of the image to show on a dark panel. */
+  dark: string;
+}
+
 /** An app the user can browse. */
 export interface SidebarSource {
   id: string;
@@ -42,12 +54,13 @@ export interface SidebarSource {
   /** False when the user still has to sign in. A source that is not connected cannot be opened. */
   connected: boolean;
   /**
-   * The app's logo: the URL of an image, or a React element (an inline `<svg>`, say). An element
-   * is rendered inside the component's shadow root, where page styles do not reach, so it must
-   * carry its own look. Left out, a well-known app id gets the built-in logo and any other the
-   * first letter of the label; `null` asks for the letter.
+   * The app's logo: the URL of an image, a `{ light, dark }` pair of URLs chosen by the theme on
+   * screen (with `theme="auto"`, by the device), or a React element (an inline `<svg>`, say). An
+   * element is rendered inside the component's shadow root, where page styles do not reach, so
+   * it must carry its own look. Left out, a well-known app id gets the built-in logo and any
+   * other the first letter of the label; `null` asks for the letter.
    */
-  icon?: string | ReactElement | null;
+  icon?: string | SidebarThemedIcon | ReactElement | null;
   /** Set to false when the source can list items but not search them. Default true. */
   searchable?: boolean;
   /** Placeholder for the search box. Default `Search <label>`. */

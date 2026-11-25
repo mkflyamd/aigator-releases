@@ -6,6 +6,7 @@ import { SourceIcon } from './SourceIcon.js';
 import { EDGE, dockStyles } from './dockStyles.js';
 import { PinIcon, RefreshIcon } from './icons.js';
 import { WithHostState, type HostState } from './state.js';
+import { useResolvedTheme } from './theme.js';
 import type { AIGatorDockProps, DockView, SidebarSource } from './types.js';
 
 /** Space between the dock and the name label, in px. */
@@ -199,6 +200,7 @@ function Dock({
     // `measure` and `placeTip` read only `apps`, refs and the DOM, so the ones from this render
     // stay right until `apps` changes.
   }, [apps]);
+  const resolvedTheme = useResolvedTheme(theme);
 
   const count = pinned.length;
   const pinsActive = active === 'pins';
@@ -309,7 +311,7 @@ function Dock({
                       onClick={() => choose({ source: source.id }, isActive)}
                       {...stop(index + 1)}
                     >
-                      <SourceIcon source={source} id={source.id} />
+                      <SourceIcon source={source} id={source.id} theme={resolvedTheme} />
                     </button>
                   );
                 }
@@ -335,7 +337,7 @@ function Dock({
                     onClick={() => connect(source)}
                     {...stop(index + 1)}
                   >
-                    <SourceIcon source={source} id={source.id} />
+                    <SourceIcon source={source} id={source.id} theme={resolvedTheme} />
                     <span className="mark" aria-hidden="true" />
                   </button>
                 );

@@ -24,6 +24,7 @@ import {
 import { itemKey } from './keys.js';
 import { WithHostState, type HostState } from './state.js';
 import { styles } from './styles.js';
+import { useResolvedTheme } from './theme.js';
 import type {
   AIGatorSidebarProps,
   SidebarView,
@@ -241,6 +242,7 @@ function SidebarPanel({
 
   /* ── Render ───────────────────────────────────────────────── */
 
+  const resolvedTheme = useResolvedTheme(theme);
   const sourceById = useMemo(() => new Map(sources.list.map((s) => [s.id, s])), [sources.list]);
 
   const renderPinButton = (item: SidebarItem) => {
@@ -313,7 +315,11 @@ function SidebarPanel({
             {pinned.map((item) => (
               <li className="row" key={itemKey(item)}>
                 <button type="button" className="row-main" onClick={() => setOpenItem(item)}>
-                  <SourceIcon source={sourceById.get(item.source)} id={item.source} />
+                  <SourceIcon
+                    source={sourceById.get(item.source)}
+                    id={item.source}
+                    theme={resolvedTheme}
+                  />
                   <span className="row-text">
                     <span className="row-label">{item.label}</span>
                     <span className="row-sub">
@@ -347,7 +353,7 @@ function SidebarPanel({
                         className="row-main"
                         onClick={() => goTo({ source: source.id })}
                       >
-                        <SourceIcon source={source} id={source.id} />
+                        <SourceIcon source={source} id={source.id} theme={resolvedTheme} />
                         <span className="row-text">
                           <span className="row-label">{source.label}</span>
                         </span>
@@ -358,7 +364,7 @@ function SidebarPanel({
                     ) : (
                       <>
                         <div className="row-main">
-                          <SourceIcon source={source} id={source.id} />
+                          <SourceIcon source={source} id={source.id} theme={resolvedTheme} />
                           <span className="row-text">
                             <span className="row-label">{source.label}</span>
                             <span className="row-sub">Not connected</span>
