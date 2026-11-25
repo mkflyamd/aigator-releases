@@ -103,7 +103,23 @@ test('pairs again when the stored token is rejected', async () => {
       ++contextCalls === 1 ? { status: 401, body: {} } : { body: { items: [] } },
   });
   globalThis.fetch = fetch;
-  const storage = memoryStorage({ [`gator-sdk-token:${BASE}`]: 'stale' });
+  const storage = memoryStorage({ [`gator-sdk-token:${BASE}`]: 'aigator-fake-api-key-stale' });
+  await connect({ hostName: 'Synapse', pollMs: 1, storage });
+  assert(fetch.calls.some((c) => c.key === 'POST /api/sdk/pair/request'));
+  assert.strictEqual(storage.getItem(`gator-sdk-token:${BASE}`), FAKE);
+});
+
+test('pairs again when the stored token check is blocked by the browser', async () => {
+  let contextCalls = 0;
+  const fetch = fakeFetch({
+    ...pairingHandlers(),
+    'GET /api/sdk/context': () => {
+      if (++contextCalls === 1) throw new TypeError('Failed to fetch');
+      return { body: { items: [] } };
+    },
+  });
+  globalThis.fetch = fetch;
+  const storage = memoryStorage({ [`gator-sdk-token:${BASE}`]: 'aigator-fake-api-key-stale' });
   await connect({ hostName: 'Synapse', pollMs: 1, storage });
   assert(fetch.calls.some((c) => c.key === 'POST /api/sdk/pair/request'));
   assert.strictEqual(storage.getItem(`gator-sdk-token:${BASE}`), FAKE);

@@ -78,7 +78,7 @@ def test_token_is_bound_to_its_origin(store):
     _, token = approve(store)
     assert store.authenticate(token, "https://evil.example") is None
     assert store.authenticate(token, None).origin == ORIGIN
-    assert store.authenticate("wrong", ORIGIN) is None
+    assert store.authenticate("aigator-fake-api-key", ORIGIN) is None
 
 
 def test_new_approval_revokes_the_old_token(store):

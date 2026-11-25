@@ -157,8 +157,10 @@
     const key = 'gator-sdk-token:' + base;
     let token = store && store.getItem(key);
     if (token) {
-      const check = await request(base, token, 'GET', '/context');
-      if (!check.ok) {
+      // A restarted Gator has no grant for this origin, so the browser blocks the call
+      // (preflight without CORS headers) and fetch throws instead of returning 401.
+      const check = await request(base, token, 'GET', '/context').catch(() => null);
+      if (!check || !check.ok) {
         store.removeItem(key);
         token = null;
       }

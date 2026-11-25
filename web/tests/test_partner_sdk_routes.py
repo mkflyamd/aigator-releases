@@ -91,7 +91,7 @@ def test_status_is_unknown_for_another_origin(client):
 
 def test_context_requires_a_paired_token(client):
     assert client.get("/api/sdk/context").status_code == 401
-    assert client.get("/api/sdk/context", headers={"Authorization": "Bearer nope"}).status_code == 401
+    assert client.get("/api/sdk/context", headers={"Authorization": "Bearer aigator-fake-api-key"}).status_code == 401
 
 
 def test_token_only_works_from_its_origin(client):
@@ -147,7 +147,7 @@ def test_rail_page_pins_with_a_csrf_token(client):
 
 
 def test_wrong_csrf_token_is_rejected(client):
-    r = client.post("/api/sdk/context/pin", json={"label": "x"}, headers={"X-CSRF-Token": "wrong"})
+    r = client.post("/api/sdk/context/pin", json={"label": "x"}, headers={"X-CSRF-Token": "aigator-fake-api-key"})
     assert r.status_code == 403
 
 
