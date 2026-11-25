@@ -1,6 +1,15 @@
 'use client';
 
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { ShadowHost } from './ShadowHost.js';
 import { SourceIcon } from './SourceIcon.js';
 import {
@@ -36,6 +45,16 @@ interface DetailState {
   value?: SidebarItemDetail;
   message?: string;
 }
+
+// The Markdown renderer and its parser are loaded when the first Markdown body is opened, so a
+// host that only passes plain text never downloads them. If they cannot be loaded, the body is
+// shown as the text it is.
+const Markdown = lazy(() =>
+  import('./Markdown.js').then(
+    (module) => ({ default: module.Markdown }),
+    () => ({ default: ({ text }: { text: string }) => <p className="body-text">{text}</p> }),
+  ),
+);
 
 /** Wait this long after the last keystroke before asking the host to search. */
 const SEARCH_DELAY_MS = 250;
@@ -485,7 +504,21 @@ function SidebarPanel({
                 ))}
               </dl>
             )}
-            {loaded.value?.body && <p className="body-text">{loaded.value.body}</p>}
+            {loaded.value?.body &&
+              (loaded.value.bodyFormat === 'markdown' ? (
+                <Suspense fallback={<Loading rows={3} />}>
+                  <Markdown
+                    text={loaded.value.body}
+                    onLinkClick={(url, event) => {
+                      if (!onOpenUrl) return;
+                      event.preventDefault();
+                      onOpenUrl(url, toItem(item));
+                    }}
+                  />
+                </Suspense>
+              ) : (
+                <p className="body-text">{loaded.value.body}</p>
+              ))}
           </>
         )}
       </article>

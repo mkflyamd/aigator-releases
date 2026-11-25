@@ -25,8 +25,14 @@ export interface SidebarItem {
 export interface SidebarItemDetail extends SidebarItem {
   /** Name/value pairs shown above the body. */
   fields?: ReadonlyArray<{ label: string; value: string }>;
-  /** Plain text. The sidebar does not render HTML or Markdown from the host. */
+  /** The text of the item, read as `bodyFormat` says. */
   body?: string;
+  /**
+   * How to read `body`. `text` (default) shows it as it is. `markdown` renders CommonMark with
+   * tables, strikethrough and task lists; raw HTML in it is shown as text, never as markup, and
+   * only `http(s)` links become links.
+   */
+  bodyFormat?: 'text' | 'markdown';
 }
 
 /** An app the user can browse. */

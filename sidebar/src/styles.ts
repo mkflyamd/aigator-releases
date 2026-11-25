@@ -438,6 +438,128 @@ export const styles = css`
     overflow-wrap: anywhere;
   }
 
+  /* A Markdown body. Sized for a narrow panel: what is wide scrolls inside its own box. */
+  .md {
+    margin: 0.8em 0 0;
+    padding-top: 0.8em;
+    border-top: 1px solid var(--divider);
+    overflow-wrap: anywhere;
+  }
+  .md > :first-child {
+    margin-top: 0;
+  }
+  .md > :last-child {
+    margin-bottom: 0;
+  }
+  .md p,
+  .md ul,
+  .md ol,
+  .md blockquote,
+  .md pre,
+  .md hr,
+  .md-table {
+    margin: 0 0 0.7em;
+  }
+  .md h4,
+  .md h5,
+  .md h6 {
+    margin: 1.1em 0 0.4em;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+  .md .md-h1 {
+    font-size: 1.15em;
+  }
+  .md .md-h2 {
+    font-size: 1.05em;
+  }
+  .md .md-h3 {
+    font-size: 1em;
+    color: var(--muted);
+  }
+  .md ul,
+  .md ol {
+    padding-inline-start: 1.4em;
+  }
+  .md ul {
+    list-style: disc;
+  }
+  .md ol {
+    list-style: decimal;
+  }
+  .md li > p {
+    margin: 0 0 0.3em;
+  }
+  .md li > ul,
+  .md li > ol {
+    margin: 0.2em 0 0;
+  }
+  .md .md-task {
+    list-style: none;
+    margin-inline-start: -1.4em;
+  }
+  .md input[type='checkbox'] {
+    margin: 0 0.45em 0 0;
+    vertical-align: -0.1em;
+  }
+  .md a {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+  }
+  .md code {
+    padding: 0.1em 0.3em;
+    border-radius: 0.3em;
+    background: var(--surface);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.9em;
+  }
+  .md pre {
+    padding: 0.6em 0.7em;
+    border-radius: var(--radius);
+    background: var(--surface);
+    overflow-x: auto;
+    white-space: pre;
+    overflow-wrap: normal;
+  }
+  .md pre code {
+    padding: 0;
+    background: none;
+  }
+  .md blockquote {
+    padding-inline-start: 0.8em;
+    border-inline-start: 3px solid var(--border);
+    color: var(--muted);
+  }
+  .md blockquote > :last-child {
+    margin-bottom: 0;
+  }
+  .md hr {
+    height: 0;
+    border: 0;
+    border-top: 1px solid var(--divider);
+  }
+  .md-table {
+    overflow-x: auto;
+  }
+  .md table {
+    border-collapse: collapse;
+    font-size: 0.92em;
+    /* Cells break between words only, so a wide table overflows its box instead of squeezing. */
+    overflow-wrap: normal;
+  }
+  .md th,
+  .md td {
+    padding: 0.3em 0.6em;
+    border: 1px solid var(--divider);
+    text-align: start;
+    vertical-align: top;
+  }
+  .md th {
+    background: var(--surface);
+    font-weight: 600;
+  }
+
   .visually-hidden {
     position: absolute;
     width: 1px;
