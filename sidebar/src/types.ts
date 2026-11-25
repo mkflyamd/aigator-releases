@@ -113,6 +113,55 @@ export interface AIGatorSidebarProviderProps {
   children?: ReactNode;
 }
 
+/** What a dock entry opens: the pinned list or one app. */
+export type DockView = Exclude<SidebarView, 'home'>;
+
+/** Methods on the dock's `ref`. */
+export interface DockHandle {
+  /** Ask the host again for sources and pins. */
+  refresh(): Promise<void>;
+}
+
+export interface AIGatorDockProps {
+  /** Required unless an `AIGatorSidebarProvider` above supplies it. */
+  data?: SidebarData;
+  /** Required unless an `AIGatorSidebarProvider` above supplies it. */
+  pins?: SidebarPins;
+  /** As on the sidebar. Ignored under an `AIGatorSidebarProvider`, which has its own. */
+  contextKey?: string | number;
+  /**
+   * The view that is open in the host's panel, if any. Its entry is marked as active. Pass the
+   * same value you give the sidebar's `view`.
+   */
+  active?: SidebarView | null;
+  /**
+   * The person chose an entry: the view to open, or `null` when they chose the active entry
+   * again (close the panel).
+   */
+  onSelect(view: DockView | null): void;
+  /**
+   * Called when the person chooses an app that is not connected. As on the sidebar: return a
+   * promise and the apps are read again when it settles. Without it such an app cannot be
+   * activated.
+   */
+  onConnect?(source: SidebarSource): unknown;
+  /**
+   * The edge of the page the dock sits on. The active mark and the name labels are placed on the
+   * opposite side, towards the panel. Default `right`.
+   */
+  side?: 'left' | 'right';
+  /** Accessible name of the toolbar. Default `Apps`. */
+  label?: string;
+  ref?: Ref<DockHandle>;
+  /** `auto` (default) follows the `prefers-color-scheme` of the device. */
+  theme?: SidebarTheme;
+  /** Class and style of the outer element, for position. They do not reach the content. */
+  className?: string;
+  style?: CSSProperties;
+  /** CSP nonce for the `<style>` element used where constructable stylesheets are unavailable. */
+  styleNonce?: string;
+}
+
 export interface AIGatorSidebarProps {
   /** Required unless an `AIGatorSidebarProvider` above supplies it. */
   data?: SidebarData;

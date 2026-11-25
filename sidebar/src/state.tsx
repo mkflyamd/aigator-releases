@@ -40,7 +40,11 @@ export interface HostState {
   toggleUse(item: SidebarItem, on: boolean): Promise<void>;
   /** Ids of the sources whose connect is still running. */
   connecting: ReadonlySet<string>;
-  connect(source: SidebarSource, onConnect: (source: SidebarSource) => unknown): void;
+  /** Resolves to what went wrong, or `null`, once the host's connect is over. */
+  connect(
+    source: SidebarSource,
+    onConnect: (source: SidebarSource) => unknown,
+  ): Promise<string | null>;
   /** The last error from a pin, use or connect action. */
   notice: string | null;
   setNotice(text: string | null): void;
@@ -139,8 +143,11 @@ function useHostState(
 
   const connect = useCallback(
     (source: SidebarSource, onConnect: (source: SidebarSource) => unknown) => {
-      const failed = (error: unknown) =>
-        setNotice(`Could not connect ${source.label}. ${errorText(error)}`);
+      const failed = (error: unknown) => {
+        const text = `Could not connect ${source.label}. ${errorText(error)}`;
+        setNotice(text);
+        return text;
+      };
       const markConnecting = (on: boolean) =>
         setConnecting((prev) => {
           const next = new Set(prev);
@@ -153,18 +160,20 @@ function useHostState(
       try {
         outcome = onConnect(source);
       } catch (error) {
-        failed(error);
-        return;
+        return Promise.resolve(failed(error));
       }
       // A host that returns a promise is saying when the sign-in is over. Whether it worked or
       // not, ask for the apps again then, so the person does not have to press Refresh.
-      if (typeof (outcome as PromiseLike<unknown> | null)?.then !== 'function') return;
+      if (typeof (outcome as PromiseLike<unknown> | null)?.then !== 'function') {
+        return Promise.resolve(null);
+      }
       markConnecting(true);
-      void Promise.resolve(outcome)
-        .catch(failed)
-        .then(() => {
+      return Promise.resolve(outcome)
+        .then(() => null, failed)
+        .then((problem) => {
           markConnecting(false);
           setSourcesTick((tick) => tick + 1);
+          return problem;
         });
     },
     [],

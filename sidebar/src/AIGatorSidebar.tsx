@@ -215,7 +215,7 @@ function SidebarPanel({
   };
 
   const connect = (source: SidebarSource) => {
-    if (onConnect) state.connect(source, onConnect);
+    if (onConnect) void state.connect(source, onConnect);
   };
   const togglePin = (item: SidebarItem) => state.togglePin(item, inUseSet.has(itemKey(item)));
   const toggleUse = state.toggleUse;
