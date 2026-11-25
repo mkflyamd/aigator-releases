@@ -1,0 +1,147 @@
+const assert = require('assert');
+const test = require('node:test');
+
+const { connect, parseSse } = require('../partner-sdk/js/gator-sdk');
+
+const FAKE = 'aigator-fake-api-key';
+const BASE = 'http://127.0.0.1:8000';
+
+function fakeFetch(handlers) {
+  const calls = [];
+  const fn = async (url, init = {}) => {
+    const key = `${init.method || 'GET'} ${new URL(url).pathname}`;
+    calls.push({ key, init });
+    const handler = handlers[key];
+    if (!handler) throw new Error('no handler for ' + key);
+    const out = typeof handler === 'function' ? handler(init) : handler;
+    const status = out.status || 200;
+    const res = { ok: status < 400, status, json: async () => out.body };
+    if (out.stream) {
+      let i = 0;
+      res.body = {
+        getReader: () => ({
+          read: async () =>
+            i < out.stream.length
+              ? { done: false, value: new TextEncoder().encode(out.stream[i++]) }
+              : new Promise(() => {}),
+        }),
+      };
+    }
+    return res;
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+function memoryStorage(initial = {}) {
+  const map = new Map(Object.entries(initial));
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, v),
+    removeItem: (k) => map.delete(k),
+  };
+}
+
+function pairingHandlers(token = FAKE) {
+  let polls = 0;
+  return {
+    'GET /api/sdk/pair/ping': { body: { gator: true } },
+    'POST /api/sdk/pair/request': { status: 202, body: { id: 'p1' } },
+    'GET /api/sdk/pair/status/p1': () =>
+      ++polls < 2 ? { body: { state: 'pending' } } : { body: { state: 'approved', token } },
+  };
+}
+
+test.afterEach(() => {
+  delete globalThis.fetch;
+});
+
+test('parseSse returns whole events and keeps the partial tail', () => {
+  const { events, rest } = parseSse('data: {"a":1}\n\n: ping\n\ndata: {bad\n\ndata: {"b":2');
+  assert.deepStrictEqual(events, [{ a: 1 }]);
+  assert.strictEqual(rest, 'data: {"b":2');
+});
+
+test('pairs, stores the token and sends it as a bearer', async () => {
+  const fetch = fakeFetch({
+    ...pairingHandlers(),
+    'POST /api/sdk/context/pin': (init) => ({
+      status: 201,
+      body: { id: 'i1', ...JSON.parse(init.body), source: 'host' },
+    }),
+  });
+  globalThis.fetch = fetch;
+  const storage = memoryStorage();
+  const client = await connect({ hostName: 'Synapse', pollMs: 1, storage });
+  const item = await client.pin('Job 4821', 'https://synapse.example/jobs/4821');
+  assert.strictEqual(item.label, 'Job 4821');
+  const pairCall = fetch.calls.find((c) => c.key === 'POST /api/sdk/pair/request');
+  assert.strictEqual(pairCall.init.headers['X-Gator-SDK'], '1');
+  assert.deepStrictEqual(JSON.parse(pairCall.init.body), { host_name: 'Synapse' });
+  const pinCall = fetch.calls.find((c) => c.key === 'POST /api/sdk/context/pin');
+  assert.strictEqual(pinCall.init.headers.Authorization, 'Bearer ' + FAKE);
+  assert.strictEqual(storage.getItem(`gator-sdk-token:${BASE}`), FAKE);
+});
+
+test('reuses a stored token without asking the user again', async () => {
+  const fetch = fakeFetch({
+    'GET /api/sdk/pair/ping': { body: { gator: true } },
+    'GET /api/sdk/context': { body: { items: [{ id: 'i1', label: 'Job' }] } },
+  });
+  globalThis.fetch = fetch;
+  const storage = memoryStorage({ [`gator-sdk-token:${BASE}`]: FAKE });
+  const client = await connect({ hostName: 'Synapse', storage });
+  assert.deepStrictEqual(await client.getContext(), [{ id: 'i1', label: 'Job' }]);
+  assert(!fetch.calls.some((c) => c.key === 'POST /api/sdk/pair/request'));
+});
+
+test('pairs again when the stored token is rejected', async () => {
+  let contextCalls = 0;
+  const fetch = fakeFetch({
+    ...pairingHandlers('aigator-fake-api-key'),
+    'GET /api/sdk/context': () =>
+      ++contextCalls === 1 ? { status: 401, body: {} } : { body: { items: [] } },
+  });
+  globalThis.fetch = fetch;
+  const storage = memoryStorage({ [`gator-sdk-token:${BASE}`]: 'stale' });
+  await connect({ hostName: 'Synapse', pollMs: 1, storage });
+  assert(fetch.calls.some((c) => c.key === 'POST /api/sdk/pair/request'));
+  assert.strictEqual(storage.getItem(`gator-sdk-token:${BASE}`), FAKE);
+});
+
+test('connect fails clearly when Gator is not running', async () => {
+  globalThis.fetch = fakeFetch({});
+  await assert.rejects(connect({ hostName: 'Synapse', storage: null }), /not running/);
+});
+
+test('connect fails when the user denies', async () => {
+  globalThis.fetch = fakeFetch({
+    'GET /api/sdk/pair/ping': { body: { gator: true } },
+    'POST /api/sdk/pair/request': { status: 202, body: { id: 'p1' } },
+    'GET /api/sdk/pair/status/p1': { body: { state: 'denied' } },
+  });
+  await assert.rejects(connect({ hostName: 'Synapse', pollMs: 1, storage: null }), /denied/);
+});
+
+test('openRail posts to the rail route and surfaces a 409', async () => {
+  const handlers = { ...pairingHandlers(), 'POST /api/sdk/rail/open': { body: { ok: true } } };
+  globalThis.fetch = fakeFetch(handlers);
+  const client = await connect({ hostName: 'Synapse', pollMs: 1, storage: null });
+  assert.deepStrictEqual(await client.openRail(), { ok: true });
+  handlers['POST /api/sdk/rail/open'] = { status: 409, body: {} };
+  await assert.rejects(client.openRail(), /409/);
+});
+
+test('on("context") delivers shelf events from the stream', async () => {
+  const event = { type: 'context', action: 'added', item: { id: 'i1', label: 'Job' } };
+  globalThis.fetch = fakeFetch({
+    ...pairingHandlers(),
+    'GET /api/sdk/events': { stream: [': connected\n\n', `data: ${JSON.stringify(event)}\n\n`] },
+  });
+  const client = await connect({ hostName: 'Synapse', pollMs: 1, storage: null });
+  const received = await new Promise((resolve) => {
+    client.on('context', resolve);
+  });
+  assert.deepStrictEqual(received, event);
+  client.close();
+});
