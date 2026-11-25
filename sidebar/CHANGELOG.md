@@ -2,6 +2,13 @@
 
 Changes to the `aigator-sidebar` package. The AI Gator desktop app has its own releases.
 
+## 0.3.0 (unreleased)
+
+- Dock: with more apps than fit, the apps scroll inside the capsule. The pinned entry and its badge stay in place above the list, a faded edge shows where the list goes on, and an entry that gets keyboard focus, or that the host makes `active`, is brought into view. To make this possible the outer element is now `display: inline-flex` with `max-height: 100%` (it was `inline-block` with no limit); a host whose container has no height sets a `max-height` on the dock.
+- Dock: the name label is one element, drawn in the browser's top layer where there is one (the Popover API). A container that clips (`overflow: hidden`) no longer cuts it off, so the dock may sit in one. Older browsers draw it beside the dock as before. The label goes with the pointer or the keyboard focus, whichever moved last, instead of one label for each.
+- Logos: `SidebarSource.icon` may be a `{ light, dark }` pair of image URLs (`SidebarThemedIcon`, a new exported type). The sidebar and the dock show the one for their theme, and with `theme="auto"` follow the device. A string, a React element and `null` work as before.
+- No new props and no new CSS variables.
+
 ## 0.2.0 (unreleased)
 
 - `AIGatorDock`: a vertical dock of app logos with a pinned entry and count badge. It reports the chosen view through `onSelect` and marks the view passed as `active`. Themed through `--aigator-dock-*` variables.
