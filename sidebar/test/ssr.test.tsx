@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { renderToString } from 'react-dom/server';
-import { AIGatorSidebar } from '../src/index.js';
+import { AIGatorDock, AIGatorSidebar } from '../src/index.js';
 import { makeHost } from './helpers.js';
 
 it('renders on a server, where there is no window, as an empty placeholder', () => {
@@ -20,4 +20,22 @@ it('renders on a server, where there is no window, as an empty placeholder', () 
   expect(html).toBe('<div class="slot" data-theme="auto"></div>');
   expect(data.listSources).not.toHaveBeenCalled();
   expect(pins.getPins).not.toHaveBeenCalled();
+});
+
+it('renders a dock on a server as an empty placeholder, its footer included', () => {
+  const { data, pins } = makeHost();
+
+  const html = renderToString(
+    <AIGatorDock
+      data={data}
+      pins={pins}
+      onSelect={() => {}}
+      className="slot"
+      footer={<button type="button">About</button>}
+    />,
+  );
+
+  // The footer waits for the shadow root like the rest: without one it would show unplaced.
+  expect(html).toBe('<div class="slot" data-theme="auto"></div>');
+  expect(data.listSources).not.toHaveBeenCalled();
 });

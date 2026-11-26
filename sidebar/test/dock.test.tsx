@@ -531,6 +531,148 @@ describe('the label of a dock entry', () => {
   });
 });
 
+describe('the footer of a dock', () => {
+  /** What the capsule holds, top to bottom. */
+  const parts = (toolbar: HTMLElement) => [...toolbar.children].map((el) => el.className);
+  const mark = (onClick?: () => void) => (
+    <button type="button" className="host-mark" aria-label="About" onClick={onClick}>
+      i
+    </button>
+  );
+
+  it('leaves the dock as it was when the host passes none', async () => {
+    const { data, pins } = makeHost();
+    const plain = renderDock(<AIGatorDock data={data} pins={pins} onSelect={vi.fn()} />);
+    await plain.dock.findByRole('button', { name: 'Jira' });
+
+    expect(parts(plain.toolbar)).toEqual(['entry', 'rule', 'apps']);
+    expect(plain.root.querySelector('slot')).toBeNull();
+    expect(plain.root.querySelector('.footer')).toBeNull();
+    expect(plain.host.children).toHaveLength(0);
+
+    // Nothing to show is no footer either: no divider, no empty box at the foot.
+    for (const nothing of [null, undefined, false]) {
+      const empty = renderDock(
+        <AIGatorDock data={data} pins={pins} onSelect={vi.fn()} footer={nothing} />,
+      );
+      await empty.dock.findByRole('button', { name: 'Jira' });
+      expect(empty.toolbar.innerHTML).toBe(plain.toolbar.innerHTML);
+      expect(empty.host.children).toHaveLength(0);
+    }
+  });
+
+  it('shows the host’s content last in the capsule, under the apps and outside the part that scrolls', async () => {
+    const user = userEvent.setup();
+    const { data, pins } = makeHost();
+    const onHostAction = vi.fn();
+    const { host, root, dock, toolbar } = renderDock(
+      <AIGatorDock data={data} pins={pins} onSelect={vi.fn()} footer={mark(onHostAction)} />,
+    );
+    await dock.findByRole('button', { name: 'Jira' });
+
+    // The content is a child of the outer element, in the page's DOM, where page styles reach it …
+    const control = document.querySelector<HTMLElement>('.host-mark');
+    expect(control).not.toBeNull();
+    expect(root.querySelector('.host-mark')).toBeNull();
+    expect(control!.parentElement!.parentElement).toBe(host);
+    // … and the capsule shows it after the apps and a divider like the one under the pinned entry.
+    expect(parts(toolbar)).toEqual(['entry', 'rule', 'apps', 'rule', 'footer']);
+    const slot = root.querySelector('slot')!;
+    expect(slot.parentElement).toBe(toolbar.lastElementChild);
+    expect(slot.assignedElements()).toEqual([control!.parentElement]);
+    // It does not scroll with the apps, and keeps its size when they have to give way.
+    expect(root.querySelector('.apps')!.contains(slot)).toBe(false);
+    const rules = [...root.adoptedStyleSheets[0]!.cssRules].map((rule) => rule.cssText);
+    expect(rules.find((rule) => rule.startsWith('.footer {'))).toMatch(/flex: (none|0 0 auto)/);
+
+    // The host's own handler hears the press; it is not an entry of the dock.
+    await user.click(control!);
+    expect(onHostAction).toHaveBeenCalledTimes(1);
+    expect(dock.getAllByRole('button').map((entry) => entry.getAttribute('aria-label'))).toEqual([
+      'Pinned',
+      'Jira',
+      'Docs',
+      'Mail, not connected',
+    ]);
+  });
+
+  it('comes and goes with the prop', async () => {
+    const { data, pins } = makeHost();
+    const ui = (footer: ReactElement | null) => (
+      <AIGatorDock data={data} pins={pins} onSelect={vi.fn()} footer={footer} />
+    );
+    const { host, dock, toolbar, rerender } = renderDock(ui(null));
+    await dock.findByRole('button', { name: 'Jira' });
+    const before = toolbar.innerHTML;
+
+    rerender(ui(mark()));
+    expect(parts(toolbar)).toEqual(['entry', 'rule', 'apps', 'rule', 'footer']);
+    expect(host.querySelector('.host-mark')).not.toBeNull();
+
+    rerender(ui(null));
+    expect(toolbar.innerHTML).toBe(before);
+    expect(host.children).toHaveLength(0);
+  });
+
+  it('leaves the arrow keys to the entries, and the footer a tab stop of its own', async () => {
+    const user = userEvent.setup();
+    const { data, pins } = makeHost();
+    const { root, dock } = renderDock(
+      <AIGatorDock data={data} pins={pins} onSelect={vi.fn()} footer={mark()} />,
+    );
+    await dock.findByRole('button', { name: 'Jira' });
+    const control = document.querySelector<HTMLElement>('.host-mark')!;
+    const focused = () => root.activeElement?.getAttribute('aria-label');
+    const tabStops = () =>
+      dock
+        .getAllByRole('button')
+        .filter((entry) => entry.tabIndex === 0)
+        .map((entry) => entry.getAttribute('aria-label'));
+
+    // End is the last app and the keys wrap from it to the pinned entry: the footer is not on
+    // the way.
+    act(() => dock.getByRole('button', { name: 'Pinned' }).focus());
+    await user.keyboard('{End}');
+    expect(focused()).toBe('Mail, not connected');
+    await user.keyboard('{ArrowDown}');
+    expect(focused()).toBe('Pinned');
+    await user.keyboard('{ArrowDown}');
+    expect(focused()).toBe('Jira');
+
+    // The dock does not manage the footer's tab order: it is reached with Tab, after the dock.
+    expect(control.hasAttribute('tabindex')).toBe(false);
+    expect(control.tabIndex).toBe(0);
+    // In the footer the dock's keys do nothing, and the dock's own tab stop stays where it was.
+    act(() => control.focus());
+    expect(document.activeElement).toBe(control);
+    await user.keyboard('{ArrowUp}{Home}{End}{ArrowDown}');
+    expect(document.activeElement).toBe(control);
+    expect(root.activeElement).toBeNull();
+    expect(tabStops()).toEqual(['Jira']);
+  });
+
+  it('has no name label, and takes the label of the entry the pointer or the focus left', async () => {
+    const user = userEvent.setup();
+    const { data, pins } = makeHost();
+    const { root, dock } = renderDock(
+      <AIGatorDock data={data} pins={pins} onSelect={vi.fn()} footer={mark()} />,
+    );
+    const jira = await dock.findByRole('button', { name: 'Jira' });
+    const control = document.querySelector<HTMLElement>('.host-mark')!;
+    const tip = () => root.querySelector<HTMLElement>('.tip');
+
+    await user.hover(jira);
+    expect(tip()?.textContent).toBe('Jira');
+    await user.hover(control);
+    expect(tip()).toBeNull();
+
+    act(() => jira.focus());
+    expect(tip()?.textContent).toBe('Jira');
+    act(() => control.focus());
+    expect(tip()).toBeNull();
+  });
+});
+
 describe('a dock and a sidebar placed apart', () => {
   /** A host layout: the dock at the edge, the panel mounted only while something is open. */
   function Host({ onConnect }: { onConnect?: () => unknown }) {

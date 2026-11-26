@@ -330,6 +330,18 @@ function App() {
           onSelect={setView}
           onConnect={onConnect}
           theme={theme}
+          // The host's own control, styled by this page, at the foot of the dock. It stays put
+          // while the apps above it scroll.
+          footer={
+            <button
+              type="button"
+              className="dock-help"
+              aria-label="About these apps"
+              onClick={() => setLog('The host would say what these apps are.')}
+            >
+              ?
+            </button>
+          }
         />
       </div>
     </AIGatorSidebarProvider>

@@ -65,6 +65,7 @@ function Dock({
   onConnect,
   side = 'right',
   label = 'Apps',
+  footer,
   ref,
   theme = 'auto',
   className,
@@ -204,6 +205,7 @@ function Dock({
 
   const count = pinned.length;
   const pinsActive = active === 'pins';
+  const hasFooter = footer != null && typeof footer !== 'boolean';
 
   return (
     <ShadowHost
@@ -212,6 +214,14 @@ function Dock({
       className={className}
       style={style}
       theme={theme}
+      slotted={
+        hasFooter && (
+          // `display: contents` lets what the host passed be centred in the dock as its own item.
+          <div slot="footer" style={{ display: 'contents' }}>
+            {footer}
+          </div>
+        )
+      }
     >
       <div className="frame" ref={frameRef}>
         <div
@@ -344,6 +354,16 @@ function Dock({
               })
             )}
           </div>
+          {hasFooter && (
+            // The host's own content, under the apps and outside the part that scrolls. It is
+            // not an entry: the arrow keys and the name label leave it alone.
+            <>
+              <span className="rule" role="separator" />
+              <div className="footer">
+                <slot name="footer" />
+              </div>
+            </>
+          )}
         </div>
         {tip && (
           // The entry's accessible name already says this; the label is for the eye.

@@ -171,6 +171,15 @@ export interface AIGatorDockProps {
   side?: 'left' | 'right';
   /** Accessible name of the toolbar. Default `Apps`. */
   label?: string;
+  /**
+   * Host content for the foot of the dock: the last thing inside the capsule, under the apps and
+   * a divider, centred like an entry. It is not part of the scrolling list, so it stays in view
+   * with more apps than fit. It stays in the page's own DOM (shown through a slot), so the page's
+   * styles and event handlers apply to it, not the dock's. It is not one of the dock's entries:
+   * the arrow keys pass it by, and what can take focus in it is a tab stop of its own, after the
+   * dock's.
+   */
+  footer?: ReactNode;
   ref?: Ref<DockHandle>;
   /** `auto` (default) follows the `prefers-color-scheme` of the device. */
   theme?: SidebarTheme;

@@ -128,9 +128,10 @@ export const dockStyles = css`
     height: 1px;
     background: var(--border);
   }
-  /* The apps: the part that scrolls. The pinned entry above it always stays in view. The
-     padding (taken back by the margin) keeps the active mark and the focus ring inside the
-     scrolling box, where they are not clipped. */
+  /* The apps: the part that scrolls. The pinned entry above it always stays in view, and so
+     does the host's footer below it, where there is one. The padding (taken back by the margin)
+     keeps the active mark and the focus ring inside the scrolling box, where they are not
+     clipped. */
   .apps {
     display: flex;
     flex-direction: column;
@@ -179,6 +180,16 @@ export const dockStyles = css`
       #000 calc(100% - ${EDGE}px),
       transparent
     );
+  }
+
+  /* The host's content at the foot of the capsule, under the apps. It keeps its size while the
+     apps above it give way and scroll, and what is in it is centred as an entry is. */
+  .footer {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--gap);
   }
 
   .entry {
