@@ -2,6 +2,11 @@
 
 Changes to the `aigator-sidebar` package. The AI Gator desktop app has its own releases.
 
+## 0.4.0 (unreleased)
+
+- Dock: `footer` prop, content of the host's own as the last thing inside the capsule, under the apps and a divider. It is outside the scrolling list, so it stays in view with more apps than fit. Like `headerActions` it is shown through a slot and stays in the page's DOM, where the page's styles and handlers apply to it. It is not an entry: the arrow keys pass it by and it is a tab stop of its own after the dock's.
+- Without `footer` the dock renders as in 0.3.0. No new CSS variables.
+
 ## 0.3.0 (unreleased)
 
 - Dock: with more apps than fit, the apps scroll inside the capsule. The pinned entry and its badge stay in place above the list, a faded edge shows where the list goes on, and an entry that gets keyboard focus, or that the host makes `active`, is brought into view. To make this possible the outer element is now `display: inline-flex` with `max-height: 100%` (it was `inline-block` with no limit); a host whose container has no height sets a `max-height` on the dock.

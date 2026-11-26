@@ -3,7 +3,7 @@
 `aigator-sidebar` is AI Gator's context sidebar as React components that any web app can mount:
 
 - `AIGatorSidebar`: the list of connected apps, browse and search inside one app, an open item, and pinned items with a "use in this chat" switch.
-- `AIGatorDock`: a slim vertical strip of app logos for the edge of the page, which opens the sidebar at the chosen app. With more apps than fit, it scrolls.
+- `AIGatorDock`: a slim vertical strip of app logos for the edge of the page, which opens the sidebar at the chosen app. With more apps than fit, it scrolls. The host can put content of its own at its foot.
 - `AIGatorSidebarProvider`: reads the host once and feeds both.
 
 They do not need the AI Gator desktop shell or backend. The host application supplies the data, keeps the pins, and decides what "use in this chat" means. The components make no network request of their own.
@@ -254,6 +254,7 @@ A vertical toolbar: one entry for the pinned list, with a count badge, then one 
 | `onConnect`          | `(source: SidebarSource) => unknown`                   | Called when an app that is not connected is chosen; same contract as on the sidebar. Without it such an app cannot be activated.     |
 | `side`               | `'left' \| 'right'`                                    | The edge of the page the dock sits on. The active mark and the name labels face the other way, towards the panel. Default `'right'`. |
 | `label`              | `string`                                               | Accessible name of the toolbar. Default `Apps`.                                                                                      |
+| `footer`             | `ReactNode`                                            | The host's own content at the foot of the dock, inside the capsule. See [The footer](#the-footer).                                   |
 | `ref`                | `Ref<DockHandle>`                                      | `{ refresh() }`.                                                                                                                     |
 | `theme`              | `'auto' \| 'light' \| 'dark'`                          | As on the sidebar.                                                                                                                   |
 | `className`, `style` |                                                        | For the outer element: where the dock sits and how tall it may get. It is as wide as one icon plus padding.                          |
@@ -262,11 +263,11 @@ A vertical toolbar: one entry for the pinned list, with a count badge, then one 
 - Each entry's accessible name is the app's name (`Pinned, 2 items` for the pinned list). The name is also shown in a label beside the dock, for the entry under the pointer or the one with keyboard focus.
 - The active entry has `aria-pressed="true"`, a highlighted tile and a bar on the edge that faces the panel.
 - An app that is not connected is faded and grey with a mark in the corner; its name says "not connected". Choosing it calls `onConnect`.
-- Keyboard: the dock is one stop in the tab order. Arrow up and down, Home and End move between entries; Enter or Space activates.
+- Keyboard: the dock is one stop in the tab order. Arrow up and down, Home and End move between entries; Enter or Space activates. A `footer` is not an entry; see [The footer](#the-footer).
 
 #### More apps than fit
 
-The dock is as tall as its entries until it runs out of room. Then the apps scroll inside the capsule, and a faded edge shows where the list goes on. The pinned entry and its badge are not part of the scrolling list; they stay in place above it.
+The dock is as tall as its entries until it runs out of room. Then the apps scroll inside the capsule, and a faded edge shows where the list goes on. The pinned entry and its badge are not part of the scrolling list; they stay in place above it, and a `footer` stays in place below it.
 
 - The wheel, touch and the keyboard scroll it. There is no scrollbar.
 - An entry that gets keyboard focus is brought into view, clear of the faded edge.
@@ -289,6 +290,29 @@ The outer element is an `inline-flex` column. A host that sets its `display` kee
 There is one label for the whole dock, level with its entry, on the side that faces the panel. It goes with whichever moved last, the pointer or the keyboard focus, and stays with its entry while the list scrolls.
 
 It is drawn in the browser's top layer (the Popover API: Chrome and Edge 114, Safari 17, Firefox 125 and later). There, a container that clips (`overflow: hidden`) does not cut it off and nothing on the page covers it, so the dock can sit in any container. In an older browser the label is drawn beside the dock in the page, and a container that clips cuts it off; the entries keep their accessible names either way.
+
+#### The footer
+
+`footer` is content of the host's own at the foot of the dock: a mark, a help or a settings button. It is the last thing inside the capsule, under the apps and a divider like the one under the pinned entry, and centred as an entry is.
+
+```tsx
+<AIGatorDock
+  active={view}
+  onSelect={setView}
+  footer={
+    <button type="button" className="my-help" aria-label="About these apps" onClick={openHelp}>
+      ?
+    </button>
+  }
+/>
+```
+
+- It is not part of the scrolling list. With more apps than fit, the apps give way and scroll; the footer keeps its size and stays in view, as the pinned entry does.
+- Like `headerActions` on the sidebar it is shown through a slot: it stays in the page's own DOM, as a child of the outer element, so the page's styles and event handlers apply to it and the dock's styles do not. Style it as you would anywhere else in the host. What it does not set itself it inherits from the dock, whose font and text colour are set on the outer element.
+- Keep it no wider than an entry (the icon size plus 12px). A wider footer makes the capsule wider.
+- It is not one of the dock's entries. Arrow up and down, Home and End move between the entries and pass it by, and a button or a link in it is a tab stop of its own, right after the dock's. The dock shows no name label for it: give it an accessible name, and a tooltip of the host's where it needs one.
+- Without `footer`, or with `null` or `false`, the dock is as it is without the prop: no divider and no empty box.
+- Like the rest of the dock, it is not rendered on the server; it appears once the shadow root is attached.
 
 ## Styles
 
