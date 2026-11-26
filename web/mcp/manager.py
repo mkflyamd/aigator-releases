@@ -256,6 +256,31 @@ def _release_stdio(c: dict, client=None) -> None:
         pass
 
 
+# An abandoned stdio call is released only after its server has had a chance to read the
+# notifications/cancelled notice cancel_request already wrote to its stdin: the notice is the whole point of
+# the abandon path, and ending the tree too quickly means the server is never scheduled to read it.
+_CANCEL_GRACE_SECONDS = 0.5
+
+
+def _await_cancel_notice(client) -> None:
+    """Poll the child for up to one grace window so it gets scheduled to drain the cancellation notice.
+
+    Runs only on the abandon→release path, after the notice is written and before the process is closed —
+    SandboxProcess.close() ends the tree before closing stdin by design (a server that exits on EOF would
+    orphan its children), so the grace cannot live there. A server that ignores the notice is ended exactly
+    as before. Never raises: the grace must not turn an abandoned call into a new error.
+    """
+    proc = getattr(client, "_proc", None)
+    if proc is None:
+        return
+    deadline = time.monotonic() + _CANCEL_GRACE_SECONDS
+    try:
+        while proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+    except Exception:  # noqa: BLE001 - a failed poll must not mask the abandon
+        pass
+
+
 def _client_for(conn: dict, pooled: bool = True):
     """Instantiate the right client class for a connection's transport.
 
@@ -764,10 +789,13 @@ def _register(conn: dict) -> None:
                     }
                 except McpAbandoned as e:
                     _h_outcome = "error"
-                    # The abandoned call is still waiting on the shared process's single reply queue, so a later
-                    # call could be handed its reply. Closing the process ends that wait and the next call
-                    # starts a fresh one.
-                    if is_pooled:
+                    # The abandoned request's own wait has ended and its late reply will be dropped, so other calls
+                    # on the shared process are unharmed. With nothing else in flight the process is replaced, so
+                    # a server that has hung does not get the next call. The grace only lives here: the
+                    # TimeoutError arm's release has no unread cancellation notice (the client's own wait timed
+                    # out without on_abandon running), and a call that keeps its pooled process must not wait.
+                    if is_pooled and not client.in_flight():
+                        _await_cancel_notice(client)
                         _release_stdio(c, client)
                     if e.at_cap:
                         _mark_health_result(
