@@ -1819,11 +1819,12 @@ function _genAgentConnect(sess) {
     _ocNoteEcho(sess);
     _genAgentClearReconnecting(sess);
     _genAgentReportVisible(sess, true);
-    // Force a size push to the PTY on every (re)connect, even when xterm's own
-    // size is unchanged: the PTY's size is independent of xterm's and may be
-    // stale (a reattached shell keeps its previous viewer's size). The resize
-    // also makes a TUI fully redraw without writing text into its alternate screen.
-    _ocFit(sess, true);
+    if (wasRetrying && sess._retryAttempt) {
+      // Don't write [reconnected] text into the terminal - it corrupts a TUI's
+      // alternate screen. The replay repaints it; only a changed size needs telling.
+      _ocSendSize(sess);
+    }
+    _ocFit(sess);
     if (sess._redrawOnOpen && sess.term) {
       // Back from a pop-out: the PTY may already be this size, and a resize to
       // the same size makes no app redraw. Nudge it so the app repaints.
@@ -1832,6 +1833,7 @@ function _genAgentConnect(sess) {
       const resize = (c) => sess.ws.send(JSON.stringify({ type: 'resize', cols: c, rows }));
       resize(Math.max(cols - 1, 2));
       resize(cols);
+      sess._sentSize = { cols, rows };
     }
     // The wake watch re-attaches a suspended tab every few seconds; it must not take focus.
     if (!sess._resumeId) sess.term && sess.term.focus();
@@ -1897,6 +1899,7 @@ function _genAgentConnect(sess) {
         const resize = (c) => sess.ws.send(JSON.stringify({ type: 'resize', cols: c, rows }));
         resize(Math.max(cols - 1, 2));
         resize(cols);
+        sess._sentSize = { cols, rows };
       }
     } else if (msg.type === 'notready') {
       // Transient: PTY not spawned yet, or reaped while we held its id. Do NOT
@@ -1930,11 +1933,8 @@ function _genAgentConnect(sess) {
         sess.term.reset();
         // The woken agent was spawned at the default size, not this terminal's.
         // A never-fitted xterm still holds its 80x24 default, which is not a real size.
-        if (sess.ws && sess.ws.readyState === WebSocket.OPEN && sess._ocFitted) {
-          sess.ws.send(
-            JSON.stringify({ type: 'resize', cols: sess.term.cols, rows: sess.term.rows }),
-          );
-        }
+        sess._sentSize = null;
+        if (sess._ocFitted) _ocSendSize(sess);
       }
       sess._awaitingWake = false;
       const overlay = sess.container && sess.container.querySelector('.oc-restart-overlay');

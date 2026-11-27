@@ -112,17 +112,25 @@ function _ocSpawnTerm(sess) {
   });
 }
 
-// force: also tell the PTY when xterm's own size is unchanged. Needed when the
-// websocket (re)opens, because the PTY's size is independent of xterm's and may
-// be stale (e.g. a reattached shell keeps the size of its previous viewer).
-function _ocFit(sess, force) {
+// Every real size change makes the agent repaint its whole screen and leave a ghost copy, so a
+// resize frame goes out only when the size differs from the last one sent for this session.
+function _ocSendSize(sess) {
+  if (!sess.term || !sess.ws || sess.ws.readyState !== WebSocket.OPEN) return false;
+  const { cols, rows } = sess.term;
+  const last = sess._sentSize;
+  if (last && last.cols === cols && last.rows === rows) return false;
+  sess._sentSize = { cols, rows };
+  sess.ws.send(JSON.stringify({ type: 'resize', cols, rows }));
+  return true;
+}
+
+// A pane squeezed below a few rows is mid-layout, not a size worth telling the agent about.
+const _OC_MIN_FIT_HEIGHT = 60;
+
+function _ocFit(sess) {
   if (!sess || !sess.fitAddon || !sess.term || sess._parked) return;
   const el = sess.container;
-  if (!el || !el.offsetParent || el.clientWidth < 40) {
-    // A hidden panel cannot be measured, but a (re)connect still has to tell the
-    // PTY the last fitted size so a TUI redraws. A never-fitted xterm still holds
-    // its 80x24 default, which would be a bogus size for the PTY.
-    if (force && sess._ocFitted) _ocSendSize(sess);
+  if (!el || !el.offsetParent || el.clientWidth < 40 || el.clientHeight < _OC_MIN_FIT_HEIGHT) {
     return;
   }
   const prevCols = sess.term.cols;
@@ -142,29 +150,15 @@ function _ocFit(sess, force) {
   // Only send resize + clear if dimensions actually changed. Sending a
   // resize when nothing changed makes TUI apps redraw needlessly; clearing
   // the buffer on a no-op resize would wipe the screen for nothing.
-  const changed = sess.term.cols !== prevCols || sess.term.rows !== prevRows;
-  if (!changed && !force) return;
+  if (sess.term.cols === prevCols && sess.term.rows === prevRows) return;
   // A post-start reset clears the TUI frame xterm has already painted. That
   // is especially visible for a newly opened second session: it receives and
   // renders OpenCode's first frame, then this late fit wipes it and leaves a
   // blank canvas until OpenCode eventually redraws. A reset is safe only
   // before the session has produced visible output; after that, let the PTY's
   // resize notification drive the application's normal redraw.
-  if (changed && !sess._hasOutput) sess.term.reset();
-  _ocSendSize(sess);
-}
-
-function _ocSendSize(sess) {
-  if (sess.ws && sess.ws.readyState === WebSocket.OPEN) {
-    _ocNoteEcho(sess);
-    sess.ws.send(
-      JSON.stringify({
-        type: 'resize',
-        cols: sess.term.cols,
-        rows: sess.term.rows,
-      }),
-    );
-  }
+  if (!sess._hasOutput) sess.term.reset();
+  if (_ocSendSize(sess)) _ocNoteEcho(sess);
 }
 
 function _ocGuardSize(sess) {
