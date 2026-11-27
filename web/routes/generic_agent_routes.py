@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -313,6 +314,7 @@ async def _open_terminal(
     if woken_by:
         owner["woken_by"] = woken_by
         owner["woken_preview"] = woken_preview
+        owner["woken_at"] = str(int(time.time() * 1000))
     # The folder this Start targets. A worktree-selected terminal passes its
     # path; without it, fall back to the project folder so older callers still
     # match their own agent.
