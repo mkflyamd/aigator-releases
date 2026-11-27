@@ -105,6 +105,7 @@ SENSITIVE_ROUTES: frozenset[str] = frozenset({
     "DELETE /api/permissions/rules/{rule_id}",
     "POST /api/relay/links",
     "DELETE /api/relay/links/{link_id}",
+    "POST /api/relay/links/{link_id}/resume",
     "POST /api/relay/opt-out",
     "POST /api/relay/settings",
     "POST /api/relay/stop-all",
