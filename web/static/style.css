@@ -1365,6 +1365,33 @@ body.tab-fullscreen .tab-expand-btn {
 .pin-card-meta.is-stale {
   color: var(--warn);
 }
+.pin-partial {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  font-size: 0.65rem;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+.pin-partial::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+/* A pseudo-element, not a child, so the composer's chip.textContent reads stay the label alone. */
+.pin-ref-chip.is-partial::after {
+  content: 'Partial';
+  flex: none;
+  margin-left: 6px;
+  padding-left: 10px;
+  font-size: 0.65rem;
+  font-weight: 600;
+  color: var(--text-dim);
+  background: radial-gradient(circle at 3px 50%, var(--warn) 3px, transparent 3.5px) no-repeat;
+}
 .wp-fly {
   position: fixed;
   z-index: 9999;

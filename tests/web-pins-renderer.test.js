@@ -56,6 +56,8 @@ test('index.html loads web-pins.js after marketplace-pane.js; css has the new ru
   const css = read('web', 'static', 'style.css');
   for (const sel of [
     '.pin-ref-chip.is-stale',
+    '.pin-ref-chip.is-partial',
+    '.pin-partial',
     '.wp-suggest-chip',
     '.wp-fly',
     '.pin-card-icon.has-thumb',
@@ -104,6 +106,12 @@ class FakeEl {
   }
   setAttribute(k, v) {
     this.attrs[k] = v;
+  }
+  removeAttribute(k) {
+    delete this.attrs[k];
+  }
+  append(...nodes) {
+    nodes.forEach((n) => (typeof n === 'string' ? (this._text += n) : this.appendChild(n)));
   }
   addEventListener(type, fn) {
     (this.listeners[type] ||= []).push(fn);
@@ -293,6 +301,27 @@ test('suggestion chips fill the composer only on the owning tab, and rows never 
   assert.equal(rows().length, 0);
 });
 
+test('clearSuggestions removes the chip row, and the chat submit handler calls it when the composer empties', async () => {
+  const { env, chips, form } = makeEnv({
+    fetchImpl: async (url, opts) =>
+      opts && opts.method === 'POST'
+        ? jsonRes({ id: 'p1', label: 'L', captured_at: 1 })
+        : jsonRes({ suggestions: [{ text: 'ask this', kind: 'question' }] }),
+  });
+  await env.WebPins.onCaptured(payload);
+  await flush();
+  const rows = () => form.parentElement.all((e) => e.id === 'wp-suggest');
+  assert.equal(rows().length, 1);
+  env.WebPins.clearSuggestions();
+  assert.equal(rows().length, 0);
+  assert.ok(chips.length >= 1);
+  const app = read('web', 'static', 'app.js');
+  assert.match(
+    app,
+    /input\.textContent = '';\s*if \(window\.WebPins && window\.WebPins\.clearSuggestions\) window\.WebPins\.clearSuggestions\(\);/,
+  );
+});
+
 // ---- Task 9: recapture round trip ----
 const DETAIL = {
   meta: { app_id: 'custom-pbi', locator: { selector: '#a' }, url: 'https://x.test/y' },
@@ -342,7 +371,13 @@ test('recapture posts the snapshot with the request id and reports changed', asy
   const r = await wp
     .createRecapturer({ fetchFn: f, shell, sleep: async () => {} })
     .recapture('p1', { requestId: 'r1' });
-  assert.deepEqual(r, { status: 'ok', changed: true, captured_at: 123, match: 'selector' });
+  assert.deepEqual(r, {
+    status: 'ok',
+    changed: true,
+    captured_at: 123,
+    match: 'selector',
+    truncated: false,
+  });
   assert.deepEqual(posts(f)[0], {
     request_id: 'r1',
     status: 'ok',
@@ -659,6 +694,45 @@ test('the Go to link is re-enabled after a failed navigation so it can be retrie
   await flush();
   assert.equal(link.disabled, false);
   assert.match(toasts[toasts.length - 1], /open that page/);
+});
+
+const partialBadge = (meta) => meta.children.find((c) => c.classes.has('pin-partial'));
+
+test('a pin captured up to the size limit shows Partial on its card until a refresh captures it all', async () => {
+  const detail = { ...DETAIL, captured_at: 100, truncated: true };
+  const shell = fakeShell([OK]);
+  const fetchImpl = fakeFetch({
+    detail,
+    snapshot: { ok: true, changed: false, captured_at: 200, truncated: false },
+  });
+  const { env } = makeEnv({ fetchImpl, gatorShell: shell });
+  const { card, kids } = fakeCard();
+  env.WebPins.decorateCard(card, { id: 'p1', meta: { app_name: 'Beacon' } });
+  await flush();
+  const badge = partialBadge(kids['.pin-card-meta']);
+  assert.equal(badge.textContent, 'Partial');
+  assert.match(badge.title, /Pin a smaller section/);
+  findRefresh(card).click();
+  await flush();
+  await flush();
+  assert.equal(partialBadge(kids['.pin-card-meta']), undefined);
+});
+
+test('the composer chip of a partial pin is marked partial for sight and for screen readers', async () => {
+  const { env } = makeEnv({
+    fetchImpl: async (url, opts) =>
+      opts && opts.method === 'POST'
+        ? jsonRes({ id: 'p1', label: 'Beacon', captured_at: 1, truncated: true })
+        : jsonRes({ suggestions: [] }),
+  });
+  const chip = new FakeEl('span');
+  chip.dataset = { pinSource: 'webpin', pinId: 'p1', wpLabel: 'Beacon' };
+  env.document.querySelectorAll = () => [chip];
+  await env.WebPins.onCaptured(payload);
+  await flush();
+  assert.ok(chip.classes.has('is-partial'));
+  assert.equal(chip.attrs['aria-label'], 'Beacon, partial capture');
+  assert.match(chip.title, /Pin a smaller section/);
 });
 
 test('card refresh error codes surface through the shared error messages', async () => {

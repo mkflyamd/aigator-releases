@@ -117,8 +117,25 @@ def test_get_pin_and_image(client):
     assert j["text"] == "Revenue 4.2M" and j["meta"]["locator"]["selector"] == "#kpi" and j["has_image"] is True
     img = client.get(f"/api/web-pins/{pid}/image")
     assert img.status_code == 200 and img.headers["content-type"] == "image/png" and img.content == PNG
+    assert j["truncated"] is False
     assert client.get("/api/web-pins/not-a-uuid").status_code == 404
     assert client.get(f"/api/web-pins/{uuid.uuid4()}").status_code == 404
+
+
+def test_get_pin_reports_a_capture_cut_at_the_size_limit(client):
+    pid = client.post("/api/web-pins", json={**_body(), "text": "row 1\n[truncated]"}).json()["id"]
+    assert client.get(f"/api/web-pins/{pid}").json()["truncated"] is True
+
+
+def test_create_and_refresh_responses_say_whether_the_capture_is_partial(client):
+    r = client.post("/api/web-pins", json={**_body(), "text": "row 1\n[truncated]"}).json()
+    assert r["truncated"] is True
+    full = client.post("/api/web-pins", json=_body()).json()
+    assert full["truncated"] is False
+    cut = client.post(f"/api/web-pins/{full['id']}/snapshot", json={"text": "row 1\n[truncated]"}).json()
+    assert cut["truncated"] is True
+    whole = client.post(f"/api/web-pins/{full['id']}/snapshot", json={"text": "row 1"}).json()
+    assert whole["truncated"] is False
 
 
 def test_user_refresh_snapshot_updates_and_reports_changed(client):
@@ -327,3 +344,29 @@ def test_removing_an_app_deletes_only_its_pins_and_snapshots(client, monkeypatch
     assert store.read_snapshot(mine) is None
     assert sorted(p["id"] for p in state.get_pins("tab-a")) == ["C1:1", "keep"]
     assert client.get("/api/web-pins/count", params={"app_id": "pbi"}).json()["count"] == 0
+
+
+TILE2 = b"\x89PNG\r\n\x1a\n" + b"2" * 32
+TILE3 = b"\x89PNG\r\n\x1a\n" + b"3" * 32
+
+
+def test_create_stores_extra_tiles(client):
+    r = client.post("/api/web-pins", json=_body(tiles_b64=[_b64(TILE2), _b64(TILE3)]))
+    assert r.status_code == 200, r.text
+    pid = r.json()["id"]
+    assert store.tile_count(pid) == 3
+    assert [store.read_image(pid, n) for n in (1, 2, 3)] == [PNG, TILE2, TILE3]
+
+
+def test_create_rejects_a_bad_tile_and_too_many_tiles(client):
+    assert client.post("/api/web-pins", json=_body(tiles_b64=[_b64(b"GIF89a-----")])).status_code == 400
+    assert client.post("/api/web-pins", json=_body(tiles_b64=[_b64(TILE2)] * 8)).status_code == 422
+
+
+def test_refresh_replaces_tiles_and_a_text_only_refresh_drops_them(client):
+    pid = client.post("/api/web-pins", json=_body(tiles_b64=[_b64(TILE2), _b64(TILE3)])).json()["id"]
+    r = client.post(f"/api/web-pins/{pid}/snapshot", json={"image_b64": _b64(PNG), "tiles_b64": [_b64(TILE3)], "text": "x"})
+    assert r.status_code == 200, r.text
+    assert [store.read_image(pid, n) for n in (1, 2, 3)] == [PNG, TILE3, None]
+    client.post(f"/api/web-pins/{pid}/snapshot", json={"text": "y"})
+    assert store.tile_count(pid) == 0 and store.read_image(pid) is None
