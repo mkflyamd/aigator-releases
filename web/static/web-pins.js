@@ -153,6 +153,7 @@
         changed: out.json.changed,
         captured_at: out.json.captured_at,
         match: out.json.match,
+        truncated: !!out.json.truncated,
       };
     }
 
@@ -165,6 +166,13 @@
 
   const captured = new Map(); // pin id -> captured_at seconds (null while loading)
   const changedPins = new Set();
+  const partialPins = new Set(); // pins whose capture stopped at the size limit
+  const PARTIAL_TIP =
+    'Only the top of this view was captured. Pin a smaller section to include the rest.';
+  function setPartial(pinId, partial) {
+    if (partial) partialPins.add(pinId);
+    else partialPins.delete(pinId);
+  }
   const recapturer = createRecapturer({
     fetchFn: (...args) => root.fetch(...args),
     shell: root.gatorShell,
@@ -179,6 +187,7 @@
 
   function afterRefresh(pinId, r) {
     captured.set(pinId, r.captured_at);
+    setPartial(pinId, r.truncated);
     if (r.changed) changedPins.add(pinId);
     tickChips();
     if (typeof _refreshPinOrb === 'function') _refreshPinOrb(true);
@@ -394,6 +403,7 @@
       return;
     }
     captured.set(pin.id, pin.captured_at);
+    setPartial(pin.id, pin.truncated);
     if (activeContext() !== contextId) {
       // The user switched tabs while the capture was saving: the pin belongs to the original tab.
       toast(`Pinned to ${tabTitle(contextId)}. Switch back to use it.`);
@@ -425,6 +435,7 @@
           .then((j) => {
             if (j) {
               captured.set(id, j.captured_at);
+              setPartial(id, j.truncated);
               tickChips();
             } else {
               captured.delete(id);
@@ -435,8 +446,12 @@
       }
       const at = captured.get(id);
       if (at == null) return;
+      const partial = partialPins.has(id);
       chip.classList.toggle('is-stale', isStale(at));
-      chip.title = `Web view: ${label} · captured ${ageLabel(at)}`;
+      chip.classList.toggle('is-partial', partial);
+      chip.title = `Web view: ${label} · captured ${ageLabel(at)}${partial ? ` · ${PARTIAL_TIP}` : ''}`;
+      if (partial) chip.setAttribute('aria-label', `${label}, partial capture`);
+      else chip.removeAttribute('aria-label');
     });
   }
 
@@ -461,14 +476,24 @@
     const paintMeta = (at) => {
       if (!metaEl) return;
       if (at != null) lastAt = at;
+      let text;
       if (degraded) {
-        metaEl.textContent = `${appName} · element not found, pin it again`;
+        text = `${appName} · element not found, pin it again`;
         metaEl.classList.add('is-stale');
-        return;
+      } else {
+        if (lastAt == null) return;
+        text = `${appName} · ${ageLabel(lastAt)}`;
+        metaEl.classList.toggle('is-stale', isStale(lastAt));
       }
-      if (lastAt == null) return;
-      metaEl.textContent = `${appName} · ${ageLabel(lastAt)}`;
-      metaEl.classList.toggle('is-stale', isStale(lastAt));
+      metaEl.textContent = '';
+      if (!degraded && partialPins.has(pin.id)) {
+        const badge = document.createElement('span');
+        badge.className = 'pin-partial';
+        badge.textContent = 'Partial';
+        badge.title = PARTIAL_TIP;
+        metaEl.append(badge, ' · ');
+      }
+      metaEl.append(text);
     };
     if (changedPins.has(pin.id)) card.classList.add('has-change');
     const ask = card.querySelector('.pin-card-ask');
@@ -520,6 +545,7 @@
       .then((j) => {
         if (!j) return;
         captured.set(pin.id, j.captured_at);
+        setPartial(pin.id, j.truncated);
         degraded = !!(j.meta && j.meta.degraded);
         paintMeta(j.captured_at);
       })

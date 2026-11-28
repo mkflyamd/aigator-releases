@@ -127,6 +127,17 @@ def test_get_pin_reports_a_capture_cut_at_the_size_limit(client):
     assert client.get(f"/api/web-pins/{pid}").json()["truncated"] is True
 
 
+def test_create_and_refresh_responses_say_whether_the_capture_is_partial(client):
+    r = client.post("/api/web-pins", json={**_body(), "text": "row 1\n[truncated]"}).json()
+    assert r["truncated"] is True
+    full = client.post("/api/web-pins", json=_body()).json()
+    assert full["truncated"] is False
+    cut = client.post(f"/api/web-pins/{full['id']}/snapshot", json={"text": "row 1\n[truncated]"}).json()
+    assert cut["truncated"] is True
+    whole = client.post(f"/api/web-pins/{full['id']}/snapshot", json={"text": "row 1"}).json()
+    assert whole["truncated"] is False
+
+
 def test_user_refresh_snapshot_updates_and_reports_changed(client):
     pid = client.post("/api/web-pins", json=_body()).json()["id"]
     r = client.post(f"/api/web-pins/{pid}/snapshot", json={"image_b64": _b64(PNG), "text": "Revenue 4.2M", "match": "selector"})

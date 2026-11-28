@@ -120,7 +120,14 @@ async def create_web_pin(req: WebPinCreate):
     if not result["pinned"]:
         store.delete_if_unreferenced(pin_id)
         raise HTTPException(503, "Could not save the pin. Try again.")
-    return {"id": pin_id, "label": label, "captured_at": snap["captured_at"], "text_hash": snap["text_hash"], "total": result["total"]}
+    return {
+        "id": pin_id,
+        "label": label,
+        "captured_at": snap["captured_at"],
+        "text_hash": snap["text_hash"],
+        "total": result["total"],
+        "truncated": store.is_truncated({"text": req.text}),
+    }
 
 
 @router.get("/api/web-pins/count")
@@ -190,7 +197,7 @@ async def post_web_pin_snapshot(pin_id: str, req: WebPinSnapshot):
     result = {"status": "ok", "changed": snap["changed"], "captured_at": snap["captured_at"], "match": req.match, "confidence": req.confidence}
     if req.request_id:
         pending.finish(req.request_id, result)
-    return {"ok": True, **result}
+    return {"ok": True, **result, "truncated": store.is_truncated(store.read_snapshot(pin_id) or {})}
 
 
 _ACTION_TEXT = "Draft an email to the team about this"
