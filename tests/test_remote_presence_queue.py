@@ -143,8 +143,7 @@ async def test_a_draft_at_the_desk_queues_instead_of_holding(w):
     desk = await idle_session(w)
     desk.dirty = True
     await say(w, "next")
-    await pump()
-    assert w.channel.posted == [copy(commands.queued)]
+    await eventually(lambda: w.channel.posted == [copy(commands.queued)])
     assert w.host.delivered == []
 
 
@@ -152,8 +151,7 @@ async def test_away_with_a_fresh_keystroke_still_queues(w):
     desk = await idle_session(w)
     desk.away, desk.typing_until = True, w.clock.now + 20
     await say(w, "next")
-    await pump()
-    assert w.channel.posted == [copy(commands.queued)]
+    await eventually(lambda: w.channel.posted == [copy(commands.queued)])
     assert w.host.delivered == []
 
 
@@ -173,9 +171,7 @@ async def test_the_five_minute_notice_is_said_once(w):
     await pump()
     assert posted(w, copy(commands.still_queued)) == 0
     w.clock.now += 2
-    await pump()
-    await pump()
-    assert posted(w, copy(commands.still_queued)) == 1
+    await eventually(lambda: posted(w, copy(commands.still_queued)) == 1)
     w.clock.now += 1200
     await pump()
     assert posted(w, copy(commands.still_queued)) == 1
@@ -594,10 +590,8 @@ async def test_the_ten_minute_reminder_is_said_once_and_the_hold_waits_for_the_u
     await pump()
     assert not any("Still holding" in p for p in w.channel.posted)
     w.clock.now += 2
-    await pump()
-    await pump()
     reminder = copy(commands.hold_reminder, "write the release notes for the whole quarter please")
-    assert posted(w, reminder) == 1
+    await eventually(lambda: posted(w, reminder) == 1)
     assert "Still holding 'write the release notes for the whole q…'. Reply 1 to send, 2 to drop." in reminder
     w.clock.now += 30 * 60
     await pump()
@@ -655,8 +649,7 @@ async def test_a_draft_untouched_for_five_minutes_while_present_is_held_and_offe
     desk = await idle_session(w)
     desk.dirty, desk.draft_at = True, w.clock.now
     await say(w, "next")
-    await pump()
-    assert w.channel.posted == [copy(commands.queued)]
+    await eventually(lambda: w.channel.posted == [copy(commands.queued)])
     w.clock.now += commands.QUEUE_NOTICE_SECONDS + 1
     await eventually(lambda: copy(commands.held) in w.channel.posted)
     assert "@gator /send-anyway" in w.channel.posted[-1]
@@ -679,7 +672,7 @@ async def hold_with_a_prompt_open(w):
     w.host.delivered.clear()
     desk.dirty = desk.away = True
     await say(w, "budget: next")
-    await pump()
+    await eventually(lambda: posted(w, copy(commands.held, several=True)) == 1)
     assert w.runner._asked[0] == "hold"
     await show(w, "pty-2", ASK_USER_QUESTION)
     w.channel.posted.clear()
@@ -727,9 +720,8 @@ async def test_the_hold_copy_drops_the_digits_while_a_prompt_is_showing(w):
     w.channel.posted.clear()
     desk.dirty = desk.away = True
     await say(w, "budget: next")
-    await pump()
-    text = w.channel.posted[-1]
-    assert text == copy(commands.held, digits=False, several=True)
+    text = copy(commands.held, digits=False, several=True)
+    await eventually(lambda: posted(w, text) == 1)
     assert "@gator /send-anyway" in text and "@gator /cancel" in text
     assert "Reply" not in text and "1." not in text and "2." not in text
 
@@ -758,7 +750,7 @@ async def test_a_stray_message_ends_the_question(w):
     desk = await idle_session(w)
     desk.dirty = desk.away = True
     await say(w, "next")
-    await pump()
+    await eventually(lambda: posted(w, copy(commands.held)) == 1)
     assert w.runner._asked is not None
     assert await w.runner._answer_asked("what time is it") is False
     assert w.runner._asked is None
