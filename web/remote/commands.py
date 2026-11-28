@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import re
 import time
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -18,7 +19,8 @@ TRIGGER_RE = re.compile(r"^\s*@gator(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
 _ASKING_RE = re.compile(r"^what(?:'s|’s| is)\s+(?:the\s+)?", re.IGNORECASE)
 GREETING_WORDS = ("hi", "hello", "hey", "start")
 INTERRUPT_WORDS = ("esc", "escape")
-RESERVED = ("list", "status", "stop", "help", "bye", *INTERRUPT_WORDS, *GREETING_WORDS)
+RESERVED = ("list", "status", "stop", "help", "bye", "cancel", "send-anyway", "say", *INTERRUPT_WORDS, *GREETING_WORDS)
+COMMAND_WORDS = ("list", "status", "stop", "help", "bye", "cancel", "send-anyway", *INTERRUPT_WORDS, *GREETING_WORDS)
 WINDOW_SECONDS = 30 * 60.0
 NAME_MAX_CHARS = 40
 TEXT_MAX_BYTES = 4096
@@ -56,7 +58,7 @@ LEADING_MENTION_RE =re.compile(r"^@([\w.-]+):?(?:\s+(.*))?$", re.DOTALL)
 
 @dataclass(frozen=True)
 class Command:
-    kind: str  # send | list | status | stop | stop_all | help | open | bye | answer | interrupt
+    kind: str  # send | list | status | stop | stop_all | help | open | bye | answer | interrupt | cancel | send_anyway | unknown
     name: str | None = None
     text: str = ""
     reply_to: str | None = None  # answer: the id of the posted prompt message this reply is for
@@ -68,40 +70,83 @@ def _cap_bytes(text: str) -> str:
     return text.encode("utf-8")[:TEXT_MAX_BYTES].decode("utf-8", "ignore")
 
 
-def _reserved_phrase(rest: str) -> str:
-    """`status?`, `what is the status` and `what's the list?` read as the reserved word. Only a reserved word
-    alone, or `status`/`stop` with one name, is rewritten; any other text goes to the agent as typed."""
+_ZERO_WIDTH = dict.fromkeys(map(ord, "​‌‍⁠﻿"))
+_AT_MENTION = re.compile(r"<at[^>]*>(.*?)</at>", re.IGNORECASE | re.DOTALL)
+NEUTRAL_SLASH = "​"
+
+
+def normalise(text: str) -> str:
+    """The message as a person meant it: compatibility forms folded (full-width letters, no-break spaces), zero-width
+    characters gone, and a Teams mention's markup reduced to its name."""
+    text = _AT_MENTION.sub(lambda m: "@" + m.group(1).strip().lstrip("@"), text or "")
+    return unicodedata.normalize("NFKC", text).translate(_ZERO_WIDTH)
+
+
+def _phrase(rest: str) -> str:
+    """`status?`, `what is the status` and `what's the list?` read as the one word. Only a whole message that is a
+    command word, or `status`/`stop` with one name, is rewritten; any other text is not a command."""
     plain = _ASKING_RE.sub("", rest.rstrip(".!?, ").strip())
-    words = plain.split()
-    if words and words[0].lower() in RESERVED and (len(words) == 1 or (len(words) == 2 and words[0].lower() in ("status", "stop"))):
-        return plain
-    return rest
+    words = plain.lower().split()
+    if words and words[0].lstrip("/") in COMMAND_WORDS:
+        word = words[0].lstrip("/")
+        if len(words) == 1 or (len(words) == 2 and word in ("status", "stop", *INTERRUPT_WORDS)):
+            return " ".join([word, *words[1:]])
+    return ""
 
 
-def parse(message: str) -> Command | None:
-    """None for anything that is not an `@gator` command (an ordinary note)."""
-    match = TRIGGER_RE.match(message or "")
+def _command(phrase: str) -> Command:
+    key, _, tail = phrase.partition(" ")
+    if key in GREETING_WORDS:
+        return Command("open")
+    if key == "stop" and tail == "all":
+        return Command("stop_all")
+    if key in ("status", "stop"):
+        return Command(key, name=tail or None)
+    if key in INTERRUPT_WORDS:
+        return Command("interrupt", name=tail or None)
+    return Command({"send-anyway": "send_anyway"}.get(key, key))
+
+
+def neutralise_slash(text: str) -> str:
+    """Text that starts with `/` would run as a command in the agent's own prompt, so it starts with an invisible
+    character instead."""
+    return NEUTRAL_SLASH + text if text.lstrip().startswith("/") else text
+
+
+def parse(message: str, quoted: bool = False) -> Command | None:
+    """None for anything that is not an `@gator` message (an ordinary note). A command is `@gator /word` or
+    `@gator word` and the whole message: `@gator list the files` is text for the agent. `@gator /say text` sends
+    the text as typed. A slash word that is not ours is never sent on. A quote-reply or forward is never a
+    command: it is text."""
+    match = TRIGGER_RE.match(normalise(message))
     if not match:
         return None
     rest = _cap_bytes((match.group(1) or "").strip())
+    if quoted:
+        return Command("send", text=neutralise_slash(rest)) if rest else None
     if not rest:
         return Command("help")
-    rest = _reserved_phrase(rest)
-    whole = rest.rstrip(".!?, ").lower()
-    if whole in GREETING_WORDS:
-        return Command("open")
-    if whole == "bye":
-        return Command("bye")
-    word, _, tail = rest.partition(" ")
-    tail = tail.strip()
-    key = word.lower()
-    if key == "stop" and tail.lower() == "all":
-        return Command("stop_all")
-    if key in ("status", "stop", *INTERRUPT_WORDS):
-        return Command("interrupt" if key in INTERRUPT_WORDS else key, name=tail.split()[0].lower() if tail else None)
-    if key in ("list", "help"):
-        return Command(key)
-    return Command("send", text=rest)
+    if "\n" not in rest:
+        phrase = _phrase(rest)
+        if phrase:
+            return _command(phrase)
+        word, _, tail = rest.partition(" ")
+        if word.lower() == "/say":
+            return Command("send", text=neutralise_slash(tail.strip())) if tail.strip() else Command("help")
+        if word.startswith("/") and len(word) > 1 and word[1].isalnum():
+            return Command("unknown", text=rest)
+    return Command("send", text=neutralise_slash(rest))
+
+
+def parse_open(text: str, quoted: bool = False) -> Command:
+    """A message typed in the open chat with no `@gator`. Words are never commands; a leading `/word` is accepted as
+    one if it arrives, and any other text goes to the agent."""
+    text = normalise(text).strip()
+    if text.startswith("/") and not quoted and "\n" not in text:
+        phrase = _phrase(text)
+        if phrase:
+            return _command(phrase)
+    return Command("send", text=neutralise_slash(text), tagged=False)
 
 
 def next_block(options: list[str]) -> str:
@@ -164,32 +209,29 @@ def clock_time(epoch: float) -> str:
     return datetime.fromtimestamp(epoch).strftime("%H:%M")
 
 
-def _quiet_note() -> str:
-    return f"It also closes after {in_words(WINDOW_SECONDS)} of quiet."
+def _tip_options(chat_open: bool, ticks: bool = True) -> list[str]:
+    def cmd(text: str) -> str:
+        return f"`{text}`" if ticks else text
 
-
-def _tip_options(chat_open: bool) -> list[str]:
-    tag = "" if chat_open else "@gator "
-    first = (
-        "Type a request and it runs in your Claude session."
-        if chat_open
-        else "`@gator hi` to open this chat, then skip `@gator`."
-    )
-    last = f"`{tag}bye` to close this chat." if chat_open else "`@gator <request>` runs it in your Claude session."
-    return [
-        first,
-        f"`{tag}list` to see what is running.",
-        f"`{tag}status` to see what each session is doing.",
-        f"`{tag}stop all` to stop everything and turn Remote control off.",
-        last,
+    options = [
+        f"{cmd('@gator /list')} to see what is running.",
+        f"{cmd('@gator /status')} to see what each session is doing.",
+        f"{cmd('@gator /stop all')} to stop everything and turn Remote control off.",
     ]
+    if chat_open:
+        return [*options, f"{cmd('@gator /bye')} to close this chat."]
+    return [f"{cmd('@gator /hi')} to open this chat, then skip @gator.", f"{cmd('@gator <request>')} runs it in your Claude session.", *options]
 
 
-def greeting() -> str:
-    return system_reply(
-        f"Gator on watch. This chat is open, so you can skip `@gator`.\n{EVERYTHING_GOES_TO_AGENT}",
-        _tip_options(True),
-        after=_quiet_note(),
+def greeting(ticks: bool = True) -> str:
+    def cmd(text: str) -> str:
+        return f"`{text}`" if ticks else text
+
+    return _tidy(
+        f"{app_prefix()} On watch. Type a request, no @gator needed.\n"
+        f"{BULLET} {cmd('@gator /list')} to see what is running.\n"
+        f"{BULLET} {cmd('@gator /bye')} to close this chat.\n"
+        f"It closes after {in_words(WINDOW_SECONDS)} of quiet."
     )
 
 
@@ -201,24 +243,24 @@ def attachment_not_sent() -> str:
     return system_reply(ATTACHMENT_BODY, [ATTACHMENT_OPTION])
 
 
-def help_text(chat_open: bool = True) -> str:
+def help_text(chat_open: bool = True, ticks: bool = True) -> str:
     if chat_open:
-        return system_reply("Here is what you can type.", _tip_options(True))
-    return system_reply("This chat is closed, so start each message with `@gator`.", _tip_options(False))
+        return system_reply("Here is what you can type.", _tip_options(True, ticks))
+    return system_reply("This chat is closed, so start each message with @gator.", _tip_options(False, ticks))
 
 
 def already_open() -> str:
-    return system_reply("This chat is already open.", ["Type a request to run it.", "`help` to see all options."])
+    return system_reply("This chat is already open.", ["Type a request to run it.", "`@gator /help` to see all options."])
 
 
 def chat_closed_quiet() -> str:
     return system_reply(
-        f"Chat closed after {in_words(WINDOW_SECONDS)} of quiet.", ["`@gator hi` to open it again."]
+        f"Chat closed after {in_words(WINDOW_SECONDS)} of quiet.", ["`@gator /hi` to open it again."]
     )
 
 
 def chat_closed_bye() -> str:
-    return system_reply("Chat closed. Gator out.", ["`@gator hi` to open it again."])
+    return system_reply("Chat closed. Gator out.", ["`@gator /hi` to open it again."])
 
 
 def _left_behind(asleep: Sequence[str], waiting: Sequence[str]) -> str:
@@ -294,25 +336,25 @@ def stale_skipped(count: int, limit_seconds: float) -> str:
 
 
 def online() -> str:
-    return system_reply("Online.", ["`@gator hi` to open a chat."])
+    return system_reply("Online.", ["`@gator /hi` to open a chat."])
 
 
 def restarted(running: int, asleep: int, lost: int = 0) -> str:
     text = f"Gator restarted: {running} running, {asleep} asleep."
     if lost:
         text += f" {lost} queued message{' was' if lost == 1 else 's were'} not sent."
-    return system_reply(text, ["`list` to see them."])
+    return system_reply(text, ["`@gator /list` to see them."])
 
 
 def reconnected(channel: str, seconds: float, reason: str) -> str:
     return system_reply(
         f"Back online. Gator could not reach {channel.title()} for {in_words(seconds)}: {reason}",
-        ["`list` to see what is running."],
+        ["`@gator /list` to see what is running."],
     )
 
 
 def error_reply(text: str) -> str:
-    return system_reply(text, ["`help` to see what you can do."])
+    return system_reply(text, ["`@gator /help` to see what you can do."])
 
 
 def stopped(count: int, *, asleep: Sequence[str] = (), waiting: Sequence[str] = ()) -> str:
@@ -325,7 +367,7 @@ def stopped(count: int, *, asleep: Sequence[str] = (), waiting: Sequence[str] = 
 def stop_all_failed(still_running: str, stopped_names: str) -> str:
     done = f" Stopped: {stopped_names}." if stopped_names else ""
     return system_reply(
-        f"Could not stop {still_running}; still running.{done} Remote control stays on.", ["`stop all` to try again."]
+        f"Could not stop {still_running}; still running.{done} Remote control stays on.", ["`@gator /stop all` to try again."]
     )
 
 
@@ -336,7 +378,7 @@ def no_sessions() -> str:
 def session_not_found(name: str) -> str:
     """The user-typed name is echoed back, so it is flattened to one line and capped."""
     shown = " ".join(name.split())[:NAME_MAX_CHARS]
-    return system_reply(f"No session named {shown}.", ["`list` to see what is running."])
+    return system_reply(f"No session named {shown}.", ["`@gator /list` to see what is running."])
 
 
 def _same_name(name: str, project: str) -> bool:
@@ -427,7 +469,7 @@ def peer_prefix(name: str, project: str) -> str:
 def peer_exited(name: str, project: str) -> str:
     return _tidy(
         f"{peer_prefix(name, project)} It closed before it answered.\n\n"
-        + next_block(["`@gator list` to see which agents are running."])
+        + next_block(["`@gator /list` to see which agents are running."])
     )
 
 
@@ -452,7 +494,7 @@ def which_prompt() -> str:
 
 def peer_refused(name: str, reason: str, permanent: bool = False) -> str:
     """Nothing was typed. A refusal that time can mend says to send again; one it cannot only points at `list`."""
-    options = ["`list` to see the agents you can message."]
+    options = ["`@gator /list` to see the agents you can message."]
     if not permanent:
         options.insert(0, "Send it again in a moment.")
     return system_reply(f"Did not send to {peer_label(name)}. {reason}", options)
@@ -476,22 +518,141 @@ def peer_ambiguous(name: str, choices: list[tuple[str, str]]) -> str:
 
 def which_session(names: list[str]) -> str:
     """Several sessions are running and none, or more than one, is waiting: ask which one."""
-    options = [f"`{name}: your message`" for name in names[:CHOICES_SHOWN]] + ["`list` to see them all."]
+    options = [f"`{name}: your message`" for name in names[:CHOICES_SHOWN]] + ["`@gator /list` to see them all."]
     return system_reply("Which session?", options)
 
 
 def nothing_to_cancel() -> str:
-    return system_reply("Nothing is waiting on a prompt, so there is nothing to cancel.", ["`status` to see what each session is doing."])
+    return system_reply("Nothing is waiting on a prompt, so there is nothing to cancel.", ["`@gator /status` to see what each session is doing."])
 
 
 def which_to_cancel(names: list[str]) -> str:
-    options = [f"`esc {name}`" for name in names[:CHOICES_SHOWN]]
+    options = [f"`@gator /esc {name}`" for name in names[:CHOICES_SHOWN]]
     return system_reply("Several sessions are waiting on a prompt. Which one should be cancelled?", options)
 
 
 def which_to_stop(names: list[str]) -> str:
-    options = [f"`stop {name}`" for name in names[:CHOICES_SHOWN]] + ["`stop all` to stop everything and turn Remote control off."]
-    return system_reply("Which session should stop?", options)
+    """Several sessions are running and `stop` named none: a numbered choice. It never stops them all."""
+    rows = [f"{i}. @gator /stop {name}" for i, name in enumerate(names[:CHOICES_SHOWN], 1)]
+    return system_reply(
+        "Which session should stop?\n" + "\n".join(rows) + f"\nReply {_digits_or(len(rows))}.",
+        ["@gator /stop all to stop everything and turn Remote control off."],
+    )
+
+
+def _digits_or(count: int) -> str:
+    return " or ".join(str(i) for i in range(1, count + 1))
+
+
+QUEUE_MAX = 5
+QUEUE_NOTICE_SECONDS = 300.0
+HOLD_REMIND_SECONDS = 600.0
+
+
+def queued(session: str, *, project: str | None = None, several: bool = False) -> str:
+    return agent_reply(
+        session,
+        "Queued. You're typing in this session, so it goes in when you pause.",
+        ["@gator /cancel to drop it."],
+        project=project,
+        several=several,
+    )
+
+
+def still_queued(session: str, *, project: str | None = None, several: bool = False) -> str:
+    return agent_reply(
+        session,
+        "Still queued, 5 min. You are still typing in this session.",
+        ["@gator /cancel to drop it."],
+        project=project,
+        several=several,
+    )
+
+
+def queue_full(session: str, count: int, *, project: str | None = None, several: bool = False) -> str:
+    noun = "message is" if count == 1 else "messages are"
+    return agent_reply(
+        session,
+        f"Not queued. {count} {noun} already waiting for you to pause.",
+        ["@gator /cancel to drop them, or send it from AI Gator."],
+        project=project,
+        several=several,
+    )
+
+
+def held(session: str, *, project: str | None = None, several: bool = False) -> str:
+    return agent_reply(
+        session,
+        "Not sent yet. A half-written message is waiting in that session, and sending now would join the two.\n"
+        "1. Send it after the draft: @gator /send-anyway\n"
+        "2. Drop it: @gator /cancel\n"
+        "Reply 1 or 2.",
+        [],
+        project=project,
+        several=several,
+    )
+
+
+def held_joined(session: str, count: int, *, project: str | None = None, several: bool = False) -> str:
+    return agent_reply(
+        session,
+        f"Held with the others, {count} waiting.\nReply 1 to send them after the draft, 2 to drop them.",
+        [],
+        project=project,
+        several=several,
+    )
+
+
+def hold_reminder(session: str, text: str, *, project: str | None = None, several: bool = False) -> str:
+    short = " ".join(text.split())
+    short = short if len(short) <= 40 else short[:39].rstrip() + "…"
+    return agent_reply(
+        session,
+        f"Still holding '{short}'. Reply 1 to send, 2 to drop.",
+        [],
+        project=project,
+        several=several,
+    )
+
+
+def sent_after_wait(session: str, *, project: str | None = None, several: bool = False) -> str:
+    return agent_reply(session, "Sent.", [], project=project, several=several)
+
+
+def sent_after_draft(session: str, *, project: str | None = None, several: bool = False) -> str:
+    return agent_reply(session, "Sent after the draft.", [], project=project, several=several)
+
+
+def typed_not_sent(session: str, *, project: str | None = None, several: bool = False) -> str:
+    return agent_reply(
+        session,
+        "Typed, but not sent. You started typing as it went in, so it is waiting in that session's input.",
+        [],
+        project=project,
+        several=several,
+    )
+
+
+def dropped(count: int, *, held: bool = False) -> str:
+    if held:
+        return system_reply("Dropped. Nothing was sent.", [])
+    if count == 1:
+        return system_reply("Dropped. That message was not sent.", [])
+    return system_reply(f"Dropped. {count} messages were not sent.", [])
+
+
+def nothing_waiting() -> str:
+    return system_reply("Nothing is waiting to be sent.", [])
+
+
+def not_a_command(text: str) -> str:
+    word = text.split()[0] if text.split() else text
+    return system_reply(
+        f"Not a Gator command. To send it as text, use /say {word}.",
+        [
+            "@gator /list, /status, /stop, /cancel, /send-anyway, /bye or /help.",
+        ],
+    )
 
 
 def unknown_mention(name: str, known: list[str]) -> str:
@@ -520,9 +681,9 @@ def session_status(
 ) -> str:
     last = f"Last activity {clock_time(last_activity)}."
     if state == SLEEPING:
-        text, options = f"Asleep to free memory.\n{last}", ["Reply here to wake it.", f"`stop {session}` to stop it."]
+        text, options = f"Asleep to free memory.\n{last}", ["Reply here to wake it.", f"`@gator /stop {session}` to stop it."]
     elif state == FAILED:
-        text, options = f"Could not be woken.\n{last}", [f"`stop {session}`, then send a message to start a new one."]
+        text, options = f"Could not be woken.\n{last}", [f"`@gator /stop {session}`, then send a message to start a new one."]
     elif state == WORKING:
         text = f"Working for {elapsed_words((time.time() if now is None else now) - since)}."
         text += f" Last step: {last_step}." if last_step else ""
@@ -536,7 +697,7 @@ def session_status(
 
 
 def _stop_option(session: str, several: bool) -> str:
-    return f"`stop{f' {session}' if several else ''}` to stop it."
+    return f"`@gator /stop{f' {session}' if several else ''}` to stop it."
 
 
 def busy_queued(
@@ -551,7 +712,7 @@ def busy_queued(
 
 
 def working_ack(session: str, text: str, *, project: str | None = None, several: bool = False) -> str:
-    options = [f"`status {session}` to see what it is doing.", f"`stop {session}` to stop it."]
+    options = [f"`@gator /status {session}` to see what it is doing.", f"`@gator /stop {session}` to stop it."]
     return agent_reply(session, text, options, project=project, several=several)
 
 
@@ -597,7 +758,7 @@ def asks_a_question(text: str) -> bool:
 
 
 def agent_stopped(session: str, *, project: str | None = None, several: bool = False) -> str:
-    options = ["Send a message to start it again.", "`list` to see what is running."]
+    options = ["Send a message to start it again.", "`@gator /list` to see what is running."]
     return agent_reply(session, "Stopped.", options, project=project, several=several)
 
 
@@ -606,7 +767,7 @@ def waking(session: str, *, project: str | None = None, several: bool = False) -
     return agent_reply(
         session,
         "Waking this session. Your message goes in when it is up, so no need to resend.",
-        [f"`status {session}` to check on it."],
+        [f"`@gator /status {session}` to check on it."],
         project=project,
         several=several,
     )
@@ -618,9 +779,9 @@ def wake_failed(
 ) -> str:
     """Nothing was sent. A transient failure can be retried by sending again; a permanent one cannot."""
     option = (
-        f"`stop {session}`, then send a message to start a new session."
+        f"`@gator /stop {session}`, then send a message to start a new session."
         if permanent
-        else f"Send your message again to retry, or `stop {session}`."
+        else f"Send your message again to retry, or `@gator /stop {session}`."
     )
     return agent_reply(session, f"Nothing was sent.\n{reason}", [option], project=project, several=several)
 
@@ -633,7 +794,7 @@ def lane_opened_elsewhere(session: str, *, project: str | None = None, several: 
     return agent_reply(
         session,
         f"{LANE_ELSEWHERE_REASON} Your message was not sent, and the session was not woken.",
-        [f"Message it in that terminal, or `stop {session}` to forget this lane."],
+        [f"Message it in that terminal, or `@gator /stop {session}` to forget this lane."],
         project=project,
         several=several,
     )
@@ -644,7 +805,7 @@ def still_waking(session: str, *, project: str | None = None, several: bool = Fa
     return agent_reply(
         session,
         "Still waking up. Your message is queued, so no need to resend.",
-        [f"`status {session}` to check on it."],
+        [f"`@gator /status {session}` to check on it."],
         project=project,
         several=several,
     )
@@ -657,7 +818,7 @@ def wake_queue_full(session: str, *, project: str | None = None, several: bool =
     return agent_reply(
         session,
         f"Not sent: {WAKE_QUEUE_MAX} messages are already waiting for it to wake. Send this one again once it is up.",
-        [f"`status {session}` to check on it."],
+        [f"`@gator /status {session}` to check on it."],
         project=project,
         several=several,
     )
@@ -678,7 +839,7 @@ def queued_not_sent(session: str, count: int, *, project: str | None = None, sev
     return agent_reply(
         session,
         f"{count} queued {noun} not sent.",
-        [f"Send {'it' if count == 1 else 'them'} again to retry, or `stop {session}`."],
+        [f"Send {'it' if count == 1 else 'them'} again to retry, or `@gator /stop {session}`."],
         project=project,
         several=several,
     )
@@ -698,7 +859,7 @@ def already_has_session(session: str, *, project: str | None = None, several: bo
     return agent_reply(
         session,
         "Already has a session in this project.",
-        [f"`{session}: your message` to use it.", f"`stop {session}` to end it first."],
+        [f"`{session}: your message` to use it.", f"`@gator /stop {session}` to end it first."],
         project=project,
         several=several,
     )
@@ -708,9 +869,9 @@ def send_failed(
     session: str, reason: str, *, permanent: bool = False, project: str | None = None, several: bool = False
 ) -> str:
     option = (
-        f"`stop {session}`, then send a message to start a new session."
+        f"`@gator /stop {session}`, then send a message to start a new session."
         if permanent
-        else f"Send your message again to retry, or `stop {session}`."
+        else f"Send your message again to retry, or `@gator /stop {session}`."
     )
     return agent_reply(session, f"Nothing was sent.\n{reason}", [option], project=project, several=several)
 
@@ -734,7 +895,7 @@ def lane_replaced(session: str, *, project: str | None = None, several: bool = F
     return agent_reply(
         session,
         f"{LANE_REPLACED_REASON} Its saved session was kept, and the newer terminal was left running.",
-        [f"`stop {session}` to clear the saved session.", "Close the newer terminal in AI Gator if it is not wanted."],
+        [f"`@gator /stop {session}` to clear the saved session.", "Close the newer terminal in AI Gator if it is not wanted."],
         project=project,
         several=several,
     )
@@ -748,7 +909,7 @@ def no_default_project() -> str:
 
 
 def command_failed() -> str:
-    return system_reply("That command failed and was not retried.", ["`help` to see what you can do."])
+    return system_reply("That command failed and was not retried.", ["`@gator /help` to see what you can do."])
 
 
 def lane_lost(session: str, *, project: str | None = None, several: bool = False) -> str:

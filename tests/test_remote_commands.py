@@ -267,10 +267,10 @@ def test_done_says_the_elapsed_time_only_past_a_minute():
 
 def test_working_names_the_branch_and_offers_stop():
     assert commands.working("budget", "main", False) == (
-        "[\U0001F40A Gator - budget] Working on it.\nBranch: main\n\nNext:\n• `stop` to stop it."
+        "[\U0001F40A Gator - budget] Working on it.\nBranch: main\n\nNext:\n• `@gator /stop` to stop it."
     )
     assert commands.working("budget", None, True, project="Budget") == (
-        "[\U0001F40A Gator - budget - Budget] Working on it.\n\nNext:\n• `stop budget` to stop it."
+        "[\U0001F40A Gator - budget - Budget] Working on it.\n\nNext:\n• `@gator /stop budget` to stop it."
     )
 
 

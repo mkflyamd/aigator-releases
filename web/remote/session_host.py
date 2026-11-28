@@ -35,7 +35,6 @@ RESUME_PROMPT = re.compile(
     _CHOICE + r"Resume from summary[^\n]*\n(?:[ \t│|]*\r?\n)*" + _CHOICE + r"Resume full session as-is",
     re.MULTILINE,
 )
-IN_USE_MESSAGE = "Someone is using that session in AI Gator right now, so nothing was sent. Send it again when they are done."
 OPEN_ELSEWHERE_MESSAGE = (
     "That session is open in another terminal on this computer, so it was not woken. "
     "Close it there, or keep using it there."
@@ -94,6 +93,18 @@ class Declined(HostError):
     """The caller's `proceed` said no just before the text would have been typed."""
 
 
+class InUse(HostError):
+    """A person is typing in the session, so nothing was typed; the message waits for them to pause."""
+
+
+class DraftHeld(HostError):
+    """The user is away and left a half-written message in the session's input; nothing was typed."""
+
+
+class NotSubmitted(HostError):
+    """The message was typed, but the user typed too before Enter, so it was not sent."""
+
+
 class NoTypedAnswer(HostError):
     """The question is still showing but its screen has no row that takes typed words, so nothing was typed."""
 
@@ -145,7 +156,9 @@ class RestoredSession:
 class SessionHost(Protocol):
     async def spawn(self, project: Project, labels: dict[str, str] | None = None) -> HostSession: ...
     async def restore(self, channel: str) -> list[RestoredSession]: ...
-    async def deliver(self, pty_id: str, text: str, proceed: Callable[[], bool] | None = None) -> None: ...
+    async def deliver(
+        self, pty_id: str, text: str, proceed: Callable[[], bool] | None = None, *, force: bool = False
+    ) -> None: ...
     async def alive(self, pty_id: str) -> bool: ...
     async def sleeping(self, pty_id: str) -> bool: ...
     async def saved(self, project: Project, vendor_session_id: str | None) -> bool: ...
@@ -232,25 +245,40 @@ class LocalPtyHost:
             )
         return found
 
-    async def deliver(self, pty_id: str, text: str, proceed: Callable[[], bool] | None = None) -> None:
+    async def deliver(
+        self, pty_id: str, text: str, proceed: Callable[[], bool] | None = None, *, force: bool = False
+    ) -> None:
         """Types one message into a running session. The session's wake/suspend slot is held for
         the delivery, so the idle sweep cannot suspend it in the middle of the paste. `proceed` is asked at the
-        moment of typing, after the wait for the session to take input, and a no types nothing."""
+        moment of typing, after the wait for the session to take input, and a "no" types nothing. A person who is
+        typing (InUse) or an away user's half-written draft (DraftHeld, unless `force`) stops it before anything
+        is typed."""
         import agent_wake
+        from remote.commands import NEUTRAL_SLASH
         from routes import terminal
 
         session_id = ((await asyncio.to_thread(terminal.session_owner, pty_id)) or {}).get("session_id")
         if session_id and not agent_wake.claim(session_id):
             raise HostError("That session is being woken or suspended right now. Send it again in a moment.")
         try:
-            await asyncio.to_thread(self._refuse_if_in_use, pty_id)
-            await agent_wake._wait_ready(pty_id, agent_wake.LIVE_READY_SECONDS)
-            # The wait can be long: someone may have opened the terminal meanwhile.
+            await asyncio.to_thread(self._check_intrusion, pty_id, force)
+            try:
+                await agent_wake._wait_ready(pty_id, agent_wake.LIVE_READY_SECONDS)
+            except agent_wake.UserTyping as exc:
+                raise InUse(exc.reason) from exc
             await asyncio.sleep(TYPE_SETTLE_SECONDS)
-            await asyncio.to_thread(self._refuse_if_in_use, pty_id)
-            if proceed is not None and not proceed():
-                raise Declined("Remote control turned off before the message was typed.")
-            await _finish_even_if_cancelled(agent_wake._type_message(pty_id, agent_wake.clean(text)))
+
+            def may_paste() -> None:
+                if proceed is not None and not proceed():
+                    raise Declined("Remote control turned off before the message was typed.")
+                self._check_intrusion(pty_id, force)
+
+            typed = agent_wake.clean(text)
+            if typed.startswith("/"):
+                typed = NEUTRAL_SLASH + typed
+            await _finish_even_if_cancelled(agent_wake._type_message(pty_id, typed, may_paste))
+        except agent_wake.NotSubmitted as exc:
+            raise NotSubmitted(exc.reason) from exc
         except agent_wake.WakeRefused as exc:
             raise HostError(exc.reason) from exc
         finally:
@@ -258,15 +286,23 @@ class LocalPtyHost:
                 agent_wake.release(session_id)
 
     @staticmethod
-    def _refuse_if_in_use(pty_id: str) -> None:
-        """A message is never typed over someone who is using the session in AI Gator."""
+    def _check_intrusion(pty_id: str, force: bool = False) -> None:
+        """Blocking. Never types over a person: a keystroke within USER_TYPING_SECONDS waits for them to pause. A
+        half-written draft waits too, and is held for the user's word when they are away (`force` sends it after the
+        draft). Being at the screen, or having it open, does not stop a message."""
         import agent_wake
+        from remote import presence
         from routes import terminal
 
         entry = terminal.get_pty_session(pty_id)
-        typing = entry is not None and time.time() - getattr(entry, "last_user_input", 0.0) < agent_wake.USER_TYPING_SECONDS
-        if typing or terminal.has_viewer(pty_id, agent_wake.USER_TYPING_SECONDS):
-            raise HostError(IN_USE_MESSAGE)
+        if entry is None:
+            return
+        if time.time() - getattr(entry, "last_user_input", 0.0) < agent_wake.USER_TYPING_SECONDS:
+            raise InUse("The user is typing in that session.")
+        if getattr(entry, "dirty", False) and not force:
+            if presence.is_away():
+                raise DraftHeld("A half-written message is waiting in that session.")
+            raise InUse("The user has a half-written message in that session.")
 
     async def alive(self, pty_id: str) -> bool:
         """Asks the terminal host and never guesses: a host that does not answer raises HostError,

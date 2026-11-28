@@ -68,6 +68,14 @@ class WakeRefused(Exception):
         return {"status": self.code, "reason": self.reason, **self.extra}
 
 
+class UserTyping(WakeRefused):
+    """A person typed in the terminal while the delivery waited for it to be ready."""
+
+
+class NotSubmitted(WakeRefused):
+    """The message was typed, but a person typed too before Enter, so Enter was not pressed."""
+
+
 def audit_file() -> Path:
     return agent_suspend.STATE_FILE.parent / "wake" / "audit.jsonl"
 
@@ -390,21 +398,37 @@ async def _wait_ready(pty_id: str, timeout: float) -> None:
         "working": "The agent is busy with a turn.",
         "typing": "The user is typing in that terminal.",
     }.get(last, "The agent did not become ready in time.")
-    raise WakeRefused("not_ready", reason)
+    raise (UserTyping if last == "typing" else WakeRefused)("not_ready", reason)
 
 
-async def _type_message(pty_id: str, text: str) -> None:
+async def _type_message(pty_id: str, text: str, may_paste: Callable[[], None] | None = None) -> None:
+    """Pastes `text` and presses Enter. `may_paste` runs on the writer thread right before the paste, with no
+    await between its check and the write; it raises to stop the delivery with nothing typed. Enter is skipped
+    when a person typed since the paste."""
     from routes import terminal
 
-    if not await asyncio.to_thread(terminal.write_pty_session, pty_id, f"\x1b[200~{text}\x1b[201~"):
+    entry = terminal.get_pty_session(pty_id)
+    seen: list[float] = []
+
+    def paste() -> bool:
+        if may_paste is not None:
+            may_paste()
+        seen.append(getattr(entry, "last_user_input", 0.0))
+        return terminal.write_pty_session(pty_id, f"[200~{text}[201~")
+
+    if not await asyncio.to_thread(paste):
         raise WakeRefused("failed", "The message could not be typed into the terminal.")
     await asyncio.sleep(PASTE_TO_ENTER_SECONDS)
     state = agent_state.read_states([pty_id]).get(pty_id)
     # Enter is only safe on an idle prompt; at a permission prompt it would answer it.
     if not state or state["state"] != "idle":
         raise WakeRefused("failed", "The agent changed state before the message was sent; it was typed but not submitted.")
+    if getattr(entry, "last_user_input", 0.0) != seen[0]:
+        raise NotSubmitted("failed", "A person typed as the message went in, so it was typed but not submitted.")
     if not await asyncio.to_thread(terminal.write_pty_session, pty_id, "\r"):
         raise WakeRefused("failed", "The message could not be submitted.")
+    if entry is not None:
+        entry.dirty = False
 
 
 async def wake_and_deliver(

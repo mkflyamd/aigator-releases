@@ -49,7 +49,7 @@ OPEN_APP_COMMAND = "Open AI Gator to review the whole command before allowing it
 OPEN_APP_DRAFT = "Open AI Gator to review it and send."
 OPEN_APP_QUESTION = "Open AI Gator to answer this one."
 OPEN_APP_PERMISSION = "Open AI Gator to review and answer this permission."
-ESC_OPTION = "`esc` to cancel it. The session keeps running."
+ESC_OPTION = "`@gator /esc` to cancel it. The session keeps running."
 NO_TYPED_ANSWER = "that question's screen has no row to type your own words into."
 TYPE_OPTION = "Or type your own answer."
 
@@ -290,7 +290,7 @@ def escape_footer_showing(tail: str) -> bool:
 
 
 def no_typed_answer(prompt: Prompt) -> str:
-    return f"{NO_TYPED_ANSWER} Pick {_digits(len(prompt.choices))}, or `esc` to cancel it."
+    return f"{NO_TYPED_ANSWER} Pick {_digits(len(prompt.choices))}, or `@gator /esc` to cancel it."
 
 
 def types_text(keys: tuple[str, ...]) -> bool:
@@ -377,7 +377,7 @@ def more_waiting(rows: list[tuple[str, float]]) -> str:
     """The one line naming sessions that wait with no message of their own. rows are (session, seconds waiting)."""
     names = ", ".join(f"{name} ({elapsed_words(seconds)})" for name, seconds in rows)
     noun = "session needs" if len(rows) == 1 else "sessions need"
-    return system_reply(f"{len(rows)} more {noun} you: {names}.", ["`list` to see them."])
+    return system_reply(f"{len(rows)} more {noun} you: {names}.", ["`@gator /list` to see them."])
 
 
 def confirmation(session: str, project: str, done: str, *, prefix: str = "") -> str:
