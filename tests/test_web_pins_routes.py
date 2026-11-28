@@ -117,8 +117,14 @@ def test_get_pin_and_image(client):
     assert j["text"] == "Revenue 4.2M" and j["meta"]["locator"]["selector"] == "#kpi" and j["has_image"] is True
     img = client.get(f"/api/web-pins/{pid}/image")
     assert img.status_code == 200 and img.headers["content-type"] == "image/png" and img.content == PNG
+    assert j["truncated"] is False
     assert client.get("/api/web-pins/not-a-uuid").status_code == 404
     assert client.get(f"/api/web-pins/{uuid.uuid4()}").status_code == 404
+
+
+def test_get_pin_reports_a_capture_cut_at_the_size_limit(client):
+    pid = client.post("/api/web-pins", json={**_body(), "text": "row 1\n[truncated]"}).json()["id"]
+    assert client.get(f"/api/web-pins/{pid}").json()["truncated"] is True
 
 
 def test_user_refresh_snapshot_updates_and_reports_changed(client):

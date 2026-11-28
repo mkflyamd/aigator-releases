@@ -100,6 +100,10 @@ def read_image(pin_id: str, tile: int = 1) -> bytes | None:
     return data if hashlib.sha256(data).hexdigest() == expected else None
 
 
+def is_truncated(snap: dict) -> bool:
+    return (snap.get("text") or "").endswith("\n[truncated]")
+
+
 def tile_count(pin_id: str) -> int:
     snap = read_snapshot(pin_id) or {}
     return 1 + len(snap.get("tile_shas") or []) if snap.get("image_sha") else 0

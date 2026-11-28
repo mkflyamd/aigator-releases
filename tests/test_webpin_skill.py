@@ -347,6 +347,13 @@ def test_single_image_pin_has_no_tile_fields(monkeypatch):
     assert "tiles" not in out and "tile_note" not in out
 
 
+def test_a_capture_cut_at_the_size_limit_tells_the_model_it_is_partial():
+    cut = tools.read_web_pin(_pin(text="row 1\nrow 2\n[truncated]"), _context_id="tab-a")
+    assert cut["truncated"] is True and "partial" in cut["truncated_note"]
+    whole = tools.read_web_pin(_pin(), _context_id="tab-a")
+    assert "truncated" not in whole and "truncated_note" not in whole
+
+
 def test_pin_reads_are_untrusted_and_count_as_web_flow():
     import data_sources
 

@@ -147,7 +147,7 @@ async def get_web_pin(pin_id: str):
     from skills.webpin import store
 
     snap = _snapshot_or_404(pin_id)
-    return {"id": pin_id, **snap, "has_image": store.read_image(pin_id) is not None}
+    return {"id": pin_id, **snap, "has_image": store.read_image(pin_id) is not None, "truncated": store.is_truncated(snap)}
 
 
 @router.get("/api/web-pins/{pin_id}/image")

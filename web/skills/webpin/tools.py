@@ -128,6 +128,13 @@ def _snapshot_result(pin_id: str, pin: dict, tile: int = 1) -> dict:
             f"The screenshot is {tiles} tiles from top to bottom and this is tile {tile}. "
             "Call read_web_pin with tile for the others when the question needs them."
         )
+    if store.is_truncated(snap):
+        out["truncated"] = True
+        out["truncated_note"] = (
+            "This capture is partial: it stops at the size limit and the page continues below it. "
+            "Do not conclude something is absent from the page. Say the capture is partial and ask the user "
+            "to scroll to the part they mean and pin it again."
+        )
     snap_meta = snap.get("meta") or {}
     if snap_meta.get("match"):
         out["match"] = snap_meta["match"]
