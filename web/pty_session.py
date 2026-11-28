@@ -41,6 +41,8 @@ class PtySession:
         # When a person last typed into this terminal (0 = never). Input Gator injects itself
         # does not count, so a message is never pasted over what the user is typing.
         self.last_user_input = 0.0
+        # True while a person left text in the input box; only Enter clears it (see remote/keystrokes.py).
+        self.dirty = False
         self.ws_disconnected_at = time.time()
         self._max_chunks = max_chunks
         # Positions are absolute character offsets, not chunk indexes, so a

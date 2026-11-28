@@ -20,6 +20,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 import pty_client
 from pty_session import PtySession
 from pty_spawn import spawn_pty
+from remote import keystrokes
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -528,7 +529,7 @@ async def agent_terminal_ws(ws: WebSocket, session_id: str, seq: int = 0):
                 data = msg.get("data", "")
                 if data:
                     entry.size_owner = ws
-                    entry.last_user_input = time.time()
+                    keystrokes.stamp(entry, data, answering=lambda: keystrokes.answering_a_prompt(session_id))
                     try:
                         entry.write(data)
                     except Exception:

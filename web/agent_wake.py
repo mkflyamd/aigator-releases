@@ -47,6 +47,7 @@ BRACKETED_PASTE_ON = "\x1b[?2004h"
 
 _ESCAPES = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
 _CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+_CONTROL_KEEPING_JOINER = re.compile("[\x00-\x1f\x7f-\x9f\u200b\u200c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
 
 _lock = threading.Lock()
 _audit_lock = threading.Lock()
@@ -68,14 +69,23 @@ class WakeRefused(Exception):
         return {"status": self.code, "reason": self.reason, **self.extra}
 
 
+class UserTyping(WakeRefused):
+    """A person typed in the terminal while the delivery waited for it to be ready."""
+
+
+class NotSubmitted(WakeRefused):
+    """The message was typed, but a person typed too before Enter, so Enter was not pressed."""
+
+
 def audit_file() -> Path:
     return agent_suspend.STATE_FILE.parent / "wake" / "audit.jsonl"
 
 
-def clean(text: str) -> str:
-    """One line of plain text: no escape sequences, control characters or line breaks."""
+def clean(text: str, *, keep_joiner: bool = False) -> str:
+    """One line of plain text: no escape sequences, control characters or line breaks. `keep_joiner` leaves the
+    zero-width joiner, which glues emoji sequences (a family, a flag with a skin tone) into one glyph."""
     text = _ESCAPES.sub("", str(text))
-    return " ".join(_CONTROL.sub(" ", text).split())
+    return " ".join((_CONTROL_KEEPING_JOINER if keep_joiner else _CONTROL).sub(" ", text).split())
 
 
 USER_TAG = "[via remote chat from the user]"
@@ -390,21 +400,45 @@ async def _wait_ready(pty_id: str, timeout: float) -> None:
         "working": "The agent is busy with a turn.",
         "typing": "The user is typing in that terminal.",
     }.get(last, "The agent did not become ready in time.")
-    raise WakeRefused("not_ready", reason)
+    raise (UserTyping if last == "typing" else WakeRefused)("not_ready", reason)
 
 
-async def _type_message(pty_id: str, text: str) -> None:
+async def _type_message(pty_id: str, text: str, may_paste: Callable[[], float | None] | None = None) -> None:
+    """Pastes `text` and presses Enter. `may_paste` runs on the writer thread right before the paste, with no
+    await between its check and the write; it raises to stop the delivery with nothing typed and returns the
+    keystroke stamp it checked, the baseline for the check before Enter. Enter is skipped when a person typed
+    since."""
     from routes import terminal
 
-    if not await asyncio.to_thread(terminal.write_pty_session, pty_id, f"\x1b[200~{text}\x1b[201~"):
+    entry = terminal.get_pty_session(pty_id)
+    seen: list[float] = []
+
+    def paste() -> bool:
+        stamp = may_paste() if may_paste is not None else None
+        seen.append(stamp if stamp is not None else getattr(entry, "last_user_input", 0.0))
+        return terminal.write_pty_session(pty_id, f"[200~{text}[201~")
+
+    if not await asyncio.to_thread(paste):
         raise WakeRefused("failed", "The message could not be typed into the terminal.")
     await asyncio.sleep(PASTE_TO_ENTER_SECONDS)
     state = agent_state.read_states([pty_id]).get(pty_id)
     # Enter is only safe on an idle prompt; at a permission prompt it would answer it.
     if not state or state["state"] != "idle":
+        _left_in_the_box(entry)
         raise WakeRefused("failed", "The agent changed state before the message was sent; it was typed but not submitted.")
+    if getattr(entry, "last_user_input", 0.0) != seen[0]:
+        raise NotSubmitted("failed", "A person typed as the message went in, so it was typed but not submitted.")
     if not await asyncio.to_thread(terminal.write_pty_session, pty_id, "\r"):
+        _left_in_the_box(entry)
         raise WakeRefused("failed", "The message could not be submitted.")
+    if entry is not None:
+        entry.dirty = False
+
+
+def _left_in_the_box(entry) -> None:
+    """Our text sits in the input unsent, so it is a draft the next message must not run into."""
+    if entry is not None:
+        entry.dirty = True
 
 
 async def wake_and_deliver(

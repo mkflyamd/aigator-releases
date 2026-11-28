@@ -459,7 +459,7 @@ async def test_stop_by_name(w):
 async def test_help_replies_with_the_tips_under_a_fresh_prefix(w):
     await baselined(w)
     await w.feed(w.msg(101, "@gator help"))
-    assert w.channel.posted[-1] == commands.help_text(False)
+    assert w.channel.posted[-1] == commands.help_text(False, False)
     assert not w.channel.posted[-1].lower().startswith("@gator")
 
 
