@@ -389,6 +389,7 @@ async def test_a_remote_session_wins_over_an_agent_with_the_same_name(tmp_path):
     assert w.host.n == 1
     await w.say("@gator budget status please")
     assert w.gateway.sent == []
+    await w.settle()
     assert w.host.delivered[-1][1] == "status please"
 
 
@@ -488,6 +489,7 @@ async def test_an_answer_that_starts_with_an_agents_name_goes_to_the_waiting_ses
     pw.host.delivered.clear()
     await pw.say("@gator MergeBrain is done")
     assert pw.gateway.sent == []
+    await pw.settle()
     assert pw.host.delivered == [("pty-1", "MergeBrain is done")]
 
 

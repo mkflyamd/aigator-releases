@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 from remote import commands
@@ -159,6 +161,13 @@ OTHER = Project(id="other", name="Other", repo_path="C:/repo/other")
 THIRD = Project(id="third", name="Third", repo_path="C:/repo/third")
 
 
+async def settled(runner):
+    """Waits for every background task the runner started (queued sends, reply parts, wakes), so a test reads
+    what was typed or posted only after the drains have run."""
+    while runner._wakes:
+        await asyncio.gather(*list(runner._wakes), return_exceptions=True)
+
+
 class World:
     def __init__(self, tmp_path):
         self.tmp = tmp_path
@@ -197,6 +206,9 @@ class World:
 
     async def feed(self, *msgs):
         await self.runner.process(list(reversed(msgs)))  # the channel returns newest first
+
+    async def settle(self):
+        await settled(self.runner)
 
 
 @pytest.fixture
@@ -288,6 +300,7 @@ async def test_more_than_20_commands_in_10_minutes_are_rate_limited(w):
     await baselined(w)
     for i in range(21):
         await w.feed(w.msg(101 + i, f"@gator msg {i}"))
+    await w.settle()
     assert len(w.host.delivered) == 20
     assert sum("Not sent: too many" in p for p in w.channel.posted) == 21 - 20
 
@@ -398,6 +411,7 @@ async def test_named_send_goes_to_that_session(w):
     await w.feed(w.msg(101, "@gator first"))
     await w.service.start(OTHER, "second")
     await w.feed(w.msg(102, "@gator other hello there"))
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-2", "hello there")
 
 
@@ -556,6 +570,7 @@ async def test_the_first_prompt_of_a_new_session_carries_the_brevity_hint_and_la
     await baselined(w)
     await w.feed(w.msg(101, "@gator go"))
     await w.feed(w.msg(102, "@gator again"))
+    await w.settle()
     assert w.host.delivered == [("pty-1", f"go\n\n{commands.BREVITY_HINT}"), ("pty-1", "again")]
 
 
@@ -564,6 +579,7 @@ async def test_a_leading_name_that_is_a_session_routes_to_it(w):
     await w.feed(w.msg(101, "@gator go"))
     await w.feed(w.msg(102, "@budget run the tests"))
     await w.feed(w.msg(103, "@gator @Budget: and lint"))
+    await w.settle()
     assert w.host.delivered == [("pty-1", "go"), ("pty-1", "and lint")]
 
 
@@ -579,6 +595,7 @@ async def test_a_leading_gator_or_agent_name_is_just_the_request(w):
     await baselined(w)
     await w.feed(w.msg(101, "@gator @gator go"))
     await w.feed(w.msg(102, "@gator @claude again"))
+    await w.settle()
     assert w.host.delivered == [("pty-1", "go"), ("pty-1", "again")]
 
 
@@ -656,6 +673,7 @@ async def test_bare_text_goes_to_the_only_running_session_even_in_another_projec
     await baselined(w)
     await w.service.start(OTHER, "elsewhere")
     await w.feed(w.msg(101, "@gator say ok"))
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-1", "say ok")
     assert [s.project.id for s in w.service.list()] == ["other"]
 
@@ -672,6 +690,7 @@ async def test_bare_text_goes_to_the_one_waiting_session_among_several(w):
     await w.service.start(OTHER, "b")
     w.service.list()[1].waiting = True
     await w.feed(w.msg(101, "@gator say ok"))
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-2", "say ok")
 
 
@@ -702,6 +721,7 @@ async def test_a_name_with_a_colon_picks_the_session(w):
     await w.service.start(OTHER, "b")
     await w.service.start(BUDGET, "a")
     await w.feed(w.msg(101, "@gator other: say ok"))
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-1", "say ok")
 
 
@@ -709,6 +729,7 @@ async def test_a_named_send_reaches_a_session_in_another_project(w):
     await baselined(w)
     await w.service.start(OTHER, "b")
     await w.feed(w.msg(101, "@gator other say ok"))
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-1", "say ok")
 
 

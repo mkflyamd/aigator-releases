@@ -140,6 +140,7 @@ async def test_a_second_message_while_the_lane_wakes_does_not_wake_it_twice(w):
     gate.set()
     await woken(w)
     assert len(w.host.woken) == 1
+    await w.settle()
     assert w.host.delivered == [("pty-1", "first task"), ("pty-1", "second task"), ("pty-1", "third task")]
 
 
@@ -263,6 +264,7 @@ async def test_a_message_that_arrives_mid_wake_gets_the_short_waking_line_and_fo
     assert w.channel.posted[-1] == commands.still_waking("budget", project="Budget")
     gate.set()
     await woken(w)
+    await w.settle()
     assert [t for _, t in w.host.delivered] == ["first task", "second task", "third task"]
 
 
@@ -318,6 +320,7 @@ async def test_a_message_to_a_lane_shown_asleep_that_was_resumed_by_hand_goes_st
     w.host.alive_ids.add("pty-1")
     await w.feed(w.msg(102, "@gator second task"))
     assert w.host.woken == []
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-1", "second task")
     assert w.service.list()[0].state == "live"
 
@@ -325,12 +328,19 @@ async def test_a_message_to_a_lane_shown_asleep_that_was_resumed_by_hand_goes_st
 async def test_a_send_that_finds_the_process_suspended_meanwhile_wakes_instead_of_failing(w):
     await w.feed(w.msg(100, "old note"))
     await w.feed(w.msg(101, "@gator first task"))
-    w.host.suspend_on_deliver = True
+    real = w.host.deliver
+
+    async def suspended_once(pty_id, text, proceed=None):
+        w.host.deliver = real
+        w.host.suspend(pty_id)
+        raise HostError("The session exited before it was ready.")
+
+    w.host.deliver = suspended_once
     await w.feed(w.msg(102, "@gator second task"))
-    w.host.suspend_on_deliver = False
-    await woken(w)
+    await w.settle()
     assert commands.waking("budget", project="Budget") in w.channel.posted
     assert [p for p, _, _ in w.host.woken] == ["pty-1"]
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-1", "second task")
 
 
@@ -505,6 +515,7 @@ async def test_lanes_of_different_projects_sleep_and_wake_independently(w):
     await w.runner.tick()
     await w.feed(w.msg(102, "@gator other more"))
     assert w.host.woken == []
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-2", "more")
     await w.feed(w.msg(103, "@gator budget second task"))
     await woken(w)

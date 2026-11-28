@@ -70,6 +70,7 @@ async def test_a_session_survives_a_restart_with_its_name_and_takes_a_named_send
     await w.feed(w.msg(103, "@gator list"))
     assert "Working:\n1. budget \u00b7 " in w.channel.posted[-1]
     await w.feed(w.msg(104, "@gator budget follow up"))
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-1", "follow up")
     assert w.host.n == 1
 
@@ -108,6 +109,7 @@ async def test_a_plain_message_after_a_restart_reaches_the_live_session_not_a_se
     await w.runner.restore()
     await w.feed(w.msg(102, "@gator second task"))
     assert w.host.n == 1
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-1", "second task")
 
 

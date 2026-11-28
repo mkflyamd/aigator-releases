@@ -11,7 +11,7 @@ from remote.runner import RemoteRunner
 from remote.service import RemoteService
 from remote.slack_channel import SlackSelfDM
 from remote.state import State
-from tests.test_remote_runner import BUDGET, Clock, FakeChannel, FakeHost
+from tests.test_remote_runner import BUDGET, Clock, FakeChannel, FakeHost, settled
 
 ME = "U111"
 SELF_DM = "D111"
@@ -236,6 +236,9 @@ class SlackWorld:
         self.slack.history = list(newest_first)
         await self.runner.poll()
 
+    async def settle(self):
+        await settled(self.runner)
+
 
 async def test_slack_command_runs_and_the_reply_is_posted_to_the_self_dm(tmp_path, slack):
     w = SlackWorld(tmp_path, slack)
@@ -283,6 +286,7 @@ async def test_ts_ordering_uses_history_position_not_number_comparison(tmp_path,
     third = w.say(f"{now + 1}.000100", "@gator three")
     await w.deliver(first)
     await w.deliver(third, second, first)
+    await w.settle()
     assert [t for _, t in w.host.delivered] == ["two", "three"]
     await w.deliver(third, second, first)
     assert len(w.host.delivered) == 2

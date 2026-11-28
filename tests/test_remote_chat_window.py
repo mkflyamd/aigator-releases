@@ -137,6 +137,7 @@ async def test_an_untagged_mention_of_a_session_still_routes_to_it(w):
     await opened(w)
     await w.service.start(OTHER, "b")
     await say(w, "@other say ok")
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-1", "say ok")
 
 
@@ -151,6 +152,7 @@ async def test_untagged_messages_route_like_tagged_ones(w):
     await opened(w)
     await w.service.start(OTHER, "b")
     await say(w, "other say ok")
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-1", "say ok")
     await say(w, "list")
     assert w.channel.posted[-1].startswith("[\U0001F40A Gator] 1 session running:")
@@ -260,6 +262,7 @@ async def test_the_window_slides_from_the_last_message(w):
     await say(w, "second")
     w.clock.now += 29 * MINUTE
     await say(w, "third")
+    await w.settle()
     assert [t for _, t in w.host.delivered] == ["first", "second", "third"]
 
 
@@ -755,6 +758,7 @@ async def test_a_session_that_asked_a_question_is_listed_as_waiting_for_you(w):
     assert "• `budget: your answer` to answer the longest-waiting one." in w.channel.posted[-1]
     w.host.states["pty-1"]["state"] = "working"
     await say(w, "the first one")
+    await w.settle()
     await say(w, "list")
     assert "Working:\n1. budget · " in w.channel.posted[-1]
     assert "Next:" not in w.channel.posted[-1]

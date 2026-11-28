@@ -253,6 +253,7 @@ async def test_a_message_to_a_session_that_is_not_waiting_is_an_ordinary_send(w)
     await two_sessions(w)
     await show(w, "pty-1", BASH_PERMISSION)
     await say(w, "other: keep going")
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-2", "keep going")
     assert w.host.typed == []
     assert len(routed(w)) == 1

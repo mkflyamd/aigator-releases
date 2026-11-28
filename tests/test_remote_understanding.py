@@ -51,6 +51,7 @@ async def test_a_message_to_a_working_session_gets_a_status_reply_and_is_still_s
     w.clock.now += 4 * MINUTE
     w.channel.posted.clear()
     await say(w, "also update the docs")
+    await w.settle()
     assert w.host.delivered == [("pty-1", "run the tests"), ("pty-1", "also update the docs")]
     [reply] = w.channel.posted
     assert "Working for 4 min. Last step: running tests." in reply
@@ -109,6 +110,7 @@ async def test_a_message_to_a_waking_session_is_queued_and_sent_once_it_is_awake
     assert w.host.delivered == [("pty-1", "first task")]
     gate.set()
     await woken(w)
+    await w.settle()
     assert [t for _, t in w.host.delivered] == ["first task", "second task", "third task", "fourth task"]
 
 
