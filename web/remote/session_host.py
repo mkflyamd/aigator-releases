@@ -30,7 +30,7 @@ TYPE_SETTLE_SECONDS = 0.5
 # Claude Code asks this before resuming a large old session. Only the dialog's own shape counts: its
 # two numbered choices on consecutive lines, each at the start of a line (a selection marker or a
 # box edge may precede it). The same words in prose, or in a quoted transcript, do not match.
-_CHOICE = r"^[ \t│|]*(?:[>❯›]\s*)?\d\.\s+"
+_CHOICE = r"^[ \t│|]*(?:[❯›]\s*)?\d\.\s+"
 RESUME_PROMPT = re.compile(
     _CHOICE + r"Resume from summary[^\n]*\n(?:[ \t│|]*\r?\n)*" + _CHOICE + r"Resume full session as-is",
     re.MULTILINE,

@@ -18,7 +18,7 @@ LABELS = {"remote_channel": "teams", "remote_short": "demo", "remote_created": "
 RECORD = {"agent": "claude", "project_id": "demo", "session_id": "vendor-1", "title": "t", "at": 1.0}
 PROMPT_SCREEN = (
     "\x1b[1mThis session is 3 days old and 142.5k tokens.\x1b[0m\r\n"
-    "> 1. Resume from summary (recommended)\r\n  2. Resume full session as-is\r\n  3. Don't ask me again\r\n"
+    "❯ 1. Resume from summary (recommended)\r\n  2. Resume full session as-is\r\n  3. Don't ask me again\r\n"
 )
 
 
@@ -483,6 +483,14 @@ def test_the_same_words_in_prose_in_the_last_screenful_are_not_the_resume_questi
 def test_the_dialogs_numbered_choices_are_the_resume_question(calls, screen):
     calls.ptys["pty-1"].text = "earlier output\r\n" + screen
     assert LocalPtyHost._resume_prompt_showing("pty-1") is True
+
+
+def test_a_blockquote_copy_of_the_dialog_is_not_the_resume_question(calls):
+    quoted = "> 1. Resume from summary (recommended)\r\n> 2. Resume full session as-is\r\n"
+    calls.ptys["pty-1"].text = "earlier output\r\n" + quoted
+    assert LocalPtyHost._resume_prompt_showing("pty-1") is False
+    calls.ptys["pty-1"].text = "earlier output\r\n>   1. Resume from summary (recommended)\r\n  2. Resume full session as-is\r\n"
+    assert LocalPtyHost._resume_prompt_showing("pty-1") is False
 
 
 def test_the_resume_question_is_only_looked_for_at_the_end_of_the_screen(calls):
