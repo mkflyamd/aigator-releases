@@ -2,18 +2,32 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Literal
 
-from remote import status
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+
+from remote import loop, status
 from remote.state import shared
 from security import verify_csrf
 
 router = APIRouter()
 
 
+class HeldRequest(BaseModel):
+    session_id: str
+
+
 @router.get("/api/remote/status")
-def remote_status():
-    return status.compute(shared())
+async def remote_status():
+    return {**status.compute(shared()), **loop.overview()}
+
+
+@router.post("/api/remote/held/{action}", dependencies=[Depends(verify_csrf)])
+async def remote_held(action: Literal["send-anyway", "cancel"], body: HeldRequest):
+    if not await loop.resolve_held(action, body.session_id):
+        raise HTTPException(status_code=409, detail="Nothing is waiting to send for that chat.")
+    return {**status.compute(shared()), **loop.overview()}
 
 
 @router.post("/api/remote/arm", dependencies=[Depends(verify_csrf)])

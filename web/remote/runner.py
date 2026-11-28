@@ -7,6 +7,7 @@ never runs a message twice."""
 from __future__ import annotations
 
 import asyncio
+import collections
 import dataclasses
 import logging
 import threading
@@ -55,6 +56,8 @@ RETRY_POST_SECONDS = 60.0
 PROMPT_HOLD_SECONDS = 2 * 3600.0
 PART_PAUSE_SECONDS = 1.0
 DEFER_POLL_SECONDS = 2.0
+ACTIVITY_SHOWN = 3
+PREVIEW_CHARS = 40
 ASKED_SECONDS = 2 * 60.0
 # Why an open terminal cannot be messaged at all, as opposed to not right now: the lane then starts afresh.
 NOT_MESSAGEABLE = frozenset(("opted_out", "unsafe_mode", "unknown_mode", "switched_off", "admin_denied"))
@@ -95,6 +98,11 @@ class _Queued(str):
         item = super().__new__(cls, text)
         item.at = at
         return item
+
+
+def _preview(text: str) -> str:
+    flat = " ".join(str(text).split())
+    return flat if len(flat) <= PREVIEW_CHARS else flat[: PREVIEW_CHARS - 3].rstrip() + "..."
 
 
 def _state_word(session: Session) -> str:
@@ -160,6 +168,7 @@ class RemoteRunner:
         self._typing: set[str] = set()
         self._typing_lock = threading.Lock()
         self._waiting: dict[str, _Waiting] = {}
+        self._activity: collections.deque[tuple[float, str]] = collections.deque(maxlen=ACTIVITY_SHOWN)
         self._asked: tuple[str, object, float] | None = None
         self._parts_lock = asyncio.Lock()
         self._restart_said = False
@@ -396,6 +405,7 @@ class RemoteRunner:
         if command.kind == "open":
             self._already_open = self._window.open(message.created_at)
             if not self._already_open:
+                self._note(f"Opened chat from {self._channel.name.capitalize()}")
                 self._attachment_noticed = False
         elif command.kind not in ("stop_all", "bye"):
             self._window.extend()
@@ -808,6 +818,7 @@ class RemoteRunner:
                 self._lane_copy(commands.send_failed, session, str(exc), permanent=exc.permanent)
             ) from exc
         self._state.clear_prompt_messages(self._channel.name, session.id)
+        self._note(f"Sent '{_preview(text)}' to {session.project.name}")
         self._begin(session)
 
     def _enqueue(self, session: Session, text: str) -> None:
@@ -942,6 +953,50 @@ class RemoteRunner:
         if not released:
             await self._post(commands.nothing_waiting())
 
+    def _note(self, text: str) -> None:
+        self._activity.append((self._clock(), text))
+
+    def overview(self) -> dict:
+        """What the AI Gator window shows beside the switch: sessions that need the user, lanes that could not be
+        woken, messages held for a draft, and the last few things done. Only a short preview of a held message."""
+        now = self._clock()
+        sessions = {s.id: s for s in [*self._service.list(), *self._watched_waiting()]}
+        needs = [
+            {"id": s.id, "short": s.short, "project": s.project.name, "waited": max(0, int(now - self._since(s)))}
+            for s in sessions.values()
+            if s.waiting and s.prompt is not None
+        ]
+        failed = [
+            {"id": s.id, "short": s.short, "project": s.project.name}
+            for s in self._service.list()
+            if s.state == commands.FAILED
+        ]
+        held = []
+        for session_id, waiting in list(self._waiting.items()):
+            box = self._outbox.get(session_id)
+            if not (waiting.held and box and self._unsent_count(session_id) > 0):
+                continue
+            session = sessions.get(session_id) or self._tracked(session_id)
+            held.append(
+                {
+                    "session_id": session_id,
+                    "short": session.short if session else "",
+                    "project": session.project.name if session else "",
+                    "preview": _preview(box[0]),
+                }
+            )
+        activity = [{"at": at, "text": text} for at, text in reversed(self._activity)]
+        return {"needs_you": needs, "failed": failed, "held": held, "activity": activity}
+
+    async def resolve_held(self, action: str, session_id: str) -> bool:
+        """The window's Send anyway and Drop: the same code as `@gator /send-anyway` and `@gator /cancel`. False when
+        nothing is held for that session."""
+        waiting = self._waiting.get(session_id)
+        if waiting is None or not waiting.held or self._unsent_count(session_id) <= 0:
+            return False
+        await (self._send_anyway if action == "send-anyway" else self._cancel_queued)([session_id])
+        return True
+
     def _prompt_showing(self) -> bool:
         return any(s.waiting and s.prompt is not None for s in [*self._service.list(), *self._watched_waiting()])
 
@@ -1052,6 +1107,7 @@ class RemoteRunner:
                 else:
                     box.pop(0)
                     self._state.clear_prompt_messages(self._channel.name, session.id)
+                    self._note(f"Sent '{_preview(text)}' to {session.project.name}")
                     if waiting is not None:
                         await self._sent_after_waiting(session, waiting)
                     continue
@@ -1089,6 +1145,7 @@ class RemoteRunner:
             self._state.clear_prompt_messages(self._channel.name, session.id)
             raise Refusal(prompts.confirmation(short, project, prompts.ALREADY_ANSWERED, prefix=prefix)) from exc
         self._state.clear_prompt_messages(self._channel.name, session.id)
+        self._note(f"Answered a prompt for {short}")
         if session.id in self._app:
             self._answered[session.pty_id] = session.last_event_at
         elif not result.ends_turn and session.kind != ADOPTED:

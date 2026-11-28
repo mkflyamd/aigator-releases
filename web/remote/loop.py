@@ -18,6 +18,7 @@ from remote.peers import PeerDirectory, WakeGateway
 from remote.master import Master
 from remote.owner import ChannelOwner
 from remote.presence import is_away
+from remote import runner as runner_module
 from remote.runner import RemoteRunner
 from remote.service import RemoteError, RemoteService
 from remote.session_host import LocalPtyHost, Project
@@ -74,6 +75,10 @@ class RemoteLoop:
         self._was_live = False
         self._restored = False
         self._restore_failing = False
+
+    @property
+    def runner(self) -> RemoteRunner:
+        return self._runner
 
     async def _restore(self) -> bool:
         """After a backend restart the sessions are still running in the PTY host. Commands wait
@@ -179,5 +184,27 @@ async def _run_channel(loop: RemoteLoop) -> None:
         await asyncio.shield(loop.shutdown())
 
 
+_running: list[RemoteLoop] = []
+
+
+def overview() -> dict:
+    """What the window shows beside the switch, across both channels."""
+    merged = {"needs_you": [], "failed": [], "held": [], "activity": []}
+    for loop in _running:
+        for key, items in loop.runner.overview().items():
+            merged[key].extend(items)
+    merged["activity"] = sorted(merged["activity"], key=lambda item: item["at"], reverse=True)[: runner_module.ACTIVITY_SHOWN]
+    return merged
+
+
+async def resolve_held(action: str, session_id: str) -> bool:
+    for loop in _running:
+        if await loop.runner.resolve_held(action, session_id):
+            return True
+    return False
+
+
 async def remote_control_loop() -> None:
-    await asyncio.gather(*(_run_channel(loop) for loop in build_loops()))
+    loops = build_loops()
+    _running[:] = loops
+    await asyncio.gather(*(_run_channel(loop) for loop in loops))
