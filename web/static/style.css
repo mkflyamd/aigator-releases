@@ -1385,6 +1385,7 @@ body.tab-fullscreen .tab-expand-btn {
 .pin-ref-chip.is-partial::after {
   content: 'Partial';
   flex: none;
+  margin-left: 6px;
   padding-left: 10px;
   font-size: 0.65rem;
   font-weight: 600;
