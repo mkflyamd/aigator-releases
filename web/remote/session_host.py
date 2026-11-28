@@ -276,7 +276,7 @@ class LocalPtyHost:
                     raise Declined("Remote control turned off before the message was typed.")
                 return stamp
 
-            typed = agent_wake.clean(text)
+            typed = agent_wake.clean(text, keep_joiner=True)
             if typed.lstrip().startswith(NEUTRAL_STARTS):
                 typed = NEUTRAL_SLASH + typed
             await _finish_even_if_cancelled(agent_wake._type_message(pty_id, typed, may_paste))

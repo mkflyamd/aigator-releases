@@ -558,11 +558,10 @@ def which_to_cancel(names: list[str]) -> str:
     return system_reply("Several sessions are waiting on a prompt. Which one should be cancelled?", options)
 
 
-def which_to_stop(names: list[str]) -> str:
+def which_to_stop(names: list[str], *, digits: bool = True) -> str:
     """Several sessions are running and `stop` named none: a numbered choice. It never stops them all."""
-    rows = [f"{i}. @gator /stop {name}" for i, name in enumerate(names[:CHOICES_SHOWN], 1)]
     return system_reply(
-        "Which session should stop?\n" + "\n".join(rows) + f"\nReply {_digits_or(len(rows))}.",
+        "Which session should stop?\n" + _typed_choices("stop", names, digits),
         ["@gator /stop all to stop everything and turn Remote control off."],
     )
 
@@ -571,20 +570,32 @@ def _digits_or(count: int) -> str:
     return " or ".join(str(i) for i in range(1, count + 1))
 
 
+def _typed_choices(word: str, names: list[str], digits: bool) -> str:
+    """The typed forms, numbered and with a closing `Reply 1 or 2.` only while a bare digit is safe to offer."""
+    names = names[:CHOICES_SHOWN]
+    if not digits:
+        return "\n".join(f"@gator /{word} {name}" for name in names)
+    rows = "\n".join(f"{i}. @gator /{word} {name}" for i, name in enumerate(names, 1))
+    return f"{rows}\nReply {_digits_or(len(names))}."
+
+
+def two_questions() -> str:
+    return system_reply(
+        "Two questions are open. Use `@gator /send-anyway` or `@gator /cancel`, or quote-reply the one you mean.", []
+    )
+
+
 QUEUE_MAX = 5
 QUEUE_NOTICE_SECONDS = 300.0
 HOLD_REMIND_SECONDS = 600.0
 QUEUE_TTL_SECONDS = 3600.0
 
 
-def which_waiting(word: str, names: list[str]) -> str:
+def which_waiting(word: str, names: list[str], *, digits: bool = True) -> str:
     """Several sessions have messages waiting and `/cancel` or `/send-anyway` named none: a numbered choice."""
-    rows = [f"{i}. @gator /{word} {name}" for i, name in enumerate(names[:CHOICES_SHOWN], 1)]
     verb = "be dropped" if word == "cancel" else "go in after the draft"
     return system_reply(
-        f"Several sessions have messages waiting. Which one should {verb}?\n"
-        + "\n".join(rows)
-        + f"\nReply {_digits_or(len(rows))}.",
+        f"Several sessions have messages waiting. Which one should {verb}?\n" + _typed_choices(word, names, digits),
         [],
     )
 
@@ -631,39 +642,35 @@ def queue_full(session: str, count: int, *, project: str | None = None, several:
     )
 
 
-def held(session: str, *, project: str | None = None, several: bool = False) -> str:
+def held(session: str, *, project: str | None = None, several: bool = False, digits: bool = True) -> str:
+    body = "Not sent yet. A half-written message is waiting in that session, and sending now would join the two.\n"
+    if digits:
+        body += "1. Send it after the draft: @gator /send-anyway\n2. Drop it: @gator /cancel\nReply 1 or 2."
+    else:
+        body += "Send it after the draft: @gator /send-anyway\nDrop it: @gator /cancel"
+    return agent_reply(session, body, [], project=project, several=several)
+
+
+def held_joined(
+    session: str, count: int, *, project: str | None = None, several: bool = False, digits: bool = True
+) -> str:
+    tail = (
+        "Reply 1 to send them after the draft, 2 to drop them."
+        if digits
+        else "@gator /send-anyway to send them after the draft, @gator /cancel to drop them."
+    )
     return agent_reply(
-        session,
-        "Not sent yet. A half-written message is waiting in that session, and sending now would join the two.\n"
-        "1. Send it after the draft: @gator /send-anyway\n"
-        "2. Drop it: @gator /cancel\n"
-        "Reply 1 or 2.",
-        [],
-        project=project,
-        several=several,
+        session, f"Held with the others, {count} waiting.\n{tail}", [], project=project, several=several
     )
 
 
-def held_joined(session: str, count: int, *, project: str | None = None, several: bool = False) -> str:
-    return agent_reply(
-        session,
-        f"Held with the others, {count} waiting.\nReply 1 to send them after the draft, 2 to drop them.",
-        [],
-        project=project,
-        several=several,
-    )
-
-
-def hold_reminder(session: str, text: str, *, project: str | None = None, several: bool = False) -> str:
+def hold_reminder(
+    session: str, text: str, *, project: str | None = None, several: bool = False, digits: bool = True
+) -> str:
     short = " ".join(text.split())
     short = short if len(short) <= 40 else short[:39].rstrip() + "…"
-    return agent_reply(
-        session,
-        f"Still holding '{short}'. Reply 1 to send, 2 to drop.",
-        [],
-        project=project,
-        several=several,
-    )
+    tail = "Reply 1 to send, 2 to drop." if digits else "@gator /send-anyway to send, @gator /cancel to drop."
+    return agent_reply(session, f"Still holding '{short}'. {tail}", [], project=project, several=several)
 
 
 def sent_after_wait(session: str, *, project: str | None = None, several: bool = False) -> str:

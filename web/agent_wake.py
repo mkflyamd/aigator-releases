@@ -47,6 +47,7 @@ BRACKETED_PASTE_ON = "\x1b[?2004h"
 
 _ESCAPES = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
 _CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+_CONTROL_KEEPING_JOINER = re.compile("[\x00-\x1f\x7f-\x9f\u200b\u200c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
 
 _lock = threading.Lock()
 _audit_lock = threading.Lock()
@@ -80,10 +81,11 @@ def audit_file() -> Path:
     return agent_suspend.STATE_FILE.parent / "wake" / "audit.jsonl"
 
 
-def clean(text: str) -> str:
-    """One line of plain text: no escape sequences, control characters or line breaks."""
+def clean(text: str, *, keep_joiner: bool = False) -> str:
+    """One line of plain text: no escape sequences, control characters or line breaks. `keep_joiner` leaves the
+    zero-width joiner, which glues emoji sequences (a family, a flag with a skin tone) into one glyph."""
     text = _ESCAPES.sub("", str(text))
-    return " ".join(_CONTROL.sub(" ", text).split())
+    return " ".join((_CONTROL_KEEPING_JOINER if keep_joiner else _CONTROL).sub(" ", text).split())
 
 
 USER_TAG = "[via remote chat from the user]"

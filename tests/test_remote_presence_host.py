@@ -219,6 +219,23 @@ async def test_declining_leaves_no_trace_when_a_person_is_typing(desk):
 # ---------------------------------------------------------------- slash
 
 
+async def test_a_zero_width_joiner_reaches_the_box_so_an_emoji_sequence_stays_one_glyph(desk):
+    family = "family \U0001f468\u200d\U0001f469\u200d\U0001f467 here"
+    await deliver(family)
+    assert family in desk.pasted[0]
+
+
+async def test_other_invisible_and_direction_characters_are_still_removed_before_the_paste(desk):
+    await deliver("a\u200bb\u200cc\u200ed\u202ee\u2066f\ufeffg\u200dh")
+    pasted = desk.pasted[0].replace("\x1b[200~", "").replace("\x1b[201~", "")
+    assert pasted == "a b c d e f g\u200dh"
+
+
+def test_clean_drops_the_joiner_unless_asked_to_keep_it():
+    assert agent_wake.clean("a\u200db") == "a b"
+    assert agent_wake.clean("a\u200db", keep_joiner=True) == "a\u200db"
+
+
 @pytest.mark.parametrize("text", ["!ls", "#note this", "  !ls"])
 async def test_text_that_starts_with_bang_or_hash_is_pasted_with_an_invisible_first_character(desk, text):
     await deliver(text)

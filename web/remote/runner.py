@@ -84,7 +84,17 @@ class _Waiting:
     reminded: bool = False
     fresh: bool = False
     forced: int = 0
-    queued_at: float = 0.0
+
+
+class _Queued(str):
+    """A queued message with the time it joined the queue, so the hour it may wait is counted per message."""
+
+    at: float
+
+    def __new__(cls, text: str, at: float):
+        item = super().__new__(cls, text)
+        item.at = at
+        return item
 
 
 def _state_word(session: Session) -> str:
@@ -584,7 +594,7 @@ class RemoteRunner:
             if not sessions:
                 raise Refusal(commands.no_sessions())
             self._asked = ("stop", [s.short for s in sessions][: commands.CHOICES_SHOWN], self._clock())
-            raise Refusal(commands.which_to_stop([s.short for s in sessions]))
+            raise Refusal(commands.which_to_stop([s.short for s in sessions], digits=not self._prompt_showing()))
         return sessions
 
     def _since(self, session: Session) -> float:
@@ -804,7 +814,7 @@ class RemoteRunner:
         """A message to a working session is typed in order by a task of its own: typing waits for the session
         to take input, which can take minutes, and the polling loop must not wait with it."""
         box = self._outbox.setdefault(session.id, [])
-        box.append(text)
+        box.append(_Queued(text, self._clock()))
         if len(box) == 1:
             task = asyncio.create_task(self._drain(session, box, self._proceed()))
             self._drains[session.id] = task
@@ -815,11 +825,11 @@ class RemoteRunner:
         """The user is typing in that session (queued: it goes in when they pause) or left a half-written draft while
         away (held: it waits for their word). Either way it is in the queue and nothing was typed."""
         now = self._clock()
-        self._waiting[session.id] = _Waiting(since=now, held=held, told=True, fresh=True, queued_at=now)
+        self._waiting[session.id] = _Waiting(since=now, held=held, told=True, fresh=True)
         self._enqueue(session, text)
         if held:
             self._asked = ("hold", session.id, self._clock())
-            await self._post(self._lane_copy(commands.held, session))
+            await self._post(self._lane_copy(commands.held, session, digits=not self._prompt_showing()))
         else:
             await self._post(self._lane_copy(commands.queued, session))
 
@@ -828,10 +838,12 @@ class RemoteRunner:
         if len(box) >= commands.QUEUE_MAX:
             await self._post(self._lane_copy(commands.queue_full, session, len(box)))
             return
-        box.append(text)
+        box.append(_Queued(text, self._clock()))
         if waiting.held:
             self._asked = ("hold", session.id, self._clock())
-            await self._post(self._lane_copy(commands.held_joined, session, len(box)))
+            await self._post(
+                self._lane_copy(commands.held_joined, session, len(box), digits=not self._prompt_showing())
+            )
         else:
             await self._post(self._lane_copy(commands.queued, session))
 
@@ -839,18 +851,20 @@ class RemoteRunner:
         """One more try failed because of the user: says so once, reminds once, then waits a moment."""
         now = self._clock()
         held = isinstance(exc, DraftHeld)
-        waiting = self._waiting.setdefault(session.id, _Waiting(since=now, queued_at=now))
+        waiting = self._waiting.setdefault(session.id, _Waiting(since=now))
+        expired = sum(1 for item in box if now - getattr(item, "at", now) >= commands.QUEUE_TTL_SECONDS)
+        if expired:
+            del box[:expired]
+            if not box:
+                self._waiting.pop(session.id, None)
+            await self._post(self._lane_copy(commands.queue_expired, session, expired))
+            if not box:
+                return
         text = box[0] if box else ""
-        if now - waiting.queued_at >= commands.QUEUE_TTL_SECONDS:
-            count = len(box)
-            box.clear()
-            self._waiting.pop(session.id, None)
-            await self._post(self._lane_copy(commands.queue_expired, session, count))
-            return
         if held and not waiting.held:
             waiting.held, waiting.since, waiting.told, waiting.reminded = True, now, True, False
             self._asked = ("hold", session.id, now)
-            await self._post(self._lane_copy(commands.held, session))
+            await self._post(self._lane_copy(commands.held, session, digits=not self._prompt_showing()))
         elif not waiting.told:
             waiting.told = True
             await self._post(self._lane_copy(commands.queued, session))
@@ -859,7 +873,7 @@ class RemoteRunner:
             await self._post(self._lane_copy(commands.still_queued, session))
         elif not waiting.reminded and waiting.held and now - waiting.since >= commands.HOLD_REMIND_SECONDS:
             waiting.reminded = True
-            await self._post(self._lane_copy(commands.hold_reminder, session, text))
+            await self._post(self._lane_copy(commands.hold_reminder, session, text, digits=not self._prompt_showing()))
         await asyncio.sleep(DEFER_POLL_SECONDS)
 
     def _unsent_count(self, session_id: str) -> int:
@@ -887,7 +901,7 @@ class RemoteRunner:
         shorts = {s.id: s.short for s in self._service.list()}
         names = [shorts.get(sid, sid) for sid in pending][: commands.CHOICES_SHOWN]
         self._asked = (word, names, self._clock())
-        raise Refusal(commands.which_waiting(word, names))
+        raise Refusal(commands.which_waiting(word, names, digits=not self._prompt_showing()))
 
     async def _cancel_queued(self, session_ids: list[str]) -> None:
         """`/cancel` drops what is waiting to be typed in those sessions. A message already being typed is past
@@ -937,9 +951,12 @@ class RemoteRunner:
         asked, digit = self._asked, text.strip().rstrip(".")
         if asked is None:
             return False
-        if digit not in ("1", "2") or self._clock() - asked[2] > ASKED_SECONDS or self._prompt_showing():
+        if digit not in ("1", "2") or self._clock() - asked[2] > ASKED_SECONDS:
             self._asked = None
             return False
+        if self._prompt_showing():
+            await self._post(commands.two_questions())
+            return True
         kind, data, _ = asked
         self._asked = None
         if kind == "hold":

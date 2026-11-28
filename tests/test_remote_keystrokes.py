@@ -105,13 +105,40 @@ def test_a_key_that_answers_a_prompt_stamps_but_leaves_no_draft(data):
     assert e.last_user_input == 7.0 and e.dirty is False
 
 
+def test_an_enter_that_answers_a_prompt_does_not_clear_the_draft():
+    e = entry(dirty=True)
+    keystrokes.stamp(e, "\r", now=7.0, answering=lambda: True)
+    assert e.last_user_input == 7.0 and e.dirty is True
+    keystrokes.stamp(e, "\r", now=8.0, answering=lambda: False)
+    assert e.dirty is False
+
+
+@pytest.mark.parametrize("state", ["working", "idle"])
+def test_a_keystroke_while_the_session_is_not_asking_sets_dirty(monkeypatch, state):
+    import agent_state
+
+    monkeypatch.setattr(agent_state, "read_states", lambda ids: {i: {"state": state} for i in ids})
+    e = entry()
+    keystrokes.stamp(e, "1", now=7.0, answering=lambda: keystrokes.answering_a_prompt("p"))
+    assert e.dirty is True
+
+
+def test_a_keystroke_while_the_session_is_asking_leaves_no_draft(monkeypatch):
+    import agent_state
+
+    monkeypatch.setattr(agent_state, "read_states", lambda ids: {i: {"state": "asking"} for i in ids})
+    e = entry()
+    keystrokes.stamp(e, "1", now=7.0, answering=lambda: keystrokes.answering_a_prompt("p"))
+    assert e.dirty is False
+
+
 def test_typing_while_not_at_a_prompt_is_a_draft():
     e = entry()
     keystrokes.stamp(e, "1", now=7.0, answering=lambda: False)
     assert e.dirty is True
 
 
-def test_a_prompt_is_not_asked_about_unless_the_frame_would_start_a_draft():
+def test_a_prompt_is_not_asked_about_unless_the_frame_would_change_the_draft_flag():
     asked = []
     e = entry(dirty=True)
     keystrokes.stamp(e, "more", now=1.0, answering=lambda: asked.append(1) or True)

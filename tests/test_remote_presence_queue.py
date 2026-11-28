@@ -2,6 +2,7 @@
 The desk is a fake host that refuses the way the real one does, on the injected clock."""
 
 import asyncio
+import re
 import types
 
 import pytest
@@ -426,7 +427,7 @@ async def test_the_held_message_text_is_not_kept_anywhere_but_the_queue(w):
     await say(w, "next")
     await pump()
     waiting = next(iter(w.runner._waiting.values()))
-    assert set(vars(waiting)) == {"since", "held", "told", "reminded", "fresh", "forced", "queued_at"}
+    assert set(vars(waiting)) == {"since", "held", "told", "reminded", "fresh", "forced"}
     assert all(not isinstance(v, str) for v in vars(waiting).values())
 
 
@@ -638,10 +639,10 @@ async def test_a_draft_untouched_for_five_minutes_while_present_is_held_and_offe
     assert desk.forced == [True]
 
 
-async def test_another_sessions_pending_prompt_gets_the_1_not_the_hold(w):
+async def hold_with_a_prompt_open(w):
+    """A live hold question in one session and a permission prompt showing in another."""
     from tests.test_remote_needs_you import show
     from tests.test_remote_prompts import ASK_USER_QUESTION
-    from remote import prompts
 
     desk = await idle_session(w)
     await w.service.start(_other(), "second")
@@ -652,12 +653,70 @@ async def test_another_sessions_pending_prompt_gets_the_1_not_the_hold(w):
     await pump()
     assert w.runner._asked[0] == "hold"
     await show(w, "pty-2", ASK_USER_QUESTION)
-    await say(w, "1")
+    w.channel.posted.clear()
+    return desk
+
+
+@pytest.mark.parametrize("digit", ["1", "2"])
+async def test_a_bare_digit_with_a_hold_question_and_a_prompt_showing_answers_neither(w, digit):
+    desk = await hold_with_a_prompt_open(w)
+    await say(w, digit)
     await pump()
-    assert w.host.typed == [("pty-2", (prompts.ENTER,))]
+    assert w.host.typed == []
     assert desk.forced == [] and w.host.delivered == []
-    assert w.runner._asked is None
+    assert w.runner._asked is not None and w.runner._asked[0] == "hold"
     assert next(iter(w.runner._waiting.values())).forced == 0
+    assert any(box for box in w.runner._outbox.values())
+
+
+async def test_the_two_questions_reply_names_the_typed_forms(w):
+    await hold_with_a_prompt_open(w)
+    await say(w, "1")
+    assert w.channel.posted == [commands.two_questions()]
+    assert (
+        "Two questions are open. Use `@gator /send-anyway` or `@gator /cancel`, or quote-reply the one you mean."
+        in w.channel.posted[0]
+    )
+
+
+async def test_a_typed_send_anyway_still_works_while_a_prompt_is_showing(w):
+    desk = await hold_with_a_prompt_open(w)
+    await say(w, "@gator /send-anyway")
+    await pump()
+    await w.settle()
+    assert w.host.delivered == [("pty-1", "next")] and desk.forced == [True]
+    assert w.host.typed == []
+
+
+async def test_the_hold_copy_drops_the_digits_while_a_prompt_is_showing(w):
+    from tests.test_remote_needs_you import show
+    from tests.test_remote_prompts import ASK_USER_QUESTION
+
+    desk = await idle_session(w)
+    await w.service.start(_other(), "second")
+    await show(w, "pty-2", ASK_USER_QUESTION)
+    w.channel.posted.clear()
+    desk.dirty = desk.away = True
+    await say(w, "budget: next")
+    await pump()
+    text = w.channel.posted[-1]
+    assert text == copy(commands.held, digits=False, several=True)
+    assert "@gator /send-anyway" in text and "@gator /cancel" in text
+    assert "Reply" not in text and "1." not in text and "2." not in text
+
+
+def test_the_copy_keeps_the_typed_forms_and_drops_the_digits():
+    for text in (
+        copy(commands.held, digits=False),
+        copy(commands.held_joined, 2, digits=False),
+        copy(commands.hold_reminder, "next", digits=False),
+        commands.which_waiting("cancel", ["budget", "other"], digits=False),
+        commands.which_to_stop(["budget", "other"], digits=False),
+    ):
+        assert "Reply" not in text and not re.search(r"(?m)^\d\.", text) and "@gator /" in text
+    assert "@gator /send-anyway" in copy(commands.held_joined, 2, digits=False)
+    assert "@gator /cancel budget" in commands.which_waiting("cancel", ["budget", "other"], digits=False)
+    assert "Reply 1 or 2." in commands.which_waiting("cancel", ["budget", "other"])
 
 
 def _other():
@@ -790,6 +849,28 @@ async def test_a_queued_message_is_dropped_with_a_notice_after_an_hour(w):
     assert "not sent" in copy(commands.queue_expired, 1) and "an hour" in copy(commands.queue_expired, 1)
     assert w.runner._outbox == {} and w.runner._waiting == {} and w.runner._drains == {}
     assert w.host.delivered == []
+
+
+async def test_a_late_joined_message_keeps_its_own_hour(w, monkeypatch):
+    monkeypatch.setattr(commands, "QUEUE_TTL_SECONDS", 900)
+    desk = await idle_session(w)
+    desk.typing_until = w.clock.now + 10 * commands.QUEUE_TTL_SECONDS
+    await say(w, "first")
+    await pump()
+    w.clock.now += 600
+    await pump()
+    await say(w, "second")
+    await pump()
+    w.clock.now += 400
+    await pump()
+    await eventually(lambda: posted(w, copy(commands.queue_expired, 1)) == 1)
+    assert [str(m) for m in next(iter(w.runner._outbox.values()))] == ["second"]
+    assert w.host.delivered == []
+    w.clock.now += 600
+    await pump()
+    await eventually(lambda: posted(w, copy(commands.queue_expired, 1)) == 2)
+    await w.settle()
+    assert w.runner._outbox == {} and w.runner._waiting == {} and w.host.delivered == []
 
 
 async def test_a_held_message_is_dropped_with_a_notice_after_an_hour(w):

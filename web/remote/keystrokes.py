@@ -57,13 +57,13 @@ def answering_a_prompt(pty_id: str) -> bool:
 
 
 def stamp(entry, data: str, now: float | None = None, answering: Callable[[], bool] | None = None) -> None:
-    """Records one websocket input frame on a terminal entry. `answering` is asked only when the frame would start a
-    draft: keys that answer a prompt are recent input, but not a draft."""
+    """Records one websocket input frame on a terminal entry. `answering` is asked only when the frame would change
+    the draft flag: keys that answer a prompt, an Enter included, are recent input but say nothing about the box."""
     if not is_keystroke(data):
         return
     entry.last_user_input = time.time() if now is None else now
     before = getattr(entry, "dirty", False)
     after = dirty_after(data, before)
-    if after and not before and answering is not None and answering():
-        after = False
+    if after != before and answering is not None and answering():
+        after = before
     entry.dirty = after
