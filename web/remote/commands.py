@@ -28,7 +28,6 @@ REPLY_MAX_CHARS = 3500
 REPLY_CEILING_CHARS = 60000
 REPLY_MAX_PARTS = 12
 UNTAGGED_MAX_CHARS = 1500
-EVERYTHING_GOES_TO_AGENT = "Everything you type here goes to the agent."
 TOO_LONG_BODY = f"Not sent: over {UNTAGGED_MAX_CHARS} characters."
 TOO_LONG_OPTIONS = [f"Add `@gator` to send up to {TEXT_MAX_BYTES}.", "Or shorten it and send it again."]
 ATTACHMENT_BODY = "Attachments are not sent from this chat."
@@ -71,7 +70,7 @@ def _cap_bytes(text: str) -> str:
 
 
 _ZERO_WIDTH = dict.fromkeys(map(ord, "​‌‍⁠﻿"))
-_AT_MENTION = re.compile(r"<at[^>]*>(.*?)</at>", re.IGNORECASE | re.DOTALL)
+_AT_MENTION = re.compile(r"<at\b[^>]*>(.*?)</at>", re.IGNORECASE | re.DOTALL)
 NEUTRAL_SLASH = "​"
 
 

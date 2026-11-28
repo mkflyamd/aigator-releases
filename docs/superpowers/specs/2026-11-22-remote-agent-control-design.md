@@ -75,7 +75,7 @@ Every call carries a `Principal(channel, identity, scopes)`. Scopes are `read`, 
 
 ### Command layer
 
-Channel-independent. The grammar is `@gator <command or text>`. A message is a command only if it starts with `@gator` (case-insensitive) followed by whitespace, or if it arrives while the chat window is open (see Chat window). Everything else in the self-chat is an ordinary note and is ignored.
+Channel-independent. A command is `@gator /word` or `@gator word`, the slash optional, and it is the whole message. A message that starts with `@gator` (case-insensitive) and is not a command is text for the agent. While the chat window is open (see Chat window) untagged messages go to the agent as text; a bare `list`, `stop` or `bye` there is never a command, and `1` or `2` counts only against a live question or hold. Everything else in the self-chat is an ordinary note and is ignored. Text is normalised first (full-width forms, zero-width characters, mention markup).
 
 | Message                  | Action                                                                |
 | ------------------------ | --------------------------------------------------------------------- |
@@ -88,6 +88,12 @@ Channel-independent. The grammar is `@gator <command or text>`. A message is a c
 | `@gator hi`              | open the chat window and post the tips (also `hello`, `hey`, `start`) |
 | `@gator bye`             | close the chat window                                                 |
 | `@gator help`            | the tips                                                              |
+| `@gator /cancel`         | drop the queued or held messages of the session                       |
+| `@gator /send-anyway`    | send a held message after the draft                                   |
+| `@gator /esc [<name>]`   | interrupt the session's turn                                          |
+| `@gator /say <text>`     | send `<text>` literally, even when it looks like a command            |
+
+An unknown `@gator /word` (`/compact`, `/clear`, `/model`) never reaches the agent: Gator replies `Not a Gator command. To send it as text, use /say /compact.` `/say` and any ordinary text that starts with `/` get an invisible character before the slash, so the agent never reads it as one of its own slash commands. A quote-reply or forward is never a command.
 
 `list`, `status`, `stop`, `help`, `bye` and the greeting words (`hi`, `hello`, `hey`, `start`) are reserved words and are never session names. A reserved word on its own, with only trailing punctuation or a leading `what is the` / `what's the`, is a command (`status?`, `what is the status`); inside a longer request it is ordinary text, so `@gator hi there, what changed?` goes to the agent. This is a deliberate change: `@gator hello` used to start a Claude run and now opens the chat window instead. If the first word after `@gator` is not a reserved word and not a known short name, the text is routed as below. A leading `@name` that is not `@gator` routes to a known session; an unknown one is not a command, gets no reply and is not sent to the agent. Only `@gator` is a command tag.
 
@@ -112,6 +118,24 @@ Input is trimmed, capped at 4096 bytes and sent as one line plus Enter.
 - Slack messages count only when the user typed them: the sender must be the signed-in user and the message must carry no `bot_id` or `app_id`, so other integrations posting with the user's token are not read as the user. If Gator cannot tell who the user is it reads nothing. Messages whose id Gator recorded as its own post are skipped on both channels.
 - Untagged text that starts with `[🐊` is never read, the same as everywhere else, and untagged text that matches the older `/code` relay pattern (the compiled pattern in `teams_remote_control.py`, imported and not copied) is left to that relay: it is not run and not answered.
 - Every post the window makes (tips, closed notice, bye, replies to untagged messages) goes through the auto-send gate. With the gate off the window and commands still work and nothing is posted.
+
+#### Presence, queue and hold
+
+The contract is keystroke recency and a dirty flag; there is no screen-based draft detection. The terminal route stamps the time of the user's last keystroke and sets `dirty` on typing, paste, recall or edit; only Enter clears it. Terminal replies and Gator's own typing never stamp. Away is `remote/presence.is_away()` (locked screen or idle); a probe error means present. A connected viewer does not matter.
+
+| State                                  | A message from the chat                                     |
+| -------------------------------------- | ----------------------------------------------------------- |
+| No keystroke in the last 20 seconds, no draft | typed and sent                                       |
+| Keystroke within 20 seconds (present or away) | queued, never refused                                |
+| Present, draft left behind             | queued until the draft is sent or cleared                   |
+| Away, draft left behind                | held                                                        |
+
+- Queue: up to 5 messages per session, sent in order once the user pauses. The chat gets `Queued. You're typing in this session, so it goes in when you pause.` with `@gator /cancel` as the option, `Still queued, 5 min.` once after 5 minutes, and `Not queued. N messages are already waiting for you to pause.` when full. `Sent.` is posted only after the paste and the Enter both succeeded.
+- Hold: `Not sent yet. A half-written message is waiting in that session, and sending now would join the two.`, then `1. Send it after the draft: @gator /send-anyway`, `2. Drop it: @gator /cancel`, `Reply 1 or 2.` A reminder follows once at 10 minutes. A hold never expires silently. Only a yes/no flag is kept, never the draft's text.
+- Races: the keystroke check runs again in the same step as the paste, and again just before Enter (0.4 seconds after the paste). A keystroke in that gap sends no Enter and the chat gets `Typed, but not sent.`
+- Safety: queued and held messages follow the guard epoch. Disarming, the 12 hour end, `stop` and a restart drop them, and the chat is told how many (`Dropped. 2 messages were not sent.`).
+
+A later slice may let an LLM route free text to a session. It would only pick the session and never type, send or stop anything itself.
 
 #### Copy
 
