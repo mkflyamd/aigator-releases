@@ -298,16 +298,22 @@ def types_text(keys: tuple[str, ...]) -> bool:
     return any(key not in (ENTER, DOWN, ESCAPE) for key in keys)
 
 
-def other_row_showing(tail: str, choices: int) -> bool:
-    """True when the newest thing on the terminal (ANSI already stripped) is a question dialog with `choices`
+def other_row_showing(tail: str, question: str, choices: int) -> bool:
+    """True when the newest thing on the terminal (ANSI already stripped) is this question's dialog with `choices`
     options followed by its "Type something." row and its "Chat about this" row, so `choices` Down presses land
-    on the row that takes typed words. A question with previews has no such row."""
+    on the row that takes typed words. A question with previews has no such row. The tail is a repaint stream,
+    not one screen, so only what follows the last paint of the question's own text is read; a tail that does not
+    show that text fails closed."""
     flat = re.sub(r"\s+", "", tail)
-    cut = flat.rfind(_FOOTER)
-    if cut < 0 or _FOOTER_TAIL.fullmatch(flat[cut + len(_FOOTER) :]) is None:
+    identity = re.sub(r"\s+", "", question.split("[REDACTED]")[0].rstrip(ELLIPSIS))[:CHUNK_CHARS]
+    start = flat.rfind(identity) if identity else -1
+    if start < 0:
         return False
-    chat = flat.rfind(f"{choices + 2}.Chataboutthis", 0, cut)
-    return chat >= 0 and flat.rfind(f"{choices + 1}.Typesomething.", 0, chat) >= 0
+    cut = flat.rfind(_FOOTER)
+    if cut < start or _FOOTER_TAIL.fullmatch(flat[cut + len(_FOOTER) :]) is None:
+        return False
+    chat = flat.rfind(f"{choices + 2}.Chataboutthis", start, cut)
+    return chat >= 0 and flat.rfind(f"{choices + 1}.Typesomething.", start, chat) >= 0
 
 
 def _pick(prompt: Prompt, number: int) -> Answer:

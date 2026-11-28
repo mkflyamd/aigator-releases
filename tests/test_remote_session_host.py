@@ -259,9 +259,9 @@ async def test_the_keys_are_typed_in_order_and_the_prompt_is_cleared(typed):
     assert agent_state.read_states([PTY])[PTY]["state"] == "asking"
 
 
-def _ask(*labels):
+def _ask(*labels, question="Which?"):
     options = [{"label": label, "description": ""} for label in labels]
-    return {"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Which?", "options": options}]}}
+    return {"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": question, "options": options}]}}
 
 
 def _real_screen(name):
@@ -269,12 +269,17 @@ def _real_screen(name):
 
 
 @pytest.mark.parametrize(
-    "name, labels",
-    [("two_options.txt", ("Red", "Blue")), ("four_options.txt", ("Apple", "Banana", "Cherry", "Date"))],
+    "name, labels, question",
+    [
+        ("two_options.txt", ("Red", "Blue"), "Which color?"),
+        ("four_options.txt", ("Apple", "Banana", "Cherry", "Date"), "Which fruit?"),
+    ],
 )
-async def test_typed_words_go_down_onto_the_other_row_of_a_real_question_screen(typed, screen, name, labels):
+async def test_typed_words_go_down_onto_the_other_row_of_a_real_question_screen(
+    typed, screen, name, labels, question
+):
     screen.text = _real_screen(name)
-    _show(_ask(*labels))
+    _show(_ask(*labels, question=question))
     host = LocalPtyHost()
     shown = await host.prompt(PTY)
     keys = (*(prompts.DOWN,) * len(labels), "Purple", prompts.ENTER)
@@ -285,13 +290,23 @@ async def test_typed_words_go_down_onto_the_other_row_of_a_real_question_screen(
 @pytest.mark.parametrize("name", ["with_previews.txt", "four_options.txt"])
 async def test_typed_words_are_refused_when_the_screen_has_no_row_for_them(typed, screen, name):
     screen.text = _real_screen(name)
-    _show(_ask("Compact", "Roomy"))
+    _show(_ask("Compact", "Roomy", question="Which layout?"))
     host = LocalPtyHost()
     shown = await host.prompt(PTY)
     with pytest.raises(NoTypedAnswer):
         await host.answer(PTY, shown.id, (prompts.DOWN, prompts.DOWN, "Purple", prompts.ENTER))
     assert typed == []
     assert agent_state.read_prompt(PTY) is not None
+
+
+async def test_typed_words_are_refused_when_an_older_plain_dialog_has_the_same_count(typed, screen):
+    screen.text = _real_screen("two_options.txt") + "\n" + _real_screen("with_previews.txt")
+    _show(_ask("Compact", "Roomy", question="Which layout?"))
+    host = LocalPtyHost()
+    shown = await host.prompt(PTY)
+    with pytest.raises(NoTypedAnswer):
+        await host.answer(PTY, shown.id, (prompts.DOWN, prompts.DOWN, "Purple", prompts.ENTER))
+    assert typed == []
 
 
 async def test_a_numbered_pick_does_not_need_the_other_row(typed, screen):

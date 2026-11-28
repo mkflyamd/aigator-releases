@@ -596,7 +596,7 @@ class LocalPtyHost:
                     raise StalePrompt("The terminal is no longer showing that permission.")
             elif not prompts.escape_footer_showing(tail):
                 raise StalePrompt("The terminal is no longer showing that question.")
-            elif typed and not prompts.other_row_showing(tail, len(shown.choices)):
+            elif typed and not prompts.other_row_showing(tail, shown.question, len(shown.choices)):
                 raise NoTypedAnswer("The terminal's question has no row for typed words.")
         for index, key in enumerate(keys):
             if index:

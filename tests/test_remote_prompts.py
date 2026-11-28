@@ -356,25 +356,42 @@ def _captured(name):
 
 
 @pytest.mark.parametrize(
-    "name, choices, showing",
+    "name, question, choices, showing",
     [
-        ("two_options.txt", 2, True),
-        ("four_options.txt", 4, True),
-        ("two_options.txt", 4, False),
-        ("four_options.txt", 2, False),
-        ("with_previews.txt", 2, False),
+        ("two_options.txt", "Which color?", 2, True),
+        ("four_options.txt", "Which fruit?", 4, True),
+        ("two_options.txt", "Which color?", 4, False),
+        ("four_options.txt", "Which fruit?", 2, False),
+        ("with_previews.txt", "Which layout?", 2, False),
     ],
 )
-def test_typed_words_need_the_type_something_row_after_exactly_the_choices(name, choices, showing):
-    assert prompts.other_row_showing(_captured(name), choices) is showing
+def test_typed_words_need_the_type_something_row_after_exactly_the_choices(name, question, choices, showing):
+    assert prompts.other_row_showing(_captured(name), question, choices) is showing
+
+
+def test_a_preview_question_after_a_plain_one_with_the_same_count_has_no_type_row():
+    tail = _captured("two_options.txt") + "\n" + _captured("with_previews.txt")
+    assert prompts.other_row_showing(tail, "Which layout?", 2) is False
+
+
+def test_a_tail_that_does_not_show_the_question_text_fails_closed():
+    tail = _captured("two_options.txt")
+    assert prompts.other_row_showing(tail, "Which layout?", 2) is False
+    assert prompts.other_row_showing(tail, "", 2) is False
+    assert prompts.other_row_showing(tail, "[REDACTED] color?", 2) is False
+
+
+def test_a_plain_question_after_an_older_dialog_still_shows_its_type_row():
+    tail = _captured("with_previews.txt") + "\n" + _captured("two_options.txt")
+    assert prompts.other_row_showing(tail, "Which color?", 2) is True
 
 
 def test_the_type_something_row_must_be_on_the_newest_screen():
     tail = _captured("two_options.txt")
-    assert prompts.other_row_showing("noise\n" + tail, 2)
-    assert not prompts.other_row_showing(tail + "\n✢Marinating…", 2)
-    assert not prompts.other_row_showing(tail.replace("Chataboutthis", ""), 2)
-    assert not prompts.other_row_showing("", 2)
+    assert prompts.other_row_showing("noise\n" + tail, "Which color?", 2)
+    assert not prompts.other_row_showing(tail + "\n✢Marinating…", "Which color?", 2)
+    assert not prompts.other_row_showing(tail.replace("Chataboutthis", ""), "Which color?", 2)
+    assert not prompts.other_row_showing("", "Which color?", 2)
 
 
 def test_only_typed_words_are_gated():
