@@ -2957,7 +2957,7 @@ select.llm-select option {
 .layout {
   display: flex;
   height: 100vh;
-  padding-top: var(--topbar-h);
+  padding-top: calc(var(--topbar-h) + var(--rc-banner-h, 0px));
   overflow: hidden;
   min-width: 0;
 }
@@ -15359,7 +15359,7 @@ select.cf-field-input option {
 /* Panel wrapper â€” fixed overlay independent of the chat/third-pane flex layout */
 #onboarding-container {
   position: fixed;
-  top: calc(var(--topbar-h) + var(--tab-bar-h));
+  top: calc(var(--topbar-h) + var(--tab-bar-h) + var(--rc-banner-h, 0px));
   left: 0;
   right: var(--dock-w);
   bottom: 0;
@@ -16866,7 +16866,7 @@ body.gator-terminal-pushing .dock {
 /* â•â• Agents Pane â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */
 .agents-pane {
   position: fixed;
-  top: var(--topbar-h);
+  top: calc(var(--topbar-h) + var(--rc-banner-h, 0px));
   right: 0;
   bottom: 0;
   width: 540px;
@@ -23766,7 +23766,7 @@ body.tab-fullscreen {
 /* ── My Widgets drawer — slides in from right like the Agents pane ── */
 .gator-widget-manager {
   position: fixed;
-  top: var(--topbar-h, 40px);
+  top: calc(var(--topbar-h, 40px) + var(--rc-banner-h, 0px));
   right: 0;
   bottom: 0;
   width: 340px;

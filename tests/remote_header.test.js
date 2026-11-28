@@ -1,0 +1,152 @@
+// Remote control in the header: what the eye, popover and banner say for each server state.
+const assert = require('assert');
+const { viewModel, minutesLeft } = require('../web/static/remote-header.js');
+
+const HOUR = 3600;
+const base = (over) => ({
+  state: 'on',
+  reason: null,
+  channels: [
+    { name: 'teams', enabled: true, armed: true },
+    { name: 'slack', enabled: false, armed: false },
+  ],
+  armed_at: 1000,
+  expires_at: 1000 + 12 * HOUR,
+  now: 1000 + 30 * 60,
+  needs_you: [],
+  failed: [],
+  held: [],
+  activity: [],
+  ...over,
+});
+
+assert.strictEqual(viewModel(null, 0), null);
+
+// minutes, never seconds, and never zero
+assert.strictEqual(minutesLeft(11 * HOUR + 33 * 60 + 20), '11 h 33 min');
+assert.strictEqual(minutesLeft(42 * 60), '42 min');
+assert.strictEqual(minutesLeft(5), '1 min');
+
+// off
+for (const state of [
+  'off',
+  'not_set_up',
+  'replies_off',
+  'replies_blocked_admin',
+  'stopped_from_chat',
+  'expired',
+  'expiring',
+]) {
+  const vm = viewModel(base({ state, reason: state === 'off' ? null : 'Some reason.' }), 0);
+  assert.strictEqual(vm.key, 'off', state);
+  assert.strictEqual(vm.eye, 'off');
+  assert.strictEqual(vm.dot, '');
+  assert.strictEqual(vm.tip, 'Remote control off');
+  assert.strictEqual(vm.banner, null);
+  assert.deepStrictEqual(vm.channels, []);
+}
+
+// on
+let vm = viewModel(base(), 0);
+assert.strictEqual(vm.key, 'on');
+assert.strictEqual(vm.eye, 'on');
+assert.strictEqual(vm.dot, 'ok');
+assert.strictEqual(vm.tip, 'Remote control on, 11 h 30 min left');
+assert.strictEqual(vm.left, '11 h 30 min left');
+assert.strictEqual(vm.banner, null);
+assert.deepStrictEqual(vm.channels[0], {
+  label: 'Teams',
+  sub: 'Your own chat',
+  text: 'Connected',
+  dot: 'ok',
+});
+assert.strictEqual(vm.channels[1].text, 'Off');
+
+// time passing on the page counts down without another fetch
+assert.strictEqual(viewModel(base(), 60).left, '11 h 29 min left');
+
+// low time: under an hour
+vm = viewModel(base({ state: 'warn_1h', now: 1000 + 12 * HOUR - 42 * 60 }), 0);
+assert.strictEqual(vm.key, 'low');
+assert.strictEqual(vm.eye, 'warn');
+assert.strictEqual(vm.dot, 'warn');
+assert.strictEqual(vm.tip, 'Remote control on, 42 min left');
+assert.deepStrictEqual(vm.headline, ['wait', 'Turns off soon']);
+assert.deepStrictEqual(vm.banner, {
+  id: 'low',
+  text: 'Remote control turns off in 42 min. Sessions stop when the time is up.',
+  actions: ['restart'],
+});
+assert.strictEqual(
+  viewModel(base({ state: 'warn_15m', now: 1000 + 12 * HOUR - 600 }), 0).key,
+  'low',
+);
+
+// needs you
+vm = viewModel(
+  base({ needs_you: [{ id: 'a', short: 'Turn Issues', project: 'x', waited: 120 }] }),
+  0,
+);
+assert.strictEqual(vm.key, 'needs');
+assert.strictEqual(vm.tip, 'Remote control on. A session needs you.');
+assert.strictEqual(vm.banner, null);
+
+// failed lane
+vm = viewModel(base({ failed: [{ id: 'f1', short: 'Turn Issues', project: 'x' }] }), 0);
+assert.strictEqual(vm.key, 'fail');
+assert.strictEqual(vm.tip, 'Remote control on. A session could not be woken.');
+assert.strictEqual(vm.banner.id, 'fail:f1');
+assert.strictEqual(
+  vm.banner.text,
+  'Remote control: Turn Issues could not be woken, so nothing sent to it arrives.',
+);
+assert.deepStrictEqual(vm.banner.actions, []);
+
+// a channel that cannot connect reads as a failure too
+vm = viewModel(base({ state: 'connection_failed', reason: 'Cannot reach Teams: offline' }), 0);
+assert.strictEqual(vm.key, 'fail');
+assert.strictEqual(vm.channels[0].text, 'Cannot connect');
+assert.strictEqual(vm.banner.text, 'Remote control: Cannot reach Teams: offline');
+
+// held message: Send anyway first, Drop second
+vm = viewModel(
+  base({
+    held: [
+      {
+        session_id: 'pty:1',
+        short: 'budget',
+        project: 'aigator-releases',
+        preview: 'run the tests',
+      },
+    ],
+  }),
+  0,
+);
+assert.strictEqual(vm.key, 'held');
+assert.strictEqual(vm.tip, 'Remote control on. A message is held.');
+assert.strictEqual(vm.banner.id, 'held:pty:1');
+assert.strictEqual(
+  vm.banner.text,
+  'Held: ‘run the tests’ for aigator-releases. A half-written message is waiting in that session.',
+);
+assert.deepStrictEqual(vm.banner.actions, ['send', 'drop']);
+
+// held beats failed beats needs beats low
+const all = base({
+  state: 'warn_1h',
+  now: 1000 + 12 * HOUR - 600,
+  needs_you: [{ id: 'a', short: 's', project: 'p', waited: 1 }],
+  failed: [{ id: 'f', short: 's', project: 'p' }],
+  held: [{ session_id: 'h', short: 's', project: 'p', preview: 'x' }],
+});
+assert.strictEqual(viewModel(all, 0).key, 'held');
+assert.strictEqual(viewModel({ ...all, held: [] }, 0).key, 'fail');
+assert.strictEqual(viewModel({ ...all, held: [], failed: [] }, 0).key, 'needs');
+assert.strictEqual(viewModel({ ...all, held: [], failed: [], needs_you: [] }, 0).key, 'low');
+
+// at most the last three activity lines
+const lines = [1, 2, 3, 4].map((n) => ({ at: n, text: 'line ' + n }));
+assert.strictEqual(viewModel(base({ activity: lines }), 0).activity.length, 3);
+assert.strictEqual(viewModel(base({ state: 'off', activity: lines }), 0).activity.length, 0);
+
+console.log('remote_header ok');

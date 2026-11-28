@@ -15114,6 +15114,7 @@ function _populateCalendarTopbar() {
     if (typeof GatorChat !== 'undefined' && GatorChat.toggle) GatorChat.toggle();
     else if (typeof _tpToggleExpand === 'function') _tpToggleExpand();
   };
+  if (window.remoteHeader?.button) spacer.appendChild(window.remoteHeader.button());
   spacer.appendChild(collapseBtn);
 
   // Right drag spacer

@@ -1,0 +1,523 @@
+// Remote control in the header: a gator eye beside the address bar, its popover, and a window-level banner.
+// The server owns the state; this file only shows it and sends the switch, Restart, Send anyway and Drop.
+(function (root) {
+  'use strict';
+
+  const POLL_MS = 15000;
+  const WINDOW_SECONDS = 12 * 3600;
+  const HINT = [
+    'In Teams or Slack, send ',
+    '@gator /list',
+    ', ',
+    '/stop',
+    ', ',
+    '/hi',
+    ' or ',
+    '/bye',
+    '.',
+  ];
+  const OFF_COPY = 'Message Gator from Teams and Slack. It turns itself off after 12 hours.';
+  const LIVE = ['on', 'warn_1h', 'warn_15m', 'connection_failed'];
+  const TIPS = {
+    off: 'Remote control off',
+    needs: 'Remote control on. A session needs you.',
+    fail: 'Remote control on. A session could not be woken.',
+    held: 'Remote control on. A message is held.',
+  };
+  const HEADLINES = {
+    on: ['ok', 'On'],
+    low: ['wait', 'Turns off soon'],
+    needs: ['wait', 'A session needs you'],
+    fail: ['wait', 'A session could not be woken'],
+    held: ['wait', 'A message is held'],
+  };
+  const CHANNEL_COPY = {
+    teams: ['Teams', 'Your own chat'],
+    slack: ['Slack', 'Your own direct message'],
+  };
+
+  const EYE =
+    '<svg aria-hidden="true" class="gator-eye" data-state="off" width="20" height="20" viewBox="2 4 20 20">' +
+    '<path d="M3.5 16.5V13.5C3.5 11.4 5 10 7 10C7.2 8 8.6 6.5 10.5 6.5C12.4 6.5 13.8 8 14 10C15.2 10.5 16.5 10.4 17.4 10.1C17.6 9 18.4 8.4 19.3 8.4C20.2 8.4 20.9 9 21 10V12.6C21 13.8 20.4 14.5 19.5 14.5H12.5L11.5 16.5Z M7.8 9.2a2.7 2.7 0 1 0 5.4 0a2.7 2.7 0 1 0 -5.4 0Z" fill="currentColor" fill-rule="evenodd"/>' +
+    '<circle class="pupil" cx="10.5" cy="9.2" r="1.51"/>' +
+    '<circle class="lid" cx="10.5" cy="9.2" r="2.75" fill="currentColor"/>' +
+    '<path d="M1.5 19q2.6-2.2 5.2 0t5.2 0 5.2 0 5.2 0" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>' +
+    '</svg>';
+
+  function minutesLeft(seconds) {
+    const total = Math.max(1, Math.floor(seconds / 60));
+    const hours = Math.floor(total / 60);
+    return hours ? hours + ' h ' + (total % 60) + ' min' : total + ' min';
+  }
+
+  function waited(seconds) {
+    return Math.max(1, Math.round(seconds / 60)) + ' min';
+  }
+
+  // `elapsed` is how many seconds passed since the status was fetched.
+  function viewModel(status, elapsed) {
+    if (!status) return null;
+    const live = LIVE.includes(status.state);
+    const held = status.held || [];
+    const failed = status.failed || [];
+    const needs = status.needs_you || [];
+    const down = status.state === 'connection_failed';
+    const low = status.state === 'warn_1h' || status.state === 'warn_15m';
+    const remaining =
+      live && status.expires_at ? Math.max(0, status.expires_at - status.now - (elapsed || 0)) : 0;
+    let key = 'off';
+    if (live)
+      key = held.length
+        ? 'held'
+        : failed.length || down
+          ? 'fail'
+          : needs.length
+            ? 'needs'
+            : low
+              ? 'low'
+              : 'on';
+    const left = minutesLeft(remaining);
+    const vm = {
+      key,
+      live,
+      eye: key === 'off' ? 'off' : key === 'on' ? 'on' : 'warn',
+      dot: key === 'off' ? '' : key === 'on' ? 'ok' : 'warn',
+      tip:
+        key === 'off'
+          ? TIPS.off
+          : key === 'on' || key === 'low'
+            ? 'Remote control on, ' + left + ' left'
+            : TIPS[key],
+      headline: HEADLINES[key],
+      left: left + ' left',
+      pct: Math.min(100, Math.max(0, Math.round((remaining / WINDOW_SECONDS) * 100))),
+      reason: status.reason || null,
+      held: held[0] || null,
+      failed: failed[0] || null,
+      needs: needs[0] || null,
+      down: down ? status.reason : null,
+      channels: live
+        ? (status.channels || []).map((c) => {
+            const copy = CHANNEL_COPY[c.name] || [c.name, ''];
+            const broken = down && status.reason && status.reason.includes(copy[0]);
+            const text = !c.enabled
+              ? 'Off'
+              : !c.armed
+                ? 'Stopped'
+                : broken
+                  ? 'Cannot connect'
+                  : 'Connected';
+            return { label: copy[0], sub: copy[1], text, dot: c.armed && !broken ? 'ok' : 'wait' };
+          })
+        : [],
+      activity: live ? (status.activity || []).slice(0, 3) : [],
+      banner: null,
+    };
+    if (vm.held) {
+      vm.banner = {
+        id: 'held:' + vm.held.session_id,
+        text:
+          'Held: ‘' +
+          vm.held.preview +
+          '’ for ' +
+          vm.held.project +
+          '. A half-written message is waiting in that session.',
+        actions: ['send', 'drop'],
+      };
+    } else if (vm.failed) {
+      vm.banner = {
+        id: 'fail:' + vm.failed.id,
+        text:
+          'Remote control: ' +
+          vm.failed.short +
+          ' could not be woken, so nothing sent to it arrives.',
+        actions: [],
+      };
+    } else if (down) {
+      vm.banner = { id: 'fail:connection', text: 'Remote control: ' + status.reason, actions: [] };
+    } else if (live && low) {
+      vm.banner = {
+        id: 'low',
+        text: 'Remote control turns off in ' + left + '. Sessions stop when the time is up.',
+        actions: ['restart'],
+      };
+    }
+    return vm;
+  }
+
+  function create(env) {
+    const doc = env.document;
+    const buttons = new Set();
+    let status = null;
+    let fetchedAt = 0;
+    let popover = null;
+    let anchor = null;
+    let banner = null;
+    let message = null;
+    let busy = false;
+    const dismissed = new Set();
+
+    const nowSeconds = () => env.now() / 1000;
+    const model = () => viewModel(status, status ? nowSeconds() - fetchedAt : 0);
+
+    function el(tag, className, text) {
+      const node = doc.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    function button(label, className, onClick) {
+      const b = el('button', className, label);
+      b.type = 'button';
+      b.addEventListener('click', onClick);
+      return b;
+    }
+
+    async function call(method, url, body) {
+      const res = await env.fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      return { ok: res.ok, data };
+    }
+
+    function take(data) {
+      status = data;
+      fetchedAt = nowSeconds();
+    }
+
+    async function refresh() {
+      try {
+        const { ok, data } = await call('GET', '/api/remote/status');
+        if (ok) take(data);
+      } catch (_) {
+        return;
+      }
+      render();
+    }
+
+    async function act(method, url, body) {
+      if (busy) return;
+      busy = true;
+      message = null;
+      try {
+        const { ok, data } = await call(method, url, body);
+        if (ok) take(data);
+        else
+          message =
+            data && typeof data.detail === 'string' ? data.detail : 'That did not work. Try again.';
+      } catch (_) {
+        message = 'That did not work. Try again.';
+      }
+      busy = false;
+      if (!message) await refresh();
+      render();
+    }
+
+    const toggle = (vm) => act('POST', vm.live ? '/api/remote/disarm' : '/api/remote/arm');
+    const restart = () => act('POST', '/api/remote/restart');
+    const resolveHeld = (action, vm) =>
+      act('POST', '/api/remote/held/' + action, { session_id: vm.held.session_id });
+
+    function paintButton(b, vm) {
+      b.hidden = !vm;
+      if (!vm) return;
+      b.setAttribute('aria-label', vm.tip);
+      b.setAttribute('aria-expanded', String(!!popover && anchor === b));
+      b.classList.toggle('is-open', !!popover && anchor === b);
+      b.querySelector('.gator-eye').setAttribute('data-state', vm.eye);
+      b.querySelector('.rc-dot').className = 'rc-dot' + (vm.dot ? ' ' + vm.dot : '');
+      b.querySelector('.rc-tip').textContent = vm.tip;
+    }
+
+    function makeButton() {
+      const b = el('button', 'rc-btn');
+      b.type = 'button';
+      b.hidden = true;
+      b.setAttribute('aria-haspopup', 'dialog');
+      b.innerHTML = EYE;
+      b.append(el('i', 'rc-dot'), el('span', 'rc-tip'));
+      b.querySelector('.rc-tip').setAttribute('role', 'tooltip');
+      b.addEventListener('click', () =>
+        popover && anchor === b ? closePopover(false) : openPopover(b),
+      );
+      buttons.add(b);
+      paintButton(b, model());
+      return b;
+    }
+
+    function eyeIcon(state) {
+      const wrap = el('span', 'rc-pop-eye');
+      wrap.innerHTML = EYE;
+      wrap.firstChild.setAttribute('data-state', state);
+      return wrap;
+    }
+
+    function buildPopover(vm) {
+      const pop = el('div', 'rc-pop');
+      pop.setAttribute('role', 'dialog');
+      pop.setAttribute('aria-label', 'Remote control');
+      if (vm.key !== 'off' && vm.key !== 'on') pop.dataset.t = 'warn';
+      const head = el('div', 'rc-ph');
+      const sw = el('button', 'rc-switch');
+      sw.type = 'button';
+      sw.setAttribute('role', 'switch');
+      sw.setAttribute('aria-checked', String(vm.live));
+      sw.setAttribute('aria-label', 'Remote control');
+      sw.addEventListener('click', () => toggle(vm));
+      head.append(eyeIcon(vm.eye), el('b', '', 'Remote control'), sw);
+      pop.append(head);
+      if (message) pop.append(el('p', 'rc-note w', message));
+      if (!vm.live) {
+        pop.append(el('p', 'rc-note' + (vm.reason ? ' w' : ''), vm.reason || OFF_COPY));
+      } else {
+        const state = el('div', 'rc-ps');
+        const word = el('span', 'rc-pst');
+        word.append(el('i', 'rc-sdot ' + vm.headline[0]), vm.headline[1]);
+        const time = el('span', 'rc-ptl', vm.left);
+        time.setAttribute('role', 'timer');
+        state.append(word, time);
+        const bar = el('div', 'rc-bar');
+        const fill = el('i');
+        fill.style.width = vm.pct + '%';
+        bar.append(fill);
+        pop.append(state, bar);
+        if (vm.key === 'low') {
+          pop.append(
+            el(
+              'p',
+              'rc-note w',
+              'Sessions stop when the 12 hours end. Restart to keep them going.',
+            ),
+          );
+          pop.append(actions(button('Restart 12 hours', 'rc-btn-sm pri', restart)));
+        }
+        if (vm.key === 'needs') {
+          pop.append(
+            el(
+              'p',
+              'rc-note',
+              vm.needs.short +
+                ' has waited ' +
+                waited(vm.needs.waited) +
+                '. Answer in AI Gator or in your chat.',
+            ),
+          );
+        }
+        if (vm.key === 'fail') {
+          pop.append(
+            el(
+              'p',
+              'rc-note w',
+              vm.failed
+                ? vm.failed.short +
+                    ' could not be woken, so nothing sent to it arrives. Restart it in AI Gator.'
+                : vm.down,
+            ),
+          );
+        }
+        if (vm.key === 'held') {
+          pop.append(
+            el(
+              'p',
+              'rc-note w',
+              '‘' +
+                vm.held.preview +
+                '’ is held for ' +
+                vm.held.project +
+                '. A half-written message is waiting in that session.',
+            ),
+          );
+          pop.append(
+            actions(
+              button('Send anyway', 'rc-btn-sm pri', () => resolveHeld('send-anyway', vm)),
+              button('Drop', 'rc-btn-sm', () => resolveHeld('cancel', vm)),
+            ),
+          );
+        }
+        const list = el('ul', 'rc-chs');
+        vm.channels.forEach((c) => {
+          const li = el('li');
+          const status = el('em');
+          status.append(el('i', 'rc-sdot ' + c.dot), c.text);
+          li.append(el('b', '', c.label), el('span', '', c.sub), status);
+          list.append(li);
+        });
+        pop.append(list);
+        if (vm.activity.length) {
+          pop.append(el('div', 'rc-pl', 'Recent activity'));
+          const acts = el('ul', 'rc-act');
+          vm.activity.forEach((a) => {
+            const li = el('li');
+            li.append(el('time', '', env.clock(a.at * 1000)), a.text);
+            acts.append(li);
+          });
+          pop.append(acts);
+        }
+      }
+      const hint = el('p', 'rc-hint');
+      HINT.forEach((part, i) =>
+        hint.append(i % 2 ? el('code', '', part) : doc.createTextNode(part)),
+      );
+      pop.append(hint);
+      return pop;
+    }
+
+    function actions(...nodes) {
+      const row = el('div', 'rc-pa');
+      row.append(...nodes);
+      return row;
+    }
+
+    function place() {
+      if (!popover || !anchor || !anchor.isConnected) return;
+      const rect = anchor.getBoundingClientRect();
+      const width = popover.offsetWidth || 340;
+      popover.style.top = rect.bottom + 8 + 'px';
+      popover.style.left =
+        Math.max(8, Math.min(rect.right - width, env.innerWidth() - width - 8)) + 'px';
+    }
+
+    function paintPopover() {
+      const vm = model();
+      if (!popover || !vm) return;
+      const active =
+        doc.activeElement && popover.contains(doc.activeElement) ? doc.activeElement : null;
+      const focused = active && (active.getAttribute('aria-label') || active.textContent);
+      const next = buildPopover(vm);
+      popover.replaceWith(next);
+      popover = next;
+      place();
+      if (focused) {
+        const again = [...popover.querySelectorAll('button')].find(
+          (b) => (b.getAttribute('aria-label') || b.textContent) === focused,
+        );
+        if (again && !again.disabled) again.focus();
+      }
+    }
+
+    function openPopover(b) {
+      const vm = model();
+      if (!vm) return;
+      closePopover(false);
+      message = null;
+      anchor = b;
+      popover = buildPopover(vm);
+      doc.body.append(popover);
+      place();
+      buttons.forEach((x) => paintButton(x, vm));
+      popover.querySelector('.rc-switch').focus();
+      refresh();
+    }
+
+    function closePopover(restoreFocus) {
+      if (!popover) return;
+      const was = anchor;
+      popover.remove();
+      popover = null;
+      anchor = null;
+      buttons.forEach((x) => paintButton(x, model()));
+      if (restoreFocus && was && was.isConnected) was.focus();
+    }
+
+    function paintBanner(vm) {
+      const show = vm && vm.banner && !dismissed.has(vm.banner.id) ? vm.banner : null;
+      if (!show) {
+        if (banner) {
+          banner.remove();
+          banner = null;
+        }
+        env.setBannerHeight(0);
+        return;
+      }
+      const next = el('div', 'rc-banner');
+      next.setAttribute('role', 'status');
+      next.append(el('i', 'rc-sdot wait'), el('span', 'rc-banner-tx', show.text));
+      if (show.actions.includes('restart'))
+        next.append(button('Restart 12 hours', 'rc-btn-sm', restart));
+      if (show.actions.includes('send'))
+        next.append(button('Send anyway', 'rc-btn-sm pri', () => resolveHeld('send-anyway', vm)));
+      if (show.actions.includes('drop'))
+        next.append(button('Drop', 'rc-btn-sm', () => resolveHeld('cancel', vm)));
+      const x = button('', 'rc-x', () => {
+        dismissed.add(show.id);
+        render();
+      });
+      x.setAttribute('aria-label', 'Dismiss');
+      x.innerHTML =
+        '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
+      next.append(x);
+      if (banner) banner.replaceWith(next);
+      else doc.body.append(next);
+      banner = next;
+      env.setBannerHeight(next.offsetHeight);
+    }
+
+    function render() {
+      const vm = model();
+      buttons.forEach((b) => {
+        if (!b.isConnected && b !== anchor) buttons.delete(b);
+        else paintButton(b, vm);
+      });
+      if (popover && (!vm || !anchor || !anchor.isConnected)) closePopover(false);
+      else paintPopover();
+      paintBanner(vm);
+    }
+
+    doc.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && popover) {
+        e.stopPropagation();
+        closePopover(true);
+      }
+    });
+    doc.addEventListener('mousedown', (e) => {
+      if (popover && !popover.contains(e.target) && !(anchor && anchor.contains(e.target)))
+        closePopover(false);
+    });
+    env.onResize(() => {
+      place();
+      if (banner) env.setBannerHeight(banner.offsetHeight);
+    });
+
+    function start() {
+      refresh();
+      env.every(refresh, POLL_MS);
+    }
+
+    return {
+      button: makeButton,
+      refresh,
+      render,
+      start,
+      viewModel: model,
+      _state: () => ({ status, popover, banner, message }),
+    };
+  }
+
+  const api = { viewModel, create, minutesLeft };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else {
+    root.remoteHeader = api;
+    const boot = () => {
+      const instance = create({
+        document,
+        fetch: (url, init) => root.fetch(url, init),
+        now: () => Date.now(),
+        clock: (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
+        innerWidth: () => root.innerWidth,
+        onResize: (fn) => root.addEventListener('resize', fn),
+        every: (fn, ms) => setInterval(() => !document.hidden && fn(), ms),
+        setBannerHeight: (px) =>
+          document.documentElement.style.setProperty('--rc-banner-h', px + 'px'),
+      });
+      root.remoteHeader.instance = instance;
+      root.remoteHeader.button = instance.button;
+      instance.start();
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+    else boot();
+  }
+})(typeof window !== 'undefined' ? window : globalThis);
