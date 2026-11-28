@@ -144,6 +144,31 @@ assert.strictEqual(viewModel({ ...all, held: [] }, 0).key, 'fail');
 assert.strictEqual(viewModel({ ...all, held: [], failed: [] }, 0).key, 'needs');
 assert.strictEqual(viewModel({ ...all, held: [], failed: [], needs_you: [] }, 0).key, 'low');
 
+// no banner while Remote control is off, even with a held or failed lane left over
+for (const state of ['off', 'expired', 'stopped_from_chat']) {
+  const stale = base({
+    state,
+    failed: [{ id: 'f', short: 's', project: 'p' }],
+    held: [{ session_id: 'h', short: 's', project: 'p', preview: 'x' }],
+  });
+  assert.strictEqual(viewModel(stale, 0).banner, null, state);
+  assert.strictEqual(viewModel(stale, 0).key, 'off', state);
+}
+
+// a dismissal only lasts while that same banner is showing
+const { pruneDismissed } = require('../web/static/remote-header.js');
+const dismissed = new Set(['held:a', 'low']);
+pruneDismissed(
+  dismissed,
+  viewModel(base({ held: [{ session_id: 'a', short: 's', project: 'p', preview: 'x' }] }), 0),
+);
+assert.deepStrictEqual([...dismissed], ['held:a']);
+pruneDismissed(dismissed, viewModel(base(), 0));
+assert.deepStrictEqual([...dismissed], []);
+dismissed.add('low');
+pruneDismissed(dismissed, null);
+assert.strictEqual(dismissed.size, 0);
+
 // at most the last three activity lines
 const lines = [1, 2, 3, 4].map((n) => ({ at: n, text: 'line ' + n }));
 assert.strictEqual(viewModel(base({ activity: lines }), 0).activity.length, 3);

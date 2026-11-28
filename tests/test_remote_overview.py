@@ -1,6 +1,8 @@
 """What the AI Gator window shows beside the Remote control switch: held messages, lanes that failed, the last
 few things done, and the Send anyway / Drop buttons that run the same code as the chat commands."""
 
+import inspect
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -98,6 +100,11 @@ def test_the_status_route_carries_the_overview(client):
     c, _, _ = client
     body = c.get("/api/remote/status").json()
     assert {"state", "channels", "needs_you", "failed", "held", "activity"} <= set(body)
+
+
+def test_the_status_route_runs_on_the_event_loop():
+    # The overview reads state the loop mutates, so a threadpool route could see it change mid-read.
+    assert inspect.iscoroutinefunction(remote_control.remote_status)
 
 
 def test_the_held_route_is_refused_when_nothing_is_held(client):

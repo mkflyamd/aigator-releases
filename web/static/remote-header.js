@@ -113,7 +113,9 @@
       activity: live ? (status.activity || []).slice(0, 3) : [],
       banner: null,
     };
-    if (vm.held) {
+    if (!live) {
+      vm.banner = null;
+    } else if (vm.held) {
       vm.banner = {
         id: 'held:' + vm.held.session_id,
         text:
@@ -135,7 +137,7 @@
       };
     } else if (down) {
       vm.banner = { id: 'fail:connection', text: 'Remote control: ' + status.reason, actions: [] };
-    } else if (live && low) {
+    } else if (low) {
       vm.banner = {
         id: 'low',
         text: 'Remote control turns off in ' + left + '. Sessions stop when the time is up.',
@@ -143,6 +145,14 @@
       };
     }
     return vm;
+  }
+
+  // A dismissal only lasts while the same banner is showing, so a later hold or low-time warning shows again.
+  function pruneDismissed(dismissed, vm) {
+    const current = vm && vm.banner ? vm.banner.id : null;
+    dismissed.forEach((id) => {
+      if (id !== current) dismissed.delete(id);
+    });
   }
 
   function create(env) {
@@ -464,6 +474,7 @@
       });
       if (popover && (!vm || !anchor || !anchor.isConnected)) closePopover(false);
       else paintPopover();
+      pruneDismissed(dismissed, vm);
       paintBanner(vm);
     }
 
@@ -497,11 +508,11 @@
     };
   }
 
-  const api = { viewModel, create, minutesLeft };
+  const api = { viewModel, create, minutesLeft, pruneDismissed };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else {
     root.remoteHeader = api;
-    const boot = () => {
+    {
       const instance = create({
         document,
         fetch: (url, init) => root.fetch(url, init),
@@ -515,9 +526,9 @@
       });
       root.remoteHeader.instance = instance;
       root.remoteHeader.button = instance.button;
-      instance.start();
-    };
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
-    else boot();
+      if (document.readyState === 'loading')
+        document.addEventListener('DOMContentLoaded', () => instance.start());
+      else instance.start();
+    }
   }
 })(typeof window !== 'undefined' ? window : globalThis);

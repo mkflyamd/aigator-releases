@@ -19,7 +19,7 @@ class HeldRequest(BaseModel):
 
 
 @router.get("/api/remote/status")
-def remote_status():
+async def remote_status():
     return {**status.compute(shared()), **loop.overview()}
 
 
