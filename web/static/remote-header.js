@@ -439,7 +439,7 @@
       if (show.actions.includes('restart'))
         next.append(button('Restart 12 hours', 'rc-btn-sm', restart));
       if (show.actions.includes('send'))
-        next.append(button('Send anyway', 'rc-btn-sm pri', () => resolveHeld('send-anyway', vm)));
+        next.append(button('Send anyway', 'rc-btn-sm', () => resolveHeld('send-anyway', vm)));
       if (show.actions.includes('drop'))
         next.append(button('Drop', 'rc-btn-sm', () => resolveHeld('cancel', vm)));
       const x = button('', 'rc-x', () => {
