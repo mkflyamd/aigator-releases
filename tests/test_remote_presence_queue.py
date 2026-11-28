@@ -77,8 +77,9 @@ async def pump(n=30):
         await asyncio.sleep(0)
 
 
-async def eventually(check, tries=300):
-    """Posts go through a worker thread, so how many loop turns they take is not fixed."""
+async def eventually(check, tries=3000):
+    """Posts go through a worker thread, so how many loop turns they take is not fixed. It returns the moment the
+    check holds; the bound only matters for a slow, instrumented run."""
     for _ in range(tries):
         if check():
             return
