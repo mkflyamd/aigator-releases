@@ -87,6 +87,11 @@ def test_a_failed_send_posts_nothing_and_raises_refused(tmp_path, monkeypatch, a
     "error, uncertain",
     [
         (HTTPException(status_code=429, detail="Skype API: too many requests"), False),
+        (HTTPException(status_code=403, detail="Skype API: forbidden"), False),
+        (HTTPException(status_code=500, detail="Skype API: internal error"), True),
+        (HTTPException(status_code=504, detail="Skype API: gateway timeout"), True),
+        (HTTPException(status_code=408, detail="Skype API: request timeout"), True),
+        (HTTPException(status_code=403, detail="no prefix"), True),
         (HTTPException(status_code=500, detail="The read operation timed out"), True),
         (TimeoutError("timed out"), True),
     ],
