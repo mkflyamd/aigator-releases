@@ -88,7 +88,10 @@ def _phrase(rest: str) -> str:
     words = plain.lower().split()
     if words and words[0].lstrip("/") in COMMAND_WORDS:
         word = words[0].lstrip("/")
-        if len(words) == 1 or (len(words) == 2 and word in ("status", "stop", *INTERRUPT_WORDS)):
+        named = word in ("status", "stop", *INTERRUPT_WORDS) or (
+            word in ("cancel", "send-anyway") and words[0].startswith("/")
+        )
+        if len(words) == 1 or (len(words) == 2 and named):
             return " ".join([word, *words[1:]])
     return ""
 
@@ -103,49 +106,74 @@ def _command(phrase: str) -> Command:
         return Command(key, name=tail or None)
     if key in INTERRUPT_WORDS:
         return Command("interrupt", name=tail or None)
-    return Command({"send-anyway": "send_anyway"}.get(key, key))
+    if key in ("cancel", "send-anyway"):
+        return Command(key.replace("-", "_"), name=tail or None)
+    return Command(key)
 
 
-def neutralise_slash(text: str) -> str:
-    """Text that starts with `/` would run as a command in the agent's own prompt, so it starts with an invisible
-    character instead."""
-    return NEUTRAL_SLASH + text if text.lstrip().startswith("/") else text
+NEUTRAL_STARTS = ("/", "!", "#")
+_UNKNOWN_WORD_RE = re.compile(r"/[A-Za-z][\w-]*")
+
+
+def neutralise_leading(text: str) -> str:
+    """Text that starts with `/` (a command), `!` (bash mode) or `#` (memory) would act in the agent's own prompt, so
+    it starts with an invisible character instead."""
+    return NEUTRAL_SLASH + text if text.lstrip().startswith(NEUTRAL_STARTS) else text
+
+
+def _tag_end(original: str) -> int:
+    """Where `@gator` ends in the message as written, found through the same folding the match used."""
+    for end in range(1, min(len(original), 80) + 1):
+        if normalise(original[:end]).strip().lower() == "@gator":
+            return end
+    return -1
+
+
+def _as_written(message: str) -> str:
+    """The text after `@gator` exactly as the person typed it: matching folds compatibility forms, sending does not
+    (a ™, … or a joined emoji reaches the agent as written)."""
+    text = _AT_MENTION.sub(lambda m: "@" + m.group(1).strip().lstrip("@"), message or "")
+    end = _tag_end(text)
+    return text[end:].strip().lstrip("​‌‍⁠﻿").strip() if end > 0 else ""
 
 
 def parse(message: str, quoted: bool = False) -> Command | None:
     """None for anything that is not an `@gator` message (an ordinary note). A command is `@gator /word` or
     `@gator word` and the whole message: `@gator list the files` is text for the agent. `@gator /say text` sends
-    the text as typed. A slash word that is not ours is never sent on. A quote-reply or forward is never a
-    command: it is text."""
+    the text as typed. A single slash word that is not ours is never sent on. A quote-reply or forward is a command
+    only with the explicit slash (`@gator /stop all`); `@gator stop all` quoted is text."""
     match = TRIGGER_RE.match(normalise(message))
     if not match:
         return None
     rest = _cap_bytes((match.group(1) or "").strip())
-    if quoted:
-        return Command("send", text=neutralise_slash(rest)) if rest else None
+    written = _cap_bytes(_as_written(message) or rest)
+    if quoted and not rest.startswith("/"):
+        return Command("send", text=neutralise_leading(written)) if rest else None
     if not rest:
         return Command("help")
     if "\n" not in rest:
         phrase = _phrase(rest)
         if phrase:
             return _command(phrase)
-        word, _, tail = rest.partition(" ")
-        if word.lower() == "/say":
-            return Command("send", text=neutralise_slash(tail.strip())) if tail.strip() else Command("help")
-        if word.startswith("/") and len(word) > 1 and word[1].isalnum():
+        if rest.partition(" ")[0].lower() == "/say":
+            said = re.split(r"\s+", written, maxsplit=1)
+            said = said[1].strip() if len(said) > 1 else ""
+            return Command("send", text=neutralise_leading(said)) if said else Command("help")
+        if _UNKNOWN_WORD_RE.fullmatch(rest):
             return Command("unknown", text=rest)
-    return Command("send", text=neutralise_slash(rest))
+    return Command("send", text=neutralise_leading(written))
 
 
 def parse_open(text: str, quoted: bool = False) -> Command:
     """A message typed in the open chat with no `@gator`. Words are never commands; a leading `/word` is accepted as
-    one if it arrives, and any other text goes to the agent."""
-    text = normalise(text).strip()
-    if text.startswith("/") and not quoted and "\n" not in text:
-        phrase = _phrase(text)
+    one if it arrives, and any other text goes to the agent as written."""
+    folded = normalise(text).strip()
+    if folded.startswith("/") and not quoted and "\n" not in folded:
+        phrase = _phrase(folded)
         if phrase:
             return _command(phrase)
-    return Command("send", text=neutralise_slash(text), tagged=False)
+    written = _AT_MENTION.sub(lambda m: "@" + m.group(1).strip().lstrip("@"), text or "").strip()
+    return Command("send", text=neutralise_leading(written), tagged=False)
 
 
 def next_block(options: list[str]) -> str:
@@ -546,6 +574,30 @@ def _digits_or(count: int) -> str:
 QUEUE_MAX = 5
 QUEUE_NOTICE_SECONDS = 300.0
 HOLD_REMIND_SECONDS = 600.0
+QUEUE_TTL_SECONDS = 3600.0
+
+
+def which_waiting(word: str, names: list[str]) -> str:
+    """Several sessions have messages waiting and `/cancel` or `/send-anyway` named none: a numbered choice."""
+    rows = [f"{i}. @gator /{word} {name}" for i, name in enumerate(names[:CHOICES_SHOWN], 1)]
+    verb = "be dropped" if word == "cancel" else "go in after the draft"
+    return system_reply(
+        f"Several sessions have messages waiting. Which one should {verb}?\n"
+        + "\n".join(rows)
+        + f"\nReply {_digits_or(len(rows))}.",
+        [],
+    )
+
+
+def queue_expired(session: str, count: int, *, project: str | None = None, several: bool = False) -> str:
+    noun = "message was" if count == 1 else "messages were"
+    return agent_reply(
+        session,
+        f"Dropped. {count} {noun} not sent: it waited an hour and the session was never free.",
+        ["Send it again if you still want it."],
+        project=project,
+        several=several,
+    )
 
 
 def queued(session: str, *, project: str | None = None, several: bool = False) -> str:

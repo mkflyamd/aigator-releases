@@ -24,16 +24,26 @@ def desk_for(w):
     """The person at the keyboard: `typing_until` is a clock time, `dirty` a half-written message, `away` the
     presence probe, `paste_gate` holds a delivery after it has passed its last check."""
     desk = types.SimpleNamespace(
-        typing_until=0.0, dirty=False, away=False, forced=[], gap=False, paste_gate=None, on_paste=None, passed=asyncio.Event()
+        typing_until=0.0,
+        dirty=False,
+        away=False,
+        forced=[],
+        gap=False,
+        paste_gate=None,
+        on_paste=None,
+        passed=asyncio.Event(),
+        draft_at=None,
+        sticky=False,
     )
 
     async def deliver(pty_id, text, proceed=None, *, force=False):
-        if proceed is not None and not proceed():
-            raise Declined("Remote control turned off before the message was typed.")
         if w.clock.now < desk.typing_until:
             raise InUse("The user is typing in that session.")
         if desk.dirty and not force:
-            raise (DraftHeld if desk.away else InUse)("A half-written message is waiting in that session.")
+            stale = desk.draft_at is not None and w.clock.now - desk.draft_at >= commands.QUEUE_NOTICE_SECONDS
+            raise (DraftHeld if desk.away or stale else InUse)("A half-written message is waiting in that session.")
+        if proceed is not None and not proceed():
+            raise Declined("Remote control turned off before the message was typed.")
         desk.passed.set()
         if desk.paste_gate is not None:
             await desk.paste_gate.wait()
@@ -43,7 +53,7 @@ def desk_for(w):
             raise NotSubmitted("A person typed as the message went in.")
         desk.forced.append(force)
         w.host.delivered.append((pty_id, text))
-        desk.dirty = False
+        desk.dirty = desk.sticky
 
     w.host.deliver = deliver
     return desk
@@ -64,6 +74,15 @@ async def idle_session(w):
 async def pump(n=30):
     for _ in range(n):
         await asyncio.sleep(0)
+
+
+async def eventually(check, tries=300):
+    """Posts go through a worker thread, so how many loop turns they take is not fixed."""
+    for _ in range(tries):
+        if check():
+            return
+        await asyncio.sleep(0.01)
+    assert check()
 
 
 def copy(fn, *args, **kwargs):
@@ -398,7 +417,7 @@ async def test_away_with_a_draft_holds_and_asks(w):
     text = w.channel.posted[0]
     assert HELD in text
     assert "1. Send it after the draft: @gator /send-anyway\n2. Drop it: @gator /cancel\nReply 1 or 2." in text
-    assert w.runner._live_hold() is True
+    assert w.runner._asked[0] == "hold" and w.runner._asked[1] in w.runner._outbox
 
 
 async def test_the_held_message_text_is_not_kept_anywhere_but_the_queue(w):
@@ -407,7 +426,7 @@ async def test_the_held_message_text_is_not_kept_anywhere_but_the_queue(w):
     await say(w, "next")
     await pump()
     waiting = next(iter(w.runner._waiting.values()))
-    assert set(vars(waiting)) == {"since", "held", "told", "reminded", "fresh", "forced"}
+    assert set(vars(waiting)) == {"since", "held", "told", "reminded", "fresh", "forced", "queued_at"}
     assert all(not isinstance(v, str) for v in vars(waiting).values())
 
 
@@ -536,7 +555,7 @@ async def test_send_anyway_with_nothing_held_says_so(w):
     assert w.channel.posted == [commands.nothing_waiting()]
 
 
-async def test_the_ten_minute_reminder_is_said_once_and_the_hold_never_expires(w):
+async def test_the_ten_minute_reminder_is_said_once_and_the_hold_waits_for_the_user(w):
     desk = await idle_session(w)
     desk.dirty = desk.away = True
     await say(w, "write the release notes for the whole quarter please")
@@ -550,10 +569,10 @@ async def test_the_ten_minute_reminder_is_said_once_and_the_hold_never_expires(w
     reminder = copy(commands.hold_reminder, "write the release notes for the whole quarter please")
     assert posted(w, reminder) == 1
     assert "Still holding 'write the release notes for the whole q…'. Reply 1 to send, 2 to drop." in reminder
-    w.clock.now += 3 * 3600
+    w.clock.now += 30 * 60
     await pump()
     assert posted(w, reminder) == 1
-    assert w.runner._live_hold() is True
+    assert w.runner._asked[0] == "hold" and w.runner._outbox
     assert w.host.delivered == []
 
 
@@ -597,3 +616,203 @@ async def test_a_failed_or_timed_out_needs_you_post_is_tried_again_after_the_ret
     w.clock.now += runner_module.RETRY_POST_SECONDS
     await w.runner.tick()
     assert len(routed(w)) == 1
+
+
+# ---------------------------------------------------------------- review fixes
+
+
+async def test_a_draft_untouched_for_five_minutes_while_present_is_held_and_offers_send_anyway(w):
+    desk = await idle_session(w)
+    desk.dirty, desk.draft_at = True, w.clock.now
+    await say(w, "next")
+    await pump()
+    assert w.channel.posted == [copy(commands.queued)]
+    w.clock.now += commands.QUEUE_NOTICE_SECONDS + 1
+    await eventually(lambda: copy(commands.held) in w.channel.posted)
+    assert "@gator /send-anyway" in w.channel.posted[-1]
+    assert w.host.delivered == []
+    await say(w, "@gator /send-anyway")
+    await pump()
+    await w.settle()
+    assert w.host.delivered == [("pty-1", "next")]
+    assert desk.forced == [True]
+
+
+async def test_another_sessions_pending_prompt_gets_the_1_not_the_hold(w):
+    from tests.test_remote_needs_you import show
+    from tests.test_remote_prompts import ASK_USER_QUESTION
+    from remote import prompts
+
+    desk = await idle_session(w)
+    await w.service.start(_other(), "second")
+    desk.forced.clear()
+    w.host.delivered.clear()
+    desk.dirty = desk.away = True
+    await say(w, "budget: next")
+    await pump()
+    assert w.runner._asked[0] == "hold"
+    await show(w, "pty-2", ASK_USER_QUESTION)
+    await say(w, "1")
+    await pump()
+    assert w.host.typed == [("pty-2", (prompts.ENTER,))]
+    assert desk.forced == [] and w.host.delivered == []
+    assert w.runner._asked is None
+    assert next(iter(w.runner._waiting.values())).forced == 0
+
+
+def _other():
+    from tests.test_remote_runner import OTHER
+
+    return OTHER
+
+
+async def test_a_stray_message_ends_the_question(w):
+    desk = await idle_session(w)
+    desk.dirty = desk.away = True
+    await say(w, "next")
+    await pump()
+    assert w.runner._asked is not None
+    assert await w.runner._answer_asked("what time is it") is False
+    assert w.runner._asked is None
+    assert await w.runner._answer_asked("1") is False
+    assert desk.forced == []
+
+
+async def test_a_command_ends_the_question_so_a_later_1_is_text(w):
+    desk = await idle_session(w)
+    desk.dirty = desk.away = True
+    await say(w, "next")
+    await pump()
+    await say(w, "@gator /list")
+    assert w.runner._asked is None
+    await say(w, "1")
+    await pump()
+    assert desk.forced == []
+    assert w.channel.posted[-1] == copy(commands.held_joined, 2)
+
+
+async def test_the_question_is_live_for_two_minutes(w):
+    assert runner_module.ASKED_SECONDS == 120
+
+
+async def two_held_sessions(w):
+    desk = await idle_session(w)
+    other = await w.service.start(_other(), "second")
+    w.host.states["pty-2"] = {"state": "idle", "at": w.clock.now + 1}
+    w.host.last["pty-2"] = "Done."
+    await w.runner.tick()
+    w.host.delivered.clear()
+    desk.forced.clear()
+    desk.dirty = desk.away = desk.sticky = True
+    await say(w, "budget: one")
+    await pump()
+    await say(w, f"{other.short}: two")
+    await pump()
+    w.channel.posted.clear()
+    return desk, other
+
+
+async def test_with_two_held_sessions_a_typed_send_anyway_asks_which(w):
+    desk, other = await two_held_sessions(w)
+    await say(w, "@gator /send-anyway")
+    assert w.channel.posted == [commands.which_waiting("send-anyway", ["budget", other.short])]
+    assert "1. @gator /send-anyway budget" in w.channel.posted[0]
+    assert desk.forced == []
+
+
+async def test_with_two_held_sessions_1_acts_on_one_only(w):
+    desk, other = await two_held_sessions(w)
+    await say(w, "@gator /send-anyway")
+    await say(w, "1")
+    await eventually(lambda: w.host.delivered)
+    assert w.host.delivered == [("pty-1", "one")]
+    assert desk.forced == [True]
+    assert [s for s, box in w.runner._outbox.items() if box] != []
+    assert w.runner._asked is None
+
+
+async def test_with_two_held_sessions_a_bare_1_on_the_hold_question_acts_on_the_asked_session_only(w):
+    desk, other = await two_held_sessions(w)
+    assert w.runner._asked == ("hold", other.id, w.runner._asked[2])
+    await say(w, "2")
+    await pump()
+    assert w.host.delivered == []
+    assert other.id not in w.runner._outbox
+    assert any(box for box in w.runner._outbox.values())
+
+
+async def test_cancel_with_a_name_drops_only_that_session(w):
+    desk, other = await two_held_sessions(w)
+    await say(w, f"@gator /cancel {other.short}")
+    assert w.channel.posted == [commands.dropped(1, held=True)]
+    assert other.id not in w.runner._outbox
+    assert any(box for box in w.runner._outbox.values())
+
+
+async def test_cancel_with_two_waiting_asks_which(w):
+    desk, other = await two_held_sessions(w)
+    await say(w, "@gator /cancel")
+    assert w.channel.posted == [commands.which_waiting("cancel", ["budget", other.short])]
+    await say(w, "2")
+    assert w.channel.posted[-1] == commands.dropped(1, held=True)
+    assert other.id not in w.runner._outbox
+
+
+async def test_cancel_during_the_in_use_retry_never_leaves_the_message_queued(w):
+    desk = await idle_session(w)
+    desk.typing_until = w.clock.now + 3600
+    await say(w, "next")
+    await pump()
+    assert w.runner._typing == set()
+    w.channel.posted.clear()
+    await say(w, "@gator /cancel")
+    assert w.channel.posted == [commands.dropped(1)]
+    assert w.runner._outbox == {} and w.runner._drains == {}
+    desk.typing_until = 0.0
+    w.clock.now += 3600
+    await pump()
+    await w.settle()
+    assert w.host.delivered == []
+
+
+async def test_a_queued_message_is_dropped_with_a_notice_after_an_hour(w):
+    desk = await idle_session(w)
+    desk.typing_until = w.clock.now + 10 * commands.QUEUE_TTL_SECONDS
+    await say(w, "next")
+    await pump()
+    w.clock.now += commands.QUEUE_TTL_SECONDS - 1
+    await pump()
+    assert posted(w, copy(commands.queue_expired, 1)) == 0
+    w.clock.now += 2
+    await pump()
+    await w.settle()
+    assert posted(w, copy(commands.queue_expired, 1)) == 1
+    assert "not sent" in copy(commands.queue_expired, 1) and "an hour" in copy(commands.queue_expired, 1)
+    assert w.runner._outbox == {} and w.runner._waiting == {} and w.runner._drains == {}
+    assert w.host.delivered == []
+
+
+async def test_a_held_message_is_dropped_with_a_notice_after_an_hour(w):
+    desk = await idle_session(w)
+    desk.dirty = desk.away = True
+    await say(w, "one")
+    await pump()
+    await say(w, "two")
+    w.clock.now += commands.QUEUE_TTL_SECONDS + 1
+    await pump()
+    await w.settle()
+    assert posted(w, copy(commands.queue_expired, 2)) == 1
+    assert w.runner._outbox == {} and w.runner._waiting == {}
+    assert w.host.delivered == []
+
+
+async def test_text_that_starts_with_a_path_is_sent_to_the_agent(w):
+    await idle_session(w)
+    await say(w, "@gator /home/x.py is broken")
+    assert w.host.delivered == [("pty-1", commands.NEUTRAL_SLASH + "/home/x.py is broken")]
+
+
+async def test_the_text_sent_is_the_text_written(w):
+    await idle_session(w)
+    await say(w, "@gator the \u2122 and \u2026 stay")
+    assert w.host.delivered == [("pty-1", "the \u2122 and \u2026 stay")]

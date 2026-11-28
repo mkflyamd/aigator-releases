@@ -254,7 +254,7 @@ class LocalPtyHost:
         typing (InUse) or an away user's half-written draft (DraftHeld, unless `force`) stops it before anything
         is typed."""
         import agent_wake
-        from remote.commands import NEUTRAL_SLASH
+        from remote.commands import NEUTRAL_SLASH, NEUTRAL_STARTS
         from routes import terminal
 
         session_id = ((await asyncio.to_thread(terminal.session_owner, pty_id)) or {}).get("session_id")
@@ -268,13 +268,16 @@ class LocalPtyHost:
                 raise InUse(exc.reason) from exc
             await asyncio.sleep(TYPE_SETTLE_SECONDS)
 
-            def may_paste() -> None:
+            def may_paste() -> float:
+                # The person check comes first: `proceed` marks the message as being typed, which a refusal here
+                # must never leave behind.
+                stamp = self._check_intrusion(pty_id, force)
                 if proceed is not None and not proceed():
                     raise Declined("Remote control turned off before the message was typed.")
-                self._check_intrusion(pty_id, force)
+                return stamp
 
             typed = agent_wake.clean(text)
-            if typed.startswith("/"):
+            if typed.lstrip().startswith(NEUTRAL_STARTS):
                 typed = NEUTRAL_SLASH + typed
             await _finish_even_if_cancelled(agent_wake._type_message(pty_id, typed, may_paste))
         except agent_wake.NotSubmitted as exc:
@@ -286,23 +289,28 @@ class LocalPtyHost:
                 agent_wake.release(session_id)
 
     @staticmethod
-    def _check_intrusion(pty_id: str, force: bool = False) -> None:
+    def _check_intrusion(pty_id: str, force: bool = False) -> float:
         """Blocking. Never types over a person: a keystroke within USER_TYPING_SECONDS waits for them to pause. A
-        half-written draft waits too, and is held for the user's word when they are away (`force` sends it after the
-        draft). Being at the screen, or having it open, does not stop a message."""
+        half-written draft waits too, and is held for the user's word once they are away or have not touched the
+        draft for QUEUE_NOTICE_SECONDS (`force` sends it after the draft). Returns the keystroke stamp it checked, so
+        the check before Enter compares against the same value."""
         import agent_wake
         from remote import presence
+        from remote.commands import QUEUE_NOTICE_SECONDS
         from routes import terminal
 
         entry = terminal.get_pty_session(pty_id)
         if entry is None:
-            return
-        if time.time() - getattr(entry, "last_user_input", 0.0) < agent_wake.USER_TYPING_SECONDS:
+            return 0.0
+        stamp = getattr(entry, "last_user_input", 0.0)
+        quiet = time.time() - stamp
+        if quiet < agent_wake.USER_TYPING_SECONDS:
             raise InUse("The user is typing in that session.")
         if getattr(entry, "dirty", False) and not force:
-            if presence.is_away():
+            if presence.is_away() or quiet >= QUEUE_NOTICE_SECONDS:
                 raise DraftHeld("A half-written message is waiting in that session.")
             raise InUse("The user has a half-written message in that session.")
+        return stamp
 
     async def alive(self, pty_id: str) -> bool:
         """Asks the terminal host and never guesses: a host that does not answer raises HostError,

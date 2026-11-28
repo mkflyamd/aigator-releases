@@ -96,3 +96,32 @@ def test_gator_typing_through_write_pty_session_does_not_stamp(monkeypatch):
     assert terminal.write_pty_session("p", "gator typed")
     assert written == ["gator typed"]
     assert e.last_user_input == 0.0 and e.dirty is False
+
+
+@pytest.mark.parametrize("data", ["1", "y", "\x1b[A", "\x1b[B", "\r"])
+def test_a_key_that_answers_a_prompt_stamps_but_leaves_no_draft(data):
+    e = entry()
+    keystrokes.stamp(e, data, now=7.0, answering=lambda: True)
+    assert e.last_user_input == 7.0 and e.dirty is False
+
+
+def test_typing_while_not_at_a_prompt_is_a_draft():
+    e = entry()
+    keystrokes.stamp(e, "1", now=7.0, answering=lambda: False)
+    assert e.dirty is True
+
+
+def test_a_prompt_is_not_asked_about_unless_the_frame_would_start_a_draft():
+    asked = []
+    e = entry(dirty=True)
+    keystrokes.stamp(e, "more", now=1.0, answering=lambda: asked.append(1) or True)
+    keystrokes.stamp(e, "\x1b[O", now=2.0, answering=lambda: asked.append(1) or True)
+    assert asked == [] and e.dirty is True
+
+
+@pytest.mark.parametrize("state, expected", [("asking", True), ("idle", False), ("working", False), (None, False)])
+def test_answering_a_prompt_reads_the_agent_state(monkeypatch, state, expected):
+    import agent_state
+
+    monkeypatch.setattr(agent_state, "read_states", lambda ids: {i: {"state": state} for i in ids} if state else {})
+    assert keystrokes.answering_a_prompt("p") is expected

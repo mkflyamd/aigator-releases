@@ -55,7 +55,7 @@ RETRY_POST_SECONDS = 60.0
 PROMPT_HOLD_SECONDS = 2 * 3600.0
 PART_PAUSE_SECONDS = 1.0
 DEFER_POLL_SECONDS = 2.0
-ASKED_SECONDS = 10 * 60.0
+ASKED_SECONDS = 2 * 60.0
 # Why an open terminal cannot be messaged at all, as opposed to not right now: the lane then starts afresh.
 NOT_MESSAGEABLE = frozenset(("opted_out", "unsafe_mode", "unknown_mode", "switched_off", "admin_denied"))
 # Refusals that a moment can mend; every other code stays until someone changes the other agent's setup.
@@ -84,6 +84,7 @@ class _Waiting:
     reminded: bool = False
     fresh: bool = False
     forced: int = 0
+    queued_at: float = 0.0
 
 
 def _state_word(session: Session) -> str:
@@ -521,6 +522,8 @@ class RemoteRunner:
 
     async def _dispatch(self, command: commands.Command) -> None:
         kind = command.kind
+        if kind != "send":
+            self._asked = None
         if kind == "help":
             await self._post(commands.help_text(self._window.is_open(), self._ticks()))
         elif kind == "open":
@@ -541,9 +544,9 @@ class RemoteRunner:
         elif kind == "interrupt":
             await self._interrupt(command)
         elif kind == "cancel":
-            await self._cancel_queued()
+            await self._cancel_queued(self._pick_unsent(command.name, "cancel", held_only=False))
         elif kind == "send_anyway":
-            await self._send_anyway()
+            await self._send_anyway(self._pick_unsent(command.name, "send-anyway", held_only=True))
         elif kind == "unknown":
             await self._post(commands.not_a_command(command.text))
         else:
@@ -811,7 +814,8 @@ class RemoteRunner:
     async def _defer(self, session: Session, text: str, *, held: bool) -> None:
         """The user is typing in that session (queued: it goes in when they pause) or left a half-written draft while
         away (held: it waits for their word). Either way it is in the queue and nothing was typed."""
-        self._waiting[session.id] = _Waiting(since=self._clock(), held=held, told=True, fresh=True)
+        now = self._clock()
+        self._waiting[session.id] = _Waiting(since=now, held=held, told=True, fresh=True, queued_at=now)
         self._enqueue(session, text)
         if held:
             self._asked = ("hold", session.id, self._clock())
@@ -835,8 +839,14 @@ class RemoteRunner:
         """One more try failed because of the user: says so once, reminds once, then waits a moment."""
         now = self._clock()
         held = isinstance(exc, DraftHeld)
-        waiting = self._waiting.setdefault(session.id, _Waiting(since=now))
+        waiting = self._waiting.setdefault(session.id, _Waiting(since=now, queued_at=now))
         text = box[0] if box else ""
+        if now - waiting.queued_at >= commands.QUEUE_TTL_SECONDS:
+            count = len(box)
+            box.clear()
+            self._waiting.pop(session.id, None)
+            await self._post(self._lane_copy(commands.queue_expired, session, count))
+            return
         if held and not waiting.held:
             waiting.held, waiting.since, waiting.told, waiting.reminded = True, now, True, False
             self._asked = ("hold", session.id, now)
@@ -852,10 +862,41 @@ class RemoteRunner:
             await self._post(self._lane_copy(commands.hold_reminder, session, text))
         await asyncio.sleep(DEFER_POLL_SECONDS)
 
-    async def _cancel_queued(self) -> None:
-        """`/cancel` drops what is waiting to be typed. A message already being typed is past dropping."""
+    def _unsent_count(self, session_id: str) -> int:
+        """Messages in that session's queue that were not started: the one being typed is past dropping."""
+        with self._typing_lock:
+            return len(self._outbox.get(session_id) or ()) - (1 if session_id in self._typing else 0)
+
+    def _pick_unsent(self, name: str | None, word: str, *, held_only: bool) -> list[str]:
+        """The sessions `/cancel` or `/send-anyway` acts on. A name picks one; with none given, one session with
+        messages waiting is it, and several are asked about, never all acted on."""
+        pending = [
+            sid
+            for sid in list(self._outbox)
+            if self._unsent_count(sid) > 0 and (not held_only or (self._waiting.get(sid) and self._waiting[sid].held))
+        ]
+        if name:
+            session = self._service.resolve(name)
+            if session is None:
+                raise Refusal(commands.session_not_found(name))
+            if session.id not in pending:
+                raise Refusal(commands.nothing_waiting())
+            return [session.id]
+        if len(pending) <= 1:
+            return pending
+        shorts = {s.id: s.short for s in self._service.list()}
+        names = [shorts.get(sid, sid) for sid in pending][: commands.CHOICES_SHOWN]
+        self._asked = (word, names, self._clock())
+        raise Refusal(commands.which_waiting(word, names))
+
+    async def _cancel_queued(self, session_ids: list[str]) -> None:
+        """`/cancel` drops what is waiting to be typed in those sessions. A message already being typed is past
+        dropping."""
         dropped, only_held = 0, True
-        for session_id, box in list(self._outbox.items()):
+        for session_id in session_ids:
+            box = self._outbox.get(session_id)
+            if box is None:
+                continue
             with self._typing_lock:
                 keep = 1 if session_id in self._typing else 0
                 count = len(box) - keep
@@ -873,48 +914,53 @@ class RemoteRunner:
         self._asked = None
         await self._post(commands.dropped(dropped, held=only_held) if dropped else commands.nothing_waiting())
 
-    async def _send_anyway(self) -> None:
-        """`/send-anyway`: the messages held for a draft go in after it. Only those held now; each is still checked
+    async def _send_anyway(self, session_ids: list[str]) -> None:
+        """`/send-anyway`: the messages held for a draft in those sessions go in after it. Each is still checked
         for a keystroke at the moment it is pasted."""
         released = 0
-        for session_id, waiting in self._waiting.items():
-            box = self._outbox.get(session_id)
-            if waiting.held and box:
+        for session_id in session_ids:
+            waiting, box = self._waiting.get(session_id), self._outbox.get(session_id)
+            if waiting is not None and waiting.held and box:
                 waiting.forced = len(box)
                 released += 1
         self._asked = None
         if not released:
             await self._post(commands.nothing_waiting())
 
-    def _live_hold(self) -> bool:
-        return any(w.held and self._outbox.get(sid) for sid, w in self._waiting.items())
+    def _prompt_showing(self) -> bool:
+        return any(s.waiting and s.prompt is not None for s in [*self._service.list(), *self._watched_waiting()])
 
     async def _answer_asked(self, text: str) -> bool:
-        """A bare 1 or 2 answers the question Gator asked last, while it is still live and no newer prompt is showing.
-        Anything else, and a number with nothing asked, is an ordinary message."""
+        """A bare 1 or 2 answers the question Gator asked last, only while that question is live and no session
+        is showing a prompt. Anything else, and a number with nothing asked, is an ordinary message and ends the
+        question."""
         asked, digit = self._asked, text.strip().rstrip(".")
-        if asked is None or digit not in ("1", "2"):
+        if asked is None:
             return False
-        kind, data, at = asked
-        newer = any(
-            s.waiting and s.prompt is not None and s.prompt_seen_at > at
-            for s in [*self._service.list(), *self._watched_waiting()]
-        )
-        if newer or self._clock() - at > ASKED_SECONDS:
+        if digit not in ("1", "2") or self._clock() - asked[2] > ASKED_SECONDS or self._prompt_showing():
             self._asked = None
             return False
+        kind, data, _ = asked
+        self._asked = None
         if kind == "hold":
-            if not self._live_hold():
-                self._asked = None
+            box = self._outbox.get(data)
+            waiting = self._waiting.get(data)
+            if not box or waiting is None or not waiting.held:
                 return False
-            await (self._send_anyway() if digit == "1" else self._cancel_queued())
+            await (self._send_anyway([data]) if digit == "1" else self._cancel_queued([data]))
             return True
         names = data if isinstance(data, list) else []
         session = self._service.resolve(names[int(digit) - 1]) if int(digit) <= len(names) else None
-        self._asked = None
         if session is None:
             return False
-        await self._service.stop(session.id)
+        if kind == "stop":
+            await self._service.stop(session.id)
+        elif kind == "cancel":
+            await self._cancel_queued([session.id])
+        elif kind == "send-anyway":
+            await self._send_anyway([session.id])
+        else:
+            return False
         return True
 
     async def _send_one(

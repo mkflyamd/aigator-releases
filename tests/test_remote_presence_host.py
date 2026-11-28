@@ -7,7 +7,7 @@ import types
 import pytest
 
 import agent_wake
-from remote import keystrokes, presence, session_host
+from remote import commands, keystrokes, presence, session_host
 from remote.commands import NEUTRAL_SLASH
 from remote.session_host import DraftHeld, InUse, LocalPtyHost, NotSubmitted
 from routes import terminal
@@ -104,19 +104,31 @@ async def test_a_probe_that_errors_counts_as_present(desk, monkeypatch):
     monkeypatch.setattr(presence, "_screen_locked", broken)
     monkeypatch.setattr(presence, "_idle_seconds", broken)
     monkeypatch.setattr(terminal, "get_pty_session", lambda sid: desk.entry)
-    desk.entry.dirty = True
+    desk.type_as_user("half", seconds_ago=60)
     with pytest.raises(InUse):
         LocalPtyHost._check_intrusion("pty-1")
 
 
 async def test_a_draft_while_present_is_in_use_and_while_away_is_held(desk):
-    desk.entry.dirty = True
+    desk.type_as_user("half", seconds_ago=60)
     with pytest.raises(InUse):
         await deliver()
     desk.away = True
     with pytest.raises(DraftHeld):
         await deliver()
     assert desk.writes == []
+
+
+async def test_a_draft_untouched_for_five_minutes_is_held_even_while_present(desk):
+    desk.type_as_user("half", seconds_ago=commands.QUEUE_NOTICE_SECONDS - 5)
+    with pytest.raises(InUse):
+        await deliver()
+    desk.type_as_user("half", seconds_ago=commands.QUEUE_NOTICE_SECONDS + 5)
+    with pytest.raises(DraftHeld):
+        await deliver()
+    assert desk.writes == []
+    await deliver(force=True)
+    assert desk.entered
 
 
 async def test_force_sends_after_the_draft_and_the_enter_clears_it(desk):
@@ -172,7 +184,45 @@ async def test_a_failed_enter_check_leaves_the_draft_flag_alone(desk, monkeypatc
     assert not desk.entered and desk.entry.dirty is True
 
 
+async def test_text_left_in_the_box_because_the_state_changed_is_a_draft(desk, monkeypatch):
+    monkeypatch.setattr(agent_wake.agent_state, "read_states", lambda ids: {i: {"state": "asking", "at": 1.0} for i in ids})
+    assert desk.entry.dirty is False
+    with pytest.raises(session_host.HostError):
+        await deliver()
+    assert len(desk.pasted) == 1 and not desk.entered and desk.entry.dirty is True
+
+
+async def test_text_left_in_the_box_because_enter_failed_is_a_draft(desk, monkeypatch):
+    monkeypatch.setattr(terminal, "write_pty_session", lambda sid, data: data != "\r" and desk.writes.append(data) is None)
+    with pytest.raises(session_host.HostError):
+        await deliver()
+    assert len(desk.pasted) == 1 and desk.entry.dirty is True
+
+
+async def test_a_keystroke_after_the_checked_stamp_means_no_enter(desk, monkeypatch):
+    desk.entry.last_user_input = time.time() - 100
+    monkeypatch.setattr(LocalPtyHost, "_check_intrusion", staticmethod(lambda pty_id, force=False: desk.entry.last_user_input))
+    desk.after_paste = lambda: desk.type_as_user("x")
+    with pytest.raises(NotSubmitted):
+        await deliver()
+    assert not desk.entered and desk.entry.dirty is True
+
+
+async def test_declining_leaves_no_trace_when_a_person_is_typing(desk):
+    desk.type_as_user("x", seconds_ago=1)
+    asked = []
+    with pytest.raises(InUse):
+        await deliver(proceed=lambda: asked.append(1) or True)
+    assert asked == []
+
+
 # ---------------------------------------------------------------- slash
+
+
+@pytest.mark.parametrize("text", ["!ls", "#note this", "  !ls"])
+async def test_text_that_starts_with_bang_or_hash_is_pasted_with_an_invisible_first_character(desk, text):
+    await deliver(text)
+    assert desk.pasted[0].replace("\x1b[200~", "").startswith(NEUTRAL_SLASH)
 
 
 @pytest.mark.parametrize("text", ["/compact", "  /compact", NEUTRAL_SLASH + "/compact"])

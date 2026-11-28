@@ -3,7 +3,7 @@
 import pytest
 
 from remote import commands, runner as runner_module
-from remote.commands import NEUTRAL_SLASH, Command, parse, parse_open
+from remote.commands import NEUTRAL_SLASH, Command, neutralise_leading, parse, parse_open
 from tests.test_remote_chat_window import opened, say
 from tests.test_remote_needs_you import several
 from tests.test_remote_runner import World
@@ -91,17 +91,35 @@ def test_an_unknown_bare_slash_word_is_text_with_the_slash_neutralised():
 
 def test_ordinary_text_that_starts_with_a_slash_is_neutralised():
     assert parse_open("/compact now").text == NEUTRAL_SLASH + "/compact now"
-    assert parse("@gator /compact now").kind == "unknown"
+    assert parse("@gator /compact now") == Command("send", text=NEUTRAL_SLASH + "/compact now")
 
 
 # ---------------------------------------------------------------- quote-replies and forwards
 
 
-@pytest.mark.parametrize("message", ["@gator /stop all", "@gator /list", "@gator /cancel", "@gator stop all"])
-def test_a_quote_reply_is_never_a_command(message):
+@pytest.mark.parametrize(
+    "message, expected",
+    [
+        ("@gator /stop all", Command("stop_all")),
+        ("@gator /list", Command("list")),
+        ("@gator /cancel", Command("cancel")),
+        ("@gator /send-anyway", Command("send_anyway")),
+        ("@gator /esc", Command("interrupt")),
+        ("@gator /cancel budget", Command("cancel", name="budget")),
+    ],
+)
+def test_a_quote_reply_with_an_explicit_slash_is_a_command(message, expected):
+    assert parse(message, quoted=True) == expected
+
+
+@pytest.mark.parametrize("message", ["@gator stop all", "@gator list", "@gator cancel", "@gator yes"])
+def test_a_quoted_bare_word_is_text(message):
     command = parse(message, quoted=True)
-    assert command.kind == "send"
-    assert command.text == message.split(" ", 1)[1].replace("/", NEUTRAL_SLASH + "/", 1) if "/" in message else message.split(" ", 1)[1]
+    assert command == Command("send", text=message.split(" ", 1)[1])
+
+
+def test_a_quoted_unknown_slash_word_is_taught_back():
+    assert parse("@gator /compact", quoted=True).kind == "unknown"
 
 
 def test_a_quote_reply_in_the_open_chat_is_never_a_command():
@@ -129,9 +147,31 @@ def test_say_with_nothing_to_say_is_help():
     assert parse("@gator /say").kind == "help"
 
 
-@pytest.mark.parametrize("word", ["/compact", "/clear", "/model opus", "/exit", "/init"])
+@pytest.mark.parametrize("word", ["/compact", "/clear", "/exit", "/init"])
 def test_an_unknown_slash_word_is_never_forwarded(word):
     assert parse(f"@gator {word}").kind == "unknown"
+
+
+@pytest.mark.parametrize("text", ["/model opus", "/home/x.py is broken"])
+def test_slash_text_with_more_than_one_word_is_sent_with_the_slash_neutralised(text):
+    assert parse(f"@gator {text}") == Command("send", text=NEUTRAL_SLASH + text)
+
+
+@pytest.mark.parametrize("text", ["!rm -rf x", "#remember this", " /clear", "!ls"])
+def test_a_leading_bang_or_hash_is_neutralised_like_a_slash(text):
+    assert neutralise_leading(text).startswith(NEUTRAL_SLASH)
+
+
+@pytest.mark.parametrize("text", ["!ls -la", "#remember this"])
+def test_bang_and_hash_text_is_sent_neutralised(text):
+    assert parse(f"@gator {text}") == Command("send", text=NEUTRAL_SLASH + text)
+    assert parse_open(text).text == NEUTRAL_SLASH + text
+
+
+@pytest.mark.parametrize("text", ["the ™ sign and … dots", "family 👨‍👩‍👧 here", "ﬁne ① print"])
+def test_the_text_sent_is_the_text_written(text):
+    assert parse(f"@gator {text}") == Command("send", text=text)
+    assert parse_open(text).text == text
 
 
 async def test_an_unknown_slash_word_never_reaches_the_agent_and_is_taught_back(w):

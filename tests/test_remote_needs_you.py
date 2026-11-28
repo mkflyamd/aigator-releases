@@ -192,13 +192,22 @@ async def test_a_quote_reply_that_is_not_an_answer_is_refused_and_the_prompt_sti
     assert len(routed(w)) == 1
 
 
-async def test_a_quote_reply_is_never_a_command(w):
+async def test_a_quote_reply_without_a_slash_is_text_not_a_command(w):
+    await opened(w)
+    await say(w, "run the tests")
+    await show(w, "pty-1", BASH_PERMISSION)
+    await quote_reply(w, routed(w)[0]["message_id"], "@gator list")
+    assert "1 session running" not in w.channel.posted[-1]
+    assert "Not sent: this session is waiting on a permission." in w.channel.posted[-1]
+    assert w.host.typed == []
+
+
+async def test_a_quote_reply_with_an_explicit_slash_runs_the_command(w):
     await opened(w)
     await say(w, "run the tests")
     await show(w, "pty-1", BASH_PERMISSION)
     await quote_reply(w, routed(w)[0]["message_id"], "@gator /list")
-    assert "1 session running" not in w.channel.posted[-1]
-    assert "Not sent: this session is waiting on a permission." in w.channel.posted[-1]
+    assert "Not sent: this session is waiting on a permission." not in w.channel.posted[-1]
     assert w.host.typed == []
 
 

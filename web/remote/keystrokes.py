@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Callable
 
 # What xterm.js sends by itself: focus in and out, cursor position and status reports, device attribute and
 # mode replies, mouse reports, and OSC and DCS answers.
@@ -47,9 +48,22 @@ def dirty_after(data: str, dirty: bool) -> bool:
     return True if _edits(typed) else dirty
 
 
-def stamp(entry, data: str, now: float | None = None) -> None:
-    """Records one websocket input frame on a terminal entry."""
+def answering_a_prompt(pty_id: str) -> bool:
+    """True while the agent shows a permission prompt or question: what is typed then (`1`, `y`, arrows) answers
+    it and leaves nothing in the input box."""
+    import agent_state
+
+    return (agent_state.read_states([pty_id]).get(pty_id) or {}).get("state") == "asking"
+
+
+def stamp(entry, data: str, now: float | None = None, answering: Callable[[], bool] | None = None) -> None:
+    """Records one websocket input frame on a terminal entry. `answering` is asked only when the frame would start a
+    draft: keys that answer a prompt are recent input, but not a draft."""
     if not is_keystroke(data):
         return
     entry.last_user_input = time.time() if now is None else now
-    entry.dirty = dirty_after(data, getattr(entry, "dirty", False))
+    before = getattr(entry, "dirty", False)
+    after = dirty_after(data, before)
+    if after and not before and answering is not None and answering():
+        after = False
+    entry.dirty = after
