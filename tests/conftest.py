@@ -7,8 +7,10 @@ tests that monkeypatch these can't leak into siblings — the root cause of
 order-dependent failures in test_skill_cap_always_on, test_skill_slash_alias,
 test_turn_telemetry, and shell_runner tests.
 """
+import asyncio
 import atexit
 import copy
+import inspect
 import os
 import shutil
 import sys
@@ -64,6 +66,39 @@ def _hermetic_remote_state(tmp_path, monkeypatch):
 
     monkeypatch.setattr(state, "_shared", state.State(tmp_path / "remote-state.json"))
     yield
+
+
+@pytest.fixture
+async def _remote_tasks_end_with_the_test(monkeypatch):
+    """Queued sends, reply parts and wakes are tasks of the test's loop: none may outlive it."""
+    from remote.runner import RemoteRunner
+
+    runners = []
+    init = RemoteRunner.__init__
+
+    def record(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        runners.append(self)
+
+    monkeypatch.setattr(RemoteRunner, "__init__", record)
+    yield
+    tasks = [task for runner in runners for task in runner._wakes]
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def pytest_collection_modifyitems(items):
+    for item in items:
+        if item.path.name.startswith("test_remote_") and inspect.iscoroutinefunction(getattr(item, "obj", None)):
+            item.add_marker(pytest.mark.usefixtures("_remote_tasks_end_with_the_test"))
+
+
+@pytest.fixture(autouse=True)
+def _no_pause_between_reply_parts(monkeypatch):
+    from remote import runner
+
+    monkeypatch.setattr(runner, "PART_PAUSE_SECONDS", 0.0)
 
 
 @pytest.fixture(autouse=True)
