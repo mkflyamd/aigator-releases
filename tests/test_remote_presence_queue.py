@@ -503,12 +503,41 @@ async def test_a_bare_number_after_the_hold_is_gone_is_an_ordinary_message(w):
     assert w.host.delivered == [("pty-1", "2")]
 
 
+async def test_a_bare_1_at_minute_five_still_answers_the_hold(w):
+    desk = await idle_session(w)
+    desk.dirty = desk.away = True
+    await say(w, "next")
+    await pump()
+    w.clock.now += 5 * 60
+    await say(w, "1")
+    await pump()
+    await w.settle()
+    assert w.host.delivered == [("pty-1", "next")]
+    assert desk.forced == [True]
+
+
+async def test_a_bare_1_after_the_ten_minute_reminder_sends_and_is_not_queued_as_text(w):
+    desk = await idle_session(w)
+    desk.dirty = desk.away = True
+    await say(w, "write the release notes")
+    await pump()
+    w.clock.now += runner_module.ASKED_SECONDS + commands.HOLD_REMIND_SECONDS + 1
+    await pump()
+    reminder = copy(commands.hold_reminder, "write the release notes")
+    await eventually(lambda: posted(w, reminder) == 1)
+    await say(w, "1")
+    await pump()
+    await w.settle()
+    assert w.host.delivered == [("pty-1", "write the release notes")]
+    assert desk.forced == [True]
+
+
 async def test_a_bare_number_long_after_the_question_is_an_ordinary_message(w):
     desk = await idle_session(w)
     desk.dirty = desk.away = True
     await say(w, "next")
     await pump()
-    w.clock.now += runner_module.ASKED_SECONDS + 1
+    w.clock.now += commands.HOLD_REMIND_SECONDS + 1
     desk.dirty = False
     await say(w, "2")
     await pump()
@@ -750,8 +779,9 @@ async def test_a_command_ends_the_question_so_a_later_1_is_text(w):
     assert w.channel.posted[-1] == copy(commands.held_joined, 2)
 
 
-async def test_the_question_is_live_for_two_minutes(w):
+async def test_a_question_is_live_for_two_minutes_and_a_hold_until_its_reminder(w):
     assert runner_module.ASKED_SECONDS == 120
+    assert commands.HOLD_REMIND_SECONDS == 600
 
 
 async def two_held_sessions(w):

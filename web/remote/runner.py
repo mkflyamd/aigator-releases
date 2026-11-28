@@ -852,7 +852,7 @@ class RemoteRunner:
         now = self._clock()
         held = isinstance(exc, DraftHeld)
         waiting = self._waiting.setdefault(session.id, _Waiting(since=now))
-        expired = sum(1 for item in box if now - getattr(item, "at", now) >= commands.QUEUE_TTL_SECONDS)
+        expired = sum(1 for item in box if now - item.at >= commands.QUEUE_TTL_SECONDS)
         if expired:
             del box[:expired]
             if not box:
@@ -873,6 +873,7 @@ class RemoteRunner:
             await self._post(self._lane_copy(commands.still_queued, session))
         elif not waiting.reminded and waiting.held and now - waiting.since >= commands.HOLD_REMIND_SECONDS:
             waiting.reminded = True
+            self._asked = ("hold", session.id, now)
             await self._post(self._lane_copy(commands.hold_reminder, session, text, digits=not self._prompt_showing()))
         await asyncio.sleep(DEFER_POLL_SECONDS)
 
@@ -951,7 +952,8 @@ class RemoteRunner:
         asked, digit = self._asked, text.strip().rstrip(".")
         if asked is None:
             return False
-        if digit not in ("1", "2") or self._clock() - asked[2] > ASKED_SECONDS:
+        live_for = commands.HOLD_REMIND_SECONDS if asked[0] == "hold" else ASKED_SECONDS
+        if digit not in ("1", "2") or self._clock() - asked[2] > live_for:
             self._asked = None
             return False
         if self._prompt_showing():

@@ -236,6 +236,12 @@ def test_clean_drops_the_joiner_unless_asked_to_keep_it():
     assert agent_wake.clean("a\u200db", keep_joiner=True) == "a\u200db"
 
 
+@pytest.mark.parametrize("text", ["\u200d/compact", " \u200d !ls", "\u200d#note"])
+async def test_a_leading_joiner_does_not_hide_a_command_start_from_the_guard(desk, text):
+    await deliver(text)
+    assert desk.pasted[0].replace("\x1b[200~", "").startswith(NEUTRAL_SLASH)
+
+
 @pytest.mark.parametrize("text", ["!ls", "#note this", "  !ls"])
 async def test_text_that_starts_with_bang_or_hash_is_pasted_with_an_invisible_first_character(desk, text):
     await deliver(text)
