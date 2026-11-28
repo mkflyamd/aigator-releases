@@ -5,6 +5,7 @@ import asyncio
 import pytest
 
 from remote import commands
+from remote.session_host import Declined
 from tests.test_remote_chat_window import opened, say
 from tests.test_remote_runner import World
 
@@ -148,3 +149,51 @@ async def test_a_shutdown_that_cancels_the_queue_puts_the_count_in_the_restart_l
     await w.runner.restore()
     assert w.channel.posted == [commands.restarted(1, 0, 2)]
     assert "2 queued messages were not sent" in w.channel.posted[0]
+
+
+async def test_a_message_already_being_typed_when_it_is_turned_off_is_not_counted_as_unsent(w):
+    await opened(w)
+    await say(w, "run the tests")
+    typing, release = asyncio.Event(), asyncio.Event()
+    real = w.host.deliver
+
+    async def deliver(pty_id, text, proceed=None):
+        if proceed is not None and not proceed():
+            raise Declined("off")
+        typing.set()
+        await release.wait()
+        await real(pty_id, text)
+
+    w.host.deliver = deliver
+    await say(w, "one")
+    await say(w, "two")
+    await typing.wait()
+    w.channel.posted.clear()
+    turn_off(w)
+    await w.runner.tick()
+    release.set()
+    await settle(w)
+    await w.runner.tick()
+    assert w.channel.posted == [commands.messages_not_sent(1)]
+
+
+async def test_a_dropped_count_is_not_kept_while_it_is_off_to_be_said_when_it_is_back_on(w):
+    await queued_behind_a_busy_session(w, "one", "two")
+    w.runner.sync_enabled(False)
+    w.runner.sync_enabled(True)
+    await w.runner.tick()
+    assert w.channel.posted == []
+
+
+async def test_the_shutdown_count_waits_for_a_restart_that_is_live(w):
+    await queued_behind_a_busy_session(w, "one", "two")
+    await w.runner.shutdown()
+    w.restart()
+    w.host.restorable = []
+    w.runner.sync_enabled(False)
+    w.channel.posted.clear()
+    await w.runner.restore()
+    assert w.channel.posted == []
+    w.runner.sync_enabled(True)
+    await w.runner.restore()
+    assert w.channel.posted == [commands.restarted(1, 0, 2)]

@@ -127,6 +127,7 @@ class RemoteRunner:
         self._drains: dict[str, asyncio.Task] = {}
         self._seen_epoch = guard.epoch
         self._abandoned = 0
+        self._typing: set[str] = set()
         self._parts_lock = asyncio.Lock()
         self._restart_said = False
         self._not_armed_noticed: object = None
@@ -144,6 +145,8 @@ class RemoteRunner:
             self._window.close()
         self._enabled = enabled
         self._sync_guard()
+        if not enabled:
+            self._abandoned = 0
 
     def _sync_guard(self) -> None:
         if self._enabled and self._master.active() and not self._state.disarmed(self._channel.name):
@@ -168,7 +171,7 @@ class RemoteRunner:
         for session_id, box in self._outbox.items():
             session = sessions.get(session_id)
             if session is not None and not session.stopping:
-                count += len(box)
+                count += len(box) - (1 if session_id in self._typing else 0)
             box.clear()
         for session in sessions.values():
             if session.waking and not session.stopping:
@@ -178,12 +181,17 @@ class RemoteRunner:
 
     def _abandon_unsent(self) -> None:
         """Remote control was turned off: nothing that is waiting to be typed is typed later. The count is said by
-        the next tick."""
-        self._abandoned += self._take_unsent(wake_texts=False)
+        the next tick. A message already being typed finishes, so it is not counted."""
+        self._abandon(self._take_unsent(wake_texts=False))
         for task in self._drains.values():
             task.cancel()
         self._drains.clear()
         self._outbox.clear()
+
+    def _abandon(self, count: int) -> None:
+        """Counts messages for the "not sent" line. Nothing is said while the switch is off, so nothing is kept."""
+        if self._enabled:
+            self._abandoned += count
 
     async def _say_abandoned(self) -> None:
         count, self._abandoned = self._abandoned, 0
@@ -203,9 +211,9 @@ class RemoteRunner:
         await self._service.restore()
         states = [s.state for s in self._service.list()]
         lost = self._state.channel_value(self._channel.name, "lost_at_shutdown") or 0
-        if lost:
-            self._state.set_channel_value(self._channel.name, "lost_at_shutdown", None)
         if self.live and (LIVE in states or SLEEPING in states or lost):
+            if lost:
+                self._state.set_channel_value(self._channel.name, "lost_at_shutdown", None)
             self._restart_said = True
             await self._post(commands.restarted(states.count(LIVE), states.count(SLEEPING), lost))
 
@@ -755,6 +763,21 @@ class RemoteRunner:
             self._wakes.add(task)
             task.add_done_callback(self._wakes.discard)
 
+    async def _send_one(self, session: Session, text: str, proceed: Callable[[], bool]) -> None:
+        """Marks the session while its message is being typed: once typing has begun it finishes even if the
+        task is cancelled, so that message is not one of the unsent."""
+
+        def typing_begins() -> bool:
+            go = proceed()
+            if go:
+                self._typing.add(session.id)
+            return go
+
+        try:
+            await self._service.send(session.id, text, typing_begins)
+        finally:
+            self._typing.discard(session.id)
+
     async def _drain(self, session: Session, box: list[str], proceed: Callable[[], bool]) -> None:
         try:
             while box:
@@ -763,14 +786,14 @@ class RemoteRunner:
                     box.clear()
                     return
                 if not proceed():
-                    self._abandoned += len(box)
+                    self._abandon(len(box))
                     box.clear()
                     return
                 try:
-                    await self._service.send(session.id, text, proceed)
+                    await self._send_one(session, text, proceed)
                 except Aborted:
                     if not session.stopping:
-                        self._abandoned += len(box)
+                        self._abandon(len(box))
                     box.clear()
                     return
                 except Asleep:
@@ -1020,7 +1043,7 @@ class RemoteRunner:
             await self._service.wake(session, text, proceed=proceed)
         except Aborted:
             if not session.stopping:
-                self._abandoned += 1 + len(session.queued)
+                self._abandon(1 + len(session.queued))
             session.queued.clear()
             return
         except Elsewhere:
