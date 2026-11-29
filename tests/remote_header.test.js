@@ -37,7 +37,15 @@ for (const state of [
   'expired',
   'expiring',
 ]) {
-  const vm = viewModel(base({ state, reason: state === 'off' ? null : 'Some reason.' }), 0);
+  const vm = viewModel(
+    base({
+      state,
+      armed_at: null,
+      channels: [{ name: 'teams', enabled: true, armed: false }],
+      reason: state === 'off' ? null : 'Some reason.',
+    }),
+    0,
+  );
   assert.strictEqual(vm.key, 'off', state);
   assert.strictEqual(vm.eye, 'off');
   assert.strictEqual(vm.dot, '');
