@@ -30,7 +30,7 @@ def answer(w, text, offset=1.0):
     w.host.last[PEER_PTY] = text
 
 
-async def picked(w, text="@gator@MergeBrain"):
+async def picked(w, text="@gator/MergeBrain"):
     await baselined(w)
     await w.say(text)
     return w
@@ -42,14 +42,14 @@ async def picked(w, text="@gator@MergeBrain"):
 async def test_summon_with_nobody_else_running_says_so(tmp_path):
     w = PeerWorld(tmp_path)
     await baselined(w)
-    await w.say("@gator@summon")
+    await w.say("@gator/summon")
     assert w.channel.posted == [commands.summon_empty()]
-    assert "Send @gator@hi for commands." in last(w)
+    assert "Send @gator/hi for commands." in last(w)
 
 
 async def test_summon_numbers_gator_first_and_ends_with_how_to_reply(pw):
     await baselined(pw)
-    await pw.say("@gator@summon")
+    await pw.say("@gator/summon")
     text = last(pw)
     assert "1. Gator · live\n2. MergeBrain · live\n3. Design Head · asleep" in text
     assert text.endswith("Reply with a number, or a name without spaces.")
@@ -59,10 +59,10 @@ async def test_summon_numbers_gator_first_and_ends_with_how_to_reply(pw):
 async def test_summon_shows_five_and_points_to_summonall_for_the_rest(tmp_path):
     w = PeerWorld(tmp_path, *[entry(f"Agent{i:02}", session_id=f"id{i:02}0000-x") for i in range(8)])
     await baselined(w)
-    await w.say("@gator@summon")
+    await w.say("@gator/summon")
     text = last(w)
     assert text.count("\n") and "6. Agent04 · live" in text and "Agent05" not in text
-    assert "+ 3 more. @gator@summonall to see them." in text
+    assert "+ 3 more. @gator/summonall to see them." in text
 
 
 async def test_summonall_groups_live_and_asleep_with_one_run_of_numbers(tmp_path):
@@ -73,7 +73,7 @@ async def test_summonall_groups_live_and_asleep_with_one_run_of_numbers(tmp_path
         entry("Gamma", session_id="cccc0000-3"),
     )
     await baselined(w)
-    await w.say("@gator@summonall")
+    await w.say("@gator/summonall")
     text = last(w)
     assert "Live:\n1. Gator · live\n2. Alpha · live\n3. Gamma · live\nAsleep:\n4. Beta · asleep" in text
 
@@ -81,7 +81,7 @@ async def test_summonall_groups_live_and_asleep_with_one_run_of_numbers(tmp_path
 async def test_summonall_stops_at_twenty_and_counts_the_older(tmp_path):
     w = PeerWorld(tmp_path, *[entry(f"Agent{i:02}", session_id=f"id{i:02}0000-x") for i in range(25)])
     await baselined(w)
-    await w.say("@gator@summonall")
+    await w.say("@gator/summonall")
     text = last(w)
     assert "21. Agent19" in text and "Agent20" not in text
     assert "+ 5 older. Type a name to reach them." in text
@@ -115,10 +115,10 @@ def test_a_remote_started_agent_is_known_by_its_remote_name_and_shows_its_prompt
 
 async def test_a_number_picks_a_live_agent_and_plain_text_goes_to_it(pw):
     await baselined(pw)
-    await pw.say("@gator@summon")
+    await pw.say("@gator/summon")
     await pw.say("2")
     assert last(pw) == commands.summon_now_talking("MergeBrain")
-    assert pw.channel.posted[-1].endswith("@gator@summon to switch.")
+    assert pw.channel.posted[-1].endswith("@gator/summon to switch.")
     await pw.say("please rebase")
     assert pw.gateway.sent == [("MergeBrain", "please rebase", "Teams chat")]
     assert pw.host.n == 0
@@ -126,14 +126,14 @@ async def test_a_number_picks_a_live_agent_and_plain_text_goes_to_it(pw):
 
 async def test_a_name_picks_without_a_list_being_asked_for_first(pw):
     await baselined(pw)
-    await pw.say("@gator@summon")
+    await pw.say("@gator/summon")
     await pw.say("mergebrain")
     assert last(pw) == commands.summon_now_talking("MergeBrain")
 
 
 async def test_picking_an_asleep_agent_says_it_is_asleep_then_that_you_are_talking_to_it(pw):
     await baselined(pw)
-    await pw.say("@gator@summon")
+    await pw.say("@gator/summon")
     await pw.say("3")
     assert pw.channel.posted[-2:] == [commands.summon_asleep("Design Head"), commands.summon_now_talking("Design Head")]
     assert "Design Head is asleep. Your next message will wake it." in pw.channel.posted[-2]
@@ -142,9 +142,9 @@ async def test_picking_an_asleep_agent_says_it_is_asleep_then_that_you_are_talki
 
 async def test_picking_one_goes_back_to_gator(pw):
     await baselined(pw)
-    await pw.say("@gator@summon")
+    await pw.say("@gator/summon")
     await pw.say("2")
-    await pw.say("@gator@summon")
+    await pw.say("@gator/summon")
     await pw.say("1")
     assert last(pw) == commands.summon_back()
     assert "Back with Gator." in last(pw)
@@ -154,7 +154,7 @@ async def test_picking_one_goes_back_to_gator(pw):
 
 async def test_a_word_that_matches_nobody_is_told_so_and_the_list_still_picks(pw):
     await baselined(pw)
-    await pw.say("@gator@summon")
+    await pw.say("@gator/summon")
     await pw.say("nobody")
     assert last(pw) == commands.summon_no_match("nobody")
     assert "No agent matches 'nobody'. Reply with a number from the list." in last(pw)
@@ -167,7 +167,7 @@ async def test_a_word_that_matches_nobody_is_told_so_and_the_list_still_picks(pw
 async def test_two_agents_with_one_name_ask_for_a_number_and_the_number_picks(tmp_path):
     w = PeerWorld(tmp_path, entry("Memory", session_id="aaaaaaaa-1"), entry("Memory", session_id="bbbbbbbb-2"))
     await baselined(w)
-    await w.say("@gator@summon")
+    await w.say("@gator/summon")
     await w.say("memory")
     assert "Two agents are called that. Reply with 2 or 3." in last(w)
     assert last(w).count("Memory · live") == 2
@@ -177,7 +177,7 @@ async def test_two_agents_with_one_name_ask_for_a_number_and_the_number_picks(tm
 
 async def test_a_number_means_nothing_once_the_list_is_two_minutes_old(pw):
     await baselined(pw)
-    await pw.say("@gator@summon")
+    await pw.say("@gator/summon")
     pw.clock.now += 2 * MINUTE + 1
     await pw.say("2")
     assert pw.gateway.sent == []
@@ -187,7 +187,7 @@ async def test_a_number_means_nothing_once_the_list_is_two_minutes_old(pw):
 
 async def test_a_number_still_picks_just_inside_the_two_minutes(pw):
     await baselined(pw)
-    await pw.say("@gator@summon")
+    await pw.say("@gator/summon")
     pw.clock.now += 2 * MINUTE - 1
     await pw.say("2")
     assert pw.runner._target.name == "MergeBrain"
@@ -195,7 +195,7 @@ async def test_a_number_still_picks_just_inside_the_two_minutes(pw):
 
 async def test_a_longer_message_closes_the_list(pw):
     await baselined(pw)
-    await pw.say("@gator@summon")
+    await pw.say("@gator/summon")
     await pw.say("2 and then some")
     await pw.say("2")
     assert pw.runner._target is None
@@ -211,26 +211,26 @@ async def test_at_name_picks_that_agent(pw):
 
 
 async def test_at_name_with_text_picks_and_sends_it(pw):
-    await picked(pw, "@gator@MergeBrain please rebase")
+    await picked(pw, "@gator/MergeBrain please rebase")
     assert pw.gateway.sent == [("MergeBrain", "please rebase", "Teams chat")]
     assert pw.runner._target.name == "MergeBrain"
 
 
 async def test_at_name_is_an_exact_name_and_not_a_prefix(pw):
-    await picked(pw, "@gator@Merge")
+    await picked(pw, "@gator/Merge")
     assert last(pw) == commands.summon_no_match("Merge", listed=False)
     assert pw.runner._target is None
 
 
 async def test_at_name_with_spaces_removed_reaches_a_name_of_several_words(pw):
-    await picked(pw, "@gator@DesignHead")
+    await picked(pw, "@gator/DesignHead")
     assert pw.runner._target.name == "Design Head"
 
 
 async def test_two_agents_called_the_same_get_a_numbered_question(tmp_path):
     w = PeerWorld(tmp_path, entry("Memory", session_id="aaaaaaaa-1"), entry("Memory", session_id="bbbbbbbb-2"))
     await baselined(w)
-    await w.say("@gator@Memory hello there")
+    await w.say("@gator/Memory hello there")
     assert "Two agents are called that. Reply with 2 or 3." in last(w)
     assert w.gateway.sent == []
     await w.say("2")
@@ -240,23 +240,23 @@ async def test_two_agents_called_the_same_get_a_numbered_question(tmp_path):
 async def test_a_command_word_is_never_an_agent_name(tmp_path):
     w = PeerWorld(tmp_path, entry("list", session_id="cafe0000-1"))
     await baselined(w)
-    await w.say("@gator@list")
+    await w.say("@gator/list")
     assert "No remote sessions are running." in last(w)
     assert w.runner._target is None
 
 
 async def test_at_gator_goes_back_and_with_text_sends_it_to_gator(pw):
     await picked(pw)
-    await pw.say("@gator@gator")
+    await pw.say("@gator/gator")
     assert last(pw) == commands.summon_back()
     assert pw.runner._target is None
-    await pw.say("@gator@MergeBrain")
-    await pw.say("@gator@gator run the tests")
+    await pw.say("@gator/MergeBrain")
+    await pw.say("@gator/gator run the tests")
     assert pw.runner._target is None and pw.host.n == 1 and pw.gateway.sent == []
 
 
 async def test_at_a_word_nobody_has_does_not_reach_any_agent(pw):
-    await picked(pw, "@gator@compact")
+    await picked(pw, "@gator/compact")
     assert "No agent matches 'compact'." in last(pw)
     assert pw.gateway.sent == [] and pw.host.n == 0 and pw.host.delivered == []
 
@@ -266,7 +266,7 @@ async def test_at_a_word_nobody_has_does_not_reach_any_agent(pw):
 
 async def test_commands_still_go_to_gator_while_an_agent_is_picked(pw):
     await picked(pw)
-    await pw.say("@gator@list")
+    await pw.say("@gator/list")
     assert "Other agents in this project:" in last(pw)
     assert pw.runner._target.name == "MergeBrain"
     await pw.say("anything")
@@ -275,16 +275,16 @@ async def test_commands_still_go_to_gator_while_an_agent_is_picked(pw):
 
 async def test_a_new_summon_replaces_the_target(pw):
     await picked(pw)
-    await pw.say("@gator@DesignHead")
+    await pw.say("@gator/DesignHead")
     assert pw.runner._target.name == "Design Head"
 
 
 async def test_a_quote_reply_to_an_agent_goes_to_that_agent_even_when_another_is_picked(pw):
-    await picked(pw, "@gator@MergeBrain hi")
+    await picked(pw, "@gator/MergeBrain hi")
     answer(pw, "Rebased onto main.")
     await pw.runner.tick()
     reply_id = str(9000 + len(pw.channel.posted) - 1)
-    await pw.say("@gator@DesignHead")
+    await pw.say("@gator/DesignHead")
     pw.seq += 1
     await pw.feed(InboundMessage(id=str(pw.seq), text="and then?", created_at=pw.clock.now, reply_to=reply_id))
     assert pw.gateway.sent[-1][:2] == ("MergeBrain", "and then?")
@@ -292,7 +292,7 @@ async def test_a_quote_reply_to_an_agent_goes_to_that_agent_even_when_another_is
 
 
 async def test_the_reply_keeps_the_agent_prefix(pw):
-    await picked(pw, "@gator@MergeBrain hi")
+    await picked(pw, "@gator/MergeBrain hi")
     answer(pw, "Rebased onto main.")
     await pw.runner.tick()
     assert last(pw).startswith(f"[{commands.CROC} MergeBrain · Budget] Rebased onto main.")
@@ -300,12 +300,12 @@ async def test_the_reply_keeps_the_agent_prefix(pw):
 
 
 async def test_the_first_reply_after_ten_quiet_minutes_adds_a_reminder(pw):
-    await picked(pw, "@gator@MergeBrain hi")
+    await picked(pw, "@gator/MergeBrain hi")
     pw.clock.now += 11 * MINUTE
-    await pw.say("@gator@list")
+    await pw.say("@gator/list")
     answer(pw, "Rebased onto main.")
     await pw.runner.tick()
-    assert last(pw).endswith("Still with MergeBrain. @gator@summon to switch.")
+    assert last(pw).endswith("Still with MergeBrain. @gator/summon to switch.")
     pw.clock.now += MINUTE
     pw.host.states[PEER_PTY] = {"state": "idle", "at": pw.clock.now + 1}
     await pw.say("again")
@@ -319,14 +319,14 @@ async def test_the_first_reply_after_ten_quiet_minutes_adds_a_reminder(pw):
 
 async def test_bye_lets_the_agent_go(pw):
     await picked(pw)
-    await pw.say("@gator@bye")
+    await pw.say("@gator/bye")
     assert pw.runner._target is None
     assert last(pw) == commands.chat_closed_bye(back=True)
 
 
 async def test_stopall_lets_the_agent_go(pw):
     await picked(pw)
-    await pw.say("@gator@stopall")
+    await pw.say("@gator/stopall")
     assert pw.runner._target is None
     assert commands.back_with_gator() in last(pw)
 
@@ -420,19 +420,19 @@ def test_every_path_that_drops_text_for_the_picked_agent_says_it_was_not_sent():
 async def test_every_command_word_is_handled_and_never_becomes_text_for_an_agent(tmp_path, word):
     w = PeerWorld(tmp_path, entry("MergeBrain"))
     await baselined(w)
-    await w.say(f"@gator@{word}")
-    assert w.channel.posted, f"@gator@{word} said nothing"
+    await w.say(f"@gator/{word}")
+    assert w.channel.posted, f"@gator/{word} said nothing"
     assert w.host.delivered == [] and w.host.n == 0 and w.gateway.sent == []
 
 
 def test_the_word_after_the_tag_is_a_command_only_if_the_table_has_it():
     for spec in commands.SPECS:
-        assert commands.parse(f"@gator@{spec.word}").kind != "shortcut" or spec.word == "say"
+        assert commands.parse(f"@gator/{spec.word}").kind != "shortcut" or spec.word == "say"
     assert {"summon", "summonall"} <= set(commands.COMMAND_WORDS)
 
 
 def test_hi_says_open_this_chat_only_while_it_is_closed():
-    assert "`@gator@hi` to open this chat, then skip @gator." in commands.help_text(chat_open=False).replace("\n• ", "\n")
+    assert "`@gator/hi` to open this chat, then skip @gator." in commands.help_text(chat_open=False).replace("\n• ", "\n")
     open_text = commands.help_text(chat_open=True)
     assert "open this chat" not in open_text and "keep this chat open" in open_text
 
@@ -440,7 +440,7 @@ def test_hi_says_open_this_chat_only_while_it_is_closed():
 def test_a_word_after_cancel_or_send_anyway_is_text_unless_it_follows_the_second_at():
     assert commands.parse("@gator cancel dinner") == commands.Command("send", text="cancel dinner")
     assert commands.parse("@gator send-anyway now") == commands.Command("send", text="send-anyway now")
-    assert commands.parse("@gator@cancel dinner") == commands.Command("cancel", name="dinner")
+    assert commands.parse("@gator/cancel dinner") == commands.Command("cancel", name="dinner")
     assert commands.parse("@gator cancel") == commands.Command("cancel")
 
 
@@ -465,7 +465,7 @@ async def test_session_names_count_up_per_project_and_skip_names_in_use():
 
 async def test_a_name_that_matches_nobody_leaves_the_window_closed(pw):
     await baselined(pw)
-    await pw.say("@gator@typo")
+    await pw.say("@gator/typo")
     assert "No agent matches 'typo'." in last(pw)
     assert not pw.runner._window.is_open()
     await pw.say("a note to myself")
@@ -475,33 +475,33 @@ async def test_a_name_that_matches_nobody_leaves_the_window_closed(pw):
 async def test_summon_with_nobody_running_leaves_the_window_closed(tmp_path):
     w = PeerWorld(tmp_path)
     await baselined(w)
-    await w.say("@gator@summon")
+    await w.say("@gator/summon")
     assert not w.runner._window.is_open()
-    await w.say("@gator@summonall")
+    await w.say("@gator/summonall")
     assert last(w) == commands.summon_empty()
     assert not w.runner._window.is_open()
 
 
 async def test_a_successful_summon_and_pick_open_the_window(pw):
     await baselined(pw)
-    await pw.say("@gator@summon")
+    await pw.say("@gator/summon")
     assert pw.runner._window.is_open()
     pw.runner._window.close()
-    await pw.say("@gator@MergeBrain")
+    await pw.say("@gator/MergeBrain")
     assert pw.runner._window.is_open()
 
 
 async def test_a_duplicate_question_opens_the_window_so_the_number_can_answer(tmp_path):
     w = PeerWorld(tmp_path, entry("Memory", session_id="aaaaaaaa-1"), entry("Memory", session_id="bbbbbbbb-2"))
     await baselined(w)
-    await w.say("@gator@Memory")
+    await w.say("@gator/Memory")
     assert w.runner._window.is_open()
 
 
 async def test_a_failed_shortcut_does_not_close_a_window_that_is_already_open(pw):
     await baselined(pw)
-    await pw.say("@gator@hi")
-    await pw.say("@gator@typo")
+    await pw.say("@gator/hi")
+    await pw.say("@gator/typo")
     assert pw.runner._window.is_open()
 
 
@@ -512,7 +512,7 @@ async def test_a_quote_reply_to_an_agents_message_after_a_restart_still_goes_to_
     from remote.runner import RemoteRunner
     from remote.state import State
 
-    await picked(pw, "@gator@MergeBrain hi")
+    await picked(pw, "@gator/MergeBrain hi")
     answer(pw, "Rebased onto main.")
     await pw.runner.tick()
     reply_id = str(9000 + len(pw.channel.posted) - 1)
@@ -540,7 +540,7 @@ async def test_a_quote_reply_to_an_agents_message_after_a_restart_still_goes_to_
 async def test_picking_gator_from_a_duplicate_menu_says_the_held_text_was_not_sent(tmp_path):
     w = PeerWorld(tmp_path, entry("Memory", session_id="aaaaaaaa-1"), entry("Memory", session_id="bbbbbbbb-2"))
     await baselined(w)
-    await w.say("@gator@Memory hello there")
+    await w.say("@gator/Memory hello there")
     await w.say("1")
     assert last(w) == commands.summon_back_unsent()
     assert w.gateway.sent == [] and w.host.n == 0 and w.runner._target is None
@@ -548,11 +548,11 @@ async def test_picking_gator_from_a_duplicate_menu_says_the_held_text_was_not_se
 
 async def test_a_tagged_message_cancels_a_pending_pick(pw):
     await baselined(pw)
-    await pw.say("@gator@summon")
-    await pw.say("@gator@list")
+    await pw.say("@gator/summon")
+    await pw.say("@gator/list")
     await pw.say("2")
     assert pw.runner._target is None
-    await pw.say("@gator@summon")
+    await pw.say("@gator/summon")
     pw.channel.posted.clear()
     await pw.say("@gator thanks")
     assert pw.runner._menu is None
@@ -567,7 +567,7 @@ async def test_at_a_remote_session_name_reaches_that_session_and_does_not_say_no
     await baselined(pw)
     session = await pw.service.start(BUDGET, "first")
     pw.channel.posted.clear()
-    await pw.say(f"@gator@{session.short} run the tests")
+    await pw.say(f"@gator/{session.short} run the tests")
     assert not any("No agent matches" in m for m in pw.channel.posted)
     assert pw.runner._target is None
     assert pw.gateway.sent == []
@@ -576,7 +576,7 @@ async def test_at_a_remote_session_name_reaches_that_session_and_does_not_say_no
 async def test_a_reserved_word_is_never_matched_to_an_agent(tmp_path):
     w = PeerWorld(tmp_path, entry("all", session_id="cafe0000-1"))
     await baselined(w)
-    await w.say("@gator@all")
+    await w.say("@gator/all")
     assert "No agent matches 'all'." in last(w)
     assert w.runner._target is None
 
@@ -591,7 +591,7 @@ async def test_a_woken_own_lane_is_not_listed_again_under_its_old_terminal(tmp_p
     session = await w.service.start(BUDGET, "get me caught up")
     session.vendor_session_id = "cafe0000-1"
     assert session.pty_id != old["pty_id"]
-    await w.say("@gator@summon")
+    await w.say("@gator/summon")
     assert "MergeBrain" in last(w)
     assert "get me caught up" not in last(w) and "asleep" not in last(w)
 
@@ -601,7 +601,7 @@ async def test_an_own_lane_with_no_terminal_id_does_not_hide_anyone(tmp_path):
     await baselined(w)
     session = await w.service.start(BUDGET, "x")
     session.pty_id = ""
-    await w.say("@gator@summon")
+    await w.say("@gator/summon")
     assert "2. MergeBrain · live" in last(w)
 
 
@@ -610,10 +610,10 @@ async def test_an_own_lane_with_no_terminal_id_does_not_hide_anyone(tmp_path):
 
 def test_the_reply_hint_is_the_name_without_spaces_never_the_label():
     [part] = commands.peer_result("Design Head", "Budget", "Which one?\n1. a\n2. b", True)
-    assert "`@gator@DesignHead a`" in part
+    assert "`@gator/DesignHead a`" in part
     assert "@gator Design Head" not in part
     [part] = commands.peer_result("Design Head", "Budget", "Which one?\n1. a\n2. b", True, "DesignHead")
-    assert "`@gator@DesignHead a`" in part
+    assert "`@gator/DesignHead a`" in part
 
 
 # ---------------------------------------------------------------- command-word names, bad saved state
@@ -626,8 +626,8 @@ def test_a_name_that_is_a_command_word_gets_the_quote_reply_hint_not_a_ref(pw):
         assert pw.runner._peer_ref(SimpleNamespace(name=name)) == ""
     assert pw.runner._peer_ref(SimpleNamespace(name="Design Head")) == "DesignHead"
     [part] = commands.peer_result("stop", "Budget", "Which one?\n1. a\n2. b", True, "")
-    assert "@gator@stop" not in part
-    assert "`@gator@" not in part
+    assert "@gator/stop" not in part
+    assert "`@gator/" not in part
 
 
 def test_a_name_that_is_one_of_this_chats_session_names_gets_no_ref(pw, monkeypatch):

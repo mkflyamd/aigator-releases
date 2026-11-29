@@ -136,7 +136,7 @@ async def test_a_screen_without_the_other_row_refuses_typed_words_and_keeps_the_
     assert w.host.typed == []
     assert w.service.list()[0].waiting
     last = w.channel.posted[-1]
-    assert "Not sent: that question's screen has no row to type your own words into. Pick 1 or 2, or `@gator@esc`" in last
+    assert "Not sent: that question's screen has no row to type your own words into. Pick 1 or 2, or `@gator/esc`" in last
     assert "Or type your own answer." not in last
 
 
@@ -180,7 +180,7 @@ async def test_a_draft_cannot_be_answered_from_chat(w):
     await show(w, "pty-1", {"tool_name": "mcp__outlook__send_email", "tool_input": {"to": "a@example.com"}})
     assert w.channel.posted[-1] == (
         "[\U0001F40A Claude · remote-1 · Budget] Needs you: a draft to review.\n\n"
-        "Next:\n• Open AI Gator to review it and send.\n• `@gator@esc` to cancel it. The session keeps running."
+        "Next:\n• Open AI Gator to review it and send.\n• `@gator/esc` to cancel it. The session keeps running."
     )
     await say(w, "allow")
     assert w.host.typed == []
@@ -271,7 +271,7 @@ async def test_list_names_who_is_waiting_and_offers_the_answer_for_it(w):
     await two_sessions(w)
     await show(w, "pty-1", BASH_PERMISSION)
     w.clock.now += 3 * MINUTE
-    await say(w, "@gator@list")
+    await say(w, "@gator/list")
     out = w.channel.posted[-1]
     assert out.startswith("[\U0001F40A Gator] 2 sessions running:\nNeeds you:\n1. remote-1 · Budget · waiting ")
     assert "Working:\n2. remote-2 · Other" in out
@@ -309,7 +309,7 @@ async def test_the_quiet_close_fires_once_nobody_is_waiting(w):
 
 async def test_help_while_the_chat_is_open_does_not_reprint_the_greeting(w):
     await opened(w)
-    await say(w, "@gator@help")
+    await say(w, "@gator/help")
     out = w.channel.posted[-1]
     assert out.startswith("[\U0001F40A Gator] Here is what you can type.\n\nNext:\n")
     assert "Gator on watch" not in out and out.count(commands.CROC) == 1
@@ -455,7 +455,7 @@ async def test_status_shows_the_prompt_the_session_is_asking(w):
     await opened(w)
     await say(w, "run the tests")
     await show(w, "pty-1", BASH_PERMISSION)
-    await say(w, "@gator@status")
+    await say(w, "@gator/status")
     assert w.channel.posted[-1] == prompts.waiting_message("remote-1", "Budget", w.service.list()[0].prompt)
 
 

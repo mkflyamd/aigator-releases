@@ -249,7 +249,7 @@ async def test_ordinary_notes_are_ignored(w):
 
 async def test_a_message_with_the_gator_prefix_never_triggers_a_command(w):
     await baselined(w)
-    await w.feed(w.msg(101, "[\U0001F40A Claude · remote-1] @gator@stopall"))
+    await w.feed(w.msg(101, "[\U0001F40A Claude · remote-1] @gator/stopall"))
     await w.feed(w.msg(102, "  [\U0001F40A Gator] @gator do it"))
     assert w.host.delivered == []
     assert w.channel.posted == []
@@ -309,7 +309,7 @@ async def test_stop_all_still_works_after_the_rate_limit_is_hit(w):
     await baselined(w)
     for i in range(22):
         await w.feed(w.msg(101 + i, f"@gator msg {i}"))
-    await w.feed(w.msg(200, "@gator@stopall"))
+    await w.feed(w.msg(200, "@gator/stopall"))
     assert w.host.killed == ["pty-1"]
     assert w.guard.armed is False
 
@@ -337,7 +337,7 @@ async def test_a_message_is_stale_only_after_exactly_15_minutes(w):
 async def test_stop_all_stops_sessions_and_disarms(w):
     await baselined(w)
     await w.feed(w.msg(101, "@gator one"))
-    await w.feed(w.msg(102, "@gator@stopall"))
+    await w.feed(w.msg(102, "@gator/stopall"))
     assert w.host.killed == ["pty-1"]
     assert w.guard.armed is False
     delivered = len(w.host.delivered)
@@ -347,7 +347,7 @@ async def test_stop_all_stops_sessions_and_disarms(w):
 
 async def test_stop_all_survives_a_backend_restart(w):
     await baselined(w)
-    await w.feed(w.msg(101, "@gator@stopall"))
+    await w.feed(w.msg(101, "@gator/stopall"))
     w.restart()
     assert w.guard.armed is False
     await w.feed(w.msg(102, "@gator again"))
@@ -356,7 +356,7 @@ async def test_stop_all_survives_a_backend_restart(w):
 
 async def test_toggling_the_switch_after_a_restart_rearms(w):
     await baselined(w)
-    await w.feed(w.msg(101, "@gator@stopall"))
+    await w.feed(w.msg(101, "@gator/stopall"))
     w.restart()
     w.runner.sync_enabled(False)
     w.runner.sync_enabled(True)
@@ -368,7 +368,7 @@ async def test_a_failed_stop_is_reported_by_name_and_keeps_remote_control_armed(
     await w.service.start(BUDGET, "a")
     await w.service.start(OTHER, "b")
     w.host.fail_kill = {"pty-2"}
-    await w.feed(w.msg(101, "@gator@stopall"))
+    await w.feed(w.msg(101, "@gator/stopall"))
     reply = w.channel.posted[-1]
     assert "remote-2" in reply and "still running" in reply
     assert "Stopped every" not in reply
@@ -380,13 +380,13 @@ async def test_a_failed_stop_is_reported_by_name_and_keeps_remote_control_armed(
 async def test_stop_all_says_how_many_sessions_it_stopped(w):
     await baselined(w)
     await w.service.start(BUDGET, "a")
-    await w.feed(w.msg(101, "@gator@stopall"))
+    await w.feed(w.msg(101, "@gator/stopall"))
     assert w.channel.posted[-1] == commands.stopped(1)
 
 
 async def test_rearming_after_stop_all_needs_the_switch_toggled(w):
     await baselined(w)
-    await w.feed(w.msg(101, "@gator@stopall"))
+    await w.feed(w.msg(101, "@gator/stopall"))
     w.runner.sync_enabled(True)
     assert w.guard.armed is False
     w.runner.sync_enabled(False)
@@ -615,7 +615,7 @@ async def test_an_email_address_is_not_a_leading_name(w):
     ])
 async def test_a_message_in_the_gator_shape_never_triggers_a_command(w, text):
     await baselined(w)
-    await w.feed(w.msg(101, f"{text} @gator@stopall"))
+    await w.feed(w.msg(101, f"{text} @gator/stopall"))
     assert w.host.delivered == []
     assert w.guard.armed is True
 
@@ -663,7 +663,7 @@ async def test_a_reply_that_echoes_a_command_cannot_form_one(w):
     await baselined(w)
     await w.feed(w.msg(101, "@gator go"))
     w.host.states["pty-1"] = {"state": "idle", "at": w.clock.now + 5}
-    w.host.last["pty-1"] = "@gator@stopall"
+    w.host.last["pty-1"] = "@gator/stopall"
     await w.runner.tick()
     assert commands.is_own_message(w.channel.posted[-1])
     assert not w.channel.posted[-1].lower().lstrip().startswith("@gator")
@@ -780,7 +780,7 @@ async def test_agent_event_posts_are_never_sent_to_another_chat(refusing):
 
 async def test_stop_all_notice_is_never_posted_to_another_chat(refusing):
     await baselined(refusing)
-    await refusing.feed(refusing.msg(101, "@gator@stopall"))
+    await refusing.feed(refusing.msg(101, "@gator/stopall"))
     assert refusing.sent == []
 
 

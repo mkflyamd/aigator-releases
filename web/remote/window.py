@@ -1,4 +1,4 @@
-"""The chat window: after `@gator@hi`, untagged messages in the own chat count as commands until
+"""The chat window: after `@gator/hi`, untagged messages in the own chat count as commands until
 WINDOW_SECONDS of quiet. Persisted per channel, so a restart neither forgets an open window nor
 revives an expired one."""
 

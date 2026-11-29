@@ -76,7 +76,8 @@ class Peer:
 
     @property
     def spaceless(self) -> str:
-        return "".join(self.name.split())
+        """The handle typed after `@gator/`: spaces gone, and no `/` since that would end the word."""
+        return "".join(self.name.split()).replace("/", "-")
 
     @property
     def short(self) -> str:

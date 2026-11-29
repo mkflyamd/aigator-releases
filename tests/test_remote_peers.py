@@ -103,6 +103,13 @@ def test_a_name_is_one_line():
     assert Peer(entry("Merge\n  Brain")).name == "Merge Brain"
 
 
+def test_the_handle_typed_after_the_tag_has_no_spaces_and_no_slash():
+    peer = Peer(entry("fix/graph blocking"))
+    assert peer.spaceless == "fix-graphblocking"
+    assert peers_mod.spaceless_matches([peer], "Fix-GraphBlocking") == [peer]
+    assert commands.parse("@gator/" + peer.spaceless + " hi") == commands.Command("shortcut", name="fix-graphblocking", text="hi")
+
+
 # ---------------------------------------------------------------- the limit
 
 class Clock:
@@ -433,7 +440,7 @@ async def test_list_shows_the_other_agents_with_how_to_reach_them(pw):
     reply = pw.channel.posted[-1]
     assert "Other agents in this project:" in reply
     assert "- Design Head" in reply and "- MergeBrain" in reply
-    assert "`@gator@MergeBrain your message`" in reply
+    assert "`@gator/MergeBrain your message`" in reply
 
 
 async def test_list_caps_the_agents_and_counts_the_rest(tmp_path):
@@ -442,7 +449,7 @@ async def test_list_caps_the_agents_and_counts_the_rest(tmp_path):
     await w.say("@gator list")
     reply = w.channel.posted[-1]
     assert reply.count("\n- Agent") == commands.PEERS_SHOWN
-    assert "- 6 more. @gator@summonall to see them." in reply
+    assert "- 6 more. @gator/summonall to see them." in reply
 
 
 async def test_list_gives_the_id_for_a_name_that_cannot_be_typed(tmp_path):

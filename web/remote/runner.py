@@ -79,7 +79,7 @@ class _Turn:
 @dataclass
 class _Waiting:
     """A session whose queued messages wait for the user: they are typing there (queued) or left a half-written
-    draft (held). Only flags, never the draft's text. `forced` is how many held messages `@gator@send-anyway` released."""
+    draft (held). Only flags, never the draft's text. `forced` is how many held messages `@gator/send-anyway` released."""
 
     since: float
     held: bool = False
@@ -471,7 +471,7 @@ class RemoteRunner:
 
     def _reply_command(self, message: InboundMessage) -> commands.Command | None:
         """A quote-reply or thread reply to a prompt message this chat posted answers that prompt, with the
-        chat window closed and no `@gator`. An explicit command in it, such as `@gator@stop`, still runs."""
+        chat window closed and no `@gator`. An explicit command in it, such as `@gator/stop`, still runs."""
         if not message.reply_to:
             return None
         peer = self._peer_messages.get(message.reply_to)
@@ -641,6 +641,8 @@ class RemoteRunner:
             await self._send_anyway(self._pick_unsent(command.name, "send-anyway", held_only=True))
         elif kind == "unknown":
             await self._post(commands.not_a_command(self._ticks(), self._window.is_open()))
+        elif kind == "moved":
+            await self._post(commands.moved_command(self._ticks()))
         elif kind == "send":
             await self._send(command.text, command.tagged, command.sent_at)
         else:
@@ -791,7 +793,7 @@ class RemoteRunner:
             await self._post(commands.summon_list(rows, older))
 
     async def _shortcut(self, command: commands.Command) -> None:
-        """`@gator@name` or `@gator@name text`: the exact spaceless name picks the agent."""
+        """`@gator/name` or `@gator/name text`: the exact spaceless name picks the agent."""
         word, text = command.name or "", command.text
         if word.casefold() == commands.gator_name().casefold():
             self._drop_target()
@@ -1181,7 +1183,7 @@ class RemoteRunner:
             return len(self._outbox.get(session_id) or ()) - (1 if session_id in self._typing else 0)
 
     def _pick_unsent(self, name: str | None, word: str, *, held_only: bool) -> list[str]:
-        """The sessions `@gator@cancel` or `@gator@send-anyway` acts on. A name picks one; with none given, one session with
+        """The sessions `@gator/cancel` or `@gator/send-anyway` acts on. A name picks one; with none given, one session with
         messages waiting is it, and several are asked about, never all acted on."""
         pending = [
             sid
@@ -1203,7 +1205,7 @@ class RemoteRunner:
         raise Refusal(commands.which_waiting(word, names, digits=not self._prompt_showing()))
 
     async def _cancel_queued(self, session_ids: list[str]) -> None:
-        """`@gator@cancel` drops what is waiting to be typed in those sessions. A message already being typed is past
+        """`@gator/cancel` drops what is waiting to be typed in those sessions. A message already being typed is past
         dropping."""
         dropped, only_held = 0, True
         for session_id in session_ids:
@@ -1228,7 +1230,7 @@ class RemoteRunner:
         await self._post(commands.dropped(dropped, held=only_held) if dropped else commands.nothing_waiting())
 
     async def _send_anyway(self, session_ids: list[str]) -> None:
-        """`@gator@send-anyway`: the messages held for a draft in those sessions go in after it. Each is still checked
+        """`@gator/send-anyway`: the messages held for a draft in those sessions go in after it. Each is still checked
         for a keystroke at the moment it is pasted."""
         released = 0
         for session_id in session_ids:
@@ -1276,7 +1278,7 @@ class RemoteRunner:
         return {"needs_you": needs, "failed": failed, "held": held, "activity": activity}
 
     async def resolve_held(self, action: str, session_id: str) -> bool:
-        """The window's Send anyway and Drop: the same code as `@gator@send-anyway` and `@gator@cancel`. False when
+        """The window's Send anyway and Drop: the same code as `@gator/send-anyway` and `@gator/cancel`. False when
         nothing is held for that session."""
         waiting = self._waiting.get(session_id)
         if waiting is None or not waiting.held or self._unsent_count(session_id) <= 0:
@@ -1328,7 +1330,7 @@ class RemoteRunner:
         self, session: Session, text: str, proceed: Callable[[], bool], box: list[str], force: bool = False
     ) -> None:
         """Marks the session while its message is being typed: once typing has begun it finishes even if the
-        task is cancelled, so that message is not one of the unsent. A message that `@gator@cancel` or a switch-off took
+        task is cancelled, so that message is not one of the unsent. A message that `@gator/cancel` or a switch-off took
         out of the queue is never started."""
 
         def typing_begins() -> bool:
@@ -1694,10 +1696,10 @@ class RemoteRunner:
         self._turns[session.id] = _Turn(started=now, last_note=now)
 
     def _peer_ref(self, session: Session) -> str:
-        """What to type after `@gator@` to reach a watched agent: its name with the spaces left out. A name that
+        """What to type after `@gator/` to reach a watched agent: its name with the spaces left out. A name that
         is a command word (or one of this chat's session names) would run that command, so it has none: the
         reply says to quote-reply instead."""
-        ref = "".join(session.name.split())
+        ref = "".join(session.name.split()).replace("/", "-")
         return "" if ref.casefold() in self._reserved() else ref
 
     async def _on_peer_event(self, event: Event) -> None:
