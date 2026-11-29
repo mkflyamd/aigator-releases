@@ -80,7 +80,7 @@ async def close_generic_agent_terminal(req: GenericAgentTerminalCloseRequest):
     pane mount.
 
     A terminal started by remote control is pinned and only detaches here: it
-    ends on `@gator stop`, process exit or the remote idle limit, never because
+    ends on `@gator@stop`, process exit or the remote idle limit, never because
     a Code tab was closed.
     """
     import pty_client

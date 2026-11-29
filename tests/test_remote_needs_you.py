@@ -206,7 +206,7 @@ async def test_a_quote_reply_with_an_explicit_slash_runs_the_command(w):
     await opened(w)
     await say(w, "run the tests")
     await show(w, "pty-1", BASH_PERMISSION)
-    await quote_reply(w, routed(w)[0]["message_id"], "@gator /list")
+    await quote_reply(w, routed(w)[0]["message_id"], "@gator@list")
     assert "Not sent: this session is waiting on a permission." not in w.channel.posted[-1]
     assert w.host.typed == []
 

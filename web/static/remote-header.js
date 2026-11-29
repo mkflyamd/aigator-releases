@@ -7,13 +7,13 @@
   const WINDOW_SECONDS = 12 * 3600;
   const HINT = [
     'In Teams or Slack, send ',
-    '@gator /list',
+    '@gator@list',
     ', ',
-    '/stop',
+    '@gator@stop',
     ', ',
-    '/hi',
+    '@gator@hi',
     ' or ',
-    '/bye',
+    '@gator@bye',
     '.',
   ];
   const OFF_COPY = 'Message Gator from Teams and Slack. It turns itself off after 12 hours.';
@@ -508,7 +508,7 @@
     };
   }
 
-  const api = { viewModel, create, minutesLeft, pruneDismissed };
+  const api = { viewModel, create, minutesLeft, pruneDismissed, HINT };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else {
     root.remoteHeader = api;

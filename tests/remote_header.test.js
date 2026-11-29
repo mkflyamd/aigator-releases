@@ -174,4 +174,11 @@ const lines = [1, 2, 3, 4].map((n) => ({ at: n, text: 'line ' + n }));
 assert.strictEqual(viewModel(base({ activity: lines }), 0).activity.length, 3);
 assert.strictEqual(viewModel(base({ state: 'off', activity: lines }), 0).activity.length, 0);
 
+// the popover teaches the @gator@word form, never the slash form
+const { HINT } = require('../web/static/remote-header.js');
+assert.strictEqual(
+  HINT.join(''),
+  'In Teams or Slack, send @gator@list, @gator@stop, @gator@hi or @gator@bye.',
+);
+
 console.log('remote_header ok');
