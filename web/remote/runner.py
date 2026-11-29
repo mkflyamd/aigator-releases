@@ -49,7 +49,7 @@ from teams_remote_control import _COMMAND_RE as LEGACY_CODE_RE
 _log = logging.getLogger(__name__)
 
 STALE_SECONDS = 15 * 60.0
-AGENT_LABEL = "Claude"
+AGENT_LABEL = commands.AGENT_LABEL
 WAITING_HEADLINE = commands.WAITING_HEADLINE
 PROMPT_ROUTE_SECONDS = 12 * 3600.0
 RETRY_POST_SECONDS = 60.0

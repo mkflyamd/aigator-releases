@@ -333,7 +333,7 @@ async def test_the_answer_comes_back_under_the_agents_name_and_project(pw):
     answer(pw, "idle", "Rebased onto main.")
     await pw.runner.tick()
     assert pw.channel.posted == [commands.peer_result("MergeBrain", "Budget", "Rebased onto main.")[0]]
-    assert pw.channel.posted[0].startswith(f"[{commands.CROC} MergeBrain - Budget] Rebased")
+    assert pw.channel.posted[0].startswith(f"[{commands.CROC} MergeBrain · Budget] Rebased")
     assert pw.service.watched(ADOPTED) == []
 
 
@@ -349,7 +349,7 @@ def test_a_hostile_agent_name_cannot_break_the_prefix(name):
 
 
 @pytest.mark.parametrize(
-    "name", ["Gator", "gator", "  GATOR ", "Gator - x", "Gator - x - Budget", "gator-x", "Gator: helper"]
+    "name", ["Gator", "gator", "  GATOR ", "Gator - x", "Gator - x - Budget", "gator-x", "Gator: helper", "Claude", "claude · x", "Claude: helper"]
 )
 def test_a_peer_called_gator_cannot_pass_for_the_agent_itself(name):
     peer = commands.peer_result(name, "Budget", "hello")[0]
@@ -360,12 +360,12 @@ def test_a_peer_called_gator_cannot_pass_for_the_agent_itself(name):
     ]
     head = peer.split("]")[0]
     assert all(head != o.split("]")[0] for o in own)
-    assert "(other agent)" in head
-    assert head.count(" - ") == 1
+    assert "(agent)" in head
+    assert head.count(" · ") == 1
 
 
 def test_a_peer_that_only_starts_like_the_agent_is_left_alone():
-    assert "(other agent)" not in commands.peer_result("Gatorade", "Budget", "hello")[0]
+    assert "(agent)" not in commands.peer_result("Gatorade", "Budget", "hello")[0]
 
 
 async def test_a_peer_reply_never_triggers_a_command(pw):
@@ -388,7 +388,7 @@ async def test_a_question_shows_the_agents_name_and_how_to_answer(pw):
     answer(pw, "idle", "Which branch?\n1. main\n2. dev")
     await pw.runner.tick()
     reply = pw.channel.posted[0]
-    assert reply.startswith(f"[{commands.CROC} MergeBrain - Budget]")
+    assert reply.startswith(f"[{commands.CROC} MergeBrain · Budget]")
     assert commands.WAITING_HEADLINE in reply
     assert "`@gator@MergeBrain main`" in reply
 

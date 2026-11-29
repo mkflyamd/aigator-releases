@@ -249,7 +249,7 @@ async def test_ordinary_notes_are_ignored(w):
 
 async def test_a_message_with_the_gator_prefix_never_triggers_a_command(w):
     await baselined(w)
-    await w.feed(w.msg(101, "[\U0001F40A Gator - remote-1] @gator@stopall"))
+    await w.feed(w.msg(101, "[\U0001F40A Claude · remote-1] @gator@stopall"))
     await w.feed(w.msg(102, "  [\U0001F40A Gator] @gator do it"))
     assert w.host.delivered == []
     assert w.channel.posted == []
@@ -469,7 +469,7 @@ async def test_completed_turn_posts_the_agent_reply(w):
     w.host.states["pty-1"] = {"state": "idle", "at": w.clock.now + 5}
     w.host.last["pty-1"] = "Two files are open."
     await w.runner.tick()
-    assert w.channel.posted == ["[\U0001F40A Gator - Budget] Two files are open."]
+    assert w.channel.posted == ["[\U0001F40A Claude · Budget] Two files are open."]
 
 
 async def _finish(w, text, state="idle"):
@@ -521,7 +521,7 @@ async def test_done_between_fifteen_seconds_and_a_minute_is_plain_done(w):
     w.clock.now += 30
     await w.runner.tick()
     await _finish(w, "All good.")
-    assert w.channel.posted[-1] == "[\U0001F40A Gator - Budget] Done.\nAll good."
+    assert w.channel.posted[-1] == "[\U0001F40A Claude · Budget] Done.\nAll good."
 
 
 async def test_done_past_a_minute_says_how_long_it_took(w):
@@ -531,7 +531,7 @@ async def test_done_past_a_minute_says_how_long_it_took(w):
     await w.runner.tick()
     w.clock.now += 5 * 60
     await _finish(w, "All good.")
-    assert w.channel.posted[-1].startswith("[\U0001F40A Gator - Budget] Done in 5 min.\nAll good.")
+    assert w.channel.posted[-1].startswith("[\U0001F40A Claude · Budget] Done in 5 min.\nAll good.")
 
 
 async def test_a_turn_that_finished_first_never_gets_a_late_working_message(w):
@@ -540,7 +540,7 @@ async def test_a_turn_that_finished_first_never_gets_a_late_working_message(w):
     await _finish(w, "Quick.")
     w.clock.now += 60
     await w.runner.tick()
-    assert w.channel.posted == ["[\U0001F40A Gator - Budget] Quick."]
+    assert w.channel.posted == ["[\U0001F40A Claude · Budget] Quick."]
 
 
 async def test_a_turn_that_finished_while_not_live_gets_no_still_working_later(w):
@@ -559,7 +559,7 @@ async def test_a_trailing_question_is_sent_as_waiting_with_the_answers_as_option
     await w.feed(w.msg(101, "@gator go"))
     await _finish(w, "Which one?\n1. Alpha\n2. Beta")
     assert w.channel.posted == [
-        "[\U0001F40A Gator - Budget] Waiting for your answer.\nWhich one?\n1. Alpha\n2. Beta\n\nNext:\n• `Alpha`\n• `Beta`"
+        "[\U0001F40A Claude · Budget] Waiting for your answer.\nWhich one?\n1. Alpha\n2. Beta\n\nNext:\n• `Alpha`\n• `Beta`"
     ]
     assert w.service.list()[0].waiting is True
 
@@ -606,11 +606,11 @@ async def test_an_email_address_is_not_a_leading_name(w):
 
 
 @pytest.mark.parametrize("text", [
-        "[\U0001F40A Gator - proj] x",
+        "[\U0001F40A Claude · proj] x",
         "[\U0001F40A Skipper - proj] x",
         "[:crocodile: Gator - proj] x",
         "[Claude - proj] \U0001F40A x",
-        "[\U0001F40A Gator - proj - sess] x",
+        "[\U0001F40A Claude · proj · sess] x",
         "[\U0001F40A Gator] x",
     ])
 async def test_a_message_in_the_gator_shape_never_triggers_a_command(w, text):

@@ -378,7 +378,7 @@ async def test_nothing_is_queued_for_a_message_that_is_not_the_users(w):
     desk.typing_until = w.clock.now + 3600
     w.state.record_post("teams", "900")
     await w.feed(w.msg(900, "@gator recorded as Gator's own"))
-    await w.feed(w.msg(901, "[\U0001F40A Gator - remote-1] @gator not a command"))
+    await w.feed(w.msg(901, "[\U0001F40A Claude · remote-1] @gator not a command"))
     await pump()
     assert w.runner._outbox == {}
     assert w.channel.posted == []
