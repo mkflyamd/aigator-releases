@@ -265,6 +265,13 @@ class PeerLimiter:
         return self._limit()
 
 
+def _newer(candidate: dict, seen: dict) -> bool:
+    """A session that slept more than once has several records, only the latest with a title: a live one wins,
+    else the most recently suspended."""
+    rank = lambda e: (e["state"] == "live", e.get("at") or 0.0)
+    return rank(candidate) > rank(seen)
+
+
 class PeerDirectory:
     def __init__(
         self,
@@ -288,7 +295,7 @@ class PeerDirectory:
             if e.get("project_id") != project_id or e["pty_id"] in exclude_pty:
                 continue
             seen = found.get(e["session_id"])
-            if seen is None or (seen.state != "live" and e["state"] == "live"):
+            if seen is None or _newer(e, seen.entry):
                 found[e["session_id"]] = Peer(e)
         return sorted(found.values(), key=lambda p: (p.state != "live", p.name.casefold(), p.session_id))
 

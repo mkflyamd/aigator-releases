@@ -176,6 +176,21 @@ async def test_live_peers_come_before_suspended_ones_each_by_name():
     assert [p.name for p in found] == ["Beta", "Zed", "Alpha"]
 
 
+async def test_a_session_that_slept_twice_is_listed_by_its_latest_record():
+    old = {**entry("", session_id="sid-1", state="suspended", pty="old"), "at": 100.0}
+    new = {**entry("Design Head", session_id="sid-1", state="suspended", pty="new"), "at": 200.0}
+    for order in ((old, new), (new, old)):
+        found = await PeerDirectory(FakeGateway(*order), lambda: 30, Clock()).peers("budget", set())
+        assert [(p.name, p.pty_id) for p in found] == [("Design Head", "new-sid-")]
+
+
+async def test_a_live_record_beats_a_newer_suspended_one_for_the_same_session():
+    live = entry("Opus", session_id="sid-2", state="live", pty="live")
+    asleep = {**entry("Opus", session_id="sid-2", state="suspended", pty="zzz"), "at": 999.0}
+    found = await PeerDirectory(FakeGateway(asleep, live), lambda: 30, Clock()).peers("budget", set())
+    assert [p.state for p in found] == ["live"]
+
+
 async def test_the_listing_is_reused_until_it_is_old_or_a_fresh_one_is_asked_for():
     clock, gateway = Clock(), FakeGateway(entry("Mine"))
     directory = PeerDirectory(gateway, lambda: 30, clock, cache_seconds=15)
