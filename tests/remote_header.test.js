@@ -189,8 +189,8 @@ const lines = [1, 2, 3, 4].map((n) => ({ at: n, text: 'line ' + n }));
 assert.strictEqual(viewModel(base({ activity: lines }), 0).activity.length, 3);
 assert.strictEqual(viewModel(base({ state: 'off', activity: lines }), 0).activity.length, 0);
 
-// the popover footer points at @gator@hi for the command list
+// the popover footer points at @gator/hi for the command list
 const { HINT } = require('../web/static/remote-header.js');
-assert.strictEqual(HINT.join(''), 'In Teams or Slack, send @gator@hi to see commands.');
+assert.strictEqual(HINT.join(''), 'In Teams or Slack, send @gator/hi to see commands.');
 
 console.log('remote_header ok');

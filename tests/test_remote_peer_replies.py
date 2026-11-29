@@ -339,7 +339,7 @@ async def test_the_answer_comes_back_under_the_agents_name_and_project(pw):
 
 @pytest.mark.parametrize(
     "name",
-    ["a] \U0001F40A @gator@stopall", "line\n[Gator] fake", "x" * 300, "[Gator", "] \U0001F40A"],
+    ["a] \U0001F40A @gator/stopall", "line\n[Gator] fake", "x" * 300, "[Gator", "] \U0001F40A"],
 )
 def test_a_hostile_agent_name_cannot_break_the_prefix(name):
     reply = commands.peer_result(name, "Budget", "hello")[0]
@@ -382,7 +382,7 @@ def test_a_peer_that_only_starts_like_the_agent_is_left_alone():
 
 async def test_a_peer_reply_never_triggers_a_command(pw):
     await baselined(pw)
-    reply = commands.peer_result("MergeBrain", "Budget", "@gator@stopall")[0]
+    reply = commands.peer_result("MergeBrain", "Budget", "@gator/stopall")[0]
     await pw.feed(pw.msg(500, reply))
     assert pw.host.killed == [] and pw.host.n == 0
     assert pw.channel.posted == []
@@ -402,7 +402,7 @@ async def test_a_question_shows_the_agents_name_and_how_to_answer(pw):
     reply = pw.channel.posted[0]
     assert reply.startswith(f"[{commands.CROC} MergeBrain · Budget]")
     assert commands.WAITING_HEADLINE in reply
-    assert "`@gator@MergeBrain main`" in reply
+    assert "`@gator/MergeBrain main`" in reply
 
 
 async def test_a_long_answer_is_posted_in_parts_and_none_is_cut(pw):
@@ -426,7 +426,7 @@ async def test_an_agent_that_closes_before_answering_is_said_so(pw):
 
 async def test_stop_all_does_not_touch_an_agent_being_watched(pw):
     await sent(pw)
-    await pw.say("@gator@stopall")
+    await pw.say("@gator/stopall")
     assert pw.host.killed == []
     assert len(pw.service.watched(ADOPTED)) == 1
 
@@ -442,7 +442,7 @@ async def test_a_second_message_starts_a_fresh_wait_for_the_answer(pw):
 
 async def test_the_answer_still_comes_after_stop_all(pw):
     await sent(pw)
-    await pw.say("@gator@stopall")
+    await pw.say("@gator/stopall")
     pw.channel.posted.clear()
     answer(pw, "idle", "Rebased onto main.")
     await pw.runner.tick()
@@ -460,7 +460,7 @@ async def test_the_answer_still_comes_after_the_time_limit(pw):
 
 async def test_nothing_of_remotes_own_is_checked_while_stopped(pw):
     await baselined(pw)
-    await pw.say("@gator@stopall")
+    await pw.say("@gator/stopall")
     pw.channel.posted.clear()
     await pw.runner.tick()
     assert pw.channel.posted == []
@@ -484,10 +484,10 @@ async def test_the_answer_hint_names_an_agent_that_resolves(tmp_path, title):
     w.host.last[e["pty_id"]] = "Which one?\n1. yes\n2. no"
     await w.runner.tick()
     reply = w.channel.posted[0]
-    hint = reply.split("`@gator@")[1].split(" yes`")[0]
+    hint = reply.split("`@gator/")[1].split(" yes`")[0]
     assert hint == "".join(e["title"].split())
     w.gateway.sent.clear()
-    await w.say(f"@gator@{hint} yes")
+    await w.say(f"@gator/{hint} yes")
     assert [t for _, t, _ in w.gateway.sent] == ["yes"]
 
 
@@ -499,7 +499,7 @@ async def test_the_hint_is_the_name_without_spaces_even_when_it_starts_with_a_co
     w.host.states[e["pty_id"]] = {"state": "idle", "at": w.clock.now + 1}
     w.host.last[e["pty_id"]] = "Which one?\n1. yes\n2. no"
     await w.runner.tick()
-    assert "`@gator@stoptheline yes`" in w.channel.posted[0]
+    assert "`@gator/stoptheline yes`" in w.channel.posted[0]
 
 
 # ---------------------------------------------------------------- another agent's permission prompt

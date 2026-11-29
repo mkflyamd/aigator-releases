@@ -100,7 +100,7 @@ async def test_stop_is_never_held_back_by_the_rate_limit(w):
     await say(w, "run the tests")
     for _ in range(25):
         w.guard.allow_command()
-    await say(w, "@gator@stop")
+    await say(w, "@gator/stop")
     assert w.host.killed == ["pty-1"]
 
 
