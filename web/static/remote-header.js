@@ -47,11 +47,13 @@
   // Replies can be blocked while a window is still running; the switch must still be able to turn it off.
   const REPLY_BLOCKS = {
     replies_off: {
+      headline: 'On, replies off',
       note: 'Replies in your own chat are off, so Gator cannot answer you.',
       tip: 'Replies are off.',
       link: 'Turn on in Settings > Remote',
     },
     replies_blocked_admin: {
+      headline: 'On, blocked by admin',
       note: 'Your admin has turned off replies from chat.',
       tip: 'Your admin has turned off replies from chat.',
       link: null,
@@ -151,7 +153,7 @@
             : TIPS[key]) +
         (replies ? (key === 'on' || key === 'low' ? '. ' : ' ') + replies.tip : ''),
       replies,
-      headline: HEADLINES[key],
+      headline: replies && key === 'on' ? ['wait', replies.headline] : HEADLINES[key],
       left: left + ' left',
       pct: Math.min(100, Math.max(0, Math.round((remaining / WINDOW_SECONDS) * 100))),
       reason: status.reason || null,
@@ -275,7 +277,7 @@
       render();
     }
 
-    async function act(method, url, body) {
+    async function act(method, url, body, lead) {
       if (busy) return false;
       busy = true;
       message = null;
@@ -283,10 +285,15 @@
         const { ok, data } = await call(method, url, body);
         if (ok) take(data);
         else
-          message =
-            data && typeof data.detail === 'string' ? data.detail : 'That did not work. Try again.';
+          message = {
+            lead,
+            text:
+              data && typeof data.detail === 'string'
+                ? data.detail
+                : 'That did not work. Try again.',
+          };
       } catch (_) {
-        message = 'That did not work. Try again.';
+        message = { lead, text: 'That did not work. Try again.' };
       }
       busy = false;
       if (!message) await refresh();
@@ -294,7 +301,10 @@
       return !message;
     }
 
-    const toggle = (vm) => act('POST', vm.live ? '/api/remote/disarm' : '/api/remote/arm');
+    const toggle = (vm) =>
+      vm.live
+        ? act('POST', '/api/remote/disarm')
+        : act('POST', '/api/remote/arm', undefined, 'Could not turn on');
     const restart = () => act('POST', '/api/remote/restart');
     const resolveHeld = (action, vm) =>
       act('POST', '/api/remote/held/' + action, { session_id: vm.held.session_id });
@@ -338,6 +348,7 @@
       pop.setAttribute('role', 'dialog');
       pop.setAttribute('aria-label', 'Remote control');
       if ((vm.key !== 'off' && vm.key !== 'on') || vm.replies) pop.dataset.t = 'warn';
+      if (vm.replies && vm.key === 'on') pop.dataset.bar = 'ok';
       if (firstRun && (vm.live || vm.setup.blocked)) firstRun = false;
       const head = el('div', 'rc-ph');
       const sw = el('button', 'rc-switch');
@@ -359,7 +370,10 @@
       });
       head.append(eyeIcon(vm.eye), el('b', '', 'Remote control'), sw);
       pop.append(head);
-      if (message) pop.append(el('p', 'rc-note w', message));
+      if (message) {
+        if (message.lead) pop.append(el('p', 'rc-note w', message.lead));
+        pop.append(messageText(message.text));
+      }
       if (!vm.live) {
         const setup = vm.setup;
         if (firstRun) {
@@ -467,6 +481,21 @@
       );
       pop.append(hint);
       return pop;
+    }
+
+    function messageText(text) {
+      const p = el('p', message.lead ? 'rc-note' : 'rc-note w');
+      const at = text.match(/Settings(?: > Remote)?/);
+      if (!at) {
+        p.append(text);
+        return p;
+      }
+      p.append(
+        text.slice(0, at.index),
+        button(at[0], 'rc-link', openSettings),
+        text.slice(at.index + at[0].length),
+      );
+      return p;
     }
 
     function firstRunSeen() {

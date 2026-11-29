@@ -422,9 +422,19 @@ const key = (doc, name) =>
   }
 
   // window running while replies are blocked: the eye shows on, and the switch still turns it off
-  for (const [state, text, link] of [
-    ['replies_off', 'Replies in your own chat are off, so Gator cannot answer you.', true],
-    ['replies_blocked_admin', 'Your admin has turned off replies from chat.', false],
+  for (const [state, text, link, headline] of [
+    [
+      'replies_off',
+      'Replies in your own chat are off, so Gator cannot answer you.',
+      true,
+      'On, replies off',
+    ],
+    [
+      'replies_blocked_admin',
+      'Your admin has turned off replies from chat.',
+      false,
+      'On, blocked by admin',
+    ],
   ]) {
     const running = status({
       state,
@@ -447,6 +457,11 @@ const key = (doc, name) =>
     assert.strictEqual(switchOf(pop).getAttribute('aria-checked'), 'true', state);
     assert.strictEqual(switchOf(pop).getAttribute('aria-disabled'), null, state);
     assert(pop.textContent.includes(text), state);
+    assert.deepStrictEqual(model.headline, ['wait', headline], state);
+    const line = find(pop, '.rc-pst');
+    assert.strictEqual(line.textContent, headline, state);
+    assert(find(line, '.rc-sdot').classList.contains('wait'), state);
+    assert.strictEqual(pop.dataset.bar, 'ok', state);
     assert.strictEqual(!!find(pop, '.rc-link'), link, state);
     assert.strictEqual(find(pop, '.rc-first'), null, state);
     switchOf(pop).click();
@@ -505,6 +520,34 @@ const key = (doc, name) =>
     assert(t.calls.includes('POST /api/remote/arm'));
     assert(t.inst._state().popover.textContent.includes('Replies to your own chat are off.'));
     assert.strictEqual(t.store.size, 0);
+  }
+
+  // a refused arm leads with "Could not turn on", and the Settings words are a link to Settings > Remote
+  {
+    const t = setup(status({ state: 'off' }), {
+      seen: true,
+      refuseArm: 'Replies to your own chat are off. Turn them on in Settings first.',
+    });
+    const pop = await t.open();
+    switchOf(pop).click();
+    await flush();
+    const open = t.inst._state().popover;
+    const [lead, reason] = open.querySelectorAll('.rc-note');
+    assert.strictEqual(lead.textContent, 'Could not turn on');
+    assert(lead.classList.contains('w'));
+    assert(reason.textContent.startsWith('Replies to your own chat are off. Turn them on in '));
+    const link = find(reason, '.rc-link');
+    assert.strictEqual(link.textContent, 'Settings');
+    link.click();
+    assert.deepStrictEqual(t.opened, ['remote']);
+    assert.strictEqual(t.doc.activeElement, t.tab);
+    assert.strictEqual(t.inst._state().popover, null);
+    // a reason without Settings in it is plain text
+    const plain = setup(status({ state: 'off' }), { seen: true, refuseArm: 'Try again later.' });
+    await plain.open();
+    switchOf(plain.inst._state().popover).click();
+    await flush();
+    assert.strictEqual(find(plain.inst._state().popover, '.rc-link'), null);
   }
 
   // the panel closes when a block arrives while it is open
