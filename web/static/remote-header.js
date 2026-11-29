@@ -5,17 +5,7 @@
 
   const POLL_MS = 15000;
   const WINDOW_SECONDS = 12 * 3600;
-  const HINT = [
-    'In Teams or Slack, send ',
-    '@gator@list',
-    ', ',
-    '@gator@stop',
-    ', ',
-    '@gator@hi',
-    ' or ',
-    '@gator@bye',
-    '.',
-  ];
+  const HINT = ['In Teams or Slack, send ', '@gator@hi', ' to see commands.'];
   const OFF_COPY = 'Message Gator from Teams and Slack. It turns itself off after 12 hours.';
   const FIRST_RUN_KEY = 'gator.remote-pill.sheet-seen';
   const FIRST_RUN_COPY =
