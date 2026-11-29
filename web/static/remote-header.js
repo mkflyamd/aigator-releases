@@ -54,8 +54,33 @@
     return hours ? hours + ' h ' + (total % 60) + ' min' : total + ' min';
   }
 
+  // Replies can be blocked while a window is still running; the switch must still be able to turn it off.
+  const REPLY_BLOCKS = {
+    replies_off: {
+      note: 'Replies in your own chat are off, so Gator cannot answer you.',
+      tip: 'Replies are off.',
+      link: 'Turn on in Settings > Remote',
+    },
+    replies_blocked_admin: {
+      note: 'Your admin has turned off replies from chat.',
+      tip: 'Your admin has turned off replies from chat.',
+      link: null,
+    },
+  };
+
+  function windowOpen(status) {
+    return status.armed_at != null || (status.channels || []).some((c) => c.armed);
+  }
+
   // What the popover says while Remote control is off. `blocked` means the switch cannot be turned on.
-  function setupFor(state, reason) {
+  // A block on arming wins over the way the last window ended, but keeps its "Ended after 12 h" line.
+  function setupFor(state, reason, blockedBy) {
+    const own = setupOwn(state, reason);
+    if (!blockedBy || own.blocked || state === 'expiring') return own;
+    return { ...setupOwn(blockedBy, null), reason: own.reason };
+  }
+
+  function setupOwn(state, reason) {
     switch (state) {
       case 'not_set_up':
         return {
@@ -101,7 +126,9 @@
   // `elapsed` is how many seconds passed since the status was fetched.
   function viewModel(status, elapsed) {
     if (!status) return null;
-    const live = LIVE.includes(status.state);
+    const replies =
+      REPLY_BLOCKS[status.state] && windowOpen(status) ? REPLY_BLOCKS[status.state] : null;
+    const live = LIVE.includes(status.state) || !!replies;
     const held = status.held || [];
     const failed = status.failed || [];
     const needs = status.needs_you || [];
@@ -125,19 +152,21 @@
       key,
       live,
       eye: key === 'off' ? 'off' : key === 'on' ? 'on' : 'warn',
-      dot: key === 'off' ? '' : key === 'on' ? 'ok' : 'warn',
+      dot: key === 'off' ? '' : key === 'on' && !replies ? 'ok' : 'warn',
       tip:
-        key === 'off'
+        (key === 'off'
           ? TIPS.off
           : key === 'on' || key === 'low'
             ? 'Remote control on, ' + left + ' left'
-            : TIPS[key],
+            : TIPS[key]) +
+        (replies ? (key === 'on' || key === 'low' ? '. ' : ' ') + replies.tip : ''),
+      replies,
       headline: HEADLINES[key],
       left: left + ' left',
       pct: Math.min(100, Math.max(0, Math.round((remaining / WINDOW_SECONDS) * 100))),
       reason: status.reason || null,
       state: status.state,
-      setup: live ? null : setupFor(status.state, status.reason),
+      setup: live ? null : setupFor(status.state, status.reason, status.blocked_by),
       held: held[0] || null,
       failed: failed[0] || null,
       needs: needs[0] || null,
@@ -257,7 +286,7 @@
     }
 
     async function act(method, url, body) {
-      if (busy) return;
+      if (busy) return false;
       busy = true;
       message = null;
       try {
@@ -272,6 +301,7 @@
       busy = false;
       if (!message) await refresh();
       render();
+      return !message;
     }
 
     const toggle = (vm) => act('POST', vm.live ? '/api/remote/disarm' : '/api/remote/arm');
@@ -317,7 +347,8 @@
       const pop = el('div', 'rc-pop');
       pop.setAttribute('role', 'dialog');
       pop.setAttribute('aria-label', 'Remote control');
-      if (vm.key !== 'off' && vm.key !== 'on') pop.dataset.t = 'warn';
+      if ((vm.key !== 'off' && vm.key !== 'on') || vm.replies) pop.dataset.t = 'warn';
+      if (firstRun && (vm.live || vm.setup.blocked)) firstRun = false;
       const head = el('div', 'rc-ph');
       const sw = el('button', 'rc-switch');
       sw.type = 'button';
@@ -341,7 +372,7 @@
       if (message) pop.append(el('p', 'rc-note w', message));
       if (!vm.live) {
         const setup = vm.setup;
-        if (firstRun && !setup.blocked) {
+        if (firstRun) {
           pop.append(firstRunPanel(vm));
         } else {
           if (setup.reason) pop.append(el('p', 'rc-note w', setup.reason));
@@ -363,6 +394,10 @@
         fill.style.width = vm.pct + '%';
         bar.append(fill);
         pop.append(state, bar);
+        if (vm.replies) {
+          pop.append(el('p', 'rc-note w', vm.replies.note));
+          if (vm.replies.link) pop.append(button(vm.replies.link, 'rc-link', openSettings));
+        }
         if (vm.key === 'low') {
           pop.append(
             el(
@@ -459,28 +494,34 @@
         el('p', 'rc-note', FIRST_RUN_COPY),
         actions(
           button('Turn on', 'rc-btn-sm pri', () => {
-            try {
-              if (env.storage) env.storage.setItem(FIRST_RUN_KEY, '1');
-            } catch (_) {
-              /* the panel just shows again next time */
-            }
             firstRun = false;
-            toggle(vm);
+            toggle(vm).then((ok) => {
+              if (!ok) return;
+              try {
+                if (env.storage) env.storage.setItem(FIRST_RUN_KEY, '1');
+              } catch (_) {
+                /* the panel just shows again next time */
+              }
+            });
           }),
-          button('Not now', 'rc-btn-sm', () => {
-            firstRun = false;
-            paintPopover();
-            const sw = popover && popover.querySelector('.rc-switch');
-            if (sw) sw.focus();
-          }),
+          button('Not now', 'rc-btn-sm', dismissFirstRun),
         ),
       );
       return panel;
     }
 
+    function dismissFirstRun() {
+      firstRun = false;
+      paintPopover();
+      const sw = popover && popover.querySelector('.rc-switch');
+      if (sw) sw.focus();
+    }
+
     function openSettings() {
       closePopover(false);
       if (env.openSettings) env.openSettings('remote');
+      const tab = doc.querySelector('.smodal-tab[data-tab="remote"]');
+      if (tab) tab.focus();
     }
 
     function actions(...nodes) {
@@ -592,7 +633,8 @@
     doc.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && popover) {
         e.stopPropagation();
-        closePopover(true);
+        if (firstRun) dismissFirstRun();
+        else closePopover(true);
       }
     });
     doc.addEventListener('mousedown', (e) => {
