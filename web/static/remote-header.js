@@ -4,6 +4,7 @@
   'use strict';
 
   const POLL_MS = 15000;
+  const POPOVER_SHADOW = 16;
   const WINDOW_SECONDS = 12 * 3600;
   const HINT = ['In Teams or Slack, send ', '@gator@hi', ' to see commands.'];
   const OFF_COPY = 'Message Gator from Teams and Slack. It turns itself off after 12 hours.';
@@ -236,6 +237,8 @@
     const dismissed = new Set();
 
     const nowSeconds = () => env.now() / 1000;
+    const suppressed = () => !!(env.suppressed && env.suppressed());
+    const notifyDismissed = () => env.onDismissedChange && env.onDismissedChange([...dismissed]);
     const model = () => viewModel(status, status ? nowSeconds() - fetchedAt : 0);
 
     function el(tag, className, text) {
@@ -310,9 +313,10 @@
       act('POST', '/api/remote/held/' + action, { session_id: vm.held.session_id });
 
     function paintButton(b, vm) {
-      b.hidden = !vm;
+      b.hidden = !vm || suppressed();
       if (!vm) return;
       b.setAttribute('aria-label', vm.tip);
+      if (env.titleTips) b.title = vm.tip;
       b.setAttribute('aria-expanded', String(!!popover && anchor === b));
       b.classList.toggle('is-open', !!popover && anchor === b);
       b.querySelector('.gator-eye').setAttribute('data-state', vm.eye);
@@ -556,6 +560,10 @@
       popover.style.top = rect.bottom + 8 + 'px';
       popover.style.left =
         Math.max(8, Math.min(rect.right - width, env.innerWidth() - width - 8)) + 'px';
+      if (env.setPopoverBottom)
+        env.setPopoverBottom(
+          Math.ceil(rect.bottom + 8 + (popover.offsetHeight || 0) + POPOVER_SHADOW),
+        );
     }
 
     function paintPopover() {
@@ -598,12 +606,14 @@
       popover.remove();
       popover = null;
       anchor = null;
+      if (env.setPopoverBottom) env.setPopoverBottom(0);
       buttons.forEach((x) => paintButton(x, model()));
       if (restoreFocus && was && was.isConnected) was.focus();
     }
 
     function paintBanner(vm) {
-      const show = vm && vm.banner && !dismissed.has(vm.banner.id) ? vm.banner : null;
+      const show =
+        !suppressed() && vm && vm.banner && !dismissed.has(vm.banner.id) ? vm.banner : null;
       if (!show) {
         if (banner) {
           banner.remove();
@@ -623,6 +633,7 @@
         next.append(button('Drop', 'rc-btn-sm', () => resolveHeld('cancel', vm)));
       const x = button('', 'rc-x', () => {
         dismissed.add(show.id);
+        notifyDismissed();
         render();
       });
       x.setAttribute('aria-label', 'Dismiss');
@@ -641,9 +652,13 @@
         if (!b.isConnected && b !== anchor) buttons.delete(b);
         else paintButton(b, vm);
       });
-      if (popover && (!vm || !anchor || !anchor.isConnected)) closePopover(false);
+      if (popover && (!vm || suppressed() || !anchor || !anchor.isConnected)) closePopover(false);
       else paintPopover();
-      pruneDismissed(dismissed, vm);
+      if (vm) {
+        const before = dismissed.size;
+        pruneDismissed(dismissed, vm);
+        if (dismissed.size !== before) notifyDismissed();
+      }
       paintBanner(vm);
       const tabEye = doc.querySelector('.smodal-tab[data-tab="remote"] .gator-eye');
       if (tabEye) tabEye.setAttribute('data-state', vm ? vm.eye : 'off');
@@ -670,11 +685,27 @@
       env.every(refresh, POLL_MS);
     }
 
+    // A status somebody else fetched (the shell polls for the toolbar).
+    function ingest(data) {
+      take(data);
+      render();
+    }
+
+    // Dismissals made in another window of the same app; they are not sent back.
+    function setDismissed(ids) {
+      dismissed.clear();
+      (ids || []).forEach((id) => dismissed.add(id));
+      render();
+    }
+
     return {
       button: makeButton,
       refresh,
       render,
       start,
+      ingest,
+      setDismissed,
+      close: () => closePopover(false),
       viewModel: model,
       _state: () => ({ status, popover, banner, message }),
     };
@@ -684,7 +715,10 @@
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else {
     root.remoteHeader = api;
-    {
+    // The shell toolbar builds its own instance and feeds it from the shell.
+    if (!root.gatorRemoteHeaderManual) {
+      let toolbarEye = false;
+      const shell = root.gatorShell;
       const instance = create({
         document,
         fetch: (url, init) => root.fetch(url, init),
@@ -701,11 +735,27 @@
           }
         })(),
         openSettings: (tab) => root.openSettingsPanel && root.openSettingsPanel(tab),
+        suppressed: () => toolbarEye,
+        onDismissedChange: (ids) => shell && shell.remoteDismissed && shell.remoteDismissed(ids),
         setBannerHeight: (px) =>
           document.documentElement.style.setProperty('--rc-banner-h', px + 'px'),
       });
       root.remoteHeader.instance = instance;
       root.remoteHeader.button = instance.button;
+      // One eye per window: while the shell toolbar shows it, the in-app eye and banner step aside.
+      if (shell && shell.onToolbarEye) {
+        const setEye = (on) => {
+          toolbarEye = !!on;
+          instance.render();
+        };
+        shell.onToolbarEye(setEye);
+        shell.getToolbarEye().then(setEye, () => {});
+        shell.onRemoteDismissed((ids) => instance.setDismissed(ids));
+        shell.getRemoteDismissed().then(
+          (ids) => instance.setDismissed(ids),
+          () => {},
+        );
+      }
       if (document.readyState === 'loading')
         document.addEventListener('DOMContentLoaded', () => instance.start());
       else instance.start();

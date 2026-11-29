@@ -8,7 +8,9 @@
   ipcMain,
   globalShortcut,
   screen,
+  systemPreferences,
 } = require('electron');
+const remoteEye = require('./remote-eye');
 const { applyMediaPermissions } = require('./media-permissions');
 const { applyNavigationPolicy, setToolbarAttacher } = require('./navigation-policy');
 const { resolveAtlassianUrls } = require('./atlassian-urls');
@@ -1352,6 +1354,17 @@ function createWindow() {
     },
   });
   toolbarView.webContents.loadFile(path.join(__dirname, 'toolbar.html'));
+  // A fresh toolbar page has no eye, banner or popover until the module is injected again.
+  toolbarView.webContents.on('did-finish-load', () => {
+    _remoteInjected = false;
+    _remoteRetryAt = 0;
+    _remoteBannerH = 0;
+    _remotePopoverBottom = 0;
+    _remoteGrow = null;
+    _remoteEyeSync();
+    _ensureRemoteEye();
+    layout();
+  });
   win.contentView.addChildView(toolbarView);
   // Hide until an external app activates. _layoutNow() will show it.
   if (toolbarView.setVisible) toolbarView.setVisible(false);
@@ -4279,13 +4292,17 @@ function _layoutNow() {
     }
   }
 
+  // The app starts below the toolbar and the Remote control banner row; the eye popover overlaps the app.
+  const appY = remoteEye.toolbarLayout(TOOLBAR_H, _remoteBannerH, _remotePopoverBottom).appY;
+  const toolbarH = _remoteViewHeight();
+
   if (!gatorVisible && activeView) {
     // App-full: active external app takes most of the window. Gator squeezed to dock width.
     const gatorSliver = STICKY_RIGHT_RAIL ? DOCK_W : 1;
     const extW = w - gatorSliver;
     if (showToolbar) {
-      toolbarView.setBounds({ x: 0, y: 0, width: extW, height: TOOLBAR_H });
-      activeView.setBounds({ x: 0, y: TOOLBAR_H, width: extW, height: h - TOOLBAR_H });
+      toolbarView.setBounds({ x: 0, y: 0, width: extW, height: toolbarH });
+      activeView.setBounds({ x: 0, y: appY, width: extW, height: h - appY });
     } else {
       activeView.setBounds({ x: 0, y: 0, width: extW, height: h });
     }
@@ -4304,8 +4321,8 @@ function _layoutNow() {
     const gatorW = Math.max(w - extTileWidth, GATOR_MIN_WIDTH);
     const extW = w - gatorW;
     if (showToolbar) {
-      toolbarView.setBounds({ x: 0, y: 0, width: extW - SEAM, height: TOOLBAR_H });
-      activeView.setBounds({ x: 0, y: TOOLBAR_H, width: extW - SEAM, height: h - TOOLBAR_H });
+      toolbarView.setBounds({ x: 0, y: 0, width: extW - SEAM, height: toolbarH });
+      activeView.setBounds({ x: 0, y: appY, width: extW - SEAM, height: h - appY });
     } else {
       activeView.setBounds({ x: 0, y: 0, width: extW - SEAM, height: h });
     }
@@ -4325,6 +4342,8 @@ function _layoutNow() {
   // After any layout change, sync the toolbar's state so the URL/back-forward
   // reflect the now-active app immediately (not just on the next nav event).
   if (showToolbar) _toolbarPushState();
+  _remoteEyeSync();
+  if (showToolbar) _ensureRemoteEye();
 }
 
 function parseSlackUrl(url) {
@@ -4932,6 +4951,234 @@ ipcMain.on('toolbar:ready', (e) => {
   _toolbarPushState();
   _pushThemeToToolbar();
 });
+
+// ── Remote control eye in the toolbar ───────────────────────────────────────
+// The toolbar page's CSP allows inline scripts only, so main fetches the shared eye module
+// (/static/remote-header.js and .css) from the backend and injects it. Main polls the status and
+// pushes it; the page's own calls come back through remote:call, limited to remote-eye.js's allow-list.
+// Only the main window's toolbar is injected, so pop-out windows have no eye.
+const REMOTE_POLL_MS = 15000;
+const REMOTE_GROW_MS = 120;
+let _remoteAssets = null;
+let _remoteInjecting = false;
+let _remoteInjected = false;
+let _remoteRetryAt = 0;
+let _remotePollTimer = null;
+let _remoteBannerH = 0;
+let _remotePopoverBottom = 0;
+let _remoteDismissed = [];
+let _remoteEyeOnToolbar = false;
+let _remoteGrow = null;
+let _remoteGrowTimer = null;
+
+const _isGatorSender = (e) =>
+  !!gatorView && !gatorView.webContents.isDestroyed() && e.sender.id === gatorView.webContents.id;
+
+function _sendToGator(channel, payload) {
+  try {
+    if (gatorView && !gatorView.webContents.isDestroyed()) {
+      gatorView.webContents.send(channel, payload);
+    }
+  } catch {}
+}
+
+async function _remoteCall(method, pathname, body) {
+  const headers = {};
+  if (method !== 'GET') {
+    const { csrf_token } = await _backendRequest('GET', '/api/csrf');
+    headers['X-CSRF-Token'] = csrf_token;
+  }
+  const res = await _backendRequest(method, pathname, {
+    headers,
+    body: method === 'GET' ? undefined : body,
+    response: true,
+  });
+  let data = {};
+  try {
+    data = JSON.parse(res.text);
+  } catch {}
+  return { ok: res.status >= 200 && res.status < 300, data };
+}
+
+async function _remoteLoadAssets() {
+  if (_remoteAssets) return _remoteAssets;
+  const [js, css] = await Promise.all(
+    remoteEye.MODULE_PATHS.map(async (assetPath) => {
+      const res = await _backendRequest('GET', assetPath, { response: true });
+      if (res.status !== 200) throw new Error('HTTP ' + res.status + ' for ' + assetPath);
+      return res.text;
+    }),
+  );
+  _remoteAssets = { js, css };
+  return _remoteAssets;
+}
+
+async function _ensureRemoteEye() {
+  const wc = _liveToolbarWebContents();
+  if (!wc || _remoteInjected || _remoteInjecting || Date.now() < _remoteRetryAt) return;
+  _remoteInjecting = true;
+  try {
+    const assets = await _remoteLoadAssets();
+    if (wc.isDestroyed()) return;
+    await wc.insertCSS(assets.css);
+    await wc.executeJavaScript(assets.js);
+    await wc.executeJavaScript('window.gatorToolbarRemoteEye.start()');
+    _remoteInjected = true;
+    _remoteEyeSync();
+  } catch (error) {
+    _remoteInjected = false;
+    _remoteRetryAt = Date.now() + 30000;
+    console.error('[toolbar] Remote control eye not loaded: ' + error.message);
+  } finally {
+    _remoteInjecting = false;
+  }
+}
+
+async function _remotePush() {
+  const wc = _liveToolbarWebContents();
+  if (!wc || !_remoteInjected) return;
+  try {
+    const { ok, data } = await _remoteCall('GET', remoteEye.STATUS_PATH);
+    if (ok && !wc.isDestroyed()) wc.send('remote:status', data);
+  } catch {}
+}
+
+// The eye lives on the toolbar while that view is showing; polling and the in-app eyes follow it.
+function _remoteEyeSync() {
+  const active = _toolbarVisible && _remoteInjected;
+  if (active && !_remotePollTimer) {
+    _remotePush();
+    _remotePollTimer = setInterval(_remotePush, REMOTE_POLL_MS);
+  } else if (!active && _remotePollTimer) {
+    clearInterval(_remotePollTimer);
+    _remotePollTimer = null;
+  }
+  if (!active && _remotePopoverBottom) {
+    _remotePopoverBottom = 0;
+    _remoteGrow = null;
+    _liveToolbarWebContents()?.send('remote:close');
+  }
+  if (active !== _remoteEyeOnToolbar) {
+    _remoteEyeOnToolbar = active;
+    _sendToGator('remote:toolbar-eye', active);
+  }
+}
+
+function _prefersReducedMotion() {
+  try {
+    return !!systemPreferences.getAnimationSettings().prefersReducedMotion;
+  } catch {
+    return false;
+  }
+}
+
+// While the popover opens the toolbar view grows to fit it; with reduced motion it jumps straight there.
+function _remoteViewHeight() {
+  const target = remoteEye.toolbarLayout(
+    TOOLBAR_H,
+    _remoteBannerH,
+    _remotePopoverBottom,
+  ).viewHeight;
+  if (!_remoteGrow) return target;
+  const t = Math.min(1, (Date.now() - _remoteGrow.start) / REMOTE_GROW_MS);
+  if (t >= 1) return target;
+  return Math.round(_remoteGrow.from + (target - _remoteGrow.from) * (1 - (1 - t) * (1 - t)));
+}
+
+function _remoteStartGrow(from) {
+  if (_prefersReducedMotion()) return;
+  _remoteGrow = { from, start: Date.now() };
+  if (_remoteGrowTimer) return;
+  _remoteGrowTimer = setInterval(() => {
+    const done = !_remoteGrow || Date.now() - _remoteGrow.start >= REMOTE_GROW_MS;
+    if (done) {
+      clearInterval(_remoteGrowTimer);
+      _remoteGrowTimer = null;
+      _remoteGrow = null;
+      layout();
+      return;
+    }
+    try {
+      toolbarView.setBounds({ ...toolbarView.getBounds(), height: _remoteViewHeight() });
+    } catch {}
+  }, 16);
+}
+
+ipcMain.handle('remote:call', async (e, req) => {
+  const call = _isMainToolbar(e) ? remoteEye.cleanCall(req) : null;
+  if (!call) return { ok: false, data: { detail: 'That is not available here.' } };
+  try {
+    return await _remoteCall(call.method, call.path, call.body);
+  } catch {
+    return { ok: false, data: {} };
+  }
+});
+
+ipcMain.on('remote:ready', (e) => {
+  if (!_isMainToolbar(e)) return;
+  _remoteEyeSync();
+  _remotePush();
+});
+
+ipcMain.on('remote:banner-height', (e, px) => {
+  if (!_isMainToolbar(e)) return;
+  const next = remoteEye.pixels(px);
+  if (next === _remoteBannerH) return;
+  _remoteBannerH = next;
+  layout();
+});
+
+ipcMain.on('remote:popover-bottom', (e, px) => {
+  if (!_isMainToolbar(e)) return;
+  const next = remoteEye.pixels(px);
+  if (next === _remotePopoverBottom) return;
+  const before = remoteEye.toolbarLayout(TOOLBAR_H, _remoteBannerH, _remotePopoverBottom);
+  const opening = _remotePopoverBottom === 0;
+  _remotePopoverBottom = next;
+  const after = remoteEye.toolbarLayout(TOOLBAR_H, _remoteBannerH, next);
+  if (opening && win && toolbarView) {
+    try {
+      win.contentView.addChildView(toolbarView);
+    } catch {}
+  }
+  if (after.viewHeight > before.viewHeight) _remoteStartGrow(before.viewHeight);
+  else _remoteGrow = null;
+  layout();
+});
+
+ipcMain.on('remote:open-settings', (e, tab) => {
+  if (!_isMainToolbar(e) || tab !== 'remote') return;
+  if (!gatorVisible) {
+    gatorVisible = true;
+    layout();
+    lastHideShow = 'show';
+    _syncGatorSqueezed(false);
+  }
+  try {
+    gatorView.webContents.focus();
+    gatorView.webContents
+      .executeJavaScript("window.openSettingsPanel && window.openSettingsPanel('remote')")
+      .catch(() => {});
+  } catch {}
+});
+
+// Banner dismissals are shared between the toolbar and the in-app instance.
+ipcMain.on('remote:dismissed', (e, ids) => {
+  const clean = _isMainToolbar(e) ? remoteEye.cleanDismissed(ids) : null;
+  if (!clean) return;
+  _remoteDismissed = clean;
+  _sendToGator('remote:dismissed-changed', clean);
+});
+ipcMain.on('remote:dismissed-from-gator', (e, ids) => {
+  const clean = _isGatorSender(e) ? remoteEye.cleanDismissed(ids) : null;
+  if (!clean) return;
+  _remoteDismissed = clean;
+  _liveToolbarWebContents()?.send('remote:dismissed', clean);
+});
+ipcMain.handle('remote:get-dismissed', (e) =>
+  _isMainToolbar(e) || _isGatorSender(e) ? _remoteDismissed : [],
+);
+ipcMain.handle('remote:get-toolbar-eye', (e) => _isGatorSender(e) && _remoteEyeOnToolbar);
 
 // ΓöÇΓöÇ Theme IPC (renderer ΓåÆ main ΓåÆ toolbar) ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
 // The Gator renderer's ThemeManager calls this when the user switches themes
@@ -6018,6 +6265,10 @@ app.on('window-all-closed', () => {
   if (!IS_MAC) quit();
 });
 app.on('before-quit', () => {
+  if (_remotePollTimer) {
+    clearInterval(_remotePollTimer);
+    _remotePollTimer = null;
+  }
   if (_toolbarNavPoll) {
     clearInterval(_toolbarNavPoll);
     _toolbarNavPoll = null;
@@ -6031,7 +6282,11 @@ app.on('before-quit', () => {
 // background (e.g. user is recording another app).
 // Requests go to the backend this shell actually runs (GATOR_URL) with the shell
 // key; mutating calls first fetch a CSRF token for the same Host.
-function _backendRequest(method, pathname, { headers = {}, body, timeoutMs = 5000 } = {}) {
+function _backendRequest(
+  method,
+  pathname,
+  { headers = {}, body, timeoutMs = 5000, response = false } = {},
+) {
   return new Promise((resolve, reject) => {
     const u = new URL(GATOR_URL);
     const transport = require(u.protocol === 'https:' ? 'https' : 'http');
@@ -6056,6 +6311,7 @@ function _backendRequest(method, pathname, { headers = {}, body, timeoutMs = 500
         res.setEncoding('utf8');
         res.on('data', (c) => (d += c));
         res.on('end', () => {
+          if (response) return resolve({ status: res.statusCode, text: d });
           try {
             resolve(JSON.parse(d));
           } catch {

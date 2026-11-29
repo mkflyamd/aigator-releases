@@ -19,6 +19,8 @@
         --border: #1e3a52;
         --border2: #2a4a6b;
         --accent: #4ade80;
+        --warn: #f59e0b;
+        --topbar-h: 40px;
         --text: #dbeafe;
         --text-dim: #6b8db5;
         --text-sub: #4a6a8a;
@@ -36,6 +38,7 @@
         --border: #cbd5e1;
         --border2: #94a3b8;
         --accent: #16a34a;
+        --warn: #d97706;
         --text: #0f172a;
         --text-dim: #475569;
         --text-sub: #64748b;
@@ -415,6 +418,15 @@
      a class for completeness. */
       .tb.is-hidden {
         display: none;
+      }
+
+      /* Remote control eye (injected by main.js from /static/remote-header.*).
+         The 40px view clips the module's tooltip, so the eye uses a native title. */
+      .tb .rc-btn {
+        margin-left: 2px;
+      }
+      .rc-tip {
+        display: none !important;
       }
     </style>
   </head>
@@ -954,6 +966,72 @@
             document.documentElement.setAttribute('data-theme', theme);
           }
         });
+
+        // ── Remote control eye ────────────────────────────────────────────────
+        // This page's CSP allows inline scripts only, so main.js injects the shared
+        // /static/remote-header.js and .css after load and then calls start(). Pop-out
+        // windows load this same page but are never injected, so they have no eye.
+        // Status is polled by main and pushed here; the calls below go back to main,
+        // which only forwards the allow-listed Remote control routes.
+        window.gatorRemoteHeaderManual = true;
+        window.gatorToolbarRemoteEye = {
+          instance: null,
+          start() {
+            const header = window.remoteHeader;
+            if (!header || this.instance) return;
+            let lastBanner = -1;
+            let lastBottom = -1;
+            const instance = header.create({
+              document,
+              fetch: async (url, init) => {
+                const reply = await ipcRenderer.invoke('remote:call', {
+                  method: (init && init.method) || 'GET',
+                  path: url,
+                  body: init && init.body ? JSON.parse(init.body) : undefined,
+                });
+                return { ok: !!reply.ok, json: async () => reply.data };
+              },
+              now: () => Date.now(),
+              clock: (ms) =>
+                new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
+              innerWidth: () => window.innerWidth,
+              onResize: (fn) => window.addEventListener('resize', fn),
+              every: () => {},
+              storage: (() => {
+                try {
+                  return window.localStorage;
+                } catch (_) {
+                  return null;
+                }
+              })(),
+              titleTips: true,
+              openSettings: (tab) => ipcRenderer.send('remote:open-settings', tab),
+              onDismissedChange: (ids) => ipcRenderer.send('remote:dismissed', ids),
+              setBannerHeight: (px) => {
+                if (px === lastBanner) return;
+                lastBanner = px;
+                ipcRenderer.send('remote:banner-height', px);
+              },
+              setPopoverBottom: (px) => {
+                if (px === lastBottom) return;
+                lastBottom = px;
+                ipcRenderer.send('remote:popover-bottom', px);
+              },
+            });
+            elCollapse.before(instance.button());
+            ipcRenderer.on('remote:status', (data) => instance.ingest(data));
+            ipcRenderer.on('remote:dismissed', (ids) => instance.setDismissed(ids));
+            ipcRenderer.on('remote:close', () => instance.close());
+            // Clicking into the app or Gator moves focus out of this page, so treat that as an outside click.
+            window.addEventListener('blur', () => instance.close());
+            this.instance = instance;
+            ipcRenderer
+              .invoke('remote:get-dismissed')
+              .then((ids) => instance.setDismissed(ids))
+              .catch(() => {});
+            ipcRenderer.send('remote:ready');
+          },
+        };
 
         // Initial pull — main process will push the full state right after load.
         ipcRenderer.send('toolbar:ready');
