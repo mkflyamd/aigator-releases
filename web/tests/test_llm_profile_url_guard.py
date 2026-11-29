@@ -342,8 +342,8 @@ async def test_save_drops_key_header_for_types_without_header_field(ptype, monke
         await cr.create_or_update_llm_profile({
             "type": ptype,
             "base_url": "https://api.openai.com",
-            "api_key": "aigator-fake-api-key",
-            "api_key_header": "Ocp-Apim-Subscription-Key",
+            "api_key": "aigator-fake-api-key",  # pragma: allowlist secret
+            "api_key_header": "Ocp-Apim-Subscription-Key",  # pragma: allowlist secret
             "name": "direct",
         })
 
