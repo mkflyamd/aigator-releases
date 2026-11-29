@@ -654,7 +654,8 @@
       });
       if (popover && (!vm || suppressed() || !anchor || !anchor.isConnected)) closePopover(false);
       else paintPopover();
-      if (vm) {
+      // Only the instance that is showing prunes and reports; a hidden one may hold an older status.
+      if (vm && !suppressed()) {
         const before = dismissed.size;
         pruneDismissed(dismissed, vm);
         if (dismissed.size !== before) notifyDismissed();
@@ -682,7 +683,9 @@
 
     function start() {
       refresh();
-      env.every(refresh, POLL_MS);
+      env.every(() => {
+        if (!suppressed()) refresh();
+      }, POLL_MS);
     }
 
     // A status somebody else fetched (the shell polls for the toolbar).
@@ -745,8 +748,11 @@
       // One eye per window: while the shell toolbar shows it, the in-app eye and banner step aside.
       if (shell && shell.onToolbarEye) {
         const setEye = (on) => {
+          const was = toolbarEye;
           toolbarEye = !!on;
-          instance.render();
+          // Back in charge: fetch first, so a status that went stale while hidden never prunes dismissals.
+          if (was && !toolbarEye) instance.refresh();
+          else instance.render();
         };
         shell.onToolbarEye(setEye);
         shell.getToolbarEye().then(setEye, () => {});

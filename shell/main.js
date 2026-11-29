@@ -4986,6 +4986,7 @@ async function _remoteCall(method, pathname, body) {
   const headers = {};
   if (method !== 'GET') {
     const { csrf_token } = await _backendRequest('GET', '/api/csrf');
+    if (typeof csrf_token !== 'string' || !csrf_token) return { ok: false, data: {} };
     headers['X-CSRF-Token'] = csrf_token;
   }
   const res = await _backendRequest(method, pathname, {

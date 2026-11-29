@@ -130,6 +130,8 @@ assert(/ipcMain\.handle\('remote:get-toolbar-eye',[^\n]*_isGatorSender\(e\)/.tes
 // the page's calls go through the allow-list, not straight to the backend
 assert(/remoteEye\.cleanCall\(req\)/.test(main));
 assert(!/ipcMain\.handle\('remote:call'[\s\S]{0,300}_backendRequest\(req/.test(main));
+// a missing CSRF token stops the request instead of sending it bare
+assert(/typeof csrf_token !== 'string' \|\| !csrf_token\) return \{ ok: false/.test(main));
 // the settings jump is limited to the Remote tab
 assert(/tab !== 'remote'/.test(main));
 // the toolbar view sits above the app while the popover is open, and the app starts below the banner

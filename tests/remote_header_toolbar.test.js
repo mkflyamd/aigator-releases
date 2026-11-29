@@ -174,5 +174,43 @@ function setup(extra = {}) {
     assert.strictEqual(sandbox.remoteHeader.instance, undefined);
   }
 
+  // two instances with different statuses: a dismissal made in the visible one is not undone by the hidden one
+  {
+    const a = setup();
+    const b = setup();
+    b.state.suppressed = true;
+    a.inst.ingest(failing('x'));
+    b.inst.ingest(status()); // an older status with no banner at all
+    a.log.dismissed.length = 0;
+    a.banner().querySelector('.rc-x').click();
+    assert.deepStrictEqual(a.log.dismissed, [['fail:x']]);
+    // relay to the hidden instance, as the shell does
+    b.inst.setDismissed(a.log.dismissed[0]);
+    assert.deepStrictEqual(b.log.dismissed, [], 'the hidden instance reports nothing back');
+    b.inst.ingest(status());
+    assert.deepStrictEqual(b.log.dismissed, [], 'and never prunes');
+    // the visible instance keeps the dismissal
+    a.inst.ingest(failing('x'));
+    assert.strictEqual(a.banner(), null);
+    assert.deepStrictEqual(a.log.dismissed, [['fail:x']]);
+  }
+
+  // a hidden instance does not poll; the first poll after it is shown again does
+  {
+    const polls = [];
+    const t = setup({ every: (fn) => polls.push(fn) });
+    t.inst.start();
+    await flush();
+    const base = t.log.fetches;
+    t.state.suppressed = true;
+    polls[0]();
+    await flush();
+    assert.strictEqual(t.log.fetches, base);
+    t.state.suppressed = false;
+    polls[0]();
+    await flush();
+    assert.strictEqual(t.log.fetches, base + 1);
+  }
+
   console.log('remote_header_toolbar ok');
 })();
