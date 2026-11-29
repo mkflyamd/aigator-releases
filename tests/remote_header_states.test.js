@@ -164,6 +164,8 @@ class Node {
   matches(compound) {
     const tag = compound.match(/^[a-z]+/);
     if (tag && tag[0] !== this.tagName) return false;
+    const attrs = [...compound.matchAll(/\[([\w-]+)="([^"]*)"\]/g)];
+    if (!attrs.every(([, k, v]) => this.getAttribute(k) === v)) return false;
     const classes = (compound.match(/\.[\w-]+/g) || []).map((c) => c.slice(1));
     const own = this.className.split(/\s+/);
     return classes.every((c) => own.includes(c));
@@ -221,7 +223,7 @@ function makeDoc() {
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-function setup(current, { seen = false } = {}) {
+function setup(current, { seen = false, refuseArm = null } = {}) {
   const doc = makeDoc();
   const calls = [];
   const store = new Map(seen ? [['gator.remote-pill.sheet-seen', '1']] : []);
@@ -231,6 +233,8 @@ function setup(current, { seen = false } = {}) {
     document: doc,
     fetch: async (url, init) => {
       calls.push((init && init.method) + ' ' + url);
+      if (refuseArm && url.endsWith('/arm'))
+        return { ok: false, json: async () => ({ detail: refuseArm }) };
       const next = url.endsWith('/arm')
         ? status({ state: 'on', expires_at: 1000 + 12 * HOUR, channels: live.channels })
         : live;
@@ -264,6 +268,10 @@ function setup(current, { seen = false } = {}) {
     calls,
     store,
     opened,
+    tab,
+    setStatus(next) {
+      live = next;
+    },
     async open() {
       await inst.refresh();
       eye.click();
@@ -411,6 +419,132 @@ const key = (doc, name) =>
     assert(tab.includes('aria-hidden="true"'));
     assert(!tab.includes('⇄'));
     assert(tab.includes('Remote control'));
+  }
+
+  // window running while replies are blocked: the eye shows on, and the switch still turns it off
+  for (const [state, text, link] of [
+    ['replies_off', 'Replies in your own chat are off, so Gator cannot answer you.', true],
+    ['replies_blocked_admin', 'Your admin has turned off replies from chat.', false],
+  ]) {
+    const running = status({
+      state,
+      blocked_by: state,
+      armed_at: 900,
+      expires_at: 1000 + 12 * HOUR,
+      channels: [
+        { name: 'teams', enabled: true, armed: true },
+        { name: 'slack', enabled: false, armed: false },
+      ],
+    });
+    const model = viewModel(running, 0);
+    assert.strictEqual(model.live, true, state);
+    assert.strictEqual(model.eye, 'on', state);
+    assert.strictEqual(model.dot, 'warn', state);
+    assert(model.tip.startsWith('Remote control on, '), state);
+    const t = setup(running);
+    const pop = await t.open();
+    assert.strictEqual(t.eye.querySelector('.gator-eye').getAttribute('data-state'), 'on', state);
+    assert.strictEqual(switchOf(pop).getAttribute('aria-checked'), 'true', state);
+    assert.strictEqual(switchOf(pop).getAttribute('aria-disabled'), null, state);
+    assert(pop.textContent.includes(text), state);
+    assert.strictEqual(!!find(pop, '.rc-link'), link, state);
+    assert.strictEqual(find(pop, '.rc-first'), null, state);
+    switchOf(pop).click();
+    await flush();
+    assert(t.calls.includes('POST /api/remote/disarm'), state);
+    assert(!t.calls.includes('POST /api/remote/arm'), state);
+  }
+
+  // a channel armed with no armed_at still counts as running
+  assert.strictEqual(
+    viewModel(
+      status({
+        state: 'replies_off',
+        channels: [{ name: 'teams', enabled: true, armed: true }],
+      }),
+      0,
+    ).live,
+    true,
+  );
+
+  // a window that ended while replies are off or blocked: blocked wins, the end reason stays
+  for (const [blockedBy, body] of [
+    ['replies_off', 'Replies to your own chat are off'],
+    ['replies_blocked_admin', 'Your admin has turned off replies from chat.'],
+  ]) {
+    const ended = status({ state: 'expired', blocked_by: blockedBy });
+    assert.strictEqual(viewModel(ended, 0).setup.blocked, true, blockedBy);
+    const t = setup(ended);
+    const pop = await t.open();
+    assert.strictEqual(switchOf(pop).getAttribute('aria-disabled'), 'true', blockedBy);
+    assert(pop.textContent.includes('Ended after 12 h'), blockedBy);
+    assert(pop.textContent.includes(body), blockedBy);
+    switchOf(pop).click();
+    await flush();
+    assert.strictEqual(find(t.inst._state().popover, '.rc-first'), null, blockedBy);
+    assert.deepStrictEqual(
+      t.calls.filter((c) => c.startsWith('POST')),
+      [],
+      blockedBy,
+    );
+  }
+  // no policy block: the ended window can start again
+  assert.strictEqual(
+    viewModel(status({ state: 'expired', blocked_by: null }), 0).setup.blocked,
+    false,
+  );
+
+  // a refused arm shows the server's reason and does not remember the first run
+  {
+    const t = setup(status({ state: 'off' }), { refuseArm: 'Replies to your own chat are off.' });
+    const pop = await t.open();
+    switchOf(pop).click();
+    await flush();
+    find(t.inst._state().popover, '.rc-first .rc-btn-sm.pri').click();
+    await flush();
+    assert(t.calls.includes('POST /api/remote/arm'));
+    assert(t.inst._state().popover.textContent.includes('Replies to your own chat are off.'));
+    assert.strictEqual(t.store.size, 0);
+  }
+
+  // the panel closes when a block arrives while it is open
+  {
+    const t = setup(status({ state: 'off' }));
+    const pop = await t.open();
+    switchOf(pop).click();
+    await flush();
+    assert(find(t.inst._state().popover, '.rc-first'));
+    t.setStatus(status({ state: 'replies_off', blocked_by: 'replies_off' }));
+    await t.inst.refresh();
+    assert.strictEqual(find(t.inst._state().popover, '.rc-first'), null);
+    t.setStatus(status({ state: 'off' }));
+    await t.inst.refresh();
+    assert.strictEqual(find(t.inst._state().popover, '.rc-first'), null, 'does not come back');
+  }
+
+  // Esc inside the panel acts like Not now; a second Esc closes the popover
+  {
+    const t = setup(status({ state: 'off' }));
+    const pop = await t.open();
+    switchOf(pop).click();
+    await flush();
+    key(t.doc, 'Escape');
+    assert(t.inst._state().popover, 'popover stays open');
+    assert.strictEqual(find(t.inst._state().popover, '.rc-first'), null);
+    assert.strictEqual(t.doc.activeElement, switchOf(t.inst._state().popover));
+    assert.strictEqual(t.store.size, 0);
+    key(t.doc, 'Escape');
+    assert.strictEqual(t.inst._state().popover, null);
+    assert.strictEqual(t.doc.activeElement, t.eye);
+  }
+
+  // opening Settings from the popover leaves focus on the Remote tab, not nowhere
+  {
+    const t = setup(status({ state: 'not_set_up' }));
+    const pop = await t.open();
+    find(pop, '.rc-pa .rc-btn-sm').click();
+    assert.deepStrictEqual(t.opened, ['remote']);
+    assert.strictEqual(t.doc.activeElement, t.tab);
   }
 
   console.log('remote_header_states ok');
