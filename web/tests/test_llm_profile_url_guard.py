@@ -24,7 +24,6 @@ import pytest
 from fastapi import HTTPException
 
 import routes.config_routes as cr
-_REAL_FETCH = cr._fetch_profile_models
 import llm.registry as registry
 
 
@@ -323,6 +322,8 @@ def test_context_window_mixed_valid_invalid_via_load_profile():
 
 
 # ── Stale gateway key header must not hijack direct-provider auth ─────────────
+
+_REAL_FETCH = cr._fetch_profile_models  # captured before _stub_config replaces it
 
 @pytest.mark.parametrize("ptype", ["openai", "anthropic", "gemini", "local"])
 async def test_save_drops_key_header_for_types_without_header_field(ptype, monkeypatch):
