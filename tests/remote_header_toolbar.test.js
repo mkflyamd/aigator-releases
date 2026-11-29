@@ -226,7 +226,11 @@ function setup(extra = {}) {
     t.state.suppressed = false;
     t.inst.ingest(failing('y'));
     assert.strictEqual(t.banner(), null, 'Y is still dismissed');
-    assert.deepStrictEqual(t.log.dismissed, [], 'nothing was reported back, so Gator keeps Y dismissed');
+    assert.deepStrictEqual(
+      t.log.dismissed,
+      [],
+      'nothing was reported back, so Gator keeps Y dismissed',
+    );
 
     // once visible, Y is pruned and reported when the failure clears
     t.inst.ingest(status());

@@ -179,7 +179,12 @@
                 : broken
                   ? 'Cannot connect'
                   : 'Connected';
-            return { label: copy[0], sub: copy[1], text, dot: !c.enabled ? '' : c.armed && !broken ? 'ok' : 'wait' };
+            return {
+              label: copy[0],
+              sub: copy[1],
+              text,
+              dot: !c.enabled ? '' : c.armed && !broken ? 'ok' : 'wait',
+            };
           })
         : [],
       activity: live ? (status.activity || []).slice(0, 3) : [],

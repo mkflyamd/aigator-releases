@@ -72,7 +72,8 @@ assert.strictEqual(vm.channels[1].text, 'Off');
 // Off is a choice: neutral dot. Amber stays for a channel that stopped or cannot connect.
 assert.strictEqual(vm.channels[1].dot, '');
 assert.strictEqual(
-  viewModel(base({ channels: [{ name: 'teams', enabled: true, armed: false }] }), 0).channels[0].dot,
+  viewModel(base({ channels: [{ name: 'teams', enabled: true, armed: false }] }), 0).channels[0]
+    .dot,
   'wait',
 );
 

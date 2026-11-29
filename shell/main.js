@@ -5056,7 +5056,8 @@ function _remoteEyeSync() {
   if (active && !_remotePollTimer) {
     // A fresh status first, then the shared dismissals again, so nothing is judged against the old status.
     _remotePush().then(() => {
-      if (_remoteEyeOnToolbar) _liveToolbarWebContents()?.send('remote:dismissed', _remoteDismissed);
+      if (_remoteEyeOnToolbar)
+        _liveToolbarWebContents()?.send('remote:dismissed', _remoteDismissed);
     });
     _remotePollTimer = setInterval(_remotePush, REMOTE_POLL_MS);
   } else if (!active && _remotePollTimer) {
