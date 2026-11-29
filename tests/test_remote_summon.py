@@ -614,3 +614,49 @@ def test_the_reply_hint_is_the_name_without_spaces_never_the_label():
     assert "@gator Design Head" not in part
     [part] = commands.peer_result("Design Head", "Budget", "Which one?\n1. a\n2. b", True, "DesignHead")
     assert "`@gator@DesignHead a`" in part
+
+
+# ---------------------------------------------------------------- command-word names, bad saved state
+
+
+def test_a_name_that_is_a_command_word_gets_the_quote_reply_hint_not_a_ref(pw):
+    from types import SimpleNamespace
+
+    for name in ("stop", "List", "all"):
+        assert pw.runner._peer_ref(SimpleNamespace(name=name)) == ""
+    assert pw.runner._peer_ref(SimpleNamespace(name="Design Head")) == "DesignHead"
+    [part] = commands.peer_result("stop", "Budget", "Which one?\n1. a\n2. b", True, "")
+    assert "@gator@stop" not in part
+    assert "`@gator@" not in part
+
+
+def test_a_name_that_is_one_of_this_chats_session_names_gets_no_ref(pw, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(pw.service, "list", lambda: [SimpleNamespace(short="remote-1")])
+    assert pw.runner._peer_ref(SimpleNamespace(name="Remote-1")) == ""
+    assert pw.runner._peer_ref(SimpleNamespace(name="Memory")) == "Memory"
+
+
+def _runner_over_state(pw):
+    from remote.runner import RemoteRunner
+    from remote.state import State
+
+    return RemoteRunner(
+        pw.channel,
+        pw.service,
+        pw.guard,
+        State(pw.tmp / "state.json"),
+        clock=pw.clock,
+        stale_seconds=900,
+        branch_of=lambda path: "main",
+        peers=pw.runner._peers,
+    )
+
+
+@pytest.mark.parametrize("bad", ["garbage", 7, {"a": 1}, [["only-one"]], [[1, 2, 3]], [None]])
+def test_a_malformed_saved_message_record_starts_empty(pw, bad):
+    from remote.state import State
+
+    State(pw.tmp / "state.json").set_channel_value(pw.channel.name, runner_module.PEER_MESSAGES_KEY, bad)
+    assert len(_runner_over_state(pw)._peer_messages) == 0

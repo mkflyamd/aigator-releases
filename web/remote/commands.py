@@ -727,7 +727,8 @@ def peer_exited(name: str, project: str) -> str:
 
 def peer_result(name: str, project: str, text: str, waiting: bool = False, ref: str | None = None) -> list[str]:
     """Another agent's answer to a message sent from chat, under its own name. `text` has already been
-    through the same redaction as Remote's own replies. `ref` is what the person types to reach it."""
+    through the same redaction as Remote's own replies. `ref` is what the person types after `@gator@` to reach it:
+    the name without spaces when None, and "" when no name can be typed, so the hint is to quote-reply."""
     return agent_result(
         "Claude",
         name,
@@ -735,7 +736,7 @@ def peer_result(name: str, project: str, text: str, waiting: bool = False, ref: 
         text,
         waiting,
         prefix=peer_prefix(name, project),
-        reply_to=f"@gator@{ref or ''.join(name.split())} ",
+        reply_to=f"@gator@{''.join(name.split()) if ref is None else ref} " if ref != "" else None,
     )
 
 
