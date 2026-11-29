@@ -200,6 +200,12 @@ class Lanes:
     def lanes(self, channel):
         return {}
 
+    def channel_value(self, channel, key):
+        return None
+
+    def set_channel_value(self, channel, key, value):
+        pass
+
 
 @pytest.fixture
 def laned():

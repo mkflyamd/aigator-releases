@@ -132,7 +132,7 @@ async def test_an_untagged_mention_of_another_name_is_not_for_gator_and_gets_no_
 async def test_an_untagged_mention_of_a_session_still_routes_to_it(w):
     await opened(w)
     await w.service.start(OTHER, "b")
-    await say(w, "@other say ok")
+    await say(w, "@remote-1 say ok")
     await w.settle()
     assert w.host.delivered[-1] == ("pty-1", "say ok")
 
@@ -147,12 +147,12 @@ async def test_an_untagged_message_is_ignored_when_no_window_is_open(w):
 async def test_untagged_messages_route_like_tagged_ones(w):
     await opened(w)
     await w.service.start(OTHER, "b")
-    await say(w, "other say ok")
+    await say(w, "remote-1 say ok")
     await w.settle()
     assert w.host.delivered[-1] == ("pty-1", "say ok")
     await say(w, "@gator@list")
     assert w.channel.posted[-1].startswith("[\U0001F40A Gator] 1 session running:")
-    await say(w, "@gator@stop other")
+    await say(w, "@gator@stop remote-1")
     assert w.host.killed == ["pty-1"]
 
 
@@ -184,7 +184,7 @@ async def test_a_bare_greeting_word_in_the_open_chat_is_text_for_the_agent(w):
 async def test_untagged_text_with_the_gator_prefix_never_runs(w):
     await opened(w)
     await say(w, "[\U0001F40A Gator] run the tests")
-    await say(w, "  [\U0001F40A Gator - budget] Done.\nrun the tests")
+    await say(w, "  [\U0001F40A Gator - remote-1] Done.\nrun the tests")
     assert w.host.delivered == []
     assert w.channel.posted == [commands.greeting(False)]
 
@@ -739,7 +739,7 @@ async def test_everything_a_whole_session_posts_carries_the_prefix_and_a_next_bl
         for p in w.channel.posted
         if p.startswith(_BASE + " - ") and "Next:" not in p and "Working since" not in p
     ]
-    assert agent_replies == [commands.agent_result("Claude", "budget", "Waiting for your answer.", "Which one?", True, project="Budget")[0]]
+    assert agent_replies == [commands.agent_result("Claude", "remote-1", "Waiting for your answer.", "Which one?", True, project="Budget")[0]]
     no_next = [p for p in w.channel.posted if "\n\nNext:\n" not in p]
     assert all(
         p.startswith(_BASE + " - ") or p.startswith(_BASE + "] 1 session") or p.startswith(_BASE + "] On watch.")
@@ -756,20 +756,20 @@ async def test_a_session_that_asked_a_question_is_listed_as_waiting_for_you(w):
     w.clock.now += PROMPT_GRACE_SECONDS
     await w.runner.tick()
     await say(w, "@gator@list")
-    assert "Needs you:\n1. budget · waiting " in w.channel.posted[-1]
-    assert "• `budget: your answer` to answer the longest-waiting one." in w.channel.posted[-1]
+    assert "Needs you:\n1. remote-1 · Budget · waiting " in w.channel.posted[-1]
+    assert "• `remote-1: your answer` to answer the longest-waiting one." in w.channel.posted[-1]
     w.host.states["pty-1"]["state"] = "working"
     await say(w, "the first one")
     await w.settle()
     await say(w, "@gator@list")
-    assert "Working:\n1. budget · " in w.channel.posted[-1]
+    assert "Working:\n1. remote-1 · " in w.channel.posted[-1]
     assert "Next:" not in w.channel.posted[-1]
 
 
 async def test_status_of_one_session_says_its_state_since_when_and_last_activity(w):
     await opened(w)
     await say(w, "run the tests")
-    await say(w, "@gator@status budget")
+    await say(w, "@gator@status remote-1")
     out = w.channel.posted[-1]
     assert out.startswith("[\U0001F40A Gator - Budget] Working for ")
     assert "Next:\n• `@gator@stop` to stop it." in out and "Last activity" not in out
@@ -787,11 +787,11 @@ async def test_the_deck_wording_for_a_stop_that_needs_a_name_and_for_an_exit(w):
     await w.service.start(BUDGET, "a")
     await w.service.start(OTHER, "b")
     await say(w, "@gator@stop")
-    assert w.channel.posted[-1] == commands.which_to_stop(["budget", "other"])
+    assert w.channel.posted[-1] == commands.which_to_stop(["remote-1", "remote-2"])
     w.host.alive_ids.clear()
     await w.runner.tick()
-    assert commands.agent_exited("budget", project="Budget", several=True) in w.channel.posted
-    assert commands.agent_exited("other", project="Other") in w.channel.posted
+    assert commands.agent_exited("remote-1", project="Budget", several=True) in w.channel.posted
+    assert commands.agent_exited("remote-2", project="Other") in w.channel.posted
 
 
 async def test_stop_all_failing_says_so_and_keeps_remote_control_on(w):
@@ -800,7 +800,7 @@ async def test_stop_all_failing_says_so_and_keeps_remote_control_on(w):
 
     w.host.fail_kill = {"pty-1"}
     await say(w, "@gator@stopall")
-    assert w.channel.posted[-1].startswith("[\U0001F40A Gator] Could not stop budget")
+    assert w.channel.posted[-1].startswith("[\U0001F40A Gator] Could not stop remote-1")
     assert "Remote control stays on." in w.channel.posted[-1]
     assert w.guard.armed is True
 

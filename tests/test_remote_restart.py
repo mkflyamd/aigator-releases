@@ -68,8 +68,8 @@ async def test_a_session_survives_a_restart_with_its_name_and_takes_a_named_send
     w.restart()
     await w.runner.restore()
     await w.feed(w.msg(103, "@gator list"))
-    assert "Working:\n1. budget \u00b7 " in w.channel.posted[-1]
-    await w.feed(w.msg(104, "@gator budget follow up"))
+    assert "Working:\n1. remote-1 \u00b7 " in w.channel.posted[-1]
+    await w.feed(w.msg(104, "@gator remote-1 follow up"))
     await w.settle()
     assert w.host.delivered[-1] == ("pty-1", "follow up")
     assert w.host.n == 1
@@ -81,9 +81,9 @@ async def test_a_restored_session_keeps_its_stable_name_when_an_earlier_one_was_
     await w.service.stop(session_a.id)
     w.restart()
     await w.service.restore()
-    assert [s.short for s in w.service.list()] == ["other"]
-    assert w.service.resolve("other").pty_id == session_b.pty_id
-    assert w.service.resolve("other").vendor_session_id == "vendor-2"
+    assert [s.short for s in w.service.list()] == ["remote-2"]
+    assert w.service.resolve("remote-2").pty_id == session_b.pty_id
+    assert w.service.resolve("remote-2").vendor_session_id == "vendor-2"
 
 
 async def test_sessions_that_are_done_are_not_restored(w):
@@ -153,7 +153,7 @@ def _pinned(pty, channel="teams", **extra):
         "agent": "claude",
         "remote_pinned": "1",
         "remote_channel": channel,
-        "remote_short": "budget",
+        "remote_short": "remote-1",
         "remote_created": "1234.5",
         "session_id": "vendor-9",
         **extra,
@@ -177,7 +177,7 @@ async def test_local_host_restores_only_this_channels_live_pinned_sessions(monke
         projects, "get_project", lambda name: {"name": name, "repo_path": "C:/repo/b"} if name == "Budget" else None
     )
     restored = await LocalPtyHost().restore("teams")
-    assert [(r.pty_id, r.short, r.vendor_session_id, r.created_at) for r in restored] == [("mine", "budget", "vendor-9", 1234.5)]
+    assert [(r.pty_id, r.short, r.vendor_session_id, r.created_at) for r in restored] == [("mine", "remote-1", "vendor-9", 1234.5)]
     assert restored[0].project == Project(id="Budget", name="Budget", repo_path="C:/repo/b", agent="claude")
 
 

@@ -20,7 +20,7 @@ from remote.bystanders import TerminalWatch
 from remote.channel import AutosendOff, Channel, InboundMessage, PostUncertain
 from remote import master as master_window
 from remote.guard import Guard, limit
-from remote.peers import Peer, PeerDirectory, PeerRefused, addressable, resolve as resolve_peer
+from remote.peers import Peer, PeerDirectory, PeerRefused, addressable, resolve as resolve_peer, spaceless_matches
 from remote.master import Master
 from remote.service import (
     ADOPTED,
@@ -87,6 +87,32 @@ class _Waiting:
     reminded: bool = False
     fresh: bool = False
     forced: int = 0
+
+
+@dataclass
+class _Target:
+    """The agent plain text goes to until the next summon. `last_reply` is when it last answered, or when it was
+    picked; `missing_since` is when it was first not found in the listing."""
+
+    session_id: str
+    name: str
+    since: float
+    last_reply: float
+    missing_since: float | None = None
+
+
+@dataclass
+class _Menu:
+    """A numbered list that was just shown. Number 1 is Gator (None); `text` waits for a pick among duplicates."""
+
+    at: float
+    choices: dict[int, Peer | None]
+    text: str = ""
+
+
+PEER_MESSAGES_KEEP = 200
+TARGET_MISSING_SECONDS = 30.0
+OPENS_WINDOW = ("summon", "summonall", "shortcut")
 
 
 class _Queued(str):
@@ -170,6 +196,9 @@ class RemoteRunner:
         self._waiting: dict[str, _Waiting] = {}
         self._activity: collections.deque[tuple[float, str]] = collections.deque(maxlen=ACTIVITY_SHOWN)
         self._asked: tuple[str, object, float] | None = None
+        self._target: _Target | None = None
+        self._menu: _Menu | None = None
+        self._peer_messages: collections.OrderedDict[str, str] = collections.OrderedDict()
         self._parts_lock = asyncio.Lock()
         self._restart_said = False
         self._not_armed_noticed: object = None
@@ -185,6 +214,7 @@ class RemoteRunner:
             if self._state.disarmed(channel):
                 self._state.set_disarmed(channel, False)
             self._window.close()
+            self._drop_target()
         self._enabled = enabled
         self._sync_guard()
         if not enabled:
@@ -231,6 +261,7 @@ class RemoteRunner:
         self._outbox.clear()
         self._waiting.clear()
         self._asked = None
+        self._drop_target()
 
     def _abandon(self, count: int) -> None:
         """Counts messages for the "not sent" line. Nothing is said while the switch is off, so nothing is kept."""
@@ -299,20 +330,28 @@ class RemoteRunner:
         """The id of the posted message, or "" when nothing was posted or the channel gave no id."""
         return await self._try_post(text) or ""
 
-    async def _post_all(self, parts: list[str]) -> None:
+    async def _post_all(self, parts: list[str], peer_session_id: str = "") -> None:
         """One reply. A reply in several parts goes out from a task of its own, paced and one reply at a time, so
-        the polling loop never waits on the channel."""
+        the polling loop never waits on the channel. `peer_session_id` is the agent that wrote it: a quote-reply
+        to any of its parts goes back to that agent."""
         if len(parts) == 1:
-            await self._post(parts[0])
+            self._remember_peer_message(await self._post(parts[0]), peer_session_id)
         elif parts:
-            self._spawn(self._send_parts(parts))
+            self._spawn(self._send_parts(parts, peer_session_id))
+
+    def _remember_peer_message(self, message_id: str, peer_session_id: str) -> None:
+        if not message_id or not peer_session_id:
+            return
+        self._peer_messages[message_id] = peer_session_id
+        while len(self._peer_messages) > PEER_MESSAGES_KEEP:
+            self._peer_messages.popitem(last=False)
 
     def _spawn(self, coro) -> None:
         task = asyncio.create_task(coro)
         self._wakes.add(task)
         task.add_done_callback(self._wakes.discard)
 
-    async def _send_parts(self, parts: list[str]) -> None:
+    async def _send_parts(self, parts: list[str], peer_session_id: str = "") -> None:
         """Each part is tried twice, but only after a failure the channel was told of: a part whose post got no
         answer may be in the chat already, so it is said so and never sent again. A part that does not go is said
         so, and the rest follow."""
@@ -321,10 +360,12 @@ class RemoteRunner:
                 if number > 1:
                     await asyncio.sleep(PART_PAUSE_SECONDS)
                 try:
-                    if await self._post_now(part) is not None:
-                        continue
-                    await asyncio.sleep(PART_PAUSE_SECONDS)
-                    if await self._post_now(part) is not None:
+                    posted = await self._post_now(part)
+                    if posted is None:
+                        await asyncio.sleep(PART_PAUSE_SECONDS)
+                        posted = await self._post_now(part)
+                    if posted is not None:
+                        self._remember_peer_message(posted, peer_session_id)
                         continue
                     notice = commands.part_not_sent(number, len(parts))
                 except PostUncertain:
@@ -407,6 +448,9 @@ class RemoteRunner:
             if not self._already_open:
                 self._note(f"Opened chat from {self._channel.name.capitalize()}")
                 self._attachment_noticed = False
+        elif command.kind in OPENS_WINDOW:
+            if not self._window.open(message.created_at):
+                self._attachment_noticed = False
         elif command.kind not in ("stop_all", "bye"):
             self._window.extend()
         await self._run(dataclasses.replace(command, sent_at=message.created_at))
@@ -417,6 +461,13 @@ class RemoteRunner:
         chat window closed and no `@gator`. An explicit command in it, such as `@gator@stop`, still runs."""
         if not message.reply_to:
             return None
+        peer = self._peer_messages.get(message.reply_to)
+        if peer is not None:
+            typed = commands.parse(message.text, quoted=True)
+            if typed is not None and typed.kind != "send":
+                return None
+            text = typed.text if typed else message.text.strip()
+            return commands.Command("peer_reply", name=peer, text=text) if text else None
         if self._state.find_prompt_message(self._channel.name, message.reply_to, self._clock()) is None:
             return None
         typed = commands.parse(message.text, quoted=True)
@@ -490,7 +541,7 @@ class RemoteRunner:
     async def _close_if_expired(self) -> None:
         if self._window.expired() and not self._anyone_waiting():
             self._window.close()
-            await self._post(commands.chat_closed_quiet())
+            await self._post(commands.chat_closed_quiet(back=self._drop_target()))
 
     def _is_own(self, message: InboundMessage) -> bool:
         return commands.is_own_message(message.text) or self._state.is_own_post(
@@ -544,15 +595,23 @@ class RemoteRunner:
         kind = command.kind
         if kind != "send":
             self._asked = None
+        if kind not in ("send", *OPENS_WINDOW):
+            self._menu = None
         if kind == "help":
             await self._post(commands.help_text(self._window.is_open(), self._ticks()))
         elif kind == "open":
             await self._post(commands.already_open() if self._already_open else commands.greeting(self._ticks()))
         elif kind == "bye":
             self._window.close()
-            await self._post(commands.chat_closed_bye())
+            await self._post(commands.chat_closed_bye(back=self._drop_target()))
         elif kind == "list":
             await self._post(await self._list_text())
+        elif kind in ("summon", "summonall"):
+            await self._summon(all_peers=kind == "summonall")
+        elif kind == "shortcut":
+            await self._shortcut(command)
+        elif kind == "peer_reply":
+            await self._peer_reply(command)
         elif kind == "status":
             await self._post(await self._status(command.name))
         elif kind == "stop":
@@ -568,9 +627,12 @@ class RemoteRunner:
         elif kind == "send_anyway":
             await self._send_anyway(self._pick_unsent(command.name, "send-anyway", held_only=True))
         elif kind == "unknown":
-            await self._post(commands.not_a_command(self._ticks()))
-        else:
+            await self._post(commands.not_a_command(self._ticks(), self._window.is_open()))
+        elif kind == "send":
             await self._send(command.text, command.tagged, command.sent_at)
+        else:
+            _log.warning("Remote command %s has no handler", kind)
+            await self._post(commands.command_failed())
 
     def _ticks(self) -> bool:
         """Slack renders backticks as code; Teams would show them as they are."""
@@ -588,9 +650,12 @@ class RemoteRunner:
         self._guard.stop_all()
         self._state.set_disarmed(self._channel.name, True)
         self._window.close()
+        back = self._drop_target()
         asleep, waiting = _left_behind(stopped)
         await self._post(
-            commands.stopped(len(stopped), asleep=asleep, waiting=waiting) if stopped else commands.no_sessions()
+            commands.stopped(len(stopped), asleep=asleep, waiting=waiting, back=back)
+            if stopped
+            else commands.no_sessions(back=back)
         )
 
     def _pick(self, name: str | None, required: bool = False) -> list[Session]:
@@ -633,23 +698,201 @@ class RemoteRunner:
             _log.warning("Remote control could not list the other agents: %s", exc)
             return []
 
+    @staticmethod
+    def _ordered(peers: list[Peer]) -> list[Peer]:
+        """Live ones first, then the asleep ones, the most recent first."""
+        live = [p for p in peers if p.state == "live"]
+        asleep = sorted((p for p in peers if p.state != "live"), key=lambda p: -(p.at or 0.0))
+        return [*live, *asleep]
+
+    def _row(self, peer: Peer) -> commands.PeerRow:
+        age = self._clock() - peer.at if peer.at is not None else None
+        return commands.PeerRow(
+            commands.peer_label(peer.display), peer.state != "live", peer.snippet, max(0.0, age) if age is not None else None
+        )
+
+    async def _find_peer(self, session_id: str, *, refresh: bool = False) -> tuple[Peer | None, bool]:
+        """The listed agent with this session id, and whether the listing could be read: an agent that is
+        not there and a listing that failed must not be told apart by one empty answer."""
+        project = self._service.default_project()
+        if self._peers is None or project is None:
+            return None, True
+        try:
+            exclude = {s.pty_id for s in self._service.list()}
+            peers = await self._peers.peers(project.id, exclude, refresh=refresh)
+        except Exception as exc:
+            _log.warning("Remote control could not list the other agents: %s", exc)
+            return None, False
+        return next((p for p in peers if p.session_id == session_id), None), True
+
+    def _drop_target(self) -> bool:
+        """Back with Gator. True when an agent had been picked, so the reply can say so."""
+        had = self._target is not None
+        self._target = None
+        self._menu = None
+        return had
+
     async def _list_text(self) -> str:
-        peers = await self._peer_list(refresh=True)
+        peers = self._ordered(await self._peer_list(refresh=True))
         reserved = self._reserved()
         names = [p.name.casefold() for p in peers]
-        rows, reach = [], ""
-        for peer in peers[: commands.PEERS_SHOWN]:
-            by_name = addressable(peer, reserved) and names.count(peer.name.casefold()) == 1
-            token = peer.name if by_name else peer.short
-            reach = reach or token
-            shown = commands.peer_label(peer.name) if by_name else f"{commands.peer_label(peer.name)} ({peer.short})"
-            rows.append((shown, peer.state))
+        shown = peers[: commands.PEERS_SHOWN]
+        reach = next(
+            (
+                p.spaceless
+                for p in shown
+                if addressable(p, reserved) and p.spaceless.casefold() not in reserved and names.count(p.name.casefold()) == 1
+            ),
+            "",
+        )
         return commands.session_list(
             self._session_rows(self._service.list()),
-            rows,
+            [self._row(p) for p in shown],
             max(0, len(peers) - commands.PEERS_SHOWN),
             reach,
         )
+
+    async def _summon(self, *, all_peers: bool) -> None:
+        """A numbered list of who can be talked to. Gator is 1; a number or a name picks for PICK_SECONDS."""
+        peers = self._ordered(await self._peer_list(refresh=True))
+        if not peers:
+            self._drop_target()
+            await self._post(commands.summon_empty())
+            return
+        shown = peers[: commands.SUMMON_ALL_SHOWN if all_peers else commands.PEERS_SHOWN]
+        self._menu = _Menu(self._clock(), {1: None, **{n: p for n, p in enumerate(shown, 2)}})
+        rows = [self._row(p) for p in shown]
+        older = len(peers) - len(shown)
+        if all_peers:
+            live = [r for r in rows if not r.asleep]
+            await self._post(commands.summon_all(live, rows[len(live) :], older))
+        else:
+            await self._post(commands.summon_list(rows, older))
+
+    async def _shortcut(self, command: commands.Command) -> None:
+        """`@gator@name` or `@gator@name text`: the exact spaceless name picks the agent."""
+        word, text = command.name or "", command.text
+        if word.casefold() == commands.gator_name().casefold():
+            self._drop_target()
+            if text:
+                await self._send(text, True, command.sent_at)
+            else:
+                await self._post(commands.summon_back())
+            return
+        matches = spaceless_matches(await self._peer_list(refresh=True), word)
+        if not matches:
+            await self._post(commands.summon_no_match(word, listed=False))
+        elif len(matches) > 1:
+            await self._ask_which(matches, text)
+        else:
+            await self._pick_peer(matches[0], text)
+
+    async def _ask_which(self, matches: list[Peer], text: str) -> None:
+        """Several agents answer to the name: ask for one of their numbers, adding any the list did not show."""
+        menu = self._menu if self._menu is not None and self._clock() - self._menu.at <= commands.PICK_SECONDS else None
+        choices = dict(menu.choices) if menu is not None else {1: None}
+        numbers = {p.session_id: n for n, p in choices.items() if p is not None}
+        asked = []
+        for peer in self._ordered(matches):
+            number = numbers.get(peer.session_id)
+            if number is None:
+                number = max(choices) + 1
+                choices[number] = peer
+            asked.append((number, self._row(peer)))
+        self._menu = _Menu(self._clock(), choices, text)
+        await self._post(commands.summon_duplicate(sorted(asked, key=lambda item: item[0])))
+
+    async def _pick_peer(self, peer: Peer, text: str = "") -> None:
+        now = self._clock()
+        self._menu = None
+        self._target = _Target(peer.session_id, peer.display, now, now)
+        if text:
+            await self._post(commands.summon_now_talking(peer.display))
+            await self._message_peer(peer, text)
+            return
+        if peer.state != "live":
+            await self._post(commands.summon_waking(peer.display))
+        await self._post(commands.summon_now_talking(peer.display))
+
+    async def _answer_pick(self, text: str) -> bool:
+        """A bare number or name sent soon after a list picks from it. Anything of more than one word is an
+        ordinary message and closes the list; a single word that matches nothing is told so and the list stays."""
+        menu = self._menu
+        if menu is None:
+            return False
+        if self._clock() - menu.at > commands.PICK_SECONDS:
+            self._menu = None
+            return False
+        word = text.strip().rstrip(".!?,;:")
+        if not word or len(word.split()) != 1:
+            self._menu = None
+            return False
+        if word.isdigit():
+            if int(word) not in menu.choices:
+                await self._post(commands.summon_no_match(word))
+                return True
+            chosen = menu.choices[int(word)]
+        elif word.casefold() == commands.gator_name().casefold():
+            chosen = None
+        else:
+            matches = spaceless_matches(await self._peer_list(refresh=True), word)
+            if not matches:
+                await self._post(commands.summon_no_match(word))
+                return True
+            if len(matches) > 1:
+                await self._ask_which(matches, menu.text)
+                return True
+            chosen = matches[0]
+        if chosen is None:
+            self._drop_target()
+            await self._post(commands.summon_back())
+        else:
+            await self._pick_peer(chosen, menu.text)
+        return True
+
+    async def _send_to_target(self, text: str) -> None:
+        """Plain text goes to the agent that was picked, found again by its session id: an agent woken since has
+        a new terminal."""
+        target = self._target
+        peer, ok = await self._find_peer(target.session_id, refresh=True)
+        if not ok:
+            raise Refusal(commands.summon_unreachable(target.name))
+        if peer is None:
+            self._drop_target()
+            await self._post(commands.summon_target_stopped(target.name, unsent=True))
+            return
+        await self._message_peer(peer, text)
+
+    async def _peer_reply(self, command: commands.Command) -> None:
+        """A quote-reply to something an agent said goes back to that agent, picked or not."""
+        peer, ok = await self._find_peer(command.name or "", refresh=True)
+        if not ok:
+            raise Refusal(commands.summon_unreachable("that agent"))
+        if peer is None:
+            raise Refusal(commands.peer_gone())
+        await self._message_peer(peer, command.text)
+
+    async def _check_target(self) -> None:
+        """Lets the picked agent go when its time is up, or when it has been missing for TARGET_MISSING_SECONDS
+        (a wake can make it vanish from the listing for a moment)."""
+        target = self._target
+        if target is None:
+            return
+        now = self._clock()
+        if now - target.since >= commands.TARGET_MAX_SECONDS:
+            self._drop_target()
+            await self._post(commands.summon_reset(f"12 hours with {commands.peer_label(target.name)} is the limit."))
+            return
+        peer, ok = await self._find_peer(target.session_id)
+        if not ok:
+            return
+        if peer is not None:
+            target.missing_since = None
+        elif target.missing_since is None:
+            target.missing_since = now
+        elif now - target.missing_since >= TARGET_MISSING_SECONDS:
+            self._drop_target()
+            await self._post(commands.summon_target_stopped(target.name))
 
     async def _try_peer(self, text: str, colon_only: bool = False) -> bool:
         """Sends `text` to the other agent its first words name. False when they name none."""
@@ -728,7 +971,7 @@ class RemoteRunner:
         waiting session if exactly one waits, else the only running one, else a new session in the
         default project. Another agent in the project is reached by its name, and only when the message
         carries the `@gator` tag: an open chat window never routes to one."""
-        if await self._answer_asked(text):
+        if await self._answer_asked(text) or await self._answer_pick(text):
             return
         mention = commands.LEADING_MENTION_RE.match(text)
         if mention:
@@ -752,6 +995,11 @@ class RemoteRunner:
         named = self._service.resolve(first.rstrip(":"))
         if named is not None and rest.strip():
             await self._deliver(named, rest.strip(), sent_at)
+            return
+        if self._target is not None:
+            if tagged and await self._try_peer(text):
+                return
+            await self._send_to_target(text)
             return
         sessions = self._service.list()
         waiting = [s for s in sessions if s.waiting]
@@ -1427,7 +1675,15 @@ class RemoteRunner:
             waiting = commands.asks_a_question(event.text)
             session.waiting = waiting
             ref = self._peer_ref(session)
-            await self._post_all(commands.peer_result(session.name, project, event.text, waiting, ref))
+            parts = commands.peer_result(session.name, project, event.text, waiting, ref)
+            vendor_id = session.vendor_session_id or ""
+            target = self._target
+            if target is not None and vendor_id and target.session_id == vendor_id:
+                now = self._clock()
+                if now - target.last_reply >= commands.PEER_QUIET_SECONDS:
+                    parts[-1] = f"{parts[-1]}\n\n{commands.summon_still_with(target.name)}"
+                target.last_reply = now
+            await self._post_all(parts, vendor_id)
         elif event.kind == "detached" and event.text:
             await self._post(commands.peer_exited(session.name, project))
 
@@ -1526,11 +1782,13 @@ class RemoteRunner:
         await self._service.tick()
         if self.live:
             await self._report_progress()
+            await self._check_target()
             await self._scan_terminals()
             await self._notify_waiting()
         else:
             self._app = {}
             self._restart_said = False
+            self._drop_target()
 
     @property
     def deadline_pending(self) -> bool:
@@ -1573,7 +1831,9 @@ class RemoteRunner:
         stopped = await self._stop_at_deadline()
         if stopped is not None:
             asleep, waiting = _left_behind(stopped)
-            await self._post(commands.timed_out(master_window.ARM_SECONDS, asleep=asleep, waiting=waiting))
+            await self._post(
+                commands.timed_out(master_window.ARM_SECONDS, asleep=asleep, waiting=waiting, back=self._drop_target())
+            )
 
     async def _warn_if_due(self) -> None:
         record = self._master.record()

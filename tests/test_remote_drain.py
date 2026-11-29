@@ -44,7 +44,7 @@ async def test_queued_messages_say_so_when_the_session_fell_asleep_and_the_wake_
     gate.set()
     await settle(w)
     assert any("Could not be woken a moment ago" in p for p in w.channel.posted)
-    assert w.channel.posted[-1] == commands.queued_not_sent("budget", 2, project="Budget")
+    assert w.channel.posted[-1] == commands.queued_not_sent("remote-1", 2, project="Budget")
     assert w.runner._outbox == {}
     assert w.host.delivered == [("pty-1", "run the tests")]
 

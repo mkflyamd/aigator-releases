@@ -256,6 +256,7 @@ def find_targets(target: str, project_id: str | None, allow_cross_project: bool 
 
 
 def _suspended_entry(pty_id: str, record: dict) -> dict:
+    labels = record.get("labels")
     return {
         "state": "suspended",
         "pty_id": pty_id,
@@ -263,6 +264,8 @@ def _suspended_entry(pty_id: str, record: dict) -> dict:
         "project_id": record.get("project_id"),
         "session_id": record.get("session_id", ""),
         "title": record.get("title") or "",
+        "at": record.get("at"),
+        "remote_short": (labels.get("remote_short") or "") if isinstance(labels, dict) else "",
     }
 
 
