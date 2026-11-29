@@ -105,7 +105,7 @@ Input is trimmed, capped at 4096 bytes and sent as one line plus Enter.
 
 #### Chat window
 
-`@gator@hi` opens a window, per channel, in which untagged messages in the own chat are treated as if they started with `@gator`. Gator answers with the greeting and every command in the command table, one per line with a short purpose, so the list cannot drift from what the parser accepts, and says that the chat closes after 30 minutes of quiet. `help` posts the same list under a new prefix without "On watch." (when the chat is closed it also says to start each message with `@gator`). `@gator@hi` while the chat is open replies `This chat is already open.` and extends the window. An untagged `hi` does the same.
+`@gator@hi` opens a window, per channel, in which untagged messages in the own chat are treated as if they started with `@gator`. Gator answers with the greeting and every command in the command table, one per line with a short purpose, so the list cannot drift from what the parser accepts, and says that the chat closes after 30 minutes of quiet. `help` posts the same list under a new prefix without "On watch." (when the chat is closed it also says to start each message with `@gator`). `@gator@hi` while the chat is open replies `This chat is already open.` and extends the window. An untagged `hi` in the open chat is text for the agent, like any bare word.
 
 - Only the greeting opens the window. A tagged request never opens it, so personal notes in the self-chat do not turn into commands by accident.
 - The window slides. Every command, tagged or untagged, moves its end to 30 minutes after that command. `status` and `list` count.
