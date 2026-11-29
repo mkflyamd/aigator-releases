@@ -443,6 +443,14 @@ async def test_list_shows_the_other_agents_with_how_to_reach_them(pw):
     assert "`@gator/MergeBrain your message`" in reply
 
 
+async def test_list_offers_no_handle_that_two_agents_share(tmp_path):
+    w = PeerWorld(tmp_path, entry("a/b", session_id="id010000-x"), entry("a-b", session_id="id020000-x"), entry("Solo", session_id="id030000-x"))
+    await baselined(w)
+    await w.say("@gator list")
+    reply = w.channel.posted[-1]
+    assert "`@gator/Solo your message`" in reply and "`@gator/a-b your message`" not in reply
+
+
 async def test_list_caps_the_agents_and_counts_the_rest(tmp_path):
     w = PeerWorld(tmp_path, *[entry(f"Agent{i:02}", session_id=f"id{i:02}0000-x") for i in range(11)])
     await baselined(w)

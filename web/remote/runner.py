@@ -757,13 +757,13 @@ class RemoteRunner:
     async def _list_text(self) -> str:
         peers = self._ordered(await self._peer_list(refresh=True))
         reserved = self._reserved()
-        names = [p.name.casefold() for p in peers]
+        handles = [p.spaceless.casefold() for p in peers]
         shown = peers[: commands.PEERS_SHOWN]
         reach = next(
             (
                 p.spaceless
                 for p in shown
-                if addressable(p, reserved) and p.spaceless.casefold() not in reserved and names.count(p.name.casefold()) == 1
+                if addressable(p, reserved) and p.spaceless.casefold() not in reserved and handles.count(p.spaceless.casefold()) == 1
             ),
             "",
         )

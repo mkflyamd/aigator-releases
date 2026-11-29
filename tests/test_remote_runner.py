@@ -166,6 +166,7 @@ async def settled(runner):
     what was typed or posted only after the drains have run."""
     while runner._wakes:
         await asyncio.gather(*list(runner._wakes), return_exceptions=True)
+        await asyncio.sleep(0)  # gather over finished tasks never yields, so their discard callbacks would not run
 
 
 class World:
