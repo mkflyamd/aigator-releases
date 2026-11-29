@@ -17,6 +17,10 @@
     '.',
   ];
   const OFF_COPY = 'Message Gator from Teams and Slack. It turns itself off after 12 hours.';
+  const FIRST_RUN_KEY = 'gator.remote-pill.sheet-seen';
+  const FIRST_RUN_COPY =
+    'Gator replies only in your own Teams and Slack chat. Everything else it would send stays a draft until you approve it.';
+  const SETTINGS_LINK = 'Open Settings > Remote';
   const LIVE = ['on', 'warn_1h', 'warn_15m', 'connection_failed'];
   const TIPS = {
     off: 'Remote control off',
@@ -48,6 +52,46 @@
     const total = Math.max(1, Math.floor(seconds / 60));
     const hours = Math.floor(total / 60);
     return hours ? hours + ' h ' + (total % 60) + ' min' : total + ' min';
+  }
+
+  // What the popover says while Remote control is off. `blocked` means the switch cannot be turned on.
+  function setupFor(state, reason) {
+    switch (state) {
+      case 'not_set_up':
+        return {
+          blocked: true,
+          reason: null,
+          body: 'Connect Teams or Slack to use Remote control.',
+          action: { kind: 'button', label: SETTINGS_LINK },
+        };
+      case 'replies_off':
+        return {
+          blocked: true,
+          reason: null,
+          body: 'Replies to your own chat are off, so Gator could not answer you.',
+          action: { kind: 'link', label: 'Turn on in Settings > Remote' },
+        };
+      case 'replies_blocked_admin':
+        return {
+          blocked: true,
+          reason: null,
+          body: 'Your admin has turned off replies from chat.',
+          action: null,
+        };
+      case 'expired':
+        return { blocked: false, reason: 'Ended after 12 h', body: OFF_COPY, action: null };
+      case 'stopped_from_chat':
+        return { blocked: false, reason: 'Stopped from chat', body: OFF_COPY, action: null };
+      case 'off':
+        return { blocked: false, reason: null, body: OFF_COPY, action: null };
+      default:
+        return {
+          blocked: false,
+          reason: reason || null,
+          body: reason ? null : OFF_COPY,
+          action: null,
+        };
+    }
   }
 
   function waited(seconds) {
@@ -92,6 +136,8 @@
       left: left + ' left',
       pct: Math.min(100, Math.max(0, Math.round((remaining / WINDOW_SECONDS) * 100))),
       reason: status.reason || null,
+      state: status.state,
+      setup: live ? null : setupFor(status.state, status.reason),
       held: held[0] || null,
       failed: failed[0] || null,
       needs: needs[0] || null,
@@ -165,6 +211,7 @@
     let banner = null;
     let message = null;
     let busy = false;
+    let firstRun = false;
     const dismissed = new Set();
 
     const nowSeconds = () => env.now() / 1000;
@@ -277,12 +324,33 @@
       sw.setAttribute('role', 'switch');
       sw.setAttribute('aria-checked', String(vm.live));
       sw.setAttribute('aria-label', 'Remote control');
-      sw.addEventListener('click', () => toggle(vm));
+      if (vm.setup && vm.setup.blocked) sw.setAttribute('aria-disabled', 'true');
+      sw.addEventListener('click', () => {
+        if (vm.setup && vm.setup.blocked) return;
+        if (!vm.live && !firstRunSeen()) {
+          firstRun = true;
+          paintPopover();
+          const go = popover && popover.querySelector('.rc-first .pri');
+          if (go) go.focus();
+          return;
+        }
+        toggle(vm);
+      });
       head.append(eyeIcon(vm.eye), el('b', '', 'Remote control'), sw);
       pop.append(head);
       if (message) pop.append(el('p', 'rc-note w', message));
       if (!vm.live) {
-        pop.append(el('p', 'rc-note' + (vm.reason ? ' w' : ''), vm.reason || OFF_COPY));
+        const setup = vm.setup;
+        if (firstRun && !setup.blocked) {
+          pop.append(firstRunPanel(vm));
+        } else {
+          if (setup.reason) pop.append(el('p', 'rc-note w', setup.reason));
+          if (setup.body) pop.append(el('p', 'rc-note', setup.body));
+          if (setup.action && setup.action.kind === 'button')
+            pop.append(actions(button(setup.action.label, 'rc-btn-sm', openSettings)));
+          if (setup.action && setup.action.kind === 'link')
+            pop.append(button(setup.action.label, 'rc-link', openSettings));
+        }
       } else {
         const state = el('div', 'rc-ps');
         const word = el('span', 'rc-pst');
@@ -376,6 +444,45 @@
       return pop;
     }
 
+    function firstRunSeen() {
+      try {
+        return !!(env.storage && env.storage.getItem(FIRST_RUN_KEY));
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function firstRunPanel(vm) {
+      const panel = el('div', 'rc-first');
+      panel.append(
+        el('b', '', 'Before you turn this on'),
+        el('p', 'rc-note', FIRST_RUN_COPY),
+        actions(
+          button('Turn on', 'rc-btn-sm pri', () => {
+            try {
+              if (env.storage) env.storage.setItem(FIRST_RUN_KEY, '1');
+            } catch (_) {
+              /* the panel just shows again next time */
+            }
+            firstRun = false;
+            toggle(vm);
+          }),
+          button('Not now', 'rc-btn-sm', () => {
+            firstRun = false;
+            paintPopover();
+            const sw = popover && popover.querySelector('.rc-switch');
+            if (sw) sw.focus();
+          }),
+        ),
+      );
+      return panel;
+    }
+
+    function openSettings() {
+      closePopover(false);
+      if (env.openSettings) env.openSettings('remote');
+    }
+
     function actions(...nodes) {
       const row = el('div', 'rc-pa');
       row.append(...nodes);
@@ -414,6 +521,7 @@
       if (!vm) return;
       closePopover(false);
       message = null;
+      firstRun = false;
       anchor = b;
       popover = buildPopover(vm);
       doc.body.append(popover);
@@ -426,6 +534,7 @@
     function closePopover(restoreFocus) {
       if (!popover) return;
       const was = anchor;
+      firstRun = false;
       popover.remove();
       popover = null;
       anchor = null;
@@ -476,6 +585,8 @@
       else paintPopover();
       pruneDismissed(dismissed, vm);
       paintBanner(vm);
+      const tabEye = doc.querySelector('.smodal-tab[data-tab="remote"] .gator-eye');
+      if (tabEye) tabEye.setAttribute('data-state', vm ? vm.eye : 'off');
     }
 
     doc.addEventListener('keydown', (e) => {
@@ -521,6 +632,14 @@
         innerWidth: () => root.innerWidth,
         onResize: (fn) => root.addEventListener('resize', fn),
         every: (fn, ms) => setInterval(() => !document.hidden && fn(), ms),
+        storage: (() => {
+          try {
+            return root.localStorage;
+          } catch (_) {
+            return null;
+          }
+        })(),
+        openSettings: (tab) => root.openSettingsPanel && root.openSettingsPanel(tab),
         setBannerHeight: (px) =>
           document.documentElement.style.setProperty('--rc-banner-h', px + 'px'),
       });
