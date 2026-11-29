@@ -362,7 +362,7 @@ async def test_a_send_that_fails_for_another_reason_says_so_with_the_session_pre
 async def test_stop_all_closes_a_sleeping_lane_and_drops_what_was_saved(w):
     await asleep(w)
     await w.runner.tick()
-    await w.feed(w.msg(102, "@gator stop all"))
+    await w.feed(w.msg(102, "@gator@stopall"))
     assert w.host.killed == ["pty-1"]
     assert w.host.sleeping_ids == set()
     assert w.service.list() == []
@@ -751,7 +751,7 @@ async def test_stop_all_lists_the_sessions_asleep_and_the_prompts_that_were_wait
     lane = await asleep(w)
     await w.service.needs_wake(lane)
     assert lane.state == "sleeping"
-    await w.feed(w.msg(102, "@gator stop all"))
+    await w.feed(w.msg(102, "@gator@stopall"))
     assert w.channel.posted[-1] == commands.stopped(1, asleep=["budget"])
     assert "Asleep, so their saved sessions are gone: budget." in w.channel.posted[-1]
 

@@ -40,7 +40,7 @@ def test_post_to_any_other_chat_is_refused_and_logged(tmp_path, sent, caplog):
 
 def test_post_that_could_form_a_command_is_refused(tmp_path, sent):
     chat = TeamsSelfChat(state=State(tmp_path / "s.json"))
-    for text in ("@gator stop all", "hello", "  @GATOR x", "[todo] x"):
+    for text in ("@gator@stopall", "hello", "  @GATOR x", "[todo] x"):
         with pytest.raises(ChannelRefused):
             chat.post(text)
     assert sent == []
