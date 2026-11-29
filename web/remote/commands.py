@@ -202,7 +202,7 @@ def _at_command(tail: str, message: str) -> Command:
         return Command("help")
     match = _AT_WORD_RE.match(tail)
     if not match:
-        return Command("unknown")
+        return Command("unknown") if tail[0].isspace() or tail[0] == "@" else _shortcut(message)
     word, args = match.group(1).lower(), match.group(2)
     if word not in _BY_WORD:
         return _shortcut(message)
@@ -497,14 +497,12 @@ def _same_name(name: str, project: str) -> bool:
 
 @dataclass(frozen=True)
 class PeerRow:
-    """An agent Remote did not start, as a list shows it. `age` is seconds since it last ran, when known;
-    `project` is set only when it differs from Gator's."""
+    """An agent Remote did not start, as a list shows it. `age` is seconds since it last ran, when known."""
 
     name: str
     asleep: bool = False
     snippet: str = ""
     age: float | None = None
-    project: str | None = None
 
 
 def _one_line(text: str, limit: int) -> str:
@@ -522,8 +520,6 @@ def peer_row_text(row: PeerRow) -> str:
     else:
         state = "live"
     parts = [_one_line(row.name, NAME_MAX_CHARS)]
-    if row.project:
-        parts.append(_one_line(row.project, NAME_MAX_CHARS))
     if row.snippet:
         parts.append(f'"{_one_line(row.snippet, SNIPPET_CHARS)}"')
     parts.append(state)
@@ -587,8 +583,8 @@ def summon_no_match(word: str, listed: bool = True) -> str:
     )
 
 
-def summon_waking(name: str) -> str:
-    return system_reply(f"Waking {peer_label(name)}...", [])
+def summon_asleep(name: str) -> str:
+    return system_reply(f"{peer_label(name)} is asleep. Your next message will wake it.", [])
 
 
 def summon_now_talking(name: str) -> str:
@@ -601,6 +597,10 @@ def summon_back() -> str:
     return system_reply(back_with_gator(), [])
 
 
+def summon_back_unsent() -> str:
+    return system_reply(f"{back_with_gator()} Your message was not sent.", [])
+
+
 def summon_still_with(name: str) -> str:
     return f"Still with {peer_label(name)}. @gator@summon to switch."
 
@@ -608,6 +608,12 @@ def summon_still_with(name: str) -> str:
 def summon_target_stopped(name: str, unsent: bool = False) -> str:
     lost = " Your message was not sent." if unsent else ""
     return system_reply(f"{peer_label(name)} stopped. {back_with_gator()}{lost}", [])
+
+
+def summon_missing(name: str) -> str:
+    return system_reply(
+        f"{peer_label(name)} is not showing up just now. Your message was not sent.", ["Try again in a moment."]
+    )
 
 
 def summon_unreachable(name: str) -> str:
@@ -729,7 +735,7 @@ def peer_result(name: str, project: str, text: str, waiting: bool = False, ref: 
         text,
         waiting,
         prefix=peer_prefix(name, project),
-        reply_to=f"@gator {ref or peer_label(name)} ",
+        reply_to=f"@gator@{ref or ''.join(name.split())} ",
     )
 
 
