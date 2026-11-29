@@ -111,6 +111,7 @@ class _Menu:
 
 
 PEER_MESSAGES_KEEP = 200
+PEER_MESSAGES_KEY = "peer_messages"
 TARGET_MISSING_SECONDS = 30.0
 OPENS_WINDOW = ("summon", "summonall", "shortcut")
 
@@ -198,7 +199,10 @@ class RemoteRunner:
         self._asked: tuple[str, object, float] | None = None
         self._target: _Target | None = None
         self._menu: _Menu | None = None
-        self._peer_messages: collections.OrderedDict[str, str] = collections.OrderedDict()
+        self._opens_window = False
+        self._peer_messages: collections.OrderedDict[str, str] = collections.OrderedDict(
+            self._state.channel_value(self._channel.name, PEER_MESSAGES_KEY) or []
+        )
         self._parts_lock = asyncio.Lock()
         self._restart_said = False
         self._not_armed_noticed: object = None
@@ -345,6 +349,7 @@ class RemoteRunner:
         self._peer_messages[message_id] = peer_session_id
         while len(self._peer_messages) > PEER_MESSAGES_KEEP:
             self._peer_messages.popitem(last=False)
+        self._state.set_channel_value(self._channel.name, PEER_MESSAGES_KEY, list(self._peer_messages.items()))
 
     def _spawn(self, coro) -> None:
         task = asyncio.create_task(coro)
@@ -449,11 +454,13 @@ class RemoteRunner:
                 self._note(f"Opened chat from {self._channel.name.capitalize()}")
                 self._attachment_noticed = False
         elif command.kind in OPENS_WINDOW:
-            if not self._window.open(message.created_at):
-                self._attachment_noticed = False
+            self._window.extend()
+            self._opens_window = False
         elif command.kind not in ("stop_all", "bye"):
             self._window.extend()
         await self._run(dataclasses.replace(command, sent_at=message.created_at))
+        if command.kind in OPENS_WINDOW and self._opens_window and not self._window.open(message.created_at):
+            self._attachment_noticed = False
         return False
 
     def _reply_command(self, message: InboundMessage) -> commands.Command | None:
@@ -692,11 +699,19 @@ class RemoteRunner:
             project = self._service.default_project()
             if project is None:
                 return []
-            exclude = {s.pty_id for s in self._service.list()}
-            return await self._peers.peers(project.id, exclude, refresh=refresh)
+            return self._not_ours(await self._peers.peers(project.id, self._own_ptys(), refresh=refresh))
         except Exception as exc:
             _log.warning("Remote control could not list the other agents: %s", exc)
             return []
+
+    def _own_ptys(self) -> set[str]:
+        return {s.pty_id for s in self._service.list() if s.pty_id}
+
+    def _not_ours(self, peers: list[Peer]) -> list[Peer]:
+        """A lane of this chat that was woken has a new terminal, so its old sleeping record would be listed
+        as another agent unless its session id is excluded too."""
+        own = {s.vendor_session_id for s in self._service.list() if s.vendor_session_id}
+        return [p for p in peers if p.session_id not in own]
 
     @staticmethod
     def _ordered(peers: list[Peer]) -> list[Peer]:
@@ -718,8 +733,7 @@ class RemoteRunner:
         if self._peers is None or project is None:
             return None, True
         try:
-            exclude = {s.pty_id for s in self._service.list()}
-            peers = await self._peers.peers(project.id, exclude, refresh=refresh)
+            peers = self._not_ours(await self._peers.peers(project.id, self._own_ptys(), refresh=refresh))
         except Exception as exc:
             _log.warning("Remote control could not list the other agents: %s", exc)
             return None, False
@@ -759,6 +773,7 @@ class RemoteRunner:
             self._drop_target()
             await self._post(commands.summon_empty())
             return
+        self._opens_window = True
         shown = peers[: commands.SUMMON_ALL_SHOWN if all_peers else commands.PEERS_SHOWN]
         self._menu = _Menu(self._clock(), {1: None, **{n: p for n, p in enumerate(shown, 2)}})
         rows = [self._row(p) for p in shown]
@@ -779,7 +794,10 @@ class RemoteRunner:
             else:
                 await self._post(commands.summon_back())
             return
-        matches = spaceless_matches(await self._peer_list(refresh=True), word)
+        if self._service.resolve(word) is not None:
+            await self._send(f"@{word} {text}".rstrip(), True, command.sent_at)
+            return
+        matches = [] if word.casefold() in self._reserved() else spaceless_matches(await self._peer_list(refresh=True), word)
         if not matches:
             await self._post(commands.summon_no_match(word, listed=False))
         elif len(matches) > 1:
@@ -800,18 +818,20 @@ class RemoteRunner:
                 choices[number] = peer
             asked.append((number, self._row(peer)))
         self._menu = _Menu(self._clock(), choices, text)
+        self._opens_window = True
         await self._post(commands.summon_duplicate(sorted(asked, key=lambda item: item[0])))
 
     async def _pick_peer(self, peer: Peer, text: str = "") -> None:
         now = self._clock()
         self._menu = None
         self._target = _Target(peer.session_id, peer.display, now, now)
+        self._opens_window = True
         if text:
             await self._post(commands.summon_now_talking(peer.display))
             await self._message_peer(peer, text)
             return
         if peer.state != "live":
-            await self._post(commands.summon_waking(peer.display))
+            await self._post(commands.summon_asleep(peer.display))
         await self._post(commands.summon_now_talking(peer.display))
 
     async def _answer_pick(self, text: str) -> bool:
@@ -845,7 +865,7 @@ class RemoteRunner:
             chosen = matches[0]
         if chosen is None:
             self._drop_target()
-            await self._post(commands.summon_back())
+            await self._post(commands.summon_back_unsent() if menu.text else commands.summon_back())
         else:
             await self._pick_peer(chosen, menu.text)
         return True
@@ -857,11 +877,25 @@ class RemoteRunner:
         peer, ok = await self._find_peer(target.session_id, refresh=True)
         if not ok:
             raise Refusal(commands.summon_unreachable(target.name))
-        if peer is None:
-            self._drop_target()
+        if peer is not None:
+            target.missing_since = None
+            await self._message_peer(peer, text)
+            return
+        if self._target_gone(target):
             await self._post(commands.summon_target_stopped(target.name, unsent=True))
             return
-        await self._message_peer(peer, text)
+        raise Refusal(commands.summon_missing(target.name))
+
+    def _target_gone(self, target: _Target) -> bool:
+        """True, with the target let go, once its agent has been missing from the listing for TARGET_MISSING_SECONDS:
+        a wake can make it vanish for a moment."""
+        now = self._clock()
+        if target.missing_since is None:
+            target.missing_since = now
+        if now - target.missing_since < TARGET_MISSING_SECONDS:
+            return False
+        self._drop_target()
+        return True
 
     async def _peer_reply(self, command: commands.Command) -> None:
         """A quote-reply to something an agent said goes back to that agent, picked or not."""
@@ -888,10 +922,7 @@ class RemoteRunner:
             return
         if peer is not None:
             target.missing_since = None
-        elif target.missing_since is None:
-            target.missing_since = now
-        elif now - target.missing_since >= TARGET_MISSING_SECONDS:
-            self._drop_target()
+        elif self._target_gone(target):
             await self._post(commands.summon_target_stopped(target.name))
 
     async def _try_peer(self, text: str, colon_only: bool = False) -> bool:
@@ -971,7 +1002,9 @@ class RemoteRunner:
         waiting session if exactly one waits, else the only running one, else a new session in the
         default project. Another agent in the project is reached by its name, and only when the message
         carries the `@gator` tag: an open chat window never routes to one."""
-        if await self._answer_asked(text) or await self._answer_pick(text):
+        if tagged:
+            self._menu = None
+        if await self._answer_asked(text) or (not tagged and await self._answer_pick(text)):
             return
         mention = commands.LEADING_MENTION_RE.match(text)
         if mention:
@@ -1655,12 +1688,8 @@ class RemoteRunner:
         self._turns[session.id] = _Turn(started=now, last_note=now)
 
     def _peer_ref(self, session: Session) -> str:
-        """What to type to reach a watched agent: its name when a name picks it, else its id."""
-        entry = {"session_id": session.vendor_session_id or "", "title": session.name}
-        peer = Peer(entry)
-        if peer.session_id and not addressable(peer, self._reserved()):
-            return peer.short
-        return commands.peer_label(session.name)
+        """What to type after `@gator@` to reach a watched agent: its name with the spaces left out."""
+        return "".join(session.name.split())
 
     async def _on_peer_event(self, event: Event) -> None:
         """What another agent answered to a message sent from chat, or that it closed before answering."""
