@@ -383,11 +383,11 @@ async def test_a_name_that_matches_nobody_goes_on_as_a_request(pw):
 
 
 async def test_a_remote_session_wins_over_an_agent_with_the_same_name(tmp_path):
-    w = PeerWorld(tmp_path, entry("budget", session_id="cafe0000-1"))
+    w = PeerWorld(tmp_path, entry("remote-1", session_id="cafe0000-1"))
     await baselined(w)
     await w.say("@gator start it")
     assert w.host.n == 1
-    await w.say("@gator budget status please")
+    await w.say("@gator remote-1 status please")
     assert w.gateway.sent == []
     await w.settle()
     assert w.host.delivered[-1][1] == "status please"
@@ -433,7 +433,7 @@ async def test_list_shows_the_other_agents_with_how_to_reach_them(pw):
     reply = pw.channel.posted[-1]
     assert "Other agents in this project:" in reply
     assert "- Design Head" in reply and "- MergeBrain" in reply
-    assert "`@gator MergeBrain your message`" in reply
+    assert "`@gator@MergeBrain your message`" in reply
 
 
 async def test_list_caps_the_agents_and_counts_the_rest(tmp_path):
@@ -442,15 +442,15 @@ async def test_list_caps_the_agents_and_counts_the_rest(tmp_path):
     await w.say("@gator list")
     reply = w.channel.posted[-1]
     assert reply.count("\n- Agent") == commands.PEERS_SHOWN
-    assert "- 3 more." in reply
+    assert "- 6 more. @gator@summonall to see them." in reply
 
 
 async def test_list_gives_the_id_for_a_name_that_cannot_be_typed(tmp_path):
     w = PeerWorld(tmp_path, entry("stop the line", session_id="cafe0000-1"))
     await baselined(w)
     await w.say("@gator list")
-    assert "- stop the line (cafe0000)" in w.channel.posted[-1]
-    assert "`@gator cafe0000 your message`" in w.channel.posted[-1]
+    assert "- stop the line · live" in w.channel.posted[-1]
+    assert "cafe0000" not in w.channel.posted[-1]
 
 
 async def test_list_without_agents_is_unchanged(tmp_path):
@@ -477,7 +477,7 @@ def test_the_list_text_is_unchanged_when_there_are_only_remote_sessions():
 
 
 def test_the_list_text_with_only_agents_says_no_remote_sessions_are_running():
-    text = commands.session_list([], [("MergeBrain", "live")], 0, "MergeBrain")
+    text = commands.session_list([], [commands.PeerRow("MergeBrain")], 0, "MergeBrain")
     assert "No remote sessions are running." in text
     assert "Send a request and it starts a new session." in text
 

@@ -25,17 +25,26 @@ class Spec:
     purpose: str
     aliases: tuple[str, ...] = ()
     takes_name: bool = False
+    at_only_name: bool = False  # the name is taken only as `@gator@word name`, never as `@gator word name`
+    purpose_open: str = ""  # what the line says while the chat is already open
 
 
 # The one table of commands. The parser, the reserved names and the lists in the `hi` and `help` replies all read it.
 SPECS = (
-    Spec("hi", "open this chat, then skip @gator", aliases=("hello", "hey", "start")),
+    Spec(
+        "hi",
+        "open this chat, then skip @gator",
+        aliases=("hello", "hey", "start"),
+        purpose_open="keep this chat open, no @gator needed",
+    ),
     Spec("list", "see what is running"),
+    Spec("summon", "pick which agent you talk to"),
+    Spec("summonall", "see every agent, asleep ones too"),
     Spec("status", "see what each session is doing", takes_name=True),
     Spec("stop", "stop one session", takes_name=True),
     Spec("stopall", "stop everything and turn Remote control off"),
-    Spec("cancel", "drop a message that is waiting", takes_name=True),
-    Spec("send-anyway", "send a held message after the draft", takes_name=True),
+    Spec("cancel", "drop a message that is waiting", takes_name=True, at_only_name=True),
+    Spec("send-anyway", "send a held message after the draft", takes_name=True, at_only_name=True),
     Spec("esc", "cancel a prompt a session is waiting on", aliases=("escape",), takes_name=True),
     Spec("say", "send text that looks like a command"),
     Spec("help", "see this list"),
@@ -75,14 +84,19 @@ BREVITY_HINT = "(This session was started from a chat app. Keep replies short, i
 _CHOICE_RE = re.compile(r"^\s*(?:\d{1,2}|[A-Za-z])[.)]\s+(.+?)\s*$")
 LEGACY_OWN_RE = re.compile(r"^\[[^\]\r\n]{0,80}\] " + CROC)
 UNKNOWN_MENTION_SHOWN = 3
-PEERS_SHOWN = 8
+PEERS_SHOWN = 5
+SUMMON_ALL_SHOWN = 20
+PICK_SECONDS = 120.0
+PEER_QUIET_SECONDS = 600.0
+TARGET_MAX_SECONDS = 12 * 3600.0
+SNIPPET_CHARS = 40
 WAITING_HEADLINE = "Waiting for your answer."
 LEADING_MENTION_RE =re.compile(r"^@([\w.-]+):?(?:\s+(.*))?$", re.DOTALL)
 
 
 @dataclass(frozen=True)
 class Command:
-    kind: str  # send | list | status | stop | stop_all | help | open | bye | answer | interrupt | cancel | send_anyway | unknown
+    kind: str  # send | list | summon | summonall | shortcut | status | stop | stop_all | help | open | bye | answer | interrupt | cancel | send_anyway | unknown
     name: str | None = None
     text: str = ""
     reply_to: str | None = None  # answer: the id of the posted prompt message this reply is for
@@ -106,14 +120,15 @@ def normalise(text: str) -> str:
     return unicodedata.normalize("NFKC", text).translate(_ZERO_WIDTH)
 
 
-def _fits(word: str, args: list[str]) -> bool:
-    """A command word alone, or with one name when it takes one. `stop all` is not a command: `stopall` is."""
+def _fits(word: str, args: list[str], at: bool = False) -> bool:
+    """A command word alone, or with one name when it takes one. `stop all` is not a command: `stopall` is.
+    `at` is true for `@gator@word name`; a word with `at_only_name` takes its name only then."""
     spec = _BY_WORD.get(word)
     if spec is None or word == "say":
         return False
     if not args:
         return True
-    return len(args) == 1 and spec.takes_name and args[0] != "all"
+    return len(args) == 1 and spec.takes_name and args[0] != "all" and (at or not spec.at_only_name)
 
 
 def _phrase(rest: str) -> str:
@@ -168,21 +183,35 @@ def _as_written(message: str) -> str:
     return text[end:].strip().lstrip("​‌‍⁠﻿").strip() if end > 0 else ""
 
 
+def _shortcut(message: str) -> Command:
+    """`@gator@name [text]`: a name that is not a command. The name is the first word, as typed; what follows it is
+    the message for that agent."""
+    parts = _as_written(message).lstrip("@").split(None, 1)
+    if not parts:
+        return Command("unknown")
+    name = parts[0] if len(parts) > 1 else parts[0].rstrip(_TRAILING)
+    text = neutralise_leading(_cap_bytes(parts[1].strip())) if len(parts) > 1 else ""
+    return Command("shortcut", name=name, text=text) if name else Command("unknown")
+
+
 def _at_command(tail: str, message: str) -> Command:
     """`@gator@word`: always Gator's, never text for the agent. `tail` is what follows the second `@`. Only
-    `@gator@say text` passes text on, as typed. A word that is not in the table, or has extra words, is unknown."""
+    `@gator@say text` passes text on, as typed. A command word with extra words is unknown; any other word is the
+    name of an agent."""
     if not tail.strip():
         return Command("help")
     match = _AT_WORD_RE.match(tail)
     if not match:
-        return Command("unknown")
+        return Command("unknown") if tail[0].isspace() or tail[0] == "@" else _shortcut(message)
     word, args = match.group(1).lower(), match.group(2)
+    if word not in _BY_WORD:
+        return _shortcut(message)
     if word == "say":
         said = re.split(r"\s+", _cap_bytes(_as_written(message)), maxsplit=1)
         said = said[1].strip() if len(said) > 1 else ""
         return Command("send", text=neutralise_leading(said)) if said else Command("help")
     rest = args.strip(_TRAILING).lower().split() if "\n" not in args.strip() else None
-    if rest is not None and _fits(word, rest):
+    if rest is not None and _fits(word, rest, at=True):
         return _command(" ".join([word, *rest]))
     return Command("unknown")
 
@@ -280,17 +309,22 @@ def clock_time(epoch: float) -> str:
     return datetime.fromtimestamp(epoch).strftime("%H:%M")
 
 
-def _command_items(ticks: bool = True) -> list[str]:
-    return [f"{f'`@gator@{s.word}`' if ticks else f'@gator@{s.word}'} to {s.purpose}." for s in SPECS]
+def _command_items(ticks: bool = True, chat_open: bool = False) -> list[str]:
+    """One line per command in the table. `hi` says to open the chat only while it is closed."""
+    return [
+        f"{f'`@gator@{s.word}`' if ticks else f'@gator@{s.word}'} to "
+        f"{s.purpose_open if chat_open and s.purpose_open else s.purpose}."
+        for s in SPECS
+    ]
 
 
-def command_lines(ticks: bool = True) -> list[str]:
+def command_lines(ticks: bool = True, chat_open: bool = False) -> list[str]:
     """Every command in the table, one per line with its purpose: what the `hi` and `help` replies teach."""
-    return [f"{BULLET} {item}" for item in _command_items(ticks)]
+    return [f"{BULLET} {item}" for item in _command_items(ticks, chat_open)]
 
 
 def greeting(ticks: bool = True) -> str:
-    lines = "\n".join(command_lines(ticks))
+    lines = "\n".join(command_lines(ticks, chat_open=True))
     return _tidy(
         f"{app_prefix()} On watch. Type a request, no @gator needed.\n\n{lines}\n\n"
         f"It closes after {in_words(WINDOW_SECONDS)} of quiet."
@@ -306,7 +340,7 @@ def attachment_not_sent() -> str:
 
 
 def help_text(chat_open: bool = True, ticks: bool = True) -> str:
-    items = _command_items(ticks)
+    items = _command_items(ticks, chat_open)
     if chat_open:
         return system_reply("Here is what you can type.", items)
     request = "`@gator <request>`" if ticks else "@gator <request>"
@@ -320,14 +354,22 @@ def already_open() -> str:
     return system_reply("This chat is already open.", ["Type a request to run it.", "`@gator@help` to see all options."])
 
 
-def chat_closed_quiet() -> str:
+def back_with_gator() -> str:
+    return f"Back with {settings.agent_name()}."
+
+
+def _back(back: bool) -> str:
+    return f" {back_with_gator()}" if back else ""
+
+
+def chat_closed_quiet(back: bool = False) -> str:
     return system_reply(
-        f"Chat closed after {in_words(WINDOW_SECONDS)} of quiet.", ["`@gator@hi` to open it again."]
+        f"Chat closed after {in_words(WINDOW_SECONDS)} of quiet.{_back(back)}", ["`@gator@hi` to open it again."]
     )
 
 
-def chat_closed_bye() -> str:
-    return system_reply("Chat closed. Gator out.", ["`@gator@hi` to open it again."])
+def chat_closed_bye(back: bool = False) -> str:
+    return system_reply(f"Chat closed. Gator out.{_back(back)}", ["`@gator@hi` to open it again."])
 
 
 def _left_behind(asleep: Sequence[str], waiting: Sequence[str]) -> str:
@@ -340,9 +382,9 @@ def _left_behind(asleep: Sequence[str], waiting: Sequence[str]) -> str:
     return "".join(parts)
 
 
-def timed_out(seconds: float, *, asleep: Sequence[str] = (), waiting: Sequence[str] = ()) -> str:
+def timed_out(seconds: float, *, asleep: Sequence[str] = (), waiting: Sequence[str] = (), back: bool = False) -> str:
     return system_reply(
-        f"Remote control turned itself off after {in_words(seconds)}.{_left_behind(asleep, waiting)}",
+        f"Remote control turned itself off after {in_words(seconds)}.{_left_behind(asleep, waiting)}{_back(back)}",
         [f"Open AI Gator, then Settings, then {SETTINGS_SECTION}, and switch it on."],
     )
 
@@ -424,9 +466,10 @@ def error_reply(text: str) -> str:
     return system_reply(text, ["`@gator@help` to see what you can do."])
 
 
-def stopped(count: int, *, asleep: Sequence[str] = (), waiting: Sequence[str] = ()) -> str:
+def stopped(count: int, *, asleep: Sequence[str] = (), waiting: Sequence[str] = (), back: bool = False) -> str:
     return system_reply(
-        f"Stopped {count} session{'' if count == 1 else 's'}. Remote control is off.{_left_behind(asleep, waiting)}",
+        f"Stopped {count} session{'' if count == 1 else 's'}. Remote control is off."
+        f"{_left_behind(asleep, waiting)}{_back(back)}",
         ["Open AI Gator and turn Remote control on again."],
     )
 
@@ -438,8 +481,8 @@ def stop_all_failed(still_running: str, stopped_names: str) -> str:
     )
 
 
-def no_sessions() -> str:
-    return system_reply("No remote sessions are running.", ["Send a request and it starts a new session."])
+def no_sessions(back: bool = False) -> str:
+    return system_reply(f"No remote sessions are running.{_back(back)}", ["Send a request and it starts a new session."])
 
 
 def session_not_found(name: str) -> str:
@@ -452,16 +495,156 @@ def _same_name(name: str, project: str) -> bool:
     return re.sub(r"[^a-z0-9]+", "-", project.lower()).strip("-") == name
 
 
+@dataclass(frozen=True)
+class PeerRow:
+    """An agent Remote did not start, as a list shows it. `age` is seconds since it last ran, when known."""
+
+    name: str
+    asleep: bool = False
+    snippet: str = ""
+    age: float | None = None
+
+
+def _one_line(text: str, limit: int) -> str:
+    one = " ".join(text.split())
+    return one if len(one) <= limit else one[: limit - 1].rstrip() + "…"
+
+
+def peer_row_text(row: PeerRow) -> str:
+    """`Name · live`, `Name · asleep 2 h`, or for an agent known by its first prompt
+    `remote-3 · "get me caught up" · 3 h ago`. No ids."""
+    if row.asleep:
+        state = f"{elapsed_words(row.age)} ago" if row.snippet and row.age is not None else (
+            f"asleep {elapsed_words(row.age)}" if row.age is not None else "asleep"
+        )
+    else:
+        state = "live"
+    parts = [_one_line(row.name, NAME_MAX_CHARS)]
+    if row.snippet:
+        parts.append(f'"{_one_line(row.snippet, SNIPPET_CHARS)}"')
+    parts.append(state)
+    return f" {DOT} ".join(parts)
+
+
+SUMMON_FOOTER = "Reply with a number, or a name without spaces."
+
+
+def _or_list(numbers: Sequence[int]) -> str:
+    shown = [str(n) for n in numbers]
+    return shown[0] if len(shown) == 1 else f"{', '.join(shown[:-1])} or {shown[-1]}"
+
+
+def _numbered(rows: Sequence[PeerRow], start: int = 2) -> list[str]:
+    return [f"{i}. {peer_row_text(r)}" for i, r in enumerate(rows, start)]
+
+
+def gator_row() -> str:
+    return f"{settings.agent_name()} {DOT} live"
+
+
+def summon_empty() -> str:
+    return system_reply(
+        f"No other agents are running. You are talking to {settings.agent_name()}. Send @gator@hi for commands.", []
+    )
+
+
+def summon_list(rows: Sequence[PeerRow], more: int = 0) -> str:
+    """Gator is 1; the agents Remote can reach follow. Numbers work for PICK_SECONDS."""
+    lines = [f"1. {gator_row()}", *_numbered(rows)]
+    if more:
+        lines.append(f"+ {more} more. @gator@summonall to see them.")
+    return system_reply("Who do you want to talk to?\n" + "\n".join(lines) + f"\n\n{SUMMON_FOOTER}", [])
+
+
+def summon_all(live: Sequence[PeerRow], asleep: Sequence[PeerRow], older: int = 0) -> str:
+    """Every agent in two groups with one run of numbers, at most SUMMON_ALL_SHOWN of them."""
+    lines = ["Live:", f"1. {gator_row()}", *_numbered(live)]
+    if asleep:
+        lines += ["Asleep:", *_numbered(asleep, 2 + len(live))]
+    if older:
+        lines.append(f"+ {older} older. Type a name to reach them.")
+    return system_reply("Every agent I can reach.\n" + "\n".join(lines) + f"\n\n{SUMMON_FOOTER}", [])
+
+
+def summon_duplicate(choices: Sequence[tuple[int, PeerRow]]) -> str:
+    """Several agents answer to the typed name: their numbers, so one reply picks."""
+    numbers = [n for n, _ in choices]
+    lead = "Two agents are called that." if len(choices) == 2 else "Several agents are called that."
+    rows = "\n".join(f"{n}. {peer_row_text(r)}" for n, r in choices)
+    return system_reply(f"{lead} Reply with {_or_list(numbers)}.\n{rows}", [])
+
+
+def summon_no_match(word: str, listed: bool = True) -> str:
+    shown = _one_line(word, NAME_MAX_CHARS)
+    if listed:
+        return system_reply(f"No agent matches '{shown}'. Reply with a number from the list.", [])
+    return system_reply(
+        f"No agent matches '{shown}'.", ["`@gator@summon` to pick from a list.", "`@gator@help` to see what you can type."]
+    )
+
+
+def summon_asleep(name: str) -> str:
+    return system_reply(f"{peer_label(name)} is asleep. Your next message will wake it.", [])
+
+
+def summon_now_talking(name: str) -> str:
+    return system_reply(
+        f"Now talking to {peer_label(name)}. Everything you type goes to it. @gator@summon to switch.", []
+    )
+
+
+def summon_back() -> str:
+    return system_reply(back_with_gator(), [])
+
+
+def summon_back_unsent() -> str:
+    return system_reply(f"{back_with_gator()} Your message was not sent.", [])
+
+
+def summon_still_with(name: str) -> str:
+    return f"Still with {peer_label(name)}. @gator@summon to switch."
+
+
+def summon_target_stopped(name: str, unsent: bool = False) -> str:
+    lost = " Your message was not sent." if unsent else ""
+    return system_reply(f"{peer_label(name)} stopped. {back_with_gator()}{lost}", [])
+
+
+def summon_missing(name: str) -> str:
+    return system_reply(
+        f"{peer_label(name)} is not showing up just now. Your message was not sent.", ["Try again in a moment."]
+    )
+
+
+def summon_unreachable(name: str) -> str:
+    return system_reply(f"Could not look up {peer_label(name)} just now. Your message was not sent.", ["Try again in a moment."])
+
+
+def peer_gone() -> str:
+    return system_reply(
+        "That agent is not running any more. Your message was not sent.", ["`@gator@summon` to pick another agent."]
+    )
+
+
+def gator_name() -> str:
+    return settings.agent_name()
+
+
+def summon_reset(reason: str) -> str:
+    """The sticky agent is let go for a reason that is not the agent's own: Remote control off, or the time limit."""
+    return system_reply(f"{reason} {back_with_gator()}", [])
+
+
 def session_list(
     rows: list[tuple[str, str, str, float, str]],
-    peers: list[tuple[str, str]] | None = None,
+    peers: Sequence[PeerRow] | None = None,
     more: int = 0,
     reach: str = "",
 ) -> str:
     """rows are (name, project, state, seconds in that state, what to type to answer it). Grouped as the
     History pane groups them, the longest wait first; the project is left out when it is the name. peers
-    are other agents in the project as (name, state), already capped; `more` is how many were left out and
-    `reach` is a name that can be typed to message one of them."""
+    are other agents in the project, already capped; `more` is how many were left out and `reach` is a
+    name, spaces removed, that can be typed as `@gator@name` to message one of them."""
     peers = peers or []
     if not rows and not peers:
         return no_sessions()
@@ -490,9 +673,9 @@ def session_list(
             lines.append(f"{number}. {name}{where} {DOT} {lead}{elapsed_words(seconds)}")
     if peers:
         lines.append("\nOther agents in this project:")
-        lines.extend(f"- {name} {DOT} {state}" for name, state in peers)
+        lines.extend(f"- {peer_row_text(row)}" for row in peers)
         if more:
-            lines.append(f"- {more} more.")
+            lines.append(f"- {more} more. @gator@summonall to see them.")
     options = []
     if waiting:
         name, answer = waiting[0][0], waiting[0][4]
@@ -505,7 +688,9 @@ def session_list(
         if asleep:
             options.append(f"`{asleep}: your message` to wake it.")
     if peers:
-        options.append(f"`@gator {reach or peers[0][0]} your message` to message another agent.")
+        options.append("`@gator@summon` to pick an agent to talk to.")
+        if reach:
+            options.append(f"`@gator@{reach} your message` to message one.")
     return system_reply("\n".join(lines), options)
 
 
@@ -542,7 +727,8 @@ def peer_exited(name: str, project: str) -> str:
 
 def peer_result(name: str, project: str, text: str, waiting: bool = False, ref: str | None = None) -> list[str]:
     """Another agent's answer to a message sent from chat, under its own name. `text` has already been
-    through the same redaction as Remote's own replies. `ref` is what the person types to reach it."""
+    through the same redaction as Remote's own replies. `ref` is what the person types after `@gator@` to reach it:
+    the name without spaces when None, and "" when no name can be typed, so the hint is to quote-reply."""
     return agent_result(
         "Claude",
         name,
@@ -550,7 +736,7 @@ def peer_result(name: str, project: str, text: str, waiting: bool = False, ref: 
         text,
         waiting,
         prefix=peer_prefix(name, project),
-        reply_to=f"@gator {ref or peer_label(name)} ",
+        reply_to=f"@gator@{''.join(name.split()) if ref is None else ref} " if ref != "" else None,
     )
 
 
@@ -743,8 +929,8 @@ def nothing_waiting() -> str:
     return system_reply("Nothing is waiting to be sent.", [])
 
 
-def not_a_command(ticks: bool = True) -> str:
-    return system_reply("Not a Gator command. Here is what you can type.", _command_items(ticks))
+def not_a_command(ticks: bool = True, chat_open: bool = False) -> str:
+    return system_reply("Not a Gator command. Here is what you can type.", _command_items(ticks, chat_open))
 
 
 def unknown_mention(name: str, known: list[str]) -> str:

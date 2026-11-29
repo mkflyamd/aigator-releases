@@ -12,7 +12,7 @@ from remote.session_host import Declined, DraftHeld, InUse, NotSubmitted
 from tests.test_remote_chat_window import opened, say
 from tests.test_remote_runner import World
 
-NAMES = ("pty-1", "budget")
+NAMES = ("pty-1", "remote-1")
 
 
 @pytest.fixture
@@ -88,7 +88,7 @@ async def eventually(check, tries=3000):
 
 
 def copy(fn, *args, **kwargs):
-    return fn("budget", *args, project="Budget", **kwargs)
+    return fn("remote-1", *args, project="Budget", **kwargs)
 
 
 async def free(w, desk):
@@ -378,7 +378,7 @@ async def test_nothing_is_queued_for_a_message_that_is_not_the_users(w):
     desk.typing_until = w.clock.now + 3600
     w.state.record_post("teams", "900")
     await w.feed(w.msg(900, "@gator recorded as Gator's own"))
-    await w.feed(w.msg(901, "[\U0001F40A Gator - budget] @gator not a command"))
+    await w.feed(w.msg(901, "[\U0001F40A Gator - remote-1] @gator not a command"))
     await pump()
     assert w.runner._outbox == {}
     assert w.channel.posted == []
@@ -672,7 +672,7 @@ async def hold_with_a_prompt_open(w):
     desk.forced.clear()
     w.host.delivered.clear()
     desk.dirty = desk.away = True
-    await say(w, "budget: next")
+    await say(w, "remote-1: next")
     await eventually(lambda: posted(w, copy(commands.held, several=True)) == 1)
     assert w.runner._asked[0] == "hold"
     await show(w, "pty-2", ASK_USER_QUESTION)
@@ -720,7 +720,7 @@ async def test_the_hold_copy_drops_the_digits_while_a_prompt_is_showing(w):
     await show(w, "pty-2", ASK_USER_QUESTION)
     w.channel.posted.clear()
     desk.dirty = desk.away = True
-    await say(w, "budget: next")
+    await say(w, "remote-1: next")
     text = copy(commands.held, digits=False, several=True)
     await eventually(lambda: posted(w, text) == 1)
     assert "@gator@send-anyway" in text and "@gator@cancel" in text
@@ -732,13 +732,13 @@ def test_the_copy_keeps_the_typed_forms_and_drops_the_digits():
         copy(commands.held, digits=False),
         copy(commands.held_joined, 2, digits=False),
         copy(commands.hold_reminder, "next", digits=False),
-        commands.which_waiting("cancel", ["budget", "other"], digits=False),
-        commands.which_to_stop(["budget", "other"], digits=False),
+        commands.which_waiting("cancel", ["remote-1", "remote-2"], digits=False),
+        commands.which_to_stop(["remote-1", "remote-2"], digits=False),
     ):
         assert "Reply" not in text and not re.search(r"(?m)^\d\.", text) and "@gator@" in text
     assert "@gator@send-anyway" in copy(commands.held_joined, 2, digits=False)
-    assert "@gator@cancel budget" in commands.which_waiting("cancel", ["budget", "other"], digits=False)
-    assert "Reply 1 or 2." in commands.which_waiting("cancel", ["budget", "other"])
+    assert "@gator@cancel remote-1" in commands.which_waiting("cancel", ["remote-1", "remote-2"], digits=False)
+    assert "Reply 1 or 2." in commands.which_waiting("cancel", ["remote-1", "remote-2"])
 
 
 def _other():
@@ -786,7 +786,7 @@ async def two_held_sessions(w):
     w.host.delivered.clear()
     desk.forced.clear()
     desk.dirty = desk.away = desk.sticky = True
-    await say(w, "budget: one")
+    await say(w, "remote-1: one")
     await pump()
     await say(w, f"{other.short}: two")
     await pump()
@@ -797,8 +797,8 @@ async def two_held_sessions(w):
 async def test_with_two_held_sessions_a_typed_send_anyway_asks_which(w):
     desk, other = await two_held_sessions(w)
     await say(w, "@gator@send-anyway")
-    assert w.channel.posted == [commands.which_waiting("send-anyway", ["budget", other.short])]
-    assert "1. @gator@send-anyway budget" in w.channel.posted[0]
+    assert w.channel.posted == [commands.which_waiting("send-anyway", ["remote-1", other.short])]
+    assert "1. @gator@send-anyway remote-1" in w.channel.posted[0]
     assert desk.forced == []
 
 
@@ -834,7 +834,7 @@ async def test_cancel_with_a_name_drops_only_that_session(w):
 async def test_cancel_with_two_waiting_asks_which(w):
     desk, other = await two_held_sessions(w)
     await say(w, "@gator@cancel")
-    assert w.channel.posted == [commands.which_waiting("cancel", ["budget", other.short])]
+    assert w.channel.posted == [commands.which_waiting("cancel", ["remote-1", other.short])]
     await say(w, "2")
     assert w.channel.posted[-1] == commands.dropped(1, held=True)
     assert other.id not in w.runner._outbox

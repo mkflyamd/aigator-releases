@@ -25,6 +25,7 @@ SCREEN_TAIL_CHARS = 4000
 _SKIPS_PROMPTS = re.compile(r"bypass permissions on|accept edits on|auto-accept|auto mode on", re.IGNORECASE)
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
 _SHORT_CHARS = 8
+UNTITLED = "Untitled"
 
 
 class PeerRefused(Exception):
@@ -53,12 +54,38 @@ class Peer:
         return self.entry["state"]
 
     @property
+    def title(self) -> str:
+        return " ".join((self.entry.get("title") or "").split())
+
+    @property
+    def remote_short(self) -> str:
+        return " ".join((self.entry.get("remote_short") or "").split())
+
+    @property
     def name(self) -> str:
-        return " ".join((self.entry.get("title") or "").split()) or self.session_id
+        """A lane another chat started is known by its `remote-N` name; its prompt is only a snippet."""
+        return self.remote_short or self.title or self.session_id
+
+    @property
+    def snippet(self) -> str:
+        return self.title if self.remote_short else ""
+
+    @property
+    def display(self) -> str:
+        return self.name if self.name != self.session_id else UNTITLED
+
+    @property
+    def spaceless(self) -> str:
+        return "".join(self.name.split())
 
     @property
     def short(self) -> str:
         return self.session_id[:_SHORT_CHARS]
+
+    @property
+    def at(self) -> float | None:
+        value = self.entry.get("at")
+        return float(value) if isinstance(value, (int, float)) else None
 
 
 @dataclass(frozen=True)
@@ -158,6 +185,12 @@ def _screen_skips_prompts(pty_id: str) -> bool:
     return bool(_SKIPS_PROMPTS.search(_ANSI.sub("", text)))
 
 
+def spaceless_matches(peers: list[Peer], word: str) -> list[Peer]:
+    """Every peer whose name, spaces removed, is exactly `word` (case aside)."""
+    word = word.casefold()
+    return [p for p in peers if p.name != p.session_id and p.spaceless.casefold() == word]
+
+
 def addressable(peer: Peer, reserved: frozenset[str]) -> bool:
     """A session whose name starts with a command word or a Remote session's name cannot be picked by
     name without being mistaken for that, so it is reached by its id."""
@@ -250,8 +283,14 @@ class PeerDirectory:
         """Live ones first, then suspended, each by name. The listing reads session titles from disk,
         so it is reused for a few seconds unless a fresh one is asked for."""
         entries = await self._entries(refresh)
-        peers = [Peer(e) for e in entries if e.get("project_id") == project_id and e["pty_id"] not in exclude_pty]
-        return sorted(peers, key=lambda p: (p.state != "live", p.name.casefold(), p.session_id))
+        found: dict[str, Peer] = {}
+        for e in entries:
+            if e.get("project_id") != project_id or e["pty_id"] in exclude_pty:
+                continue
+            seen = found.get(e["session_id"])
+            if seen is None or (seen.state != "live" and e["state"] == "live"):
+                found[e["session_id"]] = Peer(e)
+        return sorted(found.values(), key=lambda p: (p.state != "live", p.name.casefold(), p.session_id))
 
     async def by_pty(self, pty_id: str) -> Peer | None:
         """The reachable agent running in this terminal, from a fresh listing, whatever its project."""
