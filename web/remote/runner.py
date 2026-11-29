@@ -200,13 +200,19 @@ class RemoteRunner:
         self._target: _Target | None = None
         self._menu: _Menu | None = None
         self._opens_window = False
-        self._peer_messages: collections.OrderedDict[str, str] = collections.OrderedDict(
-            self._state.channel_value(self._channel.name, PEER_MESSAGES_KEY) or []
-        )
+        self._peer_messages = self._load_peer_messages()
         self._parts_lock = asyncio.Lock()
         self._restart_said = False
         self._not_armed_noticed: object = None
         service.subscribe(self._on_event)
+
+    def _load_peer_messages(self) -> collections.OrderedDict[str, str]:
+        try:
+            stored = self._state.channel_value(self._channel.name, PEER_MESSAGES_KEY) or []
+            return collections.OrderedDict((str(m), str(p)) for m, p in stored)
+        except (TypeError, ValueError):
+            _log.warning("Remote control ignored an unreadable record of the agents' messages")
+            return collections.OrderedDict()
 
     def sync_enabled(self, enabled: bool) -> None:
         """The channel joins the shared window while its switch is on. `stopall` is stored, so it
@@ -1688,8 +1694,11 @@ class RemoteRunner:
         self._turns[session.id] = _Turn(started=now, last_note=now)
 
     def _peer_ref(self, session: Session) -> str:
-        """What to type after `@gator@` to reach a watched agent: its name with the spaces left out."""
-        return "".join(session.name.split())
+        """What to type after `@gator@` to reach a watched agent: its name with the spaces left out. A name that
+        is a command word (or one of this chat's session names) would run that command, so it has none: the
+        reply says to quote-reply instead."""
+        ref = "".join(session.name.split())
+        return "" if ref.casefold() in self._reserved() else ref
 
     async def _on_peer_event(self, event: Event) -> None:
         """What another agent answered to a message sent from chat, or that it closed before answering."""
