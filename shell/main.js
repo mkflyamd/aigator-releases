@@ -5047,8 +5047,17 @@ async function _remotePush() {
 // The eye lives on the toolbar while that view is showing; polling and the in-app eyes follow it.
 function _remoteEyeSync() {
   const active = _toolbarVisible && _remoteInjected;
+  // The toolbar's own status is old while it is hidden, so it is told when it is the one showing.
+  if (active !== _remoteEyeOnToolbar) {
+    _remoteEyeOnToolbar = active;
+    _liveToolbarWebContents()?.send('remote:active', active);
+    _sendToGator('remote:toolbar-eye', active);
+  }
   if (active && !_remotePollTimer) {
-    _remotePush();
+    // A fresh status first, then the shared dismissals again, so nothing is judged against the old status.
+    _remotePush().then(() => {
+      if (_remoteEyeOnToolbar) _liveToolbarWebContents()?.send('remote:dismissed', _remoteDismissed);
+    });
     _remotePollTimer = setInterval(_remotePush, REMOTE_POLL_MS);
   } else if (!active && _remotePollTimer) {
     clearInterval(_remotePollTimer);
@@ -5058,10 +5067,6 @@ function _remoteEyeSync() {
     _remotePopoverBottom = 0;
     _remoteGrow = null;
     _liveToolbarWebContents()?.send('remote:close');
-  }
-  if (active !== _remoteEyeOnToolbar) {
-    _remoteEyeOnToolbar = active;
-    _sendToGator('remote:toolbar-eye', active);
   }
 }
 

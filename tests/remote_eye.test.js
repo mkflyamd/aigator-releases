@@ -183,4 +183,15 @@ for (const channel of [
 // and the module wires the bridge
 assert(/shell\.onToolbarEye/.test(read('web', 'static', 'remote-header.js')));
 
+// only the toolbar that is showing prunes and reports dismissals; main says when that is
+assert(/suppressed:\s*\(\)\s*=>\s*!active/.test(toolbar), 'toolbar instance is suppressed while hidden');
+assert(/ipcRenderer\.on\('remote:active'/.test(toolbar));
+const eyeSync = main.slice(main.indexOf('function _remoteEyeSync'), main.indexOf('function _prefersReducedMotion'));
+assert(/send\('remote:active', active\)/.test(eyeSync), 'main tells the toolbar when it is active');
+assert(
+  eyeSync.indexOf("'remote:active'") < eyeSync.indexOf('_remotePush()') &&
+    eyeSync.indexOf('_remotePush()') < eyeSync.indexOf("'remote:dismissed'"),
+  'active, then a fresh status, then the shared dismissals',
+);
+
 console.log('remote_eye ok');

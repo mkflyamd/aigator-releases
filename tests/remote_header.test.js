@@ -49,7 +49,7 @@ for (const state of [
   assert.strictEqual(vm.key, 'off', state);
   assert.strictEqual(vm.eye, 'off');
   assert.strictEqual(vm.dot, '');
-  assert.strictEqual(vm.tip, 'Remote control off');
+  assert.strictEqual(vm.tip, 'Remote control: Off');
   assert.strictEqual(vm.banner, null);
   assert.deepStrictEqual(vm.channels, []);
 }
@@ -59,7 +59,7 @@ let vm = viewModel(base(), 0);
 assert.strictEqual(vm.key, 'on');
 assert.strictEqual(vm.eye, 'on');
 assert.strictEqual(vm.dot, 'ok');
-assert.strictEqual(vm.tip, 'Remote control on, 11 h 30 min left');
+assert.strictEqual(vm.tip, 'Remote control: On, 11 h 30 min left');
 assert.strictEqual(vm.left, '11 h 30 min left');
 assert.strictEqual(vm.banner, null);
 assert.deepStrictEqual(vm.channels[0], {
@@ -69,6 +69,12 @@ assert.deepStrictEqual(vm.channels[0], {
   dot: 'ok',
 });
 assert.strictEqual(vm.channels[1].text, 'Off');
+// Off is a choice: neutral dot. Amber stays for a channel that stopped or cannot connect.
+assert.strictEqual(vm.channels[1].dot, '');
+assert.strictEqual(
+  viewModel(base({ channels: [{ name: 'teams', enabled: true, armed: false }] }), 0).channels[0].dot,
+  'wait',
+);
 
 // time passing on the page counts down without another fetch
 assert.strictEqual(viewModel(base(), 60).left, '11 h 29 min left');
@@ -78,7 +84,7 @@ vm = viewModel(base({ state: 'warn_1h', now: 1000 + 12 * HOUR - 42 * 60 }), 0);
 assert.strictEqual(vm.key, 'low');
 assert.strictEqual(vm.eye, 'warn');
 assert.strictEqual(vm.dot, 'warn');
-assert.strictEqual(vm.tip, 'Remote control on, 42 min left');
+assert.strictEqual(vm.tip, 'Remote control: Needs attention, 42 min left');
 assert.deepStrictEqual(vm.headline, ['wait', 'Turns off soon']);
 assert.deepStrictEqual(vm.banner, {
   id: 'low',
@@ -96,13 +102,13 @@ vm = viewModel(
   0,
 );
 assert.strictEqual(vm.key, 'needs');
-assert.strictEqual(vm.tip, 'Remote control on. A session needs you.');
+assert.strictEqual(vm.tip, 'Remote control: Needs attention. A session needs you.');
 assert.strictEqual(vm.banner, null);
 
 // failed lane
 vm = viewModel(base({ failed: [{ id: 'f1', short: 'Turn Issues', project: 'x' }] }), 0);
 assert.strictEqual(vm.key, 'fail');
-assert.strictEqual(vm.tip, 'Remote control on. A session could not be woken.');
+assert.strictEqual(vm.tip, 'Remote control: Needs attention. A session could not be woken.');
 assert.strictEqual(vm.banner.id, 'fail:f1');
 assert.strictEqual(
   vm.banner.text,
@@ -131,7 +137,7 @@ vm = viewModel(
   0,
 );
 assert.strictEqual(vm.key, 'held');
-assert.strictEqual(vm.tip, 'Remote control on. A message is held.');
+assert.strictEqual(vm.tip, 'Remote control: Needs attention. A message is held.');
 assert.strictEqual(vm.banner.id, 'held:pty:1');
 assert.strictEqual(
   vm.banner.text,

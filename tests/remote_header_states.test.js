@@ -303,7 +303,7 @@ const key = (doc, name) =>
     assert.strictEqual(model.live, true, state);
     assert.strictEqual(model.eye, 'on', state);
     assert.strictEqual(model.dot, 'warn', state);
-    assert(model.tip.startsWith('Remote control on, '), state);
+    assert(model.tip.startsWith('Remote control: Needs attention, '), state);
     const t = setup(running);
     const pop = await t.open();
     assert.strictEqual(t.eye.querySelector('.gator-eye').getAttribute('data-state'), 'on', state);

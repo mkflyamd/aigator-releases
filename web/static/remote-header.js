@@ -14,10 +14,10 @@
   const SETTINGS_LINK = 'Open Settings > Remote';
   const LIVE = ['on', 'warn_1h', 'warn_15m', 'connection_failed'];
   const TIPS = {
-    off: 'Remote control off',
-    needs: 'Remote control on. A session needs you.',
-    fail: 'Remote control on. A session could not be woken.',
-    held: 'Remote control on. A message is held.',
+    off: 'Remote control: Off',
+    needs: 'Remote control: Needs attention. A session needs you.',
+    fail: 'Remote control: Needs attention. A session could not be woken.',
+    held: 'Remote control: Needs attention. A message is held.',
   };
   const HEADLINES = {
     on: ['ok', 'On'],
@@ -150,7 +150,11 @@
         (key === 'off'
           ? TIPS.off
           : key === 'on' || key === 'low'
-            ? 'Remote control on, ' + left + ' left'
+            ? 'Remote control: ' +
+              (key === 'on' && !replies ? 'On' : 'Needs attention') +
+              ', ' +
+              left +
+              ' left'
             : TIPS[key]) +
         (replies ? (key === 'on' || key === 'low' ? '. ' : ' ') + replies.tip : ''),
       replies,
@@ -175,7 +179,7 @@
                 : broken
                   ? 'Cannot connect'
                   : 'Connected';
-            return { label: copy[0], sub: copy[1], text, dot: c.armed && !broken ? 'ok' : 'wait' };
+            return { label: copy[0], sub: copy[1], text, dot: !c.enabled ? '' : c.armed && !broken ? 'ok' : 'wait' };
           })
         : [],
       activity: live ? (status.activity || []).slice(0, 3) : [],

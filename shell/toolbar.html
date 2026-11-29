@@ -979,6 +979,8 @@
           start() {
             const header = window.remoteHeader;
             if (!header || this.instance) return;
+            // Main says when this toolbar is showing; while it is not, status here is old, so it must not prune or report.
+            let active = false;
             let lastBanner = -1;
             let lastBottom = -1;
             const instance = header.create({
@@ -1004,6 +1006,7 @@
                   return null;
                 }
               })(),
+              suppressed: () => !active,
               titleTips: true,
               openSettings: (tab) => ipcRenderer.send('remote:open-settings', tab),
               onDismissedChange: (ids) => ipcRenderer.send('remote:dismissed', ids),
@@ -1021,6 +1024,11 @@
             elCollapse.before(instance.button());
             ipcRenderer.on('remote:status', (data) => instance.ingest(data));
             ipcRenderer.on('remote:dismissed', (ids) => instance.setDismissed(ids));
+            ipcRenderer.on('remote:active', (on) => {
+              active = !!on;
+              // Becoming active waits for the fresh status main pushes next.
+              if (!active) instance.render();
+            });
             ipcRenderer.on('remote:close', () => instance.close());
             // Clicking into the app or Gator moves focus out of this page, so treat that as an outside click.
             window.addEventListener('blur', () => instance.close());

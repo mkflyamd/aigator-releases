@@ -135,7 +135,8 @@ function setup(extra = {}) {
   {
     const t = setup({ titleTips: true });
     t.inst.ingest(status());
-    assert(/Remote control on/.test(t.eye.title));
+    assert(/^Remote control: On, /.test(t.eye.title));
+    assert.strictEqual(t.eye.getAttribute('aria-label'), t.eye.title);
   }
 
   // without the hooks nothing changes
@@ -210,6 +211,26 @@ function setup(extra = {}) {
     polls[0]();
     await flush();
     assert.strictEqual(t.log.fetches, base + 1);
+  }
+
+  // a hidden toolbar instance holds an old status: it keeps a dismissal it cannot judge and reports nothing
+  {
+    const t = setup();
+    t.inst.ingest(status());
+    t.state.suppressed = true;
+    t.inst.render();
+    t.inst.setDismissed(['fail:y']);
+    assert.deepStrictEqual(t.log.dismissed, [], 'a hidden instance does not report');
+
+    // Gator dismissed Y while the toolbar was hidden; the toolbar then becomes active and gets a status with Y
+    t.state.suppressed = false;
+    t.inst.ingest(failing('y'));
+    assert.strictEqual(t.banner(), null, 'Y is still dismissed');
+    assert.deepStrictEqual(t.log.dismissed, [], 'nothing was reported back, so Gator keeps Y dismissed');
+
+    // once visible, Y is pruned and reported when the failure clears
+    t.inst.ingest(status());
+    assert.deepStrictEqual(t.log.dismissed, [[]]);
   }
 
   console.log('remote_header_toolbar ok');
