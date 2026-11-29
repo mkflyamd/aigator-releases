@@ -364,6 +364,18 @@ def test_a_peer_called_gator_cannot_pass_for_the_agent_itself(name):
     assert head.count(" · ") == 1
 
 
+@pytest.mark.parametrize(
+    "name",
+    ["Cl" + chr(0x200B) + "aude", "G" + chr(0x2060) + "ator", chr(0xFF23) + "laude", "Claude" + chr(0x200D) + " helper"],
+)
+def test_a_peer_name_hidden_by_invisible_or_wide_characters_is_still_tagged(name):
+    assert "(agent)" in commands.peer_prefix(name, "Budget")
+
+
+def test_a_project_name_cannot_pose_as_an_extra_prefix_slot():
+    assert commands.agent_prefix("budget", "a " + chr(0xB7) + " b") == "[" + commands.CROC + " Claude " + chr(0xB7) + " a / b]"
+
+
 def test_a_peer_that_only_starts_like_the_agent_is_left_alone():
     assert "(agent)" not in commands.peer_result("Gatorade", "Budget", "hello")[0]
 

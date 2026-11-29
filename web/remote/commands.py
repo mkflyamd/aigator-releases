@@ -276,7 +276,7 @@ def system_reply(body: str, options: list[str], *, after: str = "") -> str:
 def agent_prefix(session: str, project: str | None = None, several: bool = False) -> str:
     """`[🐊 Claude · {project}]`, or `[🐊 Claude · {session} · {project}]` while several sessions are live.
     The agent is named first, so a reply never reads as the app voice (`[🐊 Gator]`)."""
-    project = project or session
+    project = peer_label(project or session)
     tag = f"{session}{SEP}{project}" if several else project
     return f"[{CROC} {AGENT_LABEL}{SEP}{tag}]"
 
@@ -708,14 +708,20 @@ def peer_sent(name: str, woke: bool) -> str:
     return system_reply(body, ["Its reply comes back here when it finishes."])
 
 
+def _folded(text: str) -> str:
+    """For comparing names: compatibility forms folded, invisible format characters (zero-width spaces and
+    joiners) dropped, case ignored."""
+    return "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf").casefold()
+
+
 def peer_prefix(name: str, project: str) -> str:
     """`[🐊 {peer} · {project}]`: an agent that is not Remote's own, labelled with its name and project.
     It starts with the crocodile marker, so the loop guard ignores it. A peer that carries Gator's own
     name or Remote's agent label, alone or followed by more words, is told apart so it cannot pass for
     Remote's agent."""
     label = peer_label(name)
-    folded = label.casefold()
-    for own in (settings.agent_name().casefold(), AGENT_LABEL.casefold()):
+    folded = _folded(label)
+    for own in (_folded(settings.agent_name()), _folded(AGENT_LABEL)):
         if folded.startswith(own) and not folded[len(own) :][:1].isalnum():
             label = f"{label} (agent)"
             break
