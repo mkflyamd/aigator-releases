@@ -268,7 +268,10 @@ class PeerLimiter:
 def _newer(candidate: dict, seen: dict) -> bool:
     """A session that slept more than once has several records, only the latest with a title: a live one wins,
     else the most recently suspended."""
-    rank = lambda e: (e["state"] == "live", e.get("at") or 0.0)
+    def rank(e: dict) -> tuple[bool, float]:
+        at = e.get("at")
+        return e["state"] == "live", at if isinstance(at, (int, float)) else 0.0
+
     return rank(candidate) > rank(seen)
 
 

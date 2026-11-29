@@ -184,6 +184,13 @@ async def test_a_session_that_slept_twice_is_listed_by_its_latest_record():
         assert [(p.name, p.pty_id) for p in found] == [("Design Head", "new-sid-")]
 
 
+async def test_a_record_with_a_non_numeric_time_does_not_blank_the_listing():
+    bad = {**entry("Old", session_id="sid-3", state="suspended", pty="bad"), "at": "yesterday"}
+    good = {**entry("Design Head", session_id="sid-3", state="suspended", pty="good"), "at": 50.0}
+    found = await PeerDirectory(FakeGateway(bad, good), lambda: 30, Clock()).peers("budget", set())
+    assert [p.name for p in found] == ["Design Head"]
+
+
 async def test_a_live_record_beats_a_newer_suspended_one_for_the_same_session():
     live = entry("Opus", session_id="sid-2", state="live", pty="live")
     asleep = {**entry("Opus", session_id="sid-2", state="suspended", pty="zzz"), "at": 999.0}
