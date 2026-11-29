@@ -133,6 +133,14 @@ contextBridge.exposeInMainWorld('gatorShell', {
   // can't read the Gator renderer's ThemeManager or localStorage).
   setTheme: (choice) => ipcRenderer.invoke('shell:set-theme', choice),
 
+  // Remote control eye: while the shell toolbar shows it, the in-app eye and banner step aside, and
+  // banner dismissals are shared between the two.
+  onToolbarEye: (cb) => ipcRenderer.on('remote:toolbar-eye', (_e, on) => cb(on)),
+  getToolbarEye: () => ipcRenderer.invoke('remote:get-toolbar-eye'),
+  remoteDismissed: (ids) => ipcRenderer.send('remote:dismissed-from-gator', ids),
+  onRemoteDismissed: (cb) => ipcRenderer.on('remote:dismissed-changed', (_e, ids) => cb(ids)),
+  getRemoteDismissed: () => ipcRenderer.invoke('remote:get-dismissed'),
+
   // Local skill install — opens a native file/folder dialog, reads contents,
   // returns them to the renderer for POSTing to /api/marketplace/install-local.
   // kind: 'zip' | 'folder'
