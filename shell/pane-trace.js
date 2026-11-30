@@ -59,7 +59,27 @@ function createPaneTrace({
     if (tok && tok === current) mark('frame');
   }
 
-  return { enabled, click, mark, finish, token, markFrame };
+  // The frame probe must not start until the layout that shows the target pane has been applied, or a
+  // hidden warm renderer can answer its frames first and end the trace before the switch happens.
+  let armed = null;
+
+  function armFrame(probe) {
+    if (!enabled || !current) return;
+    armed = { tok: current, probe };
+  }
+
+  function layoutApplied() {
+    if (!armed) return;
+    const { tok, probe } = armed;
+    armed = null;
+    if (tok !== current) return;
+    Promise.resolve()
+      .then(probe)
+      .then(() => markFrame(tok))
+      .catch(() => {});
+  }
+
+  return { enabled, click, mark, finish, token, markFrame, armFrame, layoutApplied };
 }
 
 module.exports = { createPaneTrace, summarize };

@@ -4408,6 +4408,7 @@ function _layoutNow() {
   // After any layout change, sync the toolbar's state so the URL/back-forward
   // reflect the now-active app immediately (not just on the next nav event).
   if (showToolbar) _toolbarPushState();
+  paneTrace.layoutApplied();
 }
 
 function parseSlackUrl(url) {
@@ -4638,19 +4639,21 @@ ipcMain.handle('external-pane:show', async (_e, appName) => {
   }
   layout();
   if (paneTrace.enabled && view.webContents && !view.webContents.isDestroyed()) {
-    const traceToken = paneTrace.token();
-    view.webContents
-      .executeJavaScript(
-        'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))',
-      )
-      .then(() => paneTrace.markFrame(traceToken))
-      .catch(() => {});
+    paneTrace.armFrame(() =>
+      activeExternalApp === appName && !view.webContents.isDestroyed()
+        ? view.webContents.executeJavaScript(
+            'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))',
+          )
+        : Promise.reject(new Error('pane no longer active')),
+    );
   }
   return true;
 });
-ipcMain.on('pane-trace:click', (_e, app, t) => {
-  if (typeof app === 'string' && Number.isFinite(t)) paneTrace.click(app.slice(0, 64), t);
-});
+if (paneTrace.enabled) {
+  ipcMain.on('pane-trace:click', (_e, app, t) => {
+    if (typeof app === 'string' && Number.isFinite(t)) paneTrace.click(app.slice(0, 64), t);
+  });
+}
 ipcMain.handle('search-engine:get', () => ({
   engine: _engineStore.get(),
   engines: searchEngine.listEngines(),
