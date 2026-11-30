@@ -37,15 +37,35 @@ def _filetime_to_epoch(filetime: int) -> float:
     return filetime / 1e7 - _FILETIME_UNIX_EPOCH
 
 
+def _native_domain_prefix() -> str:
+    """The pidDomain prefix of pids that belong to this OS (WSL's own Linux pids are not Windows pids)."""
+    if sys.platform == "win32":
+        return "win32:"
+    if sys.platform == "darwin":
+        return "darwin:"
+    if sys.platform.startswith("linux"):
+        return "linux:"
+    return sys.platform + ":"
+
+
+def _is_native_domain(domain) -> bool:
+    """A missing domain is an older entry; a present one must belong to this OS or its pid means nothing here."""
+    return domain is None or (isinstance(domain, str) and domain.startswith(_native_domain_prefix()))
+
+
 def _registered_create_time(entry: dict) -> float | None:
     """The process's creation time if the pid is alive and is the process that wrote the
-    entry, not a reused pid; otherwise None."""
+    entry, not a reused pid; otherwise None.
+
+    procStart is a Windows FILETIME only for a win32 domain; other platforms write a different clock, so there the
+    entry's startedAt is the check."""
     try:
         created = psutil.Process(int(entry["pid"])).create_time()
     except (psutil.Error, KeyError, TypeError, ValueError):
         return None
     proc_start = entry.get("procStart")
-    if proc_start is not None:
+    domain = entry.get("pidDomain")
+    if proc_start is not None and isinstance(domain, str) and domain.startswith("win32:"):
         try:
             ok = abs(created - _filetime_to_epoch(int(proc_start))) <= _START_TOLERANCE_S
         except (TypeError, ValueError):
@@ -73,8 +93,7 @@ def _claude_probe(session_id: str | None = None) -> list[dict]:
             continue
         if session_id is not None and entry["sessionId"] != session_id:
             continue
-        domain = entry.get("pidDomain")
-        if sys.platform == "win32" and isinstance(domain, str) and not domain.startswith("win32:"):
+        if not _is_native_domain(entry.get("pidDomain")):
             continue
         created = _registered_create_time(entry)
         if created is None:

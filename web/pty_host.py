@@ -98,6 +98,7 @@ class PtyHost:
         self._attached: dict[str, int] = {}
         self._done_since: dict[str, float] = {}
         self._meta: dict[str, dict[str, str]] = {}
+        self._pending: dict[str, object] = {}
         self._last_connection = time.time()
 
     def reap(self, now: float, orphan_timeout: float, done_ttl: float) -> bool:
@@ -125,6 +126,7 @@ class PtyHost:
                 logger.exception("closing a session failed")
         self.sessions.clear()
         self._meta.clear()
+        self._pending.clear()
 
     async def handle(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -181,7 +183,7 @@ class PtyHost:
                     self._attached[attached_id] = self._attached.get(attached_id, 0) + 1
                     pump = await self._attach(session, msg, writer)
                 else:
-                    reply = await self._request(op, msg, attached)
+                    reply = await self._request(op, msg, attached, reader.at_eof)
                     await self._send(writer, reply)
         except (ConnectionError, asyncio.IncompleteReadError):
             pass
@@ -204,12 +206,14 @@ class PtyHost:
         else:
             self._attached.pop(sid, None)
 
-    async def _request(self, op, msg: dict, attached) -> dict:
+    async def _request(self, op, msg: dict, attached, gone=lambda: False) -> dict:
         loop = asyncio.get_running_loop()
         sid = str(msg.get("id", ""))
         if op == "create":
-            if sid in self.sessions:
+            if sid in self.sessions or sid in self._pending:
                 return {"ok": False, "error": "exists"}
+            token = object()
+            self._pending[sid] = token
             try:
                 pty = await loop.run_in_executor(
                     None,
@@ -222,8 +226,18 @@ class PtyHost:
                     ),
                 )
             except Exception as exc:
+                if self._pending.get(sid) is token:
+                    del self._pending[sid]
                 logger.exception("spawn failed")
                 return {"ok": False, "error": f"spawn failed: {exc}"}
+            # A close that arrived while the spawn was running, or a caller that
+            # gave up and hung up, means nobody will own this process.
+            owned = self._pending.get(sid) is token and not gone()
+            if self._pending.get(sid) is token:
+                del self._pending[sid]
+            if not owned:
+                await loop.run_in_executor(None, pty.close)
+                return {"ok": False, "error": "cancelled"}
             self.sessions[sid] = PtySession(pty)
             meta = _clean_meta(msg.get("meta"))
             if meta:
@@ -255,6 +269,7 @@ class PtyHost:
                 ],
             }
         if op == "close":
+            self._pending.pop(sid, None)
             session = self.sessions.pop(sid, None)
             self._meta.pop(sid, None)
             if session is not None:
