@@ -1,6 +1,7 @@
 const RAIL_WIDTH = 56;
 const PANE_WIDTH = 420;
 const MIN_HEIGHT = 200;
+const OVERLAY_TOP_INSET = 110;
 
 function rectToBounds({ left, top, right, bottom }) {
   return { x: left, y: top, width: right - left, height: bottom - top };
@@ -13,7 +14,9 @@ function strip(host, workArea, railWidth, paneWidth) {
   const total = paneWidth + railWidth;
   const beside = host.x + host.width + total <= workRight;
   const x = beside ? host.x + host.width : workRight - total;
-  const y = Math.min(Math.max(host.y, workArea.y), workBottom - MIN_HEIGHT);
+  // Overlaying the host: stay below its title bar and toolbar so they remain usable.
+  const top = beside ? host.y : host.y + OVERLAY_TOP_INSET;
+  const y = Math.min(Math.max(top, workArea.y), workBottom - MIN_HEIGHT);
   const bottom = Math.min(host.y + host.height, workBottom);
   return { x, y, height: Math.max(bottom - y, MIN_HEIGHT) };
 }

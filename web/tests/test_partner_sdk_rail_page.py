@@ -49,3 +49,9 @@ def test_context_fetches_go_through_csrf_helper():
 def test_rail_pages_have_no_chat():
     for name in ("partner_rail.html", "partner_context.html"):
         assert "chat" not in (STATIC / name).read_text(encoding="utf-8").lower()
+
+
+def test_partner_pages_are_not_served_from_a_stale_cache():
+    client = TestClient(app)
+    for name in ("partner_rail.html", "partner_rail.js", "partner_context.html"):
+        assert client.get("/static/" + name).headers["cache-control"] == "no-cache"

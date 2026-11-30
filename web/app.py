@@ -897,7 +897,17 @@ async def lifespan(app):
 # ── App creation ─────────────────────────────────────────────────────────────
 
 app = FastAPI(title="AI Gator", lifespan=lifespan)
-app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
+class _Static(StaticFiles):
+    # Partner dock/pane pages are loaded by long-lived Electron windows that would otherwise
+    # keep serving a stale copy from the heuristic HTTP cache after an upgrade.
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if path.startswith("partner_"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
+app.mount("/static", _Static(directory=Path(__file__).parent / "static"), name="static")
 
 # ── Routers ──────────────────────────────────────────────────────────────────
 app.include_router(email_router)

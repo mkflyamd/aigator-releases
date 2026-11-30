@@ -32,14 +32,14 @@ test('docks beside the host when there is room', () => {
   assert.deepStrictEqual(railBounds(host, WORK), { x: 900, y: 50, width: 56, height: 600 });
 });
 
-test('overlays the right edge when the host leaves no room', () => {
+test('overlays the right edge below the host toolbar when the host leaves no room', () => {
   const host = { x: 100, y: 50, width: 1780, height: 600 };
-  assert.deepStrictEqual(railBounds(host, WORK), { x: 1864, y: 50, width: 56, height: 600 });
+  assert.deepStrictEqual(railBounds(host, WORK), { x: 1864, y: 160, width: 56, height: 490 });
 });
 
 test('a maximized window with a negative-offset frame is clamped to the work area', () => {
   const host = rectToBounds({ left: -8, top: -8, right: 1928, bottom: 1048 });
-  assert.deepStrictEqual(railBounds(host, WORK), { x: 1864, y: 0, width: 56, height: 1040 });
+  assert.deepStrictEqual(railBounds(host, WORK), { x: 1864, y: 102, width: 56, height: 938 });
 });
 
 test('works on a second monitor with an offset work area', () => {
@@ -66,12 +66,12 @@ test('with a pane open the pane sits at the host edge and the dock after it', ()
 
 test('pane and dock slide left together near the right screen edge', () => {
   const host = { x: 100, y: 50, width: 1500, height: 600 };
-  assert.deepStrictEqual(paneBounds(host, WORK), { x: 1444, y: 50, width: PANE_WIDTH, height: 600 });
+  assert.deepStrictEqual(paneBounds(host, WORK), { x: 1444, y: 160, width: PANE_WIDTH, height: 490 });
   assert.deepStrictEqual(railBounds(host, WORK, 56, PANE_WIDTH), {
     x: 1864,
-    y: 50,
+    y: 160,
     width: 56,
-    height: 600,
+    height: 490,
   });
 });
 
