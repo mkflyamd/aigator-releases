@@ -107,3 +107,111 @@ test('the address bar star is offered on the built-in Browser pane as well as cu
   assert(/if \(!_isPinnablePane\(app\)\) return \{ state: 'hidden'/.test(fn));
   assert(!/_customAppIds\.has\(app\)\) return \{ state: 'hidden'/.test(fn));
 });
+
+function bubbleHarness() {
+  const html = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '..', 'shell', 'toolbar.html'),
+    'utf8',
+  );
+  const grab = (re) => html.match(re)[0];
+  const code = [
+    grab(/function bubbleOpen\(\) \{[\s\S]*?\n        \}\n/),
+    grab(/function trapTarget\([\s\S]*?\n        \}\n/),
+    'let bubbleReturnFocus = null;',
+    grab(/function openBubble\(knownNote\) \{[\s\S]*?\n        \}\n/),
+    grab(/function closeBubble\(\) \{[\s\S]*?\n        \}\n/),
+    'return { openBubble, closeBubble, trapTarget, bubbleOpen };',
+  ].join('\n');
+  const el = (id) => ({
+    id,
+    hidden: false,
+    isConnected: true,
+    focus() {
+      doc.activeElement = this;
+    },
+    select() {},
+  });
+  const elStar = el('star');
+  const elBubbleName = el('name');
+  const elBubbleRemove = el('remove');
+  const elBubbleDone = el('done');
+  const elBubble = {
+    hidden: true,
+    contains: (n) => [elBubbleName, elBubbleRemove, elBubbleDone].includes(n),
+  };
+  const doc = { activeElement: elStar, body: { id: 'body' } };
+  const sent = [];
+  const fns = new Function(
+    'document',
+    'elStar',
+    'elBubble',
+    'elBubbleName',
+    'elBubbleNote',
+    'star',
+    'closeMenu',
+    'ipcRenderer',
+    'BUBBLE_EXPANDED_H',
+    code,
+  )(
+    doc,
+    elStar,
+    elBubble,
+    elBubbleName,
+    { textContent: '' },
+    { appId: 'custom-news', name: 'News' },
+    () => {},
+    { send: (...a) => sent.push(a), invoke: () => new Promise(() => {}) },
+    170,
+  );
+  return { fns, doc, elStar, elBubble, elBubbleName, elBubbleRemove, elBubbleDone, el };
+}
+
+test('Tab wraps inside the open bubble in both directions', () => {
+  const { fns, elBubbleName, elBubbleRemove, elBubbleDone } = bubbleHarness();
+  const order = [elBubbleName, elBubbleRemove, elBubbleDone];
+  assert.strictEqual(fns.trapTarget(order, elBubbleDone, false), elBubbleName);
+  assert.strictEqual(fns.trapTarget(order, elBubbleName, true), elBubbleDone);
+  assert.strictEqual(fns.trapTarget(order, elBubbleName, false), null);
+  assert.strictEqual(fns.trapTarget(order, elBubbleRemove, true), null);
+  assert.strictEqual(fns.trapTarget(order, { id: 'outside' }, false), elBubbleName);
+});
+
+test('closing the bubble returns focus to whatever opened it, or the star', () => {
+  const h = bubbleHarness();
+  h.fns.openBubble('note');
+  assert.strictEqual(h.elBubble.hidden, false);
+  h.elBubbleName.focus();
+  h.fns.closeBubble();
+  assert.strictEqual(h.doc.activeElement, h.elStar);
+
+  const opener = h.el('opener');
+  h.doc.activeElement = opener;
+  h.fns.openBubble('note');
+  h.elBubbleDone.focus();
+  h.fns.closeBubble();
+  assert.strictEqual(h.doc.activeElement, opener);
+
+  h.doc.activeElement = h.doc.body;
+  h.fns.openBubble('note');
+  h.elBubbleName.focus();
+  h.fns.closeBubble();
+  assert.strictEqual(h.doc.activeElement, h.elStar);
+});
+
+test('closing by clicking elsewhere does not pull focus back from where the user clicked', () => {
+  const h = bubbleHarness();
+  h.fns.openBubble('note');
+  const other = h.el('other');
+  other.focus();
+  h.fns.closeBubble();
+  assert.strictEqual(h.doc.activeElement, other);
+});
+
+test('the bubble is a modal dialog whose keydown handler traps Tab', () => {
+  const html = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '..', 'shell', 'toolbar.html'),
+    'utf8',
+  );
+  assert(/id="tb-bubble"\s+role="dialog"\s+aria-modal="true"/.test(html));
+  assert(/elBubble\.addEventListener\('keydown'[\s\S]*?trapTarget\(/.test(html));
+});

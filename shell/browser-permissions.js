@@ -4,9 +4,11 @@ const LOCAL_NETWORK = 'local-network-access';
 
 // Asks for local-network-access one site at a time. An answer covers every
 // waiting request for that origin, is never remembered, and leaving the page
-// that asked (or closing its popup) counts as no.
+// that asked (or closing its popup) counts as no. Each prompt has its own token,
+// and an answer must carry the token of the prompt that is showing.
 function createPermissionPrompt({ onChange }) {
   let current = null;
+  let seq = 0;
   const queue = [];
 
   function originOf(url) {
@@ -26,7 +28,7 @@ function createPermissionPrompt({ onChange }) {
   function pump() {
     if (current || !queue.length) return;
     current = queue.shift();
-    onChange({ type: 'show', host: current.host });
+    onChange({ type: 'show', host: current.host, token: current.token });
   }
 
   function release(waiter) {
@@ -83,7 +85,7 @@ function createPermissionPrompt({ onChange }) {
     return new Promise((resolve) => {
       let entry = find(key);
       if (!entry) {
-        entry = { key, host: site.host, waiters: [] };
+        entry = { key, host: site.host, token: `${++seq}|${site.origin}`, waiters: [] };
         queue.push(entry);
       }
       const waiter = { resolve, offs: [] };
@@ -95,8 +97,11 @@ function createPermissionPrompt({ onChange }) {
 
   return {
     ask,
-    answer: (allowed) => {
-      if (current) finish(current, allowed === true);
+    // An answer applies only to the prompt it was shown for: a stale or forged token changes nothing.
+    answer: (token, allowed) => {
+      if (!current || typeof token !== 'string' || token !== current.token) return false;
+      finish(current, allowed === true);
+      return true;
     },
     host: () => (current ? current.host : ''),
   };

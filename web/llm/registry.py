@@ -23,16 +23,16 @@ class ModelEntry:
     # concurrency ceiling than cloud-autoscaled ones - confirmed directly:
     # GLM-5.2-FP8 (fingerprint vllm-0.24.0-tp8) returned 403 under 2+
     # concurrent requests, with a ~15s cooldown penalty, while cloud models
-    # on the same key at the same instant were unaffected. See
-    # docs/internal/OpenCodeIntegrationPlan.md §3. The real fix for
+    # on the same key at the same instant were unaffected.
+    # The real fix for
     # OpenCode's coding-agent (pinning its explore subagent to a reliable
     # cloud model regardless of the main model) doesn't depend on this flag -
     # it's applied unconditionally, every project. This flag is purely
     # informational: it lets a UI surface a note for other multi-request
     # patterns this doesn't cover, without blocking model selection.
     low_concurrency: bool = False
-    # Whether the model accepts images. A profile's `model_vision` map ({model_id: bool}) is authoritative; a model it
-    # does not list falls back to the known vision families below.
+    # Whether the model accepts images. Only a profile's `model_vision` map ({model_id: bool}) says so, filled from
+    # the endpoint's model metadata or set by hand; a model it does not list is treated as not seeing images.
     supports_vision: bool = False
 
 
@@ -64,13 +64,8 @@ def _is_low_concurrency_model(model_id: str) -> bool:
     return any(pattern in lower for pattern in _LOW_CONCURRENCY_PATTERNS)
 
 
-_VISION_FAMILIES = ("claude", "gpt", "gemini")
-
-
-def _supports_vision(model_id: str, overrides: dict[str, bool]) -> bool:
-    if model_id in overrides:
-        return overrides[model_id]
-    return model_id.lower().startswith(_VISION_FAMILIES)
+def _supports_vision(model_id: str, vision: dict[str, bool]) -> bool:
+    return vision.get(model_id) is True
 
 
 def get_active_model() -> str:
@@ -150,7 +145,7 @@ def load_profile(profile: dict) -> None:
                 except (TypeError, ValueError):
                     pass
         _raw_vision = profile.get("model_vision")
-        vision_overrides = (
+        vision_map = (
             {k: v for k, v in _raw_vision.items() if isinstance(k, str) and isinstance(v, bool)}
             if isinstance(_raw_vision, dict)
             else {}
@@ -169,7 +164,7 @@ def load_profile(profile: dict) -> None:
                 display_name=mid,
                 supports_thinking=False,
                 low_concurrency=_is_low_concurrency_model(mid),
-                supports_vision=_supports_vision(mid, vision_overrides),
+                supports_vision=_supports_vision(mid, vision_map),
             )
 
         active = profile.get("active_model", "")
@@ -189,7 +184,7 @@ def load_profile(profile: dict) -> None:
                     display_name=active,
                     supports_thinking=False,
                     low_concurrency=_is_low_concurrency_model(active),
-                    supports_vision=_supports_vision(active, vision_overrides),
+                    supports_vision=_supports_vision(active, vision_map),
                 )
             _active_model = active
         elif MODEL_REGISTRY:

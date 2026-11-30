@@ -367,6 +367,71 @@ test('scanInPage returns visible candidates and their elements in the same order
   assert.strictEqual(out[2], b);
 });
 
+test('matchLocator: an incomplete candidate list never yields a unique match', () => {
+  const loc = { ...PIN, testId: 'data-testid=rev' };
+  const only = cand(1, { testId: 'data-testid=rev', tag: loc.tag });
+  assert.strictEqual(core.matchLocator(loc, [only]).status, 'ok');
+  assert.deepStrictEqual(core.matchLocator(loc, [only], true), { status: 'element_ambiguous' });
+  const named = cand(2, { role: PIN.role, name: PIN.name });
+  assert.deepStrictEqual(core.matchLocator(PIN, [named], true), { status: 'element_ambiguous' });
+  const finger = cand(3, { ...SAME, tag: PIN.tag });
+  assert.deepStrictEqual(core.matchLocator({ ...PIN, ...SAME }, [finger], true), {
+    status: 'element_ambiguous',
+  });
+});
+
+test('resolveTarget does not bind when the scan was cut short', async () => {
+  const features = [cand(1, { role: PIN.role, name: PIN.name })];
+  const cdp = fakeCdp({
+    'Runtime.evaluate': { result: { objectId: 'scan' } },
+    'Runtime.callFunctionOn': () => ({
+      result: { value: JSON.stringify({ features, truncated: true }) },
+    }),
+    'Runtime.releaseObjectGroup': {},
+  });
+  assert.deepStrictEqual(await core.resolveTarget(cdp, PIN), { status: 'element_ambiguous' });
+  assert.ok(!cdp.calls.includes('DOM.describeNode'));
+});
+
+function bulkEl(tag, role) {
+  return {
+    tagName: tag.toUpperCase(),
+    getAttribute: (a) => (a === 'role' ? role : null),
+    getClientRects: () => [1],
+    matches: () => false,
+  };
+}
+
+test('scanInPage flags truncation when candidates pass the candidate cap', () => {
+  const all = [];
+  for (let i = 0; i < 1001; i++)
+    all.push(domEl('div', { attrs: { role: 'img', 'aria-label': 'Revenue ' + i }, text: 't' }));
+  const ctx = inPageContext({ querySelectorAll: () => all });
+  const out = vm.runInContext(core.pageExpression(core.scanInPage, PIN), ctx);
+  const { features, truncated } = JSON.parse(out[0]);
+  assert.strictEqual(truncated, true);
+  assert.strictEqual(features.length, 1000);
+});
+
+test('scanInPage flags truncation when a candidate sits beyond the node cutoff', () => {
+  const all = [domEl('div', { attrs: { role: 'img', 'aria-label': 'Revenue' }, text: 'a' })];
+  for (let i = 0; i < 30000; i++) all.push(bulkEl('span', ''));
+  all.push(bulkEl('div', 'img'));
+  const ctx = inPageContext({ querySelectorAll: () => all });
+  const out = vm.runInContext(core.pageExpression(core.scanInPage, PIN), ctx);
+  const parsed = JSON.parse(out[0]);
+  assert.strictEqual(parsed.truncated, true);
+  assert.strictEqual(parsed.features.length, 1);
+});
+
+test('scanInPage stays complete when nothing relevant lies beyond the node cutoff', () => {
+  const all = [domEl('div', { attrs: { role: 'img', 'aria-label': 'Revenue' }, text: 'a' })];
+  for (let i = 0; i < 31000; i++) all.push(bulkEl('span', ''));
+  const ctx = inPageContext({ querySelectorAll: () => all });
+  const out = vm.runInContext(core.pageExpression(core.scanInPage, PIN), ctx);
+  assert.strictEqual(JSON.parse(out[0]).truncated, false);
+});
+
 test('pin cursor css is one safe author rule with a hotspot and a crosshair fallback', () => {
   const css = require('../shell/web-pin-core').PIN_CURSOR_CSS;
   assert.match(
@@ -481,6 +546,77 @@ test('labelInPage: control kinds and own text, never a tag name', () => {
     kind: '',
   });
   assert.deepStrictEqual(labelOf(fakeEl('div')), { label: 'This area', kind: '' });
+});
+
+test('isTruncated matches what capText would cut', () => {
+  assert.strictEqual(core.isTruncated('short'), false);
+  assert.strictEqual(core.isTruncated('a\n\n\n\nb'), false);
+  assert.strictEqual(core.isTruncated('x'.repeat(core.MAX_TEXT)), false);
+  assert.strictEqual(core.isTruncated('x'.repeat(core.MAX_TEXT + 1)), true);
+  assert.strictEqual(core.isTruncated(null), false);
+});
+
+test('clipToCut ends the clip at the cut and leaves unusable cuts alone', () => {
+  const clip = { x: 5, y: 100, width: 300, height: 4000, scale: 1 };
+  assert.deepStrictEqual(core.clipToCut(clip, 900), { ...clip, height: 800 });
+  assert.strictEqual(core.clipToCut(clip, null), clip);
+  assert.strictEqual(core.clipToCut(clip, 100), clip);
+  assert.strictEqual(core.clipToCut(clip, 5000), clip);
+});
+
+test('tileClips keeps a short clip whole and splits a tall one into equal full-width tiles', () => {
+  const short = { x: 0, y: 10, width: 400, height: 1200, scale: 1 };
+  assert.deepStrictEqual(core.tileClips(short), [short]);
+  const tiles = core.tileClips({ x: 7, y: 100, width: 400, height: 3000, scale: 1 });
+  assert.deepStrictEqual(
+    tiles.map((t) => [t.x, t.y, t.width, t.height]),
+    [
+      [7, 100, 400, 1000],
+      [7, 1100, 400, 1000],
+      [7, 2100, 400, 1000],
+    ],
+  );
+});
+
+test('tileClips never makes more than eight tiles and still covers the whole clip', () => {
+  const tiles = core.tileClips({ x: 0, y: 0, width: 400, height: 40000, scale: 1 });
+  assert.strictEqual(tiles.length, 8);
+  const last = tiles.at(-1);
+  assert.strictEqual(last.y + last.height, 40000);
+});
+
+test('cutPointInPage returns the top of the first rendered text node that does not fit', () => {
+  const node = (text, top) => ({ nodeValue: text, rects: top === null ? [] : [{ top }] });
+  const nodes = [
+    node('aaaa', 10),
+    node('   ', 20),
+    node('hidden', null),
+    node('bbbb', 30),
+    node('cccc', 50),
+  ];
+  let i = 0;
+  const saved = { document: global.document, NodeFilter: global.NodeFilter, window: global.window };
+  global.NodeFilter = { SHOW_TEXT: 4 };
+  global.window = { scrollY: 1000 };
+  global.document = {
+    createTreeWalker: () => ({ nextNode: () => nodes[i++] || null }),
+    createRange: () => {
+      let n;
+      return {
+        selectNodeContents: (x) => (n = x),
+        getClientRects: () => n.rects,
+      };
+    },
+  };
+  try {
+    // "aaaa"+1 and "bbbb"+1 use 10 of 12 characters; "cccc" does not fit
+    assert.strictEqual(JSON.parse(core.cutPointInPage.call({}, 12)).bottom, 1050);
+    i = 0;
+    assert.strictEqual(JSON.parse(core.cutPointInPage.call({}, 1000)).bottom, null);
+  } finally {
+    Object.assign(global, saved);
+    for (const k of Object.keys(saved)) if (saved[k] === undefined) delete global[k];
+  }
 });
 
 test('pickCommand maps only the picking keys and ignores chords', () => {
