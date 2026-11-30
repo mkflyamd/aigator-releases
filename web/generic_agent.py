@@ -142,26 +142,22 @@ def is_gateway_routed(agent: str) -> bool:
 
 
 def handoff_targets() -> list[dict]:
-    """Every agent a session can be continued in: the core agents (listed even
-    when missing, so the dialog can say so) then the other catalog agents that
-    are installed."""
-    targets = []
-    for a in [*CORE_AGENT_LABELS, *EXTRA_AGENTS]:
-        installed = is_installed(a)
-        if installed or a in CORE_AGENT_LABELS:
-            targets.append(
-                {
-                    "agent": a,
-                    "label": agent_label(a),
-                    "gateway_routed": is_gateway_routed(a),
-                    "installed": installed,
-                }
-            )
-    return targets
+    """Every agent a session can be continued in: the core agents, listed even
+    when missing so the dialog can say so. The other catalog agents are launchable
+    terminals but not handoff targets."""
+    return [
+        {
+            "agent": a,
+            "label": agent_label(a),
+            "gateway_routed": is_gateway_routed(a),
+            "installed": is_installed(a),
+        }
+        for a in CORE_AGENT_LABELS
+    ]
 
 
 def is_handoff_target(agent: str) -> bool:
-    return agent in CORE_AGENT_LABELS or agent in EXTRA_AGENTS
+    return agent in CORE_AGENT_LABELS
 
 
 def is_supported(agent: str) -> bool:

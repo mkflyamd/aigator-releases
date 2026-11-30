@@ -174,6 +174,30 @@ def test_only_listed_agents_are_handoff_targets():
     assert not generic_agent.is_handoff_target("terminal")
 
 
+def test_handoff_targets_are_exactly_claude_codex_crush_and_opencode():
+    assert [t["agent"] for t in generic_agent.handoff_targets()] == ["claude", "codex", "crush", "opencode-bare"]
+
+
+def test_prepare_lists_only_the_core_targets_even_when_a_catalog_agent_is_installed(handoff_env, monkeypatch):
+    monkeypatch.setattr(generic_agent, "is_installed", lambda agent: agent in {"claude", "pi"})
+    data = _app().post("/api/generic-agent/handoff/prepare", json=BODY).json()
+    by_agent = {t["agent"]: t for t in data["targets"]}
+    assert list(by_agent) == ["claude", "codex", "crush", "opencode-bare"]
+    assert by_agent["codex"]["installed"] is False
+
+
+@pytest.mark.parametrize("agent", sorted(generic_agent.EXTRA_AGENTS))
+def test_catalog_agents_cannot_continue_a_handoff(handoff_env, spawned, monkeypatch, agent):
+    client = _app()
+    hid = client.post("/api/generic-agent/handoff/prepare", json=BODY).json()["handoff_id"]
+    monkeypatch.setattr(ah, "load_handoff", lambda _hid: pytest.fail("must not load the handoff"))
+    assert not generic_agent.is_handoff_target(agent)
+    r = client.post("/api/generic-agent/terminal", json={
+        "agent": agent, "project_id": "demo", "repo_path": "/r", "handoff_id": hid,
+    })
+    assert r.status_code == 400 and spawned == []
+
+
 def test_launch_logs_target_and_gateway_flag(handoff_env, spawned, caplog):
     client = _app()
     hid = client.post("/api/generic-agent/handoff/prepare", json=BODY).json()["handoff_id"]
@@ -230,29 +254,6 @@ def test_prepare_marks_each_target_installed(handoff_env, monkeypatch):
     data = _app().post("/api/generic-agent/handoff/prepare", json=BODY).json()
     installed = {t["agent"]: t["installed"] for t in data["targets"]}
     assert installed == {"claude": True, "codex": True, "crush": False, "opencode-bare": True}
-
-
-def test_prepare_lists_installed_extras_but_not_missing_ones(handoff_env, monkeypatch):
-    monkeypatch.setattr(
-        generic_agent, "is_installed", lambda agent: agent in {"claude", "pi"}
-    )
-    data = _app().post("/api/generic-agent/handoff/prepare", json=BODY).json()
-    by_agent = {t["agent"]: t for t in data["targets"]}
-    assert "pi" in by_agent and "aider" not in by_agent
-    assert by_agent["pi"]["label"] == "Pi"
-    assert by_agent["pi"]["gateway_routed"] is False
-    assert by_agent["codex"]["installed"] is False
-
-
-def test_extra_agent_can_receive_a_handoff(handoff_env, monkeypatch):
-    prepared = _app().post("/api/generic-agent/handoff/prepare", json=BODY).json()
-    monkeypatch.setattr(generic_agent, "build_command", lambda agent, repo="", extra=(): ["pi"])
-    monkeypatch.setattr("routes.terminal.create_pty_session", lambda *a, **k: None)
-    r = _app().post(
-        "/api/generic-agent/terminal",
-        json={"agent": "pi", "project_id": "demo", "repo_path": "/r", "handoff_id": prepared["handoff_id"]},
-    )
-    assert r.status_code == 200 and r.json()["created"] is True
 
 
 @pytest.mark.parametrize(
