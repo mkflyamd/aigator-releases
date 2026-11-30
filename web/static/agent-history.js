@@ -198,6 +198,8 @@
   const HOVER_MS = 300;
   const GRACE_MS = 150;
   const PREVIEW_DEBOUNCE_MS = 200;
+  const BUSY_MAX_MS = 35000;
+  const FLASH_MS = 3000;
 
   const ui = {
     sessions: [],
@@ -212,6 +214,8 @@
     query: '',
     previews: {},
     notice: {},
+    starting: {},
+    takeoverBusy: false,
     rows: new Map(),
     sig: '',
   };
@@ -430,32 +434,95 @@
     );
   }
 
-  function confirmTakeover(row, where) {
+  function isRowBusy(row) {
+    return ui.starting[row.key] !== undefined;
+  }
+
+  // Busy covers the spawn POST and the seconds until the terminal first paints.
+  function setRowBusy(row, on) {
+    const key = row.key;
+    clearTimeout(ui.starting[key]);
+    if (on) ui.starting[key] = setTimeout(() => setRowBusy({ key }, false), BUSY_MAX_MS);
+    else delete ui.starting[key];
+    render();
+  }
+
+  // The persistent polite live region (#ah-status) that says why an action was refused or failed;
+  // aria-busy on a row alone never announces that. The trailing space makes a repeat of the
+  // same sentence count as a change, so it is announced again.
+  function announce(text) {
+    const status = document.getElementById('ah-status');
+    if (!status) return;
+    ui.announced = !ui.announced;
+    status.textContent = text ? text + (ui.announced ? '' : ' ') : '';
+  }
+
+  function notify(row, text) {
+    ui.notice[row.key] = text;
+    announce(text);
+  }
+
+  function flash(row, text) {
+    notify(row, text);
+    render();
+    setTimeout(() => {
+      if (ui.notice[row.key] !== text) return;
+      delete ui.notice[row.key];
+      announce('');
+      render();
+    }, FLASH_MS);
+  }
+
+  // The tab and project a click started from. A takeover or resume that outlives a navigation must
+  // not act on whatever is selected by then.
+  function sameContext(started) {
+    const now = context();
+    return (
+      now.tabId === started.tabId &&
+      !!now.project &&
+      now.project.name === started.project.name &&
+      now.project.repo_path === started.project.repo_path
+    );
+  }
+
+  function confirmTakeover(row, where, started) {
     const target = where || row.elsewhereIn;
     if (!canTakeOver(target)) {
-      ui.notice[row.key] = manualCloseText(target);
+      notify(row, manualCloseText(target));
       render();
       return;
     }
     if (typeof _showConfirmModal !== 'function') return;
+    if (document.getElementById('confirm-modal-overlay')) {
+      flash(row, 'Answer the open prompt first.');
+      return;
+    }
     _showConfirmModal(
       'Session open elsewhere',
       takeoverBody(target),
       'Close and open here',
-      () => takeover(row, target),
+      () => takeover(row, target, started),
       { cancelFirst: true },
     );
   }
 
-  async function takeover(row, target) {
-    const { project } = context();
-    if (!project) return;
-    const headers =
-      typeof _caHeadersAsync === 'function'
-        ? await _caHeadersAsync()
-        : { 'Content-Type': 'application/json' };
+  async function takeover(row, target, started) {
+    const initiated = started || context();
+    const { project } = initiated;
+    if (!project || ui.takeoverBusy) return;
+    if (!sameContext(initiated)) {
+      notify(row, 'You switched projects, so nothing was closed. Open it again from here.');
+      render();
+      return;
+    }
+    ui.takeoverBusy = true;
+    setRowBusy(row, true);
     let message = 'Could not close the session where it is open.';
     try {
+      const headers =
+        typeof _caHeadersAsync === 'function'
+          ? await _caHeadersAsync()
+          : { 'Content-Type': 'application/json' };
       const resp = await fetcher()('/api/generic-agent/takeover', {
         method: 'POST',
         headers,
@@ -468,47 +535,72 @@
         }),
       });
       if (resp.ok) {
-        resume(row, true);
+        ui.takeoverBusy = false;
+        if (!sameContext(initiated)) {
+          // The old owner is closed. Starting the session here would re-point the new tab or
+          // project at the old one, so leave it closed and say so.
+          notify(row, 'Closed where it was open. Open it again from its project to continue.');
+          setRowBusy(row, false);
+          return;
+        }
+        resume(row, true, initiated);
         return;
       }
       const d = await resp.json();
       if (d && d.detail)
         message = typeof d.detail === 'object' ? d.detail.message || message : d.detail;
     } catch (_) {}
-    ui.notice[row.key] = message;
-    render();
+    ui.takeoverBusy = false;
+    notify(row, message);
+    setRowBusy(row, false);
   }
 
-  async function resume(row, tookOver) {
-    const { tabId, project } = context();
+  async function resume(row, tookOver, started) {
+    const initiated = started || context();
+    const { tabId, project } = initiated;
     if (!project || typeof _genAgentStart !== 'function') return;
-    if (typeof _genAgentStartInFlight === 'function' && _genAgentStartInFlight(tabId)) return;
-    if (row.liveElsewhere && !tookOver) {
-      confirmTakeover(row);
+    if (started && !sameContext(started)) return;
+    if (!tookOver && isRowBusy(row)) {
+      flash(row, 'Already opening this session.');
       return;
     }
+    if (
+      !tookOver &&
+      ((typeof _genAgentStartInFlight === 'function' && _genAgentStartInFlight(tabId)) ||
+        ui.takeoverBusy)
+    ) {
+      flash(row, 'Another session is still opening.');
+      return;
+    }
+    if (row.liveElsewhere && !tookOver) {
+      confirmTakeover(row, undefined, initiated);
+      return;
+    }
+    setRowBusy(row, true);
     let asked = false;
     const before = terminalState(tabId);
-    const count = before ? before.order.length : 0;
     closeFileView();
-    await _genAgentStart(tabId, row.agent, project.name, project.repo_path, {
+    const id = await _genAgentStart(tabId, row.agent, project.name, project.repo_path, {
       forceNew: true,
       resumeId: row.id,
       onSessionLive: (err) => {
         asked = true;
-        confirmTakeover(row, err && err.where);
+        confirmTakeover(row, err && err.where, initiated);
       },
+      onFirstPaint: () => setRowBusy(row, false),
       keepStateAgent: !!(before && before.agent),
     });
-    if (asked) return;
-    const after = terminalState(tabId);
-    if (after && after.order.length > count) {
+    if (asked) {
+      setRowBusy(row, false);
+      return;
+    }
+    if (id) {
       delete ui.notice[row.key];
       load();
       return;
     }
-    ui.notice[row.key] = 'Could not resume this session.';
-    render();
+    notify(row, 'Could not resume this session.');
+    setRowBusy(row, false);
     load();
   }
 
@@ -900,6 +992,10 @@
     const item = el('div', 'ah-item ah-state-' + row.state);
     item.dataset.key = row.key;
     item.setAttribute('role', 'listitem');
+    if (isRowBusy(row)) {
+      item.classList.add('ah-busy');
+      item.setAttribute('aria-busy', 'true');
+    }
     const head = el('div', 'ah-row');
     const pill = statePill(row);
     const text = metaLine(row, now, agentName);
@@ -1018,6 +1114,7 @@
           metaLine(r, now, agentName),
           rowViewing(r),
           rowActive(r),
+          isRowBusy(r),
           ui.notice[r.key] || '',
         ]),
       ]),
@@ -1075,6 +1172,7 @@
     bindSearch();
     bindList();
     ui.notice = {};
+    announce('');
     ui.wslPolls = 0;
     render();
     load();
@@ -1082,6 +1180,7 @@
 
   function refresh() {
     ui.notice = {};
+    announce('');
     ui.wslPolls = 0;
     load();
   }
@@ -1125,6 +1224,9 @@
     applyTabState,
     isViewing,
     liveSessions,
+    resume,
+    takeover,
+    isRowBusy,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.agentHistory = api;
