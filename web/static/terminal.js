@@ -5,6 +5,7 @@
   const LS_LAYOUT_KEY = 'gator.terminal.layout';
   const LS_SIZE_H_KEY = 'gator.terminal.height';
   const LS_SIZE_V_KEY = 'gator.terminal.width';
+  const MIN_FIT_PX = 40;
 
   const STATE = {
     panel: null,
@@ -31,6 +32,7 @@
     if (opts.className) el.className = opts.className;
     if (opts.text) el.textContent = opts.text;
     if (opts.title) el.title = opts.title;
+    if (opts.label) el.setAttribute('aria-label', opts.label);
     if (opts.type) el.type = opts.type;
     return el;
   }
@@ -52,10 +54,13 @@
     // Single combined row: scrollable tabs + new-tab on the left, fixed action cluster on the right
     const tabs = _el('div', { className: 'gtp-tabs' });
     const tabsScroll = _el('div', { className: 'gtp-tabs-scroll' });
+    tabsScroll.setAttribute('role', 'tablist');
+    tabsScroll.setAttribute('aria-label', 'Terminal sessions');
     const newTabBtn = _el('button', {
       type: 'button',
       className: 'gtp-tab-new',
       title: 'New terminal',
+      label: 'New terminal',
       text: '+',
     });
 
@@ -65,6 +70,7 @@
       className: 'gtp-btn gtp-btn-icon',
       id: 'gtp-layout',
       title: 'Switch layout',
+      label: 'Switch layout',
     });
     layoutBtn.appendChild(_el('span', { className: 'material-symbols-outlined' }));
     const fullscreenBtn = _el('button', {
@@ -72,6 +78,7 @@
       className: 'gtp-btn gtp-btn-icon',
       id: 'gtp-fullscreen',
       title: 'Toggle fullscreen',
+      label: 'Toggle fullscreen',
     });
     fullscreenBtn.appendChild(_el('span', { className: 'material-symbols-outlined' }));
     const closeBtn = _el('button', {
@@ -79,6 +86,7 @@
       className: 'gtp-btn',
       id: 'gtp-close',
       title: 'Close',
+      label: 'Close terminal panel',
       text: '✕',
     });
     actions.appendChild(layoutBtn);
@@ -92,6 +100,13 @@
     panel.appendChild(tabs);
     panel.appendChild(terms);
     document.body.appendChild(panel);
+
+    // Refit on any size change of the terminals area (window, reparent, banner, hidden -> shown),
+    // not just window resize events, or xterm keeps its old rows and the bottom is clipped.
+    new ResizeObserver(() => {
+      clearTimeout(STATE._fitTimer);
+      STATE._fitTimer = setTimeout(_fitActive, 80);
+    }).observe(terms);
 
     STATE.panel = panel;
     STATE.tabsEl = tabsScroll;
@@ -286,11 +301,13 @@
     STATE.sessions.forEach((s) => {
       const tab = _el('div', { className: 'gtp-tab' + (s.id === STATE.activeId ? ' active' : '') });
       tab.dataset.sid = String(s.id);
+      GatorTabs.decorate(tab, s.el, { id: 'shell-' + s.id, selected: s.id === STATE.activeId });
       const label = _el('span', { className: 'gtp-tab-label', text: s.title });
       const x = _el('button', {
         type: 'button',
         className: 'gtp-tab-close',
         title: 'Close',
+        label: 'Close ' + s.title,
         text: '✕',
       });
       tab.appendChild(label);
@@ -300,6 +317,7 @@
         if (label.isContentEditable) return;
         _activate(s.id);
       });
+      tab.addEventListener('keydown', (e) => GatorTabs.onKeydown(e, tab, () => _activate(s.id)));
       x.addEventListener('click', (e) => {
         e.stopPropagation();
         closeSession(s.id);
@@ -320,6 +338,10 @@
     STATE.sessions.forEach((s) => {
       if (s.tabEl) s.tabEl.classList.toggle('active', s.id === STATE.activeId);
     });
+    GatorTabs.syncSelection(
+      STATE.sessions.filter((s) => s.tabEl).map((s) => s.tabEl),
+      (el) => el === (_getSession(STATE.activeId) || {}).tabEl,
+    );
   }
 
   function _beginRename(sess, labelEl) {
@@ -377,18 +399,34 @@
     }, 20);
   }
 
+  // A hidden or squeezed panel cannot be measured: FitAddon reads the inline 100% size of a
+  // display:none element as 100px and would shrink xterm and the PTY to ~12x6, and a TUI resized to a
+  // bogus size and back leaves its prompt bar misplaced until a keypress forces a full redraw.
   function _fit(sess) {
     if (!sess || !sess.fitAddon || !sess.term) return;
+    const el = sess.el;
+    if (!el || !el.offsetParent || el.clientWidth < MIN_FIT_PX || el.clientHeight < MIN_FIT_PX) {
+      return;
+    }
     try {
       sess.fitAddon.fit();
-      if (sess.ws && sess.ws.readyState === WebSocket.OPEN) {
-        sess.ws.send(
-          JSON.stringify({ type: 'resize', cols: sess.term.cols, rows: sess.term.rows }),
-        );
-      }
     } catch (e) {
-      /* not visible yet */
+      return;
     }
+    _syncPtySize(sess);
+  }
+
+  // Send the size once per websocket and whenever it changes; a reconnect gets a new PTY whose size
+  // is independent of xterm's, so it is always synced even when the grid is unchanged.
+  function _syncPtySize(sess) {
+    const ws = sess.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const { cols, rows } = sess.term;
+    if (sess._sentWs === ws && sess._sentCols === cols && sess._sentRows === rows) return;
+    ws.send(JSON.stringify({ type: 'resize', cols, rows }));
+    sess._sentWs = ws;
+    sess._sentCols = cols;
+    sess._sentRows = rows;
   }
 
   function _fitActive() {
@@ -639,7 +677,6 @@
     _updatePush();
     _updateVerticalFlag();
     setTimeout(_fitActive, 50);
-    window.addEventListener('resize', _fitActive);
     if (!STATE._watching) {
       STATE._watching = true;
       _watchPanesForConflicts();

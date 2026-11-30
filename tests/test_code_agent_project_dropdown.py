@@ -50,11 +50,14 @@ def test_projects_menu_lists_recent_searches_and_opens_a_folder():
     assert "setAttribute('role', 'menuitem')" in menu
 
 
-def test_removing_a_project_confirms_inline_and_never_offers_the_open_one():
+def test_removing_a_project_confirms_inline_and_is_offered_for_every_row():
     menu = _between("function _caShowSessionDropdown()", "function _caSetActiveProject")
     assert "Remove from Gator? Your files are not touched." in menu
     current = menu.split("if (isCurrent) {", 1)[1].split("} else {", 1)[0]
     assert "ca-project-remove" not in current
+    after_branches = menu.split("const remove = document.createElement('button')", 1)
+    assert len(after_branches) == 2, "one remove control, built outside the isCurrent branches"
+    assert "_caSetActiveProject(_caActiveProject, { force: true })" in menu
     remove = _between("async function _caRemoveProject", "const _CA_RECENT_COUNT")
     assert "method: 'DELETE'" in remove
     assert "_caFetchWithCsrfRetry" in remove

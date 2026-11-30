@@ -299,10 +299,13 @@ function _genAgentEnsureHeaderTabStrip() {
     strip.className = 'gtp-tabs oc-header-tabs';
     const scroll = document.createElement('div');
     scroll.className = 'gtp-tabs-scroll';
+    scroll.setAttribute('role', 'tablist');
+    scroll.setAttribute('aria-label', 'Terminal sessions');
     const newBtn = document.createElement('button');
     newBtn.type = 'button';
     newBtn.className = 'gtp-tab-new';
     newBtn.title = 'New terminal';
+    newBtn.setAttribute('aria-label', 'New terminal');
     newBtn.innerHTML =
       '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>';
     scroll.appendChild(newBtn);
@@ -341,6 +344,8 @@ function _genAgentRenderTabs(tabId) {
   const scroll = strip.querySelector('.gtp-tabs-scroll');
   const newBtn = scroll && scroll.querySelector('.gtp-tab-new');
   if (!scroll || !newBtn) return;
+  scroll.setAttribute('role', 'tablist');
+  scroll.setAttribute('aria-label', 'Terminal sessions');
   newBtn.title = 'New terminal…';
   newBtn.setAttribute('aria-haspopup', 'menu');
   newBtn.onclick = () => _genAgentOpenNewMenu(tabId, newBtn);
@@ -351,6 +356,7 @@ function _genAgentRenderTabs(tabId) {
     const tab = document.createElement('div');
     tab.className = 'gtp-tab' + (id === state.activeId ? ' active' : '');
     tab.dataset.sid = String(id);
+    GatorTabs.decorate(tab, sess.container, { id: 'agent-' + id, selected: id === state.activeId });
     const label = document.createElement('span');
     label.className = 'gtp-tab-label';
     label.textContent = sess.label;
@@ -379,6 +385,7 @@ function _genAgentRenderTabs(tabId) {
     x.type = 'button';
     x.className = 'gtp-tab-close';
     x.title = 'Close';
+    x.setAttribute('aria-label', 'Close ' + sess.label);
     x.textContent = '✕';
     tab.appendChild(_genAgentTabIcon(sess.agent || state.agent));
     if (window.agentHistory) window.agentHistory.applyTabState(tab, sess, Date.now());
@@ -391,12 +398,16 @@ function _genAgentRenderTabs(tabId) {
     }
     tab.appendChild(kebab);
     tab.appendChild(x);
+    const activate = () => {
+      if (typeof _caCloseFileDiffIfOpen === 'function') _caCloseFileDiffIfOpen();
+      _genAgentActivateSession(tabId, id);
+    };
     tab.addEventListener('click', (e) => {
       if (e.target === x || e.target === kebab) return;
       if (label.isContentEditable) return; // don't activate while renaming
-      if (typeof _caCloseFileDiffIfOpen === 'function') _caCloseFileDiffIfOpen();
-      _genAgentActivateSession(tabId, id);
+      activate();
     });
+    tab.addEventListener('keydown', (e) => GatorTabs.onKeydown(e, tab, activate));
     tab.addEventListener('dblclick', (e) => {
       if (e.target === x || e.target === kebab) return;
       e.preventDefault();
@@ -494,9 +505,11 @@ function _genAgentUpdateActiveTab(tabId) {
   if (!state) return;
   const scroll = document.querySelector('#' + _genAgentHeaderTabStripId() + ' .gtp-tabs-scroll');
   if (!scroll) return;
-  scroll.querySelectorAll('.gtp-tab').forEach((el) => {
+  const tabs = Array.from(scroll.querySelectorAll('.gtp-tab'));
+  tabs.forEach((el) => {
     el.classList.toggle('active', el.dataset.sid === state.activeId);
   });
+  GatorTabs.syncSelection(tabs, (el) => el.dataset.sid === state.activeId);
 }
 
 function _genAgentBeginRename(sess, labelEl) {
@@ -692,15 +705,23 @@ function _genAgentFolder(state) {
   );
 }
 
-// "+" menu choice - always spawns an independent new process of the chosen
-// agent. state.agent stays the project's agent so a cold reopen is unchanged.
-function _genAgentNewSession(tabId, agent) {
+// "+" menu choice - always spawns an independent new process of the chosen agent. The project's
+// default agent changes only after that process has started and the choice has been saved, in
+// one step: a failed start or save leaves the default, the badge and the remount agent as they were.
+async function _genAgentNewSession(tabId, agent) {
   const state = _genAgentTerminals[_caSessionKey(tabId)];
-  if (!state || !state.agent) return;
-  _genAgentStart(tabId, agent, state.projectId, _genAgentFolder(state), {
+  if (!state || !state.agent) return false;
+  const projectId = state.projectId;
+  const started = await _genAgentStart(tabId, agent, projectId, _genAgentFolder(state), {
     forceNew: true,
     keepStateAgent: true,
   });
+  if (!started || agent === 'terminal') return !!started;
+  if (typeof _caRememberProjectAgent !== 'function') return true;
+  if (!(await _caRememberProjectAgent(projectId, agent))) return true;
+  const current = _genAgentTerminals[_caSessionKey(tabId)];
+  if (current && current.projectId === projectId) current.agent = agent;
+  return true;
 }
 
 const _GEN_NEW_TAB_AGENTS = ['claude', 'codex', 'crush', 'opencode-bare'];
@@ -738,9 +759,6 @@ function _genAgentOpenNewMenu(tabId, anchor) {
       close();
       if (typeof _caCloseFileDiffIfOpen === 'function') _caCloseFileDiffIfOpen();
       _genAgentNewSession(tabId, agent);
-      if (agent !== 'terminal' && typeof _caRememberProjectAgent === 'function') {
-        _caRememberProjectAgent(state && state.projectId, agent);
-      }
     });
     item.dataset.agent = agent;
     if (state && agent === state.agent) {
@@ -1177,6 +1195,7 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
     }
     _ocGuardSize(sess);
     _genAgentRenderTabs(tabId);
+    return true;
   } catch (err) {
     // Clean up the pre-created terminal
     try {
@@ -1213,6 +1232,7 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
         if (active) _genAgentActivateSession(tabId, active.ptySessionId);
       }
     }
+    return false;
   } finally {
     if (state._starting) state._starting = false;
   }
