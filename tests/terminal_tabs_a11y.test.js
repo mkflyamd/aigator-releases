@@ -22,7 +22,9 @@ class ClassList {
     this.el.className = [...new Set([...this._names(), ...names])].join(' ');
   }
   remove(...names) {
-    this.el.className = this._names().filter((n) => !names.includes(n)).join(' ');
+    this.el.className = this._names()
+      .filter((n) => !names.includes(n))
+      .join(' ');
   }
   contains(name) {
     return this._names().includes(name);
@@ -133,13 +135,22 @@ class El {
   }
   // A key pressed while `target` has focus: fires on the target, then bubbles to its ancestors.
   press(key) {
-    const event = { key, target: this, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
-    for (let el = this; el; el = el.parentElement) (el.listeners.keydown || []).forEach((fn) => fn(event));
+    const event = {
+      key,
+      target: this,
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+    };
+    for (let el = this; el; el = el.parentElement)
+      (el.listeners.keydown || []).forEach((fn) => fn(event));
     return event;
   }
   click() {
     const event = { target: this, preventDefault() {}, stopPropagation() {} };
-    for (let el = this; el; el = el.parentElement) (el.listeners.click || []).forEach((fn) => fn(event));
+    for (let el = this; el; el = el.parentElement)
+      (el.listeners.click || []).forEach((fn) => fn(event));
   }
 }
 
@@ -213,7 +224,10 @@ function agentStrip(order = ['a', 'b', 'c'], activeId = 'a', { popOut = false } 
   ctx.calls = calls;
   ctx._genAgentActivateSession = (tabId, id) => {
     calls.push(['activate', id]);
-    vm.runInContext(`_genAgentTerminals['T'].activeId = ${JSON.stringify(id)}; _genAgentUpdateActiveTab('T');`, ctx);
+    vm.runInContext(
+      `_genAgentTerminals['T'].activeId = ${JSON.stringify(id)}; _genAgentUpdateActiveTab('T');`,
+      ctx,
+    );
   };
   const sessions = {};
   order.forEach((id) => {
@@ -279,7 +293,11 @@ test('arrow keys, Home and End move focus between agent tabs without activating'
   a.press('End');
   assert.equal(ctx.document.activeElement, c);
   assert.deepEqual(ctx.calls, [], 'moving focus does not switch the terminal');
-  assert.deepEqual(tabindexes(tabsOf(strip)), ['-1', '-1', '0'], 'the focused tab is the one tab stop');
+  assert.deepEqual(
+    tabindexes(tabsOf(strip)),
+    ['-1', '-1', '0'],
+    'the focused tab is the one tab stop',
+  );
 });
 
 test('keys pressed on a control inside a tab do not activate or move the tab', () => {
@@ -336,12 +354,18 @@ function shellPanel(sessions = 3) {
   FakeSocket.OPEN = 1;
   const ctx = makeContext({
     Terminal: FakeTerminal,
-    FitAddon: { FitAddon: class { fit() {} } },
+    FitAddon: {
+      FitAddon: class {
+        fit() {}
+      },
+    },
     WebSocket: FakeSocket,
     location: { protocol: 'http:', host: 'x' },
     navigator: {},
     matchMedia: () => ({ matches: false, addEventListener() {} }),
-    ResizeObserver: class { observe() {} },
+    ResizeObserver: class {
+      observe() {}
+    },
     innerWidth: 1200,
     innerHeight: 800,
   });
@@ -383,11 +407,20 @@ test('general terminal tabs: Enter and Space select, arrows only move focus', ()
 
 test('general terminal buttons have explicit names', () => {
   const { panel, strip } = shellPanel(1);
-  assert.equal(tabsOf(strip)[0].querySelector('.gtp-tab-close').getAttribute('aria-label'), 'Close shell 1');
+  assert.equal(
+    tabsOf(strip)[0].querySelector('.gtp-tab-close').getAttribute('aria-label'),
+    'Close shell 1',
+  );
   assert.equal(strip.querySelector('.gtp-tab-new').getAttribute('aria-label'), 'New terminal');
-  assert.equal(panel.querySelector('#gtp-close').getAttribute('aria-label'), 'Close terminal panel');
+  assert.equal(
+    panel.querySelector('#gtp-close').getAttribute('aria-label'),
+    'Close terminal panel',
+  );
   assert.equal(panel.querySelector('#gtp-layout').getAttribute('aria-label'), 'Switch layout');
-  assert.equal(panel.querySelector('#gtp-fullscreen').getAttribute('aria-label'), 'Toggle fullscreen');
+  assert.equal(
+    panel.querySelector('#gtp-fullscreen').getAttribute('aria-label'),
+    'Toggle fullscreen',
+  );
 });
 
 // ── Pop-out window: status line ─────────────────────────────────────────────────
@@ -433,7 +466,11 @@ test('the pop-out writes reconnect, ended and no-session messages to the live st
       URLSearchParams,
       WebSocket: FakeSocket,
       Terminal: FakeTerminal,
-      FitAddon: { FitAddon: class { fit() {} } },
+      FitAddon: {
+        FitAddon: class {
+          fit() {}
+        },
+      },
       fetch: () => Promise.resolve({ ok: false }),
       setTimeout: (fn) => timers.push(fn),
       addEventListener() {},
