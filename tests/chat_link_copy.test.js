@@ -64,7 +64,7 @@ function setup(writeText) {
       },
       getBoundingClientRect: () => ({ left: 0, right: 800, top: 0, bottom: 600 }),
     },
-    document: { createElement: () => makeButton() },
+    document: { createElement: () => makeButton(), activeElement: null },
     navigator: {
       clipboard: {
         writeText: (text) => {
@@ -77,7 +77,7 @@ function setup(writeText) {
   };
   vm.runInNewContext(block[0], context);
   const fire = (type, target) => listeners[type].forEach((fn) => fn({ target }));
-  return { fire, timers, written };
+  return { fire, timers, written, document: context.document };
 }
 
 const hoverTarget = (link) => ({ closest: (sel) => (sel === '.prose a[href]' ? link : null) });
@@ -245,13 +245,33 @@ test('a link scrolled above the message list hides its button until it scrolls b
   assert.strictEqual(btn.style.top, '22px');
 });
 
-test('only the most recently placed button is kept on screen', () => {
+test('only the most recently placed button is kept on screen when none has focus', () => {
   const { fire } = setup(() => Promise.resolve());
   const first = makeLink('https://example.com/a');
   const second = makeLink('https://example.com/b');
   fire('focusin', hoverTarget(first));
   fire('mouseover', hoverTarget(second));
   assert.strictEqual(first.nextElementSibling, null, 'an earlier button must not be left stranded');
+  assert(second.nextElementSibling);
+});
+
+test('hovering another link keeps the copy button that has keyboard focus', () => {
+  const { fire, document } = setup(() => Promise.resolve());
+  const first = makeLink('https://example.com/a');
+  const second = makeLink('https://example.com/b');
+  fire('focusin', hoverTarget(first));
+  const focused = first.nextElementSibling;
+  document.activeElement = focused;
+  fire('mouseover', hoverTarget(second));
+  assert.strictEqual(first.nextElementSibling, focused, 'the focused button must not be removed');
+  assert.strictEqual(second.nextElementSibling, null);
+  document.activeElement = null;
+  fire('mouseover', hoverTarget(second));
+  assert.strictEqual(
+    first.nextElementSibling,
+    null,
+    'once focus has left, the next hover moves the button on',
+  );
   assert(second.nextElementSibling);
 });
 

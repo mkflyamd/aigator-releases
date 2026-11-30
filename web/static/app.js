@@ -8792,7 +8792,11 @@ function _showChatLinkCopy(e) {
   _placeChatLinkCopy(link, copyBtn);
 }
 
-messages.addEventListener('mouseover', _showChatLinkCopy);
+// Hovering another link must not delete the copy button the keyboard user is standing on.
+messages.addEventListener('mouseover', (e) => {
+  if (_activeChatLinkCopy && document.activeElement === _activeChatLinkCopy) return;
+  _showChatLinkCopy(e);
+});
 messages.addEventListener('focusin', _showChatLinkCopy);
 messages.addEventListener(
   'scroll',
