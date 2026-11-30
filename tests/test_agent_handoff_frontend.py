@@ -45,10 +45,10 @@ def test_restart_and_close_use_the_session_agent():
     assert "keepStateAgent: sess.agent !== state.agent" in TERM
 
 
-def test_plus_opens_the_agent_menu_and_keeps_the_project_agent():
+def test_plus_opens_the_agent_menu_and_changes_the_default_only_after_a_successful_start():
     assert "newBtn.onclick = () => _genAgentOpenNewMenu(tabId, newBtn);" in TERM
     assert "gtp-tab-new-menu" not in TERM
-    assert "_genAgentStart(tabId, agent, state.projectId, state.repoPath, {" in TERM
+    assert "await _genAgentStart(tabId, agent, projectId, state.repoPath, {" in TERM
     assert "keepStateAgent: true," in TERM
     assert "_genAgentNewSession(tabId, agent)" in TERM
 

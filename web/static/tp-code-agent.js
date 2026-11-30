@@ -1269,11 +1269,13 @@ window.addEventListener('gator:theme-change', () => {
   _caRefreshThemePill();
 });
 
-// Remembers the agent picked from a terminal tab's "+" menu as the project's
-// default, so the next "+" menu marks it and a cold reopen offers it first.
+// Saves the agent picked from a terminal tab's "+" menu as the project's default, so the next
+// "+" menu marks it and a cold reopen offers it first. True once the server and the local
+// project model both hold it.
 async function _caRememberProjectAgent(projectName, agent) {
   const proj = _caProjects.find((p) => p.name === projectName);
-  if (!proj || _caProjectAgent(proj) === agent) return;
+  if (!proj) return false;
+  if (_caProjectAgent(proj) === agent) return true;
   try {
     const headers = await _caHeadersAsync();
     const resp = await _caFetchWithCsrfRetry('/api/code_agent/projects/agent', {
@@ -1281,8 +1283,12 @@ async function _caRememberProjectAgent(projectName, agent) {
       headers,
       body: JSON.stringify({ name: projectName, agent }),
     });
-    if (resp.ok) proj.agent = agent;
-  } catch (_) {}
+    if (!resp.ok) return false;
+    proj.agent = agent;
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 // The first project opens in this window. Once one is active here, others open
@@ -1391,8 +1397,16 @@ function _caShowSessionDropdown() {
     no.textContent = 'Cancel';
     yes.onclick = async () => {
       yes.disabled = true;
+      const wasOpen = p.name === _caActiveProject;
       try {
         await _caRemoveProject(p.name);
+        if (wasOpen) {
+          // _caLoadProjects already moved _caActiveProject to the server's successor (or null),
+          // so force the switch: the removed project's terminals detach from this window.
+          close();
+          _caSetActiveProject(_caActiveProject, { force: true });
+          return;
+        }
         if (_caProjects.length === 0) {
           close();
           _caRenderPane();
@@ -1441,18 +1455,18 @@ function _caShowSessionDropdown() {
         close();
         _caOpenProject(p.name);
       };
-      const remove = document.createElement('button');
-      remove.type = 'button';
-      remove.className = 'ca-project-remove';
-      remove.title = 'Remove from Gator';
-      remove.setAttribute('aria-label', 'Remove ' + p.name + ' from Gator');
-      remove.textContent = '×';
-      remove.onclick = (e) => {
-        e.stopPropagation();
-        row.replaceWith(confirmRow(p));
-      };
-      row.appendChild(remove);
     }
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'ca-project-remove';
+    remove.title = 'Remove from Gator';
+    remove.setAttribute('aria-label', 'Remove ' + p.name + ' from Gator');
+    remove.textContent = '×';
+    remove.onclick = (e) => {
+      e.stopPropagation();
+      row.replaceWith(confirmRow(p));
+    };
+    row.appendChild(remove);
     return row;
   };
 
@@ -1541,13 +1555,14 @@ function _caShowSessionDropdown() {
   setTimeout(() => document.addEventListener('click', onOutside), 0);
 }
 
-function _caSetActiveProject(name) {
+function _caSetActiveProject(name, opts) {
   document.querySelector('.ca-project-dropdown')?.remove();
+  const changing = !!(opts && opts.force) || name !== _caActiveProject;
 
   // If the project is actually changing, tear down the current session completely.
   // A session is bound to a repo at creation time — switching projects means the
   // old session would submit follow-ups to the wrong repo.
-  if (name !== _caActiveProject && typeof _activeTabId !== 'undefined') {
+  if (changing && typeof _activeTabId !== 'undefined') {
     // Detach (don't discard) the terminal - the actual session binding for the
     // OLD project is kept, so switching back to it later can still reattach.
     if (typeof _genAgentDetachAllForTab === 'function') {
@@ -1567,13 +1582,15 @@ function _caSetActiveProject(name) {
   if (name) _caSetLeftView(_caStoredLeftView(name));
 
   // Persist active project on the server so new sessions use the right repo
-  _caHeadersAsync().then((hdrs) => {
-    fetch('/api/code_agent/projects/active', {
-      method: 'PUT',
-      headers: hdrs,
-      body: JSON.stringify({ name }),
-    }).catch(() => {});
-  });
+  if (name) {
+    _caHeadersAsync().then((hdrs) => {
+      fetch('/api/code_agent/projects/active', {
+        method: 'PUT',
+        headers: hdrs,
+        body: JSON.stringify({ name }),
+      }).catch(() => {});
+    });
+  }
 
   // Reattach to an existing OpenCode session for the NEWLY selected project,
   // or auto-start a bare one if none exists yet. Two real bugs found via
