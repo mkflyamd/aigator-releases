@@ -27,13 +27,20 @@ def _normalize_mcp(raw_input: str) -> _NR:
 
 
 def _save_mcp_connection(payload: dict) -> dict:
-    """Save an MCP connection in-process, with the same validation as POST /api/config/mcp."""
-    from fastapi import HTTPException
-    from routes.mcp_routes import MCPConnectionRequest, save_connection
+    """Save an MCP connection in-process through the shared service, bounded by
+    its wall-clock deadline."""
+    from pydantic import ValidationError
+    from mcp.service import MCPConnectionRequest, MCPSaveError, save_connection_within_deadline
 
     try:
-        return save_connection(MCPConnectionRequest(**payload))
-    except HTTPException as e:
+        req = MCPConnectionRequest(**payload)
+    except ValidationError as e:
+        # str(e) echoes the offending input values, which can be credentials.
+        fields = ", ".join(sorted({".".join(str(p) for p in err["loc"]) for err in e.errors()}))
+        return {"ok": False, "error": f"invalid connection parameters: {fields}"}
+    try:
+        return save_connection_within_deadline(req)
+    except MCPSaveError as e:
         return {"ok": False, "error": e.detail}
 
 
@@ -1087,7 +1094,7 @@ def _tool_connect_mcp_server(
     try:
         data = _save_mcp_connection(payload)
     except Exception as e:
-        return f"Connection failed: {e}"
+        return _connect_failed(e)
     if data.get("ok"):
         tool_count = data.get("tool_count", 0)
         status = data.get("status")
@@ -1099,7 +1106,7 @@ def _tool_connect_mcp_server(
                 f"Check Settings > Connections to monitor progress."
             )
         return f"✓ **{name}** added successfully ({tool_count} tool{'s' if tool_count != 1 else ''} available). Use `/{name.lower()}` to activate it."
-    return f"Connection failed: {data.get('error', 'unknown error')}"
+    return _connect_failed(data.get("error"))
 
 
 def _mcp_list_with_status() -> list:
@@ -1133,6 +1140,12 @@ def _sanitize_connect_error(msg: str) -> str:
     if len(s) > _CE_MAX:
         s = s[:_CE_MAX] + "…"
     return s
+
+
+def _connect_failed(detail) -> str:
+    """Failure text for the model: save errors can echo credential-bearing URLs,
+    stdio stderr, or text controlled by the MCP server, so redact and bound it."""
+    return f"Connection failed: {_sanitize_connect_error(detail) or 'unknown error'}"
 
 
 def _tool_mcp_connection_status(filter: str = "") -> dict:
