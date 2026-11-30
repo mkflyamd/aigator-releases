@@ -229,8 +229,17 @@ def spawn_tree():
     return child, int(child.stdout.readline())
 
 
+def write_native_entry(pid, session_id, created, **extra):
+    """A registry entry in the way this OS's agent writes it: a FILETIME on Windows, startedAt elsewhere."""
+    if sys.platform == "win32":
+        write_entry(pid, session_id, procStart=filetime(created), **extra)
+    else:
+        domain = DOMAINS.get(sys.platform, sys.platform + ":HOST")
+        write_entry(pid, session_id, domain=domain, startedAt=int(created * 1000), **extra)
+
+
 def register(child, session_id="s-1", **extra):
-    write_entry(child.pid, session_id, procStart=filetime(psutil.Process(child.pid).create_time()), **extra)
+    write_native_entry(child.pid, session_id, psutil.Process(child.pid).create_time(), **extra)
 
 
 def reap(child):
@@ -281,7 +290,7 @@ def test_takeover_never_ends_a_process_a_gator_terminal_owns(closable):
 def test_takeover_never_ends_a_process_whose_pid_was_reused(closable):
     child, _ = spawn_tree()
     try:
-        write_entry(child.pid, "s-1", procStart=filetime(created_of(child) - 3600))
+        write_native_entry(child.pid, "s-1", created_of(child) - 3600)
         with pytest.raises(live.TakeoverError) as exc:
             end(child)
         assert exc.value.code == "process_changed"
@@ -360,10 +369,10 @@ def _reassign_registry(child, how):
     elif how == "other_session":
         register(child, session_id="other")
     elif how == "other_pid":
-        write_entry(os.getpid(), "s-1", procStart=filetime(own_created()))
+        write_native_entry(os.getpid(), "s-1", own_created())
         (root / f"{child.pid}.json").unlink()
     elif how == "pid_reused":
-        write_entry(child.pid, "s-1", procStart=filetime(created_of(child) - 3600))
+        write_native_entry(child.pid, "s-1", created_of(child) - 3600)
     elif how == "unreadable":
         (root / f"{child.pid}.json").write_text("{", encoding="utf-8")
 
