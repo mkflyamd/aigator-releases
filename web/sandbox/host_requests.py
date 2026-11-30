@@ -119,7 +119,9 @@ def _owned(request_id: str, context_id: str) -> HostRequest:
 
 
 def claim(request_id: str, context_id: str, now: float | None = None) -> HostRequest:
-    """pending -> running. Raises unless the request is pending, unexpired and this tab's."""
+    """pending -> running. Raises unless the request is pending, unexpired, this tab's, and running commands is
+    still turned on. The setting is read under the lock that stop_all takes, so a turn-off either lands before
+    this claim (refused here) or after it (stop_all sees the running request and stops it)."""
     now = time.time() if now is None else now
     with _LOCK:
         req = _owned(request_id, context_id)
@@ -127,6 +129,8 @@ def claim(request_id: str, context_id: str, now: float | None = None) -> HostReq
             raise HostRequestError(409, f"This command request was already {req.status}.")
         if now - req.created_at > REQUEST_TTL_SECONDS:
             raise HostRequestError(410, "This command request expired (requests last 10 minutes). Ask AI Gator to propose it again.")
+        if not user_enabled():
+            raise HostRequestError(409, "Running commands is turned off. Turn it on, then run the command.")
         req.status = "running"
         req.started_at = now
         return req

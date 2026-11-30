@@ -63,8 +63,6 @@ def stop_all_host_commands():
 def run_host_command(request_id: str, body: HostShellDecision):  # sync: runs in the threadpool while the command executes
     if _admin_off():
         raise HTTPException(status_code=403, detail="Your administrator has turned off running commands on this computer.")
-    if not host_requests.user_enabled():
-        raise HTTPException(status_code=409, detail="Running commands is turned off. Turn it on, then run the command.")
     try:
         req = host_requests.claim(request_id, body.context_id)
     except host_requests.HostRequestError as exc:

@@ -758,6 +758,24 @@ def test_the_run_route_refuses_while_the_feature_is_off(client, csrf, cfg):
     assert host_requests._REQUESTS[req.id].status == "pending"
 
 
+def test_turning_off_between_the_run_click_and_the_claim_starts_no_process(client, csrf, cfg, monkeypatch):
+    req = host_requests.create("tab-1", "echo hi", "C:/x", "", "", 60)
+    started = []
+    monkeypatch.setattr(shell_tools, "run_host_request", lambda r: started.append(r.id) or {"exit_code": 0})
+    real_owned = host_requests._owned
+
+    def owned_then_turned_off(request_id, context_id):
+        found = real_owned(request_id, context_id)
+        cfg.pop("host_commands", None)  # the user turns it off after the route's checks, before the claim lands
+        return found
+
+    monkeypatch.setattr(host_requests, "_owned", owned_then_turned_off)
+    r = client.post(f"/api/host-shell/{req.id}/run", json={"context_id": "tab-1"}, headers=csrf)
+    assert r.status_code == 409
+    assert started == []
+    assert host_requests._REQUESTS[req.id].status == "pending"
+
+
 def test_turn_on_from_the_card_then_the_same_request_can_run(client, csrf, cfg, tmp_path, monkeypatch):
     cfg.clear()
     out = _propose(tmp_path)
