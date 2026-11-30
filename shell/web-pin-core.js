@@ -264,11 +264,12 @@ function cutPointInPage(budget) {
 function scanInPage(featuresOf, loc, textMax) {
   const MAX = 1000;
   const SKIP = ['SCRIPT', 'STYLE', 'HEAD', 'META', 'LINK', 'HTML', 'BODY', 'NOSCRIPT'];
+  const NODE_LIMIT = 30000;
   const features = [];
   const els = [];
   let truncated = false;
   const all = document.querySelectorAll('*');
-  for (let n = 0; n < all.length && n < 30000; n++) {
+  for (let n = 0; n < all.length; n++) {
     const el = all[n];
     if (SKIP.indexOf(el.tagName) !== -1) continue;
     const tag = el.tagName.toLowerCase();
@@ -277,6 +278,12 @@ function scanInPage(featuresOf, loc, textMax) {
       (loc.role && (el.getAttribute('role') || '').toLowerCase() === loc.role) ||
       (loc.testId && el.matches('[data-testid],[data-test],[data-qa],[data-cy],[id]'));
     if (!cheap || el.getClientRects().length === 0) continue;
+    // Past the node limit nothing is described, but a node that could still be a candidate means the
+    // population is incomplete.
+    if (n >= NODE_LIMIT) {
+      truncated = true;
+      break;
+    }
     const f = featuresOf(el);
     if (f.tag !== loc.tag && f.role !== loc.role && !(loc.testId && f.testId === loc.testId))
       continue;
@@ -579,8 +586,14 @@ function overlapRatio(a, b) {
 // role plus accessible name, a semantic fingerprint (name, nearest heading, text, ancestor, element type).
 // Position is only a last tie-break between candidates the fingerprint cannot separate, and never identifies
 // an element on its own. Every accepted match must be unique; otherwise the pin is reported as missing or
-// ambiguous rather than rebound to a guess.
-function matchLocator(loc, candidates) {
+// ambiguous rather than rebound to a guess. When the scan stopped early (truncated), the candidates are only part
+// of the page, so uniqueness cannot be shown and the result is never a match.
+function matchLocator(loc, candidates, truncated = false) {
+  if (truncated && loc && Array.isArray(candidates)) return { status: 'element_ambiguous' };
+  return matchComplete(loc, candidates);
+}
+
+function matchComplete(loc, candidates) {
   const ok = (c, match, confidence) => ({ status: 'ok', index: c.i, match, confidence });
   if (!loc || !Array.isArray(candidates)) return { status: 'element_missing' };
   let pool = candidates;
@@ -626,8 +639,8 @@ async function resolveTarget(cdp, locator) {
       functionDeclaration: 'function(){ return this[0]; }',
       returnByValue: true,
     });
-    const { features } = JSON.parse(head.result.value);
-    const m = matchLocator(locator, features);
+    const { features, truncated } = JSON.parse(head.result.value);
+    const m = matchLocator(locator, features, truncated === true);
     if (m.status !== 'ok') return m;
     const el = await cdp.send('Runtime.callFunctionOn', {
       objectId: scan,

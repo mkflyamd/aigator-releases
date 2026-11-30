@@ -2,7 +2,9 @@
 Persisted to disk so pins survive server restarts."""
 
 from __future__ import annotations
+import copy
 import json
+import logging
 import os
 import threading
 from pathlib import Path
@@ -10,6 +12,11 @@ from pathlib import Path
 _PINS_FILE = Path.home() / ".config" / "gator" / "pinned_contexts.json"
 
 GLOBAL_CONTEXT_ID = "__global__"
+
+SAVE_FAILED = "save_failed"
+NOT_GLOBAL = "not_global"
+
+_log = logging.getLogger(__name__)
 
 
 def _load() -> dict[str, dict[str, dict]]:
@@ -34,6 +41,7 @@ def _save() -> bool:
         os.replace(tmp, _PINS_FILE)
         return True
     except Exception:
+        _log.exception("Could not save pinned contexts to %s", _PINS_FILE)
         return False
 
 
@@ -42,12 +50,16 @@ pinned_contexts: dict[str, dict[str, dict]] = _load()
 
 
 def get_pins(context_id: str = "default", include_global: bool = True) -> list[dict]:
-    tab_entries = pinned_contexts.get(context_id, {})
-    global_entries = pinned_contexts.get(GLOBAL_CONTEXT_ID, {})
-    if not include_global or context_id == GLOBAL_CONTEXT_ID or not global_entries:
-        return list(tab_entries.values())
-    tab_only = [e for k, e in tab_entries.items() if k not in global_entries]
-    return [{**e, "scope": "global"} for e in global_entries.values()] + tab_only
+    """A snapshot copied under the lock, so callers never see a writer mid-update."""
+    with _lock:
+        tab_entries = pinned_contexts.get(context_id, {})
+        global_entries = pinned_contexts.get(GLOBAL_CONTEXT_ID, {})
+        if not include_global or context_id == GLOBAL_CONTEXT_ID or not global_entries:
+            return copy.deepcopy(list(tab_entries.values()))
+        tab_only = [e for k, e in tab_entries.items() if k not in global_entries]
+        return copy.deepcopy(
+            [{**e, "scope": "global"} for e in global_entries.values()] + tab_only
+        )
 
 
 def find_slack_channel_for_ts(message_ts: str) -> str:
@@ -57,17 +69,18 @@ def find_slack_channel_for_ts(message_ts: str) -> str:
     Threads dock where __gatorCurrentCtx.channel was null at pin time). Scans cross-context
     so a pin created in one tab can recover its channel from a healthy pin in another tab.
     """
-    for ctx in pinned_contexts.values():
-        for entry in ctx.values():
-            if entry.get("source") != "slack":
-                continue
-            pin_id = entry.get("id", "")
-            candidate = pin_id.split(":")[0] if ":" in pin_id else ""
-            if not candidate:
-                continue
-            meta = entry.get("meta", {})
-            if meta.get("message_ts") == message_ts:
-                return candidate
+    with _lock:
+        for ctx in pinned_contexts.values():
+            for entry in ctx.values():
+                if entry.get("source") != "slack":
+                    continue
+                pin_id = entry.get("id", "")
+                candidate = pin_id.split(":")[0] if ":" in pin_id else ""
+                if not candidate:
+                    continue
+                meta = entry.get("meta", {})
+                if meta.get("message_ts") == message_ts:
+                    return candidate
     return ""
 
 
@@ -81,15 +94,19 @@ def set_pin(
     key = f"{source}::{item_id}"
     entry = {"source": source, "id": item_id, "label": label, "meta": meta or {}}
     with _lock:
+        had_bucket = context_id in pinned_contexts
         bucket = pinned_contexts.setdefault(context_id, {})
+        had_entry = key in bucket
         previous = bucket.get(key)
         bucket[key] = entry
         if not _save():
-            if previous is None:
-                bucket.pop(key, None)
-            else:
+            if had_entry:
                 bucket[key] = previous
-            return {"pinned": False, "label": label, "source": source, "id": item_id, "total": len(bucket)}
+            else:
+                bucket.pop(key, None)
+                if not had_bucket and not bucket:
+                    pinned_contexts.pop(context_id, None)
+            return {"pinned": False, "error": SAVE_FAILED, "source": source, "id": item_id}
         total = len(bucket)
     return {"pinned": True, "label": label, "source": source, "id": item_id, "total": total}
 
@@ -110,6 +127,7 @@ def set_pin_scope(
         src_id, dst_id = context_id, GLOBAL_CONTEXT_ID
     else:
         src_id, dst_id = GLOBAL_CONTEXT_ID, context_id
+    result = {"moved": False, "scope": scope, "source": source, "id": item_id}
     with _lock:
         entry = pinned_contexts.get(src_id, {}).pop(key, None)
         if entry is not None:
@@ -120,24 +138,42 @@ def set_pin_scope(
                 pinned_contexts[dst_id].pop(key, None)
                 pinned_contexts[src_id][key] = entry
             moved = False
-    return {"moved": moved, "scope": scope, "source": source, "id": item_id}
+            result["error"] = SAVE_FAILED
+        result["moved"] = moved
+    return result
 
 
 def remove_pin(
     source: str, item_id: str, context_id: str = "default", scope: str = "tab"
 ) -> dict:
     key = f"{source}::{item_id}"
-    # Global removal also drops tabs' own copies, which get_pins hides behind the global pin
-    buckets = list(pinned_contexts) if scope == "global" else [context_id]
-    removed = False
+    result = {"unpinned": False, "source": source, "id": item_id}
     with _lock:
-        for bucket in buckets:
-            if pinned_contexts.get(bucket, {}).pop(key, None) is not None:
-                removed = True
-        _save()
+        if scope == "global":
+            # A stale global delete must not erase a pin that was demoted to tab-local meanwhile
+            if key not in pinned_contexts.get(GLOBAL_CONTEXT_ID, {}):
+                result["error"] = NOT_GLOBAL
+                return result
+            # Global removal also drops tabs' own copies, which get_pins hides behind the global pin
+            buckets = list(pinned_contexts)
+        else:
+            buckets = [context_id]
+        removed = {
+            bucket: pinned_contexts[bucket].pop(key)
+            for bucket in buckets
+            if key in pinned_contexts.get(bucket, {})
+        }
+        if not removed:
+            return result
+        if not _save():
+            for bucket, entry in removed.items():
+                pinned_contexts[bucket][key] = entry
+            result["error"] = SAVE_FAILED
+            return result
     # Outside the lock: the cleanup re-takes it to check for remaining references.
     _cleanup_web_pin(source, item_id)
-    return {"unpinned": removed, "source": source, "id": item_id}
+    result["unpinned"] = True
+    return result
 
 
 def _web_pin_ids_for_app(app_id: str) -> set[str]:
@@ -169,8 +205,12 @@ def remove_web_pins_for_app(app_id: str) -> int:
 
 def clear_pins(context_id: str = "default") -> dict:
     with _lock:
-        dropped = pinned_contexts.pop(context_id, {})
-        _save()
-    for entry in dropped.values():
+        had_bucket = context_id in pinned_contexts
+        bucket = pinned_contexts.pop(context_id, {})
+        if not _save():
+            if had_bucket:
+                pinned_contexts[context_id] = bucket
+            return {"cleared": 0, "context_id": context_id, "error": SAVE_FAILED}
+    for entry in bucket.values():
         _cleanup_web_pin(entry.get("source", ""), entry.get("id", ""))
-    return {"cleared": len(dropped), "context_id": context_id}
+    return {"cleared": len(bucket), "context_id": context_id}
