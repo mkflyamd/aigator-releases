@@ -198,6 +198,10 @@ function makeEnv({
         this.targets.push(t);
       }
     },
+    ResizeObserver: class {
+      observe() {}
+      disconnect() {}
+    },
     // Mirrors the observable effect of the real closeThirdPane() in third-pane.js.
     closeThirdPane() {
       closeThirdPaneCalls.push(1);
