@@ -275,12 +275,27 @@ def system_reply(body: str, options: list[str], *, after: str = "") -> str:
     return _tidy(f"{app_prefix()} {body}{choices}{tail}")
 
 
-def agent_prefix(session: str, project: str | None = None, several: bool = False) -> str:
+def agent_prefix(session: str, project: str | None = None, several: bool = False, title: str | None = None) -> str:
     """`[🐊 Claude · {project}]`, or `[🐊 Claude · {session} · {project}]` while several sessions are live.
-    The agent is named first, so a reply never reads as the app voice (`[🐊 Gator]`)."""
+    With the session's `title` it names the session instead of the agent: `[🐊 {title} · {project}]`. The agent is
+    named first, so a reply never reads as the app voice (`[🐊 Gator]`); a title that could pass for Gator or for
+    this agent is marked `(agent)`."""
     project = peer_label(project or session)
     tag = f"{session}{SEP}{project}" if several else project
-    return f"[{CROC} {AGENT_LABEL}{SEP}{tag}]"
+    label = (_agent_label(title) if title else "") or AGENT_LABEL
+    return f"[{CROC} {label}{SEP}{tag}]"
+
+
+def with_title(text: str | list[str], session: str, project: str | None, several: bool, title: str | None):
+    """A message (or its parts) built with the fixed `agent_prefix`, with that leading prefix swapped for the
+    titled one. Text that does not start with it, or no title, is returned as it was."""
+    if not title:
+        return text
+    if not isinstance(text, str):
+        return [with_title(part, session, project, several, title) for part in text]
+    old = agent_prefix(session, project, several)
+    new = agent_prefix(session, project, several, title)
+    return new + text[len(old) :] if text.startswith(old) else text
 
 
 def agent_reply(
@@ -716,18 +731,22 @@ def _folded(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf").casefold()
 
 
-def peer_prefix(name: str, project: str) -> str:
-    """`[🐊 {peer} · {project}]`: an agent that is not Remote's own, labelled with its name and project.
-    It starts with the crocodile marker, so the loop guard ignores it. A peer that carries Gator's own
-    name or Remote's agent label, alone or followed by more words, is told apart so it cannot pass for
-    Remote's agent."""
+def _agent_label(name: str) -> str:
+    """A name from outside this chat as it is shown in a prefix: one line, no brackets, capped. A name that
+    carries Gator's own name or Remote's agent label, alone or followed by more words, is told apart so it cannot
+    pass for Remote's agent."""
     label = peer_label(name)
     folded = _folded(label)
     for own in (_folded(settings.agent_name()), _folded(AGENT_LABEL)):
         if folded.startswith(own) and not folded[len(own) :][:1].isalnum():
-            label = f"{label} (agent)"
-            break
-    return f"[{CROC} {label}{SEP}{peer_label(project)}]"
+            return f"{label} (agent)"
+    return label
+
+
+def peer_prefix(name: str, project: str) -> str:
+    """`[🐊 {peer} · {project}]`: an agent that is not Remote's own, labelled with its name and project.
+    It starts with the crocodile marker, so the loop guard ignores it."""
+    return f"[{CROC} {_agent_label(name)}{SEP}{peer_label(project)}]"
 
 
 def peer_exited(name: str, project: str) -> str:
