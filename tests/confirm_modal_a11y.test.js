@@ -96,7 +96,13 @@ function setup() {
   vm.runInContext(match[0], ctx);
   const confirmed = [];
   const open = (opts) =>
-    ctx._showConfirmModal('Open elsewhere', 'Already open.', 'Take over', () => confirmed.push(1), opts);
+    ctx._showConfirmModal(
+      'Open elsewhere',
+      'Already open.',
+      'Take over',
+      () => confirmed.push(1),
+      opts,
+    );
   return { doc, press, opener, open, confirmed };
 }
 
@@ -193,7 +199,10 @@ const buttonNamed = (doc, name) => doc.body.all().find((e) => e.className.includ
 {
   const { doc, open } = setup();
   open({ cancelFirst: true });
-  assert(doc.body.all().find((e) => e.attrs.role === 'alertdialog'), 'destructive box is an alertdialog');
+  assert(
+    doc.body.all().find((e) => e.attrs.role === 'alertdialog'),
+    'destructive box is an alertdialog',
+  );
   assert.strictEqual(doc.activeElement, buttonNamed(doc, 'confirm-modal-cancel'));
 }
 
