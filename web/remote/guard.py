@@ -108,3 +108,55 @@ class Guard:
                 _log.warning("stop-all: could not stop %s", key, exc_info=True)
         self._stops.clear()
         self.disarm()
+
+
+NOTIFY_PER_TERMINAL = 6
+NOTIFY_GLOBAL = 15
+NOTIFY_WINDOW_SECONDS = 3600.0
+NOTIFY_GAP_SECONDS = 10.0
+
+
+class NotifyLimiter:
+    """How often agents may push an update to chat: per terminal (`pty_id`: names repeat and can be renamed, a wake
+    keeps the id), at most NOTIFY_PER_TERMINAL an hour and one every NOTIFY_GAP_SECONDS, and NOTIFY_GLOBAL an hour
+    across all terminals. A slot is taken in the same step that checks for room, under one lock, so two calls at
+    once cannot both pass; `refund` gives a slot back for a call that turned out to post nothing."""
+
+    def __init__(self, clock: Callable[[], float] = time.time):
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._by_terminal: dict[str, deque[float]] = {}
+        self._all: deque[float] = deque()
+
+    @staticmethod
+    def _prune(stamps: deque[float], now: float) -> None:
+        while stamps and now - stamps[0] >= NOTIFY_WINDOW_SECONDS:
+            stamps.popleft()
+
+    def admit(self, terminal: str) -> tuple[float, float | None]:
+        """(0, stamp) when a call may go ahead now, with its slot taken; else (seconds to wait, None)."""
+        with self._lock:
+            now = self._clock()
+            mine = self._by_terminal.setdefault(terminal, deque())
+            self._prune(mine, now)
+            self._prune(self._all, now)
+            wait = 0.0
+            if mine and now - mine[-1] < NOTIFY_GAP_SECONDS:
+                wait = max(wait, NOTIFY_GAP_SECONDS - (now - mine[-1]))
+            if len(mine) >= NOTIFY_PER_TERMINAL:
+                wait = max(wait, NOTIFY_WINDOW_SECONDS - (now - mine[0]))
+            if len(self._all) >= NOTIFY_GLOBAL:
+                wait = max(wait, NOTIFY_WINDOW_SECONDS - (now - self._all[0]))
+            if wait > 0:
+                return max(1.0, wait), None
+            mine.append(now)
+            self._all.append(now)
+            return 0.0, now
+
+    def refund(self, terminal: str, stamp: float) -> None:
+        with self._lock:
+            for stamps in (self._by_terminal.get(terminal, deque()), self._all):
+                try:
+                    stamps.remove(stamp)
+                except ValueError:
+                    pass

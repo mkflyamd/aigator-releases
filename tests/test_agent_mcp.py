@@ -230,10 +230,10 @@ def test_an_unknown_protocol_version_gets_the_newest_one_we_speak(door):
     assert resp.json()["result"]["protocolVersion"] == agent_mcp.PROTOCOLS[0]
 
 
-def test_tools_list_offers_exactly_one_tool_that_takes_a_name_and_a_message(door):
+def test_tools_list_offers_the_two_tools_and_message_agent_takes_a_name_and_a_message(door):
     _, token = launch(door, "sess-a")
     tools = door["client"].post("/", json=rpc("tools/list"), headers=bearer(token)).json()["result"]["tools"]
-    assert [t["name"] for t in tools] == ["message_agent"]
+    assert [t["name"] for t in tools] == ["message_agent", "notify_chat"]
     assert tools[0]["inputSchema"]["required"] == ["to", "message"]
     assert set(tools[0]["inputSchema"]["properties"]) == {"to", "message"}
 

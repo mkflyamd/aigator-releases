@@ -752,6 +752,38 @@ def peer_result(name: str, project: str, text: str, waiting: bool = False, ref: 
     )
 
 
+NOTIFY_MAX_CHARS = 1500
+NOTIFY_NOT_ON = "Remote control is not on."
+NOTIFY_EMPTY = "The message is empty."
+NOTIFY_NOT_TEXT = "'message' is required text."
+NOTIFY_TOO_LONG = f"Too long: at most {NOTIFY_MAX_CHARS} characters."
+NOTIFY_UNSURE = "It may already be in your chat. Do not send it again."
+NOTIFY_FAILED = "AI Gator could not post the message."
+
+
+def notify_wait(wait_seconds: float) -> str:
+    return f"Wait {in_words(wait_seconds)} before sending another."
+
+
+def notify_outcome(outcome: str, chat: str = "") -> str:
+    """Why one chat did not take an agent's update, in words. `chat` is named when several chats are listed."""
+    words = {
+        "autosend_off": "Posting to your own chat is switched off.",
+        "refused": "It was not posted: the chat is not your own self-chat, or that could not be checked.",
+        "uncertain": NOTIFY_UNSURE,
+    }[outcome]
+    return f"{chat.title()}: {words}" if chat else words
+
+
+def notify_post(name: str, project: str, body: str, handle: str = "") -> str:
+    """An agent's own update, under its name and project. It is untrusted text: the crocodile marker inside it
+    becomes a parenthesis, so the prefix is the only attribution, and it starts with the marker, so the loop
+    guard ignores it. `handle` is what to type after `@gator/` to answer; "" when none can be typed."""
+    safe = body.strip().replace(MARKER, f"({CROC}").replace(MARKER_SHORTCODE, "(:crocodile:")
+    hint = f"\n\n`@gator/{handle} your message` to reply." if handle else ""
+    return _tidy(f"{peer_prefix(name, project)} {safe}{hint}")
+
+
 def which_prompt() -> str:
     """More than one session waits on a prompt and the reply names none of them."""
     return system_reply("Several sessions are waiting on you. Which one?", ["Reply to the message of the one you mean."])
