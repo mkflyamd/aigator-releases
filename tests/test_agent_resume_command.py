@@ -1,3 +1,9 @@
+import shlex
+import subprocess
+import sys
+
+import pytest
+
 import generic_agent as ga
 
 
@@ -118,3 +124,43 @@ def test_other_agents_never_get_a_name(monkeypatch):
     monkeypatch.setattr(ga, "wsl_agents", lambda: ("Ubuntu", {"codex": "codex"}))
     cmd = ga.build_resume_command("codex", "/mnt/c/w", "a", source="wsl:Ubuntu", title="Anything")
     assert cmd[-1] == "exec codex resume a"
+
+
+@pytest.mark.parametrize("shim", ["claude.cmd", "claude.CMD", "claude.bat"])
+def test_a_batch_shim_never_receives_the_title(monkeypatch, shim):
+    monkeypatch.setattr(ga, "find_agent_binary", lambda a: f"C:\\npm\\{shim}")
+    cmd = ga.build_resume_command("claude", "C:\\w", "abc-1", title='x" & calc & "')
+    assert cmd == [f"C:\\npm\\{shim}", "--resume", "abc-1"]
+
+
+def test_an_exe_still_receives_the_title(monkeypatch):
+    monkeypatch.setattr(ga, "find_agent_binary", lambda a: "C:\\bin\\claude.exe")
+    cmd = ga.build_resume_command("claude", "C:\\w", "abc-1", title="Fix it")
+    assert cmd[-2:] == ["-n", "Fix it"]
+
+
+def test_wsl_resume_still_receives_the_title_as_one_quoted_argument(monkeypatch):
+    monkeypatch.setattr(ga, "wsl_agents", lambda: ("Ubuntu", {"claude": "claude"}))
+    title = 'x" & echo no; $(y)'
+    cmd = ga.build_resume_command("claude", "/mnt/c/w", "abc-1", source="wsl:Ubuntu", title=title)
+    assert cmd[-1] == "exec claude --resume abc-1 -n " + shlex.quote(title)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="cmd.exe batch shims are a Windows path")
+def test_a_real_batch_shim_cannot_be_made_to_run_a_command_from_a_title(tmp_path, monkeypatch):
+    canary = tmp_path / "canary.txt"
+    shim = tmp_path / "claude.cmd"
+    shim.write_text('@echo off\r\necho %* > "%~dp0args.txt"\r\n', encoding="ascii")
+    payload = 'x" & echo injected > canary.txt & "'
+
+    # Control: the premise holds, a quote plus & in an argument to a .cmd shim runs a command.
+    subprocess.run([str(shim), "-n", payload], cwd=tmp_path, check=False, timeout=30)
+    assert canary.exists(), "the control must show cmd.exe splitting the title"
+    canary.unlink()
+
+    monkeypatch.setattr(ga, "find_agent_binary", lambda a: str(shim))
+    command = ga.build_resume_command("claude", str(tmp_path), "abc-1", title=payload)
+    assert "-n" not in command and payload not in command
+    subprocess.run(command, cwd=tmp_path, check=False, timeout=30)
+    assert not canary.exists(), "the title never reached cmd.exe"
+    assert "abc-1" in (tmp_path / "args.txt").read_text()

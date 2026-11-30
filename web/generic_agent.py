@@ -457,6 +457,10 @@ def can_resume(agent: str) -> bool:
 _RESUME_NAME_MAX = 200
 
 
+def _is_batch_shim(path: str) -> bool:
+    return os.path.splitext(path)[1].lower() in (".cmd", ".bat")
+
+
 def _resume_name(title: str) -> str:
     """The session title as a safe `-n` value: control and invisible characters
     removed, trimmed, capped. Empty when nothing usable is left."""
@@ -484,12 +488,17 @@ def build_resume_command(
     if not verb:
         return None
     name = _resume_name(title) if agent == "claude" else ""
-    tail = (session_id, "-n", name) if name else (session_id,)
     if source == "windows":
         resolved = find_agent_binary(agent)
         if not resolved:
             return None
+        # A title is untrusted transcript text. An npm .cmd/.bat shim runs through cmd.exe, where
+        # quotes plus & break argument isolation, so a shim never receives it.
+        if _is_batch_shim(resolved):
+            name = ""
+        tail = (session_id, "-n", name) if name else (session_id,)
         return [resolved, *SUPPORTED_AGENTS[agent][1:], *extra_args, *verb, *tail]
+    tail = (session_id, "-n", name) if name else (session_id,)
     distro, _found = wsl_agents()
     if not distro or source != f"wsl:{distro}":
         return None
