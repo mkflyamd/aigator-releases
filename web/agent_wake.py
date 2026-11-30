@@ -187,7 +187,7 @@ def audit_notify(
     }
     if reason:
         line["reason"] = reason
-    repeats = () if outcome in ("posted", "uncertain") else ("sender", "terminal", "outcome", "channels", "message")
+    repeats = () if outcome in ("posted", "uncertain") else ("sender", "terminal", "outcome", "channels")
     _write_audit(line, repeats)
 
 

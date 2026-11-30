@@ -28,7 +28,8 @@ from tests.test_remote_peers import FakeGateway, entry
 from tests.test_remote_runner import BUDGET, Clock, FakeChannel, FakeHost
 
 FAKE_KEY = "aigator-fake-api-key"
-PREFIX = f"[{commands.CROC} MergeBrain · budget]"
+NAMES = {"budget": "Budget Planner"}  # the id is not the name: a post must show the name
+PREFIX = f"[{commands.CROC} MergeBrain · Budget Planner]"
 
 
 @pytest.fixture(autouse=True)
@@ -68,7 +69,7 @@ class Desk:
         self.master.arm()
         self.gateway = FakeGateway(*entries)
         self.runners = {name: self.runner_for(name) for name in channels}
-        self.notifier = Notifier(lambda: list(self.runners.values()), clock=self.clock)
+        self.notifier = Notifier(lambda: list(self.runners.values()), clock=self.clock, project_name=NAMES.get)
 
     def runner_for(self, name):
         channel = Chat(self.state, name)
@@ -128,8 +129,8 @@ def both(tmp_path):
     return Desk(tmp_path, entry("MergeBrain"), channels=("teams", "slack"))
 
 
-def audit():
-    return agent_wake.recent_audit()
+def audit(limit=50):
+    return agent_wake.recent_audit(limit)
 
 
 # ---------------------------------------------------------------- 1. a live agent posts one message
@@ -175,7 +176,7 @@ async def test_a_tool_call_through_the_door_posts_as_the_calling_agent(door, des
     assert result["isError"] is False
     assert json.loads(result["content"][0]["text"]) == {"status": "posted", "channels": {"teams": "posted"}}
     (text,) = desk.channel.posted
-    assert text.startswith(f"[{commands.CROC} name-of-{e['session_id']} · budget] Finished.")
+    assert text.startswith(f"[{commands.CROC} name-of-{e['session_id']} · Budget Planner] Finished.")
 
 
 # ---------------------------------------------------------------- 2. when it is not live
@@ -316,7 +317,9 @@ async def test_a_message_that_is_not_text_or_is_empty_or_too_long_is_an_error_be
         call = rpc("tools/call", {"name": agent_mcp.NOTIFY_TOOL_NAME, "arguments": args})
         result = door["client"].post("/", json=call, headers=bearer(token)).json()["result"]
         assert result["isError"] is True
-        reasons.append(json.loads(result["content"][0]["text"])["reason"])
+        body = json.loads(result["content"][0]["text"])
+        assert "channels" not in body  # no chat was tried, so none is named
+        reasons.append(body["reason"])
     assert reasons[-1] == "Too long: at most 1500 characters."
     assert desk.channel.calls == 0
 
@@ -361,10 +364,10 @@ async def test_a_hostile_agent_name_cannot_break_the_prefix(desk):
 
 
 def test_the_builder_puts_the_prefix_first_and_the_hint_last():
-    text = commands.notify_post("MergeBrain", "budget", "Done.", "MergeBrain")
-    assert text.startswith("[" + commands.CROC + " MergeBrain · budget] Done.")
+    text = commands.notify_post("MergeBrain", "Budget Planner", "Done.", "MergeBrain")
+    assert text.startswith("[" + commands.CROC + " MergeBrain · Budget Planner] Done.")
     assert text.endswith("@gator/MergeBrain your message` to reply.")
-    assert commands.notify_post("MergeBrain", "budget", "Done.", "") == f"{PREFIX} Done."
+    assert commands.notify_post("MergeBrain", "Budget Planner", "Done.", "") == f"{PREFIX} Done."
 
 
 # ---------------------------------------------------------------- 5. the limits
@@ -514,8 +517,8 @@ async def test_a_refusal_is_audited_with_the_redacted_text(desk):
 async def test_an_invalid_call_is_audited_without_its_raw_text(desk):
     await desk.notify("   ")
     await desk.notify(FAKE_KEY + " " + "x" * commands.NOTIFY_MAX_CHARS)
-    first, second = audit()
-    assert (first["outcome"], second["outcome"]) == ("invalid", "invalid")
+    (line,) = audit()  # one refusal in a row, whatever the text, is one line with a count
+    assert (line["outcome"], line["count"]) == ("invalid", 2)
     assert FAKE_KEY not in agent_wake.audit_file().read_text(encoding="utf-8")
 
 
@@ -540,9 +543,27 @@ async def test_a_loop_that_hits_the_rate_limit_is_one_coalesced_line_even_though
 async def test_a_different_refusal_or_terminal_is_a_new_line(desk):
     desk.runner.sync_enabled(False)
     await desk.notify("one")
-    await desk.notify("two")
     await desk.notify("one", who=sender("Other agent"))
+    desk.runner.sync_enabled(True)
+    desk.channel.result = "refused"
+    await desk.notify("one")
     assert len(audit()) == 3
+
+
+async def test_a_loop_of_one_refusal_with_changing_text_is_still_one_line(desk):
+    desk.runner.sync_enabled(False)
+    for n in range(30):
+        await desk.notify(f"attempt {n}", wait=1)
+    (line,) = audit()
+    assert line["outcome"] == "not_live" and line["count"] == 30
+
+
+async def test_a_refusal_loop_cannot_push_real_lines_out_of_the_trimmed_file(desk):
+    await desk.notify("a real update")
+    desk.runner.sync_enabled(False)
+    for n in range(agent_wake.AUDIT_KEEP + 20):
+        await desk.notify(f"attempt {n}", wait=1)
+    assert [l["outcome"] for l in audit(limit=10)] == ["posted", "not_live"]
 
 
 async def test_posted_lines_are_never_coalesced(desk):
@@ -615,6 +636,39 @@ async def test_an_agent_outside_the_default_project_gets_no_hint(tmp_path):
     assert "@gator/" not in d.channel.posted[0]
 
 
+async def test_the_prefix_shows_the_project_name_and_never_the_project_id(desk):
+    await desk.notify("Done.")
+    (text,) = desk.channel.posted
+    assert "· Budget Planner]" in text
+    assert "budget" not in text.split("\n")[0].replace("Budget Planner", "")
+
+
+@pytest.mark.parametrize("project_id", ["", "not-a-project"])
+async def test_an_id_that_names_no_project_is_no_project_and_is_not_shown(desk, project_id):
+    await desk.notifier.notify(sender(project_id=project_id), "Done.")
+    (text,) = desk.channel.posted
+    assert text.startswith(f"[{commands.CROC} MergeBrain · no project] Done.")
+    assert project_id not in text if project_id else True
+
+
+async def test_a_failed_project_lookup_is_no_project_and_still_posts(tmp_path):
+    def broken(project_id):
+        raise OSError("config is unreadable")
+
+    d = Desk(tmp_path, entry("MergeBrain"))
+    d.notifier = Notifier(lambda: list(d.runners.values()), clock=d.clock, project_name=broken)
+    assert (await d.notifier.notify(sender(), "Done.")).ok
+    assert d.channel.posted[0].startswith(f"[{commands.CROC} MergeBrain · no project] Done.")
+
+
+def test_the_real_lookup_reads_the_name_from_the_projects_config(monkeypatch):
+    from skills.code_agent import projects
+
+    monkeypatch.setattr(projects, "get_project", lambda key: {"name": "Budget Planner"} if key == "p-1" else None)
+    assert remote_loop.lookup_project_name("p-1") == "Budget Planner"
+    assert remote_loop.lookup_project_name("p-2") is None
+
+
 # ---------------------------------------------------------------- 10. races and loops
 
 
@@ -667,3 +721,54 @@ def test_the_limiter_waits_for_the_oldest_hour_stamp():
     wait, stamp = limiter.admit("t1")
     assert stamp is None and wait == pytest.approx(3600 - 66)
     assert limiter.admit("t2")[0] == 0
+
+
+# ---------------------------------------------------------------- a call that breaks or is cancelled
+
+
+async def test_an_error_before_any_post_gives_the_slot_back_and_is_audited(desk, monkeypatch):
+    async def broken(pty_id, session_id):
+        raise RuntimeError("listing failed")
+
+    monkeypatch.setattr(desk.runner, "reach", broken)
+    result = await desk.notify(wait=0)
+    assert not result.ok and result.status == "failed"
+    assert [l["outcome"] for l in audit()] == ["failed"]
+    monkeypatch.undo()
+    assert (await desk.notify(wait=0)).ok  # neither the ten second gap nor the hour budget was spent
+
+
+async def test_a_cancelled_call_is_audited_and_keeps_its_slot_because_it_may_have_posted(desk, monkeypatch):
+    started = asyncio.Event()
+
+    async def hangs(text, peer_session_id=""):
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(desk.runner, "notify_post", hangs)
+    task = asyncio.create_task(desk.notifier.notify(sender(), "Done."))
+    await asyncio.wait_for(started.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    (line,) = audit()
+    assert line["outcome"] == "uncertain" and line["message"] == "Done."
+    assert (await desk.notifier.notify(sender(), "again")).status == "rate_limited"
+
+
+# ---------------------------------------------------------------- a sender outside the default project
+
+
+async def test_an_agent_outside_the_default_project_is_still_remembered_for_a_quote_reply(tmp_path):
+    other = entry("MergeBrain", project="other")
+    d = Desk(tmp_path, other)
+    await d.baselined()
+    assert await d.runner.reach(other["pty_id"], other["session_id"]) == ("", other["session_id"])
+    assert (await d.notifier.notify(sender(), "Ready.")).ok
+    assert d.runner._peer_messages["9000"] == other["session_id"]
+    d.channel.posted.clear()
+    await d.say("go ahead", reply_to="9000")
+    # The reply goes to that session, not to the open window or another agent. Only the default project's
+    # agents can be messaged, so it is told the agent is not reachable and nothing is delivered.
+    assert d.gateway.sent == [] and d.host.delivered == []
+    assert [text for text in d.channel.posted if "not running any more" in text]

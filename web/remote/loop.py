@@ -205,6 +205,14 @@ async def resolve_held(action: str, session_id: str) -> bool:
     return False
 
 
+def lookup_project_name(project_id: str) -> str | None:
+    """Blocking. The name of the project with this id, from the same place `default_project` takes its name."""
+    from skills.code_agent import projects
+
+    meta = projects.get_project(project_id)
+    return str(meta["name"]) if meta and meta.get("name") else None
+
+
 @dataclass(frozen=True)
 class NotifyResult:
     """How one `notify_chat` call ended. `channels` has one outcome word per chat; the call succeeded when at least
@@ -227,9 +235,15 @@ class Notifier:
     limit, the audit line and the hint. Then it hands the one text to every live chat. Its limiter is the only
     one: a chat's own guard would count the same call once per chat."""
 
-    def __init__(self, runners: Callable[[], list[RemoteRunner]], clock: Callable[[], float] = time.time):
+    def __init__(
+        self,
+        runners: Callable[[], list[RemoteRunner]],
+        clock: Callable[[], float] = time.time,
+        project_name: Callable[[str], str | None] = lookup_project_name,
+    ):
         self._runners = runners
         self._limiter = NotifyLimiter(clock)
+        self._project_name = project_name
 
     async def notify(self, sender: dict, text: object) -> NotifyResult:
         """Never raises for a refusal or a failed post: the answer says which."""
@@ -237,26 +251,30 @@ class Notifier:
         runners = self._runners()
         channels = {r.channel_name: NotifyOutcome.NOT_LIVE.value for r in runners}
         if not isinstance(text, str):
-            return await self._refused(sender, "invalid", commands.NOTIFY_NOT_TEXT, channels, "")
+            return await self._refused(sender, "invalid", commands.NOTIFY_NOT_TEXT, {}, "")
         if not text.strip():
-            return await self._refused(sender, "invalid", commands.NOTIFY_EMPTY, channels, "")
+            return await self._refused(sender, "invalid", commands.NOTIFY_EMPTY, {}, "")
         if len(text) > commands.NOTIFY_MAX_CHARS:
-            return await self._refused(sender, "invalid", commands.NOTIFY_TOO_LONG, channels, text)
+            return await self._refused(sender, "invalid", commands.NOTIFY_TOO_LONG, {}, text)
         live = [r for r in runners if r.live]
         if not live:
             return await self._refused(sender, "not_live", commands.NOTIFY_NOT_ON, channels, text)
         wait, stamp = self._limiter.admit(terminal)  # no await between the check and the slot: one lock, one step
         if stamp is None:
             return await self._refused(sender, "rate_limited", commands.notify_wait(wait), {}, text)
+        result, redacted = NotifyResult(False, "failed", commands.NOTIFY_FAILED, channels), ""
         try:
             result, redacted = await self._post(sender, text, live, channels)
+        except asyncio.CancelledError:
+            # The post may already have reached a chat: it counts, and it is on the record.
+            result = NotifyResult(False, "uncertain", commands.NOTIFY_UNSURE, channels)
+            raise
         except Exception:
             _log.warning("Remote control could not post an agent's update", exc_info=True)
-            result, redacted = NotifyResult(False, "failed", commands.NOTIFY_FAILED, channels), ""
-        else:
+        finally:
             if result.status not in ("posted", "uncertain"):
                 self._limiter.refund(terminal, stamp)
-        await self._audit(sender, result, redacted)
+            await self._audit(sender, result, redacted or await self._redacted(text))
         return result
 
     async def _post(
@@ -271,12 +289,23 @@ class Notifier:
         handles = {handle for handle, _ in reaches}
         handle = handles.pop() if len(handles) == 1 else ""
         message = commands.notify_post(
-            str(sender.get("name") or "another agent"), str(sender.get("project_id") or "no project"), body, handle
+            str(sender.get("name") or "another agent"), await self._label(sender), body, handle
         )
         outcomes = await asyncio.gather(*(r.notify_post(message, peer) for r, (_, peer) in zip(live, reaches)))
         for runner, outcome in zip(live, outcomes):
             channels[runner.channel_name] = outcome.value
         return self._result(channels), body
+
+    async def _label(self, sender: dict) -> str:
+        """The project's name, as every other message names it. An id that names no project, or a lookup that
+        fails, is "no project": the id is not a name and is never shown."""
+        project_id = str(sender.get("project_id") or "")
+        try:
+            name = await asyncio.to_thread(self._project_name, project_id) if project_id else None
+        except Exception:
+            _log.warning("Remote control could not look up the project name of an agent", exc_info=True)
+            name = None
+        return str(name or "no project")
 
     @staticmethod
     def _result(channels: dict) -> NotifyResult:
