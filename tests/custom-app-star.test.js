@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { createStarController } = require('../web/static/custom-app-star.js');
 
-function harness({ failRemove = false } = {}) {
+function harness({ failRemove = false, failClear = false } = {}) {
   const log = [];
   const toasts = [];
   const app = { id: 'custom-news', name: 'News', url: 'https://news.example.com' };
@@ -18,6 +18,11 @@ function harness({ failRemove = false } = {}) {
     shell: {
       createCustomApp: async (a) => log.push(['shell.create', a.id]),
       customAppSetHidden: async (id, h) => log.push(['shell.hidden', id, h]),
+      customAppRenamed: async (id, n) => log.push(['shell.renamed', id, n]),
+      customAppClearData: async (id) => {
+        log.push(['shell.clearData', id]);
+        return failClear ? { ok: false, error: 'EBUSY' } : { ok: true };
+      },
       customAppTeardown: async (id) => log.push(['shell.teardown', id]),
       customAppOpenRename: (id) => log.push(['shell.openRename', id]),
     },
@@ -81,6 +86,7 @@ test('Undo on the add toast deletes the app for real', async () => {
     'shell.hidden',
     'ui.close',
     'ui.unregister',
+    'shell.clearData',
     'api.remove',
     'shell.teardown',
     'ui.reload',
@@ -90,10 +96,40 @@ test('Undo on the add toast deletes the app for real', async () => {
 test('rename patches the app and relabels the dock', async () => {
   const { controller, log } = harness();
   await controller.handle({ kind: 'rename', appId: 'custom-news', name: 'World News' });
-  assert.deepStrictEqual(log.slice(0, 2), [
+  assert.deepStrictEqual(log.slice(0, 3), [
     ['api.rename', 'custom-news', 'World News'],
     ['ui.relabel', 'custom-news', 'World News'],
+    ['shell.renamed', 'custom-news', 'World News'],
   ]);
+});
+
+test('a rejected rename never reaches the shell', async () => {
+  const h = harness();
+  const failing = createStarController({
+    api: {
+      rename: async () => {
+        throw new Error('HTTP 500');
+      },
+    },
+    shell: { customAppRenamed: async () => h.log.push(['shell.renamed']) },
+    ui: { relabelApp: () => h.log.push(['ui.relabel']), reloadList: () => {} },
+  });
+  await assert.rejects(failing.handle({ kind: 'rename', appId: 'custom-news', name: 'X' }));
+  assert.deepStrictEqual(h.log, []);
+});
+
+test('the shell keeps the pane when saved sign-in cannot be cleared and syncs confirmed renames', () => {
+  const src = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '..', 'shell', 'main.js'),
+    'utf8',
+  );
+  const clear = src.match(/ipcMain\.handle\('custom-app:clear-data'[\s\S]*?\n\}\);/)[0];
+  assert(/clearStorageData\(\)/.test(clear) && /ok: false/.test(clear));
+  assert(!/catch \{\}/.test(clear));
+  const teardown = src.match(/ipcMain\.handle\('custom-app:teardown'[\s\S]*?\n\}\);/)[0];
+  assert(!/clearStorageData/.test(teardown));
+  const renamed = src.match(/ipcMain\.handle\('custom-app:renamed'[\s\S]*?\n\}\);/)[0];
+  assert(/pane\.name = /.test(renamed) && /_toolbarPushState\(\)/.test(renamed));
 });
 
 test('remove hides the app first and deletes nothing until the Undo window ends', async () => {
@@ -123,7 +159,12 @@ test('expiry deletes the app and its pane', async () => {
   await controller.handle({ kind: 'remove', appId: 'custom-news' });
   log.length = 0;
   await toasts[0].onExpire();
-  assert.deepStrictEqual(names(log), ['api.remove', 'shell.teardown', 'ui.reload']);
+  assert.deepStrictEqual(names(log), [
+    'shell.clearData',
+    'api.remove',
+    'shell.teardown',
+    'ui.reload',
+  ]);
   assert(!controller.hasPending());
 });
 
@@ -136,6 +177,7 @@ test('a failed delete on expiry unhides the pane, tells the user and relists the
     log.length = 0;
     await toasts[0].onExpire();
     assert.deepStrictEqual(log, [
+      ['shell.clearData', 'custom-news'],
       ['api.remove', 'custom-news'],
       ['shell.hidden', 'custom-news', false],
       ['ui.reload'],
@@ -159,11 +201,12 @@ test('a failed delete on Undo of an add also unhides the pane and tells the user
       'shell.hidden',
       'ui.close',
       'ui.unregister',
+      'shell.clearData',
       'api.remove',
       'shell.hidden',
       'ui.reload',
     ]);
-    assert.deepStrictEqual(log[4], ['shell.hidden', 'custom-news', false]);
+    assert.deepStrictEqual(log[5], ['shell.hidden', 'custom-news', false]);
     assert.match(toasts[1].message, /Could not remove News/);
   } finally {
     console.warn = warn;
@@ -175,7 +218,39 @@ test('a second removal commits the first immediately', async () => {
   await controller.handle({ kind: 'remove', appId: 'custom-news' });
   log.length = 0;
   await controller.handle({ kind: 'remove', appId: 'custom-news' });
-  assert.strictEqual(names(log)[0], 'api.remove');
+  assert.deepStrictEqual(names(log).slice(0, 2), ['shell.clearData', 'api.remove']);
+});
+
+test('a failed sign-in clear keeps the app, never deletes it on the server and offers a working retry', async () => {
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const h = harness({ failClear: true });
+    await h.controller.handle({ kind: 'remove', appId: 'custom-news' });
+    h.log.length = 0;
+    await h.toasts[0].onExpire();
+    assert.deepStrictEqual(h.log, [
+      ['shell.clearData', 'custom-news'],
+      ['shell.hidden', 'custom-news', false],
+      ['ui.reload'],
+    ]);
+    assert.match(h.toasts[1].message, /saved sign-in could not be cleared/);
+    assert.deepStrictEqual(
+      h.toasts[1].actions.map((a) => a.label),
+      ['Try again'],
+    );
+    h.log.length = 0;
+    await h.toasts[1].actions[0].run();
+    assert.deepStrictEqual(names(h.log).slice(0, 4), [
+      'shell.hidden',
+      'ui.close',
+      'ui.unregister',
+      'shell.clearData',
+    ]);
+    assert(!names(h.log).includes('api.remove'));
+  } finally {
+    console.warn = warn;
+  }
 });
 
 test('custom app names from page titles are never interpolated into innerHTML unescaped', () => {
@@ -211,6 +286,8 @@ test('Settings Remove names what is deleted and tears down the pane and saved si
   assert(fn.includes('will be deleted.'));
   assert(fn.includes("'Its settings and saved sign-in'"));
   assert(fn.includes('customAppTeardown(appId)'));
+  assert(fn.indexOf('customAppClearData(appId)') > -1);
+  assert(fn.indexOf('customAppClearData(appId)') < fn.indexOf("method: 'DELETE'"));
 });
 
 test('only one star toast shows at a time and the empty state uses the readable dim text token', () => {

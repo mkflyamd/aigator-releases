@@ -914,7 +914,14 @@
       <div class="tb-drag-spacer-right"></div>
     </div>
 
-    <div class="tb-bubble" id="tb-bubble" role="dialog" aria-label="Web app" hidden>
+    <div
+      class="tb-bubble"
+      id="tb-bubble"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Web app"
+      hidden
+    >
       <label class="tb-bubble-label" for="tb-bubble-name">Name</label>
       <input
         class="tb-bubble-name"
@@ -1034,6 +1041,8 @@
         const elBubble = document.getElementById('tb-bubble');
         const elBubbleName = document.getElementById('tb-bubble-name');
         const elBubbleNote = document.getElementById('tb-bubble-note');
+        const elBubbleRemove = document.getElementById('tb-bubble-remove');
+        const elBubbleDone = document.getElementById('tb-bubble-done');
         const elOverflow = document.getElementById('tb-overflow');
         const elMenu = document.getElementById('tb-menu');
         const elCollapse = document.getElementById('tb-collapse');
@@ -1217,8 +1226,22 @@
           return !elBubble.hidden;
         }
 
+        // Tab stays inside the open bubble: from the last control it wraps to the first, and back.
+        function trapTarget(controls, active, shift) {
+          if (!controls.length) return null;
+          const i = controls.indexOf(active);
+          if (i === -1) return controls[0];
+          if (shift && i === 0) return controls[controls.length - 1];
+          if (!shift && i === controls.length - 1) return controls[0];
+          return null;
+        }
+
+        let bubbleReturnFocus = null;
+
         function openBubble(knownNote) {
           closeMenu();
+          const active = document.activeElement;
+          bubbleReturnFocus = active && active !== document.body ? active : elStar;
           elBubbleName.value = star.name || '';
           elBubbleNote.textContent =
             knownNote || 'Removing deletes any pins, settings and saved sign-in.';
@@ -1266,8 +1289,14 @@
 
         function closeBubble() {
           if (!bubbleOpen()) return;
+          const hadFocus = elBubble.contains(document.activeElement);
           elBubble.hidden = true;
           ipcRenderer.send('toolbar:set-expanded', 0);
+          const back = bubbleReturnFocus;
+          bubbleReturnFocus = null;
+          if (!hadFocus) return;
+          if (back && back.isConnected && !back.hidden && back !== elBubbleName) back.focus();
+          else if (!elStar.hidden) elStar.focus();
         }
 
         function finishBubble() {
@@ -1294,14 +1323,26 @@
           else openBubble();
         });
         elBubble.addEventListener('click', (e) => e.stopPropagation());
+        elBubble.addEventListener('keydown', (e) => {
+          if (e.key !== 'Tab') return;
+          const target = trapTarget(
+            [elBubbleName, elBubbleRemove, elBubbleDone],
+            document.activeElement,
+            e.shiftKey,
+          );
+          if (target) {
+            e.preventDefault();
+            target.focus();
+          }
+        });
         elBubbleName.addEventListener('keydown', (e) => {
           if (e.key === 'Enter') {
             e.preventDefault();
             finishBubble();
           }
         });
-        document.getElementById('tb-bubble-done').addEventListener('click', finishBubble);
-        document.getElementById('tb-bubble-remove').addEventListener('click', () => {
+        elBubbleDone.addEventListener('click', finishBubble);
+        elBubbleRemove.addEventListener('click', () => {
           const appId = star.appId;
           closeBubble();
           if (appId) ipcRenderer.send('toolbar:star-remove', appId);

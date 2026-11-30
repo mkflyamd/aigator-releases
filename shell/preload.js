@@ -93,6 +93,8 @@ contextBridge.exposeInMainWorld('gatorShell', {
   hideCustomApp: (id) => ipcRenderer.invoke('external-pane:hide', id),
   createCustomApp: (appConfig) => ipcRenderer.invoke('custom-app:create', appConfig),
   customAppSetHidden: (id, hidden) => ipcRenderer.invoke('custom-app:set-hidden', id, hidden),
+  customAppRenamed: (id, name) => ipcRenderer.invoke('custom-app:renamed', id, name),
+  customAppClearData: (id) => ipcRenderer.invoke('custom-app:clear-data', id),
   customAppTeardown: (id) => ipcRenderer.invoke('custom-app:teardown', id),
   customAppOpenRename: (id) => ipcRenderer.send('custom-app:open-rename', id),
   onCustomAppStar: (callback) => {

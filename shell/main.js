@@ -5322,6 +5322,30 @@ ipcMain.handle('custom-app:set-hidden', (_e, appId, hidden) => {
   return true;
 });
 
+// The renderer calls this once the server has confirmed a rename, so the star bubble never shows the old name.
+ipcMain.handle('custom-app:renamed', (_e, appId, name) => {
+  const pane = typeof appId === 'string' && _customAppIds.has(appId) ? _genericPanes[appId] : null;
+  if (!pane || typeof name !== 'string' || !name.trim()) return false;
+  pane.name = name.trim().slice(0, 40);
+  _toolbarPushState();
+  return true;
+});
+
+// Saved sign-in goes first and its failure is reported: the pane stays in shell state so the user can retry.
+ipcMain.handle('custom-app:clear-data', async (_e, appId) => {
+  if (typeof appId !== 'string' || !_customAppIds.has(appId))
+    return { ok: false, error: 'unknown app' };
+  const pane = _genericPanes[appId];
+  if (!pane || !pane.partition) return { ok: true };
+  try {
+    await session.fromPartition(pane.partition).clearStorageData();
+    return { ok: true };
+  } catch (err) {
+    console.warn('custom app storage clear failed', appId, err && err.message);
+    return { ok: false, error: (err && err.message) || 'could not clear saved sign-in' };
+  }
+});
+
 ipcMain.handle('custom-app:teardown', async (_e, appId) => {
   if (typeof appId !== 'string' || !_customAppIds.has(appId)) return false;
   const pane = _genericPanes[appId];
@@ -5336,11 +5360,6 @@ ipcMain.handle('custom-app:teardown', async (_e, appId) => {
     } catch {}
     try {
       pane.view.webContents.close();
-    } catch {}
-  }
-  if (pane && pane.partition) {
-    try {
-      await session.fromPartition(pane.partition).clearStorageData();
     } catch {}
   }
   layout();

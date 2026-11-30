@@ -383,7 +383,7 @@ def test_vision_choice_follows_model_metadata_not_the_name(monkeypatch):
     assert "Seer reading" in out["screenshot_description"] and not blind.calls
 
 
-def test_profile_model_vision_overrides_the_family_default():
+def test_profile_model_vision_is_the_only_source_and_unknown_fails_closed():
     from llm import registry
 
     profile = {"type": "openai", "models": ["gpt-oss-120b", "claude-sonnet-5", "house-vl"], "active_model": "house-vl",
@@ -392,7 +392,8 @@ def test_profile_model_vision_overrides_the_family_default():
     try:
         registry.load_profile(profile)
         assert not registry.model_supports_vision("gpt-oss-120b")
-        assert registry.model_supports_vision("claude-sonnet-5") and registry.model_supports_vision("house-vl")
+        assert registry.model_supports_vision("house-vl")
+        assert not registry.model_supports_vision("claude-sonnet-5")  # a name alone never grants vision
         assert not registry.model_supports_vision("unknown-model")
     finally:
         registry.MODEL_REGISTRY.clear()

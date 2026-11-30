@@ -1,5 +1,6 @@
 import pathlib
 import sys
+import threading
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "web"))
 
@@ -243,3 +244,144 @@ class TestGlobalRoutes:
         )
         assert r.json() == {"ok": True, "cloned": 1}
         assert [p["id"] for p in state.get_pins("tabC", include_global=False)] == ["KEY-2"]
+
+
+class TestStaleGlobalDelete:
+    def test_global_delete_after_demote_keeps_the_tab_local_pin(self):
+        _pin("tabA")
+        state.set_pin_scope("jira", "KEY-1", "global", "tabA")
+        state.set_pin_scope("jira", "KEY-1", "tab", "tabB")
+        result = state.remove_pin("jira", "KEY-1", "tabA", scope="global")
+        assert result["unpinned"] is False
+        assert result["error"] == state.NOT_GLOBAL
+        assert [p["id"] for p in state.get_pins("tabB")] == ["KEY-1"]
+
+    def test_stale_global_delete_route_answers_409_and_keeps_the_pin(self):
+        client = _client()
+        _post_pin(client)
+        scope = lambda s, c: client.post(  # noqa: E731
+            "/api/context/pin/scope",
+            headers=_csrf(),
+            json={"source": "jira", "id": "KEY-1", "scope": s, "context_id": c},
+        )
+        scope("global", "tabA")
+        scope("tab", "tabB")
+        r = client.delete(
+            "/api/context/pin/jira/KEY-1",
+            headers=_csrf(),
+            params={"context_id": "tabA", "scope": "global"},
+        )
+        assert r.status_code == 409
+        assert [p["id"] for p in state.get_pins("tabB")] == ["KEY-1"]
+
+
+class TestConcurrentReadsAndWrites:
+    def test_readers_never_see_a_writer_mid_update(self):
+        errors = []
+        stop = threading.Event()
+
+        def writer():
+            try:
+                for i in range(1500):
+                    ctx = f"tab{i % 7}"
+                    state.set_pin("jira", f"K-{i}", "x", {"n": i}, ctx)
+                    state.set_pin_scope("jira", f"K-{i}", "global", ctx)
+                    state.remove_pin("jira", f"K-{i}", ctx, scope="global")
+                    state.clear_pins(f"gone{i % 3}")
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+            finally:
+                stop.set()
+
+        def reader():
+            try:
+                while not stop.is_set():
+                    for i in range(7):
+                        state.get_pins(f"tab{i}")
+                    state.find_slack_channel_for_ts("1.1")
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=writer)] + [
+            threading.Thread(target=reader) for _ in range(3)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=60)
+        assert errors == []
+
+    def test_get_pins_returns_a_copy(self):
+        _pin("tabA", url="https://example.invalid/KEY-1")
+        pins = state.get_pins("tabA")
+        pins[0]["meta"]["url"] = "changed"
+        pins[0]["label"] = "changed"
+        pins.clear()
+        stored = state.pinned_contexts["tabA"]["jira::KEY-1"]
+        assert stored["label"] == "Epic"
+        assert stored["meta"] == {"url": "https://example.invalid/KEY-1"}
+
+
+class TestFailedPersistence:
+    def test_set_pin_failure_rolls_back_a_new_pin(self, monkeypatch):
+        monkeypatch.setattr(state, "_save", lambda: False)
+        result = state.set_pin("jira", "KEY-1", "Epic", {}, "tabNew")
+        assert result["pinned"] is False
+        assert result["error"] == state.SAVE_FAILED
+        assert "tabNew" not in state.pinned_contexts
+
+    def test_set_pin_failure_restores_the_previous_pin(self, monkeypatch):
+        _pin("tabA", label="Old")
+        monkeypatch.setattr(state, "_save", lambda: False)
+        result = state.set_pin("jira", "KEY-1", "New", {}, "tabA")
+        assert result["pinned"] is False
+        assert state.pinned_contexts["tabA"]["jira::KEY-1"]["label"] == "Old"
+
+    def test_remove_failure_restores_every_removed_copy(self, monkeypatch):
+        _pin("tabA")
+        _pin("tabB")
+        state.set_pin_scope("jira", "KEY-1", "global", "tabA")
+        monkeypatch.setattr(state, "_save", lambda: False)
+        result = state.remove_pin("jira", "KEY-1", "tabC", scope="global")
+        assert result["unpinned"] is False
+        assert result["error"] == state.SAVE_FAILED
+        assert "jira::KEY-1" in state.pinned_contexts[state.GLOBAL_CONTEXT_ID]
+        assert "jira::KEY-1" in state.pinned_contexts["tabB"]
+
+    def test_clear_failure_restores_the_tab(self, monkeypatch):
+        _pin("tabA")
+        monkeypatch.setattr(state, "_save", lambda: False)
+        result = state.clear_pins("tabA")
+        assert result["cleared"] == 0
+        assert result["error"] == state.SAVE_FAILED
+        assert "jira::KEY-1" in state.pinned_contexts["tabA"]
+
+    def test_save_failure_is_logged(self, monkeypatch, caplog, tmp_path):
+        blocker = tmp_path / "blocker"
+        blocker.write_text("a file, not a folder", encoding="utf-8")
+        monkeypatch.setattr(state, "_PINS_FILE", blocker / "pins.json")
+        _pin("tabA")
+        assert "Could not save pinned contexts" in caplog.text
+
+    def test_routes_report_the_failure_instead_of_success(self, monkeypatch):
+        client = _client()
+        _post_pin(client)
+        monkeypatch.setattr(state, "_save", lambda: False)
+        r = client.post(
+            "/api/context/pin",
+            json={"source": "jira", "id": "KEY-2", "label": "x", "meta": {}, "context_id": "tabA"},
+        )
+        assert r.status_code == 500
+        r = client.post(
+            "/api/context/pin/scope",
+            headers=_csrf(),
+            json={"source": "jira", "id": "KEY-1", "scope": "global", "context_id": "tabA"},
+        )
+        assert r.status_code == 500
+        r = client.delete(
+            "/api/context/pin/jira/KEY-1", headers=_csrf(), params={"context_id": "tabA"}
+        )
+        assert r.status_code == 500
+        r = client.delete("/api/context/pins", headers=_csrf(), params={"context_id": "tabA"})
+        assert r.status_code == 500
+        assert [p["id"] for p in state.get_pins("tabA")] == ["KEY-1"]

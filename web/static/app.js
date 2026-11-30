@@ -5632,6 +5632,7 @@ async function _showPinPopover() {
                     : '';
       const card = document.createElement('div');
       card.className = 'pin-card';
+      card.dataset.pinKey = p.source + '::' + p.id;
       card.innerHTML = `
       <div class="pin-card-icon"></div>
       <div class="pin-card-body">
@@ -5857,10 +5858,24 @@ async function _showPinPopover() {
       card.querySelector('.pin-card-label').title = p.label;
       card.querySelector('.pin-card-meta').title = cfg.label + (meta ? ' \u00B7 ' + meta : '');
       // Globe: global pins show in every tab; turning it off keeps the pin on this tab only
-      card.querySelector('.pin-card-scope').title =
+      const scopeLabel =
         p.scope === 'global'
           ? 'Make tab-only (keeps it on \u201C' + tabName + '\u201D)'
           : 'Make global';
+      card.querySelector('.pin-card-scope').title = scopeLabel;
+      card.querySelector('.pin-card-scope').setAttribute('aria-label', scopeLabel + ': ' + p.label);
+      card.querySelector('.pin-card-remove').setAttribute('aria-label', 'Unpin ' + p.label);
+      // A failed change stays on the card, announced to screen readers, and the pin keeps its scope
+      const showCardError = (message) => {
+        let err = card.querySelector('.pin-card-error');
+        if (!err) {
+          err = document.createElement('div');
+          err.className = 'pin-card-error';
+          err.setAttribute('role', 'alert');
+          card.querySelector('.pin-card-body').appendChild(err);
+        }
+        err.textContent = message;
+      };
       card.querySelector('.pin-card-scope').addEventListener('click', async (e) => {
         const btn = e.currentTarget;
         btn.disabled = true;
@@ -5883,6 +5898,8 @@ async function _showPinPopover() {
         }
         if (!moved) {
           btn.disabled = false;
+          btn.focus();
+          showCardError('Could not change this pin. It was left as it was. Try again.');
           return;
         }
         _cachedPins = _cachedPins.map((pin) => {
@@ -5894,6 +5911,10 @@ async function _showPinPopover() {
         });
         scopeNote = toGlobal ? '' : 'Now only on \u201C' + tabName + '\u201D';
         renderPins();
+        const sameCard = [...list.querySelectorAll('.pin-card')].find(
+          (c) => c.dataset.pinKey === p.source + '::' + p.id,
+        );
+        if (sameCard) sameCard.querySelector('.pin-card-scope').focus();
       });
       // × Unpin
       card.querySelector('.pin-card-remove').addEventListener('click', async () => {
@@ -5913,13 +5934,24 @@ async function _showPinPopover() {
           return;
         }
         removeBtn.disabled = true;
-        const res = await fetch(
-          `/api/context/pin/${p.source}/${encodeURIComponent(p.id)}?context_id=${contextId}${p.scope === 'global' ? '&scope=global' : ''}`,
-          { method: 'DELETE' },
-        );
-        const result = res.ok ? await res.json().catch(() => ({})) : {};
-        if (!res.ok || !result.unpinned) {
+        let res = null;
+        try {
+          res = await fetch(
+            `/api/context/pin/${p.source}/${encodeURIComponent(p.id)}?context_id=${contextId}${p.scope === 'global' ? '&scope=global' : ''}`,
+            { method: 'DELETE' },
+          );
+        } catch {
+          res = null;
+        }
+        const result = res && res.ok ? await res.json().catch(() => ({})) : {};
+        if (!res || !res.ok || !result.unpinned) {
           removeBtn.disabled = false;
+          removeBtn.focus();
+          showCardError(
+            res && res.status === 409
+              ? 'This pin is no longer global. Reopen the pins to see its current state.'
+              : 'Could not unpin this item. It is still pinned. Try again.',
+          );
           return;
         }
         _cachedPins = _cachedPins.filter(
@@ -5974,6 +6006,7 @@ async function _showPinPopover() {
       if (scopeNote) {
         const note = document.createElement('div');
         note.className = 'pin-scope-note';
+        note.setAttribute('role', 'status');
         note.textContent = scopeNote;
         list.appendChild(note);
         scopeNote = '';
@@ -20463,6 +20496,12 @@ async function _removeCustomApp(appId, appName) {
         : 'Its pins, settings and saved sign-in';
   if (!confirm(`Remove "${appName}"? ${what} will be deleted.`)) return;
   try {
+    if (window.gatorShell && window.gatorShell.customAppClearData) {
+      const cleared = await window.gatorShell.customAppClearData(appId);
+      if (cleared && cleared.ok === false) {
+        throw new Error('its saved sign-in could not be cleared, so the app was kept. Try again.');
+      }
+    }
     const res = await fetch(`/api/config/custom-apps/${encodeURIComponent(appId)}`, {
       method: 'DELETE',
     });
