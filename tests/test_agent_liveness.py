@@ -291,6 +291,69 @@ def test_takeover_rechecks_pid_and_creation_time_before_signalling(closable, mon
         reap(child)
 
 
+def _reassign_registry(child, how):
+    root = Path.home() / ".claude" / "sessions"
+    if how == "removed":
+        (root / f"{child.pid}.json").unlink()
+    elif how == "other_session":
+        register(child, session_id="other")
+    elif how == "other_pid":
+        write_entry(os.getpid(), "s-1", procStart=filetime(own_created()))
+        (root / f"{child.pid}.json").unlink()
+    elif how == "pid_reused":
+        write_entry(child.pid, "s-1", procStart=filetime(created_of(child) - 3600))
+    elif how == "unreadable":
+        (root / f"{child.pid}.json").write_text("{", encoding="utf-8")
+
+
+@pytest.mark.parametrize("how", ["removed", "other_session", "other_pid", "pid_reused", "unreadable"])
+def test_takeover_ends_nothing_when_the_registry_changes_but_the_same_process_stays_alive(closable, monkeypatch, how):
+    child, grandchild = spawn_tree()
+    try:
+        register(child)
+        real = live._confirmed_process
+        calls = []
+
+        def registry_changes_after_enumeration(pid, created):
+            calls.append(pid)
+            proc = real(pid, created)
+            if len(calls) == 2:
+                _reassign_registry(child, how)
+            return proc
+
+        monkeypatch.setattr(live, "_confirmed_process", registry_changes_after_enumeration)
+        signalled = []
+        monkeypatch.setattr(live, "_end", lambda proc, hard: signalled.append(proc.pid))
+        with pytest.raises(live.TakeoverError) as exc:
+            end(child)
+        assert exc.value.code == "process_changed"
+        assert len(calls) == 2
+        assert signalled == []
+        assert psutil.Process(child.pid).create_time() == created_of(child)
+        assert child.poll() is None and psutil.pid_exists(grandchild)
+    finally:
+        reap(child)
+
+
+def test_takeover_still_ends_the_process_when_the_registry_is_unchanged_at_the_last_check(closable, monkeypatch):
+    child, grandchild = spawn_tree()
+    try:
+        register(child)
+        reads = []
+        real = live.live_processes
+
+        def counting(agent, session_id=None):
+            reads.append(session_id)
+            return real(agent, session_id)
+
+        monkeypatch.setattr(live, "live_processes", counting)
+        assert end(child) == [child.pid]
+        assert reads == ["s-1", "s-1"]
+        assert child.poll() is not None and not psutil.pid_exists(grandchild)
+    finally:
+        reap(child)
+
+
 def test_takeover_refuses_an_unknown_application():
     child, _ = spawn_tree()
     try:
@@ -332,7 +395,7 @@ def fake_proc(monkeypatch, name, cmdline=(), parents=("explorer",)):
     "name, cmdline, parents, ok",
     [
         ("claude.exe", [], ["WindowsTerminal.exe"], True),
-        ("node.exe", ["node", "C:/x/claude-code/cli.js"], ["pwsh.exe"], True),
+        ("node.exe", ["node", "C:/x/@anthropic-ai/claude-code/cli.js"], ["pwsh.exe"], True),
         ("node.exe", ["node", "server.js"], ["pwsh.exe"], False),
         ("python.exe", ["python", "claude.py"], ["pwsh.exe"], False),
         ("claude.exe", [], ["explorer.exe"], False),
@@ -343,6 +406,64 @@ def test_closable_allows_only_known_agent_processes_under_a_known_app(monkeypatc
     allowed, reason = live.closable("claude", 123)
     assert allowed is ok
     assert (reason is None) is ok
+
+
+@pytest.mark.parametrize(
+    "name, cmdline",
+    [
+        ("node", ["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"]),
+        ("node", ["/usr/local/bin/node", "/home/u/.nvm/versions/node/v22/lib/node_modules/@anthropic-ai/claude-code/cli.js"]),
+        ("node.exe", ["C:\\Program Files\\nodejs\\node.exe", "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js"]),
+        ("node", ["node", "--no-warnings", "--max-old-space-size=4096", "/opt/lib/node_modules/@anthropic-ai/claude-code/cli.js", "--resume", "s-1"]),
+        ("node", ["node", "--require", "/tmp/hook.js", "/opt/lib/node_modules/@anthropic-ai/claude-code/cli.mjs"]),
+        ("node", ["node", "/usr/local/bin/claude"]),
+        ("node", ["node", "/usr/local/bin/claude.js", "--resume", "s-1"]),
+        ("node.exe", ["node.exe", "C:\\Users\\u\\bin\\claude.cjs"]),
+        ("bun", ["bun", "/home/u/.bun/install/global/node_modules/@anthropic-ai/claude-code/cli.js"]),
+        ("bun.exe", ["bun.exe", "run", "C:\\Users\\u\\.bun\\install\\global\\node_modules\\@anthropic-ai\\claude-code\\cli.js"]),
+        ("bun", ["bun", "run", "/usr/local/bin/claude"]),
+        ("claude", []),
+    ],
+)
+def test_closable_recognises_supported_claude_code_layouts(monkeypatch, name, cmdline):
+    fake_proc(monkeypatch, name, cmdline, ["pwsh.exe"])
+    assert live.closable("claude", 123) == (True, None)
+
+
+@pytest.mark.parametrize(
+    "name, cmdline",
+    [
+        ("node", ["node", "server.js", "claude"]),
+        ("node", ["node", "server.js", "--name=claude"]),
+        ("node", ["node", "server.js", "--agent", "claude"]),
+        ("node", ["node", "/home/me/claude-notes/server.js"]),
+        ("node", ["node", "/opt/claude/server.js"]),
+        ("node", ["node", "C:\\Users\\claude\\app\\index.js"]),
+        ("node", ["node", "./claudette.js"]),
+        ("node", ["node", "/home/me/claude-code/cli.js"]),
+        ("node", ["node", "/home/me/@anthropic-ai/claude-code-helper/cli.js"]),
+        ("node", ["node", "/home/me/@anthropic-ai/claude-code/other.js"]),
+        ("node", ["node", "/home/me/@anthropic-ai/claude-code/test/cli.js"]),
+        ("node", ["node", "/home/me/@anthropic-ai/claude-code"]),
+        ("node", ["node", "-e", "require('/x/@anthropic-ai/claude-code/cli.js')"]),
+        ("node", ["node", "--eval", "claude"]),
+        ("node", ["node", "--require", "/usr/local/bin/claude", "server.js"]),
+        ("node", ["node"]),
+        ("bun", ["bun", "run", "dev", "claude"]),
+        ("bun", ["bun", "run", "server.ts", "--claude"]),
+        ("bun", ["bun", "/srv/claude-dashboard/index.ts"]),
+    ],
+)
+def test_closable_refuses_runtimes_that_only_mention_claude(monkeypatch, name, cmdline):
+    fake_proc(monkeypatch, name, cmdline, ["pwsh.exe"])
+    allowed, reason = live.closable("claude", 123)
+    assert allowed is False
+    assert "does not recognise" in reason
+
+
+def test_closable_refuses_a_runtime_for_an_agent_without_known_scripts(monkeypatch):
+    fake_proc(monkeypatch, "node", ["node", "/usr/local/bin/claude"], ["pwsh.exe"])
+    assert live.closable("codex", 123)[0] is False
 
 
 def test_closable_refuses_agents_without_a_registry(monkeypatch):

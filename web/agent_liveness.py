@@ -168,14 +168,60 @@ class TakeoverError(Exception):
 _EXIT_WAIT_S = 5.0
 _CREATE_TOLERANCE_S = 0.01
 
-# Per agent, the executables Gator will end on its own. A node or bun runtime only counts when
-# its command line names the agent.
+# Per agent, the executables Gator will end on its own. A node or bun runtime only counts when the
+# script it runs is one of the agent's own: a script with a known basename, or a known entry point
+# inside the agent's npm package. A word that merely appears somewhere in the command line is not.
 _AGENT_EXES = {"claude": {"claude"}}
+_AGENT_SCRIPTS = {
+    "claude": {
+        "basenames": {"claude", "claude.js", "claude.mjs", "claude.cjs"},
+        "package": ("@anthropic-ai", "claude-code"),
+        "package_entries": {"cli.js", "cli.mjs", "cli.cjs"},
+    },
+}
 _RUNTIME_EXES = {"node", "bun"}
+_INLINE_CODE_FLAGS = {"-e", "--eval", "-p", "--print"}
+_VALUE_FLAGS = {"-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--input-type"}
 
 
 def _create_time_matches(actual: float, expected: float) -> bool:
     return abs(actual - expected) <= _CREATE_TOLERANCE_S
+
+
+def _runtime_script(stem: str, cmdline: list[str]) -> str | None:
+    """The script a node or bun command line runs, or None when it runs inline code or none."""
+    args = iter(cmdline[1:])
+    for arg in args:
+        if arg in _INLINE_CODE_FLAGS:
+            return None
+        if arg in _VALUE_FLAGS:
+            next(args, None)
+        elif arg.startswith("-"):
+            continue
+        elif stem == "bun" and arg == "run":
+            continue
+        else:
+            return arg
+    return None
+
+
+def _is_agent_script(agent: str, script: str) -> bool:
+    spec = _AGENT_SCRIPTS.get(agent)
+    if spec is None:
+        return False
+    parts = [part for part in script.lower().replace("\\", "/").split("/") if part]
+    if not parts:
+        return False
+    if parts[-1] in spec["basenames"]:
+        return True
+    scope, package = spec["package"]
+    inside = any(parts[i : i + 2] == [scope, package] for i in range(len(parts) - 2))
+    return inside and parts[-1] in spec["package_entries"] and parts[-2] == package
+
+
+def _runs_agent(agent: str, stem: str, cmdline: list[str]) -> bool:
+    script = _runtime_script(stem, cmdline)
+    return script is not None and _is_agent_script(agent, script)
 
 
 def closable(agent: str, pid: int) -> tuple[bool, str | None]:
@@ -184,10 +230,10 @@ def closable(agent: str, pid: int) -> tuple[bool, str | None]:
     try:
         proc = psutil.Process(pid)
         stem = _exe_stem(proc.name())
-        cmdline = " ".join(proc.cmdline()).lower() if stem in _RUNTIME_EXES else ""
+        cmdline = list(proc.cmdline()) if stem in _RUNTIME_EXES else []
     except psutil.Error:
         return False, "Gator could not inspect this process. Close it yourself, then try again."
-    known = bool(exes) and (stem in exes or (stem in _RUNTIME_EXES and any(e in cmdline for e in exes)))
+    known = bool(exes) and (stem in exes or (stem in _RUNTIME_EXES and _runs_agent(agent, stem, cmdline)))
     if not known:
         return False, "Gator does not recognise this process as the agent. Close it yourself, then try again."
     if location_label(pid) is None:
@@ -260,24 +306,25 @@ def _confirmed_process(pid: int, created: float) -> psutil.Process:
     return proc
 
 
+def _registry_confirms(agent: str, session_id: str, pid: int, created: float) -> bool:
+    """Whether the agent's registry shows exactly this process holding this session."""
+    return any(
+        e["pid"] == pid and _create_time_matches(e.get("created", -1.0), created)
+        for e in live_processes(agent, session_id)
+    )
+
+
 def takeover(agent: str, session_id: str, owners: dict[int, str], pid: int, created: float) -> list[int]:
     """End the one process (pid, created) holding session_id open outside Gator, and its
     children. Return [pid].
 
     Only the process the user confirmed is ended: if the agent's registry no longer shows
     exactly that process for the session, nothing is ended ("process_changed"). The pid and
-    creation time are checked again before the tree is enumerated and again before anything is
-    signalled. Never a Gator-owned PTY, this server, or anything above either.
+    creation time are checked again before the tree is enumerated, and the OS process and the
+    registry are both checked once more immediately before anything is signalled. Never a
+    Gator-owned PTY, this server, or anything above either.
     """
-    entry = next(
-        (
-            e
-            for e in live_processes(agent, session_id)
-            if e["pid"] == pid and _create_time_matches(e.get("created", -1.0), created)
-        ),
-        None,
-    )
-    if entry is None:
+    if not _registry_confirms(agent, session_id, pid, created):
         raise _changed()
     if owning_pty(pid, owners):
         raise TakeoverError("This session is open in a Gator terminal, so Gator will not close it.")
@@ -293,6 +340,8 @@ def takeover(agent: str, session_id: str, owners: dict[int, str], pid: int, crea
     if own & {p.pid for p in tree}:
         raise TakeoverError("This session is running in the same process tree as Gator, so Gator cannot close it.")
     _confirmed_process(pid, created)
+    if not _registry_confirms(agent, session_id, pid, created):
+        raise _changed()
     logger.warning("takeover of %s session %s: ending pids %s", agent, session_id, [p.pid for p in tree])
     for proc in tree:
         _end(proc, hard=False)
