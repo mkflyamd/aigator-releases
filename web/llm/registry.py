@@ -111,6 +111,27 @@ def model_supports_vision(model_id: str) -> bool:
     return entry.supports_vision if entry else False
 
 
+def vision_known(model_id: str) -> bool:
+    """True when the active profile's model_vision map says yes or no for this model (metadata, hand-set or probed)."""
+    with _lock:
+        vision = _active_profile.get("model_vision")
+    return isinstance(vision, dict) and isinstance(vision.get(model_id), bool)
+
+
+def record_vision(model_id: str, value: bool) -> None:
+    """Remember a probed answer for the running app. An existing entry is never overwritten."""
+    with _lock:
+        vision = _active_profile.get("model_vision")
+        vision = dict(vision) if isinstance(vision, dict) else {}
+        if isinstance(vision.get(model_id), bool):
+            return
+        vision[model_id] = value
+        _active_profile["model_vision"] = vision
+        entry = MODEL_REGISTRY.get(model_id)
+        if entry:
+            entry.supports_vision = value
+
+
 def is_low_concurrency_model(model_id: str) -> bool:
     with _lock:
         entry = MODEL_REGISTRY.get(model_id)

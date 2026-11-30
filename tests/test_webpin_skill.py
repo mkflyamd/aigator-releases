@@ -223,12 +223,14 @@ class _FakeProvider:
         return self.reply
 
 
-def _use_models(monkeypatch, active, models, providers, vision=None):
+def _use_models(monkeypatch, active, models, providers, vision=None, known=None):
     from llm import registry
 
     can_see = set(vision) if vision is not None else {m for m in models if m.startswith("claude")}
     entries = {m: registry.ModelEntry(m, "openai", 200000, m, supports_vision=m in can_see) for m in models}
     monkeypatch.setattr(registry, "MODEL_REGISTRY", entries)
+    answered = set(models) if known is None else set(known)
+    monkeypatch.setattr(registry, "vision_known", lambda m: m in answered)
     monkeypatch.setattr(registry, "get_active_model", lambda: active)
     monkeypatch.setattr(registry, "available_models", lambda: list(models))
     monkeypatch.setattr(registry, "get_provider", lambda model_id=None: providers[model_id or active])
