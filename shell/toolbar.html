@@ -1440,16 +1440,22 @@
         const elPbar = document.getElementById('tb-pbar');
         const elPbarHost = document.getElementById('tb-pbar-host');
         let permHost = '';
+        let permToken = '';
         function permOpen() {
           return !elPerm.hidden;
         }
         function answerPerm(allow) {
-          ipcRenderer.send('toolbar:permission-answer', allow === true);
+          ipcRenderer.send('toolbar:permission-answer', {
+            token: permToken,
+            allow: allow === true,
+          });
         }
         function renderPerm(state) {
           const host = typeof state.permHost === 'string' ? state.permHost : '';
-          if (host !== permHost) {
+          const token = host && typeof state.permToken === 'string' ? state.permToken : '';
+          if (host !== permHost || token !== permToken) {
             permHost = host;
+            permToken = token;
             elPerm.hidden = !host;
             if (host) {
               elPbarHost.textContent = host;
