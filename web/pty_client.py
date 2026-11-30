@@ -114,6 +114,7 @@ def ensure_host(key: str) -> dict | None:
 
 def _connect(info: dict, timeout: float = _CONNECT_TIMEOUT):
     sock = socket.create_connection(("127.0.0.1", int(info["port"])), timeout)
+    reader = None
     try:
         sock.settimeout(timeout)
         reader = sock.makefile("rb")
@@ -123,6 +124,8 @@ def _connect(info: dict, timeout: float = _CONNECT_TIMEOUT):
             raise HostError(f"host refused connection: {reply.get('error')}")
         return sock, reader
     except BaseException:
+        if reader is not None:
+            reader.close()
         sock.close()
         raise
 
@@ -150,6 +153,9 @@ def host_request(info: dict, msg: dict, timeout: float = _CONNECT_TIMEOUT) -> di
     except (OSError, ValueError) as exc:
         raise HostError(f"PTY host request failed: {exc}") from exc
     finally:
+        # makefile() keeps the fd open until the reader is closed too; a timed-out
+        # create must actually hang up so the host sees the caller is gone.
+        reader.close()
         sock.close()
 
 
