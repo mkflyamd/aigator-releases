@@ -107,9 +107,10 @@ EXTRA_AGENT_LABELS: dict[str, str] = {agent: label for agent, (label, _, _) in E
 # already spawns, just scoped to a specific repo instead of Gator's own cwd.
 TERMINAL_AGENT = "terminal"
 
-# Bare-process OpenCode (see module docstring). Not in SUPPORTED_AGENTS since it
-# needs Gator's gateway config injected via env - build_opencode_bare_command/
-# _env below handle both. The binary is PATH-resolved like claude/codex/crush.
+# Bare-process OpenCode test (see module docstring). Not in SUPPORTED_AGENTS
+# since its binary is bundled (found via instance_manager.find_bundled_
+# opencode), not PATH-resolved, and it needs Gator's gateway config injected
+# via env — build_opencode_bare_command/_env below handle both.
 OPENCODE_BARE_AGENT = "opencode-bare"
 
 
@@ -143,26 +144,22 @@ def is_gateway_routed(agent: str) -> bool:
 
 
 def handoff_targets() -> list[dict]:
-    """Every agent a session can be continued in: the core agents (listed even
-    when missing, so the dialog can say so) then the other catalog agents that
-    are installed."""
-    targets = []
-    for a in [*CORE_AGENT_LABELS, *EXTRA_AGENTS]:
-        installed = is_installed(a)
-        if installed or a in CORE_AGENT_LABELS:
-            targets.append(
-                {
-                    "agent": a,
-                    "label": agent_label(a),
-                    "gateway_routed": is_gateway_routed(a),
-                    "installed": installed,
-                }
-            )
-    return targets
+    """Every agent a session can be continued in: the core agents, listed even
+    when missing so the dialog can say so. The other catalog agents are launchable
+    terminals but not handoff targets."""
+    return [
+        {
+            "agent": a,
+            "label": agent_label(a),
+            "gateway_routed": is_gateway_routed(a),
+            "installed": is_installed(a),
+        }
+        for a in CORE_AGENT_LABELS
+    ]
 
 
 def is_handoff_target(agent: str) -> bool:
-    return agent in CORE_AGENT_LABELS or agent in EXTRA_AGENTS
+    return agent in CORE_AGENT_LABELS
 
 
 def is_supported(agent: str) -> bool:
@@ -578,20 +575,30 @@ def build_opencode_bare_command(repo_path: str, session_id: str | None = None) -
     `serve`, no `attach`. None if opencode can't be found (mirrors
     build_command's contract for the route layer's "not installed" error).
 
-    Resolved on PATH via shutil.which("opencode"), same as claude/codex/crush -
-    install with `npm install -g opencode-ai`. AI Gator does not bundle or pin it.
+    Resolution order:
+      1. PATH via shutil.which("opencode") — same model as crush/codex/claude.
+         This is what makes it work in the PACKAGED app: find_bundled_opencode()
+         computes a path relative to __file__, which in a PyInstaller onefile
+         build lands in the %TEMP%\\_MEI… extraction dir and never resolves. PATH
+         has no such problem, so a user-installed `opencode` just works.
+      2. Bundled binary via find_bundled_opencode() — the dev fallback, where the
+         repo ships node\\opencode.cmd next to web/ (WakeGator provisions it).
 
     A lost/restarted PTY just starts a fresh OpenCode session, same tradeoff
     _active_sessions already documents for every other agent here; only a
     History "Resume" passes session_id.
     """
-    import shutil
-
     resolved = _which("opencode")
-    if not resolved:
-        return None
     resume = [*_RESUME_VERBS[OPENCODE_BARE_AGENT], session_id] if session_id else []
-    return [_wrap_windows_cmd(resolved), *resume, repo_path]
+    if resolved:
+        return [_wrap_windows_cmd(resolved), *resume, repo_path]
+
+    from skills.opencode_agent.binary import find_bundled_opencode
+
+    bundled = find_bundled_opencode()
+    if bundled:
+        return [str(bundled), *resume, repo_path]
+    return None
 
 
 def _wrap_windows_cmd(path: str) -> str:
