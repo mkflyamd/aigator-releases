@@ -71,8 +71,10 @@ Google opens the right account chooser entry.
 approval gate, for every workspace-mcp tool that takes the argument
 (`web/mcp/manager.py`):
 
-- a missing or unknown value becomes the default account;
+- a missing or blank value becomes the default account;
 - a value that matches a configured account is kept (case-insensitive);
+- an explicit account that is not configured returns an error listing the configured accounts, and nothing is
+  read, sent or drafted;
 - with no configured account the call returns an error naming Settings instead
   of reaching Google.
 

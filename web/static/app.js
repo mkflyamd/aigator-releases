@@ -20771,8 +20771,18 @@ async function _saveGoogleWsCredentials() {
     // default account at launch, so a changed value must restart it.
     msg.textContent = '✓ Saved — connecting…';
     msg.style.color = 'var(--success)';
-    await _connectGoogleWorkspace();
-    if (msg.textContent.indexOf('Failed') === -1) msg.textContent = '';
+    const connected = await _connectGoogleWorkspace();
+    if (connected) {
+      msg.textContent = '';
+    } else {
+      const detailText = document.getElementById('google-ws-detail')?.textContent || '';
+      const why = detailText.replace(/^Failed:\s*/, '');
+      msg.textContent =
+        '✓ Saved — but reconnecting to Google Workspace failed' +
+        (why ? ': ' + why : '') +
+        '. Use Connect to try again.';
+      msg.style.color = 'var(--warning)';
+    }
     _refreshGoogleWsCredentials();
   } catch (err) {
     msg.textContent = '✗ ' + err.message;
@@ -20909,9 +20919,10 @@ async function _connectGoogleWorkspace() {
   const disconnectBtn = document.getElementById('google-ws-disconnect-btn');
   const detail = document.getElementById('google-ws-detail');
   const dot = document.getElementById('google-ws-dot');
-  if (!connectBtn || !detail || !dot) return;
+  if (!connectBtn || !detail || !dot) return false;
   connectBtn.disabled = true;
   connectBtn.textContent = 'Connecting…';
+  let connected = false;
   detail.textContent = 'Loading preset…';
 
   try {
@@ -21005,12 +21016,14 @@ async function _connectGoogleWorkspace() {
     detail.textContent = 'Connected · ' + saveData.name;
     connectBtn.classList.add('hidden');
     disconnectBtn?.classList.remove('hidden');
+    connected = true;
   } catch (err) {
     detail.textContent = 'Failed: ' + err.message;
     dot.className = 'section-status st-err';
   }
   connectBtn.disabled = false;
   connectBtn.textContent = 'Connect';
+  return connected;
 }
 
 async function _disconnectGoogleWorkspace() {

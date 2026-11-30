@@ -421,6 +421,72 @@ def _port_open(host: str, port: int, timeout: float = 1.0) -> bool:
         return False
 
 
+def _kill_process_tree(pid: int, timeout: float = 5.0) -> None:
+    """Terminate a process and its children (uvx starts the real server as a child), killing what stays."""
+    import psutil
+
+    try:
+        root = psutil.Process(pid)
+        procs = root.children(recursive=True) + [root]
+    except psutil.NoSuchProcess:
+        return
+    for proc in procs:
+        try:
+            proc.terminate()
+        except psutil.Error:
+            pass
+    _, alive = psutil.wait_procs(procs, timeout=timeout)
+    for proc in alive:
+        try:
+            proc.kill()
+        except psutil.Error:
+            pass
+    psutil.wait_procs(alive, timeout=timeout)
+
+
+def _wait_port_free(port: int, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while True:
+        if not _port_open("127.0.0.1", port, timeout=0.3):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.2)
+
+
+def _listener_pids(port: int) -> list[int]:
+    import psutil
+
+    try:
+        conns = psutil.net_connections(kind="tcp")
+    except (psutil.Error, OSError):
+        return []
+    return sorted({c.pid for c in conns if c.status == psutil.CONN_LISTEN and c.laddr and c.laddr.port == port and c.pid})
+
+
+def _is_workspace_mcp(pid: int) -> bool:
+    import psutil
+
+    try:
+        return "workspace-mcp" in " ".join(psutil.Process(pid).cmdline()).lower().replace("_", "-")
+    except psutil.Error:
+        return False
+
+
+def _release_port(port: int) -> str | None:
+    """Make the server's port free. A leftover workspace-mcp from an earlier session is stopped; anything else is
+    left alone and reported. Returns an error message, or None when the port is free."""
+    if _wait_port_free(port, 3.0):
+        return None
+    for pid in _listener_pids(port):
+        if not _is_workspace_mcp(pid):
+            return f"Port {port} is in use by another program, so the Google Workspace server cannot start. Close that program and try again."
+        _kill_process_tree(pid)
+    if _wait_port_free(port, 5.0):
+        return None
+    return f"Port {port} is still in use after stopping the old Google Workspace server. Try again in a moment."
+
+
 @router.post("/api/config/mcp/presets/spawn")
 def spawn_preset_server(req: _PresetResolveRequest):
     """Spawn a preset's MCP server as a detached background process.
@@ -477,16 +543,17 @@ def _spawn_server_process(
     poll on its next tick.
     """
     key = f"{command}:{' '.join(args)}"
-    # Always kill old process and spawn fresh — avoids port conflicts
-    # from previous sessions
-    if key in _spawned_pids:
-        try:
-            import psutil
-            old = _spawned_pids[key]
-            if psutil.pid_exists(old):
-                psutil.Process(old).terminate()
-        except Exception:
-            pass
+    # Always replace the old server, and wait until it is gone and its port is free.
+    # Otherwise the new process fails to bind while the readiness check below sees
+    # the old listener and reports a server that is about to disappear as ready.
+    old = _spawned_pids.pop(key, None)
+    if old:
+        _kill_process_tree(old)
+    port = _port_from_url(url)
+    if port:
+        blocked = _release_port(port)
+        if blocked:
+            return {"ok": False, "error": blocked}
     try:
         kwargs = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
         if sys.platform == "win32":
@@ -568,19 +635,10 @@ def stop_spawned_server(req: _SpawnStopRequest):
     Also removes the persisted spawn spec so the supervisor won't
     respawn it after the user intentionally disconnected.
     """
-    import psutil
     key = f"{req.command}:{' '.join(req.args)}"
     pid = _spawned_pids.pop(key, None)
     if pid:
-        try:
-            proc = psutil.Process(pid)
-            proc.terminate()
-            proc.wait(timeout=5)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
+        _kill_process_tree(pid)
         logger.info("preset spawn stopped: %s (pid=%d)", key, pid)
     _remove_spawn_spec(req.command, req.args)
     return {"ok": True}

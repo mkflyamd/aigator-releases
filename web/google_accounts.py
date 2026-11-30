@@ -51,11 +51,25 @@ def signed_in_accounts() -> list[str]:
     return sorted(p.stem.lower() for p in directory.glob("*.json"))
 
 
+def _unknown_account(wanted: str, known: list[str]) -> GoogleAccountError:
+    return GoogleAccountError(
+        f"{wanted} is not a Google account set up in AI Gator (set up: {', '.join(known)}). "
+        "Nothing was read or changed. Ask the user which of these accounts to use, "
+        "or add this one in Settings → Google Workspace."
+    )
+
+
 def resolve_google_account(requested: str | None, accounts: list[str], signed_in: list[str]) -> str:
+    wanted = (requested or "").strip().lower()
     if accounts:
-        wanted = (requested or "").strip().lower()
-        return wanted if wanted in accounts else accounts[0]
+        if not wanted:
+            return accounts[0]
+        if wanted in accounts:
+            return wanted
+        raise _unknown_account(wanted, accounts)
     if len(signed_in) == 1:
+        if wanted and wanted != signed_in[0]:
+            raise _unknown_account(wanted, signed_in)
         return signed_in[0]
     raise GoogleAccountError(
         "No Google account is set. Add your Google email in Settings → Google Workspace."

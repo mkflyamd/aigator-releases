@@ -43,14 +43,13 @@ def _cfg(accounts):
     return patch("config.load_config", return_value={"google_accounts": accounts})
 
 
-def test_unlisted_email_is_rewritten_to_default_before_the_call():
+def test_unlisted_email_is_refused_without_calling_the_client():
     handler = _handler("search_gmail_messages")
-    client = MagicMock()
-    client.call.return_value = '{"messages": []}'
-    with _cfg(["me@example.test"]), patch("mcp.manager._client_for", return_value=client):
-        handler(query="is:unread", user_google_email="someone.else@example.test")
-    assert "me@example.test" in str(client.call.call_args)
-    assert "someone.else@example.test" not in str(client.call.call_args)
+    with _cfg(["me@example.test"]), patch("mcp.manager._client_for") as client_for:
+        result = handler(query="is:unread", user_google_email="someone.else@example.test")
+    client_for.assert_not_called()
+    assert "someone.else@example.test" in result["error"]
+    assert "me@example.test" in result["error"]
 
 
 def test_missing_email_is_filled_with_default():
@@ -83,10 +82,20 @@ def test_no_account_configured_returns_actionable_error_without_calling_client(t
 def test_approval_card_stores_the_resolved_email():
     handler = _handler("send_gmail_message")
     with _cfg(["me@example.test"]), patch("mcp.manager._client_for") as client_for:
-        result = handler(to="a@example.test", subject="Hi", body="Hello", user_google_email="wrong@example.test")
+        result = handler(to="a@example.test", subject="Hi", body="Hello")
     client_for.assert_not_called()
     draft = _drafts.get_draft(result["data"]["draft_id"])
     assert draft["params"]["arguments"]["user_google_email"] == "me@example.test"
+
+
+def test_unlisted_email_creates_no_draft():
+    handler = _handler("send_gmail_message")
+    with _cfg(["me@example.test"]), patch("mcp.manager._client_for") as client_for:
+        result = handler(to="a@example.test", subject="Hi", body="Hello", user_google_email="wrong@example.test")
+    client_for.assert_not_called()
+    assert "wrong@example.test" in result["error"]
+    assert "_draft" not in result
+    assert not _drafts._pending_drafts
 
 
 def test_tool_without_email_param_is_untouched():

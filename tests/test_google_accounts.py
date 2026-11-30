@@ -53,15 +53,31 @@ def test_resolve_keeps_listed_account():
     assert ga.resolve_google_account("B@example.test", ["a@example.test", "b@example.test"], []) == "b@example.test"
 
 
-def test_resolve_rewrites_unlisted_or_missing_to_default():
+def test_resolve_defaults_only_when_the_request_is_blank():
     accounts = ["a@example.test", "b@example.test"]
-    assert ga.resolve_google_account("other@example.test", accounts, []) == "a@example.test"
     assert ga.resolve_google_account(None, accounts, []) == "a@example.test"
     assert ga.resolve_google_account("", accounts, []) == "a@example.test"
+    assert ga.resolve_google_account("   ", accounts, []) == "a@example.test"
+
+
+def test_resolve_rejects_an_explicit_account_that_is_not_set_up():
+    accounts = ["a@example.test", "b@example.test"]
+    with pytest.raises(ga.GoogleAccountError) as exc:
+        ga.resolve_google_account("other@example.test", accounts, [])
+    message = str(exc.value)
+    assert "other@example.test" in message
+    assert "a@example.test" in message and "b@example.test" in message
+    assert "Nothing was read or changed" in message
 
 
 def test_resolve_with_no_accounts_uses_sole_signed_in_file():
-    assert ga.resolve_google_account("x@example.test", [], ["only@example.test"]) == "only@example.test"
+    assert ga.resolve_google_account(None, [], ["only@example.test"]) == "only@example.test"
+    assert ga.resolve_google_account("ONLY@example.test", [], ["only@example.test"]) == "only@example.test"
+
+
+def test_resolve_with_no_accounts_rejects_a_different_explicit_account():
+    with pytest.raises(ga.GoogleAccountError):
+        ga.resolve_google_account("x@example.test", [], ["only@example.test"])
 
 
 def test_resolve_with_no_accounts_and_no_unique_file_raises():
@@ -75,7 +91,10 @@ def test_resolve_with_no_accounts_and_no_unique_file_raises():
 def test_resolve_for_call_loads_config(monkeypatch, tmp_path):
     monkeypatch.setenv("WORKSPACE_MCP_CREDENTIALS_DIR", str(tmp_path))
     monkeypatch.setattr("config.load_config", lambda: {"google_accounts": ["a@example.test"]})
-    assert ga.resolve_google_account_for_call("zzz@example.test") == "a@example.test"
+    assert ga.resolve_google_account_for_call("A@example.test") == "a@example.test"
+    assert ga.resolve_google_account_for_call(None) == "a@example.test"
+    with pytest.raises(ga.GoogleAccountError):
+        ga.resolve_google_account_for_call("zzz@example.test")
 
 
 def test_probe_invalid_client(monkeypatch):
