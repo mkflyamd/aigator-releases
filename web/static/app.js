@@ -16987,33 +16987,90 @@ selectSkill('gator');
 // ── Confirm modal (replaces browser confirm()) ─────────
 function _showConfirmModal(title, body, confirmLabel, onConfirm) {
   const existing = document.getElementById('confirm-modal-overlay');
-  if (existing) existing.remove();
+  if (existing) {
+    if (typeof existing._dismiss === 'function') existing._dismiss();
+    else existing.remove();
+  }
+  const returnFocus = document.activeElement;
 
   const overlay = document.createElement('div');
   overlay.id = 'confirm-modal-overlay';
   overlay.className = 'confirm-modal-overlay';
-  overlay.innerHTML = `
-    <div class="confirm-modal-box">
-      <div class="confirm-modal-title">${title}</div>
-      <div class="confirm-modal-body">${body}</div>
-      <div class="confirm-modal-actions">
-        <button class="btn-ghost confirm-modal-cancel">Cancel</button>
-        <button class="btn-primary confirm-modal-ok">${confirmLabel}</button>
-      </div>
-    </div>`;
+  const box = document.createElement('div');
+  box.className = 'confirm-modal-box';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', 'true');
+  box.setAttribute('aria-labelledby', 'confirm-modal-title');
+  box.setAttribute('aria-describedby', 'confirm-modal-body');
+  const titleEl = document.createElement('div');
+  titleEl.id = 'confirm-modal-title';
+  titleEl.className = 'confirm-modal-title';
+  titleEl.innerHTML = title;
+  const bodyEl = document.createElement('div');
+  bodyEl.id = 'confirm-modal-body';
+  bodyEl.className = 'confirm-modal-body';
+  bodyEl.innerHTML = body;
+  const actions = document.createElement('div');
+  actions.className = 'confirm-modal-actions';
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'btn-ghost confirm-modal-cancel';
+  cancelBtn.textContent = 'Cancel';
+  const okBtn = document.createElement('button');
+  okBtn.type = 'button';
+  okBtn.className = 'btn-primary confirm-modal-ok';
+  okBtn.innerHTML = confirmLabel;
+  actions.append(cancelBtn, okBtn);
+  box.append(titleEl, bodyEl, actions);
+  overlay.appendChild(box);
   document.body.appendChild(overlay);
 
-  const close = () => overlay.remove();
-  overlay.querySelector('.confirm-modal-cancel').addEventListener('click', close);
-  overlay.querySelector('.confirm-modal-ok').addEventListener('click', () => {
+  let closed = false;
+  const onKey = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    const stops = box.querySelectorAll(
+      'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    );
+    if (!stops.length) return;
+    const first = stops[0];
+    const last = stops[stops.length - 1];
+    const here = document.activeElement;
+    if (!box.contains(here)) {
+      e.preventDefault();
+      first.focus();
+    } else if (e.shiftKey && here === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && here === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener('keydown', onKey, true);
+    overlay.remove();
+    if (returnFocus && typeof returnFocus.focus === 'function' && returnFocus.isConnected !== false)
+      returnFocus.focus();
+  };
+  overlay._dismiss = close;
+  document.addEventListener('keydown', onKey, true);
+  cancelBtn.addEventListener('click', close);
+  okBtn.addEventListener('click', () => {
     close();
     onConfirm();
   });
   overlay.addEventListener('click', (e) => {
     if (e.target === overlay) close();
   });
-  // Focus the confirm button
-  overlay.querySelector('.confirm-modal-ok').focus();
+  okBtn.focus();
 }
 
 // Prompt modal — styled replacement for browser prompt().
