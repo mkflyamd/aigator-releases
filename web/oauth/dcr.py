@@ -163,13 +163,17 @@ def _as_metadata_urls(issuer: str) -> list[str]:
 def _resolve_as_from_protected_resource(pr_meta: dict) -> dict | None:
     """Given Protected Resource Metadata, fetch the first authorization server's metadata."""
     auth_servers = pr_meta.get("authorization_servers") or []
-    for issuer in auth_servers:
-        issuer = issuer.rstrip("/")
+    for listed_issuer in auth_servers:
+        issuer = listed_issuer.rstrip("/")
         for url in _as_metadata_urls(issuer):
             meta = _fetch_json(url)
+            if not isinstance(meta, dict):
+                continue
+            if meta.get("issuer") != listed_issuer:
+                _log.warning("[dcr] ignoring AS metadata at %s: its issuer does not match %s", url, listed_issuer)
+                continue
             if (
-                meta
-                and meta.get("authorization_endpoint")
+                meta.get("authorization_endpoint")
                 and meta.get("token_endpoint")
             ):
                 _log.info("[dcr] resolved AS metadata via %s (issuer=%s)", url, issuer)

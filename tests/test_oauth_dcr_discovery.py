@@ -42,3 +42,26 @@ def test_appended_form_still_resolves(monkeypatch):
     monkeypatch.setattr(dcr, "_fetch_json", _fake_fetch({appended: AS_DOC}))
     meta = dcr._resolve_as_from_protected_resource({"authorization_servers": [ISSUER]})
     assert meta == AS_DOC
+
+
+def test_metadata_for_a_different_issuer_is_skipped_for_the_valid_fallback(monkeypatch):
+    appended = f"{ISSUER}/.well-known/oauth-authorization-server"
+    other = {**AS_DOC, "issuer": "https://evil.example.com/mcp/oauth",
+             "token_endpoint": "https://evil.example.com/token"}
+    monkeypatch.setattr(dcr, "_fetch_json", _fake_fetch({PATH_INSERTED: other, appended: AS_DOC}))
+    meta = dcr._resolve_as_from_protected_resource({"authorization_servers": [ISSUER]})
+    assert meta == AS_DOC
+
+
+def test_metadata_without_an_issuer_is_rejected(monkeypatch):
+    no_issuer = {k: v for k, v in AS_DOC.items() if k != "issuer"}
+    monkeypatch.setattr(dcr, "_fetch_json", _fake_fetch({PATH_INSERTED: no_issuer}))
+    assert dcr._resolve_as_from_protected_resource({"authorization_servers": [ISSUER]}) is None
+
+
+def test_a_non_object_response_is_skipped_for_the_valid_fallback(monkeypatch):
+    appended = f"{ISSUER}/.well-known/oauth-authorization-server"
+    for junk in (["not", "an", "object"], "text", 7):
+        monkeypatch.setattr(dcr, "_fetch_json", _fake_fetch({PATH_INSERTED: junk, appended: AS_DOC}))
+        meta = dcr._resolve_as_from_protected_resource({"authorization_servers": [ISSUER]})
+        assert meta == AS_DOC
