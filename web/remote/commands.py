@@ -69,6 +69,7 @@ ATTACHMENT_OPTION = "Describe what you need in text, and send that."
 SETTINGS_SECTION = "Remote control"
 CROC = "\U0001F40A"
 AGENT_LABEL = "Claude"
+UNNAMED_AGENT = "Agent"
 SEP = " · "
 MARKER = f"[{CROC}"
 MARKER_SHORTCODE = "[:crocodile:"
@@ -737,6 +738,8 @@ def _agent_label(name: str) -> str:
     pass for Remote's agent."""
     label = peer_label(name)
     folded = _folded(label)
+    if not folded.strip():
+        return ""
     for own in (_folded(settings.agent_name()), _folded(AGENT_LABEL)):
         if folded.startswith(own) and not folded[len(own) :][:1].isalnum():
             return f"{label} (agent)"
@@ -746,7 +749,7 @@ def _agent_label(name: str) -> str:
 def peer_prefix(name: str, project: str) -> str:
     """`[🐊 {peer} · {project}]`: an agent that is not Remote's own, labelled with its name and project.
     It starts with the crocodile marker, so the loop guard ignores it."""
-    return f"[{CROC} {_agent_label(name)}{SEP}{peer_label(project)}]"
+    return f"[{CROC} {_agent_label(name) or UNNAMED_AGENT}{SEP}{peer_label(project)}]"
 
 
 def peer_exited(name: str, project: str) -> str:

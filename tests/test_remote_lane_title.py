@@ -5,11 +5,12 @@ import threading
 
 import pytest
 
-from remote import commands
+from remote import commands, prompts
 from remote.titles import TTL_SECONDS, SessionTitles
 from tests.test_remote_app_terminals import Watch
 from tests.test_remote_chat_window import opened, say
 from tests.test_remote_lane import asleep
+from tests.test_remote_needs_you import quote_reply
 from tests.test_remote_prompt_flow import show
 from tests.test_remote_prompts import BASH_PERMISSION
 from tests.test_remote_runner import BUDGET, OTHER, Clock, World, _finish
@@ -101,6 +102,18 @@ def test_with_title_swaps_only_the_leading_prefix_of_each_part():
     assert out == [f"[{CROC} {TITLE} · remote-1 · Budget] (1/2) Claude · Budget] a", f"[{CROC} {TITLE} · remote-1 · Budget] (2/2)"]
     assert commands.with_title(parts, "remote-1", "Budget", True, "") == parts
     assert commands.with_title("not ours", "remote-1", "Budget", True, TITLE) == "not ours"
+
+
+@pytest.mark.parametrize("title", ["​", "​⁠‍", " ​ ", "﻿"])
+def test_a_title_with_nothing_visible_in_it_is_no_title(title):
+    assert commands.agent_prefix("remote-1", "Budget", title=title) == f"[{CROC} Claude · Budget]"
+    assert commands.agent_prefix("remote-1", "Budget", True, title=title) == f"[{CROC} Claude · remote-1 · Budget]"
+    assert commands.with_title(f"[{CROC} Claude · Budget] hi", "remote-1", "Budget", False, title) == f"[{CROC} Claude · Budget] hi"
+
+
+@pytest.mark.parametrize("name", ["​", "​⁠", " ﻿ "])
+def test_a_peer_with_nothing_visible_in_its_name_is_shown_as_an_unnamed_agent(name):
+    assert commands.peer_prefix(name, "Budget") == f"[{CROC} {commands.UNNAMED_AGENT} · Budget]"
 
 
 # ---------------------------------------------------------------- the lookup
@@ -234,14 +247,15 @@ async def test_the_titled_posts_are_ignored_when_they_come_back_as_messages(w):
 
 async def test_the_title_is_looked_up_once_per_post_not_once_per_part(w):
     lookup = Lookup({("budget", "vendor-1"): TITLE})
-    titled(w, lookup)
+    titles = titled(w, lookup)
     await started(w)
+    w.clock.now += TTL_SECONDS + 1  # the cache has expired, so the next post has to read it again
     lookup.calls.clear()
     await _finish(w, "word " * 2000)
     await w.settle()
-    assert len(w.channel.posted) > 1
+    assert len(w.channel.posted) >= 3
     assert all(t.startswith(f"[{CROC} {TITLE} · Budget]") for t in w.channel.posted)
-    assert len(lookup.calls) <= 1
+    assert len(lookup.calls) == 1 and titles is w.runner._titles
 
 
 # ---------------------------------------------------------------- a terminal started in the app
@@ -277,3 +291,57 @@ async def test_a_waiting_app_terminal_with_no_title_keeps_the_old_prefix(app):
     app.clock.now += 130
     await app.runner.tick()
     assert app.channel.posted[0].startswith(f"[{CROC} Claude · Budget] Needs you:")
+
+
+# ---------------------------------------------------------------- status and answers
+
+
+async def test_status_of_an_idle_lane_uses_the_title(w):
+    titled(w, Lookup({("budget", "vendor-1"): TITLE}))
+    await started(w)
+    await say(w, "@gator/status")
+    assert w.channel.posted[-1].startswith(f"[{CROC} {TITLE} · Budget] ")
+
+
+async def test_status_of_a_lane_that_is_asking_shows_its_prompt_under_the_title(w):
+    titled(w, Lookup({("budget", "vendor-1"): TITLE}))
+    await started(w, "run the tests")
+    await show(w, "pty-1", BASH_PERMISSION)
+    await say(w, "@gator/status")
+    assert w.channel.posted[-1].startswith(f"[{CROC} {TITLE} · remote-1 · Budget] Needs you: permission")
+
+
+async def test_status_without_a_title_is_what_it_was(w):
+    await started(w, "run the tests")
+    await show(w, "pty-1", BASH_PERMISSION)
+    await say(w, "@gator/status")
+    assert w.channel.posted[-1] == prompts.waiting_message("remote-1", "Budget", w.service.list()[0].prompt)
+
+
+async def test_the_confirmation_of_an_answer_uses_the_title(w):
+    titled(w, Lookup({("budget", "vendor-1"): TITLE}))
+    await started(w, "run the tests")
+    await show(w, "pty-1", BASH_PERMISSION)
+    await say(w, "allow")
+    assert w.channel.posted[-1] == f"[{CROC} {TITLE} · remote-1 · Budget] Allowed once."
+
+
+async def test_an_already_answered_prompt_is_said_under_the_title(w):
+    titled(w, Lookup({("budget", "vendor-1"): TITLE}))
+    await started(w, "run the tests")
+    await show(w, "pty-1", BASH_PERMISSION)
+    w.host.states["pty-1"] = {"state": "working", "at": w.clock.now + 9}
+    await say(w, "allow")
+    assert w.channel.posted[-1] == f"[{CROC} {TITLE} · remote-1 · Budget] {prompts.ALREADY_ANSWERED}"
+
+
+async def test_a_quote_reply_to_a_prompt_that_is_no_longer_showing_is_said_under_the_title(w):
+    titled(w, Lookup({("budget", "vendor-1"): TITLE}))
+    await started(w, "run the tests")
+    await show(w, "pty-1", BASH_PERMISSION)
+    message_id = w.state.prompt_messages("teams")[0]["message_id"]
+    w.host.states["pty-1"] = {"state": "working", "at": w.clock.now + 9}
+    w.service.list()[0].waiting = False
+    w.service.list()[0].prompt = None
+    await quote_reply(w, message_id, "allow")
+    assert w.channel.posted[-1].startswith(f"[{CROC} ") and prompts.ALREADY_ANSWERED in w.channel.posted[-1]

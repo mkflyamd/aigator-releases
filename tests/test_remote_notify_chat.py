@@ -301,19 +301,42 @@ def test_tools_list_offers_notify_chat_with_only_a_message(door):  # noqa: F811
     assert set(tool["inputSchema"]["properties"]) == {"message"}
 
 
+TURN_RULE = "the turn was not opened by a message sent from chat"
+POSTED_FOR_YOU = "the answer to a message sent from chat: that answer is posted for you"
+
+
 def test_the_instructions_say_when_to_notify_and_when_not_to():
     text = agent_mcp.INSTRUCTIONS
     assert "notify_chat" in text and "message_agent" in text and "~/.gator/wake/targets.json" in text
-    assert "started from a chat app" in text and "asked to be kept posted" in text
-    assert "blocked" in text and "finished" in text
-    assert "never for routine progress" in text.lower()
+    assert "asked to be kept posted" in text and "blocked" in text and "finished" in text
+    assert TURN_RULE in text and "another agent, a scheduled job, background work" in text
+    assert POSTED_FOR_YOU in text
+    assert "never use it for routine progress" in text.lower()
+    assert "told it was started" not in text
 
 
 def test_the_tool_description_says_the_same_as_the_instructions():
     text = agent_mcp.NOTIFY_TOOL["description"]
-    assert "started from a chat app" in text and "asked to be kept posted" in text
-    assert "blocked" in text and "finished" in text
-    assert "never for routine progress" in text.lower()
+    assert "asked to be kept posted" in text and "blocked" in text and "finished" in text
+    assert TURN_RULE in text and "another agent, a scheduled job, background work" in text
+    assert POSTED_FOR_YOU in text
+    assert "never use it for routine progress" in text.lower()
+    assert "a few a terminal an hour" in text and "nothing is queued when Remote control is off" in text
+    for clause in (agent_mcp.NOTIFY_WHEN, agent_mcp.NOTIFY_NEVER):
+        assert clause in text and clause in agent_mcp.INSTRUCTIONS
+
+
+def test_the_exclusion_is_about_the_turn_so_it_cannot_silence_a_session_just_because_it_was_told_it_came_from_chat():
+    for text in (agent_mcp.INSTRUCTIONS, agent_mcp.NOTIFY_TOOL["description"]):
+        assert "session was told" not in text and "was started from a chat app" not in text
+        assert "opened by a message sent from chat" in text
+
+
+def test_the_relayed_answers_the_exclusion_names_are_the_ones_remote_posts():
+    # Remote posts the answer to a turn a chat message opened; the instructions must keep naming that case, and the
+    # hint every lane Remote starts is given still says where the session came from.
+    assert "started from a chat app" in commands.BREVITY_HINT
+    assert "sent from chat" in agent_mcp.NOTIFY_NEVER
 
 
 async def test_a_message_that_is_not_text_or_is_empty_or_too_long_is_an_error_before_any_channel(door, desk, monkeypatch):  # noqa: F811

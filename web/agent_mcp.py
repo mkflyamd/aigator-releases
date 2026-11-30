@@ -61,19 +61,22 @@ TOOL = {
 }
 
 NOTIFY_TOOL_NAME = "notify_chat"
-INSTRUCTIONS += (
-    f" Use {NOTIFY_TOOL_NAME} to put one short update in the user's own chat. If this session was started from a "
-    "chat app, or the user asked to be kept posted, use it when you are blocked or need a decision the user is "
-    "waiting on, when you have finished, and for any update the user asked for; never for routine progress."
+NOTIFY_WHEN = (
+    "when the user asked to be kept posted, or when you are blocked, need a decision the user is waiting on, or "
+    "have finished, and the turn was not opened by a message sent from chat (a message from another agent, a "
+    "scheduled job, background work), because nothing relays that reply to the chat"
 )
+NOTIFY_NEVER = (
+    "Do not use it for the answer to a message sent from chat: that answer is posted for you. Never use it for "
+    "routine progress."
+)
+INSTRUCTIONS += f" Use {NOTIFY_TOOL_NAME} to put one short update in the user's own chat {NOTIFY_WHEN}. {NOTIFY_NEVER}"
 NOTIFY_TOOL = {
     "name": NOTIFY_TOOL_NAME,
     "description": (
         "Send one short update to the user's own chat (Teams or Slack) when Remote control is on. It always goes to "
-        "the user, never to anyone else. If this session was started from a chat app, or the user asked to be kept "
-        "posted, use it when you are blocked or need a decision they are waiting on, when you have finished, and for "
-        "any update they asked for; never for routine progress. It is limited to a few a terminal an hour, and "
-        "nothing is queued when Remote control is off."
+        f"the user, never to anyone else. Use it {NOTIFY_WHEN}. {NOTIFY_NEVER} It is limited to a few a terminal an "
+        "hour, and nothing is queued when Remote control is off."
     ),
     "inputSchema": {
         "type": "object",
