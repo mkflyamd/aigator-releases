@@ -772,3 +772,55 @@ async def test_an_agent_outside_the_default_project_is_still_remembered_for_a_qu
     # agents can be messaged, so it is told the agent is not reachable and nothing is delivered.
     assert d.gateway.sent == [] and d.host.delivered == []
     assert [text for text in d.channel.posted if "not running any more" in text]
+
+
+# ---------------------------------------------------------------- the prefix names the session by its title
+
+
+async def test_the_prefix_shows_the_session_title_so_sessions_in_one_project_differ(tmp_path):
+    first, second = entry("Cancel and rerun", session_id="aaaaaaaa-1"), entry("Fix the flaky test", session_id="bbbbbbbb-2")
+    d = Desk(tmp_path, first, second)
+    for e, title in ((first, "Cancel and rerun"), (second, "Fix the flaky test")):
+        await d.notifier.notify(sender(title, pty_id=e["pty_id"], session_id=e["session_id"]), "Done.")
+        d.clock.now += 11
+    heads = [text.split("\n")[0] for text in d.channel.posted]
+    assert heads == [
+        f"[{commands.CROC} Cancel and rerun · Budget Planner] Done.",
+        f"[{commands.CROC} Fix the flaky test · Budget Planner] Done.",
+    ]
+
+
+async def test_a_long_multi_line_title_is_one_short_line_and_its_brackets_are_neutralised(desk):
+    title = "Fix [the] build\nand more " + "x" * 80
+    await desk.notifier.notify(sender(name=title), "Done.")
+    (text,) = desk.channel.posted
+    prefix = text.split("] ", 1)[0] + "]"
+    assert "\n" not in prefix and prefix.count("[") == 1 and prefix.count("]") == 1
+    assert "(the)" in prefix and len(prefix) <= commands.NAME_MAX_CHARS + 40
+    assert commands.is_own_message(text)
+
+
+@pytest.mark.parametrize("title", ["Gator", "gator fix", commands.AGENT_LABEL, "Claude: rerun CI", "G\u200bator"])
+async def test_a_title_that_could_pass_for_gator_or_remotes_agent_is_marked_as_an_agent(desk, title):
+    await desk.notifier.notify(sender(name=title), "Done.")
+    first_line = desk.channel.posted[0].split("\n")[0]
+    assert " (agent) · Budget Planner]" in first_line
+
+
+async def test_a_title_that_only_starts_like_the_agent_label_is_left_alone(desk):
+    await desk.notifier.notify(sender(name="Clauden pass"), "Done.")
+    assert desk.channel.posted[0].startswith(f"[{commands.CROC} Clauden pass · Budget Planner]")
+
+
+async def test_with_no_title_the_prefix_falls_back_to_the_session_id_then_to_another_agent(door, desk, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(remote_loop, "_running", [SimpleNamespace(runner=r) for r in desk.runners.values()])
+    monkeypatch.setattr(remote_loop, "_notifier", desk.notifier)
+    monkeypatch.setattr(agent_wake, "title_of", lambda *a: "")
+    e = entry("MergeBrain")
+    pty, token = launch(door, e["session_id"], project="budget")
+    desk.gateway.listed = [{**e, "pty_id": pty}]
+    call = rpc("tools/call", {"name": agent_mcp.NOTIFY_TOOL_NAME, "arguments": {"message": "Finished."}})
+    assert door["client"].post("/", json=call, headers=bearer(token)).json()["result"]["isError"] is False
+    assert desk.channel.posted[0].startswith(f"[{commands.CROC} {e['session_id'][:8]} · Budget Planner] Finished.")
+    await desk.notifier.notify(sender(name=""), "Again.")
+    assert desk.channel.posted[-1].startswith(f"[{commands.CROC} another agent · Budget Planner] Again.")
