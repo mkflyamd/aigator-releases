@@ -721,15 +721,24 @@ def _with_shell_hint(cr, stderr: str) -> str:
     return stderr
 
 
-_LOCAL_URL = re.compile(r"https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?[^\s'\"<>)]*")
+_LOCAL_URL = re.compile(
+    r"https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:[^\s'\"<>)]*[^\s'\"<>).,;:!?\]}])?")
 _LOOKUP_COMMAND = re.compile(r"^\s*(?:where(?:\.exe)?|which|command\s+-v|get-command)\b", re.IGNORECASE)
-_CHAINED = re.compile(r"&&|\|\||[;|\r\n]")  # the exit code may then belong to a later command, not the lookup
+_CHAINED = re.compile(r"[&;|\r\n]")  # the exit code may then belong to a later command, not the lookup
+_LOOKUP_MISS_NOTE = "The program was not found. That is an answer to the lookup, not a failed task."
+
+
+def _is_lookup_miss(command: str, exit_code) -> bool:
+    """A standalone where/which that exited 1: the program is not installed, which is the lookup's answer."""
+    return exit_code == 1 and bool(_LOOKUP_COMMAND.match(command or "")) and not _CHAINED.search(command)
 
 
 def _exit_note(command: str, exit_code, stdout: str, stderr: str) -> str | None:
     """Facts about a non-zero exit, with no verdict on whether a server the command started is alive."""
     if not exit_code:
         return None
+    if _is_lookup_miss(command, exit_code):
+        return _LOOKUP_MISS_NOTE
     url = _LOCAL_URL.search(f"{stdout}\n{stderr}")
     if url:
         raw = exit_code & 0xFFFFFFFF
@@ -739,9 +748,23 @@ def _exit_note(command: str, exit_code, stdout: str, stderr: str) -> str | None:
         if raw >= 0xC0000000:
             note += " A code in the 0xC0000000 range is a Windows status code."
         return note
-    if exit_code == 1 and _LOOKUP_COMMAND.match(command or "") and not _CHAINED.search(command):
-        return "Exit code 1 from a lookup command means the program was not found; it is not a failure of the task."
     return None
+
+
+def _settle_nonzero_exit(result: dict, command: str, exit_code, stdout: str, stderr: str) -> None:
+    """Add the exit note, and either the failure error or, for a standalone lookup miss, the not_found outcome."""
+    note = _exit_note(command, exit_code, stdout, stderr)
+    if note:
+        result["exit_note"] = note
+    if _is_lookup_miss(command, exit_code):
+        result["not_found"] = True
+        return
+    # Lead with the part that explains why it failed: the stall banner truncates this to 160 chars.
+    # stderr is usually where that lives; some tools (e.g. npm) only print the reason to stdout.
+    tail = (stderr or stdout or "").strip().splitlines()
+    reason = " ".join(tail[-3:]) if tail else ""
+    result["error"] = (f"Command exited with code {exit_code}: {reason}" if reason
+                       else f"Command exited with code {exit_code}")
 
 
 def _run_sandboxed(cr, command, shell, cwd, timeout, background, requested, policy, context_id) -> dict:
@@ -827,13 +850,7 @@ def _run_sandboxed(cr, command, shell, cwd, timeout, background, requested, poli
     if res.timed_out:
         result["error"] = f"Command timed out after {timeout}s."
     elif res.returncode != 0:
-        note = _exit_note(command, res.returncode, result["stdout"], result["stderr"])
-        if note:
-            result["exit_note"] = note
-        tail = (res.stderr or res.stdout or "").strip().splitlines()
-        reason = " ".join(tail[-3:]) if tail else ""
-        result["error"] = (f"Command exited with code {res.returncode}: {reason}" if reason
-                           else f"Command exited with code {res.returncode}")
+        _settle_nonzero_exit(result, command, res.returncode, result["stdout"], result["stderr"])
     return result
 
 
@@ -932,21 +949,8 @@ def _run_unsandboxed(command, shell, cwd, timeout, background) -> dict:
         _new_files = diff_outputs(_before, _watch_dirs)
         if _new_files:
             result["output_files"] = _new_files
-        _note = _exit_note(command, proc.returncode, result["stdout"], result["stderr"])
-        if _note:
-            result["exit_note"] = _note
         if proc.returncode != 0:
-            # Include the actual failure text, not just the exit code — the stall
-            # banner in agent_loop.py truncates this to 160 chars, so lead with the
-            # part that explains *why* the command failed. stderr is usually where
-            # that lives; some tools (e.g. npm) only print the reason to stdout.
-            _tail = (proc.stderr or proc.stdout or "").strip().splitlines()
-            _reason = " ".join(_tail[-3:]) if _tail else ""
-            result["error"] = (
-                f"Command exited with code {proc.returncode}: {_reason}"
-                if _reason
-                else f"Command exited with code {proc.returncode}"
-            )
+            _settle_nonzero_exit(result, command, proc.returncode, result["stdout"], result["stderr"])
         return result
 
     except subprocess.TimeoutExpired:
