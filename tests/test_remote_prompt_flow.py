@@ -41,7 +41,7 @@ async def test_a_permission_is_posted_with_the_agent_name_the_command_and_number
     w.channel.posted.clear()
     await show(w, "pty-1", BASH_PERMISSION)
     assert w.channel.posted == [
-        "[\U0001F40A Gator - remote-1 - Budget] Needs you: permission.\n"
+        "[\U0001F40A Claude · remote-1 · Budget] Needs you: permission.\n"
         "Tool: Bash\nCommand: echo hi > out.txt\n\n"
         "Next:\n• `allow` to allow once.\n• `deny` to deny."
     ]
@@ -65,8 +65,8 @@ async def test_each_waiting_session_gets_its_own_message(w):
     await show(w, "pty-1", BASH_PERMISSION)
     await show(w, "pty-2", ASK_USER_QUESTION)
     assert len(w.channel.posted) == 2
-    assert w.channel.posted[0].startswith("[\U0001F40A Gator - remote-1 - Budget] Needs you: permission.")
-    assert w.channel.posted[1].startswith("[\U0001F40A Gator - remote-2 - Other] Needs you: a question.")
+    assert w.channel.posted[0].startswith("[\U0001F40A Claude · remote-1 · Budget] Needs you: permission.")
+    assert w.channel.posted[1].startswith("[\U0001F40A Claude · remote-2 · Other] Needs you: a question.")
     assert {m["session_id"] for m in routed(w)} == {s.id for s in w.service.list()}
     assert len({m["message_id"] for m in routed(w)}) == 2
 
@@ -78,7 +78,7 @@ async def test_allow_types_enter_confirms_and_leaves_nothing_pending(w):
     await say(w, "allow")
     assert w.host.typed == [("pty-1", (prompts.ENTER,))]
     assert w.host.delivered == [("pty-1", "run the tests")]
-    assert w.channel.posted[-1] == "[\U0001F40A Gator - remote-1 - Budget] Allowed once."
+    assert w.channel.posted[-1] == "[\U0001F40A Claude · remote-1 · Budget] Allowed once."
     assert routed(w) == []
     assert w.service.list()[0].prompt is None
 
@@ -89,10 +89,10 @@ async def test_deny_types_escape_and_the_turn_is_over(w):
     await show(w, "pty-1", BASH_PERMISSION)
     await say(w, "deny")
     assert w.host.typed == [("pty-1", (prompts.ESCAPE,))]
-    assert w.channel.posted[-1] == "[\U0001F40A Gator - remote-1 - Budget] Denied."
+    assert w.channel.posted[-1] == "[\U0001F40A Claude · remote-1 · Budget] Denied."
     assert w.runner._turns == {}
     await w.runner.tick()
-    assert w.channel.posted[-1] == "[\U0001F40A Gator - remote-1 - Budget] Denied."
+    assert w.channel.posted[-1] == "[\U0001F40A Claude · remote-1 · Budget] Denied."
 
 
 async def test_a_number_picks_that_menu_row(w):
@@ -101,7 +101,7 @@ async def test_a_number_picks_that_menu_row(w):
     await show(w, "pty-1", ASK_USER_QUESTION)
     await say(w, "2")
     assert w.host.typed == [("pty-1", (prompts.DOWN, prompts.ENTER))]
-    assert w.channel.posted[-1] == "[\U0001F40A Gator - remote-1 - Budget] Got it: Blue."
+    assert w.channel.posted[-1] == "[\U0001F40A Claude · remote-1 · Budget] Got it: Blue."
 
 
 async def test_an_untagged_note_is_never_typed_as_a_free_text_answer(w):
@@ -146,7 +146,7 @@ async def test_typed_words_answer_a_question_as_its_own_answer(w):
     await show(w, "pty-1", ASK_USER_QUESTION)
     await say(w, "@gator green please")
     assert w.host.typed == [("pty-1", (prompts.DOWN, prompts.DOWN, "green please", prompts.ENTER))]
-    assert w.channel.posted[-1] == "[\U0001F40A Gator - remote-1 - Budget] Sent your answer."
+    assert w.channel.posted[-1] == "[\U0001F40A Claude · remote-1 · Budget] Sent your answer."
     assert not w.service.list()[0].waiting
 
 
@@ -157,7 +157,7 @@ async def test_a_reply_that_is_not_an_answer_to_a_permission_says_what_is_asked_
     await say(w, "sure, go ahead and do it")
     assert w.host.typed == [] and w.host.delivered == [("pty-1", "run the tests")]
     out = w.channel.posted[-1]
-    assert out.startswith("[\U0001F40A Gator - remote-1 - Budget] Not sent: this session is waiting on a permission.\nTool: Bash\n")
+    assert out.startswith("[\U0001F40A Claude · remote-1 · Budget] Not sent: this session is waiting on a permission.\nTool: Bash\n")
     assert out.endswith("Next:\n• `allow` to allow once.\n• `deny` to deny.")
     assert len(routed(w)) == 1
     await say(w, "allow")
@@ -179,7 +179,7 @@ async def test_a_draft_cannot_be_answered_from_chat(w):
     await say(w, "run the tests")
     await show(w, "pty-1", {"tool_name": "mcp__outlook__send_email", "tool_input": {"to": "a@example.com"}})
     assert w.channel.posted[-1] == (
-        "[\U0001F40A Gator - remote-1 - Budget] Needs you: a draft to review.\n\n"
+        "[\U0001F40A Claude · remote-1 · Budget] Needs you: a draft to review.\n\n"
         "Next:\n• Open AI Gator to review it and send.\n• `@gator@esc` to cancel it. The session keeps running."
     )
     await say(w, "allow")
@@ -194,7 +194,7 @@ async def test_a_prompt_that_changed_before_the_reply_types_nothing_and_says_it_
     w.host.states["pty-1"] = {"state": "working", "at": w.clock.now + 9}
     await say(w, "allow")
     assert w.host.typed == []
-    assert w.channel.posted[-1] == f"[\U0001F40A Gator - remote-1 - Budget] {prompts.ALREADY_ANSWERED}"
+    assert w.channel.posted[-1] == f"[\U0001F40A Claude · remote-1 · Budget] {prompts.ALREADY_ANSWERED}"
     assert routed(w) == []
 
 
@@ -235,7 +235,7 @@ async def test_a_named_answer_reaches_only_that_session(w):
     await show(w, "pty-2", ASK_USER_QUESTION)
     await say(w, "remote-2: 2")
     assert w.host.typed == [("pty-2", (prompts.DOWN, prompts.ENTER))]
-    assert w.channel.posted[-1] == "[\U0001F40A Gator - remote-2 - Other] Got it: Blue."
+    assert w.channel.posted[-1] == "[\U0001F40A Claude · remote-2 · Other] Got it: Blue."
     assert [m["session_id"] for m in routed(w)] == [w.service.resolve("remote-1").id]
     await say(w, "remote-1: allow")
     assert w.host.typed[-1] == ("pty-1", (prompts.ENTER,))
@@ -431,7 +431,7 @@ async def test_a_reply_before_the_tick_has_seen_the_prompt_shows_it_and_types_no
     w.channel.posted.clear()
     await say(w, "is it done yet")
     assert w.channel.posted == [
-        "[\U0001F40A Gator - remote-1 - Budget] Not sent: this session is waiting on a permission.\n"
+        "[\U0001F40A Claude · remote-1 · Budget] Not sent: this session is waiting on a permission.\n"
         "Tool: Bash\nCommand: echo hi > out.txt\n\n"
         "Next:\n• `allow` to allow once.\n• `deny` to deny."
     ]
@@ -501,7 +501,7 @@ async def test_a_reply_written_before_the_current_question_was_seen_is_not_typed
     w.channel.posted.clear()
     await say(w, "allow", age=20)
     assert w.host.typed == []
-    assert w.channel.posted[-1].startswith("[\U0001F40A Gator - remote-1 - Budget] Not sent: that was for an earlier question.")
+    assert w.channel.posted[-1].startswith("[\U0001F40A Claude · remote-1 · Budget] Not sent: that was for an earlier question.")
     assert "Command: rm -rf build" in w.channel.posted[-1]
     assert w.service.list()[0].waiting
 

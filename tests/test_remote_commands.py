@@ -8,9 +8,9 @@ def test_plain_note_is_not_a_command():
 
 
 def test_the_agent_prefix_has_two_slots_alone_and_three_while_several_sessions_are_live():
-    assert commands.agent_prefix("budget", "Budget") == "[\U0001F40A Gator - Budget]"
-    assert commands.agent_prefix("budget", "Budget", several=True) == "[\U0001F40A Gator - budget - Budget]"
-    assert commands.agent_prefix("budget") == "[\U0001F40A Gator - budget]"
+    assert commands.agent_prefix("budget", "Budget") == "[\U0001F40A Claude · Budget]"
+    assert commands.agent_prefix("budget", "Budget", several=True) == "[\U0001F40A Claude · budget · Budget]"
+    assert commands.agent_prefix("budget") == "[\U0001F40A Claude · budget]"
 
 
 def test_the_not_armed_reply_is_app_voice_and_ignored_by_the_loop_guard():
@@ -21,7 +21,7 @@ def test_the_not_armed_reply_is_app_voice_and_ignored_by_the_loop_guard():
 
 def test_the_app_voice_and_the_agent_voice_differ_only_by_the_project_slot():
     assert commands.app_prefix() == "[\U0001F40A Gator]"
-    assert commands.agent_prefix("budget", "Budget") == "[\U0001F40A Gator - Budget]"
+    assert commands.agent_prefix("budget", "Budget") == "[\U0001F40A Claude · Budget]"
     assert commands.agent_prefix("budget", "Budget", several=True) != commands.app_prefix()
 
 
@@ -32,7 +32,7 @@ def test_the_agent_name_defaults_to_gator_and_follows_the_setting(monkeypatch):
     assert commands.app_prefix() == "[\U0001F40A Gator]"
     monkeypatch.setattr(settings, "load_config", lambda: {"remote_agent_name": "Skipper"})
     assert commands.app_prefix() == "[\U0001F40A Skipper]"
-    assert commands.agent_prefix("budget", "Budget") == "[\U0001F40A Skipper - Budget]"
+    assert commands.agent_prefix("budget", "Budget") == "[\U0001F40A Claude · Budget]"
     assert commands.online().startswith("[\U0001F40A Skipper] Online.")
 
 
@@ -98,29 +98,29 @@ def _before_next(out: str) -> str:
 
 def test_agent_reply_starts_with_gator_prefix_never_the_trigger():
     out = commands.agent_reply("budget", "@gator@stopall", ["Reply here."])
-    assert out.startswith("[\U0001F40A Gator - budget] ")
+    assert out.startswith("[\U0001F40A Claude · budget] ")
     assert not out.lower().startswith("@gator")
 
 
 def test_a_short_result_puts_the_agent_words_on_the_line_after_the_headline():
     out = commands.agent_result("Claude", "budget", "Done.", "Two files are open.")[0]
-    assert out == "[\U0001F40A Gator - budget] Done.\nTwo files are open."
+    assert out == "[\U0001F40A Claude · budget] Done.\nTwo files are open."
 
 
 def test_a_quick_answer_is_the_prefix_and_the_words_only():
     out = commands.agent_result("Claude", "budget", "", "Two files are open.")[0]
-    assert out == "[\U0001F40A Gator - budget] Two files are open."
+    assert out == "[\U0001F40A Claude · budget] Two files are open."
 
 
 def test_an_empty_result_is_never_a_bare_done():
     out = commands.agent_result("Claude", "budget", "Done.", "  ")[0]
-    assert _before_next(out) == "[\U0001F40A Gator - budget] Done. No text came back."
+    assert _before_next(out) == "[\U0001F40A Claude · budget] Done. No text came back."
     assert "• Open the Claude tab in AI Gator to see it." in out
 
 
 def test_an_empty_question_says_no_text_came_back_too():
     out = commands.agent_result("Claude", "budget", "Waiting for your answer.", "", waiting=True)[0]
-    assert out.startswith("[\U0001F40A Gator - budget] Waiting for your answer. No text came back.")
+    assert out.startswith("[\U0001F40A Claude · budget] Waiting for your answer. No text came back.")
     assert out.endswith("• Type your answer.")
 
 
@@ -138,7 +138,7 @@ def test_with_several_sessions_each_choice_names_its_session():
 
 def test_an_open_question_has_no_next_block():
     out = commands.agent_result("Claude", "budget", "Waiting for your answer.", "Which folder?", waiting=True)[0]
-    assert out == "[\U0001F40A Gator - budget] Waiting for your answer.\nWhich folder?"
+    assert out == "[\U0001F40A Claude · budget] Waiting for your answer.\nWhich folder?"
 
 
 @pytest.mark.parametrize(
@@ -166,7 +166,7 @@ def test_a_long_result_goes_out_in_numbered_parts_cut_at_paragraphs():
     parts = commands.agent_result("Claude", "budget", "Done.", body)
     assert len(parts) == 3
     for number, part in enumerate(parts, 1):
-        assert part.startswith(f"[\U0001F40A Gator - budget] Done. ({number}/3)\n")
+        assert part.startswith(f"[\U0001F40A Claude · budget] Done. ({number}/3)\n")
         assert len(_body_of(part)) <= 3500
     pieces = [_body_of(part) for part in parts]
     assert all(piece.startswith("Paragraph ") for piece in pieces)
@@ -183,15 +183,15 @@ def test_a_long_result_never_cuts_inside_a_word():
 def test_a_quick_answer_in_parts_keeps_the_prefix_and_marks_each_part():
     parts = commands.agent_result("Claude", "budget", "", "word " * 2000)
     assert [p.split("\n", 1)[0] for p in parts] == [
-        "[\U0001F40A Gator - budget] (1/3)",
-        "[\U0001F40A Gator - budget] (2/3)",
-        "[\U0001F40A Gator - budget] (3/3)",
+        "[\U0001F40A Claude · budget] (1/3)",
+        "[\U0001F40A Claude · budget] (2/3)",
+        "[\U0001F40A Claude · budget] (3/3)",
     ]
 
 
 def test_a_short_result_is_one_message_with_no_part_marker():
     (only,) = commands.agent_result("Claude", "budget", "Done.", "Two files are open.")
-    assert only == "[\U0001F40A Gator - budget] Done.\nTwo files are open."
+    assert only == "[\U0001F40A Claude · budget] Done.\nTwo files are open."
 
 
 def test_a_cut_inside_a_code_fence_closes_it_and_opens_it_again():
@@ -253,7 +253,7 @@ def test_system_reply_has_the_prefix_a_blank_line_and_a_next_block():
 
 def test_replies_have_no_trailing_spaces_and_no_double_blank_lines():
     out = commands.agent_result("Claude", "budget", "Done.", "one  \n\n\n\ntwo \n")[0]
-    assert out == "[\U0001F40A Gator - budget] Done.\none\n\ntwo"
+    assert out == "[\U0001F40A Claude · budget] Done.\none\n\ntwo"
 
 
 def test_done_says_the_elapsed_time_only_past_a_minute():
@@ -267,15 +267,15 @@ def test_done_says_the_elapsed_time_only_past_a_minute():
 
 def test_working_names_the_branch_and_offers_stop():
     assert commands.working("budget", "main", False) == (
-        "[\U0001F40A Gator - budget] Working on it.\nBranch: main\n\nNext:\n• `@gator@stop` to stop it."
+        "[\U0001F40A Claude · budget] Working on it.\nBranch: main\n\nNext:\n• `@gator@stop` to stop it."
     )
     assert commands.working("budget", None, True, project="Budget") == (
-        "[\U0001F40A Gator - budget - Budget] Working on it.\n\nNext:\n• `@gator@stop budget` to stop it."
+        "[\U0001F40A Claude · budget · Budget] Working on it.\n\nNext:\n• `@gator@stop budget` to stop it."
     )
 
 
 def test_still_working_has_no_options():
-    assert commands.progress("budget", 130) == "[\U0001F40A Gator - budget] Still working, 2 min."
+    assert commands.progress("budget", 130) == "[\U0001F40A Claude · budget] Still working, 2 min."
 
 
 def test_an_unknown_name_lists_at_most_three_sessions():
@@ -308,7 +308,7 @@ def test_a_trailing_question_is_detected(question, asks):
     [
         ("[\U0001F40A Gator] x", True),
         ("[\U0001F40A Skipper - proj] x", True),
-        ("[\U0001F40A Gator - proj - sess] x", True),
+        ("[\U0001F40A Claude · proj · sess] x", True),
         ("  [\U0001F40A Gator] x", True),
         ("[:crocodile: Gator] x", True),
         ("[:crocodile: Gator - proj] x", True),

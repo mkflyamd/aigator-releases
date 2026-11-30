@@ -184,7 +184,7 @@ async def test_a_bare_greeting_word_in_the_open_chat_is_text_for_the_agent(w):
 async def test_untagged_text_with_the_gator_prefix_never_runs(w):
     await opened(w)
     await say(w, "[\U0001F40A Gator] run the tests")
-    await say(w, "  [\U0001F40A Gator - remote-1] Done.\nrun the tests")
+    await say(w, "  [\U0001F40A Claude · remote-1] Done.\nrun the tests")
     assert w.host.delivered == []
     assert w.channel.posted == [commands.greeting(False)]
 
@@ -574,10 +574,9 @@ def _next_block(text):
 def test_every_message_opens_with_the_croc_marker_and_only_agent_replies_carry_a_project_slot(key):
     text = _deck()[key]
     assert commands.is_own_message(text)
-    assert text.startswith(commands.MARKER + " Gator")
     assert text.count(commands.CROC) == 1
     if key in AGENT_KEYS:
-        assert text.startswith(f"[{commands.CROC} Gator - ")
+        assert text.startswith(f"[{commands.CROC} Claude · ")
     else:
         assert text.startswith(f"[{commands.CROC} Gator] ")
 
@@ -647,24 +646,24 @@ def test_the_deck_texts_match_the_copy():
     assert deck["stopped_one"].startswith("[\U0001F40A Gator] Stopped 1 session. Remote control is off.\n\n")
     assert deck["stopped_many"].startswith("[\U0001F40A Gator] Stopped 3 sessions. Remote control is off.\n\n")
     assert deck["status"] == (
-        "[\U0001F40A Gator - budget] Working for 4 min. Last step: running tests.\n\nNext:\n• `@gator@stop` to stop it."
+        "[\U0001F40A Claude · budget] Working for 4 min. Last step: running tests.\n\nNext:\n• `@gator@stop` to stop it."
     )
     assert deck["working"] == (
-        "[\U0001F40A Gator - budget] Working on it.\nBranch: main\n\nNext:\n• `@gator@stop` to stop it."
+        "[\U0001F40A Claude · budget] Working on it.\nBranch: main\n\nNext:\n• `@gator@stop` to stop it."
     )
-    assert deck["progress"] == "[\U0001F40A Gator - budget] Still working, 2 min."
+    assert deck["progress"] == "[\U0001F40A Claude · budget] Still working, 2 min."
     assert deck["agent_stopped"] == (
-        "[\U0001F40A Gator - budget] Stopped.\n\n"
+        "[\U0001F40A Claude · budget] Stopped.\n\n"
         "Next:\n• Send a message to start it again.\n• `@gator@list` to see what is running."
     )
     assert deck["agent_exited"] == (
-        "[\U0001F40A Gator - budget] The agent process exited.\n\nNext:\n• Send a message to start a new session."
+        "[\U0001F40A Claude · budget] The agent process exited.\n\nNext:\n• Send a message to start a new session."
     )
     assert deck["waiting_choices"].endswith(
         "Next:\n• `Use the repo root`\n• `Use web/`"
     )
-    assert deck["waiting_open"] == "[\U0001F40A Gator - budget] Waiting for your answer.\nWhich?"
-    assert deck["done"] == "[\U0001F40A Gator - budget] Done.\nTwo files are open."
+    assert deck["waiting_open"] == "[\U0001F40A Claude · budget] Waiting for your answer.\nWhich?"
+    assert deck["done"] == "[\U0001F40A Claude · budget] Done.\nTwo files are open."
 
 
 def test_the_prefix_literal_has_one_home():
@@ -716,6 +715,7 @@ def test_the_timeout_notice_names_the_real_settings_section():
 
 
 _BASE = commands.app_prefix()[:-1]
+_AGENT = f"[{commands.CROC} Claude · "
 
 
 async def test_everything_a_whole_session_posts_carries_the_prefix_and_a_next_block(w):
@@ -733,16 +733,16 @@ async def test_everything_a_whole_session_posts_carries_the_prefix_and_a_next_bl
     await w.runner.tick()
     await say(w, "@gator@bye")
     assert len(w.channel.posted) >= 7
-    assert all(p.startswith(_BASE) for p in w.channel.posted)
+    assert all(p.startswith(commands.MARKER) for p in w.channel.posted)
     agent_replies = [
         p
         for p in w.channel.posted
-        if p.startswith(_BASE + " - ") and "Next:" not in p and "Working since" not in p
+        if p.startswith(_AGENT) and "Next:" not in p and "Working since" not in p
     ]
     assert agent_replies == [commands.agent_result("Claude", "remote-1", "Waiting for your answer.", "Which one?", True, project="Budget")[0]]
     no_next = [p for p in w.channel.posted if "\n\nNext:\n" not in p]
     assert all(
-        p.startswith(_BASE + " - ") or p.startswith(_BASE + "] 1 session") or p.startswith(_BASE + "] On watch.")
+        p.startswith(_AGENT) or p.startswith(_BASE + "] 1 session") or p.startswith(_BASE + "] On watch.")
         for p in no_next
     )
 
@@ -771,7 +771,7 @@ async def test_status_of_one_session_says_its_state_since_when_and_last_activity
     await say(w, "run the tests")
     await say(w, "@gator@status remote-1")
     out = w.channel.posted[-1]
-    assert out.startswith("[\U0001F40A Gator - Budget] Working for ")
+    assert out.startswith("[\U0001F40A Claude · Budget] Working for ")
     assert "Next:\n• `@gator@stop` to stop it." in out and "Last activity" not in out
 
 
@@ -779,7 +779,7 @@ async def test_status_with_no_name_and_one_session_describes_that_session(w):
     await opened(w)
     await say(w, "run the tests")
     await say(w, "@gator@status")
-    assert w.channel.posted[-1].startswith("[\U0001F40A Gator - Budget] Working for ")
+    assert w.channel.posted[-1].startswith("[\U0001F40A Claude · Budget] Working for ")
 
 
 async def test_the_deck_wording_for_a_stop_that_needs_a_name_and_for_an_exit(w):

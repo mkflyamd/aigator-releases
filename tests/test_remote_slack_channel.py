@@ -251,7 +251,7 @@ async def test_slack_command_runs_and_the_reply_is_posted_to_the_self_dm(tmp_pat
     await w.runner.tick()
     (post,) = slack.posts()
     assert post[1]["channel"] == SELF_DM
-    assert post[1]["text"] == "[\U0001F40A Gator - Budget] Two files are open."
+    assert post[1]["text"] == "[\U0001F40A Claude · Budget] Two files are open."
 
 
 async def test_gator_own_posts_are_never_read_back_as_commands(tmp_path, slack):

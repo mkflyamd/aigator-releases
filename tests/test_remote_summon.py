@@ -295,7 +295,7 @@ async def test_the_reply_keeps_the_agent_prefix(pw):
     await picked(pw, "@gator@MergeBrain hi")
     answer(pw, "Rebased onto main.")
     await pw.runner.tick()
-    assert last(pw).startswith(f"[{commands.CROC} MergeBrain - Budget] Rebased onto main.")
+    assert last(pw).startswith(f"[{commands.CROC} MergeBrain · Budget] Rebased onto main.")
     assert "Still with" not in last(pw)
 
 
