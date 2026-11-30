@@ -13,11 +13,12 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
+from enum import Enum
 from typing import Callable
 
 from remote import commands, needs_you, prompts
 from remote.bystanders import TerminalWatch
-from remote.channel import AutosendOff, Channel, InboundMessage, PostUncertain
+from remote.channel import AutosendOff, Channel, ChannelRefused, InboundMessage, PostUncertain
 from remote import master as master_window
 from remote.guard import Guard, limit
 from remote.peers import Peer, PeerDirectory, PeerRefused, addressable, resolve as resolve_peer, spaceless_matches
@@ -145,6 +146,16 @@ def _left_behind(stopped: list[Session]) -> tuple[list[str], list[str]]:
     waiting = [s.short for s in stopped if s.waiting and s.prompt is not None]
     return asleep, waiting
 
+
+
+class NotifyOutcome(str, Enum):
+    """How one chat took an agent's update."""
+
+    POSTED = "posted"
+    AUTOSEND_OFF = "autosend_off"
+    REFUSED = "refused"
+    UNCERTAIN = "uncertain"
+    NOT_LIVE = "not_live"
 
 class RemoteRunner:
     def __init__(
@@ -291,6 +302,58 @@ class RemoteRunner:
     @property
     def window_open(self) -> bool:
         return self._master.active()
+
+    @property
+    def channel_name(self) -> str:
+        return self._channel.name
+
+    async def reach(self, pty_id: str, session_id: str) -> tuple[str, str]:
+        """How an answer to an update from the agent in this terminal gets back to it: (the handle to type after
+        `@gator/`, the session id a quote-reply goes to). A lane this chat started, or a sender with no session id,
+        has neither: `name: text` reaches the lane, and a quote-reply to the update is ignored. The handle follows
+        the rule of the agent list: the agent is the default project's, its name is addressable, not reserved
+        and unique."""
+        if not session_id or not pty_id or pty_id in self._own_ptys():
+            return "", ""
+        if self._peers is None:
+            return "", session_id
+        try:
+            peer = await self._peers.by_pty(pty_id)
+            project = self._service.default_project()
+        except Exception as exc:
+            _log.warning("Remote control could not look up the agent that sent an update: %s", exc)
+            return "", session_id
+        if peer is None or project is None or peer.session_id != session_id or peer.entry.get("project_id") != project.id:
+            return "", session_id
+        handle = peer.spaceless
+        reserved = self._reserved()
+        listed = await self._peer_list()
+        taken = [p.spaceless.casefold() for p in listed]
+        if not addressable(peer, reserved) or handle.casefold() in reserved or taken.count(handle.casefold()) != 1:
+            return "", session_id
+        return handle, session_id
+
+    async def notify_post(self, text: str, peer_session_id: str = "") -> NotifyOutcome:
+        """One update an agent chose to send, as the chat's own message. It goes straight to the adapter, which
+        still checks the recipient, the marker and the auto-send gate, and says how it ended: `_post` would
+        swallow a refusal. It touches no session, prompt, menu or window. A post whose id is known is remembered
+        for the loop guard, and with `peer_session_id` a quote-reply to it goes back to that agent."""
+        if not self.live:
+            return NotifyOutcome.NOT_LIVE
+        try:
+            message_id = await asyncio.to_thread(self._channel.post, text)
+        except AutosendOff:
+            return NotifyOutcome.AUTOSEND_OFF
+        except PostUncertain:
+            return NotifyOutcome.UNCERTAIN
+        except ChannelRefused as exc:
+            _log.warning("Remote control did not post an agent's update: %s", exc)
+            return NotifyOutcome.REFUSED
+        except Exception as exc:
+            _log.warning("Remote control got no clear answer posting an agent's update: %s", exc)
+            return NotifyOutcome.UNCERTAIN
+        self._remember_peer_message(message_id or "", peer_session_id)
+        return NotifyOutcome.POSTED
 
     async def restore(self) -> None:
         await self._service.restore()

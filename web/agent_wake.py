@@ -164,6 +164,33 @@ def audit_refusal(sender: dict | None, target, code: str, reason: str, message, 
     )
 
 
+def audit_notify(
+    sender: dict,
+    outcome: str,
+    channels: dict,
+    reason: str,
+    redacted_text: str,
+    now: float | None = None,
+) -> None:
+    """One audit line for a call to `notify_chat`. `redacted_text` has been through the redaction already: the raw
+    text is never kept. A repeated refusal from one terminal is one line with a count; a post is always its own
+    line. Blocking."""
+    now = time.time() if now is None else now
+    line = {
+        "at": _stamp(now),
+        "sender": clean(sender.get("name", ""))[:NAME_MAX_CHARS],
+        "terminal": clean(sender.get("pty_id", ""))[:NAME_MAX_CHARS],
+        "target": "chat",
+        "outcome": outcome,
+        "channels": channels,
+        "message": clean(redacted_text)[:PREVIEW_CHARS],
+    }
+    if reason:
+        line["reason"] = reason
+    repeats = () if outcome in ("posted", "uncertain") else ("sender", "terminal", "outcome", "channels", "message")
+    _write_audit(line, repeats)
+
+
 def _stamp(now: float) -> str:
     return datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="seconds")
 
@@ -179,12 +206,25 @@ def _unauthorized_due(now: float) -> bool:
         return True
 
 
-def _write_audit(line: dict) -> None:
+def _write_audit(line: dict, same: tuple[str, ...] = ()) -> None:
+    """`same` names the fields that make a line a repeat of the one before it: then that line only gets a
+    count and a new time, so a loop of one refusal cannot push the real lines out of the trimmed file."""
     path = audit_file()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with _audit_lock:
             lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+            if same and lines:
+                try:
+                    last = json.loads(lines[-1])
+                except ValueError:
+                    last = None
+                if isinstance(last, dict) and all(last.get(k) == line.get(k) for k in same):
+                    last["count"] = int(last.get("count", 1)) + 1
+                    last["at"] = line["at"]
+                    lines[-1] = json.dumps(last)
+                    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                    return
             lines = [*lines[-(AUDIT_KEEP - 1) :], json.dumps(line)]
             path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     except OSError:

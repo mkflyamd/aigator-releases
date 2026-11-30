@@ -1,0 +1,669 @@
+"""notify_chat: an agent pushes one update to the user's own chat on purpose. Remote only posts the answer to a
+turn that a chat message opened; this is the one door for an agent to say something else, and it goes through
+the same gates as every other post."""
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+
+import agent_handoff
+import agent_mcp
+import agent_suspend
+import agent_wake
+from relay import settings as relay_settings
+from remote import commands, loop as remote_loop, teams_channel
+from remote.channel import AutosendOff, ChannelRefused, InboundMessage, PostUncertain
+from remote.guard import Guard, NotifyLimiter
+from remote.loop import Notifier
+from remote.master import Master
+from remote.peers import PeerDirectory
+from remote.runner import NotifyOutcome, RemoteRunner
+from remote.service import RemoteService
+from remote.state import State
+from tests.test_agent_mcp import bearer, door, launch, rpc  # noqa: F401  (door is a fixture)
+from tests.test_remote_peer_replies import answer
+from tests.test_remote_peers import FakeGateway, entry
+from tests.test_remote_runner import BUDGET, Clock, FakeChannel, FakeHost
+
+FAKE_KEY = "aigator-fake-api-key"
+PREFIX = f"[{commands.CROC} MergeBrain · budget]"
+
+
+@pytest.fixture(autouse=True)
+def audit_in_tmp(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent_suspend, "STATE_FILE", tmp_path / "suspended-agents.json")
+    monkeypatch.setattr(agent_handoff, "_configured_api_keys", lambda: [FAKE_KEY])
+
+
+class Chat(FakeChannel):
+    """A fake channel that can end a post the ways a real adapter does."""
+
+    def __init__(self, state, name="teams"):
+        super().__init__(state)
+        self.name = name
+        self.result = "post"
+        self.calls = 0
+
+    def post(self, text, reply_to=None):
+        self.calls += 1
+        if self.result == "autosend_off":
+            raise AutosendOff("posting to your own chat is switched off")
+        if self.result == "uncertain":
+            raise PostUncertain("no answer")
+        if self.result == "refused":
+            raise ChannelRefused("not the own self-chat")
+        return super().post(text, reply_to)
+
+
+class Desk:
+    """One runner per channel over one host, one state file and one listing of the other agents."""
+
+    def __init__(self, tmp_path, *entries, channels=("teams",)):
+        self.clock = Clock()
+        self.host = FakeHost()
+        self.state = State(tmp_path / "state.json")
+        self.master = Master(self.state, self.clock)
+        self.master.arm()
+        self.gateway = FakeGateway(*entries)
+        self.runners = {name: self.runner_for(name) for name in channels}
+        self.notifier = Notifier(lambda: list(self.runners.values()), clock=self.clock)
+
+    def runner_for(self, name):
+        channel = Chat(self.state, name)
+        service = RemoteService(self.host, default_project=lambda: BUDGET, clock=self.clock, channel=name, state=self.state)
+        runner = RemoteRunner(
+            channel,
+            service,
+            Guard(clock=self.clock),
+            self.state,
+            clock=self.clock,
+            stale_seconds=900,
+            branch_of=lambda path: "main",
+            peers=PeerDirectory(self.gateway, lambda: 30, self.clock),
+        )
+        runner.sync_enabled(True)
+        return runner
+
+    @property
+    def runner(self):
+        return self.runners["teams"]
+
+    @property
+    def channel(self):
+        return self.runner._channel
+
+    def chat(self, name):
+        return self.runners[name]._channel
+
+    async def notify(self, text="Done.", who=None, wait=11.0):
+        """One call, then the clock moves on so the next is not the 10 second case."""
+        result = await self.notifier.notify(who or sender(), text)
+        self.clock.now += wait
+        return result
+
+    async def baselined(self):
+        await self.runner.process([InboundMessage(id="100", text="old note", created_at=self.clock.now)])
+
+    async def say(self, text, reply_to=None, seq=[200]):
+        seq[0] += 1
+        await self.runner.process(
+            [InboundMessage(id=str(seq[0]), text=text, created_at=self.clock.now, reply_to=reply_to)]
+        )
+
+
+def sender(title="MergeBrain", **change):
+    e = entry(title)
+    return {"name": title, "session_id": e["session_id"], "project_id": "budget", "pty_id": e["pty_id"], **change}
+
+
+@pytest.fixture
+def desk(tmp_path):
+    return Desk(tmp_path, entry("MergeBrain"))
+
+
+@pytest.fixture
+def both(tmp_path):
+    return Desk(tmp_path, entry("MergeBrain"), channels=("teams", "slack"))
+
+
+def audit():
+    return agent_wake.recent_audit()
+
+
+# ---------------------------------------------------------------- 1. a live agent posts one message
+
+
+async def test_a_live_agent_posts_one_message_with_its_name_and_project(desk):
+    result = await desk.notify("The build is green.")
+    assert result.ok and result.status == "posted"
+    assert result.channels == {"teams": "posted"}
+    (text,) = desk.channel.posted
+    assert text.startswith(f"{PREFIX} The build is green.")
+    assert commands.is_own_message(text)
+
+
+async def test_the_post_ends_with_one_hint_line_that_names_the_agent(desk):
+    await desk.notify("Pick A or B.")
+    (text,) = desk.channel.posted
+    last = text.split("\n")[-1]
+    assert last.startswith("`@gator/MergeBrain ")
+    assert text.count("@gator/") == 1
+
+
+async def test_the_post_is_a_single_part_even_at_the_size_limit(desk):
+    result = await desk.notify("x" * commands.NOTIFY_MAX_CHARS)
+    assert result.ok
+    assert len(desk.channel.posted) == 1
+    assert len(desk.channel.posted[0]) < commands.REPLY_MAX_CHARS
+
+
+async def test_the_posted_id_is_remembered_so_the_loop_guard_ignores_it(desk):
+    await desk.notify()
+    assert desk.state.is_own_post("teams", "9000")
+
+
+async def test_a_tool_call_through_the_door_posts_as_the_calling_agent(door, desk, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(remote_loop, "_running", [SimpleNamespace(runner=r) for r in desk.runners.values()])
+    monkeypatch.setattr(remote_loop, "_notifier", desk.notifier)
+    e = entry("MergeBrain")
+    pty, token = launch(door, e["session_id"], project="budget")
+    desk.gateway.listed = [{**e, "pty_id": pty}]
+    call = rpc("tools/call", {"name": agent_mcp.NOTIFY_TOOL_NAME, "arguments": {"message": "Finished."}})
+    result = door["client"].post("/", json=call, headers=bearer(token)).json()["result"]
+    assert result["isError"] is False
+    assert json.loads(result["content"][0]["text"]) == {"status": "posted", "channels": {"teams": "posted"}}
+    (text,) = desk.channel.posted
+    assert text.startswith(f"[{commands.CROC} name-of-{e['session_id']} · budget] Finished.")
+
+
+# ---------------------------------------------------------------- 2. when it is not live
+
+
+async def test_with_the_remote_switch_off_nothing_is_posted_or_queued(desk):
+    desk.runner.sync_enabled(False)
+    result = await desk.notify()
+    assert not result.ok and result.reason == "Remote control is not on."
+    assert result.channels == {"teams": "not_live"}
+    desk.runner.sync_enabled(True)
+    await desk.runner.tick()
+    assert desk.channel.posted == [] and desk.channel.calls == 0
+
+
+async def test_with_the_master_window_closed_nothing_is_posted(desk):
+    desk.master.disarm()
+    result = await desk.notify()
+    assert not result.ok and result.reason == "Remote control is not on."
+    assert desk.channel.calls == 0
+
+
+async def test_after_stopall_nothing_is_posted(desk):
+    desk.runner._guard.stop_all()
+    result = await desk.notify()
+    assert not result.ok and result.reason == "Remote control is not on."
+    assert desk.channel.calls == 0
+
+
+async def test_with_the_gate_off_nothing_is_posted_and_it_is_said_in_words(desk):
+    desk.channel.result = "autosend_off"
+    result = await desk.notify()
+    assert not result.ok and result.channels == {"teams": "autosend_off"}
+    assert "switched off" in result.reason
+    assert desk.channel.posted == []
+    desk.channel.result = "post"
+    await desk.runner.tick()
+    assert desk.channel.posted == []
+
+
+async def test_a_closed_chat_window_does_not_stop_it_and_a_post_does_not_open_it(desk):
+    assert not desk.runner._window.is_open()
+    assert (await desk.notify()).ok
+    assert not desk.runner._window.is_open()
+    assert desk.runner._asked is None and desk.runner._menu is None
+
+
+async def test_an_open_chat_window_is_not_extended(desk):
+    await desk.baselined()
+    desk.runner._window.open(desk.clock.now)
+    before = desk.state.window("teams")
+    desk.clock.now += 300
+    await desk.notifier.notify(sender(), "Done.")
+    assert desk.state.window("teams") == before
+
+
+async def test_the_real_adapter_still_checks_the_gate_and_the_recipient(tmp_path, monkeypatch, autosend_gate):
+    sent = []
+    monkeypatch.setattr(teams_channel, "send_message", lambda chat, content: sent.append(chat) or "m-1")
+    d = Desk(tmp_path, entry("MergeBrain"))
+    runner = d.runner
+    runner._channel = teams_channel.TeamsSelfChat(state=d.state)
+    autosend_gate["on"] = False
+    assert (await d.notify()).channels == {"teams": "autosend_off"}
+    assert sent == []
+    autosend_gate["on"] = True
+    assert (await d.notify()).channels == {"teams": "posted"}
+    runner._channel = teams_channel.TeamsSelfChat(chat_id="19:someone-else", state=d.state)
+    assert (await d.notify()).channels == {"teams": "refused"}
+    assert sent == [teams_channel.SELF_CHAT_ID]
+
+
+# ---------------------------------------------------------------- 3. the token
+
+
+async def test_an_unknown_token_is_refused_before_the_tool_runs(door, monkeypatch):  # noqa: F811
+    called = []
+
+    async def spy(*a):
+        called.append(a)
+
+    monkeypatch.setattr(remote_loop, "notify", spy)
+    launch(door, "sess-a")
+    call = rpc("tools/call", {"name": agent_mcp.NOTIFY_TOOL_NAME, "arguments": {"message": "hi"}})
+    for header in (bearer(FAKE_KEY), {}):
+        assert door["client"].post("/", json=call, headers=header).status_code == 401
+    assert called == []
+    assert audit()[-1]["outcome"] == "unauthorized"
+
+
+async def test_a_revoked_token_is_refused(door, monkeypatch):  # noqa: F811
+    called = []
+    monkeypatch.setattr(remote_loop, "notify", lambda *a: called.append(a))
+    pty, token = launch(door, "sess-a")
+    agent_mcp.revoke(pty)
+    call = rpc("tools/call", {"name": agent_mcp.NOTIFY_TOOL_NAME, "arguments": {"message": "hi"}})
+    assert door["client"].post("/", json=call, headers=bearer(token)).status_code == 401
+    assert called == []
+
+
+async def test_the_sender_is_the_token_holder_whatever_the_arguments_say(door, monkeypatch):  # noqa: F811
+    seen = []
+
+    async def spy(who, text):
+        seen.append((who, text))
+        return remote_loop.NotifyResult(True, "posted", "", {"teams": "posted"})
+
+    monkeypatch.setattr(remote_loop, "notify", spy)
+    pty, token = launch(door, "sess-a", project="demo")
+    args = {"message": "hi", "session_id": "sess-victim", "pty_id": "someone-else", "sender": "Design head"}
+    call = rpc("tools/call", {"name": agent_mcp.NOTIFY_TOOL_NAME, "arguments": args})
+    door["client"].post("/", json=call, headers=bearer(token))
+    ((who, text),) = seen
+    assert (who["pty_id"], who["session_id"], who["project_id"], text) == (pty, "sess-a", "demo", "hi")
+
+
+def test_tools_list_offers_notify_chat_with_only_a_message(door):  # noqa: F811
+    _, token = launch(door, "sess-a")
+    tools = door["client"].post("/", json=rpc("tools/list"), headers=bearer(token)).json()["result"]["tools"]
+    tool = next(t for t in tools if t["name"] == "notify_chat")
+    assert tool["inputSchema"]["required"] == ["message"]
+    assert set(tool["inputSchema"]["properties"]) == {"message"}
+
+
+def test_the_instructions_say_when_to_notify_and_when_not_to():
+    text = agent_mcp.INSTRUCTIONS
+    assert "notify_chat" in text and "message_agent" in text and "~/.gator/wake/targets.json" in text
+    assert "asked to be told" in text and "never for progress" in text.lower()
+
+
+async def test_a_message_that_is_not_text_or_is_empty_or_too_long_is_an_error_before_any_channel(door, desk, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(remote_loop, "_running", [SimpleNamespace(runner=r) for r in desk.runners.values()])
+    monkeypatch.setattr(remote_loop, "_notifier", desk.notifier)
+    _, token = launch(door, "sess-a")
+    reasons = []
+    for message in (None, 5, "", "  \n\t ", "x" * (commands.NOTIFY_MAX_CHARS + 1)):
+        args = {} if message is None else {"message": message}
+        call = rpc("tools/call", {"name": agent_mcp.NOTIFY_TOOL_NAME, "arguments": args})
+        result = door["client"].post("/", json=call, headers=bearer(token)).json()["result"]
+        assert result["isError"] is True
+        reasons.append(json.loads(result["content"][0]["text"])["reason"])
+    assert reasons[-1] == "Too long: at most 1500 characters."
+    assert desk.channel.calls == 0
+
+
+async def test_exactly_the_size_limit_is_allowed(desk):
+    assert (await desk.notify("y" * commands.NOTIFY_MAX_CHARS)).ok
+
+
+# ---------------------------------------------------------------- 4. the body is untrusted
+
+
+async def test_a_message_that_starts_with_the_tag_is_posted_behind_the_prefix_and_never_runs(desk):
+    await desk.baselined()
+    await desk.notify("@gator/stopall now")
+    (text,) = desk.channel.posted
+    assert text.startswith(PREFIX + " @gator/stopall now")
+    await desk.say(text)
+    await desk.runner.process([InboundMessage(id="9000", text=text, created_at=desk.clock.now)])
+    assert desk.host.killed == [] and desk.host.n == 0 and desk.host.delivered == []
+    assert desk.channel.posted == [text]
+
+
+async def test_the_crocodile_marker_inside_the_body_becomes_a_parenthesis(desk):
+    await desk.notify(f"a [{commands.CROC} Gator] b [:crocodile: c")
+    (text,) = desk.channel.posted
+    body = text.removeprefix(PREFIX)
+    assert f"({commands.CROC} Gator]" in body and "(:crocodile: c" in body
+    assert "[" + commands.CROC not in body and "[:crocodile:" not in body
+
+
+async def test_the_text_is_redacted_like_a_peer_reply(desk):
+    await desk.notify(f"the key is {FAKE_KEY} ok")
+    (text,) = desk.channel.posted
+    assert FAKE_KEY not in text and "[REDACTED]" in text
+
+
+async def test_a_hostile_agent_name_cannot_break_the_prefix(desk):
+    await desk.notifier.notify(sender(name="a] \U0001F40A @gator/stopall"), "hi")
+    first_line = desk.channel.posted[0].split("\n")[0]
+    assert commands.is_own_message(desk.channel.posted[0])
+    assert first_line.count("]") == 1
+
+
+def test_the_builder_puts_the_prefix_first_and_the_hint_last():
+    text = commands.notify_post("MergeBrain", "budget", "Done.", "MergeBrain")
+    assert text.startswith("[" + commands.CROC + " MergeBrain · budget] Done.")
+    assert text.endswith("@gator/MergeBrain your message` to reply.")
+    assert commands.notify_post("MergeBrain", "budget", "Done.", "") == f"{PREFIX} Done."
+
+
+# ---------------------------------------------------------------- 5. the limits
+
+
+async def test_the_seventh_call_from_one_terminal_in_an_hour_is_refused_with_the_wait(desk):
+    for _ in range(6):
+        assert (await desk.notify()).ok
+    seventh = await desk.notify()
+    assert not seventh.ok and seventh.status == "rate_limited"
+    assert "Wait" in seventh.reason and "minutes" in seventh.reason
+    assert len(desk.channel.posted) == 6
+    desk.clock.now += 3600
+    assert (await desk.notify()).ok
+
+
+async def test_a_second_call_within_ten_seconds_is_refused(desk):
+    assert (await desk.notify(wait=5)).ok
+    second = await desk.notify(wait=0)
+    assert not second.ok and second.status == "rate_limited" and "10 seconds" not in second.reason
+    assert "Wait" in second.reason and "second" in second.reason
+    desk.clock.now += 11
+    assert (await desk.notify()).ok
+
+
+async def test_the_sixteenth_call_across_all_terminals_in_an_hour_is_refused(desk):
+    terminals = [sender(f"Agent{n}", pty_id=f"t{n}") for n in range(4)]
+    for n in range(15):
+        assert (await desk.notify(who=terminals[n // 6])).ok, n
+    last = await desk.notify(who=terminals[3])
+    assert not last.ok and last.status == "rate_limited"
+    assert len(desk.channel.posted) == 15
+
+
+async def test_one_call_counts_once_when_teams_and_slack_are_both_live(both):
+    for _ in range(6):
+        assert (await both.notify()).ok
+    assert len(both.chat("teams").posted) == 6 and len(both.chat("slack").posted) == 6
+    assert not (await both.notify()).ok
+
+
+async def test_the_limits_belong_to_the_terminal_not_the_session_name(desk):
+    for _ in range(6):
+        await desk.notify()
+    renamed = sender(name="Another name")
+    assert (await desk.notifier.notify(renamed, "hi")).ok is False
+
+
+async def test_the_limit_check_does_not_hold_up_another_terminal(desk):
+    assert (await desk.notify(wait=0)).ok
+    assert (await desk.notify(who=sender("Other agent"), wait=0)).ok
+
+
+# ---------------------------------------------------------------- 6. per-channel results
+
+
+async def test_one_channel_posted_and_one_refused_succeeds_with_both_results(both):
+    both.chat("slack").result = "autosend_off"
+    result = await both.notify()
+    assert result.ok and result.status == "posted"
+    assert result.channels == {"teams": "posted", "slack": "autosend_off"}
+    assert result.body() == {"status": "posted", "channels": {"teams": "posted", "slack": "autosend_off"}}
+
+
+async def test_a_channel_that_is_not_live_is_skipped_and_the_other_posts(both):
+    both.runners["slack"].sync_enabled(False)
+    result = await both.notify()
+    assert result.ok and result.channels == {"teams": "posted", "slack": "not_live"}
+    assert both.chat("slack").calls == 0
+
+
+async def test_all_channels_refusing_is_an_error_naming_each(both):
+    both.chat("teams").result = "refused"
+    both.chat("slack").result = "autosend_off"
+    result = await both.notify()
+    assert not result.ok and result.channels == {"teams": "refused", "slack": "autosend_off"}
+    assert "Teams" in result.reason and "Slack" in result.reason
+
+
+async def test_an_uncertain_result_tells_the_agent_not_to_send_it_again(desk):
+    desk.channel.result = "uncertain"
+    result = await desk.notify()
+    assert not result.ok and result.status == "uncertain"
+    assert "It may already be in your chat. Do not send it again." in result.reason
+
+
+async def test_posted_on_one_channel_and_uncertain_on_the_other_succeeds_and_says_so(both):
+    both.chat("slack").result = "uncertain"
+    result = await both.notify()
+    assert result.ok and result.channels == {"teams": "posted", "slack": "uncertain"}
+
+
+async def test_an_unexpected_adapter_error_is_taken_as_uncertain(desk):
+    def boom(text, reply_to=None):
+        raise RuntimeError("socket closed")
+
+    desk.channel.post = boom
+    assert (await desk.notify()).channels == {"teams": "uncertain"}
+
+
+async def test_the_runner_returns_a_typed_outcome_for_each_ending(desk):
+    runner = desk.runner
+    assert await runner.notify_post(f"{PREFIX} a") is NotifyOutcome.POSTED
+    for result, outcome in (
+        ("autosend_off", NotifyOutcome.AUTOSEND_OFF),
+        ("refused", NotifyOutcome.REFUSED),
+        ("uncertain", NotifyOutcome.UNCERTAIN),
+    ):
+        desk.channel.result = result
+        assert await runner.notify_post(f"{PREFIX} a") is outcome
+    runner.sync_enabled(False)
+    assert await runner.notify_post(f"{PREFIX} a") is NotifyOutcome.NOT_LIVE
+
+
+# ---------------------------------------------------------------- 7. nothing by itself
+
+
+async def test_a_turn_a_peer_or_a_cron_started_posts_nothing_by_itself(desk):
+    desk.host.alive_ids.add("p-merg")
+    answer(desk, "working", "")
+    answer(desk, "idle", "cron fired and finished", offset=5)
+    await desk.runner.tick()
+    assert desk.channel.posted == [] and desk.channel.calls == 0
+
+
+# ---------------------------------------------------------------- 8. the audit log
+
+
+async def test_every_call_is_audited_with_the_redacted_text_never_the_raw_text(desk):
+    await desk.notify(f"password is {FAKE_KEY}")
+    (line,) = audit()
+    assert line["outcome"] == "posted" and line["sender"] == "MergeBrain"
+    assert line["channels"] == {"teams": "posted"}
+    assert "[REDACTED]" in line["message"]
+    assert FAKE_KEY not in agent_wake.audit_file().read_text(encoding="utf-8")
+
+
+async def test_a_refusal_is_audited_with_the_redacted_text(desk):
+    desk.channel.result = "refused"
+    await desk.notify(f"see {FAKE_KEY}")
+    (line,) = audit()
+    assert line["outcome"] == "not_posted" and line["channels"] == {"teams": "refused"}
+    assert "[REDACTED]" in line["message"]
+    assert FAKE_KEY not in agent_wake.audit_file().read_text(encoding="utf-8")
+
+
+async def test_an_invalid_call_is_audited_without_its_raw_text(desk):
+    await desk.notify("   ")
+    await desk.notify(FAKE_KEY + " " + "x" * commands.NOTIFY_MAX_CHARS)
+    first, second = audit()
+    assert (first["outcome"], second["outcome"]) == ("invalid", "invalid")
+    assert FAKE_KEY not in agent_wake.audit_file().read_text(encoding="utf-8")
+
+
+async def test_a_loop_on_one_refusal_writes_one_line_with_a_count(desk):
+    desk.runner.sync_enabled(False)
+    for _ in range(5):
+        await desk.notify("same text", wait=1)
+    (line,) = audit()
+    assert line["outcome"] == "not_live" and line["count"] == 5
+
+
+async def test_a_loop_that_hits_the_rate_limit_is_one_coalesced_line_even_though_the_wait_changes(desk):
+    for _ in range(6):
+        await desk.notify("again")
+    for _ in range(4):
+        await desk.notify("again", wait=3)
+    lines = audit()
+    assert [l["outcome"] for l in lines] == ["posted"] * 6 + ["rate_limited"]
+    assert lines[-1]["count"] == 4
+
+
+async def test_a_different_refusal_or_terminal_is_a_new_line(desk):
+    desk.runner.sync_enabled(False)
+    await desk.notify("one")
+    await desk.notify("two")
+    await desk.notify("one", who=sender("Other agent"))
+    assert len(audit()) == 3
+
+
+async def test_posted_lines_are_never_coalesced(desk):
+    await desk.notify("same")
+    await desk.notify("same")
+    assert [l["outcome"] for l in audit()] == ["posted", "posted"]
+
+
+# ---------------------------------------------------------------- 9. a quote-reply goes back to the agent
+
+
+async def test_a_quote_reply_to_a_notification_reaches_the_agent_that_sent_it(desk):
+    await desk.baselined()
+    await desk.notify("Which branch?")
+    await desk.say("use main", reply_to="9000")
+    assert desk.gateway.sent == [("MergeBrain", "use main", "Teams chat")]
+
+
+async def test_the_typed_hint_reaches_the_agent_too(desk):
+    await desk.baselined()
+    await desk.notify("Which branch?")
+    await desk.say("@gator/MergeBrain use main")
+    assert desk.gateway.sent == [("MergeBrain", "use main", "Teams chat")]
+
+
+async def test_a_remote_started_lane_gets_no_hint_and_its_quote_reply_is_ignored(desk):
+    await desk.baselined()
+    await desk.say("@gator what is open?")
+    assert desk.host.delivered == [("pty-1", "what is open?")]
+    desk.runner._window.close()
+    lane = sender("Lane", pty_id="pty-1", session_id="vendor-1")
+    assert (await desk.notifier.notify(lane, "Done with the task.")).ok
+    (text,) = desk.channel.posted
+    assert "@gator/" not in text
+    await desk.say("thanks", reply_to="9000")
+    assert desk.gateway.sent == [] and desk.host.delivered == [("pty-1", "what is open?")]
+    assert desk.channel.posted == [text]
+
+
+async def test_a_sender_with_no_session_id_gets_no_hint_and_its_quote_reply_is_ignored(desk):
+    await desk.baselined()
+    await desk.notifier.notify(sender(session_id=""), "Hello.")
+    (text,) = desk.channel.posted
+    assert "@gator/" not in text
+    await desk.say("thanks", reply_to="9000")
+    assert desk.gateway.sent == []
+
+
+@pytest.mark.parametrize("title", ["list", "Stop the build", "gator"])
+async def test_a_name_that_is_a_command_word_gets_no_hint_but_a_quote_reply_still_works(tmp_path, title):
+    d = Desk(tmp_path, entry(title))
+    await d.baselined()
+    await d.notifier.notify(sender(title), "Ready.")
+    (text,) = d.channel.posted
+    assert "@gator/" not in text
+    await d.say("go", reply_to="9000")
+    assert [s[0] for s in d.gateway.sent] == [title]
+
+
+async def test_a_name_shared_with_another_agent_gets_no_hint(tmp_path):
+    first, second = entry("Memory", session_id="aaaaaaaa-1"), entry("Memory", session_id="bbbbbbbb-2")
+    d = Desk(tmp_path, first, second)
+    await d.notifier.notify(sender("Memory", pty_id=first["pty_id"], session_id=first["session_id"]), "Ready.")
+    assert "@gator/" not in d.channel.posted[0]
+
+
+async def test_an_agent_outside_the_default_project_gets_no_hint(tmp_path):
+    d = Desk(tmp_path, entry("MergeBrain", project="other"))
+    await d.notifier.notify(sender(), "Ready.")
+    assert "@gator/" not in d.channel.posted[0]
+
+
+# ---------------------------------------------------------------- 10. races and loops
+
+
+async def test_two_simultaneous_calls_from_one_terminal_cannot_both_pass_the_ten_second_check(desk):
+    first, second = await asyncio.gather(
+        desk.notifier.notify(sender(), "one"), desk.notifier.notify(sender(), "two")
+    )
+    assert sorted([first.ok, second.ok]) == [False, True]
+    assert len(desk.channel.posted) == 1
+
+
+async def test_a_loop_of_uncertain_results_is_throttled(desk):
+    desk.channel.result = "uncertain"
+    assert (await desk.notify(wait=2)).status == "uncertain"
+    assert (await desk.notify(wait=0)).status == "rate_limited"
+    desk.clock.now += 11
+    for _ in range(5):
+        assert (await desk.notify()).status == "uncertain"
+    assert (await desk.notify()).status == "rate_limited"
+    assert desk.channel.calls == 6
+
+
+async def test_refusals_that_posted_nothing_do_not_use_up_the_budget(desk):
+    desk.channel.result = "refused"
+    for _ in range(8):
+        assert (await desk.notify(wait=0)).status == "not_posted"
+    desk.channel.result = "post"
+    assert (await desk.notify()).ok
+
+
+# ---------------------------------------------------------------- the limiter on its own
+
+
+def test_the_limiter_reserves_on_admit_and_gives_the_slot_back_on_refund():
+    clock = Clock()
+    limiter = NotifyLimiter(clock)
+    wait, stamp = limiter.admit("t1")
+    assert wait == 0 and stamp is not None
+    assert limiter.admit("t1")[0] == pytest.approx(10)
+    limiter.refund("t1", stamp)
+    assert limiter.admit("t1")[0] == 0
+
+
+def test_the_limiter_waits_for_the_oldest_hour_stamp():
+    clock = Clock()
+    limiter = NotifyLimiter(clock)
+    for _ in range(6):
+        assert limiter.admit("t1")[0] == 0
+        clock.now += 11
+    wait, stamp = limiter.admit("t1")
+    assert stamp is None and wait == pytest.approx(3600 - 66)
+    assert limiter.admit("t2")[0] == 0

@@ -8,18 +8,19 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from dataclasses import dataclass, field
 from typing import Callable
 
 from config import load_config
 from remote import commands, settings
 from remote.bystanders import LocalTerminalWatch
-from remote.guard import Guard
+from remote.guard import Guard, NotifyLimiter
 from remote.peers import PeerDirectory, WakeGateway
 from remote.master import Master
 from remote.owner import ChannelOwner
 from remote.presence import is_away
 from remote import runner as runner_module
-from remote.runner import RemoteRunner
+from remote.runner import NotifyOutcome, RemoteRunner
 from remote.service import RemoteError, RemoteService
 from remote.session_host import LocalPtyHost, Project
 from remote.slack_channel import SlackSelfDM
@@ -202,6 +203,124 @@ async def resolve_held(action: str, session_id: str) -> bool:
         if await loop.runner.resolve_held(action, session_id):
             return True
     return False
+
+
+@dataclass(frozen=True)
+class NotifyResult:
+    """How one `notify_chat` call ended. `channels` has one outcome word per chat; the call succeeded when at least
+    one chat posted it."""
+
+    ok: bool
+    status: str
+    reason: str = ""
+    channels: dict = field(default_factory=dict)
+
+    def body(self) -> dict:
+        if self.ok:
+            return {"status": "posted", "channels": self.channels}
+        found = {"channels": self.channels} if self.channels else {}
+        return {"status": self.status, "reason": self.reason, **found}
+
+
+class Notifier:
+    """Owns what counts once per `notify_chat` call, however many chats are live: the empty and size checks, the rate
+    limit, the audit line and the hint. Then it hands the one text to every live chat. Its limiter is the only
+    one: a chat's own guard would count the same call once per chat."""
+
+    def __init__(self, runners: Callable[[], list[RemoteRunner]], clock: Callable[[], float] = time.time):
+        self._runners = runners
+        self._limiter = NotifyLimiter(clock)
+
+    async def notify(self, sender: dict, text: object) -> NotifyResult:
+        """Never raises for a refusal or a failed post: the answer says which."""
+        terminal = str(sender.get("pty_id") or "")
+        runners = self._runners()
+        channels = {r.channel_name: NotifyOutcome.NOT_LIVE.value for r in runners}
+        if not isinstance(text, str):
+            return await self._refused(sender, "invalid", commands.NOTIFY_NOT_TEXT, channels, "")
+        if not text.strip():
+            return await self._refused(sender, "invalid", commands.NOTIFY_EMPTY, channels, "")
+        if len(text) > commands.NOTIFY_MAX_CHARS:
+            return await self._refused(sender, "invalid", commands.NOTIFY_TOO_LONG, channels, text)
+        live = [r for r in runners if r.live]
+        if not live:
+            return await self._refused(sender, "not_live", commands.NOTIFY_NOT_ON, channels, text)
+        wait, stamp = self._limiter.admit(terminal)  # no await between the check and the slot: one lock, one step
+        if stamp is None:
+            return await self._refused(sender, "rate_limited", commands.notify_wait(wait), {}, text)
+        try:
+            result, redacted = await self._post(sender, text, live, channels)
+        except Exception:
+            _log.warning("Remote control could not post an agent's update", exc_info=True)
+            result, redacted = NotifyResult(False, "failed", commands.NOTIFY_FAILED, channels), ""
+        else:
+            if result.status not in ("posted", "uncertain"):
+                self._limiter.refund(terminal, stamp)
+        await self._audit(sender, result, redacted)
+        return result
+
+    async def _post(
+        self, sender: dict, text: str, live: list[RemoteRunner], channels: dict
+    ) -> tuple[NotifyResult, str]:
+        import agent_handoff
+
+        redact = agent_handoff.Redactor(await asyncio.to_thread(agent_handoff._configured_api_keys))
+        body = redact(text)
+        session_id = str(sender.get("session_id") or "")
+        reaches = await asyncio.gather(*(r.reach(str(sender.get("pty_id") or ""), session_id) for r in live))
+        handles = {handle for handle, _ in reaches}
+        handle = handles.pop() if len(handles) == 1 else ""
+        message = commands.notify_post(
+            str(sender.get("name") or "another agent"), str(sender.get("project_id") or "no project"), body, handle
+        )
+        outcomes = await asyncio.gather(*(r.notify_post(message, peer) for r, (_, peer) in zip(live, reaches)))
+        for runner, outcome in zip(live, outcomes):
+            channels[runner.channel_name] = outcome.value
+        return self._result(channels), body
+
+    @staticmethod
+    def _result(channels: dict) -> NotifyResult:
+        values = set(channels.values())
+        if NotifyOutcome.POSTED.value in values:
+            return NotifyResult(True, "posted", "", channels)
+        tried = {c: o for c, o in channels.items() if o != NotifyOutcome.NOT_LIVE.value}
+        if not tried:
+            return NotifyResult(False, "not_live", commands.NOTIFY_NOT_ON, channels)
+        status = "uncertain" if NotifyOutcome.UNCERTAIN.value in values else "not_posted"
+        named = len(tried) > 1
+        reason = " ".join(commands.notify_outcome(o, c if named else "") for c, o in tried.items())
+        return NotifyResult(False, status, reason, channels)
+
+    async def _refused(self, sender: dict, status: str, reason: str, channels: dict, text: str) -> NotifyResult:
+        result = NotifyResult(False, status, reason, channels)
+        await self._audit(sender, result, await self._redacted(text))
+        return result
+
+    @staticmethod
+    async def _redacted(text: str) -> str:
+        import agent_handoff
+
+        keys = await asyncio.to_thread(agent_handoff._configured_api_keys)
+        return agent_handoff.Redactor(keys)(text[: commands.NOTIFY_MAX_CHARS * 2])
+
+    async def _audit(self, sender: dict, result: NotifyResult, redacted: str) -> None:
+        import agent_wake
+
+        outcome = "posted" if result.ok else result.status
+        try:
+            await asyncio.to_thread(
+                agent_wake.audit_notify, sender, outcome, result.channels, "" if result.ok else result.reason, redacted
+            )
+        except Exception:
+            _log.warning("could not audit an agent's update", exc_info=True)
+
+
+_notifier = Notifier(lambda: [loop.runner for loop in _running])
+
+
+async def notify(sender: dict, text: object) -> NotifyResult:
+    """An agent's update to the user's own chat, for the `notify_chat` tool."""
+    return await _notifier.notify(sender, text)
 
 
 async def remote_control_loop() -> None:
