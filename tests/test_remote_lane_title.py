@@ -344,4 +344,4 @@ async def test_a_quote_reply_to_a_prompt_that_is_no_longer_showing_is_said_under
     w.service.list()[0].waiting = False
     w.service.list()[0].prompt = None
     await quote_reply(w, message_id, "allow")
-    assert w.channel.posted[-1].startswith(f"[{CROC} ") and prompts.ALREADY_ANSWERED in w.channel.posted[-1]
+    assert w.channel.posted[-1] == f"[{CROC} {TITLE} · remote-1 · Budget] {prompts.ALREADY_ANSWERED}"
