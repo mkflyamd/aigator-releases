@@ -1,3 +1,4 @@
+import io
 import sys
 from pathlib import Path
 
@@ -12,6 +13,8 @@ from mcp.stdio_client import (
     _pool,
     _pool_lock,
     _EOF,
+    _STDERR_MAX_LINE_BYTES,
+    _STDERR_MAX_LINES,
     _run_preflight,
 )
 
@@ -128,7 +131,43 @@ def test_undecodable_stderr_does_not_stall_server():
     client = StdioMCPClient(_cfg(), timeout=10)
     try:
         assert client.call("noisy", {}) == "done"
-        assert client.call("echo", {"text": "still alive"})
+        assert client.call("echo", {"text": "still alive"}) == "{'text': 'still alive'}"
+    finally:
+        client.close()
+
+
+def test_heavy_stderr_is_retained_only_up_to_the_cap():
+    client = StdioMCPClient(_cfg(), timeout=10)
+    try:
+        assert client.call("noisy", {}) == "done"
+        client._stderr_reader.join(timeout=10)
+        lines = list(client._stderr_lines)
+        assert len(lines) == _STDERR_MAX_LINES
+        assert lines[-1] == "\ufffd\ufffd undecodable log line 11999"
+        assert lines[0] == f"\ufffd\ufffd undecodable log line {12000 - _STDERR_MAX_LINES}"
+        assert client._stderr_tail(2) == (
+            "\ufffd\ufffd undecodable log line 11998\n\ufffd\ufffd undecodable log line 11999"
+        )
+    finally:
+        client.close()
+
+
+def test_one_enormous_stderr_line_is_split_not_retained_whole():
+    client = StdioMCPClient(_cfg(), timeout=10)
+    try:
+        client._stderr_lines.clear()
+        client._stderr_loop(io.BytesIO(b"x" * (_STDERR_MAX_LINE_BYTES * 3 + 5) + b"\n"))
+        assert [len(line) for line in client._stderr_lines] == [_STDERR_MAX_LINE_BYTES] * 3 + [5]
+    finally:
+        client.close()
+
+
+def test_invalid_utf8_on_stdout_is_a_protocol_error_not_replacement_text():
+    client = StdioMCPClient(_cfg(), timeout=10)
+    try:
+        with pytest.raises(RuntimeError, match="invalid UTF-8"):
+            client.call("badutf8", {})
+        assert client.call("echo", {"text": "next"}) == "{'text': 'next'}"
     finally:
         client.close()
 

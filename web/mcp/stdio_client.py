@@ -18,6 +18,7 @@ and call close() when done. Used for one-shot dry-run probes during connection s
 
 from __future__ import annotations
 
+import collections
 import json
 import logging
 import os
@@ -44,6 +45,13 @@ _INIT_PARAMS = {
 }
 
 _EOF = object()  # sentinel pushed by reader thread when stdout closes
+_STDERR_MAX_LINES = 100  # only the diagnostic tail is ever read back
+_STDERR_MAX_LINE_BYTES = 8192
+
+
+class _BadUtf8:
+    """Queued in place of a stdout line that is not valid UTF-8."""
+
 
 # Maximum messages buffered from a stdio server before back-pressure kicks in.
 # Caps memory if a misbehaving server floods stdout.
@@ -171,7 +179,7 @@ class StdioMCPClient:
         self._next_id = 1
         self._queue: queue.Queue = queue.Queue(maxsize=_QUEUE_MAXSIZE)
         self._reader: threading.Thread | None = None
-        self._stderr_lines: list[str] = []
+        self._stderr_lines: collections.deque[str] = collections.deque(maxlen=_STDERR_MAX_LINES)
         self._stderr_reader: threading.Thread | None = None
         try:
             self._connect()
@@ -221,19 +229,20 @@ class StdioMCPClient:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=env,
-            text=True,
-            # MCP stdio is UTF-8. The default console codepage (cp1252 on Windows)
-            # raises on bytes like the box-drawing chars in FastMCP's banner, which
-            # silently kills the reader threads and stalls the server on a full pipe.
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
+            # Pipes stay binary so each stream picks its own decoding: stdout is
+            # UTF-8 JSON-RPC and must be strict, stderr is diagnostic text that
+            # must never kill its reader (a dead reader stalls the server on a
+            # full pipe).
             **no_window_kwargs(),
         )
 
     def _reader_loop(self, stdout) -> None:
         try:
-            for line in iter(stdout.readline, ""):
+            for raw in iter(stdout.readline, b""):
+                try:
+                    line = raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    line = _BadUtf8()
                 try:
                     self._queue.put(line, timeout=5)
                 except queue.Full:
@@ -247,13 +256,13 @@ class StdioMCPClient:
 
     def _stderr_loop(self, stderr) -> None:
         try:
-            for line in iter(stderr.readline, ""):
-                self._stderr_lines.append(line.rstrip("\n"))
+            for raw in iter(lambda: stderr.readline(_STDERR_MAX_LINE_BYTES), b""):
+                self._stderr_lines.append(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
         except Exception:
             pass
 
     def _stderr_tail(self, max_lines: int = 10) -> str:
-        return "\n".join(self._stderr_lines[-max_lines:]).strip()
+        return "\n".join(list(self._stderr_lines)[-max_lines:]).strip()
 
     def _send(self, method: str, params: dict | None = None, timeout: float | None = None) -> dict:
         if self._proc is None or self._proc.poll() is not None:
@@ -264,7 +273,7 @@ class StdioMCPClient:
         if params is not None:
             msg["params"] = params
         try:
-            self._proc.stdin.write(json.dumps(msg) + "\n")
+            self._proc.stdin.write((json.dumps(msg) + "\n").encode("utf-8"))
             self._proc.stdin.flush()
         except (BrokenPipeError, OSError) as e:
             raise RuntimeError(
@@ -287,6 +296,8 @@ class StdioMCPClient:
             stderr = self._stderr_tail()
             detail = f"\nServer stderr:\n{stderr}" if stderr else ""
             raise RuntimeError(f"{self._name}: subprocess closed stdout{detail}")
+        if isinstance(line, _BadUtf8):
+            raise RuntimeError(f"{self._name}: subprocess wrote invalid UTF-8 to stdout")
         try:
             return json.loads(line)
         except json.JSONDecodeError as e:
@@ -301,7 +312,7 @@ class StdioMCPClient:
         if params is not None:
             msg["params"] = params
         try:
-            self._proc.stdin.write(json.dumps(msg) + "\n")
+            self._proc.stdin.write((json.dumps(msg) + "\n").encode("utf-8"))
             self._proc.stdin.flush()
         except (BrokenPipeError, OSError):
             pass
