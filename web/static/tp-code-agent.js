@@ -199,6 +199,7 @@ function _caSourceControlPanel() {
           />
         </div>
         <div id="ca-hist-list" class="ah-list"></div>
+        <div id="ah-status" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
       </div>
     </div>`;
 }
