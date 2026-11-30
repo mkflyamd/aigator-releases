@@ -49,10 +49,9 @@ SUPPORTED_AGENTS: dict[str, list[str]] = {
 # already spawns, just scoped to a specific repo instead of Gator's own cwd.
 TERMINAL_AGENT = "terminal"
 
-# Bare-process OpenCode test (see module docstring). Not in SUPPORTED_AGENTS
-# since its binary is bundled (found via instance_manager.find_bundled_
-# opencode), not PATH-resolved, and it needs Gator's gateway config injected
-# via env — build_opencode_bare_command/_env below handle both.
+# Bare-process OpenCode (see module docstring). Not in SUPPORTED_AGENTS since it
+# needs Gator's gateway config injected via env - build_opencode_bare_command/
+# _env below handle both. The binary is PATH-resolved like claude/codex/crush.
 OPENCODE_BARE_AGENT = "opencode-bare"
 
 
@@ -130,14 +129,8 @@ def build_opencode_bare_command(repo_path: str) -> list[str] | None:
     `serve`, no `attach`. None if opencode can't be found (mirrors
     build_command's contract for the route layer's "not installed" error).
 
-    Resolution order:
-      1. PATH via shutil.which("opencode") — same model as crush/codex/claude.
-         This is what makes it work in the PACKAGED app: find_bundled_opencode()
-         computes a path relative to __file__, which in a PyInstaller onefile
-         build lands in the %TEMP%\\_MEI… extraction dir and never resolves. PATH
-         has no such problem, so a user-installed `opencode` just works.
-      2. Bundled binary via find_bundled_opencode() — the dev fallback, where the
-         repo ships node\\opencode.cmd next to web/ (WakeGator provisions it).
+    Resolved on PATH via shutil.which("opencode"), the same model as
+    crush/codex/claude. AI Gator does not bundle OpenCode.
 
     No --session resume: a lost/restarted PTY just starts a fresh OpenCode
     session, same tradeoff _active_sessions already documents for every other
@@ -149,11 +142,6 @@ def build_opencode_bare_command(repo_path: str) -> list[str] | None:
     if resolved:
         return [_wrap_windows_cmd(resolved), repo_path]
 
-    from skills.opencode_agent.binary import find_bundled_opencode
-
-    bundled = find_bundled_opencode()
-    if bundled:
-        return [str(bundled), repo_path]
     return None
 
 
