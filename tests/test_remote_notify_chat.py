@@ -304,7 +304,16 @@ def test_tools_list_offers_notify_chat_with_only_a_message(door):  # noqa: F811
 def test_the_instructions_say_when_to_notify_and_when_not_to():
     text = agent_mcp.INSTRUCTIONS
     assert "notify_chat" in text and "message_agent" in text and "~/.gator/wake/targets.json" in text
-    assert "asked to be told" in text and "never for progress" in text.lower()
+    assert "started from a chat app" in text and "asked to be kept posted" in text
+    assert "blocked" in text and "finished" in text
+    assert "never for routine progress" in text.lower()
+
+
+def test_the_tool_description_says_the_same_as_the_instructions():
+    text = agent_mcp.NOTIFY_TOOL["description"]
+    assert "started from a chat app" in text and "asked to be kept posted" in text
+    assert "blocked" in text and "finished" in text
+    assert "never for routine progress" in text.lower()
 
 
 async def test_a_message_that_is_not_text_or_is_empty_or_too_long_is_an_error_before_any_channel(door, desk, monkeypatch):  # noqa: F811
