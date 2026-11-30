@@ -234,6 +234,114 @@ function loadTerminal() {
     calls[0].finish('p4');
   }
 
+  const flush = async () => {
+    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+  };
+  // A finished resume reloads the list through the same fetch; let that settle on a harmless
+  // response before a test installs its own pending fetch.
+  const settle = async () => {
+    globalThis._ocFetch = async () => ({ ok: true, json: async () => ({ sessions: [] }) });
+    await flush();
+  };
+  await settle();
+  const navigate = (where) => {
+    globalThis._caProjects.push({ name: 'other', repo_path: '/other' });
+    globalThis._caActiveProject = where.project || globalThis._caActiveProject;
+    globalThis._activeTabId = where.tab || globalThis._activeTabId;
+  };
+  const home = () => {
+    globalThis._caProjects.splice(1);
+    globalThis._caActiveProject = 'proj';
+    globalThis._activeTabId = 7;
+  };
+
+  // a project switch while the takeover POST is pending closes the old owner but never resumes into
+  // the newly selected project
+  {
+    const calls = fakeStart();
+    let release;
+    globalThis._ocFetch = () => new Promise((resolve) => (release = resolve));
+    const p = h.takeover({ ...row('j'), liveElsewhere: true }, target);
+    await flush();
+    navigate({ project: 'other' });
+    release({ ok: true, json: async () => ({}) });
+    await p;
+    assert.strictEqual(calls.length, 0, 'no resume into the other project');
+    assert.strictEqual(h.isRowBusy(row('j')), false, 'the row is released');
+    home();
+  }
+
+  // the same for a switch to another tab
+  {
+    const calls = fakeStart();
+    let release;
+    globalThis._ocFetch = () => new Promise((resolve) => (release = resolve));
+    const p = h.takeover({ ...row('k'), liveElsewhere: true }, target);
+    await flush();
+    navigate({ tab: 8 });
+    release({ ok: true, json: async () => ({}) });
+    await p;
+    assert.strictEqual(calls.length, 0, 'no resume into the other tab');
+    assert.strictEqual(h.isRowBusy(row('k')), false);
+    home();
+  }
+
+  // a confirmation answered after the context changed does not close anything
+  {
+    const calls = fakeStart();
+    let posts = 0;
+    globalThis._ocFetch = async () => {
+      posts += 1;
+      return { ok: true, json: async () => ({}) };
+    };
+    const started = { tabId: 7, project: { name: 'proj', repo_path: '/repo' } };
+    navigate({ project: 'other' });
+    await h.takeover({ ...row('l'), liveElsewhere: true }, target, started);
+    assert.strictEqual(posts, 0, 'nothing is closed for a stale confirmation');
+    assert.strictEqual(calls.length, 0);
+    home();
+  }
+
+  // an unchanged context resumes into the captured tab and project
+  {
+    const calls = fakeStart();
+    let seen;
+    globalThis._genAgentStart = (tab, agent, name, repo, opts) => {
+      seen = [tab, name, repo];
+      return new Promise((resolve) => calls.push({ opts, finish: resolve }));
+    };
+    globalThis._ocFetch = async () => ({ ok: true, json: async () => ({}) });
+    await h.takeover({ ...row('m'), liveElsewhere: true }, target);
+    await flush();
+    assert.deepStrictEqual(seen, [7, 'proj', '/repo']);
+    calls[0].finish('p5');
+    await settle();
+  }
+
+  // refusals and failures reach a persistent polite live region, not just a visual note
+  {
+    const status = { textContent: '' };
+    globalThis.document = { getElementById: (id) => (id === 'ah-status' ? status : null) };
+    fakeStart();
+    globalThis._ocFetch = async () => ({ ok: false, json: async () => ({ detail: 'busy' }) });
+    await h.takeover({ ...row('n'), liveElsewhere: true }, target);
+    assert.strictEqual(status.textContent.trim(), 'busy', 'the failure is announced');
+    const first = status.textContent;
+    await h.takeover({ ...row('o'), liveElsewhere: true }, target);
+    assert.notStrictEqual(status.textContent, first, 'the same sentence is announced again');
+    const calls = fakeStart();
+    const p = h.resume(row('p'));
+    await h.resume(row('q'));
+    assert.strictEqual(
+      status.textContent.trim(),
+      'Another session is still opening.',
+      'a rejected click says why',
+    );
+    calls[0].finish('p6');
+    await p;
+    globalThis.document = { getElementById: () => null };
+  }
+
   console.log('agent_history_rapid_click: ok');
 })().catch((err) => {
   console.error(err);
