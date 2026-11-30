@@ -919,6 +919,12 @@
           <div class="smodal-panel hidden" id="spanel-mcp">
             <div class="spanel-title">MCP Servers</div>
             <div class="spanel-sub">Connect any MCP-compatible tool to AI Gator.</div>
+            <div class="spanel-sub">
+              Connecting a server over https also lets AI Gator fetch images from any path on that
+              server's host, so images it generates can show in chat. The fetch is GET only, on port
+              443, follows no redirects, sends no credentials, accepts only image types and is
+              size-capped.
+            </div>
 
             <div class="spanel-divider mcp-divider">
               <span>Connected</span>

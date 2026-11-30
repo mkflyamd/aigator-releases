@@ -1,6 +1,8 @@
 """Download an image shown inline in chat."""
 
+import json
 import pathlib
+import re
 
 import httpx
 import pytest
@@ -214,3 +216,68 @@ def test_no_company_host_is_built_in():
     for rel in ("routes/inline_images.py", "static/app.js"):
         text = (root / rel).read_text(encoding="utf-8")
         assert "mcp-platform" not in text, rel
+
+
+AUTHORITY = json.loads(
+    (pathlib.Path(__file__).parent / "fixtures" / "inline_image_authority.json").read_text(encoding="utf-8")
+)
+
+
+def test_authority_fixture_hosts(monkeypatch):
+    monkeypatch.setattr(inline_images, "load_config", lambda: _connections(*AUTHORITY["connections"]))
+    assert sorted(inline_images.inline_image_hosts()) == AUTHORITY["hosts"]
+
+
+@pytest.mark.parametrize("case", AUTHORITY["urls"], ids=lambda c: c["url"])
+def test_authority_fixture_urls(case):
+    assert inline_images.is_inline_image_url(case["url"], set(AUTHORITY["hosts"])) is case["allowed"]
+
+
+@pytest.mark.parametrize("case", AUTHORITY["urls"], ids=lambda c: c["url"])
+def test_the_route_applies_the_authority_fixture(client, remote, monkeypatch, case):
+    monkeypatch.setattr(inline_images, "load_config", lambda: _connections(*AUTHORITY["connections"]))
+    status = client.get("/api/inline-image", params={"url": case["url"]}).status_code
+    assert (status == 200) is case["allowed"], status
+    assert bool(remote) is case["allowed"]
+
+
+def test_a_connection_on_a_non_default_port_authorizes_nothing(client, remote, monkeypatch):
+    internal = {"id": "internal", "url": "https://internal.example:8443/mcp", "transport": "http"}
+    monkeypatch.setattr(inline_images, "load_config", lambda: _connections(internal))
+    assert inline_images.inline_image_hosts() == frozenset()
+    for url in ("https://internal.example/a.png", "https://internal.example:8443/a.png"):
+        assert client.get("/api/inline-image", params={"url": url}).status_code == 400
+    assert remote == []
+
+
+def test_a_malformed_connection_port_is_ignored_not_fatal(monkeypatch):
+    bad = {"id": "bad", "url": "https://bad.example:notaport/mcp", "transport": "http"}
+    monkeypatch.setattr(inline_images, "load_config", lambda: _connections(bad, IMAGE_MCP))
+    assert inline_images.inline_image_hosts() == {"images.example"}
+    assert inline_images.is_inline_image_url("https://images.example:notaport/a.png", {"images.example"}) is False
+
+
+def test_the_page_gets_the_same_hosts_from_the_connections_api_and_the_bootstrap(client, monkeypatch):
+    from routes import health, mcp_routes
+
+    monkeypatch.setattr(inline_images, "load_config", lambda: _connections(*AUTHORITY["connections"]))
+    monkeypatch.setattr(mcp_routes, "list_with_status", lambda: [])
+    assert client.get("/api/config/mcp").json()["inline_image_hosts"] == AUTHORITY["hosts"]
+    monkeypatch.setattr("config.load_config", lambda: _connections(*AUTHORITY["connections"]))
+    script = health._mcp_skills_bootstrap()
+    sent = re.search(r"window\.__INLINE_IMAGE_HOSTS__ = (\[[^\]]*\]);", script)
+    assert sent and json.loads(sent.group(1)) == AUTHORITY["hosts"]
+
+
+def test_a_deleted_or_disabled_connection_drops_out_of_the_hosts_the_page_gets(client, monkeypatch):
+    from routes import mcp_routes
+
+    monkeypatch.setattr(mcp_routes, "list_with_status", lambda: [])
+    for conns in ([], [{**IMAGE_MCP, "enabled": False}]):
+        monkeypatch.setattr(inline_images, "load_config", lambda c=conns: _connections(*c))
+        assert client.get("/api/config/mcp").json()["inline_image_hosts"] == []
+
+
+def test_a_url_with_userinfo_is_never_an_inline_image():
+    with_userinfo = "https://user:" + "x" + "@images.example/a.png"
+    assert inline_images.is_inline_image_url(with_userinfo, {"images.example"}) is False

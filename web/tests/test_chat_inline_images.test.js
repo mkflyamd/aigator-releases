@@ -30,7 +30,7 @@ const code =
   '\n}\n' +
   slice('const INLINE_IMAGE_HOSTS', '\n// ── end inline images') +
   '\nthis.applyInline = applyInline;';
-const ctx = { window: { __MCP_SKILLS__: [{ url: 'https://images.example/mcp' }] }, URL };
+const ctx = { window: { __INLINE_IMAGE_HOSTS__: ['images.example'] }, URL };
 vm.createContext(ctx);
 vm.runInContext(code, ctx);
 const render = (md) => ctx.applyInline(ctx.escapeHtml ? ctx.escapeHtml(md) : md);
@@ -101,32 +101,146 @@ const TXT2IMG = 'https://images.example/mcp/txt2img/images/a42668ca.png?token=ab
   }
 })();
 
-(function hostsComeFromConnectedMcpServers() {
+(function hostsComeFromTheServerList() {
   const other = '![x](https://later.example/a.png)';
   assert.ok(!render(other).includes('<img'), 'an unconnected host must stay a link');
-  ctx.window.registerInlineImageHost('http://later.example/mcp');
-  assert.ok(!render(other).includes('<img'), 'a plain-http server does not allow its host');
-  ctx.window.registerInlineImageHost('not a url');
-  ctx.window.registerInlineImageHost('https://later.example/mcp?api_key=***');
-  assert.ok(render(other).includes('<img '), 'a connected https server allows its host');
+  ctx.window.setInlineImageHosts(['later.example', 'Images.Example', 42, '', null]);
+  assert.ok(render(other).includes('<img '), 'a host the server listed renders inline');
+  assert.ok(render(`![x](${TXT2IMG})`).includes('<img '), 'host names are compared lowercase');
+  ctx.window.setInlineImageHosts('not a list');
+  assert.ok(!render(other).includes('<img'), 'a malformed list trusts nothing');
+  ctx.window.setInlineImageHosts(['images.example']);
+  assert.strictEqual(
+    ctx.window.registerInlineImageHost,
+    undefined,
+    'no client-side host rule remains',
+  );
+})();
+
+(function sameAuthorityCasesAsTheServer() {
+  const fixture = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'fixtures', 'inline_image_authority.json'), 'utf8'),
+  );
+  ctx.window.setInlineImageHosts(fixture.hosts);
+  for (const { url, allowed } of fixture.urls) {
+    const out = render(`![x](${url})`);
+    assert.strictEqual(
+      out.includes('<img '),
+      allowed,
+      `${url} should ${allowed ? '' : 'not '}render inline: ${out}`,
+    );
+  }
+  ctx.window.setInlineImageHosts(['images.example']);
 })();
 
 (function reloadingConnectionsDropsDisabledHosts() {
   const gone = '![x](https://images.example/a.png)';
   const kept = '![x](https://kept.example/a.png)';
   assert.ok(render(gone).includes('<img '), 'precondition: the bootstrap host renders inline');
-  ctx.window.setInlineImageHosts(['https://kept.example/mcp']);
+  ctx.window.setInlineImageHosts(['kept.example']);
   assert.ok(!render(gone).includes('<img'), 'a host no longer connected must go back to a link');
   assert.ok(render(gone).includes('<a '), 'a dropped host falls back to a link');
   assert.ok(render(kept).includes('<img '), 'a host that is still connected keeps rendering');
   ctx.window.setInlineImageHosts([]);
   assert.ok(!render(kept).includes('<img'), 'no connections means no remote images');
-  ctx.window.setInlineImageHosts(['https://images.example/mcp']);
-  const loader = slice('async function _loadMcpConnections(', '\n}\n');
-  assert.ok(
-    loader.includes('window.setInlineImageHosts('),
-    'loading connections must rebuild the host list, not only add to it',
+  ctx.window.setInlineImageHosts(['images.example']);
+})();
+
+// ── The connections loader: overlapping loads and failed refreshes ─────────────
+
+async function runLoader(responses) {
+  const loaderCode = source.slice(
+    source.indexOf('let _mcpLoadGeneration'),
+    source.indexOf('// Reload connections each time the Settings drawer opens'),
   );
+  assert.ok(
+    loaderCode.includes('_loadMcpConnections'),
+    'loader must follow the generation counter',
+  );
+  const hostsSeen = [];
+  const calls = [];
+  const lctx = {
+    window: {
+      setInlineImageHosts: (hosts) => hostsSeen.push(hosts),
+      registerMcpSkill: () => {},
+    },
+    fetch: (url) => {
+      calls.push(url);
+      return responses[calls.length - 1]();
+    },
+    mcpList: { firstChild: null, removeChild() {}, appendChild() {} },
+    document: { createElement: () => ({ style: {} }) },
+    _renderMcpConnections: () => {},
+    console: { error() {} },
+    Number,
+  };
+  vm.createContext(lctx);
+  vm.runInContext(loaderCode + '\nthis._load = _loadMcpConnections;', lctx);
+  return { lctx, hostsSeen, calls };
+}
+
+const okResponse = (hosts) => () =>
+  Promise.resolve({
+    ok: true,
+    json: () => Promise.resolve({ connections: [], inline_image_hosts: hosts }),
+  });
+
+(async function slowOlderLoadCannotOverwriteANewerOne() {
+  let releaseOld;
+  const old = () =>
+    new Promise((resolve) => {
+      releaseOld = () => resolve(okResponse(['stale.example'])());
+    });
+  const { lctx, hostsSeen } = await runLoader([old, okResponse(['fresh.example'])]);
+  const first = lctx._load();
+  await lctx._load();
+  releaseOld();
+  await first;
+  assert.strictEqual(
+    JSON.stringify(hostsSeen),
+    '[["fresh.example"]]',
+    'only the newest load may set the hosts',
+  );
+})();
+
+(async function failedRefreshStopsTrustingEveryHost() {
+  const failing = () => Promise.resolve({ ok: false });
+  const throwing = () => Promise.reject(new Error('offline'));
+  for (const response of [failing, throwing]) {
+    const { lctx, hostsSeen } = await runLoader([response]);
+    await lctx._load();
+    assert.strictEqual(
+      JSON.stringify(hostsSeen),
+      '[[]]',
+      'a failed refresh must clear the trusted hosts',
+    );
+  }
+})();
+
+(async function aSupersededFailureDoesNotClearNewerHosts() {
+  let failOld;
+  const old = () =>
+    new Promise((_, reject) => {
+      failOld = () => reject(new Error('late'));
+    });
+  const { lctx, hostsSeen } = await runLoader([old, okResponse(['fresh.example'])]);
+  const first = lctx._load();
+  await lctx._load();
+  failOld();
+  await first;
+  assert.strictEqual(JSON.stringify(hostsSeen), '[["fresh.example"]]');
+})();
+
+(function connectionsHelpTextStatesTheTrust() {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'static', 'index.html'), 'utf8');
+  const text = html.replace(/\s+/g, ' ');
+  for (const phrase of [
+    "fetch images from any path on that server's host",
+    'port 443',
+    'follows no redirects',
+  ]) {
+    assert.ok(text.includes(phrase), `MCP panel must disclose: ${phrase}`);
+  }
 })();
 
 (function altTextCannotBreakOutOfAttribute() {

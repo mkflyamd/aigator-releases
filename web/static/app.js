@@ -11718,29 +11718,32 @@ function _fuzzyFilterCommands(commands, query) {
   return scored.map((x) => x.command);
 }
 
-// Hosts whose https images may render inline in chat: the https MCP servers the user
-// has connected. Any other image URL stays a plain link so model output can't beacon
-// data out through an image request. Mirrors inline_image_hosts() on the server.
+// Hosts whose https images may render inline in chat: the hosts the server says the user's
+// connected MCP servers allow (inline_image_hosts() in web/routes/inline_images.py, delivered in
+// the page bootstrap and by GET /api/config/mcp). Any other image URL stays a plain link so model
+// output can't beacon data out through an image request.
 const INLINE_IMAGE_HOSTS = new Set();
 
-window.registerInlineImageHost = function (url) {
-  try {
-    const u = new URL(url);
-    if (u.protocol === 'https:') INLINE_IMAGE_HOSTS.add(u.hostname);
-  } catch (_) {}
-};
-(window.__MCP_SKILLS__ || []).forEach((c) => window.registerInlineImageHost(c.url));
-
-window.setInlineImageHosts = function (urls) {
+window.setInlineImageHosts = function (hosts) {
   INLINE_IMAGE_HOSTS.clear();
-  urls.forEach((url) => window.registerInlineImageHost(url));
+  (Array.isArray(hosts) ? hosts : []).forEach((host) => {
+    if (typeof host === 'string' && host) INLINE_IMAGE_HOSTS.add(host.toLowerCase());
+  });
 };
+window.setInlineImageHosts(window.__INLINE_IMAGE_HOSTS__);
 
 function _isInlineImageUrl(href) {
   if (href.startsWith('/api/files/')) return !href.includes('..');
   try {
     const u = new URL(href.replace(/&amp;/g, '&'));
-    return u.protocol === 'https:' && INLINE_IMAGE_HOSTS.has(u.hostname);
+    // Same URL limits as is_inline_image_url() on the server: https, default port, no credentials.
+    return (
+      u.protocol === 'https:' &&
+      INLINE_IMAGE_HOSTS.has(u.hostname) &&
+      u.port === '' &&
+      !u.username &&
+      !u.password
+    );
   } catch (_) {
     return false;
   }
@@ -17551,10 +17554,16 @@ async function _checkMcpHealth(id, dotEl) {
 }
 
 // Load and render connections — called on Settings open + after add/delete
+// A newer load supersedes an older one still in flight, and a failed load drops the inline
+// image hosts, so a stale answer can never keep a host trusted.
+let _mcpLoadGeneration = 0;
 async function _loadMcpConnections() {
+  const generation = ++_mcpLoadGeneration;
   try {
     const res = await fetch('/api/config/mcp');
+    if (generation !== _mcpLoadGeneration) return;
     if (!res.ok) {
+      window.setInlineImageHosts([]);
       while (mcpList.firstChild) mcpList.removeChild(mcpList.firstChild);
       const errDiv = document.createElement('div');
       errDiv.className = 'srow-sub';
@@ -17564,6 +17573,7 @@ async function _loadMcpConnections() {
       return;
     }
     const data = await res.json();
+    if (generation !== _mcpLoadGeneration) return;
     const connections = data.connections || [];
     // The page-load bootstrap is only a snapshot. Connections added through
     // specialized flows (notably Atlassian MCP OAuth) used to refresh the
@@ -17576,9 +17586,10 @@ async function _loadMcpConnections() {
     active.forEach((connection) =>
       window.registerMcpSkill(connection.id, connection.name || connection.id),
     );
-    window.setInlineImageHosts(active.map((connection) => connection.url_hint || ''));
+    window.setInlineImageHosts(data.inline_image_hosts);
     _renderMcpConnections(connections);
   } catch (e) {
+    if (generation === _mcpLoadGeneration) window.setInlineImageHosts([]);
     console.error('Failed to load MCP connections', e);
   }
 }
