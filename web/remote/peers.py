@@ -18,9 +18,9 @@ from typing import Callable, Protocol
 READY_SECONDS = 15.0
 CACHE_SECONDS = 15.0
 WINDOW_SECONDS = 3600.0
-SAFE_MODES = frozenset(("default", "plan"))
+SAFE_MODES = frozenset(("default", "plan", "auto"))
 SCREEN_TAIL_CHARS = 4000
-_SKIPS_PROMPTS = re.compile(r"bypass permissions on|accept edits on|auto-accept|auto mode on", re.IGNORECASE)
+_SKIPS_PROMPTS = re.compile(r"bypass permissions on|accept edits on|auto-accept", re.IGNORECASE)
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
 _SHORT_CHARS = 8
 

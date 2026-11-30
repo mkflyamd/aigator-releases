@@ -247,14 +247,14 @@ async def test_a_refusal_from_the_wake_path_is_audited_and_surfaced(monkeypatch)
     assert audited and audited[0][2] == "typing"
 
 
-@pytest.mark.parametrize("mode", ["default", "plan"])
+@pytest.mark.parametrize("mode", ["default", "plan", "auto"])
 async def test_a_session_that_asks_before_acting_may_be_typed_into(monkeypatch, mode):
     monkeypatch.setattr(peers_mod, "_read_mode", lambda pty: mode)
     monkeypatch.setattr(peers_mod, "_screen_skips_prompts", lambda pty: False)
     await WakeGateway()._check_permission_mode("p1")
 
 
-@pytest.mark.parametrize("mode", ["bypassPermissions", "acceptEdits", "auto", "dontAsk", None])
+@pytest.mark.parametrize("mode", ["bypassPermissions", "acceptEdits", "dontAsk", None])
 async def test_any_other_or_unknown_mode_is_refused(monkeypatch, mode):
     monkeypatch.setattr(peers_mod, "_read_mode", lambda pty: mode)
     monkeypatch.setattr(peers_mod, "_screen_skips_prompts", lambda pty: False)
@@ -276,6 +276,7 @@ async def test_a_footer_showing_bypass_wins_over_a_stale_default_mode(monkeypatc
         ("\x1b[1m>> bypass permissions on\x1b[0m (shift+tab to cycle)", True),
         (">> accept edits on", True),
         ("auto-accept edits", True),
+        (">> auto mode on", False),
         ("? for shortcuts", False),
     ],
 )
