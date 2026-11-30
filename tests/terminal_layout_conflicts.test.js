@@ -264,10 +264,11 @@ const isHorizontal = (env) => env.panel().classList.contains('horizontal');
   assert(isVertical(env), 'terminal stays vertical after the browser pane closes');
 }
 
-// (b) With a native app tiled, vertical is never displayed, but the user's
-// explicit choice is still what is stored.
+// (b) With a native app tiled, vertical is never displayed, and a vertical
+// request made while it is blocked is not saved, so the terminal cannot flip
+// vertical on its own once the tile goes away.
 for (const cls of ['gator-split', 'gator-squeezed']) {
-  const env = makeEnv({ bodyClasses: [cls] });
+  const env = makeEnv({ saved: 'horizontal', bodyClasses: [cls] });
   env.GatorTerminal.open();
   env.GatorTerminal.setLayout('vertical');
 
@@ -275,9 +276,38 @@ for (const cls of ['gator-split', 'gator-squeezed']) {
   assert(!isVertical(env), `terminal is not vertical under ${cls}`);
   assert.strictEqual(
     env.store['gator.terminal.layout'],
-    'vertical',
-    `explicit vertical choice stays stored under ${cls}`,
+    'horizontal',
+    `a rejected vertical request is not saved under ${cls}`,
   );
+
+  env.body.classList.remove(cls);
+  env.mutate(env.body);
+  assert(isHorizontal(env), `terminal stays horizontal after ${cls} clears`);
+}
+
+// (b1) A pre-existing vertical preference survives a rejected vertical request.
+{
+  const env = makeEnv({ saved: 'vertical', bodyClasses: ['gator-split'] });
+  env.GatorTerminal.open();
+  env.GatorTerminal.setLayout('vertical');
+  assert(isHorizontal(env), 'rejected vertical request shows horizontal');
+  assert.strictEqual(env.store['gator.terminal.layout'], 'vertical');
+
+  env.body.classList.remove('gator-split');
+  env.mutate(env.body);
+  assert(isVertical(env), 'terminal returns to the pre-existing vertical preference');
+}
+
+// (b1b) With no stored preference, a rejected vertical request stores nothing.
+{
+  const env = makeEnv({ bodyClasses: ['gator-split'] });
+  env.GatorTerminal.open();
+  env.GatorTerminal.setLayout('vertical');
+  assert.notStrictEqual(env.store['gator.terminal.layout'], 'vertical');
+
+  env.body.classList.remove('gator-split');
+  env.mutate(env.body);
+  assert(!isVertical(env), 'terminal does not flip vertical on its own after the tile clears');
 }
 
 // (b2) A saved vertical preference is not displayed while a native app is

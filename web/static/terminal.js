@@ -615,11 +615,17 @@
   function setLayout(layout, { auto = false } = {}) {
     if (layout !== 'horizontal' && layout !== 'vertical') return;
     _ensurePanel();
-    if (!auto) {
+    const blocked = layout === 'vertical' && _verticalBlocked();
+    // A vertical request that is rejected right now is not saved, otherwise the
+    // terminal would flip vertical on its own when the conflict clears.
+    if (!auto && !blocked) {
       STATE.preferred = layout;
       localStorage.setItem(LS_LAYOUT_KEY, layout);
     }
-    if (layout === 'vertical' && _verticalBlocked()) layout = 'horizontal';
+    if (blocked) {
+      if (!STATE.preferred) STATE.preferred = _loadLayout();
+      layout = 'horizontal';
+    }
     // User explicitly chose vertical — make room by closing any conflicting pane.
     if (layout === 'vertical' && !auto && !STATE.fullscreen && _conflictingPaneOpen()) {
       _closeConflictingPanes();
