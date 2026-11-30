@@ -4274,7 +4274,7 @@ function _renderTabDrafts(tabId) {
 }
 
 function _renderTabSandboxCards(tabId) {
-  _pendingSandboxCards.get(tabId)?.forEach((data) => _showSandboxApproval(data, tabId));
+  _pendingSandboxCards.get(tabId)?.forEach((data) => _showSandboxApproval(data, tabId, true));
 }
 
 function _routeDraftToTab(tabId, draft, data) {
@@ -12297,7 +12297,7 @@ function _renderHostEnableCard(data, requestId, cardTab, tabId) {
   card.scrollIntoView({ behavior: 'smooth', block: 'end' });
 }
 
-function _renderHostCommandCard(data, requestId, cardTab, tabId) {
+function _renderHostCommandCard(data, requestId, cardTab, tabId, reload) {
   if (data.enable_required === true && _hostShell.state !== 'on') {
     _renderHostEnableCard(data, requestId, cardTab, tabId);
     return;
@@ -12466,6 +12466,63 @@ function _renderHostCommandCard(data, requestId, cardTab, tabId) {
     countdown.textContent =
       left <= 60 ? `Expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : '';
   }, 1000);
+  const activeStates = ['awaiting_approval', 'preparing', 'running'];
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const waitForRun = async () => {
+    let misses = 0;
+    for (;;) {
+      const res = await fetch(
+        `/api/host-shell/${encodeURIComponent(requestId)}?context_id=${encodeURIComponent(contextId)}`,
+      ).catch(() => null);
+      if (res && (res.status === 404 || res.status === 410)) return { gone: true };
+      const body = res && res.ok ? await res.json().catch(() => null) : null;
+      if (body && body.run && !activeStates.includes(body.run.state)) return body;
+      misses = body ? 0 : misses + 1;
+      if (misses >= 30) return { lost: true };
+      await pause(700);
+    }
+  };
+  const describeRun = (state, record, result) => {
+    if (state === 'finished')
+      return result.exit_code === 0
+        ? '✓ Finished · exit code 0'
+        : `Failed · exit code ${result.exit_code}`;
+    if (state === 'timed_out') return 'Timed out · the command was stopped at its time limit.';
+    if (state === 'cancelled') return 'You stopped this command.';
+    if (state === 'policy_blocked')
+      return 'Blocked · your administrator has turned off running commands on this computer.';
+    if (state === 'interrupted') return 'AI Gator restarted while this command was running.';
+    if (state === 'failed_to_start')
+      return record?.reason === 'concurrency_cap'
+        ? 'Could not start · too many commands are already running in this tab.'
+        : 'Could not start the command.';
+    return `Ended · ${state}`;
+  };
+  const settleRun = (body, tellAgent) => {
+    if (body.gone) {
+      expire();
+      return;
+    }
+    settled = true;
+    stopClock();
+    actions.remove();
+    _pendingSandboxCards.get(cardTab)?.delete(requestId);
+    if (body.lost) {
+      footNote.textContent =
+        'Lost contact with AI Gator. The command may still be running. Reload to see where it ended.';
+      return;
+    }
+    const result = body.result || {};
+    const text = [result.stdout, result.stderr, result.error].filter(Boolean).join('\n');
+    output.textContent = text || '(no output)';
+    output.hidden = false;
+    footNote.textContent = describeRun(body.run?.state, body.run, result);
+    if (tellAgent)
+      _sendSandboxFollowUp(
+        tabId,
+        `I ran command request ${requestId}. Call host_command_result with that request_id to read the output.`,
+      ).catch((e) => console.warn('[host-shell] follow-up not sent:', e));
+  };
   const showRunning = () => {
     running = true;
     busy = true;
@@ -12479,34 +12536,26 @@ function _renderHostCommandCard(data, requestId, cardTab, tabId) {
     try {
       const out = await call;
       const first = action !== 'run' || _hostRunsInFlight.delete(requestId);
+      if (action === 'run') {
+        settleRun(out, first);
+        return;
+      }
+      if (out?.status === 'expired') {
+        expire();
+        return;
+      }
       settled = true;
       stopClock();
       actions.remove();
       _pendingSandboxCards.get(cardTab)?.delete(requestId);
-      if (action === 'cancel' && out?.status === 'done') {
+      if (out?.status && out.status !== 'denied') {
         footNote.textContent = 'This command had already finished.';
         return;
       }
-      if (action === 'cancel') {
-        footNote.textContent = 'You cancelled this. Nothing was run.';
-        _sendSandboxFollowUp(
-          tabId,
-          `Cancelled. I did not run command request ${requestId}. Do not retry it; carry on without it, or ask me what I want.`,
-        ).catch((e) => console.warn('[host-shell] follow-up not sent:', e));
-        return;
-      }
-      const result = out.result || {};
-      const text = [result.stdout, result.stderr, result.error].filter(Boolean).join('\n');
-      output.textContent = text || '(no output)';
-      output.hidden = false;
-      footNote.textContent =
-        result.exit_code === 0
-          ? '✓ Finished · exit code 0'
-          : `Failed · exit code ${result.exit_code}`;
-      if (!first) return;
+      footNote.textContent = 'You cancelled this. Nothing was run.';
       _sendSandboxFollowUp(
         tabId,
-        `I ran command request ${requestId}. Call host_command_result with that request_id to read the output.`,
+        `Cancelled. I did not run command request ${requestId}. Do not retry it; carry on without it, or ask me what I want.`,
       ).catch((e) => console.warn('[host-shell] follow-up not sent:', e));
     } catch (err) {
       const first = action !== 'run' || _hostRunsInFlight.delete(requestId);
@@ -12535,7 +12584,7 @@ function _renderHostCommandCard(data, requestId, cardTab, tabId) {
     } else {
       cancel.disabled = true;
     }
-    const call = send(action);
+    const call = action === 'run' ? send('run').then(() => waitForRun()) : send(action);
     if (action === 'run') _hostRunsInFlight.set(requestId, call);
     await follow(action, call);
   };
@@ -12562,10 +12611,37 @@ function _renderHostCommandCard(data, requestId, cardTab, tabId) {
   if (inFlight) {
     showRunning();
     follow('run', inFlight);
+  } else if (reload) {
+    // The page was reloaded: this card is drawn fresh, but its command may already be running or over.
+    // Nothing else is following the run, so this card only shows where it stands and does not tell the agent.
+    (async () => {
+      const res = await fetch(`/api/runs?context_id=${encodeURIComponent(contextId)}`).catch(
+        () => null,
+      );
+      const listed = res && res.ok ? await res.json().catch(() => null) : null;
+      const record = Array.isArray(listed?.runs)
+        ? listed.runs.find((r) => r.id === requestId)
+        : null;
+      if (!record || record.state === 'awaiting_approval' || settled) return;
+      if (record.state === 'expired') {
+        expire();
+        return;
+      }
+      if (record.state === 'denied') {
+        settled = true;
+        stopClock();
+        actions.remove();
+        _pendingSandboxCards.get(cardTab)?.delete(requestId);
+        footNote.textContent = 'You cancelled this. Nothing was run.';
+        return;
+      }
+      if (activeStates.includes(record.state)) showRunning();
+      settleRun(await waitForRun(), false);
+    })().catch((err) => console.warn('[host-shell] could not rejoin the run:', err));
   }
 }
 
-function _showSandboxApproval(data, ownerTabId) {
+function _showSandboxApproval(data, ownerTabId, reload) {
   const requestId = data && typeof data.request_id === 'string' ? data.request_id : '';
   if (!requestId) return;
   // The card belongs to the tab that asked. Keep it for that tab and draw it when the tab is shown,
@@ -12582,7 +12658,13 @@ function _showSandboxApproval(data, ownerTabId) {
   );
   if (seen) return;
   if (data.tool === 'run_on_host') {
-    _renderHostCommandCard(data, requestId, cardTab, ownerTabId || _activeTabId || 'default');
+    _renderHostCommandCard(
+      data,
+      requestId,
+      cardTab,
+      ownerTabId || _activeTabId || 'default',
+      reload,
+    );
     return;
   }
   const card = document.createElement('div');
