@@ -16985,7 +16985,8 @@ _initScrollOverride();
 selectSkill('gator');
 
 // ── Confirm modal (replaces browser confirm()) ─────────
-function _showConfirmModal(title, body, confirmLabel, onConfirm) {
+// opts.cancelFirst: start on Cancel instead of the confirm button (destructive actions).
+function _showConfirmModal(title, body, confirmLabel, onConfirm, opts) {
   const existing = document.getElementById('confirm-modal-overlay');
   if (existing) {
     if (typeof existing._dismiss === 'function') existing._dismiss();
@@ -16998,7 +16999,7 @@ function _showConfirmModal(title, body, confirmLabel, onConfirm) {
   overlay.className = 'confirm-modal-overlay';
   const box = document.createElement('div');
   box.className = 'confirm-modal-box';
-  box.setAttribute('role', 'dialog');
+  box.setAttribute('role', opts && opts.cancelFirst ? 'alertdialog' : 'dialog');
   box.setAttribute('aria-modal', 'true');
   box.setAttribute('aria-labelledby', 'confirm-modal-title');
   box.setAttribute('aria-describedby', 'confirm-modal-body');
@@ -17070,7 +17071,7 @@ function _showConfirmModal(title, body, confirmLabel, onConfirm) {
   overlay.addEventListener('click', (e) => {
     if (e.target === overlay) close();
   });
-  okBtn.focus();
+  (opts && opts.cancelFirst ? cancelBtn : okBtn).focus();
 }
 
 // Prompt modal — styled replacement for browser prompt().

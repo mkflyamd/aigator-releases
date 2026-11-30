@@ -95,8 +95,14 @@ function setup() {
   vm.createContext(ctx);
   vm.runInContext(match[0], ctx);
   const confirmed = [];
-  const open = () =>
-    ctx._showConfirmModal('Open elsewhere', 'Already open.', 'Take over', () => confirmed.push(1));
+  const open = (opts) =>
+    ctx._showConfirmModal(
+      'Open elsewhere',
+      'Already open.',
+      'Take over',
+      () => confirmed.push(1),
+      opts,
+    );
   return { doc, press, opener, open, confirmed };
 }
 
@@ -187,6 +193,26 @@ const buttonNamed = (doc, name) => doc.body.all().find((e) => e.className.includ
   press('Escape');
   assert.strictEqual(doc.listeners.length, 0);
   assert.strictEqual(doc.activeElement, opener);
+}
+
+// A destructive confirmation starts on Cancel and is an alertdialog.
+{
+  const { doc, open } = setup();
+  open({ cancelFirst: true });
+  assert(
+    doc.body.all().find((e) => e.attrs.role === 'alertdialog'),
+    'destructive box is an alertdialog',
+  );
+  assert.strictEqual(doc.activeElement, buttonNamed(doc, 'confirm-modal-cancel'));
+}
+
+// Focus is not restored to an opener that left the page (a re-render replaced it).
+{
+  const { doc, press, open, opener } = setup();
+  open({ cancelFirst: true });
+  opener.isConnected = false;
+  press('Escape');
+  assert.notStrictEqual(doc.activeElement, opener);
 }
 
 console.log('confirm_modal_a11y: all assertions passed');
