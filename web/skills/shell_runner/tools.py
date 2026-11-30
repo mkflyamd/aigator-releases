@@ -23,6 +23,7 @@ from sandbox.policy import load_policy
 from proc_utils import (
     attach_job,
     group_kwargs,
+    bind_to_backend_lifetime,
     kill_process_tree,
     release_job,
     no_window_kwargs,
@@ -830,10 +831,11 @@ _CAPTURE_CAP_CHARS = 1_000_000
 
 
 class _TailCapture:
-    """Reads one pipe to EOF, keeping only the last _CAPTURE_CAP_CHARS characters."""
+    """Reads one pipe to EOF, keeping only the last `cap` characters."""
 
-    def __init__(self, stream):
+    def __init__(self, stream, cap=_CAPTURE_CAP_CHARS):
         self._stream = stream
+        self._cap = cap
         self._chunks: list[str] = []
         self._kept = 0
         self._omitted = 0
@@ -842,7 +844,7 @@ class _TailCapture:
 
     def _compact(self):
         text = "".join(self._chunks)
-        cap = _CAPTURE_CAP_CHARS
+        cap = self._cap
         if len(text) > cap:
             self._omitted += len(text) - cap
             text = text[-cap:]
@@ -857,7 +859,7 @@ class _TailCapture:
                     return
                 self._chunks.append(chunk)
                 self._kept += len(chunk)
-                if self._kept > 2 * _CAPTURE_CAP_CHARS:
+                if self._kept > 2 * self._cap:
                     self._compact()
         except (ValueError, OSError):
             return
@@ -870,17 +872,19 @@ class _TailCapture:
         return body
 
 
-def _run_captured(argv, cwd, env, timeout, on_start=None):
+def _run_captured(argv, cwd, env, timeout, on_start=None, output_limit=None):
     """Run argv to completion in its own process group; on timeout kill the whole tree, not just the shell.
 
-    Output is held as a bounded tail, so a command that floods its pipes cannot exhaust memory.
+    Output is held as a bounded tail (the last output_limit characters, by default a million), so a command
+    that floods its pipes cannot exhaust memory.
     """
     proc = subprocess.Popen(
         argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace", **group_kwargs(),
     )
     attach_job(proc)
-    out_cap, err_cap = _TailCapture(proc.stdout), _TailCapture(proc.stderr)
+    limit = output_limit or _CAPTURE_CAP_CHARS
+    out_cap, err_cap = _TailCapture(proc.stdout, limit), _TailCapture(proc.stderr, limit)
     try:
         if on_start is not None:
             on_start(proc)
@@ -914,7 +918,8 @@ def _run_captured(argv, cwd, env, timeout, on_start=None):
     return proc.returncode, out_cap.text(), err_cap.text()
 
 
-def _run_unsandboxed(command, shell, cwd, timeout, background, env=None, as_typed=False, on_start=None) -> dict:
+def _run_unsandboxed(command, shell, cwd, timeout, background, env=None, as_typed=False, on_start=None,
+                     output_limit=None) -> dict:
     # Windows auto-correct: `python3` doesn't exist on Windows (it opens the
     # Microsoft Store stub). The model often uses `python3` out of habit from
     # Linux/macOS. Replace with `python` on Windows only — `python` is the
@@ -989,7 +994,7 @@ def _run_unsandboxed(command, shell, cwd, timeout, background, env=None, as_type
 
     start = time.monotonic()
     try:
-        returncode, stdout, stderr = _run_captured(argv_prefix + [command], cwd_path, env, timeout, on_start)
+        returncode, stdout, stderr = _run_captured(argv_prefix + [command], cwd_path, env, timeout, on_start, output_limit)
         elapsed_ms = int((time.monotonic() - start) * 1000)
         result = {
             "stdout": stdout or "",
@@ -1090,24 +1095,39 @@ _HOST_AWAITING_MSG = (
     "what it does and why, then stop and wait. When the user says they ran it, call host_command_result "
     "with this request_id to read the output. If they decline, do not retry."
 )
-
-
-def _tail(text: str) -> str:
-    limit = host_requests.OUTPUT_LIMIT
-    if len(text) <= limit:
-        return text
-    return f"[first {len(text) - limit} characters omitted]\n" + text[-limit:]
+_HOST_ENABLE_MSG = (
+    "Running commands on the user's computer is turned off. A card in the chat asks them to turn it on, and "
+    "if they do, a second card shows this exact command; nothing has run. Tell the user in one sentence what the "
+    "command does and why, then stop and wait. When the user says they ran it, call host_command_result with "
+    "this request_id to read the output. If they decline, do not retry."
+)
+_HOST_NOT_NOW_MSG = (
+    "The user chose not to turn on running commands in this chat. Do not retry. "
+    "Tell the user the exact command and ask them to run it themselves."
+)
 
 
 def run_host_request(req, on_start=None, timeout=None) -> dict:
     """Run an approved request outside the sandbox with the user's own environment (secrets removed)."""
+    def started(proc):
+        bind_to_backend_lifetime(proc)
+        if on_start is not None:
+            on_start(proc)
+
     result = _run_unsandboxed(req.command, req.shell, req.cwd, req.timeout if timeout is None else timeout, False,
-                              env=host_requests.host_env(os.environ), as_typed=True, on_start=on_start)
-    result["stdout"] = _tail(result.get("stdout") or "")
-    result["stderr"] = _tail(result.get("stderr") or "")
+                              env=host_requests.host_env(os.environ), as_typed=True, on_start=started,
+                              output_limit=host_requests.OUTPUT_LIMIT)
     result["ran_on"] = "host"
     result["cwd"] = req.cwd
     return result
+
+
+def _is_inside(path, root) -> bool:
+    """True when path is root or lies under it, after resolving links; letter case counts only where the OS says so."""
+    try:
+        return Path(os.path.normcase(os.path.realpath(path))).is_relative_to(os.path.normcase(os.path.realpath(root)))
+    except (OSError, ValueError):
+        return False
 
 
 def _tool_run_on_host(
@@ -1126,6 +1146,9 @@ def _tool_run_on_host(
     policy = load_policy()
     if policy.require_sandbox or policy.host_shell == "deny":
         return _shell_error(_HOST_DISABLED_MSG)
+    needs_enable = not host_requests.user_enabled()
+    if needs_enable and host_requests.enable_declined(_context_id):
+        return _shell_error(_HOST_NOT_NOW_MSG)
     command = command.strip() if isinstance(command, str) else ""
     if not command:
         return _shell_error("command is required.")
@@ -1140,8 +1163,9 @@ def _tool_run_on_host(
     token, position = _find_delete_command(command)
     if token is not None:
         return _shell_error(
-            f"Delete operations are blocked: matched command '{token}' at position {position}. "
-            "Ask the user to run this command manually.", _DETECTED_SHELL)
+            f"This looks like a delete command ('{token}' at position {position}). AI Gator does not propose "
+            "delete commands. This check is only a hint: it catches common spellings, not every one. "
+            "Tell the user what you wanted to remove and ask them to do it themselves.", _DETECTED_SHELL)
     if shell not in ("", "bash", "powershell", "cmd"):
         return _shell_error("shell must be bash, powershell or cmd.")
     if cwd:
@@ -1163,17 +1187,19 @@ def _tool_run_on_host(
         timeout = 120
     reason = host_requests.strip_hidden_characters(str(reason or ""))[:500]
     req = host_requests.create(_context_id, command, cwd, shell, reason, timeout)
+    req.needs_enable = needs_enable
     environment = dict(os.environ)
     card = {
         "request_id": req.id, "context_id": req.context_id, "tool": "run_on_host", "command": req.command,
         "cwd": req.cwd, "shell": req.shell or _DETECTED_SHELL, "reason": req.reason,
         "risks": list(req.risks), "timeout": req.timeout,
         "expires_at": req.created_at + host_requests.REQUEST_TTL_SECONDS,
-        "cwd_is_ai_workspace": Path(req.cwd) == Path(WORK_DIR).resolve(),
+        "cwd_is_ai_workspace": _is_inside(req.cwd, WORK_DIR),
         "env_removed": len(environment) - len(host_requests.host_env(environment)),
+        "enable_required": needs_enable,
     }
-    return {"status": "awaiting_user_click", "request_id": req.id, "message": _HOST_AWAITING_MSG,
-            "_sandbox_approval": card}
+    return {"status": "awaiting_user_click", "request_id": req.id,
+            "message": _HOST_ENABLE_MSG if needs_enable else _HOST_AWAITING_MSG, "_sandbox_approval": card}
 
 
 def _tool_host_command_result(request_id: str, _context_id: str = "") -> dict:
@@ -1308,8 +1334,9 @@ TOOL_DEFS = [
             "clicks Run. Use it when run_shell cannot do the job: node, npm, git or gh that the sandbox cannot start, "
             "sign-in prompts, anything that needs the user's network or credentials, publishing or pushing the "
             "user asked for. Try run_shell first for ordinary build or scratch work. One foreground command that "
-            "ends by itself; no servers, no interactive prompts. Never propose a command that deletes files; common "
-            "delete spellings are filtered out, and the card the user reads is the real safeguard. "
+            "ends by itself; no servers, no interactive prompts. Never propose a command that deletes files. A filter "
+            "gives a hint when it spots common delete spellings but misses others; the card the user reads is the "
+            "real safeguard. "
             "After proposing, stop and wait. When the user says they ran it, call host_command_result with the "
             "request_id. Never propose the same command twice."
         ),

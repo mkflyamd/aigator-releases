@@ -313,12 +313,19 @@ class RunSupervisor:
             self._stop(run_id)
         return ids
 
-    def stop_all(self) -> None:
-        """App quit: kill every running command."""
+    def stop_all(self, path: str | None = None) -> None:
+        """App quit: kill every running command. With a path, only that path's runs (turning host commands off)."""
         with self._lock:
-            ids = [r.id for r in self._records.values() if r.state in ("preparing", "running")]
+            ids = [r.id for r in self._records.values()
+                   if r.state in ("preparing", "running") and (path is None or r.path == path)]
         for run_id in ids:
             self._stop(run_id)
+
+    def active(self, path: str) -> list[dict]:
+        """The preparing and running records of one path."""
+        with self._lock:
+            return [r.to_dict() for r in self._records.values()
+                    if r.path == path and r.state in ("preparing", "running")]
 
     # -- reads --------------------------------------------------------------
 

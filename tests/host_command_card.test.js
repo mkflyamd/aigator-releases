@@ -91,6 +91,7 @@ function makeEnv(fetchImpl) {
     window: { __CSRF_TOKEN__: 'aigator-fake-api-key' },
     _activeTabId: 'tab-1',
     _pendingSandboxCards: new Map([['tab-1', new Map([['req1', {}]])]]),
+    _hostRunsInFlight: new Map(),
     _tabsWithUpdates: new Set(),
     _showConnectivityToast: (msg, type) => toasts.push({ msg, type }),
     _sendSandboxFollowUp: async (tab, text) => followUps.push({ tab, text }),
@@ -253,7 +254,7 @@ const buttonsOf = (env) => walk(env.messages).filter((e) => e.tag === 'button');
     .map((e) => e.textContent)
     .join(nl);
   assert.match(text5, /3 lines/);
-  assert.match(text5, /AI Gator's own working folder/);
+  assert.match(text5, /AI Gator's own working folder, or inside it/);
   assert.match(text5, /3 environment variables removed/);
   assert(
     walk(env5.messages).some((e) => e.tag === 'pre' && /gcc-field-val--wrap/.test(e.className)),
@@ -299,6 +300,23 @@ const buttonsOf = (env) => walk(env.messages).filter((e) => e.tag === 'button');
   );
   assert(walk(env6.messages).some((e) => e.tag === 'pre' && /You stopped/.test(e.textContent)));
   assert.match(textOf(env6), /You stopped this command\./);
+
+  // A Cancel that arrives after the command already ended is reported as finished, never as cancelled.
+  const env6b = makeEnv(async (url) => {
+    if (url === '/api/csrf')
+      return { ok: true, status: 200, json: async () => ({ csrf_token: 'aigator-fake-api-key' }) };
+    return { ok: true, status: 200, json: async () => ({ ok: true, status: 'finished' }) };
+  });
+  env6b.ctx._showSandboxApproval(data, 'tab-1');
+  await buttonsOf(env6b)[1].listeners.click(click);
+  await tick();
+  await tick();
+  const text6b = walk(env6b.messages)
+    .map((e) => e.textContent)
+    .join(nl);
+  assert.match(text6b, /already finished/);
+  assert(!/You cancelled this/.test(text6b));
+  assert.strictEqual(env6b.followUps.length, 0, 'the agent is not told it was cancelled');
 
   // The card says when it will expire, and what happened, in plain words.
   const withExpiry = (env) => ({ ...data, expires_at: env.clock.ms / 1000 + 600 });
@@ -402,6 +420,61 @@ const buttonsOf = (env) => walk(env.messages).filter((e) => e.tag === 'button');
   await tick();
   assert.match(textOf(slow), /You cancelled this. Nothing was run./);
 
+  // A tab switch redraws the card while the command is still running: it must show Stop, not Run,
+  // and settle from the same run when it ends.
+  let finishRun = () => {};
+  const away = makeEnv((url, opts) => {
+    if (opts && opts.method === 'POST')
+      return Promise.resolve(reply({ ok: true, run: { id: 'req1', state: 'running' } }));
+    return new Promise((resolve) => {
+      finishRun = () => resolve(finished({ stdout: 'served', stderr: '', exit_code: 0 }));
+    });
+  });
+  away.ctx._showSandboxApproval(data, 'tab-1');
+  buttonsOf(away)[0].listeners.click(click);
+  await tick();
+  away.messages.children = [];
+  away.ctx._showSandboxApproval(data, 'tab-1');
+  assert.strictEqual(away.messages.children.length, 1, 'the running card is drawn again');
+  assert.deepStrictEqual(
+    buttonsOf(away).map((b) => [b.textContent, b.disabled]),
+    [
+      ['Run', true],
+      ['Stop', false],
+    ],
+    'redrawn running card offers Stop and no live Run',
+  );
+  assert.match(textOf(away), /Running\.\.\./);
+  buttonsOf(away)[1].listeners.click(click);
+  await tick();
+  assert.strictEqual(away.fetches[away.fetches.length - 1].url, '/api/host-shell/req1/cancel');
+  assert.match(textOf(away), /Stopping\.\.\./);
+  finishRun();
+  await tick();
+  await tick();
+  assert(walk(away.messages).some((e) => e.tag === 'pre' && e.textContent === 'served'));
+  assert.strictEqual(buttonsOf(away).length, 0, 'buttons removed when the run ends');
+  assert.strictEqual(away.followUps.length, 1, 'the agent is told once, not once per card');
+  assert.strictEqual(away.ctx._hostRunsInFlight.size, 0);
+
+  // If that run is refused, the redrawn card goes back to Run and Cancel.
+  const refused = makeEnv(async () => ({ ok: false, status: 503, json: async () => ({}) }));
+  refused.ctx._hostRunsInFlight.set(
+    'req1',
+    Promise.reject(Object.assign(new Error('refused'), { status: 503 })),
+  );
+  refused.ctx._showSandboxApproval(data, 'tab-1');
+  await tick();
+  await tick();
+  assert.deepStrictEqual(
+    buttonsOf(refused).map((b) => [b.textContent, b.disabled]),
+    [
+      ['Run', false],
+      ['Cancel', false],
+    ],
+  );
+  assert.strictEqual(refused.toasts.length, 1);
+
   // A non-zero exit code reads as a failure, zero as finished.
   const failed = makeEnv(async (url, opts) =>
     opts && opts.method === 'POST'
@@ -454,13 +527,13 @@ const buttonsOf = (env) => walk(env.messages).filter((e) => e.tag === 'button');
   }
 
   // A refused start says why.
-  const refused = { id: 'req1', state: 'failed_to_start', reason: 'concurrency_cap' };
+  const refusedRun = { id: 'req1', state: 'failed_to_start', reason: 'concurrency_cap' };
   const capped = makeEnv(async (url, opts) =>
     opts && opts.method === 'POST'
-      ? reply({ ok: true, run: refused })
+      ? reply({ ok: true, run: refusedRun })
       : reply({
           ok: true,
-          run: refused,
+          run: refusedRun,
           result: { error: 'concurrency_cap', stdout: '', stderr: '', exit_code: -1 },
         }),
   );
