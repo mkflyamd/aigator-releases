@@ -1288,8 +1288,18 @@ body.tab-fullscreen .tab-expand-btn {
   transition: opacity 0.15s;
   flex-shrink: 0;
 }
-.pin-card:hover .pin-card-actions {
+.pin-card:hover .pin-card-actions,
+.pin-card:focus-within .pin-card-actions {
   opacity: 1;
+}
+.pin-card-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.pin-card-error {
+  font-size: 0.65rem;
+  color: var(--danger);
+  margin-top: 2px;
 }
 .pin-card-btn {
   background: none;

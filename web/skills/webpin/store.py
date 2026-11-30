@@ -81,15 +81,26 @@ def read_snapshot(pin_id: str) -> dict | None:
         return None
 
 
+_IMAGE_FILE = re.compile(r"^snapshot-[0-9a-f]{32}\.png$")
+_LEGACY_IMAGE = "snapshot.png"
+
+
+def _image_name(snap: dict | None) -> str | None:
+    """The screenshot file the manifest points at. Older pins have no pointer and use snapshot.png."""
+    name = (snap or {}).get("image_file", _LEGACY_IMAGE)
+    return name if name == _LEGACY_IMAGE or (isinstance(name, str) and _IMAGE_FILE.fullmatch(name)) else None
+
+
 def read_image(pin_id: str) -> bytes | None:
     """The screenshot, only if it is the one this snapshot was written with."""
     d = web_pin_dir(pin_id)
     snap = read_snapshot(pin_id)
     expected = (snap or {}).get("image_sha")
-    if not expected:
+    name = _image_name(snap)
+    if not expected or not name:
         return None
     try:
-        data = (d / "snapshot.png").read_bytes()
+        data = (d / name).read_bytes()
     except OSError:
         return None
     return data if hashlib.sha256(data).hexdigest() == expected else None
@@ -126,28 +137,38 @@ def write_description(pin_id: str, image: bytes, text: str, model: str) -> None:
 
 def write_snapshot(pin_id: str, *, image: bytes | None, text: str | None, meta: dict) -> dict:
     """Write one capture. The text and the screenshot always come from the same capture: an omitted image removes the
-    previous one. snapshot.json is written last and records the image hash, so a write that stops half way leaves the
-    previous snapshot readable and a mismatched image is never served."""
+    previous one. Each screenshot gets its own file and snapshot.json is the manifest that names it: the manifest is
+    switched atomically, so a write that fails at any step leaves the previous snapshot and its screenshot untouched,
+    and the replaced screenshot is deleted only after the new manifest is in place."""
     d = web_pin_dir(pin_id)
     d.mkdir(parents=True, exist_ok=True)
     prev = read_snapshot(pin_id)
     new_text = text if text is not None else (prev or {}).get("text", "")
     text_hash = hashlib.sha256(new_text.encode("utf-8")).hexdigest()
-    changed = prev is None or prev.get("text_hash") != text_hash
+    image_sha = hashlib.sha256(image).hexdigest() if image is not None else None
+    changed = prev is None or prev.get("text_hash") != text_hash or (prev.get("image_sha") or None) != image_sha
     merged_meta = {**((prev or {}).get("meta") or {}), **(meta or {})}
     captured_at = time.time()
-    if image is not None:
-        _atomic_write(d / "snapshot.png", image)
+    image_file = f"snapshot-{uuid.uuid4().hex}.png" if image is not None else None
+    if image_file:
+        _atomic_write(d / image_file, image)
     body = {
         "text": new_text,
         "meta": merged_meta,
         "captured_at": captured_at,
         "text_hash": text_hash,
-        "image_sha": hashlib.sha256(image).hexdigest() if image is not None else None,
+        "image_sha": image_sha,
+        "image_file": image_file,
     }
-    _atomic_write(d / "snapshot.json", json.dumps(body, ensure_ascii=False).encode("utf-8"))
-    if image is None:
-        (d / "snapshot.png").unlink(missing_ok=True)
+    try:
+        _atomic_write(d / "snapshot.json", json.dumps(body, ensure_ascii=False).encode("utf-8"))
+    except BaseException:
+        if image_file:
+            (d / image_file).unlink(missing_ok=True)
+        raise
+    old_image = _image_name(prev)
+    if old_image and old_image != image_file:
+        (d / old_image).unlink(missing_ok=True)
     return {"captured_at": captured_at, "text_hash": text_hash, "changed": changed}
 
 

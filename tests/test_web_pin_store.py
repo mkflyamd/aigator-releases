@@ -35,11 +35,58 @@ def test_write_then_read_snapshot_and_changed_flag():
     snap = store.read_snapshot(pid)
     assert snap["text"] == "hello" and snap["meta"]["url"] == "https://x"
     assert store.read_image(pid) == b"\x89PNG-a"
-    same = store.write_snapshot(pid, image=b"\x89PNG-b", text="hello", meta={})
+    same = store.write_snapshot(pid, image=b"\x89PNG-a", text="hello", meta={})
     assert same["changed"] is False
     diff = store.write_snapshot(pid, image=None, text="hello 2", meta={})
     assert diff["changed"] is True
     assert store.read_image(pid) is None  # an omitted image drops the previous one
+
+
+def test_changed_sees_a_new_screenshot_under_the_same_text():
+    pid = str(uuid.uuid4())
+    store.write_snapshot(pid, image=b"\x89PNG-a", text="dashboard", meta={})
+    assert store.write_snapshot(pid, image=b"\x89PNG-b", text="dashboard", meta={})["changed"] is True
+    assert store.read_image(pid) == b"\x89PNG-b"
+    assert store.write_snapshot(pid, image=b"\x89PNG-b", text="dashboard", meta={})["changed"] is False
+
+
+def test_changed_when_the_screenshot_appears_or_disappears_under_the_same_text():
+    pid = str(uuid.uuid4())
+    store.write_snapshot(pid, image=None, text="t", meta={})
+    assert store.write_snapshot(pid, image=None, text="t", meta={})["changed"] is False
+    assert store.write_snapshot(pid, image=b"\x89PNG-a", text="t", meta={})["changed"] is True
+    assert store.write_snapshot(pid, image=None, text="t", meta={})["changed"] is True
+
+
+def test_a_snapshot_written_before_screenshot_pointers_still_reads_and_updates():
+    import hashlib
+    import json
+
+    pid = str(uuid.uuid4())
+    d = store.web_pin_dir(pid)
+    d.mkdir(parents=True)
+    (d / "snapshot.png").write_bytes(b"\x89PNG-old")
+    old = {"text": "t", "meta": {}, "captured_at": 1.0, "text_hash": hashlib.sha256(b"t").hexdigest(),
+           "image_sha": hashlib.sha256(b"\x89PNG-old").hexdigest()}
+    (d / "snapshot.json").write_text(json.dumps(old), encoding="utf-8")
+    assert store.read_image(pid) == b"\x89PNG-old"
+    assert store.write_snapshot(pid, image=b"\x89PNG-new", text="t", meta={})["changed"] is True
+    assert store.read_image(pid) == b"\x89PNG-new"
+    assert not (d / "snapshot.png").exists()
+
+
+def test_manifest_cannot_point_outside_the_pin_directory(tmp_path):
+    import json
+
+    pid = str(uuid.uuid4())
+    store.write_snapshot(pid, image=b"\x89PNG-a", text="t", meta={})
+    secret = tmp_path / "secret.png"
+    secret.write_bytes(b"\x89PNG-secret")
+    f = store.web_pin_dir(pid) / "snapshot.json"
+    snap = json.loads(f.read_text(encoding="utf-8"))
+    snap["image_file"] = "../../secret.png"
+    f.write_text(json.dumps(snap), encoding="utf-8")
+    assert store.read_image(pid) is None
 
 
 def test_read_missing_returns_none():
@@ -94,7 +141,7 @@ def test_web_pin_dir_rejects_trailing_newline():
 def test_image_not_served_when_it_does_not_match_the_snapshot():
     pid = str(uuid.uuid4())
     store.write_snapshot(pid, image=b"\x89PNG-a", text="t", meta={})
-    (store.web_pin_dir(pid) / "snapshot.png").write_bytes(b"\x89PNG-torn")
+    (next(store.web_pin_dir(pid).glob("snapshot-*.png"))).write_bytes(b"\x89PNG-torn")
     assert store.read_image(pid) is None
 
 
@@ -115,8 +162,67 @@ def test_failed_write_leaves_previous_snapshot_and_no_temp_files(monkeypatch):
         store.write_snapshot(pid, image=b"\x89PNG-b", text="two", meta={})
     monkeypatch.setattr(store.os, "replace", real)
     assert store.read_snapshot(pid)["text"] == "one"
-    assert store.read_image(pid) is None  # new png does not match the old snapshot, so it is not served
+    assert store.read_image(pid) == b"\x89PNG-a"  # the last valid snapshot keeps its screenshot
     assert not list(store.web_pin_dir(pid).glob("*.tmp"))
+    assert len(list(store.web_pin_dir(pid).glob("snapshot-*.png"))) == 1  # the staged screenshot is gone
+
+
+def test_failed_manifest_write_keeps_the_screenshot_when_the_new_capture_has_none(monkeypatch):
+    import os
+
+    pid = str(uuid.uuid4())
+    store.write_snapshot(pid, image=b"\x89PNG-a", text="one", meta={})
+    real = os.replace
+    monkeypatch.setattr(
+        store.os, "replace",
+        lambda src, dst: (_ for _ in ()).throw(OSError("disk full")) if str(dst).endswith("snapshot.json") else real(src, dst),
+    )
+    with pytest.raises(OSError):
+        store.write_snapshot(pid, image=None, text="two", meta={})
+    monkeypatch.setattr(store.os, "replace", real)
+    assert store.read_snapshot(pid)["text"] == "one" and store.read_image(pid) == b"\x89PNG-a"
+
+
+def test_replaced_screenshot_is_deleted_only_after_the_new_manifest_is_in_place():
+    pid = str(uuid.uuid4())
+    store.write_snapshot(pid, image=b"\x89PNG-a", text="t", meta={})
+    store.write_snapshot(pid, image=b"\x89PNG-b", text="t", meta={})
+    assert [f.read_bytes() for f in store.web_pin_dir(pid).glob("snapshot-*.png")] == [b"\x89PNG-b"]
+
+
+def test_remove_that_cannot_be_saved_keeps_the_pin_and_its_snapshot(monkeypatch):
+    pid = str(uuid.uuid4())
+    store.write_snapshot(pid, image=b"x", text="t", meta={})
+    state.set_pin("webpin", pid, "L", {}, "tab-a")
+    monkeypatch.setattr(state, "_save", lambda: False)
+    result = state.remove_pin("webpin", pid, "tab-a")
+    assert result["unpinned"] is False and result["error"] == state.SAVE_FAILED
+    assert f"webpin::{pid}" in state.pinned_contexts["tab-a"]
+    assert store.read_snapshot(pid)["text"] == "t" and store.read_image(pid) == b"x"
+
+
+def test_clear_that_cannot_be_saved_keeps_the_pins_and_their_snapshots(monkeypatch):
+    pid = str(uuid.uuid4())
+    store.write_snapshot(pid, image=b"x", text="t", meta={})
+    state.set_pin("webpin", pid, "L", {}, "tab-a")
+    monkeypatch.setattr(state, "_save", lambda: False)
+    result = state.clear_pins("tab-a")
+    assert result["cleared"] == 0 and result["error"] == state.SAVE_FAILED
+    assert f"webpin::{pid}" in state.pinned_contexts["tab-a"]
+    assert store.read_image(pid) == b"x"
+
+
+def test_global_remove_that_cannot_be_saved_keeps_every_copy_and_the_snapshot(monkeypatch):
+    pid = str(uuid.uuid4())
+    store.write_snapshot(pid, image=b"x", text="t", meta={})
+    state.set_pin("webpin", pid, "L", {}, "tab-a")
+    state.set_pin("webpin", pid, "L", {}, "tab-b")
+    state.set_pin_scope("webpin", pid, "global", "tab-a")
+    monkeypatch.setattr(state, "_save", lambda: False)
+    state.remove_pin("webpin", pid, "tab-a", scope="global")
+    assert f"webpin::{pid}" in state.pinned_contexts[state.GLOBAL_CONTEXT_ID]
+    assert f"webpin::{pid}" in state.pinned_contexts["tab-b"]
+    assert store.read_image(pid) == b"x"
 
 
 def test_description_write_is_atomic(monkeypatch):

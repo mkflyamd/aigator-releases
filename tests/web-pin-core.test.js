@@ -367,6 +367,71 @@ test('scanInPage returns visible candidates and their elements in the same order
   assert.strictEqual(out[2], b);
 });
 
+test('matchLocator: an incomplete candidate list never yields a unique match', () => {
+  const loc = { ...PIN, testId: 'data-testid=rev' };
+  const only = cand(1, { testId: 'data-testid=rev', tag: loc.tag });
+  assert.strictEqual(core.matchLocator(loc, [only]).status, 'ok');
+  assert.deepStrictEqual(core.matchLocator(loc, [only], true), { status: 'element_ambiguous' });
+  const named = cand(2, { role: PIN.role, name: PIN.name });
+  assert.deepStrictEqual(core.matchLocator(PIN, [named], true), { status: 'element_ambiguous' });
+  const finger = cand(3, { ...SAME, tag: PIN.tag });
+  assert.deepStrictEqual(core.matchLocator({ ...PIN, ...SAME }, [finger], true), {
+    status: 'element_ambiguous',
+  });
+});
+
+test('resolveTarget does not bind when the scan was cut short', async () => {
+  const features = [cand(1, { role: PIN.role, name: PIN.name })];
+  const cdp = fakeCdp({
+    'Runtime.evaluate': { result: { objectId: 'scan' } },
+    'Runtime.callFunctionOn': () => ({
+      result: { value: JSON.stringify({ features, truncated: true }) },
+    }),
+    'Runtime.releaseObjectGroup': {},
+  });
+  assert.deepStrictEqual(await core.resolveTarget(cdp, PIN), { status: 'element_ambiguous' });
+  assert.ok(!cdp.calls.includes('DOM.describeNode'));
+});
+
+function bulkEl(tag, role) {
+  return {
+    tagName: tag.toUpperCase(),
+    getAttribute: (a) => (a === 'role' ? role : null),
+    getClientRects: () => [1],
+    matches: () => false,
+  };
+}
+
+test('scanInPage flags truncation when candidates pass the candidate cap', () => {
+  const all = [];
+  for (let i = 0; i < 1001; i++)
+    all.push(domEl('div', { attrs: { role: 'img', 'aria-label': 'Revenue ' + i }, text: 't' }));
+  const ctx = inPageContext({ querySelectorAll: () => all });
+  const out = vm.runInContext(core.pageExpression(core.scanInPage, PIN), ctx);
+  const { features, truncated } = JSON.parse(out[0]);
+  assert.strictEqual(truncated, true);
+  assert.strictEqual(features.length, 1000);
+});
+
+test('scanInPage flags truncation when a candidate sits beyond the node cutoff', () => {
+  const all = [domEl('div', { attrs: { role: 'img', 'aria-label': 'Revenue' }, text: 'a' })];
+  for (let i = 0; i < 30000; i++) all.push(bulkEl('span', ''));
+  all.push(bulkEl('div', 'img'));
+  const ctx = inPageContext({ querySelectorAll: () => all });
+  const out = vm.runInContext(core.pageExpression(core.scanInPage, PIN), ctx);
+  const parsed = JSON.parse(out[0]);
+  assert.strictEqual(parsed.truncated, true);
+  assert.strictEqual(parsed.features.length, 1);
+});
+
+test('scanInPage stays complete when nothing relevant lies beyond the node cutoff', () => {
+  const all = [domEl('div', { attrs: { role: 'img', 'aria-label': 'Revenue' }, text: 'a' })];
+  for (let i = 0; i < 31000; i++) all.push(bulkEl('span', ''));
+  const ctx = inPageContext({ querySelectorAll: () => all });
+  const out = vm.runInContext(core.pageExpression(core.scanInPage, PIN), ctx);
+  assert.strictEqual(JSON.parse(out[0]).truncated, false);
+});
+
 test('pin cursor css is one safe author rule with a hotspot and a crosshair fallback', () => {
   const css = require('../shell/web-pin-core').PIN_CURSOR_CSS;
   assert.match(
