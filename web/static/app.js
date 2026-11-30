@@ -20489,6 +20489,12 @@ async function _removeCustomApp(appId, appName) {
         : 'Its pins, settings and saved sign-in';
   if (!confirm(`Remove "${appName}"? ${what} will be deleted.`)) return;
   try {
+    if (window.gatorShell && window.gatorShell.customAppClearData) {
+      const cleared = await window.gatorShell.customAppClearData(appId);
+      if (cleared && cleared.ok === false) {
+        throw new Error('its saved sign-in could not be cleared, so the app was kept. Try again.');
+      }
+    }
     const res = await fetch(`/api/config/custom-apps/${encodeURIComponent(appId)}`, {
       method: 'DELETE',
     });

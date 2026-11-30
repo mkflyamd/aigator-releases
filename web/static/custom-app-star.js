@@ -11,14 +11,21 @@
     const undoMs = deps.undoMs || UNDO_MS;
     let pending = null;
 
+    // Saved sign-in is cleared first and must succeed, so a failure leaves the app whole and retryable.
     async function finishRemoval(app) {
-      let removed = false;
+      let stage = 'data';
       try {
+        if (shell.customAppClearData) {
+          const cleared = await shell.customAppClearData(app.id);
+          if (cleared && cleared.ok === false)
+            throw new Error(cleared.error || 'could not clear saved sign-in');
+        }
+        stage = 'server';
         await api.remove(app.id);
-        removed = true;
+        stage = 'teardown';
         await shell.customAppTeardown(app.id);
       } catch (e) {
-        if (!removed) {
+        if (stage !== 'teardown') {
           console.warn('Could not remove web app', app.id, e);
           try {
             await shell.customAppSetHidden(app.id, false);
@@ -26,8 +33,11 @@
             // The pane stays hidden until restart if the shell cannot be reached.
           }
           ui.toast({
-            message: `Could not remove ${app.name}. It is still in your web apps.`,
-            actions: [],
+            message:
+              stage === 'data'
+                ? `Could not remove ${app.name}: its saved sign-in could not be cleared. It is still in your web apps.`
+                : `Could not remove ${app.name}. It is still in your web apps.`,
+            actions: [{ label: 'Try again', run: () => removeNow(app) }],
             ms: undoMs,
           });
         }
@@ -81,6 +91,7 @@
     async function rename(appId, name) {
       const app = await api.rename(appId, name);
       ui.relabelApp(appId, app.name);
+      if (shell.customAppRenamed) await shell.customAppRenamed(appId, app.name);
       ui.reloadList();
     }
 

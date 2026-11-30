@@ -332,18 +332,67 @@ def test_count_is_per_app_and_counts_each_pin_once(client):
     assert client.get("/api/web-pins/count", params={"app_id": "other"}).json()["count"] == 0
 
 
-def test_removing_an_app_deletes_only_its_pins_and_snapshots(client, monkeypatch):
+@pytest.fixture
+def app_cfg(monkeypatch):
     import config
 
-    monkeypatch.setattr(config, "update_config", lambda mutator: mutator({"custom_apps": [{"id": "pbi"}]}))
+    cfg = {"custom_apps": [{"id": "pbi"}]}
+
+    def update(mutator):
+        nonlocal cfg
+        cfg = mutator(cfg) or cfg
+
+    monkeypatch.setattr(config, "load_config", lambda: cfg)
+    monkeypatch.setattr(config, "update_config", update)
+    return lambda: cfg
+
+
+def test_removing_an_app_deletes_only_its_pins_and_snapshots(client, app_cfg):
     mine = client.post("/api/web-pins", json=_body()).json()["id"]
     state.set_pin("webpin", "keep", "Other app pin", {"app_id": "other"}, "tab-a")
     state.set_pin("slack", "C1:1", "A thread", {}, "tab-a")
     assert store.read_snapshot(mine) is not None
     assert client.delete("/api/config/custom-apps/pbi").status_code == 200
     assert store.read_snapshot(mine) is None
+    assert app_cfg()["custom_apps"] == []
     assert sorted(p["id"] for p in state.get_pins("tab-a")) == ["C1:1", "keep"]
     assert client.get("/api/web-pins/count", params={"app_id": "pbi"}).json()["count"] == 0
+
+
+def test_removing_an_app_fails_and_keeps_everything_when_the_pins_cannot_be_saved(client, app_cfg, monkeypatch):
+    mine = client.post("/api/web-pins", json=_body()).json()["id"]
+    state.set_pin_scope("webpin", mine, "global", "tab-a")
+    monkeypatch.setattr(state, "_save", lambda: False)
+    r = client.delete("/api/config/custom-apps/pbi")
+    assert r.status_code == 500
+    assert app_cfg()["custom_apps"] == [{"id": "pbi"}]
+    assert store.read_snapshot(mine) is not None and store.read_image(mine) == PNG
+    assert [p["id"] for p in state.get_pins("tab-a")] == [mine]
+    assert client.get("/api/web-pins/count", params={"app_id": "pbi"}).json()["count"] == 1
+
+
+def test_removing_an_app_restores_pins_when_the_config_cannot_be_saved(client, app_cfg, monkeypatch):
+    import config
+
+    mine = client.post("/api/web-pins", json=_body()).json()["id"]
+
+    def boom(_mutator):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(config, "update_config", boom)
+    r = client.delete("/api/config/custom-apps/pbi")
+    assert r.status_code == 500
+    assert store.read_snapshot(mine) is not None
+    assert [p["id"] for p in state.get_pins("tab-a")] == [mine]
+    monkeypatch.setattr(config, "update_config", lambda m: m(app_cfg()))
+    assert client.delete("/api/config/custom-apps/pbi").status_code == 200
+    assert store.read_snapshot(mine) is None
+
+
+def test_removing_an_unknown_app_is_404_and_touches_no_pins(client, app_cfg):
+    mine = client.post("/api/web-pins", json=_body()).json()["id"]
+    assert client.delete("/api/config/custom-apps/nope").status_code == 404
+    assert store.read_snapshot(mine) is not None
 
 
 TILE2 = b"\x89PNG\r\n\x1a\n" + b"2" * 32
