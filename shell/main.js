@@ -628,6 +628,7 @@ let _toolbarExpandedH = 0;
 // The Browser pane's local-network permission bar sits under the toolbar and pushes the page down.
 // _permBarH is the height the toolbar page measured for it (the bar wraps on narrow panes).
 let _permBarHost = '';
+let _permBarToken = '';
 let _permBarH = 46;
 let _permBarTake = false;
 let _permBarAnnounce = '';
@@ -794,6 +795,7 @@ function _toolbarPushState() {
     pinKind: _webPinKind,
     pinAnnounce: _webPinAnnounce,
     permHost: _permBarShown() ? _permBarHost : '',
+    permToken: _permBarShown() ? _permBarToken : '',
     permTake: _permBarTake,
     permAnnounce: _permBarAnnounce,
   };
@@ -4455,6 +4457,7 @@ function _layoutNow() {
   // After any layout change, sync the toolbar's state so the URL/back-forward
   // reflect the now-active app immediately (not just on the next nav event).
   if (showToolbar) _toolbarPushState();
+  paneTrace.layoutApplied();
 }
 
 function parseSlackUrl(url) {
@@ -4552,11 +4555,13 @@ const _browserPrompt = createPermissionPrompt({
   onChange: (ev) => {
     if (ev.type === 'show') {
       _permBarHost = ev.host;
+      _permBarToken = ev.token;
       _permBarTake =
         activeExternalApp === BROWSER_PANE_ID && !(gatorView && gatorView.webContents.isFocused());
     } else {
       const wasShown = _permBarShown();
       _permBarHost = '';
+      _permBarToken = '';
       _permBarTake = false;
       if (wasShown) {
         _permBarAnnounce = ev.allowed
@@ -4603,7 +4608,7 @@ function createGenericPane(appConfig) {
     view.webContents.on('before-input-event', (event, input) => {
       if (input.type === 'keyDown' && input.key === 'Escape' && _permBarShown()) {
         event.preventDefault();
-        _browserPrompt.answer(false);
+        _browserPrompt.answer(_permBarToken, false);
       }
     });
   }
@@ -4728,13 +4733,13 @@ async function _showNativePaneImpl(appName, ticket) {
   }
   layout();
   if (paneTrace.enabled && view.webContents && !view.webContents.isDestroyed()) {
-    const traceToken = paneTrace.token();
-    view.webContents
-      .executeJavaScript(
-        'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))',
-      )
-      .then(() => paneTrace.markFrame(traceToken))
-      .catch(() => {});
+    paneTrace.armFrame(() =>
+      activeExternalApp === appName && !view.webContents.isDestroyed()
+        ? view.webContents.executeJavaScript(
+            'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))',
+          )
+        : Promise.reject(new Error('pane no longer active')),
+    );
   }
   return true;
 }
@@ -4751,9 +4756,11 @@ ipcMain.handle('pane:switch', async (_e, to, seq) => {
   if (ticket === null) return 'superseded';
   return showNativePane(to, ticket);
 });
-ipcMain.on('pane-trace:click', (_e, app, t) => {
-  if (typeof app === 'string' && Number.isFinite(t)) paneTrace.click(app.slice(0, 64), t);
-});
+if (paneTrace.enabled) {
+  ipcMain.on('pane-trace:click', (_e, app, t) => {
+    if (typeof app === 'string' && Number.isFinite(t)) paneTrace.click(app.slice(0, 64), t);
+  });
+}
 ipcMain.handle('search-engine:get', () => ({
   engine: _engineStore.get(),
   engines: searchEngine.listEngines(),
@@ -5389,9 +5396,9 @@ ipcMain.on('toolbar:set-expanded', (e, h) => {
   layout();
 });
 
-ipcMain.on('toolbar:permission-answer', (e, allow) => {
-  if (!_isMainToolbar(e)) return;
-  _browserPrompt.answer(allow === true);
+ipcMain.on('toolbar:permission-answer', (e, answer) => {
+  if (!_isMainToolbar(e) || !answer || typeof answer !== 'object') return;
+  _browserPrompt.answer(answer.token, answer.allow === true);
 });
 
 ipcMain.on('toolbar:permission-height', (e, h) => {
@@ -5451,6 +5458,30 @@ ipcMain.handle('custom-app:set-hidden', (_e, appId, hidden) => {
   return true;
 });
 
+// The renderer calls this once the server has confirmed a rename, so the star bubble never shows the old name.
+ipcMain.handle('custom-app:renamed', (_e, appId, name) => {
+  const pane = typeof appId === 'string' && _customAppIds.has(appId) ? _genericPanes[appId] : null;
+  if (!pane || typeof name !== 'string' || !name.trim()) return false;
+  pane.name = name.trim().slice(0, 40);
+  _toolbarPushState();
+  return true;
+});
+
+// Saved sign-in goes first and its failure is reported: the pane stays in shell state so the user can retry.
+ipcMain.handle('custom-app:clear-data', async (_e, appId) => {
+  if (typeof appId !== 'string' || !_customAppIds.has(appId))
+    return { ok: false, error: 'unknown app' };
+  const pane = _genericPanes[appId];
+  if (!pane || !pane.partition) return { ok: true };
+  try {
+    await session.fromPartition(pane.partition).clearStorageData();
+    return { ok: true };
+  } catch (err) {
+    console.warn('custom app storage clear failed', appId, err && err.message);
+    return { ok: false, error: (err && err.message) || 'could not clear saved sign-in' };
+  }
+});
+
 ipcMain.handle('custom-app:teardown', async (_e, appId) => {
   if (typeof appId !== 'string' || !_customAppIds.has(appId)) return false;
   const pane = _genericPanes[appId];
@@ -5465,11 +5496,6 @@ ipcMain.handle('custom-app:teardown', async (_e, appId) => {
     } catch {}
     try {
       pane.view.webContents.close();
-    } catch {}
-  }
-  if (pane && pane.partition) {
-    try {
-      await session.fromPartition(pane.partition).clearStorageData();
     } catch {}
   }
   layout();

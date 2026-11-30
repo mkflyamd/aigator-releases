@@ -81,18 +81,56 @@ def read_snapshot(pin_id: str) -> dict | None:
         return None
 
 
-def read_image(pin_id: str) -> bytes | None:
-    """The screenshot, only if it is the one this snapshot was written with."""
+_IMAGE_FILE = re.compile(r"^snapshot-[0-9a-f]{32}\.png$")
+_TILE_FILE = re.compile(r"^tile-[0-9a-f]{32}\.png$")
+_LEGACY_IMAGE = "snapshot.png"
+
+
+def _image_name(snap: dict | None) -> str | None:
+    """The screenshot file the manifest points at. Older pins have no pointer and use snapshot.png."""
+    name = (snap or {}).get("image_file", _LEGACY_IMAGE)
+    return name if name == _LEGACY_IMAGE or (isinstance(name, str) and _IMAGE_FILE.fullmatch(name)) else None
+
+
+def _tile_names(snap: dict | None) -> list[str | None]:
+    """The tile files the manifest points at, top to bottom after tile 1. Older pins used tile-N.png."""
+    snap = snap or {}
+    shas = snap.get("tile_shas") or []
+    files = snap.get("tile_files")
+    if files is None:
+        return [f"tile-{n}.png" for n in range(2, len(shas) + 2)]
+    if not isinstance(files, list) or len(files) != len(shas):
+        return []
+    return [f if isinstance(f, str) and _TILE_FILE.fullmatch(f) else None for f in files]
+
+
+def read_image(pin_id: str, tile: int = 1) -> bytes | None:
+    """The screenshot, only if it is the one this snapshot was written with. Tile 1 is the snapshot image; a tall
+    capture's later tiles follow top to bottom."""
     d = web_pin_dir(pin_id)
     snap = read_snapshot(pin_id)
-    expected = (snap or {}).get("image_sha")
-    if not expected:
+    if tile == 1:
+        expected, name = (snap or {}).get("image_sha"), _image_name(snap)
+    else:
+        shas, names = (snap or {}).get("tile_shas") or [], _tile_names(snap)
+        ok = 2 <= tile < len(shas) + 2 and tile - 2 < len(names)
+        expected, name = (shas[tile - 2], names[tile - 2]) if ok else (None, None)
+    if not expected or not name:
         return None
     try:
-        data = (d / "snapshot.png").read_bytes()
+        data = (d / name).read_bytes()
     except OSError:
         return None
     return data if hashlib.sha256(data).hexdigest() == expected else None
+
+
+def is_truncated(snap: dict) -> bool:
+    return (snap.get("text") or "").endswith("\n[truncated]")
+
+
+def tile_count(pin_id: str) -> int:
+    snap = read_snapshot(pin_id) or {}
+    return 1 + len(snap.get("tile_shas") or []) if snap.get("image_sha") else 0
 
 
 def read_description(pin_id: str, image: bytes) -> dict | None:
@@ -124,30 +162,57 @@ def write_description(pin_id: str, image: bytes, text: str, model: str) -> None:
     _atomic_write(d / "description.json", json.dumps(payload, ensure_ascii=False).encode("utf-8"))
 
 
-def write_snapshot(pin_id: str, *, image: bytes | None, text: str | None, meta: dict) -> dict:
+def write_snapshot(
+    pin_id: str, *, image: bytes | None, text: str | None, meta: dict, tiles: list[bytes] | None = None
+) -> dict:
     """Write one capture. The text and the screenshot always come from the same capture: an omitted image removes the
-    previous one. snapshot.json is written last and records the image hash, so a write that stops half way leaves the
-    previous snapshot readable and a mismatched image is never served."""
+    previous one. Each screenshot and tile gets its own file and snapshot.json is the manifest that names them and
+    records their hashes: the manifest is switched atomically, so a write that fails at any step leaves the previous
+    snapshot and its screenshots untouched, and the replaced files are deleted only after the new manifest is in
+    place."""
     d = web_pin_dir(pin_id)
     d.mkdir(parents=True, exist_ok=True)
     prev = read_snapshot(pin_id)
     new_text = text if text is not None else (prev or {}).get("text", "")
     text_hash = hashlib.sha256(new_text.encode("utf-8")).hexdigest()
-    changed = prev is None or prev.get("text_hash") != text_hash
+    image_sha = hashlib.sha256(image).hexdigest() if image is not None else None
+    tiles = (tiles or []) if image is not None else []
+    tile_shas = [hashlib.sha256(t).hexdigest() for t in tiles]
+    changed = (
+        prev is None
+        or prev.get("text_hash") != text_hash
+        or (prev.get("image_sha") or None) != image_sha
+        or (prev.get("tile_shas") or []) != tile_shas
+    )
     merged_meta = {**((prev or {}).get("meta") or {}), **(meta or {})}
     captured_at = time.time()
-    if image is not None:
-        _atomic_write(d / "snapshot.png", image)
-    body = {
-        "text": new_text,
-        "meta": merged_meta,
-        "captured_at": captured_at,
-        "text_hash": text_hash,
-        "image_sha": hashlib.sha256(image).hexdigest() if image is not None else None,
-    }
-    _atomic_write(d / "snapshot.json", json.dumps(body, ensure_ascii=False).encode("utf-8"))
-    if image is None:
-        (d / "snapshot.png").unlink(missing_ok=True)
+    image_file = f"snapshot-{uuid.uuid4().hex}.png" if image is not None else None
+    tile_files = [f"tile-{uuid.uuid4().hex}.png" for _ in tiles]
+    staged: list[str] = []
+    try:
+        if image_file:
+            for name, data in zip([image_file, *tile_files], [image, *tiles]):
+                staged.append(name)
+                _atomic_write(d / name, data)
+        body = {
+            "text": new_text,
+            "meta": merged_meta,
+            "captured_at": captured_at,
+            "text_hash": text_hash,
+            "image_sha": image_sha,
+            "image_file": image_file,
+            "tile_shas": tile_shas,
+            "tile_files": tile_files,
+        }
+        _atomic_write(d / "snapshot.json", json.dumps(body, ensure_ascii=False).encode("utf-8"))
+    except BaseException:
+        for name in staged:
+            (d / name).unlink(missing_ok=True)
+        raise
+    keep = {image_file, *tile_files}
+    for name in [_image_name(prev), *[n for n in _tile_names(prev) if n]]:
+        if name and name not in keep:
+            (d / name).unlink(missing_ok=True)
     return {"captured_at": captured_at, "text_hash": text_hash, "changed": changed}
 
 

@@ -143,14 +143,132 @@ test('the trace is wired through main, preload and the rail click', () => {
     main,
     /require\('\.\/pane-trace'\)\.createPaneTrace\(\{\s*enabled: process\.env\.AIGATOR_PANE_TRACE === '1'/,
   );
-  assert.match(main, /ipcMain\.on\('pane-trace:click'/);
+  assert.match(main, /if \(paneTrace\.enabled\) \{\s*ipcMain\.on\('pane-trace:click'/);
   assert.match(main, /paneTrace\.mark\('ipc-show'/);
   assert.match(main, /paneTrace\.mark\('ipc-hide'/);
   assert.match(main, /paneTrace\.mark\('layout'/);
-  assert.match(main, /paneTrace\.markFrame\(traceToken\)/);
+  assert.match(main, /paneTrace\.armFrame\(/);
+  assert.doesNotMatch(
+    main,
+    /paneTrace\.markFrame\(/,
+    'the frame probe is started by the layout pass',
+  );
   assert.match(
-    read('shell/preload.js'),
-    /paneTraceClick: \(app\) => ipcRenderer\.send\('pane-trace:click', app, Date\.now\(\)\)/,
+    main,
+    /if \(showToolbar\) _toolbarPushState\(\);\s*paneTrace\.layoutApplied\(\);\s*\}/,
+    'the probe starts once the layout is applied',
   );
   assert.match(read('web/static/app.js'), /window\.gatorShell\?\.paneTraceClick\?\.\(id\)/);
+});
+
+const flush = () => new Promise((r) => setImmediate(r));
+
+test('the frame probe does not start until the layout has been applied', async () => {
+  const { trace, clock, lines } = makeTrace();
+  trace.click('teams', 0);
+  let probes = 0;
+  let frame = () => {};
+  trace.armFrame(() => {
+    probes += 1;
+    return new Promise((resolve) => {
+      frame = resolve;
+    });
+  });
+  await flush();
+  assert.strictEqual(probes, 0, 'no probe while the layout is still deferred');
+  clock.t = 12;
+  trace.mark('layout', { active: 'teams' });
+  trace.layoutApplied();
+  await flush();
+  assert.strictEqual(probes, 1);
+  assert.strictEqual(lines.length, 0, 'the trace stays open until the frame');
+  clock.t = 40;
+  frame();
+  await flush();
+  assert.strictEqual(lines.length, 1);
+  const out = JSON.parse(lines[0].slice('[pane-trace] '.length));
+  assert.strictEqual(out.layoutPasses, 1);
+  assert.strictEqual(out.clickToFrameMs, 40);
+});
+
+test('a frame that would beat the deferred layout cannot end the trace early', async () => {
+  const { trace, clock, lines } = makeTrace();
+  trace.click('teams', 0);
+  // A warm hidden renderer answers at once; its answer is only requested after the layout.
+  trace.armFrame(() => Promise.resolve(true));
+  await flush();
+  assert.strictEqual(lines.length, 0, 'nothing is finished before the layout runs');
+  clock.t = 8;
+  trace.mark('layout', { active: 'teams' });
+  trace.layoutApplied();
+  await flush();
+  assert.strictEqual(lines.length, 1);
+  const out = JSON.parse(lines[0].slice('[pane-trace] '.length));
+  assert.strictEqual(out.layoutPasses, 1, 'the layout mark is kept, not discarded');
+  assert.strictEqual(out.clickToLayoutMs, 8);
+});
+
+test('a probe armed for an older click never runs after a newer click', async () => {
+  const { trace } = makeTrace();
+  trace.click('teams', 0);
+  let probes = 0;
+  trace.armFrame(() => {
+    probes += 1;
+    return Promise.resolve(true);
+  });
+  trace.click('outlook', 10);
+  trace.layoutApplied();
+  await flush();
+  assert.strictEqual(probes, 0);
+});
+
+test('a layout pass with nothing armed starts no probe, and a disabled trace arms nothing', async () => {
+  const { trace } = makeTrace();
+  trace.click('teams', 0);
+  trace.layoutApplied();
+  const off = createPaneTrace({ enabled: false });
+  let probes = 0;
+  off.armFrame(() => {
+    probes += 1;
+    return Promise.resolve(true);
+  });
+  off.layoutApplied();
+  await flush();
+  assert.strictEqual(probes, 0);
+});
+
+function loadPreload(env) {
+  const sent = [];
+  const exposed = {};
+  const electron = {
+    contextBridge: { exposeInMainWorld: (name, api) => (exposed[name] = api) },
+    ipcRenderer: {
+      send: (...a) => sent.push(a),
+      invoke: () => Promise.resolve(),
+      on() {},
+      removeListener() {},
+    },
+  };
+  const fn = new Function('require', 'process', 'module', read('shell/preload.js'));
+  fn(
+    (id) => (id === 'electron' ? electron : require(id)),
+    { env, platform: 'win32' },
+    { exports: {} },
+  );
+  return { api: exposed.gatorShell, sent };
+}
+
+test('with tracing off the rail click sends nothing over IPC', () => {
+  const { api, sent } = loadPreload({});
+  assert.strictEqual(api.paneTraceClick, undefined);
+  api.paneTraceClick?.('teams');
+  assert.strictEqual(sent.length, 0);
+});
+
+test('with tracing on the rail click is sent once', () => {
+  const { api, sent } = loadPreload({ AIGATOR_PANE_TRACE: '1' });
+  api.paneTraceClick('teams');
+  assert.strictEqual(sent.length, 1);
+  assert.strictEqual(sent[0][0], 'pane-trace:click');
+  assert.strictEqual(sent[0][1], 'teams');
 });

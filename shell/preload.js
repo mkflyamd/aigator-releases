@@ -6,7 +6,9 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('gatorShell', {
   isShell: true,
   platform: process.platform,
-  paneTraceClick: (app) => ipcRenderer.send('pane-trace:click', app, Date.now()),
+  ...(process.env.AIGATOR_PANE_TRACE === '1'
+    ? { paneTraceClick: (app) => ipcRenderer.send('pane-trace:click', app, Date.now()) }
+    : {}),
   switchPane: (to, seq) => ipcRenderer.invoke('pane:switch', to, seq),
 
   // ── Slack (backwards-compatible — existing callers unchanged) ──────
@@ -95,6 +97,8 @@ contextBridge.exposeInMainWorld('gatorShell', {
   hideCustomApp: (id) => ipcRenderer.invoke('external-pane:hide', id),
   createCustomApp: (appConfig) => ipcRenderer.invoke('custom-app:create', appConfig),
   customAppSetHidden: (id, hidden) => ipcRenderer.invoke('custom-app:set-hidden', id, hidden),
+  customAppRenamed: (id, name) => ipcRenderer.invoke('custom-app:renamed', id, name),
+  customAppClearData: (id) => ipcRenderer.invoke('custom-app:clear-data', id),
   customAppTeardown: (id) => ipcRenderer.invoke('custom-app:teardown', id),
   customAppOpenRename: (id) => ipcRenderer.send('custom-app:open-rename', id),
   onCustomAppStar: (callback) => {

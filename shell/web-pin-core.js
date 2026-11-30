@@ -3,6 +3,8 @@
 const MAX_SIDE = 1600;
 const MAX_TEXT = 20000;
 const TRUNC = '\n[truncated]';
+const TILE_HEIGHT = 1200;
+const MAX_TILES = 8;
 
 function clipFromQuad(quad, offset) {
   const xs = [quad[0], quad[2], quad[4], quad[6]];
@@ -30,6 +32,31 @@ function capText(text, max = MAX_TEXT) {
     .trim();
   if (t.length <= max) return t;
   return t.slice(0, max - TRUNC.length) + TRUNC;
+}
+
+function isTruncated(text, max = MAX_TEXT) {
+  return (
+    String(text == null ? '' : text)
+      .replace(/\n{3,}/g, '\n\n')
+      .trim().length > max
+  );
+}
+
+// Ends the clip where the text cut falls (bottom is a document y), so the picture never
+// shows content the text does not cover.
+function clipToCut(clip, bottom) {
+  if (!Number.isFinite(bottom)) return clip;
+  const height = bottom - clip.y;
+  return height >= 1 && height < clip.height ? { ...clip, height } : clip;
+}
+
+// A tall clip becomes equal full-width tiles, top to bottom, so each stays readable
+// instead of the whole thing shrinking to fit one image.
+function tileClips(clip, tileHeight = TILE_HEIGHT, maxTiles = MAX_TILES) {
+  const count = Math.min(maxTiles, Math.ceil(clip.height / tileHeight));
+  if (count <= 1) return [clip];
+  const height = clip.height / count;
+  return Array.from({ length: count }, (_, i) => ({ ...clip, y: clip.y + i * height, height }));
 }
 
 const HOVER_LABEL_MAX = 40;
@@ -210,6 +237,26 @@ function describeInPage(featuresOf, textMax) {
   });
 }
 
+// Runs INSIDE the page via Runtime.callFunctionOn (this = the element). Returns the document y
+// of the top of the first rendered text node that would not fit in `budget` characters, or null.
+function cutPointInPage(budget) {
+  const walker = document.createTreeWalker(this, NodeFilter.SHOW_TEXT);
+  let used = 0;
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const t = (n.nodeValue || '').replace(/\s+/g, ' ').trim();
+    if (!t) continue;
+    const range = document.createRange();
+    range.selectNodeContents(n);
+    const rects = range.getClientRects();
+    if (!rects.length) continue;
+    if (used + t.length + 1 > budget) {
+      return JSON.stringify({ bottom: rects[0].top + window.scrollY });
+    }
+    used += t.length + 1;
+  }
+  return JSON.stringify({ bottom: null });
+}
+
 // Runs INSIDE the page (this = document). Wrapped by pageExpression(). Returns [json, ...elements]: json holds
 // the features of every candidate that could be the pinned element and the elements follow it in the same
 // order, so a chosen candidate can be fetched without scanning again. Zero-size nodes are skipped: a pin
@@ -217,11 +264,12 @@ function describeInPage(featuresOf, textMax) {
 function scanInPage(featuresOf, loc, textMax) {
   const MAX = 1000;
   const SKIP = ['SCRIPT', 'STYLE', 'HEAD', 'META', 'LINK', 'HTML', 'BODY', 'NOSCRIPT'];
+  const NODE_LIMIT = 30000;
   const features = [];
   const els = [];
   let truncated = false;
   const all = document.querySelectorAll('*');
-  for (let n = 0; n < all.length && n < 30000; n++) {
+  for (let n = 0; n < all.length; n++) {
     const el = all[n];
     if (SKIP.indexOf(el.tagName) !== -1) continue;
     const tag = el.tagName.toLowerCase();
@@ -230,6 +278,12 @@ function scanInPage(featuresOf, loc, textMax) {
       (loc.role && (el.getAttribute('role') || '').toLowerCase() === loc.role) ||
       (loc.testId && el.matches('[data-testid],[data-test],[data-qa],[data-cy],[id]'));
     if (!cheap || el.getClientRects().length === 0) continue;
+    // Past the node limit nothing is described, but a node that could still be a candidate means the
+    // population is incomplete.
+    if (n >= NODE_LIMIT) {
+      truncated = true;
+      break;
+    }
     const f = featuresOf(el);
     if (f.tag !== loc.tag && f.role !== loc.role && !(loc.testId && f.testId === loc.testId))
       continue;
@@ -532,8 +586,14 @@ function overlapRatio(a, b) {
 // role plus accessible name, a semantic fingerprint (name, nearest heading, text, ancestor, element type).
 // Position is only a last tie-break between candidates the fingerprint cannot separate, and never identifies
 // an element on its own. Every accepted match must be unique; otherwise the pin is reported as missing or
-// ambiguous rather than rebound to a guess.
-function matchLocator(loc, candidates) {
+// ambiguous rather than rebound to a guess. When the scan stopped early (truncated), the candidates are only part
+// of the page, so uniqueness cannot be shown and the result is never a match.
+function matchLocator(loc, candidates, truncated = false) {
+  if (truncated && loc && Array.isArray(candidates)) return { status: 'element_ambiguous' };
+  return matchComplete(loc, candidates);
+}
+
+function matchComplete(loc, candidates) {
   const ok = (c, match, confidence) => ({ status: 'ok', index: c.i, match, confidence });
   if (!loc || !Array.isArray(candidates)) return { status: 'element_missing' };
   let pool = candidates;
@@ -579,8 +639,8 @@ async function resolveTarget(cdp, locator) {
       functionDeclaration: 'function(){ return this[0]; }',
       returnByValue: true,
     });
-    const { features } = JSON.parse(head.result.value);
-    const m = matchLocator(locator, features);
+    const { features, truncated } = JSON.parse(head.result.value);
+    const m = matchLocator(locator, features, truncated === true);
     if (m.status !== 'ok') return m;
     const el = await cdp.send('Runtime.callFunctionOn', {
       objectId: scan,
@@ -628,9 +688,14 @@ module.exports = {
   PIN_CURSOR_CSS,
   MAX_SIDE,
   MAX_TEXT,
+  TRUNC,
   clipFromQuad,
   captureScale,
   capText,
+  isTruncated,
+  clipToCut,
+  tileClips,
+  cutPointInPage,
   hoverLabel,
   pickCommand,
   urlMatches,
