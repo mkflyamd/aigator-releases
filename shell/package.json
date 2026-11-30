@@ -35,6 +35,7 @@
       "media-permissions.js",
       "menu.js",
       "navigation-policy.js",
+      "partner-pane.js",
       "partner-rail-geometry.js",
       "partner-rail.js",
       "preload.js",

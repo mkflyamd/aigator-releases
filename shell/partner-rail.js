@@ -1,10 +1,19 @@
-const { RAIL_WIDTH, railBounds, rectToBounds, sameBounds } = require('./partner-rail-geometry');
+const {
+  RAIL_WIDTH,
+  PANE_WIDTH,
+  railBounds,
+  paneBounds,
+  rectToBounds,
+  sameBounds,
+} = require('./partner-rail-geometry');
+const { createPartnerPane } = require('./partner-pane');
 
 const IDLE_MS = 500;
 const ACTIVE_MS = 100;
 
-function createPartnerRail({ electron, backendRequest, backendUrl, log = () => {} }) {
+function createPartnerRail({ electron, backendRequest, backendUrl, outlook, log = () => {} }) {
   const { BrowserWindow, dialog, screen } = electron;
+  const pane = createPartnerPane({ BrowserWindow, backendUrl, outlook, log });
   let timer = null;
   let running = false;
   let stopped = false;
@@ -31,6 +40,7 @@ function createPartnerRail({ electron, backendRequest, backendUrl, log = () => {
   function closeRail() {
     wanted = false;
     lastBounds = null;
+    pane.close();
     const win = rail;
     rail = null;
     if (win && !win.isDestroyed()) win.close();
@@ -54,10 +64,17 @@ function createPartnerRail({ electron, backendRequest, backendUrl, log = () => {
     rail.webContents.on('will-navigate', (event, url) => {
       if (new URL(url).origin !== origin) event.preventDefault();
     });
+    rail.webContents.on('did-finish-load', pushActive);
     Promise.resolve(rail.loadURL(`${backendUrl}/static/partner_rail.html`)).catch((err) =>
       log('partner rail page failed to load: ' + err.message),
     );
     return rail;
+  }
+
+  function pushActive() {
+    if (!rail || rail.isDestroyed()) return;
+    const script = `window.setActive && window.setActive(${JSON.stringify(pane.current())})`;
+    Promise.resolve(rail.webContents.executeJavaScript(script)).catch(() => {});
   }
 
   function applyHost(host) {
@@ -69,15 +86,19 @@ function createPartnerRail({ electron, backendRequest, backendUrl, log = () => {
     const win = ensureRail();
     if (host.minimized || !host.rect) {
       if (win.isVisible()) win.hide();
+      pane.hide();
       return;
     }
     const dip = screen.screenToDipRect(null, rectToBounds(host.rect));
-    const bounds = railBounds(dip, screen.getDisplayMatching(dip).workArea);
+    const workArea = screen.getDisplayMatching(dip).workArea;
+    const paneWidth = pane.current() ? PANE_WIDTH : 0;
+    const bounds = railBounds(dip, workArea, RAIL_WIDTH, paneWidth);
     if (!sameBounds(bounds, lastBounds)) {
       win.setBounds(bounds);
       lastBounds = bounds;
     }
     if (!win.isVisible()) win.showInactive();
+    if (paneWidth) pane.place(paneBounds(dip, workArea, paneWidth, RAIL_WIDTH));
   }
 
   async function askApproval(request) {
@@ -88,7 +109,7 @@ function createPartnerRail({ electron, backendRequest, backendUrl, log = () => {
       cancelId: 1,
       title: 'Connect an app',
       message: `Allow ${request.origin} to connect?`,
-      detail: `It calls itself "${request.host_name}". It will be able to open the rail and read and add pinned items.`,
+      detail: `It calls itself "${request.host_name}". It will be able to open the rail, open apps beside it, and read and add pinned items.`,
     });
     await post('/api/sdk/shell/approve', { id: request.id, allow: response === 0 });
   }
@@ -104,6 +125,10 @@ function createPartnerRail({ electron, backendRequest, backendUrl, log = () => {
     for (const command of polled.commands || []) {
       if (command.type === 'rail.open') wanted = true;
       if (command.type === 'rail.close') closeRail();
+      if (command.type === 'pane.open' && wanted) {
+        pane.toggle(command.app_id);
+        pushActive();
+      }
     }
     applyHost(polled.host);
   }

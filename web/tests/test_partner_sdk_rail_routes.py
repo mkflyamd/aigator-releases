@@ -131,3 +131,26 @@ def test_shell_routes_honour_the_shell_key(client, csrf, monkeypatch):
     assert client.post("/api/sdk/shell/poll", headers=csrf).status_code == 403
     headers = {**csrf, "X-AIGator-Shell-Key": FAKE}
     assert client.post("/api/sdk/shell/poll", headers=headers).status_code == 200
+
+
+def test_apps_lists_only_context_and_outlook(client):
+    r = client.get("/api/sdk/apps", headers=paired_headers(client))
+    assert r.json() == [{"id": "context", "label": "Context"}, {"id": "outlook", "label": "Outlook"}]
+
+
+def test_apps_need_a_paired_token(client):
+    assert client.get("/api/sdk/apps").status_code == 401
+    assert client.post("/api/sdk/apps/open", json={"app_id": "outlook"}).status_code == 401
+
+
+def test_open_app_queues_a_pane_command(client, csrf):
+    headers = paired_headers(client)
+    assert client.post("/api/sdk/apps/open", json={"app_id": "outlook"}, headers=headers).json() == {"ok": True}
+    polled = client.post("/api/sdk/shell/poll", headers=csrf).json()
+    assert polled["commands"] == [{"type": "pane.open", "app_id": "outlook"}]
+
+
+def test_open_app_rejects_unknown_ids(client, csrf):
+    r = client.post("/api/sdk/apps/open", json={"app_id": "teams"}, headers=paired_headers(client))
+    assert r.status_code == 404
+    assert client.post("/api/sdk/shell/poll", headers=csrf).json()["commands"] == []

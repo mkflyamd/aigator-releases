@@ -148,6 +148,21 @@ test('openRail posts to the rail route and surfaces a 409', async () => {
   await assert.rejects(client.openRail(), /409/);
 });
 
+test('listApps and openApp call the apps routes', async () => {
+  const apps = [{ id: 'outlook', label: 'Outlook' }];
+  const fetch = fakeFetch({
+    ...pairingHandlers(),
+    'GET /api/sdk/apps': { body: apps },
+    'POST /api/sdk/apps/open': { body: { ok: true } },
+  });
+  globalThis.fetch = fetch;
+  const client = await connect({ hostName: 'Synapse', pollMs: 1, storage: null });
+  assert.deepStrictEqual(await client.listApps(), apps);
+  assert.deepStrictEqual(await client.openApp('outlook'), { ok: true });
+  const open = fetch.calls.find((c) => c.key === 'POST /api/sdk/apps/open');
+  assert.deepStrictEqual(JSON.parse(open.init.body), { app_id: 'outlook' });
+});
+
 test('on("context") delivers shelf events from the stream', async () => {
   const event = { type: 'context', action: 'added', item: { id: 'i1', label: 'Job' } };
   globalThis.fetch = fakeFetch({

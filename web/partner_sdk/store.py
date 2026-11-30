@@ -10,7 +10,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Callable
 
-SCOPES = ("rail", "context:read", "context:write")
+SCOPES = ("rail", "context:read", "context:write", "apps:open")
 PENDING_TTL_S = 120.0
 MAX_ITEMS = 100
 

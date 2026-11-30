@@ -123,6 +123,8 @@
     return {
       openRail: () => call('POST', '/rail/open', {}),
       closeRail: () => call('POST', '/rail/close', {}),
+      listApps: () => call('GET', '/apps'),
+      openApp: (id) => call('POST', '/apps/open', { app_id: id }),
       getContext: async () => (await call('GET', '/context')).items,
       pin: (label, url = '') => call('POST', '/context/pin', { label, url }),
       unpin: (id) => call('DELETE', '/context/pin/' + encodeURIComponent(id)),

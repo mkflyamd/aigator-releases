@@ -5934,6 +5934,12 @@ app.whenReady().then(() => {
         electron: { BrowserWindow, dialog, screen },
         backendRequest: _backendRequest,
         backendUrl: GATOR_URL,
+        outlook: {
+          url: OUTLOOK_URL,
+          session: () => session.fromPartition(OUTLOOK_PARTITION),
+          applyPolicy: (pane) =>
+            applyNavigationPolicy(pane, { name: 'outlook-partner', homeHosts: OUTLOOK_HOME_HOSTS }),
+        },
         log: (message) => console.warn(message),
       });
       partnerRail.start();

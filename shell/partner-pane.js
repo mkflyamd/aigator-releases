@@ -1,0 +1,79 @@
+const PANES = {
+  context: { page: '/static/partner_context.html' },
+  outlook: {},
+};
+
+function createPartnerPane({ BrowserWindow, backendUrl, outlook, log = () => {} }) {
+  const origin = new URL(backendUrl).origin;
+  let win = null;
+  let appId = null;
+
+  function build(id) {
+    const common = { width: 420, height: 600, show: false, frame: false, skipTaskbar: true, resizable: false, alwaysOnTop: true };
+    if (id === 'outlook') {
+      const w = new BrowserWindow({
+        ...common,
+        webPreferences: { session: outlook.session(), contextIsolation: true, nodeIntegration: false },
+      });
+      outlook.applyPolicy(w);
+      Promise.resolve(w.webContents.loadURL(outlook.url)).catch((err) =>
+        log('partner outlook pane failed to load: ' + err.message),
+      );
+      return w;
+    }
+    const w = new BrowserWindow({
+      ...common,
+      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+    });
+    w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    w.webContents.on('will-navigate', (event, url) => {
+      if (new URL(url).origin !== origin) event.preventDefault();
+    });
+    Promise.resolve(w.loadURL(backendUrl + PANES[id].page)).catch((err) =>
+      log('partner pane failed to load: ' + err.message),
+    );
+    return w;
+  }
+
+  function close() {
+    const old = win;
+    win = null;
+    appId = null;
+    if (old && !old.isDestroyed()) old.close();
+  }
+
+  function current() {
+    if (win && win.isDestroyed()) {
+      win = null;
+      appId = null;
+    }
+    return appId;
+  }
+
+  // Opens the app's pane, or closes it when it is already the open one.
+  function toggle(id) {
+    if (!PANES[id]) return current();
+    if (current() === id) {
+      close();
+      return null;
+    }
+    close();
+    win = build(id);
+    appId = id;
+    return id;
+  }
+
+  function place(bounds) {
+    if (!current()) return;
+    win.setBounds(bounds);
+    if (!win.isVisible()) win.showInactive();
+  }
+
+  function hide() {
+    if (current() && win.isVisible()) win.hide();
+  }
+
+  return { toggle, close, current, place, hide };
+}
+
+module.exports = { createPartnerPane };

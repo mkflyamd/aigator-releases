@@ -111,7 +111,27 @@ async def rail_close(grant: Grant = Depends(require_scope("rail"))):
     return {"ok": True}
 
 
-@router.post("/shell/poll", dependencies=[Depends(require_shell_key), Depends(verify_csrf)])
+APPS = [{"id": "context", "label": "Context"}, {"id": "outlook", "label": "Outlook"}]
+
+
+class OpenAppRequest(BaseModel):
+    app_id: str
+
+
+@router.get("/apps")
+async def list_apps(grant: Grant = Depends(require_scope("apps:open"))):
+    return APPS
+
+
+@router.post("/apps/open")
+async def open_app(body: OpenAppRequest, grant: Grant = Depends(require_scope("apps:open"))):
+    if body.app_id not in {a["id"] for a in APPS}:
+        raise HTTPException(status_code=404, detail="No such app")
+    store.enqueue_shell_command({"type": "pane.open", "app_id": body.app_id})
+    return {"ok": True}
+
+
+@router.post("/shell/poll",dependencies=[Depends(require_shell_key), Depends(verify_csrf)])
 async def shell_poll():
     hwnd = store.host_window()
     host = None

@@ -17,7 +17,17 @@ function setup(polls, response = 0) {
       this.visible = false;
       this.closed = false;
       this.setBoundsCount = 0;
-      this.webContents = { setWindowOpenHandler() {}, on() {} };
+      this.webContents = {
+        setWindowOpenHandler() {},
+        on() {},
+        loadURL: (url) => {
+          this.url = url;
+        },
+        executeJavaScript: async (script) => {
+          this.scripts.push(script);
+        },
+      };
+      this.scripts = [];
       windows.push(this);
     }
     on() {}
@@ -63,8 +73,14 @@ function setup(polls, response = 0) {
     if (path === '/api/sdk/shell/poll') return polls.shift() || empty;
     return { ok: true };
   };
-  const rail = createPartnerRail({ electron, backendRequest, backendUrl: BASE });
-  return { rail, calls, windows, dialogs };
+  const policied = [];
+  const outlook = {
+    url: 'https://outlook.office.com/mail/',
+    session: () => ({ partition: 'persist:outlook' }),
+    applyPolicy: (win) => policied.push(win),
+  };
+  const rail = createPartnerRail({ electron, backendRequest, backendUrl: BASE, outlook });
+  return { rail, calls, windows, dialogs, policied };
 }
 
 const open = (host) => ({ approvals: [], commands: [{ type: 'rail.open' }], host });
@@ -96,7 +112,7 @@ test('rail.open creates a locked-down rail window docked beside the host', async
   assert.strictEqual(win.opts.webPreferences.nodeIntegration, false);
   assert.strictEqual(win.opts.webPreferences.contextIsolation, true);
   assert.strictEqual(win.opts.webPreferences.sandbox, true);
-  assert.deepStrictEqual(win.bounds, { x: 900, y: 50, width: 340, height: 600 });
+  assert.deepStrictEqual(win.bounds, { x: 900, y: 50, width: 56, height: 600 });
   assert.strictEqual(win.visible, true);
 });
 
@@ -108,7 +124,7 @@ test('the rail follows the host and only repositions when it moved', async () =>
   assert.strictEqual(windows[0].setBoundsCount, 1);
   await rail.tick();
   assert.strictEqual(windows[0].setBoundsCount, 2);
-  assert.deepStrictEqual(windows[0].bounds, { x: 1000, y: 80, width: 340, height: 620 });
+  assert.deepStrictEqual(windows[0].bounds, { x: 1000, y: 80, width: 56, height: 620 });
 });
 
 test('the rail hides while the host is minimized and returns with it', async () => {
@@ -196,7 +212,7 @@ test('a rail window destroyed externally is recreated at the host bounds', async
   windows[0].closed = true;
   await rail.tick();
   assert.strictEqual(windows.length, 2);
-  assert.deepStrictEqual(windows[1].bounds, { x: 900, y: 50, width: 340, height: 600 });
+  assert.deepStrictEqual(windows[1].bounds, { x: 900, y: 50, width: 56, height: 600 });
 });
 
 test('stop() while a poll is pending prevents a window from being created', async () => {
@@ -211,4 +227,83 @@ test('stop() while a poll is pending prevents a window from being created', asyn
   release(open(HOST));
   await ticking;
   assert.strictEqual(windows.length, 0);
+});
+
+const pane = (id, host = HOST) => ({
+  approvals: [],
+  commands: [{ type: 'pane.open', app_id: id }],
+  host,
+});
+
+test('pane.open puts the pane between the host and the dock', async () => {
+  const { rail, windows } = setup([open(HOST), pane('context')]);
+  await rail.tick();
+  await rail.tick();
+  const [dock, ctx] = windows;
+  assert.strictEqual(ctx.url, BASE + '/static/partner_context.html');
+  assert.strictEqual(ctx.opts.webPreferences.sandbox, true);
+  assert.deepStrictEqual(ctx.bounds, { x: 900, y: 50, width: 420, height: 600 });
+  assert.deepStrictEqual(dock.bounds, { x: 1320, y: 50, width: 56, height: 600 });
+  assert.strictEqual(ctx.visible, true);
+});
+
+test('the outlook pane is its own window on the outlook session with the nav policy', async () => {
+  const { rail, windows, policied } = setup([open(HOST), pane('outlook')]);
+  await rail.tick();
+  await rail.tick();
+  const out = windows[1];
+  assert.strictEqual(out.url, 'https://outlook.office.com/mail/');
+  assert.deepStrictEqual(out.opts.webPreferences.session, { partition: 'persist:outlook' });
+  assert.deepStrictEqual(policied, [out]);
+});
+
+test('only one pane is open at a time and the same icon closes it', async () => {
+  const { rail, windows } = setup([open(HOST), pane('context'), pane('outlook'), pane('outlook')]);
+  await rail.tick();
+  await rail.tick();
+  await rail.tick();
+  assert.strictEqual(windows[1].closed, true);
+  assert.strictEqual(windows[2].closed, false);
+  await rail.tick();
+  assert.strictEqual(windows[2].closed, true);
+  assert.deepStrictEqual(windows[0].bounds, { x: 900, y: 50, width: 56, height: 600 });
+});
+
+test('the dock is told which pane is active', async () => {
+  const { rail, windows } = setup([open(HOST), pane('outlook')]);
+  await rail.tick();
+  await rail.tick();
+  assert.deepStrictEqual(windows[0].scripts, ['window.setActive && window.setActive("outlook")']);
+});
+
+test('pane and dock follow the host and hide with it', async () => {
+  const moved = { ...HOST, rect: { left: 200, top: 80, right: 1000, bottom: 700 } };
+  const minimized = { alive: true, minimized: true, rect: null };
+  const { rail, windows } = setup([open(HOST), pane('context'), follow(moved), follow(minimized)]);
+  await rail.tick();
+  await rail.tick();
+  await rail.tick();
+  assert.deepStrictEqual(windows[1].bounds, { x: 1000, y: 80, width: 420, height: 620 });
+  assert.deepStrictEqual(windows[0].bounds, { x: 1420, y: 80, width: 56, height: 620 });
+  await rail.tick();
+  assert.strictEqual(windows[0].visible, false);
+  assert.strictEqual(windows[1].visible, false);
+});
+
+test('the pane closes with the rail and pane.open before rail.open is ignored', async () => {
+  const gone = { alive: false, minimized: false, rect: null };
+  const { rail, windows } = setup([pane('context'), open(HOST), pane('context'), follow(gone)]);
+  await rail.tick();
+  assert.strictEqual(windows.length, 0);
+  await rail.tick();
+  await rail.tick();
+  await rail.tick();
+  assert.strictEqual(windows[1].closed, true);
+});
+
+test('an unknown app id opens nothing', async () => {
+  const { rail, windows } = setup([open(HOST), pane('teams')]);
+  await rail.tick();
+  await rail.tick();
+  assert.strictEqual(windows.length, 1);
 });
