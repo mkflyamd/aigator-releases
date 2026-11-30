@@ -21,17 +21,25 @@ function functionSource(name) {
 
 function load() {
   const badges = {};
+  const intervals = [];
   const ctx = {
     window: {},
+    setInterval: (fn) => intervals.push(fn),
     updateRailBadge: (id, n) => {
       badges[id] = n;
     },
   };
   vm.createContext(ctx);
-  for (const fn of ['teamsBadgeCount', 'publishTeamsBadge', 'updateNativeBadge']) {
+  for (const fn of [
+    'teamsBadgeCount',
+    'publishTeamsBadge',
+    'updateNativeBadge',
+    'clearNativeBadge',
+    'expireStaleNativeBadges',
+  ]) {
     vm.runInContext(functionSource(fn), ctx);
   }
-  return { ctx, badges };
+  return { ctx, badges, intervals };
 }
 
 const chat = (over) => ({ badge_unread: 1, unread_count: 1, ...over });
@@ -75,6 +83,50 @@ const chat = (over) => ({ badge_unread: 1, unread_count: 1, ...over });
   ctx.updateNativeBadge('teams', 5);
   ctx.updateNativeBadge('teams', null);
   assert.strictEqual(badges.teams, 3);
+}
+
+// A parsed positive count going to a native zero shows zero even while the chat list still has
+// unread chats from before.
+{
+  const { ctx, badges } = load();
+  const { teamsBadgeFromTitle } = require('../shell/native-badge.js');
+  ctx.publishTeamsBadge([chat({ id: 'a' }), chat({ id: 'b' })]);
+  ctx.updateNativeBadge('teams', teamsBadgeFromTitle('(3) Chat | Alice | Microsoft Teams'));
+  assert.strictEqual(badges.teams, 3);
+  ctx.updateNativeBadge('teams', teamsBadgeFromTitle('Chat | Alice | Microsoft Teams'));
+  assert.strictEqual(badges.teams, 0);
+}
+
+// The native view went away: its count is cleared, so the chat list shows (Teams) or the badge
+// empties (Slack) instead of the last native number.
+{
+  const { ctx, badges } = load();
+  ctx.publishTeamsBadge([chat({ id: 'a' }), chat({ id: 'b' })]);
+  ctx.updateNativeBadge('teams', 7);
+  ctx.updateNativeBadge('slack', 4);
+  ctx.clearNativeBadge('teams');
+  ctx.clearNativeBadge('slack');
+  assert.strictEqual(badges.teams, 2);
+  assert.strictEqual(badges.slack, 0);
+}
+
+// Polling stopped: a native count not refreshed for three reports expires, a fresh one does not.
+{
+  const { ctx, badges, intervals } = load();
+  const t0 = Date.now();
+  ctx.publishTeamsBadge([chat({ id: 'a' })]);
+  ctx.updateNativeBadge('teams', 7);
+  ctx.updateNativeBadge('slack', 4);
+  assert.strictEqual(intervals.length, 1, 'one sweep timer, however many reports');
+  ctx.expireStaleNativeBadges(t0 + 30000);
+  assert.strictEqual(badges.teams, 7);
+  assert.strictEqual(badges.slack, 4);
+  ctx.window._nativeBadgeAt.teams = t0 + 40000; // teams reported again; slack went quiet
+  ctx.expireStaleNativeBadges(t0 + 50000);
+  assert.strictEqual(badges.teams, 7);
+  assert.strictEqual(badges.slack, 0);
+  ctx.expireStaleNativeBadges(t0 + 100000);
+  assert.strictEqual(badges.teams, 1);
 }
 
 console.log('rail badge teams ok');

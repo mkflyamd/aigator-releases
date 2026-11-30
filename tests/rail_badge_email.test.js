@@ -23,6 +23,7 @@ function load() {
   const badges = {};
   const ctx = {
     window: {},
+    setInterval: () => 0,
     updateRailBadge: (id, n) => {
       badges[id] = n;
     },
@@ -33,6 +34,7 @@ function load() {
     'publishTeamsBadge',
     'publishEmailBadge',
     'updateNativeBadge',
+    'clearNativeBadge',
   ]) {
     vm.runInContext(functionSource(fn), ctx);
   }
@@ -75,6 +77,16 @@ function load() {
   ctx.updateNativeBadge('teams', 4);
   assert.strictEqual(badges.teams, 4);
   assert.strictEqual(badges.email, 5);
+}
+
+// Outlook count cleared: back to the Graph total.
+{
+  const { ctx, badges } = load();
+  ctx.publishEmailBadge(8);
+  ctx.updateNativeBadge('email', 3);
+  assert.strictEqual(badges.email, 3);
+  ctx.clearNativeBadge('email');
+  assert.strictEqual(badges.email, 8);
 }
 
 console.log('rail badge email ok');

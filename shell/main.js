@@ -12,7 +12,7 @@
 const { applyMediaPermissions } = require('./media-permissions');
 const { applyNavigationPolicy, setToolbarAttacher } = require('./navigation-policy');
 const { resolveAtlassianUrls } = require('./atlassian-urls');
-const { slackBadgeFromTitle, teamsBadgeFromTitle } = require('./native-badge');
+const { slackBadgeFromTitle, teamsBadgeFromTitle, nativeBadgeScript } = require('./native-badge');
 const { createHudRecorder } = require('./hud_recorder');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -4077,23 +4077,14 @@ setTimeout(scanAll, 500);
   // ΓöÇΓöÇ Slack unread badge poller ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
   // Slack and Teams put their own unread counts in the window title ("1 new item",
   // "(5) Chat | ..."). Forward those so the rail badge shows the number the user sees in
-  // the native app. A null (page not signed in) tells the rail to fall back to its own count.
+  // the native app. A null (page not signed in) tells the rail to fall back to its own count; a missing or
+  // destroyed view clears the count.
   // Sent every tick, not only on change, so a reloaded Gator view picks the counts back up.
   // Runs regardless of which app is active (both views are always loaded).
   setInterval(() => {
     if (!gatorView || !gatorView.webContents || gatorView.webContents.isDestroyed()) return;
     const report = (view, id, parse) => {
-      if (!view || !view.webContents || view.webContents.isDestroyed()) return;
-      const count = parse(view.webContents.getTitle());
-      gatorView.webContents
-        .executeJavaScript(
-          'if(typeof updateNativeBadge==="function"){updateNativeBadge("' +
-            id +
-            '",' +
-            count +
-            ');}',
-        )
-        .catch(() => {});
+      gatorView.webContents.executeJavaScript(nativeBadgeScript(view, id, parse)).catch(() => {});
     };
     report(slackView, 'slack', slackBadgeFromTitle);
     report(teamsView, 'teams', teamsBadgeFromTitle);
