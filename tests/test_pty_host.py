@@ -614,6 +614,143 @@ def test_failed_host_create_closes_the_host_session_before_falling_back(monkeypa
         fallback.end()
 
 
+@pytest.fixture
+def gated_host():
+    gate = threading.Event()
+    spawned = []
+
+    def fake_spawn(**kwargs):
+        pty = _FakePty()
+        spawned.append(pty)
+        assert gate.wait(5)
+        return pty
+
+    ready = threading.Event()
+    box = {}
+
+    def run():
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        server = loop.run_until_complete(
+            asyncio.start_server(
+                PtyHost(TOKEN, spawn=fake_spawn).handle, "127.0.0.1", 0
+            )
+        )
+        box["loop"] = loop
+        box["port"] = server.sockets[0].getsockname()[1]
+        ready.set()
+        loop.run_forever()
+        server.close()
+        loop.close()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    assert ready.wait(5)
+    yield {"port": box["port"], "token": TOKEN}, spawned, gate
+    gate.set()
+    box["loop"].call_soon_threadsafe(box["loop"].stop)
+    thread.join(5)
+
+
+def _create_in_background(info, sid, timeout):
+    outcome = {}
+
+    def run():
+        try:
+            outcome["reply"] = pty_client.host_request(
+                info, {"op": "create", "id": sid}, timeout
+            )
+        except pty_client.HostError as exc:
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, outcome
+
+
+def _nothing_hosted(info, sid):
+    status = pty_client.host_request(info, {"op": "status", "id": sid})
+    listed = pty_client.host_request(info, {"op": "list"})
+    return not status["exists"] and listed["sessions"] == []
+
+
+def test_close_during_a_slow_spawn_discards_the_late_pty(gated_host):
+    info, spawned, gate = gated_host
+    thread, outcome = _create_in_background(info, "slow", 0.3)
+    assert _wait(lambda: len(spawned) == 1)
+    thread.join(5)
+    assert "error" in outcome
+    assert pty_client.host_request(info, {"op": "close", "id": "slow"}) == {
+        "ok": True,
+        "existed": False,
+    }
+    gate.set()
+    assert _wait(lambda: not spawned[0].isalive())
+    assert _nothing_hosted(info, "slow")
+
+
+def test_close_while_the_create_is_still_waiting_answers_it_cancelled(gated_host):
+    info, spawned, gate = gated_host
+    thread, outcome = _create_in_background(info, "slow", 5.0)
+    assert _wait(lambda: len(spawned) == 1)
+    pty_client.host_request(info, {"op": "close", "id": "slow"})
+    gate.set()
+    thread.join(5)
+    assert outcome["reply"] == {"ok": False, "error": "cancelled"}
+    assert not spawned[0].isalive()
+    assert _nothing_hosted(info, "slow")
+
+
+def test_caller_that_hung_up_before_the_spawn_finished_leaves_no_session(gated_host):
+    info, spawned, gate = gated_host
+    thread, outcome = _create_in_background(info, "slow", 0.3)
+    assert _wait(lambda: len(spawned) == 1)
+    thread.join(5)
+    assert "error" in outcome
+    time.sleep(0.2)
+    gate.set()
+    assert _wait(lambda: not spawned[0].isalive())
+    assert _nothing_hosted(info, "slow")
+
+
+def test_create_retried_after_close_is_not_killed_by_the_older_spawn(gated_host):
+    info, spawned, gate = gated_host
+    first, first_outcome = _create_in_background(info, "again", 5.0)
+    assert _wait(lambda: len(spawned) == 1)
+    pty_client.host_request(info, {"op": "close", "id": "again"})
+    second, second_outcome = _create_in_background(info, "again", 5.0)
+    assert _wait(lambda: len(spawned) == 2)
+    gate.set()
+    first.join(5)
+    second.join(5)
+    assert first_outcome["reply"] == {"ok": False, "error": "cancelled"}
+    assert second_outcome["reply"] == {"ok": True}
+    assert not spawned[0].isalive()
+    assert spawned[1].isalive()
+    assert pty_client.host_request(info, {"op": "status", "id": "again"})["alive"]
+
+
+def test_backend_falls_back_in_process_and_the_late_host_pty_is_closed(
+    gated_host, monkeypatch
+):
+    info, spawned, gate = gated_host
+    monkeypatch.setattr(pty_client, "host_enabled", lambda: True)
+    monkeypatch.setattr(pty_client, "ensure_host", lambda key: info)
+    monkeypatch.setattr(pty_client, "CREATE_TIMEOUT", 0.3)
+    fallback = _FakePty()
+    monkeypatch.setattr(terminal, "spawn_pty", lambda **kw: fallback)
+    try:
+        entry = terminal.create_pty_session("sess-late", command=["agent"])
+        assert entry.pty is fallback
+        gate.set()
+        assert _wait(lambda: spawned and not spawned[0].isalive())
+        assert _nothing_hosted(info, "sess-late")
+        assert fallback.isalive()
+    finally:
+        terminal._pty_sessions.pop("sess-late", None)
+        fallback.end()
+
+
 def test_create_waits_longer_than_a_normal_host_request(monkeypatch):
     info = {"port": 1, "token": TOKEN}
     timeouts = {}
