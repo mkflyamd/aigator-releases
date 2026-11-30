@@ -1167,6 +1167,19 @@ def _runners_in_play(context_id: str | None, tool_names) -> list[str]:
     return list(dict.fromkeys([*used, *_granted_runners(context_id)]))
 
 
+async def _carried_runners_for(context_id: str | None) -> list[str]:
+    """Runners this chat keeps. The whole history is read once per tab to recover what ran before this
+    process knew the tab (a reload, a restored chat); after that each turn reads only the recent window and
+    adds to the tab's remembered set."""
+    state = shared.task_state_store.get_or_create(context_id) if context_id else None
+    if state is None or state.runners_recovered:
+        names = await shared.conversation_store.recent_tool_names(context_id)
+    else:
+        names = await shared.conversation_store.recent_tool_names(context_id, last_n=None)
+        state.runners_recovered = True
+    return _runners_in_play(context_id, names)
+
+
 def _classify_skills_via_llm(message: str, extra_skills: dict | None = None) -> list[str] | None:
     """Use a fast LLM call to classify which skills a message needs.
 
@@ -2010,8 +2023,10 @@ async def chat(req: ChatRequest):
                 _inferred = [*_inferred, *_answer_carried]
 
     # A runner the chat already used stays available whether this message names another
-    # skill ("use ppt"), gives no signal at all ("proceed"), or a skill is pinned.
-    _carried_runners = _runners_in_play(_context_id, await shared.conversation_store.recent_tool_names(_context_id, last_n=None))
+    # skill ("use ppt"), gives no signal at all ("proceed"), or a skill is pinned. A scoped
+    # request offers exactly its own tool set.
+    if not req.scoped_skill:
+        _carried_runners = await _carried_runners_for(_context_id)
     if _carried_runners:
         print(f"[skill-detect] runners already used in this chat stay available: {_carried_runners}", flush=True)
         _inferred = list(dict.fromkeys([*_inferred, *_carried_runners]))
