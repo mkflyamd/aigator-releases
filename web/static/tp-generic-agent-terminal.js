@@ -765,15 +765,23 @@ function _genAgentActivateSession(tabId, ptyId) {
     }, 20);
 }
 
-// "+" menu choice - always spawns an independent new process of the chosen
-// agent. state.agent stays the project's agent so a cold reopen is unchanged.
-function _genAgentNewSession(tabId, agent) {
+// "+" menu choice - always spawns an independent new process of the chosen agent. The project's
+// default agent changes only after that process has started and the choice has been saved, in
+// one step: a failed start or save leaves the default, the badge and the remount agent as they were.
+async function _genAgentNewSession(tabId, agent) {
   const state = _genAgentTerminals[_caSessionKey(tabId)];
-  if (!state || !state.agent) return;
-  _genAgentStart(tabId, agent, state.projectId, state.repoPath, {
+  if (!state || !state.agent) return false;
+  const projectId = state.projectId;
+  const started = await _genAgentStart(tabId, agent, projectId, state.repoPath, {
     forceNew: true,
     keepStateAgent: true,
   });
+  if (!started || agent === 'terminal') return !!started;
+  if (typeof _caRememberProjectAgent !== 'function') return true;
+  if (!(await _caRememberProjectAgent(projectId, agent))) return true;
+  const current = _genAgentTerminals[_caSessionKey(tabId)];
+  if (current && current.projectId === projectId) current.agent = agent;
+  return true;
 }
 
 const _GEN_NEW_TAB_AGENTS = ['claude', 'codex', 'crush', 'opencode-bare'];
@@ -811,9 +819,6 @@ function _genAgentOpenNewMenu(tabId, anchor) {
       close();
       if (typeof _caCloseFileDiffIfOpen === 'function') _caCloseFileDiffIfOpen();
       _genAgentNewSession(tabId, agent);
-      if (agent !== 'terminal' && typeof _caRememberProjectAgent === 'function') {
-        _caRememberProjectAgent(state && state.projectId, agent);
-      }
     });
     item.dataset.agent = agent;
     if (state && agent === state.agent) {
@@ -1431,6 +1436,7 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
       }
       if (sessionLive) opts.onSessionLive(err);
     }
+    return false;
   } finally {
     if (state._starting) state._starting = false;
   }
