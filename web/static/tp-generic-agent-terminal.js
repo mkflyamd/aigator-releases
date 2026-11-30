@@ -186,10 +186,13 @@ function _genAgentEnsureHeaderTabStrip() {
     strip.className = 'gtp-tabs oc-header-tabs';
     const scroll = document.createElement('div');
     scroll.className = 'gtp-tabs-scroll';
+    scroll.setAttribute('role', 'tablist');
+    scroll.setAttribute('aria-label', 'Terminal sessions');
     const newBtn = document.createElement('button');
     newBtn.type = 'button';
     newBtn.className = 'gtp-tab-new';
     newBtn.title = 'New terminal';
+    newBtn.setAttribute('aria-label', 'New terminal');
     newBtn.innerHTML =
       '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>';
     scroll.appendChild(newBtn);
@@ -226,6 +229,8 @@ function _genAgentRenderTabs(tabId) {
   const scroll = strip.querySelector('.gtp-tabs-scroll');
   const newBtn = scroll && scroll.querySelector('.gtp-tab-new');
   if (!scroll || !newBtn) return;
+  scroll.setAttribute('role', 'tablist');
+  scroll.setAttribute('aria-label', 'Terminal sessions');
   newBtn.onclick = () => {
     if (typeof _caCloseFileDiffIfOpen === 'function') _caCloseFileDiffIfOpen();
     _genAgentNewSession(tabId);
@@ -237,6 +242,7 @@ function _genAgentRenderTabs(tabId) {
     const tab = document.createElement('div');
     tab.className = 'gtp-tab' + (id === state.activeId ? ' active' : '');
     tab.dataset.sid = String(id);
+    GatorTabs.decorate(tab, sess.container, { id: 'agent-' + id, selected: id === state.activeId });
     const label = document.createElement('span');
     label.className = 'gtp-tab-label';
     label.textContent = sess.label;
@@ -252,11 +258,13 @@ function _genAgentRenderTabs(tabId) {
     restart.className = 'gtp-tab-restart';
     restart.title =
       'Force restart this session (use if the terminal is frozen and Esc does nothing)';
+    restart.setAttribute('aria-label', 'Restart ' + sess.label);
     restart.textContent = '↻';
     const x = document.createElement('button');
     x.type = 'button';
     x.className = 'gtp-tab-close';
     x.title = 'Close';
+    x.setAttribute('aria-label', 'Close ' + sess.label);
     x.textContent = '✕';
     tab.appendChild(label);
     tab.appendChild(restart);
@@ -265,6 +273,7 @@ function _genAgentRenderTabs(tabId) {
       popOut.type = 'button';
       popOut.className = 'gtp-tab-restart gtp-tab-popout';
       popOut.title = 'Open this terminal in its own window';
+      popOut.setAttribute('aria-label', 'Open ' + sess.label + ' in its own window');
       popOut.textContent = '⧉';
       popOut.addEventListener('click', async (e) => {
         e.stopPropagation();
@@ -275,12 +284,16 @@ function _genAgentRenderTabs(tabId) {
       tab.appendChild(popOut);
     }
     tab.appendChild(x);
+    const activate = () => {
+      if (typeof _caCloseFileDiffIfOpen === 'function') _caCloseFileDiffIfOpen();
+      _genAgentActivateSession(tabId, id);
+    };
     tab.addEventListener('click', (e) => {
       if (e.target === x || e.target === restart) return;
       if (label.isContentEditable) return; // don't activate while renaming
-      if (typeof _caCloseFileDiffIfOpen === 'function') _caCloseFileDiffIfOpen();
-      _genAgentActivateSession(tabId, id);
+      activate();
     });
+    tab.addEventListener('keydown', (e) => GatorTabs.onKeydown(e, tab, activate));
     tab.addEventListener('dblclick', (e) => {
       if (e.target === x || e.target === restart || e.target.classList.contains('gtp-tab-popout'))
         return;
@@ -315,9 +328,11 @@ function _genAgentUpdateActiveTab(tabId) {
   if (!state) return;
   const scroll = document.querySelector('#' + _genAgentHeaderTabStripId() + ' .gtp-tabs-scroll');
   if (!scroll) return;
-  scroll.querySelectorAll('.gtp-tab').forEach((el) => {
+  const tabs = Array.from(scroll.querySelectorAll('.gtp-tab'));
+  tabs.forEach((el) => {
     el.classList.toggle('active', el.dataset.sid === state.activeId);
   });
+  GatorTabs.syncSelection(tabs, (el) => el.dataset.sid === state.activeId);
 }
 
 function _genAgentBeginRename(sess, labelEl) {
