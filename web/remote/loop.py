@@ -25,6 +25,7 @@ from remote.service import RemoteError, RemoteService
 from remote.session_host import LocalPtyHost, Project
 from remote.slack_channel import SlackSelfDM
 from remote.state import State, shared
+from remote.titles import SessionTitles
 from remote.teams_channel import TeamsSelfChat
 
 _log = logging.getLogger(__name__)
@@ -160,6 +161,7 @@ def _build_loop(channel, state: State, enabled: Callable[[], bool]) -> RemoteLoo
         peers=PeerDirectory(WakeGateway(), settings.peer_messages_per_hour),
         terminals=LocalTerminalWatch(),
         away=is_away,
+        titles=SessionTitles(),
     )
     return RemoteLoop(runner, enabled, owner=ChannelOwner(channel.name))
 

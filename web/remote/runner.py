@@ -44,6 +44,7 @@ from remote.service import (
 )
 from remote.session_host import Project, current_branch
 from remote.state import UNROUTED_PREFIX, State
+from remote.titles import SessionTitles
 from remote.window import ChatWindow
 from teams_remote_control import _COMMAND_RE as LEGACY_CODE_RE
 
@@ -172,6 +173,7 @@ class RemoteRunner:
         peers: PeerDirectory | None = None,
         terminals: TerminalWatch | None = None,
         away: Callable[[], bool] = lambda: False,
+        titles: SessionTitles | None = None,
     ):
         self._channel = channel
         self._service = service
@@ -185,6 +187,7 @@ class RemoteRunner:
         self._peers = peers
         self._terminals = terminals
         self._away = away
+        self._titles = titles
         self._app: dict[str, Session] = {}
         self._answered: dict[str, float] = {}
         self._turns: dict[str, _Turn] = {}
@@ -1055,9 +1058,10 @@ class RemoteRunner:
             return self._describe(sessions)
         s = sessions[0]
         if s.prompt is not None:
-            return prompts.waiting_message(s.short, s.project.name, s.prompt)
+            prefix = "" if s.kind == ADOPTED else await self._prefix(s)
+            return prompts.waiting_message(s.short, s.project.name, s.prompt, prefix=prefix)
         word = _state_word(s)
-        return commands.session_status(
+        status = commands.session_status(
             s.short,
             word,
             self._since(s),
@@ -1067,6 +1071,7 @@ class RemoteRunner:
             now=self._clock(),
             last_step=await self._service.last_step(s) if word == commands.WORKING else "",
         )
+        return commands.with_title(status, s.short, s.project.name, self._several(s), await self._title(s))
 
     async def _send(self, text: str, tagged: bool = True, sent_at: float = 0.0) -> None:
         """A message to a session. `@name text`, `name text` and `name: text` pick one; otherwise the
@@ -1150,7 +1155,7 @@ class RemoteRunner:
             self._turns.setdefault(session.id, _Turn(started=self._clock() - elapsed, last_note=self._clock()))
             self._enqueue(session, text)
             await self._post(
-                self._lane_copy(commands.busy_queued, session, elapsed, await self._service.last_step(session))
+                await self._lane_copy(commands.busy_queued, session, elapsed, await self._service.last_step(session))
             )
             return
         try:
@@ -1162,12 +1167,12 @@ class RemoteRunner:
             await self._defer(session, text, held=isinstance(exc, DraftHeld))
             return
         except NotSubmitted as exc:
-            raise Refusal(self._lane_copy(commands.typed_not_sent, session)) from exc
+            raise Refusal(await self._lane_copy(commands.typed_not_sent, session)) from exc
         except Refusal:
             raise
         except RemoteError as exc:
             raise Refusal(
-                self._lane_copy(commands.send_failed, session, str(exc), permanent=exc.permanent)
+                await self._lane_copy(commands.send_failed, session, str(exc), permanent=exc.permanent)
             ) from exc
         self._state.clear_prompt_messages(self._channel.name, session.id)
         self._note(f"Sent '{_preview(text)}' to {session.project.name}")
@@ -1192,23 +1197,23 @@ class RemoteRunner:
         self._enqueue(session, text)
         if held:
             self._asked = ("hold", session.id, self._clock())
-            await self._post(self._lane_copy(commands.held, session, digits=not self._prompt_showing()))
+            await self._post(await self._lane_copy(commands.held, session, digits=not self._prompt_showing()))
         else:
-            await self._post(self._lane_copy(commands.queued, session))
+            await self._post(await self._lane_copy(commands.queued, session))
 
     async def _join_waiting(self, session: Session, text: str, waiting: _Waiting) -> None:
         box = self._outbox[session.id]
         if len(box) >= commands.QUEUE_MAX:
-            await self._post(self._lane_copy(commands.queue_full, session, len(box)))
+            await self._post(await self._lane_copy(commands.queue_full, session, len(box)))
             return
         box.append(_Queued(text, self._clock()))
         if waiting.held:
             self._asked = ("hold", session.id, self._clock())
             await self._post(
-                self._lane_copy(commands.held_joined, session, len(box), digits=not self._prompt_showing())
+                await self._lane_copy(commands.held_joined, session, len(box), digits=not self._prompt_showing())
             )
         else:
-            await self._post(self._lane_copy(commands.queued, session))
+            await self._post(await self._lane_copy(commands.queued, session))
 
     async def _keep_waiting(self, session: Session, box: list[str], exc: Exception) -> None:
         """One more try failed because of the user: says so once, reminds once, then waits a moment."""
@@ -1220,24 +1225,24 @@ class RemoteRunner:
             del box[:expired]
             if not box:
                 self._waiting.pop(session.id, None)
-            await self._post(self._lane_copy(commands.queue_expired, session, expired))
+            await self._post(await self._lane_copy(commands.queue_expired, session, expired))
             if not box:
                 return
         text = box[0] if box else ""
         if held and not waiting.held:
             waiting.held, waiting.since, waiting.told, waiting.reminded = True, now, True, False
             self._asked = ("hold", session.id, now)
-            await self._post(self._lane_copy(commands.held, session, digits=not self._prompt_showing()))
+            await self._post(await self._lane_copy(commands.held, session, digits=not self._prompt_showing()))
         elif not waiting.told:
             waiting.told = True
-            await self._post(self._lane_copy(commands.queued, session))
+            await self._post(await self._lane_copy(commands.queued, session))
         elif not waiting.reminded and not waiting.held and now - waiting.since >= commands.QUEUE_NOTICE_SECONDS:
             waiting.reminded = True
-            await self._post(self._lane_copy(commands.still_queued, session))
+            await self._post(await self._lane_copy(commands.still_queued, session))
         elif not waiting.reminded and waiting.held and now - waiting.since >= commands.HOLD_REMIND_SECONDS:
             waiting.reminded = True
             self._asked = ("hold", session.id, now)
-            await self._post(self._lane_copy(commands.hold_reminder, session, text, digits=not self._prompt_showing()))
+            await self._post(await self._lane_copy(commands.hold_reminder, session, text, digits=not self._prompt_showing()))
         await asyncio.sleep(DEFER_POLL_SECONDS)
 
     def _unsent_count(self, session_id: str) -> int:
@@ -1433,7 +1438,7 @@ class RemoteRunner:
                     continue
                 except NotSubmitted:
                     self._waiting.pop(session.id, None)
-                    await self._post(self._lane_copy(commands.typed_not_sent, session))
+                    await self._post(await self._lane_copy(commands.typed_not_sent, session))
                 except Aborted:
                     if not session.stopping:
                         self._abandon(len(box))
@@ -1451,11 +1456,11 @@ class RemoteRunner:
                 except RemoteError as exc:
                     if not session.stopping:
                         await self._post(
-                            self._lane_copy(commands.send_failed, session, str(exc), permanent=exc.permanent)
+                            await self._lane_copy(commands.send_failed, session, str(exc), permanent=exc.permanent)
                         )
                 except Exception:
                     _log.warning("Remote send to %s failed", session.short, exc_info=True)
-                    await self._post(self._lane_copy(commands.send_failed, session, "It could not be typed."))
+                    await self._post(await self._lane_copy(commands.send_failed, session, "It could not be typed."))
                 else:
                     box.pop(0)
                     self._state.clear_prompt_messages(self._channel.name, session.id)
@@ -1479,14 +1484,14 @@ class RemoteRunner:
         waiting.since = self._clock()
         if session.id not in self._turns:
             self._begin(session)
-        await self._post(self._lane_copy(commands.sent_after_draft if after_draft else commands.sent_after_wait, session))
+        await self._post(await self._lane_copy(commands.sent_after_draft if after_draft else commands.sent_after_wait, session))
 
     async def _answer(
         self, session: Session, text: str, sent_at: float = 0.0, *, interrupt: bool = False, free_text: bool = False
     ) -> None:
         """A reply to a session that is showing a permission or a question: typed as that answer, or
         not typed at all, and said so. `interrupt` cancels the prompt with Escape instead."""
-        short, project, prefix = session.short, session.project.name, self._prefix(session)
+        short, project, prefix = session.short, session.project.name, await self._prefix(session)
         try:
             result = await self._service.answer_session(session, text, sent_at, interrupt=interrupt, free_text=free_text)
         except PromptRefused as exc:
@@ -1508,13 +1513,13 @@ class RemoteRunner:
     async def _answer_quoted(self, command: commands.Command) -> None:
         """The reply to one prompt message goes to that message's session, and only while that prompt is the
         one the session is showing. Otherwise nothing is typed and the user is told it was already answered."""
-        await self._answer(self._quoted_session(command), command.text, free_text=True)
+        await self._answer(await self._quoted_session(command), command.text, free_text=True)
 
     async def _interrupt(self, command: commands.Command) -> None:
         """`esc`: cancels the prompt a session is showing and keeps the session. A quote-reply names its prompt;
         otherwise the one waiting session, or the one named."""
         if command.reply_to:
-            await self._answer(self._quoted_session(command), "", interrupt=True)
+            await self._answer(await self._quoted_session(command), "", interrupt=True)
             return
         waiting = [
             s
@@ -1529,7 +1534,7 @@ class RemoteRunner:
             raise Refusal(commands.which_to_cancel([s.short for s in waiting]))
         await self._answer(waiting[0], "", command.sent_at, interrupt=True)
 
-    def _quoted_session(self, command: commands.Command) -> Session:
+    async def _quoted_session(self, command: commands.Command) -> Session:
         found = self._state.find_prompt_message(self._channel.name, command.reply_to or "", self._clock())
         record, is_open = found if found else ({}, False)
         session = self._tracked(record.get("session_id", ""))
@@ -1539,19 +1544,28 @@ class RemoteRunner:
         if not (is_open and session.waiting and shown is not None and shown.id == record["prompt_id"]):
             raise Refusal(
                 prompts.confirmation(
-                    session.short, session.project.name, prompts.ALREADY_ANSWERED, prefix=self._prefix(session)
+                    session.short, session.project.name, prompts.ALREADY_ANSWERED, prefix=await self._prefix(session)
                 )
             )
         return session
 
-    def _prefix(self, session: Session) -> str:
-        """The label of a prompt message: Remote's own sessions use the default, another agent its name, a
-        terminal Remote did not start its project."""
+    async def _title(self, session: Session) -> str:
+        """The title of the session behind one of Remote's own lanes or a terminal in the app, or "" (no title,
+        no way to look, or another agent, which is shown under its own name)."""
+        if self._titles is None or (session.kind == ADOPTED and session.id not in self._app):
+            return ""
+        return await self._titles.of(session)
+
+    async def _prefix(self, session: Session) -> str:
+        """The label of a prompt message: Remote's own sessions use the session's title when it has one and
+        the default otherwise, another agent its name, a terminal Remote did not start its project (or its
+        title)."""
         if session.id in self._app:
-            return commands.agent_prefix(session.project.name)
+            return commands.agent_prefix(session.project.name, title=await self._title(session))
         if session.kind == ADOPTED:
             return commands.peer_prefix(session.name, session.project.name)
-        return ""
+        title = await self._title(session)
+        return commands.agent_prefix(session.short, session.project.name, True, title) if title else ""
 
     def _tracked(self, session_id: str) -> Session | None:
         """A session whose prompts can reach chat: one Remote started, one it watches, or a waiting terminal."""
@@ -1575,7 +1589,7 @@ class RemoteRunner:
         now = self._clock()
         waited = None if session.from_chat else now - self._since(session)
         text = prompts.waiting_message(
-            session.short, session.project.name, prompt, waited=waited, prefix=self._prefix(session)
+            session.short, session.project.name, prompt, waited=waited, prefix=await self._prefix(session)
         )
         message_id = await self._try_post(text)
         if message_id is None:
@@ -1677,7 +1691,7 @@ class RemoteRunner:
                 if not (isinstance(cause, PeerRefused) and cause.code in NOT_MESSAGEABLE):
                     raise
         self._service.mark_opened_elsewhere(session)
-        await self._post(self._lane_copy(commands.lane_opened_elsewhere, session))
+        await self._post(await self._lane_copy(commands.lane_opened_elsewhere, session))
         return True
 
     async def _start_wake(self, session: Session, text: str) -> None:
@@ -1686,13 +1700,13 @@ class RemoteRunner:
         a failure, so a burst of messages cannot start more than one."""
         if session.waking:
             if len(session.queued) >= commands.WAKE_QUEUE_MAX:
-                await self._post(self._lane_copy(commands.wake_queue_full, session))
+                await self._post(await self._lane_copy(commands.wake_queue_full, session))
                 return
             session.queued.append(text)
-            await self._post(self._lane_copy(commands.still_waking, session))
+            await self._post(await self._lane_copy(commands.still_waking, session))
             return
         self._service.begin_wake(session)
-        await self._post(self._lane_copy(commands.waking, session))
+        await self._post(await self._lane_copy(commands.waking, session))
         task = asyncio.create_task(self._wake(session, text, self._proceed()))
         self._service.attach_wake(session, task)
         self._wakes.add(task)
@@ -1711,12 +1725,12 @@ class RemoteRunner:
             await self._after_elsewhere(session, text, queued)
         except RemoteError as exc:
             if not session.stopping:
-                await self._post(self._lane_copy(commands.wake_failed, session, str(exc), permanent=exc.permanent))
+                await self._post(await self._lane_copy(commands.wake_failed, session, str(exc), permanent=exc.permanent))
             await self._drop_queued(session, session.queued)
         except Exception:
             _log.warning("Remote wake of %s failed", session.short, exc_info=True)
             if not session.stopping:
-                await self._post(self._lane_copy(commands.wake_failed, session))
+                await self._post(await self._lane_copy(commands.wake_failed, session))
             await self._drop_queued(session, session.queued)
         else:
             self._begin(session)
@@ -1727,7 +1741,7 @@ class RemoteRunner:
     async def _drop_queued(self, session: Session, queued: list[str]) -> None:
         count, queued[:] = len(queued), []
         if count and not session.stopping:
-            await self._post(self._lane_copy(commands.queued_not_sent, session, count))
+            await self._post(await self._lane_copy(commands.queued_not_sent, session, count))
 
     async def _after_elsewhere(self, session: Session, text: str, queued: list[str]) -> None:
         """The session was opened in another terminal while it was waking: the same routing as before the wake,
@@ -1746,10 +1760,10 @@ class RemoteRunner:
             except Refusal as exc:
                 await self._post(str(exc))
             except RemoteError as exc:
-                await self._post(self._lane_copy(commands.send_failed, session, str(exc), permanent=exc.permanent))
+                await self._post(await self._lane_copy(commands.send_failed, session, str(exc), permanent=exc.permanent))
             else:
                 await self._post(
-                    self._lane_copy(commands.wake_failed, session, "The session changed while it was waking.")
+                    await self._lane_copy(commands.wake_failed, session, "The session changed while it was waking.")
                 )
             break
         await self._drop_queued(session, pending[1:])
@@ -1803,6 +1817,7 @@ class RemoteRunner:
         project = session.project.name
         keep = session.prompt.id if event.kind == "input-required" and session.prompt is not None else ""
         self._state.clear_prompt_messages(self._channel.name, session.id, keep)
+        title = await self._title(session)
         if event.kind in ("completed", "input-required"):
             self._window.extend()
         if event.kind == "input-required" and session.prompt is not None:
@@ -1819,23 +1834,49 @@ class RemoteRunner:
             else:
                 headline = commands.done_headline(self._clock() - turn.started)
             await self._post_all(
-                commands.agent_result(AGENT_LABEL, short, headline, event.text, waiting, several, project=project)
+                commands.agent_result(
+                    AGENT_LABEL,
+                    short,
+                    headline,
+                    event.text,
+                    waiting,
+                    several,
+                    project=project,
+                    prefix=commands.agent_prefix(short, project, several, title) if title else None,
+                )
             )
         elif event.kind == "failed":
-            await self._post(commands.agent_exited(short, project=project, several=several))
+            await self._post(
+                commands.with_title(commands.agent_exited(short, project=project, several=several), short, project, several, title)
+            )
         elif event.kind == "canceled":
-            await self._post(commands.agent_stopped(short, project=project, several=several))
+            await self._post(
+                commands.with_title(commands.agent_stopped(short, project=project, several=several), short, project, several, title)
+            )
         elif event.kind == "lost":
-            await self._post(commands.lane_lost(short, project=project, several=several))
+            await self._post(
+                commands.with_title(commands.lane_lost(short, project=project, several=several), short, project, several, title)
+            )
         elif event.kind == "replaced":
-            await self._post(commands.lane_replaced(short, project=project, several=several))
+            await self._post(
+                commands.with_title(commands.lane_replaced(short, project=project, several=several), short, project, several, title)
+            )
         elif event.kind == "duplicate":
-            await self._post(commands.duplicate_lane(short, project=project, several=several))
+            await self._post(
+                commands.with_title(commands.duplicate_lane(short, project=project, several=several), short, project, several, title)
+            )
         else:
-            await self._post(commands.working_ack(short, event.kind, project=project, several=several))
+            await self._post(
+                commands.with_title(
+                    commands.working_ack(short, event.kind, project=project, several=several), short, project, several, title
+                )
+            )
 
-    def _lane_copy(self, build, session: Session, *args, **kwargs) -> str:
-        return build(session.short, *args, project=session.project.name, several=self._several(session), **kwargs)
+    async def _lane_copy(self, build, session: Session, *args, **kwargs) -> str:
+        """A message about one of Remote's own lanes, under the session's title when it has one."""
+        short, project, several = session.short, session.project.name, self._several(session)
+        text = build(short, *args, project=project, several=several, **kwargs)
+        return commands.with_title(text, short, project, several, await self._title(session))
 
     def _several(self, session: Session) -> bool:
         return self._service.several(session)
@@ -1852,18 +1893,32 @@ class RemoteRunner:
             elif not turn.acked and now - turn.started >= commands.ACK_DELAY_SECONDS:
                 turn.acked, turn.last_note = True, now
                 branch = await asyncio.to_thread(self._branch_of, session.project.repo_path)
+                several = len(live) > 1
                 await self._post(
-                    commands.working(session.short, branch, len(live) > 1, project=session.project.name)
+                    commands.with_title(
+                        commands.working(session.short, branch, several, project=session.project.name),
+                        session.short,
+                        session.project.name,
+                        several,
+                        await self._title(session),
+                    )
                 )
             elif turn.acked and now - turn.last_note >= commands.PROGRESS_SECONDS:
                 turn.last_note = now
+                several = len(live) > 1
                 await self._post(
-                    commands.progress(
+                    commands.with_title(
+                        commands.progress(
+                            session.short,
+                            now - turn.started,
+                            await self._service.last_step(session),
+                            project=session.project.name,
+                            several=several,
+                        ),
                         session.short,
-                        now - turn.started,
-                        await self._service.last_step(session),
-                        project=session.project.name,
-                        several=len(live) > 1,
+                        session.project.name,
+                        several,
+                        await self._title(session),
                     )
                 )
 
