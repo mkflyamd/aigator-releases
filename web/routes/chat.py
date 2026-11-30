@@ -1483,6 +1483,7 @@ async def chat(req: ChatRequest):
     _pin = _resolve_pin(req.pinned_skill, req.pinned_project_id, shared.SKILL_PROMPTS,
                         slash_active=bool(slash_cmd))
     _skills_locked = bool(req.scoped_skill or _pin)
+    _scoped_request = bool(req.scoped_skill)
     _active_sids = set()
     if req.active_skill and req.active_skill in shared.SKILL_PROMPTS:
         _active_sids.add(req.active_skill)
@@ -2025,7 +2026,7 @@ async def chat(req: ChatRequest):
     # A runner the chat already used stays available whether this message names another
     # skill ("use ppt"), gives no signal at all ("proceed"), or a skill is pinned. A scoped
     # request offers exactly its own tool set.
-    if not req.scoped_skill:
+    if not _scoped_request:
         _carried_runners = await _carried_runners_for(_context_id)
     if _carried_runners:
         print(f"[skill-detect] runners already used in this chat stay available: {_carried_runners}", flush=True)
