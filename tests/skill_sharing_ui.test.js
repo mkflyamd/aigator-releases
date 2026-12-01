@@ -373,11 +373,54 @@ const PEOPLE = [
   { name: '', email: 'ann.x@contoso.com' },
 ];
 
+// The provider the audience rule picks. By default OneDrive, like the server
+// for an all-email audience; a test may return another kind from opts.get.
+const PROVIDER_OD = {
+  kind: 'onedrive',
+  reason: 'You are not signed in to GitHub.',
+  notice: null,
+  label: 'OneDrive',
+  invitation_notice: null,
+};
+const PROVIDER_GH = {
+  kind: 'github',
+  reason: 'You are signed in to GitHub.',
+  notice: null,
+  label: 'GitHub',
+  invitation_notice:
+    'GitHub will email an invitation to each person you add. AI Gator does not send these emails.',
+};
+const GIT_OK = {
+  available: true,
+  version: 'git version 2.52.0',
+  install: { url: 'https://git-scm.com/download/win', label: 'Git for Windows' },
+};
+const GIT_MISSING = {
+  available: false,
+  version: '',
+  install: { url: 'https://git-scm.com/download/win', label: 'Git for Windows' },
+};
+
+// does a provider URL ask for this provider kind, by its prefer parameter or by scope?
+function providerAnswer(url) {
+  if (url.indexOf('prefer=github') !== -1) return PROVIDER_GH;
+  return PROVIDER_OD;
+}
+
 function defaultGet(url) {
   if (url.startsWith('/api/skills/share/locations')) return json(clone(LOCATIONS));
   if (url.startsWith('/api/skills/share/check')) return json(checkBody(PRIVATE));
-  if (url.startsWith('/api/skills/share/preview')) return json(clone(PREVIEW));
+  if (url.startsWith('/api/skills/share/provider')) return json(clone(providerAnswer(url)));
+  if (url.startsWith('/api/skills/share/preview')) {
+    const kind = /[?&]provider=([a-z]+)/.exec(url);
+    const message =
+      kind && kind[1] === 'github'
+        ? 'Open it here: (link added when you send)\nIf the link does not open, the skill is in GitHub: (link added when you send)'
+        : PREVIEW.message;
+    return json({ title: PREVIEW.title, message: message });
+  }
   if (url.startsWith('/api/skills/share/inventory')) return json(clone(INVENTORY));
+  if (url.startsWith('/api/skills/share/git')) return json(clone(GIT_OK));
   return fail(404, 'not_found', 'No route ' + url);
 }
 
@@ -1808,7 +1851,7 @@ test('opening the screen lists each person as Can view and shows the whole messa
   assert(t.text().includes('These people can open the skill and will get this email.'));
   assert.strictEqual(sendBtn(t).disabled, false);
   assert.strictEqual(t.btn('Copy link').disabled, false);
-  assert.ok(t.calls.get.includes(PREVIEW_ROUTE + '?skill_id=weekly-report'));
+  assert.ok(t.calls.get.includes(PREVIEW_ROUTE + '?skill_id=weekly-report&provider=onedrive'));
   assert.deepStrictEqual(t.calls.post, [], 'nothing is saved by opening the screen');
 });
 
@@ -1874,6 +1917,193 @@ test('every click saves with exactly the people on screen then, with no cached l
   ]);
 });
 
+// ── Provider choice, GitHub invitations, Git ──────────────────────────────
+
+const GIT_ROUTE = '/api/skills/share/git';
+const providerCalls = (t) => t.calls.get.filter((u) => u.startsWith('/api/skills/share/provider'));
+const selectedProv = (t) =>
+  t
+    .radios()
+    .filter((r) => r.name === 'ss-provider' && r.checked)
+    .map((r) => r.value);
+const provRadio = (t, kind) => t.radios().find((r) => r.name === 'ss-provider' && r.value === kind);
+const inviteBox = (t) => t.one('ss-invite');
+const inviteBoxCheck = (t) => {
+  const box = inviteBox(t);
+  return box ? t.dom.find(box, (el) => el.tag === 'input' && el.type === 'checkbox') : null;
+};
+
+test('Share opens with the provider the audience rule picked and asks who it is once', async () => {
+  const t = await toSend({}, ['ann']);
+  const calls = providerCalls(t);
+  assert(calls.length >= 1);
+  assert.ok(calls[calls.length - 1].includes('scope=people'));
+  assert.ok(calls[calls.length - 1].includes('people=' + encodeURIComponent(ANN_EMAIL)));
+  assert.strictEqual(
+    calls.filter((u) => u.includes('prefer=')).length,
+    0,
+    'never a preference nobody chose',
+  );
+  assert.deepStrictEqual(selectedProv(t), ['onedrive']);
+  assert(t.one('ss-provider-title').textContent === 'Share through OneDrive');
+  assert.strictEqual(t.cls('ss-provider').length, 1);
+});
+
+test('switching to GitHub asks the server again and the message is loaded for GitHub', async () => {
+  const t = await toSend({}, ['ann']);
+  const r = provRadio(t, 'github');
+  r.checked = true;
+  t.dom.fire(r, 'change');
+  await flush();
+  const calls = providerCalls(t);
+  assert(calls[calls.length - 1].includes('prefer=github'));
+  assert.deepStrictEqual(selectedProv(t), ['github']);
+  assert.ok(
+    t.calls.get.includes(PREVIEW_ROUTE + '?skill_id=weekly-report&provider=github'),
+    'the preview names GitHub: ' + t.calls.get.join(' | '),
+  );
+  assert(msgBox(t).value.includes('in GitHub:'));
+  assert(msgBox(t).value.includes('in OneDrive:') === false);
+});
+
+test('switching back to OneDrive loads the OneDrive message again', async () => {
+  const t = await toSend({}, ['ann']);
+  let r = provRadio(t, 'github');
+  r.checked = true;
+  t.dom.fire(r, 'change');
+  await flush();
+  r = provRadio(t, 'onedrive');
+  r.checked = true;
+  t.dom.fire(r, 'change');
+  await flush();
+  const calls = providerCalls(t);
+  assert(calls[calls.length - 1].includes('prefer=onedrive'));
+  assert.ok(t.calls.get.includes(PREVIEW_ROUTE + '?skill_id=weekly-report&provider=onedrive'));
+  assert.strictEqual(msgBox(t).value, PREVIEW.message);
+});
+
+test('a GitHub share lists who will be invited and needs the confirmation before sending', async () => {
+  const t = await toSend(
+    { get: (url) => (url.includes('prefer=github') ? json(clone(PROVIDER_GH)) : undefined) },
+    ['ann'],
+  );
+  const r = provRadio(t, 'github');
+  r.checked = true;
+  t.dom.fire(r, 'change');
+  await flush();
+  const box = inviteBox(t);
+  assert(box, 'the invitation dialog shows');
+  assert(box.textContent.includes('GitHub emails the invitations'));
+  assert(
+    box.textContent.includes(
+      'GitHub will email an invitation to each person you add. AI Gator does not send these emails.',
+    ),
+  );
+  assert(box.textContent.includes('Will be invited: Ann Lee'));
+  assert.strictEqual(inviteBoxCheck(t).checked, false);
+  assert.strictEqual(sendBtn(t).disabled, true, 'nothing sends before the confirmation');
+  inviteBoxCheck(t).checked = true;
+  t.dom.fire(inviteBoxCheck(t), 'change');
+  await flush();
+  assert.strictEqual(sendBtn(t).disabled, false);
+});
+
+test('the publish request for GitHub carries the provider and the invitation confirmation', async () => {
+  const t = await toSend(
+    { get: (url) => (url.includes('prefer=github') ? json(clone(PROVIDER_GH)) : undefined) },
+    ['ann'],
+  );
+  const r = provRadio(t, 'github');
+  r.checked = true;
+  t.dom.fire(r, 'change');
+  await flush();
+  inviteBoxCheck(t).checked = true;
+  t.dom.fire(inviteBoxCheck(t), 'change');
+  await flush();
+  await t.press(SEND);
+  const call = publishCalls(t)[0];
+  assert.strictEqual(call.payload.provider, 'github');
+  assert.strictEqual(call.payload.invitation_ack, true);
+});
+
+test('a OneDrive share does not ask GitHub to invite anyone', async () => {
+  const t = await toSend({}, ['ann']);
+  await t.press(SEND);
+  const call = publishCalls(t)[0];
+  assert.strictEqual(call.payload.provider, 'onedrive');
+  assert.strictEqual('invitation_ack' in call.payload, false);
+});
+
+test('Share asks the server once whether this machine has Git', async () => {
+  const t = await toSend({}, ['ann']);
+  assert.deepStrictEqual(
+    t.calls.get.filter((u) => u === GIT_ROUTE),
+    [GIT_ROUTE],
+  );
+});
+
+test('no Git on this machine stops a GitHub share and shows where to get it', async () => {
+  const t = await toSend(
+    {
+      get: (url) => {
+        if (url === GIT_ROUTE) return json(clone(GIT_MISSING));
+        if (url.includes('prefer=github')) return json(clone(PROVIDER_GH));
+        return undefined;
+      },
+    },
+    ['ann'],
+  );
+  let r = provRadio(t, 'github');
+  r.checked = true;
+  t.dom.fire(r, 'change');
+  await flush();
+  const prompt = t.cls('ss-audience').find((b) => b.textContent.includes('Publishing needs Git'));
+  assert(prompt, 'the install prompt shows: ' + t.text());
+  assert(prompt.textContent.includes('Install Git, then try again. Nothing has been shared yet.'));
+  const link = t.dom.find(prompt, (el) => el.tag === 'a');
+  assert.strictEqual(link.href, 'https://git-scm.com/download/win');
+  assert.strictEqual(link.textContent, 'Get Git for Windows');
+  inviteBoxCheck(t).checked = true;
+  t.dom.fire(inviteBoxCheck(t), 'change');
+  await flush();
+  assert.strictEqual(sendBtn(t).disabled, true, 'nothing sends without Git');
+});
+
+test('no Git leaves a OneDrive share alone', async () => {
+  const t = await toSend(
+    { get: (url) => (url === GIT_ROUTE ? json(clone(GIT_MISSING)) : undefined) },
+    ['ann'],
+  );
+  assert.strictEqual(sendBtn(t).disabled, false);
+});
+
+test('a save that finds Git missing says so with the install help from the server', async () => {
+  const t = await toSend(
+    {
+      post: (url) =>
+        url === PUBLISH_ROUTE
+          ? json(
+              {
+                detail: {
+                  error: 'git_missing',
+                  message: 'Publishing needs Git.',
+                  install: clone(GIT_MISSING.install),
+                },
+              },
+              422,
+            )
+          : undefined,
+    },
+    ['ann'],
+  );
+  await t.press(SEND);
+  const prompt = t.cls('ss-audience').find((b) => b.textContent.includes('Publishing needs Git'));
+  assert(prompt, 'the install prompt shows: ' + t.text());
+  const link = t.dom.find(prompt, (el) => el.tag === 'a');
+  assert.strictEqual(link.href, 'https://git-scm.com/download/win');
+  assert.deepStrictEqual(approves(t), []);
+});
+
 test('the save request carries the skill, the folder as no root for the default, and no acknowledgement', async () => {
   const t = await toSend({}, ['ann', 'bob@contoso.com']);
   await t.press(SEND);
@@ -1885,6 +2115,7 @@ test('the save request carries the skill, the folder as no root for the default,
       root: null,
       audience_ack: false,
       inventory_digest: 'inv-1',
+      provider: 'onedrive',
     },
   });
 });

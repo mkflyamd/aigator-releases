@@ -197,6 +197,15 @@ def share_provider(
     return {**chosen, "label": backend.label, "invitation_notice": backend.invitation_notice}
 
 
+@router.get("/api/skills/share/preview")
+def preview_share_message(
+    skill_id: str = Query(min_length=1, max_length=128),
+    provider: Literal["onedrive", "github"] = "onedrive",
+):
+    backend = _call(_backend_for, provider)
+    return _call(publisher.preview_message, skill_id, author=_call(_author_name), where=backend.label)
+
+
 @router.get("/api/skills/share/locations")
 def share_locations(skill_id: str = Query(min_length=1, max_length=128)):
     return _call(destinations.locations, _call(_provider), skill_id)
@@ -224,11 +233,6 @@ def share_inventory(skill_id: str = Query(min_length=1, max_length=128)):
 def check_shared_update(skill_id: str = Query(min_length=1, max_length=128)):
     source = (skill_state.get_entry(skill_id) or {}).get("share_source") or {}
     return _call(receiver.check_update, _call(_backend_for, source.get("kind", "onedrive")), skill_id)
-
-
-@router.get("/api/skills/share/preview")
-def preview_share_message(skill_id: str = Query(min_length=1, max_length=128)):
-    return _call(publisher.preview_message, skill_id, author=_call(_author_name))
 
 
 @router.post("/api/skills/share/publish", dependencies=[Depends(verify_csrf)])

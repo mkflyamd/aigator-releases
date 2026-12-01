@@ -125,19 +125,6 @@ def _mine_skill(skill_id: str) -> tuple[dict, dict[str, bytes]]:
     return entry, bundle.read_skill_dir(skill_dir)
 
 
-def preview_message(skill_id: str, *, author: str, where: str = "OneDrive") -> dict:
-    """The message a share would send, before anything is written: same text, link and folder not made yet."""
-    _, files = _mine_skill(skill_id)
-    front = bundle.skill_front_matter(files)
-    title = str(front.get("name") or skill_id)
-    description = str(front.get("description") or "")
-    placeholder = messages.LINK_PLACEHOLDER
-    return {
-        "title": title,
-        "message": messages.share_message(title, author, description, placeholder, placeholder, where=where),
-    }
-
-
 def publish(
     provider,
     skill_id: str,
@@ -307,6 +294,22 @@ def _publish(
         "saved_path": saved_path,
         "audience": audience,
         "relinked": relinked,
+    }
+
+
+def preview_message(skill_id: str, *, author: str, where: str = "OneDrive") -> dict:
+    """The message a share would send, before anything is written: same text and structure, link and address not made.
+
+    `where` is the service label of the provider the share is going to, so a GitHub preview does not name OneDrive.
+    """
+    _, files = _mine_skill(skill_id)
+    front = bundle.skill_front_matter(files)
+    title = str(front.get("name") or skill_id)
+    description = str(front.get("description") or "")
+    placeholder = messages.LINK_PLACEHOLDER
+    return {
+        "title": title,
+        "message": messages.share_message(title, author, description, placeholder, placeholder, where=where),
     }
 
 
