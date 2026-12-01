@@ -6590,6 +6590,11 @@ const aboutModal = document.getElementById('about-modal');
 const aboutBackdrop = document.getElementById('about-backdrop');
 const aboutClose = document.getElementById('about-close');
 
+// Also callable from the desktop menu (Help -> About) through the shell bridge.
+window.openAbout = openAbout;
+if (window.gatorShell && window.gatorShell.onOpenAbout) {
+  window.gatorShell.onOpenAbout(() => openAbout());
+}
 function openAbout() {
   aboutBackdrop.classList.remove('hidden');
   aboutModal.classList.remove('hidden');

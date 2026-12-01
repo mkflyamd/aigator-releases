@@ -4102,6 +4102,27 @@ setTimeout(scanAll, 500);
       .catch(() => {});
   }, 15000);
 
+  // Help -> About (and the macOS application menu's About) open Gator's own
+  // About dialog, which carries the Legal links. The page owns the dialog.
+  function openAboutFromMenu() {
+    // Bring Gator back from the dock sliver so the dialog is visible.
+    gatorVisible = true;
+    layout();
+    lastHideShow = 'show';
+    _syncGatorSqueezed(false);
+    if (gatorView && !gatorView.webContents.isDestroyed()) {
+      gatorView.webContents.send('gator:open-about');
+    }
+  }
+  if (IS_MAC) {
+    // Keep the standard About panel too, so a Dock/menu invocation shows something
+    // even before the page has loaded; its content mirrors the dialog's identity.
+    app.setAboutPanelOptions({
+      applicationName: 'AI Gator',
+      applicationVersion: app.getVersion(),
+    });
+  }
+
   // Pass a getter for the active external view so Back/Forward in the Navigate
   // menu target OneDrive/OneNote/etc. MenuItem.enabled is mutated live by a
   // poller ΓÇö no menu rebuild needed on every navigation event.
@@ -4124,6 +4145,7 @@ setTimeout(scanAll, 500);
       else gatorView.webContents.loadURL(GATOR_URL);
       return true;
     },
+    openAboutFromMenu,
   );
   Menu.setApplicationMenu(appMenu);
   // Poll canGoBack/canGoForward every 500ms and update the menu items directly.
