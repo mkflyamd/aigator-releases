@@ -519,13 +519,21 @@ class RunSupervisor:
                     and r.kind != "mcp_call"]
         return sorted(recs, key=lambda r: r["created_at"])
 
-    def stop_all(self) -> None:
-        """App quit: kill every running command."""
-        self._cancel_probes()
+    def stop_all(self, path: str | None = None) -> None:
+        """App quit: kill every running command. With a path, only that path's runs (turning host commands off)."""
+        if path is None:
+            self._cancel_probes()
         with self._lock:
-            ids = [r.id for r in self._records.values() if r.state in ("preparing", "running")]
+            ids = [r.id for r in self._records.values()
+                   if r.state in ("preparing", "running") and (path is None or r.path == path)]
         for run_id in ids:
             self._stop(run_id)
+
+    def active(self, path: str) -> list[dict]:
+        """The preparing and running records of one path."""
+        with self._lock:
+            return [r.to_dict() for r in self._records.values()
+                    if r.path == path and r.state in ("preparing", "running")]
 
     # -- reads --------------------------------------------------------------
 
