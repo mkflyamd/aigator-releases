@@ -19063,6 +19063,82 @@ body.gator-terminal-pushing .dock {
   font-size: 0.8rem;
 }
 
+/* Where to share: the provider the audience picked, and the GitHub invitation confirm */
+.ss-provider {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border, #444);
+  border-radius: 8px;
+  background: var(--surface1, #181822);
+}
+.ss-provider-title {
+  margin: 0 0 4px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text, #e8e8f0);
+}
+.ss-provider-text {
+  margin: 0 0 8px;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--text-dim, #aaa);
+}
+.ss-provider-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ss-prov-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--border, #444);
+  border-radius: 8px;
+  font-size: 0.8rem;
+  color: var(--text, #e8e8f0);
+  cursor: pointer;
+  background: var(--surface1, #181822);
+}
+.ss-prov-opt:hover {
+  background: var(--surface2, #1a2332);
+}
+.ss-prov-opt.is-selected {
+  border-color: var(--accent, #4ade80);
+  box-shadow: 0 0 0 1px var(--accent, #4ade80);
+}
+.ss-prov-opt input {
+  accent-color: var(--accent, #4ade80);
+}
+.ss-invite {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  border-radius: 8px;
+  background: rgba(251, 191, 36, 0.1);
+}
+[data-theme='light'] .ss-invite {
+  background: rgba(217, 119, 6, 0.08);
+  border-color: rgba(217, 119, 6, 0.35);
+}
+.ss-invite-title {
+  margin: 0 0 4px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text, #e8e8f0);
+}
+.ss-invite-text {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+.ss-invite-who {
+  margin: 4px 0 0;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--text-dim, #aaa);
+}
+
 /* Review a shared skill */
 .mp-modal-body .ss-desc {
   margin: 0 0 8px;
