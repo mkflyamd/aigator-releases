@@ -6278,6 +6278,9 @@ function closeDrawer() {
     window._settingsSavedApp = null;
   }
 }
+// Exposed so flows that finish inside the drawer (e.g. Share when the draft card
+// lands in the chat) can dismiss it and reveal what they produced.
+window.closeDrawer = closeDrawer;
 settingsTrigger.addEventListener('click', openDrawer);
 drawerClose.addEventListener('click', closeDrawer);
 settingsBackdrop.addEventListener('click', closeDrawer);

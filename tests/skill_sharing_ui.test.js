@@ -467,6 +467,11 @@ function makeEnv(opts) {
       calls.order.push('card');
       calls.cards.push({ type, data: clone(data) });
     },
+    // The draft card lands in the chat, but Share is opened from the Settings
+    // drawer, so the flow must close the drawer to reveal it.
+    closeDrawer: () => {
+      calls.order.push('drawer');
+    },
     refresh: () => {
       calls.refresh += 1;
     },
@@ -884,8 +889,13 @@ const lockedLocations = (url) =>
     ? json({ default: LOC_DEFAULT, recent: [LOC_RECENT], current: CURRENT })
     : undefined;
 
-test('a skill saved before is locked to its folder: no radios, no check, Next on', async () => {
-  const t = await open({ get: lockedLocations });
+test('a skill saved before is locked to its folder: no radios, and a private folder needs no acknowledgement', async () => {
+  const t = await open({
+    get: (url) => {
+      if (url.includes('/share/check')) return json(checkBody(PRIVATE));
+      return lockedLocations(url);
+    },
+  });
   assert.strictEqual(t.cls('ss-label')[0].textContent, 'Saved in');
   assert.strictEqual(t.radios().length, 0);
   assert.deepStrictEqual(
@@ -894,8 +904,56 @@ test('a skill saved before is locked to its folder: no radios, no check, Next on
   );
   assert(t.text().includes('This skill is already saved here. Updates go to the same folder.'));
   assert.strictEqual(t.btn('Choose another folder...'), null);
-  assert.deepStrictEqual(t.calls.get, ['/api/skills/share/locations?skill_id=weekly-report']);
+  assert.deepStrictEqual(t.calls.get, [
+    '/api/skills/share/locations?skill_id=weekly-report',
+    '/api/skills/share/check?skill_id=weekly-report&drive_id=b!team&folder_id=f7',
+  ]);
+  assert(t.text().includes('Only you can see this folder'));
   assert.strictEqual(t.nextDisabled(), false);
+});
+
+// The folder is fixed once a skill is saved, but its audience rule is the same
+// as on a new save: if other people can already open it, the server wants the
+// sender to acknowledge that first. Missing this on the Saved-in view is what
+// used to hand the sender "Could not save to this folder" at the end.
+test('a saved skill whose folder others can open asks for the acknowledgement before Next', async () => {
+  const t = await open({
+    get: (url) => {
+      if (url.includes('/share/check')) return json(checkBody(LIBRARY));
+      return lockedLocations(url);
+    },
+  });
+  assert.strictEqual(t.cls('ss-label')[0].textContent, 'Saved in');
+  assert(t.status().includes('Everyone in Contoso Team'));
+  assert(t.status().includes('I understand everyone with access to Contoso Team can see it'));
+  assert.strictEqual(t.nextDisabled(), true);
+  const box = t.checkbox();
+  box.checked = true;
+  t.dom.fire(box, 'change');
+  assert.strictEqual(t.nextDisabled(), false);
+});
+
+test('a Saved-in folder whose check fails shows the error and keeps Next off until it resolves', async () => {
+  let answer = 'fail';
+  const t = await open({
+    get: (url) => {
+      if (!url.includes('/share/check')) return lockedLocations(url);
+      return answer === 'fail'
+        ? fail(500, 'boom', 'The check did not answer.')
+        : json(checkBody(PRIVATE));
+    },
+  });
+  assert(t.text().includes('Could not check this folder'));
+  assert(t.text().includes('The check did not answer.'));
+  assert.strictEqual(t.nextDisabled(), true);
+  answer = 'ok';
+  t.dom.fire(t.btn('Try again'), 'click');
+  await flush();
+  assert.strictEqual(
+    t.nextDisabled(),
+    false,
+    'a private folder needs no tick once the check passes',
+  );
 });
 
 test('a locked skill opens Share with nobody added, and sending waits for a person', async () => {
@@ -2189,11 +2247,20 @@ test('one click saves, drafts, hands the draft to the review card and closes, in
     post: (url) => (url === DRAFT_ROUTE ? json(draftReply('xyz')) : undefined),
   });
   await t.press(SEND);
-  assert.deepStrictEqual(t.calls.order, ['publish', 'draft', 'card']);
+  assert.deepStrictEqual(t.calls.order, ['publish', 'draft', 'card', 'drawer']);
   assert.deepStrictEqual(t.calls.cards, [{ type: 'email-send', data: { draft_id: 'xyz' } }]);
   assert.strictEqual(t.root(), null);
   assert.deepStrictEqual(t.calls.alerts, []);
   assert.strictEqual(t.calls.refresh, 1);
+});
+
+test('the drawer closes after the draft card so the user sees it, not just the share shell', async () => {
+  const t = await toSend({
+    post: (url) => (url === DRAFT_ROUTE ? json(draftReply('xyz')) : undefined),
+  });
+  await t.press(SEND);
+  assert.deepStrictEqual(t.calls.order, ['publish', 'draft', 'card', 'drawer']);
+  assert.strictEqual(t.calls.cards.length, 1);
 });
 
 test('the modal never approves or toasts a send, whoever the email is for', async () => {
@@ -2307,7 +2374,7 @@ test('while sending everything is off and a second click does nothing', async ()
   g.pending[DRAFT_ROUTE][0].resolve(json(clone(DRAFT)));
   await flush();
   assert.strictEqual(t.root(), null);
-  assert.deepStrictEqual(t.calls.order, ['publish', 'draft', 'card']);
+  assert.deepStrictEqual(t.calls.order, ['publish', 'draft', 'card', 'drawer']);
 });
 
 test('the buttons come back after a failure', async () => {
@@ -2368,7 +2435,7 @@ test('Remove and continue drops them and runs the whole send again with the peop
   await t.press(SEND);
   await t.press('Remove x@gmail.com and continue');
   assert.deepStrictEqual(publishedPeople(t), [[ANN_EMAIL, 'x@gmail.com'], [ANN_EMAIL]]);
-  assert.deepStrictEqual(t.calls.order, ['publish', 'publish', 'draft', 'card']);
+  assert.deepStrictEqual(t.calls.order, ['publish', 'publish', 'draft', 'card', 'drawer']);
   assert.deepStrictEqual(t.calls.post[2].payload.people, [{ name: 'Ann Lee', email: ANN_EMAIL }]);
   assert.strictEqual(t.calls.cards.length, 1);
   assert.strictEqual(t.root(), null);
@@ -2381,7 +2448,7 @@ test('Continue anyway drafts for everyone shown', async () => {
   ]);
   await t.press(SEND);
   await t.press('Continue anyway');
-  assert.deepStrictEqual(t.calls.order, ['publish', 'publish', 'draft', 'card']);
+  assert.deepStrictEqual(t.calls.order, ['publish', 'publish', 'draft', 'card', 'drawer']);
   assert.deepStrictEqual(
     t.calls.post[2].payload.people.map((p) => p.email),
     [ANN_EMAIL, 'x@gmail.com'],
@@ -2497,7 +2564,7 @@ test('after a failed save the next click saves again and then carries on', async
   assert(alertText(t).includes('The server exploded.'));
   await t.press(SEND);
   assert.strictEqual(n, 2);
-  assert.deepStrictEqual(t.calls.order, ['publish', 'publish', 'draft', 'card']);
+  assert.deepStrictEqual(t.calls.order, ['publish', 'publish', 'draft', 'card', 'drawer']);
   assert.strictEqual(t.root(), null);
 });
 
@@ -2516,7 +2583,7 @@ test('a failed draft says access was given and the email was not sent, and a ret
   assert(t.root());
   assert.strictEqual(sendBtn(t).disabled, false);
   await t.press(SEND);
-  assert.deepStrictEqual(t.calls.order, ['publish', 'draft', 'publish', 'draft', 'card']);
+  assert.deepStrictEqual(t.calls.order, ['publish', 'draft', 'publish', 'draft', 'card', 'drawer']);
 });
 
 test('a draft with no usable reply says the email was not sent and shows no card', async () => {

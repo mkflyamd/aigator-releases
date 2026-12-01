@@ -2692,6 +2692,7 @@
         searchPeople: _searchPeople,
         showToast: window._showConnectivityToast,
         showDraftCard: (type, data) => window._injectDraftApprovalCard(type, data),
+        closeDrawer: () => window.closeDrawer && window.closeDrawer(),
         refresh,
       });
       return;
