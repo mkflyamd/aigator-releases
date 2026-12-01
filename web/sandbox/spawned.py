@@ -77,7 +77,7 @@ class SandboxProcess:
         try:
             while True:
                 data = self._stderr.read(_STDERR_CHUNK)
-                if not data:
+                if not data or not isinstance(data, (bytes, bytearray)):
                     return
                 self._ring.add(data)
         except Exception:  # a closed or broken pipe ends the pump; it must never raise into the host

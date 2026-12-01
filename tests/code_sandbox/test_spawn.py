@@ -39,6 +39,16 @@ def _req(tmp_path, container="mcp-1", runtime=(), read=(), write=(), network=Fal
 
 # ── Shared pieces ────────────────────────────────────────────────────────────
 
+def test_the_stderr_pump_stops_when_a_stream_returns_something_that_is_not_bytes():
+    from unittest.mock import MagicMock
+
+    proc = MagicMock()
+    proc.pid = 1
+    posix = PosixProcess(proc)
+    posix._pump.join(5)
+    assert not posix._pump.is_alive()
+
+
 def test_stderr_ring_keeps_only_the_last_bytes():
     ring = StderrRing(limit=10)
     ring.add(b"0123456789")
