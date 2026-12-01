@@ -13,9 +13,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "web"))
 
 from routes import mcp_routes  # noqa: E402
 
+# Like uvicorn, set SO_REUSEADDR so probe connections to the old listener (TIME_WAIT) cannot block the rebind. Not on Windows, where it would allow binding over a live listener.
 LISTENER = (
-    "import socket,sys,time\n"
-    "s=socket.socket();s.bind(('127.0.0.1',int(sys.argv[1])));s.listen(5)\n"
+    "import os,socket,sys,time\n"
+    "s=socket.socket()\n"
+    "if os.name!='nt':s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)\n"
+    "s.bind(('127.0.0.1',int(sys.argv[1])));s.listen(5)\n"
     "while True:\n"
     "    c,_=s.accept();c.close()\n"
 )
