@@ -9,6 +9,7 @@ import generic_agent
 from routes import generic_agent_routes
 from security import verify_csrf
 
+REAL_BUILD_RESUME = generic_agent.build_resume_command
 BODY = {"agent": "claude", "project_id": "demo", "repo_path": "C:\\work\\app", "resume_id": "abc-1"}
 
 
@@ -206,3 +207,40 @@ async def test_a_wake_of_a_session_that_is_already_running_returns_that_terminal
     result = await generic_agent_routes.resume_suspended(req, "old-pty", "Turn issues")
     assert result == {"pty_session_id": "live-1", "created": False}
     assert env["spawn"] == []
+
+
+OLD_PTY = "11111111-2222-3333-4444-555555555555"
+
+
+@pytest.fixture
+def real_command(env, monkeypatch):
+    monkeypatch.setattr(generic_agent, "build_resume_command", REAL_BUILD_RESUME)
+    monkeypatch.setattr(generic_agent, "find_agent_binary", lambda agent: f"C:/bin/{agent}.exe")
+    recorded = []
+    monkeypatch.setattr(agent_state, "record_launch_mode", lambda pty, mode: recorded.append((pty, mode)))
+    return recorded
+
+
+@pytest.mark.parametrize("saved, flag", [("default", "manual"), ("plan", "plan"), ("auto", "auto")])
+async def test_a_wake_resumes_in_the_saved_mode_with_the_flag_before_the_resume_verb(real_command, env, saved, flag):
+    req = generic_agent_routes.GenericAgentTerminalRequest(**BODY)
+    await generic_agent_routes.resume_suspended(req, OLD_PTY, "Teams chat", permission_mode=saved)
+    command = env["spawn"][-1]["command"]
+    assert command[command.index("--permission-mode") + 1] == flag
+    assert command.index("--permission-mode") < command.index("--resume")
+    assert command[command.index("--resume") + 1] == "abc-1"
+    assert real_command == [(OLD_PTY, saved)]
+
+
+@pytest.mark.parametrize("saved", ["bypassPermissions", "acceptEdits", "dontAsk", "nonsense", None])
+async def test_a_wake_never_passes_a_mode_it_has_not_vetted(real_command, env, saved):
+    req = generic_agent_routes.GenericAgentTerminalRequest(**BODY)
+    await generic_agent_routes.resume_suspended(req, OLD_PTY, "Teams chat", permission_mode=saved)
+    assert "--permission-mode" not in env["spawn"][-1]["command"]
+    assert real_command == []
+
+
+def test_a_resume_from_the_desk_takes_no_mode_flag(real_command, env):
+    client().post("/api/generic-agent/terminal", json=BODY)
+    assert "--permission-mode" not in env["spawn"][-1]["command"]
+    assert real_command == []

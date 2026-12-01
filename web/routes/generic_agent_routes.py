@@ -174,12 +174,20 @@ async def generic_agent_terminal(req: GenericAgentTerminalRequest):
         return await _open_terminal(req)
 
 
-async def resume_suspended(req: GenericAgentTerminalRequest, pty_id: str, woken_by: str, woken_preview: str = "") -> dict:
+async def resume_suspended(
+    req: GenericAgentTerminalRequest,
+    pty_id: str,
+    woken_by: str,
+    woken_preview: str = "",
+    permission_mode: str | None = None,
+) -> dict:
     """Resume a suspended session under its old terminal id, so a tab still holding
     that id reattaches. Returns the terminal, or the live one when the session is
-    already running."""
+    already running. `permission_mode` is the mode it had when it was suspended."""
     async with _resume_lock:
-        return await _open_terminal(req, reuse_pty_id=pty_id, woken_by=woken_by, woken_preview=woken_preview)
+        return await _open_terminal(
+            req, reuse_pty_id=pty_id, woken_by=woken_by, woken_preview=woken_preview, permission_mode=permission_mode
+        )
 
 
 async def open_pinned_terminal(req: GenericAgentTerminalRequest, labels: dict[str, str] | None = None) -> dict:
@@ -196,6 +204,7 @@ async def _open_terminal(
     woken_preview: str = "",
     pinned: bool = False,
     extra_labels: dict[str, str] | None = None,
+    permission_mode: str | None = None,
 ):
     """Reattach this project's live session if one exists, else spawn fresh.
 
@@ -330,6 +339,11 @@ async def _open_terminal(
     else:
         binding = generic_agent.effective_binding(req.agent)
         extra = binding[0] if binding else ()
+        mode_flag = agent_state.RESUME_MODE_FLAGS.get(permission_mode or "") if resume is not None else None
+        if mode_flag and req.agent == "claude":
+            extra = (*extra, "--permission-mode", mode_flag)
+        else:
+            permission_mode = None
         if resume is not None:
             command = generic_agent.build_resume_command(
                 req.agent,
@@ -396,6 +410,8 @@ async def _open_terminal(
         meta=owner,
         **size,
     )
+    if permission_mode and "--permission-mode" in (command or []):
+        await asyncio.to_thread(agent_state.record_launch_mode, pty_session_id, permission_mode)
     generic_agent.set_active_session(req.project_id, req.agent, pty_session_id)
     result = {"pty_session_id": pty_session_id, "created": True}
     if handoff is not None:

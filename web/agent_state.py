@@ -20,16 +20,29 @@ HOOKS_DIR = Path.home() / ".gator" / "agent-hooks"
 WORDS = ("working", "asking", "idle")
 STATE_MAX_AGE_SECONDS = 86400
 CRUSH_HOOKS_MIN = (0, 99)
+# Modes a woken session is resumed in, as the value Claude's --permission-mode flag takes. Its
+# ask-first mode is `default` in hook output but `manual` on the command line. A mode with no entry
+# here is never passed as a flag.
+RESUME_MODE_FLAGS = {"default": "manual", "plan": "plan", "auto": "auto"}
 
 _PTY_FILE = '"$GATOR_AGENT_STATE_DIR/$GATOR_PTY_ID"'
+_MODE_FILE = '"$GATOR_AGENT_STATE_DIR/$GATOR_PTY_ID.mode"'
 _GUARD = '[ -n "$GATOR_PTY_ID" ] && '
+# The hook's stdin is JSON. Only an unescaped key can match, so text a user types
+# cannot forge it: inside a JSON string every quote is escaped.
+_MODE_CAPTURE = (
+    r"""m=$(sed -n 's/.*"permission_mode" *: *"\([A-Za-z]*\)".*/\1/p' | head -n 1); """
+)
 
 
-def _write_cmd(word: str) -> str:
-    return f"{_GUARD}printf {word} > {_PTY_FILE}"
+def _write_cmd(word: str, with_mode: bool = False) -> str:
+    cmd = f"printf {word} > {_PTY_FILE}"
+    if with_mode:
+        cmd = f'{cmd}; {_MODE_CAPTURE}if [ -n "$m" ]; then printf %s "$m" > {_MODE_FILE}; fi'
+    return f"{_GUARD}{{ {cmd}; }}" if with_mode else f"{_GUARD}{cmd}"
 
 
-_REMOVE_CMD = f"{_GUARD}rm -f {_PTY_FILE}"
+_REMOVE_CMD = f"{_GUARD}rm -f {_PTY_FILE} {_MODE_FILE}"
 
 
 def launch_env(pty_id: str) -> dict[str, str]:
@@ -47,13 +60,13 @@ def _command_hook(command: str, matcher: str | None = None) -> list[dict]:
 def _claude_settings() -> dict:
     return {
         "hooks": {
-            "UserPromptSubmit": _command_hook(_write_cmd("working")),
+            "UserPromptSubmit": _command_hook(_write_cmd("working", with_mode=True)),
             "PostToolUse": _command_hook(_write_cmd("working")),
             "Notification": _command_hook(_write_cmd("asking"), "permission_prompt|elicitation_dialog"),
-            "Stop": _command_hook(_write_cmd("idle")),
+            "Stop": _command_hook(_write_cmd("idle", with_mode=True)),
             # A woken agent is ready for a message once it has started; compact and clear
             # also fire SessionStart, and those happen mid-turn.
-            "SessionStart": _command_hook(_write_cmd("idle"), "startup|resume"),
+            "SessionStart": _command_hook(_write_cmd("idle", with_mode=True), "startup|resume"),
             "SessionEnd": _command_hook(_REMOVE_CMD),
         }
     }
@@ -138,11 +151,33 @@ def read_states(pty_ids: list[str]) -> dict[str, dict]:
     return out
 
 
+def read_mode(pty_id: str) -> str | None:
+    """The permission mode the agent last reported (default, plan, acceptEdits,
+    bypassPermissions, ...), or None when it has not reported one."""
+    try:
+        uuid.UUID(pty_id)
+        mode = (STATE_DIR / f"{pty_id}.mode").read_text(encoding="utf-8").strip()
+    except (ValueError, OSError):
+        return None
+    return mode if re.fullmatch(r"[A-Za-z]{1,40}", mode) else None
+
+
+def record_launch_mode(pty_id: str, mode: str) -> None:
+    """Note the mode a terminal was launched in, unless the agent has already reported one."""
+    if read_mode(pty_id) is not None:
+        return
+    try:
+        (STATE_DIR / f"{pty_id}.mode").write_text(mode, encoding="utf-8")
+    except OSError:
+        pass
+
+
 def clear(pty_id: str) -> None:
     """Drop a terminal's reported state, so a reused id does not inherit its last word."""
     try:
         uuid.UUID(pty_id)
         (STATE_DIR / pty_id).unlink(missing_ok=True)
+        (STATE_DIR / f"{pty_id}.mode").unlink(missing_ok=True)
     except (ValueError, OSError):
         pass
 

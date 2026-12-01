@@ -227,6 +227,9 @@ def _suspend_claimed(pty_id: str, meta: dict, idle_at: float, now: float) -> boo
         "title": stored.get("title") or "",
         "at": now,
     }
+    mode = agent_state.read_mode(pty_id)
+    if mode:
+        record["mode"] = mode
     _remember(pty_id, record, now)
     if not terminal.close_pty_session(pty_id):
         logger.warning("could not suspend terminal %s", pty_id)
