@@ -89,6 +89,16 @@ _PREFLIGHT_BY_ARG: list[tuple[str, object]] = [
 ]
 
 
+# Servers that start the user's own browser and read its profile: they cannot be contained, whatever they declare.
+NOT_CONTAINABLE_MARKERS: tuple[str, ...] = ("chrome-devtools-mcp", "@playwright/mcp", "playwright-mcp")
+
+
+def matches_not_containable(cfg: dict) -> str | None:
+    """The marker a stdio config matches, or None."""
+    combined = f"{cfg.get('command', '')} {' '.join(str(a) for a in cfg.get('args', []))}".lower()
+    return next((m for m in NOT_CONTAINABLE_MARKERS if m in combined), None)
+
+
 def _run_preflight(cfg: dict) -> None:
     """Run any applicable preflight check for this stdio MCP config."""
     args = " ".join(str(a) for a in cfg.get("args", []))

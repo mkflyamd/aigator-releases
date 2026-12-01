@@ -1,0 +1,178 @@
+"""What a contained MCP server is given: its three folders, its environment, and whether it can be contained at all."""
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Mapping
+
+from mcp.stdio_client import matches_not_containable
+from sandbox import SandboxRequest, build_env, launch_sandboxed
+from sandbox.paths import protects_app
+
+_log = logging.getLogger(__name__)
+
+RESERVED_ENV_PREFIX = "AIGATOR_"
+_XDG = ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
+
+
+def mcp_root() -> Path:
+    return Path.home() / ".gator" / "mcp"
+
+
+@dataclass(frozen=True)
+class ServerLayout:
+    server: Path        # code that runs; read and execute
+    deps: Path | None   # packages produced by preparation; read and execute
+    state: Path         # private, writable, persists across starts
+
+
+def layout_for(connection_id: str, server: Path, deps: Path | None = None, root: Path | None = None) -> ServerLayout:
+    """The folders for one server. `state/` is created here; `server/` and `deps/` are never created or written."""
+    folder = hashlib.sha256(connection_id.encode("utf-8")).hexdigest()[:20]
+    state = (root or mcp_root()) / folder / "state"
+    state.mkdir(parents=True, exist_ok=True)
+    return ServerLayout(server=Path(server), deps=Path(deps) if deps else None, state=state)
+
+
+def contained_env(layout: ServerLayout, declared: Mapping[str, str] | None = None,
+                  parent: Mapping[str, str] | None = None, platform: str | None = None) -> dict[str, str]:
+    """The server's complete environment: the sandbox allow-list with HOME/TEMP pointing into `state/`, plus the names
+    the user approved. Nothing else from the backend's environment, and never the AI Gator keys."""
+    platform = platform or sys.platform
+    env = build_env(os.environ if parent is None else parent, layout.state, None, platform=platform)
+    if platform != "win32":
+        for name, folder in zip(_XDG, ("config", "cache", "data", "state")):
+            env[name] = str(layout.state / ".xdg" / folder)
+    for name, value in (declared or {}).items():
+        if name.upper().startswith(RESERVED_ENV_PREFIX):
+            raise ValueError(f"{name} is reserved for AI Gator and cannot be passed to a server.")
+        env[name] = value
+    return env
+
+
+@dataclass(frozen=True)
+class Containment:
+    contained: bool
+    reason: str | None = None
+
+
+def classify(cfg: dict) -> Containment:
+    """Can this server be contained at all, judged by what it does and not by a failed test."""
+    marker = matches_not_containable(cfg)
+    if marker:
+        return Containment(False, f"{marker} starts your own browser and reads its profile, so it cannot run inside the sandbox.")
+    return Containment(True)
+
+
+# ── Windows: can the container read the Node it is asked to run? ──────────────────────────────────────────
+
+@dataclass(frozen=True)
+class NodeRuntime:
+    folder: Path
+    exe: Path
+    managed: bool
+
+
+_PROBE_SCRIPT = "require('child_process').execFileSync(process.execPath,['--version'])"
+_probe_cache: dict[tuple[str, int], NodeRuntime] = {}
+_probe_lock = threading.Lock()
+
+
+def runtimes_root() -> Path:
+    return Path.home() / ".gator" / "runtimes"
+
+
+def _node_exe(folder: Path) -> Path:
+    return folder / ("node.exe" if sys.platform == "win32" else "bin/node")
+
+
+def _contained_node_can_start_node(exe: Path) -> bool:
+    """True when a contained node can start another node. The first process is created by the host, so
+    `node --version` alone passes even where the container cannot read the folder (spike, 2026-12-01)."""
+    scratch = runtimes_root() / "probe"
+    scratch.mkdir(parents=True, exist_ok=True)
+    try:
+        result = launch_sandboxed(SandboxRequest(
+            argv=[str(exe), "-e", _PROBE_SCRIPT], cwd=scratch, env=build_env(os.environ, scratch, None),
+            runtime_paths=[exe.parent], read_paths=[], write_paths=[], network=False, timeout=60,
+        ))
+    except Exception as exc:  # a sandbox that cannot run the probe means the runtime is not containable
+        _log.warning("mcp: contained node probe could not run (%s)", type(exc).__name__)
+        return False
+    return result.returncode == 0 and not result.timed_out
+
+
+def _node_version(exe: Path) -> str | None:
+    try:
+        out = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    text = out.stdout.strip()
+    return text.lstrip("v") if out.returncode == 0 and text else None
+
+
+def _copy_tree(src: Path, dest: Path, progress: Callable[[int, int], None] | None) -> None:
+    files = [p for p in src.rglob("*") if p.is_file()]
+    done = 0
+
+    def copy_one(source: str, target: str) -> str:
+        nonlocal done
+        shutil.copy2(source, target)
+        done += 1
+        if progress:
+            progress(done, len(files))
+        return target
+
+    partial = dest.with_name(dest.name + ".partial")
+    shutil.rmtree(partial, ignore_errors=True)
+    shutil.copytree(src, partial, copy_function=copy_one)
+    os.replace(partial, dest)
+
+
+def containable_node(exe: Path, progress: Callable[[int, int], None] | None = None) -> NodeRuntime | None:
+    """The Node a contained server should run, or None when no readable Node can be had (then every Node-based
+    server on this machine needs host consent). Probed once per runtime path and modified time.
+
+    Windows only: elsewhere the launcher reads the runtime path directly and `exe` is returned unchanged."""
+    exe = Path(exe)
+    if sys.platform != "win32":
+        return NodeRuntime(exe.parent, exe, managed=False)
+    try:
+        key = (os.path.normcase(str(exe)), exe.stat().st_mtime_ns)
+    except OSError:
+        return None
+    with _probe_lock:
+        if key in _probe_cache:
+            return _probe_cache[key]
+        found = _resolve_node(exe, progress)
+        if found is not None:  # a failure is tried again next time, so a repaired machine recovers without a restart
+            _probe_cache[key] = found
+        return found
+
+
+def _resolve_node(exe: Path, progress: Callable[[int, int], None] | None) -> NodeRuntime | None:
+    # AI Gator's own Node lives where a sandbox ACE would stop Electron starting, so it is never probed or granted.
+    if not protects_app(exe.parent) and _contained_node_can_start_node(exe):
+        return NodeRuntime(exe.parent, exe, managed=False)
+    version = _node_version(exe)
+    if version is None:
+        return None
+    managed = runtimes_root() / f"node-{version}"
+    try:
+        if not _node_exe(managed).exists():
+            runtimes_root().mkdir(parents=True, exist_ok=True)
+            _copy_tree(exe.parent, managed, progress)
+    except OSError as exc:
+        _log.warning("mcp: could not make a managed copy of node (%s)", type(exc).__name__)
+        return None
+    copy = _node_exe(managed)
+    if _contained_node_can_start_node(copy):
+        return NodeRuntime(managed, copy, managed=True)
+    return None
