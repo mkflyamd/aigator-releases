@@ -16,9 +16,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable
 
-from mcp import digests
-from mcp.containment import classify
+from mcp import digests, preparation
+from mcp.containment import classify, contained_env, containable_node, layout_for, mcp_root, server_home
+from mcp.stdio_client import StdioMCPClient, acquire_pooled, release_from_pool
+from sandbox import SandboxUnavailable, remove_container, spawn_sandboxed, sweep_containers, sweep_stale_grants
 from sandbox.paths import PathNotGrantable, normalize_grant_paths
+from sandbox.spawned import SandboxProcess, SpawnRequest
 
 _log = logging.getLogger(__name__)
 
@@ -144,7 +147,7 @@ def proposed_declaration(conn: dict) -> Declaration:
     folder = server_dir_for(conn)
     return Declaration(
         fs_read=(), fs_write=(),
-        network=is_package_launcher(conn.get("command", "")),
+        network=is_package_launcher(conn.get("command", "")) and not conn.get("launch_deps"),  # prepared servers fetch nothing at run time
         env_names=tuple(sorted((conn.get("env") or {}).keys())),
         server_dir=str(folder) if folder else None,
     )
@@ -305,6 +308,8 @@ def approve(connection_id: str, declaration: dict | None = None) -> Result:
 
     def store(target: dict) -> None:
         sandbox = dict(target.get("sandbox") or {})
+        if (sandbox.get("approval") or {}).get("digest") != computed.approval:
+            sandbox.pop("baseline", None)  # the packages are rebuilt for what was just approved
         sandbox["approval"] = {"digest": computed.approval, "declaration": decl.to_dict(), "at": _now()}
         target["sandbox"] = sandbox
 
@@ -322,3 +327,292 @@ def approval_is_current(conn: dict) -> bool:
         return compute_digests(conn, decl).approval == conn["sandbox"]["approval"]["digest"]
     except digests.UndigestableFolder:
         return False
+
+
+# ── Policy ───────────────────────────────────────────────────────────────────────────────────────────────
+
+def policy_error(conn: dict) -> str:
+    """Why the administrator's policy refuses to start this stdio server right now, or "". Read fresh on every call.
+    The pin check uses the `launch_deps` stored on the record, so it holds for a cached connection after a policy change."""
+    from mcp.manager import BUNDLE_STDIO_BLOCKED_MSG
+    from sandbox.policy import load_policy
+
+    if not conn.get("plugin_id"):
+        return ""
+    policy = load_policy()
+    if policy.block_bundle_stdio_mcp:
+        return BUNDLE_STDIO_BLOCKED_MSG
+    deps = conn.get("launch_deps")
+    if policy.require_pinned_installs and deps:
+        from marketplace.mcp_inference import PINNED_INSTALLS_MCP_MSG, unpinned_requirements
+
+        if unpinned_requirements(deps.get("dependencies", []), deps.get("python", "")):
+            return PINNED_INSTALLS_MCP_MSG
+    return ""
+
+
+# ── Baseline and preparation ─────────────────────────────────────────────────────────────────────────────
+
+_prepare_locks: dict[str, threading.Lock] = {}
+_prepare_locks_guard = threading.Lock()
+
+
+def _prepare_lock(connection_id: str) -> threading.Lock:
+    with _prepare_locks_guard:
+        return _prepare_locks.setdefault(connection_id, threading.Lock())
+
+
+def _baseline(conn: dict) -> str | None:
+    return ((conn.get("sandbox") or {}).get("baseline") or {}).get("content")
+
+
+def _current_content(conn: dict) -> str:
+    folder = server_dir_for(conn)
+    if folder is None:
+        raise StartRefused("This server has no folder to prepare.")
+    return digests.content_digest(folder, preparation.deps_dir(conn["id"]))
+
+
+def _drop_baseline(target: dict) -> None:
+    if isinstance(target.get("sandbox"), dict):
+        target["sandbox"].pop("baseline", None)
+
+
+def prepare(conn: dict) -> Result:
+    """Build this server's packages in the preparation sandbox and record the baseline of what was built. Needs a
+    current approval: the user has seen that packages are downloaded and where the network is on."""
+    connection_id = conn["id"]
+    deps = conn.get("launch_deps")
+    if not deps:
+        return Result(True, (connection_id,))
+    if not approval_is_current(conn):
+        return Result(False, (connection_id,), "Needs your approval before its packages are prepared.", needs_approval=True)
+    uv = shutil.which("uv")
+    if not uv:
+        return Result(False, (connection_id,), "This server needs uv, which isn't installed. Install it from https://docs.astral.sh/uv/ and try again.")
+    with _prepare_lock(connection_id):
+        built = preparation.prepare_python(connection_id, deps.get("dependencies", []), deps.get("python", ""), Path(uv))
+        if not built.ok:
+            _update(connection_id, _drop_baseline)
+            return Result(False, (connection_id,), built.error)
+        try:
+            content = _current_content(conn)
+        except (digests.UndigestableFolder, StartRefused) as exc:
+            shutil.rmtree(preparation.deps_dir(connection_id), ignore_errors=True)
+            return Result(False, (connection_id,), str(exc))
+
+        def store(target: dict) -> None:
+            sandbox = dict(target.get("sandbox") or {})
+            sandbox["baseline"] = {"content": content, "at": _now()}
+            target["sandbox"] = sandbox
+
+        _update(connection_id, store)
+    return Result(True, (connection_id,))
+
+
+def ensure_prepared(conn: dict) -> None:
+    """Prepare a server that has no baseline yet (first start, or a connection from before preparation existed).
+    A server whose files no longer match its baseline is refused by the start itself, never silently rebuilt."""
+    if not conn.get("launch_deps"):
+        return
+    stored = _find(conn["id"])
+    if _baseline(conn) or (stored is not None and _baseline(stored)):
+        return
+    result = prepare(conn)
+    if not result.ok:
+        raise StartRefused(result.error, needs_approval=result.needs_approval)
+
+
+# ── Runtime plan ─────────────────────────────────────────────────────────────────────────────────────────
+
+NODE_COMMANDS = ("node", "npx", "npm")
+_NOT_FOUND = "The command '{command}' for this MCP server wasn't found on PATH. Install it and restart AI Gator."
+
+
+@dataclass(frozen=True)
+class RuntimePlan:
+    argv: list[str]
+    runtime_paths: list[Path]
+    path_prepend: list[str] = field(default_factory=list)
+
+
+def _which(command: str) -> Path:
+    from proc_utils import ensure_bundled_node_on_path
+
+    ensure_bundled_node_on_path()
+    found = shutil.which(command)
+    if not found:
+        raise StartRefused(_NOT_FOUND.format(command=command))
+    return Path(found)
+
+
+def _absolute_args(args: Iterable[str], folder: Path | None, cwd: Path | None) -> list[str]:
+    """The contained working folder is `state/`, so an argument that names a file in the server's folder is made absolute."""
+    bases = [b for b in (cwd, folder) if b]
+    out: list[str] = []
+    for arg in map(str, args):
+        if arg and not arg.startswith("-") and not Path(arg).is_absolute():
+            hit = next((str(b / arg) for b in bases if (b / arg).is_file()), None)
+            arg = hit or arg
+        out.append(arg)
+    return out
+
+
+def plan_runtime(conn: dict, folder: Path | None) -> RuntimePlan:
+    command = str(conn.get("command", ""))
+    stem = command_stem(command)
+    cwd = _configured_cwd(conn)
+    args = _absolute_args(conn.get("args", []), folder, cwd)
+    paths: list[Path] = [folder] if folder else []
+
+    if conn.get("launch_deps"):
+        if stem != "uv" or not args:
+            raise StartRefused("This server's launch command is not one AI Gator can prepare.")
+        deps = preparation.deps_dir(conn["id"])
+        return RuntimePlan([str(preparation.venv_python(deps)), args[-1]], [*paths, deps])
+
+    exe = _which(command)
+    if stem in NODE_COMMANDS:
+        sibling = shutil.which("node", path=str(exe.parent))
+        runtime = containable_node(Path(sibling) if sibling else exe)
+        if runtime is None:
+            raise StartRefused("Node cannot run inside the sandbox on this computer, so this server needs your approval to run on this computer.",
+                               needs_host_consent=True)
+        prepend: list[str] = []
+        if runtime.managed:
+            exe = runtime.folder / exe.name
+            prepend = [str(runtime.folder)]
+        paths.append(runtime.folder)
+        if sys.platform != "win32" and runtime.folder.name == "bin":
+            paths.append(runtime.folder.parent)  # npm and npx live under <prefix>/lib
+        return RuntimePlan([str(exe), *args], paths, prepend)
+
+    return RuntimePlan([str(exe), *args], [*paths, exe.parent])
+
+
+# ── Starting ─────────────────────────────────────────────────────────────────────────────────────────────
+
+def service_cfg(conn: dict) -> dict:
+    """The launch config the pool is keyed on. A changed approval or a different connection never shares a process."""
+    cfg = {
+        "command": conn.get("command", ""),
+        "args": conn.get("args", []),
+        "env": conn.get("env", {}),
+        "name": conn.get("name", ""),
+        "connection_id": conn.get("id", ""),
+    }
+    if conn.get("cwd"):
+        cfg["cwd"] = conn["cwd"]
+    if approval_is_current(conn):
+        cfg["approval_digest"] = conn["sandbox"]["approval"]["digest"]
+    return cfg
+
+
+def _gate(conn: dict) -> Declaration:
+    """Everything that must hold for this start. Checked on every process creation, not remembered."""
+    blocked = policy_error(conn)
+    if blocked:
+        raise StartRefused(blocked, policy_blocked=True)
+    contained = classify({"command": conn.get("command", ""), "args": conn.get("args", [])})
+    if not contained.contained:
+        raise StartRefused("Needs your approval to run on this computer: " + (contained.reason or ""), needs_host_consent=True)
+    if not approval_is_current(conn):
+        raise StartRefused("Needs your approval before it can start.", needs_approval=True)
+    if conn.get("launch_deps"):
+        baseline = _baseline(conn)
+        try:
+            unchanged = bool(baseline) and _current_content(conn) == baseline
+        except (digests.UndigestableFolder, StartRefused):
+            unchanged = False
+        if not unchanged:
+            raise StartRefused("The server's files changed since its packages were prepared. Prepare it again to continue.")
+    return stored_declaration(conn)  # approval_is_current guarantees it exists
+
+
+def _launcher_caches(conn: dict, state: Path) -> dict[str, str]:
+    if not is_package_launcher(conn.get("command", "")):
+        return {}
+    return {"npm_config_cache": str(state / ".npm"), "UV_CACHE_DIR": str(state / ".uv-cache"),
+            "UV_PYTHON_INSTALL_DIR": str(state / ".uv-python")}
+
+
+def spawn(conn: dict) -> SandboxProcess:
+    """Start this server in its sandbox. Raises StartRefused with the reason when it cannot be started."""
+    decl = _gate(conn)
+    folder = server_dir_for(conn)
+    plan = plan_runtime(conn, folder)
+    deps = preparation.deps_dir(conn["id"]) if conn.get("launch_deps") else None
+    layout = layout_for(conn["id"], folder or server_home(conn["id"]), deps)
+    declared = {name: (conn.get("env") or {})[name] for name in decl.env_names if name in (conn.get("env") or {})}
+    try:
+        env = contained_env(layout, declared)
+    except ValueError as exc:
+        raise StartRefused(str(exc)) from exc
+    env.update(_launcher_caches(conn, layout.state))
+    if plan.path_prepend:
+        env["PATH"] = os.pathsep.join([*plan.path_prepend, env.get("PATH", "")])
+    try:
+        return spawn_sandboxed(SpawnRequest(
+            argv=plan.argv, cwd=layout.state, env=env,
+            runtime_paths=plan.runtime_paths, read_paths=[Path(p) for p in decl.fs_read],
+            write_paths=[layout.state, *[Path(p) for p in decl.fs_write]],
+            network=decl.network, container=conn["id"],
+        ))
+    except SandboxUnavailable as exc:
+        raise StartRefused(str(exc)) from exc
+
+
+def start_client(conn: dict, pooled: bool = True) -> StdioMCPClient:
+    """The one way a stdio server is started. Refusals raise StartRefused before anything runs; preparation happens
+    first and outside the pool lock, because it can take minutes."""
+    blocked = policy_error(conn)
+    if blocked:
+        raise StartRefused(blocked, policy_blocked=True)
+    if not approval_is_current(conn) and classify({"command": conn.get("command", ""), "args": conn.get("args", [])}).contained:
+        raise StartRefused("Needs your approval before it can start.", needs_approval=True)
+    ensure_prepared(conn)
+    conn = _find(conn["id"]) or conn  # preparation stores the baseline the start checks
+    cfg = service_cfg(conn)
+
+    def factory(_cfg: dict) -> SandboxProcess:
+        return spawn(conn)
+
+    if pooled:
+        return acquire_pooled(cfg, process_factory=factory)
+    return StdioMCPClient(cfg, process_factory=factory)
+
+
+def stop(conn: dict) -> None:
+    release_from_pool(service_cfg(conn))
+
+
+def remove(conn: dict) -> None:
+    """The connection was deleted: end its process and delete everything the sandbox kept for it."""
+    stop(conn)
+    connection_id = conn.get("id", "")
+    if not connection_id:
+        return
+    remove_container(connection_id)
+    shutil.rmtree(server_home(connection_id), ignore_errors=True)
+    with _prepare_locks_guard:
+        _prepare_locks.pop(connection_id, None)
+
+
+_HOME_NAME = re.compile(r"^[0-9a-f]{20}$")
+
+
+def sweep_orphans(live_ids: Iterable[str]) -> dict:
+    """At backend start: end the servers a dead backend left running, revoke sandbox grants a crash left behind and
+    delete the folders of connections that no longer exist."""
+    live = {i for i in live_ids if i}
+    containers = sweep_containers(sorted(live))
+    grants = sweep_stale_grants()
+    keep = {server_home(i).name for i in live}
+    folders = 0
+    root = mcp_root()
+    if root.is_dir():
+        for entry in root.iterdir():
+            if entry.is_dir() and _HOME_NAME.match(entry.name) and entry.name not in keep:
+                shutil.rmtree(entry, ignore_errors=True)
+                folders += 1
+    return {"containers": containers, "grants": grants, "folders": folders}

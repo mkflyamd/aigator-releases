@@ -122,6 +122,8 @@ def _pool_key(cfg: dict) -> tuple:
     )
     if cfg.get("cwd"):
         key += (cfg["cwd"],)
+    if cfg.get("connection_id"):
+        key += (cfg["connection_id"],)
     if cfg.get("approval_digest"):  # a changed capability set never reuses a running process
         key += (cfg["approval_digest"],)
     return key
