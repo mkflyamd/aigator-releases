@@ -534,8 +534,8 @@ async def test_the_audit_file_keeps_only_the_latest_lines(world, monkeypatch):
 def real_resume(monkeypatch):
     calls = {}
 
-    async def resume_suspended(req, pty, woken_by, woken_preview=""):
-        calls.update(req=req, pty=pty, by=woken_by, preview=woken_preview)
+    async def resume_suspended(req, pty, woken_by, woken_preview="", permission_mode=None):
+        calls.update(req=req, pty=pty, by=woken_by, preview=woken_preview, mode=permission_mode)
         if calls.get("raise"):
             raise calls["raise"]
         return {"pty_session_id": pty, "created": True}
@@ -563,6 +563,18 @@ async def test_the_stored_session_is_resumed_under_its_old_terminal_id(real_resu
     assert real_resume["req"].resume_id == TARGET_SESSION and real_resume["req"].agent == "claude"
     assert real_resume["req"].force_new is False
     assert real_resume["by"] == "Turn issues" and real_resume["preview"] == "hello"
+
+
+async def test_the_wake_resumes_in_the_mode_the_session_was_suspended_in(real_resume):
+    entry = entry_for(pty_id())
+    entry["record"]["mode"] = "auto"
+    await agent_wake._resume(entry, "Turn issues", "hello")
+    assert real_resume["mode"] == "auto"
+
+
+async def test_an_old_record_without_a_mode_is_resumed_without_one(real_resume):
+    await agent_wake._resume(entry_for(pty_id()), "Turn issues", "hello")
+    assert real_resume["mode"] is None
 
 
 async def test_a_missing_transcript_is_a_failure_not_a_new_session(real_resume, monkeypatch):

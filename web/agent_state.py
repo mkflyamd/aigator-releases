@@ -20,6 +20,10 @@ HOOKS_DIR = Path.home() / ".gator" / "agent-hooks"
 WORDS = ("working", "asking", "idle")
 STATE_MAX_AGE_SECONDS = 86400
 CRUSH_HOOKS_MIN = (0, 99)
+# Modes a woken session is resumed in, as the value Claude's --permission-mode flag takes. Its
+# ask-first mode is `default` in hook output but `manual` on the command line. A mode with no entry
+# here is never passed as a flag.
+RESUME_MODE_FLAGS = {"default": "manual", "plan": "plan", "auto": "auto"}
 
 _PTY_FILE = '"$GATOR_AGENT_STATE_DIR/$GATOR_PTY_ID"'
 _MODE_FILE = '"$GATOR_AGENT_STATE_DIR/$GATOR_PTY_ID.mode"'
@@ -156,6 +160,16 @@ def read_mode(pty_id: str) -> str | None:
     except (ValueError, OSError):
         return None
     return mode if re.fullmatch(r"[A-Za-z]{1,40}", mode) else None
+
+
+def record_launch_mode(pty_id: str, mode: str) -> None:
+    """Note the mode a terminal was launched in, unless the agent has already reported one."""
+    if read_mode(pty_id) is not None:
+        return
+    try:
+        (STATE_DIR / f"{pty_id}.mode").write_text(mode, encoding="utf-8")
+    except OSError:
+        pass
 
 
 def clear(pty_id: str) -> None:

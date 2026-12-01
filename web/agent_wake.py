@@ -253,6 +253,7 @@ def _suspended_entry(pty_id: str, record: dict) -> dict:
         "project_id": record.get("project_id"),
         "session_id": record.get("session_id", ""),
         "title": record.get("title") or "",
+        "mode": record.get("mode"),
     }
 
 
@@ -338,7 +339,11 @@ async def _resume(entry: dict, sender_name: str, preview: str) -> str:
     )
     try:
         result = await generic_agent_routes.resume_suspended(
-            req, entry["pty_id"], clean(sender_name)[:NAME_MAX_CHARS], preview[:PREVIEW_CHARS]
+            req,
+            entry["pty_id"],
+            clean(sender_name)[:NAME_MAX_CHARS],
+            preview[:PREVIEW_CHARS],
+            permission_mode=record.get("mode"),
         )
     except HTTPException as exc:
         raise WakeRefused("failed", f"The agent could not be resumed: {exc.detail}") from exc
