@@ -476,3 +476,43 @@ def test_review_of_a_github_link_uses_the_github_backend(env):
     with patch("routes.skill_sharing.GitHubBackend", return_value=Stub()):
         res = _post(env, REVIEW, {"link": link})
     assert res.status_code == 404 and sentinel == [{"kind": "github", "owner": "me", "repo": "ai-gator-skill-a"}]
+
+
+PREVIEW = "/api/skills/share/preview"
+
+
+def test_preview_shows_the_real_message_with_the_link_and_address_left_out(env, make_mine):
+    skill_id = make_mine()
+    res = env.http.get(PREVIEW, params={"skill_id": skill_id})
+
+    assert res.status_code == 200
+    assert res.json()["title"] == "Weekly Report"
+    message = res.json()["message"]
+    assert "Mayuresh Kulkarni" in message and "Weekly Report" in message
+    assert messages.LINK_PLACEHOLDER in message
+    assert "aigator-skill://" not in message and "aigator://share?d=" not in message
+    assert env.provider.folders == {} and env.provider.writes == [] and env.provider.grants == []
+    assert skill_state.get_entry(skill_id).get("share_source") is None
+
+
+def test_preview_for_github_names_github_not_onedrive(env, make_mine):
+    class Stub:
+        kind = "github"
+        label = "GitHub"
+
+    with patch("routes.skill_sharing.GitHubBackend", return_value=Stub()):
+        res = env.http.get(PREVIEW, params={"skill_id": make_mine(), "provider": "github"})
+    assert res.status_code == 200
+    message = res.json()["message"]
+    assert "in GitHub:" in message and "OneDrive" not in message
+
+
+def test_preview_defaults_to_onedrive_for_the_older_ui(env, make_mine):
+    res = env.http.get(PREVIEW, params={"skill_id": make_mine()})
+    assert res.status_code == 200 and "in OneDrive:" in res.json()["message"]
+
+
+def test_preview_refuses_a_skill_that_is_not_yours(env):
+    res = env.http.get(PREVIEW, params={"skill_id": "nothing-here"})
+    assert res.status_code == 400
+    assert res.json()["detail"]["error"] == "not_mine"

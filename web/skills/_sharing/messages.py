@@ -107,6 +107,10 @@ def _flat(text: str, limit: int = 0) -> str:
     return out[:limit] if limit else out
 
 
+# Stands in for the link and folder address in the preview shown before either exists.
+LINK_PLACEHOLDER = "(link added when you send)"
+
+
 def share_message(title: str, author: str, description: str, link: str, web_url: str = "", where: str = "OneDrive") -> str:
     lines = [f'{_flat(author)} shared the AI Gator skill "{_flat(title)}" with you.']
     summary = _flat(description, _MAX_DESCRIPTION)
