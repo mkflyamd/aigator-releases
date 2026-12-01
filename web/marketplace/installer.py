@@ -29,6 +29,7 @@ except NameError:
 
 from marketplace import github_fetcher
 from marketplace.registry import _parse_skill_md_frontmatter
+from marketplace.mcp_inference import PINNED_INSTALLS_MCP_MSG
 
 logger = logging.getLogger(__name__)
 
@@ -1294,12 +1295,6 @@ def _warm_uv_cache(spec, skill_dir: Path) -> None:
         logger.info("uv cache warm-up for %s did not finish: %s", skill_dir.name, exc)
 
 
-PINNED_INSTALLS_MCP_MSG = (
-    "Your administrator's policy only allows installs pinned to an exact version, "
-    "and this server's Python packages or Python version are not."
-)
-
-
 def _start_inferred_mcp_server(skill_id: str, spec) -> dict:
     """Policy first, then network and processes: nothing is downloaded or started
     until the admin policy has allowed it. Returns {"mcp_connection_ids": [...]}
@@ -1307,8 +1302,7 @@ def _start_inferred_mcp_server(skill_id: str, spec) -> dict:
     from mcp import manager as _mcp_manager
     from sandbox.policy import load_policy
 
-    policy = load_policy()
-    if policy.require_pinned_installs and spec.unpinned():
+    if load_policy().require_pinned_installs and spec.unpinned():
         return {"mcp_error": PINNED_INSTALLS_MCP_MSG, "policy_blocked": True}
 
     skill_dir = INSTALLED_SKILLS_DIR / skill_id
@@ -1319,9 +1313,14 @@ def _start_inferred_mcp_server(skill_id: str, spec) -> dict:
         "env": {},
         "name": spec.name,
         "cwd": str(skill_dir),
+        "launch_deps": {"dependencies": list(spec.dependencies), "python": spec.python},
     }
     out: dict = {}
     try:
+        # Read the policy again right before the download: it can change after the check above.
+        policy = load_policy()
+        if policy.require_pinned_installs and spec.unpinned():
+            return {"mcp_error": PINNED_INSTALLS_MCP_MSG, "policy_blocked": True}
         if not policy.block_bundle_stdio_mcp:
             _warm_uv_cache(spec, skill_dir)
         result = _mcp_manager.register_plugin_mcp_server(skill_id, spec.name, provisional, [])
@@ -1334,7 +1333,7 @@ def _start_inferred_mcp_server(skill_id: str, spec) -> dict:
         _save_inferred_mcp(skill_id, {"mcp_connection_ids": out["mcp_connection_ids"]})
     if not result.get("ok"):
         out["mcp_error"] = result.get("error", "")
-        if policy.block_bundle_stdio_mcp:
+        if result.get("error") in (_mcp_manager.BUNDLE_STDIO_BLOCKED_MSG, PINNED_INSTALLS_MCP_MSG):
             out["policy_blocked"] = True
     return out
 

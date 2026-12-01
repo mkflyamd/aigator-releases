@@ -1166,3 +1166,102 @@ def test_late_connect_after_timeout_does_not_register_an_enabled_connection(monk
     else:
         assert [c["id"] for c in storage] == [conn_id]
         assert storage[0]["connect_error"].startswith("connection attempt timed out")
+
+
+def _write_policy(tmp_path, monkeypatch, **fields):
+    import json
+    from sandbox import policy
+
+    path = tmp_path / "sandbox-policy.json"
+    path.write_text(json.dumps(fields), encoding="utf-8")
+    monkeypatch.setattr(policy, "policy_path", lambda: path)
+    policy._reset_cache()
+
+
+def _inferred_conn(dependencies):
+    return {
+        "id": "plugin:imported-skill:server",
+        "name": "server",
+        "transport": "stdio",
+        "command": "uv",
+        "args": ["run", "main.py"],
+        "env": {},
+        "plugin_id": "imported-skill",
+        "launch_deps": {"dependencies": dependencies, "python": ""},
+        "enabled": True,
+        "cached_tools": [{"name": "ping", "description": "", "input_schema": {"type": "object", "properties": {}}}],
+    }
+
+
+def test_pinned_policy_change_blocks_a_cached_invocation(tmp_path, monkeypatch):
+    import shared
+    from mcp.manager import load_all_from_cache, _unregister
+    from marketplace.mcp_inference import PINNED_INSTALLS_MCP_MSG
+
+    conn = _inferred_conn(["fastmcp>=3.2.0"])
+    _unregister(conn["id"])
+    _write_policy(tmp_path, monkeypatch)
+    pooled = MagicMock()
+    pooled.call.return_value = {"content": [{"type": "text", "text": "pong"}]}
+    with patch("mcp.manager._load_connections", return_value=[conn]), \
+         patch("mcp.manager.acquire_pooled", return_value=pooled) as acquire:
+        load_all_from_cache()
+        alias = next(iter(shared.SKILL_TOOLS_MAP[conn["id"]]))
+        shared.TOOL_DISPATCH[alias]()
+        assert acquire.call_count == 1
+
+        _write_policy(tmp_path, monkeypatch, require_pinned_installs=True)
+        acquire.reset_mock()
+        result = shared.TOOL_DISPATCH[alias]()
+
+    acquire.assert_not_called()
+    assert PINNED_INSTALLS_MCP_MSG in str(result)
+    _unregister(conn["id"])
+
+
+def test_pinned_policy_allows_a_cached_server_with_exact_pins(tmp_path, monkeypatch):
+    from mcp.manager import _client_for
+
+    _write_policy(tmp_path, monkeypatch, require_pinned_installs=True)
+    conn = _inferred_conn(["fastmcp==3.2.0"])
+    with patch("mcp.manager.acquire_pooled", return_value="client"):
+        assert _client_for(conn) == "client"
+
+
+def test_pinned_policy_blocks_registration_and_keeps_the_dependency_record(tmp_path, monkeypatch):
+    from mcp.manager import register_plugin_mcp_server
+    from marketplace.mcp_inference import PINNED_INSTALLS_MCP_MSG
+
+    _write_policy(tmp_path, monkeypatch, require_pinned_installs=True)
+    provisional = {
+        "transport": "stdio", "command": "uv", "args": [], "env": {}, "name": "server",
+        "launch_deps": {"dependencies": ["fastmcp>=3.2.0"], "python": ""},
+    }
+    with patch("mcp.manager.acquire_pooled") as pooled, patch("mcp.manager._upsert_raw_connection") as upsert:
+        result = register_plugin_mcp_server("imported-skill", "server", provisional, missing_secrets=[])
+
+    assert result["error"] == PINNED_INSTALLS_MCP_MSG
+    pooled.assert_not_called()
+    assert upsert.call_args.args[0]["launch_deps"] == provisional["launch_deps"]
+
+
+def test_registration_stores_dependency_metadata_on_the_connection_record(tmp_path, monkeypatch):
+    from mcp.manager import register_plugin_mcp_server, _unregister
+
+    _write_policy(tmp_path, monkeypatch)
+    deps = {"dependencies": ["fastmcp==3.2.0"], "python": "3.12.1"}
+    provisional = {"transport": "stdio", "command": "uv", "args": [], "env": {}, "name": "server", "launch_deps": deps}
+    client = MagicMock()
+    client.server_info.return_value = {"name": "server", "version": "1"}
+    client.list_tools.return_value = [{"name": "ping", "description": "", "inputSchema": {"type": "object", "properties": {}}}]
+    storage: list[dict] = []
+    monkeypatch.setattr("mcp.manager._load_connections", lambda: [dict(c) for c in storage])
+    monkeypatch.setattr("mcp.manager._save_connections", lambda conns: storage.__setitem__(slice(None), [dict(c) for c in conns]))
+    with patch("mcp.manager.acquire_pooled", return_value=client) as acquire:
+        result = register_plugin_mcp_server("imported-skill", "server", provisional, missing_secrets=[])
+
+    assert result["ok"] is True
+    assert storage[0]["launch_deps"] == deps
+    assert storage[0]["plugin_id"] == "imported-skill"
+    assert acquire.call_args.args[0].get("name") == "server"
+    _unregister(result["id"])

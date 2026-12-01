@@ -21,6 +21,19 @@ _REQ_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 _EXACT_PIN = re.compile(r"^\s*[A-Za-z0-9][A-Za-z0-9._-]*\s*(\[[A-Za-z0-9._,\s-]*\])?\s*===?\s*[A-Za-z0-9][A-Za-z0-9._+!-]*\s*(;.*)?$")
 _EXACT_PYTHON = re.compile(r"^(==)?\d+\.\d+\.\d+$")
 
+PINNED_INSTALLS_MCP_MSG = (
+    "Your administrator's policy only allows installs pinned to an exact version, "
+    "and this server's Python packages or Python version are not."
+)
+
+
+def unpinned_requirements(dependencies, python: str = "") -> list[str]:
+    """Packages not pinned with ==, and a Python request that is not an exact X.Y.Z."""
+    out = [dep for dep in dependencies if not _EXACT_PIN.match(dep)]
+    if python and not _EXACT_PYTHON.match(python):
+        out.append("Python " + python)
+    return out
+
 
 @dataclass(frozen=True)
 class LaunchSpec:
@@ -41,10 +54,7 @@ class LaunchSpec:
 
     def unpinned(self) -> list[str]:
         """Packages not pinned with ==, and a Python request that is not an exact X.Y.Z."""
-        out = [dep for dep in self.dependencies if not _EXACT_PIN.match(dep)]
-        if self.python and not _EXACT_PYTHON.match(self.python):
-            out.append("Python " + self.python)
-        return out
+        return unpinned_requirements(self.dependencies, self.python)
 
     def to_record(self) -> dict:
         return {"name": self.name, "entry": self.entry, "dependencies": list(self.dependencies), "python": self.python}

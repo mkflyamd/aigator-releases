@@ -266,6 +266,7 @@ def test_approving_the_import_registers_the_server_in_the_skill_folder(installer
         "env": {},
         "name": "snowflake-mcp",
         "cwd": str(skill_dir),
+        "launch_deps": {"dependencies": ["fastmcp>=3.2.0,<4.0.0", "click>=8.0.0"], "python": ">=3.11,<3.13"},
     }
     warm.assert_called_once()
     assert warm.call_args.args[1] == skill_dir
@@ -859,3 +860,37 @@ def test_a_real_project_with_an_exact_requires_python_starts_under_pinned_instal
     warm.assert_called_once()
     connect.assert_called_once()
     assert "mcp_error" not in body
+
+
+def test_a_policy_that_tightens_after_the_first_check_stops_the_warm_up(installer):
+    from marketplace.installer import PINNED_INSTALLS_MCP_MSG
+    from marketplace.mcp_inference import infer_launch_spec
+
+    installer.save_installed(
+        [{"id": "s", "version": "1.0", "tier": "Community", "inferred_mcp": infer_launch_spec(FILES).to_record()}]
+    )
+    with (
+        patch("sandbox.policy.load_policy", side_effect=[_policy(), _policy(require_pinned_installs=True)]),
+        patch("marketplace.installer._warm_uv_cache") as warm,
+        patch("mcp.manager.add_or_update") as connect,
+    ):
+        result = installer.start_inferred_mcp_server("s")
+
+    warm.assert_not_called()
+    connect.assert_not_called()
+    assert result == {"mcp_error": PINNED_INSTALLS_MCP_MSG, "policy_blocked": True}
+
+
+def test_the_approved_dependencies_travel_with_the_registered_server(installer):
+    from marketplace.mcp_inference import infer_launch_spec
+
+    spec = infer_launch_spec(FILES)
+    with (
+        patch("sandbox.policy.load_policy", return_value=_policy()),
+        patch("marketplace.installer._warm_uv_cache"),
+        patch("mcp.manager.register_plugin_mcp_server", return_value={"ok": True, "id": "plugin:s:x"}) as register,
+    ):
+        installer._start_inferred_mcp_server("s", spec)
+
+    sent = register.call_args.args[2]
+    assert sent["launch_deps"] == {"dependencies": list(spec.dependencies), "python": spec.python}

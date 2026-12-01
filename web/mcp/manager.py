@@ -75,10 +75,29 @@ def _slugify(text: str) -> str:
 BUNDLE_STDIO_BLOCKED_MSG = "Your administrator's policy blocks MCP servers that a marketplace bundle starts on this computer."
 
 
-def _bundle_stdio_blocked() -> bool:
+def _launch_policy_error(conn: dict) -> str:
+    """Why the admin policy refuses to start this plugin's stdio server right now, or "".
+    Read fresh on every call. The pin check uses the `launch_deps` stored on the record
+    when the server was approved, so it holds for a cached connection after a policy change."""
     from sandbox.policy import load_policy
 
-    return load_policy().block_bundle_stdio_mcp
+    policy = load_policy()
+    if policy.block_bundle_stdio_mcp:
+        return BUNDLE_STDIO_BLOCKED_MSG
+    deps = conn.get("launch_deps")
+    if policy.require_pinned_installs and deps:
+        from marketplace.mcp_inference import PINNED_INSTALLS_MCP_MSG, unpinned_requirements
+
+        if unpinned_requirements(deps.get("dependencies", []), deps.get("python", "")):
+            return PINNED_INSTALLS_MCP_MSG
+    return ""
+
+
+def _carry_launch_fields(target: dict, source: dict) -> dict:
+    for key in ("plugin_id", "launch_deps"):
+        if source.get(key):
+            target[key] = source[key]
+    return target
 
 
 _GENERATIONS: dict[str, int] = {}
@@ -129,8 +148,10 @@ def _client_for(conn: dict, pooled: bool = True):
     call close() themselves.
     """
     if conn.get("transport") == "stdio":
-        if conn.get("plugin_id") and _bundle_stdio_blocked():
-            raise RuntimeError(BUNDLE_STDIO_BLOCKED_MSG)
+        if conn.get("plugin_id"):
+            refusal = _launch_policy_error(conn)
+            if refusal:
+                raise RuntimeError(refusal)
         cfg = _stdio_cfg(conn)
         cfg["command"] = conn["command"]
         if pooled:
@@ -1068,6 +1089,7 @@ def _add_or_update_stdio_async(entry: dict, skill_id: str, name: str,
         skill_id, name, entry.get("transport", "stdio"), provisional,
         "", "", [], enabled=False, connect_status=_CONNECT_STATUS_CONNECTING,
     )
+    _carry_launch_fields(conn, provisional)
     with _MUTATION_LOCK:
         fence = _Fence(skill_id)
         _upsert_connection(conn)
@@ -1101,6 +1123,7 @@ def _add_or_update_stdio_async(entry: dict, skill_id: str, name: str,
                 return
             conn = _build_connection_record(skill_id, final_name, entry.get("transport", "stdio"),
                                              provisional, sv_name, sv_ver, cached, enabled=True)
+            _carry_launch_fields(conn, provisional)
             connections[idx] = conn
             _save_connections(connections)
             _unregister(skill_id)
@@ -1163,6 +1186,7 @@ def add_or_update(entry: dict) -> dict:
         }
         if entry.get("cwd"):
             provisional["cwd"] = entry["cwd"]
+        _carry_launch_fields(provisional, entry)
     else:
         # Strip whitespace only — preserve the trailing slash. Some MCP servers
         # (e.g. Nabu) 307-redirect `/path` → `/path/` AND downgrade scheme on
@@ -1354,6 +1378,7 @@ def add_or_update(entry: dict) -> dict:
     skill_id = _compute_skill_id(name, edit_id)
     conn = _build_connection_record(skill_id, name, transport, provisional,
                                      server_name, server_version, cached)
+    _carry_launch_fields(conn, provisional)
     with _MUTATION_LOCK:
         if fence is not None and fence.cancelled():
             release_from_pool(_stdio_cfg(provisional))
@@ -1486,6 +1511,8 @@ def _build_disabled_connection(
         conn["env"] = provisional.get("env", {})
         if provisional.get("cwd"):
             conn["cwd"] = provisional["cwd"]
+        if provisional.get("launch_deps"):
+            conn["launch_deps"] = provisional["launch_deps"]
     else:
         conn["url"] = provisional.get("url", "")
         conn["auth_type"] = provisional.get("auth_type", "none")
@@ -1554,14 +1581,15 @@ def register_plugin_mcp_server(
     transport = provisional.get("transport", "stdio")
     display_name = provisional.get("name") or server_name
 
-    if transport == "stdio" and _bundle_stdio_blocked():
+    refusal = _launch_policy_error(provisional) if transport == "stdio" else ""
+    if refusal:
         conn = _build_disabled_connection(
             conn_id, display_name, transport, provisional, plugin_id,
-            connect_error=BUNDLE_STDIO_BLOCKED_MSG,
+            connect_error=refusal,
         )
         _upsert_raw_connection(conn)
         _log.warning("[mcp] plugin %s: server %r not started: blocked by policy", plugin_id, server_name)
-        return {"ok": False, "id": conn_id, "error": BUNDLE_STDIO_BLOCKED_MSG}
+        return {"ok": False, "id": conn_id, "error": refusal}
 
     if missing_secrets:
         conn = _build_disabled_connection(
@@ -1581,6 +1609,9 @@ def register_plugin_mcp_server(
         entry["env"] = provisional.get("env", {})
         if provisional.get("cwd"):
             entry["cwd"] = provisional["cwd"]
+        entry["plugin_id"] = plugin_id
+        if provisional.get("launch_deps"):
+            entry["launch_deps"] = provisional["launch_deps"]
     else:
         entry["url"] = provisional.get("url", "")
         entry["auth_type"] = provisional.get("auth_type", "none")
