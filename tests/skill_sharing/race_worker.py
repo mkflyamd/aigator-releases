@@ -13,9 +13,17 @@ _BARRIER_WAIT = 120
 class SnapshotProvider(OneDriveBackendMixin):
     """Read-only provider over a copy of the fake provider's folders and files, so it can cross a process boundary."""
 
-    def __init__(self, folders, files):
+    def __init__(self, folders, files, created_by, modified_by):
         self.folders = folders
         self.files = files
+        self.created_by = created_by
+        self.modified_by = modified_by
+
+    def item_meta(self, folder, name=None):
+        key = (folder["folder_id"], name)
+        if key not in self.created_by:
+            return None
+        return {"created_by": {"id": self.created_by[key], "name": "", "tenant": "t1"}, "modified_by": self.modified_by[key]}
 
     def child_folder(self, parent, name, create=True):
         found = self.folders.get((parent["folder_id"], name))

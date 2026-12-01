@@ -1,6 +1,6 @@
 """The OneDrive implementation of the Backend interface, over folder, file and permission primitives.
 
-A class using this mixin provides default_root, child_folder, describe_folder, read_file, read_json,
+A class using this mixin provides default_root, child_folder, describe_folder, item_meta, read_file, read_json,
 write_file_create, write_json_create, write_json_replace, grant_read, my_user_id and my_display_name.
 Layout is unchanged: <skill>/skill.json is the pointer, <skill>/v<N>/bundle.zip and manifest.json are immutable.
 """
@@ -61,9 +61,28 @@ class OneDriveBackendMixin:
         return {"latest": doc["latest"], "versions": doc["versions"], "etag": found[1], "doc": doc}
 
     def owner(self, location: dict) -> dict:
-        pointer = self.latest(location)
-        doc = pointer["doc"] if pointer else {}
-        return {"id": str(doc.get("author_id") or ""), "name": str(doc.get("author") or "")}
+        """Who created the skill folder, from OneDrive's own record. skill.json is never consulted."""
+        meta = self.item_meta(location) or {}
+        created = meta.get("created_by") or {}
+        return {
+            "id": str(created.get("id") or ""),
+            "name": str(created.get("name") or ""),
+            "tenant": str(created.get("tenant") or ""),
+        }
+
+    def version_creator(self, location: dict, version: int) -> str:
+        """The one account that created vN's files and has not been replaced since, or "" when that cannot be shown."""
+        version_folder = self.child_folder(location, f"v{version}", create=False)
+        if version_folder is None:
+            return ""
+        creators = set()
+        for name in ("bundle.zip", "manifest.json"):
+            meta = self.item_meta(version_folder, name)
+            created = ((meta or {}).get("created_by") or {}).get("id") or ""
+            if not created or created != (meta or {}).get("modified_by"):
+                return ""
+            creators.add(created)
+        return creators.pop() if len(creators) == 1 else ""
 
     def fetch(self, location: dict, version: int) -> Artifact:
         version_folder = self.child_folder(location, f"v{version}", create=False)

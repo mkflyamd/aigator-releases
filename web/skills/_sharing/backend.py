@@ -42,6 +42,8 @@ class Backend(Protocol):
 
     def owner(self, location: dict) -> dict: ...
 
+    def version_creator(self, location: dict, version: int) -> str: ...
+
     def audience(self, location: dict, *rest: Any) -> dict: ...
 
     def requires_ack(self, audience: dict) -> bool: ...
@@ -49,6 +51,14 @@ class Backend(Protocol):
     def grant(self, location: dict, identities: list[str]) -> list[str]: ...
 
     def share_link(self, location: dict) -> str: ...
+
+
+def same_owner(pinned: dict, current: dict) -> bool:
+    """True when `current` is the account `pinned` recorded. Ids only; the tenant is compared when one was pinned."""
+    pinned_id, current_id = pinned.get("id"), current.get("id")
+    if not pinned_id or pinned_id != current_id:
+        return False
+    return not pinned.get("tenant") or pinned.get("tenant") == current.get("tenant")
 
 
 def checked_doc(doc: dict) -> dict:

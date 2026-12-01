@@ -157,10 +157,12 @@ def _publish(
 
     expect = provider.latest(folder)
     doc = expect["doc"] if expect else None
-    if doc is not None and doc.get("author_id") != my_id:
+    owner = provider.owner(folder)
+    if owner["id"] != my_id:
         raise ShareError(
             "not_yours",
-            f'A skill named "{skill_id}" by {doc.get("author") or "someone else"} is already in that folder.',
+            f'A skill named "{skill_id}" by {owner["name"] or (doc or {}).get("author") or "someone else"} '
+            "is already in that folder.",
         )
 
     if doc is not None and _latest_digest(doc) == digest:

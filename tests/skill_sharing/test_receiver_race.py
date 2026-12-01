@@ -26,7 +26,7 @@ def test_two_processes_installing_the_same_skill_install_it_once(provider, make_
         "plugins_dir": str(tmp_path / "plugins"),
         "policy_path": str(tmp_path / "sandbox-policy.json"),
     }
-    snapshot = (dict(provider.folders), dict(provider.files))
+    snapshot = (dict(provider.folders), dict(provider.files), dict(provider.created_by), dict(provider.modified_by))
     ref = messages.parse_share_link(out["link"])
 
     ctx = multiprocessing.get_context("spawn")

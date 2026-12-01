@@ -40,6 +40,10 @@ class FakeProvider(OneDriveBackendMixin):
         self.user_id = "u-me"
         self.display_name = "Me"
         self.parents = {}
+        self.user_names = {}
+        self.tenant_id = "t1"
+        self.created_by = {}
+        self.modified_by = {}
         self._n = 0
 
     def _maybe_fail(self, op):
@@ -60,6 +64,7 @@ class FakeProvider(OneDriveBackendMixin):
                 "name": name,
             }
             self.parents[f"f{self._n}"] = parent_id
+            self.created_by[(f"f{self._n}", None)] = self.modified_by[(f"f{self._n}", None)] = self.user_id
         return dict(self.folders[key])
 
     def default_root(self, create=True):
@@ -87,6 +92,16 @@ class FakeProvider(OneDriveBackendMixin):
             current = next((f for f in self.folders.values() if f["folder_id"] == parent_id), None)
         return {**found, "drive_id": drive_id, "path": ["OneDrive", *reversed(chain)]}
 
+    def item_meta(self, folder, name=None):
+        key = (folder["folder_id"], name)
+        if key not in self.created_by:
+            return None
+        creator = self.created_by[key]
+        return {
+            "created_by": {"id": creator, "name": self.user_names.get(creator, ""), "tenant": self.tenant_id},
+            "modified_by": self.modified_by[key],
+        }
+
     def audience(self, location, folder_id=None, name=None):
         drive_id, folder_id, name = audience_args(location, folder_id, name)
         return self.audiences.get(folder_id, {"kind": "private", "name": "Only you", "approx_count": None})
@@ -107,7 +122,10 @@ class FakeProvider(OneDriveBackendMixin):
 
     def _put(self, folder, name, data):
         self._n += 1
-        self.files[(folder["folder_id"], name)] = (data, f'"e{self._n}"')
+        key = (folder["folder_id"], name)
+        self.files[key] = (data, f'"e{self._n}"')
+        self.created_by.setdefault(key, self.user_id)
+        self.modified_by[key] = self.user_id
         self.writes.append((folder["name"], name))
 
     def write_file_create(self, folder, name, data):

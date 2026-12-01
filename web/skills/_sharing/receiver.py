@@ -11,7 +11,7 @@ from marketplace.permissions import declared_permissions, files_digest, summariz
 
 from . import bundle
 from .backend import JSON_MAX_BYTES as MAX_JSON_BYTES
-from .backend import MAX_BUNDLE_BYTES
+from .backend import MAX_BUNDLE_BYTES, same_owner
 from .errors import ShareError
 
 _NATIVE_DIR = Path(__file__).resolve().parent.parent
@@ -103,11 +103,16 @@ def _fetch(provider, ref: dict, version: int | None) -> dict:
     if pointer is None:
         raise ShareError("not_found", "This shared skill could not be found. It may have been removed.")
     doc = pointer["doc"]
+    owner = provider.owner(location)
+    if not owner["id"]:
+        raise ShareError("invalid", "Could not confirm who published this skill, so it was not opened.")
     wanted = doc["latest"] if version is None else version
     if isinstance(wanted, bool) or not isinstance(wanted, int) or not 1 <= wanted <= doc["latest"]:
         raise ShareError("not_found", "That version of the shared skill is not available.")
 
     fetched = provider.fetch(location, wanted)
+    if provider.version_creator(location, wanted) != owner["id"]:
+        raise ShareError("tampered", "This version was not saved by the skill's owner, so it was not opened.")
     manifest, zip_bytes = fetched["manifest"], fetched["snapshot_zip"]
     _check_manifest(manifest, wanted)
     listed = next((v for v in doc["versions"] if v.get("version") == wanted), None)
@@ -129,6 +134,7 @@ def _fetch(provider, ref: dict, version: int | None) -> dict:
         raise ShareError("tampered", "The skill's files do not match what the author published.")
     return {
         "doc": doc,
+        "owner": owner,
         "manifest": manifest,
         "version": wanted,
         "zip_bytes": zip_bytes,
@@ -144,6 +150,15 @@ def _collision(skill_id: str) -> str:
     if (_NATIVE_DIR / skill_id).exists():
         return "native"
     return ""
+
+
+def pinned_owner(entry: dict | None) -> dict:
+    return (entry or {}).get("shared_owner") or {}
+
+
+def update_allowed(entry: dict | None, owner: dict) -> bool:
+    """An update installs only from the account pinned at first install. Any other owner is a different skill."""
+    return same_owner(pinned_owner(entry), owner)
 
 
 def _author(manifest: dict) -> str:
@@ -191,6 +206,7 @@ def install(provider, ref: dict, *, version: int, digest: str) -> dict:
                 "shared_version": got["version"],
                 "files_digest": digest,
                 "shared_by": author,
+                "shared_owner": {"kind": provider.kind, "id": got["owner"]["id"], "tenant": got["owner"].get("tenant", "")},
             },
         )
     return {**result, "version": got["version"], "digest": digest, "shared_by": author}

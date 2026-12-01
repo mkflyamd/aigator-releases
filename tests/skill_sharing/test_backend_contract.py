@@ -23,13 +23,22 @@ class StatefulGc:
     """Enough of Graph for the sharing primitives: folders, small files, etags, create-only and If-Match writes."""
 
     def __init__(self):
-        self.items = {}  # id -> {"name", "parent", "folder"|"file", "data", "etag"}
+        self.items = {}  # id -> {"name", "parent", "folder"|"file", "data", "etag", "created", "modified"}
         self.n = 0
+        self.user = "u-me"
 
     def _new(self, parent, name, folder, data=b""):
         self.n += 1
         item_id = f"i{self.n}"
-        self.items[item_id] = {"name": name, "parent": parent, "folder": folder, "data": data, "etag": f'"e{self.n}"'}
+        self.items[item_id] = {
+            "name": name,
+            "parent": parent,
+            "folder": folder,
+            "data": data,
+            "etag": f'"e{self.n}"',
+            "created": self.user,
+            "modified": self.user,
+        }
         return item_id
 
     def _find(self, parent, name):
@@ -43,6 +52,9 @@ class StatefulGc:
             "webUrl": f"https://onedrive.example/{it['name']}",
             "parentReference": {"driveId": "d1"},
             "eTag": it["etag"],
+            "createdBy": {"user": {"id": it["created"], "displayName": f"name-{it['created']}"}},
+            "lastModifiedBy": {"user": {"id": it["modified"]}},
+            "sharepointIds": {"tenantId": "t1"},
         }
         out.update({"folder": {}} if it["folder"] else {"file": {}, "size": len(it["data"])})
         return out
@@ -95,7 +107,7 @@ class StatefulGc:
             if (extra_headers or {}).get("If-Match") not in (None, self.items[existing]["etag"]):
                 raise _Http(412)
             self.n += 1
-            self.items[existing].update(data=data, etag=f'"e{self.n}"')
+            self.items[existing].update(data=data, etag=f'"e{self.n}"', modified=self.user)
             return self._view(existing)
         return self._view(self._new(parent, name, False, data))
 
@@ -105,7 +117,7 @@ def backend(request):
     if request.param == "fake":
         return FakeProvider()
     gc = StatefulGc()
-    gc.items["root"] = {"name": "", "parent": None, "folder": True, "data": b"", "etag": '"r"'}
+    gc.items["root"] = {"name": "", "parent": None, "folder": True, "data": b"", "etag": '"r"', "created": "u-me", "modified": "u-me"}
     return GraphSharingProvider(gc)
 
 
@@ -216,3 +228,82 @@ def test_the_pointer_is_a_plain_json_document(backend):
     doc, _ = backend.read_json(location, "skill.json")
     assert doc["author_id"] == "u-me" and doc["latest"] == 1
     json.dumps(doc)
+
+
+def _as_user(backend, user):
+    if isinstance(backend, FakeProvider):
+        backend.user_id = user
+    else:
+        backend._gc.user = user
+
+
+def _touch(backend, folder, name, user):
+    """Someone else edits an existing file in place."""
+    if isinstance(backend, FakeProvider):
+        backend.modified_by[(folder["folder_id"], name)] = user
+    else:
+        gc = backend._gc
+        gc.items[gc._find(folder["folder_id"], name)]["modified"] = user
+
+
+def _replace_by(backend, folder, name, user, data):
+    """Someone else deletes a file and creates their own under the same name."""
+    if isinstance(backend, FakeProvider):
+        del backend.files[(folder["folder_id"], name)], backend.created_by[(folder["folder_id"], name)]
+    else:
+        gc = backend._gc
+        del gc.items[gc._find(folder["folder_id"], name)]
+    _as_user(backend, user)
+    backend.write_file_create(folder, name, data)
+
+
+def test_owner_is_whoever_the_provider_says_created_the_skill_folder(backend):
+    location = backend.create_location("weekly")
+    owner = backend.owner(location)
+    assert owner["id"] == "u-me" and owner["tenant"] == "t1"
+
+
+def test_the_owner_does_not_follow_skill_json_or_who_publishes_later(backend):
+    location = backend.create_location("weekly")
+    backend.publish(location, 1, _artifact_source(), None)
+    pointer = backend.latest(location)
+    _as_user(backend, "u-editor")
+    forged = {**pointer["doc"], "author_id": "u-editor", "author": "Editor"}
+    backend.write_json_replace(location, "skill.json", forged, pointer["etag"])
+    assert backend.owner(location)["id"] == "u-me"
+
+
+def test_a_version_the_owner_created_reports_the_owner_as_its_creator(backend):
+    location = backend.create_location("weekly")
+    backend.publish(location, 1, _artifact_source(), None)
+    assert backend.version_creator(location, 1) == "u-me"
+
+
+def test_a_version_published_by_an_editor_reports_the_editor(backend):
+    location = backend.create_location("weekly")
+    backend.publish(location, 1, _artifact_source(), None)
+    _as_user(backend, "u-editor")
+    backend.publish(location, 2, _artifact_source(), backend.latest(location))
+    assert backend.owner(location)["id"] == "u-me"
+    assert backend.version_creator(location, 2) == "u-editor"
+
+
+def test_a_version_file_edited_in_place_has_no_trusted_creator(backend):
+    location = backend.create_location("weekly")
+    backend.publish(location, 1, _artifact_source(), None)
+    folder = backend.child_folder(location, "v1", create=False)
+    _touch(backend, folder, "bundle.zip", "u-editor")
+    assert backend.version_creator(location, 1) == ""
+
+
+def test_a_version_file_swapped_for_the_editors_own_has_no_trusted_creator(backend):
+    location = backend.create_location("weekly")
+    backend.publish(location, 1, _artifact_source(), None)
+    folder = backend.child_folder(location, "v1", create=False)
+    _replace_by(backend, folder, "bundle.zip", "u-editor", b"hostile")
+    assert backend.version_creator(location, 1) == ""
+
+
+def test_a_missing_version_has_no_creator(backend):
+    location = backend.create_location("weekly")
+    assert backend.version_creator(location, 3) == ""

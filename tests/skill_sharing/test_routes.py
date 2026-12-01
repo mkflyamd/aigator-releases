@@ -310,11 +310,10 @@ def test_publish_to_a_shared_folder_needs_acknowledgement(env, make_mine):
 def test_publish_into_someone_elses_skill_is_a_409(env, make_mine):
     chosen = env.provider.child_folder(env.provider.default_root(), "Team")
     skill_id = make_mine()
+    env.provider.user_id = "u-bob"
     theirs = env.provider.child_folder(chosen, skill_id)
-    env.provider.files[(theirs["folder_id"], "skill.json")] = (
-        json.dumps({"latest": 1, "versions": [], "author": "Bob"}).encode(),
-        '"e1"',
-    )
+    env.provider.write_json_create(theirs, "skill.json", {"latest": 1, "versions": [], "author": "Bob", "author_id": "u-bob"})
+    env.provider.user_id = "u-me"
     res = _post(env, PUBLISH, {"skill_id": skill_id, "root": _ref(chosen)})
     assert res.status_code == 409
     assert res.json()["detail"]["error"] == "not_yours"

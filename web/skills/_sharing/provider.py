@@ -128,6 +128,28 @@ class GraphSharingProvider(OneDriveBackendMixin):
             "web_url": item.get("webUrl", ""),
         }
 
+    def item_meta(self, folder: dict, name: str | None = None) -> dict | None:
+        """Who created and last changed the folder (or the file `name` in it), as OneDrive records it. None when absent."""
+        base = f"/drives/{_q(folder['drive_id'])}/items/{_q(folder['folder_id'])}"
+        try:
+            item = self._gc.get(f"{base}:/{_q(name)}" if name else base, params={"$select": "id,createdBy,lastModifiedBy,sharepointIds"})
+        except Exception as e:
+            if http_status(e) == 404:
+                return None
+            raise _fail(e) from e
+        if not isinstance(item, dict) or not item.get("id"):
+            return None
+        created = (item.get("createdBy") or {}).get("user") or {}
+        modified = (item.get("lastModifiedBy") or {}).get("user") or {}
+        return {
+            "created_by": {
+                "id": created.get("id") or "",
+                "name": created.get("displayName") or "",
+                "tenant": (item.get("sharepointIds") or {}).get("tenantId") or "",
+            },
+            "modified_by": modified.get("id") or "",
+        }
+
     def audience(self, location, folder_id: str | None = None, name: str | None = None) -> dict:
         """Who can already see inside this folder: private, library, anyone, org or folder."""
         drive_id, folder_id, name = audience_args(location, folder_id, name)

@@ -30,10 +30,13 @@ def _legacy_folder(provider):
     }
     folder = {"drive_id": "b!abc", "folder_id": "01XYZ", "web_url": "", "name": "weekly-report"}
     provider.folders[("x", "weekly-report")] = folder
+    receiver_user, provider.user_id = provider.user_id, "u-someone"
+    provider.created_by[("01XYZ", None)] = provider.modified_by[("01XYZ", None)] = "u-someone"
     version_folder = provider.child_folder(folder, "v1")
     provider.write_json_create(folder, "skill.json", skill)
     provider.write_file_create(version_folder, "bundle.zip", zip_bytes)
     provider.write_file_create(version_folder, "manifest.json", json.dumps(manifest, indent=2, sort_keys=True).encode())
+    provider.user_id = receiver_user
     return manifest
 
 

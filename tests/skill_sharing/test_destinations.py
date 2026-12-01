@@ -136,14 +136,22 @@ def test_a_matching_display_name_does_not_make_a_skill_yours(provider, make_mine
     assert found["yours"] is False
 
 
-def test_a_skill_with_no_recorded_owner_id_is_not_yours(provider, make_mine):
+def test_a_skill_json_that_names_me_does_not_make_it_mine(provider, make_mine):
+    chosen = provider.child_folder(provider.default_root(), "X")
+    skill_id = make_mine()
+    provider.user_id = "u-ann"
+    theirs = provider.child_folder(chosen, skill_id)
+    provider.write_json_create(theirs, "skill.json", {"latest": 1, "versions": [], "author": "Me", "author_id": "u-me"})
+    provider.user_id = "u-me"
+    assert destinations.existing_skill(provider, chosen, skill_id)["yours"] is False
+
+
+def test_a_skill_whose_folder_has_no_known_creator_is_not_yours(provider, make_mine):
     chosen = provider.child_folder(provider.default_root(), "X")
     skill_id = make_mine()
     theirs = provider.child_folder(chosen, skill_id)
-    provider.files[(theirs["folder_id"], "skill.json")] = (
-        json.dumps({"latest": 1, "versions": [], "author": "Ann"}).encode(),
-        '"e1"',
-    )
+    provider.write_json_create(theirs, "skill.json", {"latest": 1, "versions": [], "author": "Me", "author_id": "u-me"})
+    provider.created_by[(theirs["folder_id"], None)] = ""
     assert destinations.existing_skill(provider, chosen, skill_id)["yours"] is False
 
 

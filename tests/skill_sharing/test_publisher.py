@@ -395,11 +395,10 @@ def test_a_saved_destination_is_used_and_a_different_chosen_folder_is_ignored(pr
 def test_a_skill_by_someone_else_in_the_chosen_folder_is_not_touched(provider, make_mine):
     chosen = _chosen(provider)
     skill_id = make_mine()
+    provider.user_id, provider.user_names["u-bob"] = "u-bob", "Bob"
     theirs = provider.child_folder(chosen, skill_id)
-    provider.files[(theirs["folder_id"], "skill.json")] = (
-        json.dumps({"latest": 1, "versions": [], "author": "Bob"}).encode(),
-        '"e1"',
-    )
+    provider.write_json_create(theirs, "skill.json", {"latest": 1, "versions": [], "author": "Bob", "author_id": "u-bob"})
+    provider.user_id = "u-me"
     folders_before, writes_before = dict(provider.folders), list(provider.writes)
     with pytest.raises(ShareError) as err:
         publisher.publish(provider, skill_id, author="Ann", root=chosen)
