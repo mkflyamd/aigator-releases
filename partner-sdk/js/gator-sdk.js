@@ -77,7 +77,23 @@
     throw new Error('Timed out waiting for the user to allow the connection');
   }
 
-  function makeClient(base, token) {
+  // Shrinks the host page's own layout so the docked strip never covers its content.
+  function makeReflow() {
+    const root = typeof document !== 'undefined' ? document.documentElement : null;
+    let saved = null;
+    return (px) => {
+      if (!root) return;
+      if (!px) {
+        if (saved) root.style.width = saved.width;
+        saved = null;
+        return;
+      }
+      if (!saved) saved = { width: root.style.width };
+      root.style.width = 'calc(100% - ' + px + 'px)';
+    };
+  }
+
+  function makeClient(base, token, reflow) {
     const listeners = new Set();
     let controller = null;
     let streaming = false;
@@ -107,9 +123,10 @@
             const parsed = parseSse(buffer);
             buffer = parsed.rest;
             for (const event of parsed.events) {
-              if (event.type === 'context') {
-                listeners.forEach((cb) => {
-                  try { cb(event); } catch {}
+              if (event.type === 'context' || event.type === 'layout') {
+                listeners.forEach((l) => {
+                  if (l.name !== event.type) return;
+                  try { l.cb(event); } catch {}
                 });
               }
             }
@@ -119,6 +136,18 @@
       }
       streaming = false;
     }
+
+    function subscribe(name, cb) {
+      const entry = { name, cb };
+      listeners.add(entry);
+      stream();
+      return () => {
+        listeners.delete(entry);
+        if (!listeners.size && controller) controller.abort();
+      };
+    }
+
+    if (reflow) subscribe('layout', (event) => reflow(event.inset));
 
     return {
       openRail: () => call('POST', '/rail/open', {}),
@@ -130,12 +159,7 @@
       unpin: (id) => call('DELETE', '/context/pin/' + encodeURIComponent(id)),
       on(name, cb) {
         if (name !== 'context') throw new Error('Unknown event: ' + name);
-        listeners.add(cb);
-        stream();
-        return () => {
-          listeners.delete(cb);
-          if (!listeners.size && controller) controller.abort();
-        };
+        return subscribe(name, cb);
       },
       close() {
         closed = true;
@@ -151,6 +175,7 @@
     pollMs = 1000,
     pairTimeoutMs = 120000,
     storage,
+    reflow = true,
   } = {}) {
     if (!hostName) throw new Error('hostName is required');
     const base = await discover(ports);
@@ -171,7 +196,7 @@
       token = await pair(base, hostName, pollMs, pairTimeoutMs);
       if (store) store.setItem(key, token);
     }
-    return makeClient(base, token);
+    return makeClient(base, token, reflow && typeof document !== 'undefined' ? makeReflow() : null);
   }
 
   return { connect, parseSse };

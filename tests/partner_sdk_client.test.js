@@ -202,3 +202,50 @@ test('a throwing listener does not stop other listeners or the stream', async ()
   assert.strictEqual(fetch.calls.filter((c) => c.key === 'GET /api/sdk/events').length, 1);
   client.close();
 });
+
+test('layout events shrink the host page and closing the strip restores it', async () => {
+  const seen = [];
+  const style = {
+    _width: '',
+    get width() {
+      return this._width;
+    },
+    set width(v) {
+      this._width = v;
+      seen.push(v);
+    },
+  };
+  globalThis.document = { documentElement: { style } };
+  const events = [56, 476, 0].map((inset) => `data: ${JSON.stringify({ type: 'layout', inset })}
+
+`);
+  try {
+    globalThis.fetch = fakeFetch({
+      ...pairingHandlers(),
+      'GET /api/sdk/events': { stream: events },
+    });
+    const client = await connect({ hostName: 'Synapse', pollMs: 1, storage: null });
+    for (let i = 0; i < 50 && seen.length < 3; i++) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    client.close();
+  } finally {
+    delete globalThis.document;
+  }
+  assert.deepStrictEqual(seen, ['calc(100% - 56px)', 'calc(100% - 476px)', '']);
+});
+
+test('reflow can be turned off', async () => {
+  const style = { width: '' };
+  globalThis.document = { documentElement: { style } };
+  try {
+    const fetch = fakeFetch(pairingHandlers());
+    globalThis.fetch = fetch;
+    const client = await connect({ hostName: 'Synapse', pollMs: 1, storage: null, reflow: false });
+    await new Promise((resolve) => setImmediate(resolve));
+    client.close();
+    assert(!fetch.calls.some((c) => c.key === 'GET /api/sdk/events'));
+  } finally {
+    delete globalThis.document;
+  }
+});

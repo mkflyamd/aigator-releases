@@ -21,6 +21,7 @@ function createPartnerRail({ electron, backendRequest, backendUrl, outlook, log 
   let rail = null;
   let wanted = false;
   let lastBounds = null;
+  let lastInset = 0;
   let lastError = '';
   const asked = new Set();
 
@@ -37,9 +38,18 @@ function createPartnerRail({ electron, backendRequest, backendUrl, outlook, log 
     return res;
   }
 
+  function sendInset(inset) {
+    if (inset === lastInset) return;
+    lastInset = inset;
+    post('/api/sdk/shell/layout', { inset }).catch((err) =>
+      log('partner rail layout failed: ' + err.message)
+    );
+  }
+
   function closeRail() {
     wanted = false;
     lastBounds = null;
+    sendInset(0);
     pane.close();
     const win = rail;
     rail = null;
@@ -100,7 +110,9 @@ function createPartnerRail({ electron, backendRequest, backendUrl, outlook, log 
       lastBounds = bounds;
     }
     if (!win.isVisible()) win.showInactive();
+    const stripX = bounds.x - paneWidth;
     if (paneWidth) pane.place(paneBounds(dip, workArea, paneWidth, RAIL_WIDTH));
+    sendInset(Math.max(0, dip.x + dip.width - stripX));
   }
 
   async function askApproval(request) {

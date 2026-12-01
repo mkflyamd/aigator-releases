@@ -149,6 +149,9 @@ class SdkStore:
         cmds, self._commands = self._commands, []
         return cmds
 
+    def publish_layout(self, inset: int):
+        self._publish({"type": "layout", "inset": inset})
+
     def set_host_window(self, hwnd: int | None):
         self._host_window = hwnd
 

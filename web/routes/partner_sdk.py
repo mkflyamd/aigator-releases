@@ -89,6 +89,10 @@ async def events(grant: Grant = Depends(require_scope("context:read"))):
     )
 
 
+class LayoutInset(BaseModel):
+    inset: int = Field(ge=0, le=4000)
+
+
 class ApprovalAnswer(BaseModel):
     id: str
     allow: bool
@@ -150,4 +154,10 @@ async def shell_poll():
 async def shell_approve(body: ApprovalAnswer):
     if not store.resolve(body.id, body.allow):
         raise HTTPException(status_code=404, detail="No such pending request")
+    return {"ok": True}
+
+
+@router.post("/shell/layout", dependencies=[Depends(require_shell_key), Depends(verify_csrf)])
+async def shell_layout(body: LayoutInset):
+    store.publish_layout(body.inset)
     return {"ok": True}

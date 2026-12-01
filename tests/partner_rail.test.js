@@ -308,3 +308,31 @@ test('an unknown app id opens nothing', async () => {
   await rail.tick();
   assert.strictEqual(windows.length, 1);
 });
+
+const layouts = (calls) =>
+  calls.filter((c) => c.path === '/api/sdk/shell/layout').map((c) => c.body.inset);
+
+test('the host page is told how much of it the strip covers, only when that changes', async () => {
+  const wide = { ...HOST, rect: { left: 0, top: 0, right: 1900, bottom: 1000 } };
+  const { rail, calls } = setup([open(wide), follow(wide), pane('context', wide), follow(wide)]);
+  await rail.tick();
+  await rail.tick();
+  await rail.tick();
+  await rail.tick();
+  await flush();
+  assert.deepStrictEqual(layouts(calls), [36, 456]);
+});
+
+test('no inset is sent when the strip fits beside the host, and closing resets it', async () => {
+  const { rail, calls } = setup([open(HOST), follow(HOST)]);
+  await rail.tick();
+  await rail.tick();
+  await flush();
+  assert.deepStrictEqual(layouts(calls), []);
+  const wide = { ...HOST, rect: { left: 0, top: 0, right: 1900, bottom: 1000 } };
+  const next = setup([open(wide), { approvals: [], commands: [{ type: 'rail.close' }], host: wide }]);
+  await next.rail.tick();
+  await next.rail.tick();
+  await flush();
+  assert.deepStrictEqual(layouts(next.calls), [36, 0]);
+});

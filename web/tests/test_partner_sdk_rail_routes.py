@@ -154,3 +154,20 @@ def test_open_app_rejects_unknown_ids(client, csrf):
     r = client.post("/api/sdk/apps/open", json={"app_id": "teams"}, headers=paired_headers(client))
     assert r.status_code == 404
     assert client.post("/api/sdk/shell/poll", headers=csrf).json()["commands"] == []
+
+
+def test_shell_layout_publishes_the_inset_to_subscribers(client, csrf):
+    queue = store.subscribe()
+    assert client.post("/api/sdk/shell/layout", json={"inset": 476}, headers=csrf).json() == {
+        "ok": True
+    }
+    assert queue.get_nowait() == {"type": "layout", "inset": 476}
+
+
+def test_shell_layout_rejects_a_negative_inset(client, csrf):
+    assert client.post("/api/sdk/shell/layout", json={"inset": -1}, headers=csrf).status_code == 422
+
+
+def test_shell_layout_honours_the_shell_key(client, csrf, monkeypatch):
+    monkeypatch.setattr(security, "_SHELL_KEY", FAKE)
+    assert client.post("/api/sdk/shell/layout", json={"inset": 1}, headers=csrf).status_code == 403
