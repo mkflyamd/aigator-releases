@@ -1089,33 +1089,42 @@ class _ConsentNeeded(str):
     type before treating it as a failed connect."""
 
 
+def _register_disabled_for_consent_locked(skill_id: str, name: str, provisional: dict,
+                                          reason: str, fence: _Fence | None = None) -> None:
+    """The body of `_register_disabled_for_consent`. Call under _MUTATION_LOCK."""
+    if fence is not None and fence.cancelled():
+        return
+    connections = _load_connections()
+    idx = next((i for i, c in enumerate(connections) if c["id"] == skill_id), None)
+    existing = connections[idx] if idx is not None else None
+    conn = _build_connection_record(
+        skill_id, name, "stdio", provisional, "", "", [],
+        enabled=False, connect_status=_CONNECT_STATUS_APPROVAL,
+    )
+    conn["connect_error"] = reason
+    _carry_launch_fields(conn, provisional)
+    if existing:
+        for key in ("plugin_id", "missing_secrets", "sandbox"):
+            if existing.get(key):
+                conn[key] = existing[key]
+        connections[idx] = conn
+    else:
+        connections.append(conn)
+    _save_connections(connections)
+
+
 def _register_disabled_for_consent(skill_id: str, name: str, provisional: dict,
                                    reason: str, fence: _Fence | None = None) -> None:
     """Persist a stdio connection disabled because it needs the user's approval before it can start.
 
     The record is a normal connection record (so the consent step can find it) with status `needs_approval` and the
     reason in connect_error. Nothing is spawned, so the save is not a failure: the row offers the review step.
-    Existing fields the caller already set (plugin_id, launch metadata, missing secrets) are kept."""
+    Existing fields the caller already set (plugin_id, launch metadata, missing secrets) are kept.
+
+    `_MUTATION_LOCK` is a plain Lock and `_register_disabled_for_consent_locked` calls `_load_connections`, which the
+    sync save path already holds it for: a caller inside that block must use the locked body, never this wrapper."""
     with _MUTATION_LOCK:
-        if fence is not None and fence.cancelled():
-            return
-        connections = _load_connections()
-        idx = next((i for i, c in enumerate(connections) if c["id"] == skill_id), None)
-        existing = connections[idx] if idx is not None else None
-        conn = _build_connection_record(
-            skill_id, name, "stdio", provisional, "", "", [],
-            enabled=False, connect_status=_CONNECT_STATUS_APPROVAL,
-        )
-        conn["connect_error"] = reason
-        _carry_launch_fields(conn, provisional)
-        if existing:
-            for key in ("plugin_id", "missing_secrets", "sandbox"):
-                if existing.get(key):
-                    conn[key] = existing[key]
-            connections[idx] = conn
-        else:
-            connections.append(conn)
-        _save_connections(connections)
+        _register_disabled_for_consent_locked(skill_id, name, provisional, reason, fence)
 
 
 def _mark_connect_failed(skill_id: str, error: str, fence: _Fence | None = None) -> None:
@@ -1150,7 +1159,13 @@ def _probe(provisional: dict) -> dict:
     try:
         from marketplace import mcp_service
 
-        declaration = mcp_service.preview(provisional)["declaration"]
+        preview = mcp_service.preview(provisional)
+        if not preview.get("contained", True):
+            # A server that runs on the host is never probed: the probe is a sandbox start, and the host start is the
+            # native-dialog consent. Handing it a declaration would skip the pre-check and report the missing consent
+            # as a connect failure instead of the review step the row is meant to offer.
+            return provisional
+        declaration = preview["declaration"]
     except Exception:
         return provisional
     return {**provisional, _PROBE_DECL_KEY: declaration}
@@ -1181,6 +1196,9 @@ def _stdio_connect_and_discover(
     except (CommandNotFoundError, ConflictError) as e:
         return [], None, str(e)
     except (ValueError, RuntimeError) as e:
+        # The service refuses a start it has no approval for with StartRefused, a RuntimeError naming the next step
+        # ("needs your approval…"). That refusal is the save's answer, not a connect failure: the save path turns it
+        # into a disabled record with the review offered, so it must keep the wording instead of a "Could not connect".
         return [], None, str(e)
     except TimeoutError as e:
         return [], None, str(e)
@@ -1541,7 +1559,7 @@ def add_or_update(entry: dict) -> dict:
             return {"ok": False, "error": _CANCELLED_MSG}
         pending = _consent_needed(conn, starting=True)
         if pending:
-            _register_disabled_for_consent(skill_id, name, provisional, pending, fence)
+            _register_disabled_for_consent_locked(skill_id, name, provisional, pending, fence)
             return {"ok": True, "id": skill_id, "name": name, "enabled": False,
                     "connect_status": _CONNECT_STATUS_APPROVAL, "tool_count": 0}
         _upsert_connection(conn)

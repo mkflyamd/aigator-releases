@@ -399,11 +399,12 @@ def policy_error(conn: dict) -> str:
     """Why the administrator's policy refuses to start this stdio server right now, or "". Read fresh on every call.
     The pin check uses the `launch_deps` stored on the record, so it holds for a cached connection after a policy change."""
     from mcp.manager import BUNDLE_STDIO_BLOCKED_MSG
-    from sandbox.policy import load_policy
+    from sandbox import policy as policy_store
 
     if not conn.get("plugin_id"):
         return ""
-    policy = load_policy()
+    # Read through the module so a test that points `policy.policy_path` elsewhere is honoured here too.
+    policy = policy_store.load_policy()
     if policy.block_bundle_stdio_mcp:
         return BUNDLE_STDIO_BLOCKED_MSG
     deps = conn.get("launch_deps")
