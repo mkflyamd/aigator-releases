@@ -2,7 +2,7 @@
 
 Effective date: 2026-11-22
 
-These terms apply when you download, install or use the AI Gator application in binary form ("the app"), published by [LEGAL ENTITY NAME] ("we"). By installing or using the app you agree to them. If you do not agree, do not install or use the app.
+These terms apply when you download, install or use the AI Gator application in binary form ("the app"), published by the AI Gator project ("we"). By installing or using the app you agree to them. If you do not agree, do not install or use the app.
 
 ## 1. Open-source licence
 
@@ -30,7 +30,7 @@ Our Privacy Policy (`PRIVACY.md`) describes what the app stores and sends. It fo
 
 ## 7. Trademarks
 
-AI Gator, Gator and the AI Gator logo are marks of [LEGAL ENTITY NAME]. Apache-2.0 does not license them. Use is governed by `TRADEMARKS.md`.
+AI Gator, Gator and the AI Gator logo are marks of the AI Gator project. Apache-2.0 does not license them. Use is governed by `TRADEMARKS.md`.
 
 ## 8. Feedback
 
@@ -50,20 +50,12 @@ To the fullest extent the law allows, we are not liable for indirect, incidental
 
 ## 12. Termination
 
-You may stop using the app at any time by uninstalling it. We may end your right to use the binary app if you materially breach these terms. Sections 4, 5, 7, 10, 11, 13 and 15 survive termination. Termination does not affect rights you have under the Apache-2.0 licence for the source code.
+You may stop using the app at any time by uninstalling it. We may end your right to use the binary app if you materially breach these terms. Sections 4, 5, 7, 10, 11 and 14 survive termination. Termination does not affect rights you have under the Apache-2.0 licence for the source code.
 
-## 13. Governing law
-
-These terms are governed by the laws of [GOVERNING LAW JURISDICTION], excluding its conflict-of-law rules. Courts in [VENUE] have exclusive jurisdiction, except where consumer protection law gives you the right to bring a claim elsewhere.
-
-## 14. Changes to these terms
+## 13. Changes to these terms
 
 We may update these terms. The effective date shows the latest version. If you keep using the app after a change takes effect, you accept the updated terms.
 
-## 15. General
+## 14. General
 
 If part of these terms is unenforceable, the rest stays in force. These terms and the documents they reference are the entire agreement between you and us about the app. You may not assign them without our consent. We may assign them to a successor.
-
-## Contact
-
-[LEGAL ENTITY NAME], [POSTAL ADDRESS], [CONTACT EMAIL]
