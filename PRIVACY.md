@@ -9,7 +9,7 @@ AI Gator ("the app") is a desktop AI assistant that runs on your computer. This 
 - AI Gator runs locally. We do not operate a server that receives your prompts, files, messages or credentials.
 - We do not collect usage analytics, crash reports or advertising data from the app.
 - Your prompts and the content the assistant reads go to the AI provider you configure. That provider's privacy terms apply to that data.
-- The app acts on Microsoft 365, Slack, Jira, Confluence, GitHub and other services only with credentials you provide, and it never sends an email, Teams or Slack message, or an invitation to other people without your approval. Some actions on your own calendar, such as responding to an invitation, cancelling in supported cases, or adding an out-of-office entry, happen directly.
+- The app acts on Microsoft 365, Slack, Jira, Confluence, GitHub and other services only with credentials you provide. It never sends an email, Teams or Slack message, or an invitation to other people without your approval, and it asks on a card before it responds to, changes or cancels a meeting. "Your approval and your control" below lists which card applies to which action.
 
 ## What the app stores on your device
 
@@ -44,7 +44,13 @@ Because these files live on your device, you can inspect or delete them at any t
 
 ## Your approval and your control
 
-The assistant prepares drafts of emails, Teams and Slack messages, Jira changes and invitations to other people. None of these is sent until you approve it. Each draft shows what data it contains and where it will go. Some actions on your own account, such as adding an out-of-office entry to your own calendar, happen directly without invitees. Your administrator may add rules that block some data flows.
+The assistant never sends or changes anything that reaches other people on its own. There are three kinds of approval:
+
+- **Draft card.** For emails, Teams and Slack messages, Jira changes and new calendar events, the assistant prepares a draft that shows what data it contains and where it will go. Nothing is sent until you approve that draft. Cancelling a meeting you organise that would notify attendees is also shown as a draft card first.
+- **Approval card for each action.** Responding to an invitation (accept, decline or tentative, which notifies the organiser), adding people to an existing meeting, changing or deleting an event, and creating an out-of-office entry that notifies someone each ask on a card that offers only "Allow this time" or "Deny". These cards cannot be set to "Always allow", and agreeing to a plan in the chat does not replace them.
+- **Your own calendar only.** An out-of-office entry that notifies nobody is a change to your own calendar. It follows the Outlook calendar write permission you set in Settings → Permissions, which can be Ask or Always allow.
+
+Your administrator may add rules that block some data flows.
 
 You decide which accounts to connect, which AI provider to use, and which folders and tools the assistant may access. You can disconnect an account or delete its stored token at any time.
 
