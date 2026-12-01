@@ -404,11 +404,15 @@
     }
   }
 
-  function goToTerminal(row) {
+  async function goToTerminal(row) {
     const { tabId } = context();
     if (tabId === null || typeof _genAgentActivateSession !== 'function') return;
     closeFileView();
     _genAgentActivateSession(tabId, row.ptySessionId);
+    const sess = liveSessions().find((t) => t.ptySessionId === row.ptySessionId);
+    if (!sess || !sess._dead || !sess._resumeId || sess._restarting) return;
+    if (typeof _genAgentRestartSession !== 'function') return;
+    if (await _genAgentRestartSession(tabId, row.ptySessionId)) load();
   }
 
   async function resume(row) {
@@ -1011,6 +1015,7 @@
     applyTabState,
     isViewing,
     liveSessions,
+    goToTerminal,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.agentHistory = api;
