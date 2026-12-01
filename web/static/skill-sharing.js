@@ -916,16 +916,14 @@
       });
     }
 
-    // The audience rule is the same on both Save views: a folder that other
-    // people can already open needs the sender to acknowledge it before the
-    // server will accept the save. A skill already saved to its folder goes
-    // through the same check, so it is not exempt.
+    // The audience rule is the same on both Save views. Until the check
+    // answers, and if it errors, Next stays off: a folder that other people
+    // can already open needs the sender to acknowledge it, and an unrun check
+    // must not let the save through to the server's late refusal.
     function canLeaveSave() {
       var c = S.check;
-      if (c.status === 'checking') return false;
-      var hasAudience = c.status === 'ok' && c.audience;
-      if (hasAudience && c.audience.kind !== 'private') return !!S.ack;
-      return S.current ? true : hasAudience;
+      if (c.status !== 'ok' || !c.audience) return false;
+      return c.audience.kind === 'private' || !!S.ack;
     }
 
     // ── Provider choice (follows the audience, and the sender may switch) ───

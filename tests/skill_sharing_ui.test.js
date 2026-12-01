@@ -928,6 +928,29 @@ test('a saved skill whose folder others can open asks for the acknowledgement be
   assert.strictEqual(t.nextDisabled(), false);
 });
 
+test('a Saved-in folder whose check fails shows the error and keeps Next off until it resolves', async () => {
+  let answer = 'fail';
+  const t = await open({
+    get: (url) => {
+      if (!url.includes('/share/check')) return lockedLocations(url);
+      return answer === 'fail'
+        ? fail(500, 'boom', 'The check did not answer.')
+        : json(checkBody(PRIVATE));
+    },
+  });
+  assert(t.text().includes('Could not check this folder'));
+  assert(t.text().includes('The check did not answer.'));
+  assert.strictEqual(t.nextDisabled(), true);
+  answer = 'ok';
+  t.dom.fire(t.btn('Try again'), 'click');
+  await flush();
+  assert.strictEqual(
+    t.nextDisabled(),
+    false,
+    'a private folder needs no tick once the check passes',
+  );
+});
+
 test('a locked skill opens Share with nobody added, and sending waits for a person', async () => {
   const t = await open({ get: lockedLocations });
   await t.press('Next');
