@@ -15,10 +15,9 @@ This script removes:
 - Content-Type overrides for deleted files
 """
 
-# Modified by the AI Gator project: adds a sys.path bootstrap so the shared office helpers resolve.
+# Modified by the AI Gator project: adds a sys.path bootstrap so the shared office helpers resolve, and reads sldIdLst as XML, refusing to clean when a listed slide does not resolve.
 
 import posixpath
-import re
 import sys
 from pathlib import Path
 
@@ -30,6 +29,10 @@ if _SHARED_SCRIPTS not in sys.path:
     sys.path.insert(0, _SHARED_SCRIPTS)
 
 from office.helpers import SLIDE_REL_TYPE, opc_target, rels_source_part  # noqa: E402
+
+
+_PRES_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
+_REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 
 
 def _slide_rids(pres_rels_path: Path, unpacked_dir: Path) -> dict[str, str]:
@@ -48,6 +51,17 @@ def _slide_rids(pres_rels_path: Path, unpacked_dir: Path) -> dict[str, str]:
     return rids
 
 
+def _listed_slide_rids(pres_path: Path) -> set[str]:
+    dom = defusedxml.minidom.parse(str(pres_path))
+    rids = set()
+    for sld_id in dom.getElementsByTagNameNS(_PRES_NS, "sldId"):
+        rid = sld_id.getAttributeNS(_REL_NS, "id")
+        if not rid:
+            raise RefusedToClean("a <p:sldId> in presentation.xml has no r:id.")
+        rids.add(rid)
+    return rids
+
+
 def get_slides_in_sldidlst(unpacked_dir: Path) -> set[str]:
     pres_path = unpacked_dir / "ppt" / "presentation.xml"
     pres_rels_path = unpacked_dir / "ppt" / "_rels" / "presentation.xml.rels"
@@ -57,14 +71,16 @@ def get_slides_in_sldidlst(unpacked_dir: Path) -> set[str]:
 
     rid_to_slide = _slide_rids(pres_rels_path, unpacked_dir)
 
-    pres_content = pres_path.read_text(encoding="utf-8")
-    referenced_rids = set(re.findall(r'<p:sldId[^>]*r:id="([^"]+)"', pres_content))
+    listed = _listed_slide_rids(pres_path)
+    unresolved = sorted(rid for rid in listed if rid not in rid_to_slide)
+    if unresolved:
+        raise RefusedToClean(
+            f"<p:sldIdLst> lists slide relationship(s) {', '.join(unresolved)} that "
+            f"presentation.xml.rels does not resolve. Refusing to delete anything — "
+            f"a slide that is still listed could be lost."
+        )
 
-    return {
-        posixpath.basename(rid_to_slide[rid])
-        for rid in referenced_rids
-        if rid in rid_to_slide
-    }
+    return {posixpath.basename(rid_to_slide[rid]) for rid in listed}
 
 
 class RefusedToClean(Exception):
@@ -83,12 +99,8 @@ def remove_orphaned_slides(unpacked_dir: Path) -> list[str]:
     on_disk = sorted(slides_dir.glob("slide*.xml"))
 
     if on_disk and not any(s.name in referenced_slides for s in on_disk):
-        listed = re.findall(
-            r'<p:sldId[^>]*r:id="([^"]+)"',
-            (unpacked_dir / "ppt" / "presentation.xml").read_text(encoding="utf-8")
-            if (unpacked_dir / "ppt" / "presentation.xml").exists()
-            else "",
-        )
+        pres_path = unpacked_dir / "ppt" / "presentation.xml"
+        listed = _listed_slide_rids(pres_path) if pres_path.exists() else set()
         if listed:
             raise RefusedToClean(
                 f"<p:sldIdLst> lists {len(listed)} slide(s) and none of the "

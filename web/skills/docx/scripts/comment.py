@@ -22,7 +22,7 @@ After running, add markers to word/document.xml so the comment is visible:
   <w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference w:id="N"/></w:r>
 """
 
-# Modified by the AI Gator project: adds a sys.path bootstrap so the shared office helpers resolve.
+# Modified by the AI Gator project: adds a sys.path bootstrap so the shared office helpers resolve, and rejects the old (unpacked_dir, comment_id, text) argument order.
 
 import argparse
 import random
@@ -248,6 +248,11 @@ def add_comment(
     parent_id: int | None = None,
     raw: bool = False,
 ) -> tuple[int, str, str]:
+    if not isinstance(text, str) or (comment_id is not None and (type(comment_id) is not int)):
+        raise TypeError(
+            "add_comment(unpacked_dir, text, comment_id=None, ...): text must be a str and "
+            "comment_id an int or None; the old (unpacked_dir, comment_id, text) order is no longer supported"
+        )
     unpacked_dir = Path(unpacked_dir)
     if not raw:
         text = xml_escape(text)

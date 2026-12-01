@@ -17,7 +17,7 @@ They launch LibreOffice with require_soffice(), which also finds a Windows or ma
 install that is not on PATH.
 """
 
-# Modified by the AI Gator project: adds Windows/macOS LibreOffice discovery, SofficeNotFound, and run_basic_macro (private profile, kill on timeout).
+# Modified by the AI Gator project: adds Windows/macOS LibreOffice discovery, SofficeNotFound, run_basic_macro (private profile, kill on timeout), and cuts external resource relationships (only web/mail hyperlinks are kept) before rendering.
 
 from __future__ import annotations
 
@@ -177,6 +177,7 @@ _DRAWN_FORMATS = frozenset(
     {"pdf", "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp", "svg", "eps", "emf", "wmf"}
 )
 _WEB_OR_MAIL = re.compile(r"^(?:https?|mailto):", re.I)
+_HYPERLINK_TYPE = re.compile(r"/relationships/hyperlink$", re.I)
 _RELS_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 _NO_RELS = f'<Relationships xmlns="{_RELS_NS}"/>'.encode()
 _MAX_RELS_BYTES = 32 * 1024 * 1024
@@ -200,7 +201,7 @@ def _cut_outside_links(rels: bytes) -> bytes | None:
     for entry in root.iter():
         if entry.get("TargetMode", "Internal") == "Internal":
             continue
-        if _WEB_OR_MAIL.match(entry.get("Target", "")):
+        if _WEB_OR_MAIL.match(entry.get("Target", "")) and _HYPERLINK_TYPE.search(entry.get("Type", "")):
             continue
         entry.set("TargetMode", "External")
         entry.set("Target", "about:blank")
