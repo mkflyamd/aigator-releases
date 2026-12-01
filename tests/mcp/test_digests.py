@@ -182,3 +182,14 @@ def test_binary_hash_follows_the_file_and_is_cached(tmp_path):
     assert dg.binary_sha256(exe) == first
     exe.write_bytes(b"twotwo")
     assert dg.binary_sha256(exe) != first
+
+
+def test_content_digest_covers_the_server_and_deps_folders(folder, tmp_path):
+    deps = tmp_path / "deps"
+    deps.mkdir()
+    (deps / "lib.py").write_text("x")
+    both = dg.content_digest(folder, deps)
+    assert dg.content_digest(folder, deps) == both
+    assert dg.content_digest(folder) != both
+    (deps / "lib.py").write_text("changed")
+    assert dg.content_digest(folder, deps) != both

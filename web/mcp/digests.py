@@ -123,6 +123,12 @@ def folder_digest(folder: str | Path) -> str:
     return _sha(b"".join(lines))
 
 
+def content_digest(server: str | Path, deps: str | Path | None = None) -> str:
+    """The folder digest of `server/` and, when there is one, `deps/`, as one value."""
+    return _sha(_canonical({"v": DIGEST_VERSION, "server": folder_digest(server),
+                            "deps": folder_digest(deps) if deps else None}))
+
+
 # ── Approval and host approval ───────────────────────────────────────────────────────────────────────────
 
 def approval_digest(launch: str, folder: str | None, fs_read: Iterable[str], fs_write: Iterable[str],

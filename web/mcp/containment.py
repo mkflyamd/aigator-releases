@@ -33,10 +33,14 @@ class ServerLayout:
     state: Path         # private, writable, persists across starts
 
 
+def server_home(connection_id: str, root: Path | None = None) -> Path:
+    """`~/.gator/mcp/<id hash>`: the folder that holds one server's `state/`, `deps/` and preparation cache."""
+    return (root or mcp_root()) / hashlib.sha256(connection_id.encode("utf-8")).hexdigest()[:20]
+
+
 def layout_for(connection_id: str, server: Path, deps: Path | None = None, root: Path | None = None) -> ServerLayout:
     """The folders for one server. `state/` is created here; `server/` and `deps/` are never created or written."""
-    folder = hashlib.sha256(connection_id.encode("utf-8")).hexdigest()[:20]
-    state = (root or mcp_root()) / folder / "state"
+    state = server_home(connection_id, root) / "state"
     state.mkdir(parents=True, exist_ok=True)
     return ServerLayout(server=Path(server), deps=Path(deps) if deps else None, state=state)
 
