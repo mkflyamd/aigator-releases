@@ -153,12 +153,16 @@ function extractFns(names, ctx) {
   return context;
 }
 
-test('the row note says "vN available", "Up to date", removed, or no access', () => {
+test('the row note says "vN available", "Up to date", removed, no access, or a new owner', () => {
   const note = extractFn('_updateNote');
   assert.strictEqual(note({ status: 'update', latest: 3 }), 'v3 available');
   assert.strictEqual(note({ status: 'current' }), 'Up to date');
   assert.strictEqual(note({ status: 'removed' }), 'The author removed this shared skill');
   assert.strictEqual(note({ status: 'no_access' }), 'You no longer have access');
+  assert.strictEqual(
+    note({ status: 'owner_changed' }),
+    'The shared copy now belongs to someone else',
+  );
   assert.strictEqual(note({ status: 'nonsense' }), '');
 });
 

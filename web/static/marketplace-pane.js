@@ -1557,6 +1557,7 @@
     if (state.status === 'current') return 'Up to date';
     if (state.status === 'removed') return 'The author removed this shared skill';
     if (state.status === 'no_access') return 'You no longer have access';
+    if (state.status === 'owner_changed') return 'The shared copy now belongs to someone else';
     return '';
   }
 
