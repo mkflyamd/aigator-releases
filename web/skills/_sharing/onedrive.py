@@ -33,6 +33,8 @@ def audience_args(location, folder_id=None, name=None) -> tuple[str, str, str]:
 
 class OneDriveBackendMixin:
     kind = "onedrive"
+    label = "OneDrive"
+    invitation_notice = None
 
     def identity(self) -> dict:
         return {"id": self.my_user_id(), "name": self.my_display_name()}
@@ -54,6 +56,9 @@ class OneDriveBackendMixin:
 
     def requires_ack(self, audience: dict) -> bool:
         return audience["kind"] != "private"
+
+    def can_publish(self, location: dict) -> bool:
+        return self.owner(location)["id"] == self.my_user_id()
 
     def latest(self, location: dict) -> dict | None:
         found = self.read_json(location, "skill.json", JSON_MAX_BYTES)
@@ -207,7 +212,7 @@ class OneDriveBackendMixin:
             "version": version,
         }
 
-    def grant(self, location: dict, identities: list[str]) -> list[str]:
+    def grant(self, location: dict, identities: list[str], *, invitation_ack: bool = False) -> list[str]:
         return self.grant_read(location, list(identities))
 
     def share_link(self, location: dict) -> str:

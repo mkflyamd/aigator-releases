@@ -147,12 +147,27 @@ def test_only_mine_skills_can_be_published(provider, skills_dir):
     assert err.value.code == "not_mine"
 
 
-def test_a_failed_skill_json_write_leaves_the_entry_alone_and_a_retry_succeeds(provider, make_mine):
+def _failed_first_publish(provider, make_mine):
     skill_id = make_mine()
     provider.fail_on["write_json_create"] = ShareError("forbidden", "no")
     with pytest.raises(ShareError):
         publisher.publish(provider, skill_id, author="A")
     assert "share_source" not in skill_state.get_entry(skill_id)
+    return skill_id
+
+
+def test_a_retry_in_the_same_second_adopts_the_files_it_already_wrote(provider, make_mine, monkeypatch):
+    monkeypatch.setattr(publisher, "_now", lambda: "2026-12-01T10:00:00+00:00")
+    skill_id = _failed_first_publish(provider, make_mine)
+    out = publisher.publish(provider, skill_id, author="A")
+    assert out["version"] == 1
+    assert skill_state.get_entry(skill_id)["published_version"] == 1
+
+
+def test_a_retry_in_a_later_second_takes_the_next_version_and_leaves_the_orphan_alone(provider, make_mine, monkeypatch):
+    clock = iter(["2026-12-01T10:00:00+00:00", "2026-12-01T10:00:05+00:00"])
+    monkeypatch.setattr(publisher, "_now", lambda: next(clock))
+    skill_id = _failed_first_publish(provider, make_mine)
     out = publisher.publish(provider, skill_id, author="A")
     assert out["version"] == 2
     assert skill_state.get_entry(skill_id)["published_version"] == 2
@@ -529,7 +544,8 @@ def _publish_as_me(provider, skill_id, **kw):
     return publisher.publish(provider, skill_id, author="A", **kw)
 
 
-def test_the_default_folder_audience_is_checked_not_assumed(provider, make_mine):
+def test_the_default_folder_audience_is_checked_not_assumed(provider, make_mine, set_sharing_policy):
+    set_sharing_policy(max_audience="public")
     root = provider.default_root()
     provider.audiences[root["folder_id"]] = {"kind": "anyone", "name": "Anyone with the link", "approx_count": None}
     skill_id = make_mine()

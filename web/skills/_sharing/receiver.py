@@ -10,6 +10,7 @@ from marketplace import state as skill_state
 from marketplace.permissions import declared_permissions, files_digest, summarize_package
 
 from . import bundle
+from . import policy as sharing_policy
 from . import repo as skill_repo
 from .backend import JSON_MAX_BYTES as MAX_JSON_BYTES
 from .backend import MAX_BUNDLE_BYTES, same_owner
@@ -115,6 +116,7 @@ def _fetch(provider, ref: dict, version: int | None) -> dict:
     owner = provider.owner(location)
     if not owner["id"]:
         raise ShareError("invalid", "Could not confirm who published this skill, so it was not opened.")
+    sharing_policy.check_install(provider.kind, owner["id"])
     wanted = doc["latest"] if version is None else version
     if isinstance(wanted, bool) or not isinstance(wanted, int) or not 1 <= wanted <= doc["latest"]:
         raise ShareError("not_found", "That version of the shared skill is not available.")
@@ -141,6 +143,9 @@ def _fetch(provider, ref: dict, version: int | None) -> dict:
     digest = files_digest(files)
     if digest != manifest["files_digest"]:
         raise ShareError("tampered", "The skill's files do not match what the author published.")
+    tree = fetched.get("history_tree")
+    if tree and skill_repo.git_tree_sha(files) != tree:
+        raise ShareError("history_mismatch", "History does not match the published skill.")
     _verify_history(fetched, manifest, digest)
     return {
         "doc": doc,
@@ -212,7 +217,7 @@ def install(provider, ref: dict, *, version: int, digest: str) -> dict:
         skill_state.update_entry(
             result["skill_id"],
             {
-                "share_source": {"kind": provider.kind, "drive_id": ref["drive_id"], "folder_id": ref["folder_id"]},
+                "share_source": {"kind": provider.kind, **{k: v for k, v in ref.items() if k != "kind"}},
                 "shared_version": got["version"],
                 "files_digest": digest,
                 "shared_by": author,

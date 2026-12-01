@@ -42,10 +42,41 @@ def test_a_reserved_provider_is_unsupported_not_invalid():
     assert err.value.code == "unsupported_provider"
 
 
-def test_only_onedrive_links_can_be_made_until_other_providers_exist():
+def test_a_link_for_an_unbuilt_provider_cannot_be_made():
     with pytest.raises(ShareError) as err:
         messages.make_share_link(FOLDER, kind="gdrive")
     assert err.value.code == "unsupported_provider"
+
+
+GITHUB = {"owner": "mkflyamd", "repo": "ai-gator-skill-weekly", "web_url": "https://github.com/x/y"}
+
+
+def test_a_github_link_round_trips_with_only_the_owner_and_repo():
+    link = messages.make_share_link(GITHUB, "github")
+    assert link.startswith("ai-gator-skill://github/")
+    assert messages.parse_share_link(link) == {"kind": "github", "owner": "mkflyamd", "repo": "ai-gator-skill-weekly"}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"v": 1, "owner": "o", "repo": "not-a-skill-repo"},
+        {"v": 1, "owner": "o/../x", "repo": "ai-gator-skill-a"},
+        {"v": 1, "owner": "o", "repo": "ai-gator-skill-a", "host": "evil.example"},
+        {"v": 1, "owner": "o"},
+        {"v": 2, "owner": "o", "repo": "ai-gator-skill-a"},
+    ],
+)
+def test_bad_github_payloads_are_refused(payload):
+    link = "ai-gator-skill://github/" + base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+    with pytest.raises(ShareError) as err:
+        messages.parse_share_link(link)
+    assert err.value.code == "invalid_link"
+
+
+def test_the_message_names_where_the_skill_lives():
+    text = messages.share_message("Weekly", "Me", "", "ai-gator-skill://github/x", "https://github.com/o/r", where="GitHub")
+    assert "the skill is in GitHub: https://github.com/o/r" in text
 
 
 @pytest.mark.parametrize(

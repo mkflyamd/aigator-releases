@@ -19,6 +19,26 @@ def _all_tiers_allowed(tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_sharing_policy():
+    from skills._sharing import policy
+
+    policy._reset_cache()
+    yield
+    policy._reset_cache()
+
+
+@pytest.fixture
+def set_sharing_policy(tmp_path):
+    from skills._sharing import policy
+
+    def write(**doc):
+        (tmp_path / "sharing-policy.json").write_text(json.dumps(doc), encoding="utf-8")
+        policy._reset_cache()
+
+    return write
+
+
+@pytest.fixture(autouse=True)
 def _skill_repos_in_tmp(tmp_path, monkeypatch):
     from skills._sharing import repo
 

@@ -51,13 +51,25 @@ def _onedrive_fields(doc: dict) -> dict:
     return _ids(doc, ("drive_id", "folder_id"))
 
 
-_KIND_FIELDS = {"onedrive": _onedrive_fields}
+REPO_PREFIX = "ai-gator-skill-"
+_GITHUB_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
+
+
+def _github_fields(doc: dict) -> dict:
+    found = _ids(doc, ("owner", "repo"))
+    if not _GITHUB_NAME.match(found["owner"]) or not _GITHUB_NAME.match(found["repo"]) or not found["repo"].startswith(REPO_PREFIX):
+        raise _invalid()
+    return found
+
+
+_KIND_FIELDS = {"onedrive": _onedrive_fields, "github": _github_fields}
 
 
 def make_share_link(location: dict, kind: str = "onedrive") -> str:
-    if kind != "onedrive":
+    if kind not in _KIND_FIELDS:
         raise ShareError("unsupported_provider", "This version of AI Gator cannot make that kind of share link.")
-    return f"{SCHEME}://{kind}/" + _encode({"v": 1, "drive_id": location["drive_id"], "folder_id": location["folder_id"]})
+    keys = ("owner", "repo") if kind == "github" else ("drive_id", "folder_id")
+    return f"{SCHEME}://{kind}/" + _encode({"v": 1, **{key: location[key] for key in keys}})
 
 
 def _parse_legacy(parts, query) -> dict:
@@ -95,7 +107,7 @@ def _flat(text: str, limit: int = 0) -> str:
     return out[:limit] if limit else out
 
 
-def share_message(title: str, author: str, description: str, link: str, web_url: str = "") -> str:
+def share_message(title: str, author: str, description: str, link: str, web_url: str = "", where: str = "OneDrive") -> str:
     lines = [f'{_flat(author)} shared the AI Gator skill "{_flat(title)}" with you.']
     summary = _flat(description, _MAX_DESCRIPTION)
     if summary:
@@ -106,5 +118,5 @@ def share_message(title: str, author: str, description: str, link: str, web_url:
         link,
     ]
     if web_url:
-        lines += ["", f"If the link does not open, the skill is in OneDrive: {web_url}"]
+        lines += ["", f"If the link does not open, the skill is in {where}: {web_url}"]
     return "\n".join(lines)

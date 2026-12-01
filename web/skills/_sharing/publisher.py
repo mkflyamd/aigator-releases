@@ -10,9 +10,21 @@ from marketplace import state as skill_state
 from marketplace.permissions import files_digest
 
 from . import bundle, destinations
+from . import policy as sharing_policy
 from . import repo as skill_repo
 from .errors import ShareError
-from .messages import share_message
+from .messages import parse_share_link, share_message
+
+_SCOPE_OF = {
+    "private": "private",
+    "folder": "people",
+    "people": "people",
+    "library": "organization",
+    "org": "organization",
+    "organization": "organization",
+    "anyone": "public",
+    "public": "public",
+}
 
 
 _publish_locks: dict[str, threading.Lock] = {}
@@ -49,6 +61,8 @@ def _refusal_is_policy(message: str):
 
 def _fixed_folder(entry: dict, skill_id: str) -> dict | None:
     fixed = entry.get("share_source") or {}
+    if fixed.get("kind", "onedrive") != "onedrive":
+        return None
     if fixed.get("folder_id") and fixed.get("drive_id"):
         return {
             "drive_id": fixed["drive_id"],
@@ -60,6 +74,7 @@ def _fixed_folder(entry: dict, skill_id: str) -> dict | None:
 
 
 def _require_audience_ack(provider, audience: dict, audience_ack: bool) -> None:
+    sharing_policy.check_publish(provider.kind, _SCOPE_OF.get(audience["kind"], "public"))
     if provider.requires_ack(audience) and not audience_ack:
         raise ShareError(
             "audience_unacknowledged",
@@ -94,6 +109,9 @@ def publish(
     people: Sequence[str] = (),
     audience_ack: bool = False,
     inventory_digest: str | None = None,
+    scope: str = "private",
+    org: str | None = None,
+    invitation_ack: bool = False,
 ) -> dict:
     with _publish_lock(skill_id):
         return _publish(
@@ -104,7 +122,28 @@ def publish(
             people=people,
             audience_ack=audience_ack,
             inventory_digest=inventory_digest,
+            scope=scope,
+            org=org,
+            invitation_ack=invitation_ack,
         )
+
+
+def _github_location(provider, entry: dict, skill_id: str, scope: str, org: str | None, audience_ack: bool):
+    """The repository for a skill on a backend that makes its own location. Returns (location, audience, relinked)."""
+    fixed = entry.get("share_source") or {}
+    location, relinked = None, False
+    if fixed.get("kind") == provider.kind:
+        try:
+            location = provider.locate({k: v for k, v in fixed.items() if k != "kind"}, verify=True)
+        except ShareError as err:
+            if err.code != "not_found":
+                raise
+            relinked = True
+    if location is None:
+        location = provider.create_location(skill_id, {"scope": scope, "org": org})
+    audience = provider.audience(location)
+    _require_audience_ack(provider, audience, audience_ack)
+    return location, audience, relinked
 
 
 def _publish(
@@ -116,6 +155,9 @@ def _publish(
     people: Sequence[str],
     audience_ack: bool,
     inventory_digest: str | None,
+    scope: str = "private",
+    org: str | None = None,
+    invitation_ack: bool = False,
 ) -> dict:
     entry = skill_state.get_entry(skill_id)
     if not entry or entry.get("tier") != "Mine" or entry.get("id") != skill_id:
@@ -127,6 +169,11 @@ def _publish(
         raise ShareError("not_found", "The skill's files could not be found.")
 
     skill_repo.require_git()
+    if people and scope == "private":
+        scope = "people"
+    sharing_policy.check_publish(provider.kind, scope)
+    if people and provider.invitation_notice and not invitation_ack:
+        raise ShareError("invitation_unacknowledged", provider.invitation_notice)
     files = bundle.read_skill_dir(skill_dir)
     digest = files_digest(files)
     if inventory_digest is not None and inventory_digest != digest:
@@ -134,13 +181,17 @@ def _publish(
             "content_changed",
             "The skill's files changed since you reviewed the list. Review the files again before sharing.",
         )
-    my_id = provider.my_user_id()
+    my_id = provider.identity()["id"]
     if not my_id:
-        raise ShareError("forbidden", "Could not confirm who you are in Microsoft 365, so nothing was shared.")
-    folder = _fixed_folder(entry, skill_id)
-    location = audience = None
+        raise ShareError("forbidden", f"Could not confirm who you are on {provider.label}, so nothing was shared.")
+    folder = location = audience = None
     relinked = False
-    if folder:
+    if provider.kind != "onedrive":
+        folder, audience, relinked = _github_location(provider, entry, skill_id, scope, org, audience_ack)
+        saved_path = [folder["owner"], folder["repo"]]
+    else:
+        folder = _fixed_folder(entry, skill_id)
+    if folder and provider.kind == "onedrive":
         try:
             saved_path = provider.describe_folder(folder["drive_id"], folder["folder_id"])["path"]
             audience = provider.audience(folder["drive_id"], folder["folder_id"], skill_id)
@@ -150,7 +201,7 @@ def _publish(
                 raise
             folder, relinked = None, True
             saved_path = [skill_id]
-    if not folder:
+    if not folder and provider.kind == "onedrive":
         location, audience = _vet_root(provider, skill_id, root, audience_ack)
         folder = provider.child_folder(location, skill_id)
         saved_path = [*location["path"], skill_id]
@@ -158,7 +209,7 @@ def _publish(
     expect = provider.latest(folder)
     doc = expect["doc"] if expect else None
     owner = provider.owner(folder)
-    if owner["id"] != my_id:
+    if not provider.can_publish(folder):
         raise ShareError(
             "not_yours",
             f'A skill named "{skill_id}" by {owner["name"] or (doc or {}).get("author") or "someone else"} '
@@ -198,24 +249,19 @@ def _publish(
         version, manifest = published["version"], published["manifest"]
         title, description = manifest["title"], manifest["description"]
 
+    link = provider.share_link(folder)
     skill_state.update_entry(
         skill_id,
         {
-            "share_source": {
-                "kind": provider.kind,
-                "drive_id": folder["drive_id"],
-                "folder_id": folder["folder_id"],
-                "web_url": folder["web_url"],
-            },
+            "share_source": {**parse_share_link(link), "web_url": folder["web_url"]},
             "published_version": version,
             "published_digest": digest,
         },
     )
     with _refusal_is_policy("The skill was saved, but your organization does not allow sharing it with other people."):
-        ungranted = provider.grant(folder, list(people))
+        ungranted = provider.grant(folder, list(people), invitation_ack=invitation_ack)
     if root and location:
         destinations.remember(location)
-    link = provider.share_link(folder)
     return {
         "skill_id": skill_id,
         "version": version,
@@ -224,7 +270,7 @@ def _publish(
         "folder": folder,
         "link": link,
         "web_url": folder["web_url"],
-        "message": share_message(title, author, description, link, folder["web_url"]),
+        "message": share_message(title, author, description, link, folder["web_url"], where=provider.label),
         "ungranted": ungranted,
         "saved_path": saved_path,
         "audience": audience,
