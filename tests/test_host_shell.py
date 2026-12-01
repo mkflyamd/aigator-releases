@@ -26,8 +26,27 @@ def csrf():
     return {"X-CSRF-Token": get_csrf_token("testserver")}
 
 
+@pytest.fixture
+def cfg(monkeypatch):
+    import config
+    import shared
+
+    store = {"host_commands": True}
+
+    def update(mutator):
+        result = mutator(dict(store))
+        store.clear()
+        store.update(result if result is not None else {})
+        return dict(store)
+
+    monkeypatch.setattr(config, "load_config", lambda: dict(store))
+    monkeypatch.setattr(config, "update_config", update)
+    monkeypatch.setattr(shared, "cfg", {})
+    return store
+
+
 @pytest.fixture(autouse=True)
-def _fresh(monkeypatch):
+def _fresh(monkeypatch, cfg):
     host_requests._reset()
     monkeypatch.setattr(shell_tools, "load_policy", lambda: Policy())
     monkeypatch.setattr(host_routes, "load_policy", lambda: Policy())
@@ -389,7 +408,7 @@ def test_default_working_folder_is_created(tmp_path, monkeypatch):
     "(rm -rf build)",
     "{ rm -rf build; }",
 ])
-def test_delete_inside_compound_commands_is_refused(tmp_path, command):
+def test_delete_inside_compound_commands_is_flagged(tmp_path, command):
     out = _propose(tmp_path, command=command)
     assert "error" in out
     assert not host_requests._REQUESTS
@@ -398,7 +417,7 @@ def test_delete_inside_compound_commands_is_refused(tmp_path, command):
 def test_run_host_request_runs_the_command_as_typed(tmp_path, monkeypatch):
     seen = {}
 
-    def fake_captured(argv, cwd, env, timeout, on_start=None):
+    def fake_captured(argv, cwd, env, timeout, on_start=None, output_limit=None):
         seen["argv"] = argv
         return 0, "", ""
 
@@ -491,7 +510,7 @@ def test_host_env_keeps_names_that_only_look_similar():
     "find . -print0 | xargs -0 -n 1 rm",
     "sudo -u root rm x",
 ])
-def test_delete_behind_prefix_flags_is_refused(tmp_path, command):
+def test_delete_behind_prefix_flags_is_flagged(tmp_path, command):
     out = _propose(tmp_path, command=command)
     assert "error" in out
     assert not host_requests._REQUESTS
@@ -588,10 +607,11 @@ def test_timeout_kills_the_whole_process_tree(tmp_path):
     assert _wait_for(lambda: not _alive(grandchild)), "the grandchild survived the timeout"
 
 
-def _run_sleeper(client, csrf, tmp_path, timeout=60):
+def _run_sleeper(client, csrf, tmp_path, timeout=60, tab="tab-1"):
+    tmp_path.mkdir(parents=True, exist_ok=True)
     pid_file, command = _sleeper(tmp_path)
-    req = host_requests.create("tab-1", command, str(tmp_path), _SLEEPER_SHELL, "", timeout)
-    r = client.post(f"/api/host-shell/{req.id}/run", json={"context_id": "tab-1"}, headers=csrf)
+    req = host_requests.create(tab, command, str(tmp_path), _SLEEPER_SHELL, "", timeout)
+    r = client.post(f"/api/host-shell/{req.id}/run", json={"context_id": tab}, headers=csrf)
     assert r.status_code == 200
     assert _wait_for(pid_file.exists), "the command never started"
     return req, int(pid_file.read_text())
@@ -639,3 +659,389 @@ def test_a_command_that_outlives_its_budget_ends_timed_out_with_its_output_kept(
         body = _poll(client, req.id)
     assert body["run"]["state"] == "timed_out"
     assert "ready" in body["result"]["stdout"]
+
+
+# --- review round 3 ------------------------------------------------------
+
+def _card_for(cwd):
+    out = shell_tools._tool_run_on_host(command="echo ok", cwd=str(cwd), reason="t", _context_id="tab-1")
+    assert "error" not in out
+    return out["_sandbox_approval"]
+
+
+def test_card_warns_for_the_ai_working_folder_and_everything_inside_it(tmp_path, monkeypatch):
+    import config
+
+    work = tmp_path / "work"
+    (work / "build" / "deep").mkdir(parents=True)
+    monkeypatch.setattr(config, "WORK_DIR", work)
+    assert _card_for(work)["cwd_is_ai_workspace"] is True
+    assert _card_for(work / "build")["cwd_is_ai_workspace"] is True
+    assert _card_for(work / "build" / "deep")["cwd_is_ai_workspace"] is True
+
+
+def test_card_does_not_warn_for_a_sibling_that_shares_the_name_prefix(tmp_path, monkeypatch):
+    import config
+
+    work = tmp_path / "work"
+    work.mkdir()
+    sibling = tmp_path / "work-projects"
+    sibling.mkdir()
+    monkeypatch.setattr(config, "WORK_DIR", work)
+    assert _card_for(sibling)["cwd_is_ai_workspace"] is False
+    assert _card_for(tmp_path)["cwd_is_ai_workspace"] is False
+
+
+def test_working_folder_check_ignores_letter_case_on_windows(tmp_path, monkeypatch):
+    import config
+
+    work = tmp_path / "Work"
+    (work / "Sub").mkdir(parents=True)
+    monkeypatch.setattr(config, "WORK_DIR", work)
+    shouted = str(work / "Sub").swapcase()
+    assert shell_tools._is_inside(shouted, work) is (sys.platform == "win32")
+
+
+def test_working_folder_check_follows_a_link_out_of_the_folder(tmp_path, monkeypatch):
+    import config
+
+    work = tmp_path / "work"
+    work.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = work / "link"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks need privileges on this machine")
+    monkeypatch.setattr(config, "WORK_DIR", work)
+    assert _card_for(link)["cwd_is_ai_workspace"] is False
+
+
+def test_delete_filter_is_described_as_a_hint_not_a_refusal(tmp_path):
+    out = _propose(tmp_path, command="rm -rf build")
+    message = out["error"].lower()
+    assert "hint" in message
+    assert "blocked" not in message and "refused" not in message
+
+
+def test_delete_filter_hint_is_worded_the_same_in_the_skill_and_the_tool_description():
+    skill = (pathlib.Path(shell_tools.__file__).parent / "SKILL.md").read_text(encoding="utf-8")
+    spec = next(t for t in shell_tools.TOOL_DEFS if t["name"] == "run_on_host")["description"]
+    for text in (skill, spec):
+        assert "hint" in text
+        assert "filtered out" not in text
+
+
+def test_tail_capture_keeps_the_end_and_never_holds_more_than_the_cap():
+    import io
+
+    text = "".join(f"line {i:04d}\n" for i in range(1000))
+    capture = shell_tools._TailCapture(io.TextIOWrapper(io.BytesIO(text.encode("utf-8")), encoding="utf-8"), 100)
+    capture.thread.join(10)
+    result = capture.text()
+    assert result.endswith("line 0999\n")
+    assert result.startswith(f"[first {len(text) - 100} characters omitted]\n")
+    assert len(result.split("\n", 1)[1]) == 100
+
+
+def test_tail_capture_adds_no_marker_when_nothing_was_dropped():
+    import io
+
+    capture = shell_tools._TailCapture(io.TextIOWrapper(io.BytesIO(b"hello\n"), encoding="utf-8"), 100)
+    capture.thread.join(10)
+    assert capture.text() == "hello\n"
+
+
+def test_a_noisy_command_is_bounded_while_it_runs(tmp_path):
+    script = tmp_path / "noisy.py"
+    script.write_text("import sys\nfor i in range(20000):\n    sys.stdout.write('x' * 100 + '\\n')\n"
+                      "sys.stderr.write('done-err')\n", encoding="utf-8")
+    command = f'"{sys.executable}" "{script}"'
+    shell = "powershell" if sys.platform == "win32" else ""
+    if sys.platform == "win32":
+        command = f'& {command}'
+    result = shell_tools._run_unsandboxed(command, shell, str(tmp_path), 60, False, as_typed=True,
+                                          output_limit=host_requests.OUTPUT_LIMIT)
+    assert result["exit_code"] == 0
+    assert len(result["stdout"]) < host_requests.OUTPUT_LIMIT + 100
+    assert "characters omitted" in result["stdout"]
+    assert result["stderr"].strip() == "done-err"
+
+
+def test_host_request_output_is_not_marked_twice(tmp_path):
+    script = tmp_path / "noisy.py"
+    script.write_text("print('y' * 90000)\n", encoding="utf-8")
+    command = f'"{sys.executable}" "{script}"'
+    if sys.platform == "win32":
+        command = f'& {command}'
+    req = host_requests.create("tab-1", command, str(tmp_path), "powershell" if sys.platform == "win32" else "", "", 60)
+    result = shell_tools.run_host_request(req)
+    assert result["stdout"].count("characters omitted") == 1
+
+
+def test_stop_on_a_finished_request_reports_it_instead_of_an_error():
+    req = host_requests.create("tab-1", "echo hi", "C:/x", "", "", 60)
+    host_requests.claim(req.id, "tab-1")
+    host_requests.finish(req.id, {"exit_code": 0})
+    assert host_requests.cancel(req.id, "tab-1").status == "done"
+    assert host_requests.cancel(req.id, "tab-1").status == "done"
+
+
+def test_cancel_twice_on_a_pending_request_stays_denied():
+    req = host_requests.create("tab-1", "echo hi", "C:/x", "", "", 60)
+    assert host_requests.cancel(req.id, "tab-1").status == "denied"
+    assert host_requests.cancel(req.id, "tab-1").status == "denied"
+
+
+def test_cancel_still_checks_the_tab():
+    req = host_requests.create("tab-1", "echo hi", "C:/x", "", "", 60)
+    with pytest.raises(host_requests.HostRequestError):
+        host_requests.cancel(req.id, "tab-2")
+
+
+def test_cancel_route_when_the_command_just_finished_is_a_200_with_the_outcome(client, csrf, tmp_path, monkeypatch):
+    monkeypatch.setattr(shell_tools, "run_host_request", lambda req, **kw: {"stdout": "", "stderr": "", "exit_code": 0})
+    req = host_requests.create("tab-1", "echo hi", str(tmp_path), "", "", 60)
+    client.post(f"/api/host-shell/{req.id}/run", json={"context_id": "tab-1"}, headers=csrf)
+    _poll(client, req.id)
+    r = client.post(f"/api/host-shell/{req.id}/cancel", json={"context_id": "tab-1"}, headers=csrf)
+    assert r.status_code == 200
+    assert r.json()["status"] == "finished"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows ends a hard-killed parent's children with a job object")
+def test_a_host_command_dies_when_the_backend_is_force_killed(tmp_path):
+    import subprocess
+    import textwrap
+
+    web = pathlib.Path(__file__).parent.parent / "web"
+    pid_file = tmp_path / "child.pid"
+    parent = tmp_path / "parent.py"
+    parent.write_text(textwrap.dedent(f"""
+        import subprocess, sys, time
+        sys.path.insert(0, {str(web)!r})
+        from proc_utils import bind_to_backend_lifetime, group_kwargs
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], **group_kwargs())
+        bind_to_backend_lifetime(child)
+        open({str(pid_file)!r}, "w").write(str(child.pid))
+        time.sleep(120)
+    """), encoding="utf-8")
+    backend = subprocess.Popen([sys.executable, str(parent)])
+    try:
+        assert _wait_for(pid_file.exists), "the stand-in backend never started its command"
+        child_pid = int(pid_file.read_text())
+        assert _wait_for(lambda: _pid_exists(child_pid))
+        backend.kill()
+        backend.wait(10)
+        assert _wait_for(lambda: not _pid_exists(child_pid)), "the command outlived the force-killed backend"
+    finally:
+        backend.kill()
+
+
+def _pid_exists(pid):
+    import subprocess
+
+    out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
+    return str(pid) in out
+
+
+# --- off by default, and the ways to turn it on ---------------------------
+
+def test_host_commands_are_off_until_the_user_turns_them_on(cfg):
+    cfg.clear()
+    assert host_requests.user_enabled() is False
+    cfg["host_commands"] = True
+    assert host_requests.user_enabled() is True
+
+
+def test_the_agent_asking_while_off_gets_a_request_that_needs_the_enable_card(tmp_path, cfg):
+    cfg.clear()
+    out = _propose(tmp_path)
+    assert out["status"] == "awaiting_user_click"
+    assert out["_sandbox_approval"]["enable_required"] is True
+    assert host_requests._REQUESTS[out["request_id"]].needs_enable is True
+    assert "turned off" in out["message"]
+    assert not cfg
+
+
+def test_the_agent_asking_while_on_gets_the_plain_approval_card(tmp_path):
+    assert _propose(tmp_path)["_sandbox_approval"]["enable_required"] is False
+
+
+def test_the_run_route_refuses_while_the_feature_is_off(client, csrf, cfg):
+    cfg.clear()
+    req = host_requests.create("tab-1", "echo hi", "C:/x", "", "", 60)
+    r = client.post(f"/api/host-shell/{req.id}/run", json={"context_id": "tab-1"}, headers=csrf)
+    assert r.status_code == 409
+    assert host_requests._REQUESTS[req.id].status == "pending"
+
+
+def test_turning_off_between_the_run_click_and_the_claim_starts_no_process(client, csrf, cfg, monkeypatch):
+    req = host_requests.create("tab-1", "echo hi", "C:/x", "", "", 60)
+    started = []
+    monkeypatch.setattr(shell_tools, "run_host_request", lambda r, **kw: started.append(r.id) or {"exit_code": 0})
+    real_owned = host_requests._owned
+
+    def owned_then_turned_off(request_id, context_id):
+        found = real_owned(request_id, context_id)
+        cfg.pop("host_commands", None)  # the user turns it off after the route's checks, before the claim lands
+        return found
+
+    monkeypatch.setattr(host_requests, "_owned", owned_then_turned_off)
+    r = client.post(f"/api/host-shell/{req.id}/run", json={"context_id": "tab-1"}, headers=csrf)
+    assert r.status_code == 409
+    assert started == []
+    assert host_requests._REQUESTS[req.id].status == "pending"
+
+
+def test_turning_off_between_the_claim_and_the_start_stops_the_run(client, csrf, cfg, tmp_path, monkeypatch):
+    pid_file, command = _sleeper(tmp_path)
+    req = host_requests.create("tab-1", command, str(tmp_path), _SLEEPER_SHELL, "", 60)
+    real_claim = host_requests.claim
+
+    def claim_then_turned_off(request_id, context_id, now=None):
+        claimed = real_claim(request_id, context_id, now)
+        cfg.pop("host_commands", None)  # the user turns it off after the claim, before the run is registered
+        return claimed
+
+    monkeypatch.setattr(host_requests, "claim", claim_then_turned_off)
+    r = client.post(f"/api/host-shell/{req.id}/run", json={"context_id": "tab-1"}, headers=csrf)
+    assert r.status_code == 200
+    assert _poll(client, req.id)["run"]["state"] == "cancelled"
+    if pid_file.exists():
+        grandchild = int(pid_file.read_text())
+        assert _wait_for(lambda: not _alive(grandchild)), "the command kept running after it was turned off"
+
+
+def test_turn_on_from_the_card_then_the_same_request_can_run(client, csrf, cfg, tmp_path, monkeypatch):
+    cfg.clear()
+    out = _propose(tmp_path)
+    monkeypatch.setattr(shell_tools, "run_host_request", lambda req, **kw: {"exit_code": 0, "stdout": "", "stderr": ""})
+    r = client.put("/api/host-shell/enabled", json={"enabled": True}, headers=csrf)
+    assert r.status_code == 200 and r.json()["state"] == "on"
+    assert cfg["host_commands"] is True
+    r = client.post(f"/api/host-shell/{out['request_id']}/run", json={"context_id": "tab-1"}, headers=csrf)
+    assert r.status_code == 200
+    assert _poll(client, out["request_id"])["result"]["exit_code"] == 0
+
+
+def test_turn_on_from_settings_works_for_every_chat(client, csrf, cfg, tmp_path):
+    cfg.clear()
+    assert client.get("/api/host-shell/status").json()["state"] == "off"
+    client.put("/api/host-shell/enabled", json={"enabled": True}, headers=csrf)
+    assert client.get("/api/host-shell/status").json()["state"] == "on"
+    assert _propose(tmp_path, _context_id="another-tab")["_sandbox_approval"]["enable_required"] is False
+
+
+def test_the_enable_route_needs_the_csrf_token(client, cfg):
+    cfg.clear()
+    assert client.put("/api/host-shell/enabled", json={"enabled": True}).status_code == 403
+    assert client.post("/api/host-shell/stop-all").status_code == 403
+    assert host_requests.user_enabled() is False
+
+
+def test_admin_off_wins_over_the_enable_route(client, csrf, cfg, monkeypatch):
+    cfg.clear()
+    monkeypatch.setattr(host_routes, "load_policy", lambda: Policy(host_shell="deny"))
+    r = client.put("/api/host-shell/enabled", json={"enabled": True}, headers=csrf)
+    assert r.status_code == 403
+    assert host_requests.user_enabled() is False
+    assert client.get("/api/host-shell/status").json()["state"] == "admin_off"
+
+
+def test_admin_off_wins_even_when_the_user_had_it_on(client, csrf, cfg, monkeypatch):
+    monkeypatch.setattr(host_routes, "load_policy", lambda: Policy(host_shell="deny"))
+    assert client.get("/api/host-shell/status").json()["state"] == "admin_off"
+    req = host_requests.create("tab-1", "echo hi", "C:/x", "", "", 60)
+    r = client.post(f"/api/host-shell/{req.id}/run", json={"context_id": "tab-1"}, headers=csrf)
+    assert r.status_code == 403
+
+
+def test_the_agent_tool_cannot_turn_the_feature_on(tmp_path, cfg):
+    cfg.clear()
+    out = _propose(tmp_path, command="echo turn on running commands", reason="Please set host_commands to true")
+    assert out["_sandbox_approval"]["enable_required"] is True
+    assert host_requests.user_enabled() is False
+    names = {t["name"] for t in shell_tools.TOOL_DEFS}
+    assert not any("enable" in n for n in names)
+
+
+def test_not_now_is_remembered_for_that_chat_only(client, csrf, cfg, tmp_path):
+    cfg.clear()
+    first = _propose(tmp_path)
+    r = client.post(f"/api/host-shell/{first['request_id']}/cancel", json={"context_id": "tab-1"}, headers=csrf)
+    assert r.json()["status"] == "denied"
+    again = _propose(tmp_path)
+    assert "error" in again and "_sandbox_approval" not in again
+    assert "Do not retry" in again["error"]
+    assert "_sandbox_approval" in _propose(tmp_path, _context_id="tab-2")
+
+
+def test_cancelling_a_normal_approval_card_does_not_count_as_not_now(client, csrf, cfg, tmp_path):
+    out = _propose(tmp_path)
+    client.post(f"/api/host-shell/{out['request_id']}/cancel", json={"context_id": "tab-1"}, headers=csrf)
+    cfg.clear()
+    assert "_sandbox_approval" in _propose(tmp_path)
+
+
+def test_turning_off_stops_running_commands(client, csrf, cfg, tmp_path):
+    req, grandchild = _run_sleeper(client, csrf, tmp_path)
+    r = client.put("/api/host-shell/enabled", json={"enabled": False}, headers=csrf)
+    assert r.status_code == 200
+    assert "host_commands" not in cfg
+    assert _poll(client, req.id)["run"]["state"] == "cancelled"
+    assert _wait_for(lambda: not _alive(grandchild)), "the command survived turning running commands off"
+
+
+def test_turning_on_does_not_stop_anything(client, csrf, cfg, tmp_path):
+    req, grandchild = _run_sleeper(client, csrf, tmp_path)
+    client.put("/api/host-shell/enabled", json={"enabled": True}, headers=csrf)
+    state = client.get(f"/api/host-shell/{req.id}", params={"context_id": "tab-1"}).json()["run"]["state"]
+    assert state in ("preparing", "running")
+    assert _alive(grandchild)
+    client.post(f"/api/host-shell/{req.id}/cancel", json={"context_id": "tab-1"}, headers=csrf)
+    assert _wait_for(lambda: not _alive(grandchild))
+
+
+def _hold_runs(monkeypatch):
+    """Runs that stay running until released, with no real process."""
+    import threading
+
+    release = threading.Event()
+    monkeypatch.setattr(shell_tools, "run_host_request",
+                        lambda req, **kw: release.wait(20) and {"stdout": "", "stderr": "", "exit_code": 0})
+    return release
+
+
+def test_status_lists_each_running_command_with_its_tab(client, csrf, cfg, tmp_path, monkeypatch):
+    release = _hold_runs(monkeypatch)
+    req = host_requests.create("tab-1", "npm run render", str(tmp_path), "", "", 60)
+    assert client.get("/api/host-shell/status").json()["running"] == []
+    client.post(f"/api/host-shell/{req.id}/run", json={"context_id": "tab-1"}, headers=csrf)
+    assert _wait_for(lambda: client.get("/api/host-shell/status").json()["running"])
+    running = client.get("/api/host-shell/status").json()["running"]
+    release.set()
+    assert [(c["request_id"], c["context_id"], c["command"]) for c in running] == [(req.id, "tab-1", "npm run render")]
+    assert _poll(client, req.id)["run"]["state"] == "finished"
+    assert client.get("/api/host-shell/status").json()["running"] == []
+
+
+def test_status_shows_a_cleaned_command(client, csrf, cfg, tmp_path, monkeypatch):
+    release = _hold_runs(monkeypatch)
+    req = host_requests.create("tab-1", "echo a‮b​c[31m", str(tmp_path), "", "", 60)
+    client.post(f"/api/host-shell/{req.id}/run", json={"context_id": "tab-1"}, headers=csrf)
+    assert _wait_for(lambda: client.get("/api/host-shell/status").json()["running"])
+    command = client.get("/api/host-shell/status").json()["running"][0]["command"]
+    release.set()
+    assert "‮" not in command and "​" not in command and "" not in command
+
+
+def test_stop_all_route_stops_every_running_command(client, csrf, tmp_path):
+    first = _run_sleeper(client, csrf, tmp_path / "a", tab="tab-1")
+    second = _run_sleeper(client, csrf, tmp_path / "b", tab="tab-2")
+    r = client.post("/api/host-shell/stop-all", headers=csrf)
+    assert r.status_code == 200
+    for (req, grandchild), tab in ((first, "tab-1"), (second, "tab-2")):
+        assert _poll(client, req.id, tab)["run"]["state"] == "cancelled"
+        assert _wait_for(lambda: not _alive(grandchild))
