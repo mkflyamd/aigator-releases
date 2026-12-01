@@ -22,7 +22,7 @@ The app uses AI models to draft text, write code, and take actions. Models can b
 
 ## 5. Third-party services and software
 
-AI providers, connected services and open-source components are provided by others and are governed by their own terms and licences. We do not control them and are not responsible for them. Notices for open-source components are listed in `NOTICE` and `THIRD_PARTY_NOTICES`.
+AI providers, connected services and open-source components are provided by others and are governed by their own terms and licences. We do not control them and are not responsible for them. Notices for open-source components are in `NOTICE` in the source repository and in `THIRD_PARTY_NOTICES.txt` in the installed app's `resources` folder.
 
 ## 6. Privacy
 
