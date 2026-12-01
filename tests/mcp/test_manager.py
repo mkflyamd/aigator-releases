@@ -1265,3 +1265,26 @@ def test_registration_stores_dependency_metadata_on_the_connection_record(tmp_pa
     assert storage[0]["plugin_id"] == "imported-skill"
     assert acquire.call_args.args[0].get("name") == "server"
     _unregister(result["id"])
+
+
+def test_a_stored_sandbox_approval_survives_an_edit_and_a_caller_cannot_supply_one(tmp_path, monkeypatch):
+    from mcp.manager import add_or_update
+
+    _write_policy(tmp_path, monkeypatch)
+    stored = {"approval": {"digest": "sha256:stored", "declaration": {}, "at": "x"}}
+    monkeypatch.setattr("mcp.manager._load_connections", lambda: [{"id": "c1", "transport": "stdio", "command": "python", "sandbox": stored}])
+    seen = {}
+
+    def fake_async(entry, skill_id, name, provisional):
+        seen.update(provisional)
+        return {"ok": True}
+
+    monkeypatch.setattr("mcp.manager._add_or_update_stdio_async", fake_async)
+    forged = {"approval": {"digest": "sha256:forged", "declaration": {}, "at": "y"}}
+    add_or_update({"transport": "stdio", "command": "python", "connection_id": "c1", "sandbox": forged, "_sync": False})
+    assert seen.get("sandbox") == stored
+
+    seen.clear()
+    monkeypatch.setattr("mcp.manager._load_connections", lambda: [])
+    add_or_update({"transport": "stdio", "command": "python", "connection_id": "new", "sandbox": forged, "_sync": False})
+    assert "sandbox" not in seen

@@ -94,7 +94,7 @@ def _launch_policy_error(conn: dict) -> str:
 
 
 def _carry_launch_fields(target: dict, source: dict) -> dict:
-    for key in ("plugin_id", "launch_deps"):
+    for key in ("plugin_id", "launch_deps", "server_dir", "sandbox"):
         if source.get(key):
             target[key] = source[key]
     return target
@@ -1174,6 +1174,10 @@ def add_or_update(entry: dict) -> dict:
         entry["env"] = cur_env
 
     if transport == "stdio":
+        # The approval is only ever read from the stored record, never from the caller.
+        entry = {k: v for k, v in entry.items() if k != "sandbox"}
+        if existing and existing.get("sandbox"):
+            entry["sandbox"] = existing["sandbox"]
         command = (entry.get("command") or "").strip()
         if not command:
             return {"ok": False, "error": "command is required for stdio transport"}
@@ -1511,8 +1515,7 @@ def _build_disabled_connection(
         conn["env"] = provisional.get("env", {})
         if provisional.get("cwd"):
             conn["cwd"] = provisional["cwd"]
-        if provisional.get("launch_deps"):
-            conn["launch_deps"] = provisional["launch_deps"]
+        _carry_launch_fields(conn, provisional)
     else:
         conn["url"] = provisional.get("url", "")
         conn["auth_type"] = provisional.get("auth_type", "none")
@@ -1610,6 +1613,8 @@ def register_plugin_mcp_server(
         if provisional.get("cwd"):
             entry["cwd"] = provisional["cwd"]
         entry["plugin_id"] = plugin_id
+        if provisional.get("server_dir"):
+            entry["server_dir"] = provisional["server_dir"]
         if provisional.get("launch_deps"):
             entry["launch_deps"] = provisional["launch_deps"]
     else:

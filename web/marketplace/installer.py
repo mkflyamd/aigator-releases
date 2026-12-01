@@ -1261,6 +1261,8 @@ def _register_plugin_mcp_servers(plugin_id: str, plugin_dir: Path) -> list[str]:
             continue
         missing = _missing_secrets_for_server(parsed)
         provisional = _dataclasses.asdict(parsed)
+        if provisional.get("transport", "stdio") == "stdio":
+            provisional["server_dir"] = str(plugin_dir)
         result = _mcp_manager.register_plugin_mcp_server(
             plugin_id, name, provisional, missing
         )
@@ -1313,6 +1315,7 @@ def _start_inferred_mcp_server(skill_id: str, spec) -> dict:
         "env": {},
         "name": spec.name,
         "cwd": str(skill_dir),
+        "server_dir": str(skill_dir),
         "launch_deps": {"dependencies": list(spec.dependencies), "python": spec.python},
     }
     out: dict = {}
