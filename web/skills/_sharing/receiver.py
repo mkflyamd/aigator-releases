@@ -10,6 +10,7 @@ from marketplace import state as skill_state
 from marketplace.permissions import declared_permissions, files_digest, summarize_package
 
 from . import bundle
+from . import repo as skill_repo
 from .backend import JSON_MAX_BYTES as MAX_JSON_BYTES
 from .backend import MAX_BUNDLE_BYTES, same_owner
 from .errors import ShareError
@@ -97,6 +98,14 @@ def _check_manifest(manifest, version: int) -> None:
         raise _invalid("This shared skill's manifest is not valid, so it was not opened.")
 
 
+def _verify_history(fetched: dict, manifest: dict, digest: str) -> None:
+    """Checked when the version carries its history and this machine has git; otherwise the digest checks stand alone."""
+    bundles, history = fetched.get("history_bundles"), manifest.get("history")
+    if not bundles or not history or not skill_repo.git_status(refresh=False)["available"]:
+        return
+    skill_repo.verify_history(bundles, history.get("commit") if isinstance(history, dict) else None, digest)
+
+
 def _fetch(provider, ref: dict, version: int | None) -> dict:
     location = provider.locate(ref)
     pointer = provider.latest(location)
@@ -132,6 +141,7 @@ def _fetch(provider, ref: dict, version: int | None) -> dict:
     digest = files_digest(files)
     if digest != manifest["files_digest"]:
         raise ShareError("tampered", "The skill's files do not match what the author published.")
+    _verify_history(fetched, manifest, digest)
     return {
         "doc": doc,
         "owner": owner,

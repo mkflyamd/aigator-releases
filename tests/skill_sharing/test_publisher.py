@@ -57,7 +57,7 @@ def test_reused_publish_returns_a_message_with_the_same_link(provider, make_mine
 
 def test_skill_json_is_written_last(provider, make_mine):
     publisher.publish(provider, make_mine(), author="A")
-    assert [name for _folder, name in provider.writes] == ["bundle.zip", "manifest.json", "skill.json"]
+    assert [name for _folder, name in provider.writes] == ["bundle.zip", "history.bundle", "manifest.json", "skill.json"]
 
 
 def test_entry_records_the_share_state(provider, make_mine):
@@ -154,8 +154,8 @@ def test_a_failed_skill_json_write_leaves_the_entry_alone_and_a_retry_succeeds(p
         publisher.publish(provider, skill_id, author="A")
     assert "share_source" not in skill_state.get_entry(skill_id)
     out = publisher.publish(provider, skill_id, author="A")
-    assert out["version"] == 1
-    assert skill_state.get_entry(skill_id)["published_version"] == 1
+    assert out["version"] == 2
+    assert skill_state.get_entry(skill_id)["published_version"] == 2
 
 
 def test_a_concurrent_edit_of_skill_json_is_a_conflict(provider, make_mine, skills_dir):

@@ -175,8 +175,11 @@ def _publish(
         zip_bytes = bundle.build_zip(files)
 
         repository = skill_repo.SkillRepository(skill_id)
+        attempted: list[int] = []
 
         def artifact(number: int) -> dict:
+            repository.drop_tags([n for n in attempted if n != number])
+            attempted.append(number)
             committed = repository.commit_version(number, files, author=author, created_at=created_at)
             made = repository.create_bundle(number)
             history = {"commit": committed["commit"], "tree": committed["tree"], "base": made["base"]}

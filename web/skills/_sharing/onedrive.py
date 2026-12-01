@@ -2,7 +2,8 @@
 
 A class using this mixin provides default_root, child_folder, describe_folder, item_meta, read_file, read_json,
 write_file_create, write_json_create, write_json_replace, grant_read, my_user_id and my_display_name.
-Layout is unchanged: <skill>/skill.json is the pointer, <skill>/v<N>/bundle.zip and manifest.json are immutable.
+Layout: <skill>/skill.json is the pointer; <skill>/v<N>/bundle.zip, history.bundle and manifest.json are written
+once and never modified. history.bundle holds the git commits since the version named by the manifest's history.base.
 """
 
 import json
@@ -12,6 +13,7 @@ from .backend import JSON_MAX_BYTES, MAX_BUNDLE_BYTES, Artifact, checked_doc
 from .errors import ShareError
 
 _MAX_VERSION_CLAIMS = 5
+_MAX_HISTORY_BYTES = 8 * MAX_BUNDLE_BYTES
 _TAKEN = (
     "Other versions of this skill are being saved in the shared folder right now, so nothing was "
     "overwritten. Try again in a minute."
@@ -84,18 +86,53 @@ class OneDriveBackendMixin:
             creators.add(created)
         return creators.pop() if len(creators) == 1 else ""
 
+    def _history_chain(self, location: dict, version: int, manifest) -> list[bytes] | None:
+        """The history bundles that lead to `version`, oldest first. None when the chain is absent or incomplete."""
+        history = manifest.get("history") if isinstance(manifest, dict) else None
+        bundles, number, total = [], version, 0
+        while isinstance(history, dict):
+            base = history.get("base")
+            if isinstance(base, bool) or not isinstance(base, int) or not 0 <= base < number:
+                return None
+            folder = self.child_folder(location, f"v{number}", create=False)
+            found = self.read_file(folder, "history.bundle", MAX_BUNDLE_BYTES) if folder else None
+            total += len(found[0]) if found else 0
+            if found is None or total > _MAX_HISTORY_BYTES:
+                return None
+            bundles.insert(0, found[0])
+            if base == 0:
+                return bundles
+            number = base
+            folder = self.child_folder(location, f"v{number}", create=False)
+            earlier = self.read_json(folder, "manifest.json", JSON_MAX_BYTES) if folder else None
+            history = earlier[0].get("history") if earlier else None
+        return None
+
     def fetch(self, location: dict, version: int) -> Artifact:
         version_folder = self.child_folder(location, f"v{version}", create=False)
         manifest_read = self.read_json(version_folder, "manifest.json", JSON_MAX_BYTES) if version_folder else None
         bundle_read = self.read_file(version_folder, "bundle.zip", MAX_BUNDLE_BYTES) if version_folder else None
         if manifest_read is None or bundle_read is None:
             raise ShareError("not_found", f"Version {version} of this shared skill is incomplete.")
+        manifest = manifest_read[0]
+        history = manifest.get("history") if isinstance(manifest, dict) else None
         return {
             "snapshot_zip": bundle_read[0],
-            "manifest": manifest_read[0],
-            "history_bundles": None,
-            "history_tree": None,
+            "manifest": manifest,
+            "history_bundles": self._history_chain(location, version, manifest),
+            "history_tree": history.get("tree") if isinstance(history, dict) else None,
         }
+
+    def _create_or_match(self, folder: dict, name: str, data: bytes) -> bool:
+        """Create the file. False when it already holds different bytes, so the version number is not ours."""
+        try:
+            self.write_file_create(folder, name, data)
+            return True
+        except ShareError as err:
+            if err.code != "conflict":
+                raise
+        theirs = self.read_file(folder, name)
+        return theirs is not None and theirs[0] == data
 
     def _claim_version(self, location: dict, version: int, artifact) -> tuple[int, dict]:
         """Write vN without ever overwriting an existing version folder. Returns (version, manifest).
@@ -110,17 +147,15 @@ class OneDriveBackendMixin:
             built = artifact(version) if renumber else artifact
             zip_bytes, manifest = built["snapshot_zip"], built["manifest"]
             version_folder = self.child_folder(location, f"v{version}")
-            try:
-                self.write_file_create(version_folder, "bundle.zip", zip_bytes)
-            except ShareError as err:
-                if err.code != "conflict":
-                    raise
-                theirs = self.read_file(version_folder, "bundle.zip")
-                if theirs is None or theirs[0] != zip_bytes:
-                    if not renumber:
-                        raise ShareError("conflict", _TAKEN) from err
-                    version += 1
-                    continue
+            history_bundle = (built.get("history_bundles") or [None])[-1]
+            if not self._create_or_match(version_folder, "bundle.zip", zip_bytes) or (
+                history_bundle is not None
+                and not self._create_or_match(version_folder, "history.bundle", history_bundle)
+            ):
+                if not renumber:
+                    raise ShareError("conflict", _TAKEN)
+                version += 1
+                continue
             try:
                 self.write_file_create(version_folder, "manifest.json", _json_bytes(manifest))
             except ShareError as err:
@@ -150,7 +185,12 @@ class OneDriveBackendMixin:
             "latest": version,
             "versions": [
                 *(doc["versions"] if doc else []),
-                {"version": version, "files_digest": manifest["files_digest"], "created_at": manifest["created_at"]},
+                {
+                    "version": version,
+                    "files_digest": manifest["files_digest"],
+                    "created_at": manifest["created_at"],
+                    **({"commit": manifest["history"]["commit"]} if manifest.get("history") else {}),
+                },
             ],
             "updated_at": manifest["created_at"],
         }

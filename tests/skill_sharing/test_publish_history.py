@@ -22,6 +22,7 @@ def _fresh_git_status():
 def _git_missing(monkeypatch):
     monkeypatch.setattr(repo, "_platform_key", lambda: "linux")
     monkeypatch.setattr(repo, "_find_git", lambda skip=(): None)
+    repo._status_cache = None
     started = []
 
     def refuse(cmd, *a, **k):
@@ -100,3 +101,91 @@ def test_a_commit_that_does_not_match_the_files_aborts_before_upload(provider, m
         publisher.publish(provider, skill_id, author="A")
     assert err.value.code == "history_mismatch"
     assert provider.files == {}
+
+
+def _history_key(provider, out, version):
+    folder = provider.child_folder(out["folder"], f"v{version}", create=False)
+    return (folder["folder_id"], "history.bundle")
+
+
+def _as_recipient(skills_dir):
+    installer.save_installed([])
+    shutil.rmtree(skills_dir / "mine")
+
+
+def test_every_version_folder_holds_an_incremental_history_bundle(provider, make_mine, skills_dir):
+    skill_id = make_mine()
+    first = publisher.publish(provider, skill_id, author="A")
+    (skills_dir / "mine" / skill_id / "notes.md").write_bytes(b"more")
+    second = publisher.publish(provider, skill_id, author="A")
+    assert _history_key(provider, first, 1) in provider.files
+    assert _history_key(provider, second, 2) in provider.files
+    bundles = provider.fetch(second["folder"], 2)["history_bundles"]
+    assert len(bundles) == 2
+    repo.verify_history(bundles, provider.fetch(second["folder"], 2)["manifest"]["history"]["commit"], second["digest"])
+
+
+def test_review_verifies_the_history_and_a_swapped_bundle_blocks_it(provider, make_mine, skills_dir):
+    skill_id = make_mine()
+    out = publisher.publish(provider, skill_id, author="A")
+    _as_recipient(skills_dir)
+    ref = messages.parse_share_link(out["link"])
+    assert receiver.review(provider, ref)["version"] == 1
+
+    key = _history_key(provider, out, 1)
+    provider.files[key] = (b"not a bundle", provider.files[key][1])
+    with pytest.raises(ShareError) as err:
+        receiver.review(provider, ref)
+    assert err.value.code == "history_mismatch"
+    assert err.value.message == "History does not match the published skill."
+
+
+def test_a_history_bundle_for_other_files_is_refused(provider, make_mine, skills_dir):
+    first_id = make_mine("First Skill", instructions="alpha")
+    other = publisher.publish(provider, first_id, author="A")
+    second_id = make_mine("Second Skill", instructions="beta")
+    mine = publisher.publish(provider, second_id, author="A")
+    _as_recipient(skills_dir)
+    stolen = provider.files[_history_key(provider, other, 1)]
+    provider.files[_history_key(provider, mine, 1)] = (stolen[0], provider.files[_history_key(provider, mine, 1)][1])
+    with pytest.raises(ShareError) as err:
+        receiver.review(provider, messages.parse_share_link(mine["link"]))
+    assert err.value.code == "history_mismatch"
+
+
+def test_without_git_a_swapped_history_bundle_is_not_checked_and_the_digest_still_protects(provider, make_mine, skills_dir, monkeypatch):
+    skill_id = make_mine()
+    out = publisher.publish(provider, skill_id, author="A")
+    _as_recipient(skills_dir)
+    key = _history_key(provider, out, 1)
+    provider.files[key] = (b"not a bundle", provider.files[key][1])
+    started = _git_missing(monkeypatch)
+    card = receiver.review(provider, messages.parse_share_link(out["link"]))
+    assert card["digest"] == out["digest"] and started == []
+
+
+def test_a_version_number_taken_by_someone_else_does_not_leave_a_broken_history_chain(provider, make_mine, skills_dir):
+    skill_id = make_mine()
+    first = publisher.publish(provider, skill_id, author="A")
+    squatter = provider.child_folder(first["folder"], "v2")
+    provider.write_file_create(squatter, "bundle.zip", b"someone else's bytes")
+    (skills_dir / "mine" / skill_id / "notes.md").write_bytes(b"more")
+    out = publisher.publish(provider, skill_id, author="A")
+    assert out["version"] == 3
+    assert repo.SkillRepository(skill_id)._tags().keys() >= {1, 3} and 2 not in repo.SkillRepository(skill_id)._tags()
+    _as_recipient(skills_dir)
+    card = receiver.review(provider, messages.parse_share_link(out["link"]))
+    assert card["version"] == 3 and card["digest"] == out["digest"]
+
+
+def test_a_second_machine_with_no_local_history_publishes_a_full_bundle_that_still_verifies(provider, make_mine, skills_dir):
+    skill_id = make_mine()
+    publisher.publish(provider, skill_id, author="A")
+    repo._remove_tree(repo.SkillRepository(skill_id).dir)
+    (skills_dir / "mine" / skill_id / "notes.md").write_bytes(b"more")
+    out = publisher.publish(provider, skill_id, author="A")
+    fetched = provider.fetch(out["folder"], 2)
+    assert fetched["manifest"]["history"]["base"] == 0
+    assert len(fetched["history_bundles"]) == 1
+    _as_recipient(skills_dir)
+    assert receiver.review(provider, messages.parse_share_link(out["link"]))["version"] == 2

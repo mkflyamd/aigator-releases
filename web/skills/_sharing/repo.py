@@ -367,6 +367,15 @@ class SkillRepository:
         _run(["update-ref", "--stdin"], cwd=self.dir, stdin="".join(updates).encode("ascii"))
         return {"commit": commit, "tree": tree, "parent": parent}
 
+    def drop_tags(self, numbers) -> None:
+        """Forget local tags for versions that were attempted but never published under that number."""
+        if not numbers:
+            return
+        tags = self._tags()
+        updates = [f"delete refs/tags/v{n}\n" for n in numbers if n in tags]
+        if updates:
+            _run(["update-ref", "--stdin"], cwd=self.dir, stdin="".join(updates).encode("ascii"))
+
     def create_bundle(self, version: int) -> dict:
         """The history of v<version> as one immutable bundle: {data, base}. `base` is the version the bundle builds
         on (an incremental bundle, with that version's tag as a prerequisite) or 0 for a full bundle."""

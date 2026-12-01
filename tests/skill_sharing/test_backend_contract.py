@@ -307,3 +307,93 @@ def test_a_version_file_swapped_for_the_editors_own_has_no_trusted_creator(backe
 def test_a_missing_version_has_no_creator(backend):
     location = backend.create_location("weekly")
     assert backend.version_creator(location, 3) == ""
+
+
+def _with_history(base, data):
+    zip_bytes = bundle.build_zip(FILES)
+
+    def make(number):
+        history = {"commit": "a" * 40, "tree": "b" * 40, "base": base(number) if callable(base) else base}
+        manifest = bundle.build_manifest(
+            "weekly", number, FILES, zip_bytes, author="Me", created_at="2026-12-01T00:00:00+00:00", history=history
+        )
+        return {"snapshot_zip": zip_bytes, "manifest": manifest, "history_bundles": [data(number)], "history_tree": "b" * 40}
+
+    return make
+
+
+def _all_files(backend):
+    if isinstance(backend, FakeProvider):
+        return dict(backend.files)
+    return {(v["parent"], v["name"]): (v["data"], v["etag"]) for v in backend._gc.items.values() if not v["folder"]}
+
+
+def test_each_version_stores_its_own_immutable_history_bundle(backend):
+    location = backend.create_location("weekly")
+    backend.publish(location, 1, _with_history(0, lambda n: b"full"), None)
+    folder = backend.child_folder(location, "v1", create=False)
+    assert backend.read_file(folder, "history.bundle")[0] == b"full"
+    assert backend.fetch(location, 1)["history_tree"] == "b" * 40
+
+
+def test_fetch_returns_the_chain_of_incremental_bundles_oldest_first(backend):
+    location = backend.create_location("weekly")
+    backend.publish(location, 1, _with_history(0, lambda n: b"b1"), None)
+    backend.publish(location, 2, _with_history(1, lambda n: b"b2"), backend.latest(location))
+    backend.publish(location, 3, _with_history(2, lambda n: b"b3"), backend.latest(location))
+    assert backend.fetch(location, 3)["history_bundles"] == [b"b1", b"b2", b"b3"]
+    assert backend.fetch(location, 2)["history_bundles"] == [b"b1", b"b2"]
+
+
+def test_a_full_bundle_later_in_the_chain_starts_the_chain_there(backend):
+    location = backend.create_location("weekly")
+    backend.publish(location, 1, _with_history(0, lambda n: b"b1"), None)
+    backend.publish(location, 2, _with_history(0, lambda n: b"b2"), backend.latest(location))
+    assert backend.fetch(location, 2)["history_bundles"] == [b"b2"]
+
+
+def test_a_missing_history_bundle_means_no_chain_not_an_error(backend):
+    location = backend.create_location("weekly")
+    backend.publish(location, 1, _with_history(0, lambda n: b"b1"), None)
+    backend.publish(location, 2, _with_history(1, lambda n: b"b2"), backend.latest(location))
+    folder = backend.child_folder(location, "v1", create=False)
+    if isinstance(backend, FakeProvider):
+        del backend.files[(folder["folder_id"], "history.bundle")]
+    else:
+        gc = backend._gc
+        del gc.items[gc._find(folder["folder_id"], "history.bundle")]
+    assert backend.fetch(location, 2)["history_bundles"] is None
+    assert backend.fetch(location, 2)["snapshot_zip"] == bundle.build_zip(FILES)
+
+
+def test_a_lying_base_cannot_loop_or_reach_forward(backend):
+    location = backend.create_location("weekly")
+    backend.publish(location, 1, _with_history(5, lambda n: b"b1"), None)
+    assert backend.fetch(location, 1)["history_bundles"] is None
+
+
+def test_publishing_never_modifies_a_file_that_already_exists_except_the_pointer(backend):
+    location = backend.create_location("weekly")
+    backend.publish(location, 1, _with_history(0, lambda n: b"b1"), None)
+    before = _all_files(backend)
+    backend.publish(location, 2, _with_history(1, lambda n: b"b2"), backend.latest(location))
+    after = _all_files(backend)
+    changed = {key for key in before if after.get(key) != before[key]}
+    pointer = {key for key in before if key[1] == "skill.json"}
+    assert changed == pointer
+    assert len(changed) == 1
+
+
+def test_a_taken_history_bundle_name_skips_the_version(backend):
+    location = backend.create_location("weekly")
+    squatter = backend.child_folder(location, "v1")
+    backend.write_file_create(squatter, "history.bundle", b"someone else's")
+    out = backend.publish(location, 1, _with_history(0, lambda n: b"mine"), None)
+    assert out["version"] == 2
+    assert backend.read_file(squatter, "history.bundle")[0] == b"someone else's"
+
+
+def test_the_pointer_lists_the_commit_of_each_version(backend):
+    location = backend.create_location("weekly")
+    backend.publish(location, 1, _with_history(0, lambda n: b"b1"), None)
+    assert backend.latest(location)["versions"][0]["commit"] == "a" * 40
