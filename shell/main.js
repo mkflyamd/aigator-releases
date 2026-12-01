@@ -5758,6 +5758,7 @@ app.whenReady().then(() => {
         outlook: {
           url: OUTLOOK_URL,
           pinModule: OUTLOOK_PIN_MODULE,
+          homeHosts: OUTLOOK_HOME_HOSTS,
           session: () => session.fromPartition(OUTLOOK_PARTITION),
           applyPolicy: (pane) =>
             applyNavigationPolicy(pane, { name: 'outlook-partner', homeHosts: OUTLOOK_HOME_HOSTS }),

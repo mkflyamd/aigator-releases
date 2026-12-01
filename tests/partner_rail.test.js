@@ -27,6 +27,7 @@ function setup(polls, response = 0) {
         loadURL: (url) => {
           this.url = url;
         },
+        getURL: () => this.url || '',
         executeJavaScript: async (script) => {
           this.scripts.push(script);
         },
@@ -82,6 +83,7 @@ function setup(polls, response = 0) {
     url: 'https://outlook.office.com/mail/',
     session: () => ({ partition: 'persist:outlook' }),
     pinModule: 'PIN_MODULE',
+    homeHosts: ['outlook.office.com'],
     applyPolicy: (win) => policied.push(win),
   };
   const rail = createPartnerRail({ electron, backendRequest, backendUrl: BASE, outlook });
@@ -364,4 +366,15 @@ test('the outlook pane gets the pin button and hands a pinned email to the backe
     url: 'https://outlook.office.com/mail/inbox/id/AAMk%2F1%3D',
   });
   assert.strictEqual(handoffs[0].headers['X-CSRF-Token'], 'aigator-fake-api-key');
+});
+
+test('a pin is ignored while the outlook pane is not on an outlook host', async () => {
+  const { rail, windows, calls } = setup([open(HOST), pane('outlook')]);
+  await rail.tick();
+  await rail.tick();
+  const out = windows[1];
+  out.url = 'https://evil.example/';
+  out.webContents.executeJavaScript = async () => ({ id: 'x', label: 'forged' });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.strictEqual(calls.filter((c) => c.path === '/api/sdk/shell/handoff').length, 0);
 });

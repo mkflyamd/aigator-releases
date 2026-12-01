@@ -7,8 +7,17 @@ const PIN_POLL_MS = 300;
 const TAKE_PIN =
   '(function(){var c=window.__gatorPinCtx||null;window.__gatorPinCtx=null;return c;})()';
 
+function hostOf(url) {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return '';
+  }
+}
+
 function createPartnerPane({ BrowserWindow, backendUrl, outlook, onPin = () => {}, log = () => {} }) {
   const origin = new URL(backendUrl).origin;
+  const onHomeHost = (url) => (outlook.homeHosts || []).includes(hostOf(url));
   let win = null;
   let appId = null;
 
@@ -28,6 +37,7 @@ function createPartnerPane({ BrowserWindow, backendUrl, outlook, onPin = () => {
       // A pin made in the pane leaves the page as window.__gatorPinCtx; take it and hand it on.
       const timer = setInterval(() => {
         if (w.isDestroyed()) return clearInterval(timer);
+        if (!onHomeHost(w.webContents.getURL())) return;
         Promise.resolve(w.webContents.executeJavaScript(TAKE_PIN))
           .then((ctx) => {
             if (ctx && ctx.id) onPin({ id: String(ctx.id), label: String(ctx.label || 'Email') });
