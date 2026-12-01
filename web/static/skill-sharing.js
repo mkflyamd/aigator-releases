@@ -561,6 +561,7 @@
 
   var STEP_NAMES = ['Save', 'Share'];
   var LOAD_ERROR = 'Could not load your folders. Try again.';
+  var PROVIDER_ERROR = 'Could not choose where to share. Try again.';
   var NO_RESPONSE = { resp: { ok: false }, body: null };
 
   function _relinkedNotice() {
@@ -656,7 +657,43 @@
     var d = out.body && out.body.detail;
     var code =
       d && typeof d === 'object' && !Array.isArray(d) && typeof d.error === 'string' ? d.error : '';
-    return { code: code, text: shareErrorText(out.resp, out.body) };
+    var install = d && typeof d === 'object' && !Array.isArray(d) ? d.install : null;
+    return { code: code, text: shareErrorText(out.resp, out.body), install: install || null };
+  }
+
+  // "Publishing needs Git." with the installer for this platform. The server
+  // sends the link and the label (a 422 git_missing), so nothing here guesses a
+  // platform; macOS detection is the server's, through xcode-select, never `git
+  // --version`, which opens the Xcode installer dialog.
+  function blockedBox(title, text) {
+    var box = _el('div', 'ss-audience is-blocked');
+    box.setAttribute('role', 'alert');
+    box.appendChild(_el('div', 'ss-audience-title', title));
+    box.appendChild(_el('div', 'ss-audience-text', text));
+    return box;
+  }
+
+  function _gitPrompt(install) {
+    var box = blockedBox(
+      'Publishing needs Git',
+      'Install Git, then try again. Nothing has been shared yet.',
+    );
+    var help = install && typeof install === 'object' ? install : {};
+    if (typeof help.url === 'string' && help.url.indexOf('https://') === 0) {
+      var a = _el('a', 'ss-link-btn', 'Get ' + (help.label || 'Git'));
+      a.href = help.url;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      box.appendChild(a);
+    } else if (help.label) {
+      box.appendChild(_el('p', 'ss-audience-text', 'Install ' + help.label + '.'));
+    }
+    return box;
+  }
+
+  function _scopeOf(people, org) {
+    if (org) return 'organization';
+    return people.length ? 'people' : 'private';
   }
 
   function sizeText(bytes) {
@@ -688,8 +725,22 @@
       result: null,
       publishing: false,
       error: null,
+      // Provider choice: what the server's audience rule picked and what the
+      // sender switched to ('' means "follow the server's default"). GitHub
+      // needs the invitation confirmation before it may add anyone.
+      providerChoice: '',
+      providerInfo: null,
+      org: '',
+      inviteAck: false,
+      git: null,
+      gitChecked: false,
+      // True once this screen has been drawn: the provider switch and the git
+      // check are only needed on Share, and only once the screen is up, so the
+      // Save step and the tests that only want the message stay unchanged.
+      drawn: false,
     };
     var checkSeq = 0;
+    var providerSeq = 0;
     var focus = [];
     var shell = _openShell('Share "' + skillId + '"', function () {
       if (published && deps.refresh) deps.refresh();
@@ -841,15 +892,192 @@
       return c.status === 'ok' && (c.audience.kind === 'private' || S.ack);
     }
 
-    var view = {};
+    // ── Provider choice (follows the audience, and the sender may switch) ───
 
-    function blockedBox(title, text) {
-      var box = _el('div', 'ss-audience is-blocked');
-      box.setAttribute('role', 'alert');
-      box.appendChild(_el('div', 'ss-audience-title', title));
-      box.appendChild(_el('div', 'ss-audience-text', text));
-      return box;
+    function providerKind() {
+      if (!S.drawn) return 'onedrive';
+      return S.providerInfo ? S.providerInfo.kind : 'onedrive';
     }
+
+    // Asks the server which provider fits these people and this audience. Its
+    // answer is the default; a previous switch by the sender wins while that
+    // provider is still offered. `prefer` is only sent for a real switch, so
+    // the server's own choice stands for everyone who never touches it.
+    function refreshProvider() {
+      var people = sh.field ? sh.field.people() : S.people;
+      var names = people.map(function (p) {
+        return p.email;
+      });
+      var prefer = S.providerChoice || null;
+      var mine = ++providerSeq;
+      var q =
+        '?scope=' +
+        encodeURIComponent(_scopeOf(names, S.org)) +
+        '&people=' +
+        encodeURIComponent(names.join(',')) +
+        (S.org ? '&org=' + encodeURIComponent(S.org) : '') +
+        (prefer ? '&prefer=' + encodeURIComponent(prefer) : '');
+      get('/api/skills/share/provider' + q).then(function (r) {
+        if (mine !== providerSeq || shell.closed) return;
+        var b = r.body || {};
+        if (!ok(r) || !b.kind) {
+          S.providerInfo = { error: shareErrorText(r.resp, r.body, PROVIDER_ERROR) };
+        } else {
+          S.providerInfo = {
+            kind: b.kind,
+            label: b.label || b.kind,
+            reason: b.reason || '',
+            notice: b.notice || '',
+            invitation_notice: b.invitation_notice || '',
+          };
+          // A switch to the provider the server now offers needs no preference any more.
+          if (S.providerChoice && S.providerChoice === b.kind) S.providerChoice = '';
+          if (b.kind === 'github') ensureGit();
+        }
+        renderProvider();
+        fillPreview();
+        updateButtons();
+        // Only a different provider needs the message again; a failed one is
+        // retried by Try again, not silently behind the sender's back.
+        if (S.previewKind !== providerKind()) loadPreview();
+      });
+    }
+
+    function renderProvider() {
+      if (!sh.providerHost) return;
+      _clear(sh.providerHost);
+      var info = S.providerInfo || {};
+      if (info.error) {
+        sh.providerHost.appendChild(blockedBox('Could not choose where to share', info.error));
+        return;
+      }
+      var box = _el('div', 'ss-provider');
+      var title = _el('p', 'ss-provider-title', 'Share through ' + (info.label || 'OneDrive'));
+      box.appendChild(title);
+      if (info.reason) box.appendChild(_el('p', 'ss-provider-text', info.reason));
+      var choice = _providerChoice(info.kind);
+      box.appendChild(choice.el);
+      sh.providerHost.appendChild(box);
+      if (info.notice) {
+        var people = _el('div', 'ss-notice');
+        people.setAttribute('role', 'note');
+        people.appendChild(_el('p', 'ss-notice-title', 'Each person needs a GitHub account'));
+        people.appendChild(_el('p', 'ss-notice-text', info.notice));
+        sh.providerHost.appendChild(people);
+      }
+      renderInvite();
+    }
+
+    // One radio group: the provider the audience rule picked, and OneDrive when
+    // GitHub is the choice, so the sender can fall back. Missing permission to
+    // create an organization repository is the server's to decide; until it
+    // says otherwise both are offered.
+    function _providerChoice(serverKind) {
+      var wrap = _el('div', 'ss-provider-choice');
+      wrap.setAttribute('role', 'radiogroup');
+      wrap.setAttribute('aria-label', 'Where to share');
+      var labelId = 'ss-prov-label-' + Date.now();
+      wrap.setAttribute('aria-labelledby', labelId);
+      var options = [
+        { kind: 'github', name: 'GitHub' },
+        { kind: 'onedrive', name: 'OneDrive' },
+      ];
+      var current = S.providerChoice || serverKind;
+      var radios = [];
+      options.forEach(function (opt) {
+        var row = _el('label', current === opt.kind ? 'ss-prov-opt is-selected' : 'ss-prov-opt');
+        var radio = _el('input');
+        radio.type = 'radio';
+        radio.name = 'ss-provider';
+        radio.value = opt.kind;
+        radio.checked = current === opt.kind;
+        radio.disabled = !!S.publishing;
+        radio.addEventListener('change', function () {
+          if (S.providerChoice === opt.kind) return;
+          S.providerChoice = opt.kind;
+          S.inviteAck = false;
+          if (opt.kind === 'github') ensureGit();
+          refreshProvider();
+        });
+        row.appendChild(radio);
+        row.appendChild(_el('span', 'ss-prov-name', opt.name));
+        wrap.appendChild(row);
+        radios.push({ el: row, radio: radio, kind: opt.kind });
+      });
+      return { el: wrap, radios: radios };
+    }
+
+    // The confirm dialog for GitHub's own invitation emails. GitHub sends them;
+    // AI Gator does not. This dialog is the human approval the route requires
+    // (invitation_ack), and lists exactly who will be invited.
+    function renderInvite() {
+      _clear(sh.inviteHost);
+      if (providerKind() !== 'github') {
+        S.inviteAck = false;
+        return;
+      }
+      var people = sh.field ? sh.field.people() : [];
+      var notice = (S.providerInfo && S.providerInfo.invitation_notice) || '';
+      if (!notice) return;
+      var box = _el('div', 'ss-invite');
+      box.setAttribute('role', 'note');
+      box.appendChild(_el('p', 'ss-invite-title', 'GitHub emails the invitations'));
+      box.appendChild(_el('p', 'ss-invite-text', notice));
+      if (people.length) {
+        box.appendChild(
+          _el('p', 'ss-invite-who', 'Will be invited: ' + people.map(shown).join(', ')),
+        );
+      }
+      var ack = _el('label', 'ss-ack');
+      var cb = _el('input');
+      cb.type = 'checkbox';
+      cb.checked = !!S.inviteAck;
+      cb.disabled = !!S.publishing;
+      cb.addEventListener('change', function () {
+        S.inviteAck = cb.checked;
+        updateButtons();
+      });
+      ack.appendChild(cb);
+      ack.appendChild(_el('span', '', 'I understand GitHub will email these invitations'));
+      box.appendChild(ack);
+      sh.inviteHost.appendChild(box);
+    }
+
+    // The sender may only go on when GitHub's invitations have been confirmed,
+    // if anyone is to be invited (the server holds the same rule).
+    function inviteReady() {
+      if (providerKind() !== 'github') return true;
+      return !(sh.field && sh.field.people().length) || !!S.inviteAck;
+    }
+
+    // Asks the server once whether this machine can publish at all, as the
+    // Share screen opens. OneDrive publishing through git is checked again by
+    // the route, whose 422 carries the install help for this platform.
+    function ensureGit() {
+      if (S.gitChecked) return;
+      S.gitChecked = true;
+      get('/api/skills/share/git').then(function (r) {
+        if (shell.closed) return;
+        var b = r.body || {};
+        S.git = ok(r)
+          ? { available: !!b.available, install: b.install || null }
+          : { available: true };
+        renderGit();
+        updateButtons();
+      });
+    }
+
+    function renderGit() {
+      if (!sh.gitHost) return;
+      _clear(sh.gitHost);
+      if (S.git && S.git.available === false) sh.gitHost.appendChild(_gitPrompt(S.git.install));
+    }
+
+    function gitReady() {
+      return !S.git || S.git.available !== false || providerKind() !== 'github';
+    }
+
+    var view = {};
 
     function fillStatus() {
       if (!view.status) return;
@@ -1444,14 +1672,14 @@
     }
 
     function canSend() {
-      return canAct() && sh.field.people().length > 0;
+      return canAct() && sh.field.people().length > 0 && inviteReady() && gitReady();
     }
 
     function updateButtons() {
       if (!sh.send) return;
       var any = sh.field.people().length > 0;
       sh.send.disabled = !canSend();
-      sh.copy.disabled = !canAct();
+      sh.copy.disabled = !canAct() || !inviteReady() || !gitReady();
       sh.access.hidden = !any;
       sh.copyNote.hidden = !any;
     }
@@ -1465,6 +1693,8 @@
       sh.stopButtons.forEach(function (b) {
         b.disabled = busy;
       });
+      // Re-draws the provider radios and the invite checkbox with the busy lock.
+      if (S.providerInfo && !S.providerInfo.error) renderProvider();
       updateButtons();
       sh.status.textContent = busy ? text || '' : '';
       if (!busy && back) (back.disabled ? sh.note : back).focus();
@@ -1491,18 +1721,25 @@
       updateButtons();
     }
 
+    // Loads the message for the provider now chosen, so a GitHub preview says
+    // GitHub. A failure is retried by Try again; a switch reloads because the
+    // kind it was loaded for is remembered.
     function loadPreview() {
-      if (S.preview || S.previewing) return;
+      if (!S.drawn) return;
+      var kind = providerKind();
+      if (S.previewKind === kind && S.preview) return;
       S.previewing = true;
       S.previewError = '';
-      get('/api/skills/share/preview?skill_id=' + encodeURIComponent(skillId)).then(function (r) {
+      S.previewKind = kind;
+      var q = '?skill_id=' + encodeURIComponent(skillId) + '&provider=' + encodeURIComponent(kind);
+      get('/api/skills/share/preview' + q).then(function (r) {
         S.previewing = false;
         if (shell.closed) return;
         var b = r.body || {};
         if (!ok(r) || typeof b.message !== 'string') {
           S.previewError = shareErrorText(r.resp, r.body, PREVIEW_ERROR);
         } else {
-          S.preview = { message: b.message, title: b.title || skillId };
+          S.preview = { message: b.message, title: b.title || skillId, kind: kind };
         }
         if (sh.send) fillPreview();
       });
@@ -1556,6 +1793,12 @@
         ) !== -1;
       if (info.code === 'policy_blocked') {
         sh.errors.appendChild(blockedBox('Nobody has been given access', info.text));
+      } else if (info.code === 'git_missing') {
+        sh.errors.appendChild(_gitPrompt(info.install));
+      } else if (info.code === 'unsupported_provider') {
+        sh.errors.appendChild(blockedBox('That service is not available', info.text));
+      } else if (info.code === 'invitation_unacknowledged') {
+        sh.errors.appendChild(blockedBox('Confirm the GitHub invitations', info.text));
       } else if (folderFault) {
         var box = blockedBox('Could not save to this folder', info.text);
         if (!S.current) {
@@ -1599,6 +1842,16 @@
       S.result = res;
       rememberFolder(res);
       fillPreview();
+      // A GitHub share made its own repository, not an OneDrive folder.
+      if (res.folder && res.folder.owner && res.folder.repo) {
+        S.current = {
+          drive_id: '',
+          folder_id: '',
+          name: res.folder.repo,
+          path: [res.folder.owner, res.folder.repo],
+          web_url: res.folder.web_url || '',
+        };
+      }
       sh.linkText.textContent = res.link || 'Added when you share';
       _clear(sh.saved);
       var entry = selectedEntry();
@@ -1608,7 +1861,9 @@
           : _locLabel(S.current || (entry && entry.loc));
       sh.saved.appendChild(document.createTextNode('Saved to ' + where + '. '));
       if (typeof res.web_url === 'string' && res.web_url.indexOf('https://') === 0) {
-        var open = _el('a', 'ss-open-link', 'Open in OneDrive');
+        var label =
+          res.folder && res.folder.owner && res.folder.repo ? 'Open on GitHub' : 'Open in OneDrive';
+        var open = _el('a', 'ss-open-link', label);
         open.href = res.web_url;
         open.target = '_blank';
         open.rel = 'noopener';
@@ -1616,7 +1871,10 @@
       }
       sh.saved.hidden = false;
       _clear(sh.notices);
-      if (res.relinked) sh.notices.appendChild(_relinkedNotice());
+      // A GitHub share creates its own repository, so a missing OneDrive folder does not apply there.
+      if (res.relinked && !(res.folder && res.folder.owner && res.folder.repo)) {
+        sh.notices.appendChild(_relinkedNotice());
+      }
       if (Array.isArray(res.ungranted) && res.ungranted.length) {
         sh.notices.appendChild(_ungrantedNotice(res.ungranted));
       }
@@ -1630,7 +1888,8 @@
         S.current || (entry && entry.isDefault)
           ? null
           : { drive_id: entry.loc.drive_id, folder_id: entry.loc.folder_id };
-      var out = await post('/api/skills/share/publish', {
+      var kind = providerKind();
+      var payload = {
         skill_id: skillId,
         people: people.map(function (p) {
           return p.email;
@@ -1638,7 +1897,11 @@
         root: root,
         audience_ack: !!S.ack,
         inventory_digest: S.inventory ? S.inventory.inventory_digest : '',
-      });
+      };
+      // The Save step has no provider switch; the route's own default stands there.
+      if (S.drawn) payload.provider = kind;
+      if (kind === 'github' && people.length) payload.invitation_ack = !!S.inviteAck;
+      var out = await post('/api/skills/share/publish', payload);
       if (ok(out)) published = true;
       if (shell.closed) {
         if (ok(out) && deps.refresh) deps.refresh();
@@ -1649,6 +1912,11 @@
         if (S.error.code === 'content_changed') {
           S.inventory = null;
           loadInventory();
+        }
+        if (S.error.code === 'invitation_unacknowledged') {
+          // The server still wants the GitHub invitation confirmed; show that row.
+          renderInvite();
+          updateButtons();
         }
         return null;
       }
@@ -1665,7 +1933,7 @@
     }
 
     async function onCopy() {
-      if (!canAct() || commitTyped()) return;
+      if (!canAct() || !inviteReady() || !gitReady() || commitTyped()) return;
       setBusy(true, 'Saving the skill and giving access...');
       showFailure(null);
       var res = await publish(sh.field.people());
@@ -1851,6 +2119,7 @@
             clearStop();
             fillWarn();
             fillRecipients();
+            refreshProvider();
             updateButtons();
           },
           onInvalid: function (text) {
@@ -1863,6 +2132,14 @@
       label.setAttribute('for', field.input.id);
       shell.body.appendChild(label);
       shell.body.appendChild(field.el);
+
+      S.drawn = true;
+      sh.providerHost = _el('div', 'ss-provider-host');
+      shell.body.appendChild(sh.providerHost);
+      sh.gitHost = _el('div', '');
+      shell.body.appendChild(sh.gitHost);
+      sh.inviteHost = _el('div', '');
+      shell.body.appendChild(sh.inviteHost);
 
       if (shared) {
         var a = S.check.audience;
@@ -1984,9 +2261,14 @@
       };
       fillWarn();
       fillRecipients();
+      renderProvider();
+      renderGit();
+      renderInvite();
       if (S.result) showPublished(S.result);
       fillPreview();
       loadPreview();
+      refreshProvider();
+      ensureGit();
       fillInventory();
       loadInventory();
       finish();
