@@ -528,4 +528,62 @@ async def test_delivery_status_reports_sent_delayed_and_signin(env):
 
 
 def test_delivery_status_exposes_nothing_but_status_fields(env):
-    assert set(usage_report.delivery_status(CFG)) == {"available", "status", "last_sent_at"}
+    assert set(usage_report.delivery_status(CFG)) == {
+        "available", "status", "last_attempt_at", "last_success_at", "last_failure_at", "last_sent_at",
+    }
+
+
+async def test_a_clean_run_with_nothing_to_send_clears_an_earlier_failure(env):
+    db, graph = env
+    _add(db, "usage_log", "2026-11-08", 1)
+    graph.post_errors = [GraphError(500)]
+    await usage_report.report_pending(CFG, today=TODAY)
+    assert usage_report.delivery_status(CFG)["status"] == "delayed"
+
+    await usage_report.report_pending(CFG, today=TODAY)
+    assert usage_report.delivery_status(CFG)["status"] == "sent"
+    await usage_report.report_pending(CFG, today=TODAY)
+    assert usage_report.delivery_status(CFG)["status"] == "sent"
+
+
+async def test_delivery_times_are_durable_and_distinguish_attempt_success_failure_and_send(env):
+    db, graph = env
+    _add(db, "usage_log", "2026-11-08", 1)
+    graph.post_errors = [GraphError(500)]
+    await usage_report.report_pending(CFG, today=TODAY)
+    failed = usage_report.delivery_status(CFG)
+    assert failed["last_attempt_at"] and failed["last_failure_at"]
+    assert failed["last_success_at"] is None and failed["last_sent_at"] is None
+
+    await usage_report.report_pending(CFG, today=TODAY)
+    sent = usage_report.delivery_status(CFG)
+    assert sent["last_success_at"] and sent["last_sent_at"]
+    assert sent["last_failure_at"] == failed["last_failure_at"]
+
+    # A later run with nothing to send moves the attempt and success times, not the send time.
+    usage_report.STATE_FILE.write_text(
+        json.dumps({**json.loads(usage_report.STATE_FILE.read_text(encoding="utf-8")), "last_sent_at": "2026-11-01T00:00:00+00:00"}),
+        encoding="utf-8",
+    )
+    await usage_report.report_pending(CFG, today=TODAY)
+    quiet = usage_report.delivery_status(CFG)
+    assert quiet["last_sent_at"] == "2026-11-01T00:00:00+00:00"
+    assert quiet["last_success_at"] and quiet["last_attempt_at"]
+
+
+async def test_a_partial_send_keeps_the_time_of_the_rows_that_went_out(env):
+    db, graph = env
+    _add(db, "usage_log", "2026-11-07", 1)
+    _add(db, "usage_log", "2026-11-08", 1)
+    real_post = graph.post
+
+    def second_post_fails(path, body):
+        if graph.posts:
+            raise GraphError(500)
+        return real_post(path, body)
+
+    graph.post = second_post_fails
+    await usage_report.report_pending(CFG, today=TODAY)
+    status = usage_report.delivery_status(CFG)
+    assert status["status"] == "delayed"
+    assert status["last_sent_at"]

@@ -48,12 +48,12 @@ Model names are never sent: each model is counted under a vendor family from a c
 
 Reporting is mandatory. It is on whenever an admin has made it available (list IDs set), and the user cannot turn it off. The Settings toggle stays as a locked affordance in case opt-out is revisited.
 
-- No consent state is stored or read. A `consent` or `notice_version` left in `usage_report.json` by an earlier build is ignored. State holds `install_id`, `sent`, `last_result` and `last_sent_at`.
+- No consent state is stored or read. A `consent` or `notice_version` left in `usage_report.json` by an earlier build is ignored. State holds `install_id`, `sent`, `last_result`, `last_attempt_at`, `last_success_at`, `last_failure_at` and `last_sent_at`.
 - The notice is informational. It opens once reporting is available and the browser has not stored an acknowledgement (`localStorage` key `aigator.usageNoticeAck`), at the next moment no other dialog or onboarding is open. It has one **OK** button. Esc closes it without acknowledging, so it shows again on the next launch. Sending never waits for the acknowledgement. Focus starts on the title.
 - The notice lists what is sent (account info, a random install ID, operating system and version, counts of messages, tokens, errors, and the features, tools and model families used) and what is never sent (messages, prompts, files, paths). It does not name where the data is stored.
 - Settings, General, Privacy has the **Share usage analytics** toggle, shown checked and disabled, a one-line delivery status, and **What is sent**, which reopens the notice read-only with a single **Close** button. The section is hidden when reporting is not available.
 - Delivery status is one of Waiting, Delayed, Sign-in needed or Sent, with the last report time when there is one. No user-visible text names the storage backend.
-- Routes: `GET /api/usage-sharing` returns `{available, status, last_sent_at}`. There is no write route.
+- Routes: `GET /api/usage-sharing` returns `{available, status, last_attempt_at, last_success_at, last_failure_at, last_sent_at}`. There is no write route.
 
 ## Component: `web/usage_report.py`
 
@@ -115,6 +115,6 @@ The existing "Gator Usage" list is used. Gator's token can write rows but not ch
 - A day is sent without any acknowledgement, a stored `off` from an earlier build is ignored, and nothing is sent when an admin has not enabled reporting.
 - `set_consent` and `consent_choice` no longer exist.
 - Models are counted by vendor family and a custom model name is never sent.
-- Delivery status follows the last result and exposes only `available`, `status` and `last_sent_at`.
+- Delivery status follows the last result and exposes only `available`, `status` and the four delivery times (`last_attempt_at`, `last_success_at`, `last_failure_at`, `last_sent_at`), all kept in `usage_report.json` so they survive a restart.
 - `tests/test_usage_sharing_routes.py`: the status route, and that no write route exists.
 - `tests/usage_sharing_ui.test.js`: the notice opens on first run with one OK and only the two fact rows, Esc does not acknowledge, OK does, the toggle ships locked and makes no request, no text names SharePoint, and the read-only version only closes.

@@ -50,7 +50,7 @@
 
   function statusLine(status) {
     var text = STATUS_TEXT[status.status] || '';
-    if ((status.status === 'sent' || status.status === 'delayed') && status.last_sent_at) {
+    if (status.last_sent_at) {
       var when = new Date(status.last_sent_at);
       if (!isNaN(when)) text += ' Last report ' + when.toLocaleString() + '.';
     }

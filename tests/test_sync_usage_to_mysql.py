@@ -235,3 +235,32 @@ def test_sync_end_to_end_reports_new_rows(monkeypatch, capsys):
     connection.close = lambda: None
     assert sync.main(["--site", "s", "--list", "l", "--db-host", "h", "--db-user", "u", "--db-name", "d"]) == 0
     assert "0 -> 1 rows (1 new)" in capsys.readouterr().out
+
+
+def test_connect_requires_a_verified_tls_server(monkeypatch):
+    import ssl
+    import sys
+    import types
+
+    seen = {}
+    fake = types.SimpleNamespace(connect=lambda **kwargs: seen.update(kwargs))
+    monkeypatch.setitem(sys.modules, "pymysql", fake)
+    monkeypatch.setenv("AIGATOR_USAGE_DB_PASSWORD", "aigator-fake-api-key")
+    args = sync._parse(["--db-host", "h", "--db-user", "u", "--db-name", "d"])
+    sync._connect(args)
+    context = seen["ssl"]
+    assert isinstance(context, ssl.SSLContext)
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname is True
+
+
+def test_db_ca_is_loaded_into_the_tls_context(monkeypatch, tmp_path):
+    import ssl
+
+    loaded = {}
+    real = ssl.create_default_context
+    monkeypatch.setattr(ssl, "create_default_context", lambda cafile=None: loaded.update(cafile=cafile) or real())
+    ca = tmp_path / "ca.pem"
+    context = sync._tls_context(str(ca))
+    assert loaded["cafile"] == str(ca)
+    assert context.verify_mode == ssl.CERT_REQUIRED

@@ -30,7 +30,14 @@ def client(tmp_path, monkeypatch):
 
 def test_status_starts_waiting_when_reporting_is_available(client):
     body = client.get("/api/usage-sharing").json()
-    assert body == {"available": True, "status": "waiting", "last_sent_at": None}
+    assert body == {
+        "available": True,
+        "status": "waiting",
+        "last_attempt_at": None,
+        "last_success_at": None,
+        "last_failure_at": None,
+        "last_sent_at": None,
+    }
 
 
 def test_status_is_unavailable_without_admin_config(client, monkeypatch):

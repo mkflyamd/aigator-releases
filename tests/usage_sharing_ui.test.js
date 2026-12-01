@@ -211,6 +211,7 @@ function textOf(node) {
     await flush();
     const line = t.byId['usage-sharing-status'].textContent;
     assert(line.length > 0, status + ' has text');
+    if (status !== 'waiting') assert(line.includes('Last report'), status + ' shows the last report time');
     assert(!/sharepoint/i.test(line), status + ' text does not name SharePoint');
   }
 

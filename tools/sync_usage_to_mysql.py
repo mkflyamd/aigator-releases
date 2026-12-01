@@ -2,17 +2,20 @@
 """Copy the Gator Usage SharePoint list into the aigator_usage MySQL table.
 
 Run by an admin on a machine where AI Gator is signed in and the MySQL host is reachable.
-Needs: pip install pymysql cryptography
+The MySQL connection always uses TLS and verifies the server certificate and host name.
+Dependencies come from the repo's `usage-sync` uv group (pymysql, cryptography):
 
-    python tools/sync_usage_to_mysql.py --dry-run
-    python tools/sync_usage_to_mysql.py --create-table
-    python tools/sync_usage_to_mysql.py
+    uv sync --locked --group usage-sync
+    uv run --locked --group usage-sync python tools/sync_usage_to_mysql.py --dry-run
+    uv run --locked --group usage-sync python tools/sync_usage_to_mysql.py --create-table
+    uv run --locked --group usage-sync python tools/sync_usage_to_mysql.py
 
 Environment:
     AIGATOR_USAGE_SITE_ID, AIGATOR_USAGE_LIST_ID   SharePoint site and list (or --site / --list)
     AIGATOR_USAGE_DB_PASSWORD                      password of the MySQL user (never a flag)
     AIGATOR_USAGE_DB_HOST, _USER, _NAME            MySQL host, user and database (or --db-host / --db-user / --db-name)
     AIGATOR_USAGE_DB_PORT                          default 3306
+    AIGATOR_USAGE_DB_CA                            CA bundle that signed the server certificate (or --db-ca); default is the OS trust store
 
 Safe to re-run: a row already in MySQL for the same (email, report_date) is left untouched.
 """
@@ -21,6 +24,7 @@ import argparse
 import json
 import logging
 import os
+import ssl
 import sys
 from datetime import date
 from pathlib import Path
@@ -146,10 +150,19 @@ def _graph_client():
     return GraphClient()
 
 
+def _tls_context(ca: str = "") -> ssl.SSLContext:
+    """pymysql skips certificate checks when given a dict without a CA, so pass a strict context."""
+    context = ssl.create_default_context(cafile=ca or None)
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.check_hostname = True
+    return context
+
+
 def _connect(args):
     import pymysql
 
     return pymysql.connect(
+        ssl=_tls_context(args.db_ca),
         host=args.db_host,
         port=args.db_port,
         user=args.db_user,
@@ -188,6 +201,7 @@ def _parse(argv) -> argparse.Namespace:
     parser.add_argument("--db-port", type=int, default=int(env("AIGATOR_USAGE_DB_PORT", "3306")))
     parser.add_argument("--db-user", default=env("AIGATOR_USAGE_DB_USER", ""))
     parser.add_argument("--db-name", default=env("AIGATOR_USAGE_DB_NAME", ""))
+    parser.add_argument("--db-ca", default=env("AIGATOR_USAGE_DB_CA", ""), help="CA bundle for the MySQL server certificate")
     parser.add_argument("--dry-run", action="store_true", help="read the list and report; do not touch MySQL")
     parser.add_argument("--create-table", action="store_true", help="run CREATE TABLE IF NOT EXISTS first (needs CREATE rights)")
     parser.add_argument("--print-schema", action="store_true", help="print the CREATE TABLE statement and exit")

@@ -87,16 +87,23 @@ def _save_state(state: dict) -> None:
 
 
 def _record_result(state: dict, result: str, sent: int = 0) -> None:
+    """Persist one run's outcome: 'ok', 'failed' or 'signin'. Times survive a restart."""
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     state["last_result"] = result
+    state["last_attempt_at"] = now
+    state["last_success_at" if result == "ok" else "last_failure_at"] = now
     if sent:
-        state["last_sent_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        state["last_sent_at"] = now
     _save_state(state)
 
 
 def delivery_status(cfg: dict | None) -> dict:
     """Non-sensitive status for Settings: no counts, emails or error text."""
     if not is_enabled(cfg):
-        return {"available": False, "status": "off", "last_sent_at": None}
+        return {
+            "available": False, "status": "off", "last_attempt_at": None,
+            "last_success_at": None, "last_failure_at": None, "last_sent_at": None,
+        }
     state = _load_state()
     last_sent_at = state.get("last_sent_at")
     if state.get("last_result") == "signin":
@@ -107,7 +114,14 @@ def delivery_status(cfg: dict | None) -> dict:
         status = "sent"
     else:
         status = "waiting"
-    return {"available": True, "status": status, "last_sent_at": last_sent_at}
+    return {
+        "available": True,
+        "status": status,
+        "last_attempt_at": state.get("last_attempt_at"),
+        "last_success_at": state.get("last_success_at"),
+        "last_failure_at": state.get("last_failure_at"),
+        "last_sent_at": last_sent_at,
+    }
 
 
 def model_family(model) -> str:
@@ -333,10 +347,7 @@ async def report_pending(cfg: dict | None = None, today: date | None = None) -> 
                 break
             state["sent"].append(key)
             sent += outcome == "sent"
-        if failed:
-            _record_result(state, "failed")
-        else:
-            _record_result(state, "sent" if sent else state.get("last_result", ""), sent)
+        _record_result(state, "failed" if failed else "ok", sent)
         return sent
     except Exception as exc:
         _log.warning("Usage report failed: %s", sanitize(str(exc)))
