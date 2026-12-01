@@ -1,11 +1,12 @@
 'use strict';
 
-// The Terms and Privacy feature: the first-run notice, the About dialog's Legal
-// row and the document viewer.
+// The Terms and Privacy feature: the About dialog's Legal row, the Settings
+// row and the document viewer. The Terms are accepted on the Windows installer
+// page, so there is no in-app first-run notice to test.
 //
 // No browser or jsdom here. legal-docs.js is a plain IIFE over a small DOM
 // surface, so a focused shim is enough to run the real file and inspect what it
-// builds. If the notice or the About wiring is deleted the assertions fail.
+// builds. If the About wiring or the viewer is deleted the assertions fail.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -175,33 +176,19 @@ function load(opts) {
   dom.register(settingsRow);
 
   const calls = [];
-  const notices = { acknowledged: false };
 
   function fetch(url, init) {
     calls.push({ url, method: (init && init.method) || 'GET' });
-    if (url === '/api/terms-notice') {
-      if (opts && opts.failStatus) return Promise.resolve({ ok: false, status: 500 });
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({ ...notices }) });
-    }
-    if (url === '/api/terms-notice/acknowledge') {
-      notices.acknowledged = true;
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({ acknowledged: true }) });
-    }
     if (url.indexOf('/api/legal/') === 0) {
       return Promise.resolve({ ok: true, text: () => Promise.resolve('# doc\n') });
     }
     return Promise.reject(new Error('unexpected ' + url));
   }
 
-  const timers = [];
   const ctx = vm.createContext({
     document: dom.document,
     window: {},
     fetch: fetch,
-    setTimeout: (fn) => {
-      timers.push(fn);
-      return timers.length;
-    },
     console,
     Promise,
     Set,
@@ -219,17 +206,11 @@ function load(opts) {
   });
   vm.runInContext(SOURCE, ctx, { filename: 'legal-docs.js' });
 
-  return { dom, ctx, calls, notices, timers, aboutRow, settingsRow };
+  return { dom, ctx, calls, aboutRow, settingsRow };
 }
 
 async function settle(times = 4) {
   for (let i = 0; i < times; i++) await new Promise((r) => setImmediate(r));
-}
-
-function runTimers(h) {
-  // The notice is offered after a 3s delay; fire it now.
-  const pending = h.timers.splice(0);
-  pending.forEach((fn) => fn());
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────
@@ -253,99 +234,54 @@ function runTimers(h) {
     assert.strictEqual(h.settingsRow.children.length, 5, 'Settings Legal row is populated too');
   }
 
-  // 2. The first-run notice is built with the required title, links and a11y.
+  // 2. No first-run notice: init only wires the two rows and fetches no status.
   {
     const h = load();
     await settle();
-    runTimers(h);
-    await settle();
-
+    assert.ok(!h.calls.some((c) => c.url === '/api/terms-notice'), 'no terms status is fetched');
+    assert.ok(!h.calls.some((c) => c.method === 'POST'), 'nothing is acknowledged on start-up');
     const overlay = h.dom.appended.find((el) =>
       (el.className || '').split(' ').includes('confirm-modal-overlay'),
     );
-    assert.ok(overlay, 'a modal overlay was opened on first run');
-
-    const box = findByClass(overlay, 'confirm-modal-box');
-    assert.ok(box, 'notice box exists');
-    assert.strictEqual(box.getAttribute('role'), 'dialog', 'notice is a dialog');
-    assert.strictEqual(box.getAttribute('aria-modal'), 'true', 'notice is modal');
-    assert.strictEqual(
-      box.getAttribute('aria-labelledby'),
-      'terms-notice-title',
-      'notice is labelled by its title',
-    );
-
-    const title = findByText(overlay, "AI Gator's Terms of Use and Privacy Policy");
-    assert.ok(title, 'notice carries the required title');
-
-    const terms = findByText(overlay, 'Terms of Use');
-    const privacy = findByText(overlay, 'Privacy Policy');
-    assert.ok(terms, 'notice links to Terms of Use');
-    assert.ok(privacy, 'notice links to Privacy Policy');
-
-    const ok = findByText(overlay, 'OK');
-    assert.ok(ok, 'notice has an OK button');
-
-    // Background content is inert while the notice is up.
-    assert.strictEqual(h.dom.appRoot.inert, true, 'background is inert while the notice is open');
-
-    // Escape closes it without acknowledging.
-    overlay.dispatch('keydown', { key: 'Escape', preventDefault() {}, shiftKey: false });
-    assert.ok(h.dom.appended.indexOf(overlay) === -1, 'Escape closes the notice');
-    assert.ok(!h.calls.some((c) => c.method === 'POST'), 'Escape does not acknowledge the notice');
+    assert.strictEqual(overlay, undefined, 'no notice is opened on start-up');
+    assert.strictEqual(h.dom.appRoot.inert, false, 'background is never made inert');
   }
 
-  // 3. OK acknowledges through the dedicated endpoint and closes the notice.
+  // 3. A Legal link opens the document viewer and reads the allow-listed name.
   {
     const h = load();
     await settle();
-    runTimers(h);
+    const terms = h.aboutRow.children.find((c) => c.getAttribute('data-legal-doc') === 'TERMS.md');
+    terms.dispatch('click', { preventDefault() {} });
     await settle();
 
     const overlay = h.dom.appended.find((el) =>
-      (el.className || '').split(' ').includes('confirm-modal-overlay'),
+      (el.className || '').split(' ').includes('legal-viewer-overlay'),
     );
-    const ok = findByText(overlay, 'OK');
-    ok.dispatch('click', { preventDefault() {} });
-    await settle();
-
+    assert.ok(overlay, 'the viewer overlay was opened');
+    const box = findByClass(overlay, 'legal-viewer-box');
+    assert.ok(box, 'viewer box exists');
+    assert.strictEqual(box.getAttribute('role'), 'dialog', 'viewer is a dialog');
+    assert.strictEqual(box.getAttribute('aria-modal'), 'true', 'viewer is modal');
     assert.ok(
-      h.calls.some((c) => c.method === 'POST' && c.url === '/api/terms-notice/acknowledge'),
-      'OK posts to the terms-notice acknowledge endpoint',
+      h.calls.some((c) => c.url === '/api/legal/TERMS.md'),
+      'the viewer fetched the chosen document',
     );
-    assert.strictEqual(h.notices.acknowledged, true, 'acknowledgement recorded');
-    assert.ok(h.dom.appended.indexOf(overlay) === -1, 'notice closes after acknowledging');
-    assert.strictEqual(
-      h.dom.appRoot.inert,
-      false,
-      'background is interactive again after acknowledging',
-    );
+
+    const close = findByText(overlay, 'Close');
+    close.dispatch('click', { preventDefault() {} });
+    assert.ok(h.dom.appended.indexOf(overlay) === -1, 'Close removes the viewer');
   }
 
-  // 4. An acknowledged notice is not shown on the next launch.
+  // 4. Only the five shipped names can be opened.
   {
     const h = load();
-    // Simulate the stored flag by flipping it before init resolves.
-    h.notices.acknowledged = true;
     await settle();
-    runTimers(h);
-    await settle();
+    h.ctx.window.GatorLegal.openDoc('SECRET.txt');
     const overlay = h.dom.appended.find((el) =>
-      (el.className || '').split(' ').includes('confirm-modal-overlay'),
+      (el.className || '').split(' ').includes('legal-viewer-overlay'),
     );
-    assert.strictEqual(overlay, undefined, 'an acknowledged notice is not shown again');
-  }
-
-  // 5. Without a status endpoint the notice is skipped, not shown every launch.
-  {
-    const h = load({ failStatus: true });
-    await settle();
-    runTimers(h);
-    await settle();
-    const overlay = h.dom.appended.find((el) =>
-      (el.className || '').split(' ').includes('confirm-modal-overlay'),
-    );
-    assert.strictEqual(overlay, undefined, 'no status means no notice');
+    assert.strictEqual(overlay, undefined, 'a name outside the allow-list opens nothing');
   }
 
   console.log('legal-docs.test.js: all assertions passed');

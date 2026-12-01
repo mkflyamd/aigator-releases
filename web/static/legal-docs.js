@@ -1,16 +1,10 @@
-// Legal documents: the Terms and Privacy first-run notice, the in-app document
-// viewer and the About dialog's Legal row.
+// Legal documents: the in-app document viewer and the About dialog's Legal row.
 //
 // The five documents ship inside the desktop build (resources/legal) and are read
-// through GET /api/legal/<name>. The acknowledgement is recorded by a separate
-// POST /api/terms-notice/acknowledge and is independent of the usage-sharing
-// notice: different flag, different record.
+// through GET /api/legal/<name>. The Terms are accepted on the Windows installer
+// page, not in the app, so there is no first-run notice here.
 (function () {
   'use strict';
-
-  var NOTICE_TITLE = "AI Gator's Terms of Use and Privacy Policy";
-  var NOTICE_INTRO =
-    'By using AI Gator you agree to the Terms of Use. The Privacy Policy explains what it stores and sends.';
 
   var DOCS = [
     { name: 'TERMS.md', label: 'Terms of Use' },
@@ -19,10 +13,6 @@
     { name: 'NOTICE', label: 'Notices' },
     { name: 'LICENSE', label: 'License' },
   ];
-
-  var noticeHost = null;
-  var noticeOpener = null;
-  var current = null;
 
   function el(tag, props, children) {
     var node = document.createElement(tag);
@@ -176,146 +166,13 @@
     fillLegalLinks(document.getElementById('settings-legal-links'), true);
   }
 
-  // ── First-run notice ───────────────────────────────────────────────────────
-  function request(method, path, body) {
-    var opts = { method: method };
-    if (body) {
-      opts.headers = { 'Content-Type': 'application/json' };
-      opts.body = JSON.stringify(body);
-    }
-    return fetch(path, opts).then(function (r) {
-      if (!r.ok) throw new Error('status ' + r.status);
-      return r.json();
-    });
-  }
-
-  function setInert(host, value) {
-    Array.prototype.forEach.call(document.body.children, function (child) {
-      if (child !== host && child.tagName !== 'SCRIPT') child.inert = value;
-    });
-  }
-
-  function closeNotice(restoreFocus) {
-    if (!noticeHost) return;
-    setInert(noticeHost, false);
-    noticeHost.remove();
-    noticeHost = null;
-    if (restoreFocus && noticeOpener && document.contains(noticeOpener)) noticeOpener.focus();
-  }
-
-  function acknowledge() {
-    request('POST', '/api/terms-notice/acknowledge')
-      .then(function () {
-        closeNotice(true);
-      })
-      .catch(function () {
-        // Leave the notice open; the next launch asks again.
-      });
-  }
-
-  function openNotice() {
-    if (noticeHost) return;
-    noticeOpener = document.activeElement;
-
-    var titleEl = el('h3', {
-      id: 'terms-notice-title',
-      class: 'legal-notice-title',
-      tabindex: '-1',
-      text: NOTICE_TITLE,
-    });
-    var links = el('div', { class: 'legal-notice-links' });
-    links.appendChild(
-      link({ 'aria-label': 'Open Terms of Use' }, 'Terms of Use', function () {
-        openDoc('TERMS.md');
-      }),
-    );
-    links.appendChild(
-      link({ 'aria-label': 'Open Privacy Policy' }, 'Privacy Policy', function () {
-        openDoc('PRIVACY.md');
-      }),
-    );
-
-    var actions = el('div', { class: 'confirm-modal-actions legal-notice-actions' });
-    var okBtn = el('button', { type: 'button', class: 'btn-primary', text: 'OK' });
-    okBtn.addEventListener('click', acknowledge);
-    actions.appendChild(okBtn);
-
-    var box = el(
-      'div',
-      {
-        class: 'confirm-modal-box legal-notice-box',
-        role: 'dialog',
-        'aria-modal': 'true',
-        'aria-labelledby': 'terms-notice-title',
-        'aria-describedby': 'terms-notice-intro',
-      },
-      [
-        titleEl,
-        el('p', { id: 'terms-notice-intro', class: 'legal-notice-intro', text: NOTICE_INTRO }),
-        links,
-        actions,
-      ],
-    );
-    var host = el('div', { class: 'confirm-modal-overlay legal-notice-overlay' }, [box]);
-    noticeHost = host;
-    document.body.appendChild(host);
-    setInert(host, true);
-    titleEl.focus();
-
-    host.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        closeNotice(true);
-        return;
-      }
-      if (e.key !== 'Tab') return;
-      var buttons = Array.prototype.slice.call(host.querySelectorAll('button'));
-      var active = document.activeElement;
-      if (e.shiftKey && (active === buttons[0] || active === titleEl)) {
-        e.preventDefault();
-        buttons[buttons.length - 1].focus();
-      } else if (!e.shiftKey && active === buttons[buttons.length - 1]) {
-        e.preventDefault();
-        buttons[0].focus();
-      }
-    });
-  }
-
-  function anotherOverlayOpen() {
-    if (document.querySelector('.confirm-modal-overlay')) return true;
-    var onboarding = document.getElementById('onboarding-container');
-    return !!(onboarding && onboarding.children.length);
-  }
-
-  function offerFirstRunNotice(attempt) {
-    if (attempt > 180 || !current) return;
-    if (current.acknowledged) return;
-    if (anotherOverlayOpen()) {
-      setTimeout(function () {
-        offerFirstRunNotice(attempt + 1);
-      }, 10000);
-      return;
-    }
-    openNotice();
-  }
-
   function init() {
     wireAboutLegal();
-    request('GET', '/api/terms-notice')
-      .then(function (status) {
-        current = status;
-        setTimeout(function () {
-          offerFirstRunNotice(0);
-        }, 3000);
-      })
-      .catch(function () {
-        // Without a status the notice is skipped rather than shown on every launch.
-      });
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 
   // Exposed for the About dialog and tests.
-  window.GatorLegal = { openDoc: openDoc, DOCS: DOCS, openNotice: openNotice };
+  window.GatorLegal = { openDoc: openDoc, DOCS: DOCS };
 })();

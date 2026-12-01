@@ -1,9 +1,9 @@
-"""Legal document route and first-run terms notice.
+"""Legal document route.
 
 The document route serves exactly five allow-listed names from one folder. These
 tests prove it refuses everything else — an unknown name, a name with path
-separators, and traversal — before any path is built, and that the notice
-acknowledgement is recorded separately from the usage-sharing notice.
+separators, and traversal — before any path is built. The Terms are accepted on
+the installer page, so there is no acknowledgement endpoint to test.
 """
 
 import pathlib
@@ -79,22 +79,10 @@ def test_a_traversal_that_stays_encoded_is_refused(client):
     assert response.status_code in (404, 405)
 
 
-def test_the_notice_starts_unacknowledged(client):
-    assert client.get("/api/terms-notice").json() == {"acknowledged": False}
-
-
-def test_acknowledging_the_notice_persists_across_a_restart(client):
-    assert client.post("/api/terms-notice/acknowledge", headers=_headers()).json() == {
-        "acknowledged": True
-    }
-    assert client.get("/api/terms-notice").json() == {"acknowledged": True}
-    # A second app instance reading the same file sees the acknowledgement.
-    app = FastAPI()
-    app.include_router(router)
-    assert TestClient(app).get("/api/terms-notice").json() == {"acknowledged": True}
-
-
-def test_acknowledge_requires_a_csrf_token(client):
-    response = client.post("/api/terms-notice/acknowledge", headers={"Host": HOST})
-    assert response.status_code == 403
-    assert client.get("/api/terms-notice").json() == {"acknowledged": False}
+def test_there_is_no_in_app_acknowledgement_endpoint(client):
+    # The Terms are accepted on the Windows installer page. An old client that
+    # still posts here must get no endpoint rather than a silent no-op.
+    response = client.get("/api/terms-notice")
+    assert response.status_code == 404
+    response = client.post("/api/terms-notice/acknowledge", headers=_headers())
+    assert response.status_code == 404
