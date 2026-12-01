@@ -1,30 +1,18 @@
-// Usage sharing: first-run notice, locked Settings toggle and delivery status.
+// Usage sharing: first-run notice (the reporting gate), Settings opt-out and delivery status.
 (function () {
   'use strict';
 
   var NOTICE_TITLE = 'AI Gator collects usage analytics';
   var NOTICE_INTRO =
     'To understand how AI Gator is used and improve it, it collects usage analytics.';
-  var FACTS = [
-    [
-      'What is sent',
-      [
-        'Account info',
-        'A random ID for this install',
-        'Your operating system and AI Gator version',
-        'Counts of messages, tokens, errors, and the features, tools and AI model families you use',
-      ],
-    ],
-    ['Never sent', 'Your messages, prompts, files or paths.'],
-  ];
   var STATUS_TEXT = {
     waiting: 'Waiting. The first report has not been sent yet.',
     delayed: "Delayed. Couldn't send, trying again.",
     signin: 'Sign-in needed. Sign in with your work account to send reports.',
     sent: 'Sent.',
+    paused: 'Off. Nothing is being reported.',
   };
 
-  var ACK_KEY = 'aigator.usageNoticeAck';
   var current = null;
   var noticeHost = null;
   var noticeOpener = null;
@@ -42,10 +30,19 @@
     return node;
   }
 
-  async function fetchStatus() {
-    var r = await fetch('/api/usage-sharing');
+  async function request(method, path, body) {
+    var opts = { method: method };
+    if (body) {
+      opts.headers = { 'Content-Type': 'application/json' };
+      opts.body = JSON.stringify(body);
+    }
+    var r = await fetch('/api/usage-sharing' + path, opts);
     if (!r.ok) throw new Error('status ' + r.status);
     return r.json();
+  }
+
+  function fetchStatus() {
+    return request('GET', '');
   }
 
   function statusLine(status) {
@@ -64,6 +61,8 @@
     section.hidden = !status.available;
     var line = document.getElementById('usage-sharing-status');
     if (line) line.textContent = statusLine(status);
+    var toggle = document.getElementById('usage-sharing-toggle');
+    if (toggle) toggle.checked = status.enabled !== false;
   }
 
   async function refresh() {
@@ -86,22 +85,16 @@
     if (restoreFocus && noticeOpener && document.contains(noticeOpener)) noticeOpener.focus();
   }
 
-  function acknowledged() {
+  async function acknowledge() {
     try {
-      return window.localStorage.getItem(ACK_KEY) === '1';
+      render(await request('POST', '/acknowledge'));
     } catch (_) {
-      return false;
+      return;
     }
-  }
-
-  function acknowledge() {
-    try {
-      window.localStorage.setItem(ACK_KEY, '1');
-    } catch (_) {}
     closeNotice(true);
   }
 
-  function openNotice(firstRun) {
+  function openNotice() {
     if (noticeHost) return;
     noticeOpener = document.activeElement;
 
@@ -111,36 +104,13 @@
       tabindex: '-1',
       text: NOTICE_TITLE,
     });
-    var facts = el('dl', { class: 'usage-notice-facts' });
-    FACTS.forEach(function (fact) {
-      facts.appendChild(el('dt', { text: fact[0] }));
-      var dd = el('dd');
-      if (Array.isArray(fact[1])) {
-        dd.appendChild(
-          el(
-            'ul',
-            {},
-            fact[1].map(function (item) {
-              return el('li', { text: item });
-            }),
-          ),
-        );
-      } else {
-        dd.textContent = fact[1];
-      }
-      facts.appendChild(dd);
-    });
-
     var actions = el('div', { class: 'confirm-modal-actions usage-notice-actions' });
     var okBtn = el('button', {
       type: 'button',
       class: 'btn-primary',
-      text: firstRun ? 'OK' : 'Close',
+      text: 'OK',
     });
-    okBtn.addEventListener('click', function () {
-      if (firstRun) acknowledge();
-      else closeNotice(true);
-    });
+    okBtn.addEventListener('click', acknowledge);
     actions.appendChild(okBtn);
 
     var box = el(
@@ -155,7 +125,6 @@
       [
         titleEl,
         el('p', { id: 'usage-notice-intro', class: 'usage-notice-intro', text: NOTICE_INTRO }),
-        facts,
         actions,
       ],
     );
@@ -191,21 +160,41 @@
   }
 
   function offerFirstRunNotice(attempt) {
-    if (attempt > 180 || !current || !current.available || acknowledged()) return;
+    if (attempt > 180 || !current || !current.available) return;
+    if (current.acknowledged || current.enabled === false) return;
     if (anotherOverlayOpen()) {
       setTimeout(function () {
         offerFirstRunNotice(attempt + 1);
       }, 10000);
       return;
     }
-    openNotice(true);
+    openNotice();
   }
 
   function wireSettings() {
-    var review = document.getElementById('usage-sharing-review');
-    if (review) {
-      review.addEventListener('click', function () {
-        openNotice(false);
+    var toggle = document.getElementById('usage-sharing-toggle');
+    if (toggle) {
+      toggle.addEventListener('change', async function () {
+        var wanted = toggle.checked;
+        toggle.disabled = true;
+        try {
+          render(await request('PUT', '/enabled', { enabled: wanted }));
+          if (wanted && current && !current.acknowledged) openNotice();
+        } catch (_) {
+          toggle.checked = !wanted;
+        }
+        toggle.disabled = false;
+      });
+    }
+    var tip = document.getElementById('usage-sharing-tip-wrap');
+    if (tip) {
+      tip.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') tip.classList.add('dismissed');
+      });
+      ['mouseleave', 'focusout'].forEach(function (type) {
+        tip.addEventListener(type, function () {
+          tip.classList.remove('dismissed');
+        });
       });
     }
   }

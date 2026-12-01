@@ -23033,31 +23033,56 @@ body.tab-fullscreen {
   font-size: 0.84rem;
   color: var(--text-sub);
 }
-.usage-notice-facts {
-  margin: 0;
-  display: grid;
-  grid-template-columns: 8rem minmax(0, 1fr);
-  gap: 0.6rem 0.9rem;
-  padding: 0.75rem 0.9rem;
-  background: var(--surface2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  font-size: 0.8rem;
-}
-.usage-notice-facts dt {
-  color: var(--text-sub);
-  font-weight: 600;
-}
-.usage-notice-facts dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-.usage-notice-facts ul {
-  margin: 0;
-  padding-left: 1rem;
-}
 .usage-notice-actions {
   align-items: center;
+}
+.usage-tip-wrap {
+  margin-left: 0.35rem;
+  vertical-align: middle;
+}
+.usage-tip {
+  top: 100%;
+  bottom: auto;
+  margin-top: 8px;
+  font-weight: 400;
+  text-align: left;
+}
+.usage-tip::before {
+  content: '';
+  position: absolute;
+  top: -8px;
+  left: 0;
+  right: 0;
+  height: 8px;
+}
+.usage-tip::after {
+  top: auto;
+  bottom: 100%;
+  border-top-color: transparent;
+  border-bottom-color: var(--border2);
+}
+.usage-tip ul {
+  margin: 0.2rem 0 0.5rem;
+  padding-left: 1.1rem;
+}
+.usage-tip p {
+  margin: 0;
+}
+.usage-tip p strong {
+  display: inline;
+  margin-right: 0.25rem;
+}
+.usage-tip-wrap:hover .usage-tip,
+.usage-tip-wrap:focus-within .usage-tip {
+  display: block;
+}
+.usage-tip-wrap.dismissed .usage-tip {
+  display: none;
+}
+.usage-tip-wrap:focus-within .hint-info-btn {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #000;
 }
 .toggle-switch input:disabled + .toggle-track {
   opacity: 0.55;

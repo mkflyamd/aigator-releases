@@ -1085,22 +1085,44 @@
               <div class="spanel-divider">Privacy</div>
               <div class="srow">
                 <div class="srow-info">
-                  <div class="srow-label" id="usage-sharing-label">Share usage analytics</div>
+                  <div class="srow-label" id="usage-sharing-label">
+                    Share usage analytics
+                    <span class="hint-tooltip-wrap usage-tip-wrap" id="usage-sharing-tip-wrap">
+                      <button
+                        type="button"
+                        class="hint-info-btn"
+                        id="usage-sharing-info"
+                        aria-label="What is sent"
+                        aria-describedby="usage-sharing-tip"
+                      >
+                        i
+                      </button>
+                      <div class="hint-tooltip usage-tip" id="usage-sharing-tip" role="tooltip">
+                        <strong>What is sent</strong>
+                        <ul>
+                          <li>Account info</li>
+                          <li>A random ID for this install</li>
+                          <li>Your operating system and AI Gator version</li>
+                          <li>
+                            Counts of messages, tokens, errors, and the features, tools and AI model
+                            families you use
+                          </li>
+                        </ul>
+                        <p><strong>Never sent</strong> Your messages, prompts, files or paths.</p>
+                      </div>
+                    </span>
+                  </div>
                   <div class="srow-sub" id="usage-sharing-desc">
                     Usage counts and version info. Never your messages or files.
                   </div>
                   <div class="srow-sub" id="usage-sharing-status" role="status"></div>
                 </div>
                 <div class="srow-actions">
-                  <button type="button" class="btn-ghost" id="usage-sharing-review">
-                    What is sent
-                  </button>
                   <label class="toggle-switch" style="margin: 0">
                     <input
                       type="checkbox"
                       id="usage-sharing-toggle"
                       checked
-                      disabled
                       aria-labelledby="usage-sharing-label"
                       aria-describedby="usage-sharing-desc usage-sharing-status"
                     />
