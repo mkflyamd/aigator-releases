@@ -10,6 +10,7 @@ from marketplace import state as skill_state
 from marketplace.permissions import files_digest
 
 from . import bundle, destinations
+from . import repo as skill_repo
 from .errors import ShareError
 from .messages import share_message
 
@@ -125,6 +126,7 @@ def _publish(
     if not skill_dir.is_dir():
         raise ShareError("not_found", "The skill's files could not be found.")
 
+    skill_repo.require_git()
     files = bundle.read_skill_dir(skill_dir)
     digest = files_digest(files)
     if inventory_digest is not None and inventory_digest != digest:
@@ -170,9 +172,21 @@ def _publish(
         created_at = _now()
         zip_bytes = bundle.build_zip(files)
 
+        repository = skill_repo.SkillRepository(skill_id)
+
         def artifact(number: int) -> dict:
-            manifest = bundle.build_manifest(skill_id, number, files, zip_bytes, author=author, created_at=created_at)
-            return {"snapshot_zip": zip_bytes, "manifest": manifest, "history_bundles": None, "history_tree": None}
+            committed = repository.commit_version(number, files, author=author, created_at=created_at)
+            made = repository.create_bundle(number)
+            history = {"commit": committed["commit"], "tree": committed["tree"], "base": made["base"]}
+            manifest = bundle.build_manifest(
+                skill_id, number, files, zip_bytes, author=author, created_at=created_at, history=history
+            )
+            return {
+                "snapshot_zip": zip_bytes,
+                "manifest": manifest,
+                "history_bundles": [made["data"]],
+                "history_tree": committed["tree"],
+            }
 
         with _refusal_is_policy("Your organization's policy blocked saving the skill there. Nothing was shared."):
             published = provider.publish(folder, version, artifact, expect)

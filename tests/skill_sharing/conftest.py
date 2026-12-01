@@ -18,6 +18,13 @@ def _all_tiers_allowed(tmp_path):
     policy._reset_cache()
 
 
+@pytest.fixture(autouse=True)
+def _skill_repos_in_tmp(tmp_path, monkeypatch):
+    from skills._sharing import repo
+
+    monkeypatch.setattr(repo, "REPOS_DIR", tmp_path / "skill-repos")
+
+
 class FakeProvider(OneDriveBackendMixin):
     """In-memory stand-in for GraphSharingProvider with the same method names and error codes."""
 
