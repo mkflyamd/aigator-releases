@@ -171,3 +171,24 @@ def test_shell_layout_rejects_a_negative_inset(client, csrf):
 def test_shell_layout_honours_the_shell_key(client, csrf, monkeypatch):
     monkeypatch.setattr(security, "_SHELL_KEY", FAKE)
     assert client.post("/api/sdk/shell/layout", json={"inset": 1}, headers=csrf).status_code == 403
+
+
+def test_shell_handoff_shelves_the_pin_and_tells_the_composer(client, csrf):
+    queue = store.subscribe()
+    body = {"label": "Quarterly numbers", "url": "https://outlook.office.com/mail/inbox/id/x"}
+    r = client.post("/api/sdk/shell/handoff", json=body, headers=csrf)
+    assert r.status_code == 201
+    item = r.json()
+    assert store.items() == [item] and item["label"] == "Quarterly numbers"
+    assert queue.get_nowait()["type"] == "context"
+    assert queue.get_nowait() == {"type": "composer", "item": item}
+
+
+def test_shell_handoff_rejects_a_non_http_url(client, csrf):
+    body = {"label": "x", "url": "javascript:alert(1)"}
+    assert client.post("/api/sdk/shell/handoff", json=body, headers=csrf).status_code == 422
+
+
+def test_shell_handoff_honours_the_shell_key(client, csrf, monkeypatch):
+    monkeypatch.setattr(security, "_SHELL_KEY", FAKE)
+    assert client.post("/api/sdk/shell/handoff", json={"label": "x"}, headers=csrf).status_code == 403

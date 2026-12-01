@@ -152,6 +152,11 @@ class SdkStore:
     def publish_layout(self, inset: int):
         self._publish({"type": "layout", "inset": inset})
 
+    def hand_to_composer(self, label: str, url: str) -> dict:
+        item = self.add_item(label, url, "user")
+        self._publish({"type": "composer", "item": item})
+        return item
+
     def set_host_window(self, hwnd: int | None):
         self._host_window = hwnd
 

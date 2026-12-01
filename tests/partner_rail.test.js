@@ -17,10 +17,13 @@ function setup(polls, response = 0) {
       this.visible = false;
       this.closed = false;
       this.setBoundsCount = 0;
+      this.handlers = {};
       this.webContents = {
         session: { clearCache: async () => {} },
         setWindowOpenHandler() {},
-        on() {},
+        on: (name, fn) => {
+          (this.handlers[name] = this.handlers[name] || []).push(fn);
+        },
         loadURL: (url) => {
           this.url = url;
         },
@@ -78,6 +81,7 @@ function setup(polls, response = 0) {
   const outlook = {
     url: 'https://outlook.office.com/mail/',
     session: () => ({ partition: 'persist:outlook' }),
+    pinModule: 'PIN_MODULE',
     applyPolicy: (win) => policied.push(win),
   };
   const rail = createPartnerRail({ electron, backendRequest, backendUrl: BASE, outlook });
@@ -335,4 +339,29 @@ test('no inset is sent when the strip fits beside the host, and closing resets i
   await next.rail.tick();
   await flush();
   assert.deepStrictEqual(layouts(next.calls), [36, 0]);
+});
+
+test('the outlook pane gets the pin button and hands a pinned email to the backend', async () => {
+  const { rail, windows, calls } = setup([open(HOST), pane('outlook')]);
+  await rail.tick();
+  await rail.tick();
+  const out = windows[1];
+  let pending = { id: 'AAMk/1=', label: 'Quarterly numbers' };
+  out.webContents.executeJavaScript = async (script) => {
+    out.scripts.push(script);
+    if (!script.includes('__gatorPinCtx')) return undefined;
+    const taken = pending;
+    pending = null;
+    return taken;
+  };
+  out.handlers['dom-ready'].forEach((fn) => fn());
+  assert.strictEqual(out.scripts[0], 'PIN_MODULE');
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  const handoffs = calls.filter((c) => c.path === '/api/sdk/shell/handoff');
+  assert.strictEqual(handoffs.length, 1);
+  assert.deepStrictEqual(handoffs[0].body, {
+    label: 'Quarterly numbers',
+    url: 'https://outlook.office.com/mail/inbox/id/AAMk%2F1%3D',
+  });
+  assert.strictEqual(handoffs[0].headers['X-CSRF-Token'], 'aigator-fake-api-key');
 });

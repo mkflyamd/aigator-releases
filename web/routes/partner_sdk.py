@@ -161,3 +161,11 @@ async def shell_approve(body: ApprovalAnswer):
 async def shell_layout(body: LayoutInset):
     store.publish_layout(body.inset)
     return {"ok": True}
+
+
+@router.post("/shell/handoff", status_code=201, dependencies=[Depends(require_shell_key), Depends(verify_csrf)])
+async def shell_handoff(body: PinRequest):
+    try:
+        return store.hand_to_composer(body.label.strip(), body.url)
+    except ValueError:
+        raise HTTPException(status_code=409, detail="Shelf is full")

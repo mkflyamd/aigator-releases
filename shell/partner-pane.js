@@ -3,7 +3,11 @@ const PANES = {
   outlook: {},
 };
 
-function createPartnerPane({ BrowserWindow, backendUrl, outlook, log = () => {} }) {
+const PIN_POLL_MS = 300;
+const TAKE_PIN =
+  '(function(){var c=window.__gatorPinCtx||null;window.__gatorPinCtx=null;return c;})()';
+
+function createPartnerPane({ BrowserWindow, backendUrl, outlook, onPin = () => {}, log = () => {} }) {
   const origin = new URL(backendUrl).origin;
   let win = null;
   let appId = null;
@@ -16,6 +20,22 @@ function createPartnerPane({ BrowserWindow, backendUrl, outlook, log = () => {} 
         webPreferences: { session: outlook.session(), contextIsolation: true, nodeIntegration: false },
       });
       outlook.applyPolicy(w);
+      w.webContents.on('dom-ready', () => {
+        Promise.resolve(w.webContents.executeJavaScript(outlook.pinModule)).catch((err) =>
+          log('partner outlook pin button failed: ' + err.message),
+        );
+      });
+      // A pin made in the pane leaves the page as window.__gatorPinCtx; take it and hand it on.
+      const timer = setInterval(() => {
+        if (w.isDestroyed()) return clearInterval(timer);
+        Promise.resolve(w.webContents.executeJavaScript(TAKE_PIN))
+          .then((ctx) => {
+            if (ctx && ctx.id) onPin({ id: String(ctx.id), label: String(ctx.label || 'Email') });
+          })
+          .catch(() => {});
+      }, PIN_POLL_MS);
+      timer.unref();
+      w.on('closed', () => clearInterval(timer));
       Promise.resolve(w.webContents.loadURL(outlook.url)).catch((err) =>
         log('partner outlook pane failed to load: ' + err.message),
       );

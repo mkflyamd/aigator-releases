@@ -249,3 +249,19 @@ test('reflow can be turned off', async () => {
     delete globalThis.document;
   }
 });
+
+test('on("composer") delivers a pin handed to the composer', async () => {
+  const event = { type: 'composer', item: { id: 'i1', label: 'Quarterly numbers', url: 'https://x' } };
+  globalThis.fetch = fakeFetch({
+    ...pairingHandlers(),
+    'GET /api/sdk/events': { stream: [`data: ${JSON.stringify(event)}
+
+`] },
+  });
+  const client = await connect({ hostName: 'Synapse', pollMs: 1, storage: null });
+  const received = await new Promise((resolve) => {
+    client.on('composer', resolve);
+  });
+  assert.deepStrictEqual(received, event);
+  client.close();
+});

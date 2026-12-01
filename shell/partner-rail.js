@@ -13,7 +13,6 @@ const ACTIVE_MS = 100;
 
 function createPartnerRail({ electron, backendRequest, backendUrl, outlook, log = () => {} }) {
   const { BrowserWindow, dialog, screen } = electron;
-  const pane = createPartnerPane({ BrowserWindow, backendUrl, outlook, log });
   let timer = null;
   let running = false;
   let stopped = false;
@@ -24,6 +23,18 @@ function createPartnerRail({ electron, backendRequest, backendUrl, outlook, log 
   let lastInset = 0;
   let lastError = '';
   const asked = new Set();
+
+  const pane = createPartnerPane({
+    BrowserWindow,
+    backendUrl,
+    outlook,
+    log,
+    onPin: (pin) =>
+      post('/api/sdk/shell/handoff', {
+        label: pin.label,
+        url: outlook.url + 'inbox/id/' + encodeURIComponent(pin.id),
+      }).catch((err) => log('partner rail pin handoff failed: ' + err.message)),
+  });
 
   async function post(pathname, body) {
     if (!csrf) csrf = (await backendRequest('GET', '/api/csrf')).csrf_token;

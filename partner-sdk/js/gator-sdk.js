@@ -123,7 +123,7 @@
             const parsed = parseSse(buffer);
             buffer = parsed.rest;
             for (const event of parsed.events) {
-              if (event.type === 'context' || event.type === 'layout') {
+              if (event.type === 'context' || event.type === 'composer' || event.type === 'layout') {
                 listeners.forEach((l) => {
                   if (l.name !== event.type) return;
                   try { l.cb(event); } catch {}
@@ -158,7 +158,7 @@
       pin: (label, url = '') => call('POST', '/context/pin', { label, url }),
       unpin: (id) => call('DELETE', '/context/pin/' + encodeURIComponent(id)),
       on(name, cb) {
-        if (name !== 'context') throw new Error('Unknown event: ' + name);
+        if (name !== 'context' && name !== 'composer') throw new Error('Unknown event: ' + name);
         return subscribe(name, cb);
       },
       close() {
