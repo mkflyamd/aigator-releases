@@ -65,9 +65,11 @@ function createPartnerRail({ electron, backendRequest, backendUrl, outlook, log 
       if (new URL(url).origin !== origin) event.preventDefault();
     });
     rail.webContents.on('did-finish-load', pushActive);
-    Promise.resolve(rail.loadURL(`${backendUrl}/static/partner_rail.html`)).catch((err) =>
-      log('partner rail page failed to load: ' + err.message),
-    );
+    const win = rail;
+    // Entries cached before the server sent no-cache stay fresh until they expire, so drop them.
+    Promise.resolve(win.webContents.session.clearCache())
+      .then(() => win.loadURL(`${backendUrl}/static/partner_rail.html`))
+      .catch((err) => log('partner rail page failed to load: ' + err.message));
     return rail;
   }
 

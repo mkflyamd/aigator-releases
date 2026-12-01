@@ -18,6 +18,7 @@ function setup(polls, response = 0) {
       this.closed = false;
       this.setBoundsCount = 0;
       this.webContents = {
+        session: { clearCache: async () => {} },
         setWindowOpenHandler() {},
         on() {},
         loadURL: (url) => {
