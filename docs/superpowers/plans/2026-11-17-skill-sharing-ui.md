@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - All LLM and Graph access stays behind the existing routes; this plan adds no new route.
-- Email, Teams and Slack messages are never sent without explicit approval. The user's click on Share and review email, on a screen that shows the recipients and the exact message, is that approval. Nothing is sent before that click, and the email goes only to the people shown.
+- Email, Teams and Slack messages are never sent without explicit approval. The Share button only publishes the skill, gives access and creates a draft; it never sends. The draft opens in the standard email review card, which shows the final recipients, message and links, and approving it there is the only send. The email goes only to the people shown on that card.
 - Fake credentials in tests: only `aigator-fake-api-key`.
 - The project is called "AI Gator", never "POC".
 - No `Co-Authored-By` lines in commit messages.

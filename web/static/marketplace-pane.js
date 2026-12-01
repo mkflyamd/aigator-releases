@@ -1440,7 +1440,7 @@
     shareInput.type = 'text';
     shareInput.id = shareInputId;
     shareInput.className = 'mp-input mp-import-url';
-    shareInput.placeholder = 'aigator://share?d=...';
+    shareInput.placeholder = 'ai-gator-skill://...';
     shareInput.setAttribute('autocomplete', 'off');
     const reviewBtn = document.createElement('button');
     reviewBtn.type = 'button';
@@ -1589,7 +1589,7 @@
     }
     const link = sharing.extractLink(text);
     if (!link) {
-      if (errorArea) errorArea.textContent = 'Paste the aigator://share link you were sent.';
+      if (errorArea) errorArea.textContent = 'Paste the share link you were sent.';
       return;
     }
     return sharing.openLinkReview(link, {

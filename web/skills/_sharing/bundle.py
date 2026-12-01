@@ -127,9 +127,10 @@ def build_manifest(
     *,
     author: str,
     created_at: str,
+    history: dict | None = None,
 ) -> dict:
     front = skill_front_matter(files)
-    return {
+    manifest = {
         "schema": SCHEMA,
         "name": skill_id,
         "title": str(front.get("name") or skill_id),
@@ -143,3 +144,6 @@ def build_manifest(
         "has_scripts": has_scripts(files),
         "requested_tools": declared_permissions(files).to_dict(),
     }
+    if history:
+        manifest["history"] = history
+    return manifest

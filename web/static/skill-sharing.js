@@ -2,9 +2,10 @@
 //
 // Browser side of skill sharing. Owns the Share modal on Mine skill rows, a
 // two-step flow: Save (pick the OneDrive folder and confirm who can already
-// see it) and Share (pick people, read the whole message, then one button
-// publishes the skill, gives access, drafts the email and approves that draft).
-// The modal is the approval surface, so the draft is never shown anywhere else.
+// see it) and Share (pick people, read the message, then one button publishes
+// the skill, gives access and drafts the email). The draft is then handed to the
+// standard email review card, which shows the final recipients, message and
+// links; nothing is sent until the user approves it there.
 // The .skill file download stays as a fallback when the folders cannot be loaded.
 //
 // Every dependency on the marketplace pane (CSRF-aware POST, JSON GET, the
@@ -2030,10 +2031,14 @@
     native: 'This name is used by a built-in skill.',
   };
 
-  // First aigator://share?d=... token in pasted text, or ''. The payload is
-  // base64url, so punctuation around the link in a sentence is left out.
+  // First share link in pasted text, or ''. Links made now look like
+  // ai-gator-skill://<service>/<payload>; links made before look like
+  // aigator://share?d=<payload>. The payload is base64url, so punctuation
+  // around the link in a sentence is left out.
   function extractLink(text) {
-    var m = /aigator:\/\/share\?d=[A-Za-z0-9_-]+/.exec(String(text == null ? '' : text));
+    var m = /(?:ai-gator-skill:\/\/[a-z]+\/|aigator:\/\/share\?d=)[A-Za-z0-9_-]+/.exec(
+      String(text == null ? '' : text),
+    );
     return m ? m[0] : '';
   }
 

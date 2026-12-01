@@ -2609,6 +2609,15 @@ test('extractLink finds the link inside a sentence and drops trailing punctuatio
   assert.strictEqual(pure.extractLink('<' + LINK + '>'), LINK);
 });
 
+test('extractLink finds links in the ai-gator-skill://<service>/ shape', () => {
+  const GH = 'ai-gator-skill://github/eyJ2IjoxLCJvd25lciI6Im1lIn0';
+  assert.strictEqual(pure.extractLink(GH), GH);
+  assert.strictEqual(pure.extractLink('Open ' + GH + '. Thanks'), GH);
+  assert.strictEqual(pure.extractLink('<' + GH + '>,'), GH);
+  assert.strictEqual(pure.extractLink('ai-gator-skill://github/'), '');
+  assert.strictEqual(pure.extractLink('ai-gator-skill://eyJ2IjoxfQ'), '');
+});
+
 test('extractLink returns the first link and empty when there is none', () => {
   assert.strictEqual(pure.extractLink(LINK + ' and aigator://share?d=other'), LINK);
   assert.strictEqual(pure.extractLink('https://example.com/x'), '');

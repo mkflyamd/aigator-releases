@@ -3,6 +3,7 @@ import json
 import pytest
 
 from skills._sharing.errors import ShareError
+from skills._sharing.onedrive import OneDriveBackendMixin, audience_args
 
 
 @pytest.fixture(autouse=True)
@@ -17,7 +18,34 @@ def _all_tiers_allowed(tmp_path):
     policy._reset_cache()
 
 
-class FakeProvider:
+@pytest.fixture(autouse=True)
+def _fresh_sharing_policy():
+    from skills._sharing import policy
+
+    policy._reset_cache()
+    yield
+    policy._reset_cache()
+
+
+@pytest.fixture
+def set_sharing_policy(tmp_path):
+    from skills._sharing import policy
+
+    def write(**doc):
+        (tmp_path / "sharing-policy.json").write_text(json.dumps(doc), encoding="utf-8")
+        policy._reset_cache()
+
+    return write
+
+
+@pytest.fixture(autouse=True)
+def _skill_repos_in_tmp(tmp_path, monkeypatch):
+    from skills._sharing import repo
+
+    monkeypatch.setattr(repo, "REPOS_DIR", tmp_path / "skill-repos")
+
+
+class FakeProvider(OneDriveBackendMixin):
     """In-memory stand-in for GraphSharingProvider with the same method names and error codes."""
 
     def __init__(self):
@@ -30,7 +58,12 @@ class FakeProvider:
         self.audiences = {}
         self.not_folders = set()
         self.user_id = "u-me"
+        self.display_name = "Me"
         self.parents = {}
+        self.user_names = {}
+        self.tenant_id = "t1"
+        self.created_by = {}
+        self.modified_by = {}
         self._n = 0
 
     def _maybe_fail(self, op):
@@ -51,6 +84,7 @@ class FakeProvider:
                 "name": name,
             }
             self.parents[f"f{self._n}"] = parent_id
+            self.created_by[(f"f{self._n}", None)] = self.modified_by[(f"f{self._n}", None)] = self.user_id
         return dict(self.folders[key])
 
     def default_root(self, create=True):
@@ -61,6 +95,9 @@ class FakeProvider:
 
     def my_user_id(self):
         return self.user_id
+
+    def my_display_name(self):
+        return self.display_name
 
     def describe_folder(self, drive_id, folder_id):
         found = next((f for f in self.folders.values() if f["folder_id"] == folder_id), None)
@@ -75,7 +112,18 @@ class FakeProvider:
             current = next((f for f in self.folders.values() if f["folder_id"] == parent_id), None)
         return {**found, "drive_id": drive_id, "path": ["OneDrive", *reversed(chain)]}
 
-    def audience(self, drive_id, folder_id, name):
+    def item_meta(self, folder, name=None):
+        key = (folder["folder_id"], name)
+        if key not in self.created_by:
+            return None
+        creator = self.created_by[key]
+        return {
+            "created_by": {"id": creator, "name": self.user_names.get(creator, ""), "tenant": self.tenant_id},
+            "modified_by": self.modified_by[key],
+        }
+
+    def audience(self, location, folder_id=None, name=None):
+        drive_id, folder_id, name = audience_args(location, folder_id, name)
         return self.audiences.get(folder_id, {"kind": "private", "name": "Only you", "approx_count": None})
 
     def child_folder(self, parent, name, create=True):
@@ -94,7 +142,10 @@ class FakeProvider:
 
     def _put(self, folder, name, data):
         self._n += 1
-        self.files[(folder["folder_id"], name)] = (data, f'"e{self._n}"')
+        key = (folder["folder_id"], name)
+        self.files[key] = (data, f'"e{self._n}"')
+        self.created_by.setdefault(key, self.user_id)
+        self.modified_by[key] = self.user_id
         self.writes.append((folder["name"], name))
 
     def write_file_create(self, folder, name, data):

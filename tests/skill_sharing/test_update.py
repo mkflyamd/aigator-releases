@@ -134,7 +134,7 @@ def test_update_changes_files_and_state(provider, make_mine, skills_dir):
     assert entry["shared_version"] == 2
     assert entry["files_digest"] == second["digest"]
     assert entry["shared_by"] == AUTHOR
-    assert entry["share_source"] == {"drive_id": "d1", "folder_id": second["folder"]["folder_id"]}
+    assert entry["share_source"] == {"kind": "onedrive", "drive_id": "d1", "folder_id": second["folder"]["folder_id"]}
     assert len([e for e in installer.load_installed() if e["id"] == skill_id]) == 1
 
 
@@ -338,3 +338,29 @@ def test_the_installed_list_carries_unshared_edits_for_published_mine_skills(pro
 
     (skills_dir / "mine" / skill_id / "SKILL.md").write_text("---\nname: Weekly Report\n---\n\nEdited\n", encoding="utf-8")
     assert listed()[skill_id]["unshared_edits"] is True
+
+
+# ── update: the owner is pinned ──────────────────────────────────────────
+
+
+def test_a_source_saved_without_a_kind_still_updates(provider, make_mine, skills_dir):
+    skill_id, _first, second = _v2_for_a_recipient(provider, make_mine, skills_dir)
+    source = skill_state.get_entry(skill_id)["share_source"]
+    skill_state.update_entry(skill_id, {"share_source": {k: v for k, v in source.items() if k != "kind"}})
+    assert receiver.check_update(provider, skill_id)["status"] == "update"
+    assert receiver.review(provider, _ref(second))["collision"] == ""
+
+
+def test_a_new_owner_of_the_same_place_is_not_offered_as_an_update(provider, make_mine, skills_dir):
+    skill_id, _first, second = _v2_for_a_recipient(provider, make_mine, skills_dir)
+    provider.created_by[(second["folder"]["folder_id"], None)] = "u-someone-else"
+
+    assert receiver.check_update(provider, skill_id)["status"] == "owner_changed"
+    assert skill_state.get_entry(skill_id)["shared_version"] == 1
+
+
+def test_a_skill_with_no_pinned_owner_is_never_offered_an_update(provider, make_mine, skills_dir):
+    skill_id, _first, second = _v2_for_a_recipient(provider, make_mine, skills_dir)
+    skill_state.update_entry(skill_id, {"shared_owner": None})
+    assert receiver.check_update(provider, skill_id)["status"] == "owner_changed"
+    assert receiver.review(provider, _ref(second))["collision"] == "installed"

@@ -188,7 +188,7 @@ def test_install_writes_the_skill_and_records_where_it_came_from(provider, make_
     assert entry["shared_version"] == 1
     assert entry["files_digest"] == out["digest"]
     assert entry["shared_by"] == "Mayuresh Kulkarni"
-    assert entry["share_source"] == {"drive_id": "d1", "folder_id": out["folder"]["folder_id"]}
+    assert entry["share_source"] == {"kind": "onedrive", "drive_id": "d1", "folder_id": out["folder"]["folder_id"]}
     assert "source" not in entry
 
 
@@ -294,8 +294,8 @@ def test_two_installs_of_one_name_are_serialized_and_leave_one_entry(provider, m
     results = []
     never_met = []
 
-    def slow_existing(skill_id, ref):
-        found = real_existing(skill_id, ref)
+    def slow_existing(skill_id, ref, owner):
+        found = real_existing(skill_id, ref, owner)
         try:
             both_checked.wait()
         except threading.BrokenBarrierError:
@@ -332,6 +332,10 @@ def _second_share(provider, out):
         for (folder_id, name), value in list(provider.files.items()):
             if folder_id == source["folder_id"]:
                 provider.files[(target["folder_id"], name)] = value
+        for who in (provider.created_by, provider.modified_by):
+            for (folder_id, name), person in list(who.items()):
+                if folder_id == source["folder_id"]:
+                    who[(target["folder_id"], name)] = person
     return {"drive_id": other["drive_id"], "folder_id": other["folder_id"]}
 
 
@@ -381,8 +385,8 @@ def test_two_installs_of_one_name_from_different_shares_let_exactly_one_win(prov
     real_existing = receiver._existing
     both_checked = threading.Barrier(2, timeout=0.5)
 
-    def slow_existing(name, ref):
-        found = real_existing(name, ref)
+    def slow_existing(name, ref, owner):
+        found = real_existing(name, ref, owner)
         try:
             both_checked.wait()
         except threading.BrokenBarrierError:
@@ -402,5 +406,5 @@ def test_two_installs_of_one_name_from_different_shares_let_exactly_one_win(prov
     assert sorted(results) == ["collision", "installed"]
     assert len(installer.load_installed()) == 1
     assert skill_state.get_entry(skill_id)["share_source"] in [
-        {"drive_id": ref["drive_id"], "folder_id": ref["folder_id"]} for ref in refs
+        {"kind": "onedrive", "drive_id": ref["drive_id"], "folder_id": ref["folder_id"]} for ref in refs
     ]

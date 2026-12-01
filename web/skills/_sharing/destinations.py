@@ -54,7 +54,8 @@ def default_location(provider) -> dict:
 def existing_skill(provider, root: dict, skill_id: str) -> dict | None:
     """The skill.json already at <root>/<skill_id>, as {title, version, author, yours}.
 
-    `yours` compares the provider's stable user id, never the display name, which anyone can set to match yours.
+    `yours` compares the provider's stable user id with who the provider says created the folder. Neither the
+    display name nor anything written inside skill.json counts, because anyone with edit rights can set those.
     """
     folder = provider.child_folder(root, skill_id, create=False)
     found = provider.read_json(folder, "skill.json") if folder else None
@@ -63,11 +64,12 @@ def existing_skill(provider, root: dict, skill_id: str) -> dict | None:
     doc = found[0]
     doc_author = str(doc.get("author") or "")
     my_id = provider.my_user_id()
+    owner_id = provider.owner(folder)["id"]
     return {
         "title": doc.get("title") or skill_id,
         "version": doc.get("latest"),
         "author": doc_author,
-        "yours": bool(my_id) and doc.get("author_id") == my_id,
+        "yours": bool(my_id) and owner_id == my_id,
     }
 
 
