@@ -2109,6 +2109,9 @@
       }
       deps.showDraftCard('email-send', card);
       shell.close();
+      // The card lands in the chat, but Share is opened from the Skills tab inside
+      // the Settings drawer, so close the drawer too or the card stays hidden behind it.
+      if (typeof deps.closeDrawer === 'function') deps.closeDrawer();
     }
 
     function renderShare() {
