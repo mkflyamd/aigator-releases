@@ -111,6 +111,47 @@ def delete_connection(connection_id: str):
     return result
 
 
+class SandboxApprovalRequest(BaseModel):
+    declaration: dict | None = None
+
+
+def _stdio_connection(connection_id: str) -> dict:
+    conn = next((c for c in _load_connections() if c.get("id") == connection_id), None)
+    if conn is None or conn.get("transport") != "stdio":
+        raise HTTPException(status_code=404, detail="Connection not found")
+    return conn
+
+
+@router.get("/api/config/mcp/{connection_id}/sandbox")
+def sandbox_preview(connection_id: str):
+    """What the user is asked to approve for this server, in plain words, bound to the digests the approval will carry."""
+    from marketplace import mcp_service
+
+    return mcp_service.preview(_stdio_connection(connection_id))
+
+
+@router.post("/api/config/mcp/{connection_id}/sandbox/approve", dependencies=[Depends(verify_csrf), Depends(require_shell_key)])
+def sandbox_approve(connection_id: str, req: SandboxApprovalRequest):
+    from marketplace import mcp_service
+
+    _stdio_connection(connection_id)
+    result = mcp_service.approve(connection_id, req.declaration)
+    if not result.ok:
+        raise HTTPException(status_code=409 if result.needs_host_consent else 400, detail=result.as_dict())
+    return result.as_dict()
+
+
+@router.post("/api/config/mcp/{connection_id}/sandbox/prepare", dependencies=[Depends(verify_csrf), Depends(require_shell_key)])
+def sandbox_prepare(connection_id: str):
+    """Build the server's packages in the preparation sandbox. Needs a current approval."""
+    from marketplace import mcp_service
+
+    result = mcp_service.prepare(_stdio_connection(connection_id))
+    if not result.ok:
+        raise HTTPException(status_code=409 if result.needs_approval else 400, detail=result.as_dict())
+    return result.as_dict()
+
+
 @router.post("/api/config/mcp/{connection_id}/health", dependencies=[Depends(verify_csrf)])
 def connection_health(connection_id: str):
     return health_check(connection_id)
