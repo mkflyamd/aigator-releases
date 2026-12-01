@@ -134,6 +134,19 @@ def install(provider, ref: dict, *, version: int, digest: str) -> dict:
         collision, installed = _existing(skill_id, ref)
         if collision:
             raise ShareError("collision", _COLLISION_TEXT[collision])
+        def record_share_state() -> None:
+            recorded = skill_state.update_entry(
+                skill_id,
+                {
+                    "share_source": {"drive_id": ref["drive_id"], "folder_id": ref["folder_id"]},
+                    "shared_version": got["version"],
+                    "files_digest": digest,
+                    "shared_by": author,
+                },
+            )
+            if not recorded:
+                raise RuntimeError("could not record where the skill came from")
+
         result = installer.install_skill_md(
             skill_id,
             "",
@@ -143,18 +156,10 @@ def install(provider, ref: dict, *, version: int, digest: str) -> dict:
             got["zip_bytes"],
             expected_digest=digest,
             replace_files=installed is not None,
+            finalize=record_share_state,
         )
         if not result.get("ok"):
             return result
-        skill_state.update_entry(
-            result["skill_id"],
-            {
-                "share_source": {"drive_id": ref["drive_id"], "folder_id": ref["folder_id"]},
-                "shared_version": got["version"],
-                "files_digest": digest,
-                "shared_by": author,
-            },
-        )
     return {**result, "version": got["version"], "digest": digest, "shared_by": author}
 
 

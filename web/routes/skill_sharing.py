@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 
 from marketplace import installer, skill_audit
+from marketplace import state as skill_state
 from marketplace.loader import load_skill_tools
 from routes.marketplace import (
     _enforce_pinned,
@@ -213,8 +214,10 @@ def install_shared_skill(req: InstallRequest):
     if not result.get("ok"):
         raise _install_failure(result)
     skill_id = result["skill_id"]
-    _record_grants(result, skill_id)
+    disabled = skill_state.is_disabled(skill_id)
+    _record_grants(result, skill_id, keep_disabled=disabled)
     skill_audit.log_install(skill_id, "Community", "share", req.digest)
     load_installed_skill_prompts()
-    _note_tools_error(result, load_skill_tools(skill_id, installer.INSTALLED_SKILLS_DIR / skill_id, "Community"))
+    if not disabled:
+        _note_tools_error(result, load_skill_tools(skill_id, installer.INSTALLED_SKILLS_DIR / skill_id, "Community"))
     return result

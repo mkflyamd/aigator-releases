@@ -156,10 +156,10 @@ def _plain_consent(skill_id: str, summary: dict) -> dict:
     }
 
 
-def _record_grants(result: dict, skill_id: str) -> None:
+def _record_grants(result: dict, skill_id: str, keep_disabled: bool = False) -> None:
     """Store what the user approved on the install record. An installer result
     with no permissions records an empty grant, which is the safe default."""
-    skill_state.record_approval(skill_id, result.get("permissions") or {})
+    skill_state.record_approval(skill_id, result.get("permissions") or {}, keep_disabled=keep_disabled)
 
 
 def _commands_payload(command_ids: list[str]) -> list[dict]:
