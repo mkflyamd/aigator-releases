@@ -19,16 +19,20 @@ and call close() when done. Used for one-shot dry-run probes during connection s
 from __future__ import annotations
 
 import json
+import io
 import logging
 import os
 import queue
 import shutil
+import signal
 import subprocess
+import sys
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from proc_utils import ensure_bundled_node_on_path, no_window_kwargs
+from sandbox.spawned import STDERR_LIMIT, SandboxProcess
 
 _log = logging.getLogger(__name__)
 
@@ -45,9 +49,10 @@ _INIT_PARAMS = {
 
 _EOF = object()  # sentinel pushed by reader thread when stdout closes
 
-# Maximum messages buffered from a stdio server before back-pressure kicks in.
-# Caps memory if a misbehaving server floods stdout.
-_QUEUE_MAXSIZE = 256
+# Broker limits. A frame over a bound ends the session with an error naming the limit; nothing is dropped.
+MAX_LINE_BYTES = 16 * 1024 * 1024    # one JSON-RPC line (MCP image results are base64 and reach several MiB)
+MAX_QUEUED_BYTES = 64 * 1024 * 1024  # frames read from the server but not yet consumed
+MAX_STDERR_BYTES = STDERR_LIMIT      # tail of stderr kept for error messages
 
 
 # ── Preflight checks ──────────────────────────────────────────────────────────
@@ -105,10 +110,17 @@ def _pool_key(cfg: dict) -> tuple:
         tuple(cfg.get("args", [])),
         frozenset((cfg.get("env") or {}).items()),
     )
-    return key + (cfg["cwd"],) if cfg.get("cwd") else key
+    if cfg.get("cwd"):
+        key += (cfg["cwd"],)
+    if cfg.get("approval_digest"):  # a changed capability set never reuses a running process
+        key += (cfg["approval_digest"],)
+    return key
 
 
-def acquire_pooled(cfg: dict) -> "StdioMCPClient":
+ProcessFactory = Callable[[dict], SandboxProcess]
+
+
+def acquire_pooled(cfg: dict, process_factory: ProcessFactory | None = None) -> "StdioMCPClient":
     """Return the shared StdioMCPClient for this config, spawning one if needed.
 
     The returned client is owned by the pool — do NOT call close() on it.
@@ -140,7 +152,7 @@ def acquire_pooled(cfg: dict) -> "StdioMCPClient":
         # profile locked by another Chrome instance). Raises ConflictError with
         # a user-readable message so the UI can surface it instead of hanging.
         _run_preflight(cfg)
-        client = StdioMCPClient(cfg)
+        client = StdioMCPClient(cfg, process_factory=process_factory) if process_factory else StdioMCPClient(cfg)
         _pool[key] = client
         _log.info(
             "[stdio-pool] spawned %r (pool size %d)",
@@ -164,16 +176,20 @@ def release_from_pool(cfg: dict) -> None:
 
 
 class StdioMCPClient:
-    def __init__(self, cfg: dict, timeout: float = 30.0) -> None:
+    _process_factory: ProcessFactory | None = None
+
+    def __init__(self, cfg: dict, timeout: float = 30.0, process_factory: ProcessFactory | None = None) -> None:
         self._cfg = cfg
         self._name = cfg.get("name", cfg.get("command", "mcp"))
         self._timeout = timeout
-        self._proc: subprocess.Popen | None = None
+        self._process_factory = process_factory
+        self._proc: SandboxProcess | None = None
         self._next_id = 1
-        self._queue: queue.Queue = queue.Queue(maxsize=_QUEUE_MAXSIZE)
+        self._queue: queue.Queue = queue.Queue()
+        self._queued = 0
+        self._queued_lock = threading.Lock()
+        self._limit_error: str | None = None
         self._reader: threading.Thread | None = None
-        self._stderr_lines: list[str] = []
-        self._stderr_reader: threading.Thread | None = None
         try:
             self._connect()
         except Exception:
@@ -213,46 +229,75 @@ class StdioMCPClient:
             )
         return hint
 
-    def _spawn(self) -> subprocess.Popen:
+    def _spawn(self) -> SandboxProcess:
+        if self._process_factory is not None:
+            return self._process_factory(self._cfg)
+        return self._spawn_host()
+
+    def _spawn_host(self) -> SandboxProcess:
         resolved = self._resolve_command()
         env = {**os.environ, **self._cfg.get("env", {})}
-        return subprocess.Popen(
+        extra: dict = {"start_new_session": True} if sys.platform != "win32" else no_window_kwargs()
+        proc = subprocess.Popen(
             [resolved, *self._cfg.get("args", [])],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=env,
-            text=True,
-            bufsize=1,
+            bufsize=0,
             **({"cwd": self._cfg["cwd"]} if self._cfg.get("cwd") else {}),
-            **no_window_kwargs(),
+            **extra,
         )
+        return HostProcess(proc)
+
+    def _fail(self, message: str) -> None:
+        """End the session because a bound was exceeded; the next read raises `message`."""
+        self._limit_error = message
+        _log.warning("[stdio] %s: %s", self._name, message)
+        proc = self._proc
+        if proc is not None:
+            threading.Thread(target=proc.kill_tree, daemon=True).start()
 
     def _reader_loop(self, stdout) -> None:
+        reader = io.BufferedReader(stdout)
         try:
-            for line in iter(stdout.readline, ""):
-                try:
-                    self._queue.put(line, timeout=5)
-                except queue.Full:
-                    _log.warning(
-                        "[stdio] %s: output queue full — dropping line", self._name
-                    )
+            while True:
+                line = reader.readline(MAX_LINE_BYTES + 1)
+                if not line:
+                    break
+                if len(line) > MAX_LINE_BYTES and not line.endswith(b"\n"):
+                    self._fail(f"a message from the server is longer than the {MAX_LINE_BYTES // (1024 * 1024)} MiB line limit")
+                    break
+                with self._queued_lock:
+                    self._queued += len(line)
+                    over = self._queued > MAX_QUEUED_BYTES
+                if over:
+                    self._fail(f"unread output from the server is over the {MAX_QUEUED_BYTES // (1024 * 1024)} MiB queue limit")
+                    break
+                self._queue.put(line)
         except Exception:
             pass
         finally:
             self._queue.put(_EOF)
 
-    def _stderr_loop(self, stderr) -> None:
-        try:
-            for line in iter(stderr.readline, ""):
-                self._stderr_lines.append(line.rstrip("\n"))
-        except Exception:
-            pass
-
     def _stderr_tail(self, max_lines: int = 10) -> str:
-        return "\n".join(self._stderr_lines[-max_lines:]).strip()
+        proc = self._proc
+        if proc is None:
+            return ""
+        text = proc.stderr_tail().decode("utf-8", errors="replace")
+        return "\n".join(text.splitlines()[-max_lines:]).strip()
+
+    def _write(self, text: str) -> None:
+        data = memoryview(text.encode("utf-8"))
+        stdin = self._proc.stdin
+        while data:
+            n = stdin.write(data)
+            data = data[n:] if n else data
+        stdin.flush()
 
     def _send(self, method: str, params: dict | None = None, timeout: float | None = None) -> dict:
+        if self._limit_error:
+            raise RuntimeError(f"{self._name}: {self._limit_error}")
         if self._proc is None or self._proc.poll() is not None:
             raise RuntimeError(f"{self._name}: subprocess is not running")
         req_id = self._next_id
@@ -261,9 +306,8 @@ class StdioMCPClient:
         if params is not None:
             msg["params"] = params
         try:
-            self._proc.stdin.write(json.dumps(msg) + "\n")
-            self._proc.stdin.flush()
-        except (BrokenPipeError, OSError) as e:
+            self._write(json.dumps(msg) + "\n")
+        except (BrokenPipeError, OSError, ValueError) as e:
             raise RuntimeError(
                 f"{self._name}: failed to write to subprocess: {e}"
             ) from e
@@ -272,23 +316,27 @@ class StdioMCPClient:
         try:
             line = self._queue.get(timeout=actual_timeout)
         except queue.Empty:
-            self.close()
             stderr = self._stderr_tail()
+            self.close()
             detail = f"\nServer stderr:\n{stderr}" if stderr else ""
             raise TimeoutError(
                 f"MCP server did not respond within {actual_timeout}s{detail}"
             )
+        if self._limit_error:
+            raise RuntimeError(f"{self._name}: {self._limit_error}")
         if line is _EOF:
-            if self._stderr_reader:
-                self._stderr_reader.join(timeout=1.0)
+            if self._proc is not None:
+                self._proc.wait(1.0)
             stderr = self._stderr_tail()
             detail = f"\nServer stderr:\n{stderr}" if stderr else ""
             raise RuntimeError(f"{self._name}: subprocess closed stdout{detail}")
+        with self._queued_lock:
+            self._queued -= len(line)
         try:
             return json.loads(line)
-        except json.JSONDecodeError as e:
+        except ValueError as e:
             raise RuntimeError(
-                f"{self._name}: invalid JSON from subprocess: {line[:200]}"
+                f"{self._name}: invalid JSON from subprocess: {line[:200].decode('utf-8', errors='replace')}"
             ) from e
 
     def _send_notification(self, method: str, params: dict | None = None) -> None:
@@ -298,9 +346,8 @@ class StdioMCPClient:
         if params is not None:
             msg["params"] = params
         try:
-            self._proc.stdin.write(json.dumps(msg) + "\n")
-            self._proc.stdin.flush()
-        except (BrokenPipeError, OSError):
+            self._write(json.dumps(msg) + "\n")
+        except (BrokenPipeError, OSError, ValueError):
             pass
 
     def _connect(self) -> None:
@@ -309,10 +356,6 @@ class StdioMCPClient:
             target=self._reader_loop, args=(self._proc.stdout,), daemon=True
         )
         self._reader.start()
-        self._stderr_reader = threading.Thread(
-            target=self._stderr_loop, args=(self._proc.stderr,), daemon=True
-        )
-        self._stderr_reader.start()
         resp = self._send("initialize", _INIT_PARAMS)
         if "error" in resp:
             raise RuntimeError(f"MCP init failed: {resp['error']}")
@@ -347,41 +390,55 @@ class StdioMCPClient:
             raise
 
     def close(self) -> None:
-        if self._proc is None:
+        proc = self._proc
+        if proc is None:
             return
-        # Terminate the subprocess FIRST so the OS closes its end of the pipes.
-        # The reader threads (blocked in stdout/stderr.readline()) then see EOF
-        # and exit on their own. Closing handles from the main thread while a
-        # reader is blocked on them can deadlock Windows' subprocess lock —
-        # subsequent Popen() calls then hang indefinitely.
+        # SandboxProcess.close closes stdin, ends the whole process tree, then stops the stderr reader. The stdout
+        # reader thread then sees EOF and exits on its own; closing handles under a blocked reader can deadlock
+        # Windows' subprocess lock.
         try:
-            if self._proc.stdin and not self._proc.stdin.closed:
-                self._proc.stdin.close()
+            proc.close()
         except Exception:
             pass
+        if self._reader is not None and self._reader.is_alive():
+            self._reader.join(timeout=1.0)
+        # Keep the object so callers that kept a reference can still poll() it; only the attribute is cleared.
+        self._proc = None
+
+
+class HostProcess(SandboxProcess):
+    """A server that runs outside the sandbox (host start). Same limits and tree kill as a contained one."""
+
+    def __init__(self, proc: subprocess.Popen):
+        self._proc = proc
+        super().__init__(proc.pid, proc.stdin, proc.stdout, proc.stderr)
+
+    def poll(self) -> int | None:
+        return self._proc.poll()
+
+    def wait(self, timeout: float | None = None) -> int:
+        return self._proc.wait(timeout)
+
+    def kill_tree(self) -> None:
+        if sys.platform == "win32":
+            import psutil
+
+            try:
+                root = psutil.Process(self._proc.pid)
+                victims = root.children(recursive=True) + [root]
+            except psutil.NoSuchProcess:
+                victims = []
+            for victim in victims:
+                try:
+                    victim.kill()
+                except psutil.Error:
+                    pass
+        else:
+            try:
+                os.killpg(self._proc.pid, getattr(signal, "SIGKILL", 9))
+            except (ProcessLookupError, PermissionError):
+                pass
         try:
-            self._proc.terminate()
-            self._proc.wait(timeout=2)
+            self._proc.wait(5)
         except subprocess.TimeoutExpired:
             self._proc.kill()
-            try:
-                self._proc.wait(timeout=2)
-            except Exception:
-                pass
-        except Exception:
-            pass
-        # Give the reader threads a moment to drain EOF before we discard the
-        # Popen object (which would otherwise close the underlying handles
-        # under their feet).
-        for t in (self._reader, self._stderr_reader):
-            if t is not None and t.is_alive():
-                try:
-                    t.join(timeout=1.0)
-                except Exception:
-                    pass
-        try:
-            if self._proc.stderr and not self._proc.stderr.closed:
-                self._proc.stderr.close()
-        except Exception:
-            pass
-        self._proc = None
