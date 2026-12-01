@@ -46,7 +46,7 @@ def test_on_windows_the_profile_variables_point_into_state(layout):
 
 def test_declared_names_are_passed_and_reserved_names_are_refused(layout):
     env = contained_env(layout, {"API_KEY": "aigator-fake-api-key"}, parent={}, platform="linux")
-    assert env["API_KEY"] == "aigator-fake-api-key"
+    assert env["API_KEY"] == "aigator-fake-api-key"  # pragma: allowlist secret
     for name in ("AIGATOR_SHELL_KEY", "AIGATOR_CONSENT_KEY", "aigator_anything"):
         with pytest.raises(ValueError, match="reserved"):
             contained_env(layout, {name: "x"}, parent={}, platform="linux")
