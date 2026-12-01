@@ -884,8 +884,13 @@ const lockedLocations = (url) =>
     ? json({ default: LOC_DEFAULT, recent: [LOC_RECENT], current: CURRENT })
     : undefined;
 
-test('a skill saved before is locked to its folder: no radios, no check, Next on', async () => {
-  const t = await open({ get: lockedLocations });
+test('a skill saved before is locked to its folder: no radios, and a private folder needs no acknowledgement', async () => {
+  const t = await open({
+    get: (url) => {
+      if (url.includes('/share/check')) return json(checkBody(PRIVATE));
+      return lockedLocations(url);
+    },
+  });
   assert.strictEqual(t.cls('ss-label')[0].textContent, 'Saved in');
   assert.strictEqual(t.radios().length, 0);
   assert.deepStrictEqual(
@@ -894,7 +899,32 @@ test('a skill saved before is locked to its folder: no radios, no check, Next on
   );
   assert(t.text().includes('This skill is already saved here. Updates go to the same folder.'));
   assert.strictEqual(t.btn('Choose another folder...'), null);
-  assert.deepStrictEqual(t.calls.get, ['/api/skills/share/locations?skill_id=weekly-report']);
+  assert.deepStrictEqual(t.calls.get, [
+    '/api/skills/share/locations?skill_id=weekly-report',
+    '/api/skills/share/check?skill_id=weekly-report&drive_id=b!team&folder_id=f7',
+  ]);
+  assert(t.text().includes('Only you can see this folder'));
+  assert.strictEqual(t.nextDisabled(), false);
+});
+
+// The folder is fixed once a skill is saved, but its audience rule is the same
+// as on a new save: if other people can already open it, the server wants the
+// sender to acknowledge that first. Missing this on the Saved-in view is what
+// used to hand the sender "Could not save to this folder" at the end.
+test('a saved skill whose folder others can open asks for the acknowledgement before Next', async () => {
+  const t = await open({
+    get: (url) => {
+      if (url.includes('/share/check')) return json(checkBody(LIBRARY));
+      return lockedLocations(url);
+    },
+  });
+  assert.strictEqual(t.cls('ss-label')[0].textContent, 'Saved in');
+  assert(t.status().includes('Everyone in Contoso Team'));
+  assert(t.status().includes('I understand everyone with access to Contoso Team can see it'));
+  assert.strictEqual(t.nextDisabled(), true);
+  const box = t.checkbox();
+  box.checked = true;
+  t.dom.fire(box, 'change');
   assert.strictEqual(t.nextDisabled(), false);
 });
 

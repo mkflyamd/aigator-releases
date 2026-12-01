@@ -653,6 +653,31 @@
     };
   }
 
+  // The folder's audience and, when other people can already open it, the
+  // acknowledgement the server requires. Shown on both Save views, because the
+  // check and the ack are the same on both.
+  function _audienceBox(S, a, onAckChange) {
+    var copy = _audienceCopy(a);
+    var aud = _el('div', copy.broad ? 'ss-audience is-broad' : 'ss-audience');
+    aud.setAttribute('role', 'status');
+    aud.appendChild(_el('div', 'ss-audience-title', copy.title));
+    aud.appendChild(_el('div', 'ss-audience-text', copy.text));
+    if (copy.ack) {
+      var ack = _el('label', 'ss-ack');
+      var cb = _el('input');
+      cb.type = 'checkbox';
+      cb.checked = S.ack;
+      cb.addEventListener('change', function () {
+        S.ack = cb.checked;
+        if (onAckChange) onAckChange();
+      });
+      ack.appendChild(cb);
+      ack.appendChild(_el('span', '', copy.ack));
+      aud.appendChild(ack);
+    }
+    return aud;
+  }
+
   function _errorInfo(out) {
     var d = out.body && out.body.detail;
     var code =
@@ -734,6 +759,9 @@
       inviteAck: false,
       git: null,
       gitChecked: false,
+      // Set once the fixed folder of an already-saved skill has been checked,
+      // so re-rendering the Save view does not re-run the check in a loop.
+      checkedCurrent: false,
       // True once this screen has been drawn: the provider switch and the git
       // check are only needed on Share, and only once the screen is up, so the
       // Save step and the tests that only want the message stay unchanged.
@@ -860,7 +888,9 @@
     }
 
     function runCheck() {
-      var entry = selectedEntry();
+      // A skill already saved to its folder has no row to select; the fixed
+      // folder is the one to check, and re-opening must check it again.
+      var entry = S.current ? { isDefault: false, loc: S.current } : selectedEntry();
       var mine = ++checkSeq;
       S.ack = false;
       S.check = { status: 'checking' };
@@ -886,10 +916,16 @@
       });
     }
 
+    // The audience rule is the same on both Save views: a folder that other
+    // people can already open needs the sender to acknowledge it before the
+    // server will accept the save. A skill already saved to its folder goes
+    // through the same check, so it is not exempt.
     function canLeaveSave() {
-      if (S.current) return true;
       var c = S.check;
-      return c.status === 'ok' && (c.audience.kind === 'private' || S.ack);
+      if (c.status === 'checking') return false;
+      var hasAudience = c.status === 'ok' && c.audience;
+      if (hasAudience && c.audience.kind !== 'private') return !!S.ack;
+      return S.current ? true : hasAudience;
     }
 
     // ── Provider choice (follows the audience, and the sender may switch) ───
@@ -1115,25 +1151,11 @@
           ),
         );
       } else if (c.status === 'ok') {
-        var copy = _audienceCopy(c.audience);
-        var aud = _el('div', copy.broad ? 'ss-audience is-broad' : 'ss-audience');
-        aud.setAttribute('role', 'status');
-        aud.appendChild(_el('div', 'ss-audience-title', copy.title));
-        aud.appendChild(_el('div', 'ss-audience-text', copy.text));
-        if (copy.ack) {
-          var ack = _el('label', 'ss-ack');
-          var cb = _el('input');
-          cb.type = 'checkbox';
-          cb.checked = S.ack;
-          cb.addEventListener('change', function () {
-            S.ack = cb.checked;
+        view.status.appendChild(
+          _audienceBox(S, c.audience, function () {
             view.next.disabled = !canLeaveSave();
-          });
-          ack.appendChild(cb);
-          ack.appendChild(_el('span', '', copy.ack));
-          aud.appendChild(ack);
-        }
-        view.status.appendChild(aud);
+          }),
+        );
       }
       view.next.disabled = !canLeaveSave();
     }
@@ -1199,6 +1221,11 @@
         shell.body.appendChild(
           _el('p', 'ss-hint', 'This skill is already saved here. Updates go to the same folder.'),
         );
+        // The folder is fixed, but its audience still needs a look and, when
+        // other people can already open it, the same acknowledgement the
+        // server asks for on a new save.
+        view.status = _el('div', 'ss-status-host');
+        shell.body.appendChild(view.status);
       } else {
         S.locs.forEach(function (entry, i) {
           var row = _el('label', i === S.sel ? 'ss-loc is-selected' : 'ss-loc');
@@ -1243,6 +1270,13 @@
         fillStatus();
         view.rows[S.sel].radio.focus();
       } else {
+        // A skill already saved to its folder re-checks the audience on open;
+        // Next waits until the check answers.
+        if (!S.checkedCurrent) {
+          S.checkedCurrent = true;
+          runCheck();
+        }
+        fillStatus();
         nextBtn.focus();
       }
     }
