@@ -670,8 +670,7 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
     // default for NEW sessions, so say so instead of the user discovering it.
     if (agent === 'claude' && data.model_hint && !window.__gatorModelHintShown) {
       window.__gatorModelHintShown = true;
-      if (typeof addMessage === 'function')
-        addMessage('assistant', 'ℹ️ ' + data.model_hint);
+      if (typeof addMessage === 'function') addMessage('assistant', 'ℹ️ ' + data.model_hint);
     }
     // Staleness guard: bail without attaching if the user has since switched
     // this tab to a different project OR a different agent while the request
