@@ -14,6 +14,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+import claude_model_picker
 import generic_agent
 from security import verify_csrf
 
@@ -130,6 +131,9 @@ async def generic_agent_terminal(req: GenericAgentTerminalRequest):
                     "and restart AI Gator."
                 ),
             )
+        if req.agent == "claude":
+            # Claude reads settings at start, so refresh its /model list now.
+            claude_model_picker.sync_model_picker()
 
     pty_session_id = generic_agent.new_session_id()
     # Use the frontend's measured dimensions if provided (non-zero), so TUI

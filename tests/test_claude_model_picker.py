@@ -1,0 +1,141 @@
+import json
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import claude_model_picker
+import generic_agent
+from routes import generic_agent_routes
+from security import verify_csrf
+
+MODELS = ["Claude-Sonnet-4.6", "gpt-5.5", "DeepSeek-V4-Pro"]
+ROWS = [
+    {"model": "gpt-5.5", "label": "gpt-5.5", "description": "via gateway"},
+    {"model": "DeepSeek-V4-Pro", "label": "DeepSeek-V4-Pro", "description": "via gateway"},
+]
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch, tmp_path):
+    monkeypatch.setattr("llm.registry.available_models", lambda: list(MODELS))
+    monkeypatch.setattr(claude_model_picker, "SETTINGS_PATH", tmp_path / ".claude" / "settings.json")
+
+
+def _settings():
+    return claude_model_picker.SETTINGS_PATH
+
+
+def _write(data, indent=2):
+    _settings().parent.mkdir(parents=True, exist_ok=True)
+    _settings().write_text(json.dumps(data, indent=indent) + "\n", encoding="utf-8")
+
+
+def _read():
+    return json.loads(_settings().read_text(encoding="utf-8"))
+
+
+def test_build_rows_skips_claude_models():
+    assert claude_model_picker.build_rows(MODELS) == ROWS
+
+
+def test_sync_preserves_other_keys_and_order():
+    original = {
+        "env": {"ANTHROPIC_API_KEY": "aigator-fake-api-key", "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5-5"},
+        "model": "opus[1m]",
+        "hooks": {"x": []},
+    }
+    _write(original)
+    assert claude_model_picker.sync_model_picker() is True
+    result = _read()
+    assert list(result) == ["env", "model", "hooks", "modelPicker"]
+    assert {k: v for k, v in result.items() if k != "modelPicker"} == original
+    assert result["modelPicker"] == {"options": ROWS}
+
+
+def test_sync_keeps_user_replace_flag_and_replaces_options():
+    _write({"modelPicker": {"replaceBuiltInOptions": False, "options": [{"model": "old"}]}})
+    claude_model_picker.sync_model_picker()
+    assert _read()["modelPicker"] == {"replaceBuiltInOptions": False, "options": ROWS}
+
+
+def test_sync_keeps_indentation():
+    _write({"model": "opus"}, indent=4)
+    claude_model_picker.sync_model_picker()
+    assert '\n    "model"' in _settings().read_text(encoding="utf-8")
+
+
+def test_backup_is_created_once():
+    _write({"model": "opus"})
+    claude_model_picker.sync_model_picker()
+    backup = _settings().with_name("settings.json.gator-bak")
+    assert json.loads(backup.read_text(encoding="utf-8")) == {"model": "opus"}
+    _write({"model": "sonnet"})
+    claude_model_picker.sync_model_picker()
+    assert json.loads(backup.read_text(encoding="utf-8")) == {"model": "opus"}
+
+
+def test_unchanged_list_writes_nothing():
+    _write({"modelPicker": {"options": ROWS}})
+    before = _settings().read_text(encoding="utf-8")
+    assert claude_model_picker.sync_model_picker() is False
+    assert _settings().read_text(encoding="utf-8") == before
+    assert not _settings().with_name("settings.json.gator-bak").exists()
+
+
+def test_invalid_json_is_left_untouched():
+    _settings().parent.mkdir(parents=True)
+    _settings().write_text("{ not json", encoding="utf-8")
+    assert claude_model_picker.sync_model_picker() is False
+    assert _settings().read_text(encoding="utf-8") == "{ not json"
+
+
+def test_missing_file_is_created():
+    assert claude_model_picker.sync_model_picker() is True
+    assert _read() == {"modelPicker": {"options": ROWS}}
+
+
+def test_no_rows_leaves_file_alone(monkeypatch):
+    monkeypatch.setattr("llm.registry.available_models", lambda: ["Claude-Sonnet-4.6"])
+    _write({"model": "opus"})
+    assert claude_model_picker.sync_model_picker() is False
+    assert _read() == {"model": "opus"}
+
+
+# ---- spawn route ----------------------------------------------------------
+
+@pytest.fixture
+def spawn(monkeypatch):
+    import routes.terminal as term
+
+    monkeypatch.setattr(term, "create_pty_session", lambda sid, **kw: None)
+    monkeypatch.setattr(term, "get_pty_session", lambda sid: {"done": False})
+    monkeypatch.setattr(term, "close_pty_session", lambda sid: None)
+    monkeypatch.setattr(generic_agent.shutil, "which", lambda name: f"C:/bin/{name}.exe")
+    generic_agent._active_sessions.clear()
+    calls = []
+    monkeypatch.setattr(claude_model_picker, "sync_model_picker", lambda: calls.append(1))
+    app = FastAPI()
+    app.include_router(generic_agent_routes.router)
+    app.dependency_overrides[verify_csrf] = lambda: None
+    client = TestClient(app)
+
+    def _post(agent):
+        return client.post(
+            "/api/generic-agent/terminal",
+            json={"agent": agent, "project_id": "p1", "repo_path": "C:/repo", "force_new": True},
+        )
+
+    return _post, calls
+
+
+def test_spawning_claude_syncs_the_picker(spawn):
+    post, calls = spawn
+    assert post("claude").status_code == 200
+    assert calls == [1]
+
+
+def test_spawning_codex_does_not_sync(spawn):
+    post, calls = spawn
+    assert post("codex").status_code == 200
+    assert calls == []
