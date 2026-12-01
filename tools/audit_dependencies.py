@@ -18,21 +18,7 @@ EXPIRY_WARNING_DAYS = 14
 # Each entry waives exactly one GHSA for exactly one package, at exactly the
 # reviewed severity, only while every installed copy is a dev dependency, until
 # review_by. Remove the entry once a patched release is available upstream.
-ACCEPTED_ADVISORIES = {
-    "GHSA-fc5q-39xc-vjpf": {
-        "package": "picomatch",
-        "severity": "high",
-        "reason": (
-            "Unpatched dev-only transitive dependency with no untrusted pattern "
-            "input. Only reached via electron-builder > @electron/rebuild > "
-            "node-gyp > tinyglobby, which globs the literal patterns "
-            "'build/*.sln' and 'build/*.mk'. Not shipped in app.asar."
-        ),
-        "owner": "The AI Gator devs",
-        "review_by": date(2026, 12, 17),
-        "tracking": "https://github.com/mkflyamd/aigator-releases/issues/130",
-    },
-}
+ACCEPTED_ADVISORIES: dict[str, dict] = {}
 
 
 class AuditError(Exception):
