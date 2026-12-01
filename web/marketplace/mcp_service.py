@@ -11,7 +11,7 @@ import re
 import shutil
 import sys
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable
@@ -163,9 +163,10 @@ def stored_declaration(conn: dict) -> Declaration | None:
         return None
 
 
-def validate_declaration(decl: Declaration) -> Declaration:
+def validate_declaration(decl: Declaration, conn: dict | None = None) -> Declaration:
     """Refuse anything the sandbox could never be given or that would carry an AI Gator secret. Returns the declaration
-    with its paths resolved."""
+    with its paths resolved. `conn` is the stored connection: a folder inside ~/.gator is accepted only when it is that
+    connection's own installed skill or plugin folder."""
     for name in decl.env_names:
         if not _ENV_NAME.match(name):
             raise DeclarationError(f"{name!r} is not a valid environment variable name.")
@@ -174,22 +175,44 @@ def validate_declaration(decl: Declaration) -> Declaration:
     try:
         fs_read = [str(p) for p in normalize_grant_paths(list(decl.fs_read))]
         fs_write = [str(p) for p in normalize_grant_paths(list(decl.fs_write))]
-        server = normalize_grant_paths([decl.server_dir]) if decl.server_dir and not _inside_gator(decl.server_dir) else []
+        server_dir = check_server_folder(conn or {}, decl.server_dir) if decl.server_dir else None
     except PathNotGrantable as exc:
         raise DeclarationError(str(exc)) from exc
-    return Declaration(tuple(fs_read), tuple(fs_write), decl.network, tuple(sorted(set(decl.env_names))),
-                       str(server[0]) if server else decl.server_dir)
+    return Declaration(tuple(fs_read), tuple(fs_write), decl.network, tuple(sorted(set(decl.env_names))), server_dir)
 
 
-def _inside_gator(path: str) -> bool:
-    """Installed skill and plugin folders live under ~/.gator, which can never be granted by path rules. They are
-    granted as the server's own `server/` instead."""
-    gator = Path.home() / ".gator"
-    try:
-        Path(path).resolve().relative_to(gator.resolve())
-        return True
-    except (ValueError, OSError):
+def _install_roots() -> list[Path]:
+    from config import INSTALLED_SKILLS_DIR, PLUGINS_DIR
+
+    return [INSTALLED_SKILLS_DIR.resolve(), (PLUGINS_DIR / "cache").resolve()]
+
+
+def _is_own_installed_folder(conn: dict, path: Path) -> bool:
+    """True when `path` is inside an installed skill or plugin folder named for this connection's plugin_id.
+    Decided here from the stored record; a path a caller supplies is never enough."""
+    plugin_id = conn.get("plugin_id")
+    if not plugin_id:
         return False
+    for root in _install_roots():
+        try:
+            parts = path.relative_to(root).parts
+        except ValueError:
+            continue
+        return plugin_id in parts
+    return False
+
+
+def check_server_folder(conn: dict, folder: str) -> str:
+    """The folder this server's files are read from, resolved, or PathNotGrantable. ~/.gator holds AI Gator's own
+    configuration and tokens, so only the connection's own installed folder inside it is ever allowed."""
+    resolved = Path(folder).resolve()
+    try:
+        resolved.relative_to((Path.home() / ".gator").resolve())
+    except ValueError:
+        return str(normalize_grant_paths([folder])[0])
+    if _is_own_installed_folder(conn, resolved):
+        return str(resolved)
+    raise PathNotGrantable("AI Gator's own folder cannot be given to a server. Only the folder a skill or plugin was installed into can.")
 
 
 # ── Digests ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -235,17 +258,18 @@ def preview(conn: dict, declaration: Declaration | None = None) -> dict:
     decl = declaration or stored_declaration(conn) or proposed_declaration(conn)
     problems: list[str] = []
     try:
-        decl = validate_declaration(decl)
+        decl = validate_declaration(decl, conn)
     except DeclarationError as exc:
         problems.append(str(exc))
     folder = server_dir_for(conn)
     folder_dir = Path(decl.server_dir) if decl.server_dir else folder
     contained = classify({"command": conn.get("command", ""), "args": conn.get("args", [])})
     computed = None
-    try:
-        computed = compute_digests({**conn, "server_dir": str(folder_dir) if folder_dir else None}, decl)
-    except digests.UndigestableFolder as exc:
-        problems.append(f"The server's folder cannot be fingerprinted: {exc}")
+    if not problems:
+        try:
+            computed = compute_digests({**conn, "server_dir": str(folder_dir) if folder_dir else None}, decl)
+        except digests.UndigestableFolder as exc:
+            problems.append(f"The server's folder cannot be fingerprinted: {exc}")
     stored = (conn.get("sandbox") or {}).get("approval") or {}
     return {
         "connection_id": conn.get("id", ""),
@@ -296,8 +320,11 @@ def approve(connection_id: str, declaration: dict | None = None) -> Result:
     if conn is None or conn.get("transport") != "stdio":
         return Result(False, error="Connection not found")
     try:
-        decl = validate_declaration(Declaration.from_dict(declaration) if declaration is not None
-                                    else (stored_declaration(conn) or proposed_declaration(conn)))
+        decl = Declaration.from_dict(declaration) if declaration is not None else (stored_declaration(conn) or proposed_declaration(conn))
+        if conn.get("plugin_id"):  # an installed server's folder comes from its record, never from the request
+            own = server_dir_for(conn)
+            decl = replace(decl, server_dir=str(own) if own else None)
+        decl = validate_declaration(decl, conn)
         computed = compute_digests({**conn, "server_dir": decl.server_dir or conn.get("server_dir")}, decl)
     except (DeclarationError, digests.UndigestableFolder) as exc:
         return Result(False, (connection_id,), str(exc))
@@ -518,6 +545,13 @@ def _gate(conn: dict) -> Declaration:
         raise StartRefused("Needs your approval to run on this computer: " + (contained.reason or ""), needs_host_consent=True)
     if not approval_is_current(conn):
         raise StartRefused("Needs your approval before it can start.", needs_approval=True)
+    try:
+        validate_declaration(stored_declaration(conn), conn)
+        folder = server_dir_for(conn)
+        if folder:
+            check_server_folder(conn, str(folder))
+    except (DeclarationError, PathNotGrantable) as exc:
+        raise StartRefused(str(exc)) from exc
     if conn.get("launch_deps"):
         baseline = _baseline(conn)
         try:
@@ -536,30 +570,53 @@ def _launcher_caches(conn: dict, state: Path) -> dict[str, str]:
             "UV_PYTHON_INSTALL_DIR": str(state / ".uv-python")}
 
 
+_start_locks: dict[str, threading.Lock] = {}
+_start_locks_guard = threading.Lock()
+
+
+def _start_lock(connection_id: str) -> threading.Lock:
+    """One start at a time per connection: the digests are checked and the grants made under the same lock, so the
+    files cannot change between the check and the grant by another start of the same server."""
+    with _start_locks_guard:
+        return _start_locks.setdefault(connection_id, threading.Lock())
+
+
+def _precheck(conn: dict) -> None:
+    """The refusals that need no hashing, so a missing approval is reported before a missing command."""
+    blocked = policy_error(conn)
+    if blocked:
+        raise StartRefused(blocked, policy_blocked=True)
+    contained = classify({"command": conn.get("command", ""), "args": conn.get("args", [])})
+    if not contained.contained:
+        raise StartRefused("Needs your approval to run on this computer: " + (contained.reason or ""), needs_host_consent=True)
+
+
 def spawn(conn: dict) -> SandboxProcess:
     """Start this server in its sandbox. Raises StartRefused with the reason when it cannot be started."""
-    decl = _gate(conn)
-    folder = server_dir_for(conn)
-    plan = plan_runtime(conn, folder)
-    deps = preparation.deps_dir(conn["id"]) if conn.get("launch_deps") else None
-    layout = layout_for(conn["id"], folder or server_home(conn["id"]), deps)
-    declared = {name: (conn.get("env") or {})[name] for name in decl.env_names if name in (conn.get("env") or {})}
-    try:
-        env = contained_env(layout, declared)
-    except ValueError as exc:
-        raise StartRefused(str(exc)) from exc
-    env.update(_launcher_caches(conn, layout.state))
-    if plan.path_prepend:
-        env["PATH"] = os.pathsep.join([*plan.path_prepend, env.get("PATH", "")])
-    try:
-        return spawn_sandboxed(SpawnRequest(
-            argv=plan.argv, cwd=layout.state, env=env,
-            runtime_paths=plan.runtime_paths, read_paths=[Path(p) for p in decl.fs_read],
-            write_paths=[layout.state, *[Path(p) for p in decl.fs_write]],
-            network=decl.network, container=conn["id"],
-        ))
-    except SandboxUnavailable as exc:
-        raise StartRefused(str(exc)) from exc
+    with _start_lock(conn["id"]):
+        _precheck(conn)
+        folder = server_dir_for(conn)
+        plan = plan_runtime(conn, folder)
+        decl = _gate(conn)  # hashes the files now, immediately before anything is granted
+        deps = preparation.deps_dir(conn["id"]) if conn.get("launch_deps") else None
+        layout = layout_for(conn["id"], folder or server_home(conn["id"]), deps)
+        declared = {name: (conn.get("env") or {})[name] for name in decl.env_names if name in (conn.get("env") or {})}
+        try:
+            env = contained_env(layout, declared)
+        except ValueError as exc:
+            raise StartRefused(str(exc)) from exc
+        env.update(_launcher_caches(conn, layout.state))
+        if plan.path_prepend:
+            env["PATH"] = os.pathsep.join([*plan.path_prepend, env.get("PATH", "")])
+        try:
+            return spawn_sandboxed(SpawnRequest(
+                argv=plan.argv, cwd=layout.state, env=env,
+                runtime_paths=plan.runtime_paths, read_paths=[Path(p) for p in decl.fs_read],
+                write_paths=[layout.state, *[Path(p) for p in decl.fs_write]],
+                network=decl.network, container=conn["id"],
+            ))
+        except SandboxUnavailable as exc:
+            raise StartRefused(str(exc)) from exc
 
 
 def start_client(conn: dict, pooled: bool = True) -> StdioMCPClient:
@@ -596,6 +653,8 @@ def remove(conn: dict) -> None:
     shutil.rmtree(server_home(connection_id), ignore_errors=True)
     with _prepare_locks_guard:
         _prepare_locks.pop(connection_id, None)
+    with _start_locks_guard:
+        _start_locks.pop(connection_id, None)
 
 
 _HOME_NAME = re.compile(r"^[0-9a-f]{20}$")

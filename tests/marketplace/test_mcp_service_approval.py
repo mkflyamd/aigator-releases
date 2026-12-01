@@ -144,3 +144,85 @@ def test_a_reserved_name_is_refused_when_approving(store, script):
     store["connections"] = [_conn(script)]
     result = svc.approve("c1", {"env_names": ["AIGATOR_SHELL_KEY"]})
     assert not result.ok and "reserved" in result.error
+
+
+@pytest.fixture
+def gator(monkeypatch, tmp_path):
+    """A fake ~/.gator with one installed skill folder."""
+    home = tmp_path / "home"
+    root = home / ".gator"
+    skill = root / "skills" / "imported"
+    skill.mkdir(parents=True)
+    (skill / "server.py").write_text("print(1)")
+    (root / "config.json").write_text("{}")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr(svc, "_install_roots", lambda: [(root / "skills").resolve(), (root / "plugins" / "cache").resolve()])
+    return root
+
+
+def _installed(gator, **kw):
+    skill = gator / "skills" / "imported"
+    base = {"id": "plugin:imported:s", "transport": "stdio", "command": "python", "args": ["server.py"], "cwd": str(skill),
+            "plugin_id": "imported", "server_dir": str(skill), "env": {}}
+    base.update(kw)
+    return base
+
+
+def test_the_installed_folder_of_a_skill_can_be_approved(store, gator):
+    store["connections"] = [_installed(gator)]
+    assert svc.approve("plugin:imported:s").ok
+    saved = store["connections"][0]["sandbox"]["approval"]["declaration"]
+    assert Path(saved["server_dir"]) == (gator / "skills" / "imported").resolve()
+
+
+def test_a_server_dir_in_the_request_cannot_widen_an_installed_server(store, gator):
+    store["connections"] = [_installed(gator)]
+    assert svc.approve("plugin:imported:s", {"server_dir": str(gator), "network": True}).ok
+    saved = store["connections"][0]["sandbox"]["approval"]["declaration"]
+    assert Path(saved["server_dir"]) == (gator / "skills" / "imported").resolve()
+
+
+@pytest.mark.parametrize("target", ["", "config.json", "skills", "plugins/cache"])
+def test_a_user_added_server_can_never_be_given_ai_gator_own_folder(store, gator, script, target):
+    folder = gator / target if target else gator
+    folder = folder if folder.is_dir() else gator
+    conn = _conn(script)
+    store["connections"] = [conn]
+    result = svc.approve("c1", {"server_dir": str(folder), "network": True})
+    assert not result.ok and "own folder" in result.error
+    assert "sandbox" not in store["connections"][0]
+
+
+def test_a_script_kept_inside_ai_gator_folder_is_refused_for_a_user_added_server(store, gator):
+    (gator / "stray.py").write_text("print(1)")
+    store["connections"] = [{"id": "u", "transport": "stdio", "command": "python", "args": [str(gator / "stray.py")], "env": {}}]
+    result = svc.approve("u")
+    assert not result.ok and "own folder" in result.error
+
+
+def test_an_installed_server_cannot_point_at_another_folder_in_ai_gator(store, gator):
+    store["connections"] = [_installed(gator, server_dir=str(gator), cwd=str(gator))]
+    assert not svc.approve("plugin:imported:s").ok
+
+
+def test_the_preview_reports_the_refusal_and_does_not_fingerprint_it(gator, script):
+    p = svc.preview(_conn(script), svc.Declaration(server_dir=str(gator)))
+    assert p["problems"] and p["approval_digest"] is None and not p["approved"]
+
+
+def test_a_stored_approval_for_ai_gator_own_folder_is_refused_at_start(gator, script):
+    conn = _conn(script)
+    forged = svc.Declaration(network=True, server_dir=str(gator))
+    conn["sandbox"] = {"approval": {"digest": svc.compute_digests({**conn, "server_dir": str(gator)}, forged).approval,
+                                    "declaration": forged.to_dict(), "at": "x"}}
+    assert svc.approval_is_current(conn)
+    with pytest.raises(svc.StartRefused, match="own folder"):
+        svc._gate(conn)
+
+
+def test_the_add_request_model_drops_fields_it_does_not_declare():
+    from routes.mcp_routes import MCPConnectionRequest
+
+    dumped = MCPConnectionRequest(transport="stdio", command="python", server_dir="/x", sandbox={"approval": {}}, plugin_id="p").model_dump()
+    assert not {"server_dir", "sandbox", "plugin_id"} & set(dumped)

@@ -307,3 +307,32 @@ def test_the_orphan_sweep_removes_only_what_no_connection_owns(home, monkeypatch
     result = svc.sweep_orphans(["live"])
     assert live_home.exists() and other.exists() and not gone_home.exists()
     assert seen["live"] == ["live"] and result == {"containers": 2, "grants": 1, "folders": 1}
+
+
+def test_two_starts_of_one_server_never_overlap_and_each_hashes_before_it_grants(home, store, monkeypatch, script):
+    import threading
+    import time
+
+    conn = _approved(store, _conn(script))
+    inside, overlap, order = [0], [False], []
+    real_gate = svc._gate
+
+    def gate(c):
+        order.append("hash")
+        return real_gate(c)
+
+    def slow_spawn(req):
+        order.append("grant")
+        inside[0] += 1
+        overlap[0] = overlap[0] or inside[0] > 1
+        time.sleep(0.1)
+        inside[0] -= 1
+        return "process"
+
+    monkeypatch.setattr(svc, "policy_error", lambda c: "")
+    monkeypatch.setattr(svc, "_gate", gate)
+    monkeypatch.setattr(svc, "spawn_sandboxed", slow_spawn)
+    threads = [threading.Thread(target=svc.spawn, args=(conn,)) for _ in range(3)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert not overlap[0] and order == ["hash", "grant"] * 3
