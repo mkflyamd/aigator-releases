@@ -666,6 +666,13 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
       throw new Error(detail);
     }
     const data = await resp.json();
+    // One-time-per-app-run note: a settings env pin outranks /model's saved
+    // default for NEW sessions, so say so instead of the user discovering it.
+    if (agent === 'claude' && data.model_hint && !window.__gatorModelHintShown) {
+      window.__gatorModelHintShown = true;
+      if (typeof addMessage === 'function')
+        addMessage('assistant', 'ℹ️ ' + data.model_hint);
+    }
     // Staleness guard: bail without attaching if the user has since switched
     // this tab to a different project OR a different agent while the request
     // was in flight (both replace/repoint this tab's state).

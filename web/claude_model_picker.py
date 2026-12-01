@@ -38,6 +38,22 @@ def _indent_of(text: str) -> int | str:
     return match.group(1) if "\t" in match.group(1) else len(match.group(1))
 
 
+def pinned_model() -> str | None:
+    """The env.ANTHROPIC_MODEL pin from the user's Claude settings, if any.
+    It outranks /model's saved default for new sessions, so callers warn."""
+    try:
+        if not SETTINGS_PATH.exists():
+            return None
+        data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
+        env = data.get("env")
+        value = env.get("ANTHROPIC_MODEL") if isinstance(env, dict) else None
+        return str(value) if value else None
+    except Exception:
+        return None
+
+
 def sync_model_picker() -> bool:
     """Merge the gateway rows into the user's Claude settings. Returns True if
     the file was written. Never raises: a failure must not stop a tab starting."""

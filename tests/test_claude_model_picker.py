@@ -139,3 +139,32 @@ def test_spawning_codex_does_not_sync(spawn):
     post, calls = spawn
     assert post("codex").status_code == 200
     assert calls == []
+
+
+# ---- env pin hint ---------------------------------------------------------
+
+def test_pinned_model_reads_env_pin(monkeypatch, tmp_path):
+    monkeypatch.setattr(claude_model_picker, "SETTINGS_PATH", tmp_path / "s.json")
+    assert claude_model_picker.pinned_model() is None
+    tmp_path.joinpath("s.json").write_text(
+        json.dumps({"env": {"ANTHROPIC_MODEL": "claude-sonnet-5-5"}}), encoding="utf-8"
+    )
+    assert claude_model_picker.pinned_model() == "claude-sonnet-5-5"
+    tmp_path.joinpath("s.json").write_text("not json", encoding="utf-8")
+    assert claude_model_picker.pinned_model() is None
+
+
+def test_spawn_reports_env_pin_as_model_hint(monkeypatch, spawn):
+    post, _ = spawn
+    monkeypatch.setattr(
+        claude_model_picker, "pinned_model", lambda: "claude-sonnet-5-5"
+    )
+    body = post("claude").json()
+    assert "claude-sonnet-5-5" in body["model_hint"]
+    body = post("codex").json()
+    assert "model_hint" not in body
+
+
+def test_spawn_without_pin_has_no_model_hint(spawn):
+    post, _ = spawn
+    assert "model_hint" not in post("claude").json()
