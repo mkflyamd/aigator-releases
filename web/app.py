@@ -652,6 +652,16 @@ async def lifespan(app):
     asyncio.get_running_loop().set_default_executor(
         ThreadPoolExecutor(max_workers=32, thread_name_prefix="aigator-default")
     )
+
+    async def _detect_git():
+        from skills._sharing import repo as _skill_repo
+
+        try:
+            await asyncio.to_thread(_skill_repo.git_status, True)
+        except Exception:
+            logger.debug("git detection at startup failed", exc_info=True)
+
+    asyncio.create_task(_detect_git())
     # Migration runs at module import (above `import shared`) — it must happen
     # before shared.cfg is populated by load_config().
     from task_queue import start_worker, stop_worker, set_notify_callback
