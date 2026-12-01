@@ -2970,6 +2970,225 @@
     modal.appendChild(footer);
   };
 
+  // Review and approve what a local (stdio) server may access in the sandbox. The backend computes the digests
+  // from its own record and the files on disk; this dialog sends only the declaration.
+  const _pendingSandboxApprovals = new Set();
+
+  function _linesToList(text) {
+    return String(text || '')
+      .split('\n')
+      .map(function (s) {
+        return s.trim();
+      })
+      .filter(Boolean);
+  }
+
+  function _sandboxError(data, fallback) {
+    const d = data && data.detail;
+    if (d && typeof d === 'object') return d.error || fallback;
+    if (typeof d === 'string') return d;
+    return (data && data.error) || fallback;
+  }
+
+  window.openMcpSandboxReviewModal = function (conn, opts) {
+    if (overlay) close();
+    state = { opts: opts || {} };
+    root = document.getElementById('mcp-modal-root');
+    if (!root) return;
+    prevFocus = document.activeElement;
+
+    overlay = $el('div', { class: 'mcp-modal-overlay', role: 'presentation' });
+    modal = $el('div', {
+      class: 'mcp-modal',
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-label': 'Review what this MCP server can access',
+    });
+    overlay.appendChild(modal);
+    root.appendChild(overlay);
+    const thisOverlay = overlay;
+
+    keyHandler = function (e) {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        close();
+        return;
+      }
+      trapTab(e);
+    };
+    document.addEventListener('keydown', keyHandler, true);
+
+    const hdr = $el('div', { className: 'mcp-modal-header' });
+    hdr.appendChild(
+      $el('span', {
+        textContent: 'Review access — ' + (conn.name || conn.id),
+        className: 'mcp-modal-title',
+      }),
+    );
+    const xBtn = $el('button', { className: 'mcp-modal-close', textContent: '×', title: 'Close' });
+    xBtn.onclick = close;
+    hdr.appendChild(xBtn);
+
+    const body = $el('div', { className: 'mcp-modal-body' });
+    const footer = $el('div', { className: 'mcp-modal-footer' });
+    const cancelBtn = $el('button', { textContent: 'Cancel', className: 'btn-secondary' });
+    cancelBtn.onclick = close;
+    footer.appendChild(cancelBtn);
+
+    modal.appendChild(hdr);
+    modal.appendChild(body);
+    modal.appendChild(footer);
+
+    body.appendChild($el('p', { className: 'mcp-modal-hint', textContent: 'Loading…' }));
+
+    fetch('/api/config/mcp/' + encodeURIComponent(conn.id) + '/sandbox')
+      .then(function (resp) {
+        return resp.json().then(function (data) {
+          return { ok: resp.ok, data: data };
+        });
+      })
+      .then(function (res) {
+        if (overlay !== thisOverlay) return;
+        clear(body);
+        if (!res.ok) {
+          body.appendChild(
+            $el('p', {
+              className: 'mcp-modal-hint',
+              style: 'color:#b3261e',
+              textContent: _sandboxError(res.data, 'Could not load this server.'),
+            }),
+          );
+          return;
+        }
+        renderSandboxReview(res.data);
+      })
+      .catch(function () {
+        if (overlay !== thisOverlay) return;
+        clear(body);
+        body.appendChild(
+          $el('p', {
+            className: 'mcp-modal-hint',
+            style: 'color:#b3261e',
+            textContent: 'Network error — please try again.',
+          }),
+        );
+      });
+
+    function renderSandboxReview(pv) {
+      const decl = pv.declaration || {};
+      body.appendChild(
+        $el('p', {
+          className: 'mcp-modal-hint',
+          textContent: pv.approved
+            ? 'This server is approved to run in a sandbox with the access below.'
+            : 'This server now runs in a sandbox. Review what it can access.',
+        }),
+      );
+      (pv.problems || []).forEach(function (p) {
+        body.appendChild($el('p', { className: 'mcp-modal-hint', style: 'color:#b3261e', textContent: p }));
+      });
+      (pv.lines || []).forEach(function (line) {
+        body.appendChild($el('p', { className: 'mcp-modal-hint', textContent: line }));
+      });
+      if (!pv.contained) {
+        body.appendChild(
+          $el('p', {
+            className: 'mcp-modal-hint',
+            textContent: 'This server cannot run in the sandbox, so it needs your approval to run on this computer.',
+          }),
+        );
+        return;
+      }
+
+      let folderInput = null;
+      if (!conn.plugin_id) {
+        body.appendChild($el('label', { className: 'mcp-modal-hint', textContent: 'Script folder (optional)' }));
+        folderInput = $el('input', {
+          type: 'text',
+          className: 'mcp-json-textarea',
+          'aria-label': 'Script folder',
+          placeholder: 'The folder the server’s script is in',
+        });
+        folderInput.value = decl.server_dir || '';
+        body.appendChild(folderInput);
+      }
+      body.appendChild($el('label', { className: 'mcp-modal-hint', textContent: 'Extra folders it can read (one per line)' }));
+      const readTa = $el('textarea', { className: 'mcp-json-textarea', 'aria-label': 'Folders it can read' });
+      readTa.value = (decl.fs_read || []).join('\n');
+      body.appendChild(readTa);
+      body.appendChild($el('label', { className: 'mcp-modal-hint', textContent: 'Extra folders it can change (one per line)' }));
+      const writeTa = $el('textarea', { className: 'mcp-json-textarea', 'aria-label': 'Folders it can change' });
+      writeTa.value = (decl.fs_write || []).join('\n');
+      body.appendChild(writeTa);
+
+      const netRow = $el('label', { className: 'mcp-modal-hint' });
+      const netBox = $el('input', { type: 'checkbox', 'aria-label': 'Can reach the internet' });
+      netBox.checked = !!decl.network;
+      netRow.appendChild(netBox);
+      netRow.appendChild(document.createTextNode(' Can reach the internet'));
+      body.appendChild(netRow);
+
+      const errorDiv = $el('div', { className: 'mcp-modal-hint', style: 'color:#b3261e;display:none' });
+      body.appendChild(errorDiv);
+
+      const approveBtn = $el('button', {
+        textContent: pv.approved ? 'Save' : 'Approve',
+        className: 'btn-primary',
+      });
+      approveBtn.onclick = function () {
+        if (_pendingSandboxApprovals.has(conn.id)) return;
+        _pendingSandboxApprovals.add(conn.id);
+        errorDiv.style.display = 'none';
+        approveBtn.disabled = true;
+        approveBtn.textContent = 'Approving…';
+        const next = {
+          fs_read: _linesToList(readTa.value),
+          fs_write: _linesToList(writeTa.value),
+          network: netBox.checked,
+          env_names: decl.env_names || [],
+          server_dir: folderInput ? folderInput.value.trim() || null : decl.server_dir || null,
+        };
+        const base = '/api/config/mcp/' + encodeURIComponent(conn.id) + '/sandbox/';
+        const post = function (path, payload) {
+          return fetch(base + path, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload || {}),
+          }).then(function (resp) {
+            return resp.json().then(function (data) {
+              return { ok: resp.ok, data: data };
+            });
+          });
+        };
+        const fail = function (message) {
+          _pendingSandboxApprovals.delete(conn.id);
+          if (overlay !== thisOverlay) return;
+          errorDiv.textContent = message;
+          errorDiv.style.display = '';
+          approveBtn.disabled = false;
+          approveBtn.textContent = pv.approved ? 'Save' : 'Approve';
+        };
+        post('approve', { declaration: next })
+          .then(function (a) {
+            if (!a.ok) return fail(_sandboxError(a.data, 'Could not approve this server.'));
+            if (overlay === thisOverlay) approveBtn.textContent = 'Preparing…';
+            return post('prepare').then(function (p) {
+              if (!p.ok) return fail(_sandboxError(p.data, 'Approved, but its packages could not be prepared.'));
+              _pendingSandboxApprovals.delete(conn.id);
+              if (overlay !== thisOverlay) return;
+              close();
+              if (opts && typeof opts.onSuccess === 'function') opts.onSuccess(a.data);
+            });
+          })
+          .catch(function () {
+            fail('Network error — please try again.');
+          });
+      };
+      footer.appendChild(approveBtn);
+      approveBtn.focus();
+    }
+  };
+
   window._mcpModal = {
     openModal: openModal,
     renderStep1: renderStep1,

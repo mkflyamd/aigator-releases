@@ -2166,6 +2166,7 @@ def list_with_status() -> list[dict]:
             # Env values may contain tokens — expose key names + masked values only.
             env = conn.get("env") or {}
             row["env_hint"] = {k: _mask_secret(str(v)) for k, v in env.items()}
+            row["sandbox_approved"] = bool(((conn.get("sandbox") or {}).get("approval") or {}).get("digest"))
         else:
             row["url_hint"] = _url_hint(conn.get("url", ""))
             row["auth_type"] = conn.get("auth_type", "none")
