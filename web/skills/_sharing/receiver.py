@@ -1,5 +1,8 @@
 """Review and install a shared skill. Nothing is trusted except the digest the user approved."""
 
+import os
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from marketplace import installer
@@ -19,6 +22,64 @@ _COLLISION_TEXT = {
     "installed": "A skill with this name is already installed.",
     "native": "This name is used by a built-in skill.",
 }
+
+
+_INSTALL_LOCK_WAIT = 120.0
+
+
+def _lock_file() -> Path:
+    root = Path(installer.INSTALLED_SKILLS_DIR)
+    return root.with_name(root.name + ".install.lock")
+
+
+def _try_lock(fd: int) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock(fd: int) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+@contextmanager
+def _install_transaction():
+    """One shared-skill install at a time across threads and every AI Gator process using the install directory."""
+    path = _lock_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with installer._SKILL_OPS_LOCK:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT)
+        try:
+            deadline = time.monotonic() + _INSTALL_LOCK_WAIT
+            while True:
+                try:
+                    _try_lock(fd)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise ShareError(
+                            "locked", "Another AI Gator window is installing a skill. Try again in a moment."
+                        ) from None
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                _unlock(fd)
+        finally:
+            os.close(fd)
 
 
 def _invalid(message: str) -> ShareError:
@@ -119,7 +180,7 @@ def install(provider, ref: dict, *, version: int, digest: str) -> dict:
         raise ShareError("content_changed", "The skill changed since you reviewed it. Review it again before installing.")
     skill_id = got["manifest"]["name"]
     author = _author(got["manifest"])
-    with installer._SKILL_OPS_LOCK:  # the name check and the install are one step, so two installs cannot both pass it
+    with _install_transaction():  # the name check, the install and the metadata update are one step, even across processes
         collision = _collision(skill_id)
         if collision:
             raise ShareError("collision", _COLLISION_TEXT[collision])
