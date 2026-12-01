@@ -267,6 +267,8 @@ def test_approving_the_import_registers_the_server_in_the_skill_folder(installer
         "name": "snowflake-mcp",
         "cwd": str(skill_dir),
         "launch_deps": {"dependencies": ["fastmcp>=3.2.0,<4.0.0", "click>=8.0.0"], "python": ">=3.11,<3.13"},
+        # The folder the service reads the server's files from; carried on the record, never taken from a request.
+        "server_dir": str(skill_dir),
     }
     warm.assert_called_once()
     assert warm.call_args.args[1] == skill_dir
