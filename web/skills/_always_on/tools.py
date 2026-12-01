@@ -8,7 +8,6 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-import urllib.request as _urllib
 from pathlib import Path
 
 import shared
@@ -28,17 +27,9 @@ def _normalize_mcp(raw_input: str) -> _NR:
 
 
 def _save_mcp_connection(payload: dict) -> dict:
-    """POST to /api/config/mcp and return the JSON response."""
-    import json as _json
-    data = _json.dumps(payload).encode()
-    req = _urllib.Request(
-        "http://localhost:8765/api/config/mcp",
-        data=data,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with _urllib.urlopen(req, timeout=30) as resp:
-        return _json.loads(resp.read())
+    """Connect a hosted (http) MCP server in-process. The save route needs the UI's CSRF token and shell key."""
+    from mcp.manager import add_or_update
+    return add_or_update(payload)
 
 
 TOOL_DEFS = [
@@ -1083,6 +1074,11 @@ def _tool_connect_mcp_server(
     url: str = "", auth_type: str = "none", auth_value: str = "",
     command: str = "", args: list = None, env: dict = None,
 ) -> str:
+    if transport == "stdio":
+        return (
+            "I can't start a local MCP server for you: it runs code on this computer. "
+            "Open Settings > Connections > Add, paste the command, and approve it there."
+        )
     payload = {
         "transport": transport, "name": name,
         "url": url, "auth_type": auth_type, "auth_value": auth_value,

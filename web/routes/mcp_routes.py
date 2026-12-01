@@ -10,7 +10,7 @@ from typing import Literal
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Request, Depends
-from security import verify_csrf
+from security import require_shell_key, verify_csrf
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
@@ -47,7 +47,7 @@ def list_connections():
     return {"connections": list_with_status()}
 
 
-@router.post("/api/config/mcp")
+@router.post("/api/config/mcp", dependencies=[Depends(verify_csrf), Depends(require_shell_key)])
 def add_connection(req: MCPConnectionRequest):
     logger.info("save transport=%s name=%r url=%r command=%r args=%r",
                 req.transport, req.name, req.url, req.command, req.args)
@@ -111,7 +111,7 @@ def delete_connection(connection_id: str):
     return result
 
 
-@router.post("/api/config/mcp/{connection_id}/health")
+@router.post("/api/config/mcp/{connection_id}/health", dependencies=[Depends(verify_csrf)])
 def connection_health(connection_id: str):
     return health_check(connection_id)
 
@@ -120,7 +120,7 @@ class CompleteSecretsRequest(BaseModel):
     values: dict[str, str] = {}
 
 
-@router.post("/api/config/mcp/{connection_id}/complete-secrets")
+@router.post("/api/config/mcp/{connection_id}/complete-secrets", dependencies=[Depends(verify_csrf), Depends(require_shell_key)])
 def complete_connection_secrets(connection_id: str, req: CompleteSecretsRequest):
     """Fill in a pending plugin MCP connection's missing secret values and
     really connect it (Increment 4b, decision #5 — reuses the exact same
@@ -420,7 +420,7 @@ def _port_open(host: str, port: int, timeout: float = 1.0) -> bool:
         return False
 
 
-@router.post("/api/config/mcp/presets/spawn")
+@router.post("/api/config/mcp/presets/spawn", dependencies=[Depends(verify_csrf), Depends(require_shell_key)])
 def spawn_preset_server(req: _PresetResolveRequest):
     """Spawn a preset's MCP server as a detached background process.
 
@@ -561,7 +561,7 @@ class _SpawnStopRequest(BaseModel):
     args: list[str] = []
 
 
-@router.post("/api/config/mcp/presets/spawn/stop")
+@router.post("/api/config/mcp/presets/spawn/stop", dependencies=[Depends(verify_csrf)])
 def stop_spawned_server(req: _SpawnStopRequest):
     """Kill a previously spawned preset server by its command+args key.
     Also removes the persisted spawn spec so the supervisor won't
@@ -687,7 +687,7 @@ class _OAuthStartRequest(BaseModel):
     scopes: list[str] = []    # OAuth scopes; auto-detected from server when empty
 
 
-@router.post("/api/config/mcp/oauth/start")
+@router.post("/api/config/mcp/oauth/start", dependencies=[Depends(verify_csrf)])
 def oauth_start(req: _OAuthStartRequest, request: Request):
     """Discover OAuth metadata, run DCR if needed, then start the auth flow.
 
@@ -778,7 +778,7 @@ def oauth_poll_status(state: str):
     return result
 
 
-@router.post("/api/config/mcp/oauth/forget")
+@router.post("/api/config/mcp/oauth/forget", dependencies=[Depends(verify_csrf)])
 def oauth_forget_provider(provider_id: str):
     """Wipe stored OAuth credentials for a provider (after user disconnects)."""
     oauth_forget(provider_id)
