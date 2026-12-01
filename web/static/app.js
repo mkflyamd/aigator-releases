@@ -4498,6 +4498,8 @@ function _initTabSystem() {
       tab.title = _deriveTitle(oldHistory);
     }
   }
+  // The legacy single-chat copy was moved into a tab above (or already was); leaving it would keep a duplicate transcript.
+  localStorage.removeItem(HISTORY_KEY);
   if (!_activeTabId || !_tabs.find((t) => t.id === _activeTabId)) {
     _activeTabId = _tabs[0].id;
   }

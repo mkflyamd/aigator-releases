@@ -28,7 +28,21 @@ Everything below stays on your computer unless the "What leaves your device" sec
 | Application logs                                                                                                                   | `%LOCALAPPDATA%\AIGator\logs` (Windows), `~/Library/Logs/AIGator` (macOS), `~/.local/state/AIGator/logs` (Linux)                                                                                                                                       | Two rotating files of up to 5 MB each. A log file that has not been written to for 30 days is removed, so individual entries in a file that is still being written can be older than 30 days. Privacy mode, on by default in installed builds, removes file paths and tool names from logs. Secrets are always scrubbed. |
 | Speech-to-text models                                                                                                              | The default model is in the application's `resources/models/dictation` folder. Models you add are in `~/.gator/models/dictation`.                                                                                                                      | Used for local dictation.                                                                                                                                                                                                                                                                                                |
 
-Because these files live on your device, you can inspect or delete them at any time. To remove all app data, quit the app and delete `~/.gator`, `~/.config/gator`, the `gator-shell-8000` folder described above (this also holds the sessions of web apps you opened in the app) and the logs folder. Deleting `~/.gator` alone leaves your saved chats and pinned contexts.
+Because these files live on your device, you can inspect or delete them at any time. "Deleting all app data" below lists every location. Deleting `~/.gator` alone leaves your saved chats, pinned contexts and the vault entry.
+
+## Deleting all app data
+
+Quit AI Gator first, including its tray icon. Then remove each item that exists on your computer:
+
+1. `~/.gator` (`%USERPROFILE%\.gator` on Windows): tokens, settings, `tasks.db`, models you added and other app data.
+2. `~/.config/gator`: pinned contexts.
+3. The browser profile folder `gator-shell-<port>` inside your application data folder (`%APPDATA%`, `~/Library/Application Support` or `~/.config`). The port is 8000 by default, and each backend port you have used has its own folder. It holds your saved chats and the sessions of web apps you opened in the app.
+4. The logs folder shown in the table above.
+5. Windows only: `%APPDATA%\AIGator`, where older versions kept task history.
+6. If you used an early version that was later renamed: `~/.config/teamspoc` and the copies `~/.config/teamspoc_backup_<date>` that the upgrade made.
+7. macOS and Linux only: the credential-vault entry named "AI Gator" with account `secure-store-master-key`, in Keychain Access on macOS or your desktop's password manager on Linux. Windows keeps no vault entry. Removing it makes any saved tokens unreadable.
+
+Uninstalling the app removes the application folder, including the default dictation model, but not the items above.
 
 ## What leaves your device
 
@@ -56,7 +70,7 @@ You decide which accounts to connect, which AI provider to use, and which folder
 
 ## Retention and deletion
 
-We hold none of your data, so there is nothing for us to delete. Data on your device stays until you remove it. Task history has no automatic expiry. To remove it, delete `tasks.db`, and delete saved chats as described under "What the app stores on your device". Data sent to your AI provider or a connected service is kept under that provider's or service's policy, so make any deletion request to them.
+We hold none of your data, so there is nothing for us to delete. Data on your device stays until you remove it. Task history has no automatic expiry. To remove it, delete `tasks.db`, or follow "Deleting all app data" to remove everything, including saved chats. Data sent to your AI provider or a connected service is kept under that provider's or service's policy, so make any deletion request to them.
 
 ## Sensitive and work data
 
