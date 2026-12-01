@@ -60,7 +60,7 @@ def test_ledger_round_trip_and_corrupt_file(tmp_path, monkeypatch):
     assert lw._ledger_load()["per_run"] == []
     ledger.write_text("not json")
     assert lw._ledger_load() == {
-        "runtime": {}, "per_run": [], "scratch": {}, "runtime_born": {}, "package_children": {},
+        "runtime": {}, "per_run": [], "scratch": {}, "runtime_born": {}, "package_children": {}, "mcp": {},
     }
 
 
