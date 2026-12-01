@@ -4,11 +4,13 @@ import json
 import time
 from pathlib import Path
 
+from skills._sharing.onedrive import OneDriveBackendMixin
+
 _INSTALL_WIDENED_BY = 0.5
 _BARRIER_WAIT = 120
 
 
-class SnapshotProvider:
+class SnapshotProvider(OneDriveBackendMixin):
     """Read-only provider over a copy of the fake provider's folders and files, so it can cross a process boundary."""
 
     def __init__(self, folders, files):

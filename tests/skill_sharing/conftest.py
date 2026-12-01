@@ -3,6 +3,7 @@ import json
 import pytest
 
 from skills._sharing.errors import ShareError
+from skills._sharing.onedrive import OneDriveBackendMixin, audience_args
 
 
 @pytest.fixture(autouse=True)
@@ -17,7 +18,7 @@ def _all_tiers_allowed(tmp_path):
     policy._reset_cache()
 
 
-class FakeProvider:
+class FakeProvider(OneDriveBackendMixin):
     """In-memory stand-in for GraphSharingProvider with the same method names and error codes."""
 
     def __init__(self):
@@ -30,6 +31,7 @@ class FakeProvider:
         self.audiences = {}
         self.not_folders = set()
         self.user_id = "u-me"
+        self.display_name = "Me"
         self.parents = {}
         self._n = 0
 
@@ -62,6 +64,9 @@ class FakeProvider:
     def my_user_id(self):
         return self.user_id
 
+    def my_display_name(self):
+        return self.display_name
+
     def describe_folder(self, drive_id, folder_id):
         found = next((f for f in self.folders.values() if f["folder_id"] == folder_id), None)
         if found is None:
@@ -75,7 +80,8 @@ class FakeProvider:
             current = next((f for f in self.folders.values() if f["folder_id"] == parent_id), None)
         return {**found, "drive_id": drive_id, "path": ["OneDrive", *reversed(chain)]}
 
-    def audience(self, drive_id, folder_id, name):
+    def audience(self, location, folder_id=None, name=None):
+        drive_id, folder_id, name = audience_args(location, folder_id, name)
         return self.audiences.get(folder_id, {"kind": "private", "name": "Only you", "approx_count": None})
 
     def child_folder(self, parent, name, create=True):

@@ -6,16 +6,14 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from marketplace import installer
-from marketplace.github_fetcher import MAX_TOTAL_BYTES
 from marketplace import state as skill_state
 from marketplace.permissions import declared_permissions, files_digest, summarize_package
 
 from . import bundle
+from .backend import JSON_MAX_BYTES as MAX_JSON_BYTES
+from .backend import MAX_BUNDLE_BYTES
 from .errors import ShareError
-from .provider import JSON_MAX_BYTES as MAX_JSON_BYTES
-from .publisher import checked_doc
 
-MAX_BUNDLE_BYTES = MAX_TOTAL_BYTES + 1024 * 1024  # the extraction cap plus zip overhead
 _NATIVE_DIR = Path(__file__).resolve().parent.parent
 _COLLISION_TEXT = {
     "mine": "You already have a skill of your own with this name.",
@@ -100,20 +98,17 @@ def _check_manifest(manifest, version: int) -> None:
 
 
 def _fetch(provider, ref: dict, version: int | None) -> dict:
-    found = provider.read_json(ref, "skill.json", MAX_JSON_BYTES)
-    if found is None:
+    location = provider.locate(ref)
+    pointer = provider.latest(location)
+    if pointer is None:
         raise ShareError("not_found", "This shared skill could not be found. It may have been removed.")
-    doc = checked_doc(found[0])
+    doc = pointer["doc"]
     wanted = doc["latest"] if version is None else version
     if isinstance(wanted, bool) or not isinstance(wanted, int) or not 1 <= wanted <= doc["latest"]:
         raise ShareError("not_found", "That version of the shared skill is not available.")
 
-    version_folder = provider.child_folder(ref, f"v{wanted}", create=False)
-    manifest_read = provider.read_json(version_folder, "manifest.json", MAX_JSON_BYTES) if version_folder else None
-    bundle_read = provider.read_file(version_folder, "bundle.zip", MAX_BUNDLE_BYTES) if version_folder else None
-    if manifest_read is None or bundle_read is None:
-        raise ShareError("not_found", f"Version {wanted} of this shared skill is incomplete.")
-    manifest, zip_bytes = manifest_read[0], bundle_read[0]
+    fetched = provider.fetch(location, wanted)
+    manifest, zip_bytes = fetched["manifest"], fetched["snapshot_zip"]
     _check_manifest(manifest, wanted)
     listed = next((v for v in doc["versions"] if v.get("version") == wanted), None)
     if listed is None:
