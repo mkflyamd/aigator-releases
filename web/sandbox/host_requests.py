@@ -65,11 +65,14 @@ class HostRequest:
     status: str = "pending"  # pending | running | done | denied | expired
     result: dict | None = None
     finished_at: float = 0.0
+    needs_enable: bool = False
+    started_at: float = 0.0
 
 
 _LOCK = threading.Lock()
 _REQUESTS: dict[str, HostRequest] = {}
 _EXPIRED_EVENTS: list[str] = []
+_ENABLE_DECLINED: set[str] = set()
 
 
 def risk_flags(command: str) -> tuple[str, ...]:
@@ -140,7 +143,9 @@ def _owned(request_id: str, context_id: str) -> HostRequest:
 
 
 def claim(request_id: str, context_id: str, now: float | None = None) -> HostRequest:
-    """pending -> running. Raises unless the request is pending, unexpired and this tab's."""
+    """pending -> running. Raises unless the request is pending, unexpired, this tab's, and running commands is
+    still turned on. The setting is read under the lock, so a turn-off that lands before this claim is refused
+    here; one that lands after it is caught by the Run route, which stops the run it just started."""
     now = time.time() if now is None else now
     with _LOCK:
         req = _owned(request_id, context_id)
@@ -149,7 +154,10 @@ def claim(request_id: str, context_id: str, now: float | None = None) -> HostReq
             raise HostRequestError(410, "This command request expired (requests last 10 minutes). Ask AI Gator to propose it again.")
         if req.status != "pending":
             raise HostRequestError(409, f"This command request was already {req.status}.")
+        if not user_enabled():
+            raise HostRequestError(409, "Running commands is turned off. Turn it on, then run the command.")
         req.status = "running"
+        req.started_at = now
         return req
 
 
@@ -167,6 +175,20 @@ def deny(request_id: str, context_id: str, now: float | None = None) -> HostRequ
         if req.status != "pending":
             raise HostRequestError(409, f"This command request was already {req.status}.")
         req.status, req.finished_at = "denied", now
+        return req
+
+
+def cancel(request_id: str, context_id: str, now: float | None = None) -> HostRequest:
+    """The user's Cancel click on a pending request: it is denied, and declining the turn-on card is remembered so
+    the model is not asked to propose the command again. A request that is no longer pending is returned as it is;
+    stopping a running one belongs to the Run Supervisor."""
+    now = time.time() if now is None else now
+    with _LOCK:
+        req = _owned(request_id, context_id)
+        if req.status == "pending":
+            req.status, req.finished_at = "denied", now
+            if req.needs_enable:
+                _ENABLE_DECLINED.add(req.context_id)
         return req
 
 
@@ -219,7 +241,68 @@ def lookup_settled(request_id: str, context_id: str, now: float | None = None) -
     return "done", replace(req, status="done", result=_result_from_record(record, req))
 
 
+def enable_declined(context_id: str) -> bool:
+    return (context_id or "") in _ENABLE_DECLINED
+
+
+def user_enabled() -> bool:
+    from config import load_config
+
+    return load_config().get("host_commands") is True
+
+
+def set_user_enabled(enabled: bool) -> None:
+    from config import update_config
+
+    import shared
+
+    def _apply(cfg: dict) -> dict:
+        if enabled:
+            cfg["host_commands"] = True
+        else:
+            cfg.pop("host_commands", None)
+        return cfg
+
+    update_config(_apply)
+    if enabled:
+        shared.cfg["host_commands"] = True
+    else:
+        shared.cfg.pop("host_commands", None)
+        stop_all()
+
+
+_UNSAFE_DISPLAY = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]+")
+
+
+def _display_text(value: str, limit: int) -> str:
+    text = _UNSAFE_DISPLAY.sub(" ", value).strip()
+    return text[:limit] + "..." if len(text) > limit else text
+
+
+def running_commands() -> list[dict]:
+    from runs.supervisor import get_supervisor
+
+    with _LOCK:
+        known = dict(_REQUESTS)
+    commands = []
+    for run in get_supervisor().active("host"):
+        req = known.get(run["id"])
+        if req is not None:
+            commands.append({"request_id": run["id"], "context_id": run["context_id"],
+                             "command": _display_text(req.command, 300), "started_at": req.started_at,
+                             "stopping": bool(run["teardown_started_at"])})
+    return commands
+
+
+def stop_all() -> None:
+    """Turn-off and app quit: stop every running host command through the Run Supervisor."""
+    from runs.supervisor import get_supervisor
+
+    get_supervisor().stop_all("host")
+
+
 def _reset() -> None:
     with _LOCK:
         _REQUESTS.clear()
         _EXPIRED_EVENTS.clear()
+        _ENABLE_DECLINED.clear()

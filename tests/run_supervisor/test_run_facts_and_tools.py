@@ -37,6 +37,13 @@ def csrf():
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
+    import config
+    import shared
+
+    store = {"host_commands": True}
+    monkeypatch.setattr(config, "load_config", lambda: dict(store))
+    monkeypatch.setattr(config, "update_config", lambda mutate: store.update(mutate(dict(store)) or {}) or dict(store))
+    monkeypatch.setattr(shared, "cfg", {})
     host_requests._reset()
     monkeypatch.setattr(shell_tools, "load_policy", lambda: Policy())
     monkeypatch.setattr(host_routes, "load_policy", lambda: Policy())
