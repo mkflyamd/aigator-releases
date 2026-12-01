@@ -126,6 +126,8 @@ def _pool_key(cfg: dict) -> tuple:
         key += (cfg["connection_id"],)
     if cfg.get("approval_digest"):  # a changed capability set never reuses a running process
         key += (cfg["approval_digest"],)
+    if cfg.get("host"):  # a host-started server never shares a process with a contained one for the same config
+        key += ("host",)
     return key
 
 

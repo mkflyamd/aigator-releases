@@ -42,6 +42,10 @@ _TOOLS_LIST_TIMEOUT_STDIO = 120.0
 _CONNECT_STATUS_CONNECTING = "connecting"
 _CONNECT_STATUS_FAILED = "failed"
 _CONNECT_STATUS_HEALTHY = "healthy"
+# A stdio server that was registered but cannot start yet because it still needs the user's approval (sandbox review,
+# or the native host-consent dialog). It is persisted disabled, with the reason in connect_error, so saving the
+# connection is not a failed save and the row offers the consent step instead of a red error.
+_CONNECT_STATUS_APPROVAL = "needs_approval"
 
 # Serialises add_or_update / remove so the load → modify → save → register
 # section is atomic. One lock for the whole module — these are not hot paths.
@@ -124,6 +128,66 @@ class _Fence:
 _CANCELLED_MSG = "connection attempt was cancelled"
 
 
+def _consent_needed(conn: dict, starting: bool = False, probing: bool = False) -> str:
+    """Why this stdio connection cannot start until the user approves it, or "" when it can start now.
+
+    A server that can be contained needs the sandbox review (an unsigned approval). A server that cannot be contained
+    needs the native host-consent dialog. Both read a stored record, so a connection that was just built (no stored id
+    yet) always reports the reason it needs one. A stored record whose approval or consent is current returns "".
+
+    `starting` is the save path's connect: a server that still has to download its packages (prepared, no baseline
+    yet) is not refused before its first preparation, because `ensure_prepared` does that within the same start and
+    needs the approval that is already stored. The host start, by contrast, is a real start and needs its consent."""
+    from mcp.containment import classify
+    from marketplace import mcp_service
+
+    if conn.get("transport") != "stdio":
+        return ""
+    if mcp_service.policy_error(conn):
+        return ""  # a policy block is a different refusal; the start reports it
+    if probing:
+        # The add dialog's own probe of a new server: it runs inside the sandbox under the declaration the review
+        # will show, and the record it produces is disabled until that review is stored. It is not a start.
+        return ""
+    contained = classify({"command": conn.get("command", ""), "args": conn.get("args", [])}).contained
+    stored = next((c for c in _load_connections() if c.get("id") == conn.get("id")), None) if conn.get("id") else None
+    record = stored or conn
+    if not contained:
+        # A host start is never a save-time probe: the service refuses it without a verifying consent record, and
+        # `host_consent` is only ever stored from the native dialog's signed answer. So the row says why, and the
+        # consent step is the one click that makes it startable.
+        return "This server needs your approval to run on this computer."
+    if mcp_service.approval_is_current(record):
+        return ""
+    if starting and _can_probe(record):
+        # Length can only be learned by connecting. The save probe runs inside the sandbox and is finished as soon as
+        # the tool list is back; it is handed the preview's own declaration, so it grants nothing beyond what the
+        # review shows. The row still asks for the review, and every real start and tool call is refused until it is
+        # stored.
+        return ""
+    # Once anything runs it is refused until the review is stored, whether or not the server was approved before: an
+    # approval that stopped matching is re-shown and re-stored the same way a first one is.
+    return "This server needs your approval before it can start."
+
+
+def _can_probe(conn: dict) -> bool:
+    """True when the save-time connect may probe a server that has no stored approval yet: a sandbox is available
+    (a probe never runs on the host), the launch has nothing to prepare (preparation is a long install job, never
+    inside a save), and the preview resolves without problems (the folder can be fingerprinted and granted)."""
+    if conn.get("launch_deps"):
+        return False
+    try:
+        from marketplace import mcp_service
+        from sandbox import sandbox_unavailable_reason
+
+        if sandbox_unavailable_reason() is not None:
+            return False
+        pv = mcp_service.preview(conn)
+    except Exception:
+        return False
+    return not pv.get("problems")
+
+
 def _stdio_cfg(conn: dict) -> dict:
     """The launch config for a stdio connection. The pool is keyed on it, so
     spawning and releasing must build it the same way. `cwd` is present only
@@ -148,15 +212,11 @@ def _client_for(conn: dict, pooled: bool = True):
     call close() themselves.
     """
     if conn.get("transport") == "stdio":
-        if conn.get("plugin_id"):
-            refusal = _launch_policy_error(conn)
-            if refusal:
-                raise RuntimeError(refusal)
-        cfg = _stdio_cfg(conn)
-        cfg["command"] = conn["command"]
-        if pooled:
-            return acquire_pooled(cfg)
-        return StdioMCPClient(cfg)
+        # Every stdio start goes through the one service, so the sandbox, the approval and the host consent are
+        # checked in one place (spec section 8). The service raises StartRefused with the reason.
+        from marketplace import mcp_service
+
+        return mcp_service.start_client(conn, pooled=pooled)
     auth_type = conn.get("auth_type", "none")
     auth_value = conn.get("auth_value", "")
     # OAuth: resolve fresh access token each call so refreshes are picked up
@@ -1023,6 +1083,41 @@ def _upsert_connection(conn: dict) -> None:
     _save_connections(connections)
 
 
+class _ConsentNeeded(str):
+    """The reason a stdio server was not connected because it needs the user's approval first. Returned in the error
+    slot of _stdio_connect_and_discover so every existing caller keeps its `if error:` shape; the save path checks the
+    type before treating it as a failed connect."""
+
+
+def _register_disabled_for_consent(skill_id: str, name: str, provisional: dict,
+                                   reason: str, fence: _Fence | None = None) -> None:
+    """Persist a stdio connection disabled because it needs the user's approval before it can start.
+
+    The record is a normal connection record (so the consent step can find it) with status `needs_approval` and the
+    reason in connect_error. Nothing is spawned, so the save is not a failure: the row offers the review step.
+    Existing fields the caller already set (plugin_id, launch metadata, missing secrets) are kept."""
+    with _MUTATION_LOCK:
+        if fence is not None and fence.cancelled():
+            return
+        connections = _load_connections()
+        idx = next((i for i, c in enumerate(connections) if c["id"] == skill_id), None)
+        existing = connections[idx] if idx is not None else None
+        conn = _build_connection_record(
+            skill_id, name, "stdio", provisional, "", "", [],
+            enabled=False, connect_status=_CONNECT_STATUS_APPROVAL,
+        )
+        conn["connect_error"] = reason
+        _carry_launch_fields(conn, provisional)
+        if existing:
+            for key in ("plugin_id", "missing_secrets", "sandbox"):
+                if existing.get(key):
+                    conn[key] = existing[key]
+            connections[idx] = conn
+        else:
+            connections.append(conn)
+        _save_connections(connections)
+
+
 def _mark_connect_failed(skill_id: str, error: str, fence: _Fence | None = None) -> None:
     """Update a connecting connection to failed state. Thread-safe."""
     with _MUTATION_LOCK:
@@ -1039,6 +1134,28 @@ def _mark_connect_failed(skill_id: str, error: str, fence: _Fence | None = None)
     _log.warning("[mcp] async connect failed for %s: %s", skill_id, error[:200])
 
 
+_PROBE_DECL_KEY = "_probe_declaration"
+
+
+def _probe(provisional: dict) -> dict:
+    """The save-time probe's copy of a provisional record.
+
+    A probe may run before the approval exists, so it must grant only what the review will show. The preview's own
+    declaration (the folder the dialog proposes, the configured environment names) is attached here and used by the
+    service for this start alone: the record that ends up stored never carries it. A provisional record that is
+    already stored (the user is editing it) is probed exactly as it is, because its review can store an approval
+    before the next start."""
+    if provisional.get("id"):
+        return provisional
+    try:
+        from marketplace import mcp_service
+
+        declaration = mcp_service.preview(provisional)["declaration"]
+    except Exception:
+        return provisional
+    return {**provisional, _PROBE_DECL_KEY: declaration}
+
+
 def _stdio_connect_and_discover(
     provisional: dict, fence: _Fence | None = None
 ) -> tuple[list[dict], dict | None, str]:
@@ -1050,8 +1167,17 @@ def _stdio_connect_and_discover(
     client = None
     if fence is not None and fence.cancelled():
         return [], None, _CANCELLED_MSG
+    # An edit of a stored connection is the user reconnecting it from the form, not the add dialog learning a new
+    # server's length: it starts the stored record (and so needs the stored approval), and the saved record keeps its
+    # own review. Only a new server is handed the probe's declaration.
+    probing = _PROBE_DECL_KEY in provisional and not provisional.get("id")
+    if not probing:
+        pending = _consent_needed(provisional, starting=True)
+        if pending:
+            return [], None, _ConsentNeeded(pending)
     try:
-        client = _client_for(provisional, pooled=True)
+        # A probe must not leave a process in the pool: its server answers one tool count and is closed here.
+        client = _client_for(provisional, pooled=not probing)
     except (CommandNotFoundError, ConflictError) as e:
         return [], None, str(e)
     except (ValueError, RuntimeError) as e:
@@ -1060,20 +1186,36 @@ def _stdio_connect_and_discover(
         return [], None, str(e)
 
     if fence is not None and fence.cancelled():
-        release_from_pool(_stdio_cfg(provisional))
+        if probing:
+            _close(client)
+        else:
+            release_from_pool(_stdio_cfg(provisional))
         return [], None, _CANCELLED_MSG
 
     try:
         info = client.server_info()
         raw = client.list_tools(timeout=_TOOLS_LIST_TIMEOUT_STDIO)
     except Exception as e:
+        if probing:
+            _close(client)
         return [], None, f"Could not list tools: {e}"
-    # NOTE: client is pooled — do NOT close it.
+    # NOTE: a pooled client is owned by the pool — do NOT close it. A probe never is, and ends here.
+    if probing:
+        _close(client)
 
     if not raw:
         return [], None, "This server returned no tools"
 
     return _normalize_tools(raw), info, ""
+
+
+def _close(client) -> None:
+    close = getattr(client, "close", None)
+    if close:
+        try:
+            close()
+        except Exception:
+            pass
 
 
 def _add_or_update_stdio_async(entry: dict, skill_id: str, name: str,
@@ -1096,10 +1238,14 @@ def _add_or_update_stdio_async(entry: dict, skill_id: str, name: str,
 
     def _worker():
         try:
-            cached, info, error = _stdio_connect_and_discover(provisional, fence)
+            cached, info, error = _stdio_connect_and_discover(_probe(provisional), fence)
         except Exception as e:
             _log.warning("[mcp] async connect worker crashed for %s: %s", skill_id, e)
             _mark_connect_failed(skill_id, f"unexpected error: {e}", fence)
+            return
+        if isinstance(error, _ConsentNeeded):
+            _register_disabled_for_consent(skill_id, name, provisional, str(error), fence)
+            _log.info("[mcp] async connect %s: saved disabled, needs approval", skill_id)
             return
         if error:
             _mark_connect_failed(skill_id, error, fence)
@@ -1370,7 +1516,13 @@ def add_or_update(entry: dict) -> dict:
         return _add_or_update_stdio_async(entry, skill_id, name, provisional)
 
     # Sync path (plugin install / dry-run follow-up): always compute fresh.
-    cached, info, error = _stdio_connect_and_discover(provisional, fence)
+    cached, info, error = _stdio_connect_and_discover(_probe(provisional), fence)
+    if isinstance(error, _ConsentNeeded):
+        skill_id = _compute_skill_id(name, edit_id)
+        _register_disabled_for_consent(skill_id, name, provisional, str(error), fence)
+        _log.info("[mcp] stdio server %s saved disabled, needs approval", skill_id)
+        return {"ok": True, "id": skill_id, "name": name, "enabled": False,
+                "connect_status": _CONNECT_STATUS_APPROVAL, "tool_count": 0}
     if error:
         return {"ok": False, "error": error}
     server_name = (info or {}).get("name", "") or ""
@@ -1387,6 +1539,11 @@ def add_or_update(entry: dict) -> dict:
         if fence is not None and fence.cancelled():
             release_from_pool(_stdio_cfg(provisional))
             return {"ok": False, "error": _CANCELLED_MSG}
+        pending = _consent_needed(conn, starting=True)
+        if pending:
+            _register_disabled_for_consent(skill_id, name, provisional, pending, fence)
+            return {"ok": True, "id": skill_id, "name": name, "enabled": False,
+                    "connect_status": _CONNECT_STATUS_APPROVAL, "tool_count": 0}
         _upsert_connection(conn)
         _unregister(skill_id)
         _register(conn)

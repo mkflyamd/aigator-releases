@@ -27,6 +27,7 @@ _log = logging.getLogger(__name__)
 
 PACKAGE_LAUNCHERS = ("npx", "uvx", "uv", "pipx")
 RESERVED_ENV_PREFIX = "AIGATOR_"
+_PROBE_ONLY_MSG = "This server needs your approval before it can start."
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SCRIPT_SUFFIXES = {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".rb", ".pl", ".ps1"}
 
@@ -50,11 +51,14 @@ class StartRefused(RuntimeError):
     """A start that did not happen, with the reason in words the user can act on."""
 
     def __init__(self, message: str, *, policy_blocked: bool = False, needs_approval: bool = False,
-                 needs_host_consent: bool = False):
+                 needs_host_consent: bool = False, probe_only: bool = False):
         super().__init__(message)
         self.policy_blocked = policy_blocked
         self.needs_approval = needs_approval
         self.needs_host_consent = needs_host_consent
+        # The refusal means only "no approval yet", not "this cannot run": the save-time probe connects anyway, inside
+        # the sandbox, to learn the tool list. Nothing else may treat this as permission to start.
+        self.probe_only = probe_only
 
     def result(self, connection_id: str = "") -> Result:
         return Result(False, (connection_id,) if connection_id else (), str(self), self.policy_blocked,
@@ -313,6 +317,11 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def update_connection(connection_id: str, change: Callable[[dict], None]) -> bool:
+    """Apply `change` to a stored connection under the manager's mutation lock; False if it no longer exists."""
+    return _update(connection_id, change)
+
+
 def approve(connection_id: str, declaration: dict | None = None) -> Result:
     """Store the user's approval of a declaration for this connection, bound to the digests computed now from the
     stored connection and the files on disk. A digest the caller supplies is never taken."""
@@ -357,6 +366,34 @@ def approval_is_current(conn: dict) -> bool:
 
 
 # ── Policy ───────────────────────────────────────────────────────────────────────────────────────────────
+
+def _probe_declaration(conn: dict) -> Declaration | None:
+    """The declaration the add dialog's save-time probe was handed, or None for every other start. It never reaches a
+    stored record: it is attached to the in-memory provisional copy for this one connection."""
+    raw = conn.get("_probe_declaration")
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return Declaration.from_dict(raw)
+    except DeclarationError:
+        return None
+
+
+def has_host_consent(conn: dict) -> bool:
+    """A verifying native-dialog consent record is stored for this connection as it is now (the host counterpart of
+    `approval_is_current`). A missing command, a binary that moved and a record that no longer signs all count as no
+    consent."""
+    from mcp import consent
+
+    try:
+        binary = consent.resolve_binary(conn.get("command", ""))
+    except Exception:
+        return False
+    try:
+        return consent.consent_is_current(conn, binary)
+    except Exception:
+        return False
+
 
 def policy_error(conn: dict) -> str:
     """Why the administrator's policy refuses to start this stdio server right now, or "". Read fresh on every call.
@@ -439,8 +476,11 @@ def prepare(conn: dict) -> Result:
 
 def ensure_prepared(conn: dict) -> None:
     """Prepare a server that has no baseline yet (first start, or a connection from before preparation existed).
-    A server whose files no longer match its baseline is refused by the start itself, never silently rebuilt."""
+    A server whose files no longer match its baseline is refused by the start itself, never silently rebuilt.
+    A provisional record (one the manager is still connecting, so it has no stored id yet) has nothing to prepare."""
     if not conn.get("launch_deps"):
+        return
+    if not conn.get("id"):
         return
     stored = _find(conn["id"])
     if _baseline(conn) or (stored is not None and _baseline(stored)):
@@ -593,11 +633,19 @@ def _precheck(conn: dict) -> None:
 
 def spawn(conn: dict) -> SandboxProcess:
     """Start this server in its sandbox. Raises StartRefused with the reason when it cannot be started."""
-    with _start_lock(conn["id"]):
+    with _start_lock(conn.get("id") or str(conn.get("command", ""))):
         _precheck(conn)
         folder = server_dir_for(conn)
         plan = plan_runtime(conn, folder)
-        decl = _gate(conn)  # hashes the files now, immediately before anything is granted
+        probe = _probe_declaration(conn)
+        if probe is not None:
+            # The save probe grants exactly what the review will show, checked against the same rules an approval is.
+            try:
+                decl = validate_declaration(probe, conn)
+            except DeclarationError as exc:
+                raise StartRefused(str(exc)) from exc
+        else:
+            decl = _gate(conn)  # hashes the files now, immediately before anything is granted
         deps = preparation.deps_dir(conn["id"]) if conn.get("launch_deps") else None
         layout = layout_for(conn["id"], folder or server_home(conn["id"]), deps)
         declared = {name: (conn.get("env") or {})[name] for name in decl.env_names if name in (conn.get("env") or {})}
@@ -619,21 +667,72 @@ def spawn(conn: dict) -> SandboxProcess:
             raise StartRefused(str(exc)) from exc
 
 
+def host_start(conn: dict) -> SandboxProcess:
+    """Start a server that cannot run contained, outside the sandbox, behind a verifying native-dialog consent.
+
+    The binary is resolved and hashed once, under the connection's start lock, and that same path is handed to Popen.
+    A stored record that no longer verifies or no longer matches the current digest is no consent: the caller gets
+    `needs_host_consent` and must ask through the native dialog before calling again. A prepared server also does the
+    `deps/` baseline comparison here, because the approval digest covers `server/` only."""
+    from mcp import consent
+
+    with _start_lock(conn.get("id") or str(conn.get("command", ""))):
+        _precheck(conn)
+        if not consent.needs_consent(conn):
+            raise StartRefused("This server can run in the sandbox; it is started there.")
+        binary = consent.resolve_binary(conn.get("command", ""))
+        if not consent.consent_is_current(conn, binary):
+            if not consent.have_key():
+                raise StartRefused(
+                    "This server needs your approval to run on this computer, and this AI Gator was started without "
+                    "the consent channel. Relaunch AI Gator from the app to approve it.", needs_host_consent=True)
+            raise StartRefused("This server needs your approval to run on this computer.", needs_host_consent=True)
+        if conn.get("launch_deps"):
+            _gate(conn)  # re-runs the deps/ baseline comparison the approval digest does not cover
+        return consent.spawn_host(conn, binary)
+
+
 def start_client(conn: dict, pooled: bool = True) -> StdioMCPClient:
     """The one way a stdio server is started. Refusals raise StartRefused before anything runs; preparation happens
     first and outside the pool lock, because it can take minutes."""
     blocked = policy_error(conn)
     if blocked:
         raise StartRefused(blocked, policy_blocked=True)
-    if not approval_is_current(conn) and classify({"command": conn.get("command", ""), "args": conn.get("args", [])}).contained:
-        raise StartRefused("Needs your approval before it can start.", needs_approval=True)
-    ensure_prepared(conn)
-    conn = _find(conn["id"]) or conn  # preparation stores the baseline the start checks
+    contained = classify({"command": conn.get("command", ""), "args": conn.get("args", [])}).contained
+    # Save-time probes (manager `_probe`) are the add dialog asking a new server how many tools it has. They are not
+    # the user's consent to run it: the record has no stored approval yet, and every real start and tool call is held
+    # until one is stored. A host start is never a probe; it always needs the native-dialog consent.
+    probed = _probe_declaration(conn) is not None
+    if conn.get("probe_only") and not probed:
+        raise StartRefused(_PROBE_ONLY_MSG, needs_approval=True, probe_only=True)
+    if conn.get("id") and contained and not probed and not approval_is_current(conn):
+        raise StartRefused(_PROBE_ONLY_MSG, needs_approval=True)
+    if not contained and conn.get("id") and not probed and not has_host_consent(conn):
+        raise StartRefused("This server needs your approval to run on this computer.", needs_host_consent=True)
+    if not probed:
+        ensure_prepared(conn)
+    if conn.get("id"):
+        conn = _find(conn["id"]) or conn  # preparation stores the baseline the start checks
     cfg = service_cfg(conn)
 
-    def factory(_cfg: dict) -> SandboxProcess:
-        return spawn(conn)
+    if not contained:
+        # A host start is gated by the native-dialog consent (host_start), not the contained approval: the first
+        # connect of a host-only server has no contained approval and must not be refused for that.
+        cfg["host"] = True  # a host client never shares a pool entry with a contained one
 
+        def host_factory(cfg2: dict) -> SandboxProcess:
+            # The current record, not the caller's snapshot: a consent stored since the probe must be the one checked.
+            return host_start(_find(cfg2.get("connection_id", "")) or conn)
+
+        factory = host_factory
+    else:
+        def factory(_cfg: dict) -> SandboxProcess:
+            return spawn(conn)
+
+    if probed:
+        # A probe's server is not the user's; it answers one tool count and ends. It never joins the pool, so no tool
+        # call and no later start can reuse it, and the pooled key cannot be poisoned by a two-minute-old snapshot.
+        return StdioMCPClient(cfg, process_factory=factory)
     if pooled:
         return acquire_pooled(cfg, process_factory=factory)
     return StdioMCPClient(cfg, process_factory=factory)
@@ -644,7 +743,9 @@ def stop(conn: dict) -> None:
 
 
 def remove(conn: dict) -> None:
-    """The connection was deleted: end its process and delete everything the sandbox kept for it."""
+    """The connection was deleted: end its process and delete everything the sandbox kept for it. Its consent
+    record is deleted with the record itself (the caller removes the connection), so a re-added id never inherits
+    an old approval."""
     stop(conn)
     connection_id = conn.get("id", "")
     if not connection_id:
