@@ -18404,10 +18404,28 @@ body.gator-terminal-pushing .dock {
   white-space: nowrap;
 }
 .ss-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 92vw);
   max-width: 560px;
+  max-height: min(90vh, 840px);
+}
+/* The body is the only scroller, so title, close X and actions stay put.
+   min-height:0 lets it shrink below its content; the 4px inline breathing
+   room keeps 2px focus rings on the inputs and checkbox off the scroll edge. */
+.ss-modal .mp-modal-body {
+  overflow-y: auto;
+  min-height: 0;
+  padding-inline: 4px;
+  margin-inline: -4px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border2) transparent;
 }
 .ss-modal .mp-modal-actions {
   flex-wrap: wrap;
+  margin-top: 0;
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
 }
 .ss-label {
   display: block;
