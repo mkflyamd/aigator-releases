@@ -3085,7 +3085,9 @@
         }),
       );
       (pv.problems || []).forEach(function (p) {
-        body.appendChild($el('p', { className: 'mcp-modal-hint', style: 'color:#b3261e', textContent: p }));
+        body.appendChild(
+          $el('p', { className: 'mcp-modal-hint', style: 'color:#b3261e', textContent: p }),
+        );
       });
       (pv.lines || []).forEach(function (line) {
         body.appendChild($el('p', { className: 'mcp-modal-hint', textContent: line }));
@@ -3094,7 +3096,8 @@
         body.appendChild(
           $el('p', {
             className: 'mcp-modal-hint',
-            textContent: 'This server cannot run in the sandbox, so it needs your approval to run on this computer.',
+            textContent:
+              'This server cannot run in the sandbox, so it needs your approval to run on this computer.',
           }),
         );
         return;
@@ -3102,7 +3105,9 @@
 
       let folderInput = null;
       if (!conn.plugin_id) {
-        body.appendChild($el('label', { className: 'mcp-modal-hint', textContent: 'Script folder (optional)' }));
+        body.appendChild(
+          $el('label', { className: 'mcp-modal-hint', textContent: 'Script folder (optional)' }),
+        );
         folderInput = $el('input', {
           type: 'text',
           className: 'mcp-json-textarea',
@@ -3112,12 +3117,28 @@
         folderInput.value = decl.server_dir || '';
         body.appendChild(folderInput);
       }
-      body.appendChild($el('label', { className: 'mcp-modal-hint', textContent: 'Extra folders it can read (one per line)' }));
-      const readTa = $el('textarea', { className: 'mcp-json-textarea', 'aria-label': 'Folders it can read' });
+      body.appendChild(
+        $el('label', {
+          className: 'mcp-modal-hint',
+          textContent: 'Extra folders it can read (one per line)',
+        }),
+      );
+      const readTa = $el('textarea', {
+        className: 'mcp-json-textarea',
+        'aria-label': 'Folders it can read',
+      });
       readTa.value = (decl.fs_read || []).join('\n');
       body.appendChild(readTa);
-      body.appendChild($el('label', { className: 'mcp-modal-hint', textContent: 'Extra folders it can change (one per line)' }));
-      const writeTa = $el('textarea', { className: 'mcp-json-textarea', 'aria-label': 'Folders it can change' });
+      body.appendChild(
+        $el('label', {
+          className: 'mcp-modal-hint',
+          textContent: 'Extra folders it can change (one per line)',
+        }),
+      );
+      const writeTa = $el('textarea', {
+        className: 'mcp-json-textarea',
+        'aria-label': 'Folders it can change',
+      });
       writeTa.value = (decl.fs_write || []).join('\n');
       body.appendChild(writeTa);
 
@@ -3128,7 +3149,10 @@
       netRow.appendChild(document.createTextNode(' Can reach the internet'));
       body.appendChild(netRow);
 
-      const errorDiv = $el('div', { className: 'mcp-modal-hint', style: 'color:#b3261e;display:none' });
+      const errorDiv = $el('div', {
+        className: 'mcp-modal-hint',
+        style: 'color:#b3261e;display:none',
+      });
       body.appendChild(errorDiv);
 
       const approveBtn = $el('button', {
@@ -3173,7 +3197,10 @@
             if (!a.ok) return fail(_sandboxError(a.data, 'Could not approve this server.'));
             if (overlay === thisOverlay) approveBtn.textContent = 'Preparing…';
             return post('prepare').then(function (p) {
-              if (!p.ok) return fail(_sandboxError(p.data, 'Approved, but its packages could not be prepared.'));
+              if (!p.ok)
+                return fail(
+                  _sandboxError(p.data, 'Approved, but its packages could not be prepared.'),
+                );
               _pendingSandboxApprovals.delete(conn.id);
               if (overlay !== thisOverlay) return;
               close();
