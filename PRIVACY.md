@@ -7,7 +7,7 @@ AI Gator ("the app") is a desktop AI assistant that runs on your computer. This 
 ## The short version
 
 - AI Gator runs locally. We do not operate a server that receives your prompts, files, messages or credentials.
-- We do not collect usage analytics, crash reports or advertising data from the app.
+- The app collects usage analytics: account information, a random install ID, your operating system and AI Gator version, and counts of messages, tokens, errors, and of the features, tools and AI model families you use. It never collects your messages, prompts, files or file paths. A notice is shown before anything is sent, and you can turn it off in Settings. See "Analytics" below. We collect no advertising data.
 - Your prompts and the content the assistant reads go to the AI provider you configure. That provider's privacy terms apply to that data.
 - The app acts on Microsoft 365, Slack, Jira, Confluence, GitHub and other services only with credentials you provide. It never sends an email, Teams or Slack message, or an invitation to other people without your approval, and it asks on a card before it responds to, changes or cancels a meeting. "Your approval and your control" below lists which card applies to which action.
 
@@ -55,7 +55,7 @@ Uninstalling the app removes the application folder, including the default dicta
 
 **Speech.** Dictation runs on your device. Audio is not sent anywhere.
 
-**Analytics.** The app does not send analytics, crash reports or usage statistics to us or to any analytics service. The browser automation library the app uses has its own analytics switched off.
+**Analytics.** The app sends usage analytics to a SharePoint list. They contain your account information, a random install ID, your operating system and AI Gator version, and counts of messages, tokens and errors and of the features, tools and AI model families you use. They never contain your messages, prompts, files or file paths. The app shows a notice before it sends anything for the first time, and you can turn analytics off in Settings. The browser automation library the app uses has its own analytics switched off.
 
 ## Your approval and your control
 
@@ -71,7 +71,7 @@ You decide which accounts to connect, which AI provider to use, and which folder
 
 ## Retention and deletion
 
-We hold none of your data, so there is nothing for us to delete. Data on your device stays until you remove it. Task history has no automatic expiry. To remove it, delete `tasks.db`, or follow "Deleting all app data" to remove everything, including saved chats. Data sent to your AI provider or a connected service is kept under that provider's or service's policy, so make any deletion request to them.
+Apart from the usage analytics described under "Analytics", we hold none of your data, so there is nothing else for us to delete. Data on your device stays until you remove it. Task history has no automatic expiry. To remove it, delete `tasks.db`, or follow "Deleting all app data" to remove everything, including saved chats. Data sent to your AI provider or a connected service is kept under that provider's or service's policy, so make any deletion request to them.
 
 ## Sensitive and work data
 
@@ -83,11 +83,11 @@ AI Gator is not directed to children under 16 and we do not knowingly collect da
 
 ## Your rights
 
-Because we do not collect or hold your personal data, the controls above are how you access, correct or delete it. If you believe we hold personal data about you, for example from correspondence, email us at [CONTACT EMAIL] and we will respond within 30 days.
+Apart from the usage analytics described under "Analytics", we do not collect or hold your personal data, so the controls above are how you access, correct or delete it. If you believe we hold personal data about you, for example from correspondence, email us at [CONTACT EMAIL] and we will respond within 30 days.
 
 ## Changes
 
-If we change how the app handles data, for example by adding usage reporting, we will update this policy, show the change in the release notes, and not apply it to existing installs without your opt-in where the law requires it. The effective date above shows the latest version.
+If we change how the app handles data, for example by collecting a new kind of usage data, we will update this policy, show the change in the release notes, and not apply it to existing installs without your opt-in where the law requires it. The effective date above shows the latest version.
 
 ## Contact
 
