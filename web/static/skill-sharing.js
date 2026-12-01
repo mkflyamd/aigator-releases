@@ -2,9 +2,10 @@
 //
 // Browser side of skill sharing. Owns the Share modal on Mine skill rows, a
 // two-step flow: Save (pick the OneDrive folder and confirm who can already
-// see it) and Share (pick people, read the whole message, then one button
-// publishes the skill, gives access, drafts the email and approves that draft).
-// The modal is the approval surface, so the draft is never shown anywhere else.
+// see it) and Share (pick people, read the message, then one button publishes
+// the skill, gives access and drafts the email). The draft is then handed to the
+// standard email review card, which shows the final recipients, message and
+// links; nothing is sent until the user approves it there.
 // The .skill file download stays as a fallback when the folders cannot be loaded.
 //
 // Every dependency on the marketplace pane (CSRF-aware POST, JSON GET, the
