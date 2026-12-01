@@ -24,6 +24,8 @@ _log = logging.getLogger(__name__)
 STATE_FILE = GATOR_DIR / "usage_report.json"
 MAX_AGE_DAYS = 7
 _REPORT_INTERVAL_S = 24 * 60 * 60
+_GATED_RETRY_S = 5 * 60
+_CONSENT_KEYS = ("notice_acknowledged", "opted_out", "not_before")
 _SENT_KEYS_KEPT = 60
 _MAX_TOP_TOOLS = 10
 _MODEL_FAMILIES = ("claude", "gpt", "gemini", "llama", "qwen", "glm", "deepseek", "mistral")
@@ -80,10 +82,42 @@ def _load_state() -> dict:
     return state
 
 
-def _save_state(state: dict) -> None:
-    state["sent"] = state["sent"][-_SENT_KEYS_KEPT:]
+def _write_state(state: dict) -> None:
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
+
+
+def _save_state(state: dict) -> None:
+    # A send can outlive a Settings change, so the stale copy must not overwrite consent.
+    fresh = _load_state()
+    for key in _CONSENT_KEYS:
+        if key in fresh:
+            state[key] = fresh[key]
+        else:
+            state.pop(key, None)
+    state["sent"] = state["sent"][-_SENT_KEYS_KEPT:]
+    _write_state(state)
+
+
+def _consent_given() -> bool:
+    """Nothing is reported until the notice is acknowledged, and never after an opt-out."""
+    state = _load_state()
+    return bool(state.get("notice_acknowledged")) and not state.get("opted_out")
+
+
+def acknowledge_notice() -> None:
+    state = _load_state()
+    state["notice_acknowledged"] = True
+    _write_state(state)
+
+
+def set_enabled(enabled: bool, today: date | None = None) -> None:
+    """Settings opt-out. Turning it back on skips days that passed while it was off."""
+    state = _load_state()
+    state["opted_out"] = not enabled
+    if enabled:
+        state["not_before"] = (today or datetime.now(timezone.utc).date()).isoformat()
+    _write_state(state)
 
 
 def _record_result(state: dict, result: str, sent: int = 0) -> None:
@@ -101,12 +135,15 @@ def delivery_status(cfg: dict | None) -> dict:
     """Non-sensitive status for Settings: no counts, emails or error text."""
     if not is_enabled(cfg):
         return {
-            "available": False, "status": "off", "last_attempt_at": None,
-            "last_success_at": None, "last_failure_at": None, "last_sent_at": None,
+            "available": False, "status": "off", "acknowledged": False, "enabled": False,
+            "last_attempt_at": None, "last_success_at": None, "last_failure_at": None,
+            "last_sent_at": None,
         }
     state = _load_state()
     last_sent_at = state.get("last_sent_at")
-    if state.get("last_result") == "signin":
+    if state.get("opted_out"):
+        status = "paused"
+    elif state.get("last_result") == "signin":
         status = "signin"
     elif state.get("last_result") == "failed":
         status = "delayed"
@@ -117,6 +154,8 @@ def delivery_status(cfg: dict | None) -> dict:
     return {
         "available": True,
         "status": status,
+        "acknowledged": bool(state.get("notice_acknowledged")),
+        "enabled": not state.get("opted_out"),
         "last_attempt_at": state.get("last_attempt_at"),
         "last_success_at": state.get("last_success_at"),
         "last_failure_at": state.get("last_failure_at"),
@@ -303,7 +342,7 @@ def _send(gc, site: str, list_id: str, link: str, fields: dict) -> str:
 
 async def report_pending(cfg: dict | None = None, today: date | None = None) -> int:
     """Send each unsent active past day (up to MAX_AGE_DAYS back). Returns rows sent. Never raises."""
-    if not is_enabled(cfg):
+    if not is_enabled(cfg) or not _consent_given():
         return 0
     site = cfg["usage_list_site_id"]
     list_id = cfg["usage_list_id"]
@@ -325,8 +364,10 @@ async def report_pending(cfg: dict | None = None, today: date | None = None) -> 
         failed = False
         for day in sorted(days):
             key = f"{email}|{day}"
-            if day >= today.isoformat() or key in sent_keys:
+            if day >= today.isoformat() or key in sent_keys or day < state.get("not_before", ""):
                 continue
+            if not _consent_given():
+                break
             messages, tool_runs = days[day]
             fields = {
                 "Title": key,
@@ -359,10 +400,10 @@ async def report_pending(cfg: dict | None = None, today: date | None = None) -> 
 
 
 async def run_usage_report_loop(cfg: dict) -> None:
-    """Background loop: report at startup, then once a day."""
+    """Background loop: report at startup, then once a day; re-check soon while consent is missing."""
     try:
         while True:
             await report_pending(cfg)
-            await asyncio.sleep(_REPORT_INTERVAL_S)
+            await asyncio.sleep(_REPORT_INTERVAL_S if _consent_given() else _GATED_RETRY_S)
     except asyncio.CancelledError:
         pass

@@ -1,4 +1,4 @@
-"""Usage-sharing status route: read-only, no opt-out."""
+"""Usage-sharing routes: status, notice acknowledgement and the Settings opt-out."""
 
 import pathlib
 import sys
@@ -33,6 +33,8 @@ def test_status_starts_waiting_when_reporting_is_available(client):
     assert body == {
         "available": True,
         "status": "waiting",
+        "acknowledged": False,
+        "enabled": True,
         "last_attempt_at": None,
         "last_success_at": None,
         "last_failure_at": None,
@@ -45,9 +47,40 @@ def test_status_is_unavailable_without_admin_config(client, monkeypatch):
     assert client.get("/api/usage-sharing").json()["available"] is False
 
 
-def test_there_is_no_opt_out_route(client):
-    headers = {"X-CSRF-Token": security.get_csrf_token(HOST), "Host": HOST}
-    for method in ("post", "put", "patch", "delete"):
-        response = getattr(client, method)("/api/usage-sharing", headers=headers)
-        assert response.status_code == 405
-    assert [r.methods for r in router.routes] == [{"GET"}]
+def _headers():
+    return {"X-CSRF-Token": security.get_csrf_token(HOST), "Host": HOST}
+
+
+def test_acknowledge_records_the_notice_and_survives_a_restart(client):
+    assert client.post("/api/usage-sharing/acknowledge", headers=_headers()).json()["acknowledged"] is True
+    assert client.get("/api/usage-sharing").json()["acknowledged"] is True
+    assert usage_report._consent_given() is True
+
+
+def test_opt_out_pauses_reporting_and_opt_in_resumes_it(client):
+    client.post("/api/usage-sharing/acknowledge", headers=_headers())
+    body = client.put("/api/usage-sharing/enabled", json={"enabled": False}, headers=_headers()).json()
+    assert body["enabled"] is False
+    assert body["status"] == "paused"
+    assert usage_report._consent_given() is False
+    body = client.put("/api/usage-sharing/enabled", json={"enabled": True}, headers=_headers()).json()
+    assert body["enabled"] is True
+    assert body["status"] == "waiting"
+    assert usage_report._consent_given() is True
+
+
+def test_opt_out_before_the_notice_is_acknowledged_keeps_it_off(client):
+    client.put("/api/usage-sharing/enabled", json={"enabled": True}, headers=_headers())
+    assert usage_report._consent_given() is False
+
+
+def test_mutating_routes_reject_a_request_without_the_csrf_token(client):
+    assert client.post("/api/usage-sharing/acknowledge", headers={"Host": HOST}).status_code == 403
+    response = client.put("/api/usage-sharing/enabled", json={"enabled": False}, headers={"Host": HOST})
+    assert response.status_code == 403
+    assert usage_report._consent_given() is False
+
+
+def test_enabled_route_requires_a_boolean(client):
+    response = client.put("/api/usage-sharing/enabled", json={}, headers=_headers())
+    assert response.status_code == 422

@@ -74,6 +74,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(usage_report, "_app_version", lambda: "9.9.9")
     monkeypatch.setattr(usage_report, "_builtin_skills", lambda: {"teams", "email"})
     monkeypatch.setattr(usage_report, "_builtin_tools", lambda: {"read_calendar", "fetch_webpage"})
+    usage_report.acknowledge_notice()
     return db, graph
 
 
@@ -474,17 +475,11 @@ def test_builtin_tools_exclude_namespaced_marketplace_and_mcp_names(monkeypatch)
     assert usage_report._builtin_tools() == {"read_calendar"}
 
 
-async def test_sends_by_default_without_any_acknowledgement(env):
-    db, graph = env
-    assert not usage_report.STATE_FILE.exists()
-    _add(db, "usage_log", "2026-11-08", 1)
-    assert await usage_report.report_pending(CFG, today=TODAY) == 1
-    assert len(graph.posts) == 1
-
-
 async def test_a_stored_off_choice_from_an_earlier_build_is_ignored(env):
     db, graph = env
-    usage_report.STATE_FILE.write_text('{"consent": "off", "notice_version": 1}', encoding="utf-8")
+    usage_report.STATE_FILE.write_text(
+        '{"consent": "off", "notice_version": 1, "notice_acknowledged": true}', encoding="utf-8"
+    )
     _add(db, "usage_log", "2026-11-08", 1)
     assert await usage_report.report_pending(CFG, today=TODAY) == 1
     assert usage_report.delivery_status(CFG)["status"] == "sent"
@@ -495,11 +490,6 @@ async def test_nothing_is_sent_when_an_admin_has_not_enabled_reporting(env):
     _add(db, "usage_log", "2026-11-08", 1)
     assert await usage_report.report_pending({}, today=TODAY) == 0
     assert graph.posts == []
-
-
-def test_there_is_no_way_to_opt_out_in_code():
-    assert not hasattr(usage_report, "set_consent")
-    assert not hasattr(usage_report, "consent_choice")
 
 
 def test_delivery_status_starts_waiting_and_is_unavailable_without_admin_config(env):
@@ -529,7 +519,8 @@ async def test_delivery_status_reports_sent_delayed_and_signin(env):
 
 def test_delivery_status_exposes_nothing_but_status_fields(env):
     assert set(usage_report.delivery_status(CFG)) == {
-        "available", "status", "last_attempt_at", "last_success_at", "last_failure_at", "last_sent_at",
+        "available", "status", "acknowledged", "enabled", "last_attempt_at", "last_success_at",
+        "last_failure_at", "last_sent_at",
     }
 
 
@@ -587,3 +578,49 @@ async def test_a_partial_send_keeps_the_time_of_the_rows_that_went_out(env):
     status = usage_report.delivery_status(CFG)
     assert status["status"] == "delayed"
     assert status["last_sent_at"]
+
+
+async def test_nothing_is_sent_before_the_notice_is_acknowledged(env):
+    db, graph = env
+    usage_report.STATE_FILE.unlink()
+    _add(db, "usage_log", "2026-11-08", 3)
+    _add(db, "usage_log", "2026-11-06", 1)
+    assert await usage_report.report_pending(CFG, today=TODAY) == 0
+    assert graph.posts == []
+    assert usage_report.delivery_status(CFG)["acknowledged"] is False
+    usage_report.acknowledge_notice()
+    assert await usage_report.report_pending(CFG, today=TODAY) == 2
+
+
+async def test_nothing_is_sent_after_an_opt_out(env):
+    db, graph = env
+    _add(db, "usage_log", "2026-11-08", 3)
+    usage_report.set_enabled(False)
+    assert await usage_report.report_pending(CFG, today=TODAY) == 0
+    assert graph.posts == []
+
+
+async def test_days_that_passed_while_opted_out_are_never_sent(env):
+    db, graph = env
+    _add(db, "usage_log", "2026-11-07", 1)
+    _add(db, "usage_log", "2026-11-09", 1)
+    usage_report.set_enabled(False)
+    usage_report.set_enabled(True, today=date(2026, 11, 9))
+    assert await usage_report.report_pending(CFG, today=TODAY) == 1
+    assert [b["fields"]["ReportDate"] for _, b in graph.posts] == ["2026-11-09"]
+
+
+async def test_a_send_in_flight_cannot_undo_an_opt_out(env, monkeypatch):
+    db, graph = env
+    _add(db, "usage_log", "2026-11-08", 1)
+    real_send = usage_report._send
+
+    def send_then_opt_out(*args, **kwargs):
+        outcome = real_send(*args, **kwargs)
+        usage_report.set_enabled(False)
+        return outcome
+
+    monkeypatch.setattr(usage_report, "_send", send_then_opt_out)
+    await usage_report.report_pending(CFG, today=TODAY)
+    assert usage_report._consent_given() is False
+    assert usage_report.delivery_status(CFG)["status"] == "paused"
