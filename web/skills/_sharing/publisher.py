@@ -1,6 +1,5 @@
 """Publish a Mine skill as an immutable version in a OneDrive folder."""
 
-import json
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -11,7 +10,21 @@ from marketplace import state as skill_state
 from marketplace.permissions import files_digest
 
 from . import bundle, destinations, messages
+from . import policy as sharing_policy
+from . import repo as skill_repo
 from .errors import ShareError
+from .messages import parse_share_link
+
+_SCOPE_OF = {
+    "private": "private",
+    "folder": "people",
+    "people": "people",
+    "library": "organization",
+    "org": "organization",
+    "organization": "organization",
+    "anyone": "public",
+    "public": "public",
+}
 
 
 _publish_locks: dict[str, threading.Lock] = {}
@@ -26,22 +39,6 @@ def _publish_lock(skill_id: str) -> threading.Lock:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def _json_bytes(doc: dict) -> bytes:
-    return json.dumps(doc, indent=2, sort_keys=True).encode("utf-8")
-
-
-def checked_doc(doc: dict) -> dict:
-    versions = doc.get("versions")
-    if (
-        not isinstance(doc.get("latest"), int)
-        or isinstance(doc.get("latest"), bool)
-        or not isinstance(versions, list)
-        or not all(isinstance(v, dict) for v in versions)
-    ):
-        raise ShareError("invalid", "The shared skill's skill.json is damaged, so it was not changed.")
-    return doc
 
 
 def _latest_digest(doc: dict) -> str:
@@ -62,51 +59,10 @@ def _refusal_is_policy(message: str):
         raise
 
 
-_MAX_VERSION_CLAIMS = 5
-
-
-def _claim_version(
-    provider, folder: dict, version: int, skill_id: str, files: dict, zip_bytes: bytes, *, author: str, created_at: str
-) -> tuple[int, dict]:
-    """Write vN without ever overwriting an existing version folder. Returns (version, manifest).
-
-    A version folder that skill.json does not list yet is either an earlier attempt of ours that stopped
-    before skill.json was written, or another publish still in flight. Identical bytes are adopted (a retry);
-    anything else is left alone and the next number is tried, so a stale or concurrent writer can never
-    replace files another publish is about to commit.
-    """
-    for _ in range(_MAX_VERSION_CLAIMS):
-        manifest = bundle.build_manifest(skill_id, version, files, zip_bytes, author=author, created_at=created_at)
-        version_folder = provider.child_folder(folder, f"v{version}")
-        try:
-            provider.write_file_create(version_folder, "bundle.zip", zip_bytes)
-        except ShareError as err:
-            if err.code != "conflict":
-                raise
-            theirs = provider.read_file(version_folder, "bundle.zip")
-            if theirs is None or theirs[0] != zip_bytes:
-                version += 1
-                continue
-        try:
-            provider.write_file_create(version_folder, "manifest.json", _json_bytes(manifest))
-        except ShareError as err:
-            if err.code != "conflict":
-                raise
-            found = provider.read_json(version_folder, "manifest.json")
-            if not found or found[0].get("bundle_sha256") != manifest["bundle_sha256"]:
-                version += 1
-                continue
-            manifest = {**manifest, **found[0]}
-        return version, manifest
-    raise ShareError(
-        "conflict",
-        "Other versions of this skill are being saved in the shared folder right now, so nothing was "
-        "overwritten. Try again in a minute.",
-    )
-
-
 def _fixed_folder(entry: dict, skill_id: str) -> dict | None:
     fixed = entry.get("share_source") or {}
+    if fixed.get("kind", "onedrive") != "onedrive":
+        return None
     if fixed.get("folder_id") and fixed.get("drive_id"):
         return {
             "drive_id": fixed["drive_id"],
@@ -117,8 +73,9 @@ def _fixed_folder(entry: dict, skill_id: str) -> dict | None:
     return None
 
 
-def _require_audience_ack(audience: dict, audience_ack: bool) -> None:
-    if audience["kind"] != "private" and not audience_ack:
+def _require_audience_ack(provider, audience: dict, audience_ack: bool) -> None:
+    sharing_policy.check_publish(provider.kind, _SCOPE_OF.get(audience["kind"], "public"))
+    if provider.requires_ack(audience) and not audience_ack:
         raise ShareError(
             "audience_unacknowledged",
             f"{audience['name']} can already see this folder. Confirm who it is shared with before saving the skill here.",
@@ -133,7 +90,7 @@ def _vet_root(provider, skill_id: str, root: dict | None, audience_ack: bool) ->
         default = provider.default_root()
         location = provider.describe_folder(default["drive_id"], default["folder_id"])
     audience = provider.audience(location["drive_id"], location["folder_id"], location["name"])
-    _require_audience_ack(audience, audience_ack)
+    _require_audience_ack(provider, audience, audience_ack)
     existing = destinations.existing_skill(provider, location, skill_id)
     if existing and not existing["yours"]:
         raise ShareError(
@@ -156,14 +113,17 @@ def _mine_skill(skill_id: str) -> tuple[dict, dict[str, bytes]]:
     return entry, bundle.read_skill_dir(skill_dir)
 
 
-def preview_message(skill_id: str, *, author: str) -> dict:
+def preview_message(skill_id: str, *, author: str, where: str = "OneDrive") -> dict:
     """The message a share would send, before anything is written: same text, link and folder not made yet."""
     _, files = _mine_skill(skill_id)
     front = bundle.skill_front_matter(files)
     title = str(front.get("name") or skill_id)
     description = str(front.get("description") or "")
     placeholder = messages.LINK_PLACEHOLDER
-    return {"title": title, "message": messages.share_message(title, author, description, placeholder, placeholder)}
+    return {
+        "title": title,
+        "message": messages.share_message(title, author, description, placeholder, placeholder, where=where),
+    }
 
 
 def publish(
@@ -175,6 +135,9 @@ def publish(
     people: Sequence[str] = (),
     audience_ack: bool = False,
     inventory_digest: str | None = None,
+    scope: str = "private",
+    org: str | None = None,
+    invitation_ack: bool = False,
 ) -> dict:
     with _publish_lock(skill_id):
         return _publish(
@@ -185,7 +148,28 @@ def publish(
             people=people,
             audience_ack=audience_ack,
             inventory_digest=inventory_digest,
+            scope=scope,
+            org=org,
+            invitation_ack=invitation_ack,
         )
+
+
+def _github_location(provider, entry: dict, skill_id: str, scope: str, org: str | None, audience_ack: bool):
+    """The repository for a skill on a backend that makes its own location. Returns (location, audience, relinked)."""
+    fixed = entry.get("share_source") or {}
+    location, relinked = None, False
+    if fixed.get("kind") == provider.kind:
+        try:
+            location = provider.locate({k: v for k, v in fixed.items() if k != "kind"}, verify=True)
+        except ShareError as err:
+            if err.code != "not_found":
+                raise
+            relinked = True
+    if location is None:
+        location = provider.create_location(skill_id, {"scope": scope, "org": org})
+    audience = provider.audience(location)
+    _require_audience_ack(provider, audience, audience_ack)
+    return location, audience, relinked
 
 
 def _publish(
@@ -197,41 +181,56 @@ def _publish(
     people: Sequence[str],
     audience_ack: bool,
     inventory_digest: str | None,
+    scope: str = "private",
+    org: str | None = None,
+    invitation_ack: bool = False,
 ) -> dict:
     entry, files = _mine_skill(skill_id)
+    skill_repo.require_git()
+    if people and scope == "private":
+        scope = "people"
+    sharing_policy.check_publish(provider.kind, scope)
+    if people and provider.invitation_notice and not invitation_ack:
+        raise ShareError("invitation_unacknowledged", provider.invitation_notice)
     digest = files_digest(files)
     if inventory_digest is not None and inventory_digest != digest:
         raise ShareError(
             "content_changed",
             "The skill's files changed since you reviewed the list. Review the files again before sharing.",
         )
-    my_id = provider.my_user_id()
+    my_id = provider.identity()["id"]
     if not my_id:
-        raise ShareError("forbidden", "Could not confirm who you are in Microsoft 365, so nothing was shared.")
-    folder = _fixed_folder(entry, skill_id)
-    location = audience = None
+        raise ShareError("forbidden", f"Could not confirm who you are on {provider.label}, so nothing was shared.")
+    folder = location = audience = None
     relinked = False
-    if folder:
+    if provider.kind != "onedrive":
+        folder, audience, relinked = _github_location(provider, entry, skill_id, scope, org, audience_ack)
+        saved_path = [folder["owner"], folder["repo"]]
+    else:
+        folder = _fixed_folder(entry, skill_id)
+    if folder and provider.kind == "onedrive":
         try:
             saved_path = provider.describe_folder(folder["drive_id"], folder["folder_id"])["path"]
             audience = provider.audience(folder["drive_id"], folder["folder_id"], skill_id)
-            _require_audience_ack(audience, audience_ack)
+            _require_audience_ack(provider, audience, audience_ack)
         except ShareError as err:
             if err.code != "not_found":
                 raise
             folder, relinked = None, True
             saved_path = [skill_id]
-    if not folder:
+    if not folder and provider.kind == "onedrive":
         location, audience = _vet_root(provider, skill_id, root, audience_ack)
         folder = provider.child_folder(location, skill_id)
         saved_path = [*location["path"], skill_id]
 
-    current = provider.read_json(folder, "skill.json")
-    doc, etag = (checked_doc(current[0]), current[1]) if current else (None, "")
-    if doc is not None and doc.get("author_id") != my_id:
+    expect = provider.latest(folder)
+    doc = expect["doc"] if expect else None
+    owner = provider.owner(folder)
+    if not provider.can_publish(folder):
         raise ShareError(
             "not_yours",
-            f'A skill named "{skill_id}" by {doc.get("author") or "someone else"} is already in that folder.',
+            f'A skill named "{skill_id}" by {owner["name"] or (doc or {}).get("author") or "someone else"} '
+            "is already in that folder.",
         )
 
     if doc is not None and _latest_digest(doc) == digest:
@@ -242,48 +241,44 @@ def _publish(
         version, reused = (doc["latest"] if doc else 0) + 1, False
         created_at = _now()
         zip_bytes = bundle.build_zip(files)
-        with _refusal_is_policy("Your organization's policy blocked saving the skill there. Nothing was shared."):
-            version, manifest = _claim_version(
-                provider, folder, version, skill_id, files, zip_bytes, author=author, created_at=created_at
-            )
-            created_at = manifest["created_at"]
-            new_doc = {
-                "schema": bundle.SCHEMA,
-                "name": skill_id,
-                "title": manifest["title"],
-                "description": manifest["description"],
-                "author": author,
-                "author_id": my_id,
-                "latest": version,
-                "versions": [
-                    *(doc["versions"] if doc else []),
-                    {"version": version, "files_digest": digest, "created_at": created_at},
-                ],
-                "updated_at": created_at,
-            }
-            title, description = manifest["title"], manifest["description"]
-            if doc is None:
-                provider.write_json_create(folder, "skill.json", new_doc)
-            else:
-                provider.write_json_replace(folder, "skill.json", new_doc, etag)
 
+        repository = skill_repo.SkillRepository(skill_id)
+        attempted: list[int] = []
+
+        def artifact(number: int) -> dict:
+            repository.drop_tags([n for n in attempted if n != number])
+            attempted.append(number)
+            committed = repository.commit_version(number, files, author=author, created_at=created_at)
+            made = repository.create_bundle(number)
+            history = {"commit": committed["commit"], "tree": committed["tree"], "base": made["base"]}
+            manifest = bundle.build_manifest(
+                skill_id, number, files, zip_bytes, author=author, created_at=created_at, history=history
+            )
+            return {
+                "snapshot_zip": zip_bytes,
+                "manifest": manifest,
+                "history_bundles": [made["data"]],
+                "history_tree": committed["tree"],
+            }
+
+        with _refusal_is_policy("Your organization's policy blocked saving the skill there. Nothing was shared."):
+            published = provider.publish(folder, version, artifact, expect)
+        version, manifest = published["version"], published["manifest"]
+        title, description = manifest["title"], manifest["description"]
+
+    link = provider.share_link(folder)
     skill_state.update_entry(
         skill_id,
         {
-            "share_source": {
-                "drive_id": folder["drive_id"],
-                "folder_id": folder["folder_id"],
-                "web_url": folder["web_url"],
-            },
+            "share_source": {**parse_share_link(link), "web_url": folder["web_url"]},
             "published_version": version,
             "published_digest": digest,
         },
     )
     with _refusal_is_policy("The skill was saved, but your organization does not allow sharing it with other people."):
-        ungranted = provider.grant_read(folder, list(people))
+        ungranted = provider.grant(folder, list(people), invitation_ack=invitation_ack)
     if root and location:
         destinations.remember(location)
-    link = messages.make_share_link(folder)
     return {
         "skill_id": skill_id,
         "version": version,
@@ -292,8 +287,10 @@ def _publish(
         "folder": folder,
         "link": link,
         "web_url": folder["web_url"],
-        "message": messages.share_message(title, author, description, link, folder["web_url"]),
-        "message_html": messages.share_message_html(title, author, description, link, folder["web_url"]),
+        "message": messages.share_message(title, author, description, link, folder["web_url"], where=provider.label),
+        "message_html": messages.share_message_html(
+            title, author, description, link, folder["web_url"], where=provider.label
+        ),
         "ungranted": ungranted,
         "saved_path": saved_path,
         "audience": audience,

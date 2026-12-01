@@ -8,10 +8,11 @@ from urllib.parse import quote, unquote
 
 from .._files.errors import classify_graph_error, http_status
 from .._m365 import file_transfer as ft
+from .backend import JSON_MAX_BYTES
 from .errors import ShareError
+from .onedrive import OneDriveBackendMixin, audience_args
 
 ROOT_FOLDER_NAME = "AI Gator Skills"
-JSON_MAX_BYTES = 1024 * 1024
 
 _MESSAGES = {
     "forbidden": "You do not have permission to do that in this OneDrive folder.",
@@ -43,9 +44,10 @@ def _ref(item: dict, drive_id: str = "") -> dict:
     }
 
 
-class GraphSharingProvider:
+class GraphSharingProvider(OneDriveBackendMixin):
     def __init__(self, gc):
         self._gc = gc
+        self._me_cache: dict | None = None
 
     def _get_or_create_folder(self, get_path: str, post_path: str, name: str, create: bool) -> dict | None:
         try:
@@ -90,9 +92,17 @@ class GraphSharingProvider:
     def my_drive_id(self) -> str:
         return self._get("/me/drive", **{"$select": "id"}).get("id", "")
 
+    def _me(self) -> dict:
+        if self._me_cache is None:
+            self._me_cache = self._get("/me", **{"$select": "id,displayName"})
+        return self._me_cache
+
     def my_user_id(self) -> str:
         """The signed-in user's stable directory id, the identity a shared skill's ownership is checked against."""
-        return self._get("/me", **{"$select": "id"}).get("id", "")
+        return self._me().get("id", "")
+
+    def my_display_name(self) -> str:
+        return self._me().get("displayName", "")
 
     def describe_folder(self, drive_id: str, folder_id: str) -> dict:
         """The folder as a location with a display path. Raises not_found, or invalid when it is not a folder."""
@@ -118,8 +128,31 @@ class GraphSharingProvider:
             "web_url": item.get("webUrl", ""),
         }
 
-    def audience(self, drive_id: str, folder_id: str, name: str) -> dict:
+    def item_meta(self, folder: dict, name: str | None = None) -> dict | None:
+        """Who created and last changed the folder (or the file `name` in it), as OneDrive records it. None when absent."""
+        base = f"/drives/{_q(folder['drive_id'])}/items/{_q(folder['folder_id'])}"
+        try:
+            item = self._gc.get(f"{base}:/{_q(name)}" if name else base, params={"$select": "id,createdBy,lastModifiedBy,sharepointIds"})
+        except Exception as e:
+            if http_status(e) == 404:
+                return None
+            raise _fail(e) from e
+        if not isinstance(item, dict) or not item.get("id"):
+            return None
+        created = (item.get("createdBy") or {}).get("user") or {}
+        modified = (item.get("lastModifiedBy") or {}).get("user") or {}
+        return {
+            "created_by": {
+                "id": created.get("id") or "",
+                "name": created.get("displayName") or "",
+                "tenant": (item.get("sharepointIds") or {}).get("tenantId") or "",
+            },
+            "modified_by": modified.get("id") or "",
+        }
+
+    def audience(self, location, folder_id: str | None = None, name: str | None = None) -> dict:
         """Who can already see inside this folder: private, library, anyone, org or folder."""
+        drive_id, folder_id, name = audience_args(location, folder_id, name)
         drive = self._get(f"/drives/{_q(drive_id)}", **{"$select": "name,driveType"})
         if drive.get("driveType") == "documentLibrary":
             return {"kind": "library", "name": drive.get("name") or name, "approx_count": None}

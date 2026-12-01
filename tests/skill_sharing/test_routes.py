@@ -350,11 +350,10 @@ def test_publish_to_a_shared_folder_needs_acknowledgement(env, make_mine):
 def test_publish_into_someone_elses_skill_is_a_409(env, make_mine):
     chosen = env.provider.child_folder(env.provider.default_root(), "Team")
     skill_id = make_mine()
+    env.provider.user_id = "u-bob"
     theirs = env.provider.child_folder(chosen, skill_id)
-    env.provider.files[(theirs["folder_id"], "skill.json")] = (
-        json.dumps({"latest": 1, "versions": [], "author": "Bob"}).encode(),
-        '"e1"',
-    )
+    env.provider.write_json_create(theirs, "skill.json", {"latest": 1, "versions": [], "author": "Bob", "author_id": "u-bob"})
+    env.provider.user_id = "u-me"
     res = _post(env, PUBLISH, {"skill_id": skill_id, "root": _ref(chosen)})
     assert res.status_code == 409
     assert res.json()["detail"]["error"] == "not_yours"
@@ -452,3 +451,98 @@ def test_install_obeys_the_pinned_installs_policy(env, make_mine, tmp_path):
     assert res.status_code == 403
     assert "pinned" in res.json()["detail"]
     assert installer.load_installed() == []
+
+
+PROVIDER = "/api/skills/share/provider"
+GIT = "/api/skills/share/git"
+
+
+@pytest.fixture
+def signed_in(env):
+    state = {"github": True, "onedrive": True}
+    with patch("routes.skill_sharing._signed_in", side_effect=lambda: dict(state)):
+        yield state
+
+
+def test_git_status_refreshes_and_reports_how_to_install(env, monkeypatch):
+    from skills._sharing import repo as skill_repo
+
+    seen = []
+    monkeypatch.setattr(
+        skill_repo,
+        "git_status",
+        lambda refresh=False: seen.append(refresh) or {"available": False, "path": None, "version": "", "install": {"url": "u"}},
+    )
+    body = env.http.get(GIT).json()
+    assert seen == [True]
+    assert body == {"available": False, "version": "", "install": {"url": "u"}}
+
+
+def test_publish_without_git_is_a_422_that_carries_the_install_help(env, make_mine, monkeypatch):
+    from skills._sharing import repo as skill_repo
+
+    monkeypatch.setattr(
+        skill_repo,
+        "git_status",
+        lambda refresh=False: {"available": False, "path": None, "version": "", "install": {"url": "u"}},
+    )
+    res = _post(env, PUBLISH, {"skill_id": make_mine()})
+    assert res.status_code == 422
+    assert res.json()["detail"] == {"error": "git_missing", "message": "Publishing needs Git.", "install": {"url": "u"}}
+
+
+def test_provider_choice_follows_the_audience(env, signed_in):
+    got = env.http.get(PROVIDER, params={"scope": "people", "people": "a@x.com"}).json()
+    assert got["kind"] == "onedrive" and got["label"] == "OneDrive" and got["invitation_notice"] is None
+    got = env.http.get(PROVIDER, params={"scope": "people", "people": "octocat"}).json()
+    assert got["kind"] == "github" and "invitation" in got["invitation_notice"]
+    assert env.http.get(PROVIDER, params={"scope": "private", "prefer": "onedrive"}).json()["kind"] == "onedrive"
+
+
+def test_provider_choice_refuses_public_by_default_and_when_signed_in_nowhere(env, signed_in):
+    assert env.http.get(PROVIDER, params={"scope": "public"}).status_code == 422
+    signed_in.update(github=False, onedrive=False)
+    res = env.http.get(PROVIDER, params={"scope": "private"})
+    assert res.status_code == 422 and res.json()["detail"]["error"] == "forbidden"
+
+
+def test_provider_choice_rejects_a_bad_org_and_scope(env, signed_in):
+    assert env.http.get(PROVIDER, params={"scope": "everyone"}).status_code == 422
+    assert env.http.get(PROVIDER, params={"scope": "organization", "org": "a/b"}).status_code == 422
+
+
+def test_publish_to_github_takes_usernames_and_needs_the_invitation_acknowledged(env, make_mine):
+    from skills._sharing.github_backend import GitHubBackend
+
+    skill_id = make_mine()
+    with patch("routes.skill_sharing.GitHubBackend", return_value=GitHubBackend(lambda *a, **k: None)):
+        res = _post(env, PUBLISH, {"skill_id": skill_id, "provider": "github", "people": ["octocat"]})
+    assert res.status_code == 422
+    assert res.json()["detail"]["error"] == "invitation_unacknowledged"
+
+
+def test_onedrive_people_must_still_be_emails_even_when_a_username_would_pass_on_github(env, make_mine):
+    res = _post(env, PUBLISH, {"skill_id": make_mine(), "provider": "onedrive", "people": ["octocat"]})
+    assert res.status_code == 422
+    assert env.provider.writes == []
+
+
+@pytest.mark.parametrize("people", [["bad name"], ["-lead"], ["a" * 40], ["a@b"]])
+def test_github_people_must_be_usernames_or_emails(env, make_mine, people):
+    assert _post(env, PUBLISH, {"skill_id": make_mine(), "provider": "github", "people": people}).status_code == 422
+
+
+def test_review_of_a_github_link_uses_the_github_backend(env):
+    sentinel = []
+
+    class Stub:
+        kind = "github"
+
+        def locate(self, ref):
+            sentinel.append(ref)
+            raise ShareError("not_found", "gone")
+
+    link = messages.make_share_link({"owner": "me", "repo": "ai-gator-skill-a"}, "github")
+    with patch("routes.skill_sharing.GitHubBackend", return_value=Stub()):
+        res = _post(env, REVIEW, {"link": link})
+    assert res.status_code == 404 and sentinel == [{"kind": "github", "owner": "me", "repo": "ai-gator-skill-a"}]

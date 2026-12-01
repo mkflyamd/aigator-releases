@@ -2031,10 +2031,14 @@
     native: 'This name is used by a built-in skill.',
   };
 
-  // First aigator://share?d=... token in pasted text, or ''. The payload is
-  // base64url, so punctuation around the link in a sentence is left out.
+  // First share link in pasted text, or ''. Links made now look like
+  // ai-gator-skill://<service>/<payload>; links made before look like
+  // aigator://share?d=<payload>. The payload is base64url, so punctuation
+  // around the link in a sentence is left out.
   function extractLink(text) {
-    var m = /aigator:\/\/share\?d=[A-Za-z0-9_-]+/.exec(String(text == null ? '' : text));
+    var m = /(?:ai-gator-skill:\/\/[a-z]+\/|aigator:\/\/share\?d=)[A-Za-z0-9_-]+/.exec(
+      String(text == null ? '' : text),
+    );
     return m ? m[0] : '';
   }
 
