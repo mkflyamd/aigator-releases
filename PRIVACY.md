@@ -2,7 +2,7 @@
 
 Effective date: 2026-11-22
 
-AI Gator ("the app") is a desktop AI assistant that runs on your computer. This policy explains what the app stores on your device, what it sends elsewhere, and the choices you have. "We" means [LEGAL ENTITY NAME], the publisher of AI Gator.
+AI Gator ("the app") is a desktop AI assistant that runs on your computer. This policy explains what the app stores on your device, what it sends elsewhere, and the choices you have. "We" means the AI Gator project, the publisher of AI Gator.
 
 ## The short version
 
@@ -83,12 +83,8 @@ AI Gator is not directed to children under 16 and we do not knowingly collect da
 
 ## Your rights
 
-Apart from the usage analytics described under "Analytics", we do not collect or hold your personal data, so the controls above are how you access, correct or delete it. If you believe we hold personal data about you, for example from correspondence, email us at [CONTACT EMAIL] and we will respond within 30 days.
+Apart from the usage analytics described under "Analytics", we do not collect or hold your personal data, so the controls above are how you access, correct or delete it.
 
 ## Changes
 
 If we change how the app handles data, for example by collecting a new kind of usage data, we will update this policy, show the change in the release notes, and not apply it to existing installs without your opt-in where the law requires it. The effective date above shows the latest version.
-
-## Contact
-
-[LEGAL ENTITY NAME], [POSTAL ADDRESS], [CONTACT EMAIL]
