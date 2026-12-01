@@ -37,11 +37,11 @@ StorageProvider
 
 Mapping:
 
-| Provider     | Location                                         | Blob read/write                                    | Conflict check      |
-| ------------ | ------------------------------------------------ | -------------------------------------------------- | ------------------- |
-| GitHub       | A repository `ai-gator-skill-<skill-id>`         | Git objects over HTTPS; blobs are files at a ref   | Ref update is atomic (non-fast-forward is rejected) |
-| OneDrive     | A folder under `AI Gator Skills` (existing)      | Graph file endpoints (existing methods)            | `If-Match` etag     |
-| Google Drive | A folder under `AI Gator Skills`                 | Drive v3 `files` with `appProperties` for the etag | `If-Match` etag     |
+| Provider     | Location                                    | Blob read/write                                    | Conflict check                                      |
+| ------------ | ------------------------------------------- | -------------------------------------------------- | --------------------------------------------------- |
+| GitHub       | A repository `ai-gator-skill-<skill-id>`    | Git objects over HTTPS; blobs are files at a ref   | Ref update is atomic (non-fast-forward is rejected) |
+| OneDrive     | A folder under `AI Gator Skills` (existing) | Graph file endpoints (existing methods)            | `If-Match` etag                                     |
+| Google Drive | A folder under `AI Gator Skills`            | Drive v3 `files` with `appProperties` for the etag | `If-Match` etag                                     |
 
 The existing `GraphSharingProvider` is adapted to this interface without behaviour change. `FakeProvider` in the tests implements the same interface.
 
@@ -94,11 +94,11 @@ At startup the sharing layer runs `git --version` once and records the result.
 
 The owner of a shared skill is the provider's stable account identifier:
 
-| Provider     | Owner id                                              |
-| ------------ | ----------------------------------------------------- |
-| GitHub       | Numeric user or organisation id (not the login)       |
-| OneDrive     | Entra object id plus tenant id                        |
-| Google Drive | Permission id of the owning account                   |
+| Provider     | Owner id                                        |
+| ------------ | ----------------------------------------------- |
+| GitHub       | Numeric user or organisation id (not the login) |
+| OneDrive     | Entra object id plus tenant id                  |
+| Google Drive | Permission id of the owning account             |
 
 `skill.json` records `owner: {kind, id}`. The first install pins that owner id in the installed skill's share state. An update is accepted only when the new artifact's owner id equals the pinned id; a different owner is treated as a new, unrelated skill and shown as a collision. Display names and git author names are cosmetic and are never used for trust decisions. A rename, login change or folder move does not change ownership.
 
@@ -110,12 +110,12 @@ The owner of a shared skill is the provider's stable account identifier:
 Audience { scope: "private" | "people" | "organization" | "public", people: [Identity] }
 ```
 
-| Scope          | GitHub                                        | OneDrive                      | Google Drive                  |
-| -------------- | --------------------------------------------- | ----------------------------- | ----------------------------- |
-| `private`      | Private repository, owner only                | Folder not shared             | Folder not shared             |
-| `people`       | Private repository with named collaborators   | `grant_read` to listed emails | Reader permission per account |
-| `organization` | Private repository visible to an org          | Tenant-scoped link            | Domain-scoped permission      |
-| `public`       | Public repository                             | Anonymous link                | Anyone-with-link              |
+| Scope          | GitHub                                      | OneDrive                      | Google Drive                  |
+| -------------- | ------------------------------------------- | ----------------------------- | ----------------------------- |
+| `private`      | Private repository, owner only              | Folder not shared             | Folder not shared             |
+| `people`       | Private repository with named collaborators | `grant_read` to listed emails | Reader permission per account |
+| `organization` | Private repository visible to an org        | Tenant-scoped link            | Domain-scoped permission      |
+| `public`       | Public repository                           | Anonymous link                | Anyone-with-link              |
 
 The Share dialog shows the audience the provider reports after publishing, so what the user sees is what the provider enforces.
 
