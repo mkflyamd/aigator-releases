@@ -81,6 +81,30 @@ def _bundle_stdio_blocked() -> bool:
     return load_policy().block_bundle_stdio_mcp
 
 
+_GENERATIONS: dict[str, int] = {}
+
+
+def _bump_generation(connection_id: str) -> None:
+    """Cancel every connect attempt started for this id. Call under _MUTATION_LOCK."""
+    _GENERATIONS[connection_id] = _GENERATIONS.get(connection_id, 0) + 1
+
+
+class _Fence:
+    """Cancellation token for one connect attempt. A worker thread cannot be killed,
+    so it checks this before each side effect and stops once the id was removed or
+    its attempt timed out. Take it before the worker starts."""
+
+    def __init__(self, connection_id: str) -> None:
+        self.connection_id = connection_id
+        self._generation = _GENERATIONS.get(connection_id, 0)
+
+    def cancelled(self) -> bool:
+        return _GENERATIONS.get(self.connection_id, 0) != self._generation
+
+
+_CANCELLED_MSG = "connection attempt was cancelled"
+
+
 def _stdio_cfg(conn: dict) -> dict:
     """The launch config for a stdio connection. The pool is keyed on it, so
     spawning and releasing must build it the same way. `cwd` is present only
@@ -978,9 +1002,11 @@ def _upsert_connection(conn: dict) -> None:
     _save_connections(connections)
 
 
-def _mark_connect_failed(skill_id: str, error: str) -> None:
+def _mark_connect_failed(skill_id: str, error: str, fence: _Fence | None = None) -> None:
     """Update a connecting connection to failed state. Thread-safe."""
     with _MUTATION_LOCK:
+        if fence is not None and fence.cancelled():
+            return
         connections = _load_connections()
         idx = next((i for i, c in enumerate(connections) if c["id"] == skill_id), None)
         if idx is None:
@@ -992,12 +1018,17 @@ def _mark_connect_failed(skill_id: str, error: str) -> None:
     _log.warning("[mcp] async connect failed for %s: %s", skill_id, error[:200])
 
 
-def _stdio_connect_and_discover(provisional: dict) -> tuple[list[dict], dict | None, str]:
+def _stdio_connect_and_discover(
+    provisional: dict, fence: _Fence | None = None
+) -> tuple[list[dict], dict | None, str]:
     """Spawn pooled stdio MCP client, discover tools, return (cached, info, error).
     Uses the pooled client (Layer 3) so the first real tool call reuses this process.
     Returns (cached_tools, server_info_dict, error_string). error is empty on success.
+    A cancelled fence stops it before the spawn and releases a process it spawned late.
     """
     client = None
+    if fence is not None and fence.cancelled():
+        return [], None, _CANCELLED_MSG
     try:
         client = _client_for(provisional, pooled=True)
     except (CommandNotFoundError, ConflictError) as e:
@@ -1006,6 +1037,10 @@ def _stdio_connect_and_discover(provisional: dict) -> tuple[list[dict], dict | N
         return [], None, str(e)
     except TimeoutError as e:
         return [], None, str(e)
+
+    if fence is not None and fence.cancelled():
+        release_from_pool(_stdio_cfg(provisional))
+        return [], None, _CANCELLED_MSG
 
     try:
         info = client.server_info()
@@ -1034,17 +1069,18 @@ def _add_or_update_stdio_async(entry: dict, skill_id: str, name: str,
         "", "", [], enabled=False, connect_status=_CONNECT_STATUS_CONNECTING,
     )
     with _MUTATION_LOCK:
+        fence = _Fence(skill_id)
         _upsert_connection(conn)
 
     def _worker():
         try:
-            cached, info, error = _stdio_connect_and_discover(provisional)
+            cached, info, error = _stdio_connect_and_discover(provisional, fence)
         except Exception as e:
             _log.warning("[mcp] async connect worker crashed for %s: %s", skill_id, e)
-            _mark_connect_failed(skill_id, f"unexpected error: {e}")
+            _mark_connect_failed(skill_id, f"unexpected error: {e}", fence)
             return
         if error:
-            _mark_connect_failed(skill_id, error)
+            _mark_connect_failed(skill_id, error, fence)
             return
         sv_name = (info or {}).get("name", "") or ""
         sv_ver = (info or {}).get("version", "") or ""
@@ -1055,6 +1091,9 @@ def _add_or_update_stdio_async(entry: dict, skill_id: str, name: str,
         # background connect actually completes.
         final_name = (entry.get("name") or "").strip() or sv_name or name
         with _MUTATION_LOCK:
+            if fence.cancelled():
+                release_from_pool(_stdio_cfg(provisional))
+                return
             connections = _load_connections()
             idx = next((i for i, c in enumerate(connections) if c["id"] == skill_id), None)
             if idx is None:
@@ -1084,6 +1123,7 @@ def add_or_update(entry: dict) -> dict:
     """
     transport = entry.get("transport", "http")
     edit_id = (entry.get("connection_id") or "").strip()
+    fence = entry.get("_fence") or (_Fence(edit_id) if edit_id else None)
     # When editing, look up the existing record so we can carry forward secrets
     # the user left blank (form never pre-fills full credentials).
     existing: dict | None = None
@@ -1279,6 +1319,8 @@ def add_or_update(entry: dict) -> dict:
         conn = _build_connection_record(skill_id, name, transport, provisional,
                                          server_name, server_version, cached_tools)
         with _MUTATION_LOCK:
+            if fence is not None and fence.cancelled():
+                return {"ok": False, "error": _CANCELLED_MSG}
             _upsert_connection(conn)
             _unregister(skill_id)
             _register(conn)
@@ -1300,7 +1342,7 @@ def add_or_update(entry: dict) -> dict:
         return _add_or_update_stdio_async(entry, skill_id, name, provisional)
 
     # Sync path (plugin install / dry-run follow-up): always compute fresh.
-    cached, info, error = _stdio_connect_and_discover(provisional)
+    cached, info, error = _stdio_connect_and_discover(provisional, fence)
     if error:
         return {"ok": False, "error": error}
     server_name = (info or {}).get("name", "") or ""
@@ -1313,6 +1355,9 @@ def add_or_update(entry: dict) -> dict:
     conn = _build_connection_record(skill_id, name, transport, provisional,
                                      server_name, server_version, cached)
     with _MUTATION_LOCK:
+        if fence is not None and fence.cancelled():
+            release_from_pool(_stdio_cfg(provisional))
+            return {"ok": False, "error": _CANCELLED_MSG}
         _upsert_connection(conn)
         _unregister(skill_id)
         _register(conn)
@@ -1329,6 +1374,7 @@ def remove(connection_id: str) -> dict:
     """Remove a connection — unregisters tools, deletes from config, and wipes
     any stored OAuth credentials so a later re-add starts clean."""
     with _MUTATION_LOCK:
+        _bump_generation(connection_id)
         connections = _load_connections()
         removed = next((c for c in connections if c["id"] == connection_id), None)
         updated = [c for c in connections if c["id"] != connection_id]
@@ -1527,7 +1573,8 @@ def register_plugin_mcp_server(
                    plugin_id, server_name, missing_secrets)
         return {"ok": True, "id": conn_id, "enabled": False, "missing_secrets": list(missing_secrets)}
 
-    entry = {"connection_id": conn_id, "name": display_name, "transport": transport, "_sync": True}
+    fence = _Fence(conn_id)
+    entry = {"connection_id": conn_id, "name": display_name, "transport": transport, "_sync": True, "_fence": fence}
     if transport == "stdio":
         entry["command"] = provisional.get("command", "")
         entry["args"] = provisional.get("args", [])
@@ -1549,6 +1596,8 @@ def register_plugin_mcp_server(
     try:
         result = _call_with_timeout(lambda: add_or_update(entry), _PLUGIN_MCP_CONNECT_TIMEOUT_S)
     except concurrent.futures.TimeoutError:
+        with _MUTATION_LOCK:
+            _bump_generation(conn_id)
         result = {
             "ok": False,
             "error": f"connection attempt timed out after {_PLUGIN_MCP_CONNECT_TIMEOUT_S}s",

@@ -1109,3 +1109,60 @@ def test_normalize_tools_keeps_server_declared_hints():
     assert out["dropIt"]["annotations"] == {"destructiveHint": True, "readOnlyHint": False}
     assert "annotations" not in out["plain"]
     assert "annotations" not in out["junk"]
+
+
+@pytest.mark.parametrize("torn_down", [False, True])
+def test_late_connect_after_timeout_does_not_register_an_enabled_connection(monkeypatch, torn_down):
+    """_call_with_timeout cannot stop its worker. After the timeout (and a teardown),
+    the worker finishing late must not persist, register, or keep a process."""
+    import shared
+    import mcp.manager as manager
+
+    conn_id = "plugin:fs-plugin:filesystem"
+    storage: list[dict] = []
+    gate = threading.Event()
+    worker_done = threading.Event()
+
+    client = MagicMock()
+    client.server_info.return_value = {"name": "filesystem", "version": "1.0"}
+
+    def slow_list_tools(*args, **kwargs):
+        gate.wait(10)
+        return [{"name": "list_dir", "description": "List", "inputSchema": {"type": "object", "properties": {}}}]
+
+    client.list_tools.side_effect = slow_list_tools
+
+    def released(cfg):
+        worker_done.set()
+
+    monkeypatch.setattr(manager, "_PLUGIN_MCP_CONNECT_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(manager, "_load_connections", lambda: [dict(c) for c in storage])
+    monkeypatch.setattr(manager, "_save_connections", lambda conns: storage.__setitem__(slice(None), [dict(c) for c in conns]))
+    monkeypatch.setattr(manager, "acquire_pooled", lambda cfg: client)
+    release = MagicMock(side_effect=released)
+    monkeypatch.setattr(manager, "release_from_pool", release)
+
+    provisional = {"transport": "stdio", "command": "npx", "args": ["pkg"], "env": {}, "name": "filesystem"}
+    result = manager.register_plugin_mcp_server("fs-plugin", "filesystem", provisional, missing_secrets=[])
+    assert result["ok"] is False
+    assert "timed out" in result["error"]
+
+    if torn_down:
+        manager.remove_plugin_mcp_servers("fs-plugin")
+        release.reset_mock()
+        worker_done.clear()
+
+    gate.set()
+    assert worker_done.wait(5), "the late worker never reached its cancel check"
+    for _ in range(50):
+        if not any(t.name.startswith("ThreadPoolExecutor") and t.is_alive() for t in threading.enumerate()):
+            break
+        threading.Event().wait(0.02)
+
+    assert not any(c.get("enabled") for c in storage)
+    assert conn_id not in shared.SKILL_TOOLS_MAP
+    if torn_down:
+        assert storage == []
+    else:
+        assert [c["id"] for c in storage] == [conn_id]
+        assert storage[0]["connect_error"].startswith("connection attempt timed out")
