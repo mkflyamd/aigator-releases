@@ -55,6 +55,43 @@ def _http(exc: Exception) -> HTTPException:
     return HTTPException(status_code=exc.status_code, detail=str(exc))
 
 
+class HostShellEnabled(BaseModel):
+    enabled: bool
+
+
+def _admin_off() -> bool:
+    policy = load_policy()
+    return policy.require_sandbox or policy.host_shell == "deny"
+
+
+def _status() -> dict:
+    if _admin_off():
+        state = "admin_off"
+    else:
+        state = "on" if host_requests.user_enabled() else "off"
+    return {"state": state, "running": host_requests.running_commands()}
+
+
+@router.get("/api/host-shell/status")
+def host_shell_status():
+    return _status()
+
+
+@router.put("/api/host-shell/enabled", dependencies=[Depends(verify_csrf)])
+def set_host_shell_enabled(body: HostShellEnabled):
+    """The user's Turn on, or the switch in Settings or the chip. Turning it off also stops running commands."""
+    if _admin_off():
+        raise HTTPException(status_code=403, detail=_POLICY_BLOCK)
+    host_requests.set_user_enabled(body.enabled)
+    return {"ok": True, **_status()}
+
+
+@router.post("/api/host-shell/stop-all", dependencies=[Depends(verify_csrf)])
+def stop_all_host_commands():
+    host_requests.stop_all()
+    return {"ok": True, **_status()}
+
+
 @router.post("/api/host-shell/{request_id}/run", dependencies=[Depends(verify_csrf)])
 def run_host_command(request_id: str, body: HostShellDecision):
     with _one_at_a_time(request_id):
@@ -64,8 +101,7 @@ def run_host_command(request_id: str, body: HostShellDecision):
 def _run_locked(request_id: str, body: HostShellDecision):
     host_requests.sync_expiry()
     supervisor = get_supervisor()
-    policy = load_policy()
-    if policy.require_sandbox or policy.host_shell == "deny":
+    if _admin_off():
         try:
             supervisor.policy_block(request_id, body.context_id, _POLICY_BLOCK)
             host_requests.deny(request_id, body.context_id)
@@ -106,6 +142,9 @@ def _run_locked(request_id: str, body: HostShellDecision):
         raise HTTPException(status_code=500, detail="The command could not be started.") from exc
     if run["state"] == "failed_to_start":
         _not_started(req, run["reason"])
+    elif not host_requests.user_enabled():
+        # Turned off after the claim but before the run was registered: the turn-off's stop-all missed it.
+        run = supervisor.cancel(req.id, req.context_id)
     return {"ok": True, "request_id": req.id, "run": run}
 
 
@@ -132,7 +171,7 @@ def _cancel_locked(request_id: str, body: HostShellDecision):
         if run["state"] in ("preparing", "running"):
             run = supervisor.cancel(request_id, body.context_id)
         elif run["state"] == "awaiting_approval":
-            host_requests.deny(request_id, body.context_id)
+            host_requests.cancel(request_id, body.context_id)
             run = supervisor.deny(request_id, body.context_id)
     except (host_requests.HostRequestError, RunError) as exc:
         raise _http(exc) from exc
