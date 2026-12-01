@@ -81,7 +81,7 @@ def test_package_sweep_is_noop_off_windows(monkeypatch):
 
 def test_app_sweeps_stale_grants_at_startup():
     app_src = (Path(__file__).parents[2] / "web" / "app.py").read_text(encoding="utf-8")
-    assert "_sandbox.sweep_stale_grants" in app_src
+    assert "mcp_service.sweep_orphans" in app_src  # which revokes stale grants along with ending orphaned servers
 
 
 # ── Pure helpers added in fix round 1: every OS ──────────────────────────────

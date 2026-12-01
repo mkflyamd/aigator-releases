@@ -838,8 +838,19 @@ async def lifespan(app):
     _teams_remote_control_task = asyncio.create_task(teams_remote_control_loop())
 
     # Remove AppContainer ACEs left by a crashed sandboxed run (Windows; no-op elsewhere).
-    import sandbox as _sandbox
-    asyncio.create_task(asyncio.to_thread(_sandbox.sweep_stale_grants))
+    # Also ends MCP servers a dead backend left running and deletes sandbox folders of removed connections.
+    def _sweep_sandbox_leftovers() -> None:
+        from marketplace import mcp_service
+        from mcp.manager import _load_connections
+
+        try:
+            live = [c["id"] for c in _load_connections() if c.get("transport") == "stdio" and c.get("id")]
+        except Exception as exc:  # an unreadable store must never read as "no connections"
+            logger.warning("Sandbox sweep skipped: %s", exc)
+            return
+        mcp_service.sweep_orphans(live)
+
+    asyncio.create_task(asyncio.to_thread(_sweep_sandbox_leftovers))
 
     # Respawn any spawned preset MCP servers that were orphaned by a restart
     # (e.g. Google Workspace's workspace-mcp process), then start the background
