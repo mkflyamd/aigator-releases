@@ -183,6 +183,7 @@ def _publish(
         skill_id,
         {
             "share_source": {
+                "kind": provider.kind,
                 "drive_id": folder["drive_id"],
                 "folder_id": folder["folder_id"],
                 "web_url": folder["web_url"],

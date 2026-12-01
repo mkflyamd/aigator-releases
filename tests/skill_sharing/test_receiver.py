@@ -188,7 +188,7 @@ def test_install_writes_the_skill_and_records_where_it_came_from(provider, make_
     assert entry["shared_version"] == 1
     assert entry["files_digest"] == out["digest"]
     assert entry["shared_by"] == "Mayuresh Kulkarni"
-    assert entry["share_source"] == {"drive_id": "d1", "folder_id": out["folder"]["folder_id"]}
+    assert entry["share_source"] == {"kind": "onedrive", "drive_id": "d1", "folder_id": out["folder"]["folder_id"]}
     assert "source" not in entry
 
 

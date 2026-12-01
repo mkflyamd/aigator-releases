@@ -187,7 +187,7 @@ def install(provider, ref: dict, *, version: int, digest: str) -> dict:
         skill_state.update_entry(
             result["skill_id"],
             {
-                "share_source": {"drive_id": ref["drive_id"], "folder_id": ref["folder_id"]},
+                "share_source": {"kind": provider.kind, "drive_id": ref["drive_id"], "folder_id": ref["folder_id"]},
                 "shared_version": got["version"],
                 "files_digest": digest,
                 "shared_by": author,

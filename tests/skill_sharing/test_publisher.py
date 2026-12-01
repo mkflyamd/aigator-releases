@@ -35,7 +35,7 @@ def test_first_publish_writes_bundle_manifest_and_skill_json(provider, make_mine
     assert doc["latest"] == 1
     assert doc["author"] == "Mayuresh Kulkarni"
     assert [v["version"] for v in doc["versions"]] == [1]
-    assert messages.parse_share_link(out["link"]) == {"drive_id": "d1", "folder_id": folder["folder_id"]}
+    assert messages.parse_share_link(out["link"]) == {"kind": "onedrive", "drive_id": "d1", "folder_id": folder["folder_id"]}
 
 
 def test_first_publish_returns_the_share_message(provider, make_mine):
@@ -68,6 +68,7 @@ def test_entry_records_the_share_state(provider, make_mine):
     assert entry["published_version"] == 1
     assert entry["published_digest"] == out["digest"]
     assert entry["share_source"] == {
+        "kind": "onedrive",
         "drive_id": "d1",
         "folder_id": out["folder"]["folder_id"],
         "web_url": out["web_url"],

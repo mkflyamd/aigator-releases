@@ -32,6 +32,7 @@ _STATUS = {
     "not_found": 404,
     "invalid": 400,
     "invalid_link": 400,
+    "unsupported_provider": 400,
     "too_large": 400,
     "not_mine": 400,
     "conflict": 409,
@@ -109,6 +110,12 @@ def _provider() -> GraphSharingProvider:
     return GraphSharingProvider(GraphClient())
 
 
+def _backend_for(kind: str):
+    if kind == "onedrive":
+        return _provider()
+    raise ShareError("unsupported_provider", "This share link needs a provider this version of AI Gator does not support.")
+
+
 def _author_name() -> str:
     from skills._m365.helpers import GraphClient
 
@@ -179,7 +186,7 @@ def draft_share_message(req: DraftRequest):
 @router.post("/api/skills/share/review", dependencies=[Depends(verify_csrf)])
 def review_shared_skill(req: ReviewRequest):
     ref = _call(messages.parse_share_link, req.link)
-    provider = _call(_provider)
+    provider = _call(_backend_for, ref["kind"])
     return _call(receiver.review, provider, ref, req.version)
 
 
@@ -189,7 +196,7 @@ def install_shared_skill(req: InstallRequest):
     _enforce_pinned(None, req.link)
     _require_digest(req.digest)
     ref = _call(messages.parse_share_link, req.link)
-    provider = _call(_provider)
+    provider = _call(_backend_for, ref["kind"])
     result = _call(receiver.install, provider, ref, version=req.version, digest=req.digest)
     if not result.get("ok"):
         raise _install_failure(result)
