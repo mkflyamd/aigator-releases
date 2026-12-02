@@ -772,6 +772,21 @@ def test_publishing_to_one_provider_keeps_the_other_providers_pointer(provider, 
     assert skill_state.get_entry(skill_id)["share_source"]["sources"]["github"]["repo"] == "ai-gator-skill-weekly-report"
 
 
+def test_the_save_view_and_a_later_publish_agree_after_a_github_publish(provider, backend, make_mine):
+    from skills._sharing import destinations, publisher
+
+    skill_id = make_mine()
+    onedrive = publisher.publish(provider, skill_id, author="Me")
+    publisher.publish(backend, skill_id, author="Me")
+
+    # The Save view (locations.current) shows the real OneDrive folder, and publish reuses exactly that folder —
+    # so the view never says "default" while the skill silently goes to the remembered folder A.
+    shown = destinations.locations(provider, skill_id)["current"]
+    assert shown["folder_id"] == onedrive["folder"]["folder_id"]
+    again = publisher.publish(provider, skill_id, author="Me")
+    assert again["folder"]["folder_id"] == shown["folder_id"]
+
+
 def test_publishing_to_onedrive_after_github_keeps_the_github_pointer(provider, backend, make_mine):
     from marketplace import state as skill_state
     from skills._sharing import publisher

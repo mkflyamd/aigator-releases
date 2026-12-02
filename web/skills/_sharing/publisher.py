@@ -59,20 +59,8 @@ def _refusal_is_policy(message: str):
         raise
 
 
-def _source_for(share_source: dict, kind: str) -> dict:
-    """The saved pointer for `kind`, whether it is the active (flat) source or a per-provider one.
-
-    `share_source` holds the pointer for the provider published to most recently at top level, plus a `sources` map
-    of every provider's last pointer, so a publish to one provider never erases the other's (a lost update). The
-    active pointer stays authoritative for readers that only know the flat shape.
-    """
-    if share_source.get("kind", "onedrive") == kind:
-        return share_source
-    return (share_source.get("sources") or {}).get(kind) or {}
-
-
 def _fixed_folder(entry: dict, skill_id: str) -> dict | None:
-    fixed = _source_for(entry.get("share_source") or {}, "onedrive")
+    fixed = destinations.source_for(entry.get("share_source") or {}, "onedrive")
     if fixed.get("folder_id") and fixed.get("drive_id"):
         return {
             "drive_id": fixed["drive_id"],
@@ -153,7 +141,7 @@ def publish(
 
 def _github_location(provider, entry: dict, skill_id: str, scope: str, org: str | None, audience_ack: bool):
     """The repository for a skill on a backend that makes its own location. Returns (location, audience, relinked)."""
-    fixed = _source_for(entry.get("share_source") or {}, provider.kind)
+    fixed = destinations.source_for(entry.get("share_source") or {}, provider.kind)
     location, relinked = None, False
     if fixed.get("kind") == provider.kind:
         try:
