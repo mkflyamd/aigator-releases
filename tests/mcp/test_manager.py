@@ -1310,24 +1310,54 @@ def test_pinned_policy_blocks_registration_and_keeps_the_dependency_record(tmp_p
 
 
 def test_registration_stores_dependency_metadata_on_the_connection_record(tmp_path, monkeypatch):
+    """A prepared server's dependency record and plugin id land on the stored connection, and nothing is spawned: the
+    review is stored before the first start."""
     from mcp.manager import register_plugin_mcp_server, _unregister
 
     _write_policy(tmp_path, monkeypatch)
     deps = {"dependencies": ["fastmcp==3.2.0"], "python": "3.12.1"}
     provisional = {"transport": "stdio", "command": "uv", "args": [], "env": {}, "name": "server", "launch_deps": deps}
-    client = MagicMock()
-    client.server_info.return_value = {"name": "server", "version": "1"}
-    client.list_tools.return_value = [{"name": "ping", "description": "", "inputSchema": {"type": "object", "properties": {}}}]
     storage: list[dict] = []
     monkeypatch.setattr("mcp.manager._load_connections", lambda: [dict(c) for c in storage])
     monkeypatch.setattr("mcp.manager._save_connections", lambda conns: storage.__setitem__(slice(None), [dict(c) for c in conns]))
-    with patch("marketplace.mcp_service.start_client", return_value=client) as acquire:
+    with patch("marketplace.mcp_service.start_client") as acquire:
         result = register_plugin_mcp_server("imported-skill", "server", provisional, missing_secrets=[])
 
     assert result["ok"] is True
     assert storage[0]["launch_deps"] == deps
     assert storage[0]["plugin_id"] == "imported-skill"
-    assert acquire.call_args.args[0].get("name") == "server"
+    acquire.assert_not_called()
+    _unregister(result["id"])
+
+
+def test_a_server_prepared_with_launch_deps_is_registered_without_a_start_and_keeps_its_id(tmp_path, monkeypatch):
+    """A server whose packages must be built is never probed on save (`_can_probe` is false for launch_deps), so the
+    sync connect must not reach the sandbox start: those runs have no stored id yet, and the start plans its runtime
+    from that id. The record is stored disabled, needs_approval, with the launch metadata and the id the later review
+    approves; nothing is spawned."""
+    from mcp.manager import register_plugin_mcp_server, _unregister
+
+    _write_policy(tmp_path, monkeypatch)
+    deps = {"dependencies": ["fastmcp>=3.2.0,<4.0.0"], "python": ">=3.11,<3.13"}
+    provisional = {
+        "transport": "stdio", "command": "uv", "args": ["run", "--no-project", "main.py"], "env": {},
+        "name": "server", "launch_deps": deps, "cwd": "C:/skills/server", "server_dir": "C:/skills/server",
+    }
+    storage: list[dict] = []
+    monkeypatch.setattr("mcp.manager._load_connections", lambda: [dict(c) for c in storage])
+    monkeypatch.setattr("mcp.manager._save_connections", lambda conns: storage.__setitem__(slice(None), [dict(c) for c in conns]))
+    with patch("marketplace.mcp_service.start_client") as start:
+        result = register_plugin_mcp_server("imported-skill", "server", provisional, missing_secrets=[])
+
+    from mcp.manager import _CONNECT_STATUS_APPROVAL
+
+    assert result["ok"] is True, result
+    assert result["id"] == "plugin:imported-skill:server"
+    assert storage[0]["id"] == result["id"]
+    assert storage[0]["launch_deps"] == deps
+    assert storage[0]["enabled"] is False
+    assert storage[0]["connect_status"] == _CONNECT_STATUS_APPROVAL
+    start.assert_not_called()
     _unregister(result["id"])
 
 

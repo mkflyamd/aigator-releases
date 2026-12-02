@@ -482,13 +482,17 @@ def test_pinned_installs_policy_allows_a_server_whose_packages_are_all_pinned(in
         b'">=3.11,<3.13"', b'"3.12.4"'
     )
 
-    body, run, warm, connect, _ = _import_under_policy(
+    body, run, warm, connect, placeholder = _import_under_policy(
         installer, {**FILES, "pyproject.toml": pinned}, _policy(require_pinned_installs=True)
     )
 
     warm.assert_called_once()
     run.assert_called_once()
-    connect.assert_called_once()
+    # A prepared server is never probed on save: the record is stored disabled and the review precedes its first start.
+    connect.assert_not_called()
+    stored = placeholder.call_args.args[0]
+    assert stored["launch_deps"] == {"dependencies": ["fastmcp==3.2.1", "click==8.1.7"], "python": "3.12.4"}
+    assert stored["connect_status"] == "needs_approval" and stored["enabled"] is False
     assert "mcp_error" not in body
 
 
@@ -855,12 +859,15 @@ def test_a_real_project_with_an_exact_requires_python_starts_under_pinned_instal
     ).replace(b'">=3.11,<3.13"', b'"==3.12.4"')
     assert infer_launch_spec({**FILES, "pyproject.toml": pyproject}).python == "==3.12.4"
 
-    body, run, warm, connect, _ = _import_under_policy(
+    body, run, warm, connect, placeholder = _import_under_policy(
         installer, {**FILES, "pyproject.toml": pyproject}, _policy(require_pinned_installs=True)
     )
 
     warm.assert_called_once()
-    connect.assert_called_once()
+    # A prepared server is never probed on save: the record is stored disabled and the review precedes its first start.
+    connect.assert_not_called()
+    assert placeholder.call_args.args[0]["launch_deps"]["python"] == "==3.12.4"
+    assert placeholder.call_args.args[0]["connect_status"] == "needs_approval"
     assert "mcp_error" not in body
 
 

@@ -53,6 +53,10 @@ def _prepare_env(deps: Path, cache: Path) -> dict[str, str]:
         "UV_LINK_MODE": "copy",
         "UV_NO_CONFIG": "1",
         "UV_NO_PROGRESS": "1",
+        # Trust the OS certificate store instead of uv's bundled roots. Behind enterprise TLS inspection the issuing
+        # root lives only in the platform store, so without this every download from an MCP server's package index
+        # fails with UnknownIssuer and the server can never be prepared.
+        "UV_NATIVE_TLS": "1",
     })
     return env
 

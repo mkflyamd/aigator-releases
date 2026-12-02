@@ -1156,6 +1156,11 @@ def _probe(provisional: dict) -> dict:
     before the next start."""
     if provisional.get("id"):
         return provisional
+    if provisional.get("launch_deps"):
+        # A server with packages to build has no tools to learn on save: the first start is the one inside `prepare`,
+        # which needs the review stored. A probe would be a start of a record that has no stored id yet, and the
+        # sandbox start plans its runtime from that id.
+        return provisional
     try:
         from marketplace import mcp_service
 
@@ -1533,6 +1538,25 @@ def add_or_update(entry: dict) -> dict:
         skill_id = _reuse_or_compute_skill_id(name, transport, edit_id)
         return _add_or_update_stdio_async(entry, skill_id, name, provisional)
 
+    # A server whose packages must be built is never probed on save (`_can_probe` is false for launch_deps). The
+    # probe's copy has no stored id (the record is not persisted yet) and the sandbox start plans its runtime from that
+    # id, so reaching it here fails with a bare KeyError instead of the review step. Store the record disabled with the
+    # review offered; preparation and the first real start happen from that review.
+    if provisional.get("launch_deps"):
+        skill_id = _plugin_connection_id(entry.get("plugin_id", ""), name) if entry.get("plugin_id") \
+            else _compute_skill_id(name, edit_id)
+        with _MUTATION_LOCK:
+            _register_disabled_for_consent_locked(skill_id, name, provisional,
+                                                 "This server needs your approval before it can start.", fence)
+            connections = _load_connections()
+            idx = next((i for i, c in enumerate(connections) if c["id"] == skill_id), None)
+            if idx is not None:
+                connections[idx]["plugin_id"] = entry.get("plugin_id", "")
+                _save_connections(connections)
+        _log.info("[mcp] stdio server %s stored disabled, needs its package review", skill_id)
+        return {"ok": True, "id": skill_id, "name": name, "enabled": False,
+                "connect_status": _CONNECT_STATUS_APPROVAL, "tool_count": 0}
+
     # Sync path (plugin install / dry-run follow-up): always compute fresh.
     cached, info, error = _stdio_connect_and_discover(_probe(provisional), fence)
     if isinstance(error, _ConsentNeeded):
@@ -1778,6 +1802,23 @@ def register_plugin_mcp_server(
         _log.info("[mcp] plugin %s: server %r pending secrets %s — registered disabled",
                    plugin_id, server_name, missing_secrets)
         return {"ok": True, "id": conn_id, "enabled": False, "missing_secrets": list(missing_secrets)}
+
+    if transport == "stdio" and provisional.get("launch_deps"):
+        # A server whose packages must be built is never probed on save (`_can_probe` is false for launch_deps). There
+        # is nothing to learn yet, and the probe would be a start of a record that has no stored id: the sandbox start
+        # plans its runtime from that id. Store it disabled with the review offered instead; preparation and the first
+        # real start happen from that review.
+        conn = _build_connection_record(
+            conn_id, display_name, transport, provisional, "", "", [],
+            enabled=False, connect_status=_CONNECT_STATUS_APPROVAL,
+        )
+        conn["connect_error"] = "This server needs your approval before it can start."
+        conn["plugin_id"] = plugin_id
+        _carry_launch_fields(conn, provisional)
+        _upsert_raw_connection(conn)
+        _log.info("[mcp] plugin %s: server %r registered disabled, needs its package review", plugin_id, server_name)
+        return {"ok": True, "id": conn_id, "name": display_name, "enabled": False,
+                "connect_status": _CONNECT_STATUS_APPROVAL, "tool_count": 0}
 
     fence = _Fence(conn_id)
     entry = {"connection_id": conn_id, "name": display_name, "transport": transport, "_sync": True, "_fence": fence}

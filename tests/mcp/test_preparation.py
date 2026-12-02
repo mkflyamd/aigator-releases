@@ -60,6 +60,7 @@ def test_the_environment_has_no_host_variables_and_keeps_caches_inside_the_folde
         assert req.env["UV_CACHE_DIR"] == str(prep.cache_dir("conn-1", tmp_path))
         assert req.env["UV_PYTHON_INSTALL_DIR"] == str(deps / "python")
         assert req.env["UV_NO_CONFIG"] == "1"
+        assert req.env["UV_NATIVE_TLS"] == "1"
 
 
 def test_the_cache_is_removed_and_deps_stay_after_success(runs, tmp_path):
