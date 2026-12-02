@@ -176,6 +176,61 @@ def test_a_missing_command_is_reported_in_plain_words(home, store, spawned, tmp_
         svc.spawn(conn)
 
 
+# ── Host starts and the administrator's override ────────────────────────────────────────────────────────
+
+def _host_conn():
+    return {"id": "h1", "transport": "stdio", "command": "npx", "args": ["-y", "chrome-devtools-mcp@1.0.0"], "env": {}}
+
+
+def _host_start_env(monkeypatch):
+    """A current native-dialog consent for the host-consent tests; each test decides the administrator's answer."""
+    from mcp import consent
+
+    binary = Path("/opt/npx")
+    monkeypatch.setattr(consent, "resolve_binary", lambda command: binary)
+    monkeypatch.setattr(consent, "consent_is_current", lambda c, b: True)
+    called = []
+    monkeypatch.setattr(consent, "spawn_host", lambda c, b: called.append(c) or "process")
+    return consent, called
+
+
+def test_a_host_start_is_refused_when_no_administrator_exception_matches(home, store, monkeypatch):
+    from mcp import consent
+
+    conn = _host_conn()
+    store["connections"] = [conn]
+    consent_mod, called = _host_start_env(monkeypatch)
+    monkeypatch.setattr(consent_mod, "administrator_override_error",
+                        lambda c, b: "This server needs an administrator's approval to run on this computer.")
+
+    with pytest.raises(svc.StartRefused, match="administrator's approval"):
+        svc.host_start(conn)
+    assert called == []
+
+
+def test_the_policy_requiring_an_admin_exception_is_enforced_at_the_host_start(home, store, monkeypatch):
+    """`host_mcp_user_consent: false` is the fail-closed default: the native-dialog consent alone must not start it."""
+    from sandbox import policy
+
+    conn = _host_conn()
+    store["connections"] = [conn]
+    _, called = _host_start_env(monkeypatch)
+    monkeypatch.setattr(policy, "load_policy", lambda: policy.Policy(host_mcp_user_consent=False))
+
+    with pytest.raises(svc.StartRefused, match="(?i)administrator"):
+        svc.host_start(conn)
+    assert called == []
+
+
+def test_a_matching_administrator_exception_lets_the_host_start_proceed(home, store, monkeypatch):
+    conn = _host_conn()
+    store["connections"] = [conn]
+    consent_mod, _ = _host_start_env(monkeypatch)
+    monkeypatch.setattr(consent_mod, "administrator_override_error", lambda c, b: "")
+
+    assert svc.host_start(conn) == "process"
+
+
 # ── Preparation ──────────────────────────────────────────────────────────────────────────────────────────
 
 def _prepared_conn(script):

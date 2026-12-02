@@ -108,7 +108,6 @@ def _import_folder(inst, files):
         patch("routes.marketplace.load_skill_tools"),
         patch("routes.marketplace.install_skill_md", wraps=inst.install_skill_md),
         patch("mcp.manager.register_plugin_mcp_server", return_value={"ok": True, "id": "x"}) as register,
-        patch("marketplace.installer._warm_uv_cache"),
         patch("mcp.stdio_client.acquire_pooled") as acquire,
     ):
         first = client.post("/api/marketplace/install-local", json=payload)
@@ -168,7 +167,7 @@ def test_preview_already_names_the_server_in_a_folder_mcp_json(installer):
     first, _, register, _ = _import_folder(installer, FOLDERS["mcp_json"])
 
     assert first["summary"]["mcp_servers"] == ["srv"]
-    assert "Starts the MCP server 'srv' on your computer (not sandboxed): npx x" in first["summary"]["lines"]
+    assert "Starts the MCP server 'srv' in the sandbox after you review it: npx x" in first["summary"]["lines"]
     register.assert_not_called()
 
 

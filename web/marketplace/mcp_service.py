@@ -231,8 +231,12 @@ class ServerDigests:
 
 
 def compute_digests(conn: dict, decl: Declaration) -> ServerDigests:
-    """Recomputed from the connection and the files on disk every time; nothing stored is trusted."""
-    folder = server_dir_for(conn)
+    """Recomputed from the connection and the files on disk every time; nothing stored is trusted.
+
+    The folder that is fingerprinted is the one `decl` names when it names one, so the digest an approval stores
+    always covers the folder that same declaration asks for. The stored approval's declaration is what `decl` holds
+    on every start (`stored_declaration`), so a start and a fresh approval compute the same thing."""
+    folder = Path(decl.server_dir) if decl.server_dir else server_dir_for(conn)
     launch = digests.launch_digest(conn.get("command", ""), conn.get("args", []), decl.env_names,
                                    cwd=conn.get("cwd"), server_dir=folder)
     folder_hash = digests.folder_digest(folder) if folder else None
@@ -267,13 +271,12 @@ def preview(conn: dict, declaration: Declaration | None = None) -> dict:
         decl = validate_declaration(decl, conn)
     except DeclarationError as exc:
         problems.append(str(exc))
-    folder = server_dir_for(conn)
-    folder_dir = Path(decl.server_dir) if decl.server_dir else folder
+    folder_dir = Path(decl.server_dir) if decl.server_dir else server_dir_for(conn)
     contained = classify({"command": conn.get("command", ""), "args": conn.get("args", [])})
     computed = None
     if not problems:
         try:
-            computed = compute_digests({**conn, "server_dir": str(folder_dir) if folder_dir else None}, decl)
+            computed = compute_digests(conn, decl)
         except digests.UndigestableFolder as exc:
             problems.append(f"The server's folder cannot be fingerprinted: {exc}")
     stored = (conn.get("sandbox") or {}).get("approval") or {}
@@ -336,7 +339,7 @@ def approve(connection_id: str, declaration: dict | None = None) -> Result:
             own = server_dir_for(conn)
             decl = replace(decl, server_dir=str(own) if own else None)
         decl = validate_declaration(decl, conn)
-        computed = compute_digests({**conn, "server_dir": decl.server_dir or conn.get("server_dir")}, decl)
+        computed = compute_digests(conn, decl)
     except (DeclarationError, digests.UndigestableFolder) as exc:
         return Result(False, (connection_id,), str(exc))
     contained = classify({"command": conn.get("command", ""), "args": conn.get("args", [])})
@@ -698,7 +701,11 @@ def host_start(conn: dict) -> SandboxProcess:
     from mcp import consent
 
     with _start_lock(conn.get("id") or str(conn.get("command", ""))):
-        _precheck(conn)
+        # A policy block is checked here rather than through `_precheck`: that helper also refuses a server that
+        # cannot be contained, which is every server this function exists to start.
+        blocked = policy_error(conn)
+        if blocked:
+            raise StartRefused(blocked, policy_blocked=True)
         if not consent.needs_consent(conn):
             raise StartRefused("This server can run in the sandbox; it is started there.")
         binary = consent.resolve_binary(conn.get("command", ""))
@@ -708,6 +715,11 @@ def host_start(conn: dict) -> SandboxProcess:
                     "This server needs your approval to run on this computer, and this AI Gator was started without "
                     "the consent channel. Relaunch AI Gator from the app to approve it.", needs_host_consent=True)
             raise StartRefused("This server needs your approval to run on this computer.", needs_host_consent=True)
+        # The user's native-dialog consent is not enough when the administrator requires a matching exception:
+        # `host_mcp_user_consent: false` (also the fail-closed policy) makes this refuse unless one matches.
+        override = consent.administrator_override_error(conn, binary)
+        if override:
+            raise StartRefused(override)
         if conn.get("launch_deps"):
             _gate(conn)  # re-runs the deps/ baseline comparison the approval digest does not cover
         return consent.spawn_host(conn, binary)

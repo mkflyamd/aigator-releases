@@ -1270,33 +1270,6 @@ def _register_plugin_mcp_servers(plugin_id: str, plugin_dir: Path) -> list[str]:
     return connection_ids
 
 
-_UV_WARM_TIMEOUT_S = 240
-
-
-def _warm_uv_cache(spec, skill_dir: Path) -> None:
-    """Fetch the server's Python packages now. The first `uv run` can take longer
-    than the 30s an MCP server gets to answer its first request, so without this
-    the first connection would time out. A failure here is ignored: the connection
-    attempt that follows reports the real error."""
-    import subprocess
-    from proc_utils import no_window_kwargs
-
-    uv = shutil.which(spec.command)
-    if not uv:
-        return
-    args = [uv, *spec.args()[:-1], "python", "-c", "pass"]
-    try:
-        subprocess.run(
-            args,
-            cwd=skill_dir,
-            capture_output=True,
-            timeout=_UV_WARM_TIMEOUT_S,
-            **no_window_kwargs(),
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        logger.info("uv cache warm-up for %s did not finish: %s", skill_dir.name, exc)
-
-
 def _start_inferred_mcp_server(skill_id: str, spec) -> dict:
     """Policy first, then network and processes: nothing is downloaded or started
     until the admin policy has allowed it. Returns {"mcp_connection_ids": [...]}
@@ -1320,12 +1293,13 @@ def _start_inferred_mcp_server(skill_id: str, spec) -> dict:
     }
     out: dict = {}
     try:
-        # Read the policy again right before the download: it can change after the check above.
+        # Read the policy again right before the registration: it can change after the check above.
         policy = load_policy()
         if policy.require_pinned_installs and spec.unpinned():
             return {"mcp_error": PINNED_INSTALLS_MCP_MSG, "policy_blocked": True}
-        if not policy.block_bundle_stdio_mcp:
-            _warm_uv_cache(spec, skill_dir)
+        # Nothing downloads here. A skill's server is prepared inside the sandbox (`ensure_prepared` on its first
+        # start, after the user stores the review), so its packages are fetched and built without running on the host.
+        # Registering is all this step does.
         result = _mcp_manager.register_plugin_mcp_server(skill_id, spec.name, provisional, [])
     except Exception as exc:
         logger.warning("Registering the MCP server of skill %s failed: %s", skill_id, exc)

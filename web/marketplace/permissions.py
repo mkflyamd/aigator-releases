@@ -162,14 +162,16 @@ def _mcp_line(name: str, config, truncate: bool = True) -> str:
 
         if load_policy().block_bundle_stdio_mcp:
             return f"Blocked by your administrator's policy, so it will not start: the MCP server '{safe_name}': {shown}"
-        return f"Starts the MCP server '{safe_name}' on your computer (not sandboxed): {shown}"
+        # A bundle's stdio server runs in the sandbox, like every stdio server the service starts. The review after
+        # the install asks for its file and network access; nothing runs on the host.
+        return f"Starts the MCP server '{safe_name}' in the sandbox after you review it: {shown}"
     url = config.get("url")
     if isinstance(url, str) and url.strip():
         shown = _visible(url)
         if len(shown) > MAX_MCP_LEN:
             shown = shown[:MAX_MCP_LEN] + "\u2026"
         return f"Connects to the remote MCP server '{safe_name}' at {shown}"
-    return f"Starts the MCP server '{safe_name}' on your computer (not sandboxed)."
+    return f"Starts the MCP server '{safe_name}' in the sandbox after you review it."
 
 
 def summarize_package(files: dict[str, bytes]) -> dict:
@@ -213,7 +215,7 @@ def summarize_package(files: dict[str, bytes]) -> dict:
                 f"'{_visible(inferred.name)}' has Python packages or a Python version that are not pinned to an exact version"
             )
         elif line.startswith("Starts"):
-            lines.append("Downloads and installs these Python packages the first time it starts: "
+            lines.append("Downloads and installs these Python packages, in the sandbox, the first time it starts: "
                          + ", ".join(_visible(dep) for dep in inferred.dependencies))
     return {
         "permissions": perms.to_dict(),

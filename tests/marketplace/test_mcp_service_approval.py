@@ -129,6 +129,23 @@ def test_a_connection_that_was_never_approved_is_not_current(script):
     assert not svc.approval_is_current(_conn(script))
 
 
+def test_re_approving_with_a_new_folder_stores_a_digest_that_is_current(store, tmp_path, script):
+    """The digest an approval stores covers the folder that same approval names, so re-approving a different folder
+    leaves a current approval instead of one that can never match (and a start that is refused with "needs approval")."""
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "server.py").write_text("print(2)")
+    store["connections"] = [_conn(script)]
+
+    assert svc.approve("c1", {"server_dir": str(script)}).ok
+    assert svc.approval_is_current(store["connections"][0])
+
+    assert svc.approve("c1", {"server_dir": str(other)}).ok
+    saved = store["connections"][0]["sandbox"]["approval"]["declaration"]
+    assert Path(saved["server_dir"]) == other.resolve()
+    assert svc.approval_is_current(store["connections"][0])
+
+
 def test_a_server_that_cannot_be_contained_needs_host_consent_not_an_approval(store):
     store["connections"] = [{"id": "b", "transport": "stdio", "command": "npx", "args": ["-y", "chrome-devtools-mcp@latest"]}]
     result = svc.approve("b")

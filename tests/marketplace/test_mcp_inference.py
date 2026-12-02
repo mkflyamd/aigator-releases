@@ -156,11 +156,11 @@ def test_the_preview_lists_the_server_command_and_packages():
 
     assert summary["mcp_servers"] == ["snowflake-mcp"]
     assert (
-        "Starts the MCP server 'snowflake-mcp' on your computer (not sandboxed): "
+        "Starts the MCP server 'snowflake-mcp' in the sandbox after you review it: "
         "uv run --no-project --python >=3.11,<3.13 --with=fastmcp>=3.2.0,<4.0.0 --with=click>=8.0.0 scripts/main.py"
     ) in summary["lines"]
     assert (
-        "Downloads and installs these Python packages the first time it starts: fastmcp>=3.2.0,<4.0.0, click>=8.0.0"
+        "Downloads and installs these Python packages, in the sandbox, the first time it starts: fastmcp>=3.2.0,<4.0.0, click>=8.0.0"
     ) in summary["lines"]
     assert summary["digest"] == P.files_digest(FILES)
 
@@ -176,7 +176,7 @@ def test_the_consent_step_shows_the_whole_command_and_every_package_however_long
 
     command = "uv " + " ".join(spec.args())
     assert len(command) > P.MAX_MCP_LEN
-    assert f"Starts the MCP server 'snowflake-mcp' on your computer (not sandboxed): {command}" in summary["lines"]
+    assert f"Starts the MCP server 'snowflake-mcp' in the sandbox after you review it: {command}" in summary["lines"]
     assert not any("\u2026" in line for line in summary["lines"])
     packages = next(line for line in summary["lines"] if line.startswith("Downloads and installs"))
     assert all(dep in packages for dep in spec.dependencies)
@@ -237,7 +237,7 @@ def _import(inst, files, register_result=None):
         patch("routes.marketplace.load_installed_skill_prompts"),
         patch("routes.marketplace.load_skill_tools"),
         patch("mcp.manager.register_plugin_mcp_server", return_value=result) as register,
-        patch("marketplace.installer._warm_uv_cache") as warm,
+        patch("subprocess.run") as warm,
     ):
         first = client.post("/api/marketplace/install-local", json=payload)
         assert first.status_code == 200, first.text
@@ -248,6 +248,16 @@ def _import(inst, files, register_result=None):
             json={**payload, "consent": True, "digest": first.json()["summary"]["digest"]},
         )
     return first.json(), second, register, warm
+
+
+def test_importing_an_inferred_server_never_runs_a_program_on_the_host(installer):
+    """The install only registers. The server's packages are fetched and built in the sandbox at its first start, so
+    no subprocess starts on the host with the user's environment during the import."""
+    _, second, register, run = _import(installer, FILES)
+
+    assert second.status_code == 200, second.text
+    register.assert_called_once()
+    run.assert_not_called()
 
 
 def test_approving_the_import_registers_the_server_in_the_skill_folder(installer):
@@ -270,8 +280,8 @@ def test_approving_the_import_registers_the_server_in_the_skill_folder(installer
         # The folder the service reads the server's files from; carried on the record, never taken from a request.
         "server_dir": str(skill_dir),
     }
-    warm.assert_called_once()
-    assert warm.call_args.args[1] == skill_dir
+    # The install downloads nothing on the host: the server's packages are built in the sandbox at its first start.
+    warm.assert_not_called()
     assert second.json()["mcp_connection_ids"] == ["plugin:snowflake-mcp:snowflake-mcp"]
     entry = next(e for e in installer.load_installed() if e["id"] == skill_id)
     assert entry["mcp_connection_ids"] == ["plugin:snowflake-mcp:snowflake-mcp"]
@@ -301,7 +311,7 @@ def test_a_registration_crash_does_not_fail_the_import(installer):
         patch("routes.marketplace.load_installed_skill_prompts"),
         patch("routes.marketplace.load_skill_tools"),
         patch("mcp.manager.register_plugin_mcp_server", side_effect=RuntimeError("boom")),
-        patch("marketplace.installer._warm_uv_cache"),
+        patch("subprocess.run"),
     ):
         digest = client.post("/api/marketplace/install-local", json=payload).json()["summary"]["digest"]
         second = client.post("/api/marketplace/install-local", json={**payload, "consent": True, "digest": digest})
@@ -437,7 +447,6 @@ def _import_under_policy(inst, files, policy):
         patch("routes.marketplace.load_skill_tools"),
         patch("marketplace.installer.shutil.which", return_value="/bin/uv"),
         patch("subprocess.run") as run,
-        patch("marketplace.installer._warm_uv_cache", wraps=inst._warm_uv_cache) as warm,
         patch("mcp.manager.add_or_update", return_value={"ok": True, "tool_count": 1}) as connect,
         patch("mcp.manager._upsert_raw_connection") as placeholder,
         patch("mcp.manager._restamp_connection_after_add_or_update", return_value={"ok": True}),
@@ -445,6 +454,7 @@ def _import_under_policy(inst, files, policy):
         digest = client.post("/api/marketplace/install-local", json=payload).json()["summary"]["digest"]
         second = client.post("/api/marketplace/install-local", json={**payload, "consent": True, "digest": digest})
     assert second.status_code == 200, second.text
+    warm = run  # the one patch of `subprocess.run`: the import must start no host process, warm-up or otherwise
     return second.json(), run, warm, connect, placeholder
 
 
@@ -486,8 +496,8 @@ def test_pinned_installs_policy_allows_a_server_whose_packages_are_all_pinned(in
         installer, {**FILES, "pyproject.toml": pinned}, _policy(require_pinned_installs=True)
     )
 
-    warm.assert_called_once()
-    run.assert_called_once()
+    warm.assert_not_called()
+    run.assert_not_called()
     # A prepared server is never probed on save: the record is stored disabled and the review precedes its first start.
     connect.assert_not_called()
     stored = placeholder.call_args.args[0]
@@ -543,7 +553,7 @@ def imported(installer, tmp_path, monkeypatch):
 def _restart(register_result):
     return (
         patch("mcp.manager.register_plugin_mcp_server", return_value=register_result),
-        patch("marketplace.installer._warm_uv_cache"),
+        patch("subprocess.run"),
     )
 
 
@@ -580,7 +590,8 @@ def test_enabling_the_skill_starts_the_approved_server_again(imported):
         result = kill_switch.enable(skill_id)
 
     assert result == {"ok": True}
-    warmed.assert_called_once()
+    # Enabling registers the server; nothing runs on the host. Its packages are built in the sandbox at the first start.
+    warmed.assert_not_called()
     owner, name, provisional, missing = started.call_args.args
     assert (owner, name, missing) == (skill_id, "snowflake-mcp", [])
     assert provisional["args"] == EXPECTED_ARGS
@@ -618,7 +629,7 @@ def test_a_server_that_crashes_while_registering_is_cleaned_up(imported):
     kill_switch.disable(skill_id)
 
     with patch("mcp.manager.register_plugin_mcp_server", side_effect=RuntimeError("boom")), \
-            patch("marketplace.installer._warm_uv_cache"), \
+            patch("subprocess.run"), \
             patch("marketplace.installer._teardown_plugin_mcp") as teardown:
         result = kill_switch.enable(skill_id)
 
@@ -652,7 +663,7 @@ def test_a_skill_without_an_approved_server_never_gets_one_on_enable(installer, 
     installer.save_installed([{"id": "plain", "version": "1.0", "tier": "Community", "disabled": True}])
 
     with patch("mcp.manager.register_plugin_mcp_server") as register, \
-            patch("marketplace.installer._warm_uv_cache") as warm:
+            patch("subprocess.run") as warm:
         assert kill_switch.enable("plain") == {"ok": True}
 
     register.assert_not_called()
@@ -697,7 +708,7 @@ def test_a_disable_or_uninstall_during_a_slow_enable_leaves_no_running_server(im
     act = kill_switch.disable if action == "disable" else installer.uninstall_skill
 
     with patch("mcp.manager.register_plugin_mcp_server", side_effect=register), \
-            patch("marketplace.installer._warm_uv_cache"), \
+            patch("subprocess.run"), \
             patch("marketplace.installer._teardown_plugin_mcp", side_effect=live.discard):
         enabling = threading.Thread(target=kill_switch.enable, args=(skill_id,), daemon=True)
         enabling.start()
@@ -786,14 +797,12 @@ def test_an_unreadable_policy_file_fails_closed_before_any_download(installer, t
     with (
         patch.object(policy_module, "policy_path", return_value=broken),
         patch("subprocess.run") as run,
-        patch("marketplace.installer._warm_uv_cache") as warm,
         patch("mcp.manager.add_or_update") as connect,
         patch("mcp.manager._upsert_raw_connection"),
     ):
         result = installer.start_inferred_mcp_server("s")
     policy_module._reset_cache()
 
-    warm.assert_not_called()
     run.assert_not_called()
     connect.assert_not_called()
     assert result["policy_blocked"] is True
@@ -806,7 +815,7 @@ def test_the_enable_route_flags_a_policy_block(imported):
 
     with patch("sandbox.policy.load_policy", return_value=_policy(block_bundle_stdio_mcp=True)), \
             patch("mcp.manager._upsert_raw_connection"), \
-            patch("marketplace.installer._warm_uv_cache") as warm:
+            patch("subprocess.run") as warm:
         body = client.post(f"/api/marketplace/enable/{skill_id}").json()
 
     warm.assert_not_called()
@@ -820,7 +829,7 @@ def test_the_enable_route_flags_a_policy_block(imported):
 def _nothing_starts():
     return (
         patch("mcp.manager.register_plugin_mcp_server"),
-        patch("marketplace.installer._warm_uv_cache"),
+        patch("subprocess.run"),
         patch("mcp.manager.add_or_update"),
         patch("mcp.manager._upsert_raw_connection"),
     )
@@ -863,7 +872,7 @@ def test_a_real_project_with_an_exact_requires_python_starts_under_pinned_instal
         installer, {**FILES, "pyproject.toml": pyproject}, _policy(require_pinned_installs=True)
     )
 
-    warm.assert_called_once()
+    warm.assert_not_called()
     # A prepared server is never probed on save: the record is stored disabled and the review precedes its first start.
     connect.assert_not_called()
     assert placeholder.call_args.args[0]["launch_deps"]["python"] == "==3.12.4"
@@ -880,7 +889,7 @@ def test_a_policy_that_tightens_after_the_first_check_stops_the_warm_up(installe
     )
     with (
         patch("sandbox.policy.load_policy", side_effect=[_policy(), _policy(require_pinned_installs=True)]),
-        patch("marketplace.installer._warm_uv_cache") as warm,
+        patch("subprocess.run") as warm,
         patch("mcp.manager.add_or_update") as connect,
     ):
         result = installer.start_inferred_mcp_server("s")
@@ -896,7 +905,7 @@ def test_the_approved_dependencies_travel_with_the_registered_server(installer):
     spec = infer_launch_spec(FILES)
     with (
         patch("sandbox.policy.load_policy", return_value=_policy()),
-        patch("marketplace.installer._warm_uv_cache"),
+        patch("subprocess.run"),
         patch("mcp.manager.register_plugin_mcp_server", return_value={"ok": True, "id": "plugin:s:x"}) as register,
     ):
         installer._start_inferred_mcp_server("s", spec)

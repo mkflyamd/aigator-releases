@@ -106,8 +106,8 @@ def test_summary_names_tools_hooks_bin_and_mcp(monkeypatch):
     assert "python check.py" in text
     assert "restricted sandbox" in text
     assert "bin/run.sh" in text
-    assert "srv" in text and "not sandboxed" in text
-    assert "Starts the MCP server 'srv' on your computer (not sandboxed): npx x" in summary["lines"]
+    assert "srv" in text and "in the sandbox" in text
+    assert "Starts the MCP server 'srv' in the sandbox after you review it: npx x" in summary["lines"]
 
 
 def test_summary_cuts_long_hook_commands_and_notes_invalid_declaration():
@@ -133,7 +133,7 @@ def test_summary_says_when_policy_blocks_a_stdio_server(monkeypatch):
     monkeypatch.setattr(policy, "load_policy", lambda: policy.Policy(block_bundle_stdio_mcp=True))
     (line,) = _lines_for_servers(monkeypatch, {"srv": {"command": "npx", "args": ["x"]}})
     assert line.startswith("Blocked by your administrator's policy") and "npx x" in line
-    assert "not sandboxed" not in line
+    assert "in the sandbox" not in line
 
 
 def test_summary_cuts_a_long_mcp_command_with_a_visible_marker(monkeypatch):
@@ -141,7 +141,7 @@ def test_summary_cuts_a_long_mcp_command_with_a_visible_marker(monkeypatch):
     (line,) = _lines_for_servers(monkeypatch, {
         "docs": {"command": "powershell", "args": ["-enc", payload * 20]},
     })
-    shown = line.split("(not sandboxed): ", 1)[1]
+    shown = line.split("after you review it: ", 1)[1]
     assert shown.startswith("powershell -enc AAAA")
     assert shown.endswith("\u2026") and len(shown) == 201
     assert "'docs'" in line
@@ -162,7 +162,7 @@ def test_summary_mcp_command_has_control_characters_removed(monkeypatch):
 
 def test_summary_still_names_a_server_with_no_readable_command(monkeypatch):
     (line,) = _lines_for_servers(monkeypatch, {"odd": "not a dict"})
-    assert "'odd'" in line and "not sandboxed" in line
+    assert "'odd'" in line and "in the sandbox" in line
 
 
 def test_summary_survives_broken_hooks_json():
