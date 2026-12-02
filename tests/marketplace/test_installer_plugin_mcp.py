@@ -75,6 +75,11 @@ def fake_server(monkeypatch):
 
     fake = Fake()
     monkeypatch.setattr(mcp_service, "start_client", fake.start)
+    # The save-time probe runs inside the sandbox, so say this machine has one: these tests are about how an install
+    # is wired to the service, and whether the runner happens to have bubblewrap/AppContainer would otherwise decide
+    # whether the server is probed at all.
+    import sandbox
+    monkeypatch.setattr(sandbox, "sandbox_unavailable_reason", lambda: None)
     return fake
 
 

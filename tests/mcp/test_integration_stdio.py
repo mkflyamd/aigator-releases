@@ -62,6 +62,10 @@ def probe_host_process(monkeypatch):
         return HostProcess(proc)
 
     monkeypatch.setattr(mcp_service, "spawn", host_spawn)
+    # The save probe runs only on a machine the sandbox check passes; with none it stores the review instead of
+    # connecting, which would hide the round trip this test exists for. The host launcher above stands in for it.
+    import sandbox
+    monkeypatch.setattr(sandbox, "sandbox_unavailable_reason", lambda: None)
 
 
 @pytest.fixture

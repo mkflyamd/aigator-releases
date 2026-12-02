@@ -170,22 +170,33 @@ def _consent_needed(conn: dict, starting: bool = False, probing: bool = False) -
     return "This server needs your approval before it can start."
 
 
-def _can_probe(conn: dict) -> bool:
-    """True when the save-time connect may probe a server that has no stored approval yet: a sandbox is available
-    (a probe never runs on the host), the launch has nothing to prepare (preparation is a long install job, never
-    inside a save), and the preview resolves without problems (the folder can be fingerprinted and granted)."""
+def _probe_blocker(conn: dict) -> str:
+    """Why the save-time connect may not probe this server, or "" when it may.
+
+    A probe is a sandbox start of the declaration the review will show, so it needs a sandbox (a probe never runs on
+    the host), a launch with nothing to prepare (preparation is a long install job, never inside a save), and a preview
+    that resolves without problems (the folder can be fingerprinted and granted)."""
     if conn.get("launch_deps"):
-        return False
+        return "launch_deps"
     try:
         from marketplace import mcp_service
         from sandbox import sandbox_unavailable_reason
 
         if sandbox_unavailable_reason() is not None:
-            return False
+            return "no sandbox"
         pv = mcp_service.preview(conn)
+        if not pv.get("contained", True):
+            return "host server"
+        if pv.get("problems"):
+            return "preview problem"
     except Exception:
-        return False
-    return not pv.get("problems")
+        return "preview failed"
+    return ""
+
+
+def _can_probe(conn: dict) -> bool:
+    """True when the save-time connect may probe a server that has no stored approval yet."""
+    return not _probe_blocker(conn)
 
 
 def _stdio_cfg(conn: dict) -> dict:
@@ -1156,30 +1167,14 @@ def _probe(provisional: dict) -> dict:
     before the next start."""
     if provisional.get("id"):
         return provisional
-    if provisional.get("launch_deps"):
-        # A server with packages to build has no tools to learn on save: the first start is the one inside `prepare`,
-        # which needs the review stored. A probe would be a start of a record that has no stored id yet, and the
-        # sandbox start plans its runtime from that id.
+    if _probe_blocker(provisional):
+        # The save takes its normal path to the review instead of attempting a start it cannot make. Attaching a
+        # declaration to a start the service refuses would report the refusal as a connect failure.
         return provisional
     try:
         from marketplace import mcp_service
-        from sandbox import sandbox_unavailable_reason
 
-        if sandbox_unavailable_reason() is not None:
-            # The probe is a sandbox start; with no sandbox it can only be refused. Attaching a declaration would make
-            # the service report that refusal as a connect failure, so the save takes its normal path to the review.
-            return provisional
-        preview = mcp_service.preview(provisional)
-        if not preview.get("contained", True):
-            # A server that runs on the host is never probed: the probe is a sandbox start, and the host start is the
-            # native-dialog consent. Handing it a declaration would skip the pre-check and report the missing consent
-            # as a connect failure instead of the review step the row is meant to offer.
-            return provisional
-        if preview.get("problems"):
-            # A probe is a start of the declaration the preview shows; when the preview itself reports a problem (the
-            # folder cannot be fingerprinted or granted), the save stores the review instead of attempting a start.
-            return provisional
-        declaration = preview["declaration"]
+        declaration = mcp_service.preview(provisional)["declaration"]
     except Exception:
         return provisional
     return {**provisional, _PROBE_DECL_KEY: declaration}
