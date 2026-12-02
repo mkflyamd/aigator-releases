@@ -40,12 +40,13 @@ def have_key() -> bool:
 
 
 _SIGNING_DOMAIN = b"aigator-mcp-host-consent-v1"
+_NUL = b"\x00"
 
 
 def _signature(connection_id: str, digest: str) -> str:
     """HMAC-SHA256(consent_key, domain 0x00 connection_id 0x00 host_approval_digest), spec section 7. The separators
     are NUL so no connection id can be read as part of a digest or the other way round."""
-    message = bytes(0).join([_SIGNING_DOMAIN, connection_id.encode("utf-8"), digest.encode("utf-8")])
+    message = _NUL.join([_SIGNING_DOMAIN, connection_id.encode("utf-8"), digest.encode("utf-8")])
     return "sha256:" + hmac.new(_KEY.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
 

@@ -23,7 +23,18 @@ const MAX_TEXT = 4000;
 // Control characters (C0, DEL, C1), zero-width marks and the bidirectional embedding/override/isolate characters.
 // A server controls the text the user reads, so it must not be able to hide or reorder it.
 // U+0000-U+001F, U+007F-U+009F, U+200B-U+200F, U+202A-U+202E, U+2060-U+2064, U+2066-U+2069, U+FEFF.
-const _STRIP = new RegExp("[" + "\u0000-\u001f" + "\u007f-\u009f" + "\u200b-\u200f" + "\u202a-\u202e" + "\u2060-\u2064" + "\u2066-\u2069" + "\ufeff" + "]", "g");
+const _STRIP = new RegExp(
+  '[' +
+    '\u0000-\u001f' +
+    '\u007f-\u009f' +
+    '\u200b-\u200f' +
+    '\u202a-\u202e' +
+    '\u2060-\u2064' +
+    '\u2066-\u2069' +
+    '\ufeff' +
+    ']',
+  'g',
+);
 
 function cleanText(value, max) {
   const s = String(value == null ? '' : value).replace(_STRIP, '');
@@ -31,9 +42,21 @@ function cleanText(value, max) {
   return s.length > limit ? s.slice(0, limit) + '...' : s;
 }
 
+// Must match web/mcp/consent.py::_signature byte for byte: the signing domain, the connection id and the digest are
+// joined with a NUL (0x00) separator (spec section 7). If the two ever disagree, every signature the shell produces
+// is refused by the backend.
+const SIGNING_DOMAIN = 'aigator-mcp-host-consent-v1';
+const SEP = '\x00';
+
 function signature(consentKey, connectionId, digest) {
-  const message = `mcp-host-consent:${connectionId}:${digest}`;
-  return 'sha256:' + crypto.createHmac('sha256', Buffer.from(consentKey, 'utf8')).update(message, 'utf8').digest('hex');
+  const message = `${SIGNING_DOMAIN}${SEP}${connectionId}${SEP}${digest}`;
+  return (
+    'sha256:' +
+    crypto
+      .createHmac('sha256', Buffer.from(consentKey, 'utf8'))
+      .update(message, 'utf8')
+      .digest('hex')
+  );
 }
 
 function sameDigest(a, b) {
@@ -102,7 +125,8 @@ function createGate({ limit, windowMs, now } = {}) {
       if (open) return { ok: false, error: 'A consent dialog is already open.' };
       const t = clock();
       while (recent.length && t - recent[0] > span) recent.shift();
-      if (recent.length >= max) return { ok: false, error: 'Too many requests. Wait a minute and try again.' };
+      if (recent.length >= max)
+        return { ok: false, error: 'Too many requests. Wait a minute and try again.' };
       recent.push(t);
       open = true;
       return { ok: true };
@@ -139,6 +163,7 @@ module.exports = {
   MAX_TEXT,
   RATE_LIMIT,
   RATE_WINDOW_MS,
+  SIGNING_DOMAIN,
   cleanText,
   signature,
   sameDigest,
