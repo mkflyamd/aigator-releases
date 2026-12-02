@@ -154,17 +154,20 @@ def test_pinned_model_reads_env_pin(monkeypatch, tmp_path):
     assert claude_model_picker.pinned_model() is None
 
 
-def test_spawn_reports_env_pin_as_model_hint(monkeypatch, spawn):
+def test_spawn_reports_env_pin_as_pinned_model(monkeypatch, spawn):
     post, _ = spawn
     monkeypatch.setattr(
         claude_model_picker, "pinned_model", lambda: "claude-sonnet-5-5"
     )
     body = post("claude").json()
-    assert "claude-sonnet-5-5" in body["model_hint"]
-    body = post("codex").json()
+    assert body["pinned_model"] == "claude-sonnet-5-5"
     assert "model_hint" not in body
+    body = post("codex").json()
+    assert "pinned_model" not in body
 
 
-def test_spawn_without_pin_has_no_model_hint(spawn):
+def test_spawn_without_pin_has_no_pinned_model(spawn):
     post, _ = spawn
-    assert "model_hint" not in post("claude").json()
+    body = post("claude").json()
+    assert "pinned_model" not in body
+    assert "model_hint" not in body

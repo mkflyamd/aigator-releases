@@ -147,13 +147,10 @@ async def generic_agent_terminal(req: GenericAgentTerminalRequest):
     generic_agent.set_active_session(req.project_id, req.agent, pty_session_id)
     resp = {"pty_session_id": pty_session_id, "created": True}
     if req.agent == "claude":
-        # The env pin outranks /model's saved default for new sessions — say
-        # so once, rather than have the user discover it the hard way.
+        # The env pin outranks /model's saved default for new sessions. Send the
+        # raw id and let the terminal pane format its own note — the note
+        # belongs beside the process it describes, not in Gator chat.
         pinned = claude_model_picker.pinned_model()
         if pinned:
-            resp["model_hint"] = (
-                f"Note: new Claude sessions start with {pinned!r}, because "
-                "ANTHROPIC_MODEL is pinned in ~/.claude/settings.json. The "
-                "model picked in /model still applies to this session."
-            )
+            resp["pinned_model"] = pinned
     return resp
