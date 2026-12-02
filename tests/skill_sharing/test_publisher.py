@@ -67,12 +67,8 @@ def test_entry_records_the_share_state(provider, make_mine):
     assert entry["tier"] == "Mine"
     assert entry["published_version"] == 1
     assert entry["published_digest"] == out["digest"]
-    assert entry["share_source"] == {
-        "kind": "onedrive",
-        "drive_id": "d1",
-        "folder_id": out["folder"]["folder_id"],
-        "web_url": out["web_url"],
-    }
+    pointer = {"kind": "onedrive", "drive_id": "d1", "folder_id": out["folder"]["folder_id"], "web_url": out["web_url"]}
+    assert entry["share_source"] == {**pointer, "sources": {"onedrive": pointer}}
 
 
 def test_republishing_unchanged_content_reuses_the_version(provider, make_mine):
