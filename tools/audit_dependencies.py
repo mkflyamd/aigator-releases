@@ -18,7 +18,19 @@ EXPIRY_WARNING_DAYS = 14
 # Each entry waives exactly one GHSA for exactly one package, at exactly the
 # reviewed severity, only while every installed copy is a dev dependency, until
 # review_by. Remove the entry once a patched release is available upstream.
-ACCEPTED_ADVISORIES: dict[str, dict] = {}
+ACCEPTED_ADVISORIES: dict[str, dict] = {
+    # tar is pulled in only by electron-builder and its packager toolchain, none of which ships in the app bundle or
+    # runs for the user — it is build-time dev tooling. No tar release inside electron-builder's range removes this
+    # yet. Remove this the moment electron-builder accepts a patched tar.
+    "GHSA-25mm-r35j-6hgm": {
+        "package": "tar",
+        "severity": "high",
+        "reason": "dev-only build tooling (electron-builder), no in-range fix available",
+        "owner": "Mayuresh Kulkarni",
+        "review_by": date(2027, 1, 31),
+        "tracking": "https://github.com/advisories/GHSA-25mm-r35j-6hgm",
+    },
+}
 
 
 class AuditError(Exception):
