@@ -70,18 +70,20 @@ def test_releasing_a_connection_leaves_a_same_command_process_in_another_folder(
 
 
 def test_client_for_passes_the_cwd_to_the_pool():
-    with patch.object(manager, "acquire_pooled") as acquire:
+    # Every stdio start goes through mcp_service.start_client, so that is the seam _client_for reaches.
+    with patch("marketplace.mcp_service.start_client") as start:
         manager._client_for(_conn(cwd="C:/skills/x"))
 
-    assert acquire.call_args.args[0]["cwd"] == "C:/skills/x"
+    assert start.call_args.args[0]["cwd"] == "C:/skills/x"
 
 
 def test_client_for_without_a_cwd_builds_the_same_config_as_before():
-    with patch.object(manager, "acquire_pooled") as acquire:
+    with patch("marketplace.mcp_service.start_client") as start:
         manager._client_for(_conn())
 
-    assert acquire.call_args.args[0] == {
+    assert start.call_args.args[0] == {
         "command": "uv", "args": ["run", "main.py"], "env": {"K": "v"}, "name": "srv",
+        "transport": "stdio",
     }
 
 

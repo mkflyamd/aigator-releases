@@ -3100,6 +3100,7 @@
               'This server cannot run in the sandbox, so it needs your approval to run on this computer.',
           }),
         );
+        renderHostConsent();
         return;
       }
 
@@ -3213,6 +3214,60 @@
       };
       footer.appendChild(approveBtn);
       approveBtn.focus();
+    }
+
+    // A server that cannot be sandboxed runs on this computer with the user's full access, so it needs a native consent
+    // dialog the page cannot draw or script. The Ask button calls the shell's IPC; the main process fetches the preview
+    // and shows the dialog itself, then signs. Here we only ask and report the outcome.
+    function renderHostConsent() {
+      const canAsk = !!(
+        window.gatorShell && typeof window.gatorShell.requestHostConsent === 'function'
+      );
+      const note = $el('p', { className: 'mcp-modal-hint' });
+      note.textContent = canAsk
+        ? 'Approve it in the dialog that opens. That approval is what lets AI Gator start this server on your computer.'
+        : 'Approving it needs the AI Gator desktop app. Open this in the app to allow it to run here.';
+      body.appendChild(note);
+
+      const askBtn = $el('button', {
+        textContent: 'Allow on this computer…',
+        className: 'btn-primary',
+      });
+      askBtn.disabled = !canAsk;
+      askBtn.onclick = function () {
+        if (_pendingSandboxApprovals.has(conn.id)) return;
+        _pendingSandboxApprovals.add(conn.id);
+        askBtn.disabled = true;
+        askBtn.textContent = 'Waiting for the dialog…';
+        note.textContent = '';
+        window.gatorShell
+          .requestHostConsent(conn.id)
+          .then(function (res) {
+            _pendingSandboxApprovals.delete(conn.id);
+            if (overlay !== thisOverlay) return;
+            if (res && res.ok) {
+              close();
+              if (opts && typeof opts.onSuccess === 'function') opts.onSuccess(res);
+              return;
+            }
+            askBtn.disabled = false;
+            askBtn.textContent = 'Allow on this computer…';
+            note.textContent =
+              (res && (res.cancelled ? '' : res.error)) ||
+              (res && res.cancelled
+                ? 'You did not allow this server, so it stays disconnected.'
+                : 'Could not allow this server.');
+          })
+          .catch(function () {
+            _pendingSandboxApprovals.delete(conn.id);
+            if (overlay !== thisOverlay) return;
+            askBtn.disabled = false;
+            askBtn.textContent = 'Allow on this computer…';
+            note.textContent = 'Could not reach the AI Gator app.';
+          });
+      };
+      footer.appendChild(askBtn);
+      if (canAsk) askBtn.focus();
     }
   };
 
