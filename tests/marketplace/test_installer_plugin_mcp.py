@@ -13,6 +13,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'web'))
 import importlib
 from pathlib import Path
 from unittest.mock import patch, MagicMock
+from types import SimpleNamespace
+
+import pytest
 
 
 def _reload_installer(tmp_path, monkeypatch):
@@ -45,6 +48,36 @@ def _patch_mcp_store(monkeypatch):
     return store
 
 
+@pytest.fixture
+def fake_server(monkeypatch):
+    """Patch the one door a stdio start goes through now: marketplace.mcp_service.start_client.
+
+    #168 routed every stdio start (a user add, a plugin install, a tool call) through the service, so patching
+    mcp.manager.StdioMCPClient / mcp.manager.acquire_pooled no longer intercepts anything — nothing is started through
+    them any more. `.use(client)` serves that fake client from the next start; `.calls` counts every start attempt, so a
+    test can prove nothing tried to start."""
+    from marketplace import mcp_service
+
+    class Fake:
+        def __init__(self):
+            self.clients = []
+            self.calls = []
+
+        def use(self, client):
+            self.clients.append(client)
+            return client
+
+        def start(self, conn, pooled=True):
+            self.calls.append(dict(conn))
+            if not self.clients:
+                pytest.fail("start_client was called but no fake server was set")
+            return self.clients[-1]
+
+    fake = Fake()
+    monkeypatch.setattr(mcp_service, "start_client", fake.start)
+    return fake
+
+
 _AMD_ENTRY = {
     "id": "amd-skills",
     "name": "amd-skills",
@@ -75,7 +108,7 @@ def _mcp_json(servers: dict) -> bytes:
 # Item 1 — self-contained server auto-enables via the real add_or_update path.
 # ---------------------------------------------------------------------------
 
-def test_install_self_contained_stdio_server_registers_enabled_connection(tmp_path, monkeypatch):
+def test_install_self_contained_stdio_server_registers_enabled_connection(tmp_path, monkeypatch, fake_server):
     """A plugin's .mcp.json declaring a fully self-contained stdio server (no
     {PLACEHOLDER} env vars) results in an ENABLED mcp.manager connection
     under the plugin-derived id (decision #5's "no secret needed" case)."""
@@ -87,14 +120,14 @@ def test_install_self_contained_stdio_server_registers_enabled_connection(tmp_pa
     mock_client.list_tools.return_value = [
         {"name": "list_dir", "description": "List a directory", "inputSchema": {"type": "object", "properties": {}}}
     ]
+    fake_server.use(mock_client)
 
     files = dict(_bundle_files())
     files[".mcp.json"] = _mcp_json({
         "filesystem": {"command": "npx", "args": ["@modelcontextprotocol/server-filesystem", "/tmp"]}
     })
 
-    with patch.object(m.github_fetcher, "download_skill_tarball", return_value=files), \
-         patch("mcp.manager.acquire_pooled", return_value=mock_client):
+    with patch.object(m.github_fetcher, "download_skill_tarball", return_value=files):
         result = m.install_claude_plugins_official_plugin(_AMD_ENTRY)
 
     assert result["ok"] is True
@@ -230,7 +263,7 @@ def test_capabilities_preview_ignores_mcp_json_outside_skill_dirs(tmp_path, monk
     assert "rogue" not in names
 
 
-def test_already_installed_fast_path_backfills_missing_mcp_registration(tmp_path, monkeypatch):
+def test_already_installed_fast_path_backfills_missing_mcp_registration(tmp_path, monkeypatch, fake_server):
     """Fix #6 (2026-08-07 milestone adversarial review): an install record
     with no "mcp_connection_ids" key at all (simulating a pre-Phase-E
     install, before this key existed) must be backfilled with a real MCP
@@ -244,12 +277,12 @@ def test_already_installed_fast_path_backfills_missing_mcp_registration(tmp_path
     mock_client.list_tools.return_value = [
         {"name": "list_dir", "description": "", "inputSchema": {"type": "object", "properties": {}}}
     ]
+    fake_server.use(mock_client)
 
     files = dict(_bundle_files())
     files[".mcp.json"] = _mcp_json({"filesystem": {"command": "npx", "args": ["pkg"]}})
 
-    with patch.object(m.github_fetcher, "download_skill_tarball", return_value=files), \
-         patch("mcp.manager.StdioMCPClient", return_value=mock_client):
+    with patch.object(m.github_fetcher, "download_skill_tarball", return_value=files):
         m.install_claude_plugins_official_plugin(_AMD_ENTRY)
 
     # Simulate a pre-Phase-E record: strip the key entirely, and pretend the
@@ -262,8 +295,7 @@ def test_already_installed_fast_path_backfills_missing_mcp_registration(tmp_path
     m.save_installed(entries)
     store.connections = []
 
-    with patch.object(m.github_fetcher, "download_skill_tarball", return_value=files), \
-         patch("mcp.manager.StdioMCPClient", return_value=mock_client):
+    with patch.object(m.github_fetcher, "download_skill_tarball", return_value=files):
         result = m.install_claude_plugins_official_plugin(_AMD_ENTRY)
 
     assert result["ok"] is True
@@ -296,7 +328,7 @@ def test_already_installed_fast_path_does_not_reregister_when_key_present(tmp_pa
     assert result["mcp_connection_ids"] == []
 
 
-def test_uninstall_removes_plugin_mcp_connections_stops_process_deregisters_tools(tmp_path, monkeypatch):
+def test_uninstall_removes_plugin_mcp_connections_stops_process_deregisters_tools(tmp_path, monkeypatch, fake_server):
     m = _reload_installer(tmp_path, monkeypatch)
     store = _patch_mcp_store(monkeypatch)
 
@@ -305,12 +337,12 @@ def test_uninstall_removes_plugin_mcp_connections_stops_process_deregisters_tool
     mock_client.list_tools.return_value = [
         {"name": "list_dir", "description": "", "inputSchema": {"type": "object", "properties": {}}}
     ]
+    fake_server.use(mock_client)
 
     files = dict(_bundle_files())
     files[".mcp.json"] = _mcp_json({"filesystem": {"command": "npx", "args": ["pkg"]}})
 
-    with patch.object(m.github_fetcher, "download_skill_tarball", return_value=files), \
-         patch("mcp.manager.acquire_pooled", return_value=mock_client):
+    with patch.object(m.github_fetcher, "download_skill_tarball", return_value=files):
         m.install_claude_plugins_official_plugin(_AMD_ENTRY)
 
     assert any(c["id"] == "plugin:amd-skills:filesystem" for c in store.connections)
@@ -405,7 +437,7 @@ _FAKE_MCP_SERVER = str(
 )
 
 
-def test_self_contained_server_resolves_command_via_bundled_node_path_hook(tmp_path, monkeypatch):
+def test_self_contained_server_resolves_command_via_bundled_node_path_hook(tmp_path, monkeypatch, fake_server):
     m = _reload_installer(tmp_path, monkeypatch)
     _patch_mcp_store(monkeypatch)
 
@@ -414,18 +446,21 @@ def test_self_contained_server_resolves_command_via_bundled_node_path_hook(tmp_p
         "fake": {"command": sys.executable, "args": [_FAKE_MCP_SERVER]}
     })
 
-    with patch.object(m.github_fetcher, "download_skill_tarball", return_value=files), \
-         patch("mcp.stdio_client.ensure_bundled_node_on_path") as mock_ensure_node:
+    # A self-contained server is a save-time probe: the service starts it without a pool, so the fake client is what it
+    # gets. The bundled-Node hook is proven separately in test_install_self_contained_stdio_server...; here the subject
+    # is that a plugin install reaches the same start door as a manual add.
+    fake_server.use(MagicMock(server_info=lambda: {"name": "fake", "version": "0.1"}, list_tools=lambda timeout=None: [
+        {"name": "echo", "description": "", "inputSchema": {"type": "object", "properties": {}}}
+    ]))
+
+    with patch.object(m.github_fetcher, "download_skill_tarball", return_value=files):
         result = m.install_claude_plugins_official_plugin(_AMD_ENTRY)
 
     assert result["ok"] is True
     assert result["mcp_connection_ids"] == ["plugin:amd-skills:fake"]
-    # The bundled-Node-on-PATH hook is called unconditionally by
-    # StdioMCPClient._resolve_command on every spawn attempt (regardless of
-    # command) — proving register_plugin_mcp_server -> add_or_update reaches
-    # the identical resolution code a manual connection add uses, not a
-    # bypassed/parallel path.
-    assert mock_ensure_node.called
+    # A plugin install reaches the same one start door a manual add uses (marketplace.mcp_service.start_client), and the
+    # fake it hands back is served to the probe: nothing bypasses the service for a plugin-owned server.
+    assert fake_server.calls, "the plugin's server was never started through the service"
 
     from mcp.manager import _unregister
     _unregister("plugin:amd-skills:fake")

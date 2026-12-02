@@ -5,6 +5,8 @@ and the stored approval. Part B (below) plans a start and spawns the process.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import re
@@ -632,9 +634,27 @@ def _precheck(conn: dict) -> None:
         raise StartRefused("Needs your approval to run on this computer: " + (contained.reason or ""), needs_host_consent=True)
 
 
+def _start_key(conn: dict) -> str:
+    """The stable key a start uses for its sandbox container, its `state/` home and its deps folder.
+
+    A stored connection uses its id. A save-time probe has no stored id yet — the record is not persisted at the
+    moment it runs — but the sandbox start still needs a per-server key to plan its container and folders. Derive one
+    from the probe's own declaration and command so repeated probes of the same review reuse one throwaway home, and
+    `sweep_orphans` (which keeps only live stored ids) deletes it once the backend restarts."""
+    connection_id = conn.get("id")
+    if connection_id:
+        return connection_id
+    seed = f"{conn.get('command', '')}\0{json.dumps(conn.get('args') or [], sort_keys=True)}"
+    raw = conn.get("_probe_declaration")
+    if raw:
+        seed += "\0" + json.dumps(raw, sort_keys=True, default=str)
+    return "probe:" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:20]
+
+
 def spawn(conn: dict) -> SandboxProcess:
     """Start this server in its sandbox. Raises StartRefused with the reason when it cannot be started."""
-    with _start_lock(conn.get("id") or str(conn.get("command", ""))):
+    key = _start_key(conn)
+    with _start_lock(key):
         _precheck(conn)
         folder = server_dir_for(conn)
         plan = plan_runtime(conn, folder)
@@ -647,8 +667,8 @@ def spawn(conn: dict) -> SandboxProcess:
                 raise StartRefused(str(exc)) from exc
         else:
             decl = _gate(conn)  # hashes the files now, immediately before anything is granted
-        deps = preparation.deps_dir(conn["id"]) if conn.get("launch_deps") else None
-        layout = layout_for(conn["id"], folder or server_home(conn["id"]), deps)
+        deps = preparation.deps_dir(key) if conn.get("launch_deps") else None
+        layout = layout_for(key, folder or server_home(key), deps)
         declared = {name: (conn.get("env") or {})[name] for name in decl.env_names if name in (conn.get("env") or {})}
         try:
             env = contained_env(layout, declared)
@@ -662,7 +682,7 @@ def spawn(conn: dict) -> SandboxProcess:
                 argv=plan.argv, cwd=layout.state, env=env,
                 runtime_paths=plan.runtime_paths, read_paths=[Path(p) for p in decl.fs_read],
                 write_paths=[layout.state, *[Path(p) for p in decl.fs_write]],
-                network=decl.network, container=conn["id"],
+                network=decl.network, container=key,
             ))
         except SandboxUnavailable as exc:
             raise StartRefused(str(exc)) from exc
@@ -696,6 +716,10 @@ def host_start(conn: dict) -> SandboxProcess:
 def start_client(conn: dict, pooled: bool = True) -> StdioMCPClient:
     """The one way a stdio server is started. Refusals raise StartRefused before anything runs; preparation happens
     first and outside the pool lock, because it can take minutes."""
+    if conn.get("id"):
+        # The approval and the host consent are read from the stored record, never from the caller's copy of it: a tool
+        # handler holds the record as it was when the tool was registered, and the user may have stored the review since.
+        conn = _find(conn["id"]) or conn
     blocked = policy_error(conn)
     if blocked:
         raise StartRefused(blocked, policy_blocked=True)

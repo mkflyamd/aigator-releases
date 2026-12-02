@@ -1163,12 +1163,21 @@ def _probe(provisional: dict) -> dict:
         return provisional
     try:
         from marketplace import mcp_service
+        from sandbox import sandbox_unavailable_reason
 
+        if sandbox_unavailable_reason() is not None:
+            # The probe is a sandbox start; with no sandbox it can only be refused. Attaching a declaration would make
+            # the service report that refusal as a connect failure, so the save takes its normal path to the review.
+            return provisional
         preview = mcp_service.preview(provisional)
         if not preview.get("contained", True):
             # A server that runs on the host is never probed: the probe is a sandbox start, and the host start is the
             # native-dialog consent. Handing it a declaration would skip the pre-check and report the missing consent
             # as a connect failure instead of the review step the row is meant to offer.
+            return provisional
+        if preview.get("problems"):
+            # A probe is a start of the declaration the preview shows; when the preview itself reports a problem (the
+            # folder cannot be fingerprinted or granted), the save stores the review instead of attempting a start.
             return provisional
         declaration = preview["declaration"]
     except Exception:
