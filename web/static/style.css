@@ -23688,3 +23688,84 @@ body.tab-fullscreen {
   fill: var(--text-muted) !important;
   stroke: var(--text-muted) !important;
 }
+
+/* Usage sharing notice and toast */
+.usage-notice-box {
+  width: 540px;
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+}
+.usage-notice-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--text);
+}
+.usage-notice-title:focus {
+  outline: none;
+}
+.usage-notice-title:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+.usage-notice-intro {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--text-sub);
+}
+.usage-notice-actions {
+  align-items: center;
+}
+.usage-tip-wrap {
+  margin-left: 0.35rem;
+  vertical-align: middle;
+}
+.usage-tip {
+  top: 100%;
+  bottom: auto;
+  margin-top: 8px;
+  font-weight: 400;
+  text-align: left;
+}
+.usage-tip::before {
+  content: '';
+  position: absolute;
+  top: -8px;
+  left: 0;
+  right: 0;
+  height: 8px;
+}
+.usage-tip::after {
+  top: auto;
+  bottom: 100%;
+  border-top-color: transparent;
+  border-bottom-color: var(--border2);
+}
+.usage-tip ul {
+  margin: 0.2rem 0 0.5rem;
+  padding-left: 1.1rem;
+}
+.usage-tip p {
+  margin: 0;
+}
+.usage-tip p strong {
+  display: inline;
+  margin-right: 0.25rem;
+}
+.usage-tip-wrap:hover .usage-tip,
+.usage-tip-wrap:focus-within .usage-tip {
+  display: block;
+}
+.usage-tip-wrap.dismissed .usage-tip {
+  display: none;
+}
+.usage-tip-wrap:focus-within .hint-info-btn {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #000;
+}
+.toggle-switch input:disabled + .toggle-track {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
