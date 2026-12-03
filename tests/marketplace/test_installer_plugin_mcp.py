@@ -149,6 +149,46 @@ def test_install_self_contained_stdio_server_registers_enabled_connection(tmp_pa
     assert entry["mcp_connection_ids"] == ["plugin:amd-skills:filesystem"]
 
 
+def test_a_connect_that_outlives_its_timeout_does_not_save_after_the_skill_is_disabled(monkeypatch, fake_server):
+    """A timeout returns while the connect worker keeps going. If the user removes the skill before the worker
+    reaches its save, the worker must not upsert an enabled record afterwards — that would leave a server the
+    install already reported as failed. The generation bump on timeout fences the late save out, so the worker
+    records a disabled placeholder at most."""
+    import time
+    from mcp import manager
+
+    saved = []
+    monkeypatch.setattr(manager, "_load_connections", lambda: [dict(c) for c in saved])
+    monkeypatch.setattr(manager, "_save_connections", lambda conns: saved.__setitem__(slice(None), conns))
+    monkeypatch.setattr(manager, "_register", lambda conn: None)
+    monkeypatch.setattr(manager, "_unregister", lambda cid: None)
+    monkeypatch.setattr(manager, "_PLUGIN_MCP_CONNECT_TIMEOUT_S", 0.05)
+
+    # The real add_or_update runs; the connect step (start_client) is what stalls past the timeout.
+    real_start = fake_server.start
+
+    def slow_start(conn, pooled=True):
+        time.sleep(0.3)
+        return real_start(conn, pooled)
+
+    monkeypatch.setattr("marketplace.mcp_service.start_client", slow_start)
+
+    mock_client = MagicMock()
+    mock_client.server_info.return_value = {"name": "filesystem-mcp", "version": "1.0"}
+    mock_client.list_tools.return_value = [{"name": "list_dir", "inputSchema": {"type": "object", "properties": {}}}]
+    fake_server.use(mock_client)
+
+    result = manager.register_plugin_mcp_server(
+        "amd-skills", "filesystem", {"transport": "stdio", "command": "npx", "args": ["x"]})
+    assert result["ok"] is False and "timed out" in result["error"]
+
+    time.sleep(0.5)  # let the worker reach its (fenced) save after the timeout returned
+
+    # The timeout's generation bump fences the late save: no enabled connection is persisted after the failure.
+    enabled = [c for c in saved if c.get("enabled")]
+    assert enabled == [], f"a fenced worker still saved an enabled connection: {enabled}"
+
+
 # ---------------------------------------------------------------------------
 # Item 1 — unresolved secret registers a disabled/pending connection, never
 # a spawn attempt with a broken env value.

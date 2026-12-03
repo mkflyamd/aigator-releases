@@ -357,6 +357,7 @@ def test_removing_a_connection_ends_the_process_and_deletes_what_the_sandbox_kep
 
 def test_the_orphan_sweep_removes_only_what_no_connection_owns(home, monkeypatch):
     seen = {}
+    monkeypatch.setattr("config.config_is_readable", lambda: True)
     monkeypatch.setattr(svc, "sweep_containers", lambda live: seen.setdefault("live", list(live)) and 2)
     monkeypatch.setattr(svc, "sweep_stale_grants", lambda: 1)
     live_home = containment.server_home("live", home)
@@ -367,6 +368,21 @@ def test_the_orphan_sweep_removes_only_what_no_connection_owns(home, monkeypatch
     result = svc.sweep_orphans(["live"])
     assert live_home.exists() and other.exists() and not gone_home.exists()
     assert seen["live"] == ["live"] and result == {"containers": 2, "grants": 1, "folders": 1}
+
+
+def test_a_corrupt_config_keeps_every_server_folder(home, monkeypatch):
+    """A truncated config.json reads as an empty connection list; the sweep must not treat that as "no connections"
+    and delete every folder."""
+    monkeypatch.setattr("config.config_is_readable", lambda: False)
+    monkeypatch.setattr(svc, "sweep_containers", lambda live: 0)
+    monkeypatch.setattr(svc, "sweep_stale_grants", lambda: 0)
+    orphan = containment.server_home("orphan", home)
+    (orphan / "state").mkdir(parents=True)
+    (orphan / "state" / "f").write_text("x")
+
+    result = svc.sweep_orphans([])
+
+    assert orphan.exists() and result["folders"] == 0 and result["skipped"] is True
 
 
 def test_two_starts_of_one_server_never_overlap_and_each_hashes_before_it_grants(home, store, monkeypatch, script):

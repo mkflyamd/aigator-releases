@@ -800,7 +800,18 @@ _HOME_NAME = re.compile(r"^[0-9a-f]{20}$")
 
 def sweep_orphans(live_ids: Iterable[str]) -> dict:
     """At backend start: end the servers a dead backend left running, revoke sandbox grants a crash left behind and
-    delete the folders of connections that no longer exist."""
+    delete the folders of connections that no longer exist.
+
+    A corrupt config reads as an empty connection list, so `live_ids` would be empty and every server folder would be
+    deleted. When the config is present but unparseable this returns without deleting anything: the folders stay until
+    a later start can read the config and tell which connections are really gone."""
+    from config import config_is_readable
+
+    if not config_is_readable():
+        # Folders cannot be judged without a readable config. Still end servers and revoke grants a dead backend left
+        # (an empty live set only ends servers no connection owns, which is safe); leave the folders for a later start.
+        _log.warning("mcp sweep: config.json is unreadable, keeping every server folder")
+        return {"containers": sweep_containers([]), "grants": sweep_stale_grants(), "folders": 0, "skipped": True}
     live = {i for i in live_ids if i}
     containers = sweep_containers(sorted(live))
     grants = sweep_stale_grants()
