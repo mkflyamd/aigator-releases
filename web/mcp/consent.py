@@ -135,7 +135,6 @@ def administrator_override_error(conn: dict, binary: Path) -> str:
     folder = mcp_service.server_dir_for(conn)
     content = None
     if folder is not None:
-        from mcp import digests
         try:
             content = digests.content_digest(folder, mcp_service.preparation.deps_dir(conn["id"]) if conn.get("launch_deps") else None)
         except digests.UndigestableFolder:

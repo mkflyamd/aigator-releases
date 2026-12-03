@@ -209,13 +209,18 @@ def test_a_host_start_is_refused_when_no_administrator_exception_matches(home, s
 
 
 def test_the_policy_requiring_an_admin_exception_is_enforced_at_the_host_start(home, store, monkeypatch):
-    """`host_mcp_user_consent: false` is the fail-closed default: the native-dialog consent alone must not start it."""
+    """`host_mcp_user_consent: false` is the fail-closed default: the native-dialog consent alone must not start it.
+    The exceptions-available check is pinned on so the real enforcement path (building the launch/content/binary
+    digests and finding no matching exception) runs on every OS, not just the POSIX jobs where the early return
+    does not trigger."""
     from sandbox import policy
+    from mcp import consent
 
     conn = _host_conn()
     store["connections"] = [conn]
     _, called = _host_start_env(monkeypatch)
     monkeypatch.setattr(policy, "load_policy", lambda: policy.Policy(host_mcp_user_consent=False))
+    monkeypatch.setattr(consent, "host_mcp_exceptions_available", lambda p: True)
 
     with pytest.raises(svc.StartRefused, match="(?i)administrator"):
         svc.host_start(conn)
