@@ -837,9 +837,9 @@ async def lifespan(app):
     from teams_remote_control import teams_remote_control_loop
     _teams_remote_control_task = asyncio.create_task(teams_remote_control_loop())
 
-    # Remove AppContainer ACEs left by a crashed sandboxed run (Windows; no-op elsewhere).
-    import sandbox as _sandbox
-    asyncio.create_task(asyncio.to_thread(_sandbox.sweep_stale_grants))
+    # Remove AppContainer ACEs left by a crashed sandboxed run (Windows; no-op elsewhere), end MCP servers a dead backend
+    # left running and delete the sandbox folders of connections that no longer exist.
+    asyncio.create_task(asyncio.to_thread(sweep_sandbox_leftovers))
 
     # Respawn any spawned preset MCP servers that were orphaned by a restart
     # (e.g. Google Workspace's workspace-mcp process), then start the background
@@ -936,6 +936,24 @@ app.include_router(dictation_router)
 app.include_router(demo_clips_router)
 app.include_router(demo_projects_router)
 app.include_router(code_agent_router, prefix="/api/code_agent")
+
+
+def sweep_sandbox_leftovers() -> None:
+    """Startup: revoke sandbox grants and end MCP servers a dead backend left running.
+
+    The live set is read from the connection store first. If that read fails the sweep does not run at all: an
+    unreadable store with nothing in it must never be read as "no connections", because the sweep would then delete
+    every server's state folder. Runs on a worker thread from the lifespan (see there)."""
+    from marketplace import mcp_service
+    from mcp.manager import _load_connections
+
+    try:
+        live = [c["id"] for c in _load_connections() if c.get("transport") == "stdio" and c.get("id")]
+    except Exception as exc:  # an unreadable store must never read as "no connections"
+        logger.warning("Sandbox sweep skipped: %s", exc)
+        return
+    mcp_service.sweep_orphans(live)
+
 
 # ── Middleware ────────────────────────────────────────────────────────────────
 

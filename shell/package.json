@@ -32,6 +32,8 @@
     "asar": true,
     "files": [
       "atlassian-urls.js",
+      "host-consent-main.js",
+      "host-consent.js",
       "hud-preload.js",
       "hud_recorder.js",
       "main.js",

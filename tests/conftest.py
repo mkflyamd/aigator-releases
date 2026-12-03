@@ -141,6 +141,7 @@ def windows_container(tmp_path_factory):
     try:
         yield lw
     finally:
+        lw.sweep_containers(set())
         lw.sweep_stale_grants()
         lw.revoke_runtime_grants()
         lw.delete_profile(name)

@@ -84,6 +84,8 @@ class SandboxResult:
     timed_out: bool
 
 
+from .spawned import SandboxProcess, SpawnRequest  # noqa: E402  (re-exported)
+
 _PROBE_LOCK = threading.Lock()
 _PROBE: tuple[str, str | None] | None = None
 
@@ -132,6 +134,37 @@ def launch_sandboxed(req: SandboxRequest) -> SandboxResult:
     if sandbox_level() != "enforced":
         raise SandboxUnavailable(sandbox_unavailable_reason() or "The sandbox is unavailable.")
     return _launcher().launch(req)
+
+
+def spawn_sandboxed(req: SpawnRequest) -> SandboxProcess:
+    """Start a long-lived contained process (an MCP server). The caller owns it and must close() it.
+
+    Unlike launch_sandboxed this does not hold the sandbox run lock, so one-shot runs continue while it lives."""
+    if sandbox_level() != "enforced":
+        raise SandboxUnavailable(sandbox_unavailable_reason() or "The sandbox is unavailable.")
+    return _launcher().spawn(req)
+
+
+def remove_container(container: str) -> None:
+    """Forget a server's sandbox identity: Windows revokes its ACEs and deletes its profile. Never raises."""
+    try:
+        module = _launcher()
+        if module is not None and hasattr(module, "remove_container"):
+            module.remove_container(container)
+    except Exception as exc:
+        _log.warning("sandbox: could not remove a server's container (%s)", type(exc).__name__)
+
+
+def sweep_containers(live: Sequence[str]) -> int:
+    """Remove the sandbox state of every server not in `live`: Windows ACEs and profiles, macOS process groups.
+    Never raises. Returns the number of servers cleaned up."""
+    try:
+        module = _launcher()
+        if module is not None and hasattr(module, "sweep_containers"):
+            return module.sweep_containers(set(live))
+    except Exception as exc:
+        _log.warning("sandbox: server container sweep failed (%s)", type(exc).__name__)
+    return 0
 
 
 def ungrantable_paths(read_paths: Sequence[Path], write_paths: Sequence[Path]) -> list[Path]:

@@ -148,4 +148,9 @@ contextBridge.exposeInMainWorld('gatorShell', {
   // the "My Widgets" drawer eye toggle). excluded=true → hidden during capture.
   setWidgetCaptureExcluded: (widgetId, excluded) =>
     ipcRenderer.invoke('hud:set-capture-for-widget', widgetId, excluded),
+
+  // Host consent for an MCP server that must run outside the sandbox. The main
+  // process fetches the preview, shows a native dialog, and signs on Allow; this
+  // only asks. Resolves to { ok: true, digest } or { ok: false, cancelled/error }.
+  requestHostConsent: (connectionId) => ipcRenderer.invoke('mcp-host-consent', connectionId),
 });
