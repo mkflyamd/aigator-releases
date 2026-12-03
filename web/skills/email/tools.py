@@ -344,43 +344,68 @@ def _reply_recipients(orig: dict, reply_all: bool, me: str) -> tuple[list[dict],
 
 
 def _fetch_original_email_context(message_id: str) -> dict:
-    """Fetch subject + sender from original email for reply/forward context."""
-    from .._m365.helpers import get_graph_client
+    """Fetch subject + sender + recipients from the original email for
+    reply/forward context.
 
+    First tries the id as-is. If that fails (an OWA/EWS id with '/', or a
+    conversationId), resolves it to a fetchable message id via
+    helpers.resolve_graph_message_id_strict and retries. Returns a dict with
+    `ok=True` and the fields on success, or `ok=False` and `error` — the
+    caller MUST NOT create a draft on `ok=False`, because the stored id would
+    404 on Approve and the card would show empty To/CC/Subject.
+    """
+    from .._m365.helpers import get_graph_client, resolve_graph_message_id_strict
+
+    gc = get_graph_client()
+    select = "subject,from,toRecipients,ccRecipients"
+    resolved_id = message_id
     try:
-        gc = get_graph_client()
-        select = "subject,from,toRecipients,ccRecipients"
-        msg = _fetch_message_by_id(gc, message_id, select)
-        return {
-            "subject": msg.get("subject", ""),
-            "from_addr": msg.get("from", {}).get("emailAddress", {}).get("address", ""),
-            "from_name": msg.get("from", {}).get("emailAddress", {}).get("name", ""),
-            "to_recipients": [
-                r.get("emailAddress", {}).get("address", "")
-                for r in msg.get("toRecipients", [])
-            ],
-            "cc_recipients": [
-                r.get("emailAddress", {}).get("address", "")
-                for r in msg.get("ccRecipients", [])
-            ],
-            "to_people": _people_of(msg.get("toRecipients")),
-            "cc_people": _people_of(msg.get("ccRecipients")),
-        }
+        msg = _fetch_message_by_id(gc, resolved_id, select)
     except Exception as ex:
-        import logging
+        resolved_id = resolve_graph_message_id_strict(gc, message_id)
+        if not resolved_id:
+            import logging
 
-        logging.getLogger("graph_client").warning(
-            "Failed to fetch original email context for %s: %s", message_id, ex
-        )
-        return {
-            "subject": "",
-            "from_addr": "",
-            "from_name": "",
-            "to_recipients": [],
-            "cc_recipients": [],
-            "to_people": [],
-            "cc_people": [],
-        }
+            logging.getLogger("graph_client").warning(
+                "Could not resolve message id for reply/forward: %s: %s", message_id, ex
+            )
+            return {
+                "ok": False,
+                "error": (
+                    "Could not open that message to reply — Outlook may have it "
+                    "open in a form Gator can't read. Open it in Outlook and try again."
+                ),
+                "message_id": "",
+            }
+        try:
+            msg = _fetch_message_by_id(gc, resolved_id, select)
+        except Exception as ex2:
+            import logging
+
+            logging.getLogger("graph_client").warning(
+                "Resolved id still failed for reply/forward: %s -> %s: %s",
+                message_id,
+                resolved_id,
+                ex2,
+            )
+            return {"ok": False, "error": "Could not open that message to reply.", "message_id": ""}
+    return {
+        "ok": True,
+        "message_id": resolved_id,
+        "subject": msg.get("subject", ""),
+        "from_addr": msg.get("from", {}).get("emailAddress", {}).get("address", ""),
+        "from_name": msg.get("from", {}).get("emailAddress", {}).get("name", ""),
+        "to_recipients": [
+            r.get("emailAddress", {}).get("address", "")
+            for r in msg.get("toRecipients", [])
+        ],
+        "cc_recipients": [
+            r.get("emailAddress", {}).get("address", "")
+            for r in msg.get("ccRecipients", [])
+        ],
+        "to_people": _people_of(msg.get("toRecipients")),
+        "cc_people": _people_of(msg.get("ccRecipients")),
+    }
 
 
 def _tool_reply_email(message_id: str, body: str, reply_all: bool = False) -> dict:
@@ -389,12 +414,17 @@ def _tool_reply_email(message_id: str, body: str, reply_all: bool = False) -> di
 
     action = "replyAll" if reply_all else "reply"
     orig = _fetch_original_email_context(message_id)
+    if not orig.get("ok"):
+        # Do NOT create a draft we cannot deliver: the stored id would 404 on
+        # Approve and the card would look like a broken new email. Fail loudly.
+        return {"error": orig.get("error", "Could not open that message to reply.")}
+    stored_id = orig.get("message_id") or message_id
     subject = f"Re: {orig['subject']}" if orig["subject"] else ""
     body_html = rich.normalize(body)
     to_people, cc_people = _reply_recipients(orig, reply_all, _my_email_address())
     draft_id = create_draft(
         draft_type="email-reply",
-        params={"message_id": message_id, "body": body, "body_html": body_html, "reply_all": reply_all},
+        params={"message_id": stored_id, "body": body, "body_html": body_html, "reply_all": reply_all},
         preview={
             "action": action,
             "subject": subject,
@@ -408,7 +438,7 @@ def _tool_reply_email(message_id: str, body: str, reply_all: bool = False) -> di
         "data": {
             "draft_id": draft_id,
             "action": action,
-            "message_id": message_id,
+            "message_id": stored_id,
             "subject": subject,
             "to": ", ".join(p["email"] for p in to_people),
             "to_names": ", ".join(p["name"] or p["email"] for p in to_people),
@@ -429,11 +459,14 @@ def _tool_forward_email(message_id: str, to: str, comment: str = "") -> dict:
 
     to_addrs = [a.strip() for a in to.split(",") if a.strip()]
     orig = _fetch_original_email_context(message_id)
+    if not orig.get("ok"):
+        return {"error": orig.get("error", "Could not open that message to forward.")}
+    stored_id = orig.get("message_id") or message_id
     subject = f"Fw: {orig['subject']}" if orig["subject"] else ""
     body_html = rich.normalize(comment)
     draft_id = create_draft(
         draft_type="email-forward",
-        params={"message_id": message_id, "to": to, "comment": comment, "body_html": body_html},
+        params={"message_id": stored_id, "to": to, "comment": comment, "body_html": body_html},
         preview={
             "to": to_addrs,
             "subject": subject,
@@ -446,7 +479,7 @@ def _tool_forward_email(message_id: str, to: str, comment: str = "") -> dict:
             "draft_id": draft_id,
             "subject": subject,
             "to": ", ".join(to_addrs),
-            "message_id": message_id,
+            "message_id": stored_id,
             "body": comment,
             "body_snippet": (comment or "")[:200],
             **rich.rich_payload("email", body_html),
@@ -579,34 +612,11 @@ def _resolve_to_message_id(gc, item_id: str) -> str:
 
 
 def _translate_exchange_id(gc, item_id: str) -> str:
-    """Convert an OWA/EWS-style message id into a Graph restId.
+    """Convert an OWA/EWS-style message id into a Graph restId; see
+    helpers._translate_exchange_id (the shared recovery point)."""
+    from .._m365.helpers import _translate_exchange_id as _shared
 
-    OWA exposes ids like 'AAkALg.../EWg0...' that contain a literal '/'.
-    Percent-encoding them is necessary but NOT sufficient: Graph decodes %2F
-    back to '/' server-side and splits the path, so a direct fetch always fails
-    with 400 "Resource not found for the segment '<tail>'" no matter how the id
-    is escaped. translateExchangeIds converts them to the slash-free restId
-    form ('AAMkA...') which fetches normally.
-
-    Returns "" when the id isn't translatable (e.g. it's a conversationId,
-    which Graph rejects with "isn't an ID of a folder, item or mailbox").
-    """
-    try:
-        res = gc.post(
-            "/me/translateExchangeIds",
-            {
-                "inputIds": [item_id],
-                "sourceIdType": "restImmutableEntryId",
-                "targetIdType": "restId",
-            },
-        )
-        entry = (res.get("value") or [{}])[0]
-        if entry.get("errorDetails"):
-            return ""
-        return entry.get("targetId", "") or ""
-    except Exception as ex:
-        print(f"[email.translate] id translation failed for {item_id!r}: {ex}", flush=True)
-        return ""
+    return _shared(gc, item_id)
 
 
 def _fetch_message_by_id(gc, message_id: str, select: str) -> dict:

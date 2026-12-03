@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import importlib.util
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -237,6 +238,103 @@ def get_cached_me(gc) -> dict:
 def get_current_user_display_name(gc) -> str:
     """Return the signed-in user's display name (cached)."""
     return get_cached_me(gc).get("displayName", "")
+
+
+def _translate_exchange_id(gc, item_id: str) -> str:
+    """Convert an OWA/EWS-style id into a Graph restId; "" if not translatable.
+
+    OWA exposes ids like 'AAkALg.../EWg0...' that contain a literal '/'.
+    Percent-encoding them is necessary but NOT sufficient: Graph decodes %2F
+    back to '/' server-side and splits the path, so a direct fetch always fails
+    with 400 "Resource not found for the segment '<tail>'" no matter how the id
+    is escaped. translateExchangeIds converts them to the slash-free restId
+    form ('AAMkA...') which fetches normally. A conversationId is rejected here
+    (the caller then falls back to resolve_graph_message_id).
+    """
+    try:
+        res = gc.post(
+            "/me/translateExchangeIds",
+            {
+                "inputIds": [item_id],
+                "sourceIdType": "restImmutableEntryId",
+                "targetIdType": "restId",
+            },
+        )
+        entry = (res.get("value") or [{}])[0]
+        if entry.get("errorDetails"):
+            return ""
+        return entry.get("targetId", "") or ""
+    except Exception as ex:
+        print(f"[email.translate] id translation failed for {item_id!r}: {ex}", flush=True)
+        return ""
+
+
+def _resolve_conversation_id(gc, item_id: str) -> str:
+    """Resolve a conversationId to its newest message id; "" if none.
+
+    A pinned OWA item can carry data-convid (a conversationId). Graph's
+    GET /me/messages/{id} only accepts a MESSAGE id and 400s on a
+    conversationId. Returns "" if nothing is found; safe to call with a real
+    message id too (only used as a fallback after a direct fetch failed).
+    """
+    try:
+        # OData $filter needs single quotes doubled inside the value.
+        safe = item_id.replace("'", "''")
+        # Do NOT combine $filter=conversationId with $orderby — Graph rejects it
+        # with 400 "restriction or sort order is too complex". Filter only,
+        # then pick the newest message client-side.
+        res = gc.get(
+            "/me/messages",
+            params={
+                "$filter": f"conversationId eq '{safe}'",
+                "$top": "25",
+                "$select": "id,receivedDateTime",
+            },
+        )
+        items = (res or {}).get("value") or []
+        if not items:
+            return ""
+        items.sort(key=lambda m: m.get("receivedDateTime") or "", reverse=True)
+        return items[0].get("id", "")
+    except Exception as ex:
+        print(f"[email.resolve] conversationId lookup failed for {item_id!r}: {ex}", flush=True)
+        return ""
+
+
+def resolve_graph_message_id(gc, item_id: str) -> str:
+    """Return a message id fetchable by GET /me/messages/{id}, or "" if none.
+
+    OWA/EWS ids that contain '/', and conversationIds, both 400 on a direct
+    fetch. This is the single recovery point for the reply/forward draft path
+    and the email routes: try translateExchangeIds (slash-free restId), then
+    the conversationId fallback. A plain message id that already fetches is
+    returned unchanged (the caller normally calls this only after a direct
+    fetch failed, but it is safe to call up front).
+    """
+    translated = _translate_exchange_id(gc, item_id)
+    if translated:
+        return translated
+    resolved = _resolve_conversation_id(gc, item_id)
+    if resolved:
+        return resolved
+    return item_id  # caller re-fetches; a direct id that already works round-trips
+
+
+def resolve_graph_message_id_strict(gc, item_id: str) -> str:
+    """Like resolve_graph_message_id, but "" if the id cannot be made fetchable.
+
+    Verifies the result with a direct $select=id GET so the draft path never
+    stores an id that will 404 on Approve. Used where a bad id must fail loudly
+    instead of degrading silently.
+    """
+    candidate = resolve_graph_message_id(gc, item_id)
+    if not candidate:
+        return ""
+    try:
+        gc.get(f"/me/messages/{urllib.parse.quote(candidate, safe='')}", {"$select": "id"})
+        return candidate
+    except Exception:
+        return ""
 
 
 def html_to_text(html: str, max_len: int = 0) -> str:
