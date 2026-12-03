@@ -245,6 +245,8 @@ class StdioMCPClient:
         # one call being abandoned never disturbs another. The boxes are unbounded: unread bytes are capped
         # reader-side by MAX_QUEUED_BYTES, which fails the session instead of silently dropping a line.
         self._pending: dict[int, queue.Queue] = {}
+        # Requests whose caller stopped waiting and which the server has not answered yet.
+        self._cancelled: set[int] = set()
         self._eof = False
         self._queued = 0
         self._queued_lock = threading.Lock()
@@ -339,6 +341,13 @@ class StdioMCPClient:
         with self._id_lock:
             return len(self._pending)
 
+    def has_unanswered_cancels(self, request_ids) -> bool:
+        """True while the server still owes a reply to one of these cancelled requests on a live process."""
+        with self._id_lock:
+            if self._eof or self._proc is None or self._proc.poll() is not None:
+                return False
+            return any(i in self._cancelled for i in list(request_ids))
+
     def _wake_waiters(self, item) -> None:
         with self._id_lock:
             if item is _EOF:
@@ -353,15 +362,16 @@ class StdioMCPClient:
     def _route(self, line: bytes) -> None:
         """Hand one raw line to the request it answers.
 
-        Main's byte accounting stays reader-global: every counted line is subtracted exactly once, where
-        it physically leaves the system — a waiter consuming it, a mailbox drained at close, or here, a
-        line no one waits for. An unread mailbox is still unread bytes; a reply no caller has is not.
+        Main's byte accounting stays reader-global, exactly: a counted line leaves the ledger only when
+        a waiter consumes it (`_exchange`). A line that arrives with no one waiting is still unread
+        output from the server — exactly the flood the queue bound exists to end — so dropping it does
+        not un-count it.
         """
         try:
             msg = json.loads(line)
         except json.JSONDecodeError:
-            # Not JSON-RPC, so it cannot be tied to a request. One waiter reports it (the oldest, as the
-            # shared queue did); failing every call on the process would lose replies that are still due.
+            # Not JSON-RPC, so it cannot be tied to a request. One waiter reports it (the oldest, as the shared
+            # queue did); failing every call on the process would lose replies that are still due.
             with self._id_lock:
                 box = self._pending[min(self._pending)] if self._pending else None
             if box is None:
@@ -369,8 +379,11 @@ class StdioMCPClient:
             box.put_nowait(line)
             return
         req_id = msg.get("id") if isinstance(msg, dict) else None
+        box = None
         with self._id_lock:
-            box = self._pending.get(req_id) if isinstance(req_id, int) else None
+            if isinstance(req_id, int):
+                box = self._pending.get(req_id)
+                self._cancelled.discard(req_id)
         if box is None:
             return  # a notification, or the reply to a request nobody waits for any more; still counted
         box.put_nowait(line)
@@ -532,6 +545,7 @@ class StdioMCPClient:
         tool: str,
         arguments: dict[str, Any] | None = None,
         on_request: Callable[[int], None] | None = None,
+        timeout: float | None = None,
     ) -> str:
         from mcp.audit import schedule_mcp_call
         from mcp import trace
@@ -544,7 +558,7 @@ class StdioMCPClient:
         try:
             _t_rpc = time.perf_counter_ns()
             resp = self._send(
-                "tools/call", {"name": tool, "arguments": arguments or {}}, on_request=on_request
+                "tools/call", {"name": tool, "arguments": arguments or {}}, timeout=timeout, on_request=on_request
             )
             _call_t.add("call", time.perf_counter_ns() - _t_rpc)
             if "error" in resp:
@@ -570,6 +584,8 @@ class StdioMCPClient:
         other call on it carry on."""
         with self._id_lock:
             box = self._pending.pop(request_id, None)
+            if box is not None:
+                self._cancelled.add(request_id)
         if box is not None:
             try:
                 box.put_nowait(_ABANDONED)

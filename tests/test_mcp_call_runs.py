@@ -20,7 +20,7 @@ from mcp import manager  # noqa: E402
 from mcp import stdio_client  # noqa: E402
 from mcp.stdio_client import StdioMCPClient  # noqa: E402
 from runs.records import RunStore  # noqa: E402
-from runs.supervisor import RunSupervisor, reset_supervisor  # noqa: E402
+from runs.supervisor import McpAbandoned, McpDispatchRefused, RunSupervisor, reset_supervisor  # noqa: E402
 from runs.turn import current_turn  # noqa: E402
 
 SCHEMA = {"type": "object", "properties": {}}
@@ -32,6 +32,48 @@ def sup(tmp_path):
     reset_supervisor(supervisor)
     yield supervisor
     reset_supervisor(None)
+
+
+@pytest.fixture
+def hermetic_start_seam(monkeypatch):
+    """Lift the host-consent gate off the two real-server tests, the way tests/mcp/test_manager.py does.
+
+    `mcp_service.start_client` refuses a stdio start until the sandbox review or the host consent is stored
+    (approval_is_current / has_host_consent / a verifying consent record). That gate post-dates the record
+    machinery these tests pin, and a unit test cannot store a native-dialog consent. The seam is exactly the
+    three checks the convention patches — everything after them is real: the service spawns the server as a host
+    process, and the client, the pool, and the per-request mailboxes under test run unmocked.
+    """
+    from marketplace import mcp_service
+
+    def _approved(conn: dict) -> dict:
+        return {**conn, "sandbox": {"approval": {"digest": "test-approval"}}}
+
+    monkeypatch.setattr(mcp_service, "approval_is_current", lambda conn: True)
+    monkeypatch.setattr(mcp_service, "has_host_consent", lambda conn: True)
+    real_service_cfg = mcp_service.service_cfg
+    monkeypatch.setattr(mcp_service, "service_cfg", lambda conn: real_service_cfg(_approved(conn)))
+    # Force the host branch of the start decision and replace only the spawn itself: the server really runs as a
+    # host process with a real StdioMCPClient, pool entry, reader thread and mailboxes; just none of the
+    # sandbox-owned state (consent record, admin exception, host-procs file, state dir) is consulted or written.
+    from mcp.containment import Containment
+    monkeypatch.setattr(mcp_service, "effective", lambda conn, server_dir=None: Containment(False, "test host"))
+
+    def fake_host_start(conn):
+        import subprocess
+        import sys
+        env = {**os.environ, **{str(k): str(v) for k, v in (conn.get("env") or {}).items()}}
+        # Like the product's host spawn: its own session on POSIX, because HostProcess.kill_tree ends the tree
+        # with killpg — without a group of its own the SIGKILL misses, and close() burns the full wait(5) before
+        # the fallback kill.
+        extra = {"start_new_session": True} if sys.platform != "win32" else {}
+        proc = subprocess.Popen([conn["command"], *[str(a) for a in conn.get("args", [])]],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                env=env, bufsize=0, **extra)
+        from mcp.stdio_client import HostProcess
+        return HostProcess(proc)
+
+    monkeypatch.setattr(mcp_service, "host_start", fake_host_start)
 
 
 def _register(monkeypatch, transport="http", conn_id="mcp-demo", tools=("lookup",), **overrides):
@@ -109,7 +151,7 @@ def test_a_stopped_turn_walks_away_cancels_its_own_request_and_releases_the_proc
     client = MagicMock(spec=StdioMCPClient)
     client.in_flight.return_value = 0
 
-    def call(tool, arguments, on_request=None):
+    def call(tool, arguments, on_request=None, timeout=None):
         on_request(41)
         return hang(tool, arguments)
 
@@ -213,8 +255,8 @@ def test_a_server_at_its_abandoned_limit_is_marked_unhealthy_and_gets_no_more_ca
 
 # ── the stdio cancel notice ─────────────────────────────────────────────────
 
-class _Stdin(io.StringIO):
-    pass
+class _Stdin(io.BytesIO):
+    """Fake stdin with main's byte contract: `_write` sends a memoryview of the encoded line, not a str."""
 
 
 def _stdio_client():
@@ -225,7 +267,11 @@ def _stdio_client():
     client._next_id = 7
     client._id_lock = threading.Lock()
     client._pending = {}
+    client._cancelled = set()
     client._eof = False
+    client._queued = 0
+    client._queued_lock = threading.Lock()
+    client._limit_error = None
     client._stderr_lines = []
     client._stderr_reader = None
     client._proc = MagicMock()
@@ -243,14 +289,15 @@ def test_stdio_cancel_names_only_the_request_it_was_given():
         client._route(_reply(7, "for a"))
         for thread in threads:
             thread.join(5)
-    notices = [json.loads(line) for line in client._proc.stdin.getvalue().splitlines()
+    notices = [json.loads(line) for line in client._proc.stdin.getvalue().decode("utf-8").splitlines()
                if "notifications/cancelled" in line]
     assert notices == [{"jsonrpc": "2.0", "method": "notifications/cancelled",
                         "params": {"requestId": 8, "reason": "stopped"}}]
 
 
 def _reply(request_id, text):
-    return json.dumps({"jsonrpc": "2.0", "id": request_id, "result": {"content": [{"type": "text", "text": text}]}}) + "\n"
+    # bytes: at head the reader pipeline (main's) hands _route raw bytes, not decoded str
+    return (json.dumps({"jsonrpc": "2.0", "id": request_id, "result": {"content": [{"type": "text", "text": text}]}}) + "\n").encode("utf-8")
 
 
 def _start_calls(client, count):
@@ -300,6 +347,76 @@ def test_abandoning_one_call_leaves_the_other_calls_on_the_same_stdio_process_wa
     assert outcomes[1] == {"value": "still wanted"}
 
 
+def test_a_non_json_line_fails_one_waiting_call_and_leaves_the_other_replies_due():
+    client = _stdio_client()
+    with patch("mcp.audit.schedule_mcp_call"):
+        ids, outcomes, threads = _start_calls(client, 2)
+        client._route(b"not json\n")
+        client._route(_reply(ids[1][0], "for second"))
+        for thread in threads:
+            thread.join(5)
+    assert "invalid JSON" in str(outcomes[0]["error"])
+    assert outcomes[1] == {"value": "for second"}
+
+
+def test_an_abandoned_call_does_not_poison_its_sibling_and_a_byte_breach_still_ends_the_session():
+    """The two properties of the ported broker together, over per-request mailboxes: an abandoned call shares
+    nothing with its sibling, and main's queue cap stays reader-global — bytes nobody reads end the session."""
+    client = _stdio_client()
+    with patch("mcp.audit.schedule_mcp_call"):
+        ids, outcomes, threads = _start_calls(client, 2)
+        client.cancel_request(ids[0][0], "stopped")
+        threads[0].join(5)
+        assert "error" in outcomes[0] and threads[1].is_alive()  # sibling unharmed by the abandon
+        # The abandoned request's late reply has no mailbox left to wait on it: a shared queue would bury the
+        # sibling's answer behind it, mailboxes must not — and its bytes are still unread output.
+        pipe = io.BytesIO(_reply(ids[0][0], "z" * (3 * 1024 * 1024)))
+        with patch("mcp.stdio_client.MAX_QUEUED_BYTES", 2 * 1024 * 1024):
+            client._reader_loop(pipe)
+        assert client._limit_error and "2 MiB queue limit" in client._limit_error  # the breach ends the session
+        threads[1].join(5)  # every waiter wakes; none is poisoned silently
+    # main's order: the limit error is what every waiter reports, not a bare EOF.
+    assert "2 MiB queue limit" in str(outcomes[1]["error"])
+
+
+def test_a_stdio_call_may_run_to_the_mcp_budget_not_the_clients_own_default(sup):
+    client = _stdio_client()
+    client._timeout = 0.2
+    out = {}
+
+    def run():
+        with patch("mcp.audit.schedule_mcp_call"):
+            out["value"] = manager._supervised_call({"id": "srv", "name": "Demo"}, client, "slow", {}, "tab-1")
+
+    with timeouts.override("mcp", run_ms=3000, teardown_ms=500):
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        assert _wait_for(lambda: client.in_flight() == 1)
+        time.sleep(0.6)
+        client._route(_reply(7, "answered after 0.6s"))
+        thread.join(5)
+    assert out == {"value": "answered after 0.6s"}
+
+
+def test_stopped_stdio_calls_count_against_the_server_until_it_answers_or_the_process_is_replaced(sup):
+    client = _stdio_client()
+    cfg = {"id": "srv", "name": "Demo"}
+    with patch("mcp.audit.schedule_mcp_call"), timeouts.override("mcp", run_ms=100):
+        for _ in range(2):
+            with pytest.raises(McpAbandoned):
+                manager._supervised_call(cfg, client, "hang", {}, "tab-1")
+        assert sup.abandoned_count("srv") == 2
+        sent = client._proc.stdin.getvalue()
+        with pytest.raises(McpDispatchRefused):
+            manager._supervised_call(cfg, client, "hang", {}, "tab-1")
+        assert client._proc.stdin.getvalue() == sent
+
+        client._route(_reply(7, "late"))
+        assert sup.abandoned_count("srv") == 1
+        client._wake_waiters(stdio_client._EOF)
+        assert sup.abandoned_count("srv") == 0
+
+
 def test_a_dying_stdio_process_still_wakes_every_call_waiting_on_it():
     client = _stdio_client()
     with patch("mcp.audit.schedule_mcp_call"):
@@ -337,7 +454,7 @@ def _wait_for(predicate, timeout=10.0):
 
 
 def test_a_real_stdio_server_that_outlives_its_budget_gets_its_own_cancel_and_a_fresh_process(
-        monkeypatch, sup, tmp_path):
+        monkeypatch, sup, tmp_path, hermetic_start_seam):
     log = tmp_path / "fake-mcp.log"
     cfg = {"command": sys.executable, "args": [FAKE_SERVER], "env": {"FAKE_MCP_LOG": str(log)}, "name": "Demo"}
     handlers = _register(monkeypatch, transport="stdio", tools=("slow", "pid"), **cfg)
@@ -358,11 +475,11 @@ def test_a_real_stdio_server_that_outlives_its_budget_gets_its_own_cancel_and_a_
         second_pid = handlers["pid"](_context_id="tab-1")["result"]
         assert second_pid != first_pid
     finally:
-        stdio_client.release_from_pool(cfg)
+        stdio_client.release_all_for("mcp-demo")  # the service pool key carries the id, the digest and the host flag
 
 
 def test_stopping_one_call_on_a_real_stdio_server_does_not_fail_another_call_on_the_same_process(
-        monkeypatch, sup, tmp_path):
+        monkeypatch, sup, tmp_path, hermetic_start_seam):
     log = tmp_path / "fake-mcp.log"
     cfg = {"command": sys.executable, "args": [FAKE_SERVER], "env": {"FAKE_MCP_LOG": str(log)}, "name": "Demo"}
     handlers = _register(monkeypatch, transport="stdio", tools=("slow", "later", "pid"), **cfg)
@@ -400,7 +517,7 @@ def test_stopping_a_stdio_call_does_not_release_the_process_while_another_call_i
     client = MagicMock(spec=StdioMCPClient)
     client.in_flight.return_value = 1
 
-    def call(tool, arguments, on_request=None):
+    def call(tool, arguments, on_request=None, timeout=None):
         on_request(41)
         return hang(tool, arguments)
 
