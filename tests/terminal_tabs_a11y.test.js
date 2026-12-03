@@ -372,7 +372,8 @@ function shellPanel(sessions = 3) {
   vm.runInContext(read('terminal.js'), ctx);
   for (let i = 0; i < sessions; i += 1) ctx.GatorTerminal.newSession();
   const panel = ctx.document.getElementById('gator-terminal-panel');
-  return { ctx, panel, strip: panel.querySelector('.gtp-tabs-scroll') };
+  const row = panel.querySelector('.gtp-tabs');
+  return { ctx, panel, row, strip: row.querySelector('.gtp-tabs-scroll') };
 }
 
 test('general terminal tabs carry tab semantics, panel links and a named tablist', () => {
@@ -406,12 +407,13 @@ test('general terminal tabs: Enter and Space select, arrows only move focus', ()
 });
 
 test('general terminal buttons have explicit names', () => {
-  const { panel, strip } = shellPanel(1);
+  const { panel, row, strip } = shellPanel(1);
   assert.equal(
     tabsOf(strip)[0].querySelector('.gtp-tab-close').getAttribute('aria-label'),
     'Close shell 1',
   );
-  assert.equal(strip.querySelector('.gtp-tab-new').getAttribute('aria-label'), 'New terminal');
+  // The + button is a sibling of the scrollable tab strip, not inside it (#155).
+  assert.equal(row.querySelector('.gtp-tab-new').getAttribute('aria-label'), 'New terminal');
   assert.equal(
     panel.querySelector('#gtp-close').getAttribute('aria-label'),
     'Close terminal panel',

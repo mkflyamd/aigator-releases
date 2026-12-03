@@ -263,6 +263,18 @@ def test_remove_container_keeps_the_entry_when_an_ace_cannot_be_revoked(win, tmp
     assert "mcp-1" in lw._ledger_load()["mcp"]
 
 
+def test_remove_container_keeps_the_entry_when_the_profile_cannot_be_opened(win, tmp_path, monkeypatch):
+    lw._ensure_mcp_grants("mcp-1", lw.mcp_profile_name("mcp-1"), SID, _wanted((tmp_path, "M")))
+
+    def no_profile(name):
+        raise OSError("CreateAppContainerProfile failed")
+
+    monkeypatch.setattr(lw, "ensure_profile", no_profile)
+    lw.remove_container("mcp-1")
+    assert win.revokes == [] and win.deleted == []
+    assert "mcp-1" in lw._ledger_load()["mcp"]
+
+
 def test_sweep_removes_only_servers_that_no_longer_exist(win, tmp_path):
     a, b = tmp_path / "a", tmp_path / "b"
     a.mkdir()
