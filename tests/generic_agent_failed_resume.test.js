@@ -18,7 +18,15 @@ const startFn = SRC.slice(start, end);
 function run(order, opts) {
   const prompts = [];
   const messages = [];
-  const state = { agent: 'claude', projectId: 'p', repoPath: '/r', order: [...order], sessions: {}, seq: 0, termsEl: { appendChild() {} } };
+  const state = {
+    agent: 'claude',
+    projectId: 'p',
+    repoPath: '/r',
+    order: [...order],
+    sessions: {},
+    seq: 0,
+    termsEl: { appendChild() {} },
+  };
   const box = () => ({ remove() {}, style: {} });
   const ctx = {
     _genAgentTerminals: { k: state },
@@ -32,7 +40,10 @@ function run(order, opts) {
     _ocFit() {},
     requestAnimationFrame: (cb) => cb(),
     _caHeadersAsync: async () => ({}),
-    _ocFetch: async () => ({ ok: false, json: async () => ({ detail: 'Session not found in this project.' }) }),
+    _ocFetch: async () => ({
+      ok: false,
+      json: async () => ({ detail: 'Session not found in this project.' }),
+    }),
     _genAgentShowStartPrompt: (...a) => prompts.push(a),
     _genAgentActiveSess: () => null,
     _genAgentActivateSession() {},
