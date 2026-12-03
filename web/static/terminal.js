@@ -32,6 +32,7 @@
     if (opts.className) el.className = opts.className;
     if (opts.text) el.textContent = opts.text;
     if (opts.title) el.title = opts.title;
+    if (opts.label) el.setAttribute('aria-label', opts.label);
     if (opts.type) el.type = opts.type;
     return el;
   }
@@ -53,10 +54,13 @@
     // Single combined row: scrollable tabs + new-tab on the left, fixed action cluster on the right
     const tabs = _el('div', { className: 'gtp-tabs' });
     const tabsScroll = _el('div', { className: 'gtp-tabs-scroll' });
+    tabsScroll.setAttribute('role', 'tablist');
+    tabsScroll.setAttribute('aria-label', 'Terminal sessions');
     const newTabBtn = _el('button', {
       type: 'button',
       className: 'gtp-tab-new',
       title: 'New terminal',
+      label: 'New terminal',
       text: '+',
     });
 
@@ -66,6 +70,7 @@
       className: 'gtp-btn gtp-btn-icon',
       id: 'gtp-layout',
       title: 'Switch layout',
+      label: 'Switch layout',
     });
     layoutBtn.appendChild(_el('span', { className: 'material-symbols-outlined' }));
     const fullscreenBtn = _el('button', {
@@ -73,6 +78,7 @@
       className: 'gtp-btn gtp-btn-icon',
       id: 'gtp-fullscreen',
       title: 'Toggle fullscreen',
+      label: 'Toggle fullscreen',
     });
     fullscreenBtn.appendChild(_el('span', { className: 'material-symbols-outlined' }));
     const closeBtn = _el('button', {
@@ -80,6 +86,7 @@
       className: 'gtp-btn',
       id: 'gtp-close',
       title: 'Close',
+      label: 'Close terminal panel',
       text: '✕',
     });
     actions.appendChild(layoutBtn);
@@ -294,11 +301,13 @@
     STATE.sessions.forEach((s) => {
       const tab = _el('div', { className: 'gtp-tab' + (s.id === STATE.activeId ? ' active' : '') });
       tab.dataset.sid = String(s.id);
+      GatorTabs.decorate(tab, s.el, { id: 'shell-' + s.id, selected: s.id === STATE.activeId });
       const label = _el('span', { className: 'gtp-tab-label', text: s.title });
       const x = _el('button', {
         type: 'button',
         className: 'gtp-tab-close',
         title: 'Close',
+        label: 'Close ' + s.title,
         text: '✕',
       });
       tab.appendChild(label);
@@ -308,6 +317,7 @@
         if (label.isContentEditable) return;
         _activate(s.id);
       });
+      tab.addEventListener('keydown', (e) => GatorTabs.onKeydown(e, tab, () => _activate(s.id)));
       x.addEventListener('click', (e) => {
         e.stopPropagation();
         closeSession(s.id);
@@ -328,6 +338,10 @@
     STATE.sessions.forEach((s) => {
       if (s.tabEl) s.tabEl.classList.toggle('active', s.id === STATE.activeId);
     });
+    GatorTabs.syncSelection(
+      STATE.sessions.filter((s) => s.tabEl).map((s) => s.tabEl),
+      (el) => el === (_getSession(STATE.activeId) || {}).tabEl,
+    );
   }
 
   function _beginRename(sess, labelEl) {
