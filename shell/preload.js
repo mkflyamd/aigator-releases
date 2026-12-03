@@ -137,6 +137,13 @@ contextBridge.exposeInMainWorld('gatorShell', {
   // Demo projects — native "Save project to…" folder picker.
   pickDemoFolder: () => ipcRenderer.invoke('demo:pick-folder'),
 
+  // Menu -> About: the main process asks the Gator page to open its About dialog.
+  onOpenAbout: (listener) => {
+    const wrapped = () => listener();
+    ipcRenderer.on('gator:open-about', wrapped);
+    return () => ipcRenderer.removeListener('gator:open-about', wrapped);
+  },
+
   // Widget HUD — open a chat-generated HTML widget as an always-on-top
   // floating window that survives navigation. html is the raw HTML string.
   openWidgetHud: (html, opts) => ipcRenderer.invoke('widget:open-hud', html, opts),

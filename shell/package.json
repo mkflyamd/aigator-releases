@@ -60,6 +60,26 @@
       {
         "from": "../dist/THIRD_PARTY_NOTICES.txt",
         "to": "THIRD_PARTY_NOTICES.txt"
+      },
+      {
+        "from": "../TERMS.md",
+        "to": "legal/TERMS.md"
+      },
+      {
+        "from": "../PRIVACY.md",
+        "to": "legal/PRIVACY.md"
+      },
+      {
+        "from": "../TRADEMARKS.md",
+        "to": "legal/TRADEMARKS.md"
+      },
+      {
+        "from": "../NOTICE",
+        "to": "legal/NOTICE"
+      },
+      {
+        "from": "../LICENSE",
+        "to": "legal/LICENSE"
       }
     ],
     "directories": {
@@ -75,6 +95,7 @@
     "nsis": {
       "oneClick": false,
       "perMachine": false,
+      "license": "../TERMS.md",
       "allowToChangeInstallationDirectory": true
     },
     "mac": {

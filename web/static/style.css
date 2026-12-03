@@ -23688,3 +23688,176 @@ body.tab-fullscreen {
   fill: var(--text-muted) !important;
   stroke: var(--text-muted) !important;
 }
+
+/* ── Legal documents (About dialog links, Settings links, viewer, notice) ── */
+.about-legal-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.35rem 0.9rem;
+  width: 100%;
+  max-width: 280px;
+}
+.about-legal-row .legal-doc-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--accent);
+  text-decoration: none;
+}
+.about-legal-row .legal-doc-link:hover,
+.about-legal-row .legal-doc-link:focus-visible {
+  text-decoration: underline;
+}
+.legal-doc-link {
+  background: none;
+  border: none;
+  padding: 2px 0;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: none;
+}
+.legal-doc-link:hover,
+.legal-doc-link:focus-visible {
+  text-decoration: underline;
+}
+.legal-doc-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+.srow-actions .legal-doc-link {
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.legal-viewer-overlay {
+  z-index: 9100;
+}
+.legal-viewer-box {
+  background: var(--surface);
+  border: 1px solid var(--border2);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  width: min(720px, 92vw);
+  max-height: calc(100vh - 3rem);
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  padding: 1.2rem 1.4rem;
+  animation: slideUp 0.2s ease;
+}
+.legal-viewer-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--text);
+}
+.legal-viewer-title:focus {
+  outline: none;
+}
+.legal-viewer-body {
+  flex: 1;
+  overflow: auto;
+  font-size: 0.84rem;
+  line-height: 1.55;
+  color: var(--text-sub);
+  overscroll-behavior: contain;
+}
+.legal-viewer-body.legal-doc-markdown h1,
+.legal-viewer-body.legal-doc-markdown h2,
+.legal-viewer-body.legal-doc-markdown h3,
+.legal-viewer-body.legal-doc-markdown h4 {
+  color: var(--text);
+  margin: 1rem 0 0.4rem;
+  line-height: 1.3;
+}
+.legal-viewer-body.legal-doc-markdown h1 {
+  font-size: 1.15rem;
+}
+.legal-viewer-body.legal-doc-markdown h2 {
+  font-size: 1rem;
+}
+.legal-viewer-body.legal-doc-markdown h3,
+.legal-viewer-body.legal-doc-markdown h4 {
+  font-size: 0.9rem;
+}
+.legal-viewer-body.legal-doc-markdown p,
+.legal-viewer-body.legal-doc-markdown ul,
+.legal-viewer-body.legal-doc-markdown ol {
+  margin: 0.5rem 0;
+}
+.legal-viewer-body.legal-doc-markdown a {
+  color: var(--accent);
+}
+.legal-viewer-body.legal-doc-markdown table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.5rem 0;
+  font-size: 0.78rem;
+}
+.legal-viewer-body.legal-doc-markdown th,
+.legal-viewer-body.legal-doc-markdown td {
+  border: 1px solid var(--border);
+  padding: 4px 6px;
+  text-align: left;
+  vertical-align: top;
+}
+.legal-viewer-body.legal-doc-markdown th {
+  background: var(--surface2);
+  color: var(--text);
+  font-weight: 700;
+}
+.legal-doc-pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--mono, monospace);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--text-sub);
+}
+
+.legal-notice-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+  margin: 0.2rem 0 0.1rem;
+}
+
+/* First-run terms notice (mirrors the usage-sharing notice's shape) */
+.legal-notice-overlay {
+  z-index: 9100;
+}
+.legal-notice-box {
+  width: 540px;
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+}
+.legal-notice-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--text);
+}
+.legal-notice-title:focus {
+  outline: none;
+}
+.legal-notice-title:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+.legal-notice-intro {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--text-sub);
+}
+.legal-notice-actions {
+  align-items: center;
+}

@@ -4498,6 +4498,8 @@ function _initTabSystem() {
       tab.title = _deriveTitle(oldHistory);
     }
   }
+  // The legacy single-chat copy was moved into a tab above (or already was); leaving it would keep a duplicate transcript.
+  localStorage.removeItem(HISTORY_KEY);
   if (!_activeTabId || !_tabs.find((t) => t.id === _activeTabId)) {
     _activeTabId = _tabs[0].id;
   }
@@ -6588,6 +6590,11 @@ const aboutModal = document.getElementById('about-modal');
 const aboutBackdrop = document.getElementById('about-backdrop');
 const aboutClose = document.getElementById('about-close');
 
+// Also callable from the desktop menu (Help -> About) through the shell bridge.
+window.openAbout = openAbout;
+if (window.gatorShell && window.gatorShell.onOpenAbout) {
+  window.gatorShell.onOpenAbout(() => openAbout());
+}
 function openAbout() {
   aboutBackdrop.classList.remove('hidden');
   aboutModal.classList.remove('hidden');

@@ -8,7 +8,7 @@ const { app, Menu, MenuItem, BrowserWindow } = require('electron');
 //
 // Returns { menu, backItem, forwardItem } so main.js can update enabled state
 // dynamically via MenuItem.enabled without rebuilding the whole menu.
-module.exports = function buildMenu(isMac, getActiveExternalView, reloadGator) {
+module.exports = function buildMenu(isMac, getActiveExternalView, reloadGator, openAbout) {
   function getFocusedContents() {
     const win = BrowserWindow.getFocusedWindow();
     if (!win) return null;
@@ -63,13 +63,17 @@ module.exports = function buildMenu(isMac, getActiveExternalView, reloadGator) {
     },
   });
 
+  // The About item opens the app's own About dialog in every OS. On macOS the
+  // standard role is replaced with a custom item so it reaches the same dialog.
+  const aboutItem = { label: 'About AI Gator', click: () => openAbout && openAbout() };
+
   const template = [
     ...(isMac
       ? [
           {
             label: app.name,
             submenu: [
-              { role: 'about' },
+              aboutItem,
               { type: 'separator' },
               { role: 'hide' },
               { role: 'hideOthers' },
@@ -136,6 +140,7 @@ module.exports = function buildMenu(isMac, getActiveExternalView, reloadGator) {
           : [{ role: 'close' }]),
       ],
     },
+    { label: 'Help', submenu: [aboutItem] },
   ];
 
   const menu = Menu.buildFromTemplate(template);
