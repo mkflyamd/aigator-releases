@@ -23,6 +23,9 @@
     "electron": "^43.0.0",
     "electron-builder": "^26.0.12"
   },
+  "overrides": {
+    "tar": "^8.0.5"
+  },
   "build": {
     "appId": "com.amd.aigator",
     "productName": "AI Gator",
