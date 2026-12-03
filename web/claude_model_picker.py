@@ -21,14 +21,36 @@ logger = logging.getLogger(__name__)
 SETTINGS_PATH = Path.home() / ".claude" / "settings.json"
 
 
+GATEWAY_DESCRIPTION = "via gateway"
+
+
 def build_rows(models: list[str]) -> list[dict]:
     """Picker rows for every model that is not a Claude model (those already
     have built-in rows)."""
     return [
-        {"model": m, "label": m, "description": "via gateway"}
+        {"model": m, "label": m, "description": GATEWAY_DESCRIPTION}
         for m in models
         if "claude" not in m.lower()
     ]
+
+
+def merge_rows(existing: object, gateway_rows: list[dict]) -> list:
+    """Keep every row the user wrote and take ownership of only the rows Gator
+    wrote (ours carry the gateway description). A hand-written row that names a
+    gateway model is left exactly as written rather than replaced, and user rows
+    keep their positions: the new gateway rows go where the old ones were."""
+    if not isinstance(existing, list):
+        return list(gateway_rows)
+    kept = []
+    insert_at = None
+    for row in existing:
+        if isinstance(row, dict) and row.get("description") == GATEWAY_DESCRIPTION:
+            if insert_at is None:
+                insert_at = len(kept)
+            continue
+        kept.append(row)
+    at = len(kept) if insert_at is None else insert_at
+    return kept[:at] + list(gateway_rows) + kept[at:]
 
 
 def _indent_of(text: str) -> int | str:
@@ -74,11 +96,12 @@ def sync_model_picker() -> bool:
 
         picker = data.get("modelPicker")
         if isinstance(picker, dict):
-            if picker.get("options") == rows:
+            merged = merge_rows(picker.get("options"), rows)
+            if picker.get("options") == merged:
                 return False
-            picker["options"] = rows
+            picker["options"] = merged
         else:
-            data["modelPicker"] = {"options": rows}
+            data["modelPicker"] = {"options": list(rows)}
 
         text = json.dumps(data, indent=_indent_of(existing_text or ""), ensure_ascii=False)
         if existing_text is None or existing_text.endswith("\n"):

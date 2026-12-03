@@ -53,10 +53,34 @@ def test_sync_preserves_other_keys_and_order():
     assert result["modelPicker"] == {"options": ROWS}
 
 
-def test_sync_keeps_user_replace_flag_and_replaces_options():
-    _write({"modelPicker": {"replaceBuiltInOptions": False, "options": [{"model": "old"}]}})
+def test_sync_keeps_user_replace_flag_and_user_rows():
+    user_row = {"model": "my-local-model", "label": "Mine"}
+    _write({"modelPicker": {"replaceBuiltInOptions": False, "options": [user_row]}})
     claude_model_picker.sync_model_picker()
-    assert _read()["modelPicker"] == {"replaceBuiltInOptions": False, "options": ROWS}
+    assert _read()["modelPicker"] == {
+        "replaceBuiltInOptions": False,
+        "options": [user_row, *ROWS],
+    }
+
+
+def test_sync_replaces_only_gators_own_rows_in_place():
+    user_before = {"model": "first", "label": "First"}
+    user_after = {"model": "last", "label": "Last"}
+    old_gateway = {"model": "gone", "label": "gone", "description": "via gateway"}
+    _write({"modelPicker": {"options": [user_before, old_gateway, user_after]}})
+    claude_model_picker.sync_model_picker()
+    assert _read()["modelPicker"]["options"] == [user_before, *ROWS, user_after]
+
+
+def test_second_sync_with_user_rows_is_a_no_op():
+    _write({"modelPicker": {"options": [{"model": "mine", "label": "Mine"}]}})
+    assert claude_model_picker.sync_model_picker() is True
+    assert claude_model_picker.sync_model_picker() is False
+    assert [r["model"] for r in _read()["modelPicker"]["options"]] == [
+        "mine",
+        "gpt-5.5",
+        "DeepSeek-V4-Pro",
+    ]
 
 
 def test_sync_keeps_indentation():
