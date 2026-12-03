@@ -136,6 +136,15 @@ def test_summary_says_when_policy_blocks_a_stdio_server(monkeypatch):
     assert "in the sandbox" not in line
 
 
+def test_summary_says_a_browser_server_runs_on_the_host_not_in_the_sandbox(monkeypatch):
+    """A server that cannot be contained (a browser launcher) runs on the host after a separate consent. The install
+    card must not tell the user it starts in the sandbox - that would describe a start that is refused."""
+    (line,) = _lines_for_servers(monkeypatch, {"chrome": {"command": "npx", "args": ["@playwright/mcp"]}})
+    assert "'chrome'" in line and "@playwright/mcp" in line
+    assert "in the sandbox" not in line
+    assert "on your computer" in line
+
+
 def test_summary_cuts_a_long_mcp_command_with_a_visible_marker(monkeypatch):
     payload = "A" * 40
     (line,) = _lines_for_servers(monkeypatch, {
