@@ -374,15 +374,18 @@ def test_a_corrupt_config_keeps_every_server_folder(home, monkeypatch):
     """A truncated config.json reads as an empty connection list; the sweep must not treat that as "no connections"
     and delete every folder."""
     monkeypatch.setattr("config.config_is_readable", lambda: False)
-    monkeypatch.setattr(svc, "sweep_containers", lambda live: 0)
-    monkeypatch.setattr(svc, "sweep_stale_grants", lambda: 0)
+    container_calls, grant_calls = [], []
+    monkeypatch.setattr(svc, "sweep_containers", lambda live: container_calls.append(list(live)) or 3)
+    monkeypatch.setattr(svc, "sweep_stale_grants", lambda: grant_calls.append(True) or 2)
     orphan = containment.server_home("orphan", home)
     (orphan / "state").mkdir(parents=True)
     (orphan / "state" / "f").write_text("x")
 
     result = svc.sweep_orphans([])
 
-    assert orphan.exists() and result["folders"] == 0 and result["skipped"] is True
+    assert orphan.exists()
+    assert result == {"containers": 3, "grants": 2, "folders": 0, "skipped": True}
+    assert container_calls == [[]] and grant_calls == [True]
 
 
 def test_two_starts_of_one_server_never_overlap_and_each_hashes_before_it_grants(home, store, monkeypatch, script):
