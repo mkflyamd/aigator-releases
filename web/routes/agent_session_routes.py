@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException, Query
 import agent_handoff
 import agent_sessions
 import agent_state
+import agent_suspend
 import generic_agent
 from skills.code_agent import projects as code_projects
 
@@ -35,7 +36,11 @@ def _live_terminals(pty: list[str]) -> list[dict]:
         session_id = generic_agent.linked_session_id(pty_id)
         created_at = agent_handoff._session_started_at(pty_id)
         if session_id is None and created_at is None:
-            continue
+            # A suspended tab has no PTY, but it still owns its stored session.
+            suspended = agent_suspend.suspended_record(pty_id)
+            if not suspended or suspended.get("agent") != agent:
+                continue
+            session_id = suspended.get("session_id")
         live.append({"agent": agent, "pty_session_id": pty_id, "session_id": session_id, "created_at": created_at})
     return live
 
