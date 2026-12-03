@@ -219,6 +219,8 @@ function agentStrip(order = ['a', 'b', 'c'], activeId = 'a', { popOut = false } 
   const header = ctx.document.createElement('div');
   header.id = 'tp-detail-header';
   ctx.document.body.appendChild(header);
+  // index.html loads tp-term-helpers.js before tp-generic-agent-terminal.js; keep that order.
+  vm.runInContext(read('tp-term-helpers.js'), ctx);
   vm.runInContext(read('tp-generic-agent-terminal.js'), ctx);
   const calls = [];
   ctx.calls = calls;
