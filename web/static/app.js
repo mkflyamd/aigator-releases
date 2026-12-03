@@ -19700,6 +19700,25 @@ function _renderMcpConnections(connections) {
       actions.appendChild(completeBtn);
     }
 
+    if (c.transport === 'stdio') {
+      if (c.sandbox_approved === false) {
+        const needs = document.createElement('div');
+        needs.className = 'srow-sub';
+        needs.style.cssText = 'color:#b26a00';
+        needs.textContent = 'This server now runs in a sandbox. Review what it can access.';
+        info.appendChild(needs);
+      }
+      const reviewBtn = document.createElement('button');
+      reviewBtn.className = 'btn-ghost';
+      reviewBtn.style.cssText = 'font-size:.78rem';
+      reviewBtn.textContent = c.sandbox_approved === false ? 'Review access' : 'Access';
+      reviewBtn.addEventListener('click', () => {
+        if (typeof window.openMcpSandboxReviewModal !== 'function') return;
+        window.openMcpSandboxReviewModal(c, { onSuccess: () => _loadMcpConnections() });
+      });
+      actions.appendChild(reviewBtn);
+    }
+
     const editBtn = document.createElement('button');
     editBtn.className = 'btn-ghost';
     editBtn.style.cssText = 'font-size:.78rem';

@@ -64,7 +64,7 @@ def test_ledger_round_trip_and_corrupt_file(tmp_path, monkeypatch):
     ledger.write_text("not json")
     assert lw._ledger_load() == {
         "runtime": {}, "per_run": [], "scratch": {}, "runtime_born": {}, "package_children": {},
-        "needs_repair": [],
+        "needs_repair": [], "mcp": {},
     }
 
 
@@ -83,9 +83,38 @@ def test_package_sweep_is_noop_off_windows(monkeypatch):
     assert sandbox.sweep_stale_grants() == 0
 
 
-def test_app_sweeps_stale_grants_at_startup():
-    app_src = (Path(__file__).parents[2] / "web" / "app.py").read_text(encoding="utf-8")
-    assert "_sandbox.sweep_stale_grants" in app_src
+def test_app_sweeps_stale_grants_at_startup(monkeypatch):
+    """The startup sweep reads the live ids and passes them on (which revokes stale grants along with ending orphans)."""
+    import app
+
+    seen = []
+    monkeypatch.setattr("mcp.manager._load_connections", lambda: [
+        {"id": "a", "transport": "stdio"}, {"id": "b", "transport": "stdio"}, {"id": "h", "transport": "http"},
+    ])
+    monkeypatch.setattr("marketplace.mcp_service.sweep_orphans", lambda live: seen.append(list(live)))
+
+    app.sweep_sandbox_leftovers()
+
+    assert seen == [["a", "b"]]
+
+
+def test_an_unreadable_connection_store_skips_the_sweep(monkeypatch, caplog):
+    """Unreadable is not empty: the sweep must not run on a store it could not read, or it would delete every folder."""
+    import logging
+
+    import app
+
+    def broken():
+        raise OSError("config.json is truncated")
+
+    seen = []
+    monkeypatch.setattr("mcp.manager._load_connections", broken)
+    monkeypatch.setattr("marketplace.mcp_service.sweep_orphans", lambda live: seen.append(list(live)))
+
+    with caplog.at_level(logging.WARNING):
+        app.sweep_sandbox_leftovers()
+
+    assert seen == [] and "Sandbox sweep skipped" in caplog.text
 
 
 # ── Pure helpers added in fix round 1: every OS ──────────────────────────────

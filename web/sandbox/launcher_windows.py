@@ -15,6 +15,7 @@ crashed run. icacls works without admin because the user owns these paths
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import logging
 import os
@@ -29,6 +30,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .paths import APP_FOLDER_REFUSAL, protects_app
+from .spawned import SandboxProcess, SpawnRequest
 from . import (
     MAX_RUN_SECONDS,
     RawArg,
@@ -43,6 +45,7 @@ from . import (
 _log = logging.getLogger(__name__)
 
 PROFILE_NAME = "AIGator.CodeRunner"
+MCP_PROFILE_PREFIX = "AIGator.Mcp."  # one AppContainer profile per MCP server, so two servers share no ACE
 SHELL_PROFILE_SUFFIX = ".Shell"  # run_shell's profile, so a persistent grant on the scratch folder is not shared with run_python
 INTERNET_CLIENT_SID = "S-1-15-3-1"
 
@@ -381,7 +384,8 @@ def _container_dir_ok(folder: Path) -> bool:
     """Only Packages/<this profile>/AC, with neither it nor its parent a link, may be emptied."""
     return (
         folder.name.lower() == "ac"
-        and folder.parent.name.lower() in (PROFILE_NAME.lower(), (PROFILE_NAME + SHELL_PROFILE_SUFFIX).lower())
+        and (folder.parent.name.lower() in (PROFILE_NAME.lower(), (PROFILE_NAME + SHELL_PROFILE_SUFFIX).lower())
+             or folder.parent.name.lower().startswith(MCP_PROFILE_PREFIX.lower()))
         and folder.parent.parent.name.lower() == "packages"
         and not _is_link(folder)
         and not _is_link(folder.parent)
@@ -568,11 +572,12 @@ def _ledger_load() -> dict:
     born = data.get("runtime_born") if isinstance(data.get("runtime_born"), dict) else {}
     packages = data.get("package_children") if isinstance(data.get("package_children"), dict) else {}
     needs_repair = data.get("needs_repair") if isinstance(data.get("needs_repair"), list) else []
+    mcp = data.get("mcp") if isinstance(data.get("mcp"), dict) else {}
     if data.get("v") != _LEDGER_VERSION:
         # Grants recorded before creation times were kept cannot be told from stale ones: grant them again.
         runtime, born = {}, {}
     return {"runtime": runtime, "per_run": per_run, "scratch": scratch, "runtime_born": born,
-            "package_children": packages, "needs_repair": needs_repair}
+            "package_children": packages, "needs_repair": needs_repair, "mcp": mcp}
 
 
 def _ledger_save(data: dict) -> None:
@@ -900,6 +905,79 @@ def _valid(handle) -> bool:
     return handle.value not in (None, 0, INVALID_HANDLE_VALUE)
 
 
+def _create_suspended(a, argv: list[str], cwd: Path, env: dict[str, str], psid, network: bool, handles3):
+    """CreateProcessW in the AppContainer with exactly three inherited handles (stdin, stdout, stderr), suspended.
+
+    Returns the PROCESS_INFORMATION. SandboxUnavailable when the process could not be created."""
+    k32, HANDLE = a.k32, a.HANDLE
+    cap_sid = a.PVOID()
+    attr_buf = None
+    attr_ready = False
+    try:
+        caps = None
+        if network:
+            if not a.adv.ConvertStringSidToSidW(INTERNET_CLIENT_SID, ctypes.byref(cap_sid)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            caps = (a.SID_AND_ATTRIBUTES * 1)(a.SID_AND_ATTRIBUTES(cap_sid, SE_GROUP_ENABLED))
+        sc = a.SECURITY_CAPABILITIES(psid, ctypes.cast(caps, a.PVOID) if caps else None, 1 if caps else 0, 0)
+        hin, out_wr, err_wr = handles3
+        handles = (HANDLE * 3)(hin, out_wr, err_wr)
+
+        size = ctypes.c_size_t()
+        k32.InitializeProcThreadAttributeList(None, 2, 0, ctypes.byref(size))
+        attr_buf = ctypes.create_string_buffer(size.value)
+        if not k32.InitializeProcThreadAttributeList(attr_buf, 2, 0, ctypes.byref(size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        attr_ready = True
+        if not k32.UpdateProcThreadAttribute(attr_buf, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+                                             ctypes.byref(sc), ctypes.sizeof(sc), None, None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not k32.UpdateProcThreadAttribute(attr_buf, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                             ctypes.byref(handles), ctypes.sizeof(handles), None, None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        si = a.STARTUPINFOEXW()
+        si.StartupInfo.cb = ctypes.sizeof(si)
+        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES
+        si.StartupInfo.hStdInput, si.StartupInfo.hStdOutput, si.StartupInfo.hStdError = hin, out_wr, err_wr
+        si.lpAttributeList = ctypes.cast(attr_buf, a.PVOID)
+        block = _env_block(env)
+        envbuf = ctypes.create_unicode_buffer(block, len(block))
+        cmdline = ctypes.create_unicode_buffer(_cmdline(argv))
+        pi = a.PROCESS_INFORMATION()
+        flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NO_WINDOW
+        ok = k32.CreateProcessW(None, cmdline, None, None, True, flags, envbuf, str(cwd), ctypes.byref(si), ctypes.byref(pi))
+        err = ctypes.get_last_error()
+        if not ok:
+            raise SandboxUnavailable(f"The sandboxed process could not start (winerror {err}: {ctypes.FormatError(err).strip()}).")
+        return pi
+    finally:
+        if attr_ready:
+            k32.DeleteProcThreadAttributeList(attr_buf)
+        if cap_sid.value:
+            k32.LocalFree(cap_sid)
+
+
+def _kill_job_for(a, proc) -> int:
+    """A job that ends every process in it when its last handle closes, with `proc` (still suspended) assigned.
+
+    Returns the job handle value; closes the job itself on failure."""
+    k32 = a.k32
+    job = k32.CreateJobObjectW(None, None)
+    if job in (None, 0, INVALID_HANDLE_VALUE):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        ext = a.EXTENDED_LIMIT()
+        ext.Basic.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not k32.SetInformationJobObject(job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ctypes.byref(ext), ctypes.sizeof(ext)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not k32.AssignProcessToJobObject(job, proc):
+            raise ctypes.WinError(ctypes.get_last_error())
+    except BaseException:
+        k32.CloseHandle(job)
+        raise
+    return job
+
+
 def _run_contained(argv: list[str], cwd: Path, env: dict[str, str], psid, timeout: int, network: bool) -> SandboxResult:
     a = _api()
     k32, wt, HANDLE = a.k32, a.wt, a.HANDLE
@@ -908,9 +986,6 @@ def _run_contained(argv: list[str], cwd: Path, env: dict[str, str], psid, timeou
     owned: list = []   # every handle this function opens; closed exactly once in `finally`
     stuck: list = []   # read ends whose pump thread did not finish: leaked on purpose, never closed under it
     pumps: list = []   # (thread, read handle)
-    cap_sid = a.PVOID()
-    attr_buf = None
-    attr_ready = False
     finished = False
     resumed = False  # True once the child may have executed code
 
@@ -950,55 +1025,14 @@ def _run_contained(argv: list[str], cwd: Path, env: dict[str, str], psid, timeou
         if not _valid(hin):
             raise ctypes.WinError(ctypes.get_last_error())
 
-        caps = None
-        if network:
-            if not a.adv.ConvertStringSidToSidW(INTERNET_CLIENT_SID, ctypes.byref(cap_sid)):
-                raise ctypes.WinError(ctypes.get_last_error())
-            caps = (a.SID_AND_ATTRIBUTES * 1)(a.SID_AND_ATTRIBUTES(cap_sid, SE_GROUP_ENABLED))
-        sc = a.SECURITY_CAPABILITIES(psid, ctypes.cast(caps, a.PVOID) if caps else None, 1 if caps else 0, 0)
-        handles = (HANDLE * 3)(hin, out_wr, err_wr)
-
-        size = ctypes.c_size_t()
-        k32.InitializeProcThreadAttributeList(None, 2, 0, ctypes.byref(size))
-        attr_buf = ctypes.create_string_buffer(size.value)
-        if not k32.InitializeProcThreadAttributeList(attr_buf, 2, 0, ctypes.byref(size)):
-            raise ctypes.WinError(ctypes.get_last_error())
-        attr_ready = True
-        if not k32.UpdateProcThreadAttribute(attr_buf, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-                                             ctypes.byref(sc), ctypes.sizeof(sc), None, None):
-            raise ctypes.WinError(ctypes.get_last_error())
-        if not k32.UpdateProcThreadAttribute(attr_buf, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                             ctypes.byref(handles), ctypes.sizeof(handles), None, None):
-            raise ctypes.WinError(ctypes.get_last_error())
-        si = a.STARTUPINFOEXW()
-        si.StartupInfo.cb = ctypes.sizeof(si)
-        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES
-        si.StartupInfo.hStdInput, si.StartupInfo.hStdOutput, si.StartupInfo.hStdError = hin, out_wr, err_wr
-        si.lpAttributeList = ctypes.cast(attr_buf, a.PVOID)
-        block = _env_block(env)
-        envbuf = ctypes.create_unicode_buffer(block, len(block))
-        cmdline = ctypes.create_unicode_buffer(_cmdline(argv))
-        pi = a.PROCESS_INFORMATION()
-        flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NO_WINDOW
-        ok = k32.CreateProcessW(None, cmdline, None, None, True, flags, envbuf, str(cwd), ctypes.byref(si), ctypes.byref(pi))
-        err = ctypes.get_last_error()
-        if not ok:
-            raise SandboxUnavailable(f"The sandboxed process could not start (winerror {err}: {ctypes.FormatError(err).strip()}).")
+        pi = _create_suspended(a, argv, cwd, env, psid, network, (hin, out_wr, err_wr))
         proc.value, thread.value = pi.hProcess, pi.hThread
         # The child owns its copies now; closing ours lets the pipes reach EOF when it exits.
         for handle in (out_wr, err_wr, hin):
             close(handle)
 
         # The process is still suspended: contain it before it runs a single instruction.
-        job.value = k32.CreateJobObjectW(None, None)
-        if not _valid(job):
-            raise ctypes.WinError(ctypes.get_last_error())
-        ext = a.EXTENDED_LIMIT()
-        ext.Basic.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        if not k32.SetInformationJobObject(job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ctypes.byref(ext), ctypes.sizeof(ext)):
-            raise ctypes.WinError(ctypes.get_last_error())
-        if not k32.AssignProcessToJobObject(job, proc):
-            raise ctypes.WinError(ctypes.get_last_error())
+        job.value = _kill_job_for(a, proc)
         if k32.ResumeThread(thread) == WAIT_FAILED:
             raise ctypes.WinError(ctypes.get_last_error())
         resumed = True
@@ -1045,13 +1079,9 @@ def _run_contained(argv: list[str], cwd: Path, env: dict[str, str], psid, timeou
             if _valid(job):
                 k32.TerminateJobObject(job, 1)
             reap()
-        if attr_ready:
-            k32.DeleteProcThreadAttributeList(attr_buf)
         for handle in owned:
             if not any(handle is s for s in stuck):
                 close(handle)
-        if cap_sid.value:
-            k32.LocalFree(cap_sid)
 
 
 def probe() -> str | None:
@@ -1159,3 +1189,237 @@ def launch(req: SandboxRequest) -> SandboxResult:
                     _start_repair()
         finally:
             _api().adv.FreeSid(psid)
+
+
+# ── Long-lived MCP servers ──────────────────────────────────────────────────
+# Each server gets its own AppContainer profile and persistent grants, recorded in ledger["mcp"][container] as
+# {"profile": name, "grants": [[path, perm, born]]}. The entry is written before the profile is created and
+# every grant is written before icacls runs, so a crash leaves something the next sweep can undo. Nothing here
+# takes _run_lock: one-shot runs go on while a server is alive. The job object ends the server with the backend.
+
+def mcp_profile_name(container: str) -> str:
+    return MCP_PROFILE_PREFIX + hashlib.sha256(container.encode("utf-8")).hexdigest()[:20]
+
+
+def _mcp_wanted(req: SpawnRequest) -> dict[str, tuple[Path, str]]:
+    """normcase path -> (path, perm). A path asked for both ways gets the wider (modify) grant."""
+    wanted: dict[str, tuple[Path, str]] = {}
+    for paths, perm in ((req.runtime_paths, "RX"), (req.read_paths, "RX"), (req.write_paths, "M"), ([req.cwd], "M")):
+        for path in paths:
+            key = os.path.normcase(os.path.abspath(str(path)))
+            if perm == "M" or key not in wanted:
+                wanted[key] = (Path(path), perm)
+    return wanted
+
+
+def _ensure_mcp_grants(container: str, profile: str, sid: str, wanted: dict[str, tuple[Path, str]]) -> None:
+    """Make the container's ACEs equal `wanted`: add the missing, replace a changed permission, revoke the rest."""
+    with _ledger_txn():
+        data = _ledger_load()
+        entry = data["mcp"].setdefault(container, {"profile": profile, "grants": []})
+        entry["profile"] = profile
+        grants = {os.path.normcase(os.path.abspath(g[0])): g for g in entry["grants"]}
+
+        for key in [k for k in grants if k not in wanted]:
+            if _revoke_ok(sid, Path(grants[key][0])):
+                del grants[key]
+        entry["grants"] = list(grants.values())
+        _ledger_save(data)
+
+        for key, (path, perm) in wanted.items():
+            now = _born(path)
+            have = grants.get(key)
+            if have and have[1] == perm and have[2] is not None and (now is None or have[2] == now):
+                continue
+            if have and have[1] != perm:
+                _revoke_ok(sid, path)
+            record = [str(path), perm, None]  # write-ahead: the ACE may exist from here on
+            grants[key] = record
+            entry["grants"] = list(grants.values())
+            _ledger_save(data)
+            rc, out = _grant(path, sid, perm)
+            if rc != 0:
+                raise SandboxUnavailable(f"The sandbox could not be given access to {path} ({out}).")
+            record[2] = now
+            _ledger_save(data)
+
+
+def _mcp_remove_locked(container: str, data: dict) -> bool:
+    """Revoke a container's ACEs and delete its profile; True when nothing is left. Caller holds _ledger_txn."""
+    entry = data["mcp"].get(container)
+    if not entry:
+        return True
+    profile = entry.get("profile") or mcp_profile_name(container)
+    if not profile.startswith(MCP_PROFILE_PREFIX):
+        profile = mcp_profile_name(container)
+    sid = None
+    try:
+        psid, sid = ensure_profile(profile)
+        _api().adv.FreeSid(psid)
+    except OSError as exc:
+        _log.warning("sandbox: could not open a server's profile to remove it (%s)", type(exc).__name__)
+    clean = True
+    if sid is not None:
+        kept = [g for g in entry.get("grants", []) if not _revoke_ok(sid, Path(g[0]))]
+        entry["grants"] = kept
+        clean = not kept
+        if clean:
+            _scrub_container(sid)
+            clean = delete_profile(profile) in (0, 0x80070490)  # S_OK, or ELEMENT_NOT_FOUND (already gone)
+    if clean:
+        del data["mcp"][container]
+    return clean
+
+
+def remove_container(container: str) -> None:
+    """The server was removed: revoke its ACEs and delete its profile. A failure keeps the entry for the sweep."""
+    with _ledger_txn():
+        data = _ledger_load()
+        _mcp_remove_locked(container, data)
+        _ledger_save(data)
+
+
+def sweep_containers(live: set[str]) -> int:
+    """Remove every recorded server container whose server no longer exists. Returns the number removed."""
+    with _ledger_txn():
+        data = _ledger_load()
+        gone = [c for c in data["mcp"] if c not in live]
+        removed = sum(1 for c in gone if _mcp_remove_locked(c, data))
+        if gone:
+            _ledger_save(data)
+        return removed
+
+
+class _WindowsProcess(SandboxProcess):
+    def __init__(self, a, proc, job, pid: int, stdin, stdout, stderr):
+        self._a, self._proc, self._job = a, proc, job
+        super().__init__(pid, stdin, stdout, stderr)
+
+    def poll(self) -> int | None:
+        k32 = self._a.k32
+        if k32.WaitForSingleObject(self._proc, 0) == WAIT_TIMEOUT:
+            return None
+        code = self._a.wt.DWORD()
+        k32.GetExitCodeProcess(self._proc, ctypes.byref(code))
+        return int(code.value)
+
+    def wait(self, timeout: float | None = None) -> int:
+        ms = 0xFFFFFFFF if timeout is None else int(timeout * 1000)
+        if self._a.k32.WaitForSingleObject(self._proc, ms) == WAIT_TIMEOUT:
+            raise subprocess.TimeoutExpired("sandboxed server", timeout)
+        return self.poll()
+
+    def kill_tree(self) -> None:
+        self._a.k32.TerminateJobObject(self._job, 1)
+        self._a.k32.WaitForSingleObject(self._proc, 5000)
+
+    def _release(self) -> None:
+        for handle in (self._job, self._proc):
+            self._a.k32.CloseHandle(handle)
+
+
+def _wrap_handle(handle, flags: int, mode: str):
+    """A Python binary file object that owns a Win32 pipe handle (the handle is detached from the caller's)."""
+    import msvcrt
+
+    fd = msvcrt.open_osfhandle(handle.value, flags | os.O_BINARY)
+    handle.value = None
+    return os.fdopen(fd, mode, buffering=0)
+
+
+def _spawn_contained(a, req: SpawnRequest, psid) -> SandboxProcess:
+    k32, HANDLE = a.k32, a.HANDLE
+    sa = a.SECURITY_ATTRIBUTES(ctypes.sizeof(a.SECURITY_ATTRIBUTES), None, True)
+    owned: list = []
+    files: list = []
+    handed_over = False
+    proc, thread, job = HANDLE(), HANDLE(), HANDLE()
+    started = False
+
+    def own(handle):
+        owned.append(handle)
+        return handle
+
+    def close(handle) -> None:
+        if _valid(handle):
+            k32.CloseHandle(handle)
+        handle.value = None
+
+    def pipe(child_reads: bool):
+        rd, wr = own(HANDLE()), own(HANDLE())
+        if not k32.CreatePipe(ctypes.byref(rd), ctypes.byref(wr), ctypes.byref(sa), 0):
+            raise ctypes.WinError(ctypes.get_last_error())
+        k32.SetHandleInformation(wr if child_reads else rd, HANDLE_FLAG_INHERIT, 0)
+        return rd, wr
+
+    try:
+        in_rd, in_wr = pipe(child_reads=True)
+        out_rd, out_wr = pipe(child_reads=False)
+        err_rd, err_wr = pipe(child_reads=False)
+        pi = _create_suspended(a, req.argv, req.cwd, req.env, psid, req.network, (in_rd, out_wr, err_wr))
+        proc.value, thread.value = pi.hProcess, pi.hThread
+        for handle in (in_rd, out_wr, err_wr):
+            close(handle)
+        job.value = _kill_job_for(a, proc)
+        if k32.ResumeThread(thread) == WAIT_FAILED:
+            raise ctypes.WinError(ctypes.get_last_error())
+        started = True
+        files = [_wrap_handle(in_wr, os.O_WRONLY, "wb"), _wrap_handle(out_rd, os.O_RDONLY, "rb"),
+                 _wrap_handle(err_rd, os.O_RDONLY, "rb")]
+        result = _WindowsProcess(a, proc, job, pi.dwProcessId, *files)
+        handed_over = True
+        return result
+    except OSError as exc:
+        raise _run_error(started, f"The sandbox could not start the server ({exc}).") from exc
+    finally:
+        if not handed_over:
+            if _valid(job):
+                k32.TerminateJobObject(job, 1)
+            elif _valid(proc):
+                k32.TerminateProcess(proc, 1)
+            for f in files:
+                try:
+                    f.close()
+                except OSError:
+                    pass
+            for handle in owned + [proc, thread, job]:
+                close(handle)
+        else:
+            close(thread)
+            for handle in owned:
+                close(handle)
+
+
+def spawn(req: SpawnRequest) -> SandboxProcess:
+    wanted = _mcp_wanted(req)
+    shielded = [path for path, perm in wanted.values() if perm == "M"]
+    shielded += [Path(p) for p in req.read_paths]
+    shielded = [p for p in shielded if protects_app(p)]
+    if shielded:
+        raise SandboxPathNotGrantable(shielded, reason=APP_FOLDER_REFUSAL)
+    for path, _perm in wanted.values():
+        try:
+            _check_icacls_path(str(path))
+        except ValueError as exc:
+            raise SandboxUnavailable(str(exc)) from exc
+    profile = mcp_profile_name(req.container)
+    with _ledger_txn():  # the entry exists before the profile does, so a crash here is swept, not leaked
+        data = _ledger_load()
+        if req.container not in data["mcp"]:
+            data["mcp"][req.container] = {"profile": profile, "grants": []}
+            _ledger_save(data)
+    try:
+        psid, sid = ensure_profile(profile)
+    except OSError as exc:
+        raise SandboxUnavailable(f"Windows could not create the AppContainer sandbox profile ({exc}).") from exc
+    try:
+        # A folder every AppContainer can already read (Program Files) needs no grant of ours.
+        needs = {k: (p, perm) for k, (p, perm) in wanted.items() if not (perm == "RX" and _container_can_read(p))}
+        blocked = [p for p, _perm in needs.values() if Path(p).exists() and not _can_change_acl(p)]
+        if blocked:
+            raise SandboxPathNotGrantable(blocked)
+        _ensure_mcp_grants(req.container, profile, sid, needs)
+        _scrub_container(sid)
+        return _spawn_contained(_api(), req, psid)
+    finally:
+        _api().adv.FreeSid(psid)
