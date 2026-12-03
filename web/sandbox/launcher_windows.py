@@ -1258,7 +1258,7 @@ def _mcp_remove_locked(container: str, data: dict) -> bool:
         _api().adv.FreeSid(psid)
     except OSError as exc:
         _log.warning("sandbox: could not open a server's profile to remove it (%s)", type(exc).__name__)
-    clean = True
+    clean = sid is not None  # without the profile SID the grants cannot be revoked; keep the entry for the sweep
     if sid is not None:
         kept = [g for g in entry.get("grants", []) if not _revoke_ok(sid, Path(g[0]))]
         entry["grants"] = kept
