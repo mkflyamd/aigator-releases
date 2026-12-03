@@ -29,11 +29,7 @@ const code = [
   constant('GEN_AGENT_MODEL_NOTE_MS'),
   constant('GEN_AGENT_MODEL_NOTE_FADE_MS'),
   constant('GEN_AGENT_MODEL_NOTE_TITLE'),
-  ...[
-    '_genAgentShowModelNote',
-    '_genAgentModelNoteArm',
-    '_genAgentModelNoteDismiss',
-  ].map(fn),
+  ...['_genAgentShowModelNote', '_genAgentModelNoteArm', '_genAgentModelNoteDismiss'].map(fn),
 ].join('\n');
 
 class FakeElement {
@@ -132,7 +128,10 @@ function world({ reducedMotion = false } = {}) {
   assert.strictEqual(note.findByClass('gtp-model-note-name').textContent, 'claude-sonnet-5-5');
   assert.strictEqual(note.findByClass('gtp-model-note-lead').textContent, 'Model pinned to ');
   assert.match(note.findByClass('gtp-model-note-tail').textContent, /ANTHROPIC_MODEL/);
-  assert.strictEqual(note.findByClass('gtp-model-note-dismiss').attributes['aria-label'], 'Dismiss');
+  assert.strictEqual(
+    note.findByClass('gtp-model-note-dismiss').attributes['aria-label'],
+    'Dismiss',
+  );
 }
 
 // it never enters Gator chat
