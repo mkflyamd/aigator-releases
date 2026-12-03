@@ -236,9 +236,11 @@ async def _open_terminal(req: GenericAgentTerminalRequest):
                 )
             # Stale record (process exited, or the in-memory session dict was
             # cleared by a restart) - drop it and fall through to a fresh spawn.
-            # close_pty_session is idempotent even if the process already
-            # exited on its own (matches _spawn_attach_pty's cleanup pattern).
-            await asyncio.to_thread(close_pty_session, existing)
+            # Only a session this backend holds is closed: when attaching to the
+            # host failed (entry is None) close_pty_session would send the host
+            # a close and kill an agent that may still be running.
+            if entry is not None:
+                await asyncio.to_thread(close_pty_session, existing)
             generic_agent.clear_active_session(req.project_id, req.agent)
 
     env = None

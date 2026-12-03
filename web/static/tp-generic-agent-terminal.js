@@ -1119,8 +1119,10 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
       current._starting = false;
       // Only fall back to the full-pane prompt if there are no other live
       // sessions - if a "+" spawn failed, keep the existing tabs and surface
-      // the error rather than blowing away the working terminals.
-      if (current.order.length === 0) {
+      // the error rather than blowing away the working terminals. A failed
+      // resume always gets the prompt: its tab is already gone, so the prompt
+      // is the only place left to retry it (clicking another tab hides it).
+      if (current.order.length === 0 || (opts.resumeId && agent === stateAgent)) {
         _genAgentShowStartPrompt(
           tabId,
           stateAgent,
