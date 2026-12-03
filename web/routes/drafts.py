@@ -117,10 +117,21 @@ async def _resolve_stored_message_id(gc, params: dict) -> str:
     telling the user "this draft expired", resolve the id to a slash-free restId
     with the shared recovery chain and rewrite params so this Approve / Open in
     Outlook request can go ahead. Returns "" when the id is genuinely gone.
+
+    The conversationId fallback is refused here: this is the send path, and
+    replying to whichever message is newest in the thread would address a
+    recipient the approval card never showed. A conversationId that cannot be
+    turned into a concrete message id returns "", so the caller 404s instead of
+    sending to the wrong person.
     """
     from skills._m365.helpers import resolve_graph_message_id_strict
 
-    resolved = await _run_sync(resolve_graph_message_id_strict, gc, params.get("message_id", ""))
+    resolved = await _run_sync(
+        resolve_graph_message_id_strict,
+        gc,
+        params.get("message_id", ""),
+        allow_conversation=False,
+    )
     if resolved:
         params["message_id"] = resolved
     return resolved

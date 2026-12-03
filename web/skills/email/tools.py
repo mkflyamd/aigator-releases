@@ -372,7 +372,7 @@ def _fetch_original_email_context(message_id: str) -> dict:
             return {
                 "ok": False,
                 "error": (
-                    "Could not open that message to reply — Outlook may have it "
+                    "Could not open that message — Outlook may have it "
                     "open in a form Gator can't read. Open it in Outlook and try again."
                 ),
                 "message_id": "",
@@ -388,7 +388,7 @@ def _fetch_original_email_context(message_id: str) -> dict:
                 resolved_id,
                 ex2,
             )
-            return {"ok": False, "error": "Could not open that message to reply.", "message_id": ""}
+            return {"ok": False, "error": "Could not open that message.", "message_id": ""}
     return {
         "ok": True,
         "message_id": resolved_id,
@@ -417,7 +417,7 @@ def _tool_reply_email(message_id: str, body: str, reply_all: bool = False) -> di
     if not orig.get("ok"):
         # Do NOT create a draft we cannot deliver: the stored id would 404 on
         # Approve and the card would look like a broken new email. Fail loudly.
-        return {"error": orig.get("error", "Could not open that message to reply.")}
+        return {"error": orig.get("error", "Could not open that message.")}
     stored_id = orig.get("message_id") or message_id
     subject = f"Re: {orig['subject']}" if orig["subject"] else ""
     body_html = rich.normalize(body)
@@ -460,7 +460,7 @@ def _tool_forward_email(message_id: str, to: str, comment: str = "") -> dict:
     to_addrs = [a.strip() for a in to.split(",") if a.strip()]
     orig = _fetch_original_email_context(message_id)
     if not orig.get("ok"):
-        return {"error": orig.get("error", "Could not open that message to forward.")}
+        return {"error": orig.get("error", "Could not open that message.")}
     stored_id = orig.get("message_id") or message_id
     subject = f"Fw: {orig['subject']}" if orig["subject"] else ""
     body_html = rich.normalize(comment)

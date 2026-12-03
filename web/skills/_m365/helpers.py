@@ -302,14 +302,16 @@ def _resolve_conversation_id(gc, item_id: str) -> str:
 
 
 def resolve_graph_message_id(gc, item_id: str) -> str:
-    """Return a message id fetchable by GET /me/messages/{id}, or "" if none.
+    """Return a message id fetchable by GET /me/messages/{id}, else the input unchanged.
 
     OWA/EWS ids that contain '/', and conversationIds, both 400 on a direct
     fetch. This is the single recovery point for the reply/forward draft path
     and the email routes: try translateExchangeIds (slash-free restId), then
-    the conversationId fallback. A plain message id that already fetches is
-    returned unchanged (the caller normally calls this only after a direct
-    fetch failed, but it is safe to call up front).
+    the conversationId fallback. When nothing resolves, the input is returned
+    unchanged (never ""): the caller re-fetches it, so a plain id that already
+    works — or one that failed only transiently — round-trips. A caller that
+    must treat an unfetchable id as a hard failure uses
+    resolve_graph_message_id_strict instead.
     """
     translated = _translate_exchange_id(gc, item_id)
     if translated:
@@ -320,14 +322,26 @@ def resolve_graph_message_id(gc, item_id: str) -> str:
     return item_id  # caller re-fetches; a direct id that already works round-trips
 
 
-def resolve_graph_message_id_strict(gc, item_id: str) -> str:
+def resolve_graph_message_id_strict(
+    gc, item_id: str, *, allow_conversation: bool = True
+) -> str:
     """Like resolve_graph_message_id, but "" if the id cannot be made fetchable.
 
     Verifies the result with a direct $select=id GET so the draft path never
     stores an id that will 404 on Approve. Used where a bad id must fail loudly
     instead of degrading silently.
+
+    With allow_conversation=False the conversationId fallback is skipped: on a
+    send path, resolving an ambiguous conversationId to whichever message is
+    newest would address a message the approval card never showed, so a
+    conversationId is refused (returns "") instead. A real message id and an
+    OWA/EWS id are still resolved and verified.
     """
-    candidate = resolve_graph_message_id(gc, item_id)
+    candidate = (
+        resolve_graph_message_id(gc, item_id)
+        if allow_conversation
+        else (_translate_exchange_id(gc, item_id) or item_id)
+    )
     if not candidate:
         return ""
     try:

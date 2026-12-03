@@ -15,6 +15,13 @@ made fetchable, no draft is created (a clear error, not a dead card).
 """
 from unittest.mock import patch
 
+import pathlib
+import sys
+
+# pytest.ini already puts web on pythonpath, but make it explicit so this file
+# also runs under a bare `pytest tests/` on every OS in CI.
+sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "web"))
+
 OWA_ID = "AAkALgAAAAAAHYQDEapmEc2byACqAC/EWg0AT7y6Lbea4kS0szPMVZWEUQAAp9otaAAA"
 REST_ID = "AAMkADrestIdWithoutSlash"
 ORIG = {
@@ -57,7 +64,13 @@ class FakeGraph:
 
     def post(self, path, body=None, **kwargs):
         if path == "/me/translateExchangeIds":
-            self.translated.append(body["inputIds"][0])
+            source = body["inputIds"][0]
+            self.translated.append(source)
+            # Real Graph rejects a conversationId as a restImmutableEntryId
+            # source, so translate must fail for it and let the conversationId
+            # fallback run — otherwise the fallback is never exercised.
+            if source == CONV_ID:
+                return {"value": [{"errorDetails": {"errorMessage": "not an entry id"}}]}
             return {"value": [{"targetId": REST_ID}]}
         raise AssertionError(f"unexpected POST {path}")
 
@@ -103,11 +116,24 @@ class RouteGraph(FakeGraph):
     def __init__(self):
         super().__init__()
         self.sent = []
+        self.created = []
 
     def get(self, path, params=None, base_url=None):
-        if "/me/messages/" in path and "/" not in path.split("/me/messages/", 1)[1]:
-            # a created draft: its body read and the verify GET both land here
-            return {"id": path.rsplit("/", 1)[-1], "body": {"content": "<p>quoted</p>"}}
+        import urllib.parse
+
+        if "/me/messages/" in path:
+            # Unquote first (as the real Graph client does): an OWA id that was
+            # percent-encoded into the path still contains a literal '/' after
+            # decoding, and Graph splits on it. Without this, RouteGraph would
+            # return success for a raw OWA id and the legacy-approve tests would
+            # pass even with the resolution removed.
+            raw = urllib.parse.unquote(path.split("/me/messages/", 1)[1])
+            if raw == CONV_ID:
+                # Graph accepts only a MESSAGE id here; a conversationId 400s.
+                raise RuntimeError("Graph API 400: invalid id type")
+            if "/" not in raw:
+                # a created draft: its body read and the verify GET both land here
+                return {"id": raw, "body": {"content": "<p>quoted</p>"}}
         return super().get(path, params=params, base_url=base_url)
 
     def post(self, path, body=None, **kwargs):
@@ -116,6 +142,7 @@ class RouteGraph(FakeGraph):
             return {}
         if path.endswith("/createReply") or path.endswith("/createReplyAll") \
                 or path.endswith("/createForward"):
+            self.created.append(path)
             return {"id": REST_ID + "DRAFT"}
         if path == "/me/messages":
             return {"id": REST_ID + "DRAFT"}
@@ -146,7 +173,9 @@ def test_approve_resolves_a_legacy_reply_draft_with_a_raw_owa_id():
         "email-reply", {"message_id": OWA_ID, "body": "Thanks", "reply_all": False}
     )
     assert resp.status_code == 200, resp.text
-    # The reply actually went out against the translated restId.
+    # createReply itself must be built from the translated restId, not the raw
+    # OWA id (a 200 alone would hide sending against an unfetchable id).
+    assert any(REST_ID in p for p in fake.created), fake.created
     assert any(REST_ID in p for p in fake.sent), fake.sent
 
 
@@ -156,6 +185,7 @@ def test_approve_resolves_a_legacy_forward_draft_with_a_raw_owa_id():
         {"message_id": OWA_ID, "to": "bob@contoso.example", "comment": "FYI"},
     )
     assert resp.status_code == 200, resp.text
+    assert any(REST_ID in p for p in fake.created), fake.created
     assert any(REST_ID in p for p in fake.sent), fake.sent
 
 
@@ -174,6 +204,20 @@ def test_open_in_outlook_resolves_a_legacy_reply_draft():
     with patch("skills._m365.helpers.get_graph_client", return_value=fake):
         resp = client.post(f"/api/drafts/{draft_id}/open-in-outlook")
     assert resp.status_code == 200, resp.text
+    # The native draft is created against the translated restId, not the raw id.
+    assert any(REST_ID in p for p in fake.created), fake.created
+
+
+def test_approve_refuses_a_legacy_conversation_id_draft():
+    """A conversationId cannot be turned into a concrete message id, and the
+    newest message in the thread is not the one the card showed. The send path
+    must 404 rather than reply to an unshown recipient."""
+    fake, resp = _approve_legacy(
+        "email-reply", {"message_id": CONV_ID, "body": "Thanks", "reply_all": False}
+    )
+    assert resp.status_code == 404, resp.text
+    assert not fake.sent, fake.sent
+    assert not fake.created, fake.created
 
 
 # ── RSVP: the /event nav-property lookup must recover from an OWA '/' id ─────
@@ -229,7 +273,7 @@ def test_rsvp_resolves_a_conversation_id_before_giving_up():
 
 # ── Draft-card kind badge (source-presence, matching this suite's convention) ─
 
-_WEB = __import__("pathlib").Path(__file__).parent.parent
+_WEB = pathlib.Path(__file__).parent.parent / "web"
 _APP_JS = (_WEB / "static" / "app.js").read_text(encoding="utf-8")
 _STYLE_CSS = (_WEB / "static" / "style.css").read_text(encoding="utf-8")
 
