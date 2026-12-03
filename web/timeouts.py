@@ -23,6 +23,9 @@ _DEFAULTS = {
     # background repair, so a Stop never waits longer than this.
     "sandbox": Budgets(setup_ms=180_000, run_ms=60_000, teardown_ms=10_000),
     "shell": Budgets(setup_ms=0, run_ms=60_000, teardown_ms=5_000),
+    # One MCP tool call. A stdio call waits this long plus the teardown allowance, so the budget decides, not
+    # the client's own 30 s default (which still bounds initialize and tools/list).
+    "mcp": Budgets(setup_ms=0, run_ms=120_000, teardown_ms=2_000),
 }
 _overrides: dict[str, dict[str, int]] = {}
 

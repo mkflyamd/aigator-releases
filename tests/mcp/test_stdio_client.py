@@ -79,7 +79,10 @@ def test_env_merge_preserves_path():
 def test_timeout_kills_hung_server():
     import time
 
-    client = StdioMCPClient(_cfg(), timeout=0.5)
+    client = StdioMCPClient(_cfg())
+    # Shorten the timeout only after the initialize handshake: a slow process
+    # spawn under load must not fail the constructor.
+    client._timeout = 0.5
     proc = client._proc
     try:
         with pytest.raises(TimeoutError):
@@ -194,7 +197,8 @@ def test_acquire_pooled_poisons_old_queue_on_restart():
     def _reader():
         t0 = time.monotonic()
         try:
-            val = client._queue.get(timeout=10.0)  # would normally hang 10s
+            _, box = client._open_mailbox()
+            val = box.get(timeout=10.0)  # would normally hang 10s
         except Exception as e:
             val = e
         result.append(time.monotonic() - t0)
