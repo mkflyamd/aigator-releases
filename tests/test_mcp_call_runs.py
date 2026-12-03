@@ -20,7 +20,7 @@ from mcp import manager  # noqa: E402
 from mcp import stdio_client  # noqa: E402
 from mcp.stdio_client import StdioMCPClient  # noqa: E402
 from runs.records import RunStore  # noqa: E402
-from runs.supervisor import RunSupervisor, reset_supervisor  # noqa: E402
+from runs.supervisor import McpAbandoned, McpDispatchRefused, RunSupervisor, reset_supervisor  # noqa: E402
 from runs.turn import current_turn  # noqa: E402
 
 SCHEMA = {"type": "object", "properties": {}}
@@ -109,7 +109,7 @@ def test_a_stopped_turn_walks_away_cancels_its_own_request_and_releases_the_proc
     client = MagicMock(spec=StdioMCPClient)
     client.in_flight.return_value = 0
 
-    def call(tool, arguments, on_request=None):
+    def call(tool, arguments, on_request=None, timeout=None):
         on_request(41)
         return hang(tool, arguments)
 
@@ -225,6 +225,7 @@ def _stdio_client():
     client._next_id = 7
     client._id_lock = threading.Lock()
     client._pending = {}
+    client._cancelled = set()
     client._eof = False
     client._stderr_lines = []
     client._stderr_reader = None
@@ -298,6 +299,56 @@ def test_abandoning_one_call_leaves_the_other_calls_on_the_same_stdio_process_wa
         client._route(_reply(ids[1][0], "still wanted"))
         threads[1].join(5)
     assert outcomes[1] == {"value": "still wanted"}
+
+
+def test_a_non_json_line_fails_one_waiting_call_and_leaves_the_other_replies_due():
+    client = _stdio_client()
+    with patch("mcp.audit.schedule_mcp_call"):
+        ids, outcomes, threads = _start_calls(client, 2)
+        client._route("not json\n")
+        client._route(_reply(ids[1][0], "for second"))
+        for thread in threads:
+            thread.join(5)
+    assert "invalid JSON" in str(outcomes[0]["error"])
+    assert outcomes[1] == {"value": "for second"}
+
+
+def test_a_stdio_call_may_run_to_the_mcp_budget_not_the_clients_own_default(sup):
+    client = _stdio_client()
+    client._timeout = 0.2
+    out = {}
+
+    def run():
+        with patch("mcp.audit.schedule_mcp_call"):
+            out["value"] = manager._supervised_call({"id": "srv", "name": "Demo"}, client, "slow", {}, "tab-1")
+
+    with timeouts.override("mcp", run_ms=3000, teardown_ms=500):
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        assert _wait_for(lambda: client.in_flight() == 1)
+        time.sleep(0.6)
+        client._route(_reply(7, "answered after 0.6s"))
+        thread.join(5)
+    assert out == {"value": "answered after 0.6s"}
+
+
+def test_stopped_stdio_calls_count_against_the_server_until_it_answers_or_the_process_is_replaced(sup):
+    client = _stdio_client()
+    cfg = {"id": "srv", "name": "Demo"}
+    with patch("mcp.audit.schedule_mcp_call"), timeouts.override("mcp", run_ms=100):
+        for _ in range(2):
+            with pytest.raises(McpAbandoned):
+                manager._supervised_call(cfg, client, "hang", {}, "tab-1")
+        assert sup.abandoned_count("srv") == 2
+        sent = client._proc.stdin.getvalue()
+        with pytest.raises(McpDispatchRefused):
+            manager._supervised_call(cfg, client, "hang", {}, "tab-1")
+        assert client._proc.stdin.getvalue() == sent
+
+        client._route(_reply(7, "late"))
+        assert sup.abandoned_count("srv") == 1
+        client._wake_waiters(stdio_client._EOF)
+        assert sup.abandoned_count("srv") == 0
 
 
 def test_a_dying_stdio_process_still_wakes_every_call_waiting_on_it():
@@ -400,7 +451,7 @@ def test_stopping_a_stdio_call_does_not_release_the_process_while_another_call_i
     client = MagicMock(spec=StdioMCPClient)
     client.in_flight.return_value = 1
 
-    def call(tool, arguments, on_request=None):
+    def call(tool, arguments, on_request=None, timeout=None):
         on_request(41)
         return hang(tool, arguments)
 

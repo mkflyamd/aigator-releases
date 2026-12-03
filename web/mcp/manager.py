@@ -88,24 +88,33 @@ def _supervised_call(c: dict, client, tool: str, arguments: dict, context_id: st
     """One tool call under the Run Supervisor: recorded, bounded by the MCP budget, and left behind (not
     killed) when it outlives that budget or its turn's Stop."""
     request_ids: list[int] = []
+    budgets = timeouts.budgets_for("mcp")
     if isinstance(client, StdioMCPClient):
+        # The client's own wait outlasts the run budget by the teardown allowance, so the budget decides and the
+        # supervisor abandons the call before the client times out and closes the shared process.
+        stdio_wait = (budgets.run_ms + budgets.teardown_ms) / 1000
+
         # The cancel notice names this call's own request id, never another call's on the shared process.
         def call():
-            return client.call(tool, arguments, on_request=request_ids.append)
+            return client.call(tool, arguments, on_request=request_ids.append, timeout=stdio_wait)
 
         def on_abandon(reason: str) -> None:
             for request_id in list(request_ids):
                 client.cancel_request(request_id, reason)
+
+        def unanswered() -> bool:
+            return client.has_unanswered_cancels(request_ids)
     else:
         def call():
             return client.call(tool, arguments)
 
         on_abandon = None
+        unanswered = None
     server_id = c.get("id") or c.get("name") or "mcp"
     _, value = get_supervisor().run_mcp_call(
         context_id=context_id, turn_id=current_turn.get(), server_id=server_id,
-        server_name=c.get("name", server_id), tool=tool, budgets=timeouts.budgets_for("mcp"),
-        call=call, on_abandon=on_abandon)
+        server_name=c.get("name", server_id), tool=tool, budgets=budgets,
+        call=call, on_abandon=on_abandon, unanswered=unanswered)
     return value
 
 

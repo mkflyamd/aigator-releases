@@ -106,7 +106,8 @@ class RunSupervisor:
         self._clock = clock
         self._cap = max_running_per_context
         self._max_abandoned = max_abandoned_per_server
-        self._abandoned: dict[str, int] = {}
+        # Per server, one check per abandoned call that answers: does it still count against the server?
+        self._abandoned: dict[str, list] = {}
         self._lock = threading.Lock()
         self._records: dict[str, RunRecord] = {}
         self._handles: dict[str, RunHandle] = {}
@@ -368,22 +369,24 @@ class RunSupervisor:
         return self._run_and_conclude(run_id, handle, runner, None)
 
     def run_mcp_call(self, *, context_id: str, turn_id: str, server_id: str, server_name: str, tool: str,
-                     budgets: Budgets, call, on_abandon=None) -> tuple[dict, object]:
+                     budgets: Budgets, call, on_abandon=None, unanswered=None) -> tuple[dict, object]:
         """Run one MCP tool call on a worker thread that the budget and the turn's Stop can walk away from.
 
         Returns (final record, the call's value) and re-raises the call's own error. A call that outlives its
         budget or Stop is abandoned, not cancelled: the thread cannot be killed and the server may still finish
-        it. The record keeps server, tool and timing only, never arguments or results."""
+        it. The record keeps server, tool and timing only, never arguments or results. An abandoned call counts
+        against its server until its worker has ended and `unanswered()` (when given) says the server no longer
+        owes it a reply."""
         now = self._clock()
         run_id = uuid.uuid4().hex
         rec = RunRecord(id=run_id, context_id=context_id or "", path="mcp", kind="mcp_call", scope="turn",
                         state="running", turn_id=turn_id or "", created_at=now, run_started_at=now,
                         facts={"server": server_name, "tool": tool, "timeout_ms": budgets.run_ms})
-        state = {"ended": False, "abandoned": False}
+        state = {"ended": False}
         handle = None
         with self._lock:
             self._forget_old_locked(now)
-            stuck = self._abandoned.get(server_id, 0)
+            stuck = self._stuck_locked(server_id)
             if stuck >= self._max_abandoned:
                 rec.state, rec.reason, rec.finished_at = "failed_to_start", "server_unresponsive", now
             else:
@@ -407,8 +410,6 @@ class RunSupervisor:
             finally:
                 with self._lock:
                     state["ended"] = True
-                    if state["abandoned"]:
-                        self._abandoned[server_id] = max(0, self._abandoned.get(server_id, 1) - 1)
                 finished.set()
 
         # The worker keeps the caller's context (turn id, telemetry suppression) the way asyncio.to_thread does.
@@ -421,9 +422,9 @@ class RunSupervisor:
         with self._lock:
             walked_away = not state["ended"]
             if walked_away:
-                state["abandoned"] = True
-                count = self._abandoned.get(server_id, 0) + 1
-                self._abandoned[server_id] = count
+                self._abandoned.setdefault(server_id, []).append(
+                    lambda: not state["ended"] or bool(unanswered is not None and unanswered()))
+                count = self._stuck_locked(server_id)
         if walked_away:
             reason = "stopped" if handle.cancelled else "timeout"
             record = self._terminal(run_id, "abandoned", reason=reason)
@@ -442,9 +443,17 @@ class RunSupervisor:
                        error=type(error).__name__)
         raise error
 
+    def _stuck_locked(self, server_id: str) -> int:
+        stuck = [still for still in self._abandoned.get(server_id, []) if still()]
+        if stuck:
+            self._abandoned[server_id] = stuck
+        else:
+            self._abandoned.pop(server_id, None)
+        return len(stuck)
+
     def abandoned_count(self, server_id: str) -> int:
         with self._lock:
-            return self._abandoned.get(server_id, 0)
+            return self._stuck_locked(server_id)
 
     def wait(self, run_id: str, timeout: float) -> None:
         """Block until the run has ended and its worker, including on_done, has finished (tests and shutdown)."""

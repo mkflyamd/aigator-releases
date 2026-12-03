@@ -178,6 +178,8 @@ class StdioMCPClient:
         # One reply mailbox per request in flight, so a call only ever sees the reply carrying its own id and
         # one call being abandoned never disturbs another.
         self._pending: dict[int, queue.Queue] = {}
+        # Requests whose caller stopped waiting and which the server has not answered yet.
+        self._cancelled: set[int] = set()
         self._eof = False
         self._reader: threading.Thread | None = None
         self._stderr_lines: list[str] = []
@@ -255,6 +257,13 @@ class StdioMCPClient:
         with self._id_lock:
             return len(self._pending)
 
+    def has_unanswered_cancels(self, request_ids) -> bool:
+        """True while the server still owes a reply to one of these cancelled requests on a live process."""
+        with self._id_lock:
+            if self._eof or self._proc is None or self._proc.poll() is not None:
+                return False
+            return any(i in self._cancelled for i in list(request_ids))
+
     def _wake_waiters(self, item) -> None:
         with self._id_lock:
             if item is _EOF:
@@ -270,18 +279,22 @@ class StdioMCPClient:
         try:
             msg = json.loads(line)
         except json.JSONDecodeError:
-            # Not JSON-RPC, so it cannot be tied to a request: every waiter reports it.
+            # Not JSON-RPC, so it cannot be tied to a request. One waiter reports it (the oldest, as the shared
+            # queue did); failing every call on the process would lose replies that are still due.
             with self._id_lock:
-                boxes = list(self._pending.values())
-            for box in boxes:
+                box = self._pending[min(self._pending)] if self._pending else None
+            if box is not None:
                 try:
                     box.put_nowait(line)
                 except queue.Full:
                     _log.warning("[stdio] %s: output queue full — dropping line", self._name)
             return
         req_id = msg.get("id") if isinstance(msg, dict) else None
+        box = None
         with self._id_lock:
-            box = self._pending.get(req_id) if isinstance(req_id, int) else None
+            if isinstance(req_id, int):
+                box = self._pending.get(req_id)
+                self._cancelled.discard(req_id)
         if box is None:
             return  # a notification, or the reply to a request nobody waits for any more
         try:
@@ -404,13 +417,14 @@ class StdioMCPClient:
         tool: str,
         arguments: dict[str, Any] | None = None,
         on_request: Callable[[int], None] | None = None,
+        timeout: float | None = None,
     ) -> str:
         from mcp.audit import schedule_mcp_call
 
         started_at = time.perf_counter()
         try:
             resp = self._send(
-                "tools/call", {"name": tool, "arguments": arguments or {}}, on_request=on_request
+                "tools/call", {"name": tool, "arguments": arguments or {}}, timeout=timeout, on_request=on_request
             )
             if "error" in resp:
                 raise RuntimeError(
@@ -431,6 +445,8 @@ class StdioMCPClient:
         other call on it carry on."""
         with self._id_lock:
             box = self._pending.pop(request_id, None)
+            if box is not None:
+                self._cancelled.add(request_id)
         if box is not None:
             try:
                 box.put_nowait(_ABANDONED)
