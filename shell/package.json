@@ -95,6 +95,7 @@
     "nsis": {
       "oneClick": false,
       "perMachine": false,
+      "license": "../TERMS.md",
       "allowToChangeInstallationDirectory": true
     },
     "mac": {

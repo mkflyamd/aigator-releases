@@ -407,3 +407,11 @@ def test_linux_deb_depends_on_bubblewrap_and_docs_explain_it():
     from web.sandbox.launcher_linux import BWRAP_BLOCKED
 
     assert "Linux: bubblewrap" in BWRAP_BLOCKED
+
+
+def test_windows_installer_shows_the_terms_before_install():
+    package = json.loads((ROOT / "shell" / "package.json").read_text(encoding="utf-8"))
+    license_path = (ROOT / "shell" / package["build"]["nsis"]["license"]).resolve()
+
+    assert license_path == (ROOT / "TERMS.md").resolve()
+    assert license_path.is_file()
