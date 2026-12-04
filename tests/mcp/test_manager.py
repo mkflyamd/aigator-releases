@@ -8,6 +8,29 @@ import pytest
 from unittest.mock import patch, MagicMock
 
 
+@pytest.fixture(autouse=True)
+def hermetic_start_seam(monkeypatch):
+    """Keep every stdio start in this file off the real machine.
+
+    `mcp_service.start_client` refuses a stdio start until the sandbox review or the host consent is stored, which
+    is a property of the record and cannot hold in a unit test. The seam is the two checks it makes before it spawns:
+    `approval_is_current` (sandboxed) and `has_host_consent` (host). Both are lifted here, so a test that patches the
+    client factory never reaches `spawn_sandboxed` or the host `Popen`, and a test that expects a refusal sets the
+    check it needs. This fixture is the whole reason the file never starts a real `npx` server.
+    """
+    from marketplace import mcp_service
+
+    # The tests in this file build records without a stored review. Supply the shape a stored one has, so the refusal
+    # checks pass and `service_cfg` can read the digest it reads only when approval_is_current says yes.
+    def _approved(conn: dict) -> dict:
+        return {**conn, "sandbox": {"approval": {"digest": "test-approval"}}}
+
+    monkeypatch.setattr(mcp_service, "approval_is_current", lambda conn: True)
+    monkeypatch.setattr(mcp_service, "has_host_consent", lambda conn: True)
+    real_service_cfg = mcp_service.service_cfg
+    monkeypatch.setattr(mcp_service, "service_cfg", lambda conn: real_service_cfg(_approved(conn)))
+
+
 def _sample_conn(id="mcp-crm", name="CRM", url="http://host/mcp"):
     return {
         "id": id,
@@ -95,6 +118,11 @@ def test_add_or_update_connects_and_caches():
 
 
 def test_add_or_update_stdio_routes_to_stdio_client():
+    """A server that can be contained still connects through the one service at save time and caches its tools.
+
+    A browser-driving package (playwright, chrome-devtools) cannot be contained, so the service refuses to start it
+    without the native-dialog consent and the save stores it disabled instead — see the approval-gated test below.
+    """
     import shared
     from mcp.manager import add_or_update, _unregister
 
@@ -109,13 +137,13 @@ def test_add_or_update_stdio_routes_to_stdio_client():
     entry = {
         "transport": "stdio",
         "command": "npx",
-        "args": ["@playwright/mcp@latest"],
+        "args": ["some-containable-mcp"],
         "env": {},
         "name": "",
         "_sync": True,
     }
 
-    with patch("mcp.manager.acquire_pooled", return_value=mock_client), \
+    with patch("marketplace.mcp_service.start_client", return_value=mock_client), \
          patch("mcp.manager._save_connections"), \
          patch("mcp.manager._load_connections", return_value=[]):
         result = add_or_update(entry)
@@ -168,7 +196,7 @@ def test_add_or_update_stdio_uses_command_name_when_no_server_name():
         "name": "playwright",   # supplied from parse_mcp_json (the mcpServers key)
     }
 
-    with patch("mcp.manager.StdioMCPClient", return_value=mock_client), \
+    with patch("marketplace.mcp_service.start_client", return_value=mock_client), \
          patch("mcp.manager._save_connections"), \
          patch("mcp.manager._load_connections", return_value=[]):
         result = add_or_update(entry)
@@ -204,7 +232,7 @@ def test_handler_surfaces_command_not_found():
         result = handler()
         assert isinstance(result, dict)
         assert "error" in result
-        assert "command not found" in result["error"].lower() or "not found" in result["error"].lower()
+        assert "not found" in result["error"].lower() or "wasn't found" in result["error"].lower()
         assert result.get("transport") == "stdio"
     finally:
         _unregister(conn["id"])
@@ -332,9 +360,9 @@ def test_register_plugin_mcp_server_self_contained_enables_and_tags_owner():
         {"name": "list_dir", "description": "List a dir", "inputSchema": {"type": "object", "properties": {}}}
     ]
 
-    provisional = {"transport": "stdio", "command": "npx", "args": ["pkg"], "env": {}, "name": "filesystem"}
+    provisional = {"transport": "stdio", "command": "npx", "args": ["fs-mcp-server"], "env": {}, "name": "filesystem"}
 
-    with patch("mcp.manager.acquire_pooled", return_value=mock_client), \
+    with patch("marketplace.mcp_service.start_client", return_value=mock_client), \
          patch("mcp.manager._save_connections") as mock_save, \
          patch("mcp.manager._load_connections", return_value=[]):
         result = register_plugin_mcp_server("fs-plugin", "filesystem", provisional, missing_secrets=[])
@@ -362,26 +390,66 @@ def test_policy_blocks_bundle_stdio_server_at_registration(tmp_path, monkeypatch
 
     _block_bundle_stdio(tmp_path, monkeypatch)
     provisional = {"transport": "stdio", "command": "npx", "args": ["pkg"], "env": {}, "name": "fs"}
-    with patch("mcp.manager.acquire_pooled") as pooled, \
-         patch("mcp.manager.StdioMCPClient") as one_shot, \
+    with patch("marketplace.mcp_service.start_client") as started, \
          patch("mcp.manager._upsert_raw_connection") as upsert:
         result = register_plugin_mcp_server("fs-plugin", "fs", provisional, missing_secrets=[])
     assert result == {"ok": False, "id": "plugin:fs-plugin:fs", "error": BUNDLE_STDIO_BLOCKED_MSG}
-    pooled.assert_not_called()
-    one_shot.assert_not_called()
+    started.assert_not_called()
     assert upsert.call_args.args[0]["enabled"] is False
 
 
 def test_policy_blocks_already_installed_bundle_stdio_server(tmp_path, monkeypatch):
-    from mcp.manager import _client_for, BUNDLE_STDIO_BLOCKED_MSG
+    """An already-installed bundle server is refused at its next start, not only at registration.
+
+    The refusal is checked by the one service, so the test calls it unpatched: `policy_error` is its first step, so
+    nothing is spawned and no seam needs faking.
+    """
+    from mcp.manager import _client_for
+    from marketplace.mcp_service import StartRefused
 
     _block_bundle_stdio(tmp_path, monkeypatch)
     conn = {"transport": "stdio", "command": "npx", "args": [], "env": {}, "name": "fs", "plugin_id": "fs-plugin"}
-    with patch("mcp.manager.acquire_pooled") as pooled:
-        with pytest.raises(RuntimeError, match="administrator's policy"):
-            _client_for(conn)
-    pooled.assert_not_called()
-    assert "administrator" in BUNDLE_STDIO_BLOCKED_MSG
+    with pytest.raises(StartRefused, match="administrator's policy"):
+        _client_for(conn)
+
+
+def test_sync_save_of_approval_gated_server_records_disabled_and_does_not_deadlock(monkeypatch):
+    """A server that cannot be contained is saved disabled for the review, from inside the sync save's own
+    _MUTATION_LOCK block.
+
+    `_MUTATION_LOCK` is a plain Lock, so the save path calling the public `_register_disabled_for_consent` there
+    self-deadlocked the thread. The call must go through the locked body. No process may start either: the refusal
+    comes before the spawn.
+    """
+    from marketplace import mcp_service
+    from mcp.manager import add_or_update
+
+    monkeypatch.setattr(mcp_service, "has_host_consent", lambda conn: False)
+    storage: list[dict] = []
+    monkeypatch.setattr("mcp.manager._load_connections", lambda: [dict(c) for c in storage])
+    monkeypatch.setattr("mcp.manager._save_connections",
+                        lambda conns: storage.__setitem__(slice(None), [dict(c) for c in conns]))
+    with patch("marketplace.mcp_service.start_client") as started:
+        result = add_or_update({
+            "transport": "stdio",
+            "command": "npx",
+            "args": ["@playwright/mcp@latest"],
+            "env": {},
+            "name": "",
+            "_sync": True,
+        })
+
+    assert result["ok"] is True
+    assert result["enabled"] is False
+    assert result["connect_status"] == "needs_approval"
+    assert result["tool_count"] == 0
+    saved = next(c for c in storage if c["id"] == result["id"])
+    assert saved["enabled"] is False
+    assert saved["connect_status"] == "needs_approval"
+    assert "approval to run on this computer" in saved["connect_error"]
+    # A host-only server is never probed (there is no sandbox start to probe it with), so the service is not called
+    # at all: the save records the review step and no process exists.
+    started.assert_not_called()
 
 
 def test_policy_does_not_block_user_added_stdio_server(tmp_path, monkeypatch):
@@ -389,9 +457,9 @@ def test_policy_does_not_block_user_added_stdio_server(tmp_path, monkeypatch):
 
     _block_bundle_stdio(tmp_path, monkeypatch)
     conn = {"transport": "stdio", "command": "npx", "args": [], "env": {}, "name": "mine"}
-    with patch("mcp.manager.acquire_pooled", return_value="client") as pooled:
+    with patch("marketplace.mcp_service.start_client", return_value="client") as started:
         assert _client_for(conn) == "client"
-    pooled.assert_called_once()
+    started.assert_called_once()
 
 
 def test_register_plugin_mcp_server_missing_secret_never_spawns():
@@ -653,7 +721,7 @@ def test_complete_pending_secrets_stdio_resolves_placeholder_and_enables():
         {"name": "get_metrics", "description": "Get metrics", "inputSchema": {"type": "object", "properties": {}}}
     ]
 
-    with patch("mcp.manager.acquire_pooled", return_value=mock_client), \
+    with patch("marketplace.mcp_service.start_client", return_value=mock_client), \
          patch("mcp.manager._save_connections") as mock_save, \
          patch("mcp.manager._load_connections", return_value=connections):
         result = complete_pending_secrets("plugin:dd-plugin:datadog", {"DATADOG_API_KEY": "secret123"})
@@ -1109,3 +1177,208 @@ def test_normalize_tools_keeps_server_declared_hints():
     assert out["dropIt"]["annotations"] == {"destructiveHint": True, "readOnlyHint": False}
     assert "annotations" not in out["plain"]
     assert "annotations" not in out["junk"]
+
+
+@pytest.mark.parametrize("torn_down", [False, True])
+def test_late_connect_after_timeout_does_not_register_an_enabled_connection(monkeypatch, torn_down):
+    """_call_with_timeout cannot stop its worker. After the timeout (and a teardown),
+    the worker finishing late must not persist, register, or keep a process."""
+    import shared
+    import mcp.manager as manager
+
+    conn_id = "plugin:fs-plugin:filesystem"
+    storage: list[dict] = []
+    gate = threading.Event()
+    worker_done = threading.Event()
+
+    client = MagicMock()
+    client.server_info.return_value = {"name": "filesystem", "version": "1.0"}
+
+    def slow_list_tools(*args, **kwargs):
+        gate.wait(10)
+        return [{"name": "list_dir", "description": "List", "inputSchema": {"type": "object", "properties": {}}}]
+
+    client.list_tools.side_effect = slow_list_tools
+
+    def released(cfg):
+        worker_done.set()
+
+    monkeypatch.setattr(manager, "_PLUGIN_MCP_CONNECT_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(manager, "_load_connections", lambda: [dict(c) for c in storage])
+    monkeypatch.setattr(manager, "_save_connections", lambda conns: storage.__setitem__(slice(None), [dict(c) for c in conns]))
+    from marketplace import mcp_service as _svc
+    monkeypatch.setattr(_svc, "start_client", lambda conn, pooled=True: client)
+    release = MagicMock(side_effect=released)
+    monkeypatch.setattr(manager, "release_from_pool", release)
+
+    provisional = {"transport": "stdio", "command": "npx", "args": ["pkg"], "env": {}, "name": "filesystem"}
+    result = manager.register_plugin_mcp_server("fs-plugin", "filesystem", provisional, missing_secrets=[])
+    assert result["ok"] is False
+    assert "timed out" in result["error"]
+
+    if torn_down:
+        manager.remove_plugin_mcp_servers("fs-plugin")
+        release.reset_mock()
+        worker_done.clear()
+
+    gate.set()
+    assert worker_done.wait(5), "the late worker never reached its cancel check"
+    for _ in range(50):
+        if not any(t.name.startswith("ThreadPoolExecutor") and t.is_alive() for t in threading.enumerate()):
+            break
+        threading.Event().wait(0.02)
+
+    assert not any(c.get("enabled") for c in storage)
+    assert conn_id not in shared.SKILL_TOOLS_MAP
+    if torn_down:
+        assert storage == []
+    else:
+        assert [c["id"] for c in storage] == [conn_id]
+        assert storage[0]["connect_error"].startswith("connection attempt timed out")
+
+
+def _write_policy(tmp_path, monkeypatch, **fields):
+    import json
+    from sandbox import policy
+
+    path = tmp_path / "sandbox-policy.json"
+    path.write_text(json.dumps(fields), encoding="utf-8")
+    monkeypatch.setattr(policy, "policy_path", lambda: path)
+    policy._reset_cache()
+
+
+def _inferred_conn(dependencies):
+    return {
+        "id": "plugin:imported-skill:server",
+        "name": "server",
+        "transport": "stdio",
+        "command": "uv",
+        "args": ["run", "main.py"],
+        "env": {},
+        "plugin_id": "imported-skill",
+        "launch_deps": {"dependencies": dependencies, "python": ""},
+        "enabled": True,
+        "cached_tools": [{"name": "ping", "description": "", "input_schema": {"type": "object", "properties": {}}}],
+    }
+
+
+def test_pinned_policy_change_blocks_a_cached_invocation(tmp_path, monkeypatch):
+    """The policy is read on every call, so a cached server that was legal when it connected is refused after the
+    administrator tightens it. The tool handler surfaces the refusal, and nothing is started."""
+    import shared
+    from mcp.manager import load_all_from_cache, _unregister
+    from marketplace.mcp_inference import PINNED_INSTALLS_MCP_MSG
+
+    conn = _inferred_conn(["fastmcp>=3.2.0"])
+    _unregister(conn["id"])
+    _write_policy(tmp_path, monkeypatch)
+    with patch("mcp.manager._load_connections", return_value=[conn]):
+        load_all_from_cache()
+        alias = next(iter(shared.SKILL_TOOLS_MAP[conn["id"]]))
+        # Not called yet: the handler is registered but the server is only started on the first call.
+        _write_policy(tmp_path, monkeypatch, require_pinned_installs=True)
+        result = shared.TOOL_DISPATCH[alias]()
+
+    assert PINNED_INSTALLS_MCP_MSG in str(result)
+    _unregister(conn["id"])
+
+
+def test_pinned_policy_allows_a_cached_server_with_exact_pins(tmp_path, monkeypatch):
+    from mcp.manager import _client_for
+
+    _write_policy(tmp_path, monkeypatch, require_pinned_installs=True)
+    conn = _inferred_conn(["fastmcp==3.2.0"])
+    with patch("marketplace.mcp_service.start_client", return_value="client"):
+        assert _client_for(conn) == "client"
+
+
+def test_pinned_policy_blocks_registration_and_keeps_the_dependency_record(tmp_path, monkeypatch):
+    from mcp.manager import register_plugin_mcp_server
+    from marketplace.mcp_inference import PINNED_INSTALLS_MCP_MSG
+
+    _write_policy(tmp_path, monkeypatch, require_pinned_installs=True)
+    provisional = {
+        "transport": "stdio", "command": "uv", "args": [], "env": {}, "name": "server",
+        "launch_deps": {"dependencies": ["fastmcp>=3.2.0"], "python": ""},
+    }
+    with patch("marketplace.mcp_service.start_client") as pooled, patch("mcp.manager._upsert_raw_connection") as upsert:
+        result = register_plugin_mcp_server("imported-skill", "server", provisional, missing_secrets=[])
+
+    assert result["error"] == PINNED_INSTALLS_MCP_MSG
+    pooled.assert_not_called()
+    assert upsert.call_args.args[0]["launch_deps"] == provisional["launch_deps"]
+
+
+def test_registration_stores_dependency_metadata_on_the_connection_record(tmp_path, monkeypatch):
+    """A prepared server's dependency record and plugin id land on the stored connection, and nothing is spawned: the
+    review is stored before the first start."""
+    from mcp.manager import register_plugin_mcp_server, _unregister
+
+    _write_policy(tmp_path, monkeypatch)
+    deps = {"dependencies": ["fastmcp==3.2.0"], "python": "3.12.1"}
+    provisional = {"transport": "stdio", "command": "uv", "args": [], "env": {}, "name": "server", "launch_deps": deps}
+    storage: list[dict] = []
+    monkeypatch.setattr("mcp.manager._load_connections", lambda: [dict(c) for c in storage])
+    monkeypatch.setattr("mcp.manager._save_connections", lambda conns: storage.__setitem__(slice(None), [dict(c) for c in conns]))
+    with patch("marketplace.mcp_service.start_client") as acquire:
+        result = register_plugin_mcp_server("imported-skill", "server", provisional, missing_secrets=[])
+
+    assert result["ok"] is True
+    assert storage[0]["launch_deps"] == deps
+    assert storage[0]["plugin_id"] == "imported-skill"
+    acquire.assert_not_called()
+    _unregister(result["id"])
+
+
+def test_a_server_prepared_with_launch_deps_is_registered_without_a_start_and_keeps_its_id(tmp_path, monkeypatch):
+    """A server whose packages must be built is never probed on save (`_can_probe` is false for launch_deps), so the
+    sync connect must not reach the sandbox start: those runs have no stored id yet, and the start plans its runtime
+    from that id. The record is stored disabled, needs_approval, with the launch metadata and the id the later review
+    approves; nothing is spawned."""
+    from mcp.manager import register_plugin_mcp_server, _unregister
+
+    _write_policy(tmp_path, monkeypatch)
+    deps = {"dependencies": ["fastmcp>=3.2.0,<4.0.0"], "python": ">=3.11,<3.13"}
+    provisional = {
+        "transport": "stdio", "command": "uv", "args": ["run", "--no-project", "main.py"], "env": {},
+        "name": "server", "launch_deps": deps, "cwd": "C:/skills/server", "server_dir": "C:/skills/server",
+    }
+    storage: list[dict] = []
+    monkeypatch.setattr("mcp.manager._load_connections", lambda: [dict(c) for c in storage])
+    monkeypatch.setattr("mcp.manager._save_connections", lambda conns: storage.__setitem__(slice(None), [dict(c) for c in conns]))
+    with patch("marketplace.mcp_service.start_client") as start:
+        result = register_plugin_mcp_server("imported-skill", "server", provisional, missing_secrets=[])
+
+    from mcp.manager import _CONNECT_STATUS_APPROVAL
+
+    assert result["ok"] is True, result
+    assert result["id"] == "plugin:imported-skill:server"
+    assert storage[0]["id"] == result["id"]
+    assert storage[0]["launch_deps"] == deps
+    assert storage[0]["enabled"] is False
+    assert storage[0]["connect_status"] == _CONNECT_STATUS_APPROVAL
+    start.assert_not_called()
+    _unregister(result["id"])
+
+
+def test_a_stored_sandbox_approval_survives_an_edit_and_a_caller_cannot_supply_one(tmp_path, monkeypatch):
+    from mcp.manager import add_or_update
+
+    _write_policy(tmp_path, monkeypatch)
+    stored = {"approval": {"digest": "sha256:stored", "declaration": {}, "at": "x"}}
+    monkeypatch.setattr("mcp.manager._load_connections", lambda: [{"id": "c1", "transport": "stdio", "command": "python", "sandbox": stored}])
+    seen = {}
+
+    def fake_async(entry, skill_id, name, provisional):
+        seen.update(provisional)
+        return {"ok": True}
+
+    monkeypatch.setattr("mcp.manager._add_or_update_stdio_async", fake_async)
+    forged = {"approval": {"digest": "sha256:forged", "declaration": {}, "at": "y"}}
+    add_or_update({"transport": "stdio", "command": "python", "connection_id": "c1", "sandbox": forged, "_sync": False})
+    assert seen.get("sandbox") == stored
+
+    seen.clear()
+    monkeypatch.setattr("mcp.manager._load_connections", lambda: [])
+    add_or_update({"transport": "stdio", "command": "python", "connection_id": "new", "sandbox": forged, "_sync": False})
+    assert "sandbox" not in seen
