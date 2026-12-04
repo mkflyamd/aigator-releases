@@ -1,0 +1,104 @@
+"""The host-consent routes (spec section 7): the store route accepts only a signature this backend key made over the
+digest it recomputes itself, and nothing a renderer can reach mints consent without that signature."""
+import pathlib
+import sys
+
+import pytest
+from fastapi.testclient import TestClient
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent.parent.parent / "web"))
+
+import security
+from app import app
+from mcp import consent
+from routes import mcp_routes
+from security import get_csrf_token
+
+SHELL_KEY = "aigator-fake-api-key"
+CSRF = {"X-CSRF-Token": get_csrf_token("testserver")}
+KEY = {"X-AIGator-Shell-Key": SHELL_KEY}
+CONSENT_KEY = "test-consent-key"
+CID = "mcp-host"
+DIGEST = "sha256:host-approval-digest"
+BINARY = pathlib.Path("/usr/bin/npx")
+
+CONN = {"id": CID, "transport": "stdio", "command": "npx", "args": ["-y", "chrome-devtools-mcp@latest"], "name": "Chrome"}
+
+
+@pytest.fixture
+def keyed(monkeypatch):
+    monkeypatch.setattr(security, "_SHELL_KEY", SHELL_KEY)
+    monkeypatch.setattr(consent, "_KEY", CONSENT_KEY)
+    monkeypatch.setattr(mcp_routes, "_stdio_connection", lambda cid: CONN)
+    monkeypatch.setattr(consent, "resolve_binary", lambda command: BINARY)
+    monkeypatch.setattr(consent, "host_approval", lambda conn, binary: DIGEST)
+
+
+@pytest.fixture
+def stored(monkeypatch):
+    seen = {}
+
+    def update(connection_id, mutate):
+        target = {"id": connection_id}
+        mutate(target)
+        seen.update(target)
+        return True
+
+    from marketplace import mcp_service
+    monkeypatch.setattr(mcp_service, "update_connection", update)
+    return seen
+
+
+def _post(body, headers):
+    return TestClient(app, headers=headers).post(f"/api/config/mcp/{CID}/host-consent", json=body)
+
+
+def test_a_valid_signature_stores_the_record_and_a_fresh_digest_is_returned(keyed, stored):
+    sig = consent._signature(CID, DIGEST)
+    r = _post({"digest": DIGEST, "signature": sig}, {**CSRF, **KEY})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"ok": True, "digest": DIGEST}
+    record = stored["sandbox"]["host_consent"]
+    assert record["digest"] == DIGEST and record["signature"] == sig
+
+
+def test_a_forged_signature_is_refused_and_stores_nothing(keyed, stored):
+    r = _post({"digest": DIGEST, "signature": "sha256:deadbeef"}, {**CSRF, **KEY})
+    assert r.status_code == 403
+    assert "signature" in r.json()["detail"].lower()
+    assert stored == {}
+
+
+def test_a_signature_over_a_stale_digest_is_refused_and_stores_nothing(keyed, stored):
+    sig = consent._signature(CID, DIGEST)
+    r = _post({"digest": "sha256:some-other-digest", "signature": sig}, {**CSRF, **KEY})
+    assert r.status_code == 409
+    assert stored == {}
+
+
+def test_a_signature_made_with_another_key_is_refused(keyed, stored, monkeypatch):
+    monkeypatch.setattr(consent, "_KEY", "a-different-key")
+    sig = consent._signature(CID, DIGEST)
+    monkeypatch.setattr(consent, "_KEY", CONSENT_KEY)
+    r = _post({"digest": DIGEST, "signature": sig}, {**CSRF, **KEY})
+    assert r.status_code == 403
+    assert stored == {}
+
+
+def test_the_store_route_needs_both_csrf_and_the_shell_key(keyed, stored):
+    sig = consent._signature(CID, DIGEST)
+    # No CSRF token: verify_csrf refuses before the handler runs.
+    assert _post({"digest": DIGEST, "signature": sig}, KEY).status_code == 403
+    # CSRF but no shell key: require_shell_key refuses.
+    assert _post({"digest": DIGEST, "signature": sig}, CSRF).status_code == 403
+    assert stored == {}
+
+
+def test_the_preview_route_reads_the_stored_connection_and_never_trusts_the_caller(keyed):
+    # The preview has no body; a renderer cannot pass a digest or text in. It only reads.
+    r = TestClient(app, headers=KEY).get(f"/api/config/mcp/{CID}/host-consent/preview")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["digest"] == DIGEST
+    assert body["connection_id"] == CID
+    assert body["asks"] is True  # a key is present, so consent can be asked

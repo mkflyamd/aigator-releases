@@ -311,8 +311,8 @@ function _genAgentEnsureHeaderTabStrip() {
     newBtn.setAttribute('aria-label', 'New terminal');
     newBtn.innerHTML =
       '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>';
-    scroll.appendChild(newBtn);
     strip.appendChild(scroll);
+    strip.appendChild(newBtn);
     strip._scroll = scroll;
     strip._newBtn = newBtn;
     hdr.insertBefore(strip, hdr.firstChild);
@@ -333,6 +333,7 @@ function _genAgentSyncHeaderTabStripOnTabSwitch(tabId) {
 function _genAgentRenderTabs(tabId) {
   const state = _genAgentTerminals[_caSessionKey(tabId)];
   if (!state || state.order.filter((id) => state.sessions[id]).length === 0) {
+    _genAgentEditing = false;
     _genAgentRemoveHeaderTabStrip();
     return;
   }
@@ -343,14 +344,17 @@ function _genAgentRenderTabs(tabId) {
   // first created, which can be absent on a surviving DOM node and leave a
   // stale tab strip after a session is closed.
   const scroll = strip.querySelector('.gtp-tabs-scroll');
-  const newBtn = scroll && scroll.querySelector('.gtp-tab-new');
+  const newBtn = strip.querySelector('.gtp-tab-new');
   if (!scroll || !newBtn) return;
   scroll.setAttribute('role', 'tablist');
   scroll.setAttribute('aria-label', 'Terminal sessions');
   newBtn.title = 'New terminal…';
   newBtn.setAttribute('aria-haspopup', 'menu');
   newBtn.onclick = () => _genAgentOpenNewMenu(tabId, newBtn);
+  // Removing the tabs removes any open rename input, and a removed input may never fire blur.
+  _genAgentEditing = false;
   [...scroll.querySelectorAll('.gtp-tab')].forEach((el) => el.remove());
+  _ocApplyPendingTitles(state);
   state.order.forEach((id) => {
     const sess = state.sessions[id];
     if (!sess) return;
@@ -446,7 +450,7 @@ function _genAgentRenderTabs(tabId) {
       tab.remove();
       _genAgentCloseSession(tabId, id);
     });
-    scroll.insertBefore(tab, newBtn);
+    scroll.appendChild(tab);
   });
 }
 
@@ -491,11 +495,19 @@ function _genAgentBeginRename(sess, labelEl) {
     labelEl.removeEventListener('blur', onBlur);
     labelEl.contentEditable = 'false';
     labelEl.classList.remove('editing');
+    // A tab-strip rebuild clears the flag and removes the input; a late blur from that
+    // removal is not a user commit.
+    const live = _genAgentEditing;
     _genAgentEditing = false;
     const next = labelEl.textContent.trim();
-    if (commit && next) sess.label = next;
+    if (commit && live && next) {
+      sess.label = next;
+      sess._manualRename = true;
+    }
     labelEl.textContent = sess.label;
     window.getSelection().removeAllRanges();
+    const state = _genAgentTerminals[_caSessionKey(sess.tabId)];
+    if (live && state && _ocApplyPendingTitles(state)) _genAgentRenderTabs(sess.tabId);
   };
   const onKey = (e) => {
     if (e.key === 'Enter') {
