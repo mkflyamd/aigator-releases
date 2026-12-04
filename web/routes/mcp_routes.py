@@ -44,7 +44,9 @@ class MCPConnectionRequest(BaseModel):
 
 @router.get("/api/config/mcp")
 def list_connections():
-    return {"connections": list_with_status()}
+    from routes.inline_images import inline_image_hosts
+
+    return {"connections": list_with_status(), "inline_image_hosts": sorted(inline_image_hosts())}
 
 
 @router.post("/api/config/mcp", dependencies=[Depends(verify_csrf), Depends(require_shell_key)])
