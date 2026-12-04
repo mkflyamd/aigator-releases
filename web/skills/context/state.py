@@ -111,6 +111,14 @@ def set_pin(
     return {"pinned": True, "label": label, "source": source, "id": item_id, "total": total}
 
 
+def _cleanup_web_pin(source: str, item_id: str) -> None:
+    if source != "webpin":
+        return
+    from skills.webpin.store import delete_if_unreferenced
+
+    delete_if_unreferenced(item_id)
+
+
 def set_pin_scope(
     source: str, item_id: str, scope: str, context_id: str = "default"
 ) -> dict:
@@ -162,6 +170,8 @@ def remove_pin(
                 pinned_contexts[bucket][key] = entry
             result["error"] = SAVE_FAILED
             return result
+    # Outside the lock: the cleanup re-takes it to check for remaining references.
+    _cleanup_web_pin(source, item_id)
     result["unpinned"] = True
     return result
 
@@ -174,4 +184,6 @@ def clear_pins(context_id: str = "default") -> dict:
             if had_bucket:
                 pinned_contexts[context_id] = bucket
             return {"cleared": 0, "context_id": context_id, "error": SAVE_FAILED}
+    for entry in bucket.values():
+        _cleanup_web_pin(entry.get("source", ""), entry.get("id", ""))
     return {"cleared": len(bucket), "context_id": context_id}
