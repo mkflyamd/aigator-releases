@@ -1128,6 +1128,7 @@ async def save_user_profile(req: UserProfileRequest):
 
 import uuid as _uuid
 
+_KEY_HEADER_TYPES = ("gateway", "openai-compatible")  # mirrors app.js showHeader
 _PROFILE_CHECK_DEADLINE = 6  # seconds; covers DNS stalls httpx timeouts don't
 _UNREACHABLE_WARNING = (
     "Saved, but the endpoint could not be reached yet — check your network/VPN. "
@@ -1373,6 +1374,11 @@ async def create_or_update_llm_profile(req: dict = Body(...)):
     profile = dict(req)
     if not profile.get("id"):
         profile["id"] = str(_uuid.uuid4())
+
+    # The form hides the key-header field for direct providers but still submits
+    # its gateway default; honoring it sends the key in the wrong header.
+    if profile.get("type") not in _KEY_HEADER_TYPES:
+        profile["api_key_header"] = ""
 
     # Reject loopback URLs for non-temporary profiles — prevents test configs
     # (e.g. a local vLLM on 127.0.0.1) from leaking into production config.json
