@@ -197,3 +197,45 @@ def test_delete_branch_refuses_the_default_branch_when_it_is_not_current(repo):
     with pytest.raises(gb.GitOpError) as e:
         gb.delete_branch(str(repo), "main")
     assert e.value.code == "default_branch"
+
+
+def test_add_worktree_branches_a_new_branch_from_the_selected_worktree_not_the_main_head(repo):
+    # Two worktrees have diverged: the main folder is on "second", a worktree on
+    # "first". A branch created while the worktree is selected must inherit the
+    # WORKTREE's HEAD, not the main folder's — otherwise a new branch is born from
+    # the wrong history.
+    git(repo, "checkout", "-b", "first", "main")
+    (repo / "a.txt").write_text("first\n")
+    git(repo, "commit", "-am", "first")
+    made = gb.add_worktree(str(repo), "second")  # new branch off main, in a worktree
+    main_head = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "main"], capture_output=True, text=True
+    ).stdout.strip()
+
+    # Select the worktree and create a branch from it.
+    from_wt = gb.add_worktree(str(repo), "from-wt", source=made["path"])
+    merge_base = subprocess.run(
+        ["git", "-C", str(from_wt["path"]), "merge-base", "HEAD", "first"],
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    first_head = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "first"], capture_output=True, text=True
+    ).stdout.strip()
+    assert merge_base == first_head  # born off the worktree's branch, not main
+    assert merge_base != main_head
+
+
+def test_remove_worktree_refuses_a_folder_a_live_terminal_is_running_in(repo):
+    made = gb.add_worktree(str(repo), "feature")
+    in_use = {gb._norm(made["path"])}
+    with pytest.raises(gb.GitOpError) as e:
+        gb.remove_worktree(
+            str(repo), made["path"], is_in_use=lambda p: gb._norm(p) in in_use
+        )
+    assert e.value.status == 409 and e.value.code == "in_use"
+    assert Path(made["path"]).exists()
+    # Once the terminal is gone the same folder removes cleanly.
+    in_use.clear()
+    gb.remove_worktree(str(repo), made["path"], is_in_use=lambda p: gb._norm(p) in in_use)
+    assert not Path(made["path"]).exists()

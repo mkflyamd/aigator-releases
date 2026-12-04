@@ -1306,6 +1306,7 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
               agent,
               project_id: projectId,
               repo_path: repoPath,
+              cwd: repoPath,
               force_new: !!opts.forceNew,
               cols: dims.cols,
               rows: dims.rows,
@@ -1320,6 +1321,7 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
               agent,
               project_id: projectId,
               repo_path: repoPath,
+              cwd: repoPath,
               force_new: !!opts.forceNew,
               cols: dims.cols,
               rows: dims.rows,
@@ -1397,6 +1399,9 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
       return data.pty_session_id;
     }
     sess.ptySessionId = data.pty_session_id;
+    // Adopt the cwd the server reports (authoritative for an adopted session,
+    // which it matched by folder). Falls back to what we asked for.
+    if (data.cwd) sess.cwd = data.cwd;
     if (opts.onFirstPaint) _genAgentOnFirstPaint(sess, opts.onFirstPaint);
     state.sessions[data.pty_session_id] = sess;
     state.order.push(data.pty_session_id);

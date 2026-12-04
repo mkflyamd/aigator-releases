@@ -13,8 +13,15 @@ const terminal = read('tp-generic-agent-terminal.js');
 function extract(source, header) {
   const start = source.indexOf(header);
   assert(start >= 0, header + ' not found');
-  const end = source.indexOf('\n}\n', start);
-  return source.slice(start, end + 3);
+  // Walk to the matching close brace, so a function with inner functions
+  // (like _genAgentStart) is extracted whole, not cut at the first inner '}'.
+  let depth = 0;
+  let i = source.indexOf('{', start);
+  for (; i < source.length; i++) {
+    if (source[i] === '{') depth++;
+    else if (source[i] === '}' && --depth === 0) break;
+  }
+  return source.slice(start, i + 1);
 }
 
 function sandbox(extra = {}) {
@@ -35,6 +42,7 @@ function sandbox(extra = {}) {
     ...extra,
   };
   vm.createContext(ctx);
+  vm.runInContext(extract(terminal, 'function _genAgentFolder('), ctx);
   vm.runInContext(extract(terminal, 'async function _genAgentNewSession('), ctx);
   vm.runInContext(extract(codeAgent, 'async function _caRememberProjectAgent('), ctx);
   return ctx;
@@ -114,6 +122,7 @@ const mountTerminalState = (ctx, agent = 'claude') => {
       _caRefreshSourceControl() {},
       _caSetLeftView() {},
       _caStoredLeftView: () => 'history',
+      _caActiveFolder: (project) => project.repo_path,
       _caHeadersAsync: async () => ({}),
       fetch: async () => ({}),
       _caShowAgentStartOrTerminal: (...a) => detached.push(['start', a[2]]),
@@ -129,6 +138,102 @@ const mountTerminalState = (ctx, agent = 'claude') => {
     ctx._caActiveProject = null;
     ctx._caSetActiveProject(null, { force: true });
     assert.deepStrictEqual(detached, ['tab1'], 'empty state: detach, no start prompt');
+  }
+
+  // T1: the REAL _genAgentStart success path (not a stub). Deleting its
+  // `return true` would make the default never save, so prove the true return
+  // is what gates _caRememberProjectAgent. A minimal DOM/fetch stands in for
+  // the browser; the start POST answers ok with a pty id.
+  {
+    const puts = [];
+    const el = () => ({
+      style: {},
+      className: '',
+      dataset: {},
+      appendChild() {},
+      remove() {},
+      setAttribute() {},
+      querySelectorAll: () => [],
+      querySelector: () => null,
+    });
+    const state = {
+      agent: 'claude',
+      projectId: 'app',
+      repoPath: 'C:/repo',
+      seq: 0,
+      sessions: {},
+      order: [],
+      activeId: null,
+      termsEl: el(),
+    };
+    const ctx = {
+      console,
+      _genAgentTerminals: { _shared: state },
+      _caSessionKey: () => '_shared',
+      _caProjects: [{ name: 'app', agent: 'claude' }],
+      _caProjectAgent: (p) => (p && p.agent) || 'opencode-bare',
+      _caHeadersAsync: async () => ({}),
+      _caFetchWithCsrfRetry: async (url, init) => {
+        puts.push({ url, body: JSON.parse(init.body) });
+        return { ok: true };
+      },
+      _caActiveFolder: () => 'C:/repo',
+      document: { createElement: el },
+      requestAnimationFrame: (cb) => cb(),
+      _genAgentEnsureTermsContainer: () => state,
+      _genAgentLabel: (a) => a,
+      _genAgentHideStartPrompt() {},
+      _genAgentShowLoadingState() {},
+      _ocSpawnTerm(sess) {
+        sess.term = { cols: 80, rows: 24, dispose() {} };
+      },
+      _ocFit() {},
+      _genAgentConnect() {},
+      _genAgentShowStartPrompt() {},
+      _genAgentShowLoadingStateEnd() {},
+      _genAgentHideLoadingState() {},
+      _genAgentRenderTabs() {},
+      _genAgentActiveSess() {},
+      _ocGuardSize() {},
+      _ocFetch: async (url, init) => {
+        ctx.calls.posts.push({ url, body: JSON.parse(init.body) });
+        return { ok: true, json: async () => ({ pty_session_id: 'pty-1', cwd: 'C:/repo' }) };
+      },
+      calls: { posts: [] },
+    };
+    ctx._genAgentTerminals._shared = state;
+    vm.createContext(ctx);
+    vm.runInContext(extract(terminal, 'function _genAgentFolder('), ctx);
+    vm.runInContext(extract(terminal, 'async function _genAgentStart('), ctx);
+    vm.runInContext(extract(terminal, 'async function _genAgentNewSession('), ctx);
+    vm.runInContext(extract(codeAgent, 'async function _caRememberProjectAgent('), ctx);
+    assert.strictEqual(
+      await ctx._genAgentNewSession('t1', 'codex'),
+      true,
+      'start success saves default',
+    );
+    assert.deepStrictEqual(puts[0].body, { name: 'app', agent: 'codex' });
+    assert.strictEqual(state.agent, 'codex', 'remount agent follows the saved default');
+  }
+
+  // T2: _caRememberProjectAgent's thrown-save catch (the `catch { return false }`).
+  // The existing saveOk=false block returns { ok: false }; no test rejects, so a
+  // mutation `return false` -> `return true` there would go unnoticed. Here the
+  // fetch throws, the save must report failure, and the default must not move.
+  {
+    const ctx = sandbox();
+    mountTerminalState(ctx);
+    ctx._genAgentStart = async () => true;
+    ctx._caFetchWithCsrfRetry = async () => {
+      throw new Error('network down');
+    };
+    assert.strictEqual(await ctx._genAgentNewSession('t1', 'codex'), true, 'start still succeeded');
+    assert.strictEqual(
+      ctx._genAgentTerminals._shared.agent,
+      'claude',
+      'rejected save leaves default',
+    );
+    assert.strictEqual(ctx._caProjects[0].agent, 'claude');
   }
 
   console.log('project_default_agent: all assertions passed');

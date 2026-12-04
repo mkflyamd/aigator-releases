@@ -172,23 +172,36 @@ def _folder_slug(branch: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", branch).strip("-.") or "worktree"
 
 
-def add_worktree(repo: str, branch: str) -> dict:
-    """A worktree for a branch (created from HEAD if new) in a sibling folder of the main one."""
+def add_worktree(repo: str, branch: str, source: str = "") -> dict:
+    """A worktree for a branch in a sibling folder of the main one.
+
+    A brand-new branch is created from `source`'s HEAD (a worktree the user has
+    selected), not the main folder's HEAD — otherwise a branch born from a
+    worktree inherits the wrong history. `source` is one of the project's listed
+    worktrees; empty means the main folder. An existing branch always arrives at
+    its own tip, so `source` only matters when creating the branch."""
     _valid_ref(repo, branch)
     main = Path(list_worktrees(repo)[0]["path"])
+    origin = resolve_worktree(repo, source) if source else str(main)
     target = main.parent / f"{main.name}-worktrees" / _folder_slug(branch)
     if target.exists():
         raise GitOpError(409, "folder_exists", f"The folder {target} already exists.")
     if _local_exists(repo, branch):
         proc = _git(repo, "worktree", "add", str(target), branch)
     else:
-        proc = _git(repo, "worktree", "add", "-b", branch, str(target))
+        # Run from the selected worktree so `-b` branches off its HEAD. git
+        # resolves the shared common dir through the worktree's .git file.
+        proc = _git(origin, "worktree", "add", "-b", branch, str(target))
     if proc.returncode != 0:
         raise GitOpError(409, "worktree_refused", _reason(proc))
     return {"path": str(target)}
 
 
-def remove_worktree(repo: str, path: str) -> None:
+def remove_worktree(repo: str, path: str, is_in_use=None) -> None:
+    """Remove a worktree. A clean tree is not enough: if `is_in_use(path)` says a
+    live agent terminal still has this folder as its cwd, refuse — deleting the
+    folder out from under a running process is never safe. The caller supplies the
+    predicate so this module stays free of PTY knowledge."""
     wanted = _norm(path)
     listed = list_worktrees(repo)
     match = next((w for w in listed if _norm(w["path"]) == wanted), None)
@@ -196,6 +209,12 @@ def remove_worktree(repo: str, path: str) -> None:
         raise GitOpError(400, "unknown_worktree", "That folder is not a worktree of this project.")
     if match["is_main"]:
         raise GitOpError(409, "main_worktree", "You cannot remove the project's main folder.")
+    if is_in_use is not None and is_in_use(match["path"]):
+        raise GitOpError(
+            409,
+            "in_use",
+            "An agent terminal is running in this worktree. Close it before removing the folder.",
+        )
     proc = _git(listed[0]["path"], "worktree", "remove", match["path"])
     if proc.returncode != 0:
         if _git(match["path"], "status", "--porcelain").stdout.strip():

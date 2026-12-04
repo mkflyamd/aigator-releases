@@ -80,6 +80,8 @@ class CheckoutRequest(BaseModel):
 class WorktreeAddRequest(BaseModel):
     project_name: str
     branch: str
+    # The worktree the new branch should branch off. Empty = the project folder.
+    worktree: str = ""
 
 
 class WorktreeRemoveRequest(BaseModel):
@@ -120,7 +122,7 @@ async def _repo_for(proj: dict, worktree: str = "") -> str:
         raise _git_http_error(exc)
 
 
-async def _git_op(project_name: str, fn, *args, worktree: str = ""):
+async def _git_op(project_name: str, fn, *args, worktree: str = "", **kwargs):
     from skills.code_agent.projects import get_project
 
     proj = get_project(project_name)
@@ -130,7 +132,7 @@ async def _git_op(project_name: str, fn, *args, worktree: str = ""):
         )
     repo = await _repo_for(proj, worktree)
     try:
-        return await asyncio.to_thread(fn, repo, *args)
+        return await asyncio.to_thread(fn, repo, *args, **kwargs)
     except git_branches.GitOpError as exc:
         raise _git_http_error(exc)
 
@@ -639,12 +641,28 @@ async def git_branch_delete(req: BranchRequest):
 
 @router.post("/git/worktree", dependencies=[Depends(verify_csrf)])
 async def git_worktree_add(req: WorktreeAddRequest):
-    return await _git_op(req.project_name, git_branches.add_worktree, req.branch)
+    # `add_worktree` takes the project repo (for listing worktrees); the selected
+    # worktree rides along as the source a new branch is created from, so it
+    # branches off that worktree's HEAD and not the main folder's.
+    return await _git_op(
+        req.project_name, git_branches.add_worktree, req.branch, source=req.worktree
+    )
 
 
 @router.delete("/git/worktree", dependencies=[Depends(verify_csrf)])
 async def git_worktree_remove(req: WorktreeRemoveRequest):
-    await _git_op(req.project_name, git_branches.remove_worktree, req.path)
+    # Refuse to remove a folder a live agent terminal is running in — a clean git
+    # tree is not enough when a process still has it as its cwd. generic_agent
+    # owns the terminal→folder map; git_branches stays git-only and takes the
+    # predicate in.
+    import generic_agent
+
+    await _git_op(
+        req.project_name,
+        git_branches.remove_worktree,
+        req.path,
+        is_in_use=generic_agent.is_folder_in_use,
+    )
     return {"removed": req.path}
 
 

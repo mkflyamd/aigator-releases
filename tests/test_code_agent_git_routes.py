@@ -132,3 +132,51 @@ def test_branch_routes_act_on_the_chosen_worktree(client):
     assert client.get("/api/code_agent/git/branches", params={"project_name": "demo"}).json()["current"] == "main"
     assert post(client, "branch", name="made-here", worktree=path).status_code == 200
     assert post(client, "checkout", name="main", worktree=str(client.repo.parent)).status_code == 400
+
+
+def test_worktree_add_uses_the_selected_worktree_as_the_branch_source(client):
+    # A branch created while the worktree is selected must branch off that
+    # worktree's HEAD, which has diverged from the main folder.
+    # The worktree's own branch is created in the worktree so main stays free.
+    wt = post(client, "worktree", branch="feature").json()["path"]  # off main
+    git(wt, "checkout", "-b", "wt-base")
+    (Path(wt) / "b.txt").write_text("wt\n")
+    git(wt, "add", ".")
+    git(wt, "commit", "-m", "wt-base")
+    # The main folder stays on main and moves on, diverging from the worktree.
+    (client.repo / "a.txt").write_text("main moved\n")
+    git(client.repo, "commit", "-am", "main moved")
+    main_head = subprocess.run(
+        ["git", "-C", str(client.repo), "rev-parse", "HEAD"], capture_output=True, text=True
+    ).stdout.strip()
+
+    made = post(client, "worktree", branch="from-selected", worktree=wt)
+    assert made.status_code == 200
+    new_path = made.json()["path"]
+    base = subprocess.run(
+        ["git", "-C", new_path, "merge-base", "HEAD", "wt-base"], capture_output=True, text=True
+    ).stdout.strip()
+    wt_base = subprocess.run(
+        ["git", "-C", str(client.repo), "rev-parse", "wt-base"], capture_output=True, text=True
+    ).stdout.strip()
+    assert base == wt_base and base != main_head
+
+
+def test_removing_a_worktree_with_a_live_terminal_is_refused(client, monkeypatch):
+    import generic_agent
+
+    path = post(client, "worktree", branch="feature").json()["path"]
+    monkeypatch.setattr(generic_agent, "_pty_cwd", {})
+    generic_agent.remember_session_cwd("live-pty", path)
+    r = client.request(
+        "DELETE", "/api/code_agent/git/worktree", json={"project_name": "demo", "path": path}
+    )
+    assert r.status_code == 409
+    assert r.json()["detail"]["code"] == "in_use"
+    assert Path(path).is_dir()
+    # Closing the terminal lets the same folder be removed.
+    generic_agent.forget_session_cwd("live-pty")
+    gone = client.request(
+        "DELETE", "/api/code_agent/git/worktree", json={"project_name": "demo", "path": path}
+    )
+    assert gone.status_code == 200 and not Path(path).exists()
