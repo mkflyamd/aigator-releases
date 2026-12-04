@@ -881,6 +881,106 @@ function _genAgentHideLoadingState(tabId, ownerEl) {
   owner.querySelectorAll('.oc-loading-term').forEach((loading) => loading.remove());
 }
 
+// Why this terminal came up on that model — a floating status line over the
+// first row, the same way the "Woken by" strip floats. It reserves no band (a
+// band changes the row count and makes the agent repaint its scrollback), so it
+// self-clears after 8s on screen and can be dismissed early. The full reason
+// rides in the tooltip.
+//
+// Two cases, both about a tab starting (or coming back after a restart):
+//   saved=true  — the model the user last picked in /model. Gator passes it to
+//                 the CLI as --model, so the tab truly starts on it.
+//   saved=false — no /model choice saved yet, so the ANTHROPIC_MODEL pin in
+//                 settings.json decided.
+const GEN_AGENT_MODEL_NOTE_MS = 8000;
+const GEN_AGENT_MODEL_NOTE_FADE_MS = 150;
+const GEN_AGENT_MODEL_NOTE_TITLE_SAVED =
+  'Your /model choice, kept across restarts. Outside Gator the env pin wins.';
+const GEN_AGENT_MODEL_NOTE_TITLE_PINNED =
+  'No /model choice saved yet, so the pin decided. Pick one in /model inside Gator.';
+
+function _genAgentShowModelNote(sess, modelId, saved) {
+  if (!sess || !sess.container || sess._modelNote) return;
+  const el = document.createElement('div');
+  el.className = 'gtp-model-note';
+  el.setAttribute('role', 'status');
+  el.title = saved ? GEN_AGENT_MODEL_NOTE_TITLE_SAVED : GEN_AGENT_MODEL_NOTE_TITLE_PINNED;
+  const lead = document.createElement('span');
+  lead.className = 'gtp-model-note-lead';
+  lead.textContent = saved ? 'Model ' : 'Model pinned to ';
+  const name = document.createElement('span');
+  name.className = 'gtp-model-note-name';
+  name.textContent = modelId;
+  name.title = modelId;
+  const tail = document.createElement('span');
+  tail.className = 'gtp-model-note-tail';
+  tail.textContent = saved
+    ? ' from your /model choice'
+    : ' by ANTHROPIC_MODEL (outside Gator only)';
+  const dismiss = document.createElement('button');
+  dismiss.type = 'button';
+  dismiss.className = 'gtp-model-note-dismiss';
+  dismiss.setAttribute('aria-label', 'Dismiss');
+  dismiss.textContent = '×';
+  el.append(lead, name, tail, dismiss);
+
+  const note = { el, timer: null, visible: false, held: false, io: null };
+  sess._modelNote = note;
+  dismiss.addEventListener('click', () => _genAgentModelNoteDismiss(sess, true));
+  const hold = (held) => {
+    note.held = held;
+    _genAgentModelNoteArm(sess);
+  };
+  el.addEventListener('mouseenter', () => hold(true));
+  el.addEventListener('mouseleave', () => hold(el.matches(':focus-within')));
+  el.addEventListener('focusin', () => hold(true));
+  el.addEventListener('focusout', () => hold(el.matches(':hover')));
+
+  sess.container.appendChild(el);
+
+  // Start the countdown only once the strip is actually on screen, so it is
+  // still there when the user switches to a background tab.
+  if (typeof IntersectionObserver === 'function') {
+    note.io = new IntersectionObserver((entries) => {
+      note.visible = entries[entries.length - 1].isIntersecting;
+      _genAgentModelNoteArm(sess);
+    });
+    note.io.observe(el);
+  } else {
+    note.visible = true;
+    _genAgentModelNoteArm(sess);
+  }
+}
+
+function _genAgentModelNoteArm(sess) {
+  const note = sess._modelNote;
+  if (!note) return;
+  clearTimeout(note.timer);
+  note.timer = null;
+  if (!note.visible || note.held) return;
+  note.timer = setTimeout(() => _genAgentModelNoteDismiss(sess, false), GEN_AGENT_MODEL_NOTE_MS);
+}
+
+function _genAgentModelNoteDismiss(sess, immediate) {
+  const note = sess._modelNote;
+  if (!note) return;
+  clearTimeout(note.timer);
+  if (note.io) note.io.disconnect();
+  sess._modelNote = null;
+  const finish = () => {
+    note.el.classList.remove('gtp-model-note--leaving');
+    note.el.remove();
+  };
+  const reduced =
+    window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (immediate || reduced || !sess.container) {
+    finish();
+    return;
+  }
+  note.el.classList.add('gtp-model-note--leaving');
+  setTimeout(finish, GEN_AGENT_MODEL_NOTE_FADE_MS * 2);
+}
+
 // opts.forceNew: this is the "+" button - add a tab, never reattach an
 // existing PTY (each tab is its own process).
 async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
@@ -1014,6 +1114,17 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
     state.sessions[data.pty_session_id] = sess;
     state.order.push(data.pty_session_id);
     state.activeId = data.pty_session_id;
+    // Say which model this new session came up on, and why. It describes this
+    // terminal's process, so say it here in the pane — floating over the first
+    // row, self-clearing — not in Gator chat. This runs only on a real spawn
+    // (created:true carries the fields); a reattach has nothing to report.
+    if (agent === 'claude') {
+      if (data.saved_model) {
+        _genAgentShowModelNote(sess, data.saved_model, true);
+      } else if (data.pinned_model) {
+        _genAgentShowModelNote(sess, data.pinned_model, false);
+      }
+    }
     _genAgentConnect(sess);
     if (data.handoff_prompt && window.agentHandoff) {
       sess._handedOffAt = Date.now();

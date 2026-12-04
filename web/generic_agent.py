@@ -368,12 +368,19 @@ def codex_config_routes_to_gateway(profile: dict) -> bool:
     return urlparse(provider.get("base_url") or "").hostname in gateway_hosts
 
 
-def _wsl_command(agent: str, repo_path: str) -> list[str] | None:
+def _wsl_command(
+    agent: str,
+    repo_path: str,
+    extra_args: tuple[str, ...] = (),
+    model: str | None = None,
+) -> list[str] | None:
     distro, found = wsl_agents()
     name = found.get(agent)
     if not distro or not name:
         return None
-    argv = [name, *SUPPORTED_AGENTS[agent][1:]]
+    argv = [name, *SUPPORTED_AGENTS[agent][1:], *extra_args]
+    if model and agent == "claude":
+        argv += ["--model", model]
     cmd = ["wsl.exe", "-d", distro]
     if repo_path:
         cmd += ["--cd", repo_path]
@@ -398,17 +405,33 @@ def launchable_agents() -> list[str]:
     return [*core, OPENCODE_BARE_AGENT, TERMINAL_AGENT, *EXTRA_AGENTS]
 
 
-def build_command(agent: str, repo_path: str = "", extra_args: tuple[str, ...] = ()) -> list[str] | None:
+def build_command(
+    agent: str,
+    repo_path: str = "",
+    extra_args: tuple[str, ...] = (),
+    model: str | None = None,
+) -> list[str] | None:
     """Full argv to spawn for this agent, with the resolved absolute binary
     path in place of the bare name (matches OpenCode's own build_opencode_
-    command pattern of never relying on child-process PATH resolution)."""
+    command pattern of never relying on child-process PATH resolution).
+
+    `model` (optional) is passed as argv `--model`, which outranks an
+    ANTHROPIC_MODEL pin in the user's settings/env — so a restarted Claude tab
+    comes back on the model the user chose in /model."""
     argv = SUPPORTED_AGENTS.get(agent)
     if not argv:
         return None
     resolved = find_agent_binary(agent)
     if not resolved:
-        return _wsl_command(agent, repo_path) if _wsl_capable(agent) else None
-    return [resolved, *argv[1:], *extra_args]
+        return (
+            _wsl_command(agent, repo_path, extra_args, model)
+            if _wsl_capable(agent)
+            else None
+        )
+    cmd = [resolved, *argv[1:], *extra_args]
+    if model and agent == "claude":
+        cmd += ["--model", model]
+    return cmd
 
 
 # (project_id, agent) -> pty_session_id of that project+agent's current

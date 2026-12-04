@@ -21050,6 +21050,67 @@ body.gator-terminal-vertical .main-resize {
   scrollbar-width: thin;
   scrollbar-color: var(--border2, #3a4150) transparent;
 }
+/* "Model pinned" note: floats over the first terminal row like the "Woken by"
+   strip. It reserves no height — a band would change the row count and make the
+   agent repaint/ghost its scrollback — so it self-clears or is dismissed. */
+.gtp-model-note {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 4;
+  box-sizing: border-box;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  background: var(--surface2);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-dim);
+  font-size: 12px;
+  transition: opacity 150ms ease;
+}
+.gtp-model-note--leaving {
+  opacity: 0;
+}
+.gtp-model-note-lead,
+.gtp-model-note-tail {
+  flex: none;
+  white-space: pre;
+}
+.gtp-model-note-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+  font-weight: 500;
+}
+.gtp-model-note-dismiss {
+  flex: none;
+  margin-left: auto;
+  padding: 2px 6px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+.gtp-model-note-dismiss:hover {
+  color: var(--text);
+  background: var(--surface3);
+}
+.gtp-model-note-dismiss:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .gtp-model-note {
+    transition: none;
+  }
+}
 
 /* â”€â”€ Skill Permission Gate â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 .permission-card {
