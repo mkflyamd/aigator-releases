@@ -14,12 +14,25 @@ from pathlib import Path
 from typing import Sequence
 
 from mcp.containment import server_home
-from sandbox import SandboxRequest, SandboxUnavailable, build_env, launch_sandboxed
+from sandbox import SandboxRequest, SandboxUnavailable, build_env, launch_sandboxed, run_profile_name
 
 _log = logging.getLogger(__name__)
 
 PREPARE_STEP_SECONDS = 540
 _MAX_ERROR_CHARS = 600
+
+
+def _create_container_temp(cache: Path) -> None:
+    """Create the folder an AppContainer's GetTempPath resolves to, under the run dir. A no-op off Windows.
+
+    TMP/TEMP point at the run dir (`sandbox.build_env`), and an AppContainer process resolves those to
+    `<LOCALAPPDATA>\\Packages\\<profile>\\AC\\Temp`. uv writes there during an install and fails with "the system
+    cannot find the path specified" when it is missing. Creating it under `cache` means the per-run write grant
+    on `cache` already covers it."""
+    profile = run_profile_name()
+    if profile is None:
+        return
+    (cache / "Packages" / profile / "AC" / "Temp").mkdir(parents=True, exist_ok=True)
 
 
 @dataclass(frozen=True)
@@ -90,6 +103,7 @@ def prepare_python(connection_id: str, dependencies: Sequence[str], python: str,
     shutil.rmtree(cache, ignore_errors=True)
     deps.mkdir(parents=True)
     cache.mkdir(parents=True)
+    _create_container_temp(cache)
     try:
         python_args = ["--python", python] if python else []
         ok, error = _run([str(uv), "venv", "--managed-python", *python_args, str(deps / "venv")], uv, deps, cache)

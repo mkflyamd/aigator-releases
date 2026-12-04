@@ -130,6 +130,89 @@ def test_a_junction_makes_the_folder_undigestable(folder, tmp_path):
         os.rmdir(folder / "jn")
 
 
+# ── uv's managed-Python junction ──────────────────────────────────────────────────────────────────────
+
+def _junction(link, target):
+    import subprocess
+    made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True)
+    assert made.returncode == 0, made
+    return link
+
+
+class _Entry:
+    """The DirEntry surface the junction rule reads."""
+
+    def __init__(self, path, symlink):
+        self.path = str(path)
+        self._symlink = symlink
+
+    def is_symlink(self):
+        return self._symlink
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows only")
+def test_uvs_managed_python_junction_under_deps_python_is_allowed_and_digested(tmp_path):
+    server = tmp_path / "srv"
+    server.mkdir()
+    (server / "server.py").write_text("print(1)")
+    root = tmp_path / "deps"
+    real = root / "python" / "cpython-3.12.10-windows-x86_64-none"
+    (real / "Lib").mkdir(parents=True)
+    (real / "python.exe").write_bytes(b"exe")
+    (real / "Lib" / "os.py").write_text("os")
+    link = _junction(root / "python" / "cpython-3.12-windows-x86_64-none", real)
+    try:
+        # Allowed: content_digest walks deps as a subfolder, digests the real files behind the junction, and a
+        # change there still moves the digest.
+        through = dg.content_digest(server, root)
+        (real / "Lib" / "os.py").write_text("changed")  # a file behind the junction
+        assert dg.content_digest(server, root) != through
+        # folder_digest(deps) at the top must agree about allowing it.
+        assert dg.folder_digest(root)
+    finally:
+        os.rmdir(link)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows only")
+def test_a_junction_under_deps_python_pointing_outside_deps_is_undigestable(tmp_path):
+    root = tmp_path / "deps"
+    (root / "python").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "f").write_text("x")
+    link = _junction(root / "python" / "cpython-3.12-windows-x86_64-none", outside)
+    try:
+        with pytest.raises(dg.UndigestableFolder):
+            dg.folder_digest(root)
+    finally:
+        os.rmdir(link)
+
+
+def test_only_a_junction_directly_inside_a_python_folder_pointing_inside_qualifies(tmp_path):
+    # The rule is deliberately narrow: a junction (never a symlink), directly inside a folder named `python`
+    # (uv's managed-Python install folder), resolving to a folder still inside the root. content_digest walks
+    # deps as a subfolder, so the parent shows up as `deps/python/` — hence a basename match, not `== "python/"`.
+    root = tmp_path / "deps"
+    real = root / "python" / "cpython-3.12.10-windows-x86_64-none"
+    real.mkdir(parents=True)
+
+    def ok(**kw):
+        base = dict(rel_parent="deps/python/", is_symlink=False, is_junction=True, target=real,
+                    target_is_dir=True, root=root)
+        base.update(kw)
+        return dg._is_uv_python_junction(**base)
+
+    assert ok() is True
+    assert ok(rel_parent="python/") is True                    # folder_digest(deps) walks it at the top
+    assert ok(is_symlink=True) is False                        # never a symlink
+    assert ok(is_junction=False) is False
+    assert ok(rel_parent="deps/python/Lib/") is False          # not directly inside python/
+    assert ok(rel_parent="vendor/") is False
+    assert ok(target_is_dir=False) is False
+    assert ok(target=tmp_path) is False                        # outside the root
+    assert ok(target=None) is False
+
+
 def test_a_missing_folder_is_undigestable(tmp_path):
     with pytest.raises(dg.UndigestableFolder):
         dg.folder_digest(tmp_path / "nope")

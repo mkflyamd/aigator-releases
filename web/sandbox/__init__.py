@@ -139,6 +139,17 @@ def launch_sandboxed(req: SandboxRequest) -> SandboxResult:
     return _launcher().launch(req)
 
 
+def run_profile_name() -> str | None:
+    """The AppContainer profile a one-shot `launch_sandboxed` run uses on this OS, or None when the platform
+    has no AppContainer (macOS, Linux). Callers that must pre-create a folder inside the container's storage
+    (`%LOCALAPPDATA%\\Packages\\<profile>\\AC\\Temp`) take the name from here instead of hardcoding it."""
+    if sys.platform != "win32":
+        return None
+    from . import launcher_windows
+
+    return launcher_windows.PROFILE_NAME
+
+
 def spawn_sandboxed(req: SpawnRequest) -> SandboxProcess:
     """Start a long-lived contained process (an MCP server). The caller owns it and must close() it.
 
