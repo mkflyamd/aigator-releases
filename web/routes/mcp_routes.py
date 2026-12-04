@@ -1,4 +1,5 @@
 """MCP connection management routes."""
+import copy
 import dataclasses
 import logging
 import os
@@ -15,7 +16,8 @@ from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
-from mcp.manager import add_or_update, remove, health_check, list_with_status, complete_pending_secrets, _load_connections, _CONNECT_STATUS_CONNECTING
+from mcp.manager import remove, health_check, list_with_status, complete_pending_secrets, _load_connections, _CONNECT_STATUS_CONNECTING
+from mcp.service import MCPConnectionRequest, MCPSaveError, save_connection
 from mcp.normalizer import normalize, NormalizeResult
 from mcp.url_fetcher import url_fetcher as _real_fetcher
 from mcp.auth_probe import detect_auth_type, extract_auth_from_headers, infer_auth_type_from_headers
@@ -23,23 +25,6 @@ from mcp.auth_probe import detect_auth_type, extract_auth_from_headers, infer_au
 from oauth import discover_and_register, register_byoc_provider, start_flow, poll as oauth_poll, forget as oauth_forget, handle_callback, CALLBACK_URI
 
 router = APIRouter()
-
-
-class MCPConnectionRequest(BaseModel):
-    transport: Literal["http", "stdio"] = "http"
-    # http fields
-    url: str = ""
-    auth_type: str = "none"   # none | bearer | api_key | basic | oauth2
-    auth_value: str = ""
-    headers: dict[str, str] = {}
-    oauth_provider_id: str = ""   # set when auth_type=oauth2
-    # stdio fields
-    command: str = ""
-    args: list[str] = []
-    env: dict[str, str] = {}
-    # common
-    name: str = ""            # empty = auto-detect from server
-    connection_id: str = ""   # set on edit to keep id stable across rename
 
 
 @router.get("/api/config/mcp")
@@ -51,58 +36,10 @@ def list_connections():
 
 @router.post("/api/config/mcp", dependencies=[Depends(verify_csrf), Depends(require_shell_key)])
 def add_connection(req: MCPConnectionRequest):
-    logger.info("save transport=%s name=%r url=%r command=%r args=%r",
-                req.transport, req.name, req.url, req.command, req.args)
-    if req.transport == "stdio":
-        if not req.command.strip():
-            raise HTTPException(status_code=400, detail="command is required for stdio transport")
-    else:
-        if not req.url.strip():
-            raise HTTPException(status_code=400, detail="URL is required")
-        # On edit, blank credential fields mean "keep existing" — the manager fills them in.
-        is_edit = bool(req.connection_id.strip())
-        # If the user supplies the credential via an explicit Authorization
-        # header (common when pasting JSON configs with {placeholder}
-        # templates), don't also demand auth_value — the header IS the
-        # credential. This skips validation for bearer/api_key/basic when an
-        # Authorization header is present.
-        has_authz_header = any(str(k).lower() == "authorization" for k in (req.headers or {}))
-        has_apikey_header = any(
-            str(k).lower() in ("x-api-key", "api-key", "apikey")
-            or str(k).lower().endswith("-api-key") or str(k).lower().endswith("-key")
-            for k in (req.headers or {})
-        )
-        if not is_edit:
-            if req.auth_type in ("bearer", "api_key") and not req.auth_value.strip() and not (has_authz_header or has_apikey_header):
-                raise HTTPException(status_code=400, detail="Token/key is required for this auth type")
-            if req.auth_type == "basic" and not has_authz_header:
-                if not req.auth_value.strip() or ":" not in req.auth_value:
-                    raise HTTPException(status_code=400, detail="Basic auth requires 'identifier:secret' (e.g. 'email@example.com:api_token')")
-            if req.auth_type == "oauth2" and not req.oauth_provider_id.strip():
-                raise HTTPException(status_code=400, detail="Click 'Sign in with OAuth' before saving.")
-        else:
-            # Edit: only validate if user actually typed something new.
-            if req.auth_type == "basic" and req.auth_value.strip() and ":" not in req.auth_value:
-                raise HTTPException(status_code=400, detail="Basic auth requires 'identifier:secret' (e.g. 'email@example.com:api_token')")
     try:
-        result = add_or_update(req.model_dump())
-    except Exception as e:
-        logger.warning("add_or_update raised unhandled exception url=%r cmd=%r: %s",
-                       req.url or None, req.command or None, e)
-        raise HTTPException(status_code=400, detail=str(e))
-    if not result.get("ok"):
-        logger.warning("add_or_update failed url=%r cmd=%r: %s",
-                       req.url or None, req.command or None, result.get("error"))
-        if result.get("oauth_required"):
-            # Return 200 with oauth_required payload — frontend handles it specially
-            return result
-        if result.get("auth_probe_failed"):
-            # Return 200 so the frontend can re-render the form with the Headers field focused
-            return result
-        raise HTTPException(status_code=400, detail=result.get("error", "Failed to connect"))
-    logger.info("save ok name=%r tool_count=%s status=%s", result.get("name"),
-                result.get("tool_count"), result.get("status"))
-    return result
+        return save_connection(req)
+    except MCPSaveError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail)
 
 
 @router.delete("/api/config/mcp/{connection_id}", dependencies=[Depends(verify_csrf)])
@@ -551,6 +488,72 @@ def _port_open(host: str, port: int, timeout: float = 1.0) -> bool:
         return False
 
 
+def _kill_process_tree(pid: int, timeout: float = 5.0) -> None:
+    """Terminate a process and its children (uvx starts the real server as a child), killing what stays."""
+    import psutil
+
+    try:
+        root = psutil.Process(pid)
+        procs = root.children(recursive=True) + [root]
+    except psutil.NoSuchProcess:
+        return
+    for proc in procs:
+        try:
+            proc.terminate()
+        except psutil.Error:
+            pass
+    _, alive = psutil.wait_procs(procs, timeout=timeout)
+    for proc in alive:
+        try:
+            proc.kill()
+        except psutil.Error:
+            pass
+    psutil.wait_procs(alive, timeout=timeout)
+
+
+def _wait_port_free(port: int, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while True:
+        if not _port_open("127.0.0.1", port, timeout=0.3):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.2)
+
+
+def _listener_pids(port: int) -> list[int]:
+    import psutil
+
+    try:
+        conns = psutil.net_connections(kind="tcp")
+    except (psutil.Error, OSError):
+        return []
+    return sorted({c.pid for c in conns if c.status == psutil.CONN_LISTEN and c.laddr and c.laddr.port == port and c.pid})
+
+
+def _is_workspace_mcp(pid: int) -> bool:
+    import psutil
+
+    try:
+        return "workspace-mcp" in " ".join(psutil.Process(pid).cmdline()).lower().replace("_", "-")
+    except psutil.Error:
+        return False
+
+
+def _release_port(port: int) -> str | None:
+    """Make the server's port free. A leftover workspace-mcp from an earlier session is stopped; anything else is
+    left alone and reported. Returns an error message, or None when the port is free."""
+    if _wait_port_free(port, 3.0):
+        return None
+    for pid in _listener_pids(port):
+        if not _is_workspace_mcp(pid):
+            return f"Port {port} is in use by another program, so the Google Workspace server cannot start. Close that program and try again."
+        _kill_process_tree(pid)
+    if _wait_port_free(port, 5.0):
+        return None
+    return f"Port {port} is still in use after stopping the old Google Workspace server. Try again in a moment."
+
+
 @router.post("/api/config/mcp/presets/spawn", dependencies=[Depends(verify_csrf), Depends(require_shell_key)])
 def spawn_preset_server(req: _PresetResolveRequest):
     """Spawn a preset's MCP server as a detached background process.
@@ -624,15 +627,17 @@ def _spawn_server_process(
     from marketplace import mcp_service
 
     key = f"{command}:{' '.join(args)}"
-    # Always kill old process and spawn fresh — avoids port conflicts from previous sessions
-    if key in _spawned_pids:
-        try:
-            import psutil
-            old = _spawned_pids[key]
-            if psutil.pid_exists(old):
-                psutil.Process(old).terminate()
-        except Exception:
-            pass
+    # Always replace the old server, and wait until it is gone and its port is free.
+    # Otherwise the new process fails to bind while the readiness check below sees
+    # the old listener and reports a server that is about to disappear as ready.
+    old = _spawned_pids.pop(key, None)
+    if old:
+        _kill_process_tree(old)
+    port = _port_from_url(url)
+    if port:
+        blocked = _release_port(port)
+        if blocked:
+            return {"ok": False, "error": blocked}
     conn = _host_connection(command, args, env, url)
     try:
         proc = mcp_service.host_start(conn)
@@ -713,19 +718,10 @@ def stop_spawned_server(req: _SpawnStopRequest):
     Also removes the persisted spawn spec so the supervisor won't
     respawn it after the user intentionally disconnected.
     """
-    import psutil
     key = f"{req.command}:{' '.join(req.args)}"
     pid = _spawned_pids.pop(key, None)
     if pid:
-        try:
-            proc = psutil.Process(pid)
-            proc.terminate()
-            proc.wait(timeout=5)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
+        _kill_process_tree(pid)
         logger.info("preset spawn stopped: %s (pid=%d)", key, pid)
     _remove_spawn_spec(req.command, req.args)
     return {"ok": True}
@@ -759,7 +755,12 @@ def get_google_preset():
         or cfg.get("google_oauth_client_secret")
         or ""
     )
-    out = dict(_GOOGLE_PRESET)
+    from google_accounts import configured_accounts
+    out = copy.deepcopy(_GOOGLE_PRESET)
+    accounts = configured_accounts(cfg)
+    if accounts:
+        # The default account becomes login_hint in workspace-mcp's sign-in link.
+        out["servers"][0]["env_defaults"]["USER_GOOGLE_EMAIL"] = accounts[0]
     if shared_id:
         out["shared_client_id"] = shared_id
     if shared_secret:

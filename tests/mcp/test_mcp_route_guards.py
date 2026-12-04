@@ -34,7 +34,7 @@ CSRF_ONLY = [
 def calls(monkeypatch):
     seen = []
     from routes import mcp_routes
-    monkeypatch.setattr(mcp_routes, "add_or_update", lambda body: seen.append(("add", body)) or {"ok": True, "name": "x"})
+    monkeypatch.setattr(mcp_routes, "save_connection", lambda req: seen.append(("add", req)) or {"ok": True, "name": "x"})
     monkeypatch.setattr(mcp_routes, "_spawn_server_process", lambda *a, **k: seen.append(("spawn", a)) or {"ok": True})
     monkeypatch.setattr(mcp_routes, "complete_pending_secrets", lambda *a: seen.append(("complete", a)) or {"ok": True})
     monkeypatch.setattr(mcp_routes, "_load_connections", lambda: [{"id": "mcp-x", "enabled": False}])

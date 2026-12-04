@@ -97,6 +97,7 @@ from routes.updater import router as updater_router
 from routes.mcp_routes import router as mcp_router
 from routes.terminal import router as terminal_router
 from routes.generic_agent_routes import router as generic_agent_router
+from routes.agent_session_routes import router as agent_session_router
 from routes.extension_setup import router as extension_setup_router
 from routes.helper import router as helper_router
 from routes.debug_routes import router as debug_router
@@ -703,7 +704,7 @@ async def lifespan(app):
             _infer_skills_from_message,
         )
         from skill_router import match_intent, execute_direct
-        from tool_pipeline import select_tools_with_budget
+        from tool_pipeline import expand_google_umbrella, select_tools_with_budget
         provider = get_provider()
         model = get_active_model()
         _now = datetime.now()
@@ -747,6 +748,8 @@ async def lifespan(app):
         # Always filter — never fall back to ALL tools
         # A runner (Python or shell) runs only if the schedule approval named it; nobody is here to approve one now.
         _approved_runners = {_gated_runner_id(s) for s in (skills or [])}
+        skills = expand_google_umbrella(skills or [], prompt, shared.SKILL_TOOLS_MAP)
+        inferred = expand_google_umbrella(inferred or [], prompt, shared.SKILL_TOOLS_MAP)
         active_tools = [
             t for t in _filter_tools(
                 None, False, inferred, unapproved_deps=sorted(_GATED_DEP_SKILLS - _approved_runners)
@@ -779,8 +782,9 @@ async def lifespan(app):
                 system, _bg_preamble_done = _append_skill_prompt(system, sid, _bg_preamble_done)
         try:
             from config import load_config as _load_cfg
+            from google_accounts import configured_accounts
             system = _append_google_account_context(
-                system, inferred, _load_cfg().get("google_user_email", "")
+                system, inferred, configured_accounts(_load_cfg())
             )
         except Exception:
             pass
@@ -958,6 +962,7 @@ app.include_router(updater_router)
 app.include_router(mcp_router)
 app.include_router(terminal_router)
 app.include_router(generic_agent_router)
+app.include_router(agent_session_router)
 app.include_router(extension_setup_router)
 app.include_router(helper_router)
 app.include_router(debug_router)

@@ -833,6 +833,15 @@
                   </svg>
                 </button>
               </div>
+              <div class="site-section" id="google-ws-accounts">
+                <div class="site-section-head">
+                  <span class="site-section-title">Google accounts</span>
+                  <button type="button" class="site-add-btn" id="google-ws-add-account">
+                    + Add account
+                  </button>
+                </div>
+                <div class="site-list"></div>
+              </div>
               <div class="key-row connection-save-row">
                 <span id="google-ws-cred-msg" class="field-msg"></span>
                 <button id="google-ws-disconnect-btn" class="btn-secondary hidden">
@@ -2118,6 +2127,7 @@
         '<scr' + 'ipt src="/static/agent-limit-detect.js' + _cacb + '"><\/scr' + 'ipt>',
       );
       document.write('<scr' + 'ipt src="/static/agent-handoff.js' + _cacb + '"><\/scr' + 'ipt>');
+      document.write('<scr' + 'ipt src="/static/agent-history.js' + _cacb + '"><\/scr' + 'ipt>');
       document.write(
         '<scr' + 'ipt src="/static/tp-generic-agent-terminal.js' + _cacb + '"><\/scr' + 'ipt>',
       );

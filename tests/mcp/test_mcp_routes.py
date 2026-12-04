@@ -31,7 +31,7 @@ def test_add_connection_missing_url():
 
 def test_add_connection_success():
     with patch(
-        "routes.mcp_routes.add_or_update",
+        "mcp.service.add_or_update",
         return_value={"ok": True, "id": "mcp-crm", "name": "CRM", "tool_count": 3},
     ):
         r = client.post(
@@ -68,7 +68,7 @@ def test_health_check():
 
 def test_add_connection_stdio_success():
     with patch(
-        "routes.mcp_routes.add_or_update",
+        "mcp.service.add_or_update",
         return_value={
             "ok": True,
             "id": "mcp-playwright",
@@ -104,7 +104,7 @@ def test_add_connection_stdio_missing_command():
 def test_add_connection_http_explicit_transport():
     """Sending transport=http explicitly works (backwards compat with no field also works)."""
     with patch(
-        "routes.mcp_routes.add_or_update",
+        "mcp.service.add_or_update",
         return_value={"ok": True, "id": "mcp-crm", "name": "CRM", "tool_count": 1},
     ):
         r = client.post(
