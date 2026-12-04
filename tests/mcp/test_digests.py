@@ -188,6 +188,21 @@ def test_a_junction_under_deps_python_pointing_outside_deps_is_undigestable(tmp_
         os.rmdir(link)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows only")
+def test_a_junction_pointing_back_at_its_own_tree_is_undigestable_not_an_infinite_loop(tmp_path):
+    # A junction under deps/python whose target is deps itself resolves inside the root and would re-walk everything.
+    # It must be refused as a cycle, not loop forever (the digest runs during preparation).
+    root = tmp_path / "deps"
+    (root / "python").mkdir(parents=True)
+    (root / "lib.py").write_text("x")
+    link = _junction(root / "python" / "cpython-3.12-windows-x86_64-none", root)
+    try:
+        with pytest.raises(dg.UndigestableFolder):
+            dg.folder_digest(root)
+    finally:
+        os.rmdir(link)
+
+
 def test_only_a_junction_directly_inside_a_python_folder_pointing_inside_qualifies(tmp_path):
     # The rule is deliberately narrow: a junction (never a symlink), directly inside a folder named `python`
     # (uv's managed-Python install folder), resolving to a folder still inside the root. content_digest walks

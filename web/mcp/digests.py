@@ -144,7 +144,13 @@ def folder_digest(folder: str | Path) -> str:
     root = Path(folder)
     lines: list[bytes] = []
 
-    def walk(directory: str, rel: str) -> None:
+    def walk(directory: str, rel: str, ancestors: frozenset[str] = frozenset()) -> None:
+        # `ancestors` are the realpaths on the current walk path. Following a link back onto one of them would
+        # loop forever, so it is refused; a sibling reached twice (uv's junction and its real folder) is fine.
+        real = os.path.normcase(os.path.realpath(directory))
+        if real in ancestors:
+            raise UndigestableFolder(f"{rel.rstrip('/') or directory} is a link cycle")
+        ancestors = ancestors | {real}
         try:
             with os.scandir(directory) as it:
                 entries = sorted(it, key=lambda e: e.name)
@@ -155,12 +161,12 @@ def folder_digest(folder: str | Path) -> str:
                 target = _uv_python_junction(entry, rel, root)
                 if target is None:
                     raise UndigestableFolder(f"{rel + entry.name} is a link")
-                walk(str(target), rel + entry.name + "/")  # digest the real files behind uv's junction
+                walk(str(target), rel + entry.name + "/", ancestors)  # digest the real files behind uv's junction
                 continue
             if entry.is_dir(follow_symlinks=False):
                 if entry.name in _SKIP_DIRS or (not rel and entry.name == "state"):
                     continue
-                walk(entry.path, rel + entry.name + "/")
+                walk(entry.path, rel + entry.name + "/", ancestors)
             elif entry.is_file(follow_symlinks=False):
                 try:
                     info = entry.stat(follow_symlinks=False)
