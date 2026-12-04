@@ -56,14 +56,11 @@ def test_connect_tool_calls_save_endpoint():
         return_value={"ok": True, "name": "playwright", "tool_count": 3},
     ) as mock_save:
         result = tools.TOOL_HANDLERS["connect_mcp_server"](
-            transport="stdio",
+            transport="http",
             name="playwright",
-            command="npx",
-            args=["@playwright/mcp@latest"],
-            url="",
+            url="https://mcp.example.com/mcp",
             auth_type="none",
             auth_value="",
-            env={},
         )
 
     mock_save.assert_called_once()
@@ -81,16 +78,35 @@ def test_connect_tool_saves_in_process_without_http():
         return_value={"ok": True, "name": "playwright", "tool_count": 3},
     ) as mock_add:
         result = tools.TOOL_HANDLERS["connect_mcp_server"](
+            transport="http",
+            name="playwright",
+            url="https://mcp.example.com/mcp",
+        )
+
+    mock_add.assert_called_once()
+    assert mock_add.call_args.args[0]["url"] == "https://mcp.example.com/mcp"
+    assert "added successfully" in result
+    assert "3 tools" in result
+
+
+def test_connect_tool_does_not_start_local_servers():
+    """A stdio server runs code on this computer, so the chat tool refuses it and points at the approval flow in
+    Settings. Nothing is saved from chat."""
+    import importlib
+
+    tools = importlib.import_module("skills._always_on.tools")
+
+    with patch("mcp.service.add_or_update") as mock_add:
+        result = tools.TOOL_HANDLERS["connect_mcp_server"](
             transport="stdio",
             name="playwright",
             command="npx",
             args=["@playwright/mcp@latest"],
         )
 
-    mock_add.assert_called_once()
-    assert mock_add.call_args.args[0]["command"] == "npx"
-    assert "added successfully" in result
-    assert "3 tools" in result
+    mock_add.assert_not_called()
+    assert "Settings" in result
+    assert "runs code on this computer" in result
 
 
 def test_connect_tool_surfaces_validation_errors():
@@ -112,7 +128,8 @@ def test_connect_tool_surfaces_validation_errors():
     mock_add.assert_not_called()
     assert "URL is required" in missing_url
     assert "identifier:secret" in bad_basic
-    assert "command is required" in missing_command
+    # A stdio connection never reaches validation from chat: it is refused before anything is read.
+    assert "runs code on this computer" in missing_command
 
 
 def _connect(tools, **kw):
@@ -170,10 +187,15 @@ def test_connect_tool_does_not_echo_rejected_input_values():
         result = tools.TOOL_HANDLERS["connect_mcp_server"](
             transport="stdio", name="x", command="npx", env={"TOKEN": [FAKE]}
         )
+        bad_env = tools.TOOL_HANDLERS["connect_mcp_server"](
+            transport="http", name="x", url="https://mcp.example.com/mcp", env={"TOKEN": [FAKE]}
+        )
 
     mock_add.assert_not_called()
-    assert FAKE not in result
-    assert "env" in result
+    assert FAKE not in result and FAKE not in bad_env
+    # The stdio refusal names no input at all; the HTTP path rejects bad env without echoing its value.
+    assert "runs code on this computer" in result
+    assert "env" in bad_env
 
 
 def test_connect_tool_gives_up_at_the_wall_clock_deadline():

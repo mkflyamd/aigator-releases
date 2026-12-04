@@ -37,6 +37,10 @@ contextBridge.exposeInMainWorld('gatorShell', {
     ipcRenderer.on('outlook-pane:compose-closed', listener);
     return () => ipcRenderer.removeListener('outlook-pane:compose-closed', listener);
   },
+  popOutTerminal: (sessionId, label) => ipcRenderer.invoke('terminal:pop-out', sessionId, label),
+  closeTerminalPopout: (sessionId) => ipcRenderer.invoke('terminal:close-pop-out', sessionId),
+  onTerminalPopoutClosed: (cb) =>
+    ipcRenderer.on('terminal:popout-closed', (_e, sessionId) => cb(sessionId)),
 
   // ── OneDrive ────────────────────────────────────────────────────────
   showOneDrive: () => ipcRenderer.invoke('external-pane:show', 'onedrive'),
@@ -144,4 +148,24 @@ contextBridge.exposeInMainWorld('gatorShell', {
   // the "My Widgets" drawer eye toggle). excluded=true → hidden during capture.
   setWidgetCaptureExcluded: (widgetId, excluded) =>
     ipcRenderer.invoke('hud:set-capture-for-widget', widgetId, excluded),
+
+  // -- Web pane pins --
+  // Re-read a pinned page or element from its custom-app pane (Gator renderer only).
+  webPinRecapture: (appId, locator, url) =>
+    ipcRenderer.invoke('web-pin:recapture', appId, locator, url),
+  webPinGoTo: (appId, url) => ipcRenderer.invoke('web-pin:go-to', appId, url),
+  onWebPinCaptured: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('web-pin:captured', listener);
+    return () => ipcRenderer.removeListener('web-pin:captured', listener);
+  },
+  onWebPinEvent: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('web-pin:event', listener);
+    return () => ipcRenderer.removeListener('web-pin:event', listener);
+  },
+  // Host consent for an MCP server that must run outside the sandbox. The main
+  // process fetches the preview, shows a native dialog, and signs on Allow; this
+  // only asks. Resolves to { ok: true, digest } or { ok: false, cancelled/error }.
+  requestHostConsent: (connectionId) => ipcRenderer.invoke('mcp-host-consent', connectionId),
 });

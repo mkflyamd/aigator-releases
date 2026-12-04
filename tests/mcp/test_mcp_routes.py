@@ -19,7 +19,7 @@ def test_list_connections_empty():
     with patch("routes.mcp_routes.list_with_status", return_value=[]):
         r = client.get("/api/config/mcp")
     assert r.status_code == 200
-    assert r.json() == {"connections": []}
+    assert r.json() == {"connections": [], "inline_image_hosts": []}
 
 
 def test_add_connection_missing_url():

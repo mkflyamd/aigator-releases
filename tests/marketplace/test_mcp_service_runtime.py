@@ -1,0 +1,417 @@
+"""Starting, preparing, stopping and sweeping stdio MCP servers through the one service (sandbox calls mocked)."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent.parent / "web"))
+
+import pytest
+
+from marketplace import mcp_service as svc
+from mcp import containment, preparation
+from mcp.containment import NodeRuntime
+from mcp.preparation import PrepareResult
+
+
+@pytest.fixture
+def home(monkeypatch, tmp_path):
+    root = tmp_path / "mcp"
+    monkeypatch.setattr(containment, "mcp_root", lambda: root)
+    monkeypatch.setattr(svc, "mcp_root", lambda: root)
+    monkeypatch.setenv("GITHUB_TOKEN", "aigator-fake-api-key")
+    monkeypatch.setenv("AIGATOR_SHELL_KEY", "aigator-fake-api-key")
+    return root
+
+
+@pytest.fixture
+def store(monkeypatch):
+    from mcp import manager
+
+    state = {"connections": []}
+    monkeypatch.setattr(manager, "_load_connections", lambda: [dict(c) for c in state["connections"]])
+    monkeypatch.setattr(manager, "_save_connections", lambda conns: state.__setitem__("connections", [dict(c) for c in conns]))
+    return state
+
+
+@pytest.fixture
+def spawned(monkeypatch):
+    class Spawns(list):
+        pass
+
+    calls = Spawns()
+    monkeypatch.setattr(svc, "spawn_sandboxed", lambda req: calls.append(req) or "process")
+    monkeypatch.setattr(svc, "policy_error", lambda conn: "")
+    return calls
+
+
+@pytest.fixture
+def script(tmp_path):
+    folder = tmp_path / "srv"
+    folder.mkdir()
+    (folder / "server.py").write_text("print(1)")
+    return folder
+
+
+def _conn(script, **kw):
+    base = {"id": "c1", "transport": "stdio", "command": sys.executable, "args": ["server.py"], "cwd": str(script),
+            "env": {"TOKEN": "aigator-fake-api-key", "OTHER": "x"}, "name": "demo"}
+    base.update(kw)
+    return base
+
+
+def _approved(store, conn, declaration=None):
+    store["connections"] = [conn]
+    assert svc.approve(conn["id"], declaration).ok
+    return store["connections"][0]
+
+
+def test_a_server_without_approval_never_starts(home, store, spawned, script):
+    conn = _conn(script)
+    store["connections"] = [conn]
+    with pytest.raises(svc.StartRefused) as refused:
+        svc.start_client(conn)
+    assert refused.value.needs_approval and spawned == []
+
+
+def test_a_policy_block_refuses_before_anything_else(home, store, spawned, script, monkeypatch):
+    monkeypatch.setattr(svc, "policy_error", lambda conn: "blocked by policy")
+    conn = _approved(store, _conn(script))
+    with pytest.raises(svc.StartRefused) as refused:
+        svc.start_client(conn)
+    assert refused.value.policy_blocked and str(refused.value) == "blocked by policy"
+
+
+def test_an_approved_server_is_spawned_with_exactly_its_declaration(home, store, spawned, script):
+    conn = _approved(store, _conn(script), {"env_names": ["TOKEN"], "network": False, "server_dir": str(script)})
+    assert svc.spawn(conn) == "process"
+    (req,) = spawned
+    state = containment.server_home("c1", home) / "state"
+    assert Path(req.argv[0]) == Path(sys.executable) and Path(req.argv[1]) == script.resolve() / "server.py"
+    assert req.cwd == state and req.container == "c1" and req.network is False
+    assert req.write_paths == [state] and req.read_paths == []
+    assert script.resolve() in [p.resolve() for p in req.runtime_paths]
+
+
+def test_only_approved_environment_names_reach_the_server(home, store, spawned, script):
+    conn = _approved(store, _conn(script), {"env_names": ["TOKEN"], "server_dir": str(script)})
+    svc.spawn(conn)
+    (req,) = spawned
+    assert req.env["TOKEN"] == "aigator-fake-api-key"
+    assert "OTHER" not in req.env and "GITHUB_TOKEN" not in req.env and "AIGATOR_SHELL_KEY" not in req.env
+    private_home = req.env.get("HOME") or req.env["USERPROFILE"]
+    assert private_home.startswith(str(containment.server_home("c1", home) / "state"))
+
+
+def test_approved_paths_and_network_are_passed_through(home, store, spawned, script, tmp_path):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    out = tmp_path / "out"
+    out.mkdir()
+    conn = _approved(store, _conn(script), {"fs_read": [str(shared)], "fs_write": [str(out)], "network": True, "server_dir": str(script)})
+    svc.spawn(conn)
+    (req,) = spawned
+    assert req.network is True
+    assert shared.resolve() in [p.resolve() for p in req.read_paths]
+    assert out.resolve() in [p.resolve() for p in req.write_paths]
+
+
+def test_files_that_changed_after_approval_stop_the_start(home, store, spawned, script):
+    conn = _approved(store, _conn(script))
+    (script / "server.py").write_text("print('tampered')")
+    with pytest.raises(svc.StartRefused) as refused:
+        svc.spawn(conn)
+    assert refused.value.needs_approval and spawned == []
+
+
+def test_a_sandbox_that_is_unavailable_is_reported_never_bypassed(home, store, spawned, script, monkeypatch):
+    from sandbox import SandboxUnavailable
+
+    def unavailable(req):
+        raise SandboxUnavailable("no sandbox here")
+
+    monkeypatch.setattr(svc, "spawn_sandboxed", unavailable)
+    conn = _approved(store, _conn(script))
+    with pytest.raises(svc.StartRefused, match="no sandbox here"):
+        svc.spawn(conn)
+
+
+def test_a_browser_server_is_refused_until_the_user_consents_on_this_computer(home, store, spawned):
+    conn = {"id": "b", "transport": "stdio", "command": "npx", "args": ["-y", "chrome-devtools-mcp@latest"]}
+    store["connections"] = [conn]
+    with pytest.raises(svc.StartRefused) as refused:
+        svc.start_client(conn)
+    assert refused.value.needs_host_consent and spawned == []
+
+
+def _node_conn(tmp_path):
+    return {"id": "n1", "transport": "stdio", "command": "npx", "args": ["-y", "some-pkg@1.0.0"], "env": {}, "name": "node"}
+
+
+def test_a_node_server_runs_from_the_runtime_the_container_can_read(home, store, spawned, tmp_path, monkeypatch):
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setattr(svc, "_which", lambda command: Path("/usr/lib/node/npx.cmd"))
+    monkeypatch.setattr(svc, "containable_node", lambda exe: NodeRuntime(managed, managed / "node.exe", managed=True))
+    conn = _approved(store, _node_conn(tmp_path))
+    svc.spawn(conn)
+    (req,) = spawned
+    assert Path(req.argv[0]) == managed / "npx.cmd"
+    assert req.env["PATH"].split(svc.os.pathsep)[0] == str(managed)
+    assert managed in req.runtime_paths and req.network is True
+    state = containment.server_home("n1", home) / "state"
+    assert req.env["npm_config_cache"].startswith(str(state))
+
+
+def test_node_that_cannot_be_contained_needs_consent_on_this_computer(home, store, spawned, tmp_path, monkeypatch):
+    monkeypatch.setattr(svc, "_which", lambda command: Path("/usr/lib/node/npx"))
+    monkeypatch.setattr(svc, "containable_node", lambda exe: None)
+    conn = _approved(store, _node_conn(tmp_path))
+    with pytest.raises(svc.StartRefused) as refused:
+        svc.spawn(conn)
+    assert refused.value.needs_host_consent and spawned == []
+
+
+def test_a_missing_command_is_reported_in_plain_words(home, store, spawned, tmp_path, monkeypatch):
+    conn = _approved(store, {"id": "m", "transport": "stdio", "command": "no-such-command-xyz", "args": [], "env": {}})
+    with pytest.raises(svc.StartRefused, match="wasn't found"):
+        svc.spawn(conn)
+
+
+# ── Host starts and the administrator's override ────────────────────────────────────────────────────────
+
+def _host_conn():
+    return {"id": "h1", "transport": "stdio", "command": "npx", "args": ["-y", "chrome-devtools-mcp@1.0.0"], "env": {}}
+
+
+def _host_start_env(monkeypatch):
+    """A current native-dialog consent for the host-consent tests; each test decides the administrator's answer."""
+    from mcp import consent
+
+    binary = Path("/opt/npx")
+    monkeypatch.setattr(consent, "resolve_binary", lambda command: binary)
+    monkeypatch.setattr(consent, "consent_is_current", lambda c, b: True)
+    called = []
+    monkeypatch.setattr(consent, "spawn_host", lambda c, b: called.append(c) or "process")
+    return consent, called
+
+
+def test_a_host_start_is_refused_when_no_administrator_exception_matches(home, store, monkeypatch):
+    from mcp import consent
+
+    conn = _host_conn()
+    store["connections"] = [conn]
+    consent_mod, called = _host_start_env(monkeypatch)
+    monkeypatch.setattr(consent_mod, "administrator_override_error",
+                        lambda c, b: "This server needs an administrator's approval to run on this computer.")
+
+    with pytest.raises(svc.StartRefused, match="administrator's approval"):
+        svc.host_start(conn)
+    assert called == []
+
+
+def test_the_policy_requiring_an_admin_exception_is_enforced_at_the_host_start(home, store, monkeypatch):
+    """`host_mcp_user_consent: false` is the fail-closed default: the native-dialog consent alone must not start it.
+    The exceptions-available check is pinned on so the real enforcement path (building the launch/content/binary
+    digests and finding no matching exception) runs on every OS, not just the POSIX jobs where the early return
+    does not trigger."""
+    from sandbox import policy
+    from mcp import consent
+
+    conn = _host_conn()
+    store["connections"] = [conn]
+    _, called = _host_start_env(monkeypatch)
+    monkeypatch.setattr(policy, "load_policy", lambda: policy.Policy(host_mcp_user_consent=False))
+    monkeypatch.setattr(consent, "host_mcp_exceptions_available", lambda p: True)
+
+    with pytest.raises(svc.StartRefused, match="(?i)administrator"):
+        svc.host_start(conn)
+    assert called == []
+
+
+def test_a_matching_administrator_exception_lets_the_host_start_proceed(home, store, monkeypatch):
+    conn = _host_conn()
+    store["connections"] = [conn]
+    consent_mod, _ = _host_start_env(monkeypatch)
+    monkeypatch.setattr(consent_mod, "administrator_override_error", lambda c, b: "")
+
+    assert svc.host_start(conn) == "process"
+
+
+# ── Preparation ──────────────────────────────────────────────────────────────────────────────────────────
+
+def _prepared_conn(script):
+    return {"id": "p1", "transport": "stdio", "command": "uv", "args": ["run", "--no-project", "--with=mcp==1.2.0", "server.py"],
+            "cwd": str(script), "env": {}, "name": "inferred", "plugin_id": "skill-1", "server_dir": str(script),
+            "launch_deps": {"dependencies": ["mcp==1.2.0"], "python": ""}}
+
+
+@pytest.fixture
+def prepared(monkeypatch, home):
+    ran = []
+
+    def fake_prepare(connection_id, dependencies, python, uv, root=None):
+        deps = preparation.deps_dir(connection_id)
+        (deps / "venv").mkdir(parents=True, exist_ok=True)
+        (deps / "venv" / "lib.py").write_text("x")
+        ran.append((connection_id, list(dependencies)))
+        return PrepareResult(True, python=preparation.venv_python(deps))
+
+    monkeypatch.setattr(svc.preparation, "prepare_python", fake_prepare)
+    monkeypatch.setattr(svc.shutil, "which", lambda name, **kw: "/bin/uv" if name == "uv" else None)
+    return ran
+
+
+def test_prepare_needs_an_approval_first(home, store, prepared, script):
+    store["connections"] = [_prepared_conn(script)]
+    result = svc.prepare(store["connections"][0])
+    assert not result.ok and result.needs_approval and prepared == []
+
+
+def test_prepare_builds_the_packages_and_stores_the_baseline(home, store, prepared, script):
+    conn = _approved(store, _prepared_conn(script))
+    assert svc.prepare(conn).ok
+    assert prepared == [("p1", ["mcp==1.2.0"])]
+    stored = store["connections"][0]["sandbox"]
+    assert stored["baseline"]["content"] == svc._current_content(conn)
+
+
+def test_a_failed_preparation_reports_the_error_and_stores_no_baseline(home, store, prepared, script, monkeypatch):
+    monkeypatch.setattr(svc.preparation, "prepare_python", lambda *a, **k: PrepareResult(False, "No matching distribution"))
+    conn = _approved(store, _prepared_conn(script))
+    result = svc.prepare(conn)
+    assert not result.ok and "No matching distribution" in result.error
+    assert "baseline" not in store["connections"][0]["sandbox"]
+
+
+def test_a_prepared_server_runs_the_venv_python_not_uv(home, store, prepared, spawned, script):
+    conn = _approved(store, _prepared_conn(script))
+    svc.ensure_prepared(conn)
+    conn = store["connections"][0]
+    svc.spawn(conn)
+    (req,) = spawned
+    deps = preparation.deps_dir("p1")
+    assert req.argv == [str(preparation.venv_python(deps)), str(script / "server.py")]
+    assert deps in req.runtime_paths and req.network is False
+
+
+def test_a_server_with_no_baseline_is_prepared_at_its_first_start(home, store, prepared, spawned, script, monkeypatch):
+    conn = _approved(store, _prepared_conn(script))
+    captured = {}
+    monkeypatch.setattr(svc, "acquire_pooled", lambda cfg, process_factory=None: captured.update(cfg=cfg, factory=process_factory) or "client")
+    assert svc.start_client(conn) == "client"
+    assert prepared == [("p1", ["mcp==1.2.0"])]
+    captured["factory"](captured["cfg"])
+    assert len(spawned) == 1
+    assert captured["cfg"]["connection_id"] == "p1" and captured["cfg"]["approval_digest"].startswith("sha256:")
+
+
+def test_changed_packages_are_refused_and_never_rebuilt_silently(home, store, prepared, spawned, script):
+    conn = _approved(store, _prepared_conn(script))
+    svc.prepare(conn)
+    conn = store["connections"][0]
+    (preparation.deps_dir("p1") / "venv" / "lib.py").write_text("tampered")
+    with pytest.raises(svc.StartRefused, match="Prepare it again"):
+        svc.spawn(conn)
+    prepared.clear()
+    svc.ensure_prepared(conn)
+    assert prepared == [] and spawned == []
+
+
+def test_a_new_approval_discards_the_old_baseline(home, store, prepared, script):
+    conn = _approved(store, _prepared_conn(script))
+    svc.prepare(conn)
+    assert "baseline" in store["connections"][0]["sandbox"]
+    svc.approve("p1", {"network": True, "server_dir": str(script)})
+    assert "baseline" not in store["connections"][0]["sandbox"]
+
+
+def test_the_pin_policy_blocks_an_unpinned_prepared_server(script, monkeypatch):
+    from sandbox import policy
+
+    monkeypatch.setattr(policy, "load_policy", lambda: policy.Policy(require_pinned_installs=True))
+    conn = _prepared_conn(script)
+    conn["launch_deps"] = {"dependencies": ["mcp"], "python": ""}
+    assert svc.policy_error(conn)
+    assert svc.policy_error({**conn, "plugin_id": None}) == ""
+
+
+# ── Pool, removal and the orphan sweep ──────────────────────────────────────────────────────────────
+
+def test_two_connections_with_the_same_command_never_share_a_process():
+    from mcp.stdio_client import _pool_key
+
+    one = {"command": "npx", "args": ["x"], "env": {}, "connection_id": "a", "approval_digest": "d"}
+    assert _pool_key(one) != _pool_key({**one, "connection_id": "b"})
+    assert _pool_key(one) != _pool_key({**one, "approval_digest": "e"})
+
+
+def test_removing_a_connection_ends_the_process_and_deletes_what_the_sandbox_kept(home, store, script, monkeypatch):
+    calls = []
+    monkeypatch.setattr(svc, "release_from_pool", lambda cfg: calls.append(("pool", cfg["connection_id"])))
+    monkeypatch.setattr(svc, "remove_container", lambda cid: calls.append(("container", cid)))
+    kept = containment.server_home("c1", home)
+    (kept / "state").mkdir(parents=True)
+    (kept / "state" / "f").write_text("x")
+    svc.remove(_conn(script))
+    assert calls == [("pool", "c1"), ("container", "c1")] and not kept.exists()
+
+
+def test_the_orphan_sweep_removes_only_what_no_connection_owns(home, monkeypatch):
+    seen = {}
+    monkeypatch.setattr("config.config_is_readable", lambda: True)
+    monkeypatch.setattr(svc, "sweep_containers", lambda live: seen.setdefault("live", list(live)) and 2)
+    monkeypatch.setattr(svc, "sweep_stale_grants", lambda: 1)
+    live_home = containment.server_home("live", home)
+    gone_home = containment.server_home("gone", home)
+    other = home / "not-a-server-home"
+    for folder in (live_home, gone_home, other):
+        folder.mkdir(parents=True)
+    result = svc.sweep_orphans(["live"])
+    assert live_home.exists() and other.exists() and not gone_home.exists()
+    assert seen["live"] == ["live"] and result == {"containers": 2, "grants": 1, "folders": 1}
+
+
+def test_a_corrupt_config_keeps_every_server_folder(home, monkeypatch):
+    """A truncated config.json reads as an empty connection list; the sweep must not treat that as "no connections"
+    and delete every folder."""
+    monkeypatch.setattr("config.config_is_readable", lambda: False)
+    container_calls, grant_calls = [], []
+    monkeypatch.setattr(svc, "sweep_containers", lambda live: container_calls.append(list(live)) or 3)
+    monkeypatch.setattr(svc, "sweep_stale_grants", lambda: grant_calls.append(True) or 2)
+    orphan = containment.server_home("orphan", home)
+    (orphan / "state").mkdir(parents=True)
+    (orphan / "state" / "f").write_text("x")
+
+    result = svc.sweep_orphans([])
+
+    assert orphan.exists()
+    assert result == {"containers": 3, "grants": 2, "folders": 0, "skipped": True}
+    assert container_calls == [[]] and grant_calls == [True]
+
+
+def test_two_starts_of_one_server_never_overlap_and_each_hashes_before_it_grants(home, store, monkeypatch, script):
+    import threading
+    import time
+
+    conn = _approved(store, _conn(script))
+    inside, overlap, order = [0], [False], []
+    real_gate = svc._gate
+
+    def gate(c):
+        order.append("hash")
+        return real_gate(c)
+
+    def slow_spawn(req):
+        order.append("grant")
+        inside[0] += 1
+        overlap[0] = overlap[0] or inside[0] > 1
+        time.sleep(0.1)
+        inside[0] -= 1
+        return "process"
+
+    monkeypatch.setattr(svc, "policy_error", lambda c: "")
+    monkeypatch.setattr(svc, "_gate", gate)
+    monkeypatch.setattr(svc, "spawn_sandboxed", slow_spawn)
+    threads = [threading.Thread(target=svc.spawn, args=(conn,)) for _ in range(3)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert not overlap[0] and order == ["hash", "grant"] * 3

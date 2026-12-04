@@ -1086,6 +1086,11 @@ def _tool_connect_mcp_server(
     url: str = "", auth_type: str = "none", auth_value: str = "",
     command: str = "", args: list = None, env: dict = None,
 ) -> str:
+    if transport == "stdio":
+        return (
+            "I can't start a local MCP server for you: it runs code on this computer. "
+            "Open Settings > Connections > Add, paste the command, and approve it there."
+        )
     payload = {
         "transport": transport, "name": name,
         "url": url, "auth_type": auth_type, "auth_value": auth_value,

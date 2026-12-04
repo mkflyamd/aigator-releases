@@ -35,10 +35,11 @@ Adding a skill needs **zero changes to `app.py`** — drop `web/skills/<name>/` 
 
 ## Dev commands
 
-Windows one-shot (clears stale procs, starts hot-reload backend, waits for `/health`, opens Electron with `--remote-debugging-port=9222`):
+Windows one-shot (clears the stale backend, starts hot-reload backend, waits for `/health`, opens Electron with `--remote-debugging-port=9222` if no shell is open for that port; an open shell stays and reconnects on its own):
 
 ```powershell
 .\launch-dev.ps1                 # dev backend + shell on :8003
+.\launch-dev.ps1 -Shell          # also close and relaunch the shell window
 .\launch-dev.ps1 -Port 8002 -DebugPort 9223
 ```
 
@@ -104,6 +105,8 @@ npm --prefix shell run dist -- --win --x64 --publish never   # or --mac/--linux
 ```
 
 `npm run dist` auto-runs `packaging/sync_version.py` (syncs `version.txt` → `shell/package.json`). Output: `dist/installers/`. Packages are unsigned locally. Publishing a GitHub release triggers `.github/workflows/release-desktop.yml` (Win x64, macOS x64/arm64, Linux x64).
+
+A local `npm run dist` needs `uv run python tools/generate_third_party_notices.py` run first (it writes `dist/THIRD_PARTY_NOTICES.txt`), or `extraResources` fails.
 
 ## OpenCode integration
 

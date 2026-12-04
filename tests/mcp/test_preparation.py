@@ -1,0 +1,109 @@
+"""The preparation sandbox: what it is allowed to write, reach and see."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent.parent / "web"))
+
+import pytest
+
+from mcp import preparation as prep
+from sandbox import SandboxResult, SandboxUnavailable
+
+
+@pytest.fixture
+def runs(monkeypatch, tmp_path):
+    class Calls(list):
+        outcome = {"results": []}
+
+    calls = Calls()
+    calls.outcome = {"results": []}
+
+    def fake_launch(req):
+        calls.append(req)
+        if calls.outcome["results"]:
+            return calls.outcome["results"].pop(0)
+        return SandboxResult(0, "", "", False)
+
+    monkeypatch.setattr(prep, "launch_sandboxed", fake_launch)
+    monkeypatch.setenv("GITHUB_TOKEN", "aigator-fake-api-key")
+    monkeypatch.setenv("AIGATOR_SHELL_KEY", "aigator-fake-api-key")
+    return calls
+
+
+UV = Path("/tools/bin/uv")
+
+
+def test_it_creates_a_venv_then_installs_the_pinned_packages(runs, tmp_path):
+    result = prep.prepare_python("conn-1", ["mcp==1.2.0", "httpx==0.27.0"], "3.12", UV, root=tmp_path)
+    assert result.ok and result.python == prep.venv_python(prep.deps_dir("conn-1", tmp_path))
+    venv, install = runs
+    deps = prep.deps_dir("conn-1", tmp_path)
+    assert venv.argv[1:] == ["venv", "--managed-python", "--python", "3.12", str(deps / "venv")]
+    assert install.argv[1:4] == ["pip", "install", "--python"]
+    assert install.argv[-2:] == ["mcp==1.2.0", "httpx==0.27.0"]
+
+
+def test_it_writes_only_to_deps_and_its_cache_and_reads_only_the_runtime(runs, tmp_path):
+    prep.prepare_python("conn-1", ["mcp==1.2.0"], "", UV, root=tmp_path)
+    for req in runs:
+        assert req.write_paths == [prep.deps_dir("conn-1", tmp_path)]
+        assert req.cwd == prep.cache_dir("conn-1", tmp_path)
+        assert req.read_paths == [] and req.runtime_paths == [UV.parent]
+        assert req.network is True
+
+
+def test_the_environment_has_no_host_variables_and_keeps_caches_inside_the_folders(runs, tmp_path):
+    prep.prepare_python("conn-1", ["mcp==1.2.0"], "", UV, root=tmp_path)
+    deps = prep.deps_dir("conn-1", tmp_path)
+    for req in runs:
+        assert "GITHUB_TOKEN" not in req.env and "AIGATOR_SHELL_KEY" not in req.env
+        assert req.env["UV_CACHE_DIR"] == str(prep.cache_dir("conn-1", tmp_path))
+        assert req.env["UV_PYTHON_INSTALL_DIR"] == str(deps / "python")
+        assert req.env["UV_NO_CONFIG"] == "1"
+        assert req.env["UV_NATIVE_TLS"] == "1"
+
+
+def test_the_cache_is_removed_and_deps_stay_after_success(runs, tmp_path):
+    result = prep.prepare_python("conn-1", [], "", UV, root=tmp_path)
+    assert result.ok
+    assert not prep.cache_dir("conn-1", tmp_path).exists()
+    assert prep.deps_dir("conn-1", tmp_path).is_dir()
+    assert len(runs) == 1  # nothing to install, only the venv
+
+
+def test_a_failed_step_removes_deps_and_reports_the_error(runs, tmp_path):
+    runs.outcome["results"] = [SandboxResult(0, "", "", False), SandboxResult(1, "", "No matching distribution", False)]
+    result = prep.prepare_python("conn-1", ["nope==1"], "", UV, root=tmp_path)
+    assert not result.ok and "No matching distribution" in result.error
+    assert not prep.deps_dir("conn-1", tmp_path).exists()
+    assert not prep.cache_dir("conn-1", tmp_path).exists()
+
+
+def test_a_timeout_is_reported_and_leaves_nothing(runs, tmp_path):
+    runs.outcome["results"] = [SandboxResult(-1, "", "", True)]
+    result = prep.prepare_python("conn-1", ["x==1"], "", UV, root=tmp_path)
+    assert not result.ok and "too long" in result.error
+    assert not prep.deps_dir("conn-1", tmp_path).exists()
+
+
+def test_an_unavailable_sandbox_prepares_nothing_and_never_falls_back_to_the_host(monkeypatch, tmp_path):
+    def unavailable(req):
+        raise SandboxUnavailable("no sandbox here")
+
+    monkeypatch.setattr(prep, "launch_sandboxed", unavailable)
+    result = prep.prepare_python("conn-1", ["x==1"], "", UV, root=tmp_path)
+    assert not result.ok and result.error == "no sandbox here"
+
+
+@pytest.mark.parametrize("dependencies,python", [(["--index-url=http://evil"], ""), (["x==1"], "--python-preference")])
+def test_option_shaped_values_are_refused_before_anything_runs(runs, tmp_path, dependencies, python):
+    result = prep.prepare_python("conn-1", dependencies, python, UV, root=tmp_path)
+    assert not result.ok and runs == []
+
+
+def test_a_second_preparation_replaces_the_first(runs, tmp_path):
+    deps = prep.deps_dir("conn-1", tmp_path)
+    deps.mkdir(parents=True)
+    (deps / "stale.txt").write_text("old")
+    prep.prepare_python("conn-1", [], "", UV, root=tmp_path)
+    assert not (deps / "stale.txt").exists()
