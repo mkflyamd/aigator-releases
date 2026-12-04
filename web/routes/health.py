@@ -17,6 +17,7 @@ from fastapi.responses import HTMLResponse
 import perf
 import shared
 import updater
+import usage_report
 from security import require_shell_key, script_json
 
 
@@ -297,6 +298,7 @@ async def health():
         "skill_tools_map": {k: sorted(v) for k, v in shared.SKILL_TOOLS_MAP.items()},
         "tool_count": len(shared.TOOLS),
         "failed_skills": shared.FAILED_SKILLS,
+        "usage_reporting": usage_report.is_enabled(shared.cfg),
     }
 
 
@@ -420,7 +422,13 @@ def _mcp_skills_bootstrap(nonce: str = "") -> str:
                 )
             }
         skills.append(entry)
-    return _inline_script(f'window.__MCP_SKILLS__ = {script_json(skills)};', nonce)
+    from routes.inline_images import inline_image_hosts
+
+    return _inline_script(
+        f'window.__MCP_SKILLS__ = {script_json(skills)};'
+        f' window.__INLINE_IMAGE_HOSTS__ = {script_json(sorted(inline_image_hosts()))};',
+        nonce,
+    )
 
 
 def _skill_display_name(skill_md: Path, fallback: str) -> str:

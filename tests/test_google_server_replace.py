@@ -87,7 +87,32 @@ def _fast_waits(monkeypatch):
     monkeypatch.setattr(mcp_routes, "_wait_port_free", lambda port, timeout: real(port, min(timeout, 0.6)))
 
 
-def test_stale_tracked_server_and_its_child_are_gone_before_the_new_one_starts(_clean):
+@pytest.fixture
+def _host_start_spawns(monkeypatch):
+    """A preset spawn now goes through the consent-gated `mcp_service.host_start`. These tests exercise the
+    replace-before-start behaviour (kill the old tree, free the port, then start the new one), not the gating
+    decision, so stand in a plain spawn that brings up a real listener on the requested port."""
+    from marketplace import mcp_service
+
+    class _Proc:
+        def __init__(self, proc):
+            self.pid = proc.pid
+            self._proc = proc
+
+        def poll(self):
+            return self._proc.poll()
+
+    def fake_host_start(conn):
+        proc = mcp_routes.subprocess.Popen(
+            [conn["command"], *conn["args"]],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        return _Proc(proc)
+
+    monkeypatch.setattr(mcp_service, "host_start", fake_host_start)
+
+
+def test_stale_tracked_server_and_its_child_are_gone_before_the_new_one_starts(_clean, _host_start_spawns):
     port = _free_port()
     old = subprocess.Popen([sys.executable, "-c", PARENT_OF_LISTENER, str(port), LISTENER])
     _clean.append(old)
@@ -106,7 +131,7 @@ def test_stale_tracked_server_and_its_child_are_gone_before_the_new_one_starts(_
     assert new.poll() is None
 
 
-def test_untracked_leftover_workspace_mcp_listener_is_replaced(_clean, monkeypatch):
+def test_untracked_leftover_workspace_mcp_listener_is_replaced(_clean, monkeypatch, _host_start_spawns):
     port = _free_port()
     leftover = subprocess.Popen([sys.executable, "-c", LISTENER, str(port), "workspace-mcp"])
     _clean.append(leftover)

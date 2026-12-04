@@ -10,7 +10,7 @@
   screen,
 } = require('electron');
 const { applyMediaPermissions } = require('./media-permissions');
-const { applyNavigationPolicy, setToolbarAttacher } = require('./navigation-policy');
+const { applyNavigationPolicy, setToolbarAttacher, _hostMatches } = require('./navigation-policy');
 const { resolveAtlassianUrls } = require('./atlassian-urls');
 const { createHudRecorder } = require('./hud_recorder');
 const path = require('path');
@@ -121,6 +121,11 @@ const GATOR_URL = process.env.GATOR_URL || `http://127.0.0.1:${GATOR_PORT}`;
 // Per-launch secret proving to the backend that a request comes from this shell.
 // Only generated when the shell spawns the backend itself.
 const SHELL_KEY = SPAWN_BACKEND ? require('crypto').randomBytes(32).toString('hex') : '';
+// Host-consent key for MCP servers that need to run outside the sandbox. Kept by the OS credential store
+// (safeStorage) in userData; the backend only verifies with it. Generated here, before startBackend, so it is in the
+// backend's environment at spawn. No backend spawn (attached mode) means no consent channel, and the route says so.
+const { createConsentKeyStore, registerHostConsent } = require('./host-consent-main');
+const CONSENT_KEY = SPAWN_BACKEND ? createConsentKeyStore().get() : '';
 
 // Set only by tray/aigator_tray.py for the Electron process whose lifecycle
 // owns the stable watchdog. Dev/secondary shells may attach to a backend, but
@@ -711,6 +716,11 @@ function _toolbarPushState() {
     loading: false,
     visible: !!app,
     appHomeUrls: APP_HOME_URL,
+    isCustomApp: _customAppIds.has(app),
+    pinMode: !!_webPinPicking && _webPinPicking === app,
+    pinLabel: _webPinLabel,
+    pinKind: _webPinKind,
+    pinAnnounce: _webPinAnnounce,
   };
   try {
     toolbarWc.send('toolbar:state', state);
@@ -1051,6 +1061,37 @@ let _pendingCustomApps = [];
 // activeExternalApp: which external pane is currently shown ('slack'|'teams'|'custom-gmail'|null).
 // Only one is visible at a time ΓÇö activating one hides the other.
 let activeExternalApp = null;
+
+// Web pane pins. _customAppIds holds user-added apps only (the g-* Google panes also use
+// createGenericPane and must not get pin controls). _webPinPicking is the app id in pick mode.
+const _customAppIds = new Set();
+let _webPinPicking = null;
+let _webPinLabel = '';
+let _webPinKind = '';
+let _webPinAnnounce = '';
+const _sendToGator = (channel, payload) => {
+  if (gatorView && !gatorView.webContents.isDestroyed()) {
+    gatorView.webContents.send(channel, payload);
+  }
+};
+const _webPin = require('./web-pin').createWebPin({
+  getPane: (appId) => {
+    const pane = _customAppIds.has(appId) ? _genericPanes[appId] : null;
+    return pane && pane.view && !pane.view.webContents.isDestroyed() ? pane.view.webContents : null;
+  },
+  isPaneVisible: (appId) => activeExternalApp === appId,
+  onState: ({ appId, picking, label, kind, announce }) => {
+    _webPinPicking = picking ? appId : null;
+    _webPinLabel = picking ? label : '';
+    _webPinKind = picking ? kind || '' : '';
+    // Sent with one push only, so later state pushes do not repeat the announcement.
+    _webPinAnnounce = announce || '';
+    _toolbarPushState();
+    _webPinAnnounce = '';
+  },
+  onCaptured: (payload) => _sendToGator('web-pin:captured', payload),
+  onError: (err) => _sendToGator('web-pin:event', { type: 'error', ...err }),
+});
 // Dedup guard for the injected hide/show button poller (see below).
 // Hoisted to module scope so the gator-pane:show/hide IPC handlers (which can
 // also change Gator's visibility, e.g. from a dock click) can keep it in sync
@@ -1074,6 +1115,7 @@ function startBackend() {
     AIGATOR_APP_DIR: path.dirname(process.execPath),
   };
   if (SHELL_KEY) backendEnv.AIGATOR_SHELL_KEY = SHELL_KEY;
+  if (CONSENT_KEY) backendEnv.AIGATOR_CONSENT_KEY = CONSENT_KEY;
   if (app.isPackaged && !IS_WINDOWS) {
     const runtimeDir = path.join(app.getPath('userData'), 'backend-runtime');
     fs.mkdirSync(runtimeDir, { recursive: true });
@@ -1273,23 +1315,81 @@ function createWindow() {
   });
 
   gatorView.webContents.loadURL(GATOR_URL);
+  // When the backend is unreachable, show a "Reconnecting" page and reload Gator
+  // as soon as /health answers, instead of stranding the window on a dead page.
+  let reconnecting = false;
+  const reconnectGator = (detail) => {
+    if (reconnecting) return;
+    reconnecting = true;
+    gatorView.webContents.loadURL(
+      'data:text/html;charset=utf-8,' +
+        encodeURIComponent(
+          '<!doctype html><html><body style="font:16px system-ui;padding:32px;background:#111827;color:#f8fafc">' +
+            '<h1>Reconnecting to AI Gator&hellip;</h1><p>The local backend is not responding. ' +
+            'This window reloads automatically when it is back.</p><p style="color:#94a3b8">' +
+            String(detail) +
+            '</p></body></html>',
+        ),
+    );
+    waitForBackend(() => {
+      reconnecting = false;
+      if (gatorView && !gatorView.webContents.isDestroyed()) {
+        gatorView.webContents.loadURL(GATOR_URL);
+      }
+    }, Infinity);
+  };
   gatorView.webContents.on(
     'did-fail-load',
     (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
       if (isMainFrame === false || errorCode === -3) return;
-      gatorView.webContents.loadURL(
-        'data:text/html;charset=utf-8,' +
-          encodeURIComponent(
-            '<!doctype html><html><body style="font:16px system-ui;padding:32px;background:#111827;color:#f8fafc">' +
-              '<h1>AI Gator could not start</h1><p>The local backend did not load.</p><p>' +
-              String(errorDescription) +
-              ' (' +
-              String(errorCode) +
-              ')</p></body></html>',
-          ),
-      );
+      reconnectGator(`${errorDescription} (${errorCode})`);
     },
   );
+  // A page that is already loaded gets no did-fail-load when the backend goes
+  // away, so watch /health too. A restart shorter than the grace period (a dev
+  // hot-reload, a quick tray restart) is left alone so the page keeps its state.
+  const HEALTH_POLL_MS = 3000;
+  const HEALTH_GRACE_FAILURES = 5;
+  let healthFailures = 0;
+  const healthTimer = setInterval(() => {
+    if (!gatorView || gatorView.webContents.isDestroyed()) {
+      clearInterval(healthTimer);
+      return;
+    }
+    if (reconnecting) return;
+    // Only a refused/reset connection counts: a slow answer means a busy backend,
+    // and reloading would not help it.
+    let timedOut = false;
+    const req = http.get(
+      GATOR_URL.replace(/\/$/, '') + '/health',
+      { timeout: 5000 },
+      (response) => {
+        response.resume();
+        healthFailures = 0;
+      },
+    );
+    req.on('timeout', () => {
+      timedOut = true;
+      req.destroy();
+    });
+    req.on('error', () => {
+      if (timedOut) return;
+      healthFailures += 1;
+      if (healthFailures < HEALTH_GRACE_FAILURES) return;
+      healthFailures = 0;
+      // Reloading would drop the open coding-agent terminals, which reconnect
+      // to their sessions on their own. Leave a page that has any.
+      gatorView.webContents
+        .executeJavaScript(
+          "typeof _genAgentTerminals !== 'undefined' && " +
+            'Object.values(_genAgentTerminals).some((t) => t && t.sessions && Object.keys(t.sessions).length > 0)',
+        )
+        .catch(() => false)
+        .then((hasTerminals) => {
+          if (!hasTerminals) reconnectGator('The backend stopped responding.');
+        });
+    });
+  }, HEALTH_POLL_MS);
   // Dismiss the splash screen once the Gator page has finished loading.
   // The page's own #gator-splash (renderer-side prefetch) takes over from here.
   gatorView.webContents.once('did-finish-load', () => {
@@ -3297,6 +3397,13 @@ setTimeout(scanAll, 500);
 
   _layoutNow();
   win.on('resize', layout);
+  // A pop-out is a window too, so left open it would keep the app and its
+  // backend alive after the main window is gone.
+  win.on('closed', () => {
+    for (const popout of _terminalPopouts.values()) {
+      if (!popout.isDestroyed()) popout.destroy();
+    }
+  });
   _attachMaximizeListener();
 
   // ΓöÇΓöÇ Context capture: watch Slack URL (Teams context is DOM-only) ΓöÇΓöÇΓöÇΓöÇ
@@ -3923,7 +4030,7 @@ setTimeout(scanAll, 500);
         var pinLabel = ctx.label || ctx.channel || ctx.id || source;
         var pinKind = ctx.kind || 'channel';
         // Insert the chip via Gator's own canonical helper so shell-pinned
-        // chips are IDENTICAL to Shift+{ dropdown chips (same icon+label, no X
+        // chips are IDENTICAL to Shift+? dropdown chips (same icon+label, no X
         // button, no trailing line/space). See window.insertPinChipAtCaret in
         // web/static/app.js. Also keep _nativeSlack._currentCtx in sync for
         // Slack so the send handler has the live context.
@@ -4141,7 +4248,7 @@ setTimeout(scanAll, 500);
   if (_pendingCustomApps && _pendingCustomApps.length) {
     for (const appCfg of _pendingCustomApps) {
       try {
-        createGenericPane(appCfg);
+        createCustomApp(appCfg);
       } catch (e) {
         console.error('[custom-app] failed to create pane:', appCfg.id, e);
       }
@@ -4183,6 +4290,7 @@ function layout() {
 
 function _layoutNow() {
   if (!win) return;
+  if (_webPinPicking && _webPinPicking !== activeExternalApp) _webPin.stop();
   const [w, h] = win.getContentSize();
   const activeView = viewForApp(activeExternalApp);
 
@@ -4410,8 +4518,23 @@ function createGenericPane(appConfig) {
   win.contentView.addChildView(view);
   view.setBounds({ x: 1599, y: 0, width: 1, height: 900 });
 
-  _genericPanes[id] = { id, name, url, view, partition };
+  _genericPanes[id] = { id, name, url, view, partition, homeHosts };
   _refreshAppHomeUrls();
+  return view;
+}
+
+// A user-added app pane: a generic pane plus pin support (right-click menu, toolbar buttons).
+function createCustomApp(appConfig) {
+  const view = createGenericPane(appConfig);
+  if (!_customAppIds.has(appConfig.id)) {
+    _customAppIds.add(appConfig.id);
+    view.webContents.on('context-menu', () => {
+      Menu.buildFromTemplate([
+        { label: 'Pin this view to Gator', click: () => _webPin.pinView(appConfig.id) },
+        { label: 'Pin an element...', click: () => _webPin.start(appConfig.id) },
+      ]).popup();
+    });
+  }
   return view;
 }
 
@@ -4469,7 +4592,7 @@ ipcMain.handle('external-pane:hide', (_e, appName) => {
 // Create a custom app pane at runtime (when user adds an app via Settings)
 ipcMain.handle('custom-app:create', (_e, appConfig) => {
   try {
-    createGenericPane(appConfig);
+    createCustomApp(appConfig);
     return { ok: true };
   } catch (e) {
     return { ok: false, error: String(e) };
@@ -4673,6 +4796,50 @@ ipcMain.handle('outlook-pane:navigate-pin', (_e, convId) => {
 // opens in a browser tab. The pin's web URL is passed in from the renderer
 // (p.meta.web_url); if absent, the pane just opens at OneDrive root.
 // Open a specific OWA draft URL in the Outlook WebContentsView.
+// Coding-agent terminal "Pop out": opens one session in its own window, attached
+// to the same PTY session as the main window. The window shares the default
+// session, so the backend's shell-key header is added to its requests too.
+const _terminalPopouts = new Map();
+ipcMain.handle('terminal:pop-out', (e, sessionId, label) => {
+  if (!gatorView || e.sender !== gatorView.webContents) return false;
+  if (typeof sessionId !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(sessionId)) return false;
+  const existing = _terminalPopouts.get(sessionId);
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isMinimized()) existing.restore();
+    existing.focus();
+    return true;
+  }
+  const popout = new BrowserWindow({
+    width: 1000,
+    height: 640,
+    backgroundColor: '#0b0d12',
+    autoHideMenuBar: true,
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  _terminalPopouts.set(sessionId, popout);
+  popout.on('closed', () => {
+    _terminalPopouts.delete(sessionId);
+    if (gatorView && !gatorView.webContents.isDestroyed()) {
+      gatorView.webContents.send('terminal:popout-closed', sessionId);
+    }
+  });
+  popout.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  popout.webContents.on('will-navigate', (event) => event.preventDefault());
+  const url = new URL(GATOR_URL.replace(/\/$/, '') + '/static/terminal-popout.html');
+  url.searchParams.set('session_id', sessionId);
+  url.searchParams.set('label', String(label || 'Terminal').slice(0, 80));
+  popout.loadURL(url.toString());
+  return true;
+});
+
+ipcMain.handle('terminal:close-pop-out', (e, sessionId) => {
+  if (!gatorView || e.sender !== gatorView.webContents) return false;
+  const popout = _terminalPopouts.get(sessionId);
+  if (!popout || popout.isDestroyed()) return false;
+  popout.close();
+  return true;
+});
+
 // Called by the 'Open in Outlook' button on Gator draft cards after the
 // backend creates a real Graph draft message and returns its OWA URL.
 ipcMain.handle('outlook-pane:open-draft', async (_e, url) => {
@@ -4844,6 +5011,73 @@ ipcMain.on('toolbar:ready', (e) => {
   if (!_isMainToolbar(e)) return;
   _toolbarPushState();
   _pushThemeToToolbar();
+});
+
+ipcMain.on('toolbar:web-pin-start', (e) => {
+  if (!_isMainToolbar(e)) return;
+  if (_webPinPicking) {
+    _webPin.stop();
+    return;
+  }
+  if (_customAppIds.has(activeExternalApp)) _webPin.start(activeExternalApp);
+});
+
+ipcMain.on('toolbar:web-pin-view', (e) => {
+  if (!_isMainToolbar(e)) return;
+  if (_customAppIds.has(activeExternalApp)) _webPin.pinView(activeExternalApp);
+});
+
+ipcMain.on('toolbar:web-pin-cancel', (e) => {
+  if (!_isMainToolbar(e)) return;
+  _webPin.stop(require('./web-pin').CANCELLED);
+});
+
+// Keys typed while the toolbar has focus during picking (the user pressed the Pin button, so
+// focus is here, not in the page). The page path is handled by before-input-event in web-pin.js.
+ipcMain.on('toolbar:web-pin-key', (e, input) => {
+  if (!_isMainToolbar(e) || !_webPinPicking || !input || typeof input !== 'object') return;
+  _webPin.key({
+    key: String(input.key || ''),
+    shift: input.shift === true,
+    control: input.control === true,
+    alt: input.alt === true,
+    meta: input.meta === true,
+  });
+});
+
+ipcMain.handle('web-pin:recapture', (e, appId, locator, url) => {
+  if (!gatorView || e.sender.id !== gatorView.webContents.id) return { status: 'pane_unavailable' };
+  if (typeof appId !== 'string' || !_customAppIds.has(appId)) return { status: 'pane_unavailable' };
+  return _webPin.recapture(
+    appId,
+    locator && typeof locator === 'object' ? locator : null,
+    typeof url === 'string' ? url : '',
+  );
+});
+
+ipcMain.handle('web-pin:go-to', async (e, appId, url) => {
+  if (!gatorView || e.sender.id !== gatorView.webContents.id) return false;
+  if (typeof appId !== 'string' || !_customAppIds.has(appId)) return false;
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+  const pane = _genericPanes[appId];
+  if (!pane || !pane.view || pane.view.webContents.isDestroyed()) return false;
+  // loadURL skips will-navigate, so the pane's home-host restriction is enforced here:
+  // only the app's own hosts, and never http for an https app.
+  if (!pane.homeHosts.length || !_hostMatches(parsed.hostname, pane.homeHosts)) return false;
+  if (new URL(pane.url).protocol === 'https:' && parsed.protocol !== 'https:') return false;
+  try {
+    await pane.view.webContents.loadURL(parsed.href);
+    return true;
+  } catch (err) {
+    // ERR_ABORTED (-3) is what loadURL rejects with when a redirect replaces the navigation.
+    return !!err && (err.errno === -3 || err.code === 'ERR_ABORTED');
+  }
 });
 
 // ΓöÇΓöÇ Theme IPC (renderer ΓåÆ main ΓåÆ toolbar) ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
@@ -5915,6 +6149,16 @@ app.whenReady().then(() => {
   });
 
   startBackend();
+  // Register the host-consent IPC as soon as the app is ready. The renderer only asks; this process fetches the
+  // preview, shows a native dialog, and (on Allow) signs the host-approval digest for the backend to store.
+  if (SPAWN_BACKEND) {
+    registerHostConsent({
+      gatorUrl: GATOR_URL,
+      consentKey: CONSENT_KEY,
+      shellKey: SHELL_KEY,
+      origin: GATOR_URL,
+    });
+  }
   waitForBackend((error) => {
     if (error) {
       showStartupError(error);
