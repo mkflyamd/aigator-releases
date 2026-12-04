@@ -364,7 +364,9 @@ async def _open_terminal(req: GenericAgentTerminalRequest):
     )
     generic_agent.set_active_session(req.project_id, req.agent, pty_session_id)
     generic_agent.remember_session_cwd(pty_session_id, spawn_cwd)
-    result = {"pty_session_id": pty_session_id, "created": True, "cwd": spawn_cwd}
+    # Same normalized folder the reattach path reports, so a client can compare
+    # the cwd of a fresh spawn and a reused terminal directly.
+    result = {"pty_session_id": pty_session_id, "created": True, "cwd": owner["cwd"]}
     if handoff is not None:
         agent_handoff.log_event(
             "launched",
