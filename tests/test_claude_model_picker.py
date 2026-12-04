@@ -220,7 +220,8 @@ def test_spawn_passes_saved_model_as_argv(monkeypatch, spawn):
     )
     spawn("claude")
     cmd = spawn.spawns[-1]
-    assert cmd[-2:] == ["--model", "DeepSeek-V4.1-Flash"]
+    # The session pin (--session-id) may follow; --model must outrank the pin.
+    assert ["--model", "DeepSeek-V4.1-Flash"] == cmd[1:3]
 
 
 def test_spawn_reports_saved_model_for_the_note(monkeypatch, spawn):
@@ -238,7 +239,9 @@ def test_spawn_reports_saved_model_for_the_note(monkeypatch, spawn):
 
 def test_spawn_without_saved_model_keeps_bare_argv(spawn):
     spawn("claude")
-    assert spawn.spawns[-1] == ["C:/bin/claude.exe"]
+    cmd = spawn.spawns[-1]
+    assert cmd[0] == "C:/bin/claude.exe"
+    assert "--model" not in cmd
 
 
 def test_saved_model_does_not_affect_other_agents(monkeypatch, spawn):
