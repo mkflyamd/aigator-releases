@@ -138,7 +138,11 @@ def spawn(monkeypatch):
     monkeypatch.setattr(generic_agent.shutil, "which", lambda name: f"C:/bin/{name}.exe")
     generic_agent._active_sessions.clear()
     calls = []
+    spawns = []
     monkeypatch.setattr(claude_model_picker, "sync_model_picker", lambda: calls.append(1))
+    monkeypatch.setattr(
+        term, "create_pty_session", lambda sid, **kw: spawns.append(kw["command"])
+    )
     app = FastAPI()
     app.include_router(generic_agent_routes.router)
     app.dependency_overrides[verify_csrf] = lambda: None
@@ -150,19 +154,19 @@ def spawn(monkeypatch):
             json={"agent": agent, "project_id": "p1", "repo_path": "C:/repo", "force_new": True},
         )
 
-    return _post, calls
+    _post.calls = calls
+    _post.spawns = spawns
+    return _post
 
 
 def test_spawning_claude_syncs_the_picker(spawn):
-    post, calls = spawn
-    assert post("claude").status_code == 200
-    assert calls == [1]
+    assert spawn("claude").status_code == 200
+    assert spawn.calls == [1]
 
 
 def test_spawning_codex_does_not_sync(spawn):
-    post, calls = spawn
-    assert post("codex").status_code == 200
-    assert calls == []
+    assert spawn("codex").status_code == 200
+    assert spawn.calls == []
 
 
 # ---- env pin hint ---------------------------------------------------------
@@ -179,19 +183,67 @@ def test_pinned_model_reads_env_pin(monkeypatch, tmp_path):
 
 
 def test_spawn_reports_env_pin_as_pinned_model(monkeypatch, spawn):
-    post, _ = spawn
     monkeypatch.setattr(
         claude_model_picker, "pinned_model", lambda: "claude-sonnet-5-5"
     )
-    body = post("claude").json()
+    body = spawn("claude").json()
     assert body["pinned_model"] == "claude-sonnet-5-5"
+    assert "saved_model" not in body
     assert "model_hint" not in body
-    body = post("codex").json()
+    body = spawn("codex").json()
     assert "pinned_model" not in body
 
 
 def test_spawn_without_pin_has_no_pinned_model(spawn):
-    post, _ = spawn
-    body = post("claude").json()
+    body = spawn("claude").json()
     assert "pinned_model" not in body
+    assert "saved_model" not in body
     assert "model_hint" not in body
+
+
+# ---- saved /model default applied at spawn -------------------------------
+
+def test_saved_model_reads_top_level_model(monkeypatch, tmp_path):
+    monkeypatch.setattr(claude_model_picker, "SETTINGS_PATH", tmp_path / "s.json")
+    assert claude_model_picker.saved_model() is None
+    tmp_path.joinpath("s.json").write_text(
+        json.dumps({"model": "DeepSeek-V4.1-Flash", "env": {}}), encoding="utf-8"
+    )
+    assert claude_model_picker.saved_model() == "DeepSeek-V4.1-Flash"
+    tmp_path.joinpath("s.json").write_text("not json", encoding="utf-8")
+    assert claude_model_picker.saved_model() is None
+
+
+def test_spawn_passes_saved_model_as_argv(monkeypatch, spawn):
+    monkeypatch.setattr(
+        claude_model_picker, "saved_model", lambda: "DeepSeek-V4.1-Flash"
+    )
+    spawn("claude")
+    cmd = spawn.spawns[-1]
+    assert cmd[-2:] == ["--model", "DeepSeek-V4.1-Flash"]
+
+
+def test_spawn_reports_saved_model_for_the_note(monkeypatch, spawn):
+    monkeypatch.setattr(
+        claude_model_picker, "saved_model", lambda: "DeepSeek-V4.1-Flash"
+    )
+    monkeypatch.setattr(
+        claude_model_picker, "pinned_model", lambda: "claude-sonnet-5-5"
+    )
+    body = spawn("claude").json()
+    assert body["saved_model"] == "DeepSeek-V4.1-Flash"
+    # --model outranks the pin, so the pin is not why this tab came up as it did.
+    assert "pinned_model" not in body
+
+
+def test_spawn_without_saved_model_keeps_bare_argv(spawn):
+    spawn("claude")
+    assert spawn.spawns[-1] == ["C:/bin/claude.exe"]
+
+
+def test_saved_model_does_not_affect_other_agents(monkeypatch, spawn):
+    monkeypatch.setattr(
+        claude_model_picker, "saved_model", lambda: "DeepSeek-V4.1-Flash"
+    )
+    spawn("codex")
+    assert spawn.spawns[-1] == ["C:/bin/codex.exe"]

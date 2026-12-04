@@ -85,6 +85,7 @@ async def generic_agent_terminal(req: GenericAgentTerminalRequest):
             generic_agent.clear_active_session(req.project_id, req.agent)
 
     env = None
+    saved_model = None
     if generic_agent.is_bare_terminal(req.agent):
         command = None  # deliberate - _spawn_pty's bare-shell path, not an error
     elif generic_agent.is_opencode_bare(req.agent):
@@ -134,6 +135,13 @@ async def generic_agent_terminal(req: GenericAgentTerminalRequest):
         if req.agent == "claude":
             # Claude reads settings at start, so refresh its /model list now.
             claude_model_picker.sync_model_picker()
+            # Apply the model saved by /model as argv --model. The env pin in
+            # settings/env would otherwise win, so a restarted tab would come
+            # back on a different model than the user picked.
+            saved_model = claude_model_picker.saved_model()
+            command = (
+                generic_agent.build_command(req.agent, saved_model) or command
+            )
 
     pty_session_id = generic_agent.new_session_id()
     # Use the frontend's measured dimensions if provided (non-zero), so TUI
@@ -147,10 +155,15 @@ async def generic_agent_terminal(req: GenericAgentTerminalRequest):
     generic_agent.set_active_session(req.project_id, req.agent, pty_session_id)
     resp = {"pty_session_id": pty_session_id, "created": True}
     if req.agent == "claude":
-        # The env pin outranks /model's saved default for new sessions. Send the
-        # raw id and let the terminal pane format its own note — the note
-        # belongs beside the process it describes, not in Gator chat.
-        pinned = claude_model_picker.pinned_model()
-        if pinned:
-            resp["pinned_model"] = pinned
+        # Say which model this session came up on and why. Send raw ids and let
+        # the terminal pane format its own note — the note belongs beside the
+        # process it describes, not in Gator chat.
+        if saved_model:
+            resp["saved_model"] = saved_model
+        else:
+            # Nothing saved in /model yet, so the env pin decided. (With a saved
+            # choice, --model outranks the pin, so the pin is not the reason.)
+            pinned = claude_model_picker.pinned_model()
+            if pinned:
+                resp["pinned_model"] = pinned
     return resp

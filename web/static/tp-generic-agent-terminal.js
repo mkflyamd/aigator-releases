@@ -572,31 +572,42 @@ function _genAgentHideLoadingState(tabId, ownerEl) {
   owner.querySelectorAll('.oc-loading-term').forEach((loading) => loading.remove());
 }
 
-// "Model pinned to <id> by ANTHROPIC_MODEL in settings.json" — a floating
-// status line over the terminal's first row, the same way the "Woken by" strip
-// floats. It reserves no band (a band changes the row count and makes the agent
-// repaint its scrollback), so it self-clears after 8s on screen and can be
-// dismissed early. The full reason rides in the tooltip.
+// Why this terminal came up on that model — a floating status line over the
+// first row, the same way the "Woken by" strip floats. It reserves no band (a
+// band changes the row count and makes the agent repaint its scrollback), so it
+// self-clears after 8s on screen and can be dismissed early. The full reason
+// rides in the tooltip.
+//
+// Two cases, both about a tab starting (or coming back after a restart):
+//   saved=true  — the model the user last picked in /model. Gator passes it to
+//                 the CLI as --model, so the tab truly starts on it.
+//   saved=false — no /model choice saved yet, so the ANTHROPIC_MODEL pin in
+//                 settings.json decided.
 const GEN_AGENT_MODEL_NOTE_MS = 8000;
 const GEN_AGENT_MODEL_NOTE_FADE_MS = 150;
-const GEN_AGENT_MODEL_NOTE_TITLE = '/model still changes this session.';
+const GEN_AGENT_MODEL_NOTE_TITLE_SAVED =
+  'Your /model choice, kept across restarts. Outside Gator the env pin wins.';
+const GEN_AGENT_MODEL_NOTE_TITLE_PINNED =
+  'No /model choice saved yet, so the pin decided. Pick one in /model inside Gator.';
 
-function _genAgentShowModelNote(sess, modelId) {
+function _genAgentShowModelNote(sess, modelId, saved) {
   if (!sess || !sess.container || sess._modelNote) return;
   const el = document.createElement('div');
   el.className = 'gtp-model-note';
   el.setAttribute('role', 'status');
-  el.title = GEN_AGENT_MODEL_NOTE_TITLE;
+  el.title = saved ? GEN_AGENT_MODEL_NOTE_TITLE_SAVED : GEN_AGENT_MODEL_NOTE_TITLE_PINNED;
   const lead = document.createElement('span');
   lead.className = 'gtp-model-note-lead';
-  lead.textContent = 'Model pinned to ';
+  lead.textContent = saved ? 'Model ' : 'Model pinned to ';
   const name = document.createElement('span');
   name.className = 'gtp-model-note-name';
   name.textContent = modelId;
   name.title = modelId;
   const tail = document.createElement('span');
   tail.className = 'gtp-model-note-tail';
-  tail.textContent = ' by ANTHROPIC_MODEL in settings.json';
+  tail.textContent = saved
+    ? ' from your /model choice'
+    : ' by ANTHROPIC_MODEL (outside Gator only)';
   const dismiss = document.createElement('button');
   dismiss.type = 'button';
   dismiss.className = 'gtp-model-note-dismiss';
@@ -791,13 +802,16 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
     state.sessions[data.pty_session_id] = sess;
     state.order.push(data.pty_session_id);
     state.activeId = data.pty_session_id;
-    // A settings env pin outranks /model's saved default for NEW sessions. It
-    // describes this terminal's process, so say it here in the pane — floating
-    // over the first row, self-clearing — not in Gator chat. This runs only on
-    // a real spawn (created:true carries the hint); a reattach has no pin to
-    // report.
-    if (agent === 'claude' && data.pinned_model) {
-      _genAgentShowModelNote(sess, data.pinned_model);
+    // Say which model this new session came up on, and why. It describes this
+    // terminal's process, so say it here in the pane — floating over the first
+    // row, self-clearing — not in Gator chat. This runs only on a real spawn
+    // (created:true carries the fields); a reattach has nothing to report.
+    if (agent === 'claude') {
+      if (data.saved_model) {
+        _genAgentShowModelNote(sess, data.saved_model, true);
+      } else if (data.pinned_model) {
+        _genAgentShowModelNote(sess, data.pinned_model, false);
+      }
     }
     _genAgentConnect(sess);
     _ocGuardSize(sess);

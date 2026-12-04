@@ -20,7 +20,9 @@ function fn(name) {
 }
 
 function constant(name) {
-  const match = source.match(new RegExp(`const ${name} = [^;]+;`));
+  // prettier may wrap a long string literal onto the next line, so allow the
+  // value to start on a following line.
+  const match = source.match(new RegExp(`const ${name} =\\s*[^;]+;`));
   assert(match, `${name} not found`);
   return match[0];
 }
@@ -28,7 +30,8 @@ function constant(name) {
 const code = [
   constant('GEN_AGENT_MODEL_NOTE_MS'),
   constant('GEN_AGENT_MODEL_NOTE_FADE_MS'),
-  constant('GEN_AGENT_MODEL_NOTE_TITLE'),
+  constant('GEN_AGENT_MODEL_NOTE_TITLE_SAVED'),
+  constant('GEN_AGENT_MODEL_NOTE_TITLE_PINNED'),
   ...['_genAgentShowModelNote', '_genAgentModelNoteArm', '_genAgentModelNoteDismiss'].map(fn),
 ].join('\n');
 
@@ -110,21 +113,21 @@ function world({ reducedMotion = false } = {}) {
     fits,
     live: () => timers.filter((t) => t.live),
     onScreen: (visible) => io.callback([{ isIntersecting: visible }]),
-    show: (id) => ctx._genAgentShowModelNote(sess, id),
+    show: (id, saved) => ctx._genAgentShowModelNote(sess, id, saved),
     notes: () => sess.container.children.filter((c) => c.className === 'gtp-model-note'),
   };
 }
 
-// the note renders inside the terminal container with the model id spelled out
+// no /model choice saved: the env pin decided, and the note says so
 {
   const w = world();
-  w.show('claude-sonnet-5-5');
+  w.show('claude-sonnet-5-5', false);
   const notes = w.notes();
   assert.strictEqual(notes.length, 1, 'one note in the pane');
   assert.strictEqual(w.sess.container.children[0], notes[0]);
   const note = notes[0];
   assert.strictEqual(note.attributes.role, 'status');
-  assert.strictEqual(note.title, '/model still changes this session.');
+  assert.match(note.title, /so the pin decided/);
   assert.strictEqual(note.findByClass('gtp-model-note-name').textContent, 'claude-sonnet-5-5');
   assert.strictEqual(note.findByClass('gtp-model-note-lead').textContent, 'Model pinned to ');
   assert.match(note.findByClass('gtp-model-note-tail').textContent, /ANTHROPIC_MODEL/);
@@ -132,6 +135,19 @@ function world({ reducedMotion = false } = {}) {
     note.findByClass('gtp-model-note-dismiss').attributes['aria-label'],
     'Dismiss',
   );
+}
+
+// the user's /model choice was applied: say the tab is on the model they picked
+// and that Gator keeps it, so a restart coming back on it does not look like a
+// silent switch away from their choice
+{
+  const w = world();
+  w.show('DeepSeek-V4.1-Flash', true);
+  const note = w.notes()[0];
+  assert.match(note.title, /kept across restarts/);
+  assert.strictEqual(note.findByClass('gtp-model-note-lead').textContent, 'Model ');
+  assert.strictEqual(note.findByClass('gtp-model-note-name').textContent, 'DeepSeek-V4.1-Flash');
+  assert.match(note.findByClass('gtp-model-note-tail').textContent, /your \/model choice/);
 }
 
 // it never enters Gator chat

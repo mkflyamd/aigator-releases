@@ -60,6 +60,22 @@ def _indent_of(text: str) -> int | str:
     return match.group(1) if "\t" in match.group(1) else len(match.group(1))
 
 
+def saved_model() -> str | None:
+    """The model saved by `/model` (top-level `model` in the user's Claude
+    settings). Gator passes it as argv `--model` so a restarted tab comes back
+    on the model the user chose, despite an env.ANTHROPIC_MODEL pin."""
+    try:
+        if not SETTINGS_PATH.exists():
+            return None
+        data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
+        value = data.get("model")
+        return str(value) if value else None
+    except Exception:
+        return None
+
+
 def pinned_model() -> str | None:
     """The env.ANTHROPIC_MODEL pin from the user's Claude settings, if any.
     It outranks /model's saved default for new sessions, so callers warn."""

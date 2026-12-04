@@ -78,17 +78,24 @@ def find_agent_binary(agent: str) -> str | None:
     return shutil.which(argv[0])
 
 
-def build_command(agent: str) -> list[str] | None:
+def build_command(agent: str, model: str | None = None) -> list[str] | None:
     """Full argv to spawn for this agent, with the resolved absolute binary
     path in place of the bare name (matches OpenCode's own build_opencode_
-    command pattern of never relying on child-process PATH resolution)."""
+    command pattern of never relying on child-process PATH resolution).
+
+    `model` (optional) is passed as argv `--model`, which outranks an
+    ANTHROPIC_MODEL pin in the user's settings/env — so a restarted Claude tab
+    comes back on the model the user chose in /model."""
     argv = SUPPORTED_AGENTS.get(agent)
     if not argv:
         return None
     resolved = find_agent_binary(agent)
     if not resolved:
         return None
-    return [resolved, *argv[1:]]
+    cmd = [resolved, *argv[1:]]
+    if model and agent == "claude":
+        cmd += ["--model", model]
+    return cmd
 
 
 # (project_id, agent) -> pty_session_id of that project+agent's current
