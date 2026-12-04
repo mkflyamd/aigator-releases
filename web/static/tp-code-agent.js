@@ -1795,7 +1795,7 @@ async function _caShowBranchMenu(anchor) {
       act('DELETE', 'git/branch', { name, worktree: folder() }, afterChange),
     );
   const addWorktree = (branch) =>
-    act('POST', 'git/worktree', { branch }, async (data) => {
+    act('POST', 'git/worktree', { branch, worktree: folder() }, async (data) => {
       await _caRefreshWorktrees(project);
       _caSelectWorktree(project, data.path);
       close();

@@ -1122,6 +1122,7 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
               agent,
               project_id: projectId,
               repo_path: repoPath,
+              cwd: repoPath,
               force_new: !!opts.forceNew,
               cols: dims.cols,
               rows: dims.rows,
@@ -1136,6 +1137,7 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
               agent,
               project_id: projectId,
               repo_path: repoPath,
+              cwd: repoPath,
               force_new: !!opts.forceNew,
               cols: dims.cols,
               rows: dims.rows,
@@ -1185,6 +1187,9 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
     // Attach: register the session, connect the WebSocket, wire the resize
     // observer. The terminal + container are already created above.
     sess.ptySessionId = data.pty_session_id;
+    // Adopt the cwd the server reports (authoritative for an adopted session,
+    // which it matched by folder). Falls back to what we asked for.
+    if (data.cwd) sess.cwd = data.cwd;
     state.sessions[data.pty_session_id] = sess;
     state.order.push(data.pty_session_id);
     state.activeId = data.pty_session_id;
