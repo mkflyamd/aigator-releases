@@ -32,6 +32,8 @@
     "asar": true,
     "files": [
       "atlassian-urls.js",
+      "host-consent-main.js",
+      "host-consent.js",
       "hud-preload.js",
       "hud_recorder.js",
       "main.js",
@@ -75,7 +77,8 @@
     "nsis": {
       "oneClick": false,
       "perMachine": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "include": "installer/usage-notice.nsh"
     },
     "mac": {
       "target": [

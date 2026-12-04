@@ -130,6 +130,7 @@ body {
   --bg-card: var(--surface1);
   --bg-hover: var(--surface2);
   --hover: var(--surface2);
+  --bg-elevated: var(--surface2);
   --input-bg: var(--surface2);
   --surface4: var(--surface3);
   --border3: var(--border2);
@@ -1288,8 +1289,18 @@ body.tab-fullscreen .tab-expand-btn {
   transition: opacity 0.15s;
   flex-shrink: 0;
 }
-.pin-card:hover .pin-card-actions {
+.pin-card:hover .pin-card-actions,
+.pin-card:focus-within .pin-card-actions {
   opacity: 1;
+}
+.pin-card-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.pin-card-error {
+  font-size: 0.65rem;
+  color: var(--danger);
+  margin-top: 2px;
 }
 .pin-card-btn {
   background: none;
@@ -1314,6 +1325,27 @@ body.tab-fullscreen .tab-expand-btn {
 .pin-card-remove:hover {
   color: var(--danger);
   background: rgba(239, 68, 68, 0.1);
+}
+.pin-card-scope:hover {
+  color: var(--accent);
+  background: rgba(96, 165, 250, 0.12);
+}
+.pin-card-scope.is-global {
+  color: var(--accent);
+  background: rgba(74, 222, 128, 0.15);
+}
+.pin-group-title {
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  padding: 0.35rem 0.6rem 0.2rem;
+}
+.pin-scope-note {
+  font-size: 0.72rem;
+  color: var(--text-dim);
+  padding: 0.3rem 0.6rem;
 }
 .pin-popover-empty {
   padding: 1.4rem;
@@ -5454,7 +5486,7 @@ body.gator-chat-expanded .gator-expand-btn {
 }
 
 /* Top action strip â€” model selector + terminal/code toggles. Used to also
-   hold the discovery hints (/, @, Ctrl+O, Shift+{) sharing this one row with
+   hold the discovery hints (/, @, Ctrl+O, Shift+?) sharing this one row with
    real buttons - crowded even before the OpenCode session toggle joined it,
    and got worse as the pane narrows (container queries could only hide the
    hints, never the buttons, so the row still fought for space). Hints moved
@@ -11580,7 +11612,7 @@ html.material-symbols-ready .tp-mi {
 .confirm-modal-overlay {
   position: fixed;
   inset: 0;
-  z-index: 9000;
+  z-index: 10001;
   background: rgba(0, 0, 0, 0.45);
   display: flex;
   align-items: center;
@@ -20716,7 +20748,7 @@ body.gator-terminal-vertical .main-resize {
   display: flex;
   align-items: stretch;
   gap: 2px;
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
@@ -20733,7 +20765,7 @@ body.gator-terminal-vertical .main-resize {
   flex-shrink: 0;
   background: #10131b;
   border-left: 1px solid var(--border, #2a2f3a);
-  margin-left: 4px;
+  margin-left: auto;
 }
 .gtp-tab {
   display: inline-flex;
@@ -20841,6 +20873,7 @@ body.gator-terminal-vertical .main-resize {
   justify-content: center;
   height: 100%;
   width: 26px;
+  flex-shrink: 0;
   background: transparent;
   border: none;
   color: var(--text-dim, #94a3b8);
@@ -24524,4 +24557,85 @@ body.tab-fullscreen {
   line-height: 1.5;
   scrollbar-width: thin;
   scrollbar-color: var(--border2) transparent;
+}
+
+/* Usage sharing notice and toast */
+.usage-notice-box {
+  width: 540px;
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+}
+.usage-notice-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--text);
+}
+.usage-notice-title:focus {
+  outline: none;
+}
+.usage-notice-title:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+.usage-notice-intro {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--text-sub);
+}
+.usage-notice-actions {
+  align-items: center;
+}
+.usage-tip-wrap {
+  margin-left: 0.35rem;
+  vertical-align: middle;
+}
+.usage-tip {
+  top: 100%;
+  bottom: auto;
+  margin-top: 8px;
+  font-weight: 400;
+  text-align: left;
+}
+.usage-tip::before {
+  content: '';
+  position: absolute;
+  top: -8px;
+  left: 0;
+  right: 0;
+  height: 8px;
+}
+.usage-tip::after {
+  top: auto;
+  bottom: 100%;
+  border-top-color: transparent;
+  border-bottom-color: var(--border2);
+}
+.usage-tip ul {
+  margin: 0.2rem 0 0.5rem;
+  padding-left: 1.1rem;
+}
+.usage-tip p {
+  margin: 0;
+}
+.usage-tip p strong {
+  display: inline;
+  margin-right: 0.25rem;
+}
+.usage-tip-wrap:hover .usage-tip,
+.usage-tip-wrap:focus-within .usage-tip {
+  display: block;
+}
+.usage-tip-wrap.dismissed .usage-tip {
+  display: none;
+}
+.usage-tip-wrap:focus-within .hint-info-btn {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #000;
+}
+.toggle-switch input:disabled + .toggle-track {
+  opacity: 0.55;
+  cursor: not-allowed;
 }

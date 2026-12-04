@@ -76,6 +76,7 @@ from routes.onenote import router as onenote_router
 from routes.calendar import router as calendar_router
 from routes.actions import router as actions_router
 from routes.aigator import router as aigator_router
+from routes.usage_sharing import router as usage_sharing_router
 from routes.config_routes import router as config_router
 from routes.permissions_routes import router as permissions_router
 from routes.sandbox_routes import router as sandbox_router
@@ -833,6 +834,11 @@ async def lifespan(app):
         _updater.run_update_check_loop(shared.cfg)
     )
 
+    import usage_report
+    _usage_report_task = asyncio.create_task(
+        usage_report.run_usage_report_loop(shared.cfg)
+    )
+
     async def _catalog_sync_loop():
         from marketplace.registry import refresh_catalog, _CATALOG_REFRESH_HOURS
         cfg = shared.cfg
@@ -848,9 +854,9 @@ async def lifespan(app):
     from teams_remote_control import teams_remote_control_loop
     _teams_remote_control_task = asyncio.create_task(teams_remote_control_loop())
 
-    # Remove AppContainer ACEs left by a crashed sandboxed run (Windows; no-op elsewhere).
-    import sandbox as _sandbox
-    asyncio.create_task(asyncio.to_thread(_sandbox.sweep_stale_grants))
+    # Remove AppContainer ACEs left by a crashed sandboxed run (Windows; no-op elsewhere), end MCP servers a dead backend
+    # left running and delete the sandbox folders of connections that no longer exist.
+    asyncio.create_task(asyncio.to_thread(sweep_sandbox_leftovers))
 
     # Respawn any spawned preset MCP servers that were orphaned by a restart
     # (e.g. Google Workspace's workspace-mcp process), then start the background
@@ -863,11 +869,12 @@ async def lifespan(app):
 
     stop_supervisor()
     _update_check_task.cancel()
+    _usage_report_task.cancel()
     _cleanup_task.cancel()
     _logging_retention_task.cancel()
     _catalog_sync_task.cancel()
     _teams_remote_control_task.cancel()
-    for _t in (_update_check_task, _cleanup_task, _logging_retention_task, _catalog_sync_task, _teams_remote_control_task):
+    for _t in (_update_check_task, _usage_report_task, _cleanup_task, _logging_retention_task, _catalog_sync_task, _teams_remote_control_task):
         try:
             await _t
         except asyncio.CancelledError:
@@ -920,6 +927,7 @@ app.include_router(onenote_router)
 app.include_router(calendar_router)
 app.include_router(actions_router)
 app.include_router(aigator_router)
+app.include_router(usage_sharing_router)
 app.include_router(config_router)
 app.include_router(auth_router)
 app.include_router(sandbox_router)
@@ -948,6 +956,24 @@ app.include_router(dictation_router)
 app.include_router(demo_clips_router)
 app.include_router(demo_projects_router)
 app.include_router(code_agent_router, prefix="/api/code_agent")
+
+
+def sweep_sandbox_leftovers() -> None:
+    """Startup: revoke sandbox grants and end MCP servers a dead backend left running.
+
+    The live set is read from the connection store first. If that read fails the sweep does not run at all: an
+    unreadable store with nothing in it must never be read as "no connections", because the sweep would then delete
+    every server's state folder. Runs on a worker thread from the lifespan (see there)."""
+    from marketplace import mcp_service
+    from mcp.manager import _load_connections
+
+    try:
+        live = [c["id"] for c in _load_connections() if c.get("transport") == "stdio" and c.get("id")]
+    except Exception as exc:  # an unreadable store must never read as "no connections"
+        logger.warning("Sandbox sweep skipped: %s", exc)
+        return
+    mcp_service.sweep_orphans(live)
+
 
 # ── Middleware ────────────────────────────────────────────────────────────────
 
