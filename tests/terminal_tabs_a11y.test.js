@@ -85,6 +85,9 @@ class El {
     this.children.push(child);
     return child;
   }
+  append(...nodes) {
+    nodes.forEach((n) => this.appendChild(n));
+  }
   insertBefore(child, ref) {
     if (child.parentElement) child.remove();
     child.parentElement = this;
@@ -214,6 +217,11 @@ function agentStrip(order = ['a', 'b', 'c'], activeId = 'a', { popOut = false } 
     _caSessionKey: (id) => id,
     _activeTabId: 'T',
     WebSocket: class {},
+    DOMParser: class {
+      parseFromString() {
+        return { body: { childNodes: [] } };
+      }
+    },
   });
   if (popOut) ctx.gatorShell = { popOutTerminal: async () => true };
   const header = ctx.document.createElement('div');
@@ -234,7 +242,7 @@ function agentStrip(order = ['a', 'b', 'c'], activeId = 'a', { popOut = false } 
   const sessions = {};
   order.forEach((id) => {
     const container = ctx.document.createElement('div');
-    sessions[id] = { label: 'Claude ' + id, ptySessionId: id, container };
+    sessions[id] = { label: 'Claude ' + id, agent: 'claude', ptySessionId: id, container };
   });
   ctx.__state = { termsEl: null, sessions, order: [...order], activeId, seq: order.length };
   vm.runInContext(`_genAgentTerminals['T'] = __state; _genAgentRenderTabs('T');`, ctx);
@@ -320,7 +328,12 @@ test('restart, pop-out and close buttons have explicit names, as does the new-te
   const buttons = tab.children.filter((c) => c.tag === 'button');
   assert.deepEqual(
     buttons.map((b) => b.getAttribute('aria-label')),
-    ['Restart Claude a', 'Open Claude a in its own window', 'Close Claude a'],
+    [
+      'Restart Claude a',
+      'Continue Claude a in another agent',
+      'Open Claude a in its own window',
+      'Close Claude a',
+    ],
   );
   assert.equal(strip.querySelector('.gtp-tab-new').getAttribute('aria-label'), 'New terminal');
 });
