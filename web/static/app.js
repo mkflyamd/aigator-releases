@@ -6109,6 +6109,7 @@ function openDrawer() {
   if (typeof _refreshUsageBar === 'function') _refreshUsageBar();
 }
 window._showConnectivityToast = _showConnectivityToast;
+window._injectDraftApprovalCard = _injectDraftApprovalCard;
 function _showConnectivityToast(message, type = 'success') {
   // Error toasts muted — too noisy for users switching tabs (re-enable when UX is refined)
   if (type === 'error') return;
@@ -6433,6 +6434,9 @@ function closeDrawer() {
     window._settingsSavedApp = null;
   }
 }
+// Exposed so flows that finish inside the drawer (e.g. Share when the draft card
+// lands in the chat) can dismiss it and reveal what they produced.
+window.closeDrawer = closeDrawer;
 settingsTrigger.addEventListener('click', openDrawer);
 drawerClose.addEventListener('click', closeDrawer);
 settingsBackdrop.addEventListener('click', closeDrawer);
@@ -6749,14 +6753,14 @@ function openAbout() {
   aboutModal.classList.remove('hidden');
   requestAnimationFrame(() => aboutModal.classList.add('is-open'));
   const versionEl = document.getElementById('about-version');
-  if (versionEl && !versionEl.textContent) {
-    fetch('/health')
-      .then((r) => r.json())
-      .then((d) => {
-        versionEl.textContent = 'v' + (d.version || '');
-      })
-      .catch(() => {});
-  }
+  const usageNoteEl = document.getElementById('about-usage-note');
+  fetch('/health')
+    .then((r) => r.json())
+    .then((d) => {
+      if (versionEl && !versionEl.textContent) versionEl.textContent = 'v' + (d.version || '');
+      if (usageNoteEl) usageNoteEl.classList.toggle('hidden', !d.usage_reporting);
+    })
+    .catch(() => {});
 }
 function closeAbout() {
   aboutModal.classList.remove('is-open');
@@ -13064,6 +13068,13 @@ function _injectDraftApprovalCard(
       action: 'Send to ' + (data.to || ''),
       sendLabel: 'Send',
       openLabel: 'Open draft in Outlook',
+      ...(data.locked
+        ? {
+            customBody: `<div class="gcc-locked-body">${_draftEditorSeedHtml(data, data.body)}</div>`,
+            viewAvailable: false,
+            footerNote: 'This is the exact message. It sends only when you press Send.',
+          }
+        : {}),
     },
     'slack-post': {
       paneLabel: '@slack',
@@ -13264,7 +13275,9 @@ function _injectDraftApprovalCard(
   card.dataset.draftType = type;
   card.dataset.ownerTabId = ownerTabId || '';
   const replyRecipients =
-    (type === 'email-reply' || type === 'email-send') && Array.isArray(data.to_people)
+    (type === 'email-reply' || type === 'email-send') &&
+    !data.locked &&
+    Array.isArray(data.to_people)
       ? _buildReplyRecipientRows(data)
       : null;
   card.innerHTML = `
@@ -13296,7 +13309,7 @@ function _injectDraftApprovalCard(
               ${data.cc ? `<div class="gcc-meta-row"><span class="gcc-meta-key">CC</span><span class="gcc-meta-val">${escapeHtml(data.cc)}</span></div>` : ''}`
               }
               ${
-                type === 'email-send'
+                type === 'email-send' && !data.locked
                   ? '<div class="gcc-meta-row"><span class="gcc-meta-key">Subject</span><span class="gcc-meta-val"><input type="text" class="gcc-subject-input" maxlength="255" aria-label="Subject"></span></div>'
                   : data.subject
                     ? `<div class="gcc-meta-row"><span class="gcc-meta-key">Subject</span><span class="gcc-meta-val"><strong>${escapeHtml(data.subject)}</strong></span></div>`
@@ -13533,7 +13546,9 @@ function _injectDraftApprovalCard(
           _removeTabDraft(ownerTabId, draftId);
           card.remove();
           _showConnectivityToast(
-            'This draft expired or is no longer available. Ask Gator to re-draft it.',
+            data.locked
+              ? 'This share email expired. Share the skill again to draft a new one.'
+              : 'This draft expired or is no longer available. Ask Gator to re-draft it.',
             'info',
           );
         }
@@ -17961,7 +17976,7 @@ function _initNotificationStream() {
           const banner = document.createElement('div');
           banner.id = '_slack_reconnect_banner';
           banner.style.cssText =
-            'display:flex;align-items:center;gap:8px;padding:8px 12px;margin:4px 0;background:var(--bg-elevated,#1e1e2e);border:1px solid var(--border,#333);border-radius:8px;font-size:0.85em;color:var(--text-muted,#aaa)';
+            'display:flex;align-items:center;gap:8px;padding:8px 12px;margin:4px 0;background:var(--bg-elevated,#1e1e2e);border:1px solid var(--border,#333);border-radius:8px;font-size:0.85em;color:var(--text-dim,#aaa)';
           banner.innerHTML =
             '<span style="color:#f59e0b">⚠️</span><span>Slack workspace access was restricted. Reconnecting may fix it if a scope was missing.</span>';
           const btn = document.createElement('button');
@@ -19862,6 +19877,25 @@ function _renderMcpConnections(connections) {
         window.openMcpCompleteSecretsModal(c, { onSuccess: () => _loadMcpConnections() });
       });
       actions.appendChild(completeBtn);
+    }
+
+    if (c.transport === 'stdio') {
+      if (c.sandbox_approved === false) {
+        const needs = document.createElement('div');
+        needs.className = 'srow-sub';
+        needs.style.cssText = 'color:#b26a00';
+        needs.textContent = 'This server now runs in a sandbox. Review what it can access.';
+        info.appendChild(needs);
+      }
+      const reviewBtn = document.createElement('button');
+      reviewBtn.className = 'btn-ghost';
+      reviewBtn.style.cssText = 'font-size:.78rem';
+      reviewBtn.textContent = c.sandbox_approved === false ? 'Review access' : 'Access';
+      reviewBtn.addEventListener('click', () => {
+        if (typeof window.openMcpSandboxReviewModal !== 'function') return;
+        window.openMcpSandboxReviewModal(c, { onSuccess: () => _loadMcpConnections() });
+      });
+      actions.appendChild(reviewBtn);
     }
 
     const editBtn = document.createElement('button');
