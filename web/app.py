@@ -89,6 +89,7 @@ from routes.scheduler import router as scheduler_router
 from routes.conversation_routes import router as conversation_router
 from routes.tabs import router as tabs_router
 from routes.marketplace import router as marketplace_router
+from routes.skill_sharing import router as skill_sharing_router
 from routes.files import router as files_router, cleanup_old_outputs
 from routes.inline_images import router as inline_images_router
 from routes.code_agent import router as code_agent_router
@@ -652,6 +653,16 @@ async def lifespan(app):
     asyncio.get_running_loop().set_default_executor(
         ThreadPoolExecutor(max_workers=32, thread_name_prefix="aigator-default")
     )
+
+    async def _detect_git():
+        from skills._sharing import repo as _skill_repo
+
+        try:
+            await asyncio.to_thread(_skill_repo.git_status, True)
+        except Exception:
+            logger.debug("git detection at startup failed", exc_info=True)
+
+    asyncio.create_task(_detect_git())
     # Migration runs at module import (above `import shared`) — it must happen
     # before shared.cfg is populated by load_config().
     from task_queue import start_worker, stop_worker, set_notify_callback
@@ -929,6 +940,7 @@ app.include_router(scheduler_router)
 app.include_router(conversation_router)
 app.include_router(tabs_router)
 app.include_router(marketplace_router)
+app.include_router(skill_sharing_router)
 app.include_router(files_router)
 app.include_router(inline_images_router)
 app.include_router(updater_router)
