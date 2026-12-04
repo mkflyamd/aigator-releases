@@ -185,6 +185,20 @@ async def _open_terminal(req: GenericAgentTerminalRequest):
             entry = await asyncio.to_thread(get_pty_session, live_id)
             if entry and not entry.done:
                 return {"pty_session_id": live_id, "created": False}
+        # ptys_for_session only sees the in-memory link table, which a backend
+        # restart empties while the agent keeps running in the PTY host (its
+        # session carries the same stored session_id label). Ask the host before
+        # spawning, so Resume reattaches instead of starting a second process on
+        # one transcript.
+        host_id = await asyncio.to_thread(
+            find_host_session, {"agent": req.agent, "session_id": resume["id"]}
+        )
+        if host_id:
+            entry = await asyncio.to_thread(get_pty_session, host_id)
+            if entry and not entry.done:
+                generic_agent.relink_session(req.agent, host_id, resume["id"])
+                generic_agent.set_active_session(req.project_id, req.agent, host_id)
+                return {"pty_session_id": host_id, "created": False}
 
     handoff = None
     if req.handoff_id:
@@ -236,10 +250,14 @@ async def _open_terminal(req: GenericAgentTerminalRequest):
     if generic_agent.is_bare_terminal(req.agent):
         command = None  # deliberate - _spawn_pty's bare-shell path, not an error
     elif generic_agent.is_opencode_bare(req.agent):
+        # On Resume the positional repo arg is where opencode opens, so it must be
+        # the session's own directory (a stored worktree), not req.repo_path — the
+        # main checkout — while the PTY is spawned in resume["cwd"] below.
+        opencode_repo = resume["cwd"] if resume is not None else req.repo_path
         command = (
-            generic_agent.build_opencode_bare_command(req.repo_path, resume["id"])
+            generic_agent.build_opencode_bare_command(opencode_repo, resume["id"])
             if resume is not None
-            else generic_agent.build_opencode_bare_command(req.repo_path)
+            else generic_agent.build_opencode_bare_command(opencode_repo)
         )
         if not command:
             raise HTTPException(
