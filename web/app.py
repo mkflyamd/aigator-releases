@@ -66,6 +66,8 @@ logger = logging.getLogger(__name__)
 
 # ── Route imports ─────────────────────────────────────────────────────────────
 from routes.email import router as email_router
+from routes.partner_sdk import router as partner_sdk_router
+from partner_sdk.cors import sdk_cors
 from routes.drafts import router as drafts_router
 from routes.slack import router as slack_router
 from routes.teams import router as teams_router
@@ -927,7 +929,17 @@ async def lifespan(app):
 # ── App creation ─────────────────────────────────────────────────────────────
 
 app = FastAPI(title="AI Gator", lifespan=lifespan)
-app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
+class _Static(StaticFiles):
+    # Partner dock/pane pages are loaded by long-lived Electron windows that would otherwise
+    # keep serving a stale copy from the heuristic HTTP cache after an upgrade.
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if path.startswith("partner_"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
+app.mount("/static", _Static(directory=Path(__file__).parent / "static"), name="static")
 
 # ── Routers ──────────────────────────────────────────────────────────────────
 app.include_router(email_router)
@@ -970,6 +982,7 @@ app.include_router(recorder_router)
 app.include_router(dictation_router)
 app.include_router(demo_clips_router)
 app.include_router(demo_projects_router)
+app.include_router(partner_sdk_router)
 app.include_router(code_agent_router, prefix="/api/code_agent")
 
 
@@ -997,6 +1010,9 @@ async def _origin_guard(request, call_next):
     from fastapi.responses import JSONResponse
     from security import origin_allowed
 
+    path = request.url.path
+    if path.startswith("/api/sdk/") and not path.startswith("/api/sdk/shell/"):
+        return await call_next(request)  # SDK routes authenticate with their own dependencies
     h = request.headers
     if not origin_allowed(request.method, h.get("host"), h.get("origin"), h.get("referer")):
         logger.warning("Blocked cross-origin %s %s (origin=%s)", request.method, request.url.path, h.get("origin"))
@@ -1009,7 +1025,7 @@ async def _latency_logger(request, call_next):
     import time as _t
     import perf as _perf
     path = request.url.path
-    if path.startswith("/static") or path in ("/logo", "/favicon.ico"):
+    if path.startswith("/static") or path.startswith("/api/sdk/") or path in ("/logo", "/favicon.ico"):
         return await call_next(request)
     start = _t.perf_counter()
     response = await call_next(request)
@@ -1026,3 +1042,6 @@ async def _latency_logger(request, call_next):
     except Exception:
         pass
     return response
+
+
+app.middleware("http")(sdk_cors)  # registered last, so it is outermost and answers preflights first
