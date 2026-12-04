@@ -24,6 +24,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 
 ROOT = Path(__file__).parent.parent
@@ -75,7 +76,9 @@ from routes.onenote import router as onenote_router
 from routes.calendar import router as calendar_router
 from routes.actions import router as actions_router
 from routes.aigator import router as aigator_router
+from routes.usage_sharing import router as usage_sharing_router
 from routes.config_routes import router as config_router
+from routes.permissions_routes import router as permissions_router
 from routes.sandbox_routes import router as sandbox_router
 from routes.auth import router as auth_router
 from routes.health import router as health_router
@@ -86,6 +89,7 @@ from routes.scheduler import router as scheduler_router
 from routes.conversation_routes import router as conversation_router
 from routes.tabs import router as tabs_router
 from routes.marketplace import router as marketplace_router
+from routes.skill_sharing import router as skill_sharing_router
 from routes.files import router as files_router, cleanup_old_outputs
 from routes.inline_images import router as inline_images_router
 from routes.code_agent import router as code_agent_router
@@ -97,6 +101,7 @@ from routes.extension_setup import router as extension_setup_router
 from routes.helper import router as helper_router
 from routes.debug_routes import router as debug_router
 from routes.widgets import router as widgets_router
+from routes.web_pins import router as web_pins_router
 from routes.recorder import router as recorder_router
 from routes.dictation import router as dictation_router
 from routes.demo_clips import router as demo_clips_router
@@ -460,30 +465,7 @@ async def _execute_tool_impl(
         # The LLM never supplies _context_id itself — it's server-injected so
         # tools like get_tab_pins can know "current tab" without the LLM
         # having to pass it explicitly.
-        sig = inspect.signature(fn)
-        params = list(sig.parameters.values())
-        accepted = set(sig.parameters)
-        has_var_keyword = any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in params
-        )
-        # Handlers that take a single positional `args: dict` param (e.g. the
-        # extension_setup__ tools) must be called as fn(inputs), not fn(**inputs).
-        # Only apply this when the sole parameter is explicitly annotated as dict
-        # (or has no annotation and no default — bare `def fn(args):`).
-        # A function with one typed param like `def fn(page_id: str)` must be
-        # called as fn(**inputs), not fn(inputs).
-        _p0 = params[0] if len(params) == 1 else None
-        single_dict_arg = (
-            _p0 is not None
-            and _p0.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                             inspect.Parameter.POSITIONAL_ONLY)
-            and (
-                # `from __future__ import annotations` stringizes annotations,
-                # so a `dict`-typed param reads back as the str "dict".
-                _p0.annotation in (dict, "dict")
-                or (_p0.annotation is inspect.Parameter.empty and _p0.default is inspect.Parameter.empty)
-            )
-        )
+        params, accepted, has_var_keyword, single_dict_arg = shared.handler_arguments(fn)
         if not single_dict_arg:
             if context_id is not None and ("_context_id" in accepted or has_var_keyword):
                 inputs = {**inputs, "_context_id": context_id}
@@ -667,6 +649,21 @@ def _tool_toast(name: str, result: object) -> dict[str, str] | None:
 
 @asynccontextmanager
 async def lifespan(app):
+    # asyncio.to_thread (Graph calls, agent tools, prefetch) shares one default executor that is only
+    # cpu+4 workers; size it explicitly so a few slow calls cannot starve the rest.
+    asyncio.get_running_loop().set_default_executor(
+        ThreadPoolExecutor(max_workers=32, thread_name_prefix="aigator-default")
+    )
+
+    async def _detect_git():
+        from skills._sharing import repo as _skill_repo
+
+        try:
+            await asyncio.to_thread(_skill_repo.git_status, True)
+        except Exception:
+            logger.debug("git detection at startup failed", exc_info=True)
+
+    asyncio.create_task(_detect_git())
     # Migration runs at module import (above `import shared`) — it must happen
     # before shared.cfg is populated by load_config().
     from task_queue import start_worker, stop_worker, set_notify_callback
@@ -740,7 +737,7 @@ async def lifespan(app):
             inferred = _infer_skills_from_message(prompt)
             if not inferred and prompt.strip():
                 from routes.chat import _classify_skills_via_llm
-                inferred = _classify_skills_via_llm(prompt)
+                inferred = await asyncio.to_thread(_classify_skills_via_llm, prompt) or []
         # Always filter — never fall back to ALL tools
         # A runner (Python or shell) runs only if the schedule approval named it; nobody is here to approve one now.
         _approved_runners = {_gated_runner_id(s) for s in (skills or [])}
@@ -796,7 +793,7 @@ async def lifespan(app):
 
     # Clean up orphaned Chrome processes from previous sessions
     from browser_agent import _kill_orphaned_chrome, shutdown_browser
-    _kill_orphaned_chrome()
+    await asyncio.to_thread(_kill_orphaned_chrome)
 
     # Pay tkinter's cold-import + first-window cost now (measured up to ~4s)
     # instead of on the user's first Add-Project/browse click, where a slow
@@ -838,6 +835,11 @@ async def lifespan(app):
         _updater.run_update_check_loop(shared.cfg)
     )
 
+    import usage_report
+    _usage_report_task = asyncio.create_task(
+        usage_report.run_usage_report_loop(shared.cfg)
+    )
+
     async def _catalog_sync_loop():
         from marketplace.registry import refresh_catalog, _CATALOG_REFRESH_HOURS
         cfg = shared.cfg
@@ -853,9 +855,9 @@ async def lifespan(app):
     from teams_remote_control import teams_remote_control_loop
     _teams_remote_control_task = asyncio.create_task(teams_remote_control_loop())
 
-    # Remove AppContainer ACEs left by a crashed sandboxed run (Windows; no-op elsewhere).
-    import sandbox as _sandbox
-    asyncio.create_task(asyncio.to_thread(_sandbox.sweep_stale_grants))
+    # Remove AppContainer ACEs left by a crashed sandboxed run (Windows; no-op elsewhere), end MCP servers a dead backend
+    # left running and delete the sandbox folders of connections that no longer exist.
+    asyncio.create_task(asyncio.to_thread(sweep_sandbox_leftovers))
 
     # Respawn any spawned preset MCP servers that were orphaned by a restart
     # (e.g. Google Workspace's workspace-mcp process), then start the background
@@ -868,11 +870,12 @@ async def lifespan(app):
 
     stop_supervisor()
     _update_check_task.cancel()
+    _usage_report_task.cancel()
     _cleanup_task.cancel()
     _logging_retention_task.cancel()
     _catalog_sync_task.cancel()
     _teams_remote_control_task.cancel()
-    for _t in (_update_check_task, _cleanup_task, _logging_retention_task, _catalog_sync_task, _teams_remote_control_task):
+    for _t in (_update_check_task, _usage_report_task, _cleanup_task, _logging_retention_task, _catalog_sync_task, _teams_remote_control_task):
         try:
             await _t
         except asyncio.CancelledError:
@@ -925,9 +928,11 @@ app.include_router(onenote_router)
 app.include_router(calendar_router)
 app.include_router(actions_router)
 app.include_router(aigator_router)
+app.include_router(usage_sharing_router)
 app.include_router(config_router)
 app.include_router(auth_router)
 app.include_router(sandbox_router)
+app.include_router(permissions_router)
 app.include_router(health_router)
 app.include_router(chat_router)
 app.include_router(tasks_router)
@@ -936,6 +941,7 @@ app.include_router(scheduler_router)
 app.include_router(conversation_router)
 app.include_router(tabs_router)
 app.include_router(marketplace_router)
+app.include_router(skill_sharing_router)
 app.include_router(files_router)
 app.include_router(inline_images_router)
 app.include_router(updater_router)
@@ -946,11 +952,30 @@ app.include_router(extension_setup_router)
 app.include_router(helper_router)
 app.include_router(debug_router)
 app.include_router(widgets_router)
+app.include_router(web_pins_router)
 app.include_router(recorder_router)
 app.include_router(dictation_router)
 app.include_router(demo_clips_router)
 app.include_router(demo_projects_router)
 app.include_router(code_agent_router, prefix="/api/code_agent")
+
+
+def sweep_sandbox_leftovers() -> None:
+    """Startup: revoke sandbox grants and end MCP servers a dead backend left running.
+
+    The live set is read from the connection store first. If that read fails the sweep does not run at all: an
+    unreadable store with nothing in it must never be read as "no connections", because the sweep would then delete
+    every server's state folder. Runs on a worker thread from the lifespan (see there)."""
+    from marketplace import mcp_service
+    from mcp.manager import _load_connections
+
+    try:
+        live = [c["id"] for c in _load_connections() if c.get("transport") == "stdio" and c.get("id")]
+    except Exception as exc:  # an unreadable store must never read as "no connections"
+        logger.warning("Sandbox sweep skipped: %s", exc)
+        return
+    mcp_service.sweep_orphans(live)
+
 
 # ── Middleware ────────────────────────────────────────────────────────────────
 

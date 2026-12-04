@@ -6,6 +6,7 @@ import re
 import time
 from pathlib import Path
 from urllib.parse import quote as _url_quote
+from typing import Literal
 
 
 def _eid(v: str) -> str:
@@ -106,6 +107,13 @@ class ContextPinRequest(BaseModel):
     context_id: str = "default"
 
 
+class ContextPinScopeRequest(BaseModel):
+    source: str
+    id: str
+    scope: Literal["global", "tab"]
+    context_id: str = "default"
+
+
 class OneNoteUpdatePageRequest(BaseModel):
     body: str
     html: bool = False
@@ -120,6 +128,20 @@ class OneNoteCreatePageRequest(BaseModel):
 # ── OneNote pin routes ───────────────────────────────────────────────────────
 
 
+def _raise_if_pin_not_saved(result: dict) -> None:
+    """Pin state changed nothing in memory or on disk, so the caller must not report success."""
+    error = result.get("error")
+    if error == "not_global":
+        raise HTTPException(
+            status_code=409,
+            detail="This pin is no longer global. Refresh the pins and try again.",
+        )
+    if error:
+        raise HTTPException(
+            status_code=500, detail="Could not save your pins. Nothing was changed. Try again."
+        )
+
+
 @router.post("/api/onenote/pin")
 async def tp_onenote_pin(req: OneNotePinRequest):
     """Pin a OneNote page -- delegates to universal context pin service."""
@@ -132,6 +154,7 @@ async def tp_onenote_pin(req: OneNotePinRequest):
         {"notebook": req.notebook_name, "section": req.section_name},
         req.context_id,
     )
+    _raise_if_pin_not_saved(result)
     # Also update legacy state for backward compat with onenote tools
     from skills.onenote.state import pinned_onenote_pages
 
@@ -158,6 +181,7 @@ async def tp_onenote_unpin(page_id: str, context_id: str = "default"):
     from skills.context.state import remove_pin
 
     result = remove_pin("onenote", page_id, context_id)
+    _raise_if_pin_not_saved(result)
     # Also clean legacy state
     from skills.onenote.state import pinned_onenote_pages
 
@@ -237,7 +261,9 @@ async def context_pin(req: ContextPinRequest):
     # Upgrade OneDrive pins to a real Graph id at pin time when possible, so the
     # persisted pin resolves directly instead of relying on a read-time search.
     if req.source == "onedrive":
-        item_id, meta = _resolve_onedrive_pin(item_id, req.label, meta)
+        item_id, meta = await asyncio.to_thread(
+            _resolve_onedrive_pin, item_id, req.label, meta
+        )
     # A team-notebook pin arrives with the SharePoint page URL; resolve its
     # site once here so the model is handed site_id instead of having to find it.
     if req.source == "onenote" and meta.get("web_url") and not meta.get("site_id"):
@@ -247,6 +273,7 @@ async def context_pin(req: ContextPinRequest):
         if site_id:
             meta = {**meta, "site_id": site_id}
     result = set_pin(req.source, item_id, req.label, meta, req.context_id)
+    _raise_if_pin_not_saved(result)
     # Sync to legacy skill-specific state so tools can reference pinned items
     if req.source == "onenote":
         from skills.onenote.state import pinned_onenote_pages
@@ -261,6 +288,15 @@ async def context_pin(req: ContextPinRequest):
     return result
 
 
+@router.post("/api/context/pin/scope", dependencies=[Depends(verify_csrf)])
+async def context_pin_scope(req: ContextPinScopeRequest):
+    from skills.context.state import set_pin_scope
+
+    result = set_pin_scope(req.source, req.id, req.scope, req.context_id)
+    _raise_if_pin_not_saved(result)
+    return result
+
+
 @router.get("/api/context/pins")
 async def context_list_pins(context_id: str = "default"):
     from skills.context.state import get_pins
@@ -269,10 +305,16 @@ async def context_list_pins(context_id: str = "default"):
 
 
 @router.delete("/api/context/pin/{source}/{item_id:path}", dependencies=[Depends(verify_csrf)])
-async def context_unpin(source: str, item_id: str, context_id: str = "default"):
+async def context_unpin(
+    source: str,
+    item_id: str,
+    context_id: str = "default",
+    scope: Literal["tab", "global"] = "tab",
+):
     from skills.context.state import remove_pin
 
-    result = remove_pin(source, item_id, context_id)
+    result = remove_pin(source, item_id, context_id, scope)
+    _raise_if_pin_not_saved(result)
     # Sync legacy state
     if source == "onenote":
         from skills.onenote.state import pinned_onenote_pages
@@ -294,9 +336,11 @@ async def context_clone_pins(req: dict = Body(...)):
     target_ctx = req.get("to_context_id")
     if not target_ctx:
         return {"ok": False, "error": "to_context_id is required"}
-    pins = get_pins(source_ctx)
+    pins = get_pins(source_ctx, include_global=False)
     for p in pins:
-        set_pin(p["source"], p["id"], p["label"], p.get("meta", {}), target_ctx)
+        result = set_pin(p["source"], p["id"], p["label"], p.get("meta", {}), target_ctx)
+        if not result.get("pinned"):
+            return {"ok": False, "error": "Could not save the pins. Try again."}
     return {"ok": True, "cloned": len(pins)}
 
 
@@ -304,7 +348,9 @@ async def context_clone_pins(req: dict = Body(...)):
 async def context_clear_pins(context_id: str = "default"):
     from skills.context.state import clear_pins
 
-    return clear_pins(context_id)
+    result = clear_pins(context_id)
+    _raise_if_pin_not_saved(result)
+    return result
 
 
 # ── Third Pane: OneNote endpoints ────────────────────────────────────────────

@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import posixpath
 import shutil
 import subprocess
 from pathlib import Path, PurePath
 
 from . import SandboxRequest, SandboxResult, SandboxRunError, SandboxUnavailable, run_process_group
+from .spawned import PosixProcess, SandboxProcess, SpawnRequest, popen_group
 
 SYSTEM_RO_PATHS = ("/usr", "/lib", "/lib32", "/lib64", "/bin", "/sbin")
 ETC_RO_PATHS = (
@@ -40,7 +42,37 @@ def _posix(path) -> str:
     return text
 
 
-def build_argv(req: SandboxRequest, bwrap: str = "bwrap") -> list[str]:
+def _within(path: str, folder: str) -> bool:
+    return path == folder or path.startswith(folder.rstrip("/") + "/")
+
+
+def interpreter_links(argv0: str, bound: list[str]) -> list[tuple[str, str]]:
+    """(link text, link path) for each symlink on the program's path that the
+    sandbox would not contain. Only real paths are bound, but a venv's python
+    points through an alias folder (uv's cpython-3.13-... -> cpython-3.13.N-...)
+    that must also exist inside, or the program cannot be started."""
+    if "/" not in argv0:
+        return []
+    found: dict[str, str] = {}
+    pending = [posixpath.abspath(argv0)]
+    while pending and len(found) < 40:
+        path = pending.pop()
+        parts = path.split("/")[1:]
+        prefix = ""
+        for i, part in enumerate(parts):
+            prefix += "/" + part
+            if prefix in found or not os.path.islink(prefix):
+                continue
+            text = os.readlink(prefix)
+            found[prefix] = text
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(prefix), text))
+            pending.append(posixpath.join(target, *parts[i + 1:]))
+            break
+    return [(text, link) for link, text in found.items()
+            if not any(_within(link, b) for b in bound)]
+
+
+def build_argv(req: SandboxRequest, bwrap: str = "bwrap", links=()) -> list[str]:
     argv = [bwrap, "--unshare-all", "--die-with-parent", "--new-session"]
     if req.network:
         argv.append("--share-net")
@@ -54,6 +86,8 @@ def build_argv(req: SandboxRequest, bwrap: str = "bwrap") -> list[str]:
     for path in req.write_paths:
         p = _posix(path)
         argv += ["--bind", p, p]
+    for text, link in links:
+        argv += ["--symlink", text, _posix(link)]
     cwd = _posix(req.cwd)
     argv += ["--bind", cwd, cwd, "--chdir", cwd, "--", *req.argv]
     return argv
@@ -88,12 +122,49 @@ def launch(req: SandboxRequest) -> SandboxResult:
         read_paths=[_real(p) for p in req.read_paths],
         write_paths=[_real(p) for p in req.write_paths],
     )
+    etc = (*ETC_RO_PATHS, *NETWORK_ETC_RO_PATHS) if real.network else ETC_RO_PATHS
+    bound = [str(p) for p in (real.cwd, *real.runtime_paths, *real.read_paths, *real.write_paths)]
+    bound += [*SYSTEM_RO_PATHS, *etc]
     try:
-        argv = build_argv(real, bwrap)
+        links = interpreter_links(real.argv[0], bound)
+    except OSError as exc:
+        raise SandboxUnavailable(f"The program's path could not be read ({type(exc).__name__}).") from exc
+    try:
+        argv = build_argv(real, bwrap, links)
     except ValueError as exc:
         raise SandboxUnavailable(f"A sandbox path was refused: {exc}") from exc
     try:
         return run_process_group(argv, real.cwd, req.env, req.timeout)
+    except (FileNotFoundError, PermissionError) as exc:
+        raise SandboxUnavailable(f"bubblewrap could not be started ({type(exc).__name__}).") from exc
+    except OSError as exc:
+        raise SandboxRunError(f"The sandboxed process failed ({type(exc).__name__}).") from exc
+
+
+def spawn(req: SpawnRequest) -> SandboxProcess:
+    """A long-lived server in bwrap. --die-with-parent plus the PID namespace ends it with the backend."""
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        raise SandboxUnavailable(BWRAP_MISSING)
+    real = dataclasses.replace(
+        req,
+        cwd=_real(req.cwd),
+        runtime_paths=[_real(p) for p in req.runtime_paths],
+        read_paths=[_real(p) for p in req.read_paths],
+        write_paths=[_real(p) for p in req.write_paths],
+    )
+    etc = (*ETC_RO_PATHS, *NETWORK_ETC_RO_PATHS) if real.network else ETC_RO_PATHS
+    bound = [str(p) for p in (real.cwd, *real.runtime_paths, *real.read_paths, *real.write_paths)]
+    bound += [*SYSTEM_RO_PATHS, *etc]
+    try:
+        links = interpreter_links(real.argv[0], bound)
+        argv = build_argv(real, bwrap, links)
+    except ValueError as exc:
+        raise SandboxUnavailable(f"A sandbox path was refused: {exc}") from exc
+    except OSError as exc:
+        raise SandboxUnavailable(f"The program's path could not be read ({type(exc).__name__}).") from exc
+    try:
+        return PosixProcess(popen_group(argv, real.cwd, req.env))
     except (FileNotFoundError, PermissionError) as exc:
         raise SandboxUnavailable(f"bubblewrap could not be started ({type(exc).__name__}).") from exc
     except OSError as exc:

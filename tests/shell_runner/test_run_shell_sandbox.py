@@ -105,6 +105,33 @@ def test_saveable_follows_command_programs(env):
     assert py["_sandbox_approval"]["saveable"] is False
 
 
+def test_shell_card_carries_the_registry_category_and_scopes(env):
+    saveable = _run("git pull", network_hosts=["github.com:443"])["_sandbox_approval"]
+    assert saveable["category"] == "sandbox:shell"
+    assert saveable["card"] == {"scopes": ["always", "tab"], "primary": "tab"}
+    plain = _run("python x.py", network_hosts=["github.com:443"])["_sandbox_approval"]
+    assert plain["card"] == {"scopes": ["tab"], "primary": "tab"}
+
+
+def test_persistent_policy_deny_hides_always_and_ignores_saved_sets(env):
+    import permissions
+
+    proj = _project(env)
+    saved_permissions.add([], [str(proj)], False, [])
+    env.mp.setattr(permissions, "load_policy", lambda: Policy(persistent_permissions="deny"))
+    r = _run(cwd=str(proj))
+    assert r["approval_required"] is True
+    assert r["_sandbox_approval"]["card"]["scopes"] == ["tab"]
+
+
+def test_python_card_carries_the_registry_category_and_scopes(env):
+    proj = _project(env)
+    r = cr._tool_run_python("print(1)", extra_write_paths=[str(proj)], _context_id="tab")
+    card = r["_sandbox_approval"]
+    assert card["category"] == "sandbox:python"
+    assert card["card"] == {"scopes": ["tab", "once"], "primary": "tab"}
+
+
 def test_network_approval_runs_with_network(env):
     r = _run("git pull", network_hosts=["github.com:443"])
     approvals.decide(r["request_id"], "tab", True)
@@ -231,3 +258,27 @@ def test_run_shell_path_offers_enabled_skill_shims_only(env):
     path = env.fake.requests[0].env["PATH"].split(os.pathsep)
     assert path[0] == "/skills/on-skill/bin"
     assert "/skills/off-skill/bin" not in path
+
+
+def _big_folder(env):
+    from sandbox import paths
+
+    env.mp.setattr(paths, "ACL_GRANTS_WALK_TREE", True)
+    env.mp.setattr(paths, "MAX_GRANT_ENTRIES", 10)
+    big = env.tmp / "big"
+    big.mkdir()
+    for i in range(20):
+        (big / f"f{i}").write_text("x")
+    return big
+
+
+def test_too_broad_cwd_is_refused_without_a_card(env):
+    r = _run(cwd=str(_big_folder(env)))
+    assert "too broad" in r["error"] and "approval_required" not in r
+    assert approvals._REQUESTS == {} and env.fake.requests == []
+
+
+def test_too_broad_extra_path_is_refused_without_a_card(env):
+    r = _run(extra_read_paths=[str(_big_folder(env))])
+    assert "too broad" in r["error"] and "approval_required" not in r
+    assert approvals._REQUESTS == {} and env.fake.requests == []

@@ -1,5 +1,6 @@
 """Configuration routes — API key, model, Jira, Confluence, GitHub, username, personas."""
 
+import asyncio
 import json
 import os
 import re
@@ -84,7 +85,8 @@ async def save_api_key(req: ApiKeyRequest):
             "anthropic-version": "2023-06-01",
             **gateway_headers(key),
         }
-        resp = httpx.post(
+        resp = await asyncio.to_thread(
+            httpx.post,
             f"{get_gateway_url()}/v1/messages",
             headers=headers,
             json={
@@ -110,11 +112,12 @@ async def save_api_key(req: ApiKeyRequest):
 
     os.environ["ANTHROPIC_API_KEY"] = key
     reset_provider("anthropic")
-    cfg = _load_config()
-    cfg["api_key"] = key
-    if user_id:
-        cfg["gateway_user_id"] = user_id
-    _save_config(cfg)
+    def _apply(cfg):
+        cfg["api_key"] = key
+        if user_id:
+            cfg["gateway_user_id"] = user_id
+
+    _update_config(_apply)
     return {"ok": True}
 
 
@@ -289,7 +292,7 @@ async def set_model(req: ModelRequest):
         updated = dict(profile)
         updated["models"] = live
         load_profile(updated)
-        _persist_profile_models(profile.get("id", ""), live, updated.get("model_context_windows"))
+        _persist_profile_models(profile.get("id", ""), live, updated.get("model_context_windows"), updated.get("model_vision"))
         _model_list_cache["models"] = live
         import time as _time
 
@@ -368,7 +371,7 @@ async def model_status():
                     updated = dict(profile)
                     updated["models"] = live
                     load_profile(updated)
-                    _persist_profile_models(profile.get("id", ""), live, updated.get("model_context_windows"))
+                    _persist_profile_models(profile.get("id", ""), live, updated.get("model_context_windows"), updated.get("model_vision"))
             except Exception:
                 pass  # network/auth failure — serve stale list
 
@@ -1091,6 +1094,29 @@ _UNREACHABLE_WARNING = (
 )
 
 
+def _vision_from_model_item(item: dict) -> bool | None:
+    """True/False when the endpoint's own model metadata says whether the model accepts images, else None."""
+    for key in ("supports_vision", "vision"):
+        if isinstance(item.get(key), bool):
+            return item[key]
+    caps = item.get("capabilities")
+    if isinstance(caps, dict) and isinstance(caps.get("vision"), bool):
+        return caps["vision"]
+    if isinstance(caps, list) and caps:
+        return "vision" in caps
+    arch = item.get("architecture")
+    for modalities in (
+        item.get("input_modalities"),
+        item.get("modalities"),
+        arch.get("input_modalities") if isinstance(arch, dict) else None,
+    ):
+        if isinstance(modalities, list) and modalities:
+            return "image" in modalities
+    if item.get("type") in ("vlm", "llm"):
+        return item["type"] == "vlm"
+    return None
+
+
 def _fetch_profile_models(profile: dict) -> list[str]:
     """Fetch model list from profile's /v1/models endpoint. Returns list of model IDs.
     Raises HTTPException on auth failure, not-found, or timeout.
@@ -1159,6 +1185,8 @@ def _fetch_profile_models(profile: dict) -> list[str]:
     _existing = profile.get("model_context_windows")
     ctx_map: dict[str, int] = _existing if isinstance(_existing, dict) else {}
 
+    discovered_vision: dict[str, bool] = {}
+
     # Pull context sizes from the standard /v1/models items (some providers
     # include context_window or context_length directly in the model object).
     for m in items:
@@ -1171,6 +1199,9 @@ def _fetch_profile_models(profile: dict) -> list[str]:
         parsed_ctx = _safe_ctx(ctx)
         if parsed_ctx is not None:
             ctx_map[mid] = parsed_ctx
+        seen_vision = _vision_from_model_item(m)
+        if seen_vision is not None:
+            discovered_vision[mid] = seen_vision
 
     # LM Studio exposes richer metadata (including loaded_context_length) on a
     # non-standard endpoint at /api/v0/models — relative to the server origin,
@@ -1197,6 +1228,9 @@ def _fetch_profile_models(profile: dict) -> list[str]:
                     ctx_map[mid] = loaded_ctx
                 elif maximum_ctx is not None:
                     ctx_map[mid] = maximum_ctx
+                lms_vision = _vision_from_model_item(m)
+                if lms_vision is not None:
+                    discovered_vision[mid] = lms_vision
     except Exception:
         pass
 
@@ -1243,10 +1277,20 @@ def _fetch_profile_models(profile: dict) -> list[str]:
     profile["model_context_windows"] = {
         k: v for k, v in ((k, _safe_ctx(v)) for k, v in ctx_map.items()) if v is not None
     }
+    # What the endpoint reports fills gaps only: a hand-set model_vision entry always wins.
+    _vision_existing = profile.get("model_vision")
+    _hand_set = (
+        {k: v for k, v in _vision_existing.items() if isinstance(k, str) and isinstance(v, bool)}
+        if isinstance(_vision_existing, dict)
+        else {}
+    )
+    profile["model_vision"] = {**discovered_vision, **_hand_set}
     return chat_ids
 
 
-def _persist_profile_models(profile_id: str, models: list[str], ctx_windows: dict | None = None) -> None:
+def _persist_profile_models(
+    profile_id: str, models: list[str], ctx_windows: dict | None = None, vision: dict | None = None
+) -> None:
     """Write a freshly-fetched model list (and context windows) back into the profile on disk."""
     if not profile_id:
         return
@@ -1259,6 +1303,9 @@ def _persist_profile_models(profile_id: str, models: list[str], ctx_windows: dic
                 changed = True
             if ctx_windows and p.get("model_context_windows") != ctx_windows:
                 p["model_context_windows"] = ctx_windows
+                changed = True
+            if vision and p.get("model_vision") != vision:
+                p["model_vision"] = vision
                 changed = True
             if changed:
                 _save_config(cfg)
@@ -1380,7 +1427,9 @@ async def activate_llm_profile(profile_id: str):
         )
         if live:
             profile["models"] = live
-            _persist_profile_models(profile_id, live, profile.get("model_context_windows"))
+            _persist_profile_models(
+                profile_id, live, profile.get("model_context_windows"), profile.get("model_vision")
+            )
             _model_list_cache["models"] = live
     except Exception:
         pass  # endpoint unreachable — use whatever is stored
@@ -1392,7 +1441,7 @@ async def activate_llm_profile(profile_id: str):
 
 
 @router.get("/api/config/llm/profiles/{profile_id}/models")
-async def get_llm_profile_models(profile_id: str):
+def get_llm_profile_models(profile_id: str):
     cfg = _load_config()
     profiles: list = cfg.get("llm_profiles", [])
     profile = next((p for p in profiles if p.get("id") == profile_id), None)

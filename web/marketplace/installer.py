@@ -1,5 +1,6 @@
 """Install, uninstall, and create SKILL.md-only marketplace skills."""
 
+import functools
 import io
 import json
 import logging
@@ -28,6 +29,7 @@ except NameError:
 
 from marketplace import github_fetcher
 from marketplace.registry import _parse_skill_md_frontmatter
+from marketplace.mcp_inference import PINNED_INSTALLS_MCP_MSG
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +41,35 @@ logger = logging.getLogger(__name__)
 # Cross-process safety would require a file lock; in-process parallel installs
 # (e.g., during marketplace bulk-install) are the realistic concurrency case.
 _INSTALL_INDEX_LOCK = threading.Lock()
+
+# Serializes the exists-check/swap of a plugin bundle directory between parallel installs.
+_BUNDLE_SWAP_LOCK = threading.Lock()
+
+# Keeps a skill's files and its installed-skills.json entry consistent between parallel
+# install, uninstall and create requests. Always taken before _INSTALL_INDEX_LOCK.
+_SKILL_OPS_LOCK = threading.RLock()
+
+# One lock per skill id so enable, disable, uninstall and the first start of an imported
+# skill's MCP server never overlap (enable can take minutes). Lock order is always
+# lifecycle lock -> _SKILL_OPS_LOCK -> _INSTALL_INDEX_LOCK.
+_SKILL_LIFECYCLE_LOCKS: dict[str, threading.RLock] = {}
+_SKILL_LIFECYCLE_GUARD = threading.Lock()
+
+
+def skill_lifecycle_lock(skill_id: str) -> threading.RLock:
+    with _SKILL_LIFECYCLE_GUARD:
+        return _SKILL_LIFECYCLE_LOCKS.setdefault(skill_id, threading.RLock())
+
+
+def skill_ops_serialized(fn):
+    """Run `fn` holding _SKILL_OPS_LOCK so skill file and index changes never interleave."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _SKILL_OPS_LOCK:
+            return fn(*args, **kwargs)
+
+    return wrapper
 
 
 def _safe_skill_dir(base: Path, *parts: str) -> Path:
@@ -98,15 +129,16 @@ def _replace_plugin_bundle_directory(plugin_dir: Path, files: dict[str, bytes]) 
         _write_files_atomically(staging, files)
         if not _discover_bundled_skill_dirs(staging):
             raise ValueError("No SKILL.md found in staged plugin bundle")
-        if plugin_dir.exists():
-            os.replace(plugin_dir, backup)
-            moved_old = True
-        try:
-            os.replace(staging, plugin_dir)
-        except Exception:
-            if moved_old and backup.exists() and not plugin_dir.exists():
-                os.replace(backup, plugin_dir)
-            raise
+        with _BUNDLE_SWAP_LOCK:
+            if plugin_dir.exists():
+                os.replace(plugin_dir, backup)
+                moved_old = True
+            try:
+                os.replace(staging, plugin_dir)
+            except Exception:
+                if moved_old and backup.exists() and not plugin_dir.exists():
+                    os.replace(backup, plugin_dir)
+                raise
         if moved_old:
             try:
                 shutil.rmtree(backup)
@@ -291,39 +323,42 @@ def install_skill_md(
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
 
-    # Only remove a directory this call created if the write fails.
-    created_now = not skill_dir.exists()
-    try:
-        skill_dir.mkdir(parents=True, exist_ok=True)
-        _write_files_atomically(skill_dir, files)
-    except ValueError as exc:
-        if created_now:
-            shutil.rmtree(skill_dir, ignore_errors=True)
-        return {"ok": False, "error": str(exc)}
-    except Exception as exc:
-        if created_now:
-            shutil.rmtree(skill_dir, ignore_errors=True)
-        logger.warning("Skill install write failed for %s: %s", skill_id, exc)
-        return {"ok": False, "error": f"Install failed: {exc}"}
+    with _SKILL_OPS_LOCK:
+        # Only remove a directory this call created if the write fails.
+        created_now = not skill_dir.exists()
+        try:
+            skill_dir.mkdir(parents=True, exist_ok=True)
+            _write_files_atomically(skill_dir, files)
+        except ValueError as exc:
+            if created_now:
+                shutil.rmtree(skill_dir, ignore_errors=True)
+            return {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            if created_now:
+                shutil.rmtree(skill_dir, ignore_errors=True)
+            logger.warning("Skill install write failed for %s: %s", skill_id, exc)
+            return {"ok": False, "error": f"Install failed: {exc}"}
 
-    entries = [e for e in load_installed() if e.get("id") != skill_id]
-    entries.append(
-        {
-            "id": skill_id,
-            "version": version,
-            "tier": tier,
-            "installed_at": datetime.now(timezone.utc).isoformat(),
-            "has_tools": (skill_dir / "tools.py").exists(),
+        with _INSTALL_INDEX_LOCK:
+            entries = [e for e in load_installed() if e.get("id") != skill_id]
+            entries.append(
+                {
+                    "id": skill_id,
+                    "version": version,
+                    "tier": tier,
+                    "installed_at": datetime.now(timezone.utc).isoformat(),
+                    "has_tools": (skill_dir / "tools.py").exists(),
+                }
+            )
+            save_installed(entries)
+        return {
+            "ok": True,
+            "skill_id": skill_id,
+            "permissions": declared_permissions(files).to_dict(),
         }
-    )
-    save_installed(entries)
-    return {
-        "ok": True,
-        "skill_id": skill_id,
-        "permissions": declared_permissions(files).to_dict(),
-    }
 
 
+@skill_ops_serialized
 def _install_github_folder(
     install_url: str,
     skill_id: str,
@@ -482,6 +517,12 @@ def _teardown_plugin_mcp(plugin_id: str) -> None:
 
 
 def uninstall_skill(skill_id: str) -> dict:
+    """Uninstall a skill or plugin bundle by id (serialized against installs)."""
+    with skill_lifecycle_lock(skill_id), _SKILL_OPS_LOCK:
+        return _uninstall_skill_unlocked(skill_id)
+
+
+def _uninstall_skill_unlocked(skill_id: str) -> dict:
     """Uninstall a skill or a plugin bundle by id.
 
     For a plugin bundle install (has a "skill_ids" field — see
@@ -500,6 +541,11 @@ def uninstall_skill(skill_id: str) -> dict:
 
     entries = load_installed()
     entry = next((e for e in entries if e.get("id") == skill_id), None)
+
+    # A server shipped by a local import runs with the skill folder as its working
+    # directory, so stop it before the folder is deleted (Windows cannot delete a
+    # folder a process is running in).
+    stop_inferred_mcp_server(skill_id, uninstalling=True)
 
     removed = False
     for d in [skill_dir, mine_dir]:
@@ -528,10 +574,12 @@ def uninstall_skill(skill_id: str) -> dict:
             shutil.rmtree(plugin_cache_dir)
             removed = True
 
-    new_entries = [e for e in entries if e.get("id") != skill_id]
-    if not removed and len(new_entries) == len(entries):
-        return {"ok": False, "error": f"Skill '{skill_id}' not found"}
-    save_installed(new_entries)
+    with _INSTALL_INDEX_LOCK:
+        entries = load_installed()
+        new_entries = [e for e in entries if e.get("id") != skill_id]
+        if not removed and len(new_entries) == len(entries):
+            return {"ok": False, "error": f"Skill '{skill_id}' not found"}
+        save_installed(new_entries)
     return {"ok": True, "skill_id": skill_id}
 
 
@@ -543,37 +591,40 @@ def _slugify(name: str) -> str:
 
 def create_user_skill(name: str, description: str, instructions: str) -> dict:
     skill_id = _slugify(name)
-    skill_dir = INSTALLED_SKILLS_DIR / "mine" / skill_id
-    skill_dir.mkdir(parents=True, exist_ok=True)
-    safe_name = name.replace("\n", " ").replace("\r", " ")
-    safe_desc = description.replace("\n", " ").replace("\r", " ")
-    safe_instructions = instructions.replace("\r\n", "\n")
-    # Prevent premature frontmatter close
-    safe_instructions = "\n".join(
-        line if line.strip() != "---" else "\\---"
-        for line in safe_instructions.split("\n")
-    )
-    skill_md = (
-        f"---\nname: {safe_name}\ndescription: {safe_desc}\n"
-        f'metadata:\n  author: user\n  version: "1.0"\n  format: agentskills-1.0\n---\n\n'
-        f"# {safe_name}\n\n{safe_instructions}\n"
-    )
-    (skill_dir / "SKILL.md").write_text(skill_md, encoding="utf-8")
-    entries = [e for e in load_installed() if e.get("id") != skill_id]
-    entries.append(
-        {
-            "id": skill_id,
-            "version": "1.0",
-            "tier": "Mine",
-            "installed_at": datetime.now(timezone.utc).isoformat(),
-            "has_tools": False,
-            "display_name": name,
-        }
-    )
-    save_installed(entries)
-    return {"ok": True, "skill_id": skill_id}
+    with _SKILL_OPS_LOCK:
+        skill_dir = INSTALLED_SKILLS_DIR / "mine" / skill_id
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        safe_name = name.replace("\n", " ").replace("\r", " ")
+        safe_desc = description.replace("\n", " ").replace("\r", " ")
+        safe_instructions = instructions.replace("\r\n", "\n")
+        # Prevent premature frontmatter close
+        safe_instructions = "\n".join(
+            line if line.strip() != "---" else "\\---"
+            for line in safe_instructions.split("\n")
+        )
+        skill_md = (
+            f"---\nname: {safe_name}\ndescription: {safe_desc}\n"
+            f'metadata:\n  author: user\n  version: "1.0"\n  format: agentskills-1.0\n---\n\n'
+            f"# {safe_name}\n\n{safe_instructions}\n"
+        )
+        (skill_dir / "SKILL.md").write_text(skill_md, encoding="utf-8")
+        with _INSTALL_INDEX_LOCK:
+            entries = [e for e in load_installed() if e.get("id") != skill_id]
+            entries.append(
+                {
+                    "id": skill_id,
+                    "version": "1.0",
+                    "tier": "Mine",
+                    "installed_at": datetime.now(timezone.utc).isoformat(),
+                    "has_tools": False,
+                    "display_name": name,
+                }
+            )
+            save_installed(entries)
+        return {"ok": True, "skill_id": skill_id}
 
 
+@skill_ops_serialized
 def install_plugin(
     plugin_id: str,
     version: str,
@@ -1210,11 +1261,112 @@ def _register_plugin_mcp_servers(plugin_id: str, plugin_dir: Path) -> list[str]:
             continue
         missing = _missing_secrets_for_server(parsed)
         provisional = _dataclasses.asdict(parsed)
+        if provisional.get("transport", "stdio") == "stdio":
+            provisional["server_dir"] = str(plugin_dir)
         result = _mcp_manager.register_plugin_mcp_server(
             plugin_id, name, provisional, missing
         )
         connection_ids.append(result["id"])
     return connection_ids
+
+
+def _start_inferred_mcp_server(skill_id: str, spec) -> dict:
+    """Policy first, then network and processes: nothing is downloaded or started
+    until the admin policy has allowed it. Returns {"mcp_connection_ids": [...]}
+    and/or "mcp_error"."""
+    from mcp import manager as _mcp_manager
+    from sandbox.policy import load_policy
+
+    if load_policy().require_pinned_installs and spec.unpinned():
+        return {"mcp_error": PINNED_INSTALLS_MCP_MSG, "policy_blocked": True}
+
+    skill_dir = INSTALLED_SKILLS_DIR / skill_id
+    provisional = {
+        "transport": "stdio",
+        "command": spec.command,
+        "args": spec.args(),
+        "env": {},
+        "name": spec.name,
+        "cwd": str(skill_dir),
+        "server_dir": str(skill_dir),
+        "launch_deps": {"dependencies": list(spec.dependencies), "python": spec.python},
+    }
+    out: dict = {}
+    try:
+        # Read the policy again right before the registration: it can change after the check above.
+        policy = load_policy()
+        if policy.require_pinned_installs and spec.unpinned():
+            return {"mcp_error": PINNED_INSTALLS_MCP_MSG, "policy_blocked": True}
+        # Nothing downloads here. A skill's server is prepared inside the sandbox (`ensure_prepared` on its first
+        # start, after the user stores the review), so its packages are fetched and built without running on the host.
+        # Registering is all this step does.
+        result = _mcp_manager.register_plugin_mcp_server(skill_id, spec.name, provisional, [])
+    except Exception as exc:
+        logger.warning("Registering the MCP server of skill %s failed: %s", skill_id, exc)
+        _teardown_plugin_mcp(skill_id)
+        return {"mcp_error": str(exc)}
+    if result.get("id"):
+        out["mcp_connection_ids"] = [result["id"]]
+        _save_inferred_mcp(skill_id, {"mcp_connection_ids": out["mcp_connection_ids"]})
+    if not result.get("ok"):
+        out["mcp_error"] = result.get("error", "")
+        if result.get("error") in (_mcp_manager.BUNDLE_STDIO_BLOCKED_MSG, PINNED_INSTALLS_MCP_MSG):
+            out["policy_blocked"] = True
+    return out
+
+
+def _save_inferred_mcp(skill_id: str, changes: dict) -> None:
+    with _INSTALL_INDEX_LOCK:
+        entries = load_installed()
+        for entry in entries:
+            if entry.get("id") == skill_id:
+                entry.update(changes)
+        save_installed(entries)
+
+
+def _inferred_spec(skill_id: str):
+    from marketplace.mcp_inference import LaunchSpec
+
+    entry = next((e for e in load_installed() if e.get("id") == skill_id), None)
+    record = entry.get("inferred_mcp") if entry and entry.get("skill_ids") is None else None
+    return LaunchSpec.from_record(record) if record else None
+
+
+def register_inferred_mcp_server(skill_id: str, files: dict[str, bytes]) -> dict:
+    """Register the MCP server a locally imported skill ships, if its files match
+    marketplace.mcp_inference's rule. Called only after the user approved the
+    preview that listed it. The approved launch spec is kept on the install record
+    so enabling the skill again starts exactly what was approved. Returns {} when
+    nothing matches, otherwise {"mcp_connection_ids": [...]} and/or "mcp_error"."""
+    from marketplace.mcp_inference import infer_launch_spec
+
+    if _discover_plugin_mcp_manifest_from_files(files):
+        return {}
+    spec = infer_launch_spec(files)
+    if spec is None:
+        return {}
+    with skill_lifecycle_lock(skill_id):
+        entry = next((e for e in load_installed() if e.get("id") == skill_id), None)
+        if entry is None or entry.get("disabled"):
+            return {}
+        _save_inferred_mcp(skill_id, {"inferred_mcp": spec.to_record()})
+        return _start_inferred_mcp_server(skill_id, spec)
+
+
+def start_inferred_mcp_server(skill_id: str) -> dict:
+    """Start the approved MCP server of an imported skill again (enable)."""
+    spec = _inferred_spec(skill_id)
+    return _start_inferred_mcp_server(skill_id, spec) if spec else {}
+
+
+def stop_inferred_mcp_server(skill_id: str, uninstalling: bool = False) -> None:
+    """Stop and unregister the MCP server of an imported skill (disable, uninstall).
+    Uninstall also removes servers an earlier build registered without an approved spec."""
+    entry = next((e for e in load_installed() if e.get("id") == skill_id), None)
+    if entry is None or entry.get("skill_ids") is not None:
+        return
+    if entry.get("inferred_mcp") or (uninstalling and entry.get("mcp_connection_ids")):
+        _teardown_plugin_mcp(skill_id)
 
 
 def namespaced_skill_id(
@@ -1505,6 +1657,7 @@ def get_claude_plugins_official_capabilities(entry: dict) -> dict:
     }
 
 
+@skill_ops_serialized
 def install_claude_plugins_official_plugin(
     entry: dict,
     consented: bool = False,
@@ -1899,6 +2052,7 @@ def get_github_url_capabilities(install_url: str) -> dict:
     }
 
 
+@skill_ops_serialized
 def install_github_url_plugin(
     install_url: str,
     plugin_id: str,
@@ -2008,6 +2162,7 @@ def install_github_url_plugin(
     }
 
 
+@skill_ops_serialized
 def install_github_url(
     install_url: str,
     skill_id: str,
