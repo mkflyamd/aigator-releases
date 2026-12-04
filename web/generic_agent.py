@@ -424,7 +424,12 @@ def is_installed(agent: str) -> bool:
     if agent == TERMINAL_AGENT:
         return True
     if agent == OPENCODE_BARE_AGENT:
-        return build_opencode_bare_command("") is not None
+        try:
+            return build_opencode_bare_command("") is not None
+        except Exception:
+            # A probe failure means "not installable right now", never a crash
+            # that hides every other agent from the list and handoff targets.
+            return False
     if find_agent_binary(agent) is not None:
         return True
     return _wsl_capable(agent) and agent in wsl_agents()[1]
@@ -611,20 +616,25 @@ def build_opencode_bare_command(repo_path: str, session_id: str | None = None) -
     """
     import shutil
 
-    resolved = _which("opencode")
-    if not resolved:
-        from skills.opencode_agent.binary import find_bundled_opencode
-
-        # A resume needs the session store of the binary the user installed; the bundled dev
-        # fallback has never seen those sessions, so it only ever serves a fresh start.
-        if session_id:
-            return None
-        bundled = find_bundled_opencode()
-        if bundled:
-            return [str(bundled), repo_path]
-        return None
     resume = [*_RESUME_VERBS[OPENCODE_BARE_AGENT], session_id] if session_id else []
-    return [_wrap_windows_cmd(resolved), *resume, repo_path]
+
+    resolved = _which("opencode")
+    if resolved:
+        return [_wrap_windows_cmd(resolved), *resume, repo_path]
+
+    from skills.opencode_agent.binary import find_bundled_opencode
+
+    # find_bundled_opencode self-heals the shim's target and can raise when the
+    # bundled binary is missing and unrepairable. That is "opencode is not
+    # usable here", which this function reports as None — not a crash that takes
+    # down is_installed's agent list and the handoff targets with it.
+    try:
+        bundled = find_bundled_opencode()
+    except RuntimeError:
+        return None
+    if bundled:
+        return [str(bundled), *resume, repo_path]
+    return None
 
 
 def _wrap_windows_cmd(path: str) -> str:
