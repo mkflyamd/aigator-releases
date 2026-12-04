@@ -1128,6 +1128,9 @@ function renderDock() {
     const badge = document.createElement('span');
     badge.className = 'dock-badge hidden';
     badge.id = 'dock-badge-' + skill.id;
+    badge.setAttribute('aria-hidden', 'true');
+    btn.dataset.railLabel = skill.label;
+    btn.setAttribute('aria-label', skill.label);
     btn.appendChild(badge);
 
     if (skill.connected) {
@@ -1318,6 +1321,9 @@ function renderLauncher() {
       const badge = document.createElement('span');
       badge.className = 'launcher-app-badge hidden';
       badge.id = 'launcher-badge-' + skill.id;
+      badge.setAttribute('aria-hidden', 'true');
+      app.dataset.railLabel = skill.label;
+      app.setAttribute('aria-label', skill.label);
       app.appendChild(badge);
 
       app.addEventListener('click', () => selectSkill(skill.id));
@@ -1763,26 +1769,89 @@ function _setRailActive(id) {
 }
 
 /* ── Dock / Launcher unread badge ─────────────────────── */
+function _railBadgeName(label, count) {
+  return count > 0 ? label + ', ' + count + ' unread' : label;
+}
+
+function _setRailBadge(badge, count) {
+  if (count > 0) {
+    badge.textContent = count > 99 ? '99+' : String(count);
+    badge.classList.remove('hidden');
+  } else {
+    badge.textContent = '';
+    badge.classList.add('hidden');
+  }
+  const owner = badge.parentElement;
+  if (owner) owner.setAttribute('aria-label', _railBadgeName(owner.dataset.railLabel || '', count));
+}
+
 function updateRailBadge(skillId, count) {
   const dockBadge = document.getElementById('dock-badge-' + skillId);
-  if (dockBadge) {
-    if (count > 0) {
-      dockBadge.textContent = count > 99 ? '99+' : String(count);
-      dockBadge.classList.remove('hidden');
-    } else {
-      dockBadge.textContent = '';
-      dockBadge.classList.add('hidden');
-    }
-  }
+  if (dockBadge) _setRailBadge(dockBadge, count);
   const launcherBadge = document.getElementById('launcher-badge-' + skillId);
-  if (launcherBadge) {
-    if (count > 0) {
-      launcherBadge.textContent = count > 99 ? '99+' : String(count);
-      launcherBadge.classList.remove('hidden');
-    } else {
-      launcherBadge.textContent = '';
-      launcherBadge.classList.add('hidden');
-    }
+  if (launcherBadge) _setRailBadge(launcherBadge, count);
+  window._railBadgeCounts = window._railBadgeCounts || {};
+  const previous = window._railBadgeCounts[skillId];
+  window._railBadgeCounts[skillId] = count;
+  const owner = (dockBadge || launcherBadge || {}).parentElement;
+  const live = document.getElementById('rail-badge-live');
+  if (live && owner && previous !== undefined && previous !== count) {
+    const label = owner.dataset.railLabel || skillId;
+    live.textContent = count > 0 ? _railBadgeName(label, count) : label + ', no unread';
+  }
+}
+
+/* Teams rail badge: every writer goes through publishTeamsBadge so they cannot disagree.
+   The shell reports native Teams' own count (updateNativeBadge); the chat list is the fallback. */
+function teamsBadgeCount(chats) {
+  return (chats || []).filter((c) => c.badge_unread && c._unread !== false).length;
+}
+
+function publishTeamsBadge(chats) {
+  window._teamsBadgeChats = chats || [];
+  const native = window._nativeBadge && window._nativeBadge.teams;
+  updateRailBadge('teams', typeof native === 'number' ? native : teamsBadgeCount(chats));
+}
+
+function publishEmailBadge(graphTotal) {
+  window._emailBadgeGraph = graphTotal;
+  const native = window._nativeBadge && window._nativeBadge.email;
+  updateRailBadge('email', typeof native === 'number' ? native : graphTotal);
+}
+function updateNativeBadge(id, count) {
+  window._nativeBadge = window._nativeBadge || {};
+  window._nativeBadgeAt = window._nativeBadgeAt || {};
+  window._nativeBadge[id] = typeof count === 'number' ? count : undefined;
+  if (typeof count === 'number') {
+    window._nativeBadgeAt[id] = Date.now();
+    if (!window._nativeBadgeSweep)
+      window._nativeBadgeSweep = setInterval(() => expireStaleNativeBadges(Date.now()), 15000);
+  }
+  if (id === 'teams') publishTeamsBadge(window._teamsBadgeChats);
+  else if (id === 'email') {
+    if (typeof window._emailBadgeGraph === 'number' || typeof count === 'number')
+      publishEmailBadge(window._emailBadgeGraph);
+  } else if (typeof count === 'number') updateRailBadge(id, count);
+}
+
+/* The shell's view is gone or unreadable: drop its native count so the fallback (or zero) shows. */
+function clearNativeBadge(id) {
+  if (window._nativeBadge) delete window._nativeBadge[id];
+  if (window._nativeBadgeAt) delete window._nativeBadgeAt[id];
+  if (id === 'teams') publishTeamsBadge(window._teamsBadgeChats);
+  else if (id === 'email') {
+    if (typeof window._emailBadgeGraph === 'number') publishEmailBadge(window._emailBadgeGraph);
+  } else updateRailBadge(id, 0);
+}
+
+/* The shell reports every 15s. Three missed reports mean polling stopped, so the last native
+   count is no longer true. */
+function expireStaleNativeBadges(now) {
+  const shellReported = ['slack', 'teams'];
+  const values = window._nativeBadge || {};
+  const at = window._nativeBadgeAt || {};
+  for (const id of shellReported) {
+    if (typeof values[id] === 'number' && now - (at[id] || 0) > 45000) clearNativeBadge(id);
   }
 }
 
@@ -17742,8 +17811,7 @@ fetch('/api/teams/chats')
         const chats = data.chats || [];
 
         // Update badge
-        const unread = chats.filter((c) => (c.unread_count || 0) > 0).length;
-        if (typeof updateRailBadge === 'function') updateRailBadge('teams', unread);
+        if (typeof publishTeamsBadge === 'function') publishTeamsBadge(chats);
 
         if (!_notifReady) {
           // First poll — seed state, don't notify
@@ -17779,6 +17847,18 @@ fetch('/api/teams/chats')
     60000,
   );
 
+  // Desktop Outlook's own Inbox count (null when Outlook is not running -> rail falls back to Graph).
+  const _pollNativeEmail = _pollOnce(async () => {
+    try {
+      const res = await fetch('/api/email/native-unread', { signal: AbortSignal.timeout(10000) });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (typeof updateNativeBadge === 'function') updateNativeBadge('email', data.count);
+    } catch {}
+  });
+  _pollNativeEmail();
+  setInterval(_pollNativeEmail, 30000);
+
   // ── Email notification polling (every 90s, global) ──
   setInterval(
     _pollOnce(async () => {
@@ -17792,7 +17872,7 @@ fetch('/api/teams/chats')
         const totalUnread = data.total_unread || 0;
 
         // Update badge
-        if (typeof updateRailBadge === 'function') updateRailBadge('email', totalUnread);
+        if (typeof publishEmailBadge === 'function') publishEmailBadge(totalUnread);
 
         if (!_notifReady) return; // Wait for Teams poll to seed first
 

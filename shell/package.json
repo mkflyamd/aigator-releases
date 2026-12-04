@@ -39,6 +39,7 @@
       "main.js",
       "media-permissions.js",
       "menu.js",
+      "native-badge.js",
       "navigation-policy.js",
       "preload.js",
       "sandbox-repair.js",
