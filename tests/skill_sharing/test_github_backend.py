@@ -750,6 +750,59 @@ def test_the_publisher_shares_a_skill_through_github(backend, gh, make_mine):
     assert again["reused"] is True
 
 
+def test_publishing_to_one_provider_keeps_the_other_providers_pointer(provider, backend, make_mine):
+    from marketplace import state as skill_state
+    from skills._sharing import publisher
+
+    skill_id = make_mine()
+    # Publish to OneDrive, then GitHub: the GitHub publish must not erase where the OneDrive copy lives, or the next
+    # OneDrive publish re-links a fresh folder and clobbers the original (the lost update this guards).
+    onedrive = publisher.publish(provider, skill_id, author="Me")
+    publisher.publish(backend, skill_id, author="Me")
+
+    active = skill_state.get_entry(skill_id)["share_source"]
+    assert active["kind"] == "github"
+    assert active["sources"]["github"]["repo"] == "ai-gator-skill-weekly-report"
+    assert active["sources"]["onedrive"]["folder_id"] == onedrive["folder"]["folder_id"]
+
+    folders_before = len(provider.folders)
+    again = publisher.publish(provider, skill_id, author="Me")
+    assert again["folder"]["folder_id"] == onedrive["folder"]["folder_id"]  # same OneDrive folder, not re-linked
+    assert len(provider.folders) == folders_before
+    assert skill_state.get_entry(skill_id)["share_source"]["sources"]["github"]["repo"] == "ai-gator-skill-weekly-report"
+
+
+def test_the_save_view_and_a_later_publish_agree_after_a_github_publish(provider, backend, make_mine):
+    from skills._sharing import destinations, publisher
+
+    skill_id = make_mine()
+    onedrive = publisher.publish(provider, skill_id, author="Me")
+    publisher.publish(backend, skill_id, author="Me")
+
+    # The Save view (locations.current) shows the real OneDrive folder, and publish reuses exactly that folder —
+    # so the view never says "default" while the skill silently goes to the remembered folder A.
+    shown = destinations.locations(provider, skill_id)["current"]
+    assert shown["folder_id"] == onedrive["folder"]["folder_id"]
+    again = publisher.publish(provider, skill_id, author="Me")
+    assert again["folder"]["folder_id"] == shown["folder_id"]
+
+
+def test_publishing_to_onedrive_after_github_keeps_the_github_pointer(provider, backend, make_mine):
+    from marketplace import state as skill_state
+    from skills._sharing import publisher
+
+    skill_id = make_mine()
+    github = publisher.publish(backend, skill_id, author="Me")
+    publisher.publish(provider, skill_id, author="Me")
+
+    again = publisher.publish(backend, skill_id, author="Me")
+    assert again["reused"] is True
+    assert again["link"] == github["link"]  # the same GitHub repo, not a fresh one
+    sources = skill_state.get_entry(skill_id)["share_source"]["sources"]
+    assert sources["github"]["repo"] == "ai-gator-skill-weekly-report"
+    assert sources["onedrive"]["folder_id"]
+
+
 def test_naming_people_on_github_needs_the_invitation_acknowledged_before_anything_is_written(backend, gh, make_mine):
     from skills._sharing import publisher
 

@@ -13,7 +13,7 @@ from . import bundle, destinations, messages
 from . import policy as sharing_policy
 from . import repo as skill_repo
 from .errors import ShareError
-from .messages import parse_share_link, share_message
+from .messages import parse_share_link
 
 _SCOPE_OF = {
     "private": "private",
@@ -60,9 +60,7 @@ def _refusal_is_policy(message: str):
 
 
 def _fixed_folder(entry: dict, skill_id: str) -> dict | None:
-    fixed = entry.get("share_source") or {}
-    if fixed.get("kind", "onedrive") != "onedrive":
-        return None
+    fixed = destinations.source_for(entry.get("share_source") or {}, "onedrive")
     if fixed.get("folder_id") and fixed.get("drive_id"):
         return {
             "drive_id": fixed["drive_id"],
@@ -100,6 +98,19 @@ def _vet_root(provider, skill_id: str, root: dict | None, audience_ack: bool) ->
     return location, audience
 
 
+def _mine_skill(skill_id: str) -> tuple[dict, dict[str, bytes]]:
+    """The Mine entry and its files, or the ShareError that says why the skill cannot be shared."""
+    entry = skill_state.get_entry(skill_id)
+    if not entry or entry.get("tier") != "Mine" or entry.get("id") != skill_id:
+        raise ShareError("not_mine", "Only skills you created can be shared.")
+    if not bundle.valid_share_name(skill_id):
+        raise ShareError("invalid", f'The skill name "{skill_id[:80]}" cannot be shared. {bundle.INVALID_NAME_MESSAGE}')
+    skill_dir = installer.INSTALLED_SKILLS_DIR / "mine" / skill_id
+    if not skill_dir.is_dir():
+        raise ShareError("not_found", "The skill's files could not be found.")
+    return entry, bundle.read_skill_dir(skill_dir)
+
+
 def publish(
     provider,
     skill_id: str,
@@ -130,7 +141,7 @@ def publish(
 
 def _github_location(provider, entry: dict, skill_id: str, scope: str, org: str | None, audience_ack: bool):
     """The repository for a skill on a backend that makes its own location. Returns (location, audience, relinked)."""
-    fixed = entry.get("share_source") or {}
+    fixed = destinations.source_for(entry.get("share_source") or {}, provider.kind)
     location, relinked = None, False
     if fixed.get("kind") == provider.kind:
         try:
@@ -159,22 +170,13 @@ def _publish(
     org: str | None = None,
     invitation_ack: bool = False,
 ) -> dict:
-    entry = skill_state.get_entry(skill_id)
-    if not entry or entry.get("tier") != "Mine" or entry.get("id") != skill_id:
-        raise ShareError("not_mine", "Only skills you created can be shared.")
-    if not bundle.valid_share_name(skill_id):
-        raise ShareError("invalid", f'The skill name "{skill_id[:80]}" cannot be shared. {bundle.INVALID_NAME_MESSAGE}')
-    skill_dir = installer.INSTALLED_SKILLS_DIR / "mine" / skill_id
-    if not skill_dir.is_dir():
-        raise ShareError("not_found", "The skill's files could not be found.")
-
+    entry, files = _mine_skill(skill_id)
     skill_repo.require_git()
     if people and scope == "private":
         scope = "people"
     sharing_policy.check_publish(provider.kind, scope)
     if people and provider.invitation_notice and not invitation_ack:
         raise ShareError("invitation_unacknowledged", provider.invitation_notice)
-    files = bundle.read_skill_dir(skill_dir)
     digest = files_digest(files)
     if inventory_digest is not None and inventory_digest != digest:
         raise ShareError(
@@ -250,10 +252,17 @@ def _publish(
         title, description = manifest["title"], manifest["description"]
 
     link = provider.share_link(folder)
+    pointer = {**parse_share_link(link), "web_url": folder["web_url"]}
+    # Keep every provider's last pointer under "sources" and make this one the active (flat) source. Replacing the
+    # whole value would erase the other provider's pointer and make the next publish there re-link or clobber it.
+    previous = (skill_state.get_entry(skill_id) or {}).get("share_source") or {}
+    sources = {**(previous.get("sources") or {}), provider.kind: pointer}
+    if previous.get("kind"):
+        sources.setdefault(previous["kind"], previous)
     skill_state.update_entry(
         skill_id,
         {
-            "share_source": {**parse_share_link(link), "web_url": folder["web_url"]},
+            "share_source": {**pointer, "sources": sources},
             "published_version": version,
             "published_digest": digest,
         },
@@ -270,7 +279,10 @@ def _publish(
         "folder": folder,
         "link": link,
         "web_url": folder["web_url"],
-        "message": share_message(title, author, description, link, folder["web_url"], where=provider.label),
+        "message": messages.share_message(title, author, description, link, folder["web_url"], where=provider.label),
+        "message_html": messages.share_message_html(
+            title, author, description, link, folder["web_url"], where=provider.label
+        ),
         "ungranted": ungranted,
         "saved_path": saved_path,
         "audience": audience,
@@ -278,25 +290,12 @@ def _publish(
     }
 
 
-def _mine_skill(skill_id: str) -> dict[str, bytes]:
-    """The Mine skill's files, or the ShareError that says why the skill cannot be shared."""
-    entry = skill_state.get_entry(skill_id)
-    if not entry or entry.get("tier") != "Mine" or entry.get("id") != skill_id:
-        raise ShareError("not_mine", "Only skills you created can be shared.")
-    if not bundle.valid_share_name(skill_id):
-        raise ShareError("invalid", f'The skill name "{skill_id[:80]}" cannot be shared. {bundle.INVALID_NAME_MESSAGE}')
-    skill_dir = installer.INSTALLED_SKILLS_DIR / "mine" / skill_id
-    if not skill_dir.is_dir():
-        raise ShareError("not_found", "The skill's files could not be found.")
-    return bundle.read_skill_dir(skill_dir)
-
-
 def preview_message(skill_id: str, *, author: str, where: str = "OneDrive") -> dict:
     """The message a share would send, before anything is written: same text and structure, link and address not made.
 
     `where` is the service label of the provider the share is going to, so a GitHub preview does not name OneDrive.
     """
-    files = _mine_skill(skill_id)
+    _, files = _mine_skill(skill_id)
     front = bundle.skill_front_matter(files)
     title = str(front.get("name") or skill_id)
     description = str(front.get("description") or "")

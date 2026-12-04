@@ -73,9 +73,21 @@ def existing_skill(provider, root: dict, skill_id: str) -> dict | None:
     }
 
 
+def source_for(share_source: dict, kind: str) -> dict:
+    """The saved pointer for `kind`, whether it is the active (flat) source or a per-provider one.
+
+    `share_source` holds the pointer for the provider published to most recently at top level, plus a `sources` map
+    of every provider's last pointer, so a publish to one provider never erases the other's. The read and write
+    sides both use this, so what the Save view shows and where a publish lands agree for a given provider.
+    """
+    if share_source.get("kind", "onedrive") == kind:
+        return share_source
+    return (share_source.get("sources") or {}).get(kind) or {}
+
+
 def locations(provider, skill_id: str) -> dict:
     entry = skill_state.get_entry(skill_id) or {}
-    fixed = entry.get("share_source") or {}
+    fixed = source_for(entry.get("share_source") or {}, provider.kind)
     current = None
     if fixed.get("drive_id") and fixed.get("folder_id"):
         try:

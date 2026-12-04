@@ -62,6 +62,26 @@ def test_the_current_destination_comes_from_the_published_skill(provider, make_m
     assert out["current"]["folder_id"] == published["folder"]["folder_id"]
 
 
+def test_the_current_destination_follows_the_asked_provider_after_a_github_publish(provider, make_mine):
+    skill_id = make_mine()
+    folder = provider.child_folder(provider.default_root(), skill_id)
+    # After a GitHub publish the flat pointer is github while the OneDrive folder lives under sources. The OneDrive
+    # Save view must still show that folder, not fall back to the default while publish lands in the real folder.
+    skill_state.update_entry(
+        skill_id,
+        {
+            "share_source": {
+                "kind": "github", "owner": "me", "repo": "ai-gator-skill-x", "web_url": "",
+                "sources": {
+                    "github": {"kind": "github", "owner": "me", "repo": "ai-gator-skill-x"},
+                    "onedrive": {"kind": "onedrive", "drive_id": "d1", "folder_id": folder["folder_id"], "web_url": ""},
+                },
+            }
+        },
+    )
+    assert destinations.locations(provider, skill_id)["current"]["folder_id"] == folder["folder_id"]
+
+
 def test_there_is_no_current_destination_before_publishing_or_when_it_is_gone(provider, make_mine):
     skill_id = make_mine()
     assert destinations.locations(provider, skill_id)["current"] is None
