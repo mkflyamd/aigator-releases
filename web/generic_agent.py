@@ -493,6 +493,20 @@ def build_resume_command(
 # project - each agent has its own independent process per project.
 _active_sessions: dict[tuple[str, str], str] = {}
 
+# pty_session_id -> the folder (normalized) that terminal runs in. The Code tab
+# can open several terminals for one project — each a different worktree — so
+# ownership must carry the cwd, not just (project_id, agent): without it a cold
+# Start for the project matches an agent running in a DIFFERENT worktree and
+# reattaches the wrong one. Kept apart from _active_sessions so the (project,
+# agent) lookup stays keyed that way; this answers "where does this PTY live?".
+_pty_cwd: dict[str, str] = {}
+
+
+def normalize_cwd(path: str | None) -> str:
+    """One canonical form for a folder, so a path recorded at spawn and the same
+    path sent by the UI compare equal across OS case/separator differences."""
+    return os.path.normcase(os.path.realpath(path)) if path else ""
+
 
 def get_active_session(project_id: str, agent: str) -> str | None:
     return _active_sessions.get((project_id, agent))
@@ -504,6 +518,24 @@ def set_active_session(project_id: str, agent: str, pty_session_id: str) -> None
 
 def clear_active_session(project_id: str, agent: str) -> None:
     _active_sessions.pop((project_id, agent), None)
+
+
+def remember_session_cwd(pty_session_id: str, cwd: str | None) -> None:
+    if cwd:
+        _pty_cwd[pty_session_id] = normalize_cwd(cwd)
+
+
+def forget_session_cwd(pty_session_id: str) -> None:
+    _pty_cwd.pop(pty_session_id, None)
+
+
+def is_folder_in_use(path: str | None) -> bool:
+    """True if any live agent terminal still runs in `path`. Used to refuse
+    removing a worktree out from under a running process."""
+    wanted = normalize_cwd(path)
+    if not wanted:
+        return False
+    return any(cwd == wanted for cwd in _pty_cwd.values())
 
 
 def new_session_id() -> str:

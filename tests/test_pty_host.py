@@ -721,8 +721,10 @@ def test_create_waits_longer_than_a_normal_host_request(monkeypatch):
 # remembers who a session was created for and a restarted backend reclaims it.
 
 
-def _meta(project="proj-own", agent="claude"):
-    return {"project_id": project, "agent": agent}
+def _meta(project="proj-own", agent="claude", cwd="."):
+    # Ownership carries the folder the terminal runs in: a Start only reattaches
+    # a session in the folder it asked for. "repo_path": "." resolves to this repo.
+    return {"project_id": project, "agent": agent, "cwd": os.path.normcase(os.path.realpath(cwd))}
 
 
 def test_host_remembers_the_owner_metadata_it_was_given_at_create(host):
@@ -838,7 +840,8 @@ def test_reopening_a_project_after_a_restart_reattaches_the_running_agent(
     reply = open_terminal()
 
     assert reply.status_code == 200
-    assert reply.json() == {"pty_session_id": "newest", "created": False}
+    assert reply.json()["pty_session_id"] == "newest"
+    assert reply.json()["created"] is False
     assert len(spawned) == 4  # nothing new was started
     assert generic_agent.get_active_session("proj-own", "claude") == "newest"
 
@@ -869,7 +872,8 @@ def test_a_reattached_claude_terminal_keeps_its_stored_session_link(
 
     reply = open_terminal()
 
-    assert reply.json() == {"pty_session_id": pty_id, "created": False}
+    assert reply.json()["pty_session_id"] == pty_id
+    assert reply.json()["created"] is False
     assert generic_agent.linked_session_id(pty_id) == transcript_id
     assert generic_agent.ptys_for_session("claude", transcript_id) == [pty_id]
 

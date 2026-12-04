@@ -41,6 +41,10 @@ class GenericAgentTerminalRequest(BaseModel):
     agent: str
     project_id: str
     repo_path: str
+    # The folder the terminal lives in. For a worktree it differs from the
+    # project's repo_path; ownership is matched on it so a Start reconnects to
+    # the agent in THIS folder, not one running in another worktree.
+    cwd: str = ""
     force_new: bool = False  # "+" opens another independent process, never reattach
     cols: int = 0  # initial terminal dimensions — sent by the frontend so the
     rows: int = 0  # PTY spawns at the right size before the TUI app paints
@@ -75,6 +79,7 @@ async def close_generic_agent_terminal(req: GenericAgentTerminalCloseRequest):
 
     await asyncio.to_thread(close_pty_session, req.pty_session_id)
     generic_agent.unpin_session(req.pty_session_id)
+    generic_agent.forget_session_cwd(req.pty_session_id)
     if generic_agent.get_active_session(req.project_id, req.agent) == req.pty_session_id:
         generic_agent.clear_active_session(req.project_id, req.agent)
     return {"ok": True}
@@ -184,7 +189,10 @@ async def _open_terminal(req: GenericAgentTerminalRequest):
         for live_id in generic_agent.ptys_for_session(req.agent, resume["id"]):
             entry = await asyncio.to_thread(get_pty_session, live_id)
             if entry and not entry.done:
-                return {"pty_session_id": live_id, "created": False}
+                live_cwd = generic_agent._pty_cwd.get(live_id) or generic_agent.normalize_cwd(
+                    req.cwd or req.repo_path
+                )
+                return {"pty_session_id": live_id, "created": False, "cwd": live_cwd}
 
     handoff = None
     if req.handoff_id:
@@ -196,25 +204,42 @@ async def _open_terminal(req: GenericAgentTerminalRequest):
     force_new = req.force_new or handoff is not None or resume is not None
 
     owner = {"project_id": req.project_id, "agent": req.agent}
+    # The folder this Start targets. A worktree-selected terminal passes its
+    # path; without it, fall back to the project folder so older callers still
+    # match their own agent.
+    want_cwd = generic_agent.normalize_cwd(req.cwd or req.repo_path)
     if not force_new:
         existing = generic_agent.get_active_session(req.project_id, req.agent)
         from_host = False
+        recorded_cwd = generic_agent._pty_cwd.get(existing) if existing else None
+        if recorded_cwd and recorded_cwd != want_cwd:
+            # The remembered session for this project+agent lives in a different
+            # folder (another worktree). It is not what this Start asked for, so
+            # ignore it and look for one that matches, rather than reattach it.
+            # A session with no recorded cwd (a legacy/untracked one) is trusted.
+            existing = None
         if not existing:
-            # Nothing in memory: either this project never had a terminal, or the
-            # backend restarted while the agent kept running in the PTY host.
-            # Ask the host, so reopening the project reconnects to that agent
-            # instead of starting a second one next to it.
-            existing = await asyncio.to_thread(find_host_session, owner)
+            # Nothing in memory for this folder: either it never had a terminal,
+            # or the backend restarted while the agent kept running in the PTY
+            # host. Ask the host — matching the cwd label too — so reopening a
+            # project reconnects to the agent in this folder, not one beside it.
+            existing = await asyncio.to_thread(find_host_session, {**owner, "cwd": want_cwd})
             from_host = bool(existing)
         if existing:
             entry = await asyncio.to_thread(get_pty_session, existing)
             if entry and not entry.done:
                 generic_agent.set_active_session(req.project_id, req.agent, existing)
                 if from_host:
-                    stored = (await asyncio.to_thread(host_session_labels, existing)).get("session_id")
+                    labels = await asyncio.to_thread(host_session_labels, existing)
+                    stored = labels.get("session_id")
                     if stored:
                         generic_agent.relink_session(req.agent, existing, stored)
-                return {"pty_session_id": existing, "created": False}
+                    # An adopted session's cwd lives only in the host labels;
+                    # record it so the live-folder check sees this terminal.
+                    if labels.get("cwd"):
+                        generic_agent.remember_session_cwd(existing, labels["cwd"])
+                authoritative = generic_agent._pty_cwd.get(existing) or want_cwd
+                return {"pty_session_id": existing, "created": False, "cwd": authoritative}
             if from_host and entry is None:
                 # The agent is (or just was) running but we could not attach.
                 # Do not start a duplicate or kill it; the next try can succeed.
@@ -231,6 +256,7 @@ async def _open_terminal(req: GenericAgentTerminalRequest):
             # exited on its own (matches _spawn_attach_pty's cleanup pattern).
             await asyncio.to_thread(close_pty_session, existing)
             generic_agent.clear_active_session(req.project_id, req.agent)
+            generic_agent.forget_session_cwd(existing)
 
     env = None
     if generic_agent.is_bare_terminal(req.agent):
@@ -317,12 +343,16 @@ async def _open_terminal(req: GenericAgentTerminalRequest):
     # Spawning talks to the PTY host over a socket and may start it, so it
     # runs off the event loop.
     size = {"cols": req.cols, "rows": req.rows} if req.cols > 0 and req.rows > 0 else {}
+    spawn_cwd = req.cwd or req.repo_path
+    if resume is not None and resume["source"] == "windows" and Path(resume["cwd"]).is_dir():
+        spawn_cwd = resume["cwd"]  # a worktree session resumes in its own worktree
+    # The cwd is part of ownership: stored on the terminal so a later Start with a
+    # different worktree selected does not reattach this one, and on the host meta
+    # so a restarted backend can match it via find_host_session.
+    owner = {**owner, "cwd": generic_agent.normalize_cwd(spawn_cwd)}
     stored_session = generic_agent.linked_session_id(pty_session_id)
     if stored_session:
         owner = {**owner, "session_id": stored_session}
-    spawn_cwd = req.repo_path
-    if resume is not None and resume["source"] == "windows" and Path(resume["cwd"]).is_dir():
-        spawn_cwd = resume["cwd"]  # a worktree session resumes in its own worktree
     await asyncio.to_thread(
         create_pty_session,
         pty_session_id,
@@ -333,7 +363,10 @@ async def _open_terminal(req: GenericAgentTerminalRequest):
         **size,
     )
     generic_agent.set_active_session(req.project_id, req.agent, pty_session_id)
-    result = {"pty_session_id": pty_session_id, "created": True}
+    generic_agent.remember_session_cwd(pty_session_id, spawn_cwd)
+    # Same normalized folder the reattach path reports, so a client can compare
+    # the cwd of a fresh spawn and a reused terminal directly.
+    result = {"pty_session_id": pty_session_id, "created": True, "cwd": owner["cwd"]}
     if handoff is not None:
         agent_handoff.log_event(
             "launched",
