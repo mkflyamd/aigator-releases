@@ -52,29 +52,6 @@ def test_it_writes_only_to_deps_and_its_cache_and_reads_only_the_runtime(runs, t
         assert req.network is True
 
 
-def test_it_creates_the_app_container_temp_folder_before_the_sandboxed_run(monkeypatch, tmp_path):
-    # An AppContainer resolves the run dir's TMP to <run dir>/Packages/<profile>/AC/Temp and cannot create it
-    # itself, so uv fails unless prepare_python makes it first. It must exist when launch_sandboxed is called.
-    seen = []
-
-    def fake_launch(req):
-        temp = prep.cache_dir("conn-1", tmp_path) / "Packages" / "AIGator.CodeRunner" / "AC" / "Temp"
-        seen.append(temp.is_dir())
-        return SandboxResult(0, "", "", False)
-
-    monkeypatch.setattr(prep, "launch_sandboxed", fake_launch)
-    monkeypatch.setattr(prep, "run_profile_name", lambda: "AIGator.CodeRunner")
-
-    prep.prepare_python("conn-1", ["mcp==1.2.0"], "3.12", UV, root=tmp_path)
-    assert seen and all(seen)  # existed at the start of every sandboxed step (venv and pip install)
-
-
-def test_off_windows_there_is_no_container_temp_folder(runs, tmp_path, monkeypatch):
-    monkeypatch.setattr(prep, "run_profile_name", lambda: None)  # macOS / Linux
-    prep.prepare_python("conn-1", [], "", UV, root=tmp_path)
-    assert not (prep.cache_dir("conn-1", tmp_path) / "Packages").exists()
-
-
 def test_the_environment_has_no_host_variables_and_keeps_caches_inside_the_folders(runs, tmp_path):
     prep.prepare_python("conn-1", ["mcp==1.2.0"], "", UV, root=tmp_path)
     deps = prep.deps_dir("conn-1", tmp_path)

@@ -299,6 +299,18 @@ def test_spawn_refuses_the_app_folder(win, tmp_path, monkeypatch):
     assert win.grants == []
 
 
+def test_spawn_creates_the_known_folders_for_its_own_profile(win, tmp_path, monkeypatch):
+    run = tmp_path / "state"
+    monkeypatch.setattr(lw, "_spawn_contained", lambda *a: run / "started")
+    req = _req(tmp_path)
+    req.env.update(build_env({}, run, None, platform="win32"))
+    lw.spawn(req)
+    profile = lw.mcp_profile_name("mcp-1")
+    assert (run / "AppData" / "Roaming").is_dir()
+    assert (run / "AppData" / "Local" / "Packages" / profile / "AC").is_dir()
+    assert (run / "Packages" / profile / "AC" / "Temp").is_dir()
+
+
 def test_spawn_makes_the_ledger_entry_before_the_profile(win, tmp_path, monkeypatch):
     seen = {}
 

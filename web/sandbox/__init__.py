@@ -139,17 +139,6 @@ def launch_sandboxed(req: SandboxRequest) -> SandboxResult:
     return _launcher().launch(req)
 
 
-def run_profile_name() -> str | None:
-    """The AppContainer profile a one-shot `launch_sandboxed` run uses on this OS, or None when the platform
-    has no AppContainer (macOS, Linux). Callers that must pre-create a folder inside the container's storage
-    (`%LOCALAPPDATA%\\Packages\\<profile>\\AC\\Temp`) take the name from here instead of hardcoding it."""
-    if sys.platform != "win32":
-        return None
-    from . import launcher_windows
-
-    return launcher_windows.PROFILE_NAME
-
-
 def spawn_sandboxed(req: SpawnRequest) -> SandboxProcess:
     """Start a long-lived contained process (an MCP server). The caller owns it and must close() it.
 
@@ -208,6 +197,9 @@ def sweep_stale_grants() -> int:
 _WINDOWS_ENV = (
     "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
     "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS",
+    # The signed-in account's name. Nothing secret, and code that identifies the user (SSO helpers) needs it;
+    # a redirected profile has no other way to learn it.
+    "USERNAME",
 )
 _WINDOWS_RUN_DIR_ENV = ("TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "USERPROFILE")
 _POSIX_ENV = ("PATH", "LANG", "LC_ALL", "LC_CTYPE")
