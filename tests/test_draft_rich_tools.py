@@ -9,6 +9,8 @@ from skills import _drafts
 from skills import _rich_text as rt
 
 ORIG = {
+    "ok": True,
+    "message_id": "M1",
     "subject": "Plan",
     "from_addr": "amy@contoso.example",
     "from_name": "Amy",

@@ -111,6 +111,34 @@ async def _run_sync(fn, *args, **kwargs):
     return await asyncio.to_thread(partial(fn, *args, **kwargs))
 
 
+async def _resolve_stored_message_id(gc, params: dict) -> str:
+    """Make a stored reply/forward message_id fetchable, or "" if it can't be.
+
+    A draft created before the reply-draft fix carries a raw OWA/EWS id or a
+    conversationId, which 400s on a direct /me/messages/{id}. Rather than
+    telling the user "this draft expired", resolve the id to a slash-free restId
+    with the shared recovery chain and rewrite params so this Approve / Open in
+    Outlook request can go ahead. Returns "" when the id is genuinely gone.
+
+    The conversationId fallback is refused here: this is the send path, and
+    replying to whichever message is newest in the thread would address a
+    recipient the approval card never showed. A conversationId that cannot be
+    turned into a concrete message id returns "", so the caller 404s instead of
+    sending to the wrong person.
+    """
+    from skills._m365.helpers import resolve_graph_message_id_strict
+
+    resolved = await _run_sync(
+        resolve_graph_message_id_strict,
+        gc,
+        params.get("message_id", ""),
+        allow_conversation=False,
+    )
+    if resolved:
+        params["message_id"] = resolved
+    return resolved
+
+
 def _fold_rich_edits(draft_type: str, params: dict, body: dict | None) -> None:
     from skills import _rich_text as rich
 
@@ -491,10 +519,12 @@ async def approve_draft(draft_id: str, body: dict = None):
                     flush=True,
                 )
             except Exception:
-                raise HTTPException(
-                    status_code=404,
-                    detail="Original message no longer exists -- cannot reply",
-                )
+                resolved = await _resolve_stored_message_id(gc, p)
+                if not resolved:
+                    raise HTTPException(
+                        status_code=404,
+                        detail="Original message no longer exists -- cannot reply",
+                    )
             action = "createReplyAll" if p.get("reply_all") else "createReply"
             draft_msg = await _run_sync(gc.post, f"/me/messages/{_eid(p['message_id'])}/{action}", {})
             draft_msg_id = draft_msg.get("id", "")
@@ -520,10 +550,12 @@ async def approve_draft(draft_id: str, body: dict = None):
                     flush=True,
                 )
             except Exception:
-                raise HTTPException(
-                    status_code=404,
-                    detail="Original message no longer exists -- cannot forward",
-                )
+                resolved = await _resolve_stored_message_id(gc, p)
+                if not resolved:
+                    raise HTTPException(
+                        status_code=404,
+                        detail="Original message no longer exists -- cannot forward",
+                    )
             draft_msg = await _run_sync(gc.post, f"/me/messages/{_eid(p['message_id'])}/createForward", {})
             draft_msg_id = draft_msg.get("id", "")
             to_addrs = [a.strip() for a in p["to"].split(",") if a.strip()]
@@ -1455,7 +1487,8 @@ async def open_draft_in_outlook(draft_id: str, body: dict = None):
             try:
                 await _run_sync(gc.get, f"/me/messages/{_eid(p['message_id'])}", {"$select": "id"})
             except Exception:
-                raise HTTPException(status_code=404, detail="Original message no longer exists.")
+                if not await _resolve_stored_message_id(gc, p):
+                    raise HTTPException(status_code=404, detail="Original message no longer exists.")
             action = "createReplyAll" if p.get("reply_all") else "createReply"
             reply_draft = await _run_sync(gc.post, f"/me/messages/{_eid(p['message_id'])}/{action}", {})
             msg_id = reply_draft.get("id", "")
@@ -1472,7 +1505,8 @@ async def open_draft_in_outlook(draft_id: str, body: dict = None):
             try:
                 await _run_sync(gc.get, f"/me/messages/{_eid(p['message_id'])}", {"$select": "id"})
             except Exception:
-                raise HTTPException(status_code=404, detail="Original message no longer exists.")
+                if not await _resolve_stored_message_id(gc, p):
+                    raise HTTPException(status_code=404, detail="Original message no longer exists.")
             fwd_draft = await _run_sync(gc.post, f"/me/messages/{_eid(p['message_id'])}/createForward", {})
             msg_id = fwd_draft.get("id", "")
             to_addrs = [a.strip() for a in p.get("to", "").split(",") if a.strip()]
