@@ -208,6 +208,18 @@ def _read_config_file() -> dict:
     return {}
 
 
+def config_is_readable() -> bool:
+    """True when there is no config file yet, or the file parses as an object. False means the file exists but is
+    corrupt: `load_config` treats that as empty, which is right for reading but wrong for anything that deletes what
+    the config fails to mention. A caller that would delete based on an empty list must check this first."""
+    if not CONFIG_FILE.exists():
+        return True
+    try:
+        return isinstance(json.loads(CONFIG_FILE.read_text()), dict)
+    except Exception:
+        return False
+
+
 def _scrub_config_copies() -> None:
     """Remove PAT keys from backup copies; delete unparseable copies that held them.
 

@@ -6,6 +6,7 @@ import logging
 import zipfile
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Response
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from config import load_config as _load_config
@@ -155,10 +156,10 @@ def _plain_consent(skill_id: str, summary: dict) -> dict:
     }
 
 
-def _record_grants(result: dict, skill_id: str) -> None:
+def _record_grants(result: dict, skill_id: str, keep_disabled: bool = False) -> None:
     """Store what the user approved on the install record. An installer result
     with no permissions records an empty grant, which is the safe default."""
-    skill_state.record_approval(skill_id, result.get("permissions") or {})
+    skill_state.record_approval(skill_id, result.get("permissions") or {}, keep_disabled=keep_disabled)
 
 
 def _commands_payload(command_ids: list[str]) -> list[dict]:
@@ -405,6 +406,11 @@ async def get_installed():
     native = _load_native_skills()
     user_installed = load_installed()
     enriched = _enrich_plugin_bundle_mcp_state(user_installed)
+    from skills._sharing.publisher import has_unshared_edits
+
+    for entry in enriched:
+        if entry.get("published_digest"):
+            entry["unshared_edits"] = await run_in_threadpool(has_unshared_edits, entry)
     return {"skills": native + enriched}
 
 
@@ -757,6 +763,9 @@ def install_local(req: LocalInstallRequest):
 
     _record_grants(result, result["skill_id"])
     skill_audit.log_install(result["skill_id"], "Community", "local", req.digest)
+    preview = _installer.preview_package(local_zip_bytes=zip_bytes)
+    if preview.get("ok"):
+        result.update(_installer.register_inferred_mcp_server(result["skill_id"], preview["files"]))
     load_installed_skill_prompts()
     skill_dir = __import__("config").INSTALLED_SKILLS_DIR / result["skill_id"]
     _note_tools_error(result, load_skill_tools(result["skill_id"], skill_dir, "Community"))
@@ -768,7 +777,12 @@ def _switch(skill_id: str, action, disabled: bool) -> dict:
     if not result.get("ok"):
         error = result.get("error", "failed")
         raise HTTPException(status_code=404 if "not found" in error else 500, detail=error)
-    return {"ok": True, "skill_id": skill_id, "disabled": disabled}
+    out = {"ok": True, "skill_id": skill_id, "disabled": disabled}
+    if result.get("mcp_error"):
+        out["mcp_error"] = result["mcp_error"]
+        if result.get("policy_blocked"):
+            out["policy_blocked"] = True
+    return out
 
 
 @router.post("/api/marketplace/disable/{skill_id}", dependencies=[Depends(verify_csrf)])

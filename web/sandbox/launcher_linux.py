@@ -15,6 +15,7 @@ import subprocess
 from pathlib import Path, PurePath
 
 from . import SandboxRequest, SandboxResult, SandboxRunError, SandboxUnavailable, run_process_group
+from .spawned import PosixProcess, SandboxProcess, SpawnRequest, popen_group
 
 SYSTEM_RO_PATHS = ("/usr", "/lib", "/lib32", "/lib64", "/bin", "/sbin")
 ETC_RO_PATHS = (
@@ -134,6 +135,36 @@ def launch(req: SandboxRequest) -> SandboxResult:
         raise SandboxUnavailable(f"A sandbox path was refused: {exc}") from exc
     try:
         return run_process_group(argv, real.cwd, req.env, req.timeout)
+    except (FileNotFoundError, PermissionError) as exc:
+        raise SandboxUnavailable(f"bubblewrap could not be started ({type(exc).__name__}).") from exc
+    except OSError as exc:
+        raise SandboxRunError(f"The sandboxed process failed ({type(exc).__name__}).") from exc
+
+
+def spawn(req: SpawnRequest) -> SandboxProcess:
+    """A long-lived server in bwrap. --die-with-parent plus the PID namespace ends it with the backend."""
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        raise SandboxUnavailable(BWRAP_MISSING)
+    real = dataclasses.replace(
+        req,
+        cwd=_real(req.cwd),
+        runtime_paths=[_real(p) for p in req.runtime_paths],
+        read_paths=[_real(p) for p in req.read_paths],
+        write_paths=[_real(p) for p in req.write_paths],
+    )
+    etc = (*ETC_RO_PATHS, *NETWORK_ETC_RO_PATHS) if real.network else ETC_RO_PATHS
+    bound = [str(p) for p in (real.cwd, *real.runtime_paths, *real.read_paths, *real.write_paths)]
+    bound += [*SYSTEM_RO_PATHS, *etc]
+    try:
+        links = interpreter_links(real.argv[0], bound)
+        argv = build_argv(real, bwrap, links)
+    except ValueError as exc:
+        raise SandboxUnavailable(f"A sandbox path was refused: {exc}") from exc
+    except OSError as exc:
+        raise SandboxUnavailable(f"The program's path could not be read ({type(exc).__name__}).") from exc
+    try:
+        return PosixProcess(popen_group(argv, real.cwd, req.env))
     except (FileNotFoundError, PermissionError) as exc:
         raise SandboxUnavailable(f"bubblewrap could not be started ({type(exc).__name__}).") from exc
     except OSError as exc:
