@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
@@ -158,6 +159,40 @@ def classify_failure(error_text: str) -> str:
         if pattern.search(text):
             return reason
     return ""
+
+
+# A server that signs the user in through their own browser (a loopback redirect) cannot do it inside the sandbox:
+# the container cannot open the desktop browser, and the host cannot reach a listener inside the container. The
+# server does not fail, it reports a login that is pending, so this is read from a successful result.
+_BROWSER_LOGIN_STATUSES = frozenset({"browser_login_pending", "browser_auth_pending"})
+_BROWSER_LOGIN_REASON = "This server signs you in through your web browser, which the sandbox cannot open."
+
+
+@dataclass(frozen=True)
+class BrowserLogin:
+    reason: str
+    error_text: str
+
+
+def detect_browser_login(raw) -> BrowserLogin | None:
+    """Whether a tool result says the server is waiting for a browser sign-in, judged by its `status` field only.
+
+    A word in a value, a sign-in link the user is meant to click (Google's) or a result that is not an object is
+    not this signal."""
+    result = raw
+    if isinstance(raw, str):
+        if not raw.lstrip().startswith("{"):
+            return None
+        try:
+            result = json.loads(raw)
+        except ValueError:
+            return None
+    if not isinstance(result, dict):
+        return None
+    status = result.get("status")
+    if not isinstance(status, str) or status.strip().lower() not in _BROWSER_LOGIN_STATUSES:
+        return None
+    return BrowserLogin(_BROWSER_LOGIN_REASON, f"status={status.strip()}")
 
 
 # ── Windows: can the container read the Node it is asked to run? ──────────────────────────────────────────

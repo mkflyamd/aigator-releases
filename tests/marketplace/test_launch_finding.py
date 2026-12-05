@@ -102,6 +102,37 @@ def test_the_connect_failure_write_records_the_finding_on_the_same_save(store):
     assert svc.launch_state(row)["state"] == "needs_host"
 
 
+REAL_CLOSED_STDOUT = "open-computer-use: subprocess closed stdout\nServer stderr:\nAccess is denied."
+
+
+def test_a_health_check_that_finds_the_sandbox_refused_the_start_offers_the_host(store, monkeypatch):
+    """The failure the app showed for open-computer-use arrives as a process exit, not a refused spawn, and a health
+    check is as good a witness as the first connect: both must leave the same evidence."""
+    store["connections"] = [_shell_conn(connect_status="failed", connect_error=REAL_CLOSED_STDOUT)]
+
+    def refuse(conn, pooled=True):
+        raise RuntimeError(REAL_CLOSED_STDOUT)
+
+    monkeypatch.setattr(manager, "_client_for", refuse)
+    assert manager.health_check("n1")["ok"] is False
+    row = store["connections"][0]
+    assert row["connect_error"] == REAL_CLOSED_STDOUT
+    assert row["sandbox"]["runtime"]["host_reason"]
+    assert svc.launch_state(row)["state"] == "needs_host"
+
+
+def test_a_health_check_failure_that_is_the_servers_own_writes_no_finding(store, monkeypatch):
+    store["connections"] = [_shell_conn(connect_status="healthy")]
+
+    def crash(conn, pooled=True):
+        raise RuntimeError("n1: subprocess closed stdout\nServer stderr:\nModuleNotFoundError: No module named 'x'")
+
+    monkeypatch.setattr(manager, "_client_for", crash)
+    assert manager.health_check("n1")["ok"] is False
+    assert "runtime" not in store["connections"][0]["sandbox"]
+    assert svc.launch_state(store["connections"][0])["state"] == "failed"
+
+
 def test_a_running_contained_server_is_connected_and_a_host_server_waits_for_its_dialog(store):
     contained = _shell_conn(id="c", connect_status="healthy", connect_error=None)
     host = _shell_conn(id="h", command="npx", args=["-y", "chrome-devtools-mcp@1.0.0"], connect_status=None)
@@ -122,7 +153,61 @@ def test_a_runtime_finding_for_a_script_server_is_seen_by_the_host_step(store, t
     assert svc.record_needs_host("p1", "Access is denied.")
     row = store["connections"][0]
     assert svc.launch_state(row)["state"] == "needs_host"
-    assert svc.preview(row)["contained"] is False   # the review dialog agrees with the row
+    preview = svc.preview(row)
+    assert preview["contained"] is False
+    assert preview["launch"] == svc.launch_state(row)
+
+
+def test_a_connection_awaiting_review_has_the_same_preview_and_row_state(store, monkeypatch):
+    conn = _shell_conn(connect_status=None)
+    monkeypatch.setattr(svc, "approval_is_current", lambda _conn: False)
+    store["connections"] = [conn]
+
+    preview = svc.preview(conn)
+
+    assert preview["launch"] == svc.launch_state(conn)
+    assert preview["launch"]["state"] == "needs_review"
+
+
+def test_host_policy_without_an_admin_exception_is_blocked_in_the_launch_model(store, monkeypatch):
+    from sandbox import policy
+    from mcp import consent
+
+    conn = _shell_conn(command="npx", args=["chrome-devtools-mcp"], connect_status=None)
+    store["connections"] = [conn]
+    monkeypatch.setattr(policy, "load_policy", lambda: policy.Policy(host_mcp_user_consent=False))
+    monkeypatch.setattr(consent, "resolve_binary", lambda _command: Path("/opt/npx"))
+    monkeypatch.setattr(consent, "administrator_override_error", lambda _conn, _binary: "Administrator exception required.")
+    monkeypatch.setattr(consent, "have_key", lambda: True)
+    monkeypatch.setattr(svc, "has_host_consent", lambda _conn: False)
+
+    preview = svc.preview(conn)
+    row_state = svc.launch_state(conn)
+
+    assert row_state["state"] == "blocked"
+    assert row_state["reason"] == "Administrator exception required."
+    assert row_state["host_consent_available"] is False
+    assert preview["launch"] == row_state
+
+
+def test_a_host_only_preview_matches_row_when_admin_exception_is_available(store, monkeypatch):
+    from sandbox import policy
+    from mcp import consent
+
+    conn = _shell_conn(command="npx", args=["chrome-devtools-mcp"], connect_status=None)
+    store["connections"] = [conn]
+    monkeypatch.setattr(policy, "load_policy", lambda: policy.Policy(host_mcp_user_consent=False))
+    monkeypatch.setattr(consent, "resolve_binary", lambda _command: Path("/opt/npx"))
+    monkeypatch.setattr(consent, "administrator_override_error", lambda _conn, _binary: "")
+    monkeypatch.setattr(consent, "have_key", lambda: True)
+    monkeypatch.setattr(svc, "has_host_consent", lambda _conn: False)
+
+    preview = svc.preview(conn)
+    row_state = svc.launch_state(conn)
+
+    assert row_state["state"] == "needs_host"
+    assert preview["launch"] == row_state
+    assert preview["launch"]["host_consent_available"] is True
 
 
 def test_the_listing_carries_the_launch_state_for_every_stdio_row(monkeypatch):

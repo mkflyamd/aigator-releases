@@ -205,9 +205,22 @@ def test_prepare_route_does_not_connect_when_preparation_failed(monkeypatch):
     assert calls == []
 
 
-def test_prepare_route_does_not_connect_a_server_with_nothing_to_prepare(monkeypatch):
+def test_prepare_route_connects_a_server_with_nothing_to_prepare(monkeypatch):
     calls = []
     client = _route_client(monkeypatch, launch_deps=False, calls=calls)
     assert client.post("/api/config/mcp/mcp-x/sandbox/prepare").status_code == 200
-    time.sleep(0.05)
-    assert calls == []
+    deadline = time.monotonic() + 2
+    while not calls and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert calls == ["mcp-x"]
+
+
+def test_a_host_server_with_stored_host_consent_connects_without_a_contained_approval(monkeypatch, connect_calls):
+    monkeypatch.setattr(mcp_service, "approval_is_current", lambda conn: False)
+    monkeypatch.setattr(mcp_service, "has_host_consent", lambda conn: True)
+    connect_calls.records["conn"] = _prepared_conn(sandbox={"host_consent": {"digest": "sha256:host"}})
+
+    result = manager.connect_after_preparation("plugin:snowflake-mcp:snowflake-mcp")
+
+    assert result["ok"] is True
+    assert len(connect_calls.calls) == 1

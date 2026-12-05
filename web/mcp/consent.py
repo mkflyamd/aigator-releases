@@ -85,7 +85,7 @@ def host_approval(conn: dict, binary_path: Path) -> str:
     """The digest a consent record is bound to: the approval digest plus the resolved binary's path and hash."""
     from marketplace import mcp_service
 
-    approval = mcp_service.preview(conn)["approval_digest"]
+    approval = mcp_service.current_approval_digest(conn)
     if not approval:
         raise ConsentRefused("This server has no valid approval to bind a host consent to.")
     return digests.host_approval_digest(approval, binary_path, digests.binary_sha256(binary_path))
@@ -136,8 +136,8 @@ def administrator_override_error(conn: dict, binary: Path) -> str:
                 "This server cannot run on this computer.")
     from marketplace import mcp_service
 
-    pv = mcp_service.preview(conn)
-    launch = pv.get("launch_digest")
+    current = mcp_service.current_digests(conn)
+    launch = current.launch if current else None
     folder = mcp_service.server_dir_for(conn)
     content = None
     if folder is not None:
@@ -248,6 +248,12 @@ def _dacl_grants_no_write(ctypes, wintypes, dacl) -> bool:
     return True
 
 
+_HOST_NETWORK_ENV = frozenset({
+    "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+})
+
+
 def spawn_host(conn: dict, binary: Path) -> HostProcess:
     """Start a server outside the sandbox with the minimal environment and the same process limits as a contained
     start. Only called by the service, only after a verifying consent record was found under the start lock."""
@@ -257,6 +263,10 @@ def spawn_host(conn: dict, binary: Path) -> HostProcess:
     state = server_home(conn["id"]) / "state"
     state.mkdir(parents=True, exist_ok=True)
     env = build_env(os.environ, state, None)  # the allow-list only: no host variables, no AI Gator keys
+    env.pop("NODE_OPTIONS", None)  # the sandbox's node shim is installed only inside a sandbox run; --require of it kills Node
+    for name, value in os.environ.items():  # the machine's TLS trust and proxy: without them a package download never completes
+        if name.upper() in _HOST_NETWORK_ENV:
+            env[name] = value
     declared = conn.get("env") or {}
     for name, value in declared.items():
         if not str(name).upper().startswith("AIGATOR_"):

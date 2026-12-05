@@ -3080,16 +3080,36 @@
 
     function renderSandboxReview(pv) {
       const decl = pv.declaration || {};
-      body.appendChild(
-        $el('p', {
-          className: 'mcp-modal-hint',
-          textContent: !pv.contained
-            ? 'This server can’t run in the sandbox, so it runs on this computer with your access. Approve it in the dialog that opens.'
-            : pv.approved
-              ? 'This server is approved to run in a sandbox with the access below.'
-              : 'This server will run in a sandbox. Review what it can access.',
-        }),
-      );
+      const launch = pv.launch || null;
+      const launchState = launch && launch.state;
+      const hostContext = pv.contained === false;
+      const hostOnly = launch ? launchState === 'needs_host' : hostContext;
+      const canEditReview = launch
+        ? ['needs_review', 'needs_prepare'].includes(launchState) ||
+          (!hostContext && ['connected', 'failed'].includes(launchState))
+        : !hostContext;
+      const approved = launch
+        ? ['needs_prepare', 'connected', 'failed'].includes(launchState)
+        : !!pv.approved;
+      let intro;
+      if (launchState === 'blocked') {
+        intro = 'This server cannot start under the current policy.';
+      } else if (launchState === 'connecting') {
+        intro = 'This server is starting.';
+      } else if (hostContext) {
+        intro = launchState === 'connected'
+          ? 'This server is approved to run on this computer with your access.'
+          : 'This server runs on this computer with your access.';
+      } else if (approved) {
+        intro = 'This server is approved to run in a sandbox with the access below.';
+      } else {
+        intro = 'This server will run in a sandbox. Review what it can access.';
+      }
+      body.appendChild($el('p', { className: 'mcp-modal-hint', textContent: intro }));
+      if (launch && launch.reason) {
+        const reasonInLines = (pv.lines || []).some((line) => String(line).includes(launch.reason));
+        if (!reasonInLines) body.appendChild($el('p', { className: 'mcp-modal-hint', textContent: launch.reason }));
+      }
       (pv.problems || []).forEach(function (p) {
         body.appendChild(
           $el('p', { className: 'mcp-modal-hint', style: 'color:#b3261e', textContent: p }),
@@ -3098,10 +3118,21 @@
       (pv.lines || []).forEach(function (line) {
         body.appendChild($el('p', { className: 'mcp-modal-hint', textContent: line }));
       });
-      if (!pv.contained) {
-        // The reason is already one of pv.lines ("Why it is not sandboxed: …"), so adding it again here would say it
-        // twice. Go straight to the one host consent step.
-        renderHostConsent();
+      if (hostOnly) {
+        // The canonical launch state chooses the action; legacy preview lines remain the access explanation.
+        renderHostConsent(launch);
+        return;
+      }
+
+      if (!canEditReview) {
+        if (launchState !== 'connected' && launchState !== 'connecting' && launchState !== 'blocked') {
+          body.appendChild($el('p', {
+            className: 'mcp-modal-hint',
+            textContent: launch && launch.reason
+              ? launch.reason
+              : 'This server is not currently ready to review or start.',
+          }));
+        }
         return;
       }
 
@@ -3220,14 +3251,16 @@
     // A server that cannot be sandboxed runs on this computer with the user's full access, so it needs a native consent
     // dialog the page cannot draw or script. The Ask button calls the shell's IPC; the main process fetches the preview
     // and shows the dialog itself, then signs. Here we only ask and report the outcome.
-    function renderHostConsent() {
+    function renderHostConsent(launch) {
       const canAsk = !!(
-        window.gatorShell && typeof window.gatorShell.requestHostConsent === 'function'
+        window.gatorShell &&
+        typeof window.gatorShell.requestHostConsent === 'function' &&
+        (!launch || launch.host_consent_available === true)
       );
       const note = $el('p', { className: 'mcp-modal-hint' });
       note.textContent = canAsk
-        ? 'Approve it in the dialog that opens. That approval is what lets AI Gator start this server on your computer.'
-        : 'Approving it needs the AI Gator desktop app. Open this in the app to allow it to run here.';
+        ? 'Request host access in the native dialog. Administrator policy can still prevent this server from starting.'
+        : 'Requesting host access needs the AI Gator desktop app. Open this in the app; administrator policy can still prevent the server from starting.';
       body.appendChild(note);
 
       const askBtn = $el('button', {

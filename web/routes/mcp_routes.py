@@ -6,6 +6,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 from typing import Literal
 from urllib.parse import urlparse
@@ -55,6 +56,11 @@ class SandboxApprovalRequest(BaseModel):
 
 
 def _stdio_connection(connection_id: str) -> dict:
+    if connection_id.startswith("preset:"):
+        preset = _preset_connection(connection_id)
+        if preset is None:
+            raise HTTPException(status_code=404, detail="Connection not found")
+        return preset
     conn = next((c for c in _load_connections() if c.get("id") == connection_id), None)
     if conn is None or conn.get("transport") != "stdio":
         raise HTTPException(status_code=404, detail="Connection not found")
@@ -85,19 +91,19 @@ def sandbox_prepare(connection_id: str):
     """Build the server's packages in the preparation sandbox, then start it and register its tools. Needs a current
     approval. The start runs in the background (it is the same connect the Edit form does), so the request returns as
     soon as the packages are built and the row shows "connecting" until its tools are discovered."""
-    import threading
 
     from marketplace import mcp_service
 
     result = mcp_service.prepare(_stdio_connection(connection_id))
     if not result.ok:
         raise HTTPException(status_code=409 if result.needs_approval else 400, detail=result.as_dict())
-    if _stdio_connection(connection_id).get("launch_deps"):
-        # A prepared server is started from its built venv only after preparation. Do it now: approval alone never
-        # starts it, and `prepare` does not connect. Failures land on the record as a normal connect failure.
-        threading.Thread(
-            target=_connect_after_preparation, args=(connection_id,), daemon=True, name=f"mcp-connect-{connection_id}"
-        ).start()
+    # Approval alone never starts a server and drops the old runtime finding, so the save must start it: the start is
+    # what answers with fresh evidence (connected, or a sandbox failure that offers the host). A prepared server is
+    # started from its built venv; any other server has nothing to build and is started the same way. Failures land on
+    # the record as a normal connect failure.
+    threading.Thread(
+        target=_connect_after_preparation, args=(connection_id,), daemon=True, name=f"mcp-connect-{connection_id}"
+    ).start()
     return result.as_dict()
 
 
@@ -124,6 +130,7 @@ def host_consent_preview(connection_id: str) -> dict:
     from marketplace import mcp_service
 
     conn = _stdio_connection(connection_id)
+    launch = mcp_service.launch_state(conn)
     reason = consent.needs_consent(conn)
     binary = None
     digest = None
@@ -140,9 +147,13 @@ def host_consent_preview(connection_id: str) -> dict:
             digest = consent.host_approval(conn, binary)
         except Exception as exc:  # a missing command or unreadable files
             problem = str(exc)
+    if launch["state"] == "blocked":
+        problem = launch["reason"]
+        code = "blocked"
     pv = mcp_service.preview(conn)
     return {
         "connection_id": connection_id,
+        "launch": pv.get("launch") or launch,
         "name": conn.get("name") or conn.get("command", ""),
         "runs_on_host": bool(reason),
         "reason": reason or "",
@@ -181,15 +192,26 @@ def host_consent_store(connection_id: str, req: HostConsentRequest):
     if not consent.verify(connection_id, current, req.signature):
         raise HTTPException(status_code=403, detail="The approval signature is not valid.")
 
+    stored_record = {"digest": current, "signature": req.signature, "binary": {"path": str(binary)}, "at": _now_iso()}
+    if connection_id.startswith("preset:"):
+        # A preset's local server has no stored connection; its consent lives with its spawn spec, and the wizard
+        # that asked spawns it again itself.
+        if not _store_preset_consent(connection_id, stored_record):
+            raise HTTPException(status_code=404, detail="Connection not found")
+        return {"ok": True, "digest": current}
+
     def store(target: dict) -> None:
         sandbox = dict(target.get("sandbox") or {})
-        sandbox["host_consent"] = {"digest": current, "signature": req.signature,
-                                   "binary": {"path": str(binary)}, "at": _now_iso()}
+        sandbox["host_consent"] = stored_record
         target["sandbox"] = sandbox
 
     from marketplace import mcp_service
     if not mcp_service.update_connection(connection_id, store):
         raise HTTPException(status_code=404, detail="Connection not found")
+    # Approving in the native dialog is the user asking for the server to run; a refusal is recorded on the row.
+    threading.Thread(
+        target=_connect_after_preparation, args=(connection_id,), daemon=True, name=f"mcp-connect-{connection_id}"
+    ).start()
     return {"ok": True, "digest": current}
 
 
@@ -612,15 +634,11 @@ def spawn_preset_server(req: _PresetResolveRequest):
     if not args:
         raise HTTPException(status_code=400, detail="args are required")
 
-    result = _spawn_server_process(command, args, env, req.url)
-
-    # Persist the spawn spec so the supervisor and startup respawn can
-    # restart the server without user intervention. Stored on the config
-    # keyed by command+args so it survives restarts.
-    if result.get("ok"):
-        _save_spawn_spec(command, args, env, req.url)
-
-    return result
+    # Persist the spawn spec so the supervisor and startup respawn can restart the server without user intervention,
+    # and so the consent dialog can resolve this preset before it has ever started. Keyed by command+args. A saved
+    # spec is not an approval: every start still has to pass the host consent check.
+    _save_spawn_spec(command, args, env, req.url)
+    return _spawn_server_process(command, args, env, req.url)
 
 
 def _host_connection(command: str, args: list[str], env: dict[str, str], url: str) -> dict:
@@ -629,7 +647,7 @@ def _host_connection(command: str, args: list[str], env: dict[str, str], url: st
     import hashlib
 
     seed = chr(0).join([command, *[str(a) for a in args]])
-    return {
+    conn = {
         "id": "preset:" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:20],
         "transport": "stdio",
         "command": command,
@@ -638,6 +656,48 @@ def _host_connection(command: str, args: list[str], env: dict[str, str], url: st
         "name": command,
         "preset": True,
     }
+    stored = _preset_spec(command, args).get("host_consent")
+    if stored:
+        conn["sandbox"] = {"host_consent": stored}
+    return conn
+
+
+def _spec_key(command: str, args: list[str]) -> str:
+    return f"{command}:{' '.join(args)}"
+
+
+def _preset_spec(command: str, args: list[str]) -> dict:
+    from config import load_config
+
+    return dict((load_config().get("mcp_spawn_specs") or {}).get(_spec_key(command, args)) or {})
+
+
+def _preset_connection(connection_id: str) -> dict | None:
+    """The host connection of a saved preset spawn spec, found by its derived id."""
+    for spec in _load_spawn_specs():
+        conn = _host_connection(spec.get("command", ""), spec.get("args") or [], spec.get("env") or {}, spec.get("url", ""))
+        if conn["id"] == connection_id:
+            return conn
+    return None
+
+
+def _store_preset_consent(connection_id: str, record: dict) -> bool:
+    from config import update_config
+
+    found = {"ok": False}
+
+    def _mutate(cfg: dict):
+        specs = dict(cfg.get("mcp_spawn_specs", {}))
+        for key, spec in specs.items():
+            conn = _host_connection(spec.get("command", ""), spec.get("args") or [], spec.get("env") or {}, spec.get("url", ""))
+            if conn["id"] == connection_id:
+                specs[key] = {**spec, "host_consent": record}
+                found["ok"] = True
+        cfg["mcp_spawn_specs"] = specs
+        return cfg
+
+    update_config(_mutate)
+    return found["ok"]
 
 
 def _spawn_server_process(
@@ -669,9 +729,10 @@ def _spawn_server_process(
         proc = mcp_service.host_start(conn)
     except mcp_service.StartRefused as exc:
         return {"ok": False, "error": str(exc), "needs_host_consent": exc.needs_host_consent,
-                "connection_id": conn["id"]}
+                "connection_id": conn["id"], "launch": mcp_service.launch_state(conn)}
     except Exception as e:
-        return {"ok": False, "error": f"Failed to start server: {e}", "connection_id": conn["id"]}
+        return {"ok": False, "error": f"Failed to start server: {e}", "connection_id": conn["id"],
+                "launch": mcp_service.launch_state(conn)}
 
     _spawned_pids[key] = proc.pid
     logger.info("preset host start ok: %s %s (pid=%d)", command, ' '.join(args), proc.pid)
@@ -696,7 +757,13 @@ def _spawn_server_process(
                     port,
                     proc.pid,
                 )
-    return {"ok": True, "pid": proc.pid, "url": url, "ready": ready}
+    result = {"ok": True, "pid": proc.pid, "url": url, "ready": ready,
+              "launch": mcp_service.launch_state(conn)}
+    if wait_for_port and not ready:
+        result["ok"] = False
+        result["error"] = "Server did not become ready in time — try again"
+        result["launch"] = {"state": "failed", "reason": result["error"], "host_consent_available": False}
+    return result
 
 
 def _save_spawn_spec(command: str, args: list[str], env: dict[str, str], url: str) -> None:
@@ -708,7 +775,8 @@ def _save_spawn_spec(command: str, args: list[str], env: dict[str, str], url: st
     key = f"{command}:{' '.join(args)}"
     def _mutate(cfg: dict):
         specs = dict(cfg.get("mcp_spawn_specs", {}))
-        specs[key] = {"command": command, "args": args, "env": env, "url": url}
+        kept = {"host_consent": specs[key]["host_consent"]} if (specs.get(key) or {}).get("host_consent") else {}
+        specs[key] = {"command": command, "args": args, "env": env, "url": url, **kept}
         cfg["mcp_spawn_specs"] = specs
         return cfg
     update_config(_mutate)

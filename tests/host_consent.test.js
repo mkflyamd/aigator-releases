@@ -159,3 +159,24 @@ test('an unreviewed server is labelled unreviewed and long text is cut', () => {
   assert.ok(out.detail.length <= MAX_TEXT);
   assert.strictEqual(cleanText('a'.repeat(MAX_TEXT + 10)).endsWith('...'), true);
 });
+
+// Electron reports the sender frame's full URL (with a path); the window is loaded from the backend origin.
+test('isGatorFrame accepts the app page at any path on the backend origin', () => {
+  const { isGatorFrame } = require('../shell/host-consent');
+  assert.strictEqual(isGatorFrame('http://127.0.0.1:8002/', 'http://127.0.0.1:8002'), true);
+  assert.strictEqual(isGatorFrame('http://127.0.0.1:8002/index.html?x=1#y', 'http://127.0.0.1:8002'), true);
+  assert.strictEqual(isGatorFrame('http://127.0.0.1:8002', 'http://127.0.0.1:8002/'), true);
+});
+
+test('isGatorFrame refuses any other origin, a missing frame and unparseable input', () => {
+  const { isGatorFrame } = require('../shell/host-consent');
+  const origin = 'http://127.0.0.1:8002';
+  assert.strictEqual(isGatorFrame('http://127.0.0.1:8003/', origin), false);
+  assert.strictEqual(isGatorFrame('http://127.0.0.1:8002.evil.test/', origin), false);
+  assert.strictEqual(isGatorFrame('https://127.0.0.1:8002/', origin), false);
+  assert.strictEqual(isGatorFrame('http://localhost:8002/', origin), false);
+  assert.strictEqual(isGatorFrame('', origin), false);
+  assert.strictEqual(isGatorFrame(undefined, origin), false);
+  assert.strictEqual(isGatorFrame('not a url', origin), false);
+  assert.strictEqual(isGatorFrame('http://127.0.0.1:8002/', ''), false);
+});

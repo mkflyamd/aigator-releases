@@ -679,6 +679,7 @@ def _register(conn: dict) -> None:
                     # that stale state as soon as a normal MCP call proves the
                     # connection is usable.
                     _mark_health_result(c.get("id", ""), ok=True)
+                    _offer_host_for_browser_login(c, raw)
                     # Some MCP servers return an empty string
                     # for successful mutations (POST/DELETE with no response body).
                     # Return a success sentinel so the LLM doesn't misread "" as failure
@@ -1200,6 +1201,34 @@ def _record_runtime_finding(target: dict, error: str) -> None:
                           "launch": launch_fields(target, mcp_service.server_dir_name(target)),
                           "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     target["sandbox"] = sandbox
+
+
+def _offer_host_for_browser_login(conn: dict, raw) -> None:
+    """A contained server that answers "a browser sign-in is pending" cannot complete it: the sandbox neither opens the
+    user's browser nor lets the host reach the server's redirect listener. Store the same finding a refused start
+    leaves, so the row offers to run the server on the host. The tool result is not touched.
+
+    The stored record decides, never the handler's snapshot: on the host the browser does open and "pending" is the
+    user being mid-login, so a server that already has a finding is left exactly as it is."""
+    from mcp.containment import detect_browser_login, effective
+    from marketplace import mcp_service
+
+    connection_id = conn.get("id", "")
+    if conn.get("transport") != "stdio" or not connection_id:
+        return
+    login = detect_browser_login(raw)
+    if login is None:
+        return
+    try:
+        stored = next((c for c in _load_connections() if c.get("id") == connection_id), None)
+        if stored is None or not effective(stored, mcp_service.server_dir_name(stored)).contained:
+            return
+        if mcp_service.record_needs_host(connection_id, login.error_text, reason=login.reason):
+            # The sandboxed process is waiting on a listener nobody can reach; the host start gets a fresh one.
+            mcp_service.stop(stored)
+            _log.info("[mcp] %s asked for a browser sign-in inside the sandbox; offering the host", connection_id)
+    except Exception:
+        _log.warning("[mcp] could not record the browser sign-in finding for %s", connection_id, exc_info=True)
 
 
 _PROBE_DECL_KEY = "_probe_declaration"
@@ -2236,7 +2265,7 @@ def connect_after_preparation(connection_id: str) -> dict:
     conn = next((c for c in _load_connections() if c.get("id") == connection_id), None)
     if conn is None or conn.get("transport") != "stdio":
         return {"ok": False, "error": "Connection not found"}
-    if not mcp_service.approval_is_current(conn):
+    if not (mcp_service.approval_is_current(conn) or mcp_service.has_host_consent(conn)):
         return {"ok": False, "error": "This server needs your approval before it can start."}
     if conn.get("connect_status") == _CONNECT_STATUS_CONNECTING:
         return {"ok": True, "id": connection_id, "status": _CONNECT_STATUS_CONNECTING}
@@ -2313,6 +2342,7 @@ def _mark_health_result(connection_id: str, ok: bool, error: str = "") -> None:
         else:
             connections[idx]["connect_status"] = _CONNECT_STATUS_FAILED
             connections[idx]["connect_error"] = error
+            _record_runtime_finding(connections[idx], error)
         _save_connections(connections)
 
 

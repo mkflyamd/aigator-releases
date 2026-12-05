@@ -236,6 +236,42 @@ def test_a_matching_administrator_exception_lets_the_host_start_proceed(home, st
     assert svc.host_start(conn) == "process"
 
 
+def test_a_prepared_server_the_sandbox_cannot_run_is_not_refused_for_being_uncontained_at_its_host_start(
+        home, store, monkeypatch):
+    """A prepared server (it has `launch_deps`) that was moved to the host by a runtime finding re-runs the deps
+    baseline check at its host start. That check must not also refuse the server for not being contained: not being
+    contained is the reason it is starting on the host."""
+    from types import SimpleNamespace
+
+    conn = {**_host_conn(), "launch_deps": True, "sandbox": {"approval": {"digest": "sha256:review"}}}
+    store["connections"] = [conn]
+    consent_mod, called = _host_start_env(monkeypatch)
+    monkeypatch.setattr(consent_mod, "administrator_override_error", lambda c, b: "")
+    monkeypatch.setattr(svc, "policy_error", lambda c: "")
+    monkeypatch.setattr(svc, "effective", lambda c, d: SimpleNamespace(
+        contained=False, reason="This server signs you in through your web browser, which the sandbox cannot open."))
+    monkeypatch.setattr(svc, "approval_is_current", lambda c: True)
+    monkeypatch.setattr(svc, "stored_declaration", lambda c: object())
+    monkeypatch.setattr(svc, "validate_declaration", lambda d, c: d)
+    monkeypatch.setattr(svc, "server_dir_for", lambda c: None)
+    monkeypatch.setattr(svc, "_baseline", lambda c: "same")
+    monkeypatch.setattr(svc, "_current_content", lambda c: "same")
+
+    assert svc.host_start(conn) == "process"
+    assert called == [conn]
+
+
+def test_a_sandbox_start_of_the_same_prepared_server_is_still_refused(home, store, monkeypatch):
+    from types import SimpleNamespace
+
+    conn = {**_host_conn(), "launch_deps": True}
+    monkeypatch.setattr(svc, "policy_error", lambda c: "")
+    monkeypatch.setattr(svc, "effective", lambda c, d: SimpleNamespace(contained=False, reason="r"))
+    with pytest.raises(svc.StartRefused) as refused:
+        svc._gate(conn)
+    assert refused.value.needs_host_consent
+
+
 def test_host_start_never_tells_a_preset_listener_it_can_run_in_the_sandbox(home, store, monkeypatch):
     # Google Workspace: a preset whose uvx process serves streamable-http on a port. It is host-only by kind, so
     # host_start must not reach the "can run in the sandbox" refusal that made every respawn log a contradiction.
@@ -338,6 +374,36 @@ def test_a_server_with_no_baseline_is_prepared_at_its_first_start(home, store, p
     captured["factory"](captured["cfg"])
     assert len(spawned) == 1
     assert captured["cfg"]["connection_id"] == "p1" and captured["cfg"]["approval_digest"].startswith("sha256:")
+
+
+def test_callers_waiting_on_a_build_use_it_instead_of_building_again(home, store, prepared, script, monkeypatch):
+    """The health check, the save and a start all find no baseline at the same moment. They queue on the connection's
+    prepare lock, and each one that gets the lock after the first build is done must see the finished build rather than
+    wipe it and build the same packages again (each build is a minute of downloads)."""
+    import threading
+    import time
+
+    conn = _approved(store, _prepared_conn(script))
+    first_build = svc.preparation.prepare_python
+
+    def slow_build(*a, **k):
+        time.sleep(0.2)
+        return first_build(*a, **k)
+
+    monkeypatch.setattr(svc.preparation, "prepare_python", slow_build)
+    callers = [threading.Thread(target=svc.ensure_prepared, args=(dict(conn),)) for _ in range(3)]
+    for t in callers:
+        t.start()
+    for t in callers:
+        t.join()
+    assert prepared == [("p1", ["mcp==1.2.0"])]
+
+
+def test_an_explicit_prepare_still_rebuilds_even_when_a_build_exists(home, store, prepared, script):
+    conn = _approved(store, _prepared_conn(script))
+    svc.prepare(conn)
+    svc.prepare(store["connections"][0])
+    assert len(prepared) == 2
 
 
 def test_changed_packages_are_refused_and_never_rebuilt_silently(home, store, prepared, spawned, script):

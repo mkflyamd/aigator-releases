@@ -246,6 +246,21 @@ def compute_digests(conn: dict, decl: Declaration) -> ServerDigests:
     return ServerDigests(launch, folder_hash, approval)
 
 
+def current_digests(conn: dict) -> ServerDigests | None:
+    """Compute current digests without building a preview or launch state (used by consent checks)."""
+    decl = stored_declaration(conn) or proposed_declaration(conn)
+    try:
+        decl = validate_declaration(decl, conn)
+        return compute_digests(conn, decl)
+    except (DeclarationError, digests.UndigestableFolder):
+        return None
+
+
+def current_approval_digest(conn: dict) -> str | None:
+    computed = current_digests(conn)
+    return computed.approval if computed else None
+
+
 # ── Preview ──────────────────────────────────────────────────────────────────────────────────────────────
 
 def _lines(conn: dict, decl: Declaration, folder: Path | None, contained, prepared: bool) -> list[str]:
@@ -283,6 +298,7 @@ def preview(conn: dict, declaration: Declaration | None = None) -> dict:
     stored = (conn.get("sandbox") or {}).get("approval") or {}
     return {
         "connection_id": conn.get("id", ""),
+        "launch": launch_state(conn),
         "contained": contained.contained,
         "reason": contained.reason,
         "declaration": decl.to_dict(),
@@ -490,6 +506,22 @@ def _needs_prepare(conn: dict) -> bool:
     return bool(conn.get("launch_deps")) and not _baseline(conn)
 
 
+def _host_policy_error(conn: dict) -> str:
+    """Why administrator policy refuses this host MCP launch, or "" when user consent may proceed."""
+    from mcp import consent
+    from sandbox import policy as policy_store
+
+    policy = policy_store.load_policy()
+    if policy.host_mcp_user_consent:
+        return ""
+    try:
+        binary = consent.resolve_binary(conn.get("command", ""))
+    except Exception:
+        return "This server needs an administrator's approval to run on this computer."
+    return consent.administrator_override_error(conn, binary)
+
+
+
 def launch_inputs(conn: dict) -> LaunchInputs:
     """Read the facts `decide` needs from a stored record. Read-only: nothing is written and nothing is started."""
     from mcp import consent
@@ -498,6 +530,8 @@ def launch_inputs(conn: dict) -> LaunchInputs:
     blocked = policy_error(conn) if transport == "stdio" else ""
     host_reason = consent.needs_consent(conn) if transport == "stdio" and not blocked else ""
     on_host = transport == "stdio" and bool(host_reason)
+    if on_host and not blocked:
+        blocked = _host_policy_error(conn)
     return LaunchInputs(
         transport=transport,
         policy_blocked=blocked,
@@ -525,14 +559,18 @@ def launch_state(conn: dict) -> dict:
     }
 
 
-def record_needs_host(connection_id: str, error: str, should_record: Callable[[], bool] | None = None) -> bool:
+def record_needs_host(connection_id: str, error: str, should_record: Callable[[], bool] | None = None,
+                      reason: str | None = None) -> bool:
     """Store that a contained start failed in a way the sandbox caused, so the row offers the host instead of the
     same failing start. The reason comes from `classify_failure`; a failure the server itself caused writes nothing.
+
+    A caller that has already recognised the sandbox's doing from something other than an error (a server that
+    reports a browser sign-in it cannot open) passes its own `reason`, and `error` is then only the evidence kept.
 
     `should_record` is checked under the mutation lock (the caller passes its connect fence), so a cancelled or
     superseded attempt never writes. A finding is bound to the launch it was seen on: changing the command, args or
     environment makes it stale and the server is judged afresh by `launch_state`."""
-    reason = classify_failure(error)
+    reason = reason or classify_failure(error)
     if not reason:
         return False
 
@@ -609,9 +647,12 @@ def _drop_baseline(target: dict) -> None:
         target["sandbox"].pop("baseline", None)
 
 
-def prepare(conn: dict) -> Result:
+def prepare(conn: dict, only_if_unbuilt: bool = False) -> Result:
     """Build this server's packages in the preparation sandbox and record the baseline of what was built. Needs a
-    current approval: the user has seen that packages are downloaded and where the network is on."""
+    current approval: the user has seen that packages are downloaded and where the network is on.
+
+    `only_if_unbuilt` is for the automatic callers (a start, a health check): they decided to build before they had
+    the lock, so a build finished by whoever held it meanwhile is used instead of being wiped and built again."""
     connection_id = conn["id"]
     deps = conn.get("launch_deps")
     if not deps:
@@ -622,6 +663,10 @@ def prepare(conn: dict) -> Result:
     if not uv:
         return Result(False, (connection_id,), "This server needs uv, which isn't installed. Install it from https://docs.astral.sh/uv/ and try again.")
     with _prepare_lock(connection_id):
+        if only_if_unbuilt:
+            stored = _find(connection_id)
+            if stored is not None and _baseline(stored):
+                return Result(True, (connection_id,))
         # End this server's running processes first. Preparing wipes `deps/`, and a process started under an earlier
         # approval holds files in the old `deps/venv`: Windows then refuses the delete and the rebuild fails. The next
         # start spawns a fresh process under the new approval.
@@ -656,7 +701,7 @@ def ensure_prepared(conn: dict) -> None:
     stored = _find(conn["id"])
     if _baseline(conn) or (stored is not None and _baseline(stored)):
         return
-    result = prepare(conn)
+    result = prepare(conn, only_if_unbuilt=True)
     if not result.ok:
         raise StartRefused(result.error, needs_approval=result.needs_approval)
 
@@ -746,13 +791,16 @@ def service_cfg(conn: dict) -> dict:
     return cfg
 
 
-def _gate(conn: dict) -> Declaration:
-    """Everything that must hold for this start. Checked on every process creation, not remembered."""
+def _gate(conn: dict, host: bool = False) -> Declaration:
+    """Everything that must hold for this start. Checked on every process creation, not remembered.
+
+    `host=True` is the host start of a server that cannot run contained: not being contained is why it starts there,
+    so that one refusal is skipped; the host consent is checked by `host_start` itself."""
     blocked = policy_error(conn)
     if blocked:
         raise StartRefused(blocked, policy_blocked=True)
     contained = effective(conn, server_dir_name(conn))
-    if not contained.contained:
+    if not host and not contained.contained:
         raise StartRefused("Needs your approval to run on this computer: " + (contained.reason or ""), needs_host_consent=True)
     if not approval_is_current(conn):
         raise StartRefused("Needs your approval before it can start.", needs_approval=True)
@@ -886,7 +934,7 @@ def host_start(conn: dict) -> SandboxProcess:
         if override:
             raise StartRefused(override)
         if conn.get("launch_deps"):
-            _gate(conn)  # re-runs the deps/ baseline comparison the approval digest does not cover
+            _gate(conn, host=True)  # re-runs the deps/ baseline comparison the approval digest does not cover
         return consent.spawn_host(conn, binary)
 
 

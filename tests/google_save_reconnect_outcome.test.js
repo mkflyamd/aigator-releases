@@ -96,7 +96,7 @@ test('connect reports true on success and false on failure', async () => {
 
 // Google Workspace's server serves a local port, so it is host-only: the backend refuses to start it until the
 // user's native-dialog approval is stored. The wizard must ask for that consent and retry, not just throw.
-test('a host-only server asks for the native consent and starts once it is stored', async () => {
+test('a host-only server asks for consent from canonical launch state, ignoring the legacy flag', async () => {
   const asked = [];
   const shell = {
     requestHostConsent: (id) => {
@@ -104,24 +104,53 @@ test('a host-only server asks for the native consent and starts once it is store
       return Promise.resolve({ ok: true });
     },
   };
+  const launch = { state: 'needs_host', reason: 'Host access is needed', host_consent_available: true };
   const { context } = load(
-    [{ ok: false, needs_host_consent: true, connection_id: 'preset:abc' }, { ok: true, ready: true }],
+    [{ ok: false, launch, connection_id: 'preset:abc' }, { ok: true, ready: true, launch }],
     { window: { gatorShell: shell } },
   );
   assert.strictEqual(await context.connect(), true);
   assert.deepStrictEqual(asked, ['preset:abc']);
 });
 
+test('non-host launch states ignore a contradictory legacy consent flag', async () => {
+  const asked = [];
+  const { context, els } = load([{
+    ok: false,
+    needs_host_consent: true,
+    launch: { state: 'blocked', reason: 'Blocked by policy', host_consent_available: false },
+    connection_id: 'preset:abc',
+    error: 'Blocked by policy',
+  }], {
+    window: { gatorShell: { requestHostConsent: (id) => { asked.push(id); return Promise.resolve({ ok: true }); } } },
+  });
+  assert.strictEqual(await context.connect(), false);
+  assert.deepStrictEqual(asked, []);
+  assert.match(els['google-ws-detail'].textContent, /Blocked by policy/);
+});
+
 test('a cancelled consent leaves the server unstarted and says so', async () => {
-  const { context, els } = load([{ ok: false, needs_host_consent: true, connection_id: 'preset:abc' }], {
+  const { context, els } = load([{
+    ok: false,
+    launch: { state: 'needs_host', reason: 'Host access required.', host_consent_available: true },
+    connection_id: 'preset:abc',
+  }], {
     window: { gatorShell: { requestHostConsent: () => Promise.resolve({ ok: false, cancelled: true }) } },
   });
   assert.strictEqual(await context.connect(), false);
   assert.match(els['google-ws-detail'].textContent, /did not allow/);
 });
 
-test('without the desktop shell, a host-only server says where to approve it', async () => {
-  const { context, els } = load([{ ok: false, needs_host_consent: true, connection_id: 'preset:abc' }]);
+test('without host consent availability, the wizard does not call the desktop bridge', async () => {
+  let asked = false;
+  const { context, els } = load([{
+    ok: false,
+    launch: { state: 'needs_host', reason: 'Relaunch in desktop app.', host_consent_available: false },
+    connection_id: 'preset:abc',
+  }], {
+    window: { gatorShell: { requestHostConsent: () => { asked = true; return Promise.resolve({ ok: true }); } } },
+  });
   assert.strictEqual(await context.connect(), false);
-  assert.match(els['google-ws-detail'].textContent, /desktop app/);
+  assert.strictEqual(asked, false);
+  assert.match(els['google-ws-detail'].textContent, /Relaunch in desktop app/);
 });

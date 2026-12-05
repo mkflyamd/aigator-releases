@@ -21238,9 +21238,10 @@ async function _connectGoogleWorkspace() {
       // A preset listener cannot run in the sandbox, so the backend starts it only behind the native-dialog consent.
       // Ask for that consent here (the shell draws a dialog a page cannot) and spawn again once it is stored — the
       // same step the Settings row offers, so both routes to Google Workspace end on the same approval.
-      if (!spawnData.ok && spawnData.needs_host_consent) {
-        if (!(window.gatorShell && typeof window.gatorShell.requestHostConsent === 'function')) {
-          throw new Error('Open AI Gator from the desktop app to allow its local server to start.');
+      const launch = spawnData && spawnData.launch;
+      if (!spawnData.ok && launch && launch.state === 'needs_host') {
+        if (launch.host_consent_available !== true || !(window.gatorShell && typeof window.gatorShell.requestHostConsent === 'function')) {
+          throw new Error(launch.reason || 'Open AI Gator from the desktop app to allow its local server to start.');
         }
         detail.textContent = 'Waiting for your approval…';
         const consent = await window.gatorShell.requestHostConsent(spawnData.connection_id);
@@ -21248,6 +21249,12 @@ async function _connectGoogleWorkspace() {
         if (!consent || !consent.ok) throw new Error((consent && consent.error) || 'Could not allow the server.');
         detail.textContent = 'Starting server (this may take a moment)…';
         spawnData = (await spawnOnce()).data;
+        if (!spawnData.ok && spawnData.launch && spawnData.launch.state === 'blocked') {
+          throw new Error(spawnData.launch.reason || spawnData.error || 'Administrator policy blocked this server.');
+        }
+        if (!spawnData.ok && spawnData.launch && spawnData.launch.state === 'needs_host') {
+          throw new Error(spawnData.error || spawnData.launch.reason || 'Host approval did not enable this server.');
+        }
       }
       if (!spawnData.ok) throw new Error(spawnData.error || 'Failed to start server');
       // The spawn endpoint now waits for the port to be ready before

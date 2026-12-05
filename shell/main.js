@@ -122,10 +122,12 @@ const GATOR_URL = process.env.GATOR_URL || `http://127.0.0.1:${GATOR_PORT}`;
 // Only generated when the shell spawns the backend itself.
 const SHELL_KEY = SPAWN_BACKEND ? require('crypto').randomBytes(32).toString('hex') : '';
 // Host-consent key for MCP servers that need to run outside the sandbox. Kept by the OS credential store
-// (safeStorage) in userData; the backend only verifies with it. Generated here, before startBackend, so it is in the
+// (safeStorage) in userData; the backend only verifies with it. Created before startBackend, so it is in the
 // backend's environment at spawn. No backend spawn (attached mode) means no consent channel, and the route says so.
 const { createConsentKeyStore, registerHostConsent } = require('./host-consent-main');
-const CONSENT_KEY = SPAWN_BACKEND ? createConsentKeyStore().get() : '';
+// Assigned in whenReady, just before startBackend: safeStorage reports unavailable until the app is ready, which made
+// every launch's key ephemeral and every stored approval stop verifying after a restart.
+let CONSENT_KEY = '';
 
 // Set only by tray/aigator_tray.py for the Electron process whose lifecycle
 // owns the stable watchdog. Dev/secondary shells may attach to a backend, but
@@ -6148,6 +6150,7 @@ app.whenReady().then(() => {
     splashWin = null;
   });
 
+  if (SPAWN_BACKEND) CONSENT_KEY = createConsentKeyStore().get();
   startBackend();
   // Register the host-consent IPC as soon as the app is ready. The renderer only asks; this process fetches the
   // preview, shows a native dialog, and (on Allow) signs the host-approval digest for the backend to store.

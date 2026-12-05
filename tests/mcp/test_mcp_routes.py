@@ -66,6 +66,41 @@ def test_health_check():
     assert r.json()["latency_ms"] == 42
 
 
+def test_preset_spawn_host_consent_refusal_includes_canonical_launch(monkeypatch):
+    from marketplace import mcp_service
+    from routes import mcp_routes
+
+    refused = mcp_service.StartRefused(
+        "This server needs consent", needs_host_consent=True
+    )
+    launch = {"state": "needs_host", "reason": "It needs host access", "host_consent_available": True}
+    monkeypatch.setattr(mcp_service, "host_start", lambda _conn: (_ for _ in ()).throw(refused))
+    monkeypatch.setattr(mcp_service, "launch_state", lambda _conn: launch)
+    monkeypatch.setattr(mcp_routes, "_release_port", lambda _port: "")
+    result = mcp_routes._spawn_server_process("uvx", ["example"], {}, "")
+    assert result["ok"] is False
+    assert result["needs_host_consent"] is True
+    assert result["connection_id"].startswith("preset:")
+    assert result["launch"] == launch
+
+
+def test_preset_spawn_success_includes_launch_state(monkeypatch):
+    from marketplace import mcp_service
+    from routes import mcp_routes
+
+    class Proc:
+        pid = 54321
+
+    launch = {"state": "needs_host", "reason": "Host step", "host_consent_available": True}
+    monkeypatch.setattr(mcp_service, "host_start", lambda _conn: Proc())
+    monkeypatch.setattr(mcp_service, "launch_state", lambda _conn: launch)
+    monkeypatch.setattr(mcp_routes, "_release_port", lambda _port: "")
+    result = mcp_routes._spawn_server_process("uvx", ["example"], {}, "", wait_for_port=False)
+    assert result["ok"] is True
+    assert result["launch"] == launch
+    mcp_routes._spawned_pids.pop("uvx:example", None)
+
+
 def test_add_connection_stdio_success():
     with patch(
         "mcp.service.add_or_update",
