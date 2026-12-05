@@ -42,6 +42,7 @@
       "media-permissions.js",
       "menu.js",
       "navigation-policy.js",
+      "pane-trace.js",
       "preload.js",
       "quit-guard.js",
       "sandbox-repair.js",
