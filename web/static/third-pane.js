@@ -2338,6 +2338,17 @@ let _tpOpenMark = null;
 // matter which internal `return` the impl takes (native Teams/Slack/Outlook
 // early-returns or the classic-pane path).
 function openThirdPane(type) {
+  // The Browser pane shares the row with every third pane and native tile, so it
+  // is closed through its own handler (which also cancels its running task)
+  // before anything else opens beside it.
+  const browserPane = document.getElementById('browser-pane');
+  if (
+    browserPane &&
+    !browserPane.classList.contains('hidden') &&
+    typeof _closeBrowserPane === 'function'
+  ) {
+    _closeBrowserPane();
+  }
   const r = _openThirdPaneImpl(type);
   if (typeof window.GatorChat !== 'undefined') {
     // Defer to next tick so the pane's DOM/classes settle first.
