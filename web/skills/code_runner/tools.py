@@ -324,8 +324,8 @@ def _not_grantable_message(paths, reason: str | None = None) -> str:
     )
     return (
         "The sandbox cannot be given access to " + ", ".join(str(p) for p in paths) + " on this computer: "
-        f"{why} Nothing was run and no approval was asked. Do not request these folders again; use another "
-        "way to get the data (a copy in a folder the user owns), or tell the user it cannot be used."
+        f"{why} Nothing was run and no approval was asked. Do not request these folders again; write into OUTPUT_DIR "
+        "or use a copy in a folder the user owns, or tell the user it cannot be used."
     )
 
 
@@ -858,6 +858,13 @@ def _tool_run_python(
         return fail(str(exc), f"runner exception: {exc}")
 
 
+_NEVER_GRANTED = (
+    "These can never be granted, so do not ask: drive roots, the home folder itself, ~/.gator "
+    "(only ~/.gator/outputs is allowed), ~/.ssh, ~/.aws, ~/.azure, ~/.kube, ~/.gnupg, ~/.config/gcloud, "
+    "shell startup files and autostart locations, and network or device paths. "
+    "For those, write into OUTPUT_DIR instead."
+)
+
 TOOL_DEFS = [
     {
         "name": "run_python",
@@ -900,12 +907,12 @@ TOOL_DEFS = [
                 "extra_read_paths": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Absolute paths of existing files or folders outside OUTPUT_DIR the code must read. Needs the user's approval; request only what the task needs.",
+                    "description": "Absolute paths of existing files or folders outside OUTPUT_DIR the code must read. Needs the user's approval; request only what the task needs. " + _NEVER_GRANTED,
                 },
                 "extra_write_paths": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Absolute paths of existing folders or files outside OUTPUT_DIR the code must write. Needs the user's approval.",
+                    "description": "Absolute paths of existing folders or files outside OUTPUT_DIR the code must write. Needs the user's approval. " + _NEVER_GRANTED,
                 },
                 "network_hosts": {
                     "type": "array",
