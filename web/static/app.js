@@ -6119,6 +6119,7 @@ function openDrawer() {
   if (typeof _refreshUsageBar === 'function') _refreshUsageBar();
 }
 window._showConnectivityToast = _showConnectivityToast;
+window._injectDraftApprovalCard = _injectDraftApprovalCard;
 function _showConnectivityToast(message, type = 'success') {
   // Error toasts muted — too noisy for users switching tabs (re-enable when UX is refined)
   if (type === 'error') return;
@@ -6442,6 +6443,9 @@ function closeDrawer() {
     window._settingsSavedApp = null;
   }
 }
+// Exposed so flows that finish inside the drawer (e.g. Share when the draft card
+// lands in the chat) can dismiss it and reveal what they produced.
+window.closeDrawer = closeDrawer;
 settingsTrigger.addEventListener('click', openDrawer);
 drawerClose.addEventListener('click', closeDrawer);
 settingsBackdrop.addEventListener('click', closeDrawer);
@@ -6758,14 +6762,14 @@ function openAbout() {
   aboutModal.classList.remove('hidden');
   requestAnimationFrame(() => aboutModal.classList.add('is-open'));
   const versionEl = document.getElementById('about-version');
-  if (versionEl && !versionEl.textContent) {
-    fetch('/health')
-      .then((r) => r.json())
-      .then((d) => {
-        versionEl.textContent = 'v' + (d.version || '');
-      })
-      .catch(() => {});
-  }
+  const usageNoteEl = document.getElementById('about-usage-note');
+  fetch('/health')
+    .then((r) => r.json())
+    .then((d) => {
+      if (versionEl && !versionEl.textContent) versionEl.textContent = 'v' + (d.version || '');
+      if (usageNoteEl) usageNoteEl.classList.toggle('hidden', !d.usage_reporting);
+    })
+    .catch(() => {});
 }
 function closeAbout() {
   aboutModal.classList.remove('is-open');
@@ -8913,8 +8917,81 @@ function _buildCompactionMarker(turnCount, summaryText) {
 
 _initTabSystem();
 
+// The Copy link button is a fixed-position overlay (out of the text flow, so it never moves
+// the text around it) placed above the last line of the link, right-aligned to it.
+let _activeChatLinkCopy = null;
+
+function _placeChatLinkCopy(link, btn) {
+  if (_activeChatLinkCopy && _activeChatLinkCopy !== btn) _activeChatLinkCopy.remove();
+  _activeChatLinkCopy = btn;
+  btn.style.display = '';
+  const rects = link.getClientRects();
+  const last = rects[rects.length - 1];
+  if (!last) return;
+  const bounds = messages.getBoundingClientRect();
+  if (last.bottom < bounds.top || last.top > bounds.bottom) {
+    btn.style.display = 'none'; // link scrolled out of view: keep the button off other text
+    return;
+  }
+  const overlap = 2; // overlap the link so the pointer never crosses a gap
+  const margin = 4;
+  let top = last.top - btn.offsetHeight + overlap;
+  if (top < bounds.top) top = last.bottom - overlap;
+  const maxLeft = bounds.right - btn.offsetWidth - margin;
+  const left = Math.min(Math.max(last.right - btn.offsetWidth, bounds.left + margin), maxLeft);
+  btn.style.top = top + 'px';
+  btn.style.left = left + 'px';
+}
+
+function _showChatLinkCopy(e) {
+  const link = e.target.closest('.prose a[href]');
+  if (!link) return;
+
+  let copyBtn = link.nextElementSibling;
+  if (!copyBtn?.classList.contains('chat-link-copy')) {
+    copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'chat-link-copy';
+    copyBtn.dataset.href = link.href;
+    copyBtn.title = 'Copy link';
+    copyBtn.setAttribute('aria-label', 'Copy link');
+    copyBtn.textContent = 'Copy link';
+    link.after(copyBtn);
+  }
+  _placeChatLinkCopy(link, copyBtn);
+}
+
+// Hovering another link must not delete the copy button the keyboard user is standing on.
+messages.addEventListener('mouseover', (e) => {
+  if (_activeChatLinkCopy && document.activeElement === _activeChatLinkCopy) return;
+  _showChatLinkCopy(e);
+});
+messages.addEventListener('focusin', _showChatLinkCopy);
+messages.addEventListener(
+  'scroll',
+  () => {
+    const link = _activeChatLinkCopy?.previousElementSibling;
+    if (link) _placeChatLinkCopy(link, _activeChatLinkCopy);
+  },
+  { capture: true, passive: true },
+);
+
 // Delegated handler: open local file paths in default OS app
 messages.addEventListener('click', (e) => {
+  const copyLinkBtn = e.target.closest('.chat-link-copy');
+  if (copyLinkBtn) {
+    navigator.clipboard
+      .writeText(copyLinkBtn.dataset.href || '')
+      .then(() => {
+        copyLinkBtn.textContent = 'Copied!';
+        setTimeout(() => {
+          copyLinkBtn.textContent = 'Copy link';
+        }, 1500);
+      })
+      .catch(() => {});
+    return;
+  }
+
   const btn = e.target.closest('.file-path-btn');
   if (!btn) return;
   const path = btn.dataset.path;
@@ -10490,6 +10567,28 @@ async function _sendSandboxFollowUp(tabId, text) {
   input.replaceChildren(...draft);
   _updateSendSlot();
   _updatePlaceholder();
+}
+
+// A turn that just finished (or was just stopped) can still be unwinding when the next send arrives, and the
+// server refuses overlapping turns with 409 turn_in_progress. Follow-ups, "Ask again" and Continue send right at
+// that moment, so retry briefly before showing an error.
+async function _postChatRetryingBusyTurn(body, isStopped) {
+  const maxRetries = 6;
+  const retryMs = 400;
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (res.status !== 409 || attempt >= maxRetries || isStopped()) return res;
+    const busy = await res
+      .clone()
+      .json()
+      .catch(() => null);
+    if (busy?.error !== 'turn_in_progress') return res;
+    await new Promise((resolve) => setTimeout(resolve, retryMs));
+  }
 }
 
 function _flushSandboxFollowUp(tabId) {
@@ -13073,6 +13172,13 @@ function _injectDraftApprovalCard(
       action: 'Send to ' + (data.to || ''),
       sendLabel: 'Send',
       openLabel: 'Open draft in Outlook',
+      ...(data.locked
+        ? {
+            customBody: `<div class="gcc-locked-body">${_draftEditorSeedHtml(data, data.body)}</div>`,
+            viewAvailable: false,
+            footerNote: 'This is the exact message. It sends only when you press Send.',
+          }
+        : {}),
     },
     'slack-post': {
       paneLabel: '@slack',
@@ -13273,7 +13379,9 @@ function _injectDraftApprovalCard(
   card.dataset.draftType = type;
   card.dataset.ownerTabId = ownerTabId || '';
   const replyRecipients =
-    (type === 'email-reply' || type === 'email-send') && Array.isArray(data.to_people)
+    (type === 'email-reply' || type === 'email-send') &&
+    !data.locked &&
+    Array.isArray(data.to_people)
       ? _buildReplyRecipientRows(data)
       : null;
   card.innerHTML = `
@@ -13305,7 +13413,7 @@ function _injectDraftApprovalCard(
               ${data.cc ? `<div class="gcc-meta-row"><span class="gcc-meta-key">CC</span><span class="gcc-meta-val">${escapeHtml(data.cc)}</span></div>` : ''}`
               }
               ${
-                type === 'email-send'
+                type === 'email-send' && !data.locked
                   ? '<div class="gcc-meta-row"><span class="gcc-meta-key">Subject</span><span class="gcc-meta-val"><input type="text" class="gcc-subject-input" maxlength="255" aria-label="Subject"></span></div>'
                   : data.subject
                     ? `<div class="gcc-meta-row"><span class="gcc-meta-key">Subject</span><span class="gcc-meta-val"><strong>${escapeHtml(data.subject)}</strong></span></div>`
@@ -13542,7 +13650,9 @@ function _injectDraftApprovalCard(
           _removeTabDraft(ownerTabId, draftId);
           card.remove();
           _showConnectivityToast(
-            'This draft expired or is no longer available. Ask Gator to re-draft it.',
+            data.locked
+              ? 'This share email expired. Share the skill again to draft a new one.'
+              : 'This draft expired or is no longer available. Ask Gator to re-draft it.',
             'info',
           );
         }
@@ -13890,15 +14000,32 @@ function _fuzzyFilterCommands(commands, query) {
   return scored.map((x) => x.command);
 }
 
-// Hosts whose https images may render inline in chat. Any other image URL stays a
-// plain link so model output can't beacon data out through an image request.
-const INLINE_IMAGE_HOSTS = ['mcp-platform.amd.com'];
+// Hosts whose https images may render inline in chat: the hosts the server says the user's
+// connected MCP servers allow (inline_image_hosts() in web/routes/inline_images.py, delivered in
+// the page bootstrap and by GET /api/config/mcp). Any other image URL stays a plain link so model
+// output can't beacon data out through an image request.
+const INLINE_IMAGE_HOSTS = new Set();
+
+window.setInlineImageHosts = function (hosts) {
+  INLINE_IMAGE_HOSTS.clear();
+  (Array.isArray(hosts) ? hosts : []).forEach((host) => {
+    if (typeof host === 'string' && host) INLINE_IMAGE_HOSTS.add(host.toLowerCase());
+  });
+};
+window.setInlineImageHosts(window.__INLINE_IMAGE_HOSTS__);
 
 function _isInlineImageUrl(href) {
   if (href.startsWith('/api/files/')) return !href.includes('..');
   try {
     const u = new URL(href.replace(/&amp;/g, '&'));
-    return u.protocol === 'https:' && INLINE_IMAGE_HOSTS.includes(u.hostname);
+    // Same URL limits as is_inline_image_url() on the server: https, default port, no credentials.
+    return (
+      u.protocol === 'https:' &&
+      INLINE_IMAGE_HOSTS.has(u.hostname) &&
+      u.port === '' &&
+      !u.username &&
+      !u.password
+    );
   } catch (_) {
     return false;
   }
@@ -16065,11 +16192,7 @@ form.addEventListener('submit', async (e) => {
             ..._sendPinFields,
           };
       _permissionResendPayload = _postBody;
-      const _postPromise = fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(_postBody),
-      });
+      const _postPromise = _postChatRetryingBusyTurn(_postBody, () => _userStopped);
       // Stop pressed while the POST is still pending must not wait for the server: release the
       // UI now and cancel the task if the POST ever returns one.
       const _stoppedDuringPost = new Promise((release) => {
@@ -17971,7 +18094,7 @@ function _initNotificationStream() {
           const banner = document.createElement('div');
           banner.id = '_slack_reconnect_banner';
           banner.style.cssText =
-            'display:flex;align-items:center;gap:8px;padding:8px 12px;margin:4px 0;background:var(--bg-elevated,#1e1e2e);border:1px solid var(--border,#333);border-radius:8px;font-size:0.85em;color:var(--text-muted,#aaa)';
+            'display:flex;align-items:center;gap:8px;padding:8px 12px;margin:4px 0;background:var(--bg-elevated,#1e1e2e);border:1px solid var(--border,#333);border-radius:8px;font-size:0.85em;color:var(--text-dim,#aaa)';
           banner.innerHTML =
             '<span style="color:#f59e0b">⚠️</span><span>Slack workspace access was restricted. Reconnecting may fix it if a scope was missing.</span>';
           const btn = document.createElement('button');
@@ -19874,6 +19997,25 @@ function _renderMcpConnections(connections) {
       actions.appendChild(completeBtn);
     }
 
+    if (c.transport === 'stdio') {
+      if (c.sandbox_approved === false) {
+        const needs = document.createElement('div');
+        needs.className = 'srow-sub';
+        needs.style.cssText = 'color:#b26a00';
+        needs.textContent = 'This server now runs in a sandbox. Review what it can access.';
+        info.appendChild(needs);
+      }
+      const reviewBtn = document.createElement('button');
+      reviewBtn.className = 'btn-ghost';
+      reviewBtn.style.cssText = 'font-size:.78rem';
+      reviewBtn.textContent = c.sandbox_approved === false ? 'Review access' : 'Access';
+      reviewBtn.addEventListener('click', () => {
+        if (typeof window.openMcpSandboxReviewModal !== 'function') return;
+        window.openMcpSandboxReviewModal(c, { onSuccess: () => _loadMcpConnections() });
+      });
+      actions.appendChild(reviewBtn);
+    }
+
     const editBtn = document.createElement('button');
     editBtn.className = 'btn-ghost';
     editBtn.style.cssText = 'font-size:.78rem';
@@ -19936,10 +20078,16 @@ async function _checkMcpHealth(id, dotEl) {
 }
 
 // Load and render connections — called on Settings open + after add/delete
+// A newer load supersedes an older one still in flight, and a failed load drops the inline
+// image hosts, so a stale answer can never keep a host trusted.
+let _mcpLoadGeneration = 0;
 async function _loadMcpConnections() {
+  const generation = ++_mcpLoadGeneration;
   try {
     const res = await fetch('/api/config/mcp');
+    if (generation !== _mcpLoadGeneration) return;
     if (!res.ok) {
+      window.setInlineImageHosts([]);
       while (mcpList.firstChild) mcpList.removeChild(mcpList.firstChild);
       const errDiv = document.createElement('div');
       errDiv.className = 'srow-sub';
@@ -19949,19 +20097,23 @@ async function _loadMcpConnections() {
       return;
     }
     const data = await res.json();
+    if (generation !== _mcpLoadGeneration) return;
     const connections = data.connections || [];
     // The page-load bootstrap is only a snapshot. Connections added through
     // specialized flows (notably Atlassian MCP OAuth) used to refresh the
     // Settings list but not SKILL_REGISTRY, so the backend could auto-select
     // the MCP while the / picker required Ctrl+R to see it. Reconcile every
     // enabled, tool-bearing connection into the live slash-skill registry.
-    connections.forEach((connection) => {
-      if (connection.enabled !== false && Number(connection.tool_count || 0) > 0) {
-        window.registerMcpSkill(connection.id, connection.name || connection.id);
-      }
-    });
+    const active = connections.filter(
+      (connection) => connection.enabled !== false && Number(connection.tool_count || 0) > 0,
+    );
+    active.forEach((connection) =>
+      window.registerMcpSkill(connection.id, connection.name || connection.id),
+    );
+    window.setInlineImageHosts(data.inline_image_hosts);
     _renderMcpConnections(connections);
   } catch (e) {
+    if (generation === _mcpLoadGeneration) window.setInlineImageHosts([]);
     console.error('Failed to load MCP connections', e);
   }
 }
@@ -20878,14 +21030,72 @@ if (document.readyState === 'loading') {
 // GitHub/Jira/Confluence: /api/config already returns these in plaintext, so
 // the secret field gets the real value (masked visually by type="password",
 // revealable via the Show/hide eye button), not an empty field.
+// Same shape as the Jira site rows: the first row is the default account.
+function addGoogleAccountRow(value = '', signedIn = null) {
+  const list = document.querySelector('#google-ws-accounts .site-list');
+  if (!list) return null;
+  const isDefault = list.children.length === 0;
+  const row = document.createElement('div');
+  row.className = 'site-row';
+  const input = document.createElement('input');
+  input.type = 'email';
+  input.className = 'key-field';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.placeholder = isDefault ? 'Your Google email (e.g. you@gmail.com)' : 'Another Google email';
+  input.value = value;
+  row.appendChild(input);
+  if (signedIn !== null) {
+    const status = document.createElement('span');
+    status.className = 'site-row-tag';
+    status.textContent = signedIn ? 'Signed in' : 'Not signed in';
+    row.appendChild(status);
+  }
+  if (isDefault) {
+    const tag = document.createElement('span');
+    tag.className = 'site-row-tag';
+    tag.textContent = 'Default';
+    row.appendChild(tag);
+  } else {
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'site-remove';
+    remove.title = 'Remove account';
+    remove.setAttribute('aria-label', 'Remove account');
+    remove.textContent = '×';
+    remove.addEventListener('click', () => row.remove());
+    row.appendChild(remove);
+  }
+  list.appendChild(row);
+  return input;
+}
+
+function setGoogleAccounts(accounts) {
+  const list = document.querySelector('#google-ws-accounts .site-list');
+  if (!list) return;
+  list.replaceChildren();
+  const rows = accounts && accounts.length ? accounts : [{ email: '', signed_in: null }];
+  rows.forEach((a) => addGoogleAccountRow(a.email, a.signed_in));
+}
+
+function googleAccountValues() {
+  const list = document.querySelector('#google-ws-accounts .site-list');
+  if (!list) return [];
+  return Array.from(list.querySelectorAll('input'))
+    .map((i) => i.value.trim())
+    .filter(Boolean);
+}
+
 async function _refreshGoogleWsCredentials() {
   try {
-    const [presetRes, cfgRes] = await Promise.all([
+    const [presetRes, cfgRes, statusRes] = await Promise.all([
       fetch('/api/config/mcp/presets/google'),
       fetch('/api/config'),
+      fetch('/api/config/google/status'),
     ]);
     const preset = await presetRes.json();
     const cfg = await cfgRes.json();
+    if (statusRes.ok) setGoogleAccounts((await statusRes.json()).accounts || []);
     const redirectEl = document.getElementById('google-ws-redirect-uri');
     if (redirectEl && preset.redirect_uri) redirectEl.textContent = preset.redirect_uri;
     const cidInput = document.getElementById('google-ws-client-id-input');
@@ -20911,7 +21121,6 @@ async function _saveGoogleWsCredentials() {
   const csecInput = document.getElementById('google-ws-client-secret-input');
   const saveBtn = document.getElementById('google-ws-cred-save-btn');
   const msg = document.getElementById('google-ws-cred-msg');
-  const connectBtn = document.getElementById('google-ws-connect-btn');
   const clientId = cidInput.value.trim();
   const clientSecret = csecInput.value.trim();
   if (!clientId || !clientSecret) {
@@ -20926,7 +21135,11 @@ async function _saveGoogleWsCredentials() {
     const res = await fetch('/api/config/google', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ client_id: clientId, client_secret: clientSecret }),
+      body: JSON.stringify({
+        client_id: clientId,
+        client_secret: clientSecret,
+        accounts: googleAccountValues(),
+      }),
     });
     const d = await res.json();
     if (!res.ok) {
@@ -20936,21 +21149,23 @@ async function _saveGoogleWsCredentials() {
       return;
     }
     saveBtn.textContent = 'Update';
-    // Not connected yet — a saved credential is useless on its own, so finish
-    // the job and connect right away instead of making the user find and
-    // click a second "Connect" button above. Only skip this when a
-    // connection already exists (rotating the secret shouldn't silently
-    // tear down and reconnect a working session).
-    const alreadyConnected = connectBtn && connectBtn.classList.contains('hidden');
-    if (alreadyConnected) {
-      msg.textContent = '✓ Credentials updated';
-      msg.style.color = 'var(--success)';
+    // Always reconnect: the running server only reads the client secret and
+    // default account at launch, so a changed value must restart it.
+    msg.textContent = '✓ Saved — connecting…';
+    msg.style.color = 'var(--success)';
+    const connected = await _connectGoogleWorkspace();
+    if (connected) {
+      msg.textContent = '';
     } else {
-      msg.textContent = '✓ Saved — connecting…';
-      msg.style.color = 'var(--success)';
-      await _connectGoogleWorkspace();
-      if (msg.textContent.indexOf('Failed') === -1) msg.textContent = '';
+      const detailText = document.getElementById('google-ws-detail')?.textContent || '';
+      const why = detailText.replace(/^Failed:\s*/, '');
+      msg.textContent =
+        '✓ Saved — but reconnecting to Google Workspace failed' +
+        (why ? ': ' + why : '') +
+        '. Use Connect to try again.';
+      msg.style.color = 'var(--warning)';
     }
+    _refreshGoogleWsCredentials();
   } catch (err) {
     msg.textContent = '✗ ' + err.message;
     msg.style.color = 'var(--danger)';
@@ -21086,9 +21301,10 @@ async function _connectGoogleWorkspace() {
   const disconnectBtn = document.getElementById('google-ws-disconnect-btn');
   const detail = document.getElementById('google-ws-detail');
   const dot = document.getElementById('google-ws-dot');
-  if (!connectBtn || !detail || !dot) return;
+  if (!connectBtn || !detail || !dot) return false;
   connectBtn.disabled = true;
   connectBtn.textContent = 'Connecting…';
+  let connected = false;
   detail.textContent = 'Loading preset…';
 
   try {
@@ -21182,12 +21398,14 @@ async function _connectGoogleWorkspace() {
     detail.textContent = 'Connected · ' + saveData.name;
     connectBtn.classList.add('hidden');
     disconnectBtn?.classList.remove('hidden');
+    connected = true;
   } catch (err) {
     detail.textContent = 'Failed: ' + err.message;
     dot.className = 'section-status st-err';
   }
   connectBtn.disabled = false;
   connectBtn.textContent = 'Connect';
+  return connected;
 }
 
 async function _disconnectGoogleWorkspace() {
@@ -21240,6 +21458,10 @@ function _initGoogleWorkspaceSettings() {
   _refreshGoogleWsCredentials();
   const credSaveBtn = document.getElementById('google-ws-cred-save-btn');
   if (credSaveBtn) credSaveBtn.addEventListener('click', () => _saveGoogleWsCredentials());
+  document.getElementById('google-ws-add-account')?.addEventListener('click', () => {
+    const input = addGoogleAccountRow();
+    if (input) input.focus();
+  });
   if (connectBtn) {
     connectBtn.addEventListener('click', (e) => {
       e.stopPropagation();

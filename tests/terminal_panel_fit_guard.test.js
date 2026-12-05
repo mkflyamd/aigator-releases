@@ -12,6 +12,11 @@ const vm = require('vm');
 
 const src = fs.readFileSync(path.join(__dirname, '..', 'web', 'static', 'terminal.js'), 'utf8');
 
+const tabA11ySrc = fs.readFileSync(
+  path.join(__dirname, '..', 'web', 'static', 'tab-a11y.js'),
+  'utf8',
+);
+
 function makeContext() {
   const sockets = [];
   const timers = [];
@@ -35,6 +40,7 @@ function makeContext() {
           (on === undefined ? !classes.has(c) : on) ? classes.add(c) : classes.delete(c),
         contains: (c) => classes.has(c),
       },
+      setAttribute() {},
       appendChild(c) {
         c.parentNode = el;
         el.children.push(c);
@@ -147,6 +153,8 @@ function makeContext() {
     console,
   };
   vm.createContext(ctx);
+  vm.runInContext(tabA11ySrc, ctx, { filename: 'tab-a11y.js' });
+  ctx.GatorTabs = win.GatorTabs;
   vm.runInContext(src, ctx, { filename: 'terminal.js' });
 
   const runTimers = () => {

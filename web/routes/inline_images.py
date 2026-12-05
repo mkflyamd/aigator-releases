@@ -1,7 +1,18 @@
 """Serve an image shown inline in chat so the UI can download or save it.
 
-Only /api/files/ outputs and https images on INLINE_IMAGE_HOSTS are served; keep
-that list in sync with INLINE_IMAGE_HOSTS in web/static/app.js (a test enforces it).
+Only /api/files/ outputs and https images hosted by one of the user's connected MCP
+servers are served.
+
+Trust this implies: connecting an MCP server also lets the AI Gator backend fetch
+images from any path on that server's host, without sending the connection's
+credentials. The limits that make this acceptable: the connection must be enabled,
+use the http transport and an https URL on the default port (443); the image URL must
+be https on that host and port 443, with no URL credentials; the fetch is GET only,
+follows no redirects, accepts only image content types and stops at a size cap.
+The page gets the qualifying hosts from inline_image_hosts (in the bootstrap and in
+GET /api/config/mcp) instead of working them out itself, and applies the same URL
+checks as is_inline_image_url. web/tests/fixtures/inline_image_authority.json holds the
+cases both sides must agree on.
 """
 
 import asyncio
@@ -11,6 +22,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import httpx
+from config import load_config
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel
@@ -21,7 +33,6 @@ from routes.utils import _open_file_dialog
 
 router = APIRouter()
 
-INLINE_IMAGE_HOSTS = ("mcp-platform.amd.com",)
 _MAX_BYTES = 25 * 1024 * 1024
 _EXT_BY_TYPE = {
     "image/png": ".png",
@@ -38,6 +49,42 @@ _TYPE_BY_EXT = {
 }
 _LOCAL_PATH = re.compile(r"^/api/files/([^/]+)/([^/]+)$")
 _fetch_locks: dict[str, asyncio.Lock] = {}
+
+
+def _connection_host(conn: dict) -> str | None:
+    """The host a connection lets inline images come from, or None when it does not qualify."""
+    if not conn.get("enabled", True) or conn.get("transport", "http") != "http":
+        return None
+    try:
+        parts = urlsplit(conn.get("url", "") or "")
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme != "https" or not parts.hostname or port not in (None, 443):
+        return None
+    return parts.hostname
+
+
+def inline_image_hosts() -> frozenset[str]:
+    """Hostnames of the enabled http-transport MCP connections that use https on the default port."""
+    hosts = (_connection_host(conn) for conn in load_config().get("mcp_connections", []))
+    return frozenset(host for host in hosts if host)
+
+
+def is_inline_image_url(url: str, hosts) -> bool:
+    """An https URL on port 443 of one of `hosts`, with no URL credentials."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "https"
+        and parts.hostname in hosts
+        and not parts.username
+        and not parts.password
+        and port in (None, 443)
+    )
 
 
 async def _fetch_remote(url: str) -> tuple[bytes, str]:
@@ -77,15 +124,9 @@ def _load_local(path: str) -> tuple[bytes, str, str]:
 
 
 async def _load_remote(url: str) -> tuple[bytes, str, str]:
-    parts = urlsplit(url)
-    if (
-        parts.scheme != "https"
-        or parts.hostname not in INLINE_IMAGE_HOSTS
-        or parts.username
-        or parts.password
-        or parts.port not in (None, 443)
-    ):
+    if not is_inline_image_url(url, inline_image_hosts()):
         raise HTTPException(status_code=400, detail="Unsupported image URL")
+    parts = urlsplit(url)
     name = unquote(parts.path.rsplit("/", 1)[-1])
     # Remote links are short-lived and may be single-use, and the browser's own
     # <img> request can use them up. Fetch once, keep the bytes under the outputs

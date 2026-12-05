@@ -40,6 +40,10 @@ contextBridge.exposeInMainWorld('gatorShell', {
     ipcRenderer.on('outlook-pane:compose-closed', listener);
     return () => ipcRenderer.removeListener('outlook-pane:compose-closed', listener);
   },
+  popOutTerminal: (sessionId, label) => ipcRenderer.invoke('terminal:pop-out', sessionId, label),
+  closeTerminalPopout: (sessionId) => ipcRenderer.invoke('terminal:close-pop-out', sessionId),
+  onTerminalPopoutClosed: (cb) =>
+    ipcRenderer.on('terminal:popout-closed', (_e, sessionId) => cb(sessionId)),
 
   // ── OneDrive ────────────────────────────────────────────────────────
   showOneDrive: () => ipcRenderer.invoke('external-pane:show', 'onedrive'),
@@ -175,4 +179,8 @@ contextBridge.exposeInMainWorld('gatorShell', {
     ipcRenderer.on('web-pin:event', listener);
     return () => ipcRenderer.removeListener('web-pin:event', listener);
   },
+  // Host consent for an MCP server that must run outside the sandbox. The main
+  // process fetches the preview, shows a native dialog, and signs on Allow; this
+  // only asks. Resolves to { ok: true, digest } or { ok: false, cancelled/error }.
+  requestHostConsent: (connectionId) => ipcRenderer.invoke('mcp-host-consent', connectionId),
 });
