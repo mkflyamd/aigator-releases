@@ -89,13 +89,68 @@ def _file_hash(path: str, info: os.stat_result) -> str:
     return digest
 
 
+def _is_inside(path: Path, root: Path) -> bool:
+    """True when `path` resolves to `root` or somewhere beneath it (both already realpath'd)."""
+    if sys.platform == "win32":
+        return os.path.normcase(str(path)) == os.path.normcase(str(root)) or os.path.normcase(
+            str(path)).startswith(os.path.normcase(str(root)) + os.sep)
+    return path == root or root in path.parents
+
+
+def _is_uv_python_junction(rel_parent: str, *, is_symlink: bool, is_junction: bool, target: Path | None,
+                           target_is_dir: bool, root: Path) -> bool:
+    """Whether a link this digest would otherwise reject is uv's managed-Python alias.
+
+    `uv` installs a minor-version junction `python/cpython-3.12-... -> cpython-3.12.X-...`. That one link is
+    allowed — and only it: a junction (never a symlink) directly inside a folder named `python` (uv's
+    managed-Python install folder, whatever the caller's root is), resolving to a real folder still inside the
+    root. A junction pointing outside, or a symlink of any kind, is refused like every other link."""
+    parent = rel_parent.rstrip("/").rsplit("/", 1)[-1]
+    return (
+        not is_symlink
+        and is_junction
+        and parent == "python"
+        and target is not None
+        and target_is_dir
+        and _is_inside(target, root)
+    )
+
+
+def _uv_python_junction(entry: os.DirEntry, rel_parent: str, root: Path, *, windows: bool | None = None,
+                        junction_check=None) -> Path | None:
+    """Resolve `entry` to the folder uv's junction points at when it is uv's managed-Python alias, else None.
+    Junctions exist only on Windows; elsewhere (and for every other link) this is None."""
+    windows = sys.platform == "win32" if windows is None else windows
+    if not windows:
+        return None
+    junction = os.path.isjunction if junction_check is None else junction_check
+    try:
+        if not junction(entry.path):
+            return None
+        target = Path(os.path.realpath(entry.path))
+        target_is_dir = os.path.isdir(target)
+    except OSError:
+        return None
+    if not _is_uv_python_junction(rel_parent, is_symlink=entry.is_symlink(), is_junction=True, target=target,
+                                  target_is_dir=target_is_dir, root=root):
+        return None
+    return target
+
+
 def folder_digest(folder: str | Path) -> str:
     """SHA-256 over sorted `<relative posix path>\\0<sha256 of file bytes>` lines for every regular file, excluding
-    `.git`, `__pycache__` and a top-level `state/`. A symlink or junction anywhere raises UndigestableFolder."""
+    `.git`, `__pycache__` and a top-level `state/`. A symlink or junction anywhere raises UndigestableFolder,
+    except uv's managed-Python minor-version junction directly under `deps/python`, whose target is walked instead."""
     root = Path(folder)
     lines: list[bytes] = []
 
-    def walk(directory: str, rel: str) -> None:
+    def walk(directory: str, rel: str, ancestors: frozenset[str] = frozenset()) -> None:
+        # `ancestors` are the realpaths on the current walk path. Following a link back onto one of them would
+        # loop forever, so it is refused; a sibling reached twice (uv's junction and its real folder) is fine.
+        real = os.path.normcase(os.path.realpath(directory))
+        if real in ancestors:
+            raise UndigestableFolder(f"{rel.rstrip('/') or directory} is a link cycle")
+        ancestors = ancestors | {real}
         try:
             with os.scandir(directory) as it:
                 entries = sorted(it, key=lambda e: e.name)
@@ -103,11 +158,15 @@ def folder_digest(folder: str | Path) -> str:
             raise UndigestableFolder(f"cannot read {directory}: {type(exc).__name__}") from exc
         for entry in entries:
             if _is_link(entry):
-                raise UndigestableFolder(f"{rel + entry.name} is a link")
+                target = _uv_python_junction(entry, rel, root)
+                if target is None:
+                    raise UndigestableFolder(f"{rel + entry.name} is a link")
+                walk(str(target), rel + entry.name + "/", ancestors)  # digest the real files behind uv's junction
+                continue
             if entry.is_dir(follow_symlinks=False):
                 if entry.name in _SKIP_DIRS or (not rel and entry.name == "state"):
                     continue
-                walk(entry.path, rel + entry.name + "/")
+                walk(entry.path, rel + entry.name + "/", ancestors)
             elif entry.is_file(follow_symlinks=False):
                 try:
                     info = entry.stat(follow_symlinks=False)

@@ -88,8 +88,15 @@ def prepare_python(connection_id: str, dependencies: Sequence[str], python: str,
     deps, cache = deps_dir(connection_id, root), cache_dir(connection_id, root)
     shutil.rmtree(deps, ignore_errors=True)
     shutil.rmtree(cache, ignore_errors=True)
-    deps.mkdir(parents=True)
-    cache.mkdir(parents=True)
+    try:
+        deps.mkdir(parents=True)
+        cache.mkdir(parents=True)
+    except FileExistsError:
+        # A process from an earlier start still holds a file in deps/venv, so Windows refused part of the delete. The
+        # caller ends the server's processes before preparing; if one is left it is reported as the reason rather
+        # than crashing with a raw WinError.
+        return PrepareResult(False, "The server's previous process is still running, so its packages cannot be "
+                                    "replaced. Stop it and prepare again.")
     try:
         python_args = ["--python", python] if python else []
         ok, error = _run([str(uv), "venv", "--managed-python", *python_args, str(deps / "venv")], uv, deps, cache)

@@ -1358,6 +1358,14 @@ def add_or_update(entry: dict) -> dict:
             if not str(v).strip() and k in old_env:
                 cur_env[k] = old_env[k]
         entry["env"] = cur_env
+        # An edit changes what the form shows; it must not drop what the form can never show. Ownership, the prepared
+        # launch and the server folder are not fields of the Edit dialog, so an edited record that lost them would be
+        # a different server: its approval no longer matched (needs_approval) and `launch_deps: false` made the start
+        # run uv on the host instead of the prepared venv. `cwd` is a script-folder setting the form also does not
+        # carry, and it is part of the launch digest, so dropping it silently voided the approval too.
+        entry = {**{k: existing[k] for k in ("plugin_id", "launch_deps", "server_dir") if existing.get(k)}, **entry}
+        if existing.get("cwd") and not (entry.get("cwd") or "").strip():
+            entry["cwd"] = existing["cwd"]
 
     if transport == "stdio":
         # The approval is only ever read from the stored record, never from the caller.
@@ -1374,6 +1382,11 @@ def add_or_update(entry: dict) -> dict:
             "env": dict(entry.get("env", {})),
             "name": entry.get("name", "") or "",
         }
+        # An edit reconnects the stored record, and the sandbox plans its container, deps folder and preparation from
+        # that record's id (`mcp_service._start_key`, `plan_runtime`). Without it a prepared server's start raised
+        # KeyError: 'id' — the reason a prepared server could not be reconnected from the form after its first stop.
+        if edit_id:
+            provisional["id"] = edit_id
         if entry.get("cwd"):
             provisional["cwd"] = entry["cwd"]
         _carry_launch_fields(provisional, entry)
@@ -1839,6 +1852,9 @@ def register_plugin_mcp_server(
 
     fence = _Fence(conn_id)
     entry = {"connection_id": conn_id, "name": display_name, "transport": transport, "_sync": True, "_fence": fence}
+    # The provisional is rebuilt from the plugin's manifest on every register, so carry the fields add_or_update's
+    # edit path carries forward: a connect-failure record must keep its ownership and prepared launch, or the next
+    # review sees a server with a different identity and a different approval.
     if transport == "stdio":
         entry["command"] = provisional.get("command", "")
         entry["args"] = provisional.get("args", [])
@@ -2170,6 +2186,39 @@ def complete_pending_secrets(connection_id: str, values: dict[str, str]) -> dict
         }
 
     return {"ok": True, "id": connection_id, "tool_count": result.get("tool_count", 0)}
+
+
+def connect_after_preparation(connection_id: str) -> dict:
+    """Start a stored stdio server whose packages were just prepared and register the tools it returns.
+
+    Preparing builds `deps/` and stores the baseline; it never starts the server, so a connection approved through the
+    review step stayed disabled with no tools until this ran. This is the same background connect the Edit form does
+    (`add_or_update`'s async stdio path), rebuilt from the stored record: the approval, the baseline and the launch
+    fields are read back from it, never taken from a caller. Only a current approval may connect — without one the
+    start is refused and the row keeps asking for the review."""
+    from marketplace import mcp_service
+
+    conn = next((c for c in _load_connections() if c.get("id") == connection_id), None)
+    if conn is None or conn.get("transport") != "stdio":
+        return {"ok": False, "error": "Connection not found"}
+    if not mcp_service.approval_is_current(conn):
+        return {"ok": False, "error": "This server needs your approval before it can start."}
+    if conn.get("connect_status") == _CONNECT_STATUS_CONNECTING:
+        return {"ok": True, "id": connection_id, "status": _CONNECT_STATUS_CONNECTING}
+    provisional = {
+        "transport": "stdio",
+        "command": conn.get("command", ""),
+        "args": list(conn.get("args") or []),
+        "env": dict(conn.get("env") or {}),
+        "name": conn.get("name", "") or "",
+    }
+    if conn.get("cwd"):
+        provisional["cwd"] = conn["cwd"]
+    # Carry the fields a rebuilt record must keep: plugin ownership, the prepared launch, and the stored sandbox
+    # approval/baseline. Without them add_or_update would re-probe an unprepared server and drop its ownership.
+    _carry_launch_fields(provisional, conn)
+    entry = {"connection_id": connection_id, "_sync": False, **provisional}
+    return add_or_update(entry)
 
 
 def health_check(connection_id: str) -> dict:

@@ -28,6 +28,7 @@ import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Mapping
 
 from .paths import APP_FOLDER_REFUSAL, protects_app
 from .spawned import SandboxProcess, SpawnRequest
@@ -390,6 +391,29 @@ def _container_dir_ok(folder: Path) -> bool:
         and not _is_link(folder)
         and not _is_link(folder.parent)
     )
+
+
+def prepare_known_folders(profile: str, env: Mapping[str, str]) -> None:
+    """Create the folders this profile's redirected known folders and temp path resolve to, under the run folder
+    (the sandbox sets `LOCALAPPDATA`, `APPDATA` and `USERPROFILE` all to it).
+
+    An AppContainer process cannot read the user's real profile, so Windows redirects those locations under the
+    values in the child environment. A redirected known-folder lookup (SHGetKnownFolderPath, or the older API
+    that reads it) only succeeds when the target already exists; otherwise it fails with "path not found" and
+    any library that needs its config dir at import refuses to start. The container engine also rewrites TEMP to
+    `<run>\\Packages\\<profile>\\AC\\Temp`, which must exist for any process that calls GetTempPath. Creating these
+    before the process starts makes such a library work without knowing it is sandboxed. Best effort: never
+    raises."""
+    base = env.get("USERPROFILE") or env.get("LOCALAPPDATA")
+    if not base:
+        return
+    base = Path(base)
+    try:
+        (base / "AppData" / "Roaming").mkdir(parents=True, exist_ok=True)
+        (base / "AppData" / "Local" / "Packages" / profile / "AC").mkdir(parents=True, exist_ok=True)
+        (base / "Packages" / profile / "AC" / "Temp").mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        _log.warning("sandbox: could not prepare the profile's redirected folders (%s)", type(exc).__name__)
 
 
 def _scrub_container(sid: str) -> None:
@@ -1124,8 +1148,9 @@ def launch(req: SandboxRequest) -> SandboxResult:
                 "in a few minutes. If it keeps failing, restart AI Gator and fix the permissions on that folder "
                 "(the sandbox's access entry must be removable by your account)."
             )
+        profile = PROFILE_NAME + SHELL_PROFILE_SUFFIX if req.scratch_path else PROFILE_NAME
         try:
-            psid, sid = ensure_profile(PROFILE_NAME + SHELL_PROFILE_SUFFIX if req.scratch_path else PROFILE_NAME)
+            psid, sid = ensure_profile(profile)
         except OSError as exc:
             raise SandboxUnavailable(f"Windows could not create the AppContainer sandbox profile ({exc}).") from exc
         try:
@@ -1148,6 +1173,7 @@ def launch(req: SandboxRequest) -> SandboxResult:
             if blocked:
                 raise SandboxPathNotGrantable(blocked)
             _scrub_container(sid)
+            prepare_known_folders(profile, req.env)
             attempted: list[Path] = []
             setup_deadline = time.monotonic() + SETUP_SECONDS
             try:
@@ -1420,6 +1446,7 @@ def spawn(req: SpawnRequest) -> SandboxProcess:
             raise SandboxPathNotGrantable(blocked)
         _ensure_mcp_grants(req.container, profile, sid, needs)
         _scrub_container(sid)
+        prepare_known_folders(profile, req.env)
         return _spawn_contained(_api(), req, psid)
     finally:
         _api().adv.FreeSid(psid)
