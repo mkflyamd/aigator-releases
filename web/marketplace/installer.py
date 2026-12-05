@@ -10,6 +10,7 @@ import shutil
 import threading
 import urllib.request
 import zipfile
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -152,6 +153,51 @@ def _replace_plugin_bundle_directory(plugin_dir: Path, files: dict[str, bytes]) 
         raise
 
 
+def _swap_skill_directory(skill_dir: Path, files: dict[str, bytes], replace: bool, commit: Callable[[], None]) -> None:
+    """Stage a complete skill tree beside INSTALLED_SKILLS_DIR, swap it in with a
+    backup, then run commit(). Any exception restores the previous directory.
+
+    Staging stays outside INSTALLED_SKILLS_DIR because shared.load_installed_skill_prompts
+    scans it recursively for SKILL.md. Without replace, the old tree is copied into
+    staging first so files the package does not mention survive."""
+    nonce = uuid4().hex
+    staging = INSTALLED_SKILLS_DIR.parent / ".skill-staging" / nonce
+    backup = INSTALLED_SKILLS_DIR.parent / ".skill-backups" / nonce
+    had_old = skill_dir.exists()
+    moved_old = False
+    swapped = False
+    try:
+        staging.parent.mkdir(parents=True, exist_ok=True)
+        if had_old and not replace:
+            shutil.copytree(skill_dir, staging)
+        else:
+            staging.mkdir()
+        _write_files_atomically(staging, files)
+        if not (staging / "SKILL.md").is_file():
+            raise ValueError("No SKILL.md found in staged skill")
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        skill_dir.parent.mkdir(parents=True, exist_ok=True)
+        with _BUNDLE_SWAP_LOCK:
+            if had_old:
+                os.replace(skill_dir, backup)
+                moved_old = True
+            os.replace(staging, skill_dir)
+            swapped = True
+        commit()
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        if swapped:
+            shutil.rmtree(skill_dir, ignore_errors=True)
+        if moved_old and backup.exists() and not skill_dir.exists():
+            os.replace(backup, skill_dir)
+        raise
+    if moved_old:
+        try:
+            shutil.rmtree(backup)
+        except OSError as exc:
+            logger.warning("Could not remove replaced skill backup %s: %s", backup, exc)
+
+
 def load_installed() -> list[dict]:
     """Return list of installed skill entries from installed-skills.json."""
     installed_json = INSTALLED_SKILLS_DIR / "installed-skills.json"
@@ -281,12 +327,19 @@ def install_skill_md(
     install_url: str = "",
     _local_zip_bytes: bytes | None = None,
     expected_digest: str = "",
+    replace_files: bool = False,
+    finalize: Callable[[], None] | None = None,
 ) -> dict:
     """Install a skill from inline SKILL.md, a URL, or raw ZIP bytes.
 
     The whole package is read first. If expected_digest is given and the
     content's digest differs (the content changed since the user approved it),
-    nothing is written and the error is "content_changed". skill_id may be
+    nothing is written and the error is "content_changed". The package is staged
+    as a complete sibling tree and swapped in with a backup; with replace_files
+    the new tree contains only the package's files, so files the package does not
+    contain are dropped. finalize() runs after the index is saved; if it or any
+    earlier step raises, the directory and installed-skills.json are restored and
+    the call returns an error. skill_id may be
     empty when _local_zip_bytes is supplied; it is derived from the SKILL.md
     frontmatter name (or the folder name) in that case.
 
@@ -323,34 +376,48 @@ def install_skill_md(
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
 
-    with _SKILL_OPS_LOCK:
-        # Only remove a directory this call created if the write fails.
-        created_now = not skill_dir.exists()
+    def restore_index_entry(previous: dict | None) -> None:
         try:
-            skill_dir.mkdir(parents=True, exist_ok=True)
-            _write_files_atomically(skill_dir, files)
+            with _INSTALL_INDEX_LOCK:
+                entries = [e for e in load_installed() if e.get("id") != skill_id]
+                if previous is not None:
+                    entries.append(previous)
+                save_installed(entries)
+        except Exception:
+            logger.warning("Could not restore installed-skills.json after a failed install of %s", skill_id)
+
+    def commit() -> None:
+        with _INSTALL_INDEX_LOCK:
+            existing = load_installed()
+            previous = next((e for e in existing if e.get("id") == skill_id), None)
+            was_disabled = replace_files and bool(previous and previous.get("disabled"))
+            entries = [e for e in existing if e.get("id") != skill_id]
+            entry = {
+                "id": skill_id,
+                "version": version,
+                "tier": tier,
+                "installed_at": datetime.now(timezone.utc).isoformat(),
+                "has_tools": (skill_dir / "tools.py").exists(),
+            }
+            if was_disabled:
+                entry["disabled"] = True
+            entries.append(entry)
+            save_installed(entries)
+        if finalize is not None:
+            try:
+                finalize()
+            except Exception:
+                restore_index_entry(previous)
+                raise
+
+    with _SKILL_OPS_LOCK:
+        try:
+            _swap_skill_directory(skill_dir, files, replace_files, commit)
         except ValueError as exc:
-            if created_now:
-                shutil.rmtree(skill_dir, ignore_errors=True)
             return {"ok": False, "error": str(exc)}
         except Exception as exc:
-            if created_now:
-                shutil.rmtree(skill_dir, ignore_errors=True)
-            logger.warning("Skill install write failed for %s: %s", skill_id, exc)
+            logger.warning("Skill install failed for %s: %s", skill_id, exc)
             return {"ok": False, "error": f"Install failed: {exc}"}
-
-        with _INSTALL_INDEX_LOCK:
-            entries = [e for e in load_installed() if e.get("id") != skill_id]
-            entries.append(
-                {
-                    "id": skill_id,
-                    "version": version,
-                    "tier": tier,
-                    "installed_at": datetime.now(timezone.utc).isoformat(),
-                    "has_tools": (skill_dir / "tools.py").exists(),
-                }
-            )
-            save_installed(entries)
         return {
             "ok": True,
             "skill_id": skill_id,
