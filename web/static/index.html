@@ -833,6 +833,15 @@
                   </svg>
                 </button>
               </div>
+              <div class="site-section" id="google-ws-accounts">
+                <div class="site-section-head">
+                  <span class="site-section-title">Google accounts</span>
+                  <button type="button" class="site-add-btn" id="google-ws-add-account">
+                    + Add account
+                  </button>
+                </div>
+                <div class="site-list"></div>
+              </div>
               <div class="key-row connection-save-row">
                 <span id="google-ws-cred-msg" class="field-msg"></span>
                 <button id="google-ws-disconnect-btn" class="btn-secondary hidden">
@@ -934,6 +943,12 @@
           <div class="smodal-panel hidden" id="spanel-mcp">
             <div class="spanel-title">MCP Servers</div>
             <div class="spanel-sub">Connect any MCP-compatible tool to AI Gator.</div>
+            <div class="spanel-sub">
+              Connecting a server over https also lets AI Gator fetch images from any path on that
+              server's host, so images it generates can show in chat. The fetch is GET only, on port
+              443, follows no redirects, sends no credentials, accepts only image types and is
+              size-capped.
+            </div>
 
             <div class="spanel-divider mcp-divider">
               <span>Connected</span>
@@ -1092,6 +1107,58 @@
                   <input type="checkbox" id="notif-sound-toggle" />
                   <span class="toggle-track"></span>
                 </label>
+              </div>
+            </div>
+
+            <!-- Privacy: shown only when an admin makes usage reporting available -->
+            <div id="usage-sharing-section" hidden>
+              <div class="spanel-divider">Privacy</div>
+              <div class="srow">
+                <div class="srow-info">
+                  <div class="srow-label" id="usage-sharing-label">
+                    Share usage analytics
+                    <span class="hint-tooltip-wrap usage-tip-wrap" id="usage-sharing-tip-wrap">
+                      <button
+                        type="button"
+                        class="hint-info-btn"
+                        id="usage-sharing-info"
+                        aria-label="What is sent"
+                        aria-describedby="usage-sharing-tip"
+                      >
+                        i
+                      </button>
+                      <div class="hint-tooltip usage-tip" id="usage-sharing-tip" role="tooltip">
+                        <strong>What is sent</strong>
+                        <ul>
+                          <li>Account info</li>
+                          <li>A random ID for this install</li>
+                          <li>Your operating system and AI Gator version</li>
+                          <li>
+                            Counts of messages, tokens, errors, and the features, tools and AI model
+                            families you use
+                          </li>
+                        </ul>
+                        <p><strong>Never sent</strong> Your messages, prompts, files or paths.</p>
+                      </div>
+                    </span>
+                  </div>
+                  <div class="srow-sub" id="usage-sharing-desc">
+                    Usage counts and version info. Never your messages or files.
+                  </div>
+                  <div class="srow-sub" id="usage-sharing-status" role="status"></div>
+                </div>
+                <div class="srow-actions">
+                  <label class="toggle-switch" style="margin: 0">
+                    <input
+                      type="checkbox"
+                      id="usage-sharing-toggle"
+                      checked
+                      aria-labelledby="usage-sharing-label"
+                      aria-describedby="usage-sharing-desc usage-sharing-status"
+                    />
+                    <span class="toggle-track"></span>
+                  </label>
+                </div>
               </div>
             </div>
 
@@ -1299,6 +1366,13 @@
         id="about-version"
         style="font-size: 0.75rem; color: var(--text-muted); margin-top: 0.2rem"
       ></div>
+      <div
+        id="about-usage-note"
+        class="hidden"
+        style="font-size: 0.7rem; color: var(--text-muted); margin-top: 0.5rem"
+      >
+        May collect issues and usage to improve AI Gator.
+      </div>
       <div class="about-divider"></div>
       <button
         id="about-restart-tour"
@@ -2031,6 +2105,7 @@
     <script src="/static/vendor/quill.min.js"></script>
     <script src="/static/vendor/xterm/xterm.js"></script>
     <script src="/static/vendor/xterm/addon-fit.js"></script>
+    <script src="/static/tab-a11y.js"></script>
     <script>
       var _tcb = '?t=' + Date.now();
       var s = document.createElement('script');
@@ -2051,10 +2126,12 @@
       document.write('<scr' + 'ipt src="/static/speech.js' + _cb + '"><\/scr' + 'ipt>');
       document.write('<scr' + 'ipt src="/static/demo-media.js' + _cb + '"><\/scr' + 'ipt>');
       document.write('<scr' + 'ipt src="/static/app.js' + _cb + '"><\/scr' + 'ipt>');
+      document.write('<scr' + 'ipt src="/static/usage-sharing.js' + _cb + '"><\/scr' + 'ipt>');
       document.write('<scr' + 'ipt src="/static/third-pane.js' + _cb + '"><\/scr' + 'ipt>');
       document.write('<scr' + 'ipt src="/static/agents-pane.js' + _cb + '"><\/scr' + 'ipt>');
     </script>
 
+    <script src="/static/skill-sharing.js"></script>
     <script src="/static/marketplace-pane.js"></script>
     <script src="/static/web-pins.js"></script>
     <script src="/static/custom-app-star.js"></script>
@@ -2062,6 +2139,10 @@
       var _cacb = '?t=' + Date.now();
       document.write('<scr' + 'ipt src="/static/tp-code-agent.js' + _cacb + '"><\/scr' + 'ipt>');
       document.write('<scr' + 'ipt src="/static/tp-term-helpers.js' + _cacb + '"><\/scr' + 'ipt>');
+      document.write(
+        '<scr' + 'ipt src="/static/agent-limit-detect.js' + _cacb + '"><\/scr' + 'ipt>',
+      );
+      document.write('<scr' + 'ipt src="/static/agent-handoff.js' + _cacb + '"><\/scr' + 'ipt>');
       document.write(
         '<scr' + 'ipt src="/static/tp-generic-agent-terminal.js' + _cacb + '"><\/scr' + 'ipt>',
       );

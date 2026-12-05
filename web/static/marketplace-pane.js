@@ -11,6 +11,13 @@
   let _activeTab = 'browse';
   let _searchQuery = '';
   let _filterTier = 'all';
+  const _updateStatus = {}; // skill id -> answer of /api/skills/share/update-check
+  // Skills whose Check for update / Update click is still running. _render() rebuilds
+  // every row, so the busy look lives here rather than on the button element.
+  const _updateBusy = new Set();
+  // Row button that should get keyboard focus back once a re-render has rebuilt it.
+  let _pendingFocusKey = null;
+  let _loaded = false; // the first marketplace fetch finished
   let _addSubTab = 'import'; // 'import' | 'create' — active section inside the Add tab
 
   // Skills currently mid-flow through the verified-plugin consent install
@@ -38,7 +45,7 @@
     if (input) input.value = term;
     const filter = document.getElementById('mp-tier-filter');
     if (filter) filter.value = 'all';
-    _render();
+    _render(true);
   }
 
   // ── Public API ─────────────────────────────────────────────────────────────
@@ -81,7 +88,7 @@
     searchInput.className = 'marketplace-search';
     searchInput.addEventListener('input', (e) => {
       _searchQuery = e.target.value.toLowerCase();
-      _render();
+      _render(true);
     });
     const tierFilter = document.createElement('select');
     tierFilter.id = 'mp-tier-filter';
@@ -99,7 +106,7 @@
     });
     tierFilter.addEventListener('change', (e) => {
       _filterTier = e.target.value;
-      _render();
+      _render(true);
     });
     searchRow.appendChild(searchInput);
     searchRow.appendChild(tierFilter);
@@ -134,13 +141,14 @@
 
   // ── Tab switching ──────────────────────────────────────────────────────────
   function _switchTab(tab) {
+    const changed = tab !== _activeTab;
     _activeTab = tab;
     document.querySelectorAll('.mp-tab').forEach((b) => {
       b.classList.toggle('mp-tab-active', b.dataset.tab === tab);
     });
     const searchRow = document.getElementById('mp-search-row');
     if (searchRow) searchRow.style.display = tab === 'browse' ? '' : 'none';
-    _render();
+    _render(changed);
   }
 
   // ── Delegated click handler (no inline onclick) ────────────────────────────
@@ -158,6 +166,8 @@
       _editMineSkill(btn.dataset.skillId);
     } else if (action === 'share-mine') {
       _shareMineSkill(btn.dataset.skillId);
+    } else if (action === 'check-update' || action === 'apply-update') {
+      _startUpdateAction(btn, action);
     } else if (action === 'submit-create') {
       _submitCreate();
     } else if (action === 'mp-import-fetch') {
@@ -187,6 +197,12 @@
       if (!resp.ok || !body || body.ok !== true) {
         _showAlert('Could not ' + verb + ': ' + _errorMessage(body), 'error');
         return;
+      }
+      if (typeof body.mcp_error === 'string' && body.mcp_error) {
+        _showAlert(
+          _mcpPartialMessage(skillId, body.mcp_error, 'enabled', body.policy_blocked === true),
+          'error',
+        );
       }
       await refresh();
     } catch (err) {
@@ -239,7 +255,9 @@
   // ── Fetch data ─────────────────────────────────────────────────────────────
   async function refresh() {
     const content = document.getElementById('mp-content');
-    if (content && !_catalog.length) _renderSkeleton(content);
+    // Skeleton only before the first load: swapping a long list for five skeleton
+    // cards collapses the scroller, and the browser clamps scrollTop to the top.
+    if (content && !_loaded) _renderSkeleton(content);
     try {
       const [catResp, instResp] = await Promise.all([
         fetch('/api/marketplace/catalog'),
@@ -247,6 +265,7 @@
       ]);
       _catalog = (await catResp.json()).skills || [];
       _installed = (await instResp.json()).skills || [];
+      _loaded = true;
       const badge = document.getElementById('mp-installed-count');
       if (badge) {
         badge.textContent = _installed.length ? String(_installed.length) : '';
@@ -259,14 +278,50 @@
   }
 
   // ── Render ─────────────────────────────────────────────────────────────────
-  function _render() {
+  // Rebuilds #mp-content. Unless resetScroll is set (tab switch, new search), the
+  // scroll position and the focused row button survive the rebuild.
+  function _render(resetScroll) {
     const content = document.getElementById('mp-content');
     if (!content) return;
+    const scrollTop = content.scrollTop;
+    const active = document.activeElement;
+    const nowhere = !active || active === document.body;
+    let focusKey = null;
+    if (!resetScroll) {
+      if (!nowhere && content.contains(active) && active.dataset && active.dataset.action) {
+        focusKey = _rowButtonKey(active.dataset.skillId, active.dataset.action);
+      } else if (nowhere) {
+        focusKey = _pendingFocusKey;
+      }
+    }
     // Clear safely
     while (content.firstChild) content.removeChild(content.firstChild);
     if (_activeTab === 'browse') _renderBrowse(content);
     else if (_activeTab === 'installed') _renderInstalled(content);
     else if (_activeTab === 'add') _renderAdd(content);
+    if (resetScroll) return;
+    content.scrollTop = scrollTop;
+    const target = focusKey ? _findRowButton(content, focusKey) : null;
+    if (target && !target.disabled) target.focus({ preventScroll: true });
+    // A button that is still disabled keeps its pending focus for the next render.
+    if (focusKey && focusKey === _pendingFocusKey && !(target && target.disabled)) {
+      _pendingFocusKey = null;
+    }
+  }
+
+  // Check for update and Update are one button in two states, so they share a key.
+  function _rowButtonKey(skillId, action) {
+    const group = action === 'check-update' || action === 'apply-update' ? 'update' : action;
+    return skillId + '|' + group;
+  }
+
+  function _findRowButton(content, key) {
+    const buttons = content.querySelectorAll('button[data-action]');
+    for (let i = 0; i < buttons.length; i++) {
+      const b = buttons[i];
+      if (_rowButtonKey(b.dataset.skillId, b.dataset.action) === key) return b;
+    }
+    return null;
   }
 
   const _TIER_TOOLTIPS = {
@@ -1057,6 +1112,18 @@
       ver.className = 'mp-installed-version';
       ver.textContent = 'v' + (skill.version || '?');
       meta.appendChild(ver);
+      const sharedChip = _sharedChip(skill);
+      if (sharedChip) meta.appendChild(sharedChip);
+      const received =
+        skill.tier === 'Community' && !!(skill.share_source && skill.share_source.folder_id);
+      const updateState = received ? _updateStatus[skill.id] : null;
+      const updateNote = updateState ? _updateNote(updateState) : '';
+      if (updateNote) {
+        const span = document.createElement('span');
+        span.className = 'mp-update-note';
+        span.textContent = updateNote;
+        meta.appendChild(span);
+      }
 
       const name = document.createElement('div');
       name.className = 'mp-installed-name';
@@ -1078,11 +1145,13 @@
         const shareBtn = document.createElement('button');
         shareBtn.className = 'mp-row-btn';
         shareBtn.textContent = 'Share';
-        shareBtn.title = 'Download this skill as a .skill file to send to a colleague';
+        shareBtn.title = 'Share with colleagues through OneDrive, or download a file';
         shareBtn.dataset.action = 'share-mine';
         shareBtn.dataset.skillId = skill.id;
         actions.appendChild(shareBtn);
       }
+      const updateBtn = _updateButton(received, skill, updateState);
+      if (updateBtn) actions.appendChild(updateBtn);
       const removeBtn = document.createElement('button');
       removeBtn.className = 'mp-row-btn mp-row-btn-danger';
       removeBtn.textContent = 'Remove';
@@ -1359,7 +1428,201 @@
       wrap.appendChild(localRow);
     }
 
+    // ── Open a skill someone shared (works with or without Electron) ────
+    const shareDivider = document.createElement('div');
+    shareDivider.className = 'mp-import-divider';
+    shareDivider.textContent = 'or open a skill someone shared with you';
+    wrap.appendChild(shareDivider);
+
+    const shareLabel = document.createElement('label');
+    shareLabel.className = 'mp-import-label';
+    shareLabel.textContent = 'Share link:';
+    const shareInputId = 'mp-share-link-input';
+    shareLabel.setAttribute('for', shareInputId);
+
+    const shareRow = document.createElement('div');
+    shareRow.className = 'mp-import-row';
+    const shareInput = document.createElement('input');
+    shareInput.type = 'text';
+    shareInput.id = shareInputId;
+    shareInput.className = 'mp-input mp-import-url';
+    shareInput.placeholder = 'ai-gator-skill://...';
+    shareInput.setAttribute('autocomplete', 'off');
+    const reviewBtn = document.createElement('button');
+    reviewBtn.type = 'button';
+    reviewBtn.className = 'ap-card-btn primary';
+    reviewBtn.textContent = 'Review';
+    const reviewShared = () => _reviewSharedLink(shareInput.value, errorArea);
+    reviewBtn.addEventListener('click', reviewShared);
+    shareInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        reviewShared();
+      }
+    });
+    shareInput.addEventListener('paste', (e) => {
+      const pasted = e.clipboardData ? e.clipboardData.getData('text') : '';
+      const sharing = window.SkillSharing;
+      const link =
+        sharing && typeof sharing.extractLink === 'function' ? sharing.extractLink(pasted) : '';
+      if (!link) return;
+      e.preventDefault();
+      shareInput.value = link;
+    });
+    shareRow.appendChild(shareInput);
+    shareRow.appendChild(reviewBtn);
+    wrap.appendChild(shareLabel);
+    wrap.appendChild(shareRow);
+
     content.appendChild(wrap);
+  }
+
+  function _sharedChip(skill) {
+    if (
+      skill.tier !== 'Mine' ||
+      !Number.isInteger(skill.published_version) ||
+      skill.published_version <= 0
+    ) {
+      return null;
+    }
+    if (skill.unshared_edits === true) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'mp-share-chip mp-share-chip-edited';
+      chip.textContent = 'Shared v' + skill.published_version + ' · edited since';
+      chip.title = 'You changed this skill after sharing it. Open Share to publish the changes.';
+      chip.dataset.action = 'share-mine';
+      chip.dataset.skillId = skill.id;
+      return chip;
+    }
+    const chip = document.createElement('span');
+    chip.className = 'mp-share-chip';
+    chip.textContent = 'Shared · v' + skill.published_version;
+    return chip;
+  }
+
+  function _updateButton(received, skill, updateState) {
+    if (!received) return null;
+    const updating = !!(updateState && updateState.status === 'update');
+    const btn = document.createElement('button');
+    btn.dataset.action = updating ? 'apply-update' : 'check-update';
+    btn.dataset.skillId = skill.id;
+    _paintUpdateButton(btn, updating, _updateBusy.has(skill.id));
+    return btn;
+  }
+
+  // Idle: "Check for update" / "Update". Busy: disabled, spinner, "Checking…" / "Opening…".
+  function _paintUpdateButton(btn, updating, busy) {
+    btn.disabled = busy;
+    btn.className = busy ? 'mp-row-btn mp-row-btn-busy' : 'mp-row-btn';
+    btn.textContent = '';
+    if (!busy) {
+      btn.textContent = updating ? 'Update' : 'Check for update';
+      return;
+    }
+    const spinner = document.createElement('span');
+    spinner.className = 'cap-inline-spinner';
+    const label = document.createElement('span');
+    label.textContent = updating ? 'Opening\u2026' : 'Checking\u2026';
+    btn.appendChild(spinner);
+    btn.appendChild(label);
+  }
+
+  // One click on Check for update / Update. Repeat clicks are ignored until it
+  // finishes; the button is restored afterwards, also when the request failed.
+  async function _startUpdateAction(btn, action) {
+    const skillId = btn.dataset.skillId;
+    if (_updateBusy.has(skillId)) return;
+    const checking = action === 'check-update';
+    _updateBusy.add(skillId);
+    if (checking) _pendingFocusKey = _rowButtonKey(skillId, action);
+    _paintUpdateButton(btn, !checking, true);
+    try {
+      if (checking) {
+        await _checkSharedUpdate(skillId);
+      } else {
+        const found = _updateStatus[skillId];
+        if (found && found.link) await _reviewSharedLink(found.link);
+      }
+    } catch (err) {
+      _showAlert('Could not open the update: ' + err.message, 'error');
+    } finally {
+      _updateBusy.delete(skillId);
+      if (!checking && btn.isConnected) {
+        // The review dialog is open on top; put the button back without moving focus.
+        _paintUpdateButton(btn, true, false);
+      } else {
+        _render();
+      }
+      if (checking) _pendingFocusKey = null;
+    }
+  }
+
+  function _updateNote(state) {
+    if (state.status === 'update') return 'v' + state.latest + ' available';
+    if (state.status === 'current') return 'Up to date';
+    if (state.status === 'removed') return 'The author removed this shared skill';
+    if (state.status === 'no_access') return 'You no longer have access';
+    if (state.status === 'owner_changed') return 'The shared copy now belongs to someone else';
+    return '';
+  }
+
+  // Asks the server whether a newer version sits in the folder this skill came
+  // from. Read only; the installed copy is never touched here.
+  async function _checkSharedUpdate(skillId) {
+    try {
+      const { resp, body } = await _getJson(
+        '/api/skills/share/update-check?skill_id=' + encodeURIComponent(skillId),
+      );
+      if (!resp.ok || !body || !body.status) {
+        _showAlert('Could not check for an update: ' + _errorMessage(body), 'error');
+        return;
+      }
+      _updateStatus[skillId] = body;
+    } catch (err) {
+      _showAlert('Could not check for an update: ' + err.message, 'error');
+    }
+  }
+
+  // Review a pasted share link. Nothing installs until the user clicks Install
+  // in the review modal; a successful install is registered the same way the
+  // local-file install is (see _pickLocalSkill).
+  function _reviewSharedLink(text, errorArea) {
+    if (errorArea) errorArea.textContent = '';
+    const sharing = window.SkillSharing;
+    if (!sharing || typeof sharing.openLinkReview !== 'function') {
+      if (errorArea) errorArea.textContent = 'Sharing is not available right now.';
+      return;
+    }
+    const link = sharing.extractLink(text);
+    if (!link) {
+      if (errorArea) errorArea.textContent = 'Paste the share link you were sent.';
+      return;
+    }
+    return sharing.openLinkReview(link, {
+      postJson: _postJson,
+      showAlert: _showAlert,
+      errorMessage: _errorMessage,
+      appendPermissionList: _appendPermissionList,
+      onInstalled: (result, review) => {
+        // Keep a row status so the user sees "Up to date" after updating.
+        _updateStatus[result.skill_id] = { status: 'current', installed: result.version };
+        if (_activeTab === 'installed') {
+          _pendingFocusKey = _rowButtonKey(result.skill_id, 'check-update');
+        }
+        const skill = {
+          id: result.skill_id,
+          name: (review && review.title) || result.skill_id,
+          tier: 'Community',
+        };
+        if (typeof window.registerUserSkill === 'function') {
+          window.registerUserSkill(skill.id, skill.name, skill.tier);
+        }
+        _handleInstallOutcome(true, result, skill);
+        if (_activeTab === 'installed') _render();
+        else _switchTab('installed');
+      },
+    });
   }
 
   async function _pickLocalSkill(kind, errorArea) {
@@ -1891,10 +2154,27 @@
     return rest.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
   }
 
+  function _mcpPartialMessage(name, mcpError, did, policyBlocked) {
+    const lead = '\u201C' + name + '\u201D was ' + did + ', but ';
+    const left = 'The skill\u2019s instructions are available; its server tools are not. ';
+    if (policyBlocked) {
+      return lead + 'your administrator\u2019s policy blocked its MCP server. ' + left;
+    }
+    return (
+      lead +
+      'its MCP server did not start (' +
+      mcpError +
+      '). ' +
+      left +
+      'To try again, fix the cause, then Disable and Enable the skill.'
+    );
+  }
+
   function _handleInstallOutcome(ok, body, skill) {
     if (ok) {
       const compatibilityWarnings = body.mcp_compatibility_warnings || [];
       const toolsError = typeof body.tools_error === 'string' ? body.tools_error : '';
+      const mcpError = typeof body.mcp_error === 'string' ? body.mcp_error : '';
       if (compatibilityWarnings.length) {
         const quarantined = compatibilityWarnings.reduce(
           (total, item) => total + (item.quarantined || 0),
@@ -1910,7 +2190,7 @@
             ' quarantined. Review Settings > Connections for details.',
           'warning',
         );
-      } else if (!toolsError) {
+      } else if (!toolsError && !mcpError) {
         _showAlert(
           '\u201C' + skill.name + '\u201D installed. AI Gator will use this skill immediately.',
           'success',
@@ -1920,6 +2200,12 @@
         _showAlert(
           'Installed, but the skill\u2019s tools could not be loaded: ' + toolsError,
           'warning',
+        );
+      }
+      if (mcpError) {
+        _showAlert(
+          _mcpPartialMessage(skill.name, mcpError, 'imported', body.policy_blocked === true),
+          'error',
         );
       }
       // Bug fix (post-milestone live testing): a claude-plugins-official
@@ -2424,7 +2710,49 @@
     });
   }
 
-  async function _shareMineSkill(skillId) {
+  // Share opens the modal (save to OneDrive, pick people, review the email in the draft card).
+  function _shareMineSkill(skillId) {
+    if (window.SkillSharing && typeof window.SkillSharing.openShareModal === 'function') {
+      window.SkillSharing.openShareModal(skillId, {
+        postJson: _postJson,
+        getJson: _getJson,
+        downloadSkill: _downloadMineSkill,
+        showAlert: _showAlert,
+        searchPeople: _searchPeople,
+        showToast: window._showConnectivityToast,
+        showDraftCard: (type, data) => window._injectDraftApprovalCard(type, data),
+        closeDrawer: () => window.closeDrawer && window.closeDrawer(),
+        refresh,
+      });
+      return;
+    }
+    return _downloadMineSkill(skillId);
+  }
+
+  async function _getJson(url) {
+    const resp = await fetch(url);
+    let body = null;
+    try {
+      body = await resp.json();
+    } catch (e) {
+      body = null;
+    }
+    return { resp, body };
+  }
+
+  // Same source the prompt bar's @ mentions use: people in the user's own org.
+  // A failed search throws, so the modal does not remember it as "no results".
+  async function _searchPeople(query, signal) {
+    const resp = await fetch(
+      '/api/people/search?q=' + encodeURIComponent(query) + '&org_only=true',
+      { signal },
+    );
+    if (!resp.ok) throw new Error('People search failed');
+    const body = await resp.json().catch(() => ({}));
+    return Array.isArray(body.people) ? body.people : [];
+  }
+
+  async function _downloadMineSkill(skillId) {
     try {
       const resp = await fetch('/api/marketplace/export/' + encodeURIComponent(skillId));
       if (!resp.ok) {

@@ -38,6 +38,37 @@ def isolated_config(tmp_path, monkeypatch):
 
 
 @pytest.fixture
+def probe_host_process(monkeypatch):
+    """Let the add-dialog probe run this test's fixture server on the host, with no sandbox.
+
+    The save probe is a sandbox start, and CI has no sandbox: the refusal is the correct behaviour there, not something
+    to loosen. But this test's subject is the round trip through the real subprocess, so the service's one spawn seam is
+    replaced with the host launcher. The probe never joins the pool, so its process is closed by the connect itself and
+    nothing leaks into a later test."""
+    import os
+    import subprocess
+
+    from marketplace import mcp_service
+    from mcp.stdio_client import HostProcess
+    from proc_utils import no_window_kwargs
+
+    def host_spawn(conn):
+        proc = subprocess.Popen(
+            [conn["command"], *[str(a) for a in conn.get("args") or []]],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env={**os.environ, **(conn.get("env") or {})}, bufsize=0,
+            **({"cwd": conn["cwd"]} if conn.get("cwd") else {}), **no_window_kwargs(),
+        )
+        return HostProcess(proc)
+
+    monkeypatch.setattr(mcp_service, "spawn", host_spawn)
+    # The save probe runs only on a machine the sandbox check passes; with none it stores the review instead of
+    # connecting, which would hide the round trip this test exists for. The host launcher above stands in for it.
+    import sandbox
+    monkeypatch.setattr(sandbox, "sandbox_unavailable_reason", lambda: None)
+
+
+@pytest.fixture
 def app_client(isolated_config):
     """A FastAPI TestClient with the MCP router mounted."""
     from routes.mcp_routes import router
@@ -69,7 +100,7 @@ def _poll_until_connected(app_client, created_id, timeout=10.0):
     raise AssertionError(f"Connection {created_id} never left 'connecting' status within {timeout}s")
 
 
-def test_stdio_end_to_end_smoke(app_client):
+def test_stdio_end_to_end_smoke(app_client, probe_host_process):
     """Add → list → invoke tool → delete, all over the real subprocess path."""
     import shared
     from mcp.manager import _unregister
@@ -98,6 +129,13 @@ def test_stdio_end_to_end_smoke(app_client):
         # the connection is listed with transport=stdio and the real
         # server-reported name/tool_count.
         match = _poll_until_connected(app_client, created_id)
+        # The probe learned the tool list; the record is held disabled until the user stores the review (#168). Store
+        # it the way the UI does: GET the preview, POST the approval. Without that, the first real tool call is refused.
+        preview = app_client.get(f"/api/config/mcp/{created_id}/sandbox").json()
+        approved = app_client.post(f"/api/config/mcp/{created_id}/sandbox/approve",
+                                   json={"declaration": preview["declaration"]})
+        assert approved.status_code == 200, f"approve failed: {approved.status_code} {approved.text}"
+        match = next(c for c in app_client.get("/api/config/mcp").json()["connections"] if c["id"] == created_id)
         assert match["name"] == "fake"
         assert match["transport"] == "stdio"
         assert match["tool_count"] == 1

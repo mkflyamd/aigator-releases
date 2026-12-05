@@ -11,9 +11,12 @@ never needed to know which of those callers it's serving.
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+import agent_handoff
 import generic_agent
 from security import verify_csrf
 
@@ -27,6 +30,14 @@ class GenericAgentTerminalRequest(BaseModel):
     force_new: bool = False  # "+" opens another independent process, never reattach
     cols: int = 0  # initial terminal dimensions — sent by the frontend so the
     rows: int = 0  # PTY spawns at the right size before the TUI app paints
+    handoff_id: str | None = None  # continue a prior session; always a new process
+
+
+class HandoffPrepareRequest(BaseModel):
+    agent: str
+    project_id: str
+    repo_path: str
+    pty_session_id: str
 
 
 class GenericAgentTerminalCloseRequest(BaseModel):
@@ -46,10 +57,52 @@ async def close_generic_agent_terminal(req: GenericAgentTerminalCloseRequest):
     """
     from routes.terminal import close_pty_session
 
-    close_pty_session(req.pty_session_id)
+    await asyncio.to_thread(close_pty_session, req.pty_session_id)
+    generic_agent.unpin_session(req.pty_session_id)
     if generic_agent.get_active_session(req.project_id, req.agent) == req.pty_session_id:
         generic_agent.clear_active_session(req.project_id, req.agent)
     return {"ok": True}
+
+
+@router.post("/api/generic-agent/handoff/prepare", dependencies=[Depends(verify_csrf)])
+async def prepare_agent_handoff(req: HandoffPrepareRequest):
+    if not generic_agent.is_supported(req.agent):
+        raise HTTPException(status_code=400, detail=f"Unknown agent: {req.agent!r}")
+    try:
+        record = await asyncio.to_thread(
+            agent_handoff.prepare_handoff,
+            req.agent, req.project_id, req.repo_path, req.pty_session_id,
+        )
+    except agent_handoff.SessionNotOwned:
+        raise HTTPException(status_code=403, detail="That terminal session does not belong to this project and agent.")
+    except agent_handoff.NothingToHandOff:
+        raise HTTPException(status_code=422, detail="Nothing to hand off from this session.")
+    except OSError:
+        raise HTTPException(status_code=500, detail="The handoff could not be stored securely, so nothing was saved.")
+    return {
+        "handoff_id": record["handoff_id"],
+        "source_agent": record["source_agent"],
+        "source_kind": record["source_kind"],
+        "last_user_message": record["last_user_message"],
+        "snapshot_bytes": record["snapshot_bytes"],
+        "redactions": record["redactions"],
+        "targets": await asyncio.to_thread(generic_agent.handoff_targets),
+    }
+
+
+@router.get("/api/generic-agent/installed")
+async def installed_generic_agents():
+    agents = generic_agent.launchable_agents()
+    found = await asyncio.to_thread(lambda: [generic_agent.is_installed(a) for a in agents])
+    installed = dict(zip(agents, found))
+    routed = await asyncio.to_thread(
+        lambda: {
+            a: generic_agent.is_gateway_routed(a)
+            for a, ok in installed.items()
+            if ok and a != generic_agent.TERMINAL_AGENT
+        }
+    )
+    return {"installed": installed, "gateway_routed": routed}
 
 
 @router.post("/api/generic-agent/terminal", dependencies=[Depends(verify_csrf)])
@@ -65,22 +118,56 @@ async def generic_agent_terminal(req: GenericAgentTerminalRequest):
     always spawn rather than adopt the first tab's PTY. The last one spawned
     becomes the project's tracked session (what a cold reopen reattaches to).
     """
-    from routes.terminal import create_pty_session, get_pty_session, close_pty_session
+    from routes.terminal import (
+        close_pty_session,
+        create_pty_session,
+        find_host_session,
+        get_pty_session,
+    )
 
     if not generic_agent.is_supported(req.agent):
         raise HTTPException(status_code=400, detail=f"Unknown agent: {req.agent!r}")
 
-    if not req.force_new:
+    handoff = None
+    if req.handoff_id:
+        if not generic_agent.is_handoff_target(req.agent):
+            raise HTTPException(status_code=400, detail=f"{req.agent!r} cannot continue a handoff.")
+        handoff = await asyncio.to_thread(agent_handoff.load_handoff, req.handoff_id)
+        if handoff is None:
+            raise HTTPException(status_code=404, detail="Handoff expired or not found.")
+    force_new = req.force_new or handoff is not None
+
+    owner = {"project_id": req.project_id, "agent": req.agent}
+    if not force_new:
         existing = generic_agent.get_active_session(req.project_id, req.agent)
+        from_host = False
+        if not existing:
+            # Nothing in memory: either this project never had a terminal, or the
+            # backend restarted while the agent kept running in the PTY host.
+            # Ask the host, so reopening the project reconnects to that agent
+            # instead of starting a second one next to it.
+            existing = await asyncio.to_thread(find_host_session, owner)
+            from_host = bool(existing)
         if existing:
-            entry = get_pty_session(existing)
-            if entry and not entry["done"]:
+            entry = await asyncio.to_thread(get_pty_session, existing)
+            if entry and not entry.done:
+                generic_agent.set_active_session(req.project_id, req.agent, existing)
                 return {"pty_session_id": existing, "created": False}
+            if from_host and entry is None:
+                # The agent is (or just was) running but we could not attach.
+                # Do not start a duplicate or kill it; the next try can succeed.
+                raise HTTPException(
+                    status_code=503,
+                    detail=(
+                        f"Your {req.agent} session is still running but could not "
+                        "be reconnected. Try again."
+                    ),
+                )
             # Stale record (process exited, or the in-memory session dict was
             # cleared by a restart) - drop it and fall through to a fresh spawn.
             # close_pty_session is idempotent even if the process already
             # exited on its own (matches _spawn_attach_pty's cleanup pattern).
-            close_pty_session(existing)
+            await asyncio.to_thread(close_pty_session, existing)
             generic_agent.clear_active_session(req.project_id, req.agent)
 
     env = None
@@ -105,7 +192,7 @@ async def generic_agent_terminal(req: GenericAgentTerminalRequest):
         # config injected via a generated crushrc (CRUSH_GLOBAL_CONFIG env) —
         # see generic_agent.build_crush_env. No bundled binary; install via
         # `winget install charmbracelet.crush`.
-        command = generic_agent.build_command(req.agent)
+        command = generic_agent.build_command(req.agent, req.repo_path)
         if not command:
             raise HTTPException(
                 status_code=500,
@@ -116,7 +203,8 @@ async def generic_agent_terminal(req: GenericAgentTerminalRequest):
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=str(exc))
     else:
-        command = generic_agent.build_command(req.agent)
+        binding = generic_agent.effective_binding(req.agent)
+        command = generic_agent.build_command(req.agent, req.repo_path, binding[0] if binding else ())
         if not command:
             _install_hint = {
                 "codex": "npm install -g @openai/codex",
@@ -130,15 +218,39 @@ async def generic_agent_terminal(req: GenericAgentTerminalRequest):
                     "and restart AI Gator."
                 ),
             )
+        # No gateway config for the profile -> launch on the user's own setup.
+        env = generic_agent.with_wsl_env(command, binding[1] if binding else None)
 
     pty_session_id = generic_agent.new_session_id()
+    if command:
+        command = generic_agent.pin_session(req.agent, command, pty_session_id)
     # Use the frontend's measured dimensions if provided (non-zero), so TUI
     # apps (Crush, Claude Code) spawn at the correct size and don't garble on
     # the late resize. Fall back to create_pty_session's defaults otherwise.
-    if req.cols > 0 and req.rows > 0:
-        create_pty_session(pty_session_id, cols=req.cols, rows=req.rows,
-                           command=command, env=env, cwd=req.repo_path)
-    else:
-        create_pty_session(pty_session_id, command=command, env=env, cwd=req.repo_path)
+    # Spawning talks to the PTY host over a socket and may start it, so it
+    # runs off the event loop.
+    size = {"cols": req.cols, "rows": req.rows} if req.cols > 0 and req.rows > 0 else {}
+    await asyncio.to_thread(
+        create_pty_session,
+        pty_session_id,
+        command=command,
+        env=env,
+        cwd=req.repo_path,
+        meta=owner,
+        **size,
+    )
     generic_agent.set_active_session(req.project_id, req.agent, pty_session_id)
-    return {"pty_session_id": pty_session_id, "created": True}
+    result = {"pty_session_id": pty_session_id, "created": True}
+    if handoff is not None:
+        agent_handoff.log_event(
+            "launched",
+            project_id=req.project_id,
+            source=handoff["source_agent"],
+            target=req.agent,
+            source_kind=handoff["source_kind"],
+            snapshot_bytes=handoff["snapshot_bytes"],
+            redactions=handoff["redactions"],
+            gateway_routed=agent_handoff.is_gateway_routed(req.agent),
+        )
+        result["handoff_prompt"] = handoff["prompt"]
+    return result
