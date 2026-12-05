@@ -115,6 +115,17 @@ function makeEnv({
       (this.listeners[t] = this.listeners[t] || []).push(fn);
     }
     removeEventListener() {}
+    // main's terminal.js tags the header strip buttons with accessible names.
+    setAttribute(k, v) {
+      this._attrs = this._attrs || {};
+      this._attrs[k] = String(v);
+    }
+    removeAttribute(k) {
+      if (this._attrs) delete this._attrs[k];
+    }
+    getAttribute(k) {
+      return this._attrs ? this._attrs[k] : null;
+    }
     click() {
       (this.listeners.click || []).forEach((fn) => fn({ target: this, stopPropagation() {} }));
     }
@@ -219,7 +230,14 @@ function makeEnv({
     addEventListener() {},
   };
   context.window = context;
-  vm.runInNewContext(source, context);
+  const sandbox = vm.createContext(context);
+  // main's terminal.js delegates tab roles/selection to the shared GatorTabs
+  // helper; load the real one rather than hand-stubbing its API.
+  vm.runInContext(
+    fs.readFileSync(path.join(__dirname, '..', 'web', 'static', 'tab-a11y.js'), 'utf8'),
+    sandbox,
+  );
+  vm.runInContext(source, sandbox);
 
   return {
     GatorTerminal: context.window.GatorTerminal,

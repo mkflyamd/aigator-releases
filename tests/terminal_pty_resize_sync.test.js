@@ -47,6 +47,8 @@ function makeContext() {
     focus() {}
     reset() {}
     write() {}
+    // main's tp-term-helpers.js subscribes to title changes on spawn.
+    onTitleChange() {}
   }
   const laidOut = { cols: 84, rows: 43 };
   class FakeFitAddon {
@@ -61,6 +63,10 @@ function makeContext() {
     clientWidth: 800,
     style: {},
     className: '',
+    textContent: '',
+    // Elements main's reconnect banner touches: setAttribute + remove.
+    setAttribute() {},
+    remove() {},
     classList: { add() {}, remove() {} },
     addEventListener() {},
     appendChild() {},
@@ -81,6 +87,9 @@ function makeContext() {
     clearTimeout: () => {},
     console,
   };
+  // tp-generic-agent-terminal.js wires a load-time `if (window.gatorShell ...)` pop-out hook;
+  // give the sandbox a `window` (self-reference) so that top-level guard resolves.
+  ctx.window = ctx;
   vm.createContext(ctx);
   for (const f of ['tp-term-helpers.js', 'tp-code-agent.js', 'tp-generic-agent-terminal.js']) {
     // tp-code-agent.js only contributes _caSessionKey; its own load-time wiring is not needed.
