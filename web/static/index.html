@@ -1184,86 +1184,39 @@
               </div>
             </div>
 
-            <!-- Browser Engine -->
-            <div class="spanel-divider">Browser Engine</div>
-            <div class="srow">
-              <div class="section-status st-dim"></div>
-              <div class="srow-info">
-                <div class="srow-label">Engine</div>
-                <div class="srow-sub" id="browser-engine-sub">Chrome / Edge</div>
-              </div>
-              <div class="srow-actions">
-                <div class="seg-group">
-                  <button class="seg-btn browser-engine-opt active" data-val="true" id="be-native">
-                    Chrome / Edge
-                  </button>
-                  <button
-                    class="seg-btn browser-engine-opt"
-                    data-val="false"
-                    id="be-playwright"
-                    title="Advanced — downloads a ~150 MB browser on first use"
-                  >
-                    Playwright
-                  </button>
+            <!-- Browser use -->
+            <div class="spanel-divider">Browser use</div>
+            <div class="browser-use-options">
+              <div class="srow">
+                <div class="srow-info">
+                  <div class="srow-label">Browser</div>
+                  <div class="srow-sub" id="browser-engine-sub">Chrome</div>
                 </div>
-              </div>
-            </div>
-            <details class="adv-details" id="browser-advanced-details">
-              <summary class="adv-summary">Advanced options</summary>
-              <div class="sform-card" style="margin-top: 8px">
-                <div id="browser-prefer-row" class="adv-row" style="display: none">
-                  <span class="adv-label">Prefer</span>
-                  <div class="seg-group seg-sm">
-                    <button class="seg-btn browser-prefer-opt active" data-val="auto" id="bp-auto">
-                      Auto
-                    </button>
-                    <button class="seg-btn browser-prefer-opt" data-val="chrome" id="bp-chrome">
+                <div class="srow-actions">
+                  <div class="seg-group" role="group" aria-label="Browser">
+                    <button class="seg-btn browser-engine-opt" data-val="chrome" id="be-chrome">
                       Chrome
                     </button>
-                    <button class="seg-btn browser-prefer-opt" data-val="edge" id="bp-edge">
+                    <button class="seg-btn browser-engine-opt" data-val="edge" id="be-edge">
                       Edge
                     </button>
-                  </div>
-                </div>
-                <div id="browser-profile-row" class="adv-row" style="display: none">
-                  <span class="adv-label">Profile</span>
-                  <div class="seg-group seg-sm">
                     <button
-                      class="seg-btn browser-profile-opt active"
-                      data-val="gator"
-                      id="bpr-gator"
+                      class="seg-btn browser-engine-opt"
+                      data-val="pw"
+                      id="be-pw"
+                      title="Playwright downloads its own browser (~150 MB) on first use"
                     >
-                      Gator (isolated)
-                    </button>
-                    <button
-                      class="seg-btn browser-profile-opt"
-                      data-val="personal"
-                      id="bpr-personal"
-                      title="Use your existing Chrome logins and cookies"
-                    >
-                      Personal
+                      Playwright
                     </button>
                   </div>
-                </div>
-                <div id="browser-profile-name-row" class="adv-row" style="display: none">
-                  <span class="adv-label">Chrome profile</span>
-                  <input
-                    id="browser-profile-name-input"
-                    type="text"
-                    class="key-field"
-                    placeholder="Default"
-                    style="width: 120px; font-size: 0.82rem; padding: 5px 10px"
-                  />
-                  <button
-                    id="browser-profile-name-save"
-                    class="btn-ghost"
-                    style="font-size: 0.78rem"
-                  >
-                    Save
-                  </button>
                 </div>
               </div>
-            </details>
+              <div class="srow-note" id="browser-use-note">
+                Gator opens its own window with a separate profile, so your everyday
+                browser and tabs are left alone. Sign in once inside that window and
+                it is remembered for next time.
+              </div>
+            </div>
 
             <!-- Automation -->
             <div class="spanel-divider" style="margin-top: 8px">Automation</div>

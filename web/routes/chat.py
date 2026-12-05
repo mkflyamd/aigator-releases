@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import os
 from datetime import datetime
 from typing import Literal
 
@@ -1244,6 +1245,14 @@ _HEARTBEAT_EVERY_INTERVALS = 2   # then re-emit every ~30s of continued silence
 _FIRST_TOKEN_TIMEOUT_S = 300
 _INTER_CHUNK_TIMEOUT_S = 180
 _WATCHDOG_POLL_S = 1.0
+# A tool in flight suspends the idle watchdog (a running tool emits no chunks), but
+# not forever: a tool that never returns must still end the turn with a clear
+# "stopped waiting on <tool>" message, never a silent hang. The browser passes its own
+# cap (browser_timeout + a margin); this is the fallback for every other tool. While a
+# tool is in flight the watchdog uses THIS cap, not the inter-chunk budget, so the
+# "stopped waiting on <tool>" message wins over a misleading "went silent" one.
+_TOOL_IN_FLIGHT_MAX_S = float(os.environ.get("GATOR_TOOL_IN_FLIGHT_MAX_S", "370"))
+_TOOL_CAP_POLL = 1.0
 # The browser opens the task SSE stream immediately after receiving task_id.
 # Wait briefly for that subscription before starting model generation so the
 # first text delta cannot race the POST response and disappear from the UI.
@@ -2769,27 +2778,51 @@ async def chat(req: ChatRequest):
                   # reset to the second-tier value on every chunk received.
                   _idle_task: _asyncio.Task | None = None
                   _idle_triggered = False
+                  _idle_wake = _asyncio.Event()  # set when a tool starts/ends so the watchdog re-evaluates at once
                   _idle_timeout_s = _FIRST_TOKEN_TIMEOUT_S
                   _idle_phase = "first token"  # tracked independently of timeout value to avoid Bug 4
-                  _last_tool_error: list[str] = []  # last tool error seen in stream, for stalled message context
                   _visible_text_emitted = False
                   _tool_activity_emitted = False
                   async def _idle_watchdog():
-                      nonlocal _idle_triggered
-                      from agent_loop import is_awaiting_human
-                      await _asyncio.sleep(_idle_timeout_s)
-                      # Waiting on the user's allow/deny is not the model going silent:
-                      # hold off, then give the turn a fresh budget once they answer.
-                      while is_awaiting_human(context_id):
-                          while is_awaiting_human(context_id):
-                              await _asyncio.sleep(_WATCHDOG_POLL_S)
-                          await _asyncio.sleep(_idle_timeout_s)
-                      _idle_triggered = True
+                      nonlocal _idle_timeout_s, _idle_phase, _idle_triggered
+                      from agent_loop import is_awaiting_human, is_tool_in_flight, tool_in_flight_max_seconds
+                      # Count only silence while the turn is genuinely idle. Waiting on
+                      # the user's allow/deny, or on a tool that is still running, is not
+                      # the model going silent — pause the clock and give a fresh budget
+                      # once it resolves (and never let a tool suspend it forever: the
+                      # tool is bounded by its own timeout, e.g. browser_timeout).
+                      _tool_wait = 0.0
+                      while True:
+                          _idle_wake.clear()
+                          if is_tool_in_flight(context_id):
+                              _idle_phase = "tool"
+                              _tool_wait += _TOOL_CAP_POLL
+                              _cap = tool_in_flight_max_seconds(context_id) or _TOOL_IN_FLIGHT_MAX_S
+                              if _tool_wait >= _cap:
+                                  _idle_triggered = True
+                                  return
+                              try:
+                                  await _asyncio.wait_for(_idle_wake.wait(), timeout=_TOOL_CAP_POLL)
+                                  _tool_wait = 0.0
+                              except _asyncio.TimeoutError:
+                                  pass
+                              continue
+                          _tool_wait = 0.0
+                          if is_awaiting_human(context_id):
+                              await _idle_wake.wait()
+                              continue
+                          try:
+                              await _asyncio.wait_for(_idle_wake.wait(), timeout=_idle_timeout_s)
+                              continue  # a tool/confirm resolved — restart the budget
+                          except _asyncio.TimeoutError:
+                              _idle_triggered = True
+                              return
                   _got_real_llm_output = False  # any LLM-originated chunk (token/thinking/tool_call)
                   def _reset_idle_timer(is_first_token: bool = False):
-                      nonlocal _idle_task, _idle_timeout_s, _idle_phase
+                      nonlocal _idle_task, _idle_timeout_s, _idle_phase, _idle_triggered
                       if _idle_task is not None and not _idle_task.done():
                           _idle_task.cancel()
+                      _idle_triggered = False  # a real chunk beat the fired watchdog — never break on a stale flag
                       if is_first_token:
                           _idle_timeout_s = _FIRST_TOKEN_TIMEOUT_S
                           _idle_phase = "first token"
@@ -2798,8 +2831,34 @@ async def chat(req: ChatRequest):
                           _idle_phase = "mid-stream"
                       _idle_task = _asyncio.create_task(_idle_watchdog())
                   _reset_idle_timer(is_first_token=True)
+                  # Let a tool starting/finishing wake the watchdog immediately so it can
+                  # pause during the tool and restart its budget the moment the tool ends.
+                  from agent_loop import register_tool_in_flight_wake
+                  register_tool_in_flight_wake(context_id, _idle_wake.set)
                   _stream_gen = stream()
+                  # Pull chunks from the generator in a dedicated producer task and
+                  # hand them over a queue. The consumer waits on the queue with a
+                  # timeout, so a stalled turn can be interrupted WITHOUT cancelling
+                  # the generator mid-step (cancelling __anext__ would unwind the
+                  # agent loop's try/finally and end the turn).
+                  _chunk_q: _asyncio.Queue = _asyncio.Queue()
+                  _PROD_END = object()  # producer finished the generator cleanly
+                  _PROD_ERR = object()  # producer raised; real exception in _prod_err[0]
+                  _prod_err: list = []
+                  async def _pump():
+                      try:
+                          async for _c in _stream_gen:
+                              await _chunk_q.put(_c)
+                      except _asyncio.CancelledError:
+                          raise
+                      except BaseException as _pe:  # noqa: BLE001 — surface on the consumer side
+                          _prod_err.append(_pe)
+                          await _chunk_q.put(_PROD_ERR)
+                          return
+                      await _chunk_q.put(_PROD_END)
+                  _pump_task = None
                   try:
+                    _pump_task = _asyncio.create_task(_pump())
                     try:
                         while True:
                             # Check if the idle watchdog fired — if so, the
@@ -2810,15 +2869,54 @@ async def chat(req: ChatRequest):
                             # as context when available (e.g. missing_required_params).
                             if _idle_triggered:
                                 _which = _idle_phase
-                                _stall_detail = _last_tool_error[0] if _last_tool_error else f"{_which} timeout"
-                                if len(_stall_detail) > 160:
-                                    _stall_detail = _stall_detail[:160] + "…"
-                                shared.chat_task_store.append_chunk(task_id, f"data: {json.dumps({'stalled': True, 'message': f'Gator stopped after going silent ({_stall_detail}). Click Continue to pick up where it left off.'})}\n\n")
+                                if _which == "tool":
+                                    # The tool itself overran its own timeout: name it,
+                                    # so this is never confused with a silent model.
+                                    from agent_loop import tool_in_flight_name
+                                    _tname = tool_in_flight_name(context_id) or "the tool"
+                                    _msg = (f"Gator stopped waiting on {_tname} — it didn't return within its time limit. "
+                                            "Click Continue to pick up where it left off.")
+                                elif _which == "first token":
+                                    _msg = ("Gator stopped — the model didn't start responding in time. "
+                                            "Click Continue to pick up where it left off.")
+                                else:
+                                    # Mid-stream silence: the model stopped emitting. Do NOT
+                                    # quote a prior tool error here — a tool that hung is its
+                                    # own phase ("tool") above; silence after a tool returned is
+                                    # the model, not the tool.
+                                    _msg = ("Gator stopped — the model went quiet mid-response. "
+                                            "Click Continue to pick up where it left off.")
+                                shared.chat_task_store.append_chunk(task_id, f"data: {json.dumps({'stalled': True, 'message': _msg})}\n\n")
+                                # Deliver [DONE] here rather than relying on the finally:
+                                # when the turn is stalled the generator is stuck inside
+                                # the tool, so the finally's aclose() sets the
+                                # done-emitted flag from inside stream()'s own finally
+                                # while its yield[DONE] lands nowhere (the pump is already
+                                # cancelled) — the client would then never get [DONE] and
+                                # the prompt bar stays blocked. Appending it explicitly,
+                                # and marking the flag, guarantees exactly one [DONE].
+                                if not _done_emitted_flag[0]:
+                                    shared.chat_task_store.append_chunk(task_id, "data: [DONE]\n\n")
+                                    _done_emitted_flag[0] = True
                                 break
+                            # Poll for the next chunk on a short interval: the idle
+                            # watchdog is the SOLE timeout authority. This wait only
+                            # exists to notice _idle_triggered within a poll interval.
+                            # It must NOT reset the idle timer — doing so would restart
+                            # the watchdog's budget on every poll, so a genuinely stuck
+                            # tool/model would never be declared stalled. An empty-queue
+                            # poll that we loop on consumes no chunk, so none is lost.
                             try:
-                                chunk = await _stream_gen.__anext__()
-                            except StopAsyncIteration:
+                                chunk = await _asyncio.wait_for(_chunk_q.get(), timeout=_WATCHDOG_POLL_S)
+                            except _asyncio.TimeoutError:
+                                continue
+                            if chunk is _PROD_END:
                                 break
+                            if chunk is _PROD_ERR:
+                                _pe = _prod_err[0] if _prod_err else RuntimeError("stream producer failed")
+                                if isinstance(_pe, (StopAsyncIteration, GeneratorExit)):
+                                    break
+                                raise _pe
                             if shared.chat_task_store.is_cancelled(task_id):
                                 break
                             # Reset the idle timer on every chunk — the task
@@ -2873,14 +2971,6 @@ async def chat(req: ChatRequest):
                             )
                             if _is_tool_result:
                                 _got_real_llm_output = False
-                                # Track last tool error for stalled message context
-                                try:
-                                    _tr = json.loads(chunk[6:])
-                                    _tr_inner = _tr.get("tool_result", {})
-                                    if _tr_inner.get("status") == "error" and isinstance(_tr_inner.get("summary"), str):
-                                        _last_tool_error[:] = [_tr_inner["summary"]]
-                                except Exception:
-                                    pass
                             _reset_idle_timer(is_first_token=not _got_real_llm_output)
                             if (
                                 chunk.startswith("data: [DONE]")
@@ -2951,6 +3041,15 @@ async def chat(req: ChatRequest):
                             shared.chat_task_store.append_chunk(task_id, "data: [DONE]\n\n")
                   finally:
                     shared.chat_task_store.mark_done(task_id)
+                    # Stop the chunk producer: on the happy path it has already put
+                    # the end sentinel and exited; otherwise cancel it so it can't
+                    # keep pulling the generator after the turn ended.
+                    if _pump_task is not None and not _pump_task.done():
+                        _pump_task.cancel()
+                        # gather(return_exceptions=True) swallows the producer's own
+                        # CancelledError but still lets a cancellation of THIS turn
+                        # propagate (swallowing that would defeat the cancel).
+                        await _asyncio.gather(_pump_task, return_exceptions=True)
                     # Emit in finally (not at the end of stream()) so a hung,
                     # errored, or cancelled request still notifies other tabs.
                     # Otherwise the cross-tab alert and the in-progress tab
