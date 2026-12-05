@@ -264,13 +264,12 @@ def test_a_lookup_chained_with_another_command_is_not_called_a_non_failure(comma
 
 
 def test_a_standalone_lookup_miss_is_a_not_found_outcome_not_a_failure(monkeypatch):
-    import subprocess
+    import skills.shell_runner.tools as mod
     from skills.shell_runner.tools import _run_unsandboxed
 
-    class Done:
-        returncode, stdout, stderr = 1, "", "INFO: Could not find files for the given pattern(s)."
-
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: Done())
+    # run_on_host executes through _run_captured (process-tree kill + output cap),
+    # not subprocess.run; stub at that seam so the real command never runs.
+    monkeypatch.setattr(mod, "_run_captured", lambda *a, **k: (1, "", "INFO: Could not find files for the given pattern(s)."))
     result = _run_unsandboxed("where.exe whisper", "", "", 10, False)
     assert result["not_found"] is True
     assert "error" not in result
@@ -279,13 +278,10 @@ def test_a_standalone_lookup_miss_is_a_not_found_outcome_not_a_failure(monkeypat
 
 
 def test_a_chained_lookup_that_exits_one_is_still_an_error(monkeypatch):
-    import subprocess
+    import skills.shell_runner.tools as mod
     from skills.shell_runner.tools import _run_unsandboxed
 
-    class Done:
-        returncode, stdout, stderr = 1, "", "FAIL test_x"
-
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: Done())
+    monkeypatch.setattr(mod, "_run_captured", lambda *a, **k: (1, "", "FAIL test_x"))
     result = _run_unsandboxed("which node & npm test", "", "", 10, False)
     assert "not_found" not in result and "exit_note" not in result
     assert result["error"].startswith("Command exited with code 1")
