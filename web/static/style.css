@@ -2483,8 +2483,17 @@ details + .spanel-divider,
   padding: 2px 0 8px 22px;
   margin-top: -4px;
 }
+.browser-use-options {
+  margin-left: 22px;
+}
+.browser-use-options > .srow:first-child {
+  padding-top: 11px;
+}
+.browser-use-options > .srow-note {
+  padding-left: 0;
+}
 
-/* â”€â”€ Connector form card â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
+/* ── Connector form card ────────────────────────────────────── */
 .sform-card {
   background: rgba(255, 255, 255, 0.04);
   border-radius: 8px;

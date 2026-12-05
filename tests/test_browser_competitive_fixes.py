@@ -123,7 +123,7 @@ class TestBrowserProfileConfig:
 
 
 class TestEnsureNativeBrowser:
-    """_ensure_native_browser uses different flag sets for gator vs personal."""
+    """_ensure_native_browser always uses Gator's isolated user-data directory."""
 
     @pytest.fixture(autouse=True)
     def _no_live_cdp_probe(self):
@@ -134,7 +134,7 @@ class TestEnsureNativeBrowser:
         with patch.object(browser_agent, "_cdp_endpoint_identity", return_value=""):
             yield
 
-    def test_gator_profile_uses_all_flags(self):
+    def test_gator_profile_uses_all_flags(self, tmp_path):
         """Gator profile should include stealth flags and --user-data-dir."""
         import browser_agent
         import subprocess
@@ -149,7 +149,7 @@ class TestEnsureNativeBrowser:
         ):
             browser_agent._native_browser_proc = None
             result = browser_agent._ensure_native_browser(
-                "chrome.exe", 9222, "C:\\AIGator\\BrowserProfile"
+                "chrome.exe", 9222, str(tmp_path / "BrowserProfile")
             )
             assert result is True
             cmd = mock_popen.call_args[0][0]
@@ -158,37 +158,10 @@ class TestEnsureNativeBrowser:
             assert "--disable-infobars" in cmd
             assert "--disable-blink-features=AutomationControlled" in cmd
             assert "--no-first-run" in cmd
+            # Never point Chrome at the user's real profile.
+            assert not any("--profile-directory" in arg for arg in cmd)
 
-    def test_personal_profile_uses_minimal_flags(self):
-        """Personal profile should have --remote-debugging-port and --profile-directory. No stealth flags."""
-        import browser_agent
-        import subprocess
-
-        with (
-            patch.object(browser_agent, "_cdp_port_ready", side_effect=[False, True]),
-            patch.object(
-                subprocess,
-                "Popen",
-                return_value=MagicMock(poll=MagicMock(return_value=None)),
-            ) as mock_popen,
-        ):
-            browser_agent._native_browser_proc = None
-            result = browser_agent._ensure_native_browser(
-                "chrome.exe",
-                9222,
-                None,  # None = personal profile
-            )
-            assert result is True
-            cmd = mock_popen.call_args[0][0]
-            assert "--remote-debugging-port=9222" in cmd
-            assert "--profile-directory=Default" in cmd
-            # Verify NO stealth flags that cause "unsupported command-line flag" warning
-            assert "--disable-infobars" not in cmd
-            assert "--disable-blink-features=AutomationControlled" not in cmd
-            assert "--no-first-run" not in cmd
-            assert not any("--user-data-dir" in arg for arg in cmd)
-
-    def test_already_listening_reuses(self):
+    def test_already_listening_reuses(self, tmp_path):
         """If CDP port is already listening, don't launch a new process."""
         import browser_agent
         import subprocess
@@ -197,11 +170,13 @@ class TestEnsureNativeBrowser:
             patch.object(browser_agent, "_cdp_port_ready", return_value=True),
             patch.object(subprocess, "Popen") as mock_popen,
         ):
-            result = browser_agent._ensure_native_browser("chrome.exe", 9222, None)
+            result = browser_agent._ensure_native_browser(
+                "chrome.exe", 9222, str(tmp_path)
+            )
             assert result is True
             mock_popen.assert_not_called()
 
-    def test_electron_cdp_endpoint_is_refused(self):
+    def test_electron_cdp_endpoint_is_refused(self, tmp_path):
         """A responsive Electron port is not a browser-use target."""
         import browser_agent
         import subprocess
@@ -211,7 +186,7 @@ class TestEnsureNativeBrowser:
             patch.object(browser_agent, "_cdp_endpoint_identity", return_value="Electron/39.0.0"),
             patch.object(subprocess, "Popen") as mock_popen,
         ):
-            result = browser_agent._ensure_native_browser("chrome.exe", 9222, None)
+            result = browser_agent._ensure_native_browser("chrome.exe", 9222, str(tmp_path))
         assert result is False
         mock_popen.assert_not_called()
 
@@ -235,7 +210,7 @@ class TestEnsureNativeBrowser:
 
         assert browser_agent._is_native_browser_identity(identity) is expected
 
-    def test_timeout_returns_false(self):
+    def test_timeout_returns_false(self, tmp_path):
         """If CDP port never becomes ready, return False."""
         import browser_agent
         import subprocess
@@ -249,7 +224,7 @@ class TestEnsureNativeBrowser:
             ),
         ):
             browser_agent._native_browser_proc = None
-            result = browser_agent._ensure_native_browser("chrome.exe", 9222, None)
+            result = browser_agent._ensure_native_browser("chrome.exe", 9222, str(tmp_path))
             assert result is False
 
 
@@ -587,53 +562,55 @@ class TestToolbarJSStates:
 
 
 class TestSettingsHTML:
-    """Settings HTML has the browser profile toggle."""
+    """Browser use is one question: Chrome, Edge, or Playwright."""
 
-    def test_profile_row_exists_in_html(self):
+    def test_browser_use_section_has_one_browser_choice(self):
         html_path = (
             pathlib.Path(__file__).parent.parent / "web" / "static" / "index.html"
         )
         html = html_path.read_text(encoding="utf-8")
-        assert "browser-profile-row" in html
-        assert "bpr-gator" in html
-        assert "bpr-personal" in html
+        browser_use_start = html.index('<div class="spanel-divider">Browser use</div>')
+        automation_start = html.index('<!-- Automation -->', browser_use_start)
+        section = html[browser_use_start:automation_start]
+        assert 'class="browser-use-options"' in section
+        assert "browser-engine-opt" in section
+        assert 'data-val="chrome"' in section
+        assert 'data-val="edge"' in section
+        assert 'data-val="pw"' in section
+        # No profile picker: native browsers always use Gator's isolated profile.
+        assert 'id="browser-profile-wrap"' not in section
+        assert 'id="browser-profile-actions"' not in section
 
-    def test_personal_profile_is_selectable(self):
+    def test_note_says_gator_uses_its_own_window(self):
         html_path = (
             pathlib.Path(__file__).parent.parent / "web" / "static" / "index.html"
         )
         html = html_path.read_text(encoding="utf-8")
-        button_start = html.index('id="bpr-personal"')
-        personal_button = html[button_start : button_start + 200]
-        assert "disabled" not in personal_button
-        assert "Coming soon" not in personal_button
-        assert "Personal 🔒" not in personal_button
-
-    def test_profile_row_hidden_by_default(self):
-        html_path = (
-            pathlib.Path(__file__).parent.parent / "web" / "static" / "index.html"
-        )
-        html = html_path.read_text(encoding="utf-8")
-        idx = html.index("browser-profile-row")
-        context = html[idx - 100 : idx + 200]
-        assert "display: none" in context
+        browser_use_start = html.index('<div class="spanel-divider">Browser use</div>')
+        automation_start = html.index('<!-- Automation -->', browser_use_start)
+        section = html[browser_use_start:automation_start]
+        assert 'id="browser-use-note"' in section
+        assert "separate profile" in section
 
 
 class TestSettingsJS:
-    """Settings JS persists browser_profile via PATCH."""
+    """Settings JS persists the chosen browser via PATCH."""
 
-    def test_js_references_browser_profile(self):
+    def test_js_persists_native_and_browser_prefer(self):
         js_path = pathlib.Path(__file__).parent.parent / "web" / "static" / "app.js"
         js = js_path.read_text(encoding="utf-8")
-        assert "browser_profile" in js
-        assert "_browserProfile" in js
-
-    def test_js_patches_config(self):
-        """JS should PATCH browser_profile to /api/config."""
-        js_path = pathlib.Path(__file__).parent.parent / "web" / "static" / "app.js"
-        js = js_path.read_text(encoding="utf-8")
-        assert "browser_profile" in js
+        assert "browser_native" in js
+        assert "browser_prefer" in js
         assert "/api/config" in js
+        assert "_persistEngine" in js
+
+    def test_js_has_no_profile_picker(self):
+        js_path = pathlib.Path(__file__).parent.parent / "web" / "static" / "app.js"
+        js = js_path.read_text(encoding="utf-8")
+        assert "_chooseProfile" not in js
+        assert "_persistProfile" not in js
+        assert "/api/browser/profiles" not in js
+        assert "/api/browser/open" not in js
 
 
 # ── Agents Pane Templates ────────────────────────────────────────────────────

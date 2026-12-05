@@ -1,8 +1,16 @@
 # /browser hang — root cause, fix, and evidence
 
-Branch: `fix/browser-hang` @ `71baa247` (base origin/main `64d7fe0f`)
-Worktree: `C:\Users\maykulka\POCs\aigator-browserfix` — NOT pushed, NOT merged.
+Branch: `fix/browser-hang` (commits `048244f3`, `93f87c75`; rebased onto
+origin/main `46e25a22`). Worktree: `C:\Users\maykulka\POCs\aigator-browserfix`.
 Test evidence (screenshots): `C:\Users\maykulka\POCs\aigator-releases\ui-test-{1,2,3}*.png`
+and `ui-int-*.png`.
+
+## What this PR does, and does not do
+
+This PR makes a stuck tool **visible and bounded** in the chat turn, and fixes the
+Browser settings so there is one question ("which browser") and native Chrome/Edge
+always run in Gator's own isolated profile. It does **not** prove or cure a defect
+inside a native browser launch itself; see "Separate defect" at the end.
 
 ## Root cause (two faces of one defect)
 
@@ -62,36 +70,11 @@ waiting on <tool>"; `"first token"` → "the model didn't start responding in ti
 renders as its own bubble, and the later model stall says "the model didn't start
 responding in time", not the old quoted-error text.
 
-## Condition 3 — mergeability onto integration/all-prs
+## Condition 3 — target branch
 
-Integration HEAD at test time: `1f14a0bb`. Merge-base with this branch: `64d7fe0f`
-(exactly this branch's base — integration = base + other PRs).
-
-3-way merge simulation (`git merge-tree --merge-base=64d7fe0f 1f14a0bb 71baa247`):
-
-- `web/agent_loop.py` — **auto-merges cleanly** (integration did not touch this file's
-  tool-runner region).
-- `web/routes/chat.py` — **ONE content conflict**, a single hunk: the stalled-event
-  block. Integration added one line there, `shared.chat_task_store.mark_error(task_id)`
-  (from the message-queue-pauses-on-error PR); this branch rewrote the same block to
-  the new per-phase messages + explicit `[DONE]`.
-- The idle-watchdog definition itself is **byte-identical** between base and
-  integration (verified), so this branch's watchdog rewrite is the only change there
-  and merges without semantic conflict.
-
-**Resolution (already produced and tested):** keep integration's
-`mark_error(task_id)` and add this branch's new messages + `[DONE]`. `mark_error`
-exists only in integration's `chat_task_store.py` (added by another PR), so the
-resolved file depends on that PR being present — it is, on integration. Ready-to-apply
-patch: `browser-hang-onto-integration.patch` (diff of the resolved tree vs `1f14a0bb`,
-LF endings, +357/−28 across the 3 files). The resolved tree passed
-`test_idle_watchdog_tool_in_flight.py`, `test_idle_watchdog_human_wait.py`,
-`test_chat_silent_turn_fallback.py`, and `test_csrf_route_inventory.py` (11+6 green),
-and keeps all four `mark_error` call sites.
-
-**Bottom line:** it does NOT fast-forward cleanly — one hunk needs the resolution above
-(trivial: one line added, then our block). Apply `browser-hang-onto-integration.patch`
-onto integration rather than cherry-picking, to avoid dropping `mark_error`.
+This PR is aimed straight at `main` (rebased onto `46e25a22`), not at
+`integration/all-prs`. The earlier integration-merge notes no longer apply and are
+deliberately dropped: `browser-hang-onto-integration.patch` stays out of this PR.
 
 ## Condition 4 — real-UI tests (own instance, port 8055; user's 8006 never touched)
 
@@ -122,12 +105,12 @@ frames arrived).
 - Existing `test_idle_watchdog_human_wait.py`, `test_chat_silent_turn_fallback.py`,
   `test_csrf_route_inventory.py` all still pass (10 + 6 green with the new file).
 
-## Condition 4b — live UI on the INTEGRATION tree (9a3a877e), after MergeBrain folded the patch
+## Condition 4b — live UI on a throwaway worktree
 
-MergeBrain applied `browser-hang-onto-integration.patch` on top of integration
-`1f14a0bb` → commit `9a3a877e` (`integration/all-prs`), 10 tests green there. I then ran
-the three UI scenarios against a **throwaway worktree of that exact integration commit**,
-never the live tree and never the user's app.
+An earlier round ran the same three scenarios against a throwaway worktree of the
+integration tree (`9a3a877e`, which had folded an earlier copy of this patch), never the
+live tree and never the user's app. The results below are that evidence and still stand;
+the current branch is rebased on `main` and needs no integration step.
 
 Throwaway path: `C:\Users\maykulka\POCs\aigator-browserfix-live` (git worktree of
 `9a3a877e`). Isolation: a launcher patches `pathlib.Path.home()` to
@@ -161,14 +144,59 @@ Screenshots (C:\Users\maykulka\POCs\aigator-releases\):
 All three used the real confirm gate (`POST /api/browser/confirm/<id> 200 OK` in every
 log) — i.e. the real route, agent loop, `tool_in_flight` marker, idle watchdog and SSE.
 
-## Open item (regression window)
+## Browser use settings (same PR)
 
-The watchdog/stalled machinery was introduced in `577563f0` (2026-08-23, chat.py
-watchdog + `_INTER_CHUNK_TIMEOUT_S`) and the named phase/stalled-event in `66d69319`
-(2026-09-04, "harden agent loop against silent stalls") — that is when silence during a
-tool started being killed as "the model went silent". Note: `run_browser_task` IS bounded
-(`asyncio.wait_for(..., browser_timeout=300)` at browser_agent.py:1966, present on
-origin/main), and the confirm gate is bounded at 300s — so "forever" in practice meant
-"no feedback for up to ~300s, then a misleading message". The native-browser launch hang
-BELOW that bound (the true infinite-wait from event 38654f87) is a separate defect; one-
-paragraph pin-down notes are being sent separately.
+The old Settings block exposed Engine, Prefer (Auto/Chrome/Edge), Profile
+(Gator/Personal), and a Chrome-profile dropdown — too many knobs, and one of them
+cannot work. It is now a single question:
+
+    BROWSER USE
+      Browser   [Chrome] [Edge] [Playwright]
+
+- **Chrome / Edge** always run in Gator's own isolated profile
+  (`--user-data-dir=%LOCALAPPDATA%\AIGator\BrowserProfile`). Gator opens its own
+  window; the user's everyday browser and tabs are untouched. `headless = False`, so
+  the window is visible.
+- **Playwright** brings its own clean browser (first-use download note in the tooltip).
+- **Personal-profile mode is removed.** Chrome 136+ ignores remote debugging on the
+  default user-data directory, and `--profile-directory` does not create a separate
+  one. The only way to force CDP into the real profile would be to reuse the user's
+  real browser data, which Gator will not do. A legacy `browser_profile: personal`
+  config is treated as Gator's isolated profile and written back as `gator`.
+- The default Browser is the OS default when it is Chrome/Edge, else the other
+  installed one, else Playwright (`GET /api/browser/default-engine`).
+
+Removed with the profile picker: `GET /api/browser/profiles`, `POST /api/browser/open`,
+and `list_browser_profiles` / `open_browser_for_signin` / `_profile_signin_known` /
+`_browser_user_data_dir`. `_ensure_native_browser` now always takes an isolated
+`--user-data-dir`.
+
+## Separate defect — native launch below the bound
+
+The event that started this work (task 38654f87) was stuck **inside** the browser task,
+below `run_browser_task`'s own 300s bound. The watchdog fix makes that visible and
+bounded in the chat turn; it does not prove or cure a stall inside a native browser
+launch. Two things worth knowing, both verified by reading the code (not by a live
+launch):
+
+- Port **9224** is reused by any reachable Chrome/Edge endpoint, judged only by
+  `/json/version` identity; it is not ownership- or profile-aware. A request can attach
+  to an already-listening Chrome/Edge rather than the one just launched.
+- `web/capture_token.py` (the MCP/Teams SSO capture flow) also hardcodes port 9224
+  without an ownership check, so the two flows can collide.
+
+## History note
+
+The watchdog/stalled machinery was introduced in `577563f0` (2026-08-23) and the named
+phase/stalled-event in `66d69319` (2026-09-04) — that is when silence during a tool
+started being killed as "the model went silent". `run_browser_task` is bounded at
+`browser_timeout` (default 300s), and the confirm gate is bounded at 300s, so "forever"
+in practice meant "no feedback for up to ~300s, then a misleading message".
+
+## Tests in this PR
+
+- `web/tests/test_idle_watchdog_tool_in_flight.py` (new) — watchdog behaviour.
+- `web/tests/test_browser_profiles.py` — engine default and install detection.
+- `tests/test_browser_competitive_fixes.py` — updated for the single Browser choice
+  and the always-isolated launch flags.
+- Full suite validated with `-m "not real_sandbox"`; see the PR body for the exact run.
