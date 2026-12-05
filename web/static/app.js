@@ -18340,165 +18340,121 @@ fetch('/api/teams/chats')
       }).catch(() => {});
     });
 
-  // ── Browser Display toggle (persisted to server config) ──
-  const _bdSub = document.getElementById('browser-display-sub');
-  const _bdBtns = document.querySelectorAll('.browser-display-opt');
-  let _browserDisplay = 'pane';
+  // ── Browser use ──────────────────────────────────────────────────────────
+  // One question: which browser. Chrome and Edge always run in Gator's own
+  // isolated profile (a separate window, so the user's everyday browser is
+  // never touched); Playwright brings its own. There is deliberately no
+  // "personal profile" option — Chrome 136+ won't open a debugging port on the
+  // normal profile, and we won't copy real browser data to force it.
+  const _beOpts = document.querySelectorAll('.browser-engine-opt');
+  const _beSub = document.getElementById('browser-engine-sub');
 
-  function _syncBrowserDisplayUI() {
-    _bdBtns.forEach((b) => {
-      const active = b.dataset.val === _browserDisplay;
-      b.style.background = active ? 'var(--accent)' : '';
-      b.style.color = active ? '#000' : '';
-      b.style.fontWeight = active ? '600' : '';
-    });
-    if (_bdSub)
-      _bdSub.textContent = _browserDisplay === 'pane' ? "Gator's Browser" : 'External window';
+  let _beEngine = 'chrome'; // chrome | edge | pw
+  let _beInstalled = { chrome: true, edge: true };
+  let _beDefaultNonPw = 'chrome';
+  let _bpPatchTimer = null;
+  let _bpPendingPatch = {};
+
+  function _patchCfg(obj) {
+    _bpPendingPatch = { ..._bpPendingPatch, ...obj };
+    clearTimeout(_bpPatchTimer);
+    _bpPatchTimer = setTimeout(_persistPendingBrowserConfig, 250);
   }
 
-  // Load current value from server config
-  fetch('/api/config')
-    .then((r) => r.json())
-    .then((cfg) => {
-      _browserDisplay = cfg.browser_display || 'external';
-      _syncBrowserDisplayUI();
-    })
-    .catch(() => {});
+  function _persistPendingBrowserConfig() {
+    clearTimeout(_bpPatchTimer);
+    if (!Object.keys(_bpPendingPatch).length) return;
+    const patch = _bpPendingPatch;
+    _bpPendingPatch = {};
+    fetch('/api/config', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }).catch(() => {});
+  }
 
-  _bdBtns.forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      _browserDisplay = btn.dataset.val;
-      _syncBrowserDisplayUI();
-      await fetch('/api/config', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ browser_display: _browserDisplay }),
-      });
+  window.addEventListener('beforeunload', _persistPendingBrowserConfig);
+
+  function _renderBrowserUI() {
+    _beOpts.forEach((b) => {
+      b.classList.toggle('active', b.dataset.val === _beEngine);
+      const available = b.dataset.val === 'pw' || _beInstalled[b.dataset.val] !== false;
+      b.disabled = !available;
+      if (!available) b.title = b.dataset.val.toUpperCase() + ' is not installed';
+      else if (b.dataset.val === 'pw') {
+        b.title = 'Playwright downloads its own browser (~150 MB) on first use';
+      } else b.removeAttribute('title');
     });
-  });
-
-  // ── Browser Engine toggle (native Chrome/Edge vs Playwright Chromium) ──
-  const _beEngineOpts = document.querySelectorAll('.browser-engine-opt');
-  const _bePreferOpts = document.querySelectorAll('.browser-prefer-opt');
-  const _bePreferRow = document.getElementById('browser-prefer-row');
-  const _beEngineSub = document.getElementById('browser-engine-sub');
-  let _browserNative = false;
-  let _browserPrefer = 'auto';
-  let _browserProfile = '';
-  let _playwrightInstalled = null; // null = unknown, true/false once checked
-
-  function _syncBrowserEngineUI() {
-    _beEngineOpts.forEach((b) =>
-      b.classList.toggle('active', b.dataset.val === String(_browserNative)),
-    );
-    _bePreferOpts.forEach((b) => b.classList.toggle('active', b.dataset.val === _browserPrefer));
-    const _advDetails = document.getElementById('browser-advanced-details');
-    if (_advDetails) _advDetails.style.display = _browserNative ? '' : 'none';
-    if (_bePreferRow) _bePreferRow.style.display = _browserNative ? 'flex' : 'none';
-    const _bpProfileRow = document.getElementById('browser-profile-row');
-    if (_bpProfileRow) _bpProfileRow.style.display = _browserNative ? 'flex' : 'none';
-    const _bpProfileNameRow = document.getElementById('browser-profile-name-row');
-    if (_bpProfileNameRow)
-      _bpProfileNameRow.style.display =
-        _browserNative && _browserProfile === 'personal' ? 'flex' : 'none';
-    document
-      .querySelectorAll('.browser-profile-opt')
-      .forEach((b) => b.classList.toggle('active', b.dataset.val === _browserProfile));
-    if (_beEngineSub) {
-      if (!_browserNative) {
-        if (_playwrightInstalled === true) {
-          _beEngineSub.textContent = 'Playwright Chromium · installed';
-        } else if (_playwrightInstalled === false) {
-          _beEngineSub.textContent =
-            'Playwright Chromium · not installed (run: playwright install chromium)';
-        } else {
-          _beEngineSub.textContent = 'Playwright Chromium';
-        }
-      } else {
-        const engineName =
-          _browserPrefer === 'edge'
-            ? 'Edge'
-            : _browserPrefer === 'chrome'
-              ? 'Chrome'
-              : 'Chrome / Edge';
-        const profileName =
-          _browserProfile === 'personal'
-            ? 'your logins'
-            : _browserProfile === 'gator'
-              ? 'isolated'
-              : 'choose profile';
-        _beEngineSub.textContent = engineName + ' (' + profileName + ')';
-      }
+    if (_beSub) {
+      _beSub.textContent =
+        _beEngine === 'pw'
+          ? 'Playwright · its own clean browser'
+          : _beEngine === 'edge'
+            ? 'Edge · Gator window'
+            : 'Chrome · Gator window';
     }
   }
 
+  function _persistEngine(val) {
+    if (val === 'pw') {
+      _patchCfg({ browser_native: false });
+    } else {
+      _patchCfg({ browser_native: true, browser_prefer: val });
+    }
+  }
+
+  function _selectEngine(val) {
+    _beEngine = val;
+    _persistEngine(val);
+    _renderBrowserUI();
+  }
+
+  _beOpts.forEach((btn) => {
+    btn.addEventListener('click', () => _selectEngine(btn.dataset.val));
+  });
+
+  // Initial load: saved engine, unless it was personal-profile mode. That mode
+  // no longer exists, so an old "personal" setting falls back to Gator's
+  // isolated profile in the same browser and is written back once.
   fetch('/api/config')
     .then((r) => r.json())
-    .then((cfg) => {
-      _browserNative = cfg.browser_native !== false;
-      _browserPrefer = cfg.browser_prefer || 'auto';
-      _browserProfile = cfg.browser_profile || 'gator';
-      const _profileNameInput = document.getElementById('browser-profile-name-input');
-      if (_profileNameInput) _profileNameInput.value = cfg.browser_profile_name || 'Default';
-      _syncBrowserEngineUI();
+    .then((loadedCfg) => {
+      const cfg = { ...loadedCfg, ..._bpPendingPatch };
+      if (cfg.browser_native === false) {
+        _beEngine = 'pw';
+      } else if (cfg.browser_prefer === 'edge') {
+        _beEngine = 'edge';
+      } else if (cfg.browser_prefer === 'chrome') {
+        _beEngine = 'chrome';
+      } else {
+        _beEngine = null; // auto-detected below
+      }
+      const wasPersonal = cfg.browser_profile === 'personal';
+      return fetch('/api/browser/default-engine')
+        .then((r) => (r.ok ? r.json() : { engine: 'chrome' }))
+        .catch(() => ({ engine: 'chrome' }))
+        .then((d) => ({ d, wasPersonal }));
     })
-    .catch(() => {});
-
-  fetch('/api/browser/playwright-status')
-    .then((r) => r.json())
-    .then((s) => {
-      _playwrightInstalled = !!s.installed;
-      _syncBrowserEngineUI();
+    .then(({ d, wasPersonal }) => {
+      _beInstalled = d && d.installed ? d.installed : { chrome: true, edge: true };
+      _beDefaultNonPw = d && d.engine === 'edge' ? 'edge' : 'chrome';
+      if (!_beEngine || _beInstalled[_beEngine] === false) {
+        _beEngine = _beInstalled[_beDefaultNonPw] !== false ? _beDefaultNonPw : 'pw';
+      }
+      _renderBrowserUI();
+      if (wasPersonal) {
+        _patchCfg({
+          browser_native: _beEngine !== 'pw',
+          browser_prefer: _beEngine === 'pw' ? undefined : _beEngine,
+          browser_profile: 'gator',
+          browser_profile_name: 'Default',
+        });
+      }
     })
-    .catch(() => {});
-
-  _beEngineOpts.forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      _browserNative = btn.dataset.val === 'true';
-      _syncBrowserEngineUI();
-      await fetch('/api/config', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ browser_native: _browserNative }),
-      });
+    .catch(() => {
+      _beEngine = 'chrome';
+      _renderBrowserUI();
     });
-  });
-
-  _bePreferOpts.forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      _browserPrefer = btn.dataset.val;
-      _syncBrowserEngineUI();
-      await fetch('/api/config', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ browser_prefer: _browserPrefer }),
-      });
-    });
-  });
-
-  document.querySelectorAll('.browser-profile-opt').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      _browserProfile = btn.dataset.val;
-      _syncBrowserEngineUI();
-      await fetch('/api/config', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ browser_profile: _browserProfile }),
-      });
-    });
-  });
-
-  // Profile name save (personal mode — bypasses Chrome profile picker)
-  document.getElementById('browser-profile-name-save')?.addEventListener('click', async () => {
-    const input = document.getElementById('browser-profile-name-input');
-    const name = (input?.value || 'Default').trim();
-    await fetch('/api/config', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ browser_profile_name: name }),
-    });
-    if (input) input.value = name;
-  });
 
   // Track last-known state to detect NEW notifications
   let _lastTeamsUnread = new Map(); // chatId → {topic, sender, time}
