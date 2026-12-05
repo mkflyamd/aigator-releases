@@ -561,6 +561,17 @@ class TestToolbarJSStates:
 # ── Settings UI ───────────────────────────────────────────────────────────────
 
 
+def _settings_section(html: str, start_marker: str) -> str:
+    """Slice from ``start_marker`` to the next HTML comment.
+
+    Layout-independent: whatever divider follows Browser use (Automation here,
+    Server on integration/all-prs), the section ends at the next ``<!--``.
+    """
+    start = html.index(start_marker)
+    end = html.find("<!--", start + len(start_marker))
+    return html[start:] if end == -1 else html[start:end]
+
+
 class TestSettingsHTML:
     """Browser use is one question: Chrome, Edge, or Playwright."""
 
@@ -569,9 +580,9 @@ class TestSettingsHTML:
             pathlib.Path(__file__).parent.parent / "web" / "static" / "index.html"
         )
         html = html_path.read_text(encoding="utf-8")
-        browser_use_start = html.index('<div class="spanel-divider">Browser use</div>')
-        automation_start = html.index('<!-- Automation -->', browser_use_start)
-        section = html[browser_use_start:automation_start]
+        section = _settings_section(
+            html, '<div class="spanel-divider">Browser use</div>'
+        )
         assert 'class="browser-use-options"' in section
         assert "browser-engine-opt" in section
         assert 'data-val="chrome"' in section
@@ -586,9 +597,9 @@ class TestSettingsHTML:
             pathlib.Path(__file__).parent.parent / "web" / "static" / "index.html"
         )
         html = html_path.read_text(encoding="utf-8")
-        browser_use_start = html.index('<div class="spanel-divider">Browser use</div>')
-        automation_start = html.index('<!-- Automation -->', browser_use_start)
-        section = html[browser_use_start:automation_start]
+        section = _settings_section(
+            html, '<div class="spanel-divider">Browser use</div>'
+        )
         assert 'id="browser-use-note"' in section
         assert "separate profile" in section
 
