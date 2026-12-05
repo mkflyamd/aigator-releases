@@ -33,6 +33,7 @@
     "files": [
       "address-input.js",
       "atlassian-urls.js",
+      "browser-permissions.js",
       "host-consent-main.js",
       "host-consent.js",
       "hud-preload.js",
@@ -44,6 +45,7 @@
       "preload.js",
       "quit-guard.js",
       "sandbox-repair.js",
+      "search-engine.js",
       "splash.html",
       "toolbar-preload.js",
       "toolbar-star.js",
