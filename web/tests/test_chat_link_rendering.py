@@ -247,7 +247,12 @@ class TestAppJsCarriesFix:
         assert ".prose a[href]" in body
         assert "navigator.clipboard" in body and ".writeText(" in body
         assert "Copied!" in body
-        assert "messages.addEventListener('mouseover', _showChatLinkCopy)" in APP_JS
+        # The mouseover listener may call the handler directly or through a guard that keeps
+        # the focused Copy button in place; either way it must reach _showChatLinkCopy.
+        hover = APP_JS.find("messages.addEventListener('mouseover'")
+        assert hover != -1, "hover listener for chat link copy not registered in app.js"
+        end = APP_JS.find("messages.addEventListener(", hover + 1)
+        assert "_showChatLinkCopy" in APP_JS[hover : end if end != -1 else len(APP_JS)]
         assert "messages.addEventListener('focusin', _showChatLinkCopy)" in APP_JS
 
     def test_chat_link_copy_action_is_hover_and_keyboard_accessible(self):
