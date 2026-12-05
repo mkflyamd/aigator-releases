@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from mcp import digests, preparation
-from mcp.containment import classify, contained_env, containable_node, layout_for, mcp_root, server_home
+from mcp.containment import (Containment, classify, classify_failure, containable_node, contained_env, effective,
+                             layout_for, launch_fields, mcp_root, server_home)
 from mcp.stdio_client import StdioMCPClient, acquire_pooled, release_all_for, release_from_pool
 from sandbox import SandboxUnavailable, remove_container, spawn_sandboxed, sweep_containers, sweep_stale_grants
 from sandbox.paths import PathNotGrantable, normalize_grant_paths
@@ -272,7 +273,7 @@ def preview(conn: dict, declaration: Declaration | None = None) -> dict:
     except DeclarationError as exc:
         problems.append(str(exc))
     folder_dir = Path(decl.server_dir) if decl.server_dir else server_dir_for(conn)
-    contained = classify(conn)
+    contained = effective(conn, server_dir_name(conn))
     computed = None
     if not problems:
         try:
@@ -306,16 +307,26 @@ def _find(connection_id: str) -> dict | None:
 
 
 def _update(connection_id: str, change: Callable[[dict], None]) -> bool:
-    """Apply `change` to one stored connection under the manager's mutation lock. False if it no longer exists."""
+    """Apply `change` to one stored connection under the manager's mutation lock. False if it no longer exists.
+
+    A change may raise `_StaleLaunch` to abandon the write (the record moved on since the caller looked), which is
+    reported as "not applied" rather than an error: a superseded attempt loses, it does not break."""
     from mcp import manager
     with manager._MUTATION_LOCK:
         connections = manager._load_connections()
         target = next((c for c in connections if c.get("id") == connection_id), None)
         if target is None:
             return False
-        change(target)
+        try:
+            change(target)
+        except _StaleLaunch:
+            return False
         manager._save_connections(connections)
         return True
+
+
+class _StaleLaunch(Exception):
+    """The record is no longer the launch a caller looked at; its write is dropped."""
 
 
 def _now() -> str:
@@ -351,6 +362,9 @@ def approve(connection_id: str, declaration: dict | None = None) -> Result:
         sandbox = dict(target.get("sandbox") or {})
         if (sandbox.get("approval") or {}).get("digest") != computed.approval:
             sandbox.pop("baseline", None)  # the packages are rebuilt for what was just approved
+        # A new review is a deliberate try at the sandbox, so any runtime finding from an older launch is dropped:
+        # the user chose to run it contained, and the next start answers that with fresh evidence.
+        sandbox.pop("runtime", None)
         sandbox["approval"] = {"digest": computed.approval, "declaration": decl.to_dict(), "at": _now()}
         target["sandbox"] = sandbox
 
@@ -398,6 +412,153 @@ def has_host_consent(conn: dict) -> bool:
         return consent.consent_is_current(conn, binary)
     except Exception:
         return False
+
+
+# ── Launch state ─────────────────────────────────────────────────────────────────────────────────────────
+# One question the UI asks about a server: what is stopping it, or is it running? The answer is derived here from
+# the stored record and the checks a start would make — never from `sandbox_approved`, `connect_status` alone, or
+# the server's name. `decide` is pure so every combination has one tested answer; `launch_state` only reads.
+
+LAUNCH_BLOCKED = "blocked"
+LAUNCH_NEEDS_HOST = "needs_host"
+LAUNCH_NEEDS_REVIEW = "needs_review"
+LAUNCH_NEEDS_PREPARE = "needs_prepare"
+LAUNCH_CONNECTING = "connecting"
+LAUNCH_CONNECTED = "connected"
+LAUNCH_FAILED = "failed"
+
+# The order of precedence, strongest refusal first. A state earlier in this list is what the row shows when more
+# than one could apply: a policy block hides every other reason, and a server waiting for host approval is not
+# "failed" because its last start was refused.
+LAUNCH_PRECEDENCE = (LAUNCH_BLOCKED, LAUNCH_NEEDS_HOST, LAUNCH_NEEDS_REVIEW, LAUNCH_NEEDS_PREPARE,
+                     LAUNCH_CONNECTING, LAUNCH_CONNECTED, LAUNCH_FAILED)
+
+
+@dataclass(frozen=True)
+class LaunchInputs:
+    """Everything `decide` is allowed to look at, as plain facts. Built by `launch_inputs` from a stored record."""
+    transport: str = "stdio"
+    policy_blocked: str = ""        # the administrator's refusal, or ""
+    host_reason: str = ""           # why it must run on the host, or "" when it can be contained
+    host_approved: bool = False     # a current native-dialog consent is stored
+    approval_current: bool = False  # a current sandbox review is stored (stdio)
+    needs_prepare: bool = False     # its packages are built somewhere other than deps/
+    connecting: bool = False        # a connect worker is running
+    enabled: bool = True
+    error: str = ""                 # the last connect/health failure, in words
+
+
+@dataclass(frozen=True)
+class LaunchState:
+    state: str
+    reason: str = ""
+
+
+def decide(inputs: LaunchInputs) -> LaunchState:
+    """The one launch state for these facts. Pure: no I/O, no clock, no stored record beyond what is passed in.
+
+    Precedence: blocked > needs_host > needs_review > needs_prepare > connecting > connected > failed. A state that
+    is not reached by that order is not shown, so a row has exactly one next step."""
+    if inputs.policy_blocked:
+        return LaunchState(LAUNCH_BLOCKED, inputs.policy_blocked)
+    if inputs.host_reason and not inputs.host_approved:
+        return LaunchState(LAUNCH_NEEDS_HOST, inputs.host_reason)
+    if inputs.transport == "stdio" and not inputs.host_reason:
+        if not inputs.approval_current:
+            return LaunchState(LAUNCH_NEEDS_REVIEW, "This server needs your approval before it can start.")
+        if inputs.needs_prepare:
+            return LaunchState(LAUNCH_NEEDS_PREPARE, "This server's packages need to be prepared before it can start.")
+    if inputs.connecting:
+        return LaunchState(LAUNCH_CONNECTING, "")
+    if inputs.error:
+        return LaunchState(LAUNCH_FAILED, inputs.error)
+    if not inputs.enabled:
+        # Disabled with nothing left to do and no error means the user switched it off; there is no state for that,
+        # and claiming "connected" would invite a click that cannot help. The row keeps the neutral recorded reason.
+        return LaunchState(LAUNCH_FAILED, "")
+    return LaunchState(LAUNCH_CONNECTED, "")
+
+
+def server_dir_name(conn: dict) -> str | None:
+    """The resolved server folder as `server_dir_for` has it, or None. Kept as a name so the containment check (a
+    lower-level module) never imports this one back."""
+    folder = server_dir_for(conn)
+    return str(folder) if folder else None
+
+
+def _needs_prepare(conn: dict) -> bool:
+    return bool(conn.get("launch_deps")) and not _baseline(conn)
+
+
+def launch_inputs(conn: dict) -> LaunchInputs:
+    """Read the facts `decide` needs from a stored record. Read-only: nothing is written and nothing is started."""
+    from mcp import consent
+
+    transport = conn.get("transport", "http")
+    blocked = policy_error(conn) if transport == "stdio" else ""
+    host_reason = consent.needs_consent(conn) if transport == "stdio" and not blocked else ""
+    on_host = transport == "stdio" and bool(host_reason)
+    return LaunchInputs(
+        transport=transport,
+        policy_blocked=blocked,
+        host_reason=host_reason,
+        host_approved=has_host_consent(conn) if on_host else True,
+        approval_current=True if transport != "stdio" else (True if on_host else approval_is_current(conn)),
+        needs_prepare=(not on_host) and transport == "stdio" and _needs_prepare(conn),
+        connecting=conn.get("connect_status") == "connecting",
+        enabled=conn.get("enabled", True) is not False,
+        error=str(conn.get("connect_error") or ""),
+    )
+
+
+def launch_state(conn: dict) -> dict:
+    """The row's launch state as data: {"state", "reason", "host_consent_available"}."""
+    from mcp import consent
+
+    state = decide(launch_inputs(conn))
+    return {
+        "state": state.state,
+        "reason": state.reason,
+        # A host state whose dialog cannot be drawn (backend not launched by the app) must not offer a button that
+        # fails; the row says what to do instead.
+        "host_consent_available": consent.have_key() if state.state == LAUNCH_NEEDS_HOST else False,
+    }
+
+
+def record_needs_host(connection_id: str, error: str, should_record: Callable[[], bool] | None = None) -> bool:
+    """Store that a contained start failed in a way the sandbox caused, so the row offers the host instead of the
+    same failing start. The reason comes from `classify_failure`; a failure the server itself caused writes nothing.
+
+    `should_record` is checked under the mutation lock (the caller passes its connect fence), so a cancelled or
+    superseded attempt never writes. A finding is bound to the launch it was seen on: changing the command, args or
+    environment makes it stale and the server is judged afresh by `launch_state`."""
+    reason = classify_failure(error)
+    if not reason:
+        return False
+
+    def change(target: dict) -> None:
+        if should_record is not None and not should_record():
+            raise _StaleLaunch()
+        if not classify(target).contained:
+            # Already a host server by kind; the consent flow owns it. Abandon the write so the caller is told the
+            # finding did not apply, rather than reading a success that stored nothing.
+            raise _StaleLaunch()
+        sandbox = dict(target.get("sandbox") or {})
+        sandbox["runtime"] = {"host_reason": reason, "error": str(error)[:400],
+                              "launch": launch_fields(target, server_dir_for(target)), "at": _now()}
+        target["sandbox"] = sandbox
+
+    return _update(connection_id, change)
+
+
+def clear_needs_host(connection_id: str) -> bool:
+    """Forget a runtime finding, so the next attempt tries the sandbox again (the launch is judged by kind as before).
+    Called when the user re-approves the server or changes how it starts."""
+    def change(target: dict) -> None:
+        if isinstance(target.get("sandbox"), dict):
+            target["sandbox"].pop("runtime", None)
+
+    return _update(connection_id, change)
 
 
 def policy_error(conn: dict) -> str:
@@ -590,7 +751,7 @@ def _gate(conn: dict) -> Declaration:
     blocked = policy_error(conn)
     if blocked:
         raise StartRefused(blocked, policy_blocked=True)
-    contained = classify(conn)
+    contained = effective(conn, server_dir_name(conn))
     if not contained.contained:
         raise StartRefused("Needs your approval to run on this computer: " + (contained.reason or ""), needs_host_consent=True)
     if not approval_is_current(conn):
@@ -636,7 +797,7 @@ def _precheck(conn: dict) -> None:
     blocked = policy_error(conn)
     if blocked:
         raise StartRefused(blocked, policy_blocked=True)
-    contained = classify(conn)
+    contained = effective(conn, server_dir_name(conn))
     if not contained.contained:
         raise StartRefused("Needs your approval to run on this computer: " + (contained.reason or ""), needs_host_consent=True)
 
@@ -739,7 +900,7 @@ def start_client(conn: dict, pooled: bool = True) -> StdioMCPClient:
     blocked = policy_error(conn)
     if blocked:
         raise StartRefused(blocked, policy_blocked=True)
-    contained = classify(conn).contained
+    contained = effective(conn, server_dir_name(conn)).contained
     # Save-time probes (manager `_probe`) are the add dialog asking a new server how many tools it has. They are not
     # the user's consent to run it: the record has no stored approval yet, and every real start and tool call is held
     # until one is stored. A host start is never a probe; it always needs the native-dialog consent.
@@ -768,7 +929,14 @@ def start_client(conn: dict, pooled: bool = True) -> StdioMCPClient:
         factory = host_factory
     else:
         def factory(_cfg: dict) -> SandboxProcess:
-            return spawn(conn)
+            try:
+                return spawn(_find(conn.get("id", "")) or conn if conn.get("id") else conn)
+            except StartRefused as exc:
+                # A failure the sandbox caused (not the server's own) is kept as evidence so the row offers the host
+                # instead of repeating a start that cannot work. The refusal is still raised, unchanged.
+                if conn.get("id") and not probed:
+                    record_needs_host(conn["id"], str(exc))
+                raise
 
     if probed:
         # A probe's server is not the user's; it answers one tool count and ends. It never joins the pool, so no tool

@@ -103,14 +103,20 @@ def consent_is_current(conn: dict, binary_path: Path) -> bool:
     return stored["digest"] == current and verify(conn.get("id", ""), current, stored["signature"])
 
 
-def needs_consent(conn: dict) -> bool:
-    """Why this connection cannot start contained, or "" when it can. The host path is for these only."""
-    from mcp.containment import classify
+def needs_consent(conn: dict) -> str:
+    """Why this connection cannot start contained, or "" when it can. The host path is for these only.
+
+    `effective`, not `classify`: a server the sandbox was tried on and could not run (a stored runtime finding) is a
+    host server now, exactly like a browser launcher or a listener. Judging by the kind alone would refuse the host
+    start for a server the sandbox provably cannot run, leaving it with no way to start at all."""
+    from mcp.containment import effective
     from marketplace import mcp_service
 
     if mcp_service.policy_error(conn):
         return ""  # a policy block is not something consent can lift
-    contained = classify(conn)
+    # The stored folder is part of what a runtime finding is bound to, so the same resolved name every start uses
+    # has to be passed here too; otherwise a script server's finding would look stale to this check alone.
+    contained = effective(conn, mcp_service.server_dir_name(conn))
     return "" if contained.contained else (contained.reason or "It cannot run inside the sandbox.")
 
 

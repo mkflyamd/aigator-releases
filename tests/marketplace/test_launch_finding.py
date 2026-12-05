@@ -1,0 +1,137 @@
+"""The runtime finding end to end: a contained start that failed for a sandbox reason is stored once, fenced, bound to
+its launch, cleared by a new review, and shown as the host step — for every server shape, with no product named."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent.parent / "web"))
+
+import pytest
+
+from mcp import containment as ct
+from mcp import manager
+from marketplace import mcp_service as svc
+
+
+@pytest.fixture(autouse=True)
+def stored_reviews(monkeypatch):
+    """The two stored-consent checks, lifted the way test_manager's seam lifts them: a record cannot carry a real
+    review in a unit test. The sandbox review is current unless a test says otherwise; host consent is absent, so a
+    host-shaped row waits for its dialog."""
+    monkeypatch.setattr(svc, "approval_is_current", lambda conn: True)
+    monkeypatch.setattr(svc, "has_host_consent", lambda conn: False)
+
+
+@pytest.fixture
+def store(monkeypatch):
+    state = {"connections": []}
+    monkeypatch.setattr(manager, "_load_connections", lambda: [dict(c) for c in state["connections"]])
+    monkeypatch.setattr(manager, "_save_connections",
+                        lambda conns: state.__setitem__("connections", [dict(c) for c in conns]))
+    return state
+
+
+def _shell_conn(**kw):
+    """A containable stdio server whose sandbox review is current, so a failed start is the only thing between it and
+    "connected". `sandbox.approval.digest` stands in for a stored review the same way test_manager's seam does."""
+    base = {"id": "n1", "transport": "stdio", "command": "npx", "args": ["-y", "some-pkg@1.0.0"], "env": {},
+            "name": "shell", "enabled": True, "connect_status": "failed",
+            "sandbox": {"approval": {"digest": "sha256:review"}}}
+    base.update(kw)
+    return base
+
+
+def test_a_sandbox_failure_is_written_and_the_row_offers_the_host(store):
+    store["connections"] = [_shell_conn(connect_error="Access is denied.")]
+    assert svc.record_needs_host("n1", "Access is denied.")
+    row = store["connections"][0]
+    assert row["sandbox"]["runtime"]["host_reason"]
+    assert svc.launch_state(row)["state"] == "needs_host"
+
+
+def test_a_server_failure_writes_nothing_and_keeps_the_row_failed(store):
+    store["connections"] = [_shell_conn(connect_error="ModuleNotFoundError: No module named 'mcp'")]
+    assert svc.record_needs_host("n1", "ModuleNotFoundError: No module named 'mcp'") is False
+    assert "runtime" not in store["connections"][0]["sandbox"]
+    assert svc.launch_state(store["connections"][0])["state"] == "failed"
+
+
+def test_a_cancelled_attempt_never_writes(store):
+    store["connections"] = [_shell_conn()]
+    assert svc.record_needs_host("n1", "Access is denied.", should_record=lambda: False) is False
+    assert "runtime" not in store["connections"][0]["sandbox"]
+
+
+def test_a_finding_is_never_written_for_a_host_server_by_kind(store):
+    conn = _shell_conn(id="w1", preset=True, args=["workspace-mcp"], url="http://127.0.0.1:8080/mcp")
+    store["connections"] = [conn]
+    assert svc.record_needs_host("w1", "Access is denied.") is False
+    assert "sandbox" not in store["connections"][0] or "runtime" not in store["connections"][0]["sandbox"]
+
+
+def test_a_new_review_clears_the_finding_so_the_sandbox_is_tried_again(store, tmp_path, monkeypatch):
+    folder = tmp_path / "srv"
+    folder.mkdir()
+    (folder / "server.py").write_text("print(1)")
+    launch = ct.launch_fields({"command": sys.executable, "args": ["server.py"], "cwd": str(folder), "env": {}},
+                              str(folder.resolve()))
+    conn = {"id": "p1", "transport": "stdio", "command": sys.executable, "args": ["server.py"],
+            "cwd": str(folder), "env": {},
+            "sandbox": {"runtime": {"host_reason": "Access is denied", "launch": launch, "at": "now"}}}
+    store["connections"] = [conn]
+    monkeypatch.setattr(svc, "policy_error", lambda c: "")
+    assert not svc.effective(conn, str(folder.resolve())).contained
+    assert svc.approve("p1", {"server_dir": str(folder)}).ok
+    assert "runtime" not in store["connections"][0]["sandbox"]
+    assert svc.effective(store["connections"][0], str(folder.resolve())).contained
+
+
+def test_clear_needs_host_forgets_a_finding(store):
+    store["connections"] = [_shell_conn()]
+    svc.record_needs_host("n1", "Access is denied.")
+    assert svc.clear_needs_host("n1")
+    assert "runtime" not in store["connections"][0]["sandbox"]
+
+
+def test_the_connect_failure_write_records_the_finding_on_the_same_save(store):
+    store["connections"] = [_shell_conn(connect_status="connecting")]
+    manager._mark_connect_failed("n1", "spawn EPERM")
+    row = store["connections"][0]
+    assert row["connect_status"] == "failed" and row["enabled"] is False
+    assert row["connect_error"] == "spawn EPERM"          # the failure is still reported
+    assert row["sandbox"]["runtime"]["host_reason"]       # and the reason is kept next to it
+    assert svc.launch_state(row)["state"] == "needs_host"
+
+
+def test_a_running_contained_server_is_connected_and_a_host_server_waits_for_its_dialog(store):
+    contained = _shell_conn(id="c", connect_status="healthy", connect_error=None)
+    host = _shell_conn(id="h", command="npx", args=["-y", "chrome-devtools-mcp@1.0.0"], connect_status=None)
+    assert svc.launch_state(contained)["state"] == "connected"
+    state = svc.launch_state(host)
+    assert state["state"] == "needs_host"
+
+
+def test_a_runtime_finding_for_a_script_server_is_seen_by_the_host_step(store, tmp_path):
+    # The folder is hashed once per lookup; a stale name here would make the row offer a sandbox review for a server
+    # the sandbox provably cannot run, and the host start would refuse it too.
+    folder = tmp_path / "srv"
+    folder.mkdir()
+    (folder / "server.py").write_text("print(1)")
+    conn = {"id": "p1", "transport": "stdio", "command": sys.executable, "args": ["server.py"],
+            "cwd": str(folder), "env": {}, "name": "script", "enabled": True, "connect_error": "Access is denied."}
+    store["connections"] = [conn]
+    assert svc.record_needs_host("p1", "Access is denied.")
+    row = store["connections"][0]
+    assert svc.launch_state(row)["state"] == "needs_host"
+    assert svc.preview(row)["contained"] is False   # the review dialog agrees with the row
+
+
+def test_the_listing_carries_the_launch_state_for_every_stdio_row(monkeypatch):
+    # list_with_status is the one read the Settings list and the Apps section both use; the state is computed once,
+    # there, and not re-derived by a reader from sandbox_approved or a name.
+    conn = _shell_conn()
+    monkeypatch.setattr(manager, "_load_connections", lambda: [conn])
+    monkeypatch.setattr(manager.shared, "MCP_TOOL_DIAGNOSTICS", {})
+    rows = manager.list_with_status()
+    row = rows[0]
+    assert row["launch"]["state"] in svc.LAUNCH_PRECEDENCE
+    assert "host_consent_available" in row["launch"]

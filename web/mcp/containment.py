@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -79,6 +80,84 @@ def classify(conn: dict) -> Containment:
     if marker:
         return Containment(False, f"{marker} starts your own browser and reads its profile, so it cannot run inside the sandbox.")
     return Containment(True)
+
+
+def launch_fields(conn: dict, server_dir: str | None = None) -> dict:
+    """The plain facts a runtime finding is bound to. Equal fields, same launch."""
+    return {
+        "command": str(conn.get("command", "")),
+        "args": [str(a) for a in conn.get("args", [])],
+        "cwd": str(conn.get("cwd") or ""),
+        "env_names": sorted(str(name) for name in (conn.get("env") or {})),
+        "server_dir": str(server_dir or ""),
+    }
+
+
+def runtime_host_reason(conn: dict, server_dir: str | None = None) -> str:
+    """The reason a stored start showed the sandbox cannot run this server, or "". Written only by
+    `mcp_service.record_needs_host` from an observed failure, never inferred from a name.
+
+    A finding belongs to the launch it was seen on: once the command, args, working folder, environment names or
+    server folder change, it no longer describes this server and is ignored (without being deleted, so a revert to
+    the old launch shows it again)."""
+    finding = (conn.get("sandbox") or {}).get("runtime")
+    if not isinstance(finding, dict) or not finding.get("host_reason"):
+        return ""
+    if finding.get("launch") != launch_fields(conn, server_dir):
+        return ""
+    return str(finding["host_reason"])
+
+
+def effective(conn: dict, server_dir: str | None = None) -> Containment:
+    """What this server is now: decided by its kind, or by a finding that the sandbox could not run it.
+
+    The finding is evidence, not a label: a fresh approval clears it (the user chose to try the sandbox again), so a
+    server is never permanently moved off the sandbox by one bad start. Every start and every consent reads this;
+    `classify` alone (the kind) stays the question `approve` asks, so re-approving is always possible."""
+    reason = runtime_host_reason(conn, server_dir)
+    if reason:
+        return Containment(False, reason)
+    return classify(conn)
+
+
+# ── What a failed start means ─────────────────────────────────────────────────────────────────────────────
+# A contained server can fail for a reason the sandbox caused: the container cannot reach something the server
+# needs (a protected program folder, a device, a registry key). That is not the user's mistake to debug, and it is
+# not a reason to silently run the server on the host either — it is a reason to ask the user whether they want it
+# to run here with their own access. Recognising it turns "Access is denied" into an offer instead of a dead row.
+_HOST_REASONS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(pattern, re.IGNORECASE), reason) for pattern, reason in (
+        # Windows: an AppContainer ACE refuses a path, a device or a registry key outside what it was granted.
+        (r"access is denied", "Windows will not let the sandbox reach something this server needs."),
+        (r"permission denied", "The sandbox is not allowed to reach something this server needs."),
+        (r"\bEPERM\b", "The sandbox is not allowed to reach something this server needs."),
+        (r"\bEACCES\b", "The sandbox is not allowed to reach something this server needs."),
+        # node_shim.js: a child asked for piped stdio, which the AppContainer cannot create. Blaming the server
+        # would be a lie — the container is what refused.
+        (r"spawn blocked: the AI Gator sandbox cannot create piped stdio",
+         "This server starts another program in a way the sandbox does not allow."),
+        # A program that is not where the container can see it looks identical to one that is not installed.
+        (r"is not recognized as an internal or external command", "The sandbox cannot find a program this server needs."),
+        (r"wasn't found on PATH|not found on PATH", "The sandbox cannot find a program this server needs."),
+        # The container itself could not be made (a policy, a DACL, a missing Windows feature).
+        (r"sandbox (?:is )?unavailable|sandbox could not", "The sandbox could not be started on this computer."),
+    )
+)
+
+
+def classify_failure(error_text: str) -> str:
+    """Why a failed contained start points to running on the host instead, or "" when the failure is the server's
+    own (a crash, a bad argument, a missing package) and the host would fail the same way.
+
+    Only the reason, never a decision: the caller decides whether to offer the host. Words are matched, not error
+    codes alone, because a server writes its own messages and the same refusal arrives in many spellings."""
+    text = str(error_text or "")
+    if not text:
+        return ""
+    for pattern, reason in _HOST_REASONS:
+        if pattern.search(text):
+            return reason
+    return ""
 
 
 # ── Windows: can the container read the Node it is asked to run? ──────────────────────────────────────────

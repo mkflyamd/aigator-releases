@@ -164,9 +164,11 @@ def _mcp_line(name: str, config, truncate: bool = True) -> str:
             return f"Blocked by your administrator's policy, so it will not start: the MCP server '{safe_name}': {shown}"
         # Most stdio servers run in the sandbox after the install review. One that cannot be contained (a browser
         # launcher, judged the same way the start judges it) runs on the host after a separate native-dialog consent.
-        from mcp.containment import classify
-        if classify({"command": command, "args": args if isinstance(args, list) else [],
-                     "url": config.get("url"), "preset": config.get("preset")}).contained:
+        from mcp.containment import effective
+        # The install card judges the launch by kind: a runtime finding only exists for a server already added, so a
+        # card is never moved onto the host by one.
+        if effective({"command": command, "args": args if isinstance(args, list) else [],
+                      "url": config.get("url"), "preset": config.get("preset")}).contained:
             return f"Starts the MCP server '{safe_name}' in the sandbox after you review it: {shown}"
         return f"Starts the MCP server '{safe_name}' on your computer after you approve it: {shown}"
     url = config.get("url")

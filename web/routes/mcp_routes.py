@@ -128,7 +128,11 @@ def host_consent_preview(connection_id: str) -> dict:
     binary = None
     digest = None
     problem = ""
+    # Machine-readable companion to `problem`: the renderer and the one launch-state model can tell "not a host
+    # server" from a real error without matching an English sentence.
+    code = ""
     if not reason:
+        code = "containable"
         problem = "This server can run in the sandbox, so it does not need approval to run on this computer."
     else:
         try:
@@ -147,6 +151,7 @@ def host_consent_preview(connection_id: str) -> dict:
         "digest": digest,
         "binary": str(binary) if binary else "",
         "problem": problem,
+        "problem_code": code,
         "asks": consent.have_key(),
     }
 

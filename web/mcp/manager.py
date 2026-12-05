@@ -7,6 +7,7 @@ import logging
 import re
 import threading
 import time
+from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 import shared
@@ -138,7 +139,7 @@ def _consent_needed(conn: dict, starting: bool = False, probing: bool = False) -
     `starting` is the save path's connect: a server that still has to download its packages (prepared, no baseline
     yet) is not refused before its first preparation, because `ensure_prepared` does that within the same start and
     needs the approval that is already stored. The host start, by contrast, is a real start and needs its consent."""
-    from mcp.containment import classify
+    from mcp.containment import classify, effective
     from marketplace import mcp_service
 
     if conn.get("transport") != "stdio":
@@ -152,7 +153,16 @@ def _consent_needed(conn: dict, starting: bool = False, probing: bool = False) -
     contained = classify(conn).contained
     stored = next((c for c in _load_connections() if c.get("id") == conn.get("id")), None) if conn.get("id") else None
     record = stored or conn
-    if not contained:
+    if starting:
+        # The save path's promise is fixed when the server is first added: a server its kind says can be contained is
+        # stored disabled with the review offered, never with a host dialog (there is nothing for the dialog to approve
+        # yet). A later runtime finding belongs to the start, not to the save.
+        effective_contained = contained
+    else:
+        # The row reads what the server is now: a stored finding that the sandbox could not run it makes it a host
+        # server here too, so the row offers the same step the start will take instead of a review that fails again.
+        effective_contained = effective(record, mcp_service.server_dir_name(record)).contained
+    if not effective_contained:
         # A host start is never a save-time probe: the service refuses it without a verifying consent record, and
         # `host_consent` is only ever stored from the native dialog's signed answer. So the row says why, and the
         # consent step is the one click that makes it startable.
@@ -1152,7 +1162,13 @@ def _register_disabled_for_consent(skill_id: str, name: str, provisional: dict,
 
 
 def _mark_connect_failed(skill_id: str, error: str, fence: _Fence | None = None) -> None:
-    """Update a connecting connection to failed state. Thread-safe."""
+    """Update a connecting connection to failed state. Thread-safe.
+
+    A failure the sandbox caused is also written as a runtime finding on the same record and save (one lock, one
+    write), so the row can offer the host step. The failure itself is still recorded: the finding is evidence about
+    *why*, not a reason to hide that the start failed."""
+    from marketplace import mcp_service
+
     with _MUTATION_LOCK:
         if fence is not None and fence.cancelled():
             return
@@ -1163,8 +1179,27 @@ def _mark_connect_failed(skill_id: str, error: str, fence: _Fence | None = None)
         connections[idx]["connect_status"] = _CONNECT_STATUS_FAILED
         connections[idx]["connect_error"] = error
         connections[idx]["enabled"] = False
+        _record_runtime_finding(connections[idx], error)
         _save_connections(connections)
     _log.warning("[mcp] async connect failed for %s: %s", skill_id, error[:200])
+
+
+def _record_runtime_finding(target: dict, error: str) -> None:
+    """Write (in place) the runtime finding for a failed contained start. Call under _MUTATION_LOCK.
+
+    Only a failure the sandbox caused qualifies and only for a server still judged containable by kind; a host
+    server or a server failure writes nothing. The finding is bound to the launch it was seen on."""
+    from mcp.containment import classify, classify_failure, launch_fields
+    from marketplace import mcp_service
+
+    reason = classify_failure(error)
+    if not reason or not classify(target).contained:
+        return
+    sandbox = dict(target.get("sandbox") or {})
+    sandbox["runtime"] = {"host_reason": reason, "error": str(error)[:400],
+                          "launch": launch_fields(target, mcp_service.server_dir_name(target)),
+                          "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    target["sandbox"] = sandbox
 
 
 _PROBE_DECL_KEY = "_probe_declaration"
@@ -2449,6 +2484,11 @@ def list_with_status() -> list[dict]:
             env = conn.get("env") or {}
             row["env_hint"] = {k: _mask_secret(str(v)) for k, v in env.items()}
             row["sandbox_approved"] = bool(((conn.get("sandbox") or {}).get("approval") or {}).get("digest"))
+            # The row's one launch state. Derived here, where the record is, so every surface (Settings list, Apps,
+            # any later reader) gets the same answer and none re-derives it from `sandbox_approved` or a name.
+            from marketplace import mcp_service
+
+            row["launch"] = mcp_service.launch_state(conn)
         else:
             row["url_hint"] = _url_hint(conn.get("url", ""))
             row["auth_type"] = conn.get("auth_type", "none")
