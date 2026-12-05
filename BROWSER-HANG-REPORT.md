@@ -1,7 +1,7 @@
 # /browser hang — root cause, fix, and evidence
 
-Branch: `fix/browser-hang` (commits `048244f3`, `93f87c75`; rebased onto
-origin/main `46e25a22`). Worktree: `C:\Users\maykulka\POCs\aigator-browserfix`.
+Branch: `fix/browser-hang` (rebased onto origin/main `46e25a22`). Worktree:
+`C:\Users\maykulka\POCs\aigator-browserfix`.
 Test evidence (screenshots): `C:\Users\maykulka\POCs\aigator-releases\ui-test-{1,2,3}*.png`
 and `ui-int-*.png`.
 
@@ -199,4 +199,10 @@ in practice meant "no feedback for up to ~300s, then a misleading message".
 - `web/tests/test_browser_profiles.py` — engine default and install detection.
 - `tests/test_browser_competitive_fixes.py` — updated for the single Browser choice
   and the always-isolated launch flags.
-- Full suite validated with `-m "not real_sandbox"`; see the PR body for the exact run.
+- Full suite: `python -m pytest -q -m "not real_sandbox"` →
+  `6599 passed, 26 skipped, 19 deselected, 2 errors`. The 2 errors are setup
+  errors in `tests/marketplace/test_installer.py` (`fixture 'httpserver' not
+  found` — `pytest_httpserver` is not installed in this environment); that file
+  is unchanged by this branch. The `real_sandbox` test
+  (`tests/code_runner/test_run_python.py::test_real_sandboxed_run_on_windows`)
+  hangs on this machine, also unrelated to this change.
