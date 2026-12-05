@@ -101,6 +101,20 @@ def test_option_shaped_values_are_refused_before_anything_runs(runs, tmp_path, d
     assert not result.ok and runs == []
 
 
+def test_a_folder_a_running_process_still_holds_is_reported_not_crashed(runs, tmp_path, monkeypatch):
+    """Windows refuses to delete a folder whose contents a process holds open, so the wipe of `deps/` can leave it in
+    place and `mkdir` then raises FileExistsError. The caller ends the server's processes first; when one is left the
+    user gets a readable reason instead of a raw WinError."""
+    deps = prep.deps_dir("conn-1", tmp_path)
+    deps.mkdir(parents=True)
+    monkeypatch.setattr(prep.shutil, "rmtree", lambda *a, **k: None)  # every delete is refused
+
+    result = prep.prepare_python("conn-1", ["mcp==1.2.0"], "", UV, root=tmp_path)
+
+    assert not result.ok and "still running" in result.error
+    assert runs == []  # nothing was installed over the folder it could not replace
+
+
 def test_a_second_preparation_replaces_the_first(runs, tmp_path):
     deps = prep.deps_dir("conn-1", tmp_path)
     deps.mkdir(parents=True)

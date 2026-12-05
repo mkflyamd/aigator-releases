@@ -20,7 +20,7 @@ from typing import Callable, Iterable
 
 from mcp import digests, preparation
 from mcp.containment import classify, contained_env, containable_node, layout_for, mcp_root, server_home
-from mcp.stdio_client import StdioMCPClient, acquire_pooled, release_from_pool
+from mcp.stdio_client import StdioMCPClient, acquire_pooled, release_all_for, release_from_pool
 from sandbox import SandboxUnavailable, remove_container, spawn_sandboxed, sweep_containers, sweep_stale_grants
 from sandbox.paths import PathNotGrantable, normalize_grant_paths
 from sandbox.spawned import SandboxProcess, SpawnRequest
@@ -461,6 +461,10 @@ def prepare(conn: dict) -> Result:
     if not uv:
         return Result(False, (connection_id,), "This server needs uv, which isn't installed. Install it from https://docs.astral.sh/uv/ and try again.")
     with _prepare_lock(connection_id):
+        # End this server's running processes first. Preparing wipes `deps/`, and a process started under an earlier
+        # approval holds files in the old `deps/venv`: Windows then refuses the delete and the rebuild fails. The next
+        # start spawns a fresh process under the new approval.
+        release_all_for(connection_id)
         built = preparation.prepare_python(connection_id, deps.get("dependencies", []), deps.get("python", ""), Path(uv))
         if not built.ok:
             _update(connection_id, _drop_baseline)

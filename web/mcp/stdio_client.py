@@ -189,6 +189,27 @@ def release_from_pool(cfg: dict) -> None:
         _log.info("[stdio-pool] released %r", cfg.get("name") or cfg.get("command"))
 
 
+def release_all_for(connection_id: str) -> int:
+    """Close and evict every pooled process for one connection, whatever its approval digest. Returns how many.
+
+    The pool key includes the approval digest, so re-approving a server leaves its earlier process running under the
+    old key. Rebuilding its packages (`deps/`) then fails with WinError 183 because that process holds files in the
+    old `deps/venv`: Windows refuses to delete a directory whose contents are open. Preparing a server must therefore
+    end its processes first; the next start spawns a fresh one under the new digest.
+    """
+    with _pool_lock:
+        keys = [key for key in _pool if connection_id and connection_id in key]
+        clients = [_pool.pop(key) for key in keys]
+    for client in clients:
+        try:
+            client.close()
+        except Exception:
+            pass
+    if clients:
+        _log.info("[stdio-pool] released %d process(es) for %s before preparing it", len(clients), connection_id)
+    return len(clients)
+
+
 class StdioMCPClient:
     _process_factory: ProcessFactory | None = None
 
