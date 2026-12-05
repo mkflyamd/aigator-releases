@@ -1,0 +1,182 @@
+"""A server prepared through the review step is started afterwards, and its tools are registered.
+
+Preparing builds `deps/` and stores the baseline but never starts the server, so before this the row stayed disabled
+with no tools: the review closed on a prepared-but-never-connected connection. These tests pin the connect that runs
+after preparation and the route that fires it."""
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).parent.parent.parent / "web"))
+
+import pytest
+
+from mcp import manager
+from marketplace import mcp_service
+
+
+def _prepared_conn(**extra):
+    conn = {
+        "id": "plugin:snowflake-mcp:snowflake-mcp",
+        "name": "snowflake-mcp",
+        "transport": "stdio",
+        "enabled": False,
+        "connect_status": "needs_approval",
+        "command": "uv",
+        "args": ["run", "--no-project", "scripts/main.py"],
+        "env": {},
+        "cwd": r"C:\Users\me\.gator\skills\snowflake-mcp",
+        "plugin_id": "snowflake-mcp",
+        "server_dir": r"C:\Users\me\.gator\skills\snowflake-mcp",
+        "launch_deps": {"dependencies": ["fastmcp"], "python": ">=3.11,<3.13"},
+        "sandbox": {"approval": {"digest": "sha256:approved"}, "baseline": {"content": "sha256:built"}},
+        "cached_tools": [],
+    }
+    conn.update(extra)
+    return conn
+
+
+@pytest.fixture
+def connect_calls(monkeypatch):
+    """Record the entry the background connect is handed, and mark it 'connecting' the way the async path does."""
+    seen = []
+    records = {"conn": None}
+
+    def fake_add_or_update(entry):
+        seen.append(entry)
+        # The async path persists a 'connecting' record straight away; mirror that so a caller can observe it.
+        records["conn"]["connect_status"] = "connecting"
+        return {"ok": True, "id": entry["connection_id"], "status": "connecting"}
+
+    monkeypatch.setattr(manager, "add_or_update", fake_add_or_update)
+    monkeypatch.setattr(manager, "_load_connections", lambda: [records["conn"]] if records["conn"] else [])
+    return SimpleNamespace(calls=seen, records=records)
+
+
+def test_connects_a_prepared_approved_server_and_keeps_its_launch_fields(monkeypatch, connect_calls):
+    monkeypatch.setattr(mcp_service, "approval_is_current", lambda conn: True)
+    connect_calls.records["conn"] = _prepared_conn()
+
+    result = manager.connect_after_preparation("plugin:snowflake-mcp:snowflake-mcp")
+
+    assert result["ok"] is True
+    entry = connect_calls.calls[0]
+    assert entry["connection_id"] == "plugin:snowflake-mcp:snowflake-mcp"
+    assert entry["transport"] == "stdio"
+    assert entry["command"] == "uv"
+    assert entry["cwd"] == r"C:\Users\me\.gator\skills\snowflake-mcp"
+    # The rebuilt record must keep ownership and the prepared launch, or add_or_update would re-probe an unprepared
+    # server and the start would be refused for a missing baseline.
+    assert entry["plugin_id"] == "snowflake-mcp"
+    assert entry["launch_deps"]["python"] == ">=3.11,<3.13"
+    assert entry["sandbox"]["baseline"]["content"] == "sha256:built"
+
+
+def test_refuses_to_connect_without_a_current_approval(monkeypatch, connect_calls):
+    monkeypatch.setattr(mcp_service, "approval_is_current", lambda conn: False)
+    connect_calls.records["conn"] = _prepared_conn(sandbox={})
+
+    result = manager.connect_after_preparation("plugin:snowflake-mcp:snowflake-mcp")
+
+    assert result["ok"] is False
+    assert "approval" in result["error"].lower()
+    assert connect_calls.calls == []  # nothing was started
+
+
+def test_an_unknown_or_non_stdio_connection_is_not_connected(connect_calls):
+    connect_calls.records["conn"] = None
+    assert manager.connect_after_preparation("nope")["ok"] is False
+
+    connect_calls.records["conn"] = {"id": "mcp-http", "transport": "http", "enabled": True}
+    assert manager.connect_after_preparation("mcp-http")["ok"] is False
+    assert connect_calls.calls == []
+
+
+def test_does_not_start_a_second_connect_while_one_is_running(monkeypatch, connect_calls):
+    monkeypatch.setattr(mcp_service, "approval_is_current", lambda conn: True)
+    connect_calls.records["conn"] = _prepared_conn(connect_status="connecting")
+
+    result = manager.connect_after_preparation("plugin:snowflake-mcp:snowflake-mcp")
+
+    assert result["status"] == "connecting"
+    assert connect_calls.calls == []
+
+
+def test_an_edit_hands_the_stored_id_to_the_sandbox_that_plans_from_it(monkeypatch):
+    """A prepared server's sandbox plans its container and deps folder from the record id. An edit used to build a
+    provisional without it, so the start failed with KeyError: 'id' — the server could not be reconnected after its
+    first stop."""
+    captured = {}
+
+    def fake_async(entry, skill_id, name, provisional):
+        captured["provisional"] = provisional
+        return {"ok": True, "id": skill_id, "status": "connecting"}
+
+    conn = _prepared_conn()
+    monkeypatch.setattr(manager, "_load_connections", lambda: [conn])
+    monkeypatch.setattr(manager, "_add_or_update_stdio_async", fake_async)
+
+    manager.add_or_update({
+        "transport": "stdio",
+        "command": conn["command"],
+        "args": conn["args"],
+        "env": conn["env"],
+        "cwd": conn["cwd"],
+        "connection_id": conn["id"],
+    })
+
+    assert captured["provisional"]["id"] == conn["id"]
+
+
+# ── The route fires it after a successful preparation ────────────────────────────────────────────────────
+
+def _route_client(monkeypatch, *, prepare_ok=True, launch_deps=True, calls=None):
+    from fastapi.testclient import TestClient
+
+    from app import app
+    from routes import mcp_routes
+    import security
+
+    conn = _prepared_conn(id="mcp-x") if launch_deps else {"id": "mcp-x", "transport": "stdio", "command": "python"}
+    monkeypatch.setattr(mcp_routes, "_load_connections", lambda: [conn])
+    monkeypatch.setattr(security, "_SHELL_KEY", "aigator-fake-api-key")
+    monkeypatch.setattr(mcp_service, "prepare", lambda c: mcp_service.Result(prepare_ok, (c["id"],), "" if prepare_ok else "nope"))
+    monkeypatch.setattr(mcp_routes, "_connect_after_preparation", lambda cid: calls.append(cid))
+    headers = {
+        "X-CSRF-Token": security.get_csrf_token("testserver"),
+        "X-AIGator-Shell-Key": "aigator-fake-api-key",
+    }
+    return TestClient(app, headers=headers)
+
+
+def _wait(calls):
+    deadline = time.monotonic() + 5
+    while not calls and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
+def test_prepare_route_starts_the_prepared_server(monkeypatch):
+    calls = []
+    client = _route_client(monkeypatch, launch_deps=True, calls=calls)
+    r = client.post("/api/config/mcp/mcp-x/sandbox/prepare")
+    assert r.status_code == 200
+    _wait(calls)
+    assert calls == ["mcp-x"]
+
+
+def test_prepare_route_does_not_connect_when_preparation_failed(monkeypatch):
+    calls = []
+    client = _route_client(monkeypatch, prepare_ok=False, calls=calls)
+    r = client.post("/api/config/mcp/mcp-x/sandbox/prepare")
+    assert r.status_code == 400
+    time.sleep(0.05)
+    assert calls == []
+
+
+def test_prepare_route_does_not_connect_a_server_with_nothing_to_prepare(monkeypatch):
+    calls = []
+    client = _route_client(monkeypatch, launch_deps=False, calls=calls)
+    assert client.post("/api/config/mcp/mcp-x/sandbox/prepare").status_code == 200
+    time.sleep(0.05)
+    assert calls == []

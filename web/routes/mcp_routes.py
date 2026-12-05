@@ -82,13 +82,34 @@ def sandbox_approve(connection_id: str, req: SandboxApprovalRequest):
 
 @router.post("/api/config/mcp/{connection_id}/sandbox/prepare", dependencies=[Depends(verify_csrf), Depends(require_shell_key)])
 def sandbox_prepare(connection_id: str):
-    """Build the server's packages in the preparation sandbox. Needs a current approval."""
+    """Build the server's packages in the preparation sandbox, then start it and register its tools. Needs a current
+    approval. The start runs in the background (it is the same connect the Edit form does), so the request returns as
+    soon as the packages are built and the row shows "connecting" until its tools are discovered."""
+    import threading
+
     from marketplace import mcp_service
 
     result = mcp_service.prepare(_stdio_connection(connection_id))
     if not result.ok:
         raise HTTPException(status_code=409 if result.needs_approval else 400, detail=result.as_dict())
+    if _stdio_connection(connection_id).get("launch_deps"):
+        # A prepared server is started from its built venv only after preparation. Do it now: approval alone never
+        # starts it, and `prepare` does not connect. Failures land on the record as a normal connect failure.
+        threading.Thread(
+            target=_connect_after_preparation, args=(connection_id,), daemon=True, name=f"mcp-connect-{connection_id}"
+        ).start()
     return result.as_dict()
+
+
+def _connect_after_preparation(connection_id: str) -> None:
+    """Background start of a just-prepared server; any refusal is already recorded on the connection by the
+    manager's own connect path, so this never raises into the daemon thread."""
+    from mcp import manager
+
+    try:
+        manager.connect_after_preparation(connection_id)
+    except Exception as exc:  # a broken connect must not kill the thread silently
+        logger.warning("[mcp] connect after preparation failed for %s: %s", connection_id, exc)
 
 
 class HostConsentRequest(BaseModel):
