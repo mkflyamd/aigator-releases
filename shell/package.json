@@ -31,6 +31,7 @@
     "productName": "AI Gator",
     "asar": true,
     "files": [
+      "address-input.js",
       "atlassian-urls.js",
       "host-consent-main.js",
       "host-consent.js",
@@ -44,6 +45,7 @@
       "sandbox-repair.js",
       "splash.html",
       "toolbar-preload.js",
+      "toolbar-star.js",
       "toolbar.html",
       "web-pin-core.js",
       "web-pin.js"
