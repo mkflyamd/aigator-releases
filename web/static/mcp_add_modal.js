@@ -340,6 +340,10 @@
       if (el.parentNode) el.parentNode.removeChild(el);
     });
     if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
+    // A request that never answered (for example a backend reload dropped the response) leaves its connection id in
+    // the double-submit guard, and the next Approve/Save for it would silently do nothing. Closing the dialog is the
+    // user's way out, so release every id here.
+    _pendingSandboxApprovals.clear();
     overlay = modal = state = null;
     if (prevFocus && typeof prevFocus.focus === 'function') {
       try {

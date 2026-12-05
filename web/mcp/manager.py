@@ -1358,6 +1358,14 @@ def add_or_update(entry: dict) -> dict:
             if not str(v).strip() and k in old_env:
                 cur_env[k] = old_env[k]
         entry["env"] = cur_env
+        # An edit changes what the form shows; it must not drop what the form can never show. Ownership, the prepared
+        # launch and the server folder are not fields of the Edit dialog, so an edited record that lost them would be
+        # a different server: its approval no longer matched (needs_approval) and `launch_deps: false` made the start
+        # run uv on the host instead of the prepared venv. `cwd` is a script-folder setting the form also does not
+        # carry, and it is part of the launch digest, so dropping it silently voided the approval too.
+        entry = {**{k: existing[k] for k in ("plugin_id", "launch_deps", "server_dir") if existing.get(k)}, **entry}
+        if existing.get("cwd") and not (entry.get("cwd") or "").strip():
+            entry["cwd"] = existing["cwd"]
 
     if transport == "stdio":
         # The approval is only ever read from the stored record, never from the caller.
@@ -1844,6 +1852,9 @@ def register_plugin_mcp_server(
 
     fence = _Fence(conn_id)
     entry = {"connection_id": conn_id, "name": display_name, "transport": transport, "_sync": True, "_fence": fence}
+    # The provisional is rebuilt from the plugin's manifest on every register, so carry the fields add_or_update's
+    # edit path carries forward: a connect-failure record must keep its ownership and prepared launch, or the next
+    # review sees a server with a different identity and a different approval.
     if transport == "stdio":
         entry["command"] = provisional.get("command", "")
         entry["args"] = provisional.get("args", [])

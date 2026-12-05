@@ -129,6 +129,37 @@ def test_an_edit_hands_the_stored_id_to_the_sandbox_that_plans_from_it(monkeypat
     assert captured["provisional"]["id"] == conn["id"]
 
 
+def test_an_edit_carries_the_fields_the_form_cannot_send(monkeypatch):
+    """The Edit dialog sends command/args/env/name and nothing else. An edited prepared server must keep its
+    ownership, prepared launch and script folder — dropping them changed the server's identity, voided its approval
+    (needs_approval) and made the start run uv on the host instead of the prepared venv."""
+    captured = {}
+
+    def fake_async(entry, skill_id, name, provisional):
+        captured["provisional"] = provisional
+        return {"ok": True, "id": skill_id, "status": "connecting"}
+
+    conn = _prepared_conn()
+    monkeypatch.setattr(manager, "_load_connections", lambda: [conn])
+    monkeypatch.setattr(manager, "_add_or_update_stdio_async", fake_async)
+
+    manager.add_or_update({
+        "transport": "stdio",
+        "command": conn["command"],
+        "args": conn["args"],
+        "env": {},
+        "name": "snowflake-mcp",
+        "connection_id": conn["id"],
+    })
+
+    p = captured["provisional"]
+    assert p["plugin_id"] == "snowflake-mcp"
+    assert p["launch_deps"]["python"] == ">=3.11,<3.13"
+    assert p["server_dir"] == conn["server_dir"]
+    assert p["cwd"] == conn["cwd"]  # part of the launch digest: dropping it silently voided the approval
+    assert p["sandbox"]["approval"]["digest"] == "sha256:approved"
+
+
 # ── The route fires it after a successful preparation ────────────────────────────────────────────────────
 
 def _route_client(monkeypatch, *, prepare_ok=True, launch_deps=True, calls=None):
