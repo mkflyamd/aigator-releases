@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('gatorShell', {
   ...(process.env.AIGATOR_PANE_TRACE === '1'
     ? { paneTraceClick: (app) => ipcRenderer.send('pane-trace:click', app, Date.now()) }
     : {}),
+  switchPane: (to, seq) => ipcRenderer.invoke('pane:switch', to, seq),
 
   // ── Slack (backwards-compatible — existing callers unchanged) ──────
   showSlack: () => ipcRenderer.invoke('external-pane:show', 'slack'),
