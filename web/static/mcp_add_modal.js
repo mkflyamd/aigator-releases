@@ -3099,9 +3099,8 @@
         body.appendChild($el('p', { className: 'mcp-modal-hint', textContent: line }));
       });
       if (!pv.contained) {
-        if (pv.reason) {
-          body.appendChild($el('p', { className: 'mcp-modal-hint', textContent: 'Why not in the sandbox: ' + pv.reason }));
-        }
+        // The reason is already one of pv.lines ("Why it is not sandboxed: …"), so adding it again here would say it
+        // twice. Go straight to the one host consent step.
         renderHostConsent();
         return;
       }
