@@ -23,12 +23,18 @@
     "electron": "^43.0.0",
     "electron-builder": "^26.0.12"
   },
+  "overrides": {
+    "tar": "^8.0.5"
+  },
   "build": {
     "appId": "com.amd.aigator",
     "productName": "AI Gator",
     "asar": true,
     "files": [
+      "address-input.js",
       "atlassian-urls.js",
+      "host-consent-main.js",
+      "host-consent.js",
       "hud-preload.js",
       "hud_recorder.js",
       "main.js",
@@ -40,7 +46,10 @@
       "sandbox-repair.js",
       "splash.html",
       "toolbar-preload.js",
-      "toolbar.html"
+      "toolbar-star.js",
+      "toolbar.html",
+      "web-pin-core.js",
+      "web-pin.js"
     ],
     "extraResources": [
       {
@@ -73,7 +82,8 @@
     "nsis": {
       "oneClick": false,
       "perMachine": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "include": "installer/usage-notice.nsh"
     },
     "mac": {
       "target": [

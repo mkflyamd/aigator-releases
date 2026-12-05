@@ -76,6 +76,7 @@ from routes.onenote import router as onenote_router
 from routes.calendar import router as calendar_router
 from routes.actions import router as actions_router
 from routes.aigator import router as aigator_router
+from routes.usage_sharing import router as usage_sharing_router
 from routes.config_routes import router as config_router
 from routes.host_shell_routes import router as host_shell_router
 from routes.permissions_routes import router as permissions_router
@@ -89,6 +90,7 @@ from routes.scheduler import router as scheduler_router
 from routes.conversation_routes import router as conversation_router
 from routes.tabs import router as tabs_router
 from routes.marketplace import router as marketplace_router
+from routes.skill_sharing import router as skill_sharing_router
 from routes.files import router as files_router, cleanup_old_outputs
 from routes.inline_images import router as inline_images_router
 from routes.code_agent import router as code_agent_router
@@ -100,6 +102,7 @@ from routes.extension_setup import router as extension_setup_router
 from routes.helper import router as helper_router
 from routes.debug_routes import router as debug_router
 from routes.widgets import router as widgets_router
+from routes.web_pins import router as web_pins_router
 from routes.recorder import router as recorder_router
 from routes.dictation import router as dictation_router
 from routes.demo_clips import router as demo_clips_router
@@ -652,6 +655,16 @@ async def lifespan(app):
     asyncio.get_running_loop().set_default_executor(
         ThreadPoolExecutor(max_workers=32, thread_name_prefix="aigator-default")
     )
+
+    async def _detect_git():
+        from skills._sharing import repo as _skill_repo
+
+        try:
+            await asyncio.to_thread(_skill_repo.git_status, True)
+        except Exception:
+            logger.debug("git detection at startup failed", exc_info=True)
+
+    asyncio.create_task(_detect_git())
     # Migration runs at module import (above `import shared`) — it must happen
     # before shared.cfg is populated by load_config().
     from task_queue import start_worker, stop_worker, set_notify_callback
@@ -674,6 +687,12 @@ async def lifespan(app):
 
     set_notify_callback(_on_task_done)
 
+    import agent_handoff
+    try:
+        await asyncio.to_thread(agent_handoff.purge_expired)
+    except Exception as exc:
+        logger.warning("agent handoff purge failed: %s", type(exc).__name__)
+
     import loop_watchdog
     loop_watchdog.start(asyncio.get_running_loop())
 
@@ -685,7 +704,7 @@ async def lifespan(app):
             _infer_skills_from_message,
         )
         from skill_router import match_intent, execute_direct
-        from tool_pipeline import select_tools_with_budget
+        from tool_pipeline import expand_google_umbrella, select_tools_with_budget
         provider = get_provider()
         model = get_active_model()
         _now = datetime.now()
@@ -729,6 +748,8 @@ async def lifespan(app):
         # Always filter — never fall back to ALL tools
         # A runner (Python or shell) runs only if the schedule approval named it; nobody is here to approve one now.
         _approved_runners = {_gated_runner_id(s) for s in (skills or [])}
+        skills = expand_google_umbrella(skills or [], prompt, shared.SKILL_TOOLS_MAP)
+        inferred = expand_google_umbrella(inferred or [], prompt, shared.SKILL_TOOLS_MAP)
         active_tools = [
             t for t in _filter_tools(
                 None, False, inferred, unapproved_deps=sorted(_GATED_DEP_SKILLS - _approved_runners)
@@ -761,8 +782,9 @@ async def lifespan(app):
                 system, _bg_preamble_done = _append_skill_prompt(system, sid, _bg_preamble_done)
         try:
             from config import load_config as _load_cfg
+            from google_accounts import configured_accounts
             system = _append_google_account_context(
-                system, inferred, _load_cfg().get("google_user_email", "")
+                system, inferred, configured_accounts(_load_cfg())
             )
         except Exception:
             pass
@@ -823,6 +845,11 @@ async def lifespan(app):
         _updater.run_update_check_loop(shared.cfg)
     )
 
+    import usage_report
+    _usage_report_task = asyncio.create_task(
+        usage_report.run_usage_report_loop(shared.cfg)
+    )
+
     async def _catalog_sync_loop():
         from marketplace.registry import refresh_catalog, _CATALOG_REFRESH_HOURS
         cfg = shared.cfg
@@ -838,9 +865,13 @@ async def lifespan(app):
     from teams_remote_control import teams_remote_control_loop
     _teams_remote_control_task = asyncio.create_task(teams_remote_control_loop())
 
-    # Remove AppContainer ACEs left by a crashed sandboxed run (Windows; no-op elsewhere).
-    import sandbox as _sandbox
-    asyncio.create_task(asyncio.to_thread(_sandbox.sweep_stale_grants))
+    # Remove AppContainer ACEs left by a crashed sandboxed run (Windows; no-op elsewhere), end MCP servers a dead backend
+    # left running and delete the sandbox folders of connections that no longer exist.
+    asyncio.create_task(asyncio.to_thread(sweep_sandbox_leftovers))
+
+    # Probe WSL for coding agents now so the first agent menu or handoff dialog is instant.
+    import generic_agent as _generic_agent
+    _generic_agent.warm_agent_caches()
 
     # Respawn any spawned preset MCP servers that were orphaned by a restart
     # (e.g. Google Workspace's workspace-mcp process), then start the background
@@ -853,11 +884,12 @@ async def lifespan(app):
 
     stop_supervisor()
     _update_check_task.cancel()
+    _usage_report_task.cancel()
     _cleanup_task.cancel()
     _logging_retention_task.cancel()
     _catalog_sync_task.cancel()
     _teams_remote_control_task.cancel()
-    for _t in (_update_check_task, _cleanup_task, _logging_retention_task, _catalog_sync_task, _teams_remote_control_task):
+    for _t in (_update_check_task, _usage_report_task, _cleanup_task, _logging_retention_task, _catalog_sync_task, _teams_remote_control_task):
         try:
             await _t
         except asyncio.CancelledError:
@@ -912,6 +944,7 @@ app.include_router(onenote_router)
 app.include_router(calendar_router)
 app.include_router(actions_router)
 app.include_router(aigator_router)
+app.include_router(usage_sharing_router)
 app.include_router(config_router)
 app.include_router(auth_router)
 app.include_router(sandbox_router)
@@ -925,6 +958,7 @@ app.include_router(scheduler_router)
 app.include_router(conversation_router)
 app.include_router(tabs_router)
 app.include_router(marketplace_router)
+app.include_router(skill_sharing_router)
 app.include_router(files_router)
 app.include_router(inline_images_router)
 app.include_router(updater_router)
@@ -935,11 +969,30 @@ app.include_router(extension_setup_router)
 app.include_router(helper_router)
 app.include_router(debug_router)
 app.include_router(widgets_router)
+app.include_router(web_pins_router)
 app.include_router(recorder_router)
 app.include_router(dictation_router)
 app.include_router(demo_clips_router)
 app.include_router(demo_projects_router)
 app.include_router(code_agent_router, prefix="/api/code_agent")
+
+
+def sweep_sandbox_leftovers() -> None:
+    """Startup: revoke sandbox grants and end MCP servers a dead backend left running.
+
+    The live set is read from the connection store first. If that read fails the sweep does not run at all: an
+    unreadable store with nothing in it must never be read as "no connections", because the sweep would then delete
+    every server's state folder. Runs on a worker thread from the lifespan (see there)."""
+    from marketplace import mcp_service
+    from mcp.manager import _load_connections
+
+    try:
+        live = [c["id"] for c in _load_connections() if c.get("transport") == "stdio" and c.get("id")]
+    except Exception as exc:  # an unreadable store must never read as "no connections"
+        logger.warning("Sandbox sweep skipped: %s", exc)
+        return
+    mcp_service.sweep_orphans(live)
+
 
 # ── Middleware ────────────────────────────────────────────────────────────────
 
