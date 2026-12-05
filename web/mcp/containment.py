@@ -84,7 +84,9 @@ class NodeRuntime:
     managed: bool
 
 
-_PROBE_SCRIPT = "require('child_process').execFileSync(process.execPath,['--version'])"
+# stdio:'ignore' because node_shim.js fails any child with piped stdio fast inside the AppContainer (EPERM);
+# a piped probe would always fail, making every npx/npm server look like it needs host consent.
+_PROBE_SCRIPT = "require('child_process').execFileSync(process.execPath,['--version'],{stdio:'ignore'})"
 _probe_cache: dict[tuple[str, int], NodeRuntime] = {}
 _probe_lock = threading.Lock()
 
