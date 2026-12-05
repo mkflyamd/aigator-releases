@@ -110,7 +110,7 @@ def needs_consent(conn: dict) -> bool:
 
     if mcp_service.policy_error(conn):
         return ""  # a policy block is not something consent can lift
-    contained = classify({"command": conn.get("command", ""), "args": conn.get("args", [])})
+    contained = classify(conn)
     return "" if contained.contained else (contained.reason or "It cannot run inside the sandbox.")
 
 

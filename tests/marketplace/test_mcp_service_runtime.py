@@ -236,6 +236,42 @@ def test_a_matching_administrator_exception_lets_the_host_start_proceed(home, st
     assert svc.host_start(conn) == "process"
 
 
+def test_host_start_never_tells_a_preset_listener_it_can_run_in_the_sandbox(home, store, monkeypatch):
+    # Google Workspace: a preset whose uvx process serves streamable-http on a port. It is host-only by kind, so
+    # host_start must not reach the "can run in the sandbox" refusal that made every respawn log a contradiction.
+    conn = {"id": "preset:abc", "transport": "stdio", "preset": True, "command": "uvx",
+            "args": ["workspace-mcp", "--transport", "streamable-http"], "url": "http://127.0.0.1:8080/mcp", "env": {}}
+    store["connections"] = [conn]
+    consent_mod, called = _host_start_env(monkeypatch)
+    monkeypatch.setattr(consent_mod, "administrator_override_error", lambda c, b: "")
+
+    assert svc.host_start(conn) == "process"
+    assert called == [conn]
+
+
+# ── The four server shapes decide from what they are, never from their name ──────────────────────────────
+
+def test_every_server_shape_is_judged_by_what_it_is_not_by_its_name():
+    shapes = {
+        # browser-signin stdio python (snowflake-like): containable
+        "snowflake": {"transport": "stdio", "command": "uvx", "args": ["snowflake-mcp"], "env": {}},
+        # npx package (adobe-like): containable
+        "adobe": {"transport": "stdio", "command": "npx", "args": ["-y", "@adobe/express-developer-mcp@1.0.0"]},
+        # desktop/browser driver (open-computer-use-like): not containable, driver marker
+        "driver": {"transport": "stdio", "command": "npx", "args": ["-y", "chrome-devtools-mcp@1.14.0"]},
+        # uvx listener (workspace-like): not containable, listener
+        "workspace": {"transport": "stdio", "preset": True, "command": "uvx",
+                      "args": ["workspace-mcp", "--transport", "streamable-http"], "url": "http://127.0.0.1:8080/mcp"},
+    }
+    from mcp.containment import classify
+
+    results = {name: classify(conn) for name, conn in shapes.items()}
+    # The only two that cannot be contained are the ones that drive the screen or serve a port — decided by kind.
+    assert results["snowflake"].contained and results["adobe"].contained
+    assert not results["driver"].contained and "browser" in results["driver"].reason
+    assert not results["workspace"].contained and "port" in results["workspace"].reason
+
+
 # ── Preparation ──────────────────────────────────────────────────────────────────────────────────────────
 
 def _prepared_conn(script):

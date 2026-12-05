@@ -67,9 +67,15 @@ class Containment:
     reason: str | None = None
 
 
-def classify(cfg: dict) -> Containment:
-    """Can this server be contained at all, judged by what it does and not by a failed test."""
-    marker = matches_not_containable(cfg)
+def classify(conn: dict) -> Containment:
+    """Can this server be contained at all, judged by what it does and not by a failed test.
+
+    Takes the connection, not only its command and args: a server that starts a local listener (a preset whose
+    process serves streamable-http on a port, or any connection carrying a URL) is never contained by kind — the
+    sandbox has no way to expose a port to the rest of the machine."""
+    if conn.get("preset") or conn.get("url"):
+        return Containment(False, "it runs a local server on a port, which the sandbox can't make reachable.")
+    marker = matches_not_containable(conn)
     if marker:
         return Containment(False, f"{marker} starts your own browser and reads its profile, so it cannot run inside the sandbox.")
     return Containment(True)

@@ -165,7 +165,8 @@ def _mcp_line(name: str, config, truncate: bool = True) -> str:
         # Most stdio servers run in the sandbox after the install review. One that cannot be contained (a browser
         # launcher, judged the same way the start judges it) runs on the host after a separate native-dialog consent.
         from mcp.containment import classify
-        if classify({"command": command, "args": args if isinstance(args, list) else []}).contained:
+        if classify({"command": command, "args": args if isinstance(args, list) else [],
+                     "url": config.get("url"), "preset": config.get("preset")}).contained:
             return f"Starts the MCP server '{safe_name}' in the sandbox after you review it: {shown}"
         return f"Starts the MCP server '{safe_name}' on your computer after you approve it: {shown}"
     url = config.get("url")

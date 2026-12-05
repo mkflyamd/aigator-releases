@@ -272,7 +272,7 @@ def preview(conn: dict, declaration: Declaration | None = None) -> dict:
     except DeclarationError as exc:
         problems.append(str(exc))
     folder_dir = Path(decl.server_dir) if decl.server_dir else server_dir_for(conn)
-    contained = classify({"command": conn.get("command", ""), "args": conn.get("args", [])})
+    contained = classify(conn)
     computed = None
     if not problems:
         try:
@@ -342,7 +342,7 @@ def approve(connection_id: str, declaration: dict | None = None) -> Result:
         computed = compute_digests(conn, decl)
     except (DeclarationError, digests.UndigestableFolder) as exc:
         return Result(False, (connection_id,), str(exc))
-    contained = classify({"command": conn.get("command", ""), "args": conn.get("args", [])})
+    contained = classify(conn)
     if not contained.contained:
         return Result(False, (connection_id,), "Needs your approval to run on this computer: " + (contained.reason or ""),
                       needs_host_consent=True)
@@ -590,7 +590,7 @@ def _gate(conn: dict) -> Declaration:
     blocked = policy_error(conn)
     if blocked:
         raise StartRefused(blocked, policy_blocked=True)
-    contained = classify({"command": conn.get("command", ""), "args": conn.get("args", [])})
+    contained = classify(conn)
     if not contained.contained:
         raise StartRefused("Needs your approval to run on this computer: " + (contained.reason or ""), needs_host_consent=True)
     if not approval_is_current(conn):
@@ -636,7 +636,7 @@ def _precheck(conn: dict) -> None:
     blocked = policy_error(conn)
     if blocked:
         raise StartRefused(blocked, policy_blocked=True)
-    contained = classify({"command": conn.get("command", ""), "args": conn.get("args", [])})
+    contained = classify(conn)
     if not contained.contained:
         raise StartRefused("Needs your approval to run on this computer: " + (contained.reason or ""), needs_host_consent=True)
 
@@ -739,7 +739,7 @@ def start_client(conn: dict, pooled: bool = True) -> StdioMCPClient:
     blocked = policy_error(conn)
     if blocked:
         raise StartRefused(blocked, policy_blocked=True)
-    contained = classify({"command": conn.get("command", ""), "args": conn.get("args", [])}).contained
+    contained = classify(conn).contained
     # Save-time probes (manager `_probe`) are the add dialog asking a new server how many tools it has. They are not
     # the user's consent to run it: the record has no stored approval yet, and every real start and tool call is held
     # until one is stored. A host start is never a probe; it always needs the native-dialog consent.

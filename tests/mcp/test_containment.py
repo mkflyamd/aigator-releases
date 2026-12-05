@@ -70,6 +70,23 @@ def test_other_servers_are_containable():
     assert classify({"command": "python", "args": ["server.py"]}).contained
 
 
+@pytest.mark.parametrize("conn", [
+    # Google Workspace: a preset whose local process serves streamable-http on a port.
+    {"transport": "stdio", "preset": True, "command": "uvx",
+     "args": ["workspace-mcp", "--transport", "streamable-http", "--tool-tier", "complete"],
+     "url": "http://127.0.0.1:8080/mcp"},
+    # A saved spawn spec / preset shape with a listener but no explicit preset flag.
+    {"transport": "stdio", "command": "uvx", "args": ["some-mcp", "--http"], "url": "http://127.0.0.1:9000/mcp"},
+])
+def test_a_server_that_serves_a_local_port_is_never_containable(conn):
+    result = classify(conn)
+    assert not result.contained and "port" in result.reason
+
+
+def test_a_plain_stdio_server_with_no_listener_stays_containable():
+    assert classify({"transport": "stdio", "command": "python", "args": ["server.py"]}).contained
+
+
 # ── Node runtime gate ─────────────────────────────────────────────────────────────
 
 @pytest.fixture

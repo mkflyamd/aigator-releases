@@ -149,7 +149,7 @@ def _consent_needed(conn: dict, starting: bool = False, probing: bool = False) -
         # The add dialog's own probe of a new server: it runs inside the sandbox under the declaration the review
         # will show, and the record it produces is disabled until that review is stored. It is not a start.
         return ""
-    contained = classify({"command": conn.get("command", ""), "args": conn.get("args", [])}).contained
+    contained = classify(conn).contained
     stored = next((c for c in _load_connections() if c.get("id") == conn.get("id")), None) if conn.get("id") else None
     record = stored or conn
     if not contained:
