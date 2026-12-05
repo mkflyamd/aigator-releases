@@ -19849,7 +19849,12 @@ function _renderMcpConnections(connections) {
     const compatibility = c.tool_compatibility || null;
     const usableCount = compatibility ? compatibility.usable : c.tool_count;
     const discoveredCount = compatibility ? compatibility.discovered : c.tool_count;
-    sub.textContent = `${connLabel} \u00b7 ${usableCount}/${discoveredCount} tools usable`;
+    // Never a meaningless "0/0 tools": before its tools are listed, the row says so and the launch line above it
+    // carries the actual next step.
+    const toolsText = Number(discoveredCount || 0) > 0
+      ? `${usableCount}/${discoveredCount} tools usable`
+      : 'tools not listed yet';
+    sub.textContent = `${connLabel} \u00b7 ${toolsText}`;
 
     info.appendChild(label);
     info.appendChild(sub);
@@ -19897,22 +19902,55 @@ function _renderMcpConnections(connections) {
     }
 
     if (c.transport === 'stdio') {
-      if (c.sandbox_approved === false) {
-        const needs = document.createElement('div');
-        needs.className = 'srow-sub';
-        needs.style.cssText = 'color:#b26a00';
-        needs.textContent = 'This server now runs in a sandbox. Review what it can access.';
-        info.appendChild(needs);
-      }
-      const reviewBtn = document.createElement('button');
-      reviewBtn.className = 'btn-ghost';
-      reviewBtn.style.cssText = 'font-size:.78rem';
-      reviewBtn.textContent = c.sandbox_approved === false ? 'Review access' : 'Access';
-      reviewBtn.addEventListener('click', () => {
+      // The row's one next step comes from the backend's launch state (mcp_service.decide), never from
+      // `sandbox_approved` or the server's name. Every state below is exhaustive by construction: the states are
+      // the model's own, and a state this page does not know is shown without a button rather than guessed at.
+      const launch = c.launch || null;
+      const state = launch ? launch.state : '';
+      const note = (text, color) => {
+        const row = document.createElement('div');
+        row.className = 'srow-sub';
+        if (color) row.style.cssText = 'color:' + color;
+        row.textContent = text;
+        info.appendChild(row);
+      };
+      const act = (label, fn) => {
+        const btn = document.createElement('button');
+        btn.className = 'btn-ghost';
+        btn.style.cssText = 'font-size:.78rem';
+        btn.textContent = label;
+        btn.addEventListener('click', fn);
+        actions.appendChild(btn);
+      };
+      const openReview = () => {
         if (typeof window.openMcpSandboxReviewModal !== 'function') return;
         window.openMcpSandboxReviewModal(c, { onSuccess: () => _loadMcpConnections() });
-      });
-      actions.appendChild(reviewBtn);
+      };
+      if (state === 'blocked') {
+        note(launch.reason || 'Your administrator’s policy does not allow this server to start.', '#b3261e');
+      } else if (state === 'needs_host') {
+        note(launch.reason || 'This server cannot run in the sandbox, so it needs your approval to run here.', '#b26a00');
+        if (launch.host_consent_available) {
+          act('Review access', openReview); // the review dialog carries the one native approval button
+        } else {
+          note('Open AI Gator from the desktop app to approve it.', '#b26a00');
+        }
+      } else if (state === 'needs_review') {
+        note(launch.reason || 'This server needs your approval before it can start.', '#b26a00');
+        act('Review access', openReview);
+      } else if (state === 'needs_prepare') {
+        note(launch.reason || 'This server’s packages need to be prepared before it can start.', '#b26a00');
+        act('Review access', openReview);
+      } else if (state === 'connecting') {
+        note('Starting…', '');
+      } else if (state === 'failed') {
+        if (launch.reason) note(launch.reason, '#b3261e');
+        act('Access', openReview);
+      } else if (state === 'connected') {
+        act('Access', openReview);
+      } else {
+        act('Access', openReview); // an older backend without a launch state; the dialog explains what is needed
+      }
     }
 
     const editBtn = document.createElement('button');
@@ -21177,20 +21215,40 @@ async function _connectGoogleWorkspace() {
     // For HTTP presets with a command, spawn the server first
     if (resolved.transport === 'http' && resolved.command) {
       detail.textContent = 'Starting server (this may take a moment)…';
-      const spawnResp = await fetch('/api/config/mcp/presets/spawn', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: server.name,
-          transport: server.transport,
-          command: server.command,
-          args: server.args,
-          url: server.url || '',
-          env_mapping: server.env_mapping || {},
-          env_defaults: server.env_defaults || {},
-        }),
-      });
-      const spawnData = await spawnResp.json();
+      const spawnOnce = () =>
+        fetch('/api/config/mcp/presets/spawn', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: server.name,
+            transport: server.transport,
+            command: server.command,
+            args: server.args,
+            url: server.url || '',
+            env_mapping: server.env_mapping || {},
+            env_defaults: server.env_defaults || {},
+          }),
+        }).then(async (r) => ({ status: r.status, data: await r.json() }));
+      let spawnData;
+      try {
+        spawnData = (await spawnOnce()).data;
+      } catch (e) {
+        throw new Error('Failed to start server');
+      }
+      // A preset listener cannot run in the sandbox, so the backend starts it only behind the native-dialog consent.
+      // Ask for that consent here (the shell draws a dialog a page cannot) and spawn again once it is stored — the
+      // same step the Settings row offers, so both routes to Google Workspace end on the same approval.
+      if (!spawnData.ok && spawnData.needs_host_consent) {
+        if (!(window.gatorShell && typeof window.gatorShell.requestHostConsent === 'function')) {
+          throw new Error('Open AI Gator from the desktop app to allow its local server to start.');
+        }
+        detail.textContent = 'Waiting for your approval…';
+        const consent = await window.gatorShell.requestHostConsent(spawnData.connection_id);
+        if (consent && consent.cancelled) throw new Error('You did not allow it, so it was not started.');
+        if (!consent || !consent.ok) throw new Error((consent && consent.error) || 'Could not allow the server.');
+        detail.textContent = 'Starting server (this may take a moment)…';
+        spawnData = (await spawnOnce()).data;
+      }
       if (!spawnData.ok) throw new Error(spawnData.error || 'Failed to start server');
       // The spawn endpoint now waits for the port to be ready before
       // returning (up to 30s for uvx package fetch on first run), so no

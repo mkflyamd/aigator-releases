@@ -3083,9 +3083,11 @@
       body.appendChild(
         $el('p', {
           className: 'mcp-modal-hint',
-          textContent: pv.approved
-            ? 'This server is approved to run in a sandbox with the access below.'
-            : 'This server now runs in a sandbox. Review what it can access.',
+          textContent: !pv.contained
+            ? 'This server can’t run in the sandbox, so it runs on this computer with your access. Approve it in the dialog that opens.'
+            : pv.approved
+              ? 'This server is approved to run in a sandbox with the access below.'
+              : 'This server will run in a sandbox. Review what it can access.',
         }),
       );
       (pv.problems || []).forEach(function (p) {
@@ -3097,13 +3099,9 @@
         body.appendChild($el('p', { className: 'mcp-modal-hint', textContent: line }));
       });
       if (!pv.contained) {
-        body.appendChild(
-          $el('p', {
-            className: 'mcp-modal-hint',
-            textContent:
-              'This server cannot run in the sandbox, so it needs your approval to run on this computer.',
-          }),
-        );
+        if (pv.reason) {
+          body.appendChild($el('p', { className: 'mcp-modal-hint', textContent: 'Why not in the sandbox: ' + pv.reason }));
+        }
         renderHostConsent();
         return;
       }
