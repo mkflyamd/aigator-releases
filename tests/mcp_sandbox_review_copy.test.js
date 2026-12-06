@@ -199,3 +199,16 @@ test('with the desktop shell, a host-only server offers an enabled native approv
   assert.strictEqual(buttons.length, 1, text);
   assert.strictEqual(buttons[0].disabled, false);
 });
+
+test('a user-disabled server is described as off in the review dialog, not as one that did not start', async () => {
+  const { text } = await openReview({
+    contained: true,
+    declaration: {},
+    lines: ['Command: npx some-pkg'],
+    problems: [],
+    approved: true,
+    launch: { state: 'disabled', reason: '', host_consent_available: false },
+  });
+  assert.match(text, /\bis off\b|\bswitched off\b/i);
+  assert.doesNotMatch(text, /did not start/i);
+});

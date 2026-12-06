@@ -442,12 +442,13 @@ LAUNCH_NEEDS_PREPARE = "needs_prepare"
 LAUNCH_CONNECTING = "connecting"
 LAUNCH_CONNECTED = "connected"
 LAUNCH_FAILED = "failed"
+LAUNCH_DISABLED = "disabled"
 
 # The order of precedence, strongest refusal first. A state earlier in this list is what the row shows when more
 # than one could apply: a policy block hides every other reason, and a server waiting for host approval is not
 # "failed" because its last start was refused.
 LAUNCH_PRECEDENCE = (LAUNCH_BLOCKED, LAUNCH_NEEDS_HOST, LAUNCH_NEEDS_REVIEW, LAUNCH_NEEDS_PREPARE,
-                     LAUNCH_CONNECTING, LAUNCH_CONNECTED, LAUNCH_FAILED)
+                     LAUNCH_CONNECTING, LAUNCH_CONNECTED, LAUNCH_FAILED, LAUNCH_DISABLED)
 
 
 @dataclass(frozen=True)
@@ -498,9 +499,8 @@ def decide(inputs: LaunchInputs) -> LaunchState:
     if inputs.error:
         return LaunchState(LAUNCH_FAILED, _headline(inputs.error))
     if not inputs.enabled:
-        # Disabled with nothing left to do and no error means the user switched it off; there is no state for that,
-        # and claiming "connected" would invite a click that cannot help. The row keeps the neutral recorded reason.
-        return LaunchState(LAUNCH_FAILED, "")
+        # The user switched it off and nothing failed: the row reads "Off", not a failure it is not.
+        return LaunchState(LAUNCH_DISABLED, "")
     return LaunchState(LAUNCH_CONNECTED, "")
 
 
@@ -750,6 +750,24 @@ def _absolute_args(args: Iterable[str], folder: Path | None, cwd: Path | None) -
     return out
 
 
+_UV_OPTIONS_WITH_VALUE = ("-p", "--python", "-w", "--with", "--index", "--extra", "--group",
+                          "--env-file", "--cache-dir", "--directory", "--project", "--package")
+
+
+def _uv_command_args(args: list[str]) -> list[str]:
+    """The uv command and everything after it. `uv run [OPTIONS] <command> [args...]`: the server's own script
+    arguments follow the command, and uv's options (some of which take a separate value) come before it."""
+    i = 1 if args and args[0] == "run" else 0
+    while i < len(args):
+        token = args[i]
+        if not token.startswith("-"):
+            return args[i:]
+        if token in _UV_OPTIONS_WITH_VALUE:
+            i += 1  # the option's own value is not the command
+        i += 1
+    return []
+
+
 def plan_runtime(conn: dict, folder: Path | None) -> RuntimePlan:
     command = str(conn.get("command", ""))
     stem = command_stem(command)
@@ -761,7 +779,10 @@ def plan_runtime(conn: dict, folder: Path | None) -> RuntimePlan:
         if stem != "uv" or not args:
             raise StartRefused("This server's launch command is not one AI Gator can prepare.")
         deps = preparation.deps_dir(conn["id"])
-        return RuntimePlan([str(preparation.venv_python(deps)), args[-1]], [*paths, deps])
+        command_and_args = _uv_command_args(args)
+        if not command_and_args:
+            raise StartRefused("This server's launch command is not one AI Gator can prepare.")
+        return RuntimePlan([str(preparation.venv_python(deps)), *command_and_args], [*paths, deps])
 
     exe = _which(command)
     if stem in NODE_COMMANDS:

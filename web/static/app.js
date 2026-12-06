@@ -6387,6 +6387,7 @@ function _showMcpAuthErrorCard(connectionId, connectionName) {
 }
 
 function closeDrawer() {
+  _stopMcpPoll(); // no MCP list is visible now; cancel any pending reload
   settingsDrawer.classList.remove('is-open');
   // Wait for transition to finish before hiding
   setTimeout(() => {
@@ -19821,12 +19822,25 @@ function _deleteMcpConnection(id, name, pluginId) {
   });
 }
 
+// One headline for a failure, matching mcp_service._headline: the first non-blank line. The stored error ends with the
+// server's own stderr (banners, promotions, log lines); that is evidence for a log, not a row's text. Exposed so the
+// async-loaded mcp_add_modal.js uses the same cut instead of keeping the full error or split('\n')[0].
+function _mcpErrorHeadline(error) {
+  const lines = String(error == null ? '' : error).split('\n');
+  for (const line of lines) {
+    if (line.trim()) return line.trim();
+  }
+  return '';
+}
+window._mcpErrorHeadline = _mcpErrorHeadline;
+
 // The row dot is the backend launch state, so it is right on first paint and agrees with the row's text and button.
 // null means there is no launch state (an http server or an older backend): only then does the health ping decide.
 function _mcpDotClass(c) {
   const state = c.launch ? c.launch.state : '';
   if (state === 'connected') return Number(c.tool_count || 0) > 0 ? 'st-ok' : 'st-warn';
   if (state === 'failed' || state === 'blocked') return 'st-err';
+  if (state === 'disabled') return 'st-dim'; // the user switched it off; not an error
   if (state === 'connecting' || state === 'needs_host' || state === 'needs_review' || state === 'needs_prepare') return 'st-warn';
   return null;
 }
@@ -19956,6 +19970,10 @@ function _renderMcpConnections(connections) {
       } else if (state === 'failed') {
         if (launch.reason) note(launch.reason, '#b3261e');
         act('Access', openReview);
+      } else if (state === 'disabled') {
+        // The user switched this server off. Nothing failed and there is no step to take, so the row says so and
+        // offers no launch action — Access would open a dialog whose only answer is "it is off".
+        note('Off', '');
       } else if (state === 'connected') {
         act('Access', openReview);
       } else {
@@ -19999,14 +20017,24 @@ function _renderMcpConnections(connections) {
     // setup" button is correctly gated on non-empty missing_secrets so it
     // won't show either). Mirrors the same condition the "Complete setup"
     // button above is gated on.
+    //
+    // The launch state paints the dot right on first paint and stays the
+    // authority for shape (off/blocked/needs_*/failed are never pinged — a
+    // server the user switched off, or one waiting on the user, must not be
+    // spawned just to colour its dot). But a *connected* row must still be
+    // pinged: the list is a snapshot, and a server that died after it was
+    // fetched would otherwise keep a green dot. So only a connected launch
+    // state falls through to the health ping.
     const launchDot = _mcpDotClass(c);
+    const launchState = c.launch ? c.launch.state : '';
     if (c.enabled === false && (c.missing_secrets || []).length) {
       dot.title = 'Pending setup';
-    } else if (launchDot) {
+    } else if (launchDot && launchState !== 'connected') {
       dot.className = 'section-status ' + launchDot;
       const entry = SKILL_MAP[c.id];
       if (entry) entry.connected = launchDot === 'st-ok';
     } else {
+      if (launchDot) dot.className = 'section-status ' + launchDot;
       _checkMcpHealth(c.id, dot);
     }
   }
@@ -20060,6 +20088,15 @@ function _watchMcpConnections() {
   _mcpPollGrace = 3;
   _mcpPollCount = 0;
   return _loadMcpConnections();
+}
+
+// Settings closing cancels a poll nobody can see. Without this, a row still connecting keeps the list re-fetching
+// every 2s in the background for up to five minutes after the drawer is gone.
+function _stopMcpPoll() {
+  clearTimeout(_mcpPollTimer);
+  _mcpPollTimer = null;
+  _mcpPollGrace = 0;
+  _mcpPollCount = 0;
 }
 
 async function _loadMcpConnections() {
@@ -21152,8 +21189,8 @@ async function _refreshGoogleWsStatus(resetRetries = true) {
       // but it may also have been caught during local-server startup; recheck
       // briefly so the dot recovers without requiring Ctrl+R.
       dot.className = 'section-status st-err';
-      detail.textContent =
-        'Server unreachable' + (data.connect_error ? ' · ' + data.connect_error : '');
+      const why = _mcpErrorHeadline(data.connect_error);
+      detail.textContent = 'Server unreachable' + (why ? ' · ' + why : '');
       connectBtn?.classList.add('hidden');
       disconnectBtn?.classList.remove('hidden');
       _retryGoogleWsStatus();
@@ -21186,7 +21223,7 @@ async function _pollGoogleWsStatus() {
       }
       if (data.connect_status === 'failed' || data.connect_error) {
         if (detail)
-          detail.textContent = 'Failed: ' + (data.connect_error || 'connection attempt timed out');
+          detail.textContent = 'Failed: ' + (_mcpErrorHeadline(data.connect_error) || 'connection attempt timed out');
         if (dot) dot.className = 'section-status st-err';
         if (connectBtn) {
           connectBtn.disabled = false;

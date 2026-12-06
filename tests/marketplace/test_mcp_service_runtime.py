@@ -368,6 +368,22 @@ def test_a_prepared_server_runs_the_venv_python_not_uv(home, store, prepared, sp
     assert deps in req.runtime_paths and req.network is False
 
 
+def test_a_prepared_server_keeps_the_arguments_meant_for_its_script(home, store, prepared, spawned, script):
+    """The prepared launch drops uv's own options, not the arguments addressed to the server script: a server started
+    without them fails on its first call."""
+    conn = _prepared_conn(script)
+    conn["args"] = ["run", "--no-project", "--python", "3.12", "--with=mcp==1.2.0", "server.py", "--port", "8765"]
+    conn = _approved(store, conn)
+    svc.ensure_prepared(conn)
+    conn = store["connections"][0]
+    svc.spawn(conn)
+    (req,) = spawned
+    deps = preparation.deps_dir("p1")
+    assert req.argv == [
+        str(preparation.venv_python(deps)), str(script / "server.py"), "--port", "8765",
+    ]
+
+
 def test_a_server_with_no_baseline_is_prepared_at_its_first_start(home, store, prepared, spawned, script, monkeypatch):
     conn = _approved(store, _prepared_conn(script))
     captured = {}

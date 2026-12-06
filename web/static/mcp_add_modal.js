@@ -2862,11 +2862,13 @@
       );
     }
     if (conn.connect_error) {
+      // One headline everywhere: the first non-blank line, the same cut the backend and the Settings rows use. app.js
+      // defines it and is always present on the page before any modal can open, so call it directly.
       body.appendChild(
         $el('p', {
           className: 'mcp-modal-hint',
           style: 'color:#b3261e',
-          textContent: String(conn.connect_error).split('\n')[0],
+          textContent: window._mcpErrorHeadline(conn.connect_error),
         }),
       );
     }
@@ -3094,6 +3096,8 @@
       let intro;
       if (launchState === 'blocked') {
         intro = 'This server cannot start under the current policy.';
+      } else if (launchState === 'disabled') {
+        intro = 'This server is off because you switched it off.';
       } else if (launchState === 'connecting') {
         intro = 'This server is starting.';
       } else if (launchState === 'failed') {

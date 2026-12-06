@@ -11,7 +11,11 @@ const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'static', 'app.
 const start = source.indexOf('function _renderMcpConnections');
 const end = source.indexOf('// Async health check — pings server', start);
 assert(start !== -1 && end > start, '_renderMcpConnections not found in app.js');
-const code = source.slice(start, end);
+// The render now calls _mcpDotClass (a9762c5f), so the sandbox needs that helper too or every row throws.
+const dotStart = source.indexOf('function _mcpDotClass');
+assert(dotStart !== -1, '_mcpDotClass not found in app.js');
+const dotEnd = source.indexOf('\n}\n', dotStart) + 3;
+const code = source.slice(dotStart, dotEnd) + '\n' + source.slice(start, end);
 
 function element(tag) {
   const classes = new Set();
@@ -51,6 +55,7 @@ function render(connection) {
     window: {},
     _loadMcpConnections: () => {},
     _deleteMcpConnection: () => {},
+    SKILL_MAP: {},
   };
   vm.createContext(context);
   vm.runInContext(code + '\nthis.render = _renderMcpConnections;', context);
@@ -119,4 +124,11 @@ test('sandbox_approved alone never changes the row: only the launch state does',
   const withFlag = render(stdio({ state: 'connected' }, { sandbox_approved: false }));
   assert.deepStrictEqual(withFlag.buttons, ['Access', 'Edit', 'Remove']);
   assert.ok(!withFlag.notes.some((n) => /runs in a sandbox/.test(n)));
+});
+
+test('a user-disabled server says it is off and offers no start action', () => {
+  const row = render(stdio({ state: 'disabled', reason: '', host_consent_available: false }, { enabled: false, tool_count: 0 }));
+  assert.ok(/Off\b/.test(row.notes.join(' | ')), 'the row must say the server is off: ' + row.notes.join(' | '));
+  assert.ok(!row.notes.some((n) => /did not start|failed|Starting/i.test(n)), row.notes.join(' | '));
+  assert.deepStrictEqual(row.buttons, ['Edit', 'Remove']); // nothing to "Access" until it is switched back on
 });

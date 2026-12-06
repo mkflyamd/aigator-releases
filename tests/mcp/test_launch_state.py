@@ -40,8 +40,10 @@ def _inputs(**kw):
     (_inputs(), "connected"),
     # A real failure shows only once nothing stronger applies.
     (_inputs(error="Could not list tools: timed out"), "failed"),
-    # Disabled with no reason is not "connected".
-    (_inputs(enabled=False), "failed"),
+    # A server the user switched off is off, not a failure.
+    (_inputs(enabled=False), "disabled"),
+    # ...but a failure the server itself recorded outranks the switch: it was not the user who stopped it.
+    (_inputs(enabled=False, error="Could not list tools: 401 Unauthorized"), "failed"),
 ])
 def test_each_combination_has_one_state(inputs, expected):
     assert decide(inputs).state == expected
@@ -56,6 +58,7 @@ def test_every_state_has_a_place_in_the_precedence():
         decide(_inputs(connecting=True)).state,
         decide(_inputs()).state,
         decide(_inputs(error="x")).state,
+        decide(_inputs(enabled=False)).state,
     }
     assert reached == set(svc.LAUNCH_PRECEDENCE)
 
