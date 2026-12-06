@@ -51,6 +51,14 @@ assert.deepStrictEqual({ ...t }, { alias: 'git-issue-creator', right: 'Git Issue
 t = ctx._pickerRowText(skill('pdf'));
 assert.strictEqual(t.right, 'PDF', 'a label that is just the id is made readable');
 
+// An MCP row reads like the Settings page and differs from a skill of the same name
+t = ctx._pickerRowText(mcp('snowflake-mcp', 'snowflake-mcp'));
+assert.deepStrictEqual({ ...t }, { alias: 'snowflake-mcp', right: 'Snowflake MCP server' });
+assert.notStrictEqual(t.right, ctx._pickerRowText(skill('snowflake-mcp', { label: 'snowflake-mcp-2.1.2.zip' })).right);
+assert.strictEqual(ctx._pickerRowText(mcp('mcp-linear', 'Linear')).right, 'Linear server');
+assert.strictEqual(ctx._pickerRowText(mcp('x', 'Adobe Express add-on')).right, 'Adobe Express add-on server');
+assert.strictEqual(ctx._pickerRowText(mcp('x', 'Some server')).right, 'Some server');
+
 // Grouping: order, membership, empty groups dropped
 const all = [
   app('teams', 'Teams'),

@@ -257,3 +257,44 @@ test('a Remove that fails keeps the dialog open so the user can try again', asyn
   assert.ok(find(root, (n) => n.className === 'mcp-modal'), 'the dialog is still open');
   assert.strictEqual(byText(find(root, (n) => n.className === 'mcp-modal-footer'), 'Remove', 'button').disabled, false);
 });
+
+test('the Form tab lists each stored secret masked and never filled in', () => {
+  const { root } = open();
+  const label = byText(root, 'SNOWFLAKE_ACCOUNT', 'label');
+  assert.ok(label, 'the secret has a field named after it');
+  const input = find(label.parentNode, (n) => n.tag === 'input');
+  assert.strictEqual(input.attrs.type, 'password');
+  assert.strictEqual(input.value, '');
+  assert.strictEqual(input.attrs.placeholder, MASK);
+  assert.ok(/Leave a secret blank to keep the saved value\./.test(allText(root)));
+});
+
+test('a secret left blank in the Form keeps the stored value; a typed one replaces it', async () => {
+  let b = open();
+  byText(b.root, 'Save', 'button').onclick();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.strictEqual(b.posts[0].env.SNOWFLAKE_ACCOUNT, MASK);
+
+  b = open();
+  const label = byText(b.root, 'SNOWFLAKE_ACCOUNT', 'label');
+  find(label.parentNode, (n) => n.tag === 'input').value = 'aigator-fake-api-key';
+  byText(b.root, 'Save', 'button').onclick();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.strictEqual(b.posts[0].env.SNOWFLAKE_ACCOUNT, 'aigator-fake-api-key');
+});
+
+test('the read-only JSON hint says Save is off', () => {
+  const { root } = open({ plugin_id: 'snowflake-mcp' });
+  assert.ok(/so Save is off here/.test(allText(root)));
+});
+
+test('the Remove confirm button is a danger button, styled red against the dialog footer', () => {
+  const { root } = open();
+  byText(root, 'Remove server', 'button').onclick();
+  const footer = find(root, (n) => n.className === 'mcp-modal-footer');
+  assert.strictEqual(byText(footer, 'Remove', 'button').className, 'btn-danger');
+  const css = fs.readFileSync(path.join(__dirname, '..', 'web', 'static', 'style.css'), 'utf8');
+  assert.ok(/\.mcp-modal-footer \.btn-danger \{\s*color: var\(--danger\);\s*border-color: var\(--danger\);/.test(css));
+  assert.ok(/\.mcp-modal-footer \.btn-primary:disabled[^{]*\{[^}]*background: var\(--surface2\)/.test(css), 'a disabled Save is plainly off');
+  assert.ok(/\.srow\[data-mcp-id\] \.srow-info \{\s*flex: 1 1 calc\(100% - 18px\);/.test(css), 'on a narrow drawer the dot stays beside the name');
+});

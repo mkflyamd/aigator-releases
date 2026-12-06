@@ -20338,6 +20338,26 @@ select.mcp-edit-input {
   text-underline-offset: 2px;
   cursor: pointer;
 }
+.mcp-modal-footer .btn-primary:disabled,
+.mcp-modal-footer .btn-primary:disabled:hover {
+  background: var(--surface2);
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+.mcp-modal-footer .btn-danger {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+.mcp-modal-footer .btn-danger:hover {
+  background: var(--danger);
+  color: #fff;
+}
+.mcp-modal-footer .btn-danger:disabled:hover {
+  background: var(--surface2);
+  color: var(--danger);
+}
 .mcp-remove-confirm {
   flex: 1;
   display: flex;
@@ -24462,6 +24482,9 @@ body.tab-fullscreen {
     flex: 1 1 100%;
     justify-content: flex-start;
     margin-left: 22px;
+  }
+  .srow[data-mcp-id] .srow-info {
+    flex: 1 1 calc(100% - 18px);
   }
   .sform-card {
     margin-left: 0;

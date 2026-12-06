@@ -1834,6 +1834,11 @@ function _pickerRowText(s) {
     return { alias: s.id.slice(sep + 2), right: _readableSkillName(s.id.slice(0, sep)) };
   }
   const label = s.label || '';
+  if (s._mcpInjected) {
+    // Same capitalise-the-id rule as the Settings page; "server" tells it apart from a skill of the same name.
+    const name = /^[a-z0-9][a-z0-9_.-]*$/.test(label) ? _readableSkillName(label) : label;
+    return { alias: s.chipAlias || s.id, right: /server$/i.test(name) ? name : name + ' server' };
+  }
   const rough = !label || label === s.id || /\.(zip|skill|md)$/i.test(label);
   return { alias: s.chipAlias || s.id, right: rough ? _readableSkillName(label || s.id) : label };
 }
@@ -19915,7 +19920,8 @@ function _mcpDotClass(c) {
   if (state === 'connected') return Number(c.tool_count || 0) > 0 ? 'st-ok' : 'st-warn';
   if (state === 'failed' || state === 'blocked') return 'st-err';
   if (state === 'disabled') return 'st-dim'; // the user switched it off; not an error
-  if (state === 'connecting' || state === 'needs_host' || state === 'needs_review' || state === 'needs_prepare') return 'st-warn';
+  if (state === 'needs_host' || state === 'needs_review') return 'st-dim'; // waiting on the user, nothing is running
+  if (state === 'connecting' || state === 'needs_prepare') return 'st-warn'; // amber is for Preparing
   return null;
 }
 
@@ -20071,14 +20077,14 @@ function _renderMcpConnections(connections) {
       if (state === 'blocked') {
         note(launch.reason || 'Your administrator’s policy does not allow this server to start.', '#b3261e');
       } else if (state === 'needs_host') {
-        note(launch.reason || 'This server cannot run in the sandbox, so it needs your approval to run here.', '#b26a00');
+        note(launch.reason || 'This server cannot run in the sandbox, so it needs your approval to run here.');
         if (launch.host_consent_available) {
           act('Permissions', openReview); // the review dialog carries the one native approval button
         } else {
-          note('Open AI Gator from the desktop app to approve it.', '#b26a00');
+          note('Open AI Gator from the desktop app to approve it.');
         }
       } else if (state === 'needs_review') {
-        note(launch.reason || 'This server needs your approval before it can start.', '#b26a00');
+        // The chip says Needs Allow; there is no reason line to add.
         act('Permissions', openReview);
       } else if (state === 'needs_prepare') {
         note(launch.reason || 'This server’s packages need to be prepared before it can start.', '#b26a00');

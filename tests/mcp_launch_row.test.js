@@ -94,7 +94,7 @@ test('a server awaiting review offers exactly the review, never a count of tools
   const row = render(stdio({ state: 'needs_review', reason: 'This server needs your approval before it can start.', host_consent_available: false }, { tool_count: 0 }));
   assert.deepStrictEqual(row.buttons, ['Permissions', 'Edit']);
   assert.ok(!row.notes.some((n) => /0\/0/.test(n)), 'no meaningless 0/0 tool count');
-  assert.ok(row.notes.some((n) => /approval before it can start/.test(n)));
+  assert.ok(!row.notes.some((n) => /approval/.test(n)), 'the Needs Allow chip says it; the row adds no sentence');
 });
 
 test('a host-only server with its dialog available offers the review that carries the one approval', () => {

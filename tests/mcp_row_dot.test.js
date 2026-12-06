@@ -27,11 +27,14 @@ test('a disabled server is never green even if its health ping would say healthy
   assert.strictEqual(dot({ enabled: false, tool_count: 0, connect_status: 'healthy', launch: { state: 'failed', reason: '' } }), 'st-err');
 });
 
-test('failed and blocked are red; connecting and the needs_* states are amber', () => {
+test('failed and blocked are red; Preparing is amber; waiting on the user is neutral grey', () => {
   assert.strictEqual(dot({ launch: { state: 'failed' } }), 'st-err');
   assert.strictEqual(dot({ launch: { state: 'blocked' } }), 'st-err');
-  for (const state of ['connecting', 'needs_host', 'needs_review', 'needs_prepare']) {
+  for (const state of ['connecting', 'needs_prepare']) {
     assert.strictEqual(dot({ launch: { state } }), 'st-warn', state);
+  }
+  for (const state of ['needs_host', 'needs_review']) {
+    assert.strictEqual(dot({ launch: { state } }), 'st-dim', state);
   }
 });
 

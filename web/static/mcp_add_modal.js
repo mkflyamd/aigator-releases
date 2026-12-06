@@ -2251,11 +2251,43 @@
         argsInput.value = (result.args || []).join(' ');
         form.appendChild(field('Args', argsInput));
 
+        // Stored secrets show masked and are never filled in: a blank field keeps the saved value (the backend
+        // restores a value that comes back as its own masked hint), a typed value replaces it.
+        const envInputs = {};
+        const envKeys = Object.keys(result.env || {});
+        envKeys.forEach(function (k) {
+          const v = result.env[k];
+          const masked = typeof v !== 'string' || v === '' || /^[•○●◦⚫⚪∙·]+/.test(v);
+          const input = $el('input', {
+            type: 'password',
+            className: 'mcp-edit-input',
+            placeholder: masked && v ? v : 'Value',
+            autocomplete: 'off',
+          });
+          if (!masked) input.value = v;
+          envInputs[k] = input;
+          form.appendChild(field(k, input));
+        });
+        if (envKeys.length && isEditMode) {
+          form.appendChild(
+            $el('span', {
+              className: 'mcp-edit-hint',
+              textContent: 'Leave a secret blank to keep the saved value.',
+            }),
+          );
+        }
+
         getConnectPayload = function () {
+          const env = Object.assign({}, result.env || {});
+          envKeys.forEach(function (k) {
+            const typed = envInputs[k].value.trim();
+            if (typed) env[k] = typed;
+          });
           return Object.assign({}, result, {
             name: nameInput.value.trim(),
             command: cmdInput.value.trim(),
             args: argsInput.value.trim().split(/\s+/).filter(Boolean),
+            env: env,
           });
         };
       }
@@ -2348,7 +2380,7 @@
           textContent: pluginId
             ? 'Read only: the ' +
               pluginId +
-              ' plugin manages this server and overwrites edits when it updates. Secrets show as {NAME}.'
+              ' plugin manages this server and overwrites edits when it updates, so Save is off here. Secrets show as {NAME}.'
             : 'Secrets show as {NAME}. Leave one as it is to keep the saved value.',
         });
         jsonPanel.appendChild(jsonWrap);
