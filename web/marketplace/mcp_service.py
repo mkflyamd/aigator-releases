@@ -568,6 +568,64 @@ def launch_state(conn: dict) -> dict:
     }
 
 
+_STEP_REVIEW = "review"
+_STEP_HOST = "host"
+_STEP_SECRETS = "secrets"
+_STEP_PREPARE = "prepare"
+_STEP_START = "start"
+
+
+def _sandbox_approved(conn: dict) -> bool:
+    """The connection carries an approval: a sandbox review digest was stored. This is the same fact the row exposes
+    as `sandbox_approved`, so the stepper and the Settings row agree on what "reviewed" means."""
+    return bool(((conn.get("sandbox") or {}).get("approval") or {}).get("digest"))
+
+
+def _is_on(conn: dict) -> bool:
+    """The user has the server switched on and its last connect did not fail."""
+    return bool(conn.get("enabled", True)) and not str(conn.get("connect_error") or "")
+
+
+def setup_steps(conn: dict) -> list[dict]:
+    """The ordered setup steps this connection still needs, as data for a stepping dialog. A step is skipped when the
+    server does not need it, so both entry points (a manual connect, a skill install) render from one list. `state` is
+    "done" for a cleared step, "current" for the one the user must do next, "pending" after it, and "failed"/"blocked"
+    for the launch state's own terminal outcomes.
+
+    Each step is judged by its own evidence (an approval digest, a missing-secret list, a built baseline, the server
+    being on), never by re-deriving the launch state. Secrets come first among the not-done steps: a server with
+    unfilled keys cannot be used until they are entered, so the dialog points at them even though the review step is
+    listed before them."""
+    state = launch_state(conn)
+    connection_state = state["state"]
+    steps: list[dict] = []
+
+    if conn.get("transport") == "stdio" and classify(conn).contained is False:
+        steps.append({"key": _STEP_HOST, "state": "done" if _is_on(conn) else "pending",
+                      "detail": state["reason"] if connection_state == LAUNCH_NEEDS_HOST else ""})
+    elif conn.get("transport") == "stdio":
+        steps.append({"key": _STEP_REVIEW, "state": "done" if _sandbox_approved(conn) else "pending", "detail": ""})
+
+    if conn.get("missing_secrets"):
+        steps.append({"key": _STEP_SECRETS, "state": "pending", "detail": ", ".join(conn["missing_secrets"])})
+
+    if conn.get("launch_deps"):
+        steps.append({"key": _STEP_PREPARE, "state": "done" if _baseline(conn) else "pending", "detail": ""})
+
+    steps.append({"key": _STEP_START, "state": "done" if _is_on(conn) else "pending", "detail": ""})
+
+    if steps:  # the one step the user must do next: secrets first, else the first not-done step
+        current = next((s for s in steps if s["key"] == _STEP_SECRETS and s["state"] == "pending"), None)
+        if current is None:
+            current = next((s for s in steps if s["state"] == "pending"), None)
+        if current is not None:
+            current["state"] = "current"
+    if connection_state in (LAUNCH_FAILED, LAUNCH_BLOCKED) and steps:
+        steps[-1]["state"] = connection_state
+        steps[-1]["detail"] = state["reason"]
+    return steps
+
+
 def record_needs_host(connection_id: str, error: str, should_record: Callable[[], bool] | None = None,
                       reason: str | None = None) -> bool:
     """Store that a contained start failed in a way the sandbox caused, so the row offers the host instead of the
