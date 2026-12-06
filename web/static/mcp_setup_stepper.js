@@ -47,7 +47,7 @@
   function permissionRows(decl) {
     if (!decl || typeof decl !== 'object') return [];
     var rows = [];
-    var read = (decl.fs_read || []).concat(decl.server_dir ? [decl.server_dir] : []);
+    var read = (decl.fs_read || []).concat(decl.server_dir ? ['the folder it is installed in'] : []);
     var write = decl.fs_write || [];
     var files = [];
     if (read.length) files.push('Read only: ' + read.join(', '));
@@ -229,9 +229,10 @@
         chain.appendChild(dot);
       });
       strip.appendChild(chain);
-      strip.appendChild($el('span', { class: 'mcp-stepcap', textContent: 'Step ' + (curPhase + 1) + ' of ' + phases.length }));
+      var allDone = steps.every(function (s) { return s.state === 'done'; });
+      if (!allDone) strip.appendChild($el('span', { class: 'mcp-stepcap', textContent: 'Step ' + (curPhase + 1) + ' of ' + phases.length }));
 
-      if (steps.every(function (s) { return s.state === 'done'; })) return renderConnected();
+      if (allDone) return renderConnected();
       if (running && running.key !== 'host') return renderRunning(running.key);
       if (isAuto(step)) return renderRunning(step.key);
       if (err && (step.key === 'prepare' || step.key === 'start')) return renderFailure(step, err.detail, true);
@@ -323,7 +324,7 @@
       } else {
         body.appendChild($el('p', { className: 'mcp-step-text',
           textContent: name + ' runs a program on your computer with your access to files and the network. ' +
-            'Gator has checked what it asks for. Windows will ask you to confirm.' }));
+            'Windows will ask you to confirm.' }));
       }
       var prereq = opts.prerequisite || conn.prerequisite_warning;
       if (prereq) body.appendChild(statusBox('Needs', 'p-warn', prereq));

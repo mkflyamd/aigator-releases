@@ -155,6 +155,7 @@ test('an all-done setup shows a Connected body and a Done button, not a Start ac
   const h = context.window.openMcpSetupStepper(conn, { entry: 'connect', onDone: () => { closed = true; } });
   const t = text(root);
   assert.match(t, /Snowflake is ready/, 'the finished state is named');
+  assert.doesNotMatch(t, /Step \d of \d/, 'no step counter once everything is done');
   assert.match(t, /12 tools available/);
   assert.match(t, /Type \/ in chat to use them\./);
   assert.match(t, /Done/, 'a Done action is offered');
@@ -494,6 +495,21 @@ test('the primary says Continue / Allow and continue when Secrets follow', () =>
   assert.ok(findButton(rootFor(stepKeys('review', 'secrets', 'start')), 'Continue'));
   assert.ok(findButton(rootFor(stepKeys('host', 'secrets', 'start')), 'Allow and continue'));
   assert.ok(findButton(rootFor(stepKeys('host', 'start')), 'Allow and set up'));
+});
+
+test('the host-run Allow body makes no claim Gator has no data for, and a server folder reads in plain words', async () => {
+  const { context, root } = boot();
+  context.window.openMcpSetupStepper({ id: 'h1', name: 'S', setup: stepKeys('host', 'start') }, { entry: 'connect' });
+  assert.doesNotMatch(text(root), /Gator has checked/);
+  assert.match(text(root), /Windows will ask you to confirm\./);
+  const fetch = async (url) => (url.endsWith('/h1/sandbox')
+    ? { ok: true, json: async () => ({ declaration: { network: false, fs_read: [], server_dir: 'C:\\skills\\s' } }) }
+    : { ok: true, json: async () => ({ ok: true }) });
+  const b = boot({ fetch });
+  b.context.window.openMcpSetupStepper({ id: 'h1', name: 'S', setup: stepKeys('review', 'start') }, { entry: 'connect' });
+  for (let i = 0; i < 20; i += 1) await Promise.resolve();
+  assert.match(text(b.root), /Read only: the folder it is installed in/);
+  assert.doesNotMatch(text(b.root), /C:\\skills/);
 });
 
 test('a skill install offers "Skip this server" instead of Cancel', () => {
