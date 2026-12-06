@@ -71,6 +71,8 @@
   function openMcpSetupStepper(conn, opts) {
     opts = opts || {};
     var steps = Array.isArray(conn.setup) ? conn.setup : [];
+    var running = null; // {key} while that step's action is in flight
+    var err = null;     // {key, detail} when that step's action failed
     var root = document.getElementById('mcp-modal-root');
     if (!root) return { close: function () {} };
 
@@ -158,13 +160,40 @@
       body.appendChild($el('h3', { className: 'mcp-step-title', textContent: STEP_TITLES[step.key] || label(step) }));
       body.appendChild($el('p', { className: 'mcp-step-text', textContent: stepText(step) }));
 
-      var primary = $el('button', { class: 'btn-primary', type: 'button', textContent: STEP_ACTIONS[step.key] || 'Continue' });
-      primary.onclick = function () { runAction(step, primary); };
+      var actionLabel = (running && running.key === step.key) ? 'Working…' : (STEP_ACTIONS[step.key] || 'Continue');
+      var retry = !!(err && err.key === step.key);
+      if (retry) {
+        body.appendChild($el('p', { class: 'mcp-step-text mcp-step-error', style: 'color:#ef4444', textContent: err.detail }));
+      }
+
+      var primary = $el('button', { class: 'btn-primary', type: 'button',
+        textContent: retry ? 'Try again' : actionLabel });
+      if (running && running.key === step.key) primary.disabled = true;
+      primary.onclick = function () { runAction(step); };
       var cancel = $el('button', { class: 'btn-ghost', type: 'button', textContent: 'Cancel' });
       cancel.onclick = close;
       footer.appendChild(cancel);
       footer.appendChild($el('span', { class: 'grow' }));
       footer.appendChild(primary);
+
+      // Step-specific body the action needs to read (the secrets fields). Built on render so the values survive a
+      // re-render of the footer and the list.
+      if (step.key === 'secrets' && !(running && running.key === 'secrets')) buildSecretFields(step);
+    }
+
+    // A small container for the secrets inputs, carried across renders so the user's typing is not lost.
+    function buildSecretFields(step) {
+      var holder = $el('div', { class: 'mcp-step-kv' });
+      var names = String(step.detail || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+      names.forEach(function (name) {
+        var field = $el('label', { class: 'mcp-step-field' });
+        field.appendChild($el('span', { class: 'mcp-step-name', textContent: name }));
+        var input = $el('input', { class: 'mcp-input', type: 'password', 'data-secret': name });
+        field.appendChild(input);
+        holder.appendChild(field);
+      });
+      body.appendChild(holder);
+      body._secretHolder = holder;
     }
 
     function stepText(step) {
@@ -178,12 +207,136 @@
       return 'Start the server and register its tools.';
     }
 
-    // Wired in Task 2.
-    function runAction(step, button) {
-      if (typeof button === 'object' && button) button.disabled = true;
+    // Each step is one POST (or the native host dialog) followed by a refetch of the row so the next render shows
+    // the backend's fresh `setup`. The front end never advances by guessing: it re-reads the list every time.
+    function runAction(step) {
+      if (running) return Promise.resolve();
+      err = null;
+      running = { key: step.key };
+      render();
+      return stepAction(step)
+        .then(function (result) {
+          running = null;
+          if (result && result.error) {
+            err = { key: step.key, detail: result.error };
+            render();
+            return;
+          }
+          return refreshAndAdvance();
+        })
+        .catch(function (e) {
+          running = null;
+          err = { key: step.key, detail: 'Network error — please try again.' };
+          render();
+        });
+    }
+
+    function stepAction(step) {
+      var base = '/api/config/mcp/' + encodeURIComponent(conn.id);
+      if (step.key === 'review') {
+        return postJson(base + '/sandbox/approve', {}).then(function (r) {
+          if (!r.ok) return { error: errorText(r.data, 'Could not approve this server.') };
+          return postJson(base + '/sandbox/prepare', {}).then(function (p) {
+            if (!p.ok) return { error: errorText(p.data, 'Approved, but its packages could not be prepared.') };
+            var job = p.data && p.data.job;
+            if (!job) return { error: 'The server did not report a preparation job.' };
+            return pollPrepare(base, job, step);
+          });
+        });
+      }
+      if (step.key === 'prepare') {
+        return postJson(base + '/sandbox/prepare', {}).then(function (p) {
+          if (!p.ok) return { error: errorText(p.data, 'Could not prepare its packages.') };
+          return pollPrepare(base, p.data && p.data.job, step);
+        });
+      }
+      if (step.key === 'secrets') {
+        var holder = body._secretHolder;
+        var values = {};
+        if (holder) holder.children.forEach(function (field) {
+          var input = field.children && field.children[1];
+          if (input && input.getAttribute) values[input.getAttribute('data-secret')] = input.value || '';
+        });
+        return postJson(base + '/complete-secrets', { values: values }).then(function (r) {
+          if (!r.ok || (r.data && r.data.ok === false)) return { error: errorText(r.data, 'Could not save those values.') };
+          return null;
+        });
+      }
+      if (step.key === 'host') {
+        var shell = window.gatorShell;
+        if (!shell || typeof shell.requestHostConsent !== 'function') {
+          return Promise.resolve({ error: 'Requesting host access needs the AI Gator desktop app.' });
+        }
+        return Promise.resolve(shell.requestHostConsent(conn.id)).then(function (res) {
+          if (res && res.ok === false) return { error: res.error || 'The request was not approved.' };
+          return null;
+        });
+      }
+      // start: the server starts on the next health check / connect; nothing extra to post here.
+      return postJson(base + '/health', {}).then(function (r) {
+        if (!r.ok) return { error: errorText(r.data, 'The server did not start.') };
+        return null;
+      });
+    }
+
+    // Poll GET .../sandbox/prepare/{job} to done or failed, painting a real progress bar while it runs.
+    function pollPrepare(base, job, step) {
+      if (!job) return Promise.resolve({ error: 'No preparation job to wait on.' });
+      return new Promise(function (resolve) {
+        var bar = $el('div', { class: 'mcp-progress-bar', role: 'progressbar' });
+        bar.appendChild($el('div', { class: 'mcp-progress-fill' }));
+        body.appendChild(bar);
+        body.appendChild($el('p', { class: 'mcp-resume', textContent: 'Gator tells you when it’s ready.' }));
+        var tries = 0;
+        function tick() {
+          fetch(base + '/sandbox/prepare/' + encodeURIComponent(job)).then(function (r) { return r.json(); }).then(function (data) {
+            if (!overlay) return resolve(null);
+            if (data && data.state === 'done') return resolve(null);
+            if (data && data.state === 'failed') return resolve({ error: data.error || 'Preparation failed.' });
+            if (++tries > 900) return resolve({ error: 'Preparation is taking longer than expected.' });
+            setTimeout(tick, 2000);
+          }).catch(function () {
+            if (++tries > 900) return resolve({ error: 'Preparation is taking longer than expected.' });
+            setTimeout(tick, 2000);
+          });
+        }
+        tick();
+      });
+    }
+
+    // Re-read the row so the next render shows the backend's own `setup` (the only source of truth for progress).
+    function refreshAndAdvance() {
+      return fetch('/api/config/mcp').then(function (r) { return r.json(); }).then(function (data) {
+        var row = ((data && data.connections) || []).find(function (c) { return c.id === conn.id; });
+        if (row && Array.isArray(row.setup)) {
+          conn.setup = row.setup;
+          steps = row.setup;
+        }
+        var done = steps.every(function (s) { return s.state === 'done'; });
+        render();
+        if (done && typeof opts.onDone === 'function') opts.onDone(conn);
+      });
+    }
+
+    function postJson(url, payload) {
+      return fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload || {}),
+      }).then(function (resp) {
+        return resp.json().then(function (data) { return { ok: resp.ok, data: data }; });
+      });
+    }
+
+    function errorText(data, fallback) {
+      var d = data && data.detail;
+      if (d && typeof d === 'object') return d.error || fallback;
+      if (typeof d === 'string') return d;
+      return (data && data.error) || fallback;
     }
 
     render();
+    handle.runAction = runAction;
     handle._render = render;
     handle._runAction = runAction;
     handle._setSteps = function (next) { steps = next; render(); };

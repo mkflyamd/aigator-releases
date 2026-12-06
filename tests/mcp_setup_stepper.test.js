@@ -62,3 +62,55 @@ test('the stepper lists every setup step with its state, current one marked', ()
   assert.match(t, /Prepare/);
   assert.match(t, /current/i);
 });
+
+// A fetch double that records each URL and answers per path. `conn` is mutated the way the backend would after each
+// step, so the refetch returns a row whose `setup` has advanced.
+function scriptedFetch(conn, calls) {
+  return async (url, init) => {
+    calls.push({ url, body: init && init.body });
+    if (url.endsWith('/sandbox/approve')) return { ok: true, json: async () => ({ ok: true }) };
+    if (url.endsWith('/sandbox/prepare')) return { ok: true, json: async () => ({ ok: true, job: 'j1' }) };
+    if (url.includes('/sandbox/prepare/j1')) {
+      conn.setup = [
+        { key: 'prepare', state: 'current', detail: '' },
+        { key: 'start', state: 'pending', detail: '' },
+      ];
+      return { ok: true, json: async () => ({ ok: true, state: 'done', error: '' }) };
+    }
+    if (url.endsWith('/api/config/mcp')) return { ok: true, json: async () => ({ connections: [conn] }) };
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+}
+
+test('review runs approve then prepare, polls the job, and advances when done', async () => {
+  const calls = [];
+  const conn = { id: 'c1', name: 'S', setup: [
+    { key: 'review', state: 'current', detail: '' },
+    { key: 'start', state: 'pending', detail: '' },
+  ] };
+  const { context, root } = boot({ fetch: scriptedFetch(conn, calls) });
+  const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
+  await h.runAction({ key: 'review' });
+  assert.ok(calls.some((c) => c.url.endsWith('/sandbox/approve')));
+  assert.ok(calls.some((c) => c.url.endsWith('/sandbox/prepare')));
+  assert.ok(calls.some((c) => c.url.includes('/sandbox/prepare/j1')));
+  assert.match(text(root), /Prepare|Start/);
+});
+
+test('a prepare job that fails shows its reason and leaves the step to try again', async () => {
+  const calls = [];
+  const conn = { id: 'c2', name: 'S', setup: [{ key: 'prepare', state: 'current', detail: '' }] };
+  const fetch = async (url) => {
+    calls.push({ url });
+    if (url.endsWith('/sandbox/prepare')) return { ok: true, json: async () => ({ ok: true, job: 'jf' }) };
+    if (url.includes('/sandbox/prepare/jf'))
+      return { ok: true, json: async () => ({ ok: true, state: 'failed', error: 'uv is not installed' }) };
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  const { context, root } = boot({ fetch });
+  const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
+  await h.runAction({ key: 'prepare' });
+  const t = text(root);
+  assert.match(t, /uv is not installed/);
+  assert.match(t, /Try again|Retry/i);
+});
