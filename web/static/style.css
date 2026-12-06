@@ -19845,10 +19845,10 @@ select:focus {
 }
 
 .mcp-modal-footer {
-  padding: 12px 18px;
+  padding: 11px 18px;
   border-top: 1px solid var(--border, #1e3a52);
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
   gap: 8px;
   background: rgba(10, 15, 26, 0.4);
 }
@@ -20584,34 +20584,18 @@ select.mcp-form-input {
 .mcp-steps {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 18px 2px;
+  gap: 8px;
+  padding: 10px 18px 0;
   flex-wrap: wrap;
 }
-.mcp-steps-list {
+/* The dot chain: one numbered circle per step, joined by short connector lines. Mirrors the approved mock. */
+.mcp-dots {
+  display: flex;
+  align-items: center;
+  gap: 0;
   list-style: none;
   margin: 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  flex: 1;
-  min-width: 0;
-}
-.mcp-step-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.8rem;
-  color: var(--text-dim, #6b8db5);
-  position: relative;
-}
-.mcp-step-row.cur {
-  color: var(--text, #dbeafe);
-  font-weight: 600;
-}
-.mcp-step-row.off {
-  color: var(--danger, #ef4444);
 }
 .mcp-step-dot {
   width: 18px;
@@ -20645,24 +20629,7 @@ select.mcp-form-input {
   height: 1px;
   background: var(--border2, #2a4a6b);
   flex: none;
-}
-.mcp-step-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.mcp-step-state {
-  font-size: 0.72rem;
-  color: var(--text-sub, #4a6a8a);
-  text-transform: none;
-}
-.mcp-step-row.cur .mcp-step-state {
-  color: var(--accent, #4ade80);
-}
-.mcp-step-row.off .mcp-step-state {
-  color: var(--danger, #ef4444);
+  list-style: none;
 }
 .mcp-stepcap {
   margin-left: auto;
@@ -20670,6 +20637,31 @@ select.mcp-form-input {
   color: var(--text-dim, #6b8db5);
   white-space: nowrap;
 }
+/* The stepper's own prepare bar — the mock's 6px rounded track, distinct from the 3px shimmer used by the older
+   connect dialog's sticky bar. It fills once; the backend job is what actually advances. */
+.mcp-prog {
+  height: 6px;
+  border-radius: 99px;
+  background: var(--surface2, #1a2332);
+  overflow: hidden;
+  margin: 6px 0 2px;
+}
+.mcp-prog > i {
+  display: block;
+  height: 100%;
+  width: 40%;
+  border-radius: 99px;
+  background: var(--accent, #4ade80);
+  transition: width 0.3s;
+  animation: mcp-shimmer 1.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mcp-prog > i {
+    animation: none;
+    width: 100%;
+  }
+}
+
 .mcp-step-title {
   font-size: 0.95rem;
   font-weight: 600;
@@ -20688,9 +20680,6 @@ select.mcp-form-input {
 }
 .mcp-modal-footer .grow {
   flex: 1;
-}
-[data-theme='light'] .mcp-step-row.cur .mcp-step-state {
-  color: var(--accent, #16a34a);
 }
 
 .mcp-connect-body {

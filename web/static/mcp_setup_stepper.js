@@ -148,32 +148,27 @@
       }
       var cur = currentIndex(steps);
 
-      // The step list: one row per step with its number, its name and its state, so every step is visible at a
-      // glance (the mock's dot strip carries progress; naming each row adds the step name and state word the plan's
-      // step list calls for). The current row is marked and focused; done rows are ticked; a failed/blocked row is
-      // in the error colour and shows its detail.
-      var list = $el('ol', { class: 'mcp-steps-list' });
+      // The guided strip, per the approved mock: a quiet chain of numbered dots joined by connector lines, the ones
+      // done in accent, the current one filled, a failed/blocked one in the error colour. The step name is the body
+      // heading, so it is not repeated here — each dot keeps its name + state as screen-reader text for anyone who
+      // cannot see the shape. The caption at the right says where the user is: "Step 2 of 4". No percent, no timer.
+      var chain = $el('ol', { class: 'mcp-dots', 'aria-label': 'Setup steps' });
       steps.forEach(function (s, i) {
-        var cls = 'mcp-step-row';
-        if (s.state === 'done') cls += ' done';
-        else if (s.state === 'current') cls += ' cur';
-        else if (s.state === 'failed' || s.state === 'blocked') cls += ' off';
+        if (i) chain.appendChild($el('li', { class: 'mcp-step-ln', 'aria-hidden': 'true' }));
+        var off = s.state === 'failed' || s.state === 'blocked';
         var dotCls = 'mcp-step-dot';
         if (s.state === 'done') dotCls += ' done';
         else if (s.state === 'current') dotCls += ' cur';
-        else if (s.state === 'failed' || s.state === 'blocked') dotCls += ' off';
-        var row = $el('li', { class: cls });
-        if (i) row.appendChild($el('span', { class: 'mcp-step-ln' }));
-        row.appendChild($el('span', { class: dotCls, textContent: s.state === 'done' ? '✓' : String(i + 1) }));
-        row.appendChild($el('span', { class: 'mcp-step-name', textContent: label(s) }));
-        var stateWord = s.state === 'done' ? 'Done'
-          : s.state === 'current' ? 'current'
-          : (s.state === 'failed' || s.state === 'blocked') ? 'Off'
-          : 'Pending';
-        row.appendChild($el('span', { class: 'mcp-step-state', textContent: stateWord }));
-        list.appendChild(row);
+        else if (off) dotCls += ' off';
+        var stateWord = s.state === 'done' ? 'done'
+          : s.state === 'current' ? 'current step'
+          : off ? 'off' : 'pending';
+        var dot = $el('li', { class: dotCls, 'aria-label': label(s) + ' — ' + stateWord,
+          textContent: s.state === 'done' ? '✓' : String(i + 1) });
+        dot.setAttribute('title', label(s));
+        chain.appendChild(dot);
       });
-      strip.appendChild(list);
+      strip.appendChild(chain);
       strip.appendChild($el('span', { class: 'mcp-stepcap', textContent: 'Step ' + (cur + 1) + ' of ' + steps.length }));
 
       // Everything is done: the mock's final screen — a Connected state (with the tool count when the row has one) and
@@ -333,8 +328,8 @@
     function pollPrepare(base, job, step) {
       if (!job) return Promise.resolve({ error: 'No preparation job to wait on.' });
       return new Promise(function (resolve) {
-        var bar = $el('div', { class: 'mcp-progress-bar', role: 'progressbar' });
-        bar.appendChild($el('div', { class: 'mcp-progress-fill' }));
+        var bar = $el('div', { class: 'mcp-prog', role: 'progressbar' });
+        bar.appendChild($el('i', { style: 'width:100%' }));
         body.appendChild(bar);
         body.appendChild($el('p', { class: 'mcp-resume', textContent: 'Gator tells you when it’s ready.' }));
         var tries = 0;

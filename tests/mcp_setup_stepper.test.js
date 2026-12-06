@@ -58,18 +58,25 @@ function boot(extra = {}) {
   return { context, root };
 }
 
-test('the stepper lists every setup step with its state, current one marked', () => {
+test('the stepper shows every step, names the current one, and counts position', () => {
   const { context, root } = boot();
-  context.window.openMcpSetupStepper({ id: 'c1', name: 'Snowflake', setup: [
+  const h = context.window.openMcpSetupStepper({ id: 'c1', name: 'Snowflake', setup: [
     { key: 'review', state: 'current', detail: '' },
     { key: 'prepare', state: 'pending', detail: '' },
     { key: 'start', state: 'pending', detail: '' },
   ] }, { entry: 'connect' });
-  const t = text(root);
-  assert.match(t, /Snowflake/);
-  assert.match(t, /Review access/);
-  assert.match(t, /Prepare/);
-  assert.match(t, /current/i);
+  // The dot strip is a numbered chain (1..N), not a list of names — the step name is the body heading.
+  assert.match(text(root), /Snowflake/);
+  assert.match(text(root), /Step 1 of 3/);
+  const dots = [];
+  (function walk(n) { if (n && n.className && /(^|\s)mcp-step-dot(\s|$)/.test(n.className)) dots.push(n); (n && n.children || []).forEach(walk); })(root);
+  assert.equal(dots.length, 3);
+  assert.ok(dots[0].className.includes('cur'));
+  assert.match(dots[0].attrs['aria-label'], /Review access — current step/);
+  assert.match(dots[1].attrs['aria-label'], /Prepare packages — pending/);
+  // The current step's name is the heading above its action, not a repeated strip label.
+  assert.match(text(root), /Review access/);
+  h.close();
 });
 
 // A fetch double that records each URL and answers per path. `conn` is mutated the way the backend would after each
