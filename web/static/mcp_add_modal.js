@@ -2439,6 +2439,35 @@
 
   // ── Connect (calls existing save endpoint) ────────────────────────────────────
 
+  // After a save, read the stored row and, if its backend `setup` list still has a step to clear, open the stepping
+  // dialog in place of the success toast. Returns true when the stepper took over. With no stepper module loaded (an
+  // older shell) or no setup work left, returns false so the caller keeps the existing success path.
+  async function _openStepperIfSetupRemains(data) {
+    if (!data || !data.id) return false;
+    if (typeof window.openMcpSetupStepper !== 'function') return false;
+    let row = null;
+    try {
+      const r = await fetch('/api/config/mcp');
+      const body = await r.json();
+      row = ((body && body.connections) || []).find(function (c) { return c.id === data.id; }) || null;
+    } catch (e) {
+      return false;
+    }
+    const steps = row && Array.isArray(row.setup) ? row.setup : null;
+    if (!steps) return false; // an older backend without setup: keep the old path
+    const hasWork = steps.some(function (s) { return s.state !== 'done'; });
+    if (!hasWork) return false;
+    var conn = Object.assign({}, row);
+    close();
+    window.openMcpSetupStepper(conn, {
+      entry: 'connect',
+      onDone: function () {
+        if (typeof window._loadMcpConnections === 'function') window._loadMcpConnections();
+      },
+    });
+    return true;
+  }
+
   async function doConnect(result, rawInput) {
     const payload = {
       transport: result.transport,
@@ -2464,7 +2493,11 @@
       });
       const data = await resp.json();
       if (resp.ok && data.name) {
-        renderSuccess(data);
+        // A saved server that still needs setup (review, keys, packages) flows into the one stepping dialog, so the
+        // user finishes here instead of being told to find the row in Settings. A server that is ready keeps the
+        // existing success toast. The decision is the backend's: the row's `setup` list, never a front-end guess.
+        const opened = await _openStepperIfSetupRemains(data);
+        if (!opened) renderSuccess(data);
       } else if (data.oauth_required) {
         // Server returned 401 + WWW-Authenticate with OAuth discovery URL.
         // Re-render review form with auth_type=oauth2 so the OAuth sign-in
@@ -2996,6 +3029,31 @@
     return (data && data.error) || fallback;
   }
 
+  // Poll a background prepare job to "done" or "failed". Resolves to {state, error}: the review dialog must wait for
+  // the real outcome before it closes, so a build that fails after the POST returns is shown, not swallowed.
+  function pollPrepareJob(connectionId, jobId) {
+    const url =
+      '/api/config/mcp/' + encodeURIComponent(connectionId) + '/sandbox/prepare/' + encodeURIComponent(jobId);
+    return new Promise(function (resolve) {
+      let tries = 0;
+      function tick() {
+        fetch(url)
+          .then(function (resp) { return resp.json(); })
+          .then(function (data) {
+            if (data && data.state === 'done') return resolve({ state: 'done', error: '' });
+            if (data && data.state === 'failed') return resolve({ state: 'failed', error: data.error || '' });
+            if (++tries > 900) return resolve({ state: 'failed', error: 'Preparation is taking longer than expected.' });
+            setTimeout(tick, 2000);
+          })
+          .catch(function () {
+            if (++tries > 900) return resolve({ state: 'failed', error: 'Preparation is taking longer than expected.' });
+            setTimeout(tick, 2000);
+          });
+      }
+      tick();
+    });
+  }
+
   window.openMcpSandboxReviewModal = function (conn, opts) {
     if (overlay) close();
     state = { opts: opts || {} };
@@ -3231,6 +3289,8 @@
           approveBtn.disabled = false;
           approveBtn.textContent = pv.approved ? 'Save' : 'Approve';
         };
+        // Start the prepare as a background job, then poll it to done/failed before closing. The POST returns at
+        // once with a job id; a build that fails afterwards must show its reason here, never close as a success.
         post('approve', { declaration: next })
           .then(function (a) {
             if (!a.ok) return fail(_sandboxError(a.data, 'Could not approve this server.'));
@@ -3240,10 +3300,23 @@
                 return fail(
                   _sandboxError(p.data, 'Approved, but its packages could not be prepared.'),
                 );
-              _pendingSandboxApprovals.delete(conn.id);
-              if (overlay !== thisOverlay) return;
-              close();
-              if (opts && typeof opts.onSuccess === 'function') opts.onSuccess(a.data);
+              var job = p.data && p.data.job;
+              if (!job) {
+                // An older backend that still prepared synchronously: nothing to poll.
+                _pendingSandboxApprovals.delete(conn.id);
+                if (overlay !== thisOverlay) return;
+                close();
+                if (opts && typeof opts.onSuccess === 'function') opts.onSuccess(a.data);
+                return;
+              }
+              return pollPrepareJob(conn.id, job).then(function (jobState) {
+                if (jobState.state === 'failed')
+                  return fail(jobState.error || 'Approved, but its packages could not be prepared.');
+                _pendingSandboxApprovals.delete(conn.id);
+                if (overlay !== thisOverlay) return;
+                close();
+                if (opts && typeof opts.onSuccess === 'function') opts.onSuccess(a.data);
+              });
             });
           })
           .catch(function () {
