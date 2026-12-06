@@ -155,6 +155,35 @@ def test_a_health_check_failure_that_is_the_servers_own_writes_no_finding(store,
     assert svc.launch_state(store["connections"][0])["state"] == "failed"
 
 
+class _FakeClient:
+    def __init__(self):
+        self.closed = False
+
+    def server_info(self):
+        return {}
+
+    def close(self):
+        self.closed = True
+
+
+def test_a_health_check_leaves_a_pooled_stdio_server_running(store, monkeypatch):
+    """The pool owns a stdio server's process. A ping that closed it would kill the process under any other caller
+    using it at the same moment (a second ping, a tool call) and make the next ping spawn it all over again."""
+    store["connections"] = [_shell_conn(connect_status="healthy")]
+    client = _FakeClient()
+    monkeypatch.setattr(manager, "_client_for", lambda conn, pooled=True: client)
+    assert manager.health_check("n1")["ok"] is True
+    assert client.closed is False
+
+
+def test_a_health_check_still_closes_a_client_it_owns(store, monkeypatch):
+    store["connections"] = [_shell_conn(transport="http", url="https://example.invalid/mcp", connect_status="healthy")]
+    client = _FakeClient()
+    monkeypatch.setattr(manager, "_client_for", lambda conn, pooled=True: client)
+    assert manager.health_check("n1")["ok"] is True
+    assert client.closed is True
+
+
 def test_a_running_contained_server_is_connected_and_a_host_server_waits_for_its_dialog(store):
     contained = _shell_conn(id="c", connect_status="healthy", connect_error=None)
     host = _shell_conn(id="h", command="npx", args=["-y", "chrome-devtools-mcp@1.0.0"], connect_status=None)

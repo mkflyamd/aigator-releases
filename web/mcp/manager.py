@@ -2320,6 +2320,7 @@ def health_check(connection_id: str) -> dict:
     if not conn:
         return {"ok": False, "error": "Connection not found"}
     t0 = time.monotonic()
+    pooled = conn.get("transport") == "stdio"
     client = None
     try:
         client = _client_for(conn)
@@ -2330,9 +2331,14 @@ def health_check(connection_id: str) -> dict:
     except Exception as e:
         err = str(e)
         _mark_health_result(connection_id, ok=False, error=err)
+        if pooled:
+            # A server that failed its ping is not kept for the next caller; the next start spawns a fresh one.
+            from mcp.stdio_client import release_all_for
+            release_all_for(connection_id)
         return {"ok": False, "error": err}
     finally:
-        if client is not None:
+        # A stdio server's process belongs to the pool: closing it here would kill it under any other caller using it.
+        if client is not None and not pooled:
             close = getattr(client, "close", None)
             if close:
                 close()
