@@ -135,3 +135,21 @@ def test_a_stored_consent_starts_the_server_and_a_refusal_starts_nothing(keyed, 
     while not started and time.monotonic() < deadline:
         time.sleep(0.01)
     assert started == [CID]  # approving the dialog is the user asking for it to run: the row must not wait for a second click
+
+
+def test_a_stored_consent_clears_the_failure_left_by_the_refused_start(keyed, monkeypatch):
+    # The sandbox refusing the first start leaves a connect_error on the row. Once the user allows the server it is
+    # no longer failed: left in place, the row keeps reading as failed (red) until the background connect replaces it.
+    row = {"id": CID, "connect_error": "linear: subprocess closed stdout\nAccess is denied.", "connect_status": "failed"}
+
+    def update(connection_id, mutate):
+        mutate(row)
+        return True
+
+    from marketplace import mcp_service
+    monkeypatch.setattr(mcp_service, "update_connection", update)
+    monkeypatch.setattr(mcp_routes, "_connect_after_preparation", lambda cid: None)
+    sig = consent._signature(CID, DIGEST)
+    assert _post({"digest": DIGEST, "signature": sig}, {**CSRF, **KEY}).status_code == 200
+    assert "connect_error" not in row
+    assert row["sandbox"]["host_consent"]["digest"] == DIGEST

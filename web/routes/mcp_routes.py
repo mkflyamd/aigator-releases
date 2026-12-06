@@ -209,6 +209,11 @@ def host_consent_store(connection_id: str, req: HostConsentRequest):
         sandbox = dict(target.get("sandbox") or {})
         sandbox["host_consent"] = stored_record
         target["sandbox"] = sandbox
+        # The refused sandbox start left a failure on the row; allowing the server answers it, so the row must not
+        # keep reading as failed while the background connect below is starting.
+        target.pop("connect_error", None)
+        if target.get("connect_status") == "failed":
+            target.pop("connect_status")
 
     from marketplace import mcp_service
     if not mcp_service.update_connection(connection_id, store):

@@ -3,33 +3,14 @@
 // end never computes a step or a state: everything shown comes from the row's `setup` (marketplace/mcp_service
 // .setup_steps). When a row has no `setup` (an older backend), the caller falls back to the existing review dialog.
 //
-// Steps, in the backend's order: review -> [host] -> [secrets] -> [prepare] -> start. A step the server does not need
-// is not in the list, so a server with nothing to prepare simply has no prepare step.
+// The backend's steps are review|host -> [secrets] -> [prepare] -> start. The user sees at most three: Allow (review or
+// host), Secrets (only when values are missing) and Set up (prepare + start, which run by themselves once allowed).
 (function () {
   'use strict';
 
-  var STEP_LABELS = {
-    review: 'Review access',
-    host: 'Allow on this computer',
-    secrets: 'Secrets',
-    prepare: 'Prepare packages',
-    start: 'Start the server',
-  };
-  var STEP_TITLES = {
-    review: 'Review access',
-    host: 'Allow on this computer',
-    secrets: 'Secrets',
-    prepare: 'Prepare packages',
-    start: 'Start the server',
-  };
-  // The one primary button per step, named for the action the user takes (mirrors the approved mock).
-  var STEP_ACTIONS = {
-    review: 'Continue',
-    host: 'Allow',
-    secrets: 'Continue',
-    prepare: 'Prepare',
-    start: 'Start',
-  };
+  var PHASE_OF = { review: 'allow', host: 'allow', secrets: 'secrets', prepare: 'setup', start: 'setup' };
+  var PHASE_LABELS = { allow: 'Allow', secrets: 'Secrets', setup: 'Set up' };
+  var STILL_WORKING_MS = 20000;
 
   function $el(tag, attrs, children) {
     var el = document.createElement(tag);
@@ -55,10 +36,6 @@
     while (node.firstChild) node.removeChild(node.firstChild);
   }
 
-  function label(step) {
-    return STEP_LABELS[step.key] || step.key;
-  }
-
   // The index of the step the user acts on: the backend marks exactly one "current". If a row is momentarily all
   // done or failed, fall back to the first not-done step, else the last.
   function currentIndex(steps) {
@@ -68,11 +45,38 @@
     return i !== -1 ? i : steps.length - 1;
   }
 
+  // Group the backend's steps into the few the user sees. A group is done when all its steps are, failed/blocked when
+  // any is, current when one of its steps is.
+  function phasesOf(steps) {
+    var out = [];
+    var at = {};
+    steps.forEach(function (s) {
+      var k = PHASE_OF[s.key] || s.key;
+      if (!(k in at)) { at[k] = out.length; out.push({ key: k, label: PHASE_LABELS[k] || k, steps: [] }); }
+      out[at[k]].steps.push(s);
+    });
+    out.forEach(function (p) {
+      var st = p.steps.map(function (s) { return s.state; });
+      p.state = st.indexOf('failed') !== -1 ? 'failed'
+        : st.indexOf('blocked') !== -1 ? 'blocked'
+        : st.every(function (x) { return x === 'done'; }) ? 'done'
+        : st.indexOf('current') !== -1 ? 'current' : 'pending';
+    });
+    return out;
+  }
+
   function openMcpSetupStepper(conn, opts) {
     opts = opts || {};
     var steps = Array.isArray(conn.setup) ? conn.setup : [];
-    var running = null; // {key} while that step's action is in flight
-    var err = null;     // {key, detail} when that step's action failed
+    var name = conn.name || conn.id;
+    var running = null;   // {key} while that step's action is in flight
+    var err = null;       // {key, detail, declined} when the current step's action failed
+    var notice = '';      // a neutral line above the Allow copy (the sandbox sent the user back here)
+    var slow = false;     // the running step has taken longer than STILL_WORKING_MS
+    var hintTimer = null;
+    var abandoned = false; // the user left before anything was running, so nothing should start on its own
+    var inflight = null;  // the promise of the action chain in flight
+    var latestRow = null;
     var root = document.getElementById('mcp-modal-root');
     if (!root) return { close: function () {} };
 
@@ -81,7 +85,7 @@
       class: 'mcp-modal',
       role: 'dialog',
       'aria-modal': 'true',
-      'aria-label': 'Finish setting up ' + (conn.name || conn.id),
+      'aria-label': 'Finish setting up ' + name,
     });
     overlay.appendChild(modal);
     root.appendChild(overlay);
@@ -89,7 +93,7 @@
     var header = $el('div', { className: 'mcp-modal-header' });
     var backBtn = $el('button', { class: 'mcp-modal-back', type: 'button', 'aria-label': 'Back', textContent: '‹' });
     backBtn.style.visibility = 'hidden';
-    var title = $el('span', { className: 'mcp-modal-title', textContent: opts.title || conn.name || 'Set up server' });
+    var title = $el('span', { className: 'mcp-modal-title', textContent: opts.title || name || 'Set up server' });
     var closeBtn = $el('button', { className: 'mcp-modal-close', type: 'button', 'aria-label': 'Close', textContent: '×' });
     header.appendChild(backBtn);
     header.appendChild(title);
@@ -118,6 +122,7 @@
       document.removeEventListener('keydown', onKey, true);
       if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
       overlay = null;
+      stopHint();
     }
 
     // Escape leaves only this dialog. Capture phase + stopPropagation keeps it from reaching the Settings drawer's
@@ -138,15 +143,34 @@
       if (typeof opts.onDone === 'function') opts.onDone(conn);
     }
 
-    // The user left before finishing (Cancel or ×): close and tell the caller, so an install queue can move on to
-    // the next server rather than stranding the rest. Report it once.
+    // The user left before finishing (Cancel, × or Esc): close and tell the caller, so an install queue can move on to
+    // the next server. Leaving while a step is running does not stop it — setup keeps going in the background; leaving
+    // before anything runs means nothing will start on its own.
     function dismiss() {
+      if (!running) abandoned = true;
       close();
       if (finished) return;
       finished = true;
       if (typeof opts.onClose === 'function') opts.onClose(conn);
     }
     closeBtn.onclick = dismiss;
+
+    function startHint() {
+      stopHint();
+      slow = false;
+      hintTimer = setTimeout(function () { slow = true; render(); }, STILL_WORKING_MS);
+      if (hintTimer && hintTimer.unref) hintTimer.unref();
+    }
+    function stopHint() {
+      if (hintTimer) clearTimeout(hintTimer);
+      hintTimer = null;
+      slow = false;
+    }
+
+    // Prepare and Start run on their own once the user has allowed the server; only a step that has not failed does.
+    function isAuto(step) {
+      return !!step && (step.key === 'prepare' || step.key === 'start') && step.state === 'current' && !err;
+    }
 
     function render() {
       if (!overlay) return;
@@ -158,91 +182,146 @@
         return;
       }
       var cur = currentIndex(steps);
+      var step = steps[cur];
+      var phases = phasesOf(steps);
+      var curPhase = phases.findIndex(function (p) { return p.steps.indexOf(step) !== -1; });
 
-      // The guided strip, per the approved mock: a quiet chain of numbered dots joined by connector lines, the ones
-      // done in accent, the current one filled, a failed/blocked one in the error colour. The step name is the body
-      // heading, so it is not repeated here — each dot keeps its name + state as screen-reader text for anyone who
-      // cannot see the shape. The caption at the right says where the user is: "Step 2 of 4". No percent, no timer.
+      // A quiet chain of dots, one per phase the user sees: done ones carry a check, the current one is filled, a
+      // failed/blocked one is red. Each dot keeps its name + state as screen-reader text.
       var chain = $el('ol', { class: 'mcp-dots', 'aria-label': 'Setup steps' });
-      steps.forEach(function (s, i) {
+      phases.forEach(function (p, i) {
         if (i) chain.appendChild($el('li', { class: 'mcp-step-ln', 'aria-hidden': 'true' }));
-        var off = s.state === 'failed' || s.state === 'blocked';
+        var bad = p.state === 'failed' || p.state === 'blocked' ||
+          (!!err && !err.declined && p.steps.some(function (s) { return s.key === err.key; }));
         var dotCls = 'mcp-step-dot';
-        if (s.state === 'done') dotCls += ' done';
-        else if (s.state === 'current') dotCls += ' cur';
-        else if (off) dotCls += ' off';
-        var stateWord = s.state === 'done' ? 'done'
-          : s.state === 'current' ? 'current step'
-          : off ? 'off' : 'pending';
-        var dot = $el('li', { class: dotCls, 'aria-label': label(s) + ' — ' + stateWord,
-          textContent: s.state === 'done' ? '✓' : String(i + 1) });
-        dot.setAttribute('title', label(s));
+        if (bad) dotCls += ' off';
+        else if (p.state === 'done') dotCls += ' done';
+        else if (i === curPhase) dotCls += ' cur';
+        var stateWord = bad ? 'needs attention' : p.state === 'done' ? 'done' : i === curPhase ? 'current step' : 'pending';
+        var dot = $el('li', { class: dotCls, 'aria-label': p.label + ' — ' + stateWord,
+          textContent: !bad && p.state === 'done' ? '✓' : String(i + 1) });
+        if (i === curPhase) dot.setAttribute('aria-current', 'step');
+        dot.setAttribute('title', p.label);
         chain.appendChild(dot);
       });
       strip.appendChild(chain);
-      strip.appendChild($el('span', { class: 'mcp-stepcap', textContent: 'Step ' + (cur + 1) + ' of ' + steps.length }));
+      strip.appendChild($el('span', { class: 'mcp-stepcap', textContent: 'Step ' + (curPhase + 1) + ' of ' + phases.length }));
 
-      // Everything is done: the mock's final screen — a Connected state (with the tool count when the row has one) and
-      // a single Done button that closes and reports completion. No live Start button, because nothing is left to do.
-      if (steps.every(function (s) { return s.state === 'done'; })) {
-        body.appendChild($el('h3', { className: 'mcp-step-title', textContent: 'Connected' }));
-        var tools = Number(conn.tool_count) || 0;
-        body.appendChild($el('p', { className: 'mcp-step-text',
-          textContent: tools > 0 ? 'Ready to use, with ' + tools + ' tool' + (tools === 1 ? '' : 's') + '.'
-            : 'This server is ready to use.' }));
-        body.appendChild($el('p', { className: 'mcp-step-text', textContent: 'Type / in chat to use them.' }));
-        var doneBtn = $el('button', { class: 'btn-primary', type: 'button', textContent: 'Done' });
-        doneBtn.onclick = finish;
-        footer.appendChild($el('span', { class: 'grow' }));
-        footer.appendChild(doneBtn);
-        return;
+      if (steps.every(function (s) { return s.state === 'done'; })) return renderConnected();
+      if (running && running.key !== 'host') return renderRunning(running.key);
+      if (isAuto(step)) return renderRunning(step.key);
+      if (err && (step.key === 'prepare' || step.key === 'start')) return renderFailure(step, err.detail, true);
+      if (step.state === 'failed' || step.state === 'blocked') {
+        return renderFailure(step, step.detail || 'This step could not finish.', step.state !== 'blocked');
       }
+      if (step.key === 'secrets') return renderSecrets(step);
+      return renderAllow(step);
+    }
 
-      var step = steps[cur];
-      body.appendChild($el('h3', { className: 'mcp-step-title', textContent: STEP_TITLES[step.key] || label(step) }));
-      body.appendChild($el('p', { className: 'mcp-step-text', textContent: stepText(step) }));
+    function manualLink() {
+      if (opts.entry !== 'connect' || typeof window.openMcpManualForm !== 'function') return null;
+      var manual = $el('button', { class: 'mcp-manual-link', type: 'button', textContent: 'Configure manually' });
+      manual.onclick = function () {
+        close();
+        window.openMcpManualForm(conn);
+      };
+      return manual;
+    }
 
-      var actionLabel = (running && running.key === step.key) ? 'Working…' : (STEP_ACTIONS[step.key] || 'Continue');
-      var retry = !!(err && err.key === step.key);
-      if (retry) {
-        body.appendChild($el('p', { class: 'mcp-step-text mcp-step-error', style: 'color:#ef4444', textContent: err.detail }));
-      }
-
-      var primary = $el('button', { class: 'btn-primary', type: 'button',
-        textContent: retry ? 'Try again' : actionLabel });
-      if (running && running.key === step.key) primary.disabled = true;
-      primary.onclick = function () { runAction(step); };
-      // A quiet escape hatch to the existing manual entry form, for a user who would rather paste/enter the config
-      // themselves than step through review. It reuses the review dialog's manual path (window.openMcpManualForm);
-      // nothing about that path changes. Offered only while there is still a step to act on, not on the done screen.
-      if (typeof window.openMcpManualForm === 'function') {
-        var manual = $el('button', { class: 'mcp-manual-link', type: 'button', textContent: 'Configure manually' });
-        manual.onclick = function () {
-          close();
-          window.openMcpManualForm(conn);
-        };
-        footer.appendChild(manual);
-        footer.appendChild($el('span', { class: 'grow' }));
-      }
-      var cancel = $el('button', { class: 'btn-ghost', type: 'button', textContent: 'Cancel' });
+    // Allow and Secrets: the user acts. Cancel and Configure manually on the left, the one primary action on the right.
+    function footerWith(primary, cancelLabel) {
+      var manual = manualLink();
+      if (manual) footer.appendChild(manual);
+      footer.appendChild($el('span', { class: 'grow' }));
+      var cancel = $el('button', { class: 'btn-ghost', type: 'button', textContent: cancelLabel || 'Cancel' });
       cancel.onclick = dismiss;
       footer.appendChild(cancel);
-      if (!(typeof window.openMcpManualForm === 'function')) footer.appendChild($el('span', { class: 'grow' }));
-      footer.appendChild(primary);
+      if (primary) footer.appendChild(primary);
+    }
 
-      // Step-specific body the action needs to read (the secrets fields). Built on render so the values survive a
-      // re-render of the footer and the list.
-      if (step.key === 'secrets' && !(running && running.key === 'secrets')) buildSecretFields(step);
+    function renderAllow(step) {
+      body.appendChild($el('h3', { className: 'mcp-step-title', textContent: 'Allow ' + name + ' to run on this computer' }));
+      if (notice) body.appendChild($el('p', { class: 'mcp-step-text', textContent: notice }));
+      body.appendChild($el('p', { className: 'mcp-step-text', textContent: step.key === 'host'
+        ? name + ' runs a program on your computer with your access to files and the network. Gator has checked what it asks for. Windows will ask you to confirm.'
+        : name + ' runs a program in a protected sandbox on your computer. Gator has checked what it asks for.' }));
+      var prereq = opts.prerequisite || conn.prerequisite_warning;
+      if (prereq) body.appendChild($el('p', { class: 'mcp-prereq-warning', textContent: prereq }));
+      var waiting = !!(running && running.key === 'host');
+      if (err && err.declined) {
+        body.appendChild($el('p', { class: 'mcp-step-text', textContent: err.detail }));
+      } else if (err) {
+        body.appendChild($el('p', { class: 'mcp-step-text mcp-step-error', textContent: err.detail }));
+      }
+      var primary = $el('button', { class: 'btn-primary', type: 'button',
+        textContent: waiting ? 'Waiting for Windows…' : err ? 'Try again' : 'Allow and set up' });
+      if (waiting) primary.disabled = true;
+      primary.onclick = function () { runAction(step); };
+      footerWith(primary);
+    }
+
+    function renderSecrets(step) {
+      body.appendChild($el('h3', { className: 'mcp-step-title', textContent: 'Secrets' }));
+      body.appendChild($el('p', { className: 'mcp-step-text',
+        textContent: 'Fill in the values this server needs. ' + (step.detail ? 'Missing: ' + step.detail : '') }));
+      if (err) body.appendChild($el('p', { class: 'mcp-step-text mcp-step-error', textContent: err.detail }));
+      buildSecretFields(step);
+      var primary = $el('button', { class: 'btn-primary', type: 'button', textContent: err ? 'Try again' : 'Continue' });
+      primary.onclick = function () { runAction(step); };
+      footerWith(primary);
+    }
+
+    // One indeterminate bar and one status line that is replaced, never stacked. No percent and no timer: the backend
+    // job is what advances, and the page only says that it is working.
+    function renderRunning(key) {
+      body.appendChild($el('h3', { className: 'mcp-step-title', textContent: 'Setting up ' + name }));
+      var bar = $el('div', { class: 'mcp-prog', role: 'progressbar', 'aria-label': 'Setting up ' + name });
+      bar.appendChild($el('i'));
+      body.appendChild(bar);
+      var status = $el('div', { class: 'mcp-run-status', role: 'status', 'aria-live': 'polite' });
+      status.appendChild($el('p', { class: 'mcp-step-text',
+        textContent: key === 'start' ? 'Starting ' + name + '…' : 'Preparing packages…' }));
+      if (slow) status.appendChild($el('p', { class: 'mcp-step-text', textContent: 'Still working. The first run can take a few minutes.' }));
+      body.appendChild(status);
+      footer.appendChild($el('span', { class: 'grow' }));
+      var bg = $el('button', { class: 'btn-ghost', type: 'button', textContent: 'Close, keep going in the background' });
+      bg.onclick = dismiss;
+      footer.appendChild(bg);
+    }
+
+    // A real failure only: the backend reported failed/blocked, or an action returned an error. A blocked server cannot
+    // be retried, so only Close is offered.
+    function renderFailure(step, detail, canRetry) {
+      body.appendChild($el('h3', { className: 'mcp-step-title', textContent: name + ' didn’t start' }));
+      body.appendChild($el('p', { class: 'mcp-step-text mcp-step-error', textContent: detail }));
+      var primary = null;
+      if (canRetry) {
+        primary = $el('button', { class: 'btn-primary', type: 'button', textContent: 'Try again' });
+        primary.onclick = function () { runAction(step); };
+      }
+      footerWith(primary, 'Close');
+    }
+
+    function renderConnected() {
+      body.appendChild($el('h3', { className: 'mcp-step-title', textContent: name + ' is ready' }));
+      var tools = Number(conn.tool_count) || 0;
+      body.appendChild($el('p', { className: 'mcp-step-text',
+        textContent: (tools > 0 ? tools + ' tool' + (tools === 1 ? '' : 's') + ' available. ' : '') + 'Type / in chat to use them.' }));
+      var doneBtn = $el('button', { class: 'btn-primary', type: 'button', textContent: 'Done' });
+      doneBtn.onclick = finish;
+      footer.appendChild($el('span', { class: 'grow' }));
+      footer.appendChild(doneBtn);
+      if (doneBtn.focus) doneBtn.focus();
     }
 
     // A small container for the secrets inputs, carried across renders so the user's typing is not lost.
     function buildSecretFields(step) {
       var holder = $el('div', { class: 'mcp-step-kv' });
       var names = String(step.detail || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
-      names.forEach(function (name) {
+      names.forEach(function (n) {
         var field = $el('label', { class: 'mcp-step-field' });
-        field.appendChild($el('span', { class: 'mcp-step-name', textContent: name }));
-        var input = $el('input', { class: 'mcp-input', type: 'password', 'data-secret': name });
+        field.appendChild($el('span', { class: 'mcp-step-name', textContent: n }));
+        var input = $el('input', { class: 'mcp-input', type: 'password', 'data-secret': n });
         field.appendChild(input);
         holder.appendChild(field);
       });
@@ -250,43 +329,48 @@
       body._secretHolder = holder;
     }
 
-    function stepText(step) {
-      if (step.state === 'failed' || step.state === 'blocked') {
-        return step.detail || 'This step could not finish.';
-      }
-      if (step.key === 'review') return 'Review what this server can reach while it runs.';
-      if (step.key === 'host') return step.detail || 'Allow this server to run on this computer with your access.';
-      if (step.key === 'secrets') return 'Fill in the values this server needs. ' + (step.detail ? 'Missing: ' + step.detail : '');
-      if (step.key === 'prepare') return 'Building what this server needs. This takes a few minutes and only happens once.';
-      return 'Start the server and register its tools.';
-    }
-
     // Each step is one POST (or the native host dialog) followed by a refetch of the row so the next render shows
-    // the backend's fresh `setup`. The front end never advances by guessing: it re-reads the list every time.
+    // the backend's fresh `setup`. The front end never advances by guessing: it re-reads the list every time. After the
+    // refetch, a step that runs by itself (prepare, start) is started without another click.
     function runAction(step) {
-      if (running) return Promise.resolve();
+      if (running) return inflight || Promise.resolve();
       err = null;
+      notice = '';
       running = { key: step.key };
+      if (step.key !== 'host') startHint();
       render();
-      return stepAction(step)
+      var chain = stepAction(step)
         .then(function (result) {
           running = null;
+          stopHint();
           if (result && result.error) {
-            // A failed step can change what the backend wants next (a start the sandbox refused now needs the host
-            // step). Re-read the row; only when the same step is still current is the error shown for a retry.
+            // A failed step can change what the backend wants next (a start the sandbox refused now needs Allow).
+            // Re-read the row: if the user is sent to Allow or Secrets, say so quietly; otherwise show the failure.
             return refreshAndAdvance().then(function () {
               var now = steps[currentIndex(steps)];
-              if (!now || now.key === step.key) err = { key: step.key, detail: result.error };
+              var userStep = now && (now.key === 'host' || now.key === 'review' || now.key === 'secrets');
+              if (userStep && now.key !== step.key) notice = now.key === 'host' ? 'Needs Allow' : '';
+              else if (now) err = { key: now.key, detail: result.error, declined: !!result.declined };
               render();
             });
           }
-          return refreshAndAdvance();
+          return refreshAndAdvance().then(autoRunNext);
         })
-        .catch(function (e) {
+        .catch(function () {
           running = null;
+          stopHint();
           err = { key: step.key, detail: 'Network error — please try again.' };
           render();
         });
+      inflight = chain;
+      return chain;
+    }
+
+    function autoRunNext() {
+      if (abandoned) return null;
+      var next = steps[currentIndex(steps)];
+      if (!isAuto(next)) return null;
+      return runAction(next);
     }
 
     function stepAction(step) {
@@ -298,14 +382,14 @@
             if (!p.ok) return { error: errorText(p.data, 'Approved, but its packages could not be prepared.') };
             var job = p.data && p.data.job;
             if (!job) return { error: 'The server did not report a preparation job.' };
-            return pollPrepare(base, job, step);
+            return pollPrepare(base, job);
           });
         });
       }
       if (step.key === 'prepare') {
         return postJson(base + '/sandbox/prepare', {}).then(function (p) {
           if (!p.ok) return { error: errorText(p.data, 'Could not prepare its packages.') };
-          return pollPrepare(base, p.data && p.data.job, step);
+          return pollPrepare(base, p.data && p.data.job);
         });
       }
       if (step.key === 'secrets') {
@@ -326,31 +410,48 @@
           return Promise.resolve({ error: 'Requesting host access needs the AI Gator desktop app.' });
         }
         return Promise.resolve(shell.requestHostConsent(conn.id)).then(function (res) {
-          if (res && res.ok === false) return { error: res.error || 'The request was not approved.' };
+          if (res && res.ok === false) {
+            if (res.cancelled) return { error: 'Not allowed. Nothing was installed or started.', declined: true };
+            return { error: res.error || 'The request was not approved.' };
+          }
           return null;
         });
       }
-      // start: run a health check to start the server and learn whether it is up. A dead server answers HTTP 200 with
+      // start: once the host is allowed the backend begins connecting by itself; wait for that rather than starting a
+      // second copy, then run a health check to learn whether the server is up. A dead server answers HTTP 200 with
       // {ok:false,error}, so resp.ok alone is not success — read the body's own ok flag and show its plain reason.
-      return postJson(base + '/health', {}).then(function (r) {
-        if (!r.ok || (r.data && r.data.ok === false))
-          return { error: errorText(r.data, 'The server did not start.') };
-        return null;
+      return waitWhileConnecting().then(function () {
+        return postJson(base + '/health', {}).then(function (r) {
+          if (!r.ok || (r.data && r.data.ok === false))
+            return { error: errorText(r.data, 'The server did not start.') };
+          return null;
+        });
       });
     }
 
-    // Poll GET .../sandbox/prepare/{job} to done or failed, painting a real progress bar while it runs.
-    function pollPrepare(base, job, step) {
+    function waitWhileConnecting() {
+      return new Promise(function (resolve) {
+        var tries = 0;
+        function tick() {
+          fetch('/api/config/mcp').then(function (r) { return r.json(); }).then(function (data) {
+            var row = ((data && data.connections) || []).find(function (c) { return c.id === conn.id; });
+            latestRow = row || latestRow;
+            if (!row || row.connect_status !== 'connecting' || ++tries > 400) return resolve();
+            setTimeout(tick, 1500);
+          }).catch(function () { resolve(); });
+        }
+        tick();
+      });
+    }
+
+    // Poll GET .../sandbox/prepare/{job} to done or failed. Polling goes on if the dialog was closed (setup keeps going
+    // in the background); only render() is a no-op then.
+    function pollPrepare(base, job) {
       if (!job) return Promise.resolve({ error: 'No preparation job to wait on.' });
       return new Promise(function (resolve) {
-        var bar = $el('div', { class: 'mcp-prog', role: 'progressbar' });
-        bar.appendChild($el('i', { style: 'width:100%' }));
-        body.appendChild(bar);
-        body.appendChild($el('p', { class: 'mcp-resume', textContent: 'Gator tells you when it’s ready.' }));
         var tries = 0;
         function tick() {
           fetch(base + '/sandbox/prepare/' + encodeURIComponent(job)).then(function (r) { return r.json(); }).then(function (data) {
-            if (!overlay) return resolve(null);
             if (data && data.state === 'done') return resolve(null);
             if (data && data.state === 'failed') return resolve({ error: data.error || 'Preparation failed.' });
             if (++tries > 900) return resolve({ error: 'Preparation is taking longer than expected.' });
@@ -368,9 +469,13 @@
     function refreshAndAdvance() {
       return fetch('/api/config/mcp').then(function (r) { return r.json(); }).then(function (data) {
         var row = ((data && data.connections) || []).find(function (c) { return c.id === conn.id; });
-        if (row && Array.isArray(row.setup)) {
-          conn.setup = row.setup;
-          steps = row.setup;
+        if (row) {
+          latestRow = row;
+          if (row.tool_count != null) conn.tool_count = row.tool_count;
+          if (Array.isArray(row.setup)) {
+            conn.setup = row.setup;
+            steps = row.setup;
+          }
         }
         render();
         // Completion is reported once, by the all-done screen's Done button (finish()). Advancing the queue here
@@ -396,7 +501,9 @@
     }
 
     render();
+    inflight = autoRunNext();
     handle.runAction = runAction;
+    handle.whenIdle = function () { return inflight || Promise.resolve(); };
     handle._render = render;
     handle._runAction = runAction;
     handle._setSteps = function (next) { steps = next; render(); };

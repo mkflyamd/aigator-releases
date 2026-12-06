@@ -20658,8 +20658,14 @@ select.mcp-form-input {
 @media (prefers-reduced-motion: reduce) {
   .mcp-prog > i {
     animation: none;
-    width: 100%;
+    width: 40%;
   }
+}
+.mcp-step-error {
+  color: var(--danger, #ef4444);
+}
+.mcp-run-status {
+  margin-top: 8px;
 }
 
 .mcp-step-title {
