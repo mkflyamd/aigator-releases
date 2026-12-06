@@ -1402,6 +1402,12 @@
   var _MASKED_VALUE = /^[•○●◦⚫⚪∙·]+/;
   var _PLACEHOLDER_ONLY = /^\{[A-Za-z_][A-Za-z0-9_]*\}$/;
 
+  // "linear-plugin" -> "Linear": the hint already says "plugin", so the id's own suffix is dropped.
+  function _pluginDisplayName(id) {
+    var bare = String(id || '').replace(/[-_ ]plugin$/i, '') || String(id || '');
+    return typeof window._mcpDisplayName === 'function' ? window._mcpDisplayName({ name: bare }) : bare;
+  }
+
   function _editJsonValue(key, value) {
     if (typeof value !== 'string' || value === '' || _MASKED_VALUE.test(value)) return '{' + key + '}';
     return value;
@@ -2379,7 +2385,7 @@
           className: 'mcp-edit-hint',
           textContent: pluginId
             ? 'Read only: the ' +
-              pluginId +
+              _pluginDisplayName(pluginId) +
               ' plugin manages this server and overwrites edits when it updates, so Save is off here. Secrets show as {NAME}.'
             : 'Secrets show as {NAME}. Leave one as it is to keep the saved value.',
         });

@@ -214,7 +214,7 @@ test('a plugin-managed server has a read-only JSON tab: Copy only, the reason, a
   const area = find(root, (n) => n.tag === 'textarea');
   assert.ok('readonly' in area.attrs, 'the JSON cannot be typed into');
   assert.ok(byText(root, 'Copy', 'button'));
-  assert.ok(/Read only: the snowflake-mcp plugin manages this server and overwrites edits when it updates/.test(allText(root)));
+  assert.ok(/Read only: the Snowflake MCP plugin manages this server and overwrites edits when it updates/.test(allText(root)));
   assert.strictEqual(byText(root, 'Save', 'button').disabled, true);
   byText(root, 'Form', 'button').onclick();
   assert.strictEqual(byText(root, 'Save', 'button').disabled, false, 'the form tab can still be saved');
@@ -297,4 +297,13 @@ test('the Remove confirm button is a danger button, styled red against the dialo
   assert.ok(/\.mcp-modal-footer \.btn-danger \{\s*color: var\(--danger\);\s*border-color: var\(--danger\);/.test(css));
   assert.ok(/\.mcp-modal-footer \.btn-primary:disabled[^{]*\{[^}]*background: var\(--surface2\)/.test(css), 'a disabled Save is plainly off');
   assert.ok(/\.srow\[data-mcp-id\] \.srow-info \{\s*flex: 1 1 calc\(100% - 18px\);/.test(css), 'on a narrow drawer the dot stays beside the name');
+});
+
+test('the read-only hint names the plugin by its display name, without doubling the word plugin', () => {
+  const { root } = open({ plugin_id: 'linear-plugin' });
+  const text = allText(root);
+  assert.ok(/Read only: the linear plugin manages/.test(text), text);
+  assert.ok(!/plugin plugin/.test(text));
+  const css = fs.readFileSync(path.join(__dirname, '..', 'web', 'static', 'style.css'), 'utf8');
+  assert.ok(/\.mcp-edit-copy \{[^}]*right: 24px;/.test(css), 'Copy sits left of the scrollbar');
 });

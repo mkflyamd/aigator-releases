@@ -20308,7 +20308,7 @@ select.mcp-edit-input {
 }
 .mcp-edit-copy {
   position: absolute;
-  right: 8px;
+  right: 24px;
   top: 8px;
   background: var(--surface);
   border: 1px solid var(--border);
