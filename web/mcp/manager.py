@@ -1194,13 +1194,19 @@ def _mark_connect_failed(skill_id: str, error: str, fence: _Fence | None = None)
         connections[idx]["connect_status"] = _CONNECT_STATUS_FAILED
         connections[idx]["connect_error"] = error
         connections[idx]["enabled"] = False
-        _record_runtime_finding(connections[idx], error)
+        if _record_runtime_finding(connections[idx], error):
+            # A sandbox refusal is recorded with its cause. Store that cause as the error the user surfaces show,
+            # rather than the raw "subprocess closed stdout / Access is denied" — which reads like a broken server to
+            # any surface that renders the string (a skill card, a toast) instead of reading the launch state.
+            cause = connections[idx]["sandbox"]["runtime"]["host_reason"]
+            connections[idx]["connect_error"] = f"{cause} Open it and click 'Allow on this computer' to run it here."
         _save_connections(connections)
     _log.warning("[mcp] async connect failed for %s: %s", skill_id, error[:200])
 
 
-def _record_runtime_finding(target: dict, error: str) -> None:
-    """Write (in place) the runtime finding for a failed contained start. Call under _MUTATION_LOCK.
+def _record_runtime_finding(target: dict, error: str) -> bool:
+    """Write (in place) the runtime finding for a failed contained start. Call under _MUTATION_LOCK. Returns whether a
+    finding was written (a sandbox refusal) so the caller can lead the stored error with its cause.
 
     Only a failure the sandbox caused qualifies and only for a server still judged containable by kind; a host
     server or a server failure writes nothing. The finding is bound to the launch it was seen on."""
@@ -1209,12 +1215,13 @@ def _record_runtime_finding(target: dict, error: str) -> None:
 
     reason = classify_failure(error)
     if not reason or not classify(target).contained:
-        return
+        return False
     sandbox = dict(target.get("sandbox") or {})
     sandbox["runtime"] = {"host_reason": reason, "error": str(error)[:400],
                           "launch": launch_fields(target, mcp_service.server_dir_name(target)),
                           "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     target["sandbox"] = sandbox
+    return True
 
 
 def _offer_host_for_browser_login(conn: dict, raw) -> None:

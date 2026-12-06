@@ -97,12 +97,34 @@ def test_the_connect_failure_write_records_the_finding_on_the_same_save(store):
     manager._mark_connect_failed("n1", "spawn EPERM")
     row = store["connections"][0]
     assert row["connect_status"] == "failed" and row["enabled"] is False
-    assert row["connect_error"] == "spawn EPERM"          # the failure is still reported
-    assert row["sandbox"]["runtime"]["host_reason"]       # and the reason is kept next to it
+    # The failure is still reported — as its cause, not the raw "spawn EPERM" a surface would read as a crash.
+    assert row["connect_error"].startswith("The sandbox is not allowed to reach something this server needs")
+    assert row["sandbox"]["runtime"]["error"] == "spawn EPERM"   # the raw symptom stays as evidence
     assert svc.launch_state(row)["state"] == "needs_host"
 
 
 REAL_CLOSED_STDOUT = "open-computer-use: subprocess closed stdout\nServer stderr:\nAccess is denied."
+
+
+def test_a_sandbox_refusal_is_stored_leading_with_the_cause_not_the_symptom(store):
+    """The raw crash reads "subprocess closed stdout / Server stderr: Access is denied". Every surface that shows the
+    stored error (a skill card, a toast, an older row) would lead with the symptom and read like a broken server. The
+    finding already knows the cause, so the stored error leads with it — the raw stderr stays for a log."""
+    store["connections"] = [_shell_conn(connect_status="connecting")]
+    manager._mark_connect_failed("n1", REAL_CLOSED_STDOUT)
+    row = store["connections"][0]
+    assert row["connect_error"].startswith("Windows will not let the sandbox reach something this server needs")
+    assert "subprocess closed stdout" not in row["connect_error"]
+    assert "Access is denied" not in row["connect_error"]   # the raw stderr is not piped to the surface
+    assert svc.launch_state(row)["state"] == "needs_host"    # the state is unchanged by the copy
+
+
+def test_a_server_failures_error_is_left_exactly_as_it_arrived(store):
+    # No host finding, so no cause to lead with: the error a surface shows is the server's own, unchanged.
+    store["connections"] = [_shell_conn(connect_status="connecting")]
+    server_err = "n1: subprocess closed stdout\nServer stderr:\nModuleNotFoundError: No module named 'mcp'"
+    manager._mark_connect_failed("n1", server_err)
+    assert store["connections"][0]["connect_error"] == server_err
 
 
 def test_a_health_check_that_finds_the_sandbox_refused_the_start_offers_the_host(store, monkeypatch):
