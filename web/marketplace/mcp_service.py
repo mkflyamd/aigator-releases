@@ -772,10 +772,14 @@ def _job_for(connection_id: str) -> dict | None:
                      if j["connection_id"] == connection_id and j["state"] == "running"), None)
 
 
-def start_prepare_job(conn: dict) -> str:
+def start_prepare_job(conn: dict, on_success: Callable[[str], None] | None = None) -> str:
     """Prepare in a worker thread so the dialog can show progress. The build itself is the unchanged synchronous
     `prepare`; this only records that it is running and how it ended. One job per connection: a second request while
-    one runs returns that job's id instead of wiping and rebuilding the folder underneath it."""
+    one runs returns that job's id instead of wiping and rebuilding the folder underneath it.
+
+    `on_success` runs in the worker once the build succeeds, with the connection id. The prepare route passes the
+    server's start here, so preparation still ends with the server running exactly as the synchronous route did; a
+    start that raises is caught and does not turn a built server into a failed job."""
     running = _job_for(conn["id"])
     if running is not None:
         return running["id"]
@@ -790,6 +794,11 @@ def start_prepare_job(conn: dict) -> str:
         except Exception as exc:  # a crash is a failed job, never a lost request
             job["error"] = f"Preparation failed: {exc}"
         job["state"] = "failed" if job["error"] else "done"
+        if job["state"] == "done" and on_success is not None:
+            try:
+                on_success(conn["id"])
+            except Exception as exc:  # the server is built; a refused start is recorded by the manager's own path
+                _log.warning("[mcp] start after preparation failed for %s: %s", conn["id"], exc)
 
     threading.Thread(target=run, daemon=True).start()
     return job["id"]

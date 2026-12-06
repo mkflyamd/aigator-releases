@@ -88,23 +88,28 @@ def sandbox_approve(connection_id: str, req: SandboxApprovalRequest):
 
 @router.post("/api/config/mcp/{connection_id}/sandbox/prepare", dependencies=[Depends(verify_csrf), Depends(require_shell_key)])
 def sandbox_prepare(connection_id: str):
-    """Build the server's packages in the preparation sandbox, then start it and register its tools. Needs a current
-    approval. The start runs in the background (it is the same connect the Edit form does), so the request returns as
-    soon as the packages are built and the row shows "connecting" until its tools are discovered."""
-
+    """Build the server's packages in the preparation sandbox as a background job, so the dialog can poll real
+    progress instead of waiting on one long request. Needs a current approval. When the build succeeds the job starts
+    the server and registers its tools (the same connect the Edit form does); failures land on the record as a normal
+    connect failure. Returns at once with the job id."""
     from marketplace import mcp_service
 
-    result = mcp_service.prepare(_stdio_connection(connection_id))
-    if not result.ok:
-        raise HTTPException(status_code=409 if result.needs_approval else 400, detail=result.as_dict())
-    # Approval alone never starts a server and drops the old runtime finding, so the save must start it: the start is
-    # what answers with fresh evidence (connected, or a sandbox failure that offers the host). A prepared server is
-    # started from its built venv; any other server has nothing to build and is started the same way. Failures land on
-    # the record as a normal connect failure.
-    threading.Thread(
-        target=_connect_after_preparation, args=(connection_id,), daemon=True, name=f"mcp-connect-{connection_id}"
-    ).start()
-    return result.as_dict()
+    conn = _stdio_connection(connection_id)
+    job = mcp_service.start_prepare_job(conn, on_success=_connect_after_preparation)
+    logger.info("mcp: preparation job %s started for %s", job, connection_id)
+    return {"ok": True, "job": job}
+
+
+@router.get("/api/config/mcp/{connection_id}/sandbox/prepare/{job_id}")
+def sandbox_prepare_status(connection_id: str, job_id: str):
+    """The state of a preparation job: "running", "done" or "failed" (with its reason). Scoped to the connection so a
+    job id from one server never reads another's progress."""
+    from marketplace import mcp_service
+
+    job = mcp_service.prepare_job(job_id)
+    if job is None or job["connection_id"] != connection_id:
+        raise HTTPException(status_code=404, detail="No such preparation job.")
+    return {"ok": True, "state": job["state"], "error": job["error"]}
 
 
 def _connect_after_preparation(connection_id: str) -> None:

@@ -1382,3 +1382,41 @@ def test_a_stored_sandbox_approval_survives_an_edit_and_a_caller_cannot_supply_o
     monkeypatch.setattr("mcp.manager._load_connections", lambda: [])
     add_or_update({"transport": "stdio", "command": "python", "connection_id": "new", "sandbox": forged, "_sync": False})
     assert "sandbox" not in seen
+
+
+def test_a_rendered_stdio_row_carries_its_setup_steps(monkeypatch):
+    from mcp import manager
+    from marketplace import mcp_service
+
+    conn = {"id": "s1", "name": "Shell", "transport": "stdio", "enabled": False,
+            "command": "npx", "args": ["-y", "x"], "sandbox": {}}
+    monkeypatch.setattr(manager, "_load_connections", lambda: [dict(conn)])
+    row = manager.list_with_status()[0]
+    assert [s["key"] for s in row["setup"]] == ["review", "start"]
+    assert row["setup"][0]["state"] == "current"
+
+
+def test_a_row_whose_prepare_job_is_running_reads_needs_prepare(monkeypatch):
+    from mcp import manager
+    from marketplace import mcp_service
+
+    conn = {"id": "s2", "name": "Shell", "transport": "stdio", "enabled": False,
+            "command": "npx", "args": ["-y", "x"], "sandbox": {}}
+    monkeypatch.setattr(manager, "_load_connections", lambda: [dict(conn)])
+    monkeypatch.setattr(mcp_service, "prepare_running", lambda cid: cid == "s2")
+    row = manager.list_with_status()[0]
+    assert row["launch"]["state"] == "needs_prepare"
+    assert "Preparing" in row["launch"]["reason"]
+
+
+def test_a_connected_row_does_not_report_preparing(monkeypatch):
+    from mcp import manager
+    from marketplace import mcp_service
+
+    conn = {"id": "s3", "name": "Shell", "transport": "stdio", "enabled": True, "command": "npx",
+            "args": ["-y", "x"], "cached_tools": [{"name": "t"}],
+            "sandbox": {"approval": {"digest": "sha256:x"}}}
+    monkeypatch.setattr(manager, "_load_connections", lambda: [dict(conn)])
+    monkeypatch.setattr(mcp_service, "prepare_running", lambda cid: False)
+    row = manager.list_with_status()[0]
+    assert row["launch"]["state"] == "connected"

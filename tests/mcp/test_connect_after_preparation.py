@@ -192,6 +192,8 @@ def test_prepare_route_starts_the_prepared_server(monkeypatch):
     client = _route_client(monkeypatch, launch_deps=True, calls=calls)
     r = client.post("/api/config/mcp/mcp-x/sandbox/prepare")
     assert r.status_code == 200
+    # The route returns a job id at once; the start runs in the worker once the build succeeds.
+    assert r.json()["job"]
     _wait(calls)
     assert calls == ["mcp-x"]
 
@@ -200,8 +202,15 @@ def test_prepare_route_does_not_connect_when_preparation_failed(monkeypatch):
     calls = []
     client = _route_client(monkeypatch, prepare_ok=False, calls=calls)
     r = client.post("/api/config/mcp/mcp-x/sandbox/prepare")
-    assert r.status_code == 400
-    time.sleep(0.05)
+    # The request returns the job id; the failure surfaces on the job's status, and the server is never started.
+    assert r.status_code == 200
+    job = r.json()["job"]
+    deadline = time.monotonic() + 5
+    state = "running"
+    while state == "running" and time.monotonic() < deadline:
+        state = client.get(f"/api/config/mcp/mcp-x/sandbox/prepare/{job}").json()["state"]
+        time.sleep(0.01)
+    assert state == "failed"
     assert calls == []
 
 
