@@ -184,6 +184,7 @@
         body.appendChild($el('p', { className: 'mcp-step-text',
           textContent: tools > 0 ? 'Ready to use, with ' + tools + ' tool' + (tools === 1 ? '' : 's') + '.'
             : 'This server is ready to use.' }));
+        body.appendChild($el('p', { className: 'mcp-step-text', textContent: 'Type / in chat to use them.' }));
         var doneBtn = $el('button', { class: 'btn-primary', type: 'button', textContent: 'Done' });
         doneBtn.onclick = finish;
         footer.appendChild($el('span', { class: 'grow' }));
@@ -238,7 +239,7 @@
       if (step.key === 'review') return 'Review what this server can reach while it runs.';
       if (step.key === 'host') return step.detail || 'Allow this server to run on this computer with your access.';
       if (step.key === 'secrets') return 'Fill in the values this server needs. ' + (step.detail ? 'Missing: ' + step.detail : '');
-      if (step.key === 'prepare') return 'Building what this server needs. This can take a minute and only happens once.';
+      if (step.key === 'prepare') return 'Building what this server needs. This takes a few minutes and only happens once.';
       return 'Start the server and register its tools.';
     }
 
