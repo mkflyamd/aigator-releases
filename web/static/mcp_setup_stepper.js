@@ -272,9 +272,13 @@
         .then(function (result) {
           running = null;
           if (result && result.error) {
-            err = { key: step.key, detail: result.error };
-            render();
-            return;
+            // A failed step can change what the backend wants next (a start the sandbox refused now needs the host
+            // step). Re-read the row; only when the same step is still current is the error shown for a retry.
+            return refreshAndAdvance().then(function () {
+              var now = steps[currentIndex(steps)];
+              if (!now || now.key === step.key) err = { key: step.key, detail: result.error };
+              render();
+            });
           }
           return refreshAndAdvance();
         })

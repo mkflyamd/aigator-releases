@@ -235,3 +235,31 @@ test('Escape closes only the stepper: capture-phase, stops propagation so the Se
   assert.strictEqual(closed, 1, 'the caller is told the user left');
   assert.strictEqual(listeners.filter((l) => l.type === 'keydown').length, 0, 'the key handler is removed with the dialog');
 });
+
+test('a start the sandbox refuses moves on to the host step the backend now reports, not the raw error', async () => {
+  const conn = { id: 'c7', name: 'Linear', setup: [
+    { key: 'review', state: 'done', detail: '' },
+    { key: 'start', state: 'current', detail: '' },
+  ] };
+  const fetch = async (url) => {
+    if (url.endsWith('/health')) {
+      // The refused start is what makes the backend say the server needs the host: the row's setup moves on.
+      conn.setup = [
+        { key: 'review', state: 'done', detail: '' },
+        { key: 'host', state: 'current', detail: 'This server needs to run on this computer.' },
+        { key: 'start', state: 'pending', detail: '' },
+      ];
+      return { ok: true, json: async () => ({ ok: false, error: 'linear: subprocess closed stdout\nAccess is denied.' }) };
+    }
+    if (url.endsWith('/api/config/mcp')) return { ok: true, json: async () => ({ connections: [conn] }) };
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  const { context, root } = boot({ fetch });
+  const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
+  await h.runAction({ key: 'start' });
+  const t = text(root);
+  assert.match(t, /Step 2 of 3/);
+  assert.match(t, /This server needs to run on this computer\./);
+  assert.doesNotMatch(t, /Access is denied/);
+  assert.ok(findButton(root, 'Allow'), 'the host step offers its Allow action');
+});
