@@ -2004,6 +2004,54 @@
     );
   }
 
+  // ── MCP setup stepper after install (entry point B) ─────────────────────────
+  // A skill/plugin install can register one or more MCP connections that still need setup (approval, keys, packages,
+  // a start). Rather than send the user to Settings → Connections to finish each by hand, open the one stepping dialog
+  // for the first such connection and queue the rest: each dialog's onDone opens the next. The front end never computes
+  // a step: it reads each row's backend `setup` (marketplace/mcp_service.setup_steps) and opens only rows with work left.
+  // With no stepper module (an older shell) or no `setup` (an older backend), nothing opens and the existing Settings
+  // path is unchanged.
+  function _openSetupQueue(queue, skill, onAllDone) {
+    if (!queue.length) {
+      if (typeof onAllDone === 'function') onAllDone();
+      return;
+    }
+    var head = queue[0];
+    var rest = queue.slice(1);
+    var title = skill && skill.name ? '“' + skill.name + '” setup' : 'Server setup';
+    window.openMcpSetupStepper(head, {
+      entry: 'install',
+      title: title,
+      onDone: function () {
+        if (typeof window._loadMcpConnections === 'function') window._loadMcpConnections();
+        _openSetupQueue(rest, skill, onAllDone);
+      },
+    });
+  }
+
+  async function _openSetupQueueForInstall(connectionIds, skill, onAllDone) {
+    if (typeof window === 'undefined' || typeof window.openMcpSetupStepper !== 'function') {
+      if (typeof onAllDone === 'function') onAllDone();
+      return;
+    }
+    var rows = [];
+    try {
+      var resp = await fetch('/api/config/mcp');
+      var data = await resp.json();
+      rows = (data && data.connections) || [];
+    } catch (e) {
+      if (typeof onAllDone === 'function') onAllDone();
+      return;
+    }
+    var queue = [];
+    connectionIds.forEach(function (id) {
+      var row = rows.find(function (c) { return c.id === id; });
+      if (!row || !Array.isArray(row.setup)) return; // an older backend: leave it to Settings
+      if (!row.setup.every(function (s) { return s.state === 'done'; })) queue.push(row);
+    });
+    _openSetupQueue(queue, skill, onAllDone);
+  }
+
   function _handleInstallOutcome(ok, body, skill) {
     if (ok) {
       const compatibilityWarnings = body.mcp_compatibility_warnings || [];
@@ -2068,14 +2116,13 @@
       }
       refresh();
       // If the plugin registered MCP connections, reload the MCP connections
-      // panel so the new connection appears immediately without requiring the
-      // user to close and reopen Settings → MCP.
-      if (
-        Array.isArray(body.mcp_connection_ids) &&
-        body.mcp_connection_ids.length > 0 &&
-        typeof window._loadMcpConnections === 'function'
-      ) {
-        window._loadMcpConnections();
+      // panel so the new connection appears immediately, then finish each
+      // server's setup in the one stepping dialog (instead of sending the user
+      // to Settings to do it by hand). With no stepper module the reload alone
+      // is the existing behaviour.
+      if (Array.isArray(body.mcp_connection_ids) && body.mcp_connection_ids.length > 0) {
+        if (typeof window._loadMcpConnections === 'function') window._loadMcpConnections();
+        _openSetupQueueForInstall(body.mcp_connection_ids, skill, function () {});
       }
     } else {
       _showAlert('Install failed: ' + _errorMessage(body), 'error');
@@ -2341,7 +2388,9 @@
           const setupNote = document.createElement('p');
           setupNote.className = 'mp-modal-setup-note';
           setupNote.textContent =
-            'After install, complete MCP setup under Settings \u2192 Connections to activate the full plugin.';
+            typeof window !== 'undefined' && typeof window.openMcpSetupStepper === 'function'
+              ? "You'll finish its setup right after install."
+              : 'After install, complete MCP setup under Settings \u2192 Connections to activate the full plugin.';
           body.appendChild(setupNote);
         }
       }
