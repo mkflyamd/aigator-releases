@@ -601,8 +601,12 @@ def setup_steps(conn: dict) -> list[dict]:
     connection_state = state["state"]
     steps: list[dict] = []
 
-    if conn.get("transport") == "stdio" and classify(conn).contained is False:
-        steps.append({"key": _STEP_HOST, "state": "done" if _is_on(conn) else "pending",
+    # A host server is one the sandbox cannot run — either by kind (a listener, a browser launcher) or because a
+    # stored runtime finding showed it failing there. Judged by `effective`, the same call consent.needs_consent makes,
+    # so a server the sandbox was tried on and could not run still gets the Allow step instead of a review that leads
+    # nowhere. Its "done" is a stored host consent (which is recorded before the server connects), not "is on yet".
+    if conn.get("transport") == "stdio" and effective(conn, server_dir_name(conn)).contained is False:
+        steps.append({"key": _STEP_HOST, "state": "done" if has_host_consent(conn) else "pending",
                       "detail": state["reason"] if connection_state == LAUNCH_NEEDS_HOST else ""})
     elif conn.get("transport") == "stdio":
         steps.append({"key": _STEP_REVIEW, "state": "done" if _sandbox_approved(conn) else "pending", "detail": ""})

@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / "web"))
 
@@ -14,6 +15,15 @@ def _conn(**extra):
     }
     conn.update(extra)
     return conn
+
+
+def _runtime_finding(conn):
+    """A finding bound to this connection's exact launch, as record_needs_host writes it: the sandbox was tried on this
+    server and could not run it, so it is a host server now even though its kind is containable."""
+    from mcp.containment import launch_fields
+
+    return {"host_reason": "The sandbox is not allowed to reach something this server needs.",
+            "error": "Access is denied", "launch": launch_fields(conn, mcp_service.server_dir_name(conn))}
 
 
 def test_a_plugin_server_waiting_for_secrets_lists_secrets_as_the_current_step():
@@ -36,3 +46,32 @@ def test_a_connected_server_lists_every_step_done():
     steps = mcp_service.setup_steps(conn)
     assert {s["state"] for s in steps} == {"done"}
     assert steps[-1]["key"] == "start"
+
+
+def test_a_server_the_sandbox_failed_offers_the_host_step_not_review():
+    """Defect 1: a stored runtime finding makes this a host server (launch_state is needs_host), so the stepper must
+    offer Allow-on-this-computer, judged by `effective`, not by the kind alone (`classify` would say contained)."""
+    conn = _conn()
+    conn["sandbox"] = {"runtime": _runtime_finding(conn)}
+    # Sanity: the row really is a host server now.
+    assert mcp_service.launch_state(conn)["state"] == mcp_service.LAUNCH_NEEDS_HOST
+    steps = mcp_service.setup_steps(conn)
+    assert [s["key"] for s in steps] == ["host", "start"]
+    assert steps[0]["state"] == "current"
+
+
+def test_a_just_consented_host_server_shows_the_host_step_done_before_it_connects():
+    """Defect 2: consent is stored before the server connects, so a host server that granted consent but has not
+    connected yet must read host=done (by has_host_consent), with start still current. The host step's done-state is
+    the stored consent, not `_is_on`; a server mid-connect is not "on" yet, which would loop the Allow step."""
+    conn = _conn(enabled=False, connect_status="connecting")
+    from mcp.containment import Containment
+
+    host_only = Containment(False, "it runs a local server on a port, which the sandbox can't make reachable.")
+    with mock.patch.object(mcp_service, "effective", return_value=host_only), \
+            mock.patch.object(mcp_service, "has_host_consent", return_value=True), \
+            mock.patch.object(mcp_service, "_is_on", return_value=False):
+        steps = mcp_service.setup_steps(conn)
+    assert [s["key"] for s in steps] == ["host", "start"]
+    assert steps[0]["state"] == "done"        # consent recorded (has_host_consent), not _is_on
+    assert steps[1]["state"] == "current"     # start still to do
