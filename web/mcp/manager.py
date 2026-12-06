@@ -1648,6 +1648,17 @@ def add_or_update(entry: dict) -> dict:
     name = (entry.get("name") or "").strip() or provisional.get("command") or "mcp"
     sync = entry.get("_sync", False)
 
+    # The add flow hands the first start to the setup stepper, so the user's Allow click is what starts the server.
+    # Saving must not probe or spawn anything: store the record awaiting approval and return.
+    if entry.get("defer_start"):
+        skill_id = _reuse_or_compute_skill_id(name, transport, edit_id)
+        with _MUTATION_LOCK:
+            _register_disabled_for_consent_locked(skill_id, name, provisional,
+                                                 "This server needs your approval before it can start.", fence)
+        _log.info("[mcp] stdio server %s saved awaiting approval, start deferred to setup", skill_id)
+        return {"ok": True, "id": skill_id, "name": name, "enabled": False,
+                "connect_status": _CONNECT_STATUS_APPROVAL, "tool_count": 0}
+
     # Async path (UI — default): reuse transient records, return immediately.
     if not sync:
         skill_id = _reuse_or_compute_skill_id(name, transport, edit_id)

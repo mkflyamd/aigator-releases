@@ -1233,11 +1233,48 @@
         renderDetectionFailed(rawInput, result.error || 'unrecognized format');
       } else if (result.all_results && result.all_results.length > 1) {
         renderChooser(result.all_results, rawInput);
+      } else if (_canSaveForSetup(result)) {
+        await doSaveForSetup(result, rawInput);
       } else {
         renderReview(result, rawInput);
       }
     } catch (e) {
       renderDetectionFailed(rawInput, 'Network error — please try again.');
+    }
+  }
+
+  // A single detected local server with nothing for the user to type needs no review form: save it awaiting approval
+  // and let the setup stepper own Allow, preparation and start. The save starts nothing (`defer_start`), so the user's
+  // Allow click remains the only thing that runs the server.
+  function _canSaveForSetup(result) {
+    return (
+      result.transport === 'stdio' &&
+      !!result.command &&
+      typeof window.openMcpSetupStepper === 'function' &&
+      findPlaceholders(result.env || {}).length === 0
+    );
+  }
+
+  async function doSaveForSetup(result, rawInput) {
+    const payload = {
+      transport: 'stdio',
+      name: result.name || result.command,
+      command: result.command,
+      args: result.args || [],
+      env: result.env || {},
+      defer_start: true,
+    };
+    const resp = await fetch('/api/config/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await resp.json();
+    if (resp.ok && data.name) {
+      const opened = await _openStepperIfSetupRemains(data, { prerequisite: result.prerequisite_warning || '' });
+      if (!opened) renderSuccess(data);
+    } else {
+      renderReview(result, rawInput, data.detail || data.error || 'Could not save this server');
     }
   }
 
@@ -2455,7 +2492,7 @@
   // After a save, read the stored row and, if its backend `setup` list still has a step to clear, open the stepping
   // dialog in place of the success toast. Returns true when the stepper took over. With no stepper module loaded (an
   // older shell) or no setup work left, returns false so the caller keeps the existing success path.
-  async function _openStepperIfSetupRemains(data) {
+  async function _openStepperIfSetupRemains(data, extraOpts) {
     if (!data || !data.id) return false;
     if (typeof window.openMcpSetupStepper !== 'function') return false;
     let row = null;
@@ -2472,12 +2509,12 @@
     if (!hasWork) return false;
     var conn = Object.assign({}, row);
     close();
-    window.openMcpSetupStepper(conn, {
+    window.openMcpSetupStepper(conn, Object.assign({
       entry: 'connect',
       onDone: function () {
         if (typeof window._loadMcpConnections === 'function') window._loadMcpConnections();
       },
-    });
+    }, extraOpts || {}));
     return true;
   }
 
