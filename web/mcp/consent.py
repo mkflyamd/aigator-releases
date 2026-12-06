@@ -254,7 +254,7 @@ _HOST_NETWORK_ENV = frozenset({
 })
 
 
-def spawn_host(conn: dict, binary: Path) -> HostProcess:
+def spawn_host(conn: dict, binary: Path, argv: list[str] | None = None) -> HostProcess:
     """Start a server outside the sandbox with the minimal environment and the same process limits as a contained
     start. Only called by the service, only after a verifying consent record was found under the start lock."""
     from proc_utils import no_window_kwargs
@@ -267,13 +267,15 @@ def spawn_host(conn: dict, binary: Path) -> HostProcess:
     for name, value in os.environ.items():  # the machine's TLS trust and proxy: without them a package download never completes
         if name.upper() in _HOST_NETWORK_ENV:
             env[name] = value
+    env["UV_NATIVE_TLS"] = "1"  # same as preparation: behind TLS inspection the issuing root is only in the OS store
+    env["UV_SYSTEM_CERTS"] = "true"
     declared = conn.get("env") or {}
     for name, value in declared.items():
         if not str(name).upper().startswith("AIGATOR_"):
             env[name] = str(value)
     extra: dict = {"start_new_session": True} if sys.platform != "win32" else no_window_kwargs()
     proc = subprocess.Popen(
-        [str(binary), *[str(a) for a in conn.get("args", [])]],
+        argv or [str(binary), *[str(a) for a in conn.get("args", [])]],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

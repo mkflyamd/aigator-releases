@@ -19821,6 +19821,16 @@ function _deleteMcpConnection(id, name, pluginId) {
   });
 }
 
+// The row dot is the backend launch state, so it is right on first paint and agrees with the row's text and button.
+// null means there is no launch state (an http server or an older backend): only then does the health ping decide.
+function _mcpDotClass(c) {
+  const state = c.launch ? c.launch.state : '';
+  if (state === 'connected') return Number(c.tool_count || 0) > 0 ? 'st-ok' : 'st-warn';
+  if (state === 'failed' || state === 'blocked') return 'st-err';
+  if (state === 'connecting' || state === 'needs_host' || state === 'needs_review' || state === 'needs_prepare') return 'st-warn';
+  return null;
+}
+
 // Render the connections list using DOM methods (no innerHTML with user data)
 function _renderMcpConnections(connections) {
   while (mcpList.firstChild) mcpList.removeChild(mcpList.firstChild);
@@ -19924,7 +19934,7 @@ function _renderMcpConnections(connections) {
       };
       const openReview = () => {
         if (typeof window.openMcpSandboxReviewModal !== 'function') return;
-        window.openMcpSandboxReviewModal(c, { onSuccess: () => _loadMcpConnections() });
+        window.openMcpSandboxReviewModal(c, { onSuccess: () => _watchMcpConnections() });
       };
       if (state === 'blocked') {
         note(launch.reason || 'Your administrator’s policy does not allow this server to start.', '#b3261e');
@@ -19959,7 +19969,7 @@ function _renderMcpConnections(connections) {
     editBtn.textContent = 'Edit';
     editBtn.addEventListener('click', () => {
       if (typeof window.openMcpEditModal !== 'function') return;
-      window.openMcpEditModal(c, { onSuccess: () => _loadMcpConnections() });
+      window.openMcpEditModal(c, { onSuccess: () => _watchMcpConnections() });
     });
 
     const delBtn = document.createElement('button');
@@ -19989,8 +19999,13 @@ function _renderMcpConnections(connections) {
     // setup" button is correctly gated on non-empty missing_secrets so it
     // won't show either). Mirrors the same condition the "Complete setup"
     // button above is gated on.
+    const launchDot = _mcpDotClass(c);
     if (c.enabled === false && (c.missing_secrets || []).length) {
       dot.title = 'Pending setup';
+    } else if (launchDot) {
+      dot.className = 'section-status ' + launchDot;
+      const entry = SKILL_MAP[c.id];
+      if (entry) entry.connected = launchDot === 'st-ok';
     } else {
       _checkMcpHealth(c.id, dot);
     }
@@ -20018,6 +20033,35 @@ async function _checkMcpHealth(id, dotEl) {
 // A newer load supersedes an older one still in flight, and a failed load drops the inline
 // image hosts, so a stale answer can never keep a host trusted.
 let _mcpLoadGeneration = 0;
+
+// A start runs in the background, so a list loaded right after Allow/Approve shows the old row until the user reloads.
+// Keep reloading while any row is connecting, and for a few loads after the user's own action (the row has not yet
+// flipped to "connecting" when the first reload lands). Bounded so a stuck row cannot poll forever.
+const _MCP_POLL_MS = 2000;
+const _MCP_POLL_MAX = 150;
+let _mcpPollTimer = null;
+let _mcpPollGrace = 0;
+let _mcpPollCount = 0;
+function _scheduleMcpPoll(connections) {
+  clearTimeout(_mcpPollTimer);
+  _mcpPollTimer = null;
+  const busy = connections.some(
+    (c) => c.connect_status === 'connecting' || (c.launch && c.launch.state === 'connecting'),
+  );
+  if (!busy && _mcpPollGrace <= 0) {
+    _mcpPollCount = 0;
+    return;
+  }
+  if (!busy) _mcpPollGrace -= 1;
+  if (++_mcpPollCount > _MCP_POLL_MAX) return;
+  _mcpPollTimer = setTimeout(_loadMcpConnections, _MCP_POLL_MS);
+}
+function _watchMcpConnections() {
+  _mcpPollGrace = 3;
+  _mcpPollCount = 0;
+  return _loadMcpConnections();
+}
+
 async function _loadMcpConnections() {
   const generation = ++_mcpLoadGeneration;
   try {
@@ -20049,6 +20093,7 @@ async function _loadMcpConnections() {
     );
     window.setInlineImageHosts(data.inline_image_hosts);
     _renderMcpConnections(connections);
+    _scheduleMcpPoll(connections);
   } catch (e) {
     if (generation === _mcpLoadGeneration) window.setInlineImageHosts([]);
     console.error('Failed to load MCP connections', e);

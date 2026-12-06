@@ -2866,7 +2866,7 @@
         $el('p', {
           className: 'mcp-modal-hint',
           style: 'color:#b3261e',
-          textContent: conn.connect_error,
+          textContent: String(conn.connect_error).split('\n')[0],
         }),
       );
     }
@@ -3096,6 +3096,8 @@
         intro = 'This server cannot start under the current policy.';
       } else if (launchState === 'connecting') {
         intro = 'This server is starting.';
+      } else if (launchState === 'failed') {
+        intro = 'This server did not start.';
       } else if (hostContext) {
         intro = launchState === 'connected'
           ? 'This server is approved to run on this computer with your access.'

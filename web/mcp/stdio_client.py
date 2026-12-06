@@ -210,6 +210,10 @@ def release_all_for(connection_id: str) -> int:
     return len(clients)
 
 
+# A server that signs the user in through a browser (mcp-remote) answers `initialize` only after the sign-in finishes.
+_INITIALIZE_SECONDS = 300.0
+
+
 class StdioMCPClient:
     _process_factory: ProcessFactory | None = None
 
@@ -391,7 +395,7 @@ class StdioMCPClient:
             target=self._reader_loop, args=(self._proc.stdout,), daemon=True
         )
         self._reader.start()
-        resp = self._send("initialize", _INIT_PARAMS)
+        resp = self._send("initialize", _INIT_PARAMS, timeout=_INITIALIZE_SECONDS)
         if "error" in resp:
             raise RuntimeError(f"MCP init failed: {resp['error']}")
         self._server_info = resp.get("result", {}).get("serverInfo", {})

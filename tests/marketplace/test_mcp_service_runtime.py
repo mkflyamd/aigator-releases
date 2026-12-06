@@ -190,7 +190,7 @@ def _host_start_env(monkeypatch):
     monkeypatch.setattr(consent, "resolve_binary", lambda command: binary)
     monkeypatch.setattr(consent, "consent_is_current", lambda c, b: True)
     called = []
-    monkeypatch.setattr(consent, "spawn_host", lambda c, b: called.append(c) or "process")
+    monkeypatch.setattr(consent, "spawn_host", lambda c, b, argv=None: called.append(c) or "process")
     return consent, called
 
 
@@ -243,10 +243,13 @@ def test_a_prepared_server_the_sandbox_cannot_run_is_not_refused_for_being_uncon
     contained is the reason it is starting on the host."""
     from types import SimpleNamespace
 
-    conn = {**_host_conn(), "launch_deps": True, "sandbox": {"approval": {"digest": "sha256:review"}}}
+    conn = {**_host_conn(), "command": "uv", "args": ["run", "main.py"], "launch_deps": True,
+            "sandbox": {"approval": {"digest": "sha256:review"}}}
     store["connections"] = [conn]
     consent_mod, called = _host_start_env(monkeypatch)
     monkeypatch.setattr(consent_mod, "administrator_override_error", lambda c, b: "")
+    monkeypatch.setattr(consent_mod, "needs_consent", lambda c: "This server signs you in through your web browser.")
+    monkeypatch.setattr(preparation, "make_host_runnable", lambda deps: None)
     monkeypatch.setattr(svc, "policy_error", lambda c: "")
     monkeypatch.setattr(svc, "effective", lambda c, d: SimpleNamespace(
         contained=False, reason="This server signs you in through your web browser, which the sandbox cannot open."))
@@ -517,3 +520,31 @@ def test_two_starts_of_one_server_never_overlap_and_each_hashes_before_it_grants
     [t.start() for t in threads]
     [t.join() for t in threads]
     assert not overlap[0] and order == ["hash", "grant"] * 3
+
+
+def test_a_prepared_server_started_on_the_host_runs_the_prepared_environment(home, store, tmp_path, monkeypatch):
+    """Prepare already installed the packages into deps/venv. A host start must run that interpreter on the server's
+    script, not `uv run --with ...`, which downloads everything again inside the 30 second connect budget."""
+    from mcp import consent
+
+    folder = tmp_path / "skill"
+    (folder / "scripts").mkdir(parents=True)
+    (folder / "scripts" / "main.py").write_text("print()\n")
+    conn = {"id": "p1", "transport": "stdio", "command": "uv", "cwd": str(folder), "env": {},
+            "args": ["run", "--no-project", "--with=fastmcp>=3.2.0", "scripts/main.py"],
+            "launch_deps": {"dependencies": ["fastmcp>=3.2.0"], "python": ">=3.11"}}
+    store["connections"] = [conn]
+    monkeypatch.setattr(consent, "resolve_binary", lambda command: Path("/opt/uv"))
+    monkeypatch.setattr(consent, "consent_is_current", lambda c, b: True)
+    monkeypatch.setattr(consent, "administrator_override_error", lambda c, b: "")
+    monkeypatch.setattr(consent, "needs_consent", lambda c: "This server signs you in through your web browser.")
+    monkeypatch.setattr(svc, "_gate", lambda c, host=False: None)
+    monkeypatch.setattr(svc, "server_dir_for", lambda c: folder)
+    seen = {}
+    monkeypatch.setattr(consent, "spawn_host", lambda c, b, argv=None: seen.update(argv=argv) or "process")
+    monkeypatch.setattr(preparation, "make_host_runnable", lambda deps: seen.update(relabelled=deps))
+
+    svc.host_start(conn)
+
+    assert seen["argv"] == [str(preparation.venv_python(preparation.deps_dir("p1"))), str(folder / "scripts" / "main.py")]
+    assert seen["relabelled"] == preparation.deps_dir("p1")  # the host can only run what the sandbox wrote once it is relabelled

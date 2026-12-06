@@ -121,3 +121,47 @@ def test_a_second_preparation_replaces_the_first(runs, tmp_path):
     (deps / "stale.txt").write_text("old")
     prep.prepare_python("conn-1", [], "", UV, root=tmp_path)
     assert not (deps / "stale.txt").exists()
+
+
+def test_a_prepared_folder_is_relabelled_for_the_host_once(monkeypatch, tmp_path):
+    """Packages installed inside the sandbox carry its Low integrity label, which the host's own interpreter cannot run
+    from. The label is reset before the first host start and not again until the folder is prepared anew."""
+    deps = tmp_path / "deps"
+    deps.mkdir()
+    ran = []
+    monkeypatch.setattr(prep.sys, "platform", "win32")
+    monkeypatch.setattr(prep.subprocess, "run", lambda argv, **kw: ran.append(argv) or type("R", (), {"returncode": 0, "stderr": ""})())
+
+    prep.make_host_runnable(deps)
+    prep.make_host_runnable(deps)
+
+    assert len(ran) == 1
+    assert ran[0][1:] == [str(deps), "/setintegritylevel", "M", "/T", "/Q"]
+    assert list(deps.iterdir()) == []  # deps/ is digested at every start; the marker must not change it
+
+
+def test_a_new_preparation_forgets_that_the_old_folder_was_relabelled(runs, tmp_path, monkeypatch):
+    monkeypatch.setattr(prep.sys, "platform", "win32")
+    monkeypatch.setattr(prep.subprocess, "run", lambda argv, **kw: type("R", (), {"returncode": 0, "stderr": ""})())
+    deps = prep.deps_dir("p1", tmp_path)
+    assert prep.prepare_python("p1", [], "", UV, root=tmp_path).ok
+    prep.make_host_runnable(deps)
+    assert (deps.parent / prep.HOST_RUNNABLE_MARKER).exists()
+    prep.prepare_python("p1", [], "", UV, root=tmp_path)
+    assert not (deps.parent / prep.HOST_RUNNABLE_MARKER).exists()
+
+
+def test_a_failed_relabel_is_reported_and_retried(monkeypatch, tmp_path):
+    deps = tmp_path / "deps"
+    deps.mkdir()
+    monkeypatch.setattr(prep.sys, "platform", "win32")
+    monkeypatch.setattr(prep.subprocess, "run", lambda argv, **kw: type("R", (), {"returncode": 5, "stderr": "Access is denied."})())
+    with pytest.raises(RuntimeError, match="Access is denied"):
+        prep.make_host_runnable(deps)
+    assert not (deps.parent / prep.HOST_RUNNABLE_MARKER).exists()
+
+
+def test_other_platforms_have_no_label_to_reset(monkeypatch, tmp_path):
+    monkeypatch.setattr(prep.sys, "platform", "linux")
+    monkeypatch.setattr(prep.subprocess, "run", lambda *a, **k: pytest.fail("no icacls off Windows"))
+    prep.make_host_runnable(tmp_path)

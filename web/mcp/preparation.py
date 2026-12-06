@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +20,8 @@ from sandbox import SandboxRequest, SandboxUnavailable, build_env, launch_sandbo
 _log = logging.getLogger(__name__)
 
 PREPARE_STEP_SECONDS = 540
+HOST_RUNNABLE_MARKER = ".host-runnable"
+RELABEL_SECONDS = 300
 _MAX_ERROR_CHARS = 600
 
 
@@ -86,6 +89,7 @@ def prepare_python(connection_id: str, dependencies: Sequence[str], python: str,
     if bad is not None:
         return PrepareResult(False, f"{bad!r} is not a package name or Python version.")
     deps, cache = deps_dir(connection_id, root), cache_dir(connection_id, root)
+    (deps.parent / HOST_RUNNABLE_MARKER).unlink(missing_ok=True)
     shutil.rmtree(deps, ignore_errors=True)
     shutil.rmtree(cache, ignore_errors=True)
     try:
@@ -109,3 +113,23 @@ def prepare_python(connection_id: str, dependencies: Sequence[str], python: str,
         shutil.rmtree(deps, ignore_errors=True)
         return PrepareResult(False, error)
     return PrepareResult(True, python=venv_python(deps))
+
+
+def make_host_runnable(deps: Path) -> None:
+    """Reset the integrity label of a prepared `deps/` folder before the first start outside the sandbox.
+
+    Everything the preparation sandbox creates carries its Low integrity label, and the host's own process cannot run
+    an interpreter from such files ("No pyvenv.cfg file", a missing-DLL exit). A sandboxed start does not need this,
+    so it is done here, once per preparation, rather than on every prepare. The marker sits beside `deps/`, not in it:
+    `deps/` is fingerprinted at every start, and a file added there would read as a modified server."""
+    if sys.platform != "win32":
+        return
+    marker = deps.parent / HOST_RUNNABLE_MARKER
+    if marker.exists():
+        return
+    icacls = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "icacls.exe")
+    result = subprocess.run([icacls, str(deps), "/setintegritylevel", "M", "/T", "/Q"],
+                            capture_output=True, text=True, errors="replace", timeout=RELABEL_SECONDS)
+    if result.returncode != 0:
+        raise RuntimeError(f"Could not make the prepared packages runnable on this computer: {(result.stderr or '').strip()[-300:]}")
+    marker.write_text("")

@@ -1,5 +1,5 @@
 // The Review-access dialog says the reason a server is not sandboxed exactly once. The backend preview already puts
-// "Why it is not sandboxed: …" in `lines`; the dialog must not add a second copy before the one host step.
+// "Why it runs here and not in the sandbox: …" in `lines`; the dialog must not add a second copy before the one host step.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -78,12 +78,12 @@ test('a host-only server shows its "not sandboxed" reason once, then the host st
     contained: false,
     reason,
     declaration: {},
-    lines: ['Command: open-computer-use mcp', 'Runs on this computer with your full user access.', 'Why it is not sandboxed: ' + reason],
+    lines: ['Command: open-computer-use mcp', 'Runs on this computer with your full user access.', 'Why it runs here and not in the sandbox: ' + reason],
     problems: [],
     approved: false,
     launch: { state: 'needs_host', reason, host_consent_available: false },
   });
-  const count = (text.match(/Why (?:it is not|not in the) sandbox/gi) || []).length;
+  const count = (text.match(/Why it runs here and not in the sandbox/gi) || []).length;
   const reasonCount = text.split(reason).length - 1;
   assert.strictEqual(count, 1, 'the "why not sandboxed" line must appear once, not twice');
   assert.strictEqual(reasonCount, 1, 'the reason itself must not be repeated');

@@ -224,3 +224,43 @@ def test_a_host_server_with_stored_host_consent_connects_without_a_contained_app
 
     assert result["ok"] is True
     assert len(connect_calls.calls) == 1
+
+
+def _found_host_conn():
+    from mcp import containment as ct
+    conn = {"id": "mcp-open-computer-use", "name": "open-computer-use", "transport": "stdio", "enabled": False,
+            "command": "open-computer-use", "args": ["mcp"], "env": {}, "sandbox": {}}
+    conn["sandbox"]["runtime"] = {"host_reason": "Windows will not let the sandbox reach something this server needs.",
+                                  "error": "x", "launch": ct.launch_fields(conn, None), "at": "then"}
+    return conn
+
+
+def test_a_server_the_sandbox_could_not_run_connects_once_the_user_has_allowed_the_host(monkeypatch):
+    """Allow stores the consent and starts the server through this connect. It used to read the server as containable
+    (the stored finding was ignored on a start), ask for the sandbox review and leave the row disabled with no tools
+    and nothing registered for the slash menu."""
+    monkeypatch.setattr(manager, "_load_connections", lambda: [_found_host_conn()])
+    monkeypatch.setattr(mcp_service, "has_host_consent", lambda conn: True)
+    assert manager._consent_needed(_found_host_conn(), starting=True) == ""
+
+
+def test_the_same_server_without_the_users_consent_still_asks_for_the_host_approval(monkeypatch):
+    monkeypatch.setattr(manager, "_load_connections", lambda: [_found_host_conn()])
+    monkeypatch.setattr(mcp_service, "has_host_consent", lambda conn: False)
+    assert "run on this computer" in manager._consent_needed(_found_host_conn(), starting=True)
+
+
+def test_a_connect_the_previous_run_never_finished_is_not_left_connecting_forever(monkeypatch):
+    """The connect worker is a thread of the backend, so a record saved as 'connecting' by an earlier run has no worker.
+    Left alone it shows 'connecting' for ever and the 'already in progress' guard refuses every new attempt."""
+    stored = [_prepared_conn(connect_status="connecting"), _prepared_conn(id="other", connect_status="healthy", enabled=True)]
+    monkeypatch.setattr(manager, "_load_connections", lambda: [dict(c) for c in stored])
+    monkeypatch.setattr(manager, "_save_connections", lambda conns: stored.__setitem__(slice(None), conns))
+
+    manager.load_all_from_cache()
+
+    snowflake, other = stored
+    assert snowflake["connect_status"] == "failed"
+    assert snowflake["enabled"] is False
+    assert "closed before" in snowflake["connect_error"]
+    assert other["connect_status"] == "healthy"

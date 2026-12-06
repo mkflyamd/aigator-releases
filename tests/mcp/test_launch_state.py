@@ -187,3 +187,12 @@ def test_a_finding_on_a_script_server_is_seen_by_the_host_path_too(monkeypatch):
     monkeypatch.setattr(svc, "policy_error", lambda c: "")
     assert consent.needs_consent(moved)  # the host path offers the one step that can start it
     assert not consent.needs_consent(conn)
+
+
+def test_a_failed_row_shows_the_cause_line_not_the_servers_stderr():
+    """The stored error ends with the server's own output (banners, promotions, log lines). The row says the cause."""
+    error = ("Could not list tools: snowflake-mcp: subprocess closed stdout\n"
+             "Server stderr:\nsome banner with a promotional link\n INFO Starting MCP server")
+    state = decide(LaunchInputs(transport="stdio", approval_current=True, error=error))
+    assert state.state == "failed"
+    assert state.reason == "Could not list tools: snowflake-mcp: subprocess closed stdout"

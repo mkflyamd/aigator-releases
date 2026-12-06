@@ -41,3 +41,13 @@ def test_host_start_keeps_the_machines_trust_and_proxy_settings(monkeypatch, tmp
     assert env["HTTPS_PROXY"] == "corp-HTTPS_PROXY"
     assert env["NO_PROXY"] == "corp-NO_PROXY"
     assert "AIGATOR_SHELL_KEY" not in env and "ANTHROPIC_API_KEY" not in env
+
+
+def test_host_start_makes_uv_trust_the_machines_certificate_store(monkeypatch, tmp_path):
+    # Preparation sets this for its own sandboxed uv; a host `uv run --with ...` downloads the same packages and
+    # fails with UnknownIssuer behind TLS inspection unless uv also reads the OS store.
+    monkeypatch.delenv("UV_NATIVE_TLS", raising=False)
+    monkeypatch.delenv("UV_SYSTEM_CERTS", raising=False)
+    env = _spawn(monkeypatch, tmp_path, "win32")
+    assert env["UV_NATIVE_TLS"] == "1"
+    assert env["UV_SYSTEM_CERTS"] == "true"

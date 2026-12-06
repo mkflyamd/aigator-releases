@@ -139,7 +139,7 @@ def _consent_needed(conn: dict, starting: bool = False, probing: bool = False) -
     `starting` is the save path's connect: a server that still has to download its packages (prepared, no baseline
     yet) is not refused before its first preparation, because `ensure_prepared` does that within the same start and
     needs the approval that is already stored. The host start, by contrast, is a real start and needs its consent."""
-    from mcp.containment import classify, effective
+    from mcp.containment import effective
     from marketplace import mcp_service
 
     if conn.get("transport") != "stdio":
@@ -150,22 +150,17 @@ def _consent_needed(conn: dict, starting: bool = False, probing: bool = False) -
         # The add dialog's own probe of a new server: it runs inside the sandbox under the declaration the review
         # will show, and the record it produces is disabled until that review is stored. It is not a start.
         return ""
-    contained = classify(conn).contained
     stored = next((c for c in _load_connections() if c.get("id") == conn.get("id")), None) if conn.get("id") else None
     record = stored or conn
-    if starting:
-        # The save path's promise is fixed when the server is first added: a server its kind says can be contained is
-        # stored disabled with the review offered, never with a host dialog (there is nothing for the dialog to approve
-        # yet). A later runtime finding belongs to the start, not to the save.
-        effective_contained = contained
-    else:
-        # The row reads what the server is now: a stored finding that the sandbox could not run it makes it a host
-        # server here too, so the row offers the same step the start will take instead of a review that fails again.
-        effective_contained = effective(record, mcp_service.server_dir_name(record)).contained
-    if not effective_contained:
-        # A host start is never a save-time probe: the service refuses it without a verifying consent record, and
-        # `host_consent` is only ever stored from the native dialog's signed answer. So the row says why, and the
-        # consent step is the one click that makes it startable.
+    # A stored finding that the sandbox could not run the server makes it a host server for the row and for every start,
+    # so both offer the same step instead of a review that fails again. A new server has no finding, so the save path
+    # still stores a containable one disabled with the review offered.
+    if not effective(record, mcp_service.server_dir_name(record)).contained:
+        # `host_consent` is only ever stored from the native dialog's signed answer, so a current one is the user's
+        # yes and the start may go ahead (the service re-checks it). Without it the consent step is the one click that
+        # makes the server startable.
+        if mcp_service.has_host_consent(record):
+            return ""
         return "This server needs your approval to run on this computer."
     if mcp_service.approval_is_current(record):
         return ""
@@ -799,9 +794,26 @@ def _unregister(skill_id: str) -> None:
     shared.MCP_TOOL_DIAGNOSTICS.pop(skill_id, None)
 
 
+def _fail_connects_left_by_the_previous_run() -> None:
+    """A connect worker is a thread of this process, so no record can honestly be 'connecting' at startup. One saved
+    that way by an earlier run would otherwise show 'connecting' for ever and make `_add_or_update_stdio_async` skip
+    every new attempt as already in progress."""
+    with _MUTATION_LOCK:
+        connections = _load_connections()
+        stale = [c for c in connections if c.get("connect_status") == _CONNECT_STATUS_CONNECTING]
+        if not stale:
+            return
+        for conn in stale:
+            conn["connect_status"] = _CONNECT_STATUS_FAILED
+            conn["connect_error"] = "AI Gator closed before this server finished starting. Connect it again."
+            conn["enabled"] = False
+        _save_connections(connections)
+
+
 def load_all_from_cache() -> None:
     """Called at app startup — registers all enabled connections from cached tool schemas. No network calls."""
     shared.MCP_TOOL_DIAGNOSTICS.clear()
+    _fail_connects_left_by_the_previous_run()
     for conn in _load_connections():
         if not conn.get("enabled", True):
             continue

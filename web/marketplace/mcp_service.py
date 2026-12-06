@@ -267,7 +267,7 @@ def _lines(conn: dict, decl: Declaration, folder: Path | None, contained, prepar
     command = " ".join([str(conn.get("command", "")), *[str(a) for a in conn.get("args", [])]]).strip()
     lines = [f"Command: {command}"]
     if not contained.contained:
-        return lines + ["Runs on this computer with your full user access.", f"Why it is not sandboxed: {contained.reason}"]
+        return lines + ["Runs on this computer with your full user access.", f"Why it runs here and not in the sandbox: {contained.reason}"]
     reads = ([f"{folder} (the server's own files, read only)"] if folder else []) + list(decl.fs_read)
     lines.append("Files it can read: " + ("; ".join(reads) if reads else "only what it is installed with"))
     lines.append("Files it can change: " + ("; ".join(["its own private folder", *decl.fs_write])))
@@ -470,6 +470,15 @@ class LaunchState:
     reason: str = ""
 
 
+def _headline(error: str) -> str:
+    """The cause line of a failure. The server's own stderr follows it in the stored error (banners, promotions, log
+    lines); that is evidence for a log, not something to put in a row as if we had said it."""
+    for line in error.splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
 def decide(inputs: LaunchInputs) -> LaunchState:
     """The one launch state for these facts. Pure: no I/O, no clock, no stored record beyond what is passed in.
 
@@ -487,7 +496,7 @@ def decide(inputs: LaunchInputs) -> LaunchState:
     if inputs.connecting:
         return LaunchState(LAUNCH_CONNECTING, "")
     if inputs.error:
-        return LaunchState(LAUNCH_FAILED, inputs.error)
+        return LaunchState(LAUNCH_FAILED, _headline(inputs.error))
     if not inputs.enabled:
         # Disabled with nothing left to do and no error means the user switched it off; there is no state for that,
         # and claiming "connected" would invite a click that cannot help. The row keeps the neutral recorded reason.
@@ -933,9 +942,13 @@ def host_start(conn: dict) -> SandboxProcess:
         override = consent.administrator_override_error(conn, binary)
         if override:
             raise StartRefused(override)
+        argv = None
         if conn.get("launch_deps"):
             _gate(conn, host=True)  # re-runs the deps/ baseline comparison the approval digest does not cover
-        return consent.spawn_host(conn, binary)
+            # Preparation already installed the packages; the checked deps/ is what runs, not a second download.
+            argv = plan_runtime(conn, server_dir_for(conn)).argv
+            preparation.make_host_runnable(preparation.deps_dir(conn["id"]))
+        return consent.spawn_host(conn, binary, argv)
 
 
 def start_client(conn: dict, pooled: bool = True) -> StdioMCPClient:
