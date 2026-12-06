@@ -68,7 +68,7 @@ test('the stepper shows every step, names the current one, and counts position',
   ] }, { entry: 'connect' });
   // The dot strip is a numbered chain (1..N), not a list of names — the step name is the body heading.
   assert.match(text(root), /Snowflake/);
-  assert.match(text(root), /Step 1 of 2/, 'prepare and start are one Set up step');
+  assert.doesNotMatch(text(root), /Step \d of \d/, 'the strip carries dots only, no step counter');
   const dots = [];
   (function walk(n) { if (n && n.className && /(^|\s)mcp-step-dot(\s|$)/.test(n.className)) dots.push(n); (n && n.children || []).forEach(walk); })(root);
   assert.equal(dots.length, 2);
@@ -273,7 +273,7 @@ test('a start the sandbox refuses moves on to the host step the backend now repo
   const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
   await h.whenIdle();
   const t = text(root);
-  assert.match(t, /Step 1 of 2/, 'the swap from review to host does not add a step');
+  assert.match(t, /Allow, current step/, 'the swap from review to host stays on the Allow step');
   assert.match(t, /Needs Allow/);
   assert.doesNotMatch(t, /Access is denied/);
   assert.ok(findButton(root, 'Allow and set up'), 'the host step offers its Allow action');
@@ -587,4 +587,73 @@ test('the still-working line survives the hand-off from Prepare to Start', async
   hint[0].fn();
   assert.match(text(root), /Still working\./);
   release();
+});
+
+// ── Back, and what will run ────────────────────────────────────────────────────────────────────────────────────────
+function backButton(root) {
+  return findNode(root, (n) => n.tag === 'button' && n.attrs && n.attrs['aria-label'] === 'Back');
+}
+
+test('Back shows on the first Allow screen when the caller can go back, and hands control to it', () => {
+  const { context, root } = boot();
+  let backed = null;
+  const conn = { id: 'b1', name: 'Linear', setup: [
+    { key: 'review', state: 'current', detail: '' },
+    { key: 'start', state: 'pending', detail: '' },
+  ] };
+  context.window.openMcpSetupStepper(conn, { entry: 'connect', onBack: (c) => { backed = c; } });
+  const back = backButton(root);
+  assert.equal(back.style.visibility, 'visible');
+  back.onclick();
+  assert.equal(backed, conn);
+});
+
+test('Back is hidden without a caller to go back to, and once Allow has been clicked', async () => {
+  const { context, root } = boot();
+  const none = context.window.openMcpSetupStepper({ id: 'b2', name: 'Linear', setup: [
+    { key: 'review', state: 'current', detail: '' },
+  ] }, { entry: 'install' });
+  assert.equal(backButton(root).style.visibility, 'hidden');
+  none.close();
+
+  const conn = { id: 'b3', name: 'Linear', setup: [
+    { key: 'review', state: 'current', detail: '' },
+    { key: 'start', state: 'pending', detail: '' },
+  ] };
+  const fetch = async (url) => {
+    if (url.endsWith('/sandbox/approve')) return { ok: false, json: async () => ({ detail: 'Could not approve this server.' }) };
+    if (url.endsWith('/api/config/mcp')) return { ok: true, json: async () => ({ connections: [conn] }) };
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  const booted = boot({ fetch });
+  let backed = false;
+  const h = booted.context.window.openMcpSetupStepper(conn, { entry: 'connect', onBack: () => { backed = true; } });
+  findButton(booted.root, 'Approve and set up').onclick();
+  await h.whenIdle();
+  assert.equal(backButton(booted.root).style.visibility, 'hidden');
+  backButton(booted.root).onclick();
+  assert.equal(backed, false, 'a started flow cannot be backed out of');
+  h.close();
+});
+
+test('Allow carries a collapsed "Show what will run" with the command and masked env values', () => {
+  const { context, root } = boot();
+  context.window.openMcpSetupStepper({
+    id: 'w1', name: 'Linear', command_hint: 'npx', args_hint: ['-y', 'mcp-remote'],
+    env_hint: { LINEAR_API_KEY: '••••••••abcd' },
+    setup: [{ key: 'review', state: 'current', detail: '' }],
+  }, { entry: 'connect' });
+  const details = findNode(root, (n) => n.tag === 'details');
+  assert.ok(details, 'a disclosure is rendered');
+  assert.equal(details.attrs.open, undefined, 'it starts collapsed');
+  const t = text(details);
+  assert.match(t, /Show what will run/);
+  assert.match(t, /npx -y mcp-remote/);
+  assert.match(t, /LINEAR_API_KEY=••••••••abcd/);
+});
+
+test('no command to show means no disclosure', () => {
+  const { context, root } = boot();
+  context.window.openMcpSetupStepper({ id: 'w2', name: 'Linear', setup: [{ key: 'review', state: 'current', detail: '' }] }, { entry: 'connect' });
+  assert.equal(findNode(root, (n) => n.tag === 'details'), null);
 });

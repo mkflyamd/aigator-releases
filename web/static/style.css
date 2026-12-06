@@ -1760,13 +1760,6 @@ details + .spanel-divider,
 .persona-editor + .spanel-divider {
   border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
-.spanel-divider.mcp-divider {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-top: 8px;
-}
-
 /* â”€â”€ LLM Profile Cards â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 .llm-profile-cards {
   display: flex;
@@ -19701,43 +19694,63 @@ select:focus {
 
 /* â”€â”€ MCP Add Modal â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
-.mcp-divider {
+.mcp-page-head {
   display: flex;
-  align-items: center;
-  /* flex-start so + Connect sits right next to "Connected" label, not
-     pushed to the far edge (hard to spot on wide monitors). */
-  justify-content: flex-start;
-  gap: 8px;
+  align-items: flex-start;
+  gap: 14px;
+  margin-bottom: 18px;
 }
-
-.mcp-add-pill {
+.mcp-page-head-text {
+  flex: 1;
+  min-width: 0;
+}
+.mcp-page-head .spanel-sub {
+  margin-bottom: 0;
+}
+.mcp-connect-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 9px 2px 6px;
-  border-radius: 20px;
-  border: 1px solid var(--accent, #4ade80);
-  background: transparent;
-  color: var(--accent, #4ade80);
+  gap: 6px;
+  white-space: nowrap;
+}
+.mcp-empty {
+  margin: 56px auto 0;
+  text-align: center;
+  color: var(--text-dim);
+}
+.mcp-empty p {
+  margin: 0 0 12px;
+}
+.btn-ghost.btn-sm {
+  padding: 0.25rem 0.7rem;
+  font-size: 0.76rem;
+}
+.mcp-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 0.7rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition:
-    background-color 140ms ease,
-    color 140ms ease,
-    box-shadow 140ms ease;
+  font-weight: 600;
+  padding: 2px 8px 2px 6px;
+  border-radius: 99px;
+  white-space: nowrap;
+  background: color-mix(in srgb, currentColor 12%, transparent);
 }
-.mcp-add-pill:hover {
-  background: var(--accent, #4ade80);
-  color: var(--bg, #0a0f1a);
-  box-shadow: 0 0 0 3px var(--accent-glow, rgba(74, 222, 128, 0.18));
+.mcp-status-chip::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
 }
-.mcp-add-pill:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px var(--accent-glow, rgba(74, 222, 128, 0.35));
+.mcp-status-chip.p-warn {
+  color: var(--warn);
+}
+.mcp-status-chip.p-err {
+  color: var(--danger);
+}
+.mcp-status-chip.p-idle {
+  color: var(--text-dim);
 }
 
 .mcp-modal-overlay {
@@ -20232,6 +20245,100 @@ select.mcp-edit-input {
   cursor: pointer;
 }
 
+/* Edit dialog: Form | JSON tabs, JSON editor, inline remove confirm */
+.mcp-edit-tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--border);
+  margin: -2px 0 2px;
+}
+.mcp-edit-tab {
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 6px 12px;
+  color: var(--text-dim);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mcp-edit-tab:hover {
+  color: var(--text);
+}
+.mcp-edit-tab[aria-selected='true'] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+.mcp-edit-jwrap {
+  position: relative;
+}
+.mcp-edit-json {
+  width: 100%;
+  min-height: 200px;
+  box-sizing: border-box;
+  resize: vertical;
+  background: var(--surface2, #1a2332);
+  color: var(--text, #dbeafe);
+  border: 1px solid var(--border, #1e3a52);
+  border-radius: var(--radius-sm, 6px);
+  padding: 0.5rem 0.6rem;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  outline: none;
+}
+.mcp-edit-json:focus {
+  border-color: var(--accent, #4ade80);
+  box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.15);
+}
+.mcp-edit-json[readonly] {
+  color: var(--text-dim);
+}
+.mcp-edit-copy {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-dim);
+  font-size: 0.72rem;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.mcp-edit-copy:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.mcp-edit-hint {
+  display: block;
+  margin-top: 6px;
+  font-size: 0.74rem;
+  color: var(--text-sub, var(--text-dim));
+}
+.mcp-linkdanger {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--danger);
+  font-size: 0.78rem;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.mcp-remove-confirm {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  font-size: 0.82rem;
+}
+.mcp-remove-confirm b {
+  font-weight: 600;
+}
+.mcp-remove-confirm span {
+  color: var(--text-dim);
+}
+
 /* â”€â”€ Auth helper text (inline under the Auth field) â”€â”€ */
 .mcp-auth-helper {
   font-size: 0.8rem;
@@ -20631,11 +20738,25 @@ select.mcp-form-input {
   flex: none;
   list-style: none;
 }
-.mcp-stepcap {
-  margin-left: auto;
-  font-size: 0.74rem;
+.mcp-whatrun {
+  margin: 0.6rem 0 0;
+  font-size: 0.8rem;
   color: var(--text-dim, #6b8db5);
-  white-space: nowrap;
+}
+.mcp-whatrun summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.mcp-whatrun-code {
+  margin: 0.4rem 0 0;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+  border-radius: 6px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.76rem;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--text, inherit);
 }
 /* The stepper uses the shared Gator loader (.gator-loading). With reduced motion the dots stay put and visible. */
 .mcp-modal-overlay .gator-loading {

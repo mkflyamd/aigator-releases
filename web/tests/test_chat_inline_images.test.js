@@ -232,7 +232,7 @@ const okResponse = (hosts) => () =>
 })();
 
 (function connectionsHelpTextStatesTheTrust() {
-  const html = fs.readFileSync(path.join(__dirname, '..', 'static', 'index.html'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'static', 'mcp_add_modal.js'), 'utf8');
   const text = html.replace(/\s+/g, ' ');
   for (const phrase of [
     "fetch images from any path on that server's host",

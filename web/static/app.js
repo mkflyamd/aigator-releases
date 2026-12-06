@@ -19790,41 +19790,35 @@ if (mcpAddBtn) {
   });
 }
 
-// Delete a connection — uses DOM methods, not innerHTML
-function _deleteMcpConnection(id, name, pluginId) {
-  // For plugin-owned connections, clarify this only removes the MCP server
-  // record, not the whole plugin (skills and commands remain installed).
-  const isPluginOwned = !!pluginId;
-  const confirmMsg = isPluginOwned
-    ? `Remove the MCP connection for the "${pluginId}" plugin? The plugin's skills will remain installed. To remove the full plugin, use Settings \u2192 Skills & Plugins \u2192 Installed.`
-    : `Remove "${name}"? The /${name.toLowerCase()} skill chip will disappear.`;
-
-  _showConfirmModal('Remove Connection', confirmMsg, 'Remove', async () => {
-    let removed = false;
-    try {
-      const res = await fetch(`/api/config/mcp/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      // A 404 means it is already gone, which is what the user asked for.
-      removed = res.ok || res.status === 404;
-      if (!removed) _showAlert('Failed to remove connection \u2014 please try again.', 'error');
-    } catch (e) {
-      console.error('MCP delete failed', e);
-      _showAlert('Failed to remove connection \u2014 please try again.', 'error');
-    }
-    if (removed) {
-      // Remove from skill registry so the chip disappears immediately.
-      // Try both the connection id (plugin-owned: "plugin:slack:slack") and
-      // the display name as a skill id (native: "slack") so the chip is
-      // reliably removed in both cases.
-      [id, name.toLowerCase()].forEach((candidate) => {
-        const idx = SKILL_REGISTRY.findIndex((s) => s.id === candidate);
-        if (idx !== -1) SKILL_REGISTRY.splice(idx, 1);
-        delete SKILL_MAP[candidate];
-      });
-    }
-    // Whatever happened, show what is actually saved rather than a row that no longer matches the server.
-    try { await _loadMcpConnections(); } catch (e) { console.error('MCP list reload failed', e); }
-  });
+// Remove a connection. The caller has already asked the user (the Edit dialog's inline confirm); this does the
+// removal and resolves true once the server is gone, so the dialog knows whether to close.
+async function _removeMcpConnection(id, name) {
+  let removed = false;
+  try {
+    const res = await fetch(`/api/config/mcp/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    // A 404 means it is already gone, which is what the user asked for.
+    removed = res.ok || res.status === 404;
+    if (!removed) _showAlert('Failed to remove connection — please try again.', 'error');
+  } catch (e) {
+    console.error('MCP delete failed', e);
+    _showAlert('Failed to remove connection — please try again.', 'error');
+  }
+  if (removed) {
+    // Remove from skill registry so the chip disappears immediately.
+    // Try both the connection id (plugin-owned: "plugin:slack:slack") and
+    // the display name as a skill id (native: "slack") so the chip is
+    // reliably removed in both cases.
+    [id, String(name || id).toLowerCase()].forEach((candidate) => {
+      const idx = SKILL_REGISTRY.findIndex((s) => s.id === candidate);
+      if (idx !== -1) SKILL_REGISTRY.splice(idx, 1);
+      delete SKILL_MAP[candidate];
+    });
+  }
+  // Whatever happened, show what is actually saved rather than a row that no longer matches the server.
+  try { await _loadMcpConnections(); } catch (e) { console.error('MCP list reload failed', e); }
+  return removed;
 }
+window.removeMcpConnection = _removeMcpConnection;
 
 // One headline for a failure, matching mcp_service._headline: the first non-blank line. The stored error ends with the
 // server's own stderr (banners, promotions, log lines); that is evidence for a log, not a row's text. Exposed so the
@@ -19849,9 +19843,47 @@ function _mcpDotClass(c) {
   return null;
 }
 
+// A server without a display name is shown by its id, readable: "linear" -> "Linear", "open-computer-use" ->
+// "Open computer use", "snowflake-mcp" -> "Snowflake MCP". A name someone chose ("Adobe Express add-on") is kept as is.
+function _mcpDisplayName(c) {
+  const raw = String((c && (c.name || c.id)) || '');
+  if (!/^[a-z0-9][a-z0-9_.-]*$/.test(raw)) return raw;
+  const words = raw.replace(/[-_]+/g, ' ').replace(/\bmcp\b/g, 'MCP');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+window._mcpDisplayName = _mcpDisplayName;
+
+// The word next to the dot for a row that is not healthy; a healthy row carries none.
+function _mcpStatusChip(state) {
+  if (state === 'needs_review' || state === 'needs_host') return { text: 'Needs Allow', cls: 'p-idle' };
+  if (state === 'needs_prepare' || state === 'connecting') return { text: 'Preparing', cls: 'p-warn' };
+  if (state === 'failed') return { text: 'Failed', cls: 'p-err' };
+  if (state === 'blocked') return { text: 'Blocked', cls: 'p-err' };
+  if (state === 'disabled') return { text: 'Off', cls: 'p-idle' };
+  return null;
+}
+
 // Render the connections list using DOM methods (no innerHTML with user data)
 function _renderMcpConnections(connections) {
   while (mcpList.firstChild) mcpList.removeChild(mcpList.firstChild);
+
+  if (!connections.length) {
+    const empty = document.createElement('div');
+    empty.className = 'mcp-empty';
+    const msg = document.createElement('p');
+    msg.textContent = 'No servers yet.';
+    const connect = document.createElement('button');
+    connect.className = 'btn-primary mcp-connect-btn';
+    connect.textContent = 'Connect a server';
+    connect.addEventListener('click', () => {
+      const header = document.getElementById('mcp-add-btn');
+      if (header) header.click();
+    });
+    empty.appendChild(msg);
+    empty.appendChild(connect);
+    mcpList.appendChild(empty);
+    return;
+  }
 
   for (const c of connections) {
     // Row container
@@ -19869,7 +19901,7 @@ function _renderMcpConnections(connections) {
 
     const label = document.createElement('div');
     label.className = 'srow-label';
-    label.textContent = c.name;
+    label.textContent = _mcpDisplayName(c);
 
     const sub = document.createElement('div');
     sub.className = 'srow-sub';
@@ -19913,14 +19945,21 @@ function _renderMcpConnections(connections) {
     const actions = document.createElement('div');
     actions.className = 'srow-actions';
 
+    const chip = _mcpStatusChip(c.launch ? c.launch.state : '');
+    if (chip) {
+      const chipEl = document.createElement('span');
+      chipEl.className = 'mcp-status-chip ' + chip.cls;
+      chipEl.textContent = chip.text;
+      actions.appendChild(chipEl);
+    }
+
     // Pending-secret completion (Increment 4b) — a plugin-registered
     // connection left disabled with unresolved secrets otherwise has no UI
     // path to ever become usable (Increment 3's open TODO). Shown before
     // Edit/Remove since it's the primary action for a pending row.
     if (c.enabled === false && (c.missing_secrets || []).length) {
       const completeBtn = document.createElement('button');
-      completeBtn.className = 'btn-ghost';
-      completeBtn.style.cssText = 'font-size:.78rem';
+      completeBtn.className = 'btn-ghost btn-sm';
       completeBtn.textContent = 'Complete setup';
       completeBtn.addEventListener('click', () => {
         if (typeof window.openMcpCompleteSecretsModal !== 'function') return; // pragma: allowlist secret
@@ -19944,8 +19983,7 @@ function _renderMcpConnections(connections) {
       };
       const act = (label, fn) => {
         const btn = document.createElement('button');
-        btn.className = 'btn-ghost';
-        btn.style.cssText = 'font-size:.78rem';
+        btn.className = 'btn-ghost btn-sm';
         btn.textContent = label;
         btn.addEventListener('click', fn);
         actions.appendChild(btn);
@@ -19959,49 +19997,41 @@ function _renderMcpConnections(connections) {
       } else if (state === 'needs_host') {
         note(launch.reason || 'This server cannot run in the sandbox, so it needs your approval to run here.', '#b26a00');
         if (launch.host_consent_available) {
-          act('Review access', openReview); // the review dialog carries the one native approval button
+          act('Permissions', openReview); // the review dialog carries the one native approval button
         } else {
           note('Open AI Gator from the desktop app to approve it.', '#b26a00');
         }
       } else if (state === 'needs_review') {
         note(launch.reason || 'This server needs your approval before it can start.', '#b26a00');
-        act('Review access', openReview);
+        act('Permissions', openReview);
       } else if (state === 'needs_prepare') {
         note(launch.reason || 'This server’s packages need to be prepared before it can start.', '#b26a00');
-        act('Review access', openReview);
+        act('Permissions', openReview);
       } else if (state === 'connecting') {
-        note('Starting…', '');
+        // The chip says Preparing; there is no reason line to add.
       } else if (state === 'failed') {
         if (launch.reason) note(launch.reason, '#b3261e');
-        act('Access', openReview);
+        act('Permissions', openReview);
       } else if (state === 'disabled') {
-        // The user switched this server off. Nothing failed and there is no step to take, so the row says so and
-        // offers no launch action — Access would open a dialog whose only answer is "it is off".
-        note('Off', '');
+        // The user switched this server off. Nothing failed and there is no step to take, so the chip says Off and
+        // the row offers no launch action — Permissions would open a dialog whose only answer is "it is off".
       } else if (state === 'connected') {
-        act('Access', openReview);
+        act('Permissions', openReview);
       } else {
-        act('Access', openReview); // an older backend without a launch state; the dialog explains what is needed
+        act('Permissions', openReview); // an older backend without a launch state; the dialog explains what is needed
       }
     }
 
     const editBtn = document.createElement('button');
-    editBtn.className = 'btn-ghost';
-    editBtn.style.cssText = 'font-size:.78rem';
+    editBtn.className = 'btn-ghost btn-sm';
     editBtn.textContent = 'Edit';
     editBtn.addEventListener('click', () => {
       if (typeof window.openMcpEditModal !== 'function') return;
       window.openMcpEditModal(c, { onSuccess: () => _watchMcpConnections() });
     });
 
-    const delBtn = document.createElement('button');
-    delBtn.className = 'btn-ghost';
-    delBtn.style.cssText = 'font-size:.78rem';
-    delBtn.textContent = 'Remove';
-    delBtn.addEventListener('click', () => _deleteMcpConnection(c.id, c.name, c.plugin_id));
-
+    // Edit is always last so the column lines up; Remove lives inside Edit.
     actions.appendChild(editBtn);
-    actions.appendChild(delBtn);
     row.appendChild(dot);
     row.appendChild(info);
     row.appendChild(actions);

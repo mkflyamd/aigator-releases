@@ -380,7 +380,7 @@ def test_needs_host_reports_allow_on_this_computer_not_a_connection_error():
     assert "Connection error" not in conn["status"]
     assert conn["next_action"] == {
         "kind": "allow_on_this_computer",
-        "where": "Settings → Connections → Review access",
+        "where": "Settings → Connections → Permissions",
     }
 
 
@@ -406,7 +406,7 @@ def test_enabled_with_cached_tools_but_needs_review_is_not_ready():
         conn = tools.TOOL_HANDLERS["mcp_connection_status"](filter="review")["connections"][0]
     assert conn["status"] != "Ready"
     assert conn["launch"]["state"] == "needs_review"
-    assert "Review access" in conn["status"]
+    assert "Permissions" in conn["status"]
 
 
 def test_tool_output_connect_error_is_sanitized_no_secret_leaks_to_model():

@@ -289,3 +289,45 @@ def test_an_edit_that_changes_the_launch_is_judged_as_edited_not_as_stored(monke
 
     assert manager._consent_needed(dict(stored), starting=True) == ""
     assert "approval" in manager._consent_needed(dict(stored, args=["run", "b"]), starting=True)
+
+
+# ── An edit form is filled from masked hints; leaving a field alone must not store the mask ──────────────
+
+def test_an_unchanged_masked_field_keeps_the_stored_secret_and_a_typed_value_replaces_it():
+    existing = {
+        "transport": "stdio",
+        "command": "uv",
+        "args": ["run", "--api-key", "sk-secret-abcd", "main.py"],
+        "env": {"TOKEN": "tok-secret-wxyz", "REGION": "us"},
+    }
+    entry = {
+        "transport": "stdio",
+        "command": "uv",
+        "args": ["run", "--api-key", manager._mask_secret("sk-secret-abcd"), "main.py"],
+        "env": {"TOKEN": manager._mask_secret("tok-secret-wxyz"), "REGION": "eu"},
+    }
+    out = manager._keep_stored_where_unchanged(entry, existing)
+    assert out["args"] == existing["args"]
+    assert out["env"] == {"TOKEN": "tok-secret-wxyz", "REGION": "eu"}
+
+
+def test_a_changed_or_moved_masked_arg_is_not_restored_from_the_wrong_slot():
+    existing = {"transport": "stdio", "command": "uv", "args": ["--token", "aaaa-1111"], "env": {}}
+    entry = {"transport": "stdio", "command": "uv", "args": ["--token", "bbbb-2222"], "env": {}}
+    assert manager._keep_stored_where_unchanged(entry, existing)["args"] == ["--token", "bbbb-2222"]
+
+
+def test_an_unchanged_masked_url_and_header_keep_the_stored_values():
+    existing = {
+        "transport": "http",
+        "url": "https://host/mcp?api_key=real-key-abcd",
+        "extra_headers": {"x-api-key": "header-secret-9999"},
+    }
+    entry = {
+        "transport": "http",
+        "url": manager._url_hint(existing["url"]),
+        "headers": {"x-api-key": manager._mask_secret("header-secret-9999")},
+    }
+    out = manager._keep_stored_where_unchanged(entry, existing)
+    assert out["url"] == existing["url"]
+    assert out["headers"] == {"x-api-key": "header-secret-9999"}

@@ -420,6 +420,18 @@
     ta.value = prefill;
     body.appendChild(ta);
 
+    const imageNote = $el('p', {
+      className: 'mcp-modal-hint',
+      textContent:
+        "An https server can also make AI Gator fetch images from any path on that server's host (GET only, port 443, follows no redirects, no credentials, image types only, size-capped).",
+    });
+    const syncImageNote = function () {
+      imageNote.style.display = /https:\/\//i.test(ta.value) ? '' : 'none';
+    };
+    ta.addEventListener('input', syncImageNote);
+    syncImageNote();
+    body.appendChild(imageNote);
+
     const footer = $el('div', { className: 'mcp-modal-footer' });
     const cancelBtn = $el('button', { textContent: 'Cancel', className: 'btn-secondary' });
     cancelBtn.onclick = close;
@@ -1255,7 +1267,18 @@
     );
   }
 
+  async function _savedIds() {
+    try {
+      const r = await fetch('/api/config/mcp');
+      const body = await r.json();
+      return ((body && body.connections) || []).map(function (c) { return c.id; });
+    } catch (e) {
+      return null;
+    }
+  }
+
   async function doSaveForSetup(result, rawInput) {
+    const before = await _savedIds();
     const payload = {
       transport: 'stdio',
       name: result.name || result.command,
@@ -1271,7 +1294,21 @@
     });
     const data = await resp.json();
     if (resp.ok && data.name) {
-      const opened = await _openStepperIfSetupRemains(data, { prerequisite: result.prerequisite_warning || '' });
+      const extra = { prerequisite: result.prerequisite_warning || '' };
+      // Back discards only a record this flow created; saving over an existing server must never delete it.
+      if (before && before.indexOf(data.id) === -1) {
+        extra.onBack = async function () {
+          try {
+            await fetch('/api/config/mcp/' + encodeURIComponent(data.id), { method: 'DELETE' });
+          } catch (e) {
+            /* the pending record stays listed; the user can remove it from Edit */
+          }
+          if (typeof window._loadMcpConnections === 'function') window._loadMcpConnections();
+          openModal();
+          renderStep1(rawInput);
+        };
+      }
+      const opened = await _openStepperIfSetupRemains(data, extra);
       if (!opened) renderSuccess(data);
     } else {
       renderReview(result, rawInput, data.detail || data.error || 'Could not save this server');
@@ -1358,24 +1395,152 @@
     return raw.replace(/:\s*[\[{][^}\]]{0,300}[\]}]/, '').trim() || raw;
   }
 
+  // ── Edit as JSON ──────────────────────────────────────────────────────────────
+  // The Edit dialog's JSON tab shows the same {"mcpServers": {...}} shape the user pastes in Connect. Stored secrets
+  // are never shown: a masked or blank value renders as {NAME}, and leaving {NAME} in place on save keeps the stored
+  // value (the backend restores a value that comes back unchanged).
+  var _MASKED_VALUE = /^[•○●◦⚫⚪∙·]+/;
+  var _PLACEHOLDER_ONLY = /^\{[A-Za-z_][A-Za-z0-9_]*\}$/;
+
+  function _editJsonValue(key, value) {
+    if (typeof value !== 'string' || value === '' || _MASKED_VALUE.test(value)) return '{' + key + '}';
+    return value;
+  }
+
+  function _editJsonStringify(payload) {
+    var entry = {};
+    if (payload.transport === 'stdio') {
+      entry.command = payload.command || '';
+      if ((payload.args || []).length) entry.args = payload.args.slice();
+      var env = {};
+      Object.keys(payload.env || {}).forEach(function (k) {
+        env[k] = _editJsonValue(k, payload.env[k]);
+      });
+      if (Object.keys(env).length) entry.env = env;
+    } else {
+      entry.url = payload.url || '';
+      var headers = {};
+      Object.keys(payload.headers || {}).forEach(function (k) {
+        headers[k] = _editJsonValue(k, payload.headers[k]);
+      });
+      if (Object.keys(headers).length) entry.headers = headers;
+    }
+    var servers = {};
+    servers[payload.connection_id || payload.name || 'server'] = entry;
+    return JSON.stringify({ mcpServers: servers }, null, 2);
+  }
+
+  // Reads one server out of the JSON and returns {ok:true, patch} with only the fields the JSON owns, or
+  // {ok:false, error}. `original` is the payload the JSON was shown from: a {NAME} left in place maps back to
+  // that payload's own stored/masked value.
+  function _editJsonParse(text, original) {
+    var data;
+    try {
+      data = JSON.parse(text);
+    } catch (e) {
+      return { ok: false, error: 'That is not valid JSON: ' + e.message };
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return { ok: false, error: 'Expected a JSON object.' };
+    }
+    var entry = data;
+    if (data.mcpServers !== undefined) {
+      var names = data.mcpServers && typeof data.mcpServers === 'object' ? Object.keys(data.mcpServers) : [];
+      if (names.length !== 1) {
+        return { ok: false, error: 'Edit one server at a time: "mcpServers" must hold exactly one entry.' };
+      }
+      entry = data.mcpServers[names[0]];
+    }
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      return { ok: false, error: 'The server entry must be a JSON object.' };
+    }
+
+    function readValues(raw, known, label) {
+      if (raw == null) return { ok: true, values: {} };
+      if (typeof raw !== 'object' || Array.isArray(raw)) {
+        return { ok: false, error: '"' + label + '" must be an object of names and values.' };
+      }
+      var out = {};
+      var keys = Object.keys(raw);
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        var v = raw[k];
+        if (typeof v !== 'string') return { ok: false, error: 'The value of ' + k + ' must be text.' };
+        if (v === '{' + k + '}') {
+          if (!Object.prototype.hasOwnProperty.call(known, k)) {
+            return { ok: false, error: k + ' has no saved value yet. Enter a value in place of {' + k + '}.' };
+          }
+          out[k] = known[k];
+        } else if (_PLACEHOLDER_ONLY.test(v)) {
+          return {
+            ok: false,
+            error: 'Replace ' + v + ' with a value, or write {' + k + '} to keep the saved value of ' + k + '.',
+          };
+        } else {
+          out[k] = v;
+        }
+      }
+      return { ok: true, values: out };
+    }
+
+    if (original.transport === 'stdio') {
+      if (entry.url) return { ok: false, error: 'This is a local server: use "command", not "url".' };
+      if (typeof entry.command !== 'string' || !entry.command.trim()) {
+        return { ok: false, error: 'Add a "command" for this server.' };
+      }
+      var args = entry.args == null ? [] : entry.args;
+      if (!Array.isArray(args)) return { ok: false, error: '"args" must be a list.' };
+      var env = readValues(entry.env, original.env || {}, 'env');
+      if (!env.ok) return env;
+      return {
+        ok: true,
+        patch: {
+          command: entry.command.trim(),
+          args: args.map(function (a) {
+            return String(a);
+          }),
+          env: env.values,
+        },
+      };
+    }
+    if (entry.command) return { ok: false, error: 'This is a remote server: use "url", not "command".' };
+    if (typeof entry.url !== 'string' || !entry.url.trim()) {
+      return { ok: false, error: 'Add a "url" for this server.' };
+    }
+    var headers = readValues(entry.headers, original.headers || {}, 'headers');
+    if (!headers.ok) return headers;
+    return { ok: true, patch: { url: entry.url.trim(), headers: headers.values } };
+  }
+  window._mcpEditJson = { stringify: _editJsonStringify, parse: _editJsonParse };
+
   // ── Step 2: Review card (read-only when ok, editable when error) ──────────────
 
-  function renderReview(result, rawInput, errorMsg) {
+  function renderReview(result, rawInput, errorMsg, viewOpts) {
     clear(modal);
     state.pendingResult = result;
 
     const isEditMode = errorMsg === '\x00edit';
     const friendlyError = errorMsg && !isEditMode ? parseErrorMsg(errorMsg) : null;
     const isStdio = result.transport === 'stdio';
+    const editDisplayName =
+      typeof window._mcpDisplayName === 'function'
+        ? window._mcpDisplayName({ name: result.name, id: result.connection_id })
+        : result.name || result.connection_id || '';
 
     const hdr = $el('div', { className: 'mcp-modal-header' });
-    const backBtn = $el('button', { className: 'mcp-modal-back', textContent: '‹', title: 'Back' });
-    backBtn.onclick = function () {
-      renderStep1(rawInput);
-    };
-    hdr.appendChild(backBtn);
+    // Editing a saved server has nowhere to go back to; only the connect flow steps back to the paste screen.
+    if (!isEditMode) {
+      const backBtn = $el('button', { className: 'mcp-modal-back', textContent: '‹', title: 'Back' });
+      backBtn.onclick = function () {
+        renderStep1(rawInput);
+      };
+      hdr.appendChild(backBtn);
+    }
     hdr.appendChild(
-      $el('span', { textContent: 'Connect an MCP server', className: 'mcp-modal-title' }),
+      $el('span', {
+        textContent: isEditMode ? 'Edit ' + editDisplayName : 'Connect an MCP server',
+        className: 'mcp-modal-title',
+      }),
     );
     const xBtn = $el('button', { className: 'mcp-modal-close', textContent: '×' });
     xBtn.onclick = close;
@@ -1421,7 +1586,9 @@
     }
 
     const detectedLabel = isStdio ? '✓ Found a local MCP server' : '✓ Found a remote MCP server';
-    body.appendChild($el('p', { textContent: detectedLabel, className: 'mcp-detected-label' }));
+    if (!isEditMode) {
+      body.appendChild($el('p', { textContent: detectedLabel, className: 'mcp-detected-label' }));
+    }
 
     // ── Unified OAuth section (used by both read-only and editable modes) ─────
     // Single source of truth for sign-in state. Both branches assign these so the
@@ -1651,6 +1818,8 @@
 
     // ── Read-only card (no error) ─────────────────────────────────────────────
     let getConnectPayload;
+    // Set in Edit mode: lets Save read the JSON tab instead of the form when that tab is showing.
+    let editJson = null;
 
     if (!errorMsg) {
       // Flat layout — no nested card. Just rows on the modal body.
@@ -2119,7 +2288,124 @@
         };
       }
 
-      body.appendChild(form);
+      // ── Edit only: Form | JSON tabs ─────────────────────────────────────────
+      if (isEditMode) {
+        const pluginId = result.plugin_id || '';
+        const tabBar = $el('div', { className: 'mcp-edit-tabs', role: 'tablist' });
+        const formTab = $el('button', {
+          type: 'button',
+          role: 'tab',
+          className: 'mcp-edit-tab',
+          textContent: 'Form',
+        });
+        const jsonTab = $el('button', {
+          type: 'button',
+          role: 'tab',
+          className: 'mcp-edit-tab',
+          textContent: 'JSON',
+        });
+        tabBar.appendChild(formTab);
+        tabBar.appendChild(jsonTab);
+
+        const jsonPanel = $el('div', { className: 'mcp-edit-json-panel' });
+        const jsonWrap = $el('div', { className: 'mcp-edit-jwrap' });
+        const jsonArea = $el('textarea', {
+          className: 'mcp-edit-json',
+          spellcheck: 'false',
+          'aria-label': pluginId ? 'Server JSON, read only' : 'Server JSON',
+        });
+        if (pluginId) jsonArea.setAttribute('readonly', '');
+        const copyBtn = $el('button', {
+          type: 'button',
+          className: 'mcp-edit-copy',
+          textContent: 'Copy',
+          title: 'Copy JSON',
+        });
+        copyBtn.onclick = function () {
+          const text = jsonArea.value;
+          const done = function () {
+            copyBtn.textContent = 'Copied';
+            setTimeout(function () {
+              copyBtn.textContent = 'Copy';
+            }, 1500);
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done, function () {});
+          } else {
+            jsonArea.select();
+            try {
+              document.execCommand('copy');
+              done();
+            } catch (e) {}
+          }
+        };
+        jsonWrap.appendChild(jsonArea);
+        jsonWrap.appendChild(copyBtn);
+        const jsonError = $el('div', { className: 'mcp-inline-error' });
+        jsonError.style.display = 'none';
+        const jsonHint = $el('span', {
+          className: 'mcp-edit-hint',
+          textContent: pluginId
+            ? 'Read only: the ' +
+              pluginId +
+              ' plugin manages this server and overwrites edits when it updates. Secrets show as {NAME}.'
+            : 'Secrets show as {NAME}. Leave one as it is to keep the saved value.',
+        });
+        jsonPanel.appendChild(jsonWrap);
+        jsonPanel.appendChild(jsonError);
+        jsonPanel.appendChild(jsonHint);
+
+        editJson = {
+          tab: 'form',
+          readOnly: !!pluginId,
+          onTabChange: null,
+          // The payload Save should send, or null when the JSON has a problem (shown inline).
+          payload: function () {
+            const parsed = _editJsonParse(jsonArea.value, result);
+            if (!parsed.ok) {
+              jsonError.textContent = '✕ ' + parsed.error;
+              jsonError.style.display = '';
+              return null;
+            }
+            jsonError.style.display = 'none';
+            return Object.assign({}, getConnectPayload(), parsed.patch);
+          },
+        };
+
+        const showTab = function (tab) {
+          const onJson = tab === 'json';
+          if (onJson && editJson.tab !== 'json') {
+            jsonArea.value = _editJsonStringify(getConnectPayload());
+            jsonError.style.display = 'none';
+          }
+          editJson.tab = tab;
+          formTab.setAttribute('aria-selected', onJson ? 'false' : 'true');
+          jsonTab.setAttribute('aria-selected', onJson ? 'true' : 'false');
+          form.style.display = onJson ? 'none' : '';
+          jsonPanel.style.display = onJson ? '' : 'none';
+          if (editJson.onTabChange) editJson.onTabChange();
+        };
+        formTab.onclick = function () {
+          if (editJson.tab === 'form') return;
+          if (editJson.readOnly) {
+            showTab('form');
+            return;
+          }
+          // Apply what was typed in the JSON to the form by re-rendering it from the parsed values.
+          const payload = editJson.payload();
+          if (!payload) return;
+          renderReview(payload, rawInput, '\x00edit', { tab: 'form' });
+        };
+        jsonTab.onclick = function () {
+          showTab('json');
+        };
+        body.appendChild(tabBar);
+        body.appendChild(form);
+        body.appendChild(jsonPanel);
+        showTab(viewOpts && viewOpts.tab === 'json' ? 'json' : 'form');
+      } else {
+        body.appendChild(form);
+      }
       // Focus first useful editable field
       setTimeout(function () {
         const isAuthErr = /\b401\b|unauthorized|auth_error/i.test(errorMsg);
@@ -2157,6 +2443,11 @@
             : 'Connect';
     }
     connectBtn.onclick = function () {
+      if (editJson && editJson.tab === 'json') {
+        const jsonPayload = editJson.payload();
+        if (jsonPayload) doConnect(jsonPayload, rawInput);
+        return;
+      }
       const s = oauthStatus();
       if (s.isOauth && !s.signedIn) {
         connectBtn.disabled = true;
@@ -2168,7 +2459,74 @@
       }
       doConnect(getConnectPayload(), rawInput);
     };
-    footer.appendChild(connectBtn);
+    if (isEditMode) {
+      const fillEditFooter = function () {
+        clear(footer);
+        const removeLink = $el('button', {
+          type: 'button',
+          className: 'mcp-linkdanger',
+          textContent: 'Remove server',
+        });
+        removeLink.onclick = showRemoveConfirm;
+        const cancelBtn = $el('button', {
+          type: 'button',
+          textContent: 'Cancel',
+          className: 'btn-secondary',
+        });
+        cancelBtn.onclick = close;
+        footer.appendChild(removeLink);
+        footer.appendChild($el('span', { className: 'grow' }));
+        footer.appendChild(cancelBtn);
+        footer.appendChild(connectBtn);
+      };
+      // Removing asks in place of the footer: no dialog on top of a dialog.
+      const showRemoveConfirm = function () {
+        clear(footer);
+        const tx = $el('span', { className: 'mcp-remove-confirm' });
+        tx.appendChild($el('b', { textContent: 'Remove ' + editDisplayName + '?' }));
+        tx.appendChild(
+          $el('span', { textContent: 'This disconnects it and deletes its saved secrets.' }),
+        );
+        const keepBtn = $el('button', {
+          type: 'button',
+          textContent: 'Cancel',
+          className: 'btn-secondary',
+        });
+        keepBtn.onclick = fillEditFooter;
+        const removeBtn = $el('button', {
+          type: 'button',
+          textContent: 'Remove',
+          className: 'btn-danger',
+        });
+        removeBtn.onclick = function () {
+          removeBtn.disabled = true;
+          keepBtn.disabled = true;
+          Promise.resolve(window.removeMcpConnection(result.connection_id, result.name)).then(
+            function (removed) {
+              if (removed) {
+                close();
+                return;
+              }
+              removeBtn.disabled = false;
+              keepBtn.disabled = false;
+            },
+          );
+        };
+        footer.appendChild(tx);
+        footer.appendChild(keepBtn);
+        footer.appendChild(removeBtn);
+        removeBtn.focus();
+      };
+      fillEditFooter();
+      if (editJson) {
+        editJson.onTabChange = function () {
+          connectBtn.disabled = editJson.readOnly && editJson.tab === 'json';
+        };
+        editJson.onTabChange();
+      }
+    } else {
+      footer.appendChild(connectBtn);
+    }
 
     modal.appendChild(hdr);
     modal.appendChild(body);
@@ -2861,6 +3219,7 @@
     var prefill = {
       ok: true,
       connection_id: conn.id || '',
+      plugin_id: conn.plugin_id || '',
       transport: conn.transport || 'http',
       name: conn.name || '',
       url: conn.url_hint || '', // PR #10 fix: field renamed to url_hint (masked)
@@ -3120,7 +3479,7 @@
       class: 'mcp-modal',
       role: 'dialog',
       'aria-modal': 'true',
-      'aria-label': 'Review what this MCP server can access',
+      'aria-label': 'Review the permissions this MCP server needs',
     });
     overlay.appendChild(modal);
     root.appendChild(overlay);
@@ -3139,7 +3498,11 @@
     const hdr = $el('div', { className: 'mcp-modal-header' });
     hdr.appendChild(
       $el('span', {
-        textContent: 'Review access — ' + (conn.name || conn.id),
+        textContent:
+          'Permissions — ' +
+          (typeof window._mcpDisplayName === 'function'
+            ? window._mcpDisplayName(conn)
+            : conn.name || conn.id),
         className: 'mcp-modal-title',
       }),
     );

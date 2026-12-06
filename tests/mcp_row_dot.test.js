@@ -53,7 +53,8 @@ const renderStart = source.indexOf('function _renderMcpConnections');
 const renderEnd = source.indexOf('// Async health check — pings server', renderStart);
 assert(renderStart !== -1 && renderEnd > renderStart, '_renderMcpConnections not found in app.js');
 // The render calls _mcpDotClass, so both must be in scope in the sandbox.
-const renderCode = source.slice(start, end) + '\n' + source.slice(renderStart, renderEnd);
+// The helpers between them (_mcpDisplayName, _mcpStatusChip) are in scope too.
+const renderCode = source.slice(start, renderEnd);
 
 function element(tag) {
   const classes = new Set();

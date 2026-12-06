@@ -216,7 +216,7 @@ TOOL_DEFS = [
             "includes next_action, that is the ONE step it is waiting on: relay its kind in that "
             "connection's status line verbatim and do not add steps of your own. 'allow_on_this_"
             "computer' means the user clicks 'Allow on this computer' in Settings → Connections → "
-            "Review access; 'review_access' means they open that same Review access dialog; "
+            "Permissions; 'review_access' means they open that same Permissions dialog; "
             "'relaunch_from_app' means they must start AI Gator from the desktop app first. There is "
             "no 'Start server' button in chat, so never tell the user to click one. Returns masked "
             "status only; never returns secret values."
@@ -1160,9 +1160,9 @@ def _connect_failed(detail) -> str:
 
 
 # The Settings path the row and the setup stepper both use for a server that is not on yet. Every actionable launch
-# state points here, because that is where the one click lives (Review access → Allow on this computer / Prepare /
+# state points here, because that is where the one click lives (Permissions → Allow on this computer / Prepare /
 # Start the server). Naming the same place in every line keeps the model from improvising a different route.
-_MCP_SETUP_WHERE = "Settings → Connections → Review access"
+_MCP_SETUP_WHERE = "Settings → Connections → Permissions"
 
 # Launch states that mean "one click from working", mapped to the action the user takes. A row in one of these states
 # is waiting on the user in a way no error string describes, so the tool must say the action literally — otherwise the

@@ -1407,6 +1407,36 @@ def _add_or_update_stdio_async(entry: dict, skill_id: str, name: str,
     return {"ok": True, "id": skill_id, "name": name, "status": _CONNECT_STATUS_CONNECTING}
 
 
+def _keep_stored_where_unchanged(entry: dict, existing: dict) -> dict:
+    """An edit form is filled from the masked hints the list returns, never from the stored values. A field the user
+    left alone therefore comes back as exactly the hint we gave out, and saving it verbatim would replace a real
+    secret with its mask. Put the stored value back wherever the submitted one is that stored value's own hint."""
+    out = dict(entry)
+    if existing.get("transport", "http") == "stdio":
+        if out.get("command") == _command_hint(existing.get("command", "")):
+            out["command"] = existing.get("command", "")
+        old_args = list(existing.get("args") or [])
+        old_hints = _args_hint(old_args)
+        out["args"] = [
+            old_args[i] if i < len(old_args) and a == old_hints[i] else a
+            for i, a in enumerate(out.get("args") or [])
+        ]
+        old_env = existing.get("env") or {}
+        out["env"] = {
+            k: (old_env[k] if k in old_env and v == _mask_secret(str(old_env[k])) else v)
+            for k, v in (out.get("env") or {}).items()
+        }
+    else:
+        if out.get("url") == _url_hint(existing.get("url", "")):
+            out["url"] = existing.get("url", "")
+        old_headers = existing.get("extra_headers") or {}
+        out["headers"] = {
+            k: (old_headers[k] if k in old_headers and v == _mask_secret(str(old_headers[k])) else v)
+            for k, v in (out.get("headers") or {}).items()
+        }
+    return out
+
+
 def add_or_update(entry: dict) -> dict:
     """Connect live to an MCP server, discover tools, cache, and register.
     Returns: {ok, id, name, tool_count} or {ok: False, error: str}
@@ -1423,6 +1453,8 @@ def add_or_update(entry: dict) -> dict:
     existing: dict | None = None
     if edit_id:
         existing = next((c for c in _load_connections() if c.get("id") == edit_id), None)
+    if existing:
+        entry = _keep_stored_where_unchanged(entry, existing)
     if existing and transport == "http":
         if not (entry.get("auth_value") or "").strip():
             entry = dict(entry)

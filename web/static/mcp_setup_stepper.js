@@ -57,6 +57,18 @@
     return rows;
   }
 
+  // The command line and environment the server will be started with, from the row's masked hints: a secret value
+  // arrives already masked, so nothing sensitive reaches the page.
+  function whatWillRun(conn) {
+    var cmd = conn && conn.command_hint;
+    if (!cmd) return [];
+    var args = Array.isArray(conn.args_hint) ? conn.args_hint : [];
+    var lines = [[cmd].concat(args).join(' ')];
+    var env = conn.env_hint && typeof conn.env_hint === 'object' ? conn.env_hint : {};
+    Object.keys(env).forEach(function (k) { lines.push(k + '=' + env[k]); });
+    return lines;
+  }
+
   // The index of the step the user acts on: the backend marks exactly one "current". If a row is momentarily all
   // done or failed, fall back to the first not-done step, else the last.
   function currentIndex(steps) {
@@ -98,6 +110,7 @@
     var slow = false;     // the running step has taken longer than STILL_WORKING_MS
     var hintTimer = null;
     var abandoned = false; // the user left before anything was running, so nothing should start on its own
+    var attempted = false; // an action has run (allowed or started), so Back no longer applies
     var inflight = null;  // the promise of the action chain in flight
     var latestRow = null;
     var root = document.getElementById('mcp-modal-root');
@@ -178,6 +191,14 @@
     }
     closeBtn.onclick = dismiss;
 
+    backBtn.onclick = function () {
+      if (finished || attempted || running) return;
+      abandoned = true;
+      finished = true;
+      close();
+      opts.onBack(conn);
+    };
+
     function startHint() {
       if (hintTimer || slow) return;
       hintTimer = setTimeout(function () { slow = true; render(); }, STILL_WORKING_MS);
@@ -230,7 +251,12 @@
       });
       strip.appendChild(chain);
       var allDone = steps.every(function (s) { return s.state === 'done'; });
-      if (!allDone) strip.appendChild($el('span', { class: 'mcp-stepcap', textContent: 'Step ' + (curPhase + 1) + ' of ' + phases.length }));
+
+      // Back is offered only on the first Allow screen of a flow that has a screen to go back to, and only while
+      // nothing has been allowed or started: the caller discards the record it saved and reopens its paste screen.
+      var canBack = typeof opts.onBack === 'function' && !attempted && !running && cur === 0 &&
+        (step.key === 'review' || step.key === 'host') && step.state === 'current';
+      backBtn.style.visibility = canBack ? 'visible' : 'hidden';
 
       if (allDone) return renderConnected();
       if (running && running.key !== 'host') return renderRunning(running.key);
@@ -325,6 +351,13 @@
         body.appendChild($el('p', { className: 'mcp-step-text',
           textContent: name + ' runs a program on your computer with your access to files and the network. ' +
             'Windows will ask you to confirm.' }));
+      }
+      var runLines = whatWillRun(conn);
+      if (runLines.length) {
+        body.appendChild($el('details', { class: 'mcp-whatrun' }, [
+          $el('summary', { textContent: 'Show what will run' }),
+          $el('pre', { class: 'mcp-whatrun-code', textContent: runLines.join('\n') }),
+        ]));
       }
       var prereq = opts.prerequisite || conn.prerequisite_warning;
       if (prereq) body.appendChild(statusBox('Needs', 'p-warn', prereq));
@@ -448,6 +481,7 @@
       if (running) return inflight || Promise.resolve();
       err = null;
       notice = false;
+      attempted = true;
       running = { key: step.key };
       if (step.key !== 'host') startHint();
       render();
@@ -456,6 +490,7 @@
           running = null;
           if (result && result.error) {
             stopHint();
+            if (result.declined) attempted = false; // declining the Windows prompt allowed nothing
             // A failed step can change what the backend wants next (a start the sandbox refused now needs Allow).
             // Re-read the row: if the user is sent to Allow or Secrets, say so quietly; otherwise show the failure.
             return refreshAndAdvance().then(function () {
