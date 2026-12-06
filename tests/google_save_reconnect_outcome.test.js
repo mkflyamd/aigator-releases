@@ -18,6 +18,8 @@ function el() {
     className: '',
     disabled: false,
     style: {},
+    append(...kids) { this.kids = kids; },
+    setAttribute() {},
     classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) },
   };
 }
@@ -47,7 +49,9 @@ function load(spawnReply, extra = {}) {
   };
   const spawnQueue = Array.isArray(spawnReply) ? spawnReply.slice() : null;
   const context = {
-    document: { getElementById: (id) => els[id] || null },
+    document: { getElementById: (id) => els[id] || null, createElement: () => el() },
+    setInterval: () => 0,
+    clearInterval: () => {},
     window: extra.window || {},
     setTimeout: (fn) => fn(),
     googleAccountValues: () => ['a@example.com'],

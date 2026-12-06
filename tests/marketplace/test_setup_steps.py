@@ -43,7 +43,8 @@ def test_a_prepared_server_needing_review_lists_review_then_prepare():
 def test_a_connected_server_lists_every_step_done():
     conn = _conn(enabled=True, cached_tools=[{"name": "t"}],
                  sandbox={"approval": {"digest": "sha256:x"}, "baseline": {"content": "sha256:y"}})
-    steps = mcp_service.setup_steps(conn)
+    with mock.patch.object(mcp_service, "approval_is_current", return_value=True):
+        steps = mcp_service.setup_steps(conn)
     assert {s["state"] for s in steps} == {"done"}
     assert steps[-1]["key"] == "start"
 
@@ -75,3 +76,14 @@ def test_a_just_consented_host_server_shows_the_host_step_done_before_it_connect
     assert [s["key"] for s in steps] == ["host", "start"]
     assert steps[0]["state"] == "done"        # consent recorded (has_host_consent), not _is_on
     assert steps[1]["state"] == "current"     # start still to do
+
+
+def test_an_approval_that_is_no_longer_current_puts_the_user_back_on_the_review_step():
+    """The row says needs_review when the stored approval does not match the server as it is now. The stepper must
+    agree: Allow is the step to do, not a finished step followed by a Start that is refused."""
+    conn = _conn(sandbox={"approval": {"digest": "sha256:old"}})
+    with mock.patch.object(mcp_service, "approval_is_current", return_value=False):
+        assert mcp_service.launch_state(conn)["state"] == mcp_service.LAUNCH_NEEDS_REVIEW
+        steps = mcp_service.setup_steps(conn)
+    assert [s["key"] for s in steps] == ["review", "start"]
+    assert [s["state"] for s in steps] == ["current", "pending"]

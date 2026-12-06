@@ -21118,9 +21118,16 @@ async function _saveGoogleWsCredentials() {
     saveBtn.textContent = 'Update';
     // Always reconnect: the running server only reads the client secret and
     // default account at launch, so a changed value must restart it.
-    msg.textContent = '✓ Saved — connecting…';
-    msg.style.color = 'var(--success)';
-    const connected = await _connectGoogleWorkspace();
+    msg.style.color = 'var(--text-sub)';
+    saveBtn.textContent = 'Updating…';
+    const stopProgress = _showGoogleWsProgress(msg);
+    let connected = false;
+    try {
+      connected = await _connectGoogleWorkspace();
+    } finally {
+      stopProgress();
+      saveBtn.textContent = 'Update';
+    }
     if (connected) {
       msg.textContent = '';
     } else {
@@ -21138,6 +21145,31 @@ async function _saveGoogleWsCredentials() {
     msg.style.color = 'var(--danger)';
   }
   saveBtn.disabled = false;
+}
+
+// Shows the stage the connect is on (the same text the status row carries) beside a swimming gator, plus a first-run
+// hint after 15s, so Update never leaves a static screen while the server starts. Returns a stop function.
+function _showGoogleWsProgress(msg) {
+  const started = Date.now();
+  const icon = document.createElement('span');
+  icon.className = 'gator-chomp';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.textContent = '🐊';
+  const label = document.createElement('span');
+  label.setAttribute('role', 'status');
+  const paint = () => {
+    const stage = document.getElementById('google-ws-detail')?.textContent || '';
+    const slow = Date.now() - started > 15000 ? ' The first start can take a minute.' : '';
+    label.textContent = ' Saved. ' + (stage || 'Connecting…') + slow;
+  };
+  msg.textContent = '';
+  msg.append(icon, label);
+  paint();
+  const timer = setInterval(paint, 500);
+  return () => {
+    clearInterval(timer);
+    msg.textContent = '';
+  };
 }
 
 // A local Workspace MCP server can need a few seconds to accept its first

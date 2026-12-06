@@ -231,3 +231,25 @@ def test_complete_secrets_failure_returns_200_ok_false():
         )
     assert r.status_code == 200
     assert r.json() == {"ok": False, "error": "connect failed"}
+
+
+def test_preset_spawn_keeps_waiting_while_a_slow_first_start_is_still_alive(monkeypatch):
+    from marketplace import mcp_service
+    from routes import mcp_routes
+
+    class Proc:
+        pid = 54322
+
+        def poll(self):
+            return None
+
+    clock = {"now": 0.0}
+    monkeypatch.setattr(mcp_routes.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(mcp_routes.time, "sleep", lambda s: clock.__setitem__("now", clock["now"] + s))
+    monkeypatch.setattr(mcp_routes, "_port_open", lambda host, port: clock["now"] >= 45)
+    monkeypatch.setattr(mcp_service, "host_start", lambda _conn: Proc())
+    monkeypatch.setattr(mcp_service, "launch_state", lambda _conn: {"state": "connected", "reason": ""})
+    monkeypatch.setattr(mcp_routes, "_release_port", lambda _port: "")
+    result = mcp_routes._spawn_server_process("uvx", ["slow"], {}, "http://127.0.0.1:8080/mcp")
+    mcp_routes._spawned_pids.pop("uvx:slow", None)
+    assert result["ok"] is True and result["ready"] is True

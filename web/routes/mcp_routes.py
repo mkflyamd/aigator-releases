@@ -710,6 +710,11 @@ def _store_preset_consent(connection_id: str, record: dict) -> bool:
     return found["ok"]
 
 
+# A first start fetches and builds the server's packages (uvx), which on a busy machine takes well over 30s. The wait
+# ends early if the process exits, so a longer ceiling only helps a server that is still coming up.
+_PRESET_READY_SECONDS = 120.0
+
+
 def _spawn_server_process(
     command: str, args: list[str], env: dict[str, str], url: str,
     wait_for_port: bool = True,
@@ -751,7 +756,7 @@ def _spawn_server_process(
     if wait_for_port:
         port = _port_from_url(url)
         if port:
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + _PRESET_READY_SECONDS
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
                     return {"ok": False, "error": "Server process exited during startup"}
@@ -762,9 +767,10 @@ def _spawn_server_process(
                 time.sleep(0.5)
             if not ready:
                 logger.warning(
-                    "preset spawn port %d not ready after 30s (pid=%d) — "
+                    "preset spawn port %d not ready after %.0fs (pid=%d) — "
                     "returning anyway; connect may fail",
                     port,
+                    _PRESET_READY_SECONDS,
                     proc.pid,
                 )
     result = {"ok": True, "pid": proc.pid, "url": url, "ready": ready,

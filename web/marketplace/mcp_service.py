@@ -609,7 +609,10 @@ def setup_steps(conn: dict) -> list[dict]:
         steps.append({"key": _STEP_HOST, "state": "done" if has_host_consent(conn) else "pending",
                       "detail": state["reason"] if connection_state == LAUNCH_NEEDS_HOST else ""})
     elif conn.get("transport") == "stdio":
-        steps.append({"key": _STEP_REVIEW, "state": "done" if _sandbox_approved(conn) else "pending", "detail": ""})
+        # Done only while the stored approval still matches the server: a stale digest is the same "needs your
+        # approval" the row shows, so Allow stays the step to do instead of a Start that would be refused.
+        reviewed = _sandbox_approved(conn) and connection_state != LAUNCH_NEEDS_REVIEW
+        steps.append({"key": _STEP_REVIEW, "state": "done" if reviewed else "pending", "detail": ""})
 
     if conn.get("missing_secrets"):
         steps.append({"key": _STEP_SECRETS, "state": "pending", "detail": ", ".join(conn["missing_secrets"])})
