@@ -57,15 +57,15 @@
     return rows;
   }
 
-  // The command line and environment the server will be started with, from the row's masked hints: a secret value
-  // arrives already masked, so nothing sensitive reaches the page.
+  // The command line and environment the server will be started with, from the row's hints. Environment values are
+  // always shown fully masked (the hint's trailing characters are dropped).
   function whatWillRun(conn) {
     var cmd = conn && conn.command_hint;
     if (!cmd) return [];
     var args = Array.isArray(conn.args_hint) ? conn.args_hint : [];
     var lines = [[cmd].concat(args).join(' ')];
     var env = conn.env_hint && typeof conn.env_hint === 'object' ? conn.env_hint : {};
-    Object.keys(env).forEach(function (k) { lines.push(k + '=' + env[k]); });
+    Object.keys(env).forEach(function (k) { lines.push(k + '=••••••••'); });
     return lines;
   }
 
@@ -110,6 +110,7 @@
     var slow = false;     // the running step has taken longer than STILL_WORKING_MS
     var hintTimer = null;
     var abandoned = false; // the user left before anything was running, so nothing should start on its own
+    var runShown = false; // "Show what will run" is open
     var attempted = false; // an action has run (allowed or started), so Back no longer applies
     var inflight = null;  // the promise of the action chain in flight
     var latestRow = null;
@@ -354,10 +355,16 @@
       }
       var runLines = whatWillRun(conn);
       if (runLines.length) {
-        body.appendChild($el('details', { class: 'mcp-whatrun' }, [
-          $el('summary', { textContent: 'Show what will run' }),
-          $el('pre', { class: 'mcp-whatrun-code', textContent: runLines.join('\n') }),
-        ]));
+        var runCode = $el('pre', { class: 'mcp-whatrun-code', textContent: runLines.join('\n') });
+        runCode.hidden = !runShown;
+        var runBtn = $el('button', { type: 'button', class: 'mcp-whatrun-btn', 'aria-expanded': runShown ? 'true' : 'false',
+          textContent: 'Show what will run' });
+        runBtn.onclick = function () {
+          runShown = !runShown;
+          runBtn.setAttribute('aria-expanded', runShown ? 'true' : 'false');
+          runCode.hidden = !runShown;
+        };
+        body.appendChild($el('div', { class: 'mcp-whatrun' }, [runBtn, runCode]));
       }
       var prereq = opts.prerequisite || conn.prerequisite_warning;
       if (prereq) body.appendChild(statusBox('Needs', 'p-warn', prereq));

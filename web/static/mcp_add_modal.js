@@ -423,7 +423,7 @@
     const imageNote = $el('p', {
       className: 'mcp-modal-hint',
       textContent:
-        "An https server can also make AI Gator fetch images from any path on that server's host (GET only, port 443, follows no redirects, no credentials, image types only, size-capped).",
+        "An https server can also supply images for chat. Gator fetches them with GET only, no credentials, images only.",
     });
     const syncImageNote = function () {
       imageNote.style.display = /https:\/\//i.test(ta.value) ? '' : 'none';

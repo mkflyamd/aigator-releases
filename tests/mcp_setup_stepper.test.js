@@ -636,24 +636,29 @@ test('Back is hidden without a caller to go back to, and once Allow has been cli
   h.close();
 });
 
-test('Allow carries a collapsed "Show what will run" with the command and masked env values', () => {
+test('Allow carries a collapsed "Show what will run" button with the command and fully masked env values', () => {
   const { context, root } = boot();
   context.window.openMcpSetupStepper({
     id: 'w1', name: 'Linear', command_hint: 'npx', args_hint: ['-y', 'mcp-remote'],
     env_hint: { LINEAR_API_KEY: '••••••••abcd' },
     setup: [{ key: 'review', state: 'current', detail: '' }],
   }, { entry: 'connect' });
-  const details = findNode(root, (n) => n.tag === 'details');
-  assert.ok(details, 'a disclosure is rendered');
-  assert.equal(details.attrs.open, undefined, 'it starts collapsed');
-  const t = text(details);
-  assert.match(t, /Show what will run/);
+  const btn = findButton(root, 'Show what will run');
+  assert.ok(btn, 'a disclosure button is rendered');
+  assert.equal(btn.attrs['aria-expanded'], 'false', 'it starts collapsed');
+  const code = findNode(root, (n) => n.className === 'mcp-whatrun-code');
+  assert.equal(code.hidden, true);
+  const t = text(code);
   assert.match(t, /npx -y mcp-remote/);
-  assert.match(t, /LINEAR_API_KEY=••••••••abcd/);
+  assert.match(t, /LINEAR_API_KEY=•{8}$/m);
+  assert.ok(!/abcd/.test(t), 'no part of the secret is shown');
+  btn.onclick();
+  assert.equal(btn.attrs['aria-expanded'], 'true');
+  assert.equal(code.hidden, false);
 });
 
 test('no command to show means no disclosure', () => {
   const { context, root } = boot();
   context.window.openMcpSetupStepper({ id: 'w2', name: 'Linear', setup: [{ key: 'review', state: 'current', detail: '' }] }, { entry: 'connect' });
-  assert.equal(findNode(root, (n) => n.tag === 'details'), null);
+  assert.equal(findButton(root, 'Show what will run'), null);
 });
