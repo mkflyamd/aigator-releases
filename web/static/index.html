@@ -963,9 +963,6 @@
 
             <!-- Existing connections render here -->
             <div id="mcp-connections-list"></div>
-
-            <!-- Modal mount point (populated by mcp_add_modal.js) -->
-            <div id="mcp-modal-root"></div>
           </div>
 
           <!-- ═══ Skills Panel ═══ -->
@@ -2173,5 +2170,8 @@
         </div>
       </div>
     </div>
+    <!-- MCP dialog mount point (populated by mcp_add_modal.js and mcp_setup_stepper.js). Kept outside the settings
+         panels so a dialog opened from another tab (a skill install) is visible, not hidden with the MCP panel. -->
+    <div id="mcp-modal-root"></div>
   </body>
 </html>

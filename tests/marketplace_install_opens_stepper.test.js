@@ -118,3 +118,15 @@ test('the consent preview note points at the stepper only when it is available',
   assert.match(source, /typeof window\.openMcpSetupStepper === 'function'[\s\S]{0,200}?You'll finish its setup right after install\./,
     'the new note is gated on the stepper being available');
 });
+
+test('the dialog mount point is not inside a settings panel that is hidden while another tab is showing', () => {
+  // Installing from the Skills tab opens the stepper while the MCP panel is display:none. A mount point inside that panel
+  // keeps the dialog invisible until the user switches to the MCP tab.
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'static', 'index.html'), 'utf8');
+  const at = html.indexOf('id="mcp-modal-root"');
+  assert.ok(at > 0, 'the mount point exists');
+  const panelStart = html.indexOf('id="spanel-mcp"');
+  const panelEnd = html.indexOf('id="spanel-skills"');
+  assert.ok(panelStart > 0 && panelEnd > panelStart);
+  assert.ok(at < panelStart || at > panelEnd, 'the mount point must live outside #spanel-mcp');
+});
