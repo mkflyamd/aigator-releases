@@ -13,6 +13,7 @@ import re
 import shutil
 import sys
 import threading
+import uuid
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -755,6 +756,55 @@ def prepare(conn: dict, only_if_unbuilt: bool = False) -> Result:
 
         _update(connection_id, store)
     return Result(True, (connection_id,))
+
+
+# ── Background preparation jobs ──────────────────────────────────────────────────────────────────────────
+# The build is the unchanged synchronous `prepare`; a job only records that it is running and how it ended, so a
+# dialog can return at once and poll for progress while the packages build in a worker thread.
+
+_PREPARE_JOBS: dict[str, dict] = {}
+_PREPARE_JOBS_LOCK = threading.Lock()
+
+
+def _job_for(connection_id: str) -> dict | None:
+    with _PREPARE_JOBS_LOCK:
+        return next((j for j in _PREPARE_JOBS.values()
+                     if j["connection_id"] == connection_id and j["state"] == "running"), None)
+
+
+def start_prepare_job(conn: dict) -> str:
+    """Prepare in a worker thread so the dialog can show progress. The build itself is the unchanged synchronous
+    `prepare`; this only records that it is running and how it ended. One job per connection: a second request while
+    one runs returns that job's id instead of wiping and rebuilding the folder underneath it."""
+    running = _job_for(conn["id"])
+    if running is not None:
+        return running["id"]
+    job = {"id": uuid.uuid4().hex, "connection_id": conn["id"], "state": "running", "error": ""}
+    with _PREPARE_JOBS_LOCK:
+        _PREPARE_JOBS[job["id"]] = job
+
+    def run():
+        try:
+            result = prepare(dict(conn))
+            job["error"] = "" if result.ok else (result.error or "Preparation failed.")
+        except Exception as exc:  # a crash is a failed job, never a lost request
+            job["error"] = f"Preparation failed: {exc}"
+        job["state"] = "failed" if job["error"] else "done"
+
+    threading.Thread(target=run, daemon=True).start()
+    return job["id"]
+
+
+def prepare_job(job_id: str) -> dict | None:
+    with _PREPARE_JOBS_LOCK:
+        job = _PREPARE_JOBS.get(job_id)
+        return dict(job) if job else None
+
+
+def prepare_running(connection_id: str) -> bool:
+    """A background prepare for this connection is in flight right now."""
+    job = _job_for(connection_id)
+    return job is not None and job["state"] == "running"
 
 
 def ensure_prepared(conn: dict) -> None:
