@@ -389,3 +389,23 @@ test('a server that is already connecting is waited on before its health is chec
   await h.whenIdle();
   assert.match(text(root), /Linear is ready/);
 });
+
+test('a server the backend already reports healthy is not health-checked again', async () => {
+  const conn = { id: 'h1', name: 'Snowflake', connect_status: 'connecting', setup: [{ key: 'start', state: 'current', detail: '' }] };
+  let listed = 0;
+  const calls = [];
+  const fetch = async (url) => {
+    calls.push(url);
+    if (url.endsWith('/api/config/mcp')) {
+      listed += 1;
+      if (listed >= 2) { conn.connect_status = 'healthy'; conn.setup = [{ key: 'start', state: 'done', detail: '' }]; }
+      return { ok: true, json: async () => ({ connections: [conn] }) };
+    }
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  const { context, root } = boot({ fetch, setTimeout: (fn) => { fn(); return { unref() {} }; } });
+  const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
+  await h.whenIdle();
+  assert.equal(calls.filter((u) => u.endsWith('/health')).length, 0);
+  assert.match(text(root), /Snowflake is ready/);
+});

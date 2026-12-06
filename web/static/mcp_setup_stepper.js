@@ -421,6 +421,8 @@
       // second copy, then run a health check to learn whether the server is up. A dead server answers HTTP 200 with
       // {ok:false,error}, so resp.ok alone is not success — read the body's own ok flag and show its plain reason.
       return waitWhileConnecting().then(function () {
+        // The backend already connected it and discovered its tools; a second round trip would only add waiting.
+        if (latestRow && latestRow.connect_status === 'healthy') return null;
         return postJson(base + '/health', {}).then(function (r) {
           if (!r.ok || (r.data && r.data.ok === false))
             return { error: errorText(r.data, 'The server did not start.') };

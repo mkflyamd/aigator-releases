@@ -112,6 +112,7 @@ def _run_preflight(cfg: dict) -> None:
 # ── Process pool ──────────────────────────────────────────────────────────────
 _pool: dict[tuple, "StdioMCPClient"] = {}
 _pool_lock = threading.Lock()
+_key_locks: dict[tuple, threading.Lock] = {}
 
 
 def _pool_key(cfg: dict) -> tuple:
@@ -140,12 +141,19 @@ def acquire_pooled(cfg: dict, process_factory: ProcessFactory | None = None) -> 
     The returned client is owned by the pool — do NOT call close() on it.
     """
     key = _pool_key(cfg)
+    # Building a client waits for the server's `initialize` reply, which for a browser sign-in takes minutes. That wait
+    # holds only this server's lock; the shared pool lock guards dictionary access alone, so other servers, their
+    # health checks and their removal never queue behind it.
     with _pool_lock:
-        existing = _pool.get(key)
-        if existing is not None:
-            # Restart if the subprocess died unexpectedly.
-            if existing._proc is not None and existing._proc.poll() is None:
+        key_lock = _key_locks.setdefault(key, threading.Lock())
+    with key_lock:
+        with _pool_lock:
+            existing = _pool.get(key)
+            if existing is not None and existing._proc is not None and existing._proc.poll() is None:
                 return existing
+            if existing is not None:
+                del _pool[key]
+        if existing is not None:
             _log.warning(
                 "[stdio-pool] process for %r exited; restarting",
                 cfg.get("name") or cfg.get("command"),
@@ -167,12 +175,10 @@ def acquire_pooled(cfg: dict, process_factory: ProcessFactory | None = None) -> 
         # a user-readable message so the UI can surface it instead of hanging.
         _run_preflight(cfg)
         client = StdioMCPClient(cfg, process_factory=process_factory) if process_factory else StdioMCPClient(cfg)
-        _pool[key] = client
-        _log.info(
-            "[stdio-pool] spawned %r (pool size %d)",
-            cfg.get("name") or cfg.get("command"),
-            len(_pool),
-        )
+        with _pool_lock:
+            _pool[key] = client
+            pool_size = len(_pool)
+        _log.info("[stdio-pool] spawned %r (pool size %d)", cfg.get("name") or cfg.get("command"), pool_size)
         return client
 
 

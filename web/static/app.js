@@ -19800,12 +19800,17 @@ function _deleteMcpConnection(id, name, pluginId) {
     : `Remove "${name}"? The /${name.toLowerCase()} skill chip will disappear.`;
 
   _showConfirmModal('Remove Connection', confirmMsg, 'Remove', async () => {
+    let removed = false;
     try {
       const res = await fetch(`/api/config/mcp/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      if (!res.ok) {
-        _showAlert('Failed to remove connection \u2014 please try again.', 'error');
-        return;
-      }
+      // A 404 means it is already gone, which is what the user asked for.
+      removed = res.ok || res.status === 404;
+      if (!removed) _showAlert('Failed to remove connection \u2014 please try again.', 'error');
+    } catch (e) {
+      console.error('MCP delete failed', e);
+      _showAlert('Failed to remove connection \u2014 please try again.', 'error');
+    }
+    if (removed) {
       // Remove from skill registry so the chip disappears immediately.
       // Try both the connection id (plugin-owned: "plugin:slack:slack") and
       // the display name as a skill id (native: "slack") so the chip is
@@ -19815,10 +19820,9 @@ function _deleteMcpConnection(id, name, pluginId) {
         if (idx !== -1) SKILL_REGISTRY.splice(idx, 1);
         delete SKILL_MAP[candidate];
       });
-      await _loadMcpConnections();
-    } catch (e) {
-      console.error('MCP delete failed', e);
     }
+    // Whatever happened, show what is actually saved rather than a row that no longer matches the server.
+    try { await _loadMcpConnections(); } catch (e) { console.error('MCP list reload failed', e); }
   });
 }
 

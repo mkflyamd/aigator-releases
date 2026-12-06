@@ -64,3 +64,64 @@ def test_release_with_a_different_config_leaves_the_process_running(monkeypatch)
     sc.release_from_pool(_cfg(args=["other.py"]))
 
     assert first.closed is False
+
+
+def test_a_slow_connect_does_not_block_other_servers_or_their_removal(monkeypatch):
+    """A server that signs in through a browser holds `initialize` open for minutes. That wait must not hold the pool
+    lock, or removing or health-checking any other server stalls behind it."""
+    import threading
+
+    started, release = threading.Event(), threading.Event()
+
+    class _Slow(_Fake):
+        def __init__(self, cfg, timeout=30.0):
+            super().__init__(cfg, timeout)
+            if cfg.get("name") == "slow":
+                started.set()
+                release.wait(10)
+
+    monkeypatch.setattr(sc, "StdioMCPClient", _Slow)
+    other = sc.acquire_pooled(_cfg(name="other"))
+
+    slow = threading.Thread(target=lambda: sc.acquire_pooled(_cfg(name="slow", args=["slow.py"])), daemon=True)
+    slow.start()
+    assert started.wait(5)
+
+    done = threading.Event()
+
+    def _other_work():
+        assert sc.acquire_pooled(_cfg(name="other")) is other
+        sc.release_from_pool(_cfg(name="other"))
+        done.set()
+
+    worker = threading.Thread(target=_other_work, daemon=True)
+    worker.start()
+    try:
+        assert done.wait(2), "another server's pool call waited behind a slow connect"
+    finally:
+        release.set()
+        slow.join(5)
+
+
+def test_two_callers_for_one_server_share_one_process(monkeypatch):
+    import threading
+    import time
+
+    built = []
+
+    class _Counting(_Fake):
+        def __init__(self, cfg, timeout=30.0):
+            super().__init__(cfg, timeout)
+            built.append(self)
+            time.sleep(0.2)
+
+    monkeypatch.setattr(sc, "StdioMCPClient", _Counting)
+    got = []
+    threads = [threading.Thread(target=lambda: got.append(sc.acquire_pooled(_cfg()))) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+
+    assert len(built) == 1
+    assert got[0] is got[1]
