@@ -206,10 +206,22 @@
         textContent: retry ? 'Try again' : actionLabel });
       if (running && running.key === step.key) primary.disabled = true;
       primary.onclick = function () { runAction(step); };
+      // A quiet escape hatch to the existing manual entry form, for a user who would rather paste/enter the config
+      // themselves than step through review. It reuses the review dialog's manual path (window.openMcpManualForm);
+      // nothing about that path changes. Offered only while there is still a step to act on, not on the done screen.
+      if (typeof window.openMcpManualForm === 'function') {
+        var manual = $el('button', { class: 'mcp-manual-link', type: 'button', textContent: 'Configure manually' });
+        manual.onclick = function () {
+          close();
+          window.openMcpManualForm(conn);
+        };
+        footer.appendChild(manual);
+        footer.appendChild($el('span', { class: 'grow' }));
+      }
       var cancel = $el('button', { class: 'btn-ghost', type: 'button', textContent: 'Cancel' });
       cancel.onclick = dismiss;
       footer.appendChild(cancel);
-      footer.appendChild($el('span', { class: 'grow' }));
+      if (!(typeof window.openMcpManualForm === 'function')) footer.appendChild($el('span', { class: 'grow' }));
       footer.appendChild(primary);
 
       // Step-specific body the action needs to read (the secrets fields). Built on render so the values survive a

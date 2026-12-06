@@ -22,6 +22,19 @@ function element(tag) {
   return node;
 }
 
+function allText(node, out = []) {
+  if (node && node.textContent) out.push(node.textContent);
+  (node && node.children || []).forEach((c) => allText(c, out));
+  return out.join('\n');
+}
+
+// Every input value in the tree (the manual form fills its fields via .value, not textContent).
+function allValues(node, out = []) {
+  if (node && node.value) out.push(node.value);
+  (node && node.children || []).forEach((c) => allValues(c, out));
+  return out;
+}
+
 // A fetch double: the POST save returns a row; the refetch returns the same row (with whatever `row.setup` we set).
 function boot({ row, onToast, onStepper }) {
   const root = element('div');
@@ -73,6 +86,17 @@ test('a connect whose row is ready keeps the existing success path', async () =>
   await context.window._mcpModal.doConnect({ transport: 'http', name: 'CRM', url: 'http://h/mcp', auth_type: 'none' });
   await new Promise((r) => setTimeout(r, 1000)); // renderSuccess auto-closes after 900ms
   assert.strictEqual(stepperCalls.length, 0, 'no stepper when nothing is left to do');
+});
+
+test('openMcpManualForm opens the existing manual entry form with prefill', () => {
+  const row = { id: 'c9' };
+  const { context, root } = boot({ row });
+  // The public hand-off the stepper calls: open the modal straight to the manual form (no step 1), carrying prefill.
+  context.window.openMcpManualForm({ transport: 'stdio', name: 'Snowflake', command: 'uvx', args: ['x'] });
+  const t = allText(root);
+  assert.match(t, /Enter server details/, 'the manual form is shown');
+  assert.ok(allValues(root).includes('Snowflake'), 'the name is pre-filled into the Name field');
+  assert.ok(allValues(root).includes('uvx'), 'the command is pre-filled');
 });
 
 test('with no stepper module present the old success path is unchanged', async () => {

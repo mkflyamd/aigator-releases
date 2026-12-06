@@ -167,7 +167,23 @@ test('a start that the backend reports as not-ok shows the reason and stays on T
   assert.doesNotMatch(t, /Connected/i);
 });
 
-// Defect 4b: a secrets POST that returns {ok:false,error} must show that reason and not advance.
+// Escape hatch: a quiet footer link drops back to the existing review/manual form, reusing the same entry the
+// review dialog's "Configure manually" uses, without removing the paste box or manual path.
+test('a Configure-manually footer link hands off to the manual form', () => {
+  let manualCalls = [];
+  const conn = { id: 'c6', name: 'Snowflake', transport: 'stdio', command: 'uvx', args: ['mcp-server-snowflake'],
+    setup: [{ key: 'review', state: 'current', detail: '' }, { key: 'start', state: 'pending', detail: '' }] };
+  const { context, root } = boot({});
+  context.window.openMcpManualForm = (prefill) => { manualCalls.push(prefill); };
+  const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
+  const link = findButton(root, 'Configure manually');
+  assert.ok(link, 'a Configure-manually control is offered');
+  link.onclick();
+  assert.strictEqual(manualCalls.length, 1, 'the manual form is opened');
+  assert.strictEqual(manualCalls[0].transport, 'stdio', 'the row pre-fills the manual form');
+  assert.strictEqual(manualCalls[0].name, 'Snowflake');
+});
+
 test('a secrets save the backend rejects shows its reason and does not advance', async () => {
   const conn = { id: 'c5', name: 'S', setup: [
     { key: 'secrets', state: 'current', detail: 'API_KEY' },

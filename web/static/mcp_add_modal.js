@@ -1244,19 +1244,32 @@
   // ── Manual-config escape hatch ───────────────────────────────────────────────
   // Used by every failure surface (auto-detect, OAuth discovery, network/SSL).
   // Carries over whatever fields we already have so the user doesn't retype.
-  function _manualEscapeBtn(resultOrCfg) {
+  // Map a connection/result onto the manual form's prefill fields. Shared by the review dialog's "Configure
+  // manually" escape and the public `openMcpManualForm`, so both land on the same form with the same pre-fill.
+  function _manualPrefill(resultOrCfg) {
     const r = resultOrCfg || {};
-    const prefill = {
+    return {
       transport: r.transport || 'http',
       name: r.name || '',
       url: r.url || '',
       command: r.command || '',
-      args: Array.isArray(r.args) ? r.args.join(' ') : r.args || '',
+      args: Array.isArray(r.args) ? r.args.slice() : (r.args ? [String(r.args)] : []),
       auth_type: r.auth_type && r.auth_type !== 'oauth2' ? r.auth_type : 'none',
       auth_value: r.auth_value || '',
       headers: r.headers || r.extra_headers || {},
       env: r.env || {},
     };
+  }
+
+  // Open the existing manual entry form directly (no paste step), carrying any pre-fill. This is the one manual path
+  // other surfaces (the setup stepper's "Configure manually") hand off to; it adds nothing new and removes nothing.
+  function openMcpManualForm(resultOrCfg) {
+    openModal({ skipStep1: true });
+    renderManual(_manualPrefill(resultOrCfg));
+  }
+
+  function _manualEscapeBtn(resultOrCfg) {
+    const prefill = _manualPrefill(resultOrCfg);
     const btn = $el('button', {
       type: 'button',
       className: 'mcp-manual-link mcp-manual-link--inline',
@@ -3053,6 +3066,10 @@
       tick();
     });
   }
+
+  // Public hand-off to the manual entry form, used by the setup stepper's "Configure manually" footer link so a user
+  // who lands in the stepper can drop back to the same manual path the review dialog offers.
+  window.openMcpManualForm = openMcpManualForm;
 
   window.openMcpSandboxReviewModal = function (conn, opts) {
     if (overlay) close();
