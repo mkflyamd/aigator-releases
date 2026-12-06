@@ -16,6 +16,7 @@ function fakeDom() {
     setAttribute(k, v) { this.attrs[k] = v; },
     addEventListener() {}, focus() {}, remove() { this.removed = true; },
     set textContent(v) { this._t = v; }, get textContent() { return this._t || ''; },
+    get firstChild() { return this.children[0] || null; },
   });
   const root = make('div');
   return {
@@ -72,11 +73,13 @@ test('the stepper shows every step, names the current one, and counts position',
   (function walk(n) { if (n && n.className && /(^|\s)mcp-step-dot(\s|$)/.test(n.className)) dots.push(n); (n && n.children || []).forEach(walk); })(root);
   assert.equal(dots.length, 2);
   assert.ok(dots[0].className.includes('cur'));
-  assert.match(dots[0].attrs['aria-label'], /Allow — current step/);
+  assert.match(text(dots[0]), /Allow, current step/, 'the dot keeps its name and state as screen-reader text');
+  assert.ok(findNode(dots[0], (n) => /(^|\s)sr-only(\s|$)/.test(n.className)));
   assert.equal(dots[0].attrs['aria-current'], 'step');
-  assert.match(dots[1].attrs['aria-label'], /Set up — pending/);
-  assert.match(text(root), /Allow Snowflake to run on this computer/);
-  assert.ok(findButton(root, 'Allow and set up'));
+  assert.match(text(dots[1]), /Set up, pending/);
+  assert.match(text(root), /Review permissions/);
+  assert.match(text(root), /Snowflake runs in Gator’s sandbox and can reach only the following\. Nothing else on this computer\./);
+  assert.ok(findButton(root, 'Approve and set up'));
   h.close();
 });
 
@@ -152,7 +155,8 @@ test('an all-done setup shows a Connected body and a Done button, not a Start ac
   const h = context.window.openMcpSetupStepper(conn, { entry: 'connect', onDone: () => { closed = true; } });
   const t = text(root);
   assert.match(t, /Snowflake is ready/, 'the finished state is named');
-  assert.match(t, /12 tools available\. Type \/ in chat to use them\./);
+  assert.match(t, /12 tools available/);
+  assert.match(t, /Type \/ in chat to use them\./);
   assert.match(t, /Done/, 'a Done action is offered');
   assert.doesNotMatch(t, /^\s*Start\s*$/m, 'no stray Start button when everything is done');
   // The Done button closes.
@@ -295,25 +299,27 @@ test('declining the Windows dialog is a neutral "Not allowed" with Try again, ne
   context.window.gatorShell = { requestHostConsent: async () => ({ ok: false, cancelled: true }) };
   const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
   await h.runAction({ key: 'host' });
-  const line = findNode(root, (n) => n.textContent === 'Not allowed. Nothing was installed or started.');
-  assert.ok(line, 'the decline is said plainly');
-  assert.doesNotMatch(line.className, /error/, 'a decline is not an error');
+  const box = findNode(root, (n) => /(^|\s)mcp-cannot(\s|$)/.test(n.className));
+  assert.ok(box, 'the decline is said in a status box');
+  assert.match(text(box), /Not allowed/);
+  assert.match(text(box), /Nothing was installed or started\./);
+  assert.doesNotMatch(text(box), /Off/, 'a decline is not the red Off state');
+  assert.match(box.children[0].className, /p-idle/);
   assert.ok(findButton(root, 'Try again'));
   assert.doesNotMatch(text(root), /didn’t start/);
 });
 
-test('while Set up runs the dialog shows an indeterminate bar, one status line and a background close', () => {
+test('while Set up runs the dialog shows the Gator loader, one status line and a background close', () => {
   const conn = { id: 'r1', name: 'Linear', setup: [
     { key: 'host', state: 'done', detail: '' },
     { key: 'start', state: 'current', detail: '' },
   ] };
   const { context, root } = boot({ fetch: () => new Promise(() => {}) });
   context.window.openMcpSetupStepper(conn, { entry: 'connect' });
-  assert.match(text(root), /Starting Linear…/);
-  const bar = findNode(root, (n) => /(^|\s)mcp-prog(\s|$)/.test(n.className));
-  assert.ok(bar, 'a progress bar is shown');
-  assert.equal(bar.attrs.role, 'progressbar');
-  assert.equal(bar.children[0].attrs.style, undefined, 'no inline width: the bar is indeterminate');
+  assert.match(text(root), /Starting Linear…/, 'a host-run server is not said to be sandboxed');
+  assert.ok(findNode(root, (n) => /(^|\s)gator-loading(\s|$)/.test(n.className)), 'the Gator loader is shown');
+  assert.ok(findNode(root, (n) => /(^|\s)gator-chomp(\s|$)/.test(n.className)));
+  assert.equal(findNode(root, (n) => /(^|\s)mcp-prog(\s|$)/.test(n.className)), null, 'the old bar is gone');
   const status = findNode(root, (n) => n.attrs && n.attrs.role === 'status');
   assert.equal(status.attrs['aria-live'], 'polite');
   assert.ok(findButton(root, 'Close, keep going in the background'));
@@ -332,7 +338,7 @@ test('after 20 seconds the status adds a still-working line', () => {
   const hint = timers.find((t) => t.ms === 20000);
   assert.ok(hint, 'a 20 second timer is armed');
   hint.fn();
-  assert.match(text(root), /Still working\. The first run can take a few minutes\./);
+  assert.match(text(root), /Still working\. This only happens the first time\./);
 });
 
 test('Connected focuses Done and does not close by itself', () => {
@@ -344,7 +350,7 @@ test('Connected focuses Done and does not close by itself', () => {
   context.document.createElement = (tag) => { const el = create(tag); el.focus = () => { focused = el; }; return el; };
   context.window.openMcpSetupStepper(conn, { entry: 'connect', onDone: () => { done += 1; } });
   assert.ok(focused && focused.textContent === 'Done', 'Done takes focus');
-  assert.match(text(root), /1 tool available\./);
+  assert.match(text(root), /1 tool available/);
   assert.equal(done, 0, 'nothing closes until the user does');
 });
 
@@ -408,4 +414,161 @@ test('a server the backend already reports healthy is not health-checked again',
   await h.whenIdle();
   assert.equal(calls.filter((u) => u.endsWith('/health')).length, 0);
   assert.match(text(root), /Snowflake is ready/);
+});
+
+function stepKeys(...keys) { return keys.map((k, i) => ({ key: k, state: i === 0 ? 'current' : 'pending', detail: '' })); }
+
+test('the loader copy names the shape of the server: sandboxed, host-run or hosted', () => {
+  const copy = (setup) => {
+    const { context, root } = boot({ fetch: () => new Promise(() => {}) });
+    context.window.openMcpSetupStepper({ id: 'v', name: 'Linear', setup }, { entry: 'connect' });
+    return text(root);
+  };
+  assert.match(copy([{ key: 'review', state: 'done' }, { key: 'prepare', state: 'current' }, { key: 'start', state: 'pending' }]),
+    /Building a sandbox for Linear…[\s\S]*its own sandbox/);
+  assert.match(copy([{ key: 'review', state: 'done' }, { key: 'prepare', state: 'done' }, { key: 'start', state: 'current' }]),
+    /Starting Linear in its sandbox…/);
+  assert.match(copy([{ key: 'host', state: 'done' }, { key: 'prepare', state: 'current' }, { key: 'start', state: 'pending' }]),
+    /Preparing packages…[\s\S]*runs on your computer/);
+  assert.match(copy([{ key: 'start', state: 'current' }]), /Connecting to Linear…[\s\S]*checking that it answers/);
+});
+
+test('a row the backend sends back to review after a failed start shows a neutral Allow screen, not a failure', async () => {
+  const conn = { id: 'n1', name: 'linear', setup: [
+    { key: 'review', state: 'done', detail: '' },
+    { key: 'start', state: 'current', detail: '' },
+  ] };
+  const fetch = async (url) => {
+    if (url.endsWith('/health')) {
+      conn.setup = [{ key: 'review', state: 'current', detail: '' }, { key: 'start', state: 'pending', detail: '' }];
+      return { ok: true, json: async () => ({ ok: false, error: 'subprocess closed stdout' }) };
+    }
+    if (url.endsWith('/api/config/mcp')) return { ok: true, json: async () => ({ connections: [conn] }) };
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  const { context, root } = boot({ fetch });
+  const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
+  await h.whenIdle();
+  const t = text(root);
+  assert.match(t, /Linear needs your approval to run\./, 'the display name is capitalised');
+  assert.match(t, /Needs Allow/);
+  assert.doesNotMatch(t, /subprocess closed stdout/);
+  assert.doesNotMatch(t, /didn’t start/);
+  assert.equal(findButton(root, 'Try again'), null, 'no retry without a real failed attempt');
+  assert.ok(findButton(root, 'Approve and set up'));
+  const box = findNode(root, (n) => /(^|\s)mcp-cannot(\s|$)/.test(n.className));
+  assert.doesNotMatch(box.children[0].className, /p-err/, 'no red state');
+});
+
+test('Review permissions lists what the backend declares, and says nothing it was not told', async () => {
+  const conn = { id: 'p1', name: 'Linear', setup: stepKeys('review', 'start') };
+  const asked = [];
+  const fetch = async (url) => {
+    asked.push(url);
+    if (url.endsWith('/p1/sandbox')) return { ok: true, json: async () => ({ declaration: { network: true, fs_read: ['C:\\data'], fs_write: [] } }) };
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  const { context, root } = boot({ fetch });
+  context.window.openMcpSetupStepper(conn, { entry: 'connect' });
+  for (let i = 0; i < 20; i += 1) await Promise.resolve();
+  assert.ok(asked.some((u) => u.endsWith('/api/config/mcp/p1/sandbox')));
+  const kv = findNode(root, (n) => /(^|\s)mcp-kv(\s|$)/.test(n.className));
+  assert.ok(kv, 'a Files / Internet table is shown');
+  assert.match(text(kv), /Files/);
+  assert.match(text(kv), /Read only: C:\\data/);
+  assert.match(text(kv), /Can reach the internet/);
+  assert.doesNotMatch(text(root), /Gator has checked/);
+
+  const { context: c2, root: r2 } = boot({ fetch: async () => ({ ok: false, json: async () => ({}) }) });
+  c2.window.openMcpSetupStepper(conn, { entry: 'connect' });
+  for (let i = 0; i < 20; i += 1) await Promise.resolve();
+  assert.equal(findNode(r2, (n) => /(^|\s)mcp-kv(\s|$)/.test(n.className)), null, 'no declaration, no rows');
+});
+
+test('the primary says Continue / Allow and continue when Secrets follow', () => {
+  const rootFor = (setup) => {
+    const { context, root } = boot();
+    context.window.openMcpSetupStepper({ id: 'k', name: 'S', setup }, { entry: 'connect' });
+    return root;
+  };
+  assert.ok(findButton(rootFor(stepKeys('review', 'secrets', 'start')), 'Continue'));
+  assert.ok(findButton(rootFor(stepKeys('host', 'secrets', 'start')), 'Allow and continue'));
+  assert.ok(findButton(rootFor(stepKeys('host', 'start')), 'Allow and set up'));
+});
+
+test('a skill install offers "Skip this server" instead of Cancel', () => {
+  const conn = { id: 'i1', name: 'S', setup: stepKeys('review', 'start') };
+  const { context, root } = boot();
+  context.window.openMcpManualForm = () => {};
+  context.window.openMcpSetupStepper(conn, { entry: 'install' });
+  assert.ok(findButton(root, 'Skip this server'));
+  assert.equal(findButton(root, 'Cancel'), null);
+  assert.equal(findButton(root, 'Configure manually'), null, 'the install entry has no manual form');
+});
+
+test('the failure footer offers Try again and Close, not Configure manually', async () => {
+  const conn = { id: 'x1', name: 'S', setup: [{ key: 'prepare', state: 'current', detail: '' }] };
+  const fetch = async (url) => {
+    if (url.endsWith('/sandbox/prepare')) return { ok: true, json: async () => ({ ok: true, job: 'jx' }) };
+    if (url.includes('/sandbox/prepare/jx')) return { ok: true, json: async () => ({ state: 'failed', error: 'no network' }) };
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  const { context, root } = boot({ fetch });
+  context.window.openMcpManualForm = () => {};
+  const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
+  await h.whenIdle();
+  assert.ok(findButton(root, 'Try again'));
+  assert.ok(findButton(root, 'Close'));
+  assert.equal(findButton(root, 'Configure manually'), null);
+});
+
+test('without the desktop app the Allow screen explains it and offers only Close', async () => {
+  const conn = { id: 'nd', name: 'Linear', setup: stepKeys('host', 'start') };
+  const fetch = async (url) => (url.endsWith('/api/config/mcp')
+    ? { ok: true, json: async () => ({ connections: [conn] }) } : { ok: true, json: async () => ({ ok: true }) });
+  const { context, root } = boot({ fetch });
+  const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
+  await h.runAction({ key: 'host' });
+  assert.match(text(root), /This needs the Gator desktop app/);
+  assert.ok(findButton(root, 'Close'));
+  assert.equal(findButton(root, 'Try again'), null);
+  assert.equal(findButton(root, 'Allow and set up'), null);
+});
+
+test('a server with no tools yet says so without a count', () => {
+  const { context, root } = boot();
+  context.window.openMcpSetupStepper({ id: 'z', name: 'S', tool_count: 0, setup: [{ key: 'start', state: 'done' }] }, { entry: 'connect' });
+  assert.match(text(root), /Type \/ in chat to use its tools\./);
+  assert.doesNotMatch(text(root), /tools? available/);
+});
+
+test('the still-working line survives the hand-off from Prepare to Start', async () => {
+  const timers = [];
+  const conn = { id: 's1', name: 'Linear', setup: [
+    { key: 'review', state: 'done' }, { key: 'prepare', state: 'current' }, { key: 'start', state: 'pending' },
+  ] };
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const fetch = async (url) => {
+    if (url.endsWith('/sandbox/prepare')) return { ok: true, json: async () => ({ ok: true, job: 'js' }) };
+    if (url.includes('/sandbox/prepare/js')) {
+      conn.setup = [{ key: 'review', state: 'done' }, { key: 'prepare', state: 'done' }, { key: 'start', state: 'current' }];
+      return { ok: true, json: async () => ({ state: 'done' }) };
+    }
+    if (url.endsWith('/health')) {
+      await gate;
+      conn.setup = conn.setup.map((x) => ({ ...x, state: 'done' }));
+      return { ok: true, json: async () => ({ ok: true }) };
+    }
+    if (url.endsWith('/api/config/mcp')) return { ok: true, json: async () => ({ connections: [conn] }) };
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  const { context, root } = boot({ fetch, setTimeout: (fn, ms) => { timers.push({ fn, ms }); return { unref() {} }; } });
+  context.window.openMcpSetupStepper(conn, { entry: 'connect' });
+  for (let i = 0; i < 30; i += 1) await Promise.resolve();
+  const hint = timers.filter((t) => t.ms === 20000);
+  assert.equal(hint.length, 1, 'one hint timer for the whole chain');
+  hint[0].fn();
+  assert.match(text(root), /Still working\./);
+  release();
 });

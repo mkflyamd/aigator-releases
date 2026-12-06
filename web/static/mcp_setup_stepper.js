@@ -36,6 +36,27 @@
     while (node.firstChild) node.removeChild(node.firstChild);
   }
 
+  // A pasted server's name is its id ("linear"); show it with a capital. A name that already has capitals is left alone.
+  function prettyName(n) {
+    var s = String(n || '');
+    return s && s === s.toLowerCase() ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+  }
+
+  // The one line a server's declaration lets us say about what it can reach, for the Review permissions screen. Returns
+  // rows only for what the backend actually sent; a missing declaration yields no rows.
+  function permissionRows(decl) {
+    if (!decl || typeof decl !== 'object') return [];
+    var rows = [];
+    var read = (decl.fs_read || []).concat(decl.server_dir ? [decl.server_dir] : []);
+    var write = decl.fs_write || [];
+    var files = [];
+    if (read.length) files.push('Read only: ' + read.join(', '));
+    if (write.length) files.push('Can change: ' + write.join(', '));
+    if (files.length) rows.push({ key: 'Files', value: files.join('. ') });
+    rows.push({ key: 'Internet', value: decl.network ? 'Can reach the internet' : 'None' });
+    return rows;
+  }
+
   // The index of the step the user acts on: the backend marks exactly one "current". If a row is momentarily all
   // done or failed, fall back to the first not-done step, else the last.
   function currentIndex(steps) {
@@ -68,10 +89,12 @@
   function openMcpSetupStepper(conn, opts) {
     opts = opts || {};
     var steps = Array.isArray(conn.setup) ? conn.setup : [];
-    var name = conn.name || conn.id;
+    var name = prettyName(conn.name || conn.id);
     var running = null;   // {key} while that step's action is in flight
     var err = null;       // {key, detail, declined} when the current step's action failed
-    var notice = '';      // a neutral line above the Allow copy (the sandbox sent the user back here)
+    var notice = false;   // the backend sent the user back to Allow after an attempt: say so, neutrally
+    var preview = null;   // GET .../sandbox, read once for the Review permissions rows
+    var previewAsked = false;
     var slow = false;     // the running step has taken longer than STILL_WORKING_MS
     var hintTimer = null;
     var abandoned = false; // the user left before anything was running, so nothing should start on its own
@@ -156,8 +179,7 @@
     closeBtn.onclick = dismiss;
 
     function startHint() {
-      stopHint();
-      slow = false;
+      if (hintTimer || slow) return;
       hintTimer = setTimeout(function () { slow = true; render(); }, STILL_WORKING_MS);
       if (hintTimer && hintTimer.unref) hintTimer.unref();
     }
@@ -198,8 +220,10 @@
         else if (p.state === 'done') dotCls += ' done';
         else if (i === curPhase) dotCls += ' cur';
         var stateWord = bad ? 'needs attention' : p.state === 'done' ? 'done' : i === curPhase ? 'current step' : 'pending';
-        var dot = $el('li', { class: dotCls, 'aria-label': p.label + ' — ' + stateWord,
-          textContent: !bad && p.state === 'done' ? '✓' : String(i + 1) });
+        var dot = $el('li', { class: dotCls }, [
+          !bad && p.state === 'done' ? '✓' : String(i + 1),
+          $el('span', { class: 'sr-only', textContent: p.label + ', ' + stateWord }),
+        ]);
         if (i === curPhase) dot.setAttribute('aria-current', 'step');
         dot.setAttribute('title', p.label);
         chain.appendChild(dot);
@@ -228,33 +252,100 @@
       return manual;
     }
 
-    // Allow and Secrets: the user acts. Cancel and Configure manually on the left, the one primary action on the right.
-    function footerWith(primary, cancelLabel) {
-      var manual = manualLink();
+    // Allow and Secrets: the user acts. Configure manually (connect entry only) on the left, the leave button beside the
+    // one primary action on the right. A skill install says "Skip this server": the server stays Off and listed.
+    function footerWith(primary, cancelLabel, noManual) {
+      var manual = noManual ? null : manualLink();
       if (manual) footer.appendChild(manual);
       footer.appendChild($el('span', { class: 'grow' }));
-      var cancel = $el('button', { class: 'btn-ghost', type: 'button', textContent: cancelLabel || 'Cancel' });
+      var cancel = $el('button', { class: 'btn-ghost', type: 'button',
+        textContent: cancelLabel || (opts.entry === 'install' ? 'Skip this server' : 'Cancel') });
       cancel.onclick = dismiss;
       footer.appendChild(cancel);
       if (primary) footer.appendChild(primary);
+      focusPrimary(primary);
+    }
+
+    function focusPrimary(el) {
+      if (el && !el.disabled && typeof el.focus === 'function') el.focus();
+    }
+
+    // A quiet status box: a pill that names the state and one plain sentence. Off is the only red one.
+    function statusBox(pill, tone, text, heading) {
+      var tx = $el('span', { class: 'tx' });
+      if (heading) tx.appendChild($el('b', { textContent: heading }));
+      tx.appendChild(document.createTextNode(text));
+      return $el('div', { class: 'mcp-cannot' }, [$el('span', { class: 'pill ' + tone, textContent: pill }), tx]);
+    }
+
+    // Which shape this server is: it runs in the sandbox (review), on this computer (host), or is hosted (neither).
+    function flowKind() {
+      var keys = steps.map(function (s) { return s.key; });
+      return keys.indexOf('review') !== -1 ? 'sandbox' : keys.indexOf('host') !== -1 ? 'host' : 'hosted';
+    }
+    function secretsFollow(step) {
+      var at = steps.indexOf(step);
+      return steps.slice(at + 1).some(function (s) { return s.key === 'secrets'; });
+    }
+
+    // What the user is asked to approve, read once. A failed read leaves the rows out rather than inventing them.
+    function loadPreview() {
+      if (previewAsked) return;
+      previewAsked = true;
+      fetch('/api/config/mcp/' + encodeURIComponent(conn.id) + '/sandbox')
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          if (data && data.declaration) { preview = data; render(); }
+        })
+        .catch(function () {});
     }
 
     function renderAllow(step) {
-      body.appendChild($el('h3', { className: 'mcp-step-title', textContent: 'Allow ' + name + ' to run on this computer' }));
-      if (notice) body.appendChild($el('p', { class: 'mcp-step-text', textContent: notice }));
-      body.appendChild($el('p', { className: 'mcp-step-text', textContent: step.key === 'host'
-        ? name + ' runs a program on your computer with your access to files and the network. Gator has checked what it asks for. Windows will ask you to confirm.'
-        : name + ' runs a program in a protected sandbox on your computer. Gator has checked what it asks for.' }));
-      var prereq = opts.prerequisite || conn.prerequisite_warning;
-      if (prereq) body.appendChild($el('p', { class: 'mcp-prereq-warning', textContent: prereq }));
-      var waiting = !!(running && running.key === 'host');
-      if (err && err.declined) {
-        body.appendChild($el('p', { class: 'mcp-step-text', textContent: err.detail }));
-      } else if (err) {
-        body.appendChild($el('p', { class: 'mcp-step-text mcp-step-error', textContent: err.detail }));
+      var review = step.key === 'review';
+      var noDesktop = !!(err && err.noDesktop);
+      body.appendChild($el('h3', { className: 'mcp-step-title',
+        textContent: review ? 'Review permissions' : 'Allow ' + name + ' to run on this computer' }));
+      if (review) {
+        loadPreview();
+        body.appendChild($el('p', { className: 'mcp-step-text',
+          textContent: name + ' runs in Gator’s sandbox and can reach only the following. Nothing else on this computer.' }));
+        var rows = permissionRows(preview && preview.declaration);
+        if (rows.length) {
+          var kv = $el('div', { class: 'mcp-kv' });
+          rows.forEach(function (r) {
+            kv.appendChild($el('div', { class: 'mcp-kv-row' }, [
+              $el('span', { class: 'mcp-kv-k', textContent: r.key }),
+              $el('span', { class: 'mcp-kv-v', textContent: r.value }),
+            ]));
+          });
+          body.appendChild(kv);
+        }
+      } else {
+        body.appendChild($el('p', { className: 'mcp-step-text',
+          textContent: name + ' runs a program on your computer with your access to files and the network. ' +
+            'Gator has checked what it asks for. Windows will ask you to confirm.' }));
       }
-      var primary = $el('button', { class: 'btn-primary', type: 'button',
-        textContent: waiting ? 'Waiting for Windows…' : err ? 'Try again' : 'Allow and set up' });
+      var prereq = opts.prerequisite || conn.prerequisite_warning;
+      if (prereq) body.appendChild(statusBox('Needs', 'p-warn', prereq));
+      var waiting = !!(running && running.key === 'host');
+      if (notice && !err) {
+        body.appendChild(statusBox('Needs Allow', 'p-idle', name + ' needs your approval to run.'));
+      }
+      if (err && err.declined) {
+        body.appendChild(statusBox('Not allowed', 'p-idle', err.detail));
+      } else if (noDesktop) {
+        body.appendChild(statusBox('Off', 'p-err',
+          'You’re in the browser. Open Gator on this computer and try again, or use a hosted server that runs in the cloud.',
+          'This needs the Gator desktop app'));
+      } else if (err) {
+        body.appendChild(statusBox('Off', 'p-err', err.detail));
+      }
+      if (noDesktop) return footerWith(null, 'Close', true);
+      var primary = $el('button', { class: 'btn-primary', type: 'button' });
+      if (waiting) primary.textContent = 'Waiting for Windows…';
+      else if (err) primary.textContent = 'Try again';
+      else if (review) primary.textContent = secretsFollow(step) ? 'Continue' : 'Approve and set up';
+      else primary.textContent = secretsFollow(step) ? 'Allow and continue' : 'Allow and set up';
       if (waiting) primary.disabled = true;
       primary.onclick = function () { runAction(step); };
       footerWith(primary);
@@ -264,49 +355,69 @@
       body.appendChild($el('h3', { className: 'mcp-step-title', textContent: 'Secrets' }));
       body.appendChild($el('p', { className: 'mcp-step-text',
         textContent: 'Fill in the values this server needs. ' + (step.detail ? 'Missing: ' + step.detail : '') }));
-      if (err) body.appendChild($el('p', { class: 'mcp-step-text mcp-step-error', textContent: err.detail }));
+      if (err) body.appendChild(statusBox('Off', 'p-err', err.detail));
       buildSecretFields(step);
       var primary = $el('button', { class: 'btn-primary', type: 'button', textContent: err ? 'Try again' : 'Continue' });
       primary.onclick = function () { runAction(step); };
       footerWith(primary);
+      var first = body._secretHolder && body._secretHolder.querySelector && body._secretHolder.querySelector('input');
+      if (first && first.focus) first.focus();
     }
 
-    // One indeterminate bar and one status line that is replaced, never stacked. No percent and no timer: the backend
-    // job is what advances, and the page only says that it is working.
+    // The Gator loader and one status line that is replaced, never stacked, with one sentence on why it takes time.
+    // No percent and no timer: the backend job is what advances, and the page only says that it is working.
     function renderRunning(key) {
-      body.appendChild($el('h3', { className: 'mcp-step-title', textContent: 'Setting up ' + name }));
-      var bar = $el('div', { class: 'mcp-prog', role: 'progressbar', 'aria-label': 'Setting up ' + name });
-      bar.appendChild($el('i'));
-      body.appendChild(bar);
+      var kind = flowKind();
+      var starting = key === 'start';
+      var line = kind === 'hosted' ? 'Connecting to ' + name + '…'
+        : starting ? (kind === 'sandbox' ? 'Starting ' + name + ' in its sandbox…' : 'Starting ' + name + '…')
+        : (kind === 'sandbox' ? 'Building a sandbox for ' + name + '…' : 'Preparing packages…');
+      var why = kind === 'hosted' ? 'Gator is connecting to ' + name + ' and checking that it answers.'
+        : kind === 'sandbox'
+          ? 'Gator runs ' + name + ' in its own sandbox, so it can reach only what you approved. Building it takes a few minutes the first time, then it starts instantly.'
+          : name + ' runs on your computer, so Gator is downloading what it needs first. The first run takes a few minutes, then it starts instantly.';
+      body.appendChild($el('h3', { className: 'mcp-step-title', textContent: 'Set up ' + name }));
+      body.appendChild($el('div', { class: 'gator-loading', 'aria-hidden': 'true' }, [
+        $el('div', { class: 'gator-loading-icon' }, [
+          $el('span', { class: 'gator-chomp', textContent: '🐊' }),
+          $el('span', { class: 'gator-dots' }, [$el('span', { textContent: '.' }), $el('span', { textContent: '.' }), $el('span', { textContent: '.' })]),
+        ]),
+      ]));
       var status = $el('div', { class: 'mcp-run-status', role: 'status', 'aria-live': 'polite' });
-      status.appendChild($el('p', { class: 'mcp-step-text',
-        textContent: key === 'start' ? 'Starting ' + name + '…' : 'Preparing packages…' }));
-      if (slow) status.appendChild($el('p', { class: 'mcp-step-text', textContent: 'Still working. The first run can take a few minutes.' }));
+      status.appendChild($el('p', { class: 'mcp-status', textContent: line }));
       body.appendChild(status);
+      body.appendChild($el('p', { class: 'mcp-step-text', textContent: why }));
+      if (slow) body.appendChild($el('p', { class: 'mcp-status sub', role: 'status', textContent: 'Still working. This only happens the first time.' }));
       footer.appendChild($el('span', { class: 'grow' }));
       var bg = $el('button', { class: 'btn-ghost', type: 'button', textContent: 'Close, keep going in the background' });
       bg.onclick = dismiss;
       footer.appendChild(bg);
+      focusPrimary(bg);
     }
 
     // A real failure only: the backend reported failed/blocked, or an action returned an error. A blocked server cannot
-    // be retried, so only Close is offered.
+    // be retried, so only Close is offered. "Configure manually" is not offered here: the same server would fail again.
     function renderFailure(step, detail, canRetry) {
       body.appendChild($el('h3', { className: 'mcp-step-title', textContent: name + ' didn’t start' }));
-      body.appendChild($el('p', { class: 'mcp-step-text mcp-step-error', textContent: detail }));
+      body.appendChild(statusBox('Off', 'p-err', detail));
       var primary = null;
       if (canRetry) {
         primary = $el('button', { class: 'btn-primary', type: 'button', textContent: 'Try again' });
         primary.onclick = function () { runAction(step); };
       }
-      footerWith(primary, 'Close');
+      footerWith(primary, 'Close', true);
     }
 
     function renderConnected() {
-      body.appendChild($el('h3', { className: 'mcp-step-title', textContent: name + ' is ready' }));
       var tools = Number(conn.tool_count) || 0;
+      var tick = $el('span', { class: 'tick', 'aria-hidden': 'true', textContent: '✓' });
+      var head = $el('span', {}, [
+        $el('b', { textContent: name + ' is ready' }),
+        tools > 0 ? $el('span', { textContent: tools + ' tool' + (tools === 1 ? '' : 's') + ' available' }) : null,
+      ]);
+      body.appendChild($el('div', { class: 'mcp-done' }, [tick, head]));
       body.appendChild($el('p', { className: 'mcp-step-text',
-        textContent: (tools > 0 ? tools + ' tool' + (tools === 1 ? '' : 's') + ' available. ' : '') + 'Type / in chat to use them.' }));
+        textContent: tools > 0 ? 'Type / in chat to use them.' : 'Type / in chat to use its tools.' }));
       var doneBtn = $el('button', { class: 'btn-primary', type: 'button', textContent: 'Done' });
       doneBtn.onclick = finish;
       footer.appendChild($el('span', { class: 'grow' }));
@@ -335,26 +446,30 @@
     function runAction(step) {
       if (running) return inflight || Promise.resolve();
       err = null;
-      notice = '';
+      notice = false;
       running = { key: step.key };
       if (step.key !== 'host') startHint();
       render();
       var chain = stepAction(step)
         .then(function (result) {
           running = null;
-          stopHint();
           if (result && result.error) {
+            stopHint();
             // A failed step can change what the backend wants next (a start the sandbox refused now needs Allow).
             // Re-read the row: if the user is sent to Allow or Secrets, say so quietly; otherwise show the failure.
             return refreshAndAdvance().then(function () {
               var now = steps[currentIndex(steps)];
               var userStep = now && (now.key === 'host' || now.key === 'review' || now.key === 'secrets');
-              if (userStep && now.key !== step.key) notice = now.key === 'host' ? 'Needs Allow' : '';
-              else if (now) err = { key: now.key, detail: result.error, declined: !!result.declined };
+              if (userStep && now.key !== step.key) notice = now.key === 'host' || now.key === 'review';
+              else if (now) err = { key: now.key, detail: result.error, declined: !!result.declined, noDesktop: !!result.noDesktop };
               render();
             });
           }
-          return refreshAndAdvance().then(autoRunNext);
+          return refreshAndAdvance().then(function () {
+            var next = autoRunNext();
+            if (!next) stopHint();
+            return next;
+          });
         })
         .catch(function () {
           running = null;
@@ -407,7 +522,7 @@
       if (step.key === 'host') {
         var shell = window.gatorShell;
         if (!shell || typeof shell.requestHostConsent !== 'function') {
-          return Promise.resolve({ error: 'Requesting host access needs the AI Gator desktop app.' });
+          return Promise.resolve({ error: 'Requesting host access needs the AI Gator desktop app.', noDesktop: true });
         }
         return Promise.resolve(shell.requestHostConsent(conn.id)).then(function (res) {
           if (res && res.ok === false) {

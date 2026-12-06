@@ -20637,28 +20637,16 @@ select.mcp-form-input {
   color: var(--text-dim, #6b8db5);
   white-space: nowrap;
 }
-/* The stepper's own prepare bar — the mock's 6px rounded track, distinct from the 3px shimmer used by the older
-   connect dialog's sticky bar. It fills once; the backend job is what actually advances. */
-.mcp-prog {
-  height: 6px;
-  border-radius: 99px;
-  background: var(--surface2, #1a2332);
-  overflow: hidden;
-  margin: 6px 0 2px;
-}
-.mcp-prog > i {
-  display: block;
-  height: 100%;
-  width: 40%;
-  border-radius: 99px;
-  background: var(--accent, #4ade80);
-  transition: width 0.3s;
-  animation: mcp-shimmer 1.4s ease-in-out infinite;
+/* The stepper uses the shared Gator loader (.gator-loading). With reduced motion the dots stay put and visible. */
+.mcp-modal-overlay .gator-loading {
+  flex: none;
+  padding: 0.75rem 0;
+  min-height: 0;
 }
 @media (prefers-reduced-motion: reduce) {
-  .mcp-prog > i {
+  .mcp-modal-overlay .gator-dots span {
+    opacity: 1;
     animation: none;
-    width: 40%;
   }
 }
 .mcp-step-error {
@@ -20666,6 +20654,131 @@ select.mcp-form-input {
 }
 .mcp-run-status {
   margin-top: 8px;
+}
+.mcp-status {
+  font-size: 0.82rem;
+  color: var(--text);
+  margin: 2px 0 0;
+}
+.mcp-status.sub {
+  color: var(--text-dim);
+  font-size: 0.76rem;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+/* What a server may reach, as a quiet two-column table (Review permissions). */
+.mcp-kv {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  margin: 4px 0;
+}
+.mcp-kv > .mcp-kv-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 7px 10px;
+  font-size: 0.8rem;
+}
+.mcp-kv > .mcp-kv-row + .mcp-kv-row {
+  border-top: 1px solid var(--border);
+}
+.mcp-kv-k {
+  color: var(--text-dim);
+  width: 86px;
+  flex: none;
+}
+.mcp-kv-v {
+  color: var(--text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* A state said in one box: a pill that names it, then one plain sentence. Only Off is red. */
+.mcp-cannot {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface1);
+  padding: 10px 12px;
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+.mcp-cannot .tx {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.8rem;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+.mcp-cannot .tx b {
+  display: block;
+  color: var(--text);
+  font-size: 0.84rem;
+  margin-bottom: 2px;
+}
+.mcp-modal-overlay .pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 2px 8px 2px 6px;
+  border-radius: 99px;
+  white-space: nowrap;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.mcp-modal-overlay .pill::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.mcp-modal-overlay .pill.p-ok {
+  color: var(--success);
+}
+.mcp-modal-overlay .pill.p-warn {
+  color: var(--warn);
+}
+.mcp-modal-overlay .pill.p-err {
+  color: var(--danger);
+}
+.mcp-modal-overlay .pill.p-idle {
+  color: var(--text-dim);
+}
+.mcp-done {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 0 2px;
+}
+.mcp-done .tick {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  color: var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.1rem;
+  flex: none;
+}
+.mcp-done b {
+  display: block;
+  font-size: 0.95rem;
+  color: var(--text);
+}
+.mcp-done span span {
+  display: block;
+  font-size: 0.8rem;
+  color: var(--text-dim);
 }
 
 .mcp-step-title {
