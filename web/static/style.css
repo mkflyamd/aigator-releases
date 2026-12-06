@@ -4072,6 +4072,18 @@ body.gator-chat-expanded .gator-expand-btn {
 .skill-mention-section:first-child {
   border-top: none;
 }
+/* The slash picker's labelled groups: the label stays at the top while its group scrolls. */
+.skill-mention-group > .skill-mention-section {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.skill-mention-group + .skill-mention-group {
+  margin-top: 4px;
+}
+.skill-mention-group + .skill-mention-group > .skill-mention-section {
+  border-top: 1px solid var(--border);
+}
 
 .lookup-provider-toggle {
   display: flex;
@@ -20743,10 +20755,24 @@ select.mcp-form-input {
   font-size: 0.8rem;
   color: var(--text-dim, #6b8db5);
 }
-.mcp-whatrun summary {
+.mcp-whatrun-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
   cursor: pointer;
-  width: fit-content;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
+.mcp-whatrun-btn::before {
+  content: '\25B8\FE0E';
+  display: inline-block;
+  margin-right: 0.35em;
+  text-decoration: none;
+}
+.mcp-whatrun-btn[aria-expanded="true"]::before { content: '\25BE\FE0E'; }
+.mcp-whatrun-code[hidden] { display: none; }
 .mcp-whatrun-code {
   margin: 0.4rem 0 0;
   padding: 0.5rem 0.65rem;

@@ -1810,6 +1810,77 @@ function _wireMentionRowFocus(item) {
   });
 }
 
+const _PICKER_ACRONYMS = new Set(['mcp', 'ai', 'api', 'sso', 'pdf', 'sql', 'ui', 'ux', 'csv', 'url']);
+
+// A readable name from an id or file name: "snowflake-mcp-2.1.2.zip" -> "Snowflake MCP".
+function _readableSkillName(raw) {
+  return String(raw || '')
+    .replace(/\.(zip|skill|md)$/i, '')
+    .replace(/[-_ ]v?\d+(\.\d+)+$/i, '')
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((w) =>
+      _PICKER_ACRONYMS.has(w.toLowerCase()) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1),
+    )
+    .join(' ');
+}
+
+// What a picker row shows: the name after "/" and the readable text on the right. A bundled skill
+// ("plugin__skill") shows its own name with the plugin on the right; a label that is really a file
+// name or an internal id is replaced by a readable name.
+function _pickerRowText(s) {
+  const sep = s.id.indexOf('__');
+  if (sep > 0) {
+    return { alias: s.id.slice(sep + 2), right: _readableSkillName(s.id.slice(0, sep)) };
+  }
+  const label = s.label || '';
+  const rough = !label || label === s.id || /\.(zip|skill|md)$/i.test(label);
+  return { alias: s.chipAlias || s.id, right: rough ? _readableSkillName(label || s.id) : label };
+}
+
+function _pickerGroupOf(s) {
+  if (s._mcpInjected) return 'mcp';
+  return s._userCreated ? 'skills' : 'apps';
+}
+
+// Split filtered skills into the picker's labelled groups, in order; a group with no matches is
+// dropped. Browsing (no query) lists the user's own skills first, then installed ones A-Z; a query
+// keeps the relevance order.
+function _groupPickerSkills(matches, hasQuery) {
+  const defs = [
+    { key: 'skills', title: 'Skills' },
+    { key: 'mcp', title: 'MCP servers' },
+    { key: 'apps', title: 'Apps' },
+  ];
+  return defs
+    .map((d) => {
+      let items = matches.filter((s) => _pickerGroupOf(s) === d.key);
+      if (d.key === 'skills' && !hasQuery) {
+        const rank = (s) => (s.category === 'Mine' ? 0 : 1);
+        items = items.slice().sort((a, b) => {
+          const key = (s) => (s.chipAlias || s.id).toLowerCase();
+          return rank(a) - rank(b) || key(a).localeCompare(key(b));
+        });
+      }
+      return { key: d.key, title: d.title, items };
+    })
+    .filter((g) => g.items.length);
+}
+
+function _addPickerGroup(dd, title) {
+  const group = document.createElement('div');
+  group.className = 'skill-mention-group';
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', title);
+  const lbl = document.createElement('div');
+  lbl.className = 'skill-mention-section';
+  lbl.setAttribute('aria-hidden', 'true');
+  lbl.textContent = title;
+  group.appendChild(lbl);
+  dd.appendChild(group);
+  return group;
+}
+
 function _openSkillPickerDropdown(query) {
   // If dropdown is already open with the same query, don't rebuild (preserves expanded state)
   if (_mentionDropdown && _slashCurrentQuery === query) return;
@@ -1832,7 +1903,12 @@ function _openSkillPickerDropdown(query) {
     return;
   }
 
-  if (skillMatches.length) _addSectionLabel(_mentionDropdown, 'SKILLS');
+  const pickerGroups = _groupPickerSkills(skillMatches, !!q);
+  const groupEls = {};
+  pickerGroups.forEach((g) => {
+    groupEls[g.key] = _addPickerGroup(_mentionDropdown, g.title);
+  });
+  const orderedSkills = pickerGroups.flatMap((g) => g.items);
 
   const hasImages = _aigatorImages.length > 0;
 
@@ -1855,8 +1931,8 @@ function _openSkillPickerDropdown(query) {
   // them in the fallback flat section below.
   const _nestedCommandNames = new Set();
 
-  skillMatches.forEach((s) => {
-    const alias = s.chipAlias || s.id;
+  orderedSkills.forEach((s) => {
+    const rowText = _pickerRowText(s);
     const badgeHtml = s.labelBadge ? ` <span class="skill-alpha-badge">${s.labelBadge}</span>` : '';
     const actions = (s.actions || []).filter(
       (a) => !(s.id === 'gator' && a.group === 'export' && !hasImages),
@@ -1884,7 +1960,7 @@ function _openSkillPickerDropdown(query) {
 
     const mainZone = document.createElement('span');
     mainZone.className = 'skill-mention-main';
-    mainZone.innerHTML = `<span class="skill-mention-icon">${s.icon}</span><span class="skill-mention-name">/${alias}</span><span class="skill-mention-badge">${s.label}${badgeHtml}</span>`;
+    mainZone.innerHTML = `<span class="skill-mention-icon">${s.icon}</span><span class="skill-mention-name">/${escapeHtml(rowText.alias)}</span><span class="skill-mention-badge">${escapeHtml(rowText.right)}${badgeHtml}</span>`;
     mainZone.addEventListener('mousedown', (e) => {
       e.preventDefault();
       _commitSkillChipOnly(s, '/');
@@ -1969,7 +2045,7 @@ function _openSkillPickerDropdown(query) {
 
     _wireMentionRowFocus(item);
 
-    _mentionDropdown.appendChild(wrapper);
+    groupEls[_pickerGroupOf(s)].appendChild(wrapper);
   });
 
   // Fallback flat COMMANDS section — only for commands whose plugin skill
@@ -1978,7 +2054,7 @@ function _openSkillPickerDropdown(query) {
   // corresponding skill row).  Commands already nested above are excluded.
   const orphanedCommands = commandMatches.filter((c) => !_nestedCommandNames.has(c.name));
   if (orphanedCommands.length) {
-    _addSectionLabel(_mentionDropdown, 'COMMANDS');
+    const commandsGroup = _addPickerGroup(_mentionDropdown, 'Commands');
     orphanedCommands.forEach((cmd) => {
       const item = document.createElement('div');
       item.className = 'skill-mention-item';
@@ -1997,7 +2073,7 @@ function _openSkillPickerDropdown(query) {
 
       _wireMentionRowFocus(item);
 
-      _mentionDropdown.appendChild(item);
+      commandsGroup.appendChild(item);
     });
   }
 
