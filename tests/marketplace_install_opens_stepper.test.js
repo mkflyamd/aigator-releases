@@ -71,6 +71,22 @@ test('install opens the stepper for each connection that still needs setup, one 
   assert.strictEqual(allDone, 1, 'onAllDone fires once after the last queued connection');
 });
 
+test('closing a stepper mid-setup advances the queue instead of stranding the rest', async () => {
+  const openCalls = [];
+  const fns = loadFns(['_openSetupQueue', '_openSetupQueueForInstall'], {
+    window: fakeWindow(openCalls),
+    fetch: async () => THREE_ROWS,
+    Promise, Object, Array, String,
+  });
+  await fns._openSetupQueueForInstall(['m1', 'm2'], { name: 'P' }, () => {});
+  assert.strictEqual(openCalls.length, 1);
+  assert.strictEqual(openCalls[0].conn.id, 'm1');
+  // The user dismisses the first dialog; onClose must open the next queued server.
+  openCalls[0].opts.onClose();
+  assert.strictEqual(openCalls.length, 2, 'the dismissed dialog does not strand the queue');
+  assert.strictEqual(openCalls[1].conn.id, 'm2');
+});
+
 test('connections with no setup field (older backend) are skipped, not opened', async () => {
   const openCalls = [];
   const fns = loadFns(['_openSetupQueue', '_openSetupQueueForInstall'], {

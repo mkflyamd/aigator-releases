@@ -2019,14 +2019,13 @@
     var head = queue[0];
     var rest = queue.slice(1);
     var title = skill && skill.name ? '“' + skill.name + '” setup' : 'Server setup';
-    window.openMcpSetupStepper(head, {
-      entry: 'install',
-      title: title,
-      onDone: function () {
-        if (typeof window._loadMcpConnections === 'function') window._loadMcpConnections();
-        _openSetupQueue(rest, skill, onAllDone);
-      },
-    });
+    // Advance to the next server whether this one was finished (onDone) or the user dismissed it (onClose). A closed
+    // dialog must not strand the servers queued after it; each is still reachable from Settings later if skipped.
+    function next() {
+      if (typeof window._loadMcpConnections === 'function') window._loadMcpConnections();
+      _openSetupQueue(rest, skill, onAllDone);
+    }
+    window.openMcpSetupStepper(head, { entry: 'install', title: title, onDone: next, onClose: next });
   }
 
   async function _openSetupQueueForInstall(connectionIds, skill, onAllDone) {

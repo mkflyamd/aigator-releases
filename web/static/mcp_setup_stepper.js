@@ -110,12 +110,32 @@
     modal.appendChild(footer);
 
     var handle = { close: close };
+    var finished = false; // set once the dialog ends, so onDone/onClose never both fire
 
+    // Raw teardown — no callbacks. Used internally and by handle.close() (a programmatic close must not advance a
+    // caller's queue as if the user dismissed it).
     function close() {
       if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
       overlay = null;
     }
-    closeBtn.onclick = close;
+
+    // The user cleared every step: close and report completion exactly once.
+    function finish() {
+      if (finished) return;
+      finished = true;
+      close();
+      if (typeof opts.onDone === 'function') opts.onDone(conn);
+    }
+
+    // The user left before finishing (Cancel or ×): close and tell the caller, so an install queue can move on to
+    // the next server rather than stranding the rest. Report it once.
+    function dismiss() {
+      close();
+      if (finished) return;
+      finished = true;
+      if (typeof opts.onClose === 'function') opts.onClose(conn);
+    }
+    closeBtn.onclick = dismiss;
 
     function render() {
       if (!overlay) return;
@@ -156,6 +176,21 @@
       strip.appendChild(list);
       strip.appendChild($el('span', { class: 'mcp-stepcap', textContent: 'Step ' + (cur + 1) + ' of ' + steps.length }));
 
+      // Everything is done: the mock's final screen — a Connected state (with the tool count when the row has one) and
+      // a single Done button that closes and reports completion. No live Start button, because nothing is left to do.
+      if (steps.every(function (s) { return s.state === 'done'; })) {
+        body.appendChild($el('h3', { className: 'mcp-step-title', textContent: 'Connected' }));
+        var tools = Number(conn.tool_count) || 0;
+        body.appendChild($el('p', { className: 'mcp-step-text',
+          textContent: tools > 0 ? 'Ready to use, with ' + tools + ' tool' + (tools === 1 ? '' : 's') + '.'
+            : 'This server is ready to use.' }));
+        var doneBtn = $el('button', { class: 'btn-primary', type: 'button', textContent: 'Done' });
+        doneBtn.onclick = finish;
+        footer.appendChild($el('span', { class: 'grow' }));
+        footer.appendChild(doneBtn);
+        return;
+      }
+
       var step = steps[cur];
       body.appendChild($el('h3', { className: 'mcp-step-title', textContent: STEP_TITLES[step.key] || label(step) }));
       body.appendChild($el('p', { className: 'mcp-step-text', textContent: stepText(step) }));
@@ -171,7 +206,7 @@
       if (running && running.key === step.key) primary.disabled = true;
       primary.onclick = function () { runAction(step); };
       var cancel = $el('button', { class: 'btn-ghost', type: 'button', textContent: 'Cancel' });
-      cancel.onclick = close;
+      cancel.onclick = dismiss;
       footer.appendChild(cancel);
       footer.appendChild($el('span', { class: 'grow' }));
       footer.appendChild(primary);
@@ -272,9 +307,11 @@
           return null;
         });
       }
-      // start: the server starts on the next health check / connect; nothing extra to post here.
+      // start: run a health check to start the server and learn whether it is up. A dead server answers HTTP 200 with
+      // {ok:false,error}, so resp.ok alone is not success — read the body's own ok flag and show its plain reason.
       return postJson(base + '/health', {}).then(function (r) {
-        if (!r.ok) return { error: errorText(r.data, 'The server did not start.') };
+        if (!r.ok || (r.data && r.data.ok === false))
+          return { error: errorText(r.data, 'The server did not start.') };
         return null;
       });
     }
@@ -312,9 +349,9 @@
           conn.setup = row.setup;
           steps = row.setup;
         }
-        var done = steps.every(function (s) { return s.state === 'done'; });
         render();
-        if (done && typeof opts.onDone === 'function') opts.onDone(conn);
+        // Completion is reported once, by the all-done screen's Done button (finish()). Advancing the queue here
+        // would fire onDone and let the Done click fire it again.
       });
     }
 

@@ -36,6 +36,15 @@ function text(node, out = []) {
   return out.join('\n');
 }
 
+function findButton(node, label) {
+  if (node && node.tag === 'button' && (node.textContent || '') === label) return node;
+  for (const c of (node && node.children) || []) {
+    const hit = findButton(c, label);
+    if (hit) return hit;
+  }
+  return null;
+}
+
 function boot(extra = {}) {
   const { root, document } = fakeDom();
   const context = {
@@ -112,5 +121,68 @@ test('a prepare job that fails shows its reason and leaves the step to try again
   await h.runAction({ key: 'prepare' });
   const t = text(root);
   assert.match(t, /uv is not installed/);
+  assert.match(t, /Try again|Retry/i);
+});
+
+// Defect 3: when every step is done the dialog shows a Connected / Done screen, never a live Start button.
+test('an all-done setup shows a Connected body and a Done button, not a Start action', () => {
+  let closed = false;
+  const conn = { id: 'c3', name: 'Snowflake', tool_count: 12, setup: [
+    { key: 'review', state: 'done', detail: '' },
+    { key: 'prepare', state: 'done', detail: '' },
+    { key: 'start', state: 'done', detail: '' },
+  ] };
+  const { context, root } = boot();
+  const h = context.window.openMcpSetupStepper(conn, { entry: 'connect', onDone: () => { closed = true; } });
+  const t = text(root);
+  assert.match(t, /Connected/i, 'the finished state is named');
+  assert.match(t, /Done/, 'a Done action is offered');
+  assert.doesNotMatch(t, /^\s*Start\s*$/m, 'no stray Start button when everything is done');
+  // The Done button closes.
+  const done = findButton(root, 'Done');
+  assert.ok(done, 'a Done button exists');
+  done.onclick();
+  assert.strictEqual(closed, true, 'Done closes and reports completion');
+});
+
+// Defect 4a: a start whose health check returns {ok:false,error} must show the reason and not advance.
+test('a start that the backend reports as not-ok shows the reason and stays on Try again', async () => {
+  const conn = { id: 'c4', name: 'S', setup: [
+    { key: 'review', state: 'done', detail: '' },
+    { key: 'start', state: 'current', detail: '' },
+  ] };
+  const fetch = async (url) => {
+    if (url.endsWith('/health'))
+      return { ok: true, json: async () => ({ ok: false, error: 'The server exited with code 1.' }) };
+    if (url.endsWith('/api/config/mcp')) return { ok: true, json: async () => ({ connections: [conn] }) };
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  const { context, root } = boot({ fetch });
+  const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
+  await h.runAction({ key: 'start' });
+  const t = text(root);
+  assert.match(t, /The server exited with code 1\./);
+  assert.match(t, /Try again|Retry/i);
+  // It must not have marked the start done and advanced.
+  assert.doesNotMatch(t, /Connected/i);
+});
+
+// Defect 4b: a secrets POST that returns {ok:false,error} must show that reason and not advance.
+test('a secrets save the backend rejects shows its reason and does not advance', async () => {
+  const conn = { id: 'c5', name: 'S', setup: [
+    { key: 'secrets', state: 'current', detail: 'API_KEY' },
+    { key: 'start', state: 'pending', detail: '' },
+  ] };
+  const fetch = async (url) => {
+    if (url.endsWith('/complete-secrets'))
+      return { ok: true, json: async () => ({ ok: false, error: 'Missing value(s) for: API_KEY' }) };
+    if (url.endsWith('/api/config/mcp')) return { ok: true, json: async () => ({ connections: [conn] }) };
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  const { context, root } = boot({ fetch });
+  const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
+  await h.runAction({ key: 'secrets' });
+  const t = text(root);
+  assert.match(t, /Missing value\(s\) for: API_KEY/);
   assert.match(t, /Try again|Retry/i);
 });
