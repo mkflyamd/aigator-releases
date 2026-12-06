@@ -11,16 +11,16 @@
   var STEP_LABELS = {
     review: 'Review access',
     host: 'Allow on this computer',
-    secrets: 'Enter its keys',
+    secrets: 'Secrets',
     prepare: 'Prepare packages',
-    start: 'Start it',
+    start: 'Start the server',
   };
   var STEP_TITLES = {
     review: 'Review access',
     host: 'Allow on this computer',
-    secrets: 'Enter its keys',
+    secrets: 'Secrets',
     prepare: 'Prepare packages',
-    start: 'Start it',
+    start: 'Start the server',
   };
   // The one primary button per step, named for the action the user takes (mirrors the approved mock).
   var STEP_ACTIONS = {
