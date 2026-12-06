@@ -2104,6 +2104,13 @@
       document.head.appendChild(_ms);
     </script>
     <script>
+      // The MCP setup stepper. Loaded after mcp_add_modal.js so it can reuse that file's modal chrome helpers.
+      var _ssb = '?t=' + Date.now();
+      var _ss = document.createElement('script');
+      _ss.src = '/static/mcp_setup_stepper.js' + _ssb;
+      document.head.appendChild(_ss);
+    </script>
+    <script>
       var _cb = '?t=' + Date.now();
       document.write('<scr' + 'ipt src="/static/gator-empty-state.js' + _cb + '"><\/scr' + 'ipt>');
       document.write('<scr' + 'ipt src="/static/onboarding.js' + _cb + '"><\/scr' + 'ipt>');

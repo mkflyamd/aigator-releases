@@ -20573,6 +20573,126 @@ select.mcp-form-input {
   }
 }
 
+/* ── MCP setup stepper (design/mocks/mcp-setup-stepper.html) ─────────────────────────────────────────────
+   A quiet numbered step strip over the existing mcp-modal chrome. Only these classes are new; the modal, footer,
+   buttons, progress bar and pills are the shared ones above. */
+.mcp-scope {
+  font-size: 0.76rem;
+  color: var(--text-dim, #6b8db5);
+  padding: 8px 18px 0;
+}
+.mcp-steps {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 18px 2px;
+  flex-wrap: wrap;
+}
+.mcp-steps-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+.mcp-step-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  color: var(--text-dim, #6b8db5);
+  position: relative;
+}
+.mcp-step-row.cur {
+  color: var(--text, #dbeafe);
+  font-weight: 600;
+}
+.mcp-step-row.off {
+  color: var(--danger, #ef4444);
+}
+.mcp-step-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid var(--border2, #2a4a6b);
+  display: grid;
+  place-items: center;
+  font-size: 0.6rem;
+  font-weight: 600;
+  color: var(--text-sub, #4a6a8a);
+  flex: none;
+}
+.mcp-step-dot.done {
+  border-color: var(--accent, #4ade80);
+  color: var(--accent, #4ade80);
+  background: color-mix(in srgb, var(--accent, #4ade80) 10%, transparent);
+}
+.mcp-step-dot.cur {
+  border-color: var(--accent, #4ade80);
+  background: color-mix(in srgb, var(--accent, #4ade80) 18%, transparent);
+  color: var(--accent, #4ade80);
+  font-weight: 700;
+}
+.mcp-step-dot.off {
+  border-color: var(--danger, #ef4444);
+  color: var(--danger, #ef4444);
+}
+.mcp-step-ln {
+  width: 16px;
+  height: 1px;
+  background: var(--border2, #2a4a6b);
+  flex: none;
+}
+.mcp-step-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mcp-step-state {
+  font-size: 0.72rem;
+  color: var(--text-sub, #4a6a8a);
+  text-transform: none;
+}
+.mcp-step-row.cur .mcp-step-state {
+  color: var(--accent, #4ade80);
+}
+.mcp-step-row.off .mcp-step-state {
+  color: var(--danger, #ef4444);
+}
+.mcp-stepcap {
+  margin-left: auto;
+  font-size: 0.74rem;
+  color: var(--text-dim, #6b8db5);
+  white-space: nowrap;
+}
+.mcp-step-title {
+  font-size: 0.95rem;
+  font-weight: 600;
+  margin: 2px 0 0;
+}
+.mcp-step-text {
+  font-size: 0.82rem;
+  color: var(--text-dim, #6b8db5);
+  line-height: 1.5;
+  margin: 0;
+}
+.mcp-resume {
+  font-size: 0.74rem;
+  color: var(--text-sub, #4a6a8a);
+  white-space: nowrap;
+}
+.mcp-modal-footer .grow {
+  flex: 1;
+}
+[data-theme='light'] .mcp-step-row.cur .mcp-step-state {
+  color: var(--accent, #16a34a);
+}
+
 .mcp-connect-body {
   padding: 24px 24px 20px;
   gap: 16px;
