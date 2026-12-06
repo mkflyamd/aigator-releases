@@ -264,3 +264,19 @@ def test_a_connect_the_previous_run_never_finished_is_not_left_connecting_foreve
     assert snowflake["enabled"] is False
     assert "closed before" in snowflake["connect_error"]
     assert other["connect_status"] == "healthy"
+
+
+def test_an_edit_that_changes_the_launch_is_judged_as_edited_not_as_stored(monkeypatch):
+    """The form's edit carries the stored approval onto the edited command. Judging the stored record instead of the
+    edited one would find its own approval current and start the changed launch without a review."""
+    from mcp import containment
+
+    stored = _prepared_conn(args=["run", "a"])
+    monkeypatch.setattr(manager, "_load_connections", lambda: [stored])
+    monkeypatch.setattr(mcp_service, "policy_error", lambda c: "")
+    monkeypatch.setattr(containment, "effective", lambda c, name: SimpleNamespace(contained=True))
+    monkeypatch.setattr(mcp_service, "approval_is_current", lambda c: c["args"] == ["run", "a"])
+    monkeypatch.setattr(manager, "_can_probe", lambda c: False)
+
+    assert manager._consent_needed(dict(stored), starting=True) == ""
+    assert "approval" in manager._consent_needed(dict(stored, args=["run", "b"]), starting=True)

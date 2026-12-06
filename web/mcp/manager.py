@@ -133,8 +133,8 @@ def _consent_needed(conn: dict, starting: bool = False, probing: bool = False) -
     """Why this stdio connection cannot start until the user approves it, or "" when it can start now.
 
     A server that can be contained needs the sandbox review (an unsigned approval). A server that cannot be contained
-    needs the native host-consent dialog. Both read a stored record, so a connection that was just built (no stored id
-    yet) always reports the reason it needs one. A stored record whose approval or consent is current returns "".
+    needs the native host-consent dialog. A connection that was just built (no stored approval yet) always reports the reason
+    it needs one. One whose approval or consent is current for the launch as handed in returns "".
 
     `starting` is the save path's connect: a server that still has to download its packages (prepared, no baseline
     yet) is not refused before its first preparation, because `ensure_prepared` does that within the same start and
@@ -150,8 +150,10 @@ def _consent_needed(conn: dict, starting: bool = False, probing: bool = False) -
         # The add dialog's own probe of a new server: it runs inside the sandbox under the declaration the review
         # will show, and the record it produces is disabled until that review is stored. It is not a start.
         return ""
-    stored = next((c for c in _load_connections() if c.get("id") == conn.get("id")), None) if conn.get("id") else None
-    record = stored or conn
+    # The edited connection carries the stored `sandbox` (approval, baseline, findings) but its own command and args, so
+    # judging it as handed in is what makes a changed launch need a new review; the stored record would find its own
+    # unchanged approval current.
+    record = conn
     # A stored finding that the sandbox could not run the server makes it a host server for the row and for every start,
     # so both offer the same step instead of a review that fails again. A new server has no finding, so the save path
     # still stores a containable one disabled with the review offered.
