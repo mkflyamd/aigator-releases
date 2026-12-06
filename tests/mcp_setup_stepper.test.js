@@ -209,3 +209,29 @@ test('a secrets save the backend rejects shows its reason and does not advance',
   assert.match(t, /Missing value\(s\) for: API_KEY/);
   assert.match(t, /Try again|Retry/i);
 });
+
+test('Escape closes only the stepper: capture-phase, stops propagation so the Settings drawer stays open', () => {
+  const { root, document } = fakeDom();
+  const listeners = [];
+  document.addEventListener = (type, fn, capture) => listeners.push({ type, fn, capture });
+  document.removeEventListener = (type, fn) => {
+    const i = listeners.findIndex((l) => l.type === type && l.fn === fn);
+    if (i !== -1) listeners.splice(i, 1);
+  };
+  const context = { document, window: { document }, console, setTimeout, clearTimeout, Set, Map,
+    fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  vm.createContext(context);
+  vm.runInContext(source, context);
+  let closed = 0;
+  context.window.openMcpSetupStepper({ id: 'c6', name: 'S', setup: [
+    { key: 'review', state: 'current', detail: '' }, { key: 'start', state: 'pending', detail: '' },
+  ] }, { entry: 'connect', onClose: () => { closed += 1; } });
+  const esc = listeners.find((l) => l.type === 'keydown');
+  assert.ok(esc, 'the stepper listens for Escape');
+  assert.strictEqual(esc.capture, true, 'capture phase, so it runs before the drawer handler');
+  let stopped = false;
+  esc.fn({ key: 'Escape', stopPropagation() { stopped = true; }, preventDefault() {} });
+  assert.ok(stopped, 'the Escape does not reach the drawer handler');
+  assert.strictEqual(closed, 1, 'the caller is told the user left');
+  assert.strictEqual(listeners.filter((l) => l.type === 'keydown').length, 0, 'the key handler is removed with the dialog');
+});

@@ -115,9 +115,20 @@
     // Raw teardown — no callbacks. Used internally and by handle.close() (a programmatic close must not advance a
     // caller's queue as if the user dismissed it).
     function close() {
+      document.removeEventListener('keydown', onKey, true);
       if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
       overlay = null;
     }
+
+    // Escape leaves only this dialog. Capture phase + stopPropagation keeps it from reaching the Settings drawer's
+    // document-level Escape handler, which would close the drawer behind the dialog too.
+    function onKey(e) {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      if (e.preventDefault) e.preventDefault();
+      dismiss();
+    }
+    document.addEventListener('keydown', onKey, true);
 
     // The user cleared every step: close and report completion exactly once.
     function finish() {
