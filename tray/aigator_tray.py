@@ -355,6 +355,55 @@ def _evict_old_watchdog():
         _log(f"orphan opencode-helper sweep failed (non-fatal): {e}")
 
 
+def _secure_store():
+    """AI Gator's per-user encrypted store, imported late so a compiled tray without `web/` on sys.path still starts."""
+    for candidate in (ROOT / "web", ROOT / "app" / "web"):
+        if str(candidate) not in sys.path:
+            sys.path.insert(0, str(candidate))
+    import secure_store
+
+    return secure_store
+
+
+def _electron_consent_key_file() -> Path:
+    """The encrypted consent key file the installer track's Electron keeps (safeStorage/DPAPI, same user)."""
+    return Path.home() / "AppData" / "Roaming" / "gator" / "mcp-consent" / "mcp-host-consent-key.bin"
+
+
+def _ensure_channel_keys() -> tuple[str, str]:
+    """The key pair the backend verifies: (shell key, consent key). Created once and kept encrypted at rest, so an
+    approval stored in one launch still verifies in the next. The consent key is adopted from the installer track's
+    Electron store first, so switching between tracks never invalidates a saved host approval. If the OS store is
+    unusable, fresh keys are used for this launch only."""
+    import secrets
+
+    store = _secure_store()
+    try:
+        shell_key = store.get("tray/shell-key")
+        consent_key = store.get("tray/consent-key")
+        if not shell_key:
+            shell_key = secrets.token_hex(32)
+            store.set("tray/shell-key", shell_key)
+        if not consent_key:
+            electron_key = _electron_consent_key_file()
+            if electron_key.exists() and store.store_at("tray/consent-key", None, electron_key):
+                consent_key = store.get("tray/consent-key")
+            if not consent_key:
+                consent_key = secrets.token_hex(32)
+                store.set("tray/consent-key", consent_key)
+        return shell_key, consent_key
+    except Exception as exc:  # a vault that is unavailable must not stop the app from starting
+        _log(f"channel keys unavailable, using this-launch keys: {exc}")
+        return secrets.token_hex(32), secrets.token_hex(32)
+
+
+def _channel_env() -> dict:
+    """The environment additions every backend-owning child gets, so the shell key and the native host-consent channel
+    exist on this launch path exactly as they do in the installer track."""
+    shell_key, consent_key = _ensure_channel_keys()
+    return {"AIGATOR_SHELL_KEY": shell_key, "AIGATOR_CONSENT_KEY": consent_key}
+
+
 def _start_watchdog():
     global _watchdog_proc
     try:
@@ -374,12 +423,14 @@ def _start_watchdog():
         log_fh = open(LOG_FILE, "a")
     except OSError:
         log_fh = subprocess.DEVNULL
+    child_env = {**os.environ, **_channel_env()}
     _watchdog_proc = subprocess.Popen(
         [PYTHON, str(WATCHDOG)],
         cwd=str(ROOT),
         creationflags=flags,
         stdout=log_fh,
         stderr=subprocess.STDOUT,
+        env=child_env,
     )
     try:
         PID_FILE.write_text(str(_watchdog_proc.pid))

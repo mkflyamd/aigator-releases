@@ -511,6 +511,23 @@ def set(name: str, value: str) -> None:  # noqa: A001 - public API name
                 _shred(legacy)
 
 
+def store_at(name: str, value: str | None, source: Path) -> bool:
+    """Adopt a blob another component already protected with the same OS mechanism (Electron's safeStorage/DPAPI
+    file). `value`, when given, is stored as-is; otherwise the blob is unprotected and the text stored. Returns False
+    for a missing or undecryptable blob and never raises, so a stale file from another install cannot stop startup."""
+    path = _path(name)
+    with _LOCK:
+        try:
+            text = value if value is not None else _unprotect(source.read_bytes()).decode("utf-8", "ignore")
+            if not text:
+                return False
+            _write_blob(path, text)
+            return True
+        except Exception as exc:
+            _log.info("did not adopt %s: %s", source.name, exc)
+            return False
+
+
 def delete(name: str) -> None:
     path = _path(name)
     with _LOCK:
