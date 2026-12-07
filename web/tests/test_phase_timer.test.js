@@ -60,8 +60,15 @@ assert.ok(source.includes('msg.started_at'), 'the status handler must read start
   });
   assert.strictEqual(phases[0].level, 'info');
   assert.strictEqual(phases[1].level, 'info');
-  assert.strictEqual(phases[2].level, 'warn', 'the running phase warns after 120s despite heartbeats');
-  assert.ok(source.includes('if (!msg.heartbeat)'), 'the handler must not reset the clock on a heartbeat');
+  assert.strictEqual(
+    phases[2].level,
+    'warn',
+    'the running phase warns after 120s despite heartbeats',
+  );
+  assert.ok(
+    source.includes('if (!msg.heartbeat)'),
+    'the handler must not reset the clock on a heartbeat',
+  );
 }
 
 console.log('ok');

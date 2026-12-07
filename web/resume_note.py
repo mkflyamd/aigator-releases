@@ -100,7 +100,8 @@ def resume_note(history: list[dict]) -> str:
         lines.append("It was cut off before it finished. Continue from the results above instead of starting over.")
     for rid in unread:
         lines.append(
-            f"run_on_host request {rid} was proposed and its result has not been read. Call host_command_result "
-            "with that request_id before proposing another command."
+            f"run_on_host request {rid} was proposed and its result has not been read. Do not run or approve it "
+            "yourself: wait for the user to click Run, then call host_command_result with that request_id before "
+            "proposing another command."
         )
     return "\n\n" + "\n".join(lines)

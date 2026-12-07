@@ -6,6 +6,10 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('gatorShell', {
   isShell: true,
   platform: process.platform,
+  ...(process.env.AIGATOR_PANE_TRACE === '1'
+    ? { paneTraceClick: (app) => ipcRenderer.send('pane-trace:click', app, Date.now()) }
+    : {}),
+  switchPane: (to, seq) => ipcRenderer.invoke('pane:switch', to, seq),
 
   // ── Slack (backwards-compatible — existing callers unchanged) ──────
   showSlack: () => ipcRenderer.invoke('external-pane:show', 'slack'),
@@ -37,6 +41,10 @@ contextBridge.exposeInMainWorld('gatorShell', {
     ipcRenderer.on('outlook-pane:compose-closed', listener);
     return () => ipcRenderer.removeListener('outlook-pane:compose-closed', listener);
   },
+  popOutTerminal: (sessionId, label) => ipcRenderer.invoke('terminal:pop-out', sessionId, label),
+  closeTerminalPopout: (sessionId) => ipcRenderer.invoke('terminal:close-pop-out', sessionId),
+  onTerminalPopoutClosed: (cb) =>
+    ipcRenderer.on('terminal:popout-closed', (_e, sessionId) => cb(sessionId)),
 
   // ── OneDrive ────────────────────────────────────────────────────────
   showOneDrive: () => ipcRenderer.invoke('external-pane:show', 'onedrive'),
@@ -88,8 +96,20 @@ contextBridge.exposeInMainWorld('gatorShell', {
   // ── Generic custom app panes ───────────────────────────────────────
   // show/hide/navigate for any custom app by id (e.g. 'custom-gmail').
   showCustomApp: (id) => ipcRenderer.invoke('external-pane:show', id),
+  getSearchEngine: () => ipcRenderer.invoke('search-engine:get'),
+  setSearchEngine: (id) => ipcRenderer.invoke('search-engine:set', id),
   hideCustomApp: (id) => ipcRenderer.invoke('external-pane:hide', id),
   createCustomApp: (appConfig) => ipcRenderer.invoke('custom-app:create', appConfig),
+  customAppSetHidden: (id, hidden) => ipcRenderer.invoke('custom-app:set-hidden', id, hidden),
+  customAppRenamed: (id, name) => ipcRenderer.invoke('custom-app:renamed', id, name),
+  customAppClearData: (id) => ipcRenderer.invoke('custom-app:clear-data', id),
+  customAppTeardown: (id) => ipcRenderer.invoke('custom-app:teardown', id),
+  customAppOpenRename: (id) => ipcRenderer.send('custom-app:open-rename', id),
+  onCustomAppStar: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('custom-app:star-event', listener);
+    return () => ipcRenderer.removeListener('custom-app:star-event', listener);
+  },
 
   // Debug/introspection: which external app is currently the active tile.
   getActiveApp: () => ipcRenderer.invoke('shell:get-active-app'),
@@ -144,4 +164,24 @@ contextBridge.exposeInMainWorld('gatorShell', {
   // the "My Widgets" drawer eye toggle). excluded=true → hidden during capture.
   setWidgetCaptureExcluded: (widgetId, excluded) =>
     ipcRenderer.invoke('hud:set-capture-for-widget', widgetId, excluded),
+
+  // -- Web pane pins --
+  // Re-read a pinned page or element from its custom-app pane (Gator renderer only).
+  webPinRecapture: (appId, locator, url) =>
+    ipcRenderer.invoke('web-pin:recapture', appId, locator, url),
+  webPinGoTo: (appId, url) => ipcRenderer.invoke('web-pin:go-to', appId, url),
+  onWebPinCaptured: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('web-pin:captured', listener);
+    return () => ipcRenderer.removeListener('web-pin:captured', listener);
+  },
+  onWebPinEvent: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('web-pin:event', listener);
+    return () => ipcRenderer.removeListener('web-pin:event', listener);
+  },
+  // Host consent for an MCP server that must run outside the sandbox. The main
+  // process fetches the preview, shows a native dialog, and signs on Allow; this
+  // only asks. Resolves to { ok: true, digest } or { ok: false, cancelled/error }.
+  requestHostConsent: (connectionId) => ipcRenderer.invoke('mcp-host-consent', connectionId),
 });
