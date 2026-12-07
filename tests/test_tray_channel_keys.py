@@ -86,3 +86,43 @@ def test_spawn_electron_passes_the_channel_keys(monkeypatch):
     assert captured["env"]["GATOR_URL"] == "http://localhost:8000"
     assert captured["env"]["AIGATOR_SHELL_KEY"] == "aigator-fake-api-key"
     assert captured["env"]["AIGATOR_CONSENT_KEY"] == "aigator-fake-api-key"
+
+
+def test_electron_key_is_found_in_the_port_scoped_profile(monkeypatch, tmp_path):
+    # shell/main.js scopes userData by port (gator-shell-8000, gator-shell-8002, ...), so a fixed "gator" path can
+    # never match. The stable profile (8000) is preferred over a dev one.
+    tray = load_tray()
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    dev = tmp_path / "gator-shell-8002" / "mcp-consent"
+    dev.mkdir(parents=True)
+    (dev / "mcp-host-consent-key.bin").write_bytes(b"dev")
+    stable = tmp_path / "gator-shell-8000" / "mcp-consent"
+    stable.mkdir(parents=True)
+    (stable / "mcp-host-consent-key.bin").write_bytes(b"stable")
+    assert tray._electron_consent_key_file() == stable / "mcp-host-consent-key.bin"
+
+
+def test_electron_key_is_none_when_no_profile_has_one(monkeypatch, tmp_path):
+    tray = load_tray()
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    assert tray._electron_consent_key_file() is None
+
+
+def test_first_run_adopts_the_electron_key(monkeypatch, tmp_path):
+    tray = load_tray()
+    store = {}
+    fake = mock.Mock()
+    fake.get.side_effect = lambda name: store.get(name)
+    fake.set.side_effect = lambda name, value: store.__setitem__(name, value)
+
+    def _adopt(name, value, source):
+        store[name] = "adopted-" + str(source.name)
+        return True
+
+    fake.store_at.side_effect = _adopt
+    src = tmp_path / "mcp-host-consent-key.bin"
+    src.write_bytes(b"x")
+    monkeypatch.setattr(tray, "_secure_store", lambda: fake)
+    monkeypatch.setattr(tray, "_electron_consent_key_file", lambda: src)
+    _shell, consent = tray._ensure_channel_keys()
+    assert consent == "adopted-mcp-host-consent-key.bin"

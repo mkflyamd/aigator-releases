@@ -39,7 +39,7 @@ class SecureStoreError(RuntimeError):
 # ── DPAPI backend ───────────────────────────────────────────────────────────
 
 
-def _dpapi(protect: bool, data: bytes) -> bytes:
+def _dpapi(protect: bool, data: bytes, entropy: bytes | None = _ENTROPY) -> bytes:
     if sys.platform != "win32":
         raise SecureStoreError("secure_store is only supported on Windows (DPAPI)")
     import ctypes
@@ -60,14 +60,17 @@ def _dpapi(protect: bool, data: bytes) -> bytes:
         return _Blob(len(raw), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), buf
 
     in_blob, _keep1 = _blob(data)
-    ent_blob, _keep2 = _blob(_ENTROPY)
+    ent_arg = None
+    _keep2 = None
+    if entropy:
+        ent_arg, _keep2 = _blob(entropy)
     out_blob = _Blob()
     UI_FORBIDDEN = 0x1
     if protect:
-        ok = fn(ctypes.byref(in_blob), "AI Gator", ctypes.byref(ent_blob),
+        ok = fn(ctypes.byref(in_blob), "AI Gator", ctypes.byref(ent_arg) if ent_arg else None,
                 None, None, UI_FORBIDDEN, ctypes.byref(out_blob))
     else:
-        ok = fn(ctypes.byref(in_blob), None, ctypes.byref(ent_blob),
+        ok = fn(ctypes.byref(in_blob), None, ctypes.byref(ent_arg) if ent_arg else None,
                 None, None, UI_FORBIDDEN, ctypes.byref(out_blob))
     if not ok:
         raise OSError(f"DPAPI call failed: {ctypes.WinError()}")
@@ -514,11 +517,23 @@ def set(name: str, value: str) -> None:  # noqa: A001 - public API name
 def store_at(name: str, value: str | None, source: Path) -> bool:
     """Adopt a blob another component already protected with the same OS mechanism (Electron's safeStorage/DPAPI
     file). `value`, when given, is stored as-is; otherwise the blob is unprotected and the text stored. Returns False
-    for a missing or undecryptable blob and never raises, so a stale file from another install cannot stop startup."""
+    for a missing or undecryptable blob and never raises, so a stale file from another install cannot stop startup.
+
+    Electron protects its file the way Chromium's OSCrypt does on Windows — CryptProtectData with an EMPTY entropy — so
+    try the store's own entropy first, then an empty one, and only then give up."""
     path = _path(name)
     with _LOCK:
         try:
-            text = value if value is not None else _unprotect(source.read_bytes()).decode("utf-8", "ignore")
+            text = value
+            if text is None:
+                raw = source.read_bytes()
+                try:
+                    text = _unprotect(raw).decode("utf-8")
+                except Exception:
+                    # Electron's OSCrypt protects with no entropy; try that shape once before giving up.
+                    if not _use_dpapi():
+                        raise
+                    text = _dpapi(False, raw, None).decode("utf-8")
             if not text:
                 return False
             _write_blob(path, text)

@@ -365,9 +365,23 @@ def _secure_store():
     return secure_store
 
 
-def _electron_consent_key_file() -> Path:
-    """The encrypted consent key file the installer track's Electron keeps (safeStorage/DPAPI, same user)."""
-    return Path.home() / "AppData" / "Roaming" / "gator" / "mcp-consent" / "mcp-host-consent-key.bin"
+def _electron_consent_key_file() -> Path | None:
+    """The encrypted consent key file the Electron shell keeps (safeStorage/DPAPI, same user), or None.
+
+    shell/main.js scopes its profile by backend port (`%APPDATA%\\gator-shell-<port>`), so the file is not at one fixed
+    path. The stable app — the installer build and the tray's own attached shell — uses 8000, so prefer that one; fall
+    back to any other profile (a dev shell) rather than give up."""
+    roaming = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    name = Path("mcp-consent") / "mcp-host-consent-key.bin"
+    try:
+        profiles = sorted(roaming.glob("gator*/"), key=lambda p: (p.name != "gator-shell-8000", p.name))
+    except OSError:
+        profiles = []
+    for profile in profiles:
+        candidate = profile / name
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def _ensure_channel_keys() -> tuple[str, str]:
@@ -386,7 +400,7 @@ def _ensure_channel_keys() -> tuple[str, str]:
             store.set("tray/shell-key", shell_key)
         if not consent_key:
             electron_key = _electron_consent_key_file()
-            if electron_key.exists() and store.store_at("tray/consent-key", None, electron_key):
+            if electron_key and store.store_at("tray/consent-key", None, electron_key):
                 consent_key = store.get("tray/consent-key")
             if not consent_key:
                 consent_key = secrets.token_hex(32)
