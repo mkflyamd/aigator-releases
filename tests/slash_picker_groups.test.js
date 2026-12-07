@@ -10,7 +10,9 @@ function extract(name) {
   assert(m, `${name} not found in app.js`);
   return m[0];
 }
-const acronyms = source.match(/const _PICKER_ACRONYMS = [^\n]+/);
+// Prettier may wrap the set across lines, so read the whole declaration rather than one line of it. It must end at
+// the `]);` that closes `new Set([`, not at the first `];` in a later function.
+const acronyms = source.match(/const _PICKER_ACRONYMS = new Set\(\[[\s\S]*?\]\);/);
 assert(acronyms, '_PICKER_ACRONYMS not found in app.js');
 
 function el(tag) {

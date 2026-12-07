@@ -9,12 +9,19 @@ const test = require('node:test');
 
 const main = fs.readFileSync(path.join(__dirname, '..', 'shell', 'main.js'), 'utf8');
 
+// Prettier may wrap these declarations, so read the whole statement rather than pinning its line shape.
+function declaration(name) {
+  const m = main.match(new RegExp(`(?:const|let) ${name} =[\\s\\S]*?;`));
+  assert.ok(m, `${name} declaration not found in main.js`);
+  return m[0];
+}
+
 test('the shell prefers a launcher-provided shell key over a generated one', () => {
-  assert.match(main, /const SHELL_KEY = process\.env\.AIGATOR_SHELL_KEY \|\|/);
+  assert.match(declaration('SHELL_KEY'), /process\.env\.AIGATOR_SHELL_KEY/);
 });
 
 test('the shell starts with the launcher-provided consent key', () => {
-  assert.match(main, /let CONSENT_KEY = process\.env\.AIGATOR_CONSENT_KEY \|\| '';/);
+  assert.match(declaration('CONSENT_KEY'), /process\.env\.AIGATOR_CONSENT_KEY \|\| ''/);
 });
 
 test('the consent channel is registered whenever a key exists, not only on self-spawn', () => {
