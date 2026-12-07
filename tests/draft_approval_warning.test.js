@@ -78,7 +78,10 @@ test('a partial create names the ticket and lists each unverified field', () => 
     ok: 'partial',
     issue_key: 'ARQ-1853',
     issue_url: 'https://amd.atlassian.net/browse/ARQ-1853',
-    warnings: ['description was not verified as requested.', 'duedate was not verified as requested.'],
+    warnings: [
+      'description was not verified as requested.',
+      'duedate was not verified as requested.',
+    ],
   });
   assert.strictEqual(approveBtn.textContent, 'Applied with a warning');
   const text = inserted[0].node.textContent;
