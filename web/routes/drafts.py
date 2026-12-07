@@ -738,8 +738,12 @@ async def approve_draft(draft_id: str, body: dict = None):
                     except Exception:
                         detail = f"Jira rejected the request: {msg}"
                     raise HTTPException(status_code=422, detail=detail) from exc
+                _log.error("jira-create approve failed (adapter=%s site=%s project=%s): %s",
+                           target.adapter, target.base_url, p.get("project"), msg)
                 raise HTTPException(status_code=500, detail=f"Jira issue creation failed: {msg}") from exc
             except Exception as exc:
+                _log.exception("jira-create approve failed (adapter=%s site=%s project=%s): %s",
+                               target.adapter, target.base_url, p.get("project"), exc)
                 raise HTTPException(status_code=500, detail=f"Jira issue creation failed: {exc}") from exc
 
             issue_key = str(created_obj.get("key") or created_obj.get("issueKey") or "")
