@@ -171,6 +171,10 @@ async function runLoader(responses) {
     mcpList: { firstChild: null, removeChild() {}, appendChild() {} },
     document: { createElement: () => ({ style: {} }) },
     _renderMcpConnections: () => {},
+    // The loader slice also holds the connecting-row poll scheduler, so the fake context needs timer stubs or the
+    // final _scheduleMcpPoll throws and the catch path clears the hosts the test is about.
+    clearTimeout: () => {},
+    setTimeout: () => 0,
     console: { error() {} },
     Number,
   };
