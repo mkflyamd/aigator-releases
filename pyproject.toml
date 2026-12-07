@@ -14,7 +14,7 @@ dependencies = [
   "ddgs>=9.0.0",
   "faster-whisper==1.2.1",
   "fastapi",
-  "filelock>=4.2.1",
+  "filelock>=4.3.0",
   "httpx",
   "jsonschema",
   "lxml>=5.0.0",
