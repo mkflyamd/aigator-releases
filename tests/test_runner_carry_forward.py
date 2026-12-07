@@ -1,5 +1,6 @@
-"""A chat that already ran code keeps the code runner when a later message names a skill, and a
-model that asks for a skill that is already on is told so instead of the turn ending empty."""
+"""A runner (shell/code) the user approved or the chat already used stays offered for the rest of the chat,
+whether a later message names a skill, gives no signal, or pins one; a scoped request offers only its own tools.
+A model that asks for a skill that is already on is told so instead of the turn ending empty."""
 
 import asyncio
 import json
@@ -11,9 +12,11 @@ import uuid
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "web"))
 
 import app  # noqa: E402,F401
+from conversation_store import ConversationStore  # noqa: E402
 import data_sources  # noqa: E402
 import pytest  # noqa: E402
 import shared  # noqa: E402
+from task_state import TaskStateStore  # noqa: E402
 from routes import chat as chat_routes  # noqa: E402
 from routes.chat import (  # noqa: E402
     _already_active_note,
@@ -50,7 +53,7 @@ def _seed_run_python(ctx):
     asyncio.run(shared.conversation_store.append(ctx, msgs))
 
 
-def _offered_skills(monkeypatch, message, seeded):
+def _offered_skills(monkeypatch, message, seeded, **extra):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -70,10 +73,12 @@ def _offered_skills(monkeypatch, message, seeded):
     api = FastAPI()
     api.include_router(chat_routes.router)
     with TestClient(api) as client:
-        res = client.post("/api/chat", json={"message": message, "context_id": ctx})
+        res = client.post("/api/chat", json={"message": message, "context_id": ctx, **extra})
         assert res.status_code == 200
+        task_id = res.json()["task_id"]
         for _ in range(50):
-            if "skills" in seen:
+            chunks = shared.chat_task_store.get_chunks(task_id)
+            if "skills" in seen or any("permission_required" in c for c in chunks):
                 break
             time.sleep(0.1)
     return seen
@@ -228,3 +233,103 @@ def test_a_runner_alias_cannot_be_self_granted_or_carried_as_a_plain_skill():
     for alias in aliases:
         assert _detect_requested_skills(f"/{alias}", []) == []
         assert alias not in chat_routes._skills_for_tools(shared.SKILL_TOOLS_MAP[alias])
+
+
+def _tool_turn(name, tid):
+    return [
+        {"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": name, "input": {}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": "ok"}]},
+    ]
+
+
+def _chatter(n):
+    out = []
+    for i in range(n):
+        out.append({"role": "user", "content": f"q{i}"})
+        out.append({"role": "assistant", "content": [{"type": "text", "text": f"a{i}"}]})
+    return out
+
+
+def test_a_tool_run_long_ago_is_still_reported_when_the_window_is_unbounded():
+    store = ConversationStore()
+
+    async def run():
+        await store.append("tab", [*_tool_turn("run_python", "t1"), *_chatter(40)])
+        return await store.recent_tool_names("tab"), await store.recent_tool_names("tab", last_n=None)
+
+    windowed, everything = asyncio.run(run())
+    assert "run_python" not in windowed
+    assert "run_python" in everything
+
+
+def test_a_runner_used_in_an_earlier_turn_stays_in_play(runners, monkeypatch):
+    monkeypatch.setattr(shared, "task_state_store", TaskStateStore())
+    monkeypatch.setattr(chat_routes, "_granted_runners", lambda ctx: [])
+    assert chat_routes._runners_in_play("tab", {"run_python"}) == ["code_runner"]
+    assert chat_routes._runners_in_play("tab", set()) == ["code_runner"]
+    assert chat_routes._runners_in_play("other-tab", set()) == []
+
+
+def test_a_granted_runner_is_in_play_without_any_tool_run(monkeypatch):
+    monkeypatch.setattr(shared, "task_state_store", TaskStateStore())
+    monkeypatch.setattr(chat_routes, "_granted_runners", lambda ctx: ["shell_runner"])
+    assert chat_routes._runners_in_play("tab", set()) == ["shell_runner"]
+
+
+def test_asking_about_runners_does_not_create_an_empty_tab_state(monkeypatch):
+    store = TaskStateStore()
+    monkeypatch.setattr(shared, "task_state_store", store)
+    monkeypatch.setattr(chat_routes, "_granted_runners", lambda ctx: [])
+    chat_routes._runners_in_play("tab", set())
+    assert store.get("tab") is None
+
+
+def test_the_whole_history_is_read_once_per_tab_then_only_the_recent_window(runners, monkeypatch):
+    monkeypatch.setattr(shared, "task_state_store", TaskStateStore())
+    monkeypatch.setattr(chat_routes, "_granted_runners", lambda ctx: [])
+    store = ConversationStore()
+    monkeypatch.setattr(shared, "conversation_store", store)
+    reads = []
+    real = store.recent_tool_names
+
+    async def spy(context_id, last_n=24):
+        reads.append(last_n)
+        return await real(context_id, last_n=last_n)
+
+    monkeypatch.setattr(store, "recent_tool_names", spy)
+
+    async def run():
+        await store.append("tab", [*_tool_turn("run_python", "t1"), *_chatter(40)])
+        first = await chat_routes._carried_runners_for("tab")
+        await store.append("tab", _chatter(2))
+        second = await chat_routes._carried_runners_for("tab")
+        return first, second
+
+    first, second = asyncio.run(run())
+    assert first == second == ["code_runner"], "recovered once, then remembered on the tab"
+    assert reads == [None, 24]
+
+
+def test_a_runner_used_after_recovery_is_added_from_the_recent_window(runners, monkeypatch):
+    monkeypatch.setattr(shared, "task_state_store", TaskStateStore())
+    monkeypatch.setattr(chat_routes, "_granted_runners", lambda ctx: [])
+    store = ConversationStore()
+    monkeypatch.setattr(shared, "conversation_store", store)
+
+    async def run():
+        await store.append("tab", _chatter(3))
+        assert await chat_routes._carried_runners_for("tab") == []
+        await store.append("tab", _tool_turn("run_shell", "t2"))
+        return await chat_routes._carried_runners_for("tab")
+
+    assert asyncio.run(run()) == ["shell_runner"]
+
+
+def test_a_scoped_request_is_offered_only_its_own_tools_not_a_carried_runner(runners, monkeypatch):
+    if "_extension_setup" not in shared.SKILL_TOOLS_MAP:
+        pytest.skip("_extension_setup is not registered")
+    seen = _offered_skills(monkeypatch, "proceed", seeded=True, scoped_skill="_extension_setup")
+    assert "skills" in seen, "the scoped request must reach tool selection"
+    assert "code_runner" not in seen["skills"]
+    assert "run_python" not in seen["tools"]
+    assert shared.SKILL_TOOLS_MAP["_extension_setup"].issubset(seen["tools"])
