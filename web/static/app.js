@@ -10463,8 +10463,17 @@ function _showApprovalWarning(approveBtn, result) {
     );
   }
   if (partial) {
+    if (result.issue_key) {
+      lines.push(
+        'Created ' + result.issue_key + (result.issue_url ? ' — ' + result.issue_url : '') + '.',
+      );
+    }
+    const unverified =
+      Array.isArray(result.warnings) && result.warnings.length ? result.warnings.join('\n') : '';
     lines.push(
-      result.warning || 'Applied, but Jira did not confirm every change. Check the issue.',
+      result.warning ||
+        unverified ||
+        'Applied, but Jira did not confirm every change. Check the issue.',
     );
   }
   approveBtn.textContent = partial ? 'Applied with a warning' : 'Applied via Atlassian MCP';

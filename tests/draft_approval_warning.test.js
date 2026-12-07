@@ -73,6 +73,28 @@ test('a fallback that also ended partial shows both lines', () => {
   assert.match(inserted[0].node.textContent, /Atlassian MCP on the same site\.\ncomment failed$/);
 });
 
+test('a partial create names the ticket and lists each unverified field', () => {
+  const { approveBtn, inserted } = run({
+    ok: 'partial',
+    issue_key: 'ARQ-1853',
+    issue_url: 'https://amd.atlassian.net/browse/ARQ-1853',
+    warnings: ['description was not verified as requested.', 'duedate was not verified as requested.'],
+  });
+  assert.strictEqual(approveBtn.textContent, 'Applied with a warning');
+  const text = inserted[0].node.textContent;
+  assert.match(text, /Created ARQ-1853/);
+  assert.match(text, /https:\/\/amd\.atlassian\.net\/browse\/ARQ-1853/);
+  assert.match(text, /description was not verified as requested\./);
+  assert.match(text, /duedate was not verified as requested\./);
+  assert.doesNotMatch(text, /Check the issue\.$/);
+});
+
+test('a partial result with an issue key but no warning text still names the ticket', () => {
+  const { inserted } = run({ ok: 'partial', issue_key: 'ARQ-1853' });
+  assert.match(inserted[0].node.textContent, /Created ARQ-1853/);
+  assert.match(inserted[0].node.textContent, /did not confirm every change/);
+});
+
 test('a clean or missing result leaves the card alone', () => {
   for (const result of [{ ok: true }, {}, null, { ok: true, warning: 'x' }]) {
     const { shown, approveBtn, inserted } = run(result);
