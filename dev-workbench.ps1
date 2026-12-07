@@ -187,7 +187,9 @@ if (Test-Path $PipePath) { Remove-Item $PipePath -Force -ErrorAction SilentlyCon
 $shellKey = ""; $consentKey = ""
 $keyPair = & $VenvPython (Join-Path $PrimaryDir "tools\channel_keys.py") 2>$null
 if ($keyPair -and $keyPair -match ";") { $shellKey, $consentKey = $keyPair.Split(";") }
-$keyArgs = if ($shellKey) { "set AIGATOR_SHELL_KEY=$shellKey && set AIGATOR_CONSENT_KEY=$consentKey && " } else { "" }
+# No space before the next `&&`: cmd's `set X=... ` keeps that space in the value, making the key 65 chars and every
+# request fail "Shell key missing or invalid". End each set with `&&` but leave nothing after the value.
+$keyArgs = if ($shellKey) { "set AIGATOR_SHELL_KEY=$shellKey&& set AIGATOR_CONSENT_KEY=$consentKey&& " } else { "" }
 
 $uvicornArgs = "/c chcp 65001 > nul && set PYTHONIOENCODING=utf-8 && ${keyArgs}cd /d `"$WorktreeDir`" && `"$VenvPython`" -u -m uvicorn web.app:app --port $WorkbenchPort --reload --reload-dir web --reload-include `"*.py`" --reload-delay 2 --timeout-graceful-shutdown 30 > `"$PipePath`" 2>&1"
 $job = Start-Process -FilePath "cmd.exe" -ArgumentList $uvicornArgs -PassThru -WindowStyle Hidden
