@@ -182,7 +182,14 @@ Write-Host ""
 # Launch uvicorn against the worktree directory
 if (Test-Path $PipePath) { Remove-Item $PipePath -Force -ErrorAction SilentlyContinue }
 
-$uvicornArgs = "/c chcp 65001 > nul && set PYTHONIOENCODING=utf-8 && cd /d `"$WorktreeDir`" && `"$VenvPython`" -u -m uvicorn web.app:app --port $WorkbenchPort --reload --reload-dir web --reload-include `"*.py`" --reload-delay 2 --timeout-graceful-shutdown 30 > `"$PipePath`" 2>&1"
+# The dev shell must have the same shell/consent channel as the shipped app, or an MCP server that cannot run in the
+# sandbox can never be approved in dev (the shell's ask has no key to sign with). Same per-user keys the tray uses.
+$shellKey = ""; $consentKey = ""
+$keyPair = & $VenvPython (Join-Path $PrimaryDir "tools\channel_keys.py") 2>$null
+if ($keyPair -and $keyPair -match ";") { $shellKey, $consentKey = $keyPair.Split(";") }
+$keyArgs = if ($shellKey) { "set AIGATOR_SHELL_KEY=$shellKey && set AIGATOR_CONSENT_KEY=$consentKey && " } else { "" }
+
+$uvicornArgs = "/c chcp 65001 > nul && set PYTHONIOENCODING=utf-8 && ${keyArgs}cd /d `"$WorktreeDir`" && `"$VenvPython`" -u -m uvicorn web.app:app --port $WorkbenchPort --reload --reload-dir web --reload-include `"*.py`" --reload-delay 2 --timeout-graceful-shutdown 30 > `"$PipePath`" 2>&1"
 $job = Start-Process -FilePath "cmd.exe" -ArgumentList $uvicornArgs -PassThru -WindowStyle Hidden
 
 # Wait for pipe file
