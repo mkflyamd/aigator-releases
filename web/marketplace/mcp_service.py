@@ -1,0 +1,826 @@
+"""The one place that prepares, starts, stops and removes stdio MCP servers, whatever their origin.
+
+Part A: what a server is allowed (the declaration), the digests an approval is bound to, the preview the user sees,
+and the stored approval. Part B (below) plans a start and spawns the process.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import sys
+import threading
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable, Iterable
+
+from mcp import digests, preparation
+from mcp.containment import classify, contained_env, containable_node, layout_for, mcp_root, server_home
+from mcp.stdio_client import StdioMCPClient, acquire_pooled, release_from_pool
+from sandbox import SandboxUnavailable, remove_container, spawn_sandboxed, sweep_containers, sweep_stale_grants
+from sandbox.paths import PathNotGrantable, normalize_grant_paths
+from sandbox.spawned import SandboxProcess, SpawnRequest
+
+_log = logging.getLogger(__name__)
+
+PACKAGE_LAUNCHERS = ("npx", "uvx", "uv", "pipx")
+RESERVED_ENV_PREFIX = "AIGATOR_"
+_PROBE_ONLY_MSG = "This server needs your approval before it can start."
+_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_SCRIPT_SUFFIXES = {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".rb", ".pl", ".ps1"}
+
+
+@dataclass(frozen=True)
+class Result:
+    ok: bool
+    connection_ids: tuple[str, ...] = ()
+    error: str = ""
+    policy_blocked: bool = False
+    needs_approval: bool = False
+    needs_host_consent: bool = False
+
+    def as_dict(self) -> dict:
+        return {"ok": self.ok, "connection_ids": list(self.connection_ids), "error": self.error,
+                "policy_blocked": self.policy_blocked, "needs_approval": self.needs_approval,
+                "needs_host_consent": self.needs_host_consent}
+
+
+class StartRefused(RuntimeError):
+    """A start that did not happen, with the reason in words the user can act on."""
+
+    def __init__(self, message: str, *, policy_blocked: bool = False, needs_approval: bool = False,
+                 needs_host_consent: bool = False, probe_only: bool = False):
+        super().__init__(message)
+        self.policy_blocked = policy_blocked
+        self.needs_approval = needs_approval
+        self.needs_host_consent = needs_host_consent
+        # The refusal means only "no approval yet", not "this cannot run": the save-time probe connects anyway, inside
+        # the sandbox, to learn the tool list. Nothing else may treat this as permission to start.
+        self.probe_only = probe_only
+
+    def result(self, connection_id: str = "") -> Result:
+        return Result(False, (connection_id,) if connection_id else (), str(self), self.policy_blocked,
+                      self.needs_approval, self.needs_host_consent)
+
+
+class DeclarationError(ValueError):
+    """A capability the user cannot be asked to approve."""
+
+
+# ── The declaration ──────────────────────────────────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class Declaration:
+    """What a server may reach beyond its own `server/`, `deps/` and `state/`."""
+    fs_read: tuple[str, ...] = ()
+    fs_write: tuple[str, ...] = ()
+    network: bool = False
+    env_names: tuple[str, ...] = ()
+    server_dir: str | None = None  # the folder the server's code is in; set by the add dialog for user-added servers
+
+    def to_dict(self) -> dict:
+        return {"fs_read": list(self.fs_read), "fs_write": list(self.fs_write), "network": self.network,
+                "env_names": list(self.env_names), "server_dir": self.server_dir}
+
+    @classmethod
+    def from_dict(cls, raw: dict) -> "Declaration":
+        if not isinstance(raw, dict):
+            raise DeclarationError("The declaration must be an object.")
+
+        def names(key: str) -> tuple[str, ...]:
+            value = raw.get(key, [])
+            if not isinstance(value, (list, tuple)) or not all(isinstance(v, str) and v.strip() for v in value):
+                raise DeclarationError(f"{key} must be a list of non-empty strings.")
+            return tuple(v.strip() for v in value)
+
+        network = raw.get("network", False)
+        if not isinstance(network, bool):
+            raise DeclarationError("network must be true or false.")
+        server_dir = raw.get("server_dir")
+        if server_dir is not None and (not isinstance(server_dir, str) or not server_dir.strip()):
+            raise DeclarationError("server_dir must be a folder path.")
+        return cls(names("fs_read"), names("fs_write"), network, names("env_names"), server_dir.strip() if server_dir else None)
+
+
+def command_stem(command: str) -> str:
+    name = Path(str(command)).name.lower()
+    for suffix in (".exe", ".cmd", ".bat"):
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
+def is_package_launcher(command: str) -> bool:
+    return command_stem(command) in PACKAGE_LAUNCHERS
+
+
+def _configured_cwd(conn: dict) -> Path | None:
+    return Path(conn["cwd"]) if conn.get("cwd") else None
+
+
+def _script_folder(conn: dict) -> Path | None:
+    """The folder of the first argument that is an existing script file, resolved against the configured cwd."""
+    base = _configured_cwd(conn)
+    for arg in conn.get("args", []):
+        arg = str(arg)
+        if arg.startswith("-"):
+            continue
+        candidate = Path(arg)
+        if not candidate.is_absolute() and base is not None:
+            candidate = base / candidate
+        if candidate.suffix.lower() in _SCRIPT_SUFFIXES and candidate.is_file():
+            return candidate.resolve().parent
+    return None
+
+
+def server_dir_for(conn: dict) -> Path | None:
+    """`server/` for this connection: the folder its code is in, or None when it has none (`python -m x`, `npx pkg`)."""
+    stored = (conn.get("sandbox") or {}).get("approval", {}).get("declaration", {}).get("server_dir")
+    for value in (stored, conn.get("server_dir")):
+        if value:
+            return Path(value)
+    if conn.get("plugin_id") and conn.get("cwd"):
+        return Path(conn["cwd"])
+    return _script_folder(conn)
+
+
+def proposed_declaration(conn: dict) -> Declaration:
+    """What the preview starts from for a connection that was never approved: nothing the connection does not already say."""
+    folder = server_dir_for(conn)
+    return Declaration(
+        fs_read=(), fs_write=(),
+        network=is_package_launcher(conn.get("command", "")) and not conn.get("launch_deps"),  # prepared servers fetch nothing at run time
+        env_names=tuple(sorted((conn.get("env") or {}).keys())),
+        server_dir=str(folder) if folder else None,
+    )
+
+
+def stored_declaration(conn: dict) -> Declaration | None:
+    record = (conn.get("sandbox") or {}).get("approval")
+    if not isinstance(record, dict) or not isinstance(record.get("declaration"), dict) or not record.get("digest"):
+        return None
+    try:
+        return Declaration.from_dict(record["declaration"])
+    except DeclarationError:
+        return None
+
+
+def validate_declaration(decl: Declaration, conn: dict | None = None) -> Declaration:
+    """Refuse anything the sandbox could never be given or that would carry an AI Gator secret. Returns the declaration
+    with its paths resolved. `conn` is the stored connection: a folder inside ~/.gator is accepted only when it is that
+    connection's own installed skill or plugin folder."""
+    for name in decl.env_names:
+        if not _ENV_NAME.match(name):
+            raise DeclarationError(f"{name!r} is not a valid environment variable name.")
+        if name.upper().startswith(RESERVED_ENV_PREFIX):
+            raise DeclarationError(f"{name} is reserved for AI Gator and cannot be passed to a server.")
+    try:
+        fs_read = [str(p) for p in normalize_grant_paths(list(decl.fs_read))]
+        fs_write = [str(p) for p in normalize_grant_paths(list(decl.fs_write))]
+        server_dir = check_server_folder(conn or {}, decl.server_dir) if decl.server_dir else None
+    except PathNotGrantable as exc:
+        raise DeclarationError(str(exc)) from exc
+    return Declaration(tuple(fs_read), tuple(fs_write), decl.network, tuple(sorted(set(decl.env_names))), server_dir)
+
+
+def _install_roots() -> list[Path]:
+    from config import INSTALLED_SKILLS_DIR, PLUGINS_DIR
+
+    return [INSTALLED_SKILLS_DIR.resolve(), (PLUGINS_DIR / "cache").resolve()]
+
+
+def _is_own_installed_folder(conn: dict, path: Path) -> bool:
+    """True when `path` is inside an installed skill or plugin folder named for this connection's plugin_id.
+    Decided here from the stored record; a path a caller supplies is never enough."""
+    plugin_id = conn.get("plugin_id")
+    if not plugin_id:
+        return False
+    for root in _install_roots():
+        try:
+            parts = path.relative_to(root).parts
+        except ValueError:
+            continue
+        return plugin_id in parts
+    return False
+
+
+def check_server_folder(conn: dict, folder: str) -> str:
+    """The folder this server's files are read from, resolved, or PathNotGrantable. ~/.gator holds AI Gator's own
+    configuration and tokens, so only the connection's own installed folder inside it is ever allowed."""
+    resolved = Path(folder).resolve()
+    try:
+        resolved.relative_to((Path.home() / ".gator").resolve())
+    except ValueError:
+        return str(normalize_grant_paths([folder])[0])
+    if _is_own_installed_folder(conn, resolved):
+        return str(resolved)
+    raise PathNotGrantable("AI Gator's own folder cannot be given to a server. Only the folder a skill or plugin was installed into can.")
+
+
+# ── Digests ──────────────────────────────────────────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class ServerDigests:
+    launch: str
+    folder: str | None
+    approval: str
+
+
+def compute_digests(conn: dict, decl: Declaration) -> ServerDigests:
+    """Recomputed from the connection and the files on disk every time; nothing stored is trusted.
+
+    The folder that is fingerprinted is the one `decl` names when it names one, so the digest an approval stores
+    always covers the folder that same declaration asks for. The stored approval's declaration is what `decl` holds
+    on every start (`stored_declaration`), so a start and a fresh approval compute the same thing."""
+    folder = Path(decl.server_dir) if decl.server_dir else server_dir_for(conn)
+    launch = digests.launch_digest(conn.get("command", ""), conn.get("args", []), decl.env_names,
+                                   cwd=conn.get("cwd"), server_dir=folder)
+    folder_hash = digests.folder_digest(folder) if folder else None
+    reads = list(decl.fs_read) + ([str(folder)] if folder else [])
+    approval = digests.approval_digest(launch, folder_hash, reads, decl.fs_write, decl.network, decl.env_names)
+    return ServerDigests(launch, folder_hash, approval)
+
+
+# ── Preview ──────────────────────────────────────────────────────────────────────────────────────────────
+
+def _lines(conn: dict, decl: Declaration, folder: Path | None, contained, prepared: bool) -> list[str]:
+    command = " ".join([str(conn.get("command", "")), *[str(a) for a in conn.get("args", [])]]).strip()
+    lines = [f"Command: {command}"]
+    if not contained.contained:
+        return lines + ["Runs on this computer with your full user access.", f"Why it is not sandboxed: {contained.reason}"]
+    reads = ([f"{folder} (the server's own files, read only)"] if folder else []) + list(decl.fs_read)
+    lines.append("Files it can read: " + ("; ".join(reads) if reads else "only what it is installed with"))
+    lines.append("Files it can change: " + ("; ".join(["its own private folder", *decl.fs_write])))
+    lines.append("Network: can reach the internet" if decl.network else "Network: none")
+    lines.append("Environment: " + (", ".join(decl.env_names) + " (values from this connection)"
+                                    if decl.env_names else "nothing beyond a minimal set"))
+    if prepared:
+        lines.append("Packages are downloaded and installed in the sandbox before the first start.")
+    return lines
+
+
+def preview(conn: dict, declaration: Declaration | None = None) -> dict:
+    """What the user is asked to approve for this connection, bound to the digests that approval will carry."""
+    decl = declaration or stored_declaration(conn) or proposed_declaration(conn)
+    problems: list[str] = []
+    try:
+        decl = validate_declaration(decl, conn)
+    except DeclarationError as exc:
+        problems.append(str(exc))
+    folder_dir = Path(decl.server_dir) if decl.server_dir else server_dir_for(conn)
+    contained = classify({"command": conn.get("command", ""), "args": conn.get("args", [])})
+    computed = None
+    if not problems:
+        try:
+            computed = compute_digests(conn, decl)
+        except digests.UndigestableFolder as exc:
+            problems.append(f"The server's folder cannot be fingerprinted: {exc}")
+    stored = (conn.get("sandbox") or {}).get("approval") or {}
+    return {
+        "connection_id": conn.get("id", ""),
+        "contained": contained.contained,
+        "reason": contained.reason,
+        "declaration": decl.to_dict(),
+        "lines": _lines(conn, decl, folder_dir, contained, bool(conn.get("launch_deps"))),
+        "problems": problems,
+        "launch_digest": computed.launch if computed else None,
+        "folder_digest": computed.folder if computed else None,
+        "approval_digest": computed.approval if computed else None,
+        "approved": bool(computed and stored.get("digest") == computed.approval),
+    }
+
+
+# ── Stored approval ──────────────────────────────────────────────────────────────────────────────────────
+
+def _load() -> list[dict]:
+    from mcp import manager
+    return manager._load_connections()
+
+
+def _find(connection_id: str) -> dict | None:
+    return next((c for c in _load() if c.get("id") == connection_id), None)
+
+
+def _update(connection_id: str, change: Callable[[dict], None]) -> bool:
+    """Apply `change` to one stored connection under the manager's mutation lock. False if it no longer exists."""
+    from mcp import manager
+    with manager._MUTATION_LOCK:
+        connections = manager._load_connections()
+        target = next((c for c in connections if c.get("id") == connection_id), None)
+        if target is None:
+            return False
+        change(target)
+        manager._save_connections(connections)
+        return True
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def update_connection(connection_id: str, change: Callable[[dict], None]) -> bool:
+    """Apply `change` to a stored connection under the manager's mutation lock; False if it no longer exists."""
+    return _update(connection_id, change)
+
+
+def approve(connection_id: str, declaration: dict | None = None) -> Result:
+    """Store the user's approval of a declaration for this connection, bound to the digests computed now from the
+    stored connection and the files on disk. A digest the caller supplies is never taken."""
+    conn = _find(connection_id)
+    if conn is None or conn.get("transport") != "stdio":
+        return Result(False, error="Connection not found")
+    try:
+        decl = Declaration.from_dict(declaration) if declaration is not None else (stored_declaration(conn) or proposed_declaration(conn))
+        if conn.get("plugin_id"):  # an installed server's folder comes from its record, never from the request
+            own = server_dir_for(conn)
+            decl = replace(decl, server_dir=str(own) if own else None)
+        decl = validate_declaration(decl, conn)
+        computed = compute_digests(conn, decl)
+    except (DeclarationError, digests.UndigestableFolder) as exc:
+        return Result(False, (connection_id,), str(exc))
+    contained = classify({"command": conn.get("command", ""), "args": conn.get("args", [])})
+    if not contained.contained:
+        return Result(False, (connection_id,), "Needs your approval to run on this computer: " + (contained.reason or ""),
+                      needs_host_consent=True)
+
+    def store(target: dict) -> None:
+        sandbox = dict(target.get("sandbox") or {})
+        if (sandbox.get("approval") or {}).get("digest") != computed.approval:
+            sandbox.pop("baseline", None)  # the packages are rebuilt for what was just approved
+        sandbox["approval"] = {"digest": computed.approval, "declaration": decl.to_dict(), "at": _now()}
+        target["sandbox"] = sandbox
+
+    if not _update(connection_id, store):
+        return Result(False, error="Connection not found")
+    return Result(True, (connection_id,))
+
+
+def approval_is_current(conn: dict) -> bool:
+    """The stored approval matches this connection and its files as they are now."""
+    decl = stored_declaration(conn)
+    if decl is None:
+        return False
+    try:
+        return compute_digests(conn, decl).approval == conn["sandbox"]["approval"]["digest"]
+    except digests.UndigestableFolder:
+        return False
+
+
+# ── Policy ───────────────────────────────────────────────────────────────────────────────────────────────
+
+def _probe_declaration(conn: dict) -> Declaration | None:
+    """The declaration the add dialog's save-time probe was handed, or None for every other start. It never reaches a
+    stored record: it is attached to the in-memory provisional copy for this one connection."""
+    raw = conn.get("_probe_declaration")
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return Declaration.from_dict(raw)
+    except DeclarationError:
+        return None
+
+
+def has_host_consent(conn: dict) -> bool:
+    """A verifying native-dialog consent record is stored for this connection as it is now (the host counterpart of
+    `approval_is_current`). A missing command, a binary that moved and a record that no longer signs all count as no
+    consent."""
+    from mcp import consent
+
+    try:
+        binary = consent.resolve_binary(conn.get("command", ""))
+    except Exception:
+        return False
+    try:
+        return consent.consent_is_current(conn, binary)
+    except Exception:
+        return False
+
+
+def policy_error(conn: dict) -> str:
+    """Why the administrator's policy refuses to start this stdio server right now, or "". Read fresh on every call.
+    The pin check uses the `launch_deps` stored on the record, so it holds for a cached connection after a policy change."""
+    from mcp.manager import BUNDLE_STDIO_BLOCKED_MSG
+    from sandbox import policy as policy_store
+
+    if not conn.get("plugin_id"):
+        return ""
+    # Read through the module so a test that points `policy.policy_path` elsewhere is honoured here too.
+    policy = policy_store.load_policy()
+    if policy.block_bundle_stdio_mcp:
+        return BUNDLE_STDIO_BLOCKED_MSG
+    deps = conn.get("launch_deps")
+    if policy.require_pinned_installs and deps:
+        from marketplace.mcp_inference import PINNED_INSTALLS_MCP_MSG, unpinned_requirements
+
+        if unpinned_requirements(deps.get("dependencies", []), deps.get("python", "")):
+            return PINNED_INSTALLS_MCP_MSG
+    return ""
+
+
+# ── Baseline and preparation ─────────────────────────────────────────────────────────────────────────────
+
+_prepare_locks: dict[str, threading.Lock] = {}
+_prepare_locks_guard = threading.Lock()
+
+
+def _prepare_lock(connection_id: str) -> threading.Lock:
+    with _prepare_locks_guard:
+        return _prepare_locks.setdefault(connection_id, threading.Lock())
+
+
+def _baseline(conn: dict) -> str | None:
+    return ((conn.get("sandbox") or {}).get("baseline") or {}).get("content")
+
+
+def _current_content(conn: dict) -> str:
+    folder = server_dir_for(conn)
+    if folder is None:
+        raise StartRefused("This server has no folder to prepare.")
+    return digests.content_digest(folder, preparation.deps_dir(conn["id"]))
+
+
+def _drop_baseline(target: dict) -> None:
+    if isinstance(target.get("sandbox"), dict):
+        target["sandbox"].pop("baseline", None)
+
+
+def prepare(conn: dict) -> Result:
+    """Build this server's packages in the preparation sandbox and record the baseline of what was built. Needs a
+    current approval: the user has seen that packages are downloaded and where the network is on."""
+    connection_id = conn["id"]
+    deps = conn.get("launch_deps")
+    if not deps:
+        return Result(True, (connection_id,))
+    if not approval_is_current(conn):
+        return Result(False, (connection_id,), "Needs your approval before its packages are prepared.", needs_approval=True)
+    uv = shutil.which("uv")
+    if not uv:
+        return Result(False, (connection_id,), "This server needs uv, which isn't installed. Install it from https://docs.astral.sh/uv/ and try again.")
+    with _prepare_lock(connection_id):
+        built = preparation.prepare_python(connection_id, deps.get("dependencies", []), deps.get("python", ""), Path(uv))
+        if not built.ok:
+            _update(connection_id, _drop_baseline)
+            return Result(False, (connection_id,), built.error)
+        try:
+            content = _current_content(conn)
+        except (digests.UndigestableFolder, StartRefused) as exc:
+            shutil.rmtree(preparation.deps_dir(connection_id), ignore_errors=True)
+            return Result(False, (connection_id,), str(exc))
+
+        def store(target: dict) -> None:
+            sandbox = dict(target.get("sandbox") or {})
+            sandbox["baseline"] = {"content": content, "at": _now()}
+            target["sandbox"] = sandbox
+
+        _update(connection_id, store)
+    return Result(True, (connection_id,))
+
+
+def ensure_prepared(conn: dict) -> None:
+    """Prepare a server that has no baseline yet (first start, or a connection from before preparation existed).
+    A server whose files no longer match its baseline is refused by the start itself, never silently rebuilt.
+    A provisional record (one the manager is still connecting, so it has no stored id yet) has nothing to prepare."""
+    if not conn.get("launch_deps"):
+        return
+    if not conn.get("id"):
+        return
+    stored = _find(conn["id"])
+    if _baseline(conn) or (stored is not None and _baseline(stored)):
+        return
+    result = prepare(conn)
+    if not result.ok:
+        raise StartRefused(result.error, needs_approval=result.needs_approval)
+
+
+# ── Runtime plan ─────────────────────────────────────────────────────────────────────────────────────────
+
+NODE_COMMANDS = ("node", "npx", "npm")
+_NOT_FOUND = "The command '{command}' for this MCP server wasn't found on PATH. Install it and restart AI Gator."
+
+
+@dataclass(frozen=True)
+class RuntimePlan:
+    argv: list[str]
+    runtime_paths: list[Path]
+    path_prepend: list[str] = field(default_factory=list)
+
+
+def _which(command: str) -> Path:
+    from proc_utils import ensure_bundled_node_on_path
+
+    ensure_bundled_node_on_path()
+    found = shutil.which(command)
+    if not found:
+        raise StartRefused(_NOT_FOUND.format(command=command))
+    return Path(found)
+
+
+def _absolute_args(args: Iterable[str], folder: Path | None, cwd: Path | None) -> list[str]:
+    """The contained working folder is `state/`, so an argument that names a file in the server's folder is made absolute."""
+    bases = [b for b in (cwd, folder) if b]
+    out: list[str] = []
+    for arg in map(str, args):
+        if arg and not arg.startswith("-") and not Path(arg).is_absolute():
+            hit = next((str(b / arg) for b in bases if (b / arg).is_file()), None)
+            arg = hit or arg
+        out.append(arg)
+    return out
+
+
+def plan_runtime(conn: dict, folder: Path | None) -> RuntimePlan:
+    command = str(conn.get("command", ""))
+    stem = command_stem(command)
+    cwd = _configured_cwd(conn)
+    args = _absolute_args(conn.get("args", []), folder, cwd)
+    paths: list[Path] = [folder] if folder else []
+
+    if conn.get("launch_deps"):
+        if stem != "uv" or not args:
+            raise StartRefused("This server's launch command is not one AI Gator can prepare.")
+        deps = preparation.deps_dir(conn["id"])
+        return RuntimePlan([str(preparation.venv_python(deps)), args[-1]], [*paths, deps])
+
+    exe = _which(command)
+    if stem in NODE_COMMANDS:
+        sibling = shutil.which("node", path=str(exe.parent))
+        runtime = containable_node(Path(sibling) if sibling else exe)
+        if runtime is None:
+            raise StartRefused("Node cannot run inside the sandbox on this computer, so this server needs your approval to run on this computer.",
+                               needs_host_consent=True)
+        prepend: list[str] = []
+        if runtime.managed:
+            exe = runtime.folder / exe.name
+            prepend = [str(runtime.folder)]
+        paths.append(runtime.folder)
+        if sys.platform != "win32" and runtime.folder.name == "bin":
+            paths.append(runtime.folder.parent)  # npm and npx live under <prefix>/lib
+        return RuntimePlan([str(exe), *args], paths, prepend)
+
+    return RuntimePlan([str(exe), *args], [*paths, exe.parent])
+
+
+# ── Starting ─────────────────────────────────────────────────────────────────────────────────────────────
+
+def service_cfg(conn: dict) -> dict:
+    """The launch config the pool is keyed on. A changed approval or a different connection never shares a process."""
+    cfg = {
+        "command": conn.get("command", ""),
+        "args": conn.get("args", []),
+        "env": conn.get("env", {}),
+        "name": conn.get("name", ""),
+        "connection_id": conn.get("id", ""),
+    }
+    if conn.get("cwd"):
+        cfg["cwd"] = conn["cwd"]
+    if approval_is_current(conn):
+        cfg["approval_digest"] = conn["sandbox"]["approval"]["digest"]
+    return cfg
+
+
+def _gate(conn: dict) -> Declaration:
+    """Everything that must hold for this start. Checked on every process creation, not remembered."""
+    blocked = policy_error(conn)
+    if blocked:
+        raise StartRefused(blocked, policy_blocked=True)
+    contained = classify({"command": conn.get("command", ""), "args": conn.get("args", [])})
+    if not contained.contained:
+        raise StartRefused("Needs your approval to run on this computer: " + (contained.reason or ""), needs_host_consent=True)
+    if not approval_is_current(conn):
+        raise StartRefused("Needs your approval before it can start.", needs_approval=True)
+    try:
+        validate_declaration(stored_declaration(conn), conn)
+        folder = server_dir_for(conn)
+        if folder:
+            check_server_folder(conn, str(folder))
+    except (DeclarationError, PathNotGrantable) as exc:
+        raise StartRefused(str(exc)) from exc
+    if conn.get("launch_deps"):
+        baseline = _baseline(conn)
+        try:
+            unchanged = bool(baseline) and _current_content(conn) == baseline
+        except (digests.UndigestableFolder, StartRefused):
+            unchanged = False
+        if not unchanged:
+            raise StartRefused("The server's files changed since its packages were prepared. Prepare it again to continue.")
+    return stored_declaration(conn)  # approval_is_current guarantees it exists
+
+
+def _launcher_caches(conn: dict, state: Path) -> dict[str, str]:
+    if not is_package_launcher(conn.get("command", "")):
+        return {}
+    return {"npm_config_cache": str(state / ".npm"), "UV_CACHE_DIR": str(state / ".uv-cache"),
+            "UV_PYTHON_INSTALL_DIR": str(state / ".uv-python")}
+
+
+_start_locks: dict[str, threading.Lock] = {}
+_start_locks_guard = threading.Lock()
+
+
+def _start_lock(connection_id: str) -> threading.Lock:
+    """One start at a time per connection: the digests are checked and the grants made under the same lock, so the
+    files cannot change between the check and the grant by another start of the same server."""
+    with _start_locks_guard:
+        return _start_locks.setdefault(connection_id, threading.Lock())
+
+
+def _precheck(conn: dict) -> None:
+    """The refusals that need no hashing, so a missing approval is reported before a missing command."""
+    blocked = policy_error(conn)
+    if blocked:
+        raise StartRefused(blocked, policy_blocked=True)
+    contained = classify({"command": conn.get("command", ""), "args": conn.get("args", [])})
+    if not contained.contained:
+        raise StartRefused("Needs your approval to run on this computer: " + (contained.reason or ""), needs_host_consent=True)
+
+
+def _start_key(conn: dict) -> str:
+    """The stable key a start uses for its sandbox container, its `state/` home and its deps folder.
+
+    A stored connection uses its id. A save-time probe has no stored id yet — the record is not persisted at the
+    moment it runs — but the sandbox start still needs a per-server key to plan its container and folders. Derive one
+    from the probe's own declaration and command so repeated probes of the same review reuse one throwaway home, and
+    `sweep_orphans` (which keeps only live stored ids) deletes it once the backend restarts."""
+    connection_id = conn.get("id")
+    if connection_id:
+        return connection_id
+    seed = f"{conn.get('command', '')}\0{json.dumps(conn.get('args') or [], sort_keys=True)}"
+    raw = conn.get("_probe_declaration")
+    if raw:
+        seed += "\0" + json.dumps(raw, sort_keys=True, default=str)
+    return "probe:" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:20]
+
+
+def spawn(conn: dict) -> SandboxProcess:
+    """Start this server in its sandbox. Raises StartRefused with the reason when it cannot be started."""
+    key = _start_key(conn)
+    with _start_lock(key):
+        _precheck(conn)
+        folder = server_dir_for(conn)
+        plan = plan_runtime(conn, folder)
+        probe = _probe_declaration(conn)
+        if probe is not None:
+            # The save probe grants exactly what the review will show, checked against the same rules an approval is.
+            try:
+                decl = validate_declaration(probe, conn)
+            except DeclarationError as exc:
+                raise StartRefused(str(exc)) from exc
+        else:
+            decl = _gate(conn)  # hashes the files now, immediately before anything is granted
+        deps = preparation.deps_dir(key) if conn.get("launch_deps") else None
+        layout = layout_for(key, folder or server_home(key), deps)
+        declared = {name: (conn.get("env") or {})[name] for name in decl.env_names if name in (conn.get("env") or {})}
+        try:
+            env = contained_env(layout, declared)
+        except ValueError as exc:
+            raise StartRefused(str(exc)) from exc
+        env.update(_launcher_caches(conn, layout.state))
+        if plan.path_prepend:
+            env["PATH"] = os.pathsep.join([*plan.path_prepend, env.get("PATH", "")])
+        try:
+            return spawn_sandboxed(SpawnRequest(
+                argv=plan.argv, cwd=layout.state, env=env,
+                runtime_paths=plan.runtime_paths, read_paths=[Path(p) for p in decl.fs_read],
+                write_paths=[layout.state, *[Path(p) for p in decl.fs_write]],
+                network=decl.network, container=key,
+            ))
+        except SandboxUnavailable as exc:
+            raise StartRefused(str(exc)) from exc
+
+
+def host_start(conn: dict) -> SandboxProcess:
+    """Start a server that cannot run contained, outside the sandbox, behind a verifying native-dialog consent.
+
+    The binary is resolved and hashed once, under the connection's start lock, and that same path is handed to Popen.
+    A stored record that no longer verifies or no longer matches the current digest is no consent: the caller gets
+    `needs_host_consent` and must ask through the native dialog before calling again. A prepared server also does the
+    `deps/` baseline comparison here, because the approval digest covers `server/` only."""
+    from mcp import consent
+
+    with _start_lock(conn.get("id") or str(conn.get("command", ""))):
+        # A policy block is checked here rather than through `_precheck`: that helper also refuses a server that
+        # cannot be contained, which is every server this function exists to start.
+        blocked = policy_error(conn)
+        if blocked:
+            raise StartRefused(blocked, policy_blocked=True)
+        if not consent.needs_consent(conn):
+            raise StartRefused("This server can run in the sandbox; it is started there.")
+        binary = consent.resolve_binary(conn.get("command", ""))
+        if not consent.consent_is_current(conn, binary):
+            if not consent.have_key():
+                raise StartRefused(
+                    "This server needs your approval to run on this computer, and this AI Gator was started without "
+                    "the consent channel. Relaunch AI Gator from the app to approve it.", needs_host_consent=True)
+            raise StartRefused("This server needs your approval to run on this computer.", needs_host_consent=True)
+        # The user's native-dialog consent is not enough when the administrator requires a matching exception:
+        # `host_mcp_user_consent: false` (also the fail-closed policy) makes this refuse unless one matches.
+        override = consent.administrator_override_error(conn, binary)
+        if override:
+            raise StartRefused(override)
+        if conn.get("launch_deps"):
+            _gate(conn)  # re-runs the deps/ baseline comparison the approval digest does not cover
+        return consent.spawn_host(conn, binary)
+
+
+def start_client(conn: dict, pooled: bool = True) -> StdioMCPClient:
+    """The one way a stdio server is started. Refusals raise StartRefused before anything runs; preparation happens
+    first and outside the pool lock, because it can take minutes."""
+    if conn.get("id"):
+        # The approval and the host consent are read from the stored record, never from the caller's copy of it: a tool
+        # handler holds the record as it was when the tool was registered, and the user may have stored the review since.
+        conn = _find(conn["id"]) or conn
+    blocked = policy_error(conn)
+    if blocked:
+        raise StartRefused(blocked, policy_blocked=True)
+    contained = classify({"command": conn.get("command", ""), "args": conn.get("args", [])}).contained
+    # Save-time probes (manager `_probe`) are the add dialog asking a new server how many tools it has. They are not
+    # the user's consent to run it: the record has no stored approval yet, and every real start and tool call is held
+    # until one is stored. A host start is never a probe; it always needs the native-dialog consent.
+    probed = _probe_declaration(conn) is not None
+    if conn.get("probe_only") and not probed:
+        raise StartRefused(_PROBE_ONLY_MSG, needs_approval=True, probe_only=True)
+    if conn.get("id") and contained and not probed and not approval_is_current(conn):
+        raise StartRefused(_PROBE_ONLY_MSG, needs_approval=True)
+    if not contained and conn.get("id") and not probed and not has_host_consent(conn):
+        raise StartRefused("This server needs your approval to run on this computer.", needs_host_consent=True)
+    if not probed:
+        ensure_prepared(conn)
+    if conn.get("id"):
+        conn = _find(conn["id"]) or conn  # preparation stores the baseline the start checks
+    cfg = service_cfg(conn)
+
+    if not contained:
+        # A host start is gated by the native-dialog consent (host_start), not the contained approval: the first
+        # connect of a host-only server has no contained approval and must not be refused for that.
+        cfg["host"] = True  # a host client never shares a pool entry with a contained one
+
+        def host_factory(cfg2: dict) -> SandboxProcess:
+            # The current record, not the caller's snapshot: a consent stored since the probe must be the one checked.
+            return host_start(_find(cfg2.get("connection_id", "")) or conn)
+
+        factory = host_factory
+    else:
+        def factory(_cfg: dict) -> SandboxProcess:
+            return spawn(conn)
+
+    if probed:
+        # A probe's server is not the user's; it answers one tool count and ends. It never joins the pool, so no tool
+        # call and no later start can reuse it, and the pooled key cannot be poisoned by a two-minute-old snapshot.
+        return StdioMCPClient(cfg, process_factory=factory)
+    if pooled:
+        return acquire_pooled(cfg, process_factory=factory)
+    return StdioMCPClient(cfg, process_factory=factory)
+
+
+def stop(conn: dict) -> None:
+    release_from_pool(service_cfg(conn))
+
+
+def remove(conn: dict) -> None:
+    """The connection was deleted: end its process and delete everything the sandbox kept for it. Its consent
+    record is deleted with the record itself (the caller removes the connection), so a re-added id never inherits
+    an old approval."""
+    stop(conn)
+    connection_id = conn.get("id", "")
+    if not connection_id:
+        return
+    remove_container(connection_id)
+    shutil.rmtree(server_home(connection_id), ignore_errors=True)
+    with _prepare_locks_guard:
+        _prepare_locks.pop(connection_id, None)
+    with _start_locks_guard:
+        _start_locks.pop(connection_id, None)
+
+
+_HOME_NAME = re.compile(r"^[0-9a-f]{20}$")
+
+
+def sweep_orphans(live_ids: Iterable[str]) -> dict:
+    """At backend start: end the servers a dead backend left running, revoke sandbox grants a crash left behind and
+    delete the folders of connections that no longer exist.
+
+    A corrupt config reads as an empty connection list, so `live_ids` would be empty and every server folder would be
+    deleted. When the config is present but unparseable this returns without deleting anything: the folders stay until
+    a later start can read the config and tell which connections are really gone."""
+    from config import config_is_readable
+
+    if not config_is_readable():
+        # Folders cannot be judged without a readable config. Still end servers and revoke grants a dead backend left
+        # (an empty live set only ends servers no connection owns, which is safe); leave the folders for a later start.
+        _log.warning("mcp sweep: config.json is unreadable, keeping every server folder")
+        return {"containers": sweep_containers([]), "grants": sweep_stale_grants(), "folders": 0, "skipped": True}
+    live = {i for i in live_ids if i}
+    containers = sweep_containers(sorted(live))
+    grants = sweep_stale_grants()
+    keep = {server_home(i).name for i in live}
+    folders = 0
+    root = mcp_root()
+    if root.is_dir():
+        for entry in root.iterdir():
+            if entry.is_dir() and _HOME_NAME.match(entry.name) and entry.name not in keep:
+                shutil.rmtree(entry, ignore_errors=True)
+                folders += 1
+    return {"containers": containers, "grants": grants, "folders": folders}

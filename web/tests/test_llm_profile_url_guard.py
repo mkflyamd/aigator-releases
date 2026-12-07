@@ -265,6 +265,32 @@ def test_model_fetch_ignores_invalid_optional_context_metadata():
     assert profile["model_context_windows"] == {"known-context": 8192}
 
 
+def test_model_fetch_reads_vision_from_endpoint_metadata_and_keeps_hand_set_entries():
+    profile = {
+        "type": "local",
+        "base_url": "http://localhost:1234/v1",
+        "api_key": "",
+        "api_key_header": "",
+        "user_id": "",
+        "model_vision": {"hand-set": False},
+    }
+    v1_resp = _make_httpx_response(200, {"data": [
+        {"id": "sees", "architecture": {"input_modalities": ["text", "image"]}},
+        {"id": "text-only", "input_modalities": ["text"]},
+        {"id": "flagged", "capabilities": {"vision": True}},
+        {"id": "hand-set", "supports_vision": True},
+        {"id": "claude-looking-name"},
+    ]})
+    lms_resp = _make_httpx_response(200, {"data": [{"id": "lms-vlm", "type": "vlm"}, {"id": "lms-llm", "type": "llm"}]})
+
+    with patch("httpx.get", side_effect=[v1_resp, lms_resp]):
+        cr._fetch_profile_models(profile)
+
+    assert profile["model_vision"] == {
+        "sees": True, "text-only": False, "flagged": True, "hand-set": False, "lms-vlm": True, "lms-llm": False,
+    }
+
+
 # ── model_context_windows normalization via real load_profile ─────────────────
 
 @pytest.mark.parametrize("ctx_windows,model_id,expected_ctx", [

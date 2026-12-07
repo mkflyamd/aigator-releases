@@ -34,7 +34,10 @@ class Policy:
     approved_digests: tuple[str, ...] | None = None   # None = off; a list = only these package digests install
     blocked_data_flows: tuple[str, ...] = ()   # "source>destination" pairs; a draft is refused after data from source was read
     block_bundle_stdio_mcp: bool = False   # True = stdio MCP servers from marketplace bundles do not start (they run unsandboxed)
+    host_shell: str = "allow"          # allow | deny; deny = run_on_host (runs outside the sandbox, as the user) is refused
     persistent_permissions: str = "allow"   # allow | deny; deny = "Always allow" on approval cards is hidden and stored rules are ignored
+    host_mcp_user_consent: bool = True   # True = a host start needs only the user's native-dialog consent; False = it also needs a matching host_mcp_exceptions entry
+    host_mcp_exceptions: tuple[dict, ...] = ()   # optional stricter override; () = off. See mcp/consent.py for the matching rule
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -42,13 +45,14 @@ class Policy:
 
 DEFAULT_POLICY = Policy()
 FAIL_CLOSED_POLICY = Policy(code_runner="enabled", network="deny", filesystem="strict", require_sandbox=True,
-                            saved_permissions="deny", persistent_permissions="deny", marketplace_allowed_tiers=("Native", "Verified"),
-                            require_pinned_installs=True, block_bundle_stdio_mcp=True)
+                            saved_permissions="deny", host_shell="deny", persistent_permissions="deny", marketplace_allowed_tiers=("Native", "Verified"),
+                            require_pinned_installs=True, block_bundle_stdio_mcp=True, host_mcp_user_consent=False)
 _ALLOWED = {
     "code_runner": {"enabled", "disabled"},
     "network": {"ask", "deny"},
     "filesystem": {"ask", "strict"},
     "saved_permissions": {"allow", "deny"},
+    "host_shell": {"allow", "deny"},
     "persistent_permissions": {"allow", "deny"},
 }
 _TIERS = {"Native", "Verified", "Community", "Mine"}
@@ -99,7 +103,8 @@ def parse_policy(text: str) -> Policy:
     if not isinstance(data, dict):
         raise ValueError("policy must be a JSON object")
     unknown = set(data) - set(_ALLOWED) - {"require_sandbox", "marketplace_allowed_tiers", "require_pinned_installs",
-                                                  "approved_digests", "blocked_data_flows", "block_bundle_stdio_mcp"}
+                                                  "approved_digests", "blocked_data_flows", "block_bundle_stdio_mcp",
+                                                  "host_mcp_user_consent", "host_mcp_exceptions"}
     if unknown:  # a typo must not silently select the weakest default
         raise ValueError("policy has unknown keys")
     values: dict = {}
@@ -109,6 +114,7 @@ def parse_policy(text: str) -> Policy:
             if not isinstance(value, str) or value not in allowed:
                 raise ValueError(f"invalid value for {key}")
             values[key] = value
+    values.setdefault("host_shell", "deny")  # a managed install opts in to host commands
     if "require_sandbox" in data:
         if not isinstance(data["require_sandbox"], bool):
             raise ValueError("require_sandbox must be true or false")
@@ -140,7 +146,40 @@ def parse_policy(text: str) -> Policy:
             if source not in FLOW_SOURCES or destination not in FLOW_DESTINATIONS:
                 raise ValueError("invalid value for blocked_data_flows")
         values["blocked_data_flows"] = tuple(f.replace(" ", "") for f in flows)
+    if "host_mcp_user_consent" in data:
+        if not isinstance(data["host_mcp_user_consent"], bool):
+            raise ValueError("host_mcp_user_consent must be true or false")
+        values["host_mcp_user_consent"] = data["host_mcp_user_consent"]
+    if "host_mcp_exceptions" in data:
+        values["host_mcp_exceptions"] = _parse_host_exceptions(data["host_mcp_exceptions"])
     return Policy(**values)
+
+
+def _parse_host_exceptions(raw: object) -> tuple[dict, ...]:
+    """Strict parse of the optional administrator override. Each entry binds a launch digest, a content digest
+    (`server/` and `deps/`), and the resolved binary's path and SHA-256. Anything malformed rejects the file."""
+    if not isinstance(raw, list):
+        raise ValueError("host_mcp_exceptions must be a list")
+    out: list[dict] = []
+    for item in raw:
+        if not isinstance(item, dict) or set(item) - {"launch", "content", "binary"}:
+            raise ValueError("invalid host_mcp_exceptions entry")
+        launch = item.get("launch")
+        if not isinstance(launch, str) or not launch.startswith("sha256:"):
+            raise ValueError("host_mcp_exceptions launch must be a sha256 digest")
+        content = item.get("content")
+        if content is not None and (not isinstance(content, str) or not content.startswith("sha256:")):
+            raise ValueError("host_mcp_exceptions content must be a sha256 digest or absent")
+        binary = item.get("binary")
+        if not isinstance(binary, dict) or set(binary) != {"path", "sha256"}:
+            raise ValueError("host_mcp_exceptions binary must have exactly path and sha256")
+        if not isinstance(binary["path"], str) or not binary["path"] or not isinstance(binary["sha256"], str) or not binary["sha256"]:
+            raise ValueError("host_mcp_exceptions binary path and sha256 must be non-empty strings")
+        entry = {"launch": launch, "binary": {"path": binary["path"], "sha256": binary["sha256"]}}
+        if content is not None:
+            entry["content"] = content
+        out.append(entry)
+    return tuple(out)
 
 
 def load_policy() -> Policy:
