@@ -10485,6 +10485,25 @@ function _showApprovalWarning(approveBtn, result) {
   return true;
 }
 
+function _createdIssueLabel(result) {
+  return result && result.issue_key ? 'Created ' + result.issue_key + ' ✓' : '';
+}
+
+function _approveFailureMessage(status, rawDetail) {
+  if (status === 403) return 'Session expired — please reload the page (Ctrl+R) and try again.';
+  if (status === 401) return 'Not signed in — open Settings → Apps to re-authenticate.';
+  if (status === 503 || status === 502) {
+    return 'Gator backend is not responding. Wait a moment and retry.';
+  }
+  if (status === 500) {
+    // Only Jira's own error text is passed through; other 500s may carry server internals.
+    return typeof rawDetail === 'string' && rawDetail.startsWith('Jira ')
+      ? rawDetail
+      : 'Something went wrong on the server. Try again or ask Gator to re-draft.';
+  }
+  return rawDetail || 'HTTP ' + status;
+}
+
 function _showJiraTargetSelection(data, ownerTabId) {
   const targets = Array.isArray(data?.targets) ? data.targets : [];
   if (!targets.length) return;
@@ -14433,21 +14452,13 @@ function _injectDraftApprovalCard(
         }
         const rawDetail =
           typeof err.detail === 'object' ? JSON.stringify(err.detail) : err.detail || '';
-        const friendlyMsg =
-          res.status === 403
-            ? 'Session expired — please reload the page (Ctrl+R) and try again.'
-            : res.status === 401
-              ? 'Not signed in — open Settings → Apps to re-authenticate.'
-              : res.status === 503 || res.status === 502
-                ? 'Gator backend is not responding. Wait a moment and retry.'
-                : res.status === 500
-                  ? 'Something went wrong on the server. Try again or ask Gator to re-draft.'
-                  : rawDetail || 'HTTP ' + res.status;
-        throw new Error(friendlyMsg);
+        throw new Error(_approveFailureMessage(res.status, rawDetail));
       }
       const _json = await res.json().catch(() => ({}));
       approveBtn.textContent =
-        config.doneLabel || (_applyWording ? 'Applied \u2713' : 'Sent \u2713');
+        _createdIssueLabel(_json) ||
+        config.doneLabel ||
+        (_applyWording ? 'Applied \u2713' : 'Sent \u2713');
       approveBtn.classList.add('gcc-approved');
       _removeTabDraft(ownerTabId, draftId);
       if (editLink) editLink.style.display = 'none';
