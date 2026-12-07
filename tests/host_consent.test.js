@@ -164,7 +164,10 @@ test('an unreviewed server is labelled unreviewed and long text is cut', () => {
 test('isGatorFrame accepts the app page at any path on the backend origin', () => {
   const { isGatorFrame } = require('../shell/host-consent');
   assert.strictEqual(isGatorFrame('http://127.0.0.1:8002/', 'http://127.0.0.1:8002'), true);
-  assert.strictEqual(isGatorFrame('http://127.0.0.1:8002/index.html?x=1#y', 'http://127.0.0.1:8002'), true);
+  assert.strictEqual(
+    isGatorFrame('http://127.0.0.1:8002/index.html?x=1#y', 'http://127.0.0.1:8002'),
+    true,
+  );
   assert.strictEqual(isGatorFrame('http://127.0.0.1:8002', 'http://127.0.0.1:8002/'), true);
 });
 

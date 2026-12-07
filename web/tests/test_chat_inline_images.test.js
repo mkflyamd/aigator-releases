@@ -238,11 +238,7 @@ const okResponse = (hosts) => () =>
 (function connectionsHelpTextStatesTheTrust() {
   const html = fs.readFileSync(path.join(__dirname, '..', 'static', 'mcp_add_modal.js'), 'utf8');
   const text = html.replace(/\s+/g, ' ');
-  for (const phrase of [
-    'supply images for chat',
-    'GET only',
-    'no credentials',
-  ]) {
+  for (const phrase of ['supply images for chat', 'GET only', 'no credentials']) {
     assert.ok(text.includes(phrase), `MCP panel must disclose: ${phrase}`);
   }
 })();

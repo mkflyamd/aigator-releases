@@ -6,17 +6,43 @@ const path = require('path');
 const test = require('node:test');
 const vm = require('vm');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'static', 'mcp_setup_stepper.js'), 'utf8');
+const source = fs.readFileSync(
+  path.join(__dirname, '..', 'web', 'static', 'mcp_setup_stepper.js'),
+  'utf8',
+);
 
 function fakeDom() {
   const make = (tag) => ({
-    tag, children: [], className: '', style: {}, attrs: {},
-    appendChild(c) { this.children.push(c); return c; },
-    removeChild(c) { this.children = this.children.filter((x) => x !== c); return c; },
-    setAttribute(k, v) { this.attrs[k] = v; },
-    addEventListener() {}, focus() {}, remove() { this.removed = true; },
-    set textContent(v) { this._t = v; }, get textContent() { return this._t || ''; },
-    get firstChild() { return this.children[0] || null; },
+    tag,
+    children: [],
+    className: '',
+    style: {},
+    attrs: {},
+    appendChild(c) {
+      this.children.push(c);
+      return c;
+    },
+    removeChild(c) {
+      this.children = this.children.filter((x) => x !== c);
+      return c;
+    },
+    setAttribute(k, v) {
+      this.attrs[k] = v;
+    },
+    addEventListener() {},
+    focus() {},
+    remove() {
+      this.removed = true;
+    },
+    set textContent(v) {
+      this._t = v;
+    },
+    get textContent() {
+      return this._t || '';
+    },
+    get firstChild() {
+      return this.children[0] || null;
+    },
   });
   const root = make('div');
   return {
@@ -26,14 +52,16 @@ function fakeDom() {
       createTextNode: (t) => ({ textContent: t, children: [] }),
       getElementById: () => root,
       body: make('body'),
-      addEventListener() {}, removeEventListener() {}, activeElement: null,
+      addEventListener() {},
+      removeEventListener() {},
+      activeElement: null,
     },
   };
 }
 
 function text(node, out = []) {
   if (node && node.textContent) out.push(node.textContent);
-  (node && node.children || []).forEach((c) => text(c, out));
+  ((node && node.children) || []).forEach((c) => text(c, out));
   return out.join('\n');
 }
 
@@ -49,7 +77,13 @@ function findButton(node, label) {
 function boot(extra = {}) {
   const { root, document } = fakeDom();
   const context = {
-    document, window: {}, console, setTimeout, clearTimeout, Set, Map,
+    document,
+    window: {},
+    console,
+    setTimeout,
+    clearTimeout,
+    Set,
+    Map,
     fetch: async () => ({ ok: true, json: async () => ({}) }),
     ...extra,
   };
@@ -61,24 +95,41 @@ function boot(extra = {}) {
 
 test('the stepper shows every step, names the current one, and counts position', () => {
   const { context, root } = boot();
-  const h = context.window.openMcpSetupStepper({ id: 'c1', name: 'Snowflake', setup: [
-    { key: 'review', state: 'current', detail: '' },
-    { key: 'prepare', state: 'pending', detail: '' },
-    { key: 'start', state: 'pending', detail: '' },
-  ] }, { entry: 'connect' });
+  const h = context.window.openMcpSetupStepper(
+    {
+      id: 'c1',
+      name: 'Snowflake',
+      setup: [
+        { key: 'review', state: 'current', detail: '' },
+        { key: 'prepare', state: 'pending', detail: '' },
+        { key: 'start', state: 'pending', detail: '' },
+      ],
+    },
+    { entry: 'connect' },
+  );
   // The dot strip is a numbered chain (1..N), not a list of names — the step name is the body heading.
   assert.match(text(root), /Snowflake/);
   assert.doesNotMatch(text(root), /Step \d of \d/, 'the strip carries dots only, no step counter');
   const dots = [];
-  (function walk(n) { if (n && n.className && /(^|\s)mcp-step-dot(\s|$)/.test(n.className)) dots.push(n); (n && n.children || []).forEach(walk); })(root);
+  (function walk(n) {
+    if (n && n.className && /(^|\s)mcp-step-dot(\s|$)/.test(n.className)) dots.push(n);
+    ((n && n.children) || []).forEach(walk);
+  })(root);
   assert.equal(dots.length, 2);
   assert.ok(dots[0].className.includes('cur'));
-  assert.match(text(dots[0]), /Allow, current step/, 'the dot keeps its name and state as screen-reader text');
+  assert.match(
+    text(dots[0]),
+    /Allow, current step/,
+    'the dot keeps its name and state as screen-reader text',
+  );
   assert.ok(findNode(dots[0], (n) => /(^|\s)sr-only(\s|$)/.test(n.className)));
   assert.equal(dots[0].attrs['aria-current'], 'step');
   assert.match(text(dots[1]), /Set up, pending/);
   assert.match(text(root), /Review permissions/);
-  assert.match(text(root), /Snowflake runs in Gator’s sandbox and can reach only the following\. Nothing else on this computer\./);
+  assert.match(
+    text(root),
+    /Snowflake runs in Gator’s sandbox and can reach only the following\. Nothing else on this computer\./,
+  );
   assert.ok(findButton(root, 'Approve and set up'));
   h.close();
 });
@@ -89,7 +140,8 @@ function scriptedFetch(conn, calls) {
   return async (url, init) => {
     calls.push({ url, body: init && init.body });
     if (url.endsWith('/sandbox/approve')) return { ok: true, json: async () => ({ ok: true }) };
-    if (url.endsWith('/sandbox/prepare')) return { ok: true, json: async () => ({ ok: true, job: 'j1' }) };
+    if (url.endsWith('/sandbox/prepare'))
+      return { ok: true, json: async () => ({ ok: true, job: 'j1' }) };
     if (url.includes('/sandbox/prepare/j1')) {
       conn.setup = [
         { key: 'prepare', state: 'done', detail: '' },
@@ -101,17 +153,22 @@ function scriptedFetch(conn, calls) {
       conn.setup = conn.setup.map((x) => ({ ...x, state: 'done' }));
       return { ok: true, json: async () => ({ ok: true }) };
     }
-    if (url.endsWith('/api/config/mcp')) return { ok: true, json: async () => ({ connections: [conn] }) };
+    if (url.endsWith('/api/config/mcp'))
+      return { ok: true, json: async () => ({ connections: [conn] }) };
     return { ok: true, json: async () => ({ ok: true }) };
   };
 }
 
 test('Allow runs approve, prepare and start in one go, ending on Connected without another click', async () => {
   const calls = [];
-  const conn = { id: 'c1', name: 'S', setup: [
-    { key: 'review', state: 'current', detail: '' },
-    { key: 'start', state: 'pending', detail: '' },
-  ] };
+  const conn = {
+    id: 'c1',
+    name: 'S',
+    setup: [
+      { key: 'review', state: 'current', detail: '' },
+      { key: 'start', state: 'pending', detail: '' },
+    ],
+  };
   const { context, root } = boot({ fetch: scriptedFetch(conn, calls) });
   const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
   await h.runAction({ key: 'review' });
@@ -128,9 +185,13 @@ test('a prepare job that fails shows its reason and leaves the step to try again
   const conn = { id: 'c2', name: 'S', setup: [{ key: 'prepare', state: 'current', detail: '' }] };
   const fetch = async (url) => {
     calls.push({ url });
-    if (url.endsWith('/sandbox/prepare')) return { ok: true, json: async () => ({ ok: true, job: 'jf' }) };
+    if (url.endsWith('/sandbox/prepare'))
+      return { ok: true, json: async () => ({ ok: true, job: 'jf' }) };
     if (url.includes('/sandbox/prepare/jf'))
-      return { ok: true, json: async () => ({ ok: true, state: 'failed', error: 'uv is not installed' }) };
+      return {
+        ok: true,
+        json: async () => ({ ok: true, state: 'failed', error: 'uv is not installed' }),
+      };
     return { ok: true, json: async () => ({ ok: true }) };
   };
   const { context, root } = boot({ fetch });
@@ -140,19 +201,33 @@ test('a prepare job that fails shows its reason and leaves the step to try again
   assert.match(t, /S didn’t start/);
   assert.match(t, /uv is not installed/);
   assert.match(t, /Try again|Retry/i);
-  assert.equal(calls.filter((c) => c.url.endsWith('/sandbox/prepare')).length, 1, 'a failure is not retried on its own');
+  assert.equal(
+    calls.filter((c) => c.url.endsWith('/sandbox/prepare')).length,
+    1,
+    'a failure is not retried on its own',
+  );
 });
 
 // Defect 3: when every step is done the dialog shows a Connected / Done screen, never a live Start button.
 test('an all-done setup shows a Connected body and a Done button, not a Start action', () => {
   let closed = false;
-  const conn = { id: 'c3', name: 'Snowflake', tool_count: 12, setup: [
-    { key: 'review', state: 'done', detail: '' },
-    { key: 'prepare', state: 'done', detail: '' },
-    { key: 'start', state: 'done', detail: '' },
-  ] };
+  const conn = {
+    id: 'c3',
+    name: 'Snowflake',
+    tool_count: 12,
+    setup: [
+      { key: 'review', state: 'done', detail: '' },
+      { key: 'prepare', state: 'done', detail: '' },
+      { key: 'start', state: 'done', detail: '' },
+    ],
+  };
   const { context, root } = boot();
-  const h = context.window.openMcpSetupStepper(conn, { entry: 'connect', onDone: () => { closed = true; } });
+  const h = context.window.openMcpSetupStepper(conn, {
+    entry: 'connect',
+    onDone: () => {
+      closed = true;
+    },
+  });
   const t = text(root);
   assert.match(t, /Snowflake is ready/, 'the finished state is named');
   assert.doesNotMatch(t, /Step \d of \d/, 'no step counter once everything is done');
@@ -169,14 +244,22 @@ test('an all-done setup shows a Connected body and a Done button, not a Start ac
 
 // Defect 4a: a start whose health check returns {ok:false,error} must show the reason and not advance.
 test('a start that the backend reports as not-ok shows the reason and stays on Try again', async () => {
-  const conn = { id: 'c4', name: 'S', setup: [
-    { key: 'review', state: 'done', detail: '' },
-    { key: 'start', state: 'current', detail: '' },
-  ] };
+  const conn = {
+    id: 'c4',
+    name: 'S',
+    setup: [
+      { key: 'review', state: 'done', detail: '' },
+      { key: 'start', state: 'current', detail: '' },
+    ],
+  };
   const fetch = async (url) => {
     if (url.endsWith('/health'))
-      return { ok: true, json: async () => ({ ok: false, error: 'The server exited with code 1.' }) };
-    if (url.endsWith('/api/config/mcp')) return { ok: true, json: async () => ({ connections: [conn] }) };
+      return {
+        ok: true,
+        json: async () => ({ ok: false, error: 'The server exited with code 1.' }),
+      };
+    if (url.endsWith('/api/config/mcp'))
+      return { ok: true, json: async () => ({ connections: [conn] }) };
     return { ok: true, json: async () => ({ ok: true }) };
   };
   const { context, root } = boot({ fetch });
@@ -193,10 +276,21 @@ test('a start that the backend reports as not-ok shows the reason and stays on T
 // review dialog's "Configure manually" uses, without removing the paste box or manual path.
 test('a Configure-manually footer link hands off to the manual form', () => {
   let manualCalls = [];
-  const conn = { id: 'c6', name: 'Snowflake', transport: 'stdio', command: 'uvx', args: ['mcp-server-snowflake'],
-    setup: [{ key: 'review', state: 'current', detail: '' }, { key: 'start', state: 'pending', detail: '' }] };
+  const conn = {
+    id: 'c6',
+    name: 'Snowflake',
+    transport: 'stdio',
+    command: 'uvx',
+    args: ['mcp-server-snowflake'],
+    setup: [
+      { key: 'review', state: 'current', detail: '' },
+      { key: 'start', state: 'pending', detail: '' },
+    ],
+  };
   const { context, root } = boot({});
-  context.window.openMcpManualForm = (prefill) => { manualCalls.push(prefill); };
+  context.window.openMcpManualForm = (prefill) => {
+    manualCalls.push(prefill);
+  };
   const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
   const link = findButton(root, 'Configure manually');
   assert.ok(link, 'a Configure-manually control is offered');
@@ -207,14 +301,22 @@ test('a Configure-manually footer link hands off to the manual form', () => {
 });
 
 test('a secrets save the backend rejects shows its reason and does not advance', async () => {
-  const conn = { id: 'c5', name: 'S', setup: [
-    { key: 'secrets', state: 'current', detail: 'API_KEY' },
-    { key: 'start', state: 'pending', detail: '' },
-  ] };
+  const conn = {
+    id: 'c5',
+    name: 'S',
+    setup: [
+      { key: 'secrets', state: 'current', detail: 'API_KEY' },
+      { key: 'start', state: 'pending', detail: '' },
+    ],
+  };
   const fetch = async (url) => {
     if (url.endsWith('/complete-secrets'))
-      return { ok: true, json: async () => ({ ok: false, error: 'Missing value(s) for: API_KEY' }) };
-    if (url.endsWith('/api/config/mcp')) return { ok: true, json: async () => ({ connections: [conn] }) };
+      return {
+        ok: true,
+        json: async () => ({ ok: false, error: 'Missing value(s) for: API_KEY' }),
+      };
+    if (url.endsWith('/api/config/mcp'))
+      return { ok: true, json: async () => ({ connections: [conn] }) };
     return { ok: true, json: async () => ({ ok: true }) };
   };
   const { context, root } = boot({ fetch });
@@ -233,29 +335,64 @@ test('Escape closes only the stepper: capture-phase, stops propagation so the Se
     const i = listeners.findIndex((l) => l.type === type && l.fn === fn);
     if (i !== -1) listeners.splice(i, 1);
   };
-  const context = { document, window: { document }, console, setTimeout, clearTimeout, Set, Map,
-    fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  const context = {
+    document,
+    window: { document },
+    console,
+    setTimeout,
+    clearTimeout,
+    Set,
+    Map,
+    fetch: async () => ({ ok: true, json: async () => ({}) }),
+  };
   vm.createContext(context);
   vm.runInContext(source, context);
   let closed = 0;
-  context.window.openMcpSetupStepper({ id: 'c6', name: 'S', setup: [
-    { key: 'review', state: 'current', detail: '' }, { key: 'start', state: 'pending', detail: '' },
-  ] }, { entry: 'connect', onClose: () => { closed += 1; } });
+  context.window.openMcpSetupStepper(
+    {
+      id: 'c6',
+      name: 'S',
+      setup: [
+        { key: 'review', state: 'current', detail: '' },
+        { key: 'start', state: 'pending', detail: '' },
+      ],
+    },
+    {
+      entry: 'connect',
+      onClose: () => {
+        closed += 1;
+      },
+    },
+  );
   const esc = listeners.find((l) => l.type === 'keydown');
   assert.ok(esc, 'the stepper listens for Escape');
   assert.strictEqual(esc.capture, true, 'capture phase, so it runs before the drawer handler');
   let stopped = false;
-  esc.fn({ key: 'Escape', stopPropagation() { stopped = true; }, preventDefault() {} });
+  esc.fn({
+    key: 'Escape',
+    stopPropagation() {
+      stopped = true;
+    },
+    preventDefault() {},
+  });
   assert.ok(stopped, 'the Escape does not reach the drawer handler');
   assert.strictEqual(closed, 1, 'the caller is told the user left');
-  assert.strictEqual(listeners.filter((l) => l.type === 'keydown').length, 0, 'the key handler is removed with the dialog');
+  assert.strictEqual(
+    listeners.filter((l) => l.type === 'keydown').length,
+    0,
+    'the key handler is removed with the dialog',
+  );
 });
 
 test('a start the sandbox refuses moves on to the host step the backend now reports, not the raw error', async () => {
-  const conn = { id: 'c7', name: 'Linear', setup: [
-    { key: 'review', state: 'done', detail: '' },
-    { key: 'start', state: 'current', detail: '' },
-  ] };
+  const conn = {
+    id: 'c7',
+    name: 'Linear',
+    setup: [
+      { key: 'review', state: 'done', detail: '' },
+      { key: 'start', state: 'current', detail: '' },
+    ],
+  };
   const fetch = async (url) => {
     if (url.endsWith('/health')) {
       // The refused start is what makes the backend say the server needs the host: the row's setup moves on.
@@ -264,9 +401,16 @@ test('a start the sandbox refuses moves on to the host step the backend now repo
         { key: 'host', state: 'current', detail: 'This server needs to run on this computer.' },
         { key: 'start', state: 'pending', detail: '' },
       ];
-      return { ok: true, json: async () => ({ ok: false, error: 'linear: subprocess closed stdout\nAccess is denied.' }) };
+      return {
+        ok: true,
+        json: async () => ({
+          ok: false,
+          error: 'linear: subprocess closed stdout\nAccess is denied.',
+        }),
+      };
     }
-    if (url.endsWith('/api/config/mcp')) return { ok: true, json: async () => ({ connections: [conn] }) };
+    if (url.endsWith('/api/config/mcp'))
+      return { ok: true, json: async () => ({ connections: [conn] }) };
     return { ok: true, json: async () => ({ ok: true }) };
   };
   const { context, root } = boot({ fetch });
@@ -289,13 +433,18 @@ function findNode(node, pred) {
 }
 
 test('declining the Windows dialog is a neutral "Not allowed" with Try again, never red', async () => {
-  const conn = { id: 'd1', name: 'Linear', setup: [
-    { key: 'host', state: 'current', detail: '' },
-    { key: 'start', state: 'pending', detail: '' },
-  ] };
-  const fetch = async (url) => (url.endsWith('/api/config/mcp')
-    ? { ok: true, json: async () => ({ connections: [conn] }) }
-    : { ok: true, json: async () => ({ ok: true }) });
+  const conn = {
+    id: 'd1',
+    name: 'Linear',
+    setup: [
+      { key: 'host', state: 'current', detail: '' },
+      { key: 'start', state: 'pending', detail: '' },
+    ],
+  };
+  const fetch = async (url) =>
+    url.endsWith('/api/config/mcp')
+      ? { ok: true, json: async () => ({ connections: [conn] }) }
+      : { ok: true, json: async () => ({ ok: true }) };
   const { context, root } = boot({ fetch });
   context.window.gatorShell = { requestHostConsent: async () => ({ ok: false, cancelled: true }) };
   const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
@@ -311,16 +460,27 @@ test('declining the Windows dialog is a neutral "Not allowed" with Try again, ne
 });
 
 test('while Set up runs the dialog shows the Gator loader, one status line and a background close', () => {
-  const conn = { id: 'r1', name: 'Linear', setup: [
-    { key: 'host', state: 'done', detail: '' },
-    { key: 'start', state: 'current', detail: '' },
-  ] };
+  const conn = {
+    id: 'r1',
+    name: 'Linear',
+    setup: [
+      { key: 'host', state: 'done', detail: '' },
+      { key: 'start', state: 'current', detail: '' },
+    ],
+  };
   const { context, root } = boot({ fetch: () => new Promise(() => {}) });
   context.window.openMcpSetupStepper(conn, { entry: 'connect' });
   assert.match(text(root), /Starting Linear…/, 'a host-run server is not said to be sandboxed');
-  assert.ok(findNode(root, (n) => /(^|\s)gator-loading(\s|$)/.test(n.className)), 'the Gator loader is shown');
+  assert.ok(
+    findNode(root, (n) => /(^|\s)gator-loading(\s|$)/.test(n.className)),
+    'the Gator loader is shown',
+  );
   assert.ok(findNode(root, (n) => /(^|\s)gator-chomp(\s|$)/.test(n.className)));
-  assert.equal(findNode(root, (n) => /(^|\s)mcp-prog(\s|$)/.test(n.className)), null, 'the old bar is gone');
+  assert.equal(
+    findNode(root, (n) => /(^|\s)mcp-prog(\s|$)/.test(n.className)),
+    null,
+    'the old bar is gone',
+  );
   const status = findNode(root, (n) => n.attrs && n.attrs.role === 'status');
   assert.equal(status.attrs['aria-live'], 'polite');
   assert.ok(findButton(root, 'Close, keep going in the background'));
@@ -329,10 +489,17 @@ test('while Set up runs the dialog shows the Gator loader, one status line and a
 
 test('after 20 seconds the status adds a still-working line', () => {
   const timers = [];
-  const conn = { id: 'r2', name: 'Linear', setup: [{ key: 'start', state: 'current', detail: '' }] };
+  const conn = {
+    id: 'r2',
+    name: 'Linear',
+    setup: [{ key: 'start', state: 'current', detail: '' }],
+  };
   const { context, root } = boot({
     fetch: () => new Promise(() => {}),
-    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return { unref() {} }; },
+    setTimeout: (fn, ms) => {
+      timers.push({ fn, ms });
+      return { unref() {} };
+    },
   });
   context.window.openMcpSetupStepper(conn, { entry: 'connect' });
   assert.doesNotMatch(text(root), /Still working/);
@@ -345,11 +512,27 @@ test('after 20 seconds the status adds a still-working line', () => {
 test('Connected focuses Done and does not close by itself', () => {
   let focused = null;
   let done = 0;
-  const conn = { id: 'f1', name: 'Linear', tool_count: 1, setup: [{ key: 'start', state: 'done', detail: '' }] };
+  const conn = {
+    id: 'f1',
+    name: 'Linear',
+    tool_count: 1,
+    setup: [{ key: 'start', state: 'done', detail: '' }],
+  };
   const { context, root } = boot();
   const create = context.document.createElement;
-  context.document.createElement = (tag) => { const el = create(tag); el.focus = () => { focused = el; }; return el; };
-  context.window.openMcpSetupStepper(conn, { entry: 'connect', onDone: () => { done += 1; } });
+  context.document.createElement = (tag) => {
+    const el = create(tag);
+    el.focus = () => {
+      focused = el;
+    };
+    return el;
+  };
+  context.window.openMcpSetupStepper(conn, {
+    entry: 'connect',
+    onDone: () => {
+      done += 1;
+    },
+  });
   assert.ok(focused && focused.textContent === 'Done', 'Done takes focus');
   assert.match(text(root), /1 tool available/);
   assert.equal(done, 0, 'nothing closes until the user does');
@@ -357,18 +540,34 @@ test('Connected focuses Done and does not close by itself', () => {
 
 test('closing while Set up runs does not stop it; setup finishes in the background', async () => {
   let release;
-  const gate = new Promise((r) => { release = r; });
-  const conn = { id: 'b1', name: 'Linear', setup: [{ key: 'start', state: 'current', detail: '' }] };
+  const gate = new Promise((r) => {
+    release = r;
+  });
+  const conn = {
+    id: 'b1',
+    name: 'Linear',
+    setup: [{ key: 'start', state: 'current', detail: '' }],
+  };
   const calls = [];
   const fetch = async (url) => {
     calls.push(url);
-    if (url.endsWith('/health')) { await gate; conn.setup = [{ key: 'start', state: 'done', detail: '' }]; return { ok: true, json: async () => ({ ok: true }) }; }
-    if (url.endsWith('/api/config/mcp')) return { ok: true, json: async () => ({ connections: [conn] }) };
+    if (url.endsWith('/health')) {
+      await gate;
+      conn.setup = [{ key: 'start', state: 'done', detail: '' }];
+      return { ok: true, json: async () => ({ ok: true }) };
+    }
+    if (url.endsWith('/api/config/mcp'))
+      return { ok: true, json: async () => ({ connections: [conn] }) };
     return { ok: true, json: async () => ({ ok: true }) };
   };
   let closed = 0;
   const { context, root } = boot({ fetch });
-  const h = context.window.openMcpSetupStepper(conn, { entry: 'connect', onClose: () => { closed += 1; } });
+  const h = context.window.openMcpSetupStepper(conn, {
+    entry: 'connect',
+    onClose: () => {
+      closed += 1;
+    },
+  });
   await new Promise((r) => setTimeout(r, 0));
   findButton(root, 'Close, keep going in the background').onclick();
   assert.equal(closed, 1);
@@ -379,45 +578,75 @@ test('closing while Set up runs does not stop it; setup finishes in the backgrou
 });
 
 test('a server that is already connecting is waited on before its health is checked', async () => {
-  const conn = { id: 'w1', name: 'Linear', connect_status: 'connecting', setup: [{ key: 'start', state: 'current', detail: '' }] };
+  const conn = {
+    id: 'w1',
+    name: 'Linear',
+    connect_status: 'connecting',
+    setup: [{ key: 'start', state: 'current', detail: '' }],
+  };
   let listed = 0;
   const calls = [];
   const fetch = async (url) => {
     calls.push(url);
     if (url.endsWith('/api/config/mcp')) {
       listed += 1;
-      if (listed >= 2) { conn.connect_status = null; conn.setup = [{ key: 'start', state: 'done', detail: '' }]; }
+      if (listed >= 2) {
+        conn.connect_status = null;
+        conn.setup = [{ key: 'start', state: 'done', detail: '' }];
+      }
       return { ok: true, json: async () => ({ connections: [conn] }) };
     }
     return { ok: true, json: async () => ({ ok: true }) };
   };
-  const { context, root } = boot({ fetch, setTimeout: (fn) => { fn(); return { unref() {} }; } });
+  const { context, root } = boot({
+    fetch,
+    setTimeout: (fn) => {
+      fn();
+      return { unref() {} };
+    },
+  });
   const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
   await h.whenIdle();
   assert.match(text(root), /Linear is ready/);
 });
 
 test('a server the backend already reports healthy is not health-checked again', async () => {
-  const conn = { id: 'h1', name: 'Snowflake', connect_status: 'connecting', setup: [{ key: 'start', state: 'current', detail: '' }] };
+  const conn = {
+    id: 'h1',
+    name: 'Snowflake',
+    connect_status: 'connecting',
+    setup: [{ key: 'start', state: 'current', detail: '' }],
+  };
   let listed = 0;
   const calls = [];
   const fetch = async (url) => {
     calls.push(url);
     if (url.endsWith('/api/config/mcp')) {
       listed += 1;
-      if (listed >= 2) { conn.connect_status = 'healthy'; conn.setup = [{ key: 'start', state: 'done', detail: '' }]; }
+      if (listed >= 2) {
+        conn.connect_status = 'healthy';
+        conn.setup = [{ key: 'start', state: 'done', detail: '' }];
+      }
       return { ok: true, json: async () => ({ connections: [conn] }) };
     }
     return { ok: true, json: async () => ({ ok: true }) };
   };
-  const { context, root } = boot({ fetch, setTimeout: (fn) => { fn(); return { unref() {} }; } });
+  const { context, root } = boot({
+    fetch,
+    setTimeout: (fn) => {
+      fn();
+      return { unref() {} };
+    },
+  });
   const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
   await h.whenIdle();
   assert.equal(calls.filter((u) => u.endsWith('/health')).length, 0);
   assert.match(text(root), /Snowflake is ready/);
 });
 
-function stepKeys(...keys) { return keys.map((k, i) => ({ key: k, state: i === 0 ? 'current' : 'pending', detail: '' })); }
+function stepKeys(...keys) {
+  return keys.map((k, i) => ({ key: k, state: i === 0 ? 'current' : 'pending', detail: '' }));
+}
 
 test('the loader copy names the shape of the server: sandboxed, host-run or hosted', () => {
   const copy = (setup) => {
@@ -425,26 +654,55 @@ test('the loader copy names the shape of the server: sandboxed, host-run or host
     context.window.openMcpSetupStepper({ id: 'v', name: 'Linear', setup }, { entry: 'connect' });
     return text(root);
   };
-  assert.match(copy([{ key: 'review', state: 'done' }, { key: 'prepare', state: 'current' }, { key: 'start', state: 'pending' }]),
-    /Building a sandbox for Linear…[\s\S]*its own sandbox/);
-  assert.match(copy([{ key: 'review', state: 'done' }, { key: 'prepare', state: 'done' }, { key: 'start', state: 'current' }]),
-    /Starting Linear in its sandbox…/);
-  assert.match(copy([{ key: 'host', state: 'done' }, { key: 'prepare', state: 'current' }, { key: 'start', state: 'pending' }]),
-    /Preparing packages…[\s\S]*runs on your computer/);
-  assert.match(copy([{ key: 'start', state: 'current' }]), /Connecting to Linear…[\s\S]*checking that it answers/);
+  assert.match(
+    copy([
+      { key: 'review', state: 'done' },
+      { key: 'prepare', state: 'current' },
+      { key: 'start', state: 'pending' },
+    ]),
+    /Building a sandbox for Linear…[\s\S]*its own sandbox/,
+  );
+  assert.match(
+    copy([
+      { key: 'review', state: 'done' },
+      { key: 'prepare', state: 'done' },
+      { key: 'start', state: 'current' },
+    ]),
+    /Starting Linear in its sandbox…/,
+  );
+  assert.match(
+    copy([
+      { key: 'host', state: 'done' },
+      { key: 'prepare', state: 'current' },
+      { key: 'start', state: 'pending' },
+    ]),
+    /Preparing packages…[\s\S]*runs on your computer/,
+  );
+  assert.match(
+    copy([{ key: 'start', state: 'current' }]),
+    /Connecting to Linear…[\s\S]*checking that it answers/,
+  );
 });
 
 test('a row the backend sends back to review after a failed start shows a neutral Allow screen, not a failure', async () => {
-  const conn = { id: 'n1', name: 'linear', setup: [
-    { key: 'review', state: 'done', detail: '' },
-    { key: 'start', state: 'current', detail: '' },
-  ] };
+  const conn = {
+    id: 'n1',
+    name: 'linear',
+    setup: [
+      { key: 'review', state: 'done', detail: '' },
+      { key: 'start', state: 'current', detail: '' },
+    ],
+  };
   const fetch = async (url) => {
     if (url.endsWith('/health')) {
-      conn.setup = [{ key: 'review', state: 'current', detail: '' }, { key: 'start', state: 'pending', detail: '' }];
+      conn.setup = [
+        { key: 'review', state: 'current', detail: '' },
+        { key: 'start', state: 'pending', detail: '' },
+      ];
       return { ok: true, json: async () => ({ ok: false, error: 'subprocess closed stdout' }) };
     }
-    if (url.endsWith('/api/config/mcp')) return { ok: true, json: async () => ({ connections: [conn] }) };
+    if (url.endsWith('/api/config/mcp'))
+      return { ok: true, json: async () => ({ connections: [conn] }) };
     return { ok: true, json: async () => ({ ok: true }) };
   };
   const { context, root } = boot({ fetch });
@@ -466,7 +724,11 @@ test('Review permissions lists what the backend declares, and says nothing it wa
   const asked = [];
   const fetch = async (url) => {
     asked.push(url);
-    if (url.endsWith('/p1/sandbox')) return { ok: true, json: async () => ({ declaration: { network: true, fs_read: ['C:\\data'], fs_write: [] } }) };
+    if (url.endsWith('/p1/sandbox'))
+      return {
+        ok: true,
+        json: async () => ({ declaration: { network: true, fs_read: ['C:\\data'], fs_write: [] } }),
+      };
     return { ok: true, json: async () => ({ ok: true }) };
   };
   const { context, root } = boot({ fetch });
@@ -480,10 +742,16 @@ test('Review permissions lists what the backend declares, and says nothing it wa
   assert.match(text(kv), /Can reach the internet/);
   assert.doesNotMatch(text(root), /Gator has checked/);
 
-  const { context: c2, root: r2 } = boot({ fetch: async () => ({ ok: false, json: async () => ({}) }) });
+  const { context: c2, root: r2 } = boot({
+    fetch: async () => ({ ok: false, json: async () => ({}) }),
+  });
   c2.window.openMcpSetupStepper(conn, { entry: 'connect' });
   for (let i = 0; i < 20; i += 1) await Promise.resolve();
-  assert.equal(findNode(r2, (n) => /(^|\s)mcp-kv(\s|$)/.test(n.className)), null, 'no declaration, no rows');
+  assert.equal(
+    findNode(r2, (n) => /(^|\s)mcp-kv(\s|$)/.test(n.className)),
+    null,
+    'no declaration, no rows',
+  );
 });
 
 test('the primary says Continue / Allow and continue when Secrets follow', () => {
@@ -499,14 +767,26 @@ test('the primary says Continue / Allow and continue when Secrets follow', () =>
 
 test('the host-run Allow body makes no claim Gator has no data for, and a server folder reads in plain words', async () => {
   const { context, root } = boot();
-  context.window.openMcpSetupStepper({ id: 'h1', name: 'S', setup: stepKeys('host', 'start') }, { entry: 'connect' });
+  context.window.openMcpSetupStepper(
+    { id: 'h1', name: 'S', setup: stepKeys('host', 'start') },
+    { entry: 'connect' },
+  );
   assert.doesNotMatch(text(root), /Gator has checked/);
   assert.match(text(root), /Windows will ask you to confirm\./);
-  const fetch = async (url) => (url.endsWith('/h1/sandbox')
-    ? { ok: true, json: async () => ({ declaration: { network: false, fs_read: [], server_dir: 'C:\\skills\\s' } }) }
-    : { ok: true, json: async () => ({ ok: true }) });
+  const fetch = async (url) =>
+    url.endsWith('/h1/sandbox')
+      ? {
+          ok: true,
+          json: async () => ({
+            declaration: { network: false, fs_read: [], server_dir: 'C:\\skills\\s' },
+          }),
+        }
+      : { ok: true, json: async () => ({ ok: true }) };
   const b = boot({ fetch });
-  b.context.window.openMcpSetupStepper({ id: 'h1', name: 'S', setup: stepKeys('review', 'start') }, { entry: 'connect' });
+  b.context.window.openMcpSetupStepper(
+    { id: 'h1', name: 'S', setup: stepKeys('review', 'start') },
+    { entry: 'connect' },
+  );
   for (let i = 0; i < 20; i += 1) await Promise.resolve();
   assert.match(text(b.root), /Read only: the folder it is installed in/);
   assert.doesNotMatch(text(b.root), /C:\\skills/);
@@ -519,14 +799,20 @@ test('a skill install offers "Skip this server" instead of Cancel', () => {
   context.window.openMcpSetupStepper(conn, { entry: 'install' });
   assert.ok(findButton(root, 'Skip this server'));
   assert.equal(findButton(root, 'Cancel'), null);
-  assert.equal(findButton(root, 'Configure manually'), null, 'the install entry has no manual form');
+  assert.equal(
+    findButton(root, 'Configure manually'),
+    null,
+    'the install entry has no manual form',
+  );
 });
 
 test('the failure footer offers Try again and Close, not Configure manually', async () => {
   const conn = { id: 'x1', name: 'S', setup: [{ key: 'prepare', state: 'current', detail: '' }] };
   const fetch = async (url) => {
-    if (url.endsWith('/sandbox/prepare')) return { ok: true, json: async () => ({ ok: true, job: 'jx' }) };
-    if (url.includes('/sandbox/prepare/jx')) return { ok: true, json: async () => ({ state: 'failed', error: 'no network' }) };
+    if (url.endsWith('/sandbox/prepare'))
+      return { ok: true, json: async () => ({ ok: true, job: 'jx' }) };
+    if (url.includes('/sandbox/prepare/jx'))
+      return { ok: true, json: async () => ({ state: 'failed', error: 'no network' }) };
     return { ok: true, json: async () => ({ ok: true }) };
   };
   const { context, root } = boot({ fetch });
@@ -540,8 +826,10 @@ test('the failure footer offers Try again and Close, not Configure manually', as
 
 test('without the desktop app the Allow screen explains it and offers only Close', async () => {
   const conn = { id: 'nd', name: 'Linear', setup: stepKeys('host', 'start') };
-  const fetch = async (url) => (url.endsWith('/api/config/mcp')
-    ? { ok: true, json: async () => ({ connections: [conn] }) } : { ok: true, json: async () => ({ ok: true }) });
+  const fetch = async (url) =>
+    url.endsWith('/api/config/mcp')
+      ? { ok: true, json: async () => ({ connections: [conn] }) }
+      : { ok: true, json: async () => ({ ok: true }) };
   const { context, root } = boot({ fetch });
   const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
   await h.runAction({ key: 'host' });
@@ -553,22 +841,38 @@ test('without the desktop app the Allow screen explains it and offers only Close
 
 test('a server with no tools yet says so without a count', () => {
   const { context, root } = boot();
-  context.window.openMcpSetupStepper({ id: 'z', name: 'S', tool_count: 0, setup: [{ key: 'start', state: 'done' }] }, { entry: 'connect' });
+  context.window.openMcpSetupStepper(
+    { id: 'z', name: 'S', tool_count: 0, setup: [{ key: 'start', state: 'done' }] },
+    { entry: 'connect' },
+  );
   assert.match(text(root), /Type \/ in chat to use its tools\./);
   assert.doesNotMatch(text(root), /tools? available/);
 });
 
 test('the still-working line survives the hand-off from Prepare to Start', async () => {
   const timers = [];
-  const conn = { id: 's1', name: 'Linear', setup: [
-    { key: 'review', state: 'done' }, { key: 'prepare', state: 'current' }, { key: 'start', state: 'pending' },
-  ] };
+  const conn = {
+    id: 's1',
+    name: 'Linear',
+    setup: [
+      { key: 'review', state: 'done' },
+      { key: 'prepare', state: 'current' },
+      { key: 'start', state: 'pending' },
+    ],
+  };
   let release;
-  const gate = new Promise((r) => { release = r; });
+  const gate = new Promise((r) => {
+    release = r;
+  });
   const fetch = async (url) => {
-    if (url.endsWith('/sandbox/prepare')) return { ok: true, json: async () => ({ ok: true, job: 'js' }) };
+    if (url.endsWith('/sandbox/prepare'))
+      return { ok: true, json: async () => ({ ok: true, job: 'js' }) };
     if (url.includes('/sandbox/prepare/js')) {
-      conn.setup = [{ key: 'review', state: 'done' }, { key: 'prepare', state: 'done' }, { key: 'start', state: 'current' }];
+      conn.setup = [
+        { key: 'review', state: 'done' },
+        { key: 'prepare', state: 'done' },
+        { key: 'start', state: 'current' },
+      ];
       return { ok: true, json: async () => ({ state: 'done' }) };
     }
     if (url.endsWith('/health')) {
@@ -576,10 +880,17 @@ test('the still-working line survives the hand-off from Prepare to Start', async
       conn.setup = conn.setup.map((x) => ({ ...x, state: 'done' }));
       return { ok: true, json: async () => ({ ok: true }) };
     }
-    if (url.endsWith('/api/config/mcp')) return { ok: true, json: async () => ({ connections: [conn] }) };
+    if (url.endsWith('/api/config/mcp'))
+      return { ok: true, json: async () => ({ connections: [conn] }) };
     return { ok: true, json: async () => ({ ok: true }) };
   };
-  const { context, root } = boot({ fetch, setTimeout: (fn, ms) => { timers.push({ fn, ms }); return { unref() {} }; } });
+  const { context, root } = boot({
+    fetch,
+    setTimeout: (fn, ms) => {
+      timers.push({ fn, ms });
+      return { unref() {} };
+    },
+  });
   context.window.openMcpSetupStepper(conn, { entry: 'connect' });
   for (let i = 0; i < 30; i += 1) await Promise.resolve();
   const hint = timers.filter((t) => t.ms === 20000);
@@ -597,11 +908,20 @@ function backButton(root) {
 test('Back shows on the first Allow screen when the caller can go back, and hands control to it', () => {
   const { context, root } = boot();
   let backed = null;
-  const conn = { id: 'b1', name: 'Linear', setup: [
-    { key: 'review', state: 'current', detail: '' },
-    { key: 'start', state: 'pending', detail: '' },
-  ] };
-  context.window.openMcpSetupStepper(conn, { entry: 'connect', onBack: (c) => { backed = c; } });
+  const conn = {
+    id: 'b1',
+    name: 'Linear',
+    setup: [
+      { key: 'review', state: 'current', detail: '' },
+      { key: 'start', state: 'pending', detail: '' },
+    ],
+  };
+  context.window.openMcpSetupStepper(conn, {
+    entry: 'connect',
+    onBack: (c) => {
+      backed = c;
+    },
+  });
   const back = backButton(root);
   assert.equal(back.style.visibility, 'visible');
   back.onclick();
@@ -610,24 +930,36 @@ test('Back shows on the first Allow screen when the caller can go back, and hand
 
 test('Back is hidden without a caller to go back to, and once Allow has been clicked', async () => {
   const { context, root } = boot();
-  const none = context.window.openMcpSetupStepper({ id: 'b2', name: 'Linear', setup: [
-    { key: 'review', state: 'current', detail: '' },
-  ] }, { entry: 'install' });
+  const none = context.window.openMcpSetupStepper(
+    { id: 'b2', name: 'Linear', setup: [{ key: 'review', state: 'current', detail: '' }] },
+    { entry: 'install' },
+  );
   assert.equal(backButton(root).style.visibility, 'hidden');
   none.close();
 
-  const conn = { id: 'b3', name: 'Linear', setup: [
-    { key: 'review', state: 'current', detail: '' },
-    { key: 'start', state: 'pending', detail: '' },
-  ] };
+  const conn = {
+    id: 'b3',
+    name: 'Linear',
+    setup: [
+      { key: 'review', state: 'current', detail: '' },
+      { key: 'start', state: 'pending', detail: '' },
+    ],
+  };
   const fetch = async (url) => {
-    if (url.endsWith('/sandbox/approve')) return { ok: false, json: async () => ({ detail: 'Could not approve this server.' }) };
-    if (url.endsWith('/api/config/mcp')) return { ok: true, json: async () => ({ connections: [conn] }) };
+    if (url.endsWith('/sandbox/approve'))
+      return { ok: false, json: async () => ({ detail: 'Could not approve this server.' }) };
+    if (url.endsWith('/api/config/mcp'))
+      return { ok: true, json: async () => ({ connections: [conn] }) };
     return { ok: true, json: async () => ({ ok: true }) };
   };
   const booted = boot({ fetch });
   let backed = false;
-  const h = booted.context.window.openMcpSetupStepper(conn, { entry: 'connect', onBack: () => { backed = true; } });
+  const h = booted.context.window.openMcpSetupStepper(conn, {
+    entry: 'connect',
+    onBack: () => {
+      backed = true;
+    },
+  });
   findButton(booted.root, 'Approve and set up').onclick();
   await h.whenIdle();
   assert.equal(backButton(booted.root).style.visibility, 'hidden');
@@ -638,11 +970,17 @@ test('Back is hidden without a caller to go back to, and once Allow has been cli
 
 test('Allow carries a collapsed "Show what will run" button with the command and fully masked env values', () => {
   const { context, root } = boot();
-  context.window.openMcpSetupStepper({
-    id: 'w1', name: 'Linear', command_hint: 'npx', args_hint: ['-y', 'mcp-remote'],
-    env_hint: { LINEAR_API_KEY: '••••••••abcd' },
-    setup: [{ key: 'review', state: 'current', detail: '' }],
-  }, { entry: 'connect' });
+  context.window.openMcpSetupStepper(
+    {
+      id: 'w1',
+      name: 'Linear',
+      command_hint: 'npx',
+      args_hint: ['-y', 'mcp-remote'],
+      env_hint: { LINEAR_API_KEY: '••••••••abcd' },
+      setup: [{ key: 'review', state: 'current', detail: '' }],
+    },
+    { entry: 'connect' },
+  );
   const btn = findButton(root, 'Show what will run');
   assert.ok(btn, 'a disclosure button is rendered');
   assert.equal(btn.attrs['aria-expanded'], 'false', 'it starts collapsed');
@@ -659,7 +997,10 @@ test('Allow carries a collapsed "Show what will run" button with the command and
 
 test('no command to show means no disclosure', () => {
   const { context, root } = boot();
-  context.window.openMcpSetupStepper({ id: 'w2', name: 'Linear', setup: [{ key: 'review', state: 'current', detail: '' }] }, { entry: 'connect' });
+  context.window.openMcpSetupStepper(
+    { id: 'w2', name: 'Linear', setup: [{ key: 'review', state: 'current', detail: '' }] },
+    { entry: 'connect' },
+  );
   assert.equal(findButton(root, 'Show what will run'), null);
 });
 
@@ -667,17 +1008,26 @@ test('with no consent channel the Allow step says to open the app, not "Network 
   // A shell that attached to a backend started without the channel has preload's requestHostConsent, but the main
   // process never registered the handler, so the invoke rejects. Mapping that to "Network error" sends the user to
   // retry a fetch that was never attempted; the backend already said the channel is absent, so say what to do.
-  const conn = { id: 'c1', name: 'Linear', launch: { state: 'needs_host', host_consent_available: false }, setup: [
-    { key: 'host', state: 'current', detail: 'It runs on this computer.' },
-    { key: 'start', state: 'pending', detail: '' },
-  ] };
-  const fetch = async (url) => (url.endsWith('/api/config/mcp')
-    ? { ok: true, json: async () => ({ connections: [conn] }) }
-    : { ok: true, json: async () => ({ ok: true }) });
+  const conn = {
+    id: 'c1',
+    name: 'Linear',
+    launch: { state: 'needs_host', host_consent_available: false },
+    setup: [
+      { key: 'host', state: 'current', detail: 'It runs on this computer.' },
+      { key: 'start', state: 'pending', detail: '' },
+    ],
+  };
+  const fetch = async (url) =>
+    url.endsWith('/api/config/mcp')
+      ? { ok: true, json: async () => ({ connections: [conn] }) }
+      : { ok: true, json: async () => ({ ok: true }) };
   const { context, root } = boot({ fetch });
   let asked = false;
   context.window.gatorShell = {
-    requestHostConsent: () => { asked = true; return Promise.reject(new Error('No handler registered')); },
+    requestHostConsent: () => {
+      asked = true;
+      return Promise.reject(new Error('No handler registered'));
+    },
   };
   const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
   await h.runAction({ key: 'host' });

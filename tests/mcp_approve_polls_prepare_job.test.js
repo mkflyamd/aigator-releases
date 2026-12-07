@@ -7,16 +7,37 @@ const path = require('path');
 const test = require('node:test');
 const vm = require('vm');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'static', 'mcp_add_modal.js'), 'utf8');
+const source = fs.readFileSync(
+  path.join(__dirname, '..', 'web', 'static', 'mcp_add_modal.js'),
+  'utf8',
+);
 
 function element(tag) {
   const node = {
-    tag, children: [], textContent: '', className: '', style: {}, attrs: {}, disabled: false, value: '',
-    appendChild(c) { this.children.push(c); return c; },
-    removeChild(c) { this.children = this.children.filter((x) => x !== c); return c; },
-    setAttribute(k, v) { this.attrs[k] = v; },
-    getAttribute(k) { return this.attrs[k]; },
-    addEventListener() {}, focus() {},
+    tag,
+    children: [],
+    textContent: '',
+    className: '',
+    style: {},
+    attrs: {},
+    disabled: false,
+    value: '',
+    appendChild(c) {
+      this.children.push(c);
+      return c;
+    },
+    removeChild(c) {
+      this.children = this.children.filter((x) => x !== c);
+      return c;
+    },
+    setAttribute(k, v) {
+      this.attrs[k] = v;
+    },
+    getAttribute(k) {
+      return this.attrs[k];
+    },
+    addEventListener() {},
+    focus() {},
   };
   Object.defineProperty(node, 'firstChild', { get: () => node.children[0] || null });
   return node;
@@ -24,7 +45,7 @@ function element(tag) {
 
 function allText(node, out = []) {
   if (node && node.textContent) out.push(node.textContent);
-  (node && node.children || []).forEach((c) => allText(c, out));
+  ((node && node.children) || []).forEach((c) => allText(c, out));
   return out.join('\n');
 }
 
@@ -41,27 +62,48 @@ function findButton(node, label) {
 async function approveFlow(prepareState) {
   const root = element('div');
   const calls = [];
-  const preview = { contained: true, declaration: {}, lines: ['Command: npx x'], problems: [],
-    approved: false, launch: { state: 'needs_review', reason: '', host_consent_available: false } };
+  const preview = {
+    contained: true,
+    declaration: {},
+    lines: ['Command: npx x'],
+    problems: [],
+    approved: false,
+    launch: { state: 'needs_review', reason: '', host_consent_available: false },
+  };
   const context = {
     document: {
       createElement: (tag) => element(tag),
       createTextNode: (t) => ({ textContent: t, children: [] }),
       getElementById: (id) => (id === 'mcp-modal-root' ? root : null),
       querySelectorAll: () => [],
-      addEventListener() {}, removeEventListener() {}, activeElement: null, body: element('body'),
+      addEventListener() {},
+      removeEventListener() {},
+      activeElement: null,
+      body: element('body'),
     },
     window: {},
     fetch: async (url, init) => {
       calls.push({ url, method: (init && init.method) || 'GET' });
       if (url.endsWith('/sandbox')) return { ok: true, json: async () => preview };
       if (url.endsWith('/sandbox/approve')) return { ok: true, json: async () => ({ ok: true }) };
-      if (url.endsWith('/sandbox/prepare')) return { ok: true, json: async () => ({ ok: true, job: 'j1' }) };
+      if (url.endsWith('/sandbox/prepare'))
+        return { ok: true, json: async () => ({ ok: true, job: 'j1' }) };
       if (url.includes('/sandbox/prepare/j1'))
-        return { ok: true, json: async () => ({ ok: true, state: prepareState, error: prepareState === 'failed' ? 'uv is not installed' : '' }) };
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            state: prepareState,
+            error: prepareState === 'failed' ? 'uv is not installed' : '',
+          }),
+        };
       return { ok: true, json: async () => ({ ok: true }) };
     },
-    console, Set, Map, setTimeout, clearTimeout,
+    console,
+    Set,
+    Map,
+    setTimeout,
+    clearTimeout,
   };
   context.window.document = context.document;
   vm.createContext(context);
@@ -77,11 +119,17 @@ async function approveFlow(prepareState) {
 
 test('a failing prepare job shows its reason and does not close as success', async () => {
   const { calls, root } = await approveFlow('failed');
-  assert.ok(calls.some((c) => c.url.includes('/sandbox/prepare/j1')), 'the dialog polls the prepare job');
+  assert.ok(
+    calls.some((c) => c.url.includes('/sandbox/prepare/j1')),
+    'the dialog polls the prepare job',
+  );
   assert.match(allText(root), /uv is not installed/);
 });
 
 test('a successful prepare job polls to done before closing', async () => {
   const { calls } = await approveFlow('done');
-  assert.ok(calls.some((c) => c.url.includes('/sandbox/prepare/j1')), 'the dialog polls the prepare job');
+  assert.ok(
+    calls.some((c) => c.url.includes('/sandbox/prepare/j1')),
+    'the dialog polls the prepare job',
+  );
 });

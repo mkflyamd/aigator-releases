@@ -1,6 +1,6 @@
 # MCP access and launch state — design
 
-**Date:** 2026-12-05  
+**Date:** 2026-12-05
 **Status:** Approved for implementation planning
 
 ## Goal

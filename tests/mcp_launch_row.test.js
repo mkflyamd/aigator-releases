@@ -91,14 +91,32 @@ function stdio(launch, extra = {}) {
 }
 
 test('a server awaiting review offers exactly the review, never a count of tools it cannot call yet', () => {
-  const row = render(stdio({ state: 'needs_review', reason: 'This server needs your approval before it can start.', host_consent_available: false }, { tool_count: 0 }));
+  const row = render(
+    stdio(
+      {
+        state: 'needs_review',
+        reason: 'This server needs your approval before it can start.',
+        host_consent_available: false,
+      },
+      { tool_count: 0 },
+    ),
+  );
   assert.deepStrictEqual(row.buttons, ['Permissions', 'Edit']);
   assert.ok(!row.notes.some((n) => /0\/0/.test(n)), 'no meaningless 0/0 tool count');
-  assert.ok(!row.notes.some((n) => /approval/.test(n)), 'the Needs Allow chip says it; the row adds no sentence');
+  assert.ok(
+    !row.notes.some((n) => /approval/.test(n)),
+    'the Needs Allow chip says it; the row adds no sentence',
+  );
 });
 
 test('a host-only server with its dialog available offers the review that carries the one approval', () => {
-  const row = render(stdio({ state: 'needs_host', reason: 'it runs a local server on a port', host_consent_available: true }));
+  const row = render(
+    stdio({
+      state: 'needs_host',
+      reason: 'it runs a local server on a port',
+      host_consent_available: true,
+    }),
+  );
   assert.deepStrictEqual(row.buttons, ['Permissions', 'Edit']);
   assert.ok(row.notes.some((n) => /local server on a port/.test(n)));
   // Never both at once: a review button and a separate consent button would be two approvals for one server.
@@ -106,21 +124,44 @@ test('a host-only server with its dialog available offers the review that carrie
 });
 
 test('a host-only server without its channel says why, not "open the app" from inside the app', () => {
-  const row = render(stdio({ state: 'needs_host', reason: 'it serves a port', host_consent_available: false }));
+  const row = render(
+    stdio({ state: 'needs_host', reason: 'it serves a port', host_consent_available: false }),
+  );
   assert.deepStrictEqual(row.buttons, ['Edit']);
-  assert.ok(row.notes.some((n) => /consent channel/.test(n)), 'it says the channel is missing');
-  assert.ok(row.notes.some((n) => /relaunch/i.test(n)), 'and that relaunching from the app fixes it');
+  assert.ok(
+    row.notes.some((n) => /consent channel/.test(n)),
+    'it says the channel is missing',
+  );
+  assert.ok(
+    row.notes.some((n) => /relaunch/i.test(n)),
+    'and that relaunching from the app fixes it',
+  );
 });
 
 test('a policy-blocked server shows the administrator’s reason and offers no action that could bypass it', () => {
-  const row = render(stdio({ state: 'blocked', reason: 'Blocked by your administrator’s policy', host_consent_available: false }));
+  const row = render(
+    stdio({
+      state: 'blocked',
+      reason: 'Blocked by your administrator’s policy',
+      host_consent_available: false,
+    }),
+  );
   assert.deepStrictEqual(row.buttons, ['Edit']);
   assert.ok(row.notes.some((n) => /administrator/.test(n)));
 });
 
 test('a connected server offers Permissions and a failed one keeps its reason next to the same button', () => {
-  assert.deepStrictEqual(render(stdio({ state: 'connected', reason: '', host_consent_available: false })).buttons, ['Permissions', 'Edit']);
-  const failed = render(stdio({ state: 'failed', reason: 'Could not list tools: timed out', host_consent_available: false }));
+  assert.deepStrictEqual(
+    render(stdio({ state: 'connected', reason: '', host_consent_available: false })).buttons,
+    ['Permissions', 'Edit'],
+  );
+  const failed = render(
+    stdio({
+      state: 'failed',
+      reason: 'Could not list tools: timed out',
+      host_consent_available: false,
+    }),
+  );
   assert.deepStrictEqual(failed.buttons, ['Permissions', 'Edit']);
   assert.ok(failed.notes.some((n) => /timed out/.test(n)));
 });
@@ -137,14 +178,30 @@ test('sandbox_approved alone never changes the row: only the launch state does',
 });
 
 test('a user-disabled server says it is off and offers no start action', () => {
-  const row = render(stdio({ state: 'disabled', reason: '', host_consent_available: false }, { enabled: false, tool_count: 0 }));
+  const row = render(
+    stdio(
+      { state: 'disabled', reason: '', host_consent_available: false },
+      { enabled: false, tool_count: 0 },
+    ),
+  );
   assert.strictEqual(row.chip, 'Off', 'the row must say the server is off');
-  assert.ok(!row.notes.some((n) => /did not start|failed|Starting/i.test(n)), row.notes.join(' | '));
+  assert.ok(
+    !row.notes.some((n) => /did not start|failed|Starting/i.test(n)),
+    row.notes.join(' | '),
+  );
   assert.deepStrictEqual(row.buttons, ['Edit']); // no Permissions until it is switched back on
 });
 
 test('a row never offers Remove: removing a server lives in its Edit dialog', () => {
-  for (const state of ['connected', 'failed', 'needs_review', 'needs_host', 'blocked', 'disabled', 'connecting']) {
+  for (const state of [
+    'connected',
+    'failed',
+    'needs_review',
+    'needs_host',
+    'blocked',
+    'disabled',
+    'connecting',
+  ]) {
     const row = render(stdio({ state, reason: 'x', host_consent_available: true }));
     assert.ok(!row.buttons.includes('Remove'), state + ': ' + row.buttons.join(','));
     assert.strictEqual(row.buttons[row.buttons.length - 1], 'Edit', state);
@@ -184,7 +241,10 @@ test('the Google wizard names a missing consent channel in its own words, not th
   const snippet = source.slice(source.indexOf("launch.state === 'needs_host'"));
   assert.match(snippet, /started without its consent channel/);
   assert.doesNotMatch(
-    source.slice(source.indexOf("launch.state === 'needs_host'"), source.indexOf("launch.state === 'needs_host'") + 500),
+    source.slice(
+      source.indexOf("launch.state === 'needs_host'"),
+      source.indexOf("launch.state === 'needs_host'") + 500,
+    ),
     /throw new Error\(launch\.reason \|\| 'Open AI Gator from the desktop app/,
   );
 });

@@ -36,8 +36,17 @@ test('an empty or missing error yields an empty headline', () => {
 
 test('the complete-setup modal and the Google details both go through the one helper', () => {
   // No split('\n')[0] anywhere: that cut is what the shared helper replaces.
-  assert.ok(!/\.split\(\\?'\\n'\\?\)\[0\]/.test(appSource), 'app.js must not split a headline by hand');
-  const modal = fs.readFileSync(path.join(__dirname, '..', 'web', 'static', 'mcp_add_modal.js'), 'utf8');
-  assert.ok(!/split\(\\?'\\n'\\?\)\[0\]/.test(modal), 'mcp_add_modal.js must not split a headline by hand');
+  assert.ok(
+    !/\.split\(\\?'\\n'\\?\)\[0\]/.test(appSource),
+    'app.js must not split a headline by hand',
+  );
+  const modal = fs.readFileSync(
+    path.join(__dirname, '..', 'web', 'static', 'mcp_add_modal.js'),
+    'utf8',
+  );
+  assert.ok(
+    !/split\(\\?'\\n'\\?\)\[0\]/.test(modal),
+    'mcp_add_modal.js must not split a headline by hand',
+  );
   assert.ok(/window\._mcpErrorHeadline/.test(modal), 'the modal uses the shared headline helper');
 });

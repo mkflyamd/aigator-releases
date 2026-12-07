@@ -18,7 +18,9 @@ function el() {
     className: '',
     disabled: false,
     style: {},
-    append(...kids) { this.kids = kids; },
+    append(...kids) {
+      this.kids = kids;
+    },
     setAttribute() {},
     classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) },
   };
@@ -108,9 +110,16 @@ test('a host-only server asks for consent from canonical launch state, ignoring 
       return Promise.resolve({ ok: true });
     },
   };
-  const launch = { state: 'needs_host', reason: 'Host access is needed', host_consent_available: true };
+  const launch = {
+    state: 'needs_host',
+    reason: 'Host access is needed',
+    host_consent_available: true,
+  };
   const { context } = load(
-    [{ ok: false, launch, connection_id: 'preset:abc' }, { ok: true, ready: true, launch }],
+    [
+      { ok: false, launch, connection_id: 'preset:abc' },
+      { ok: true, ready: true, launch },
+    ],
     { window: { gatorShell: shell } },
   );
   assert.strictEqual(await context.connect(), true);
@@ -119,41 +128,80 @@ test('a host-only server asks for consent from canonical launch state, ignoring 
 
 test('non-host launch states ignore a contradictory legacy consent flag', async () => {
   const asked = [];
-  const { context, els } = load([{
-    ok: false,
-    needs_host_consent: true,
-    launch: { state: 'blocked', reason: 'Blocked by policy', host_consent_available: false },
-    connection_id: 'preset:abc',
-    error: 'Blocked by policy',
-  }], {
-    window: { gatorShell: { requestHostConsent: (id) => { asked.push(id); return Promise.resolve({ ok: true }); } } },
-  });
+  const { context, els } = load(
+    [
+      {
+        ok: false,
+        needs_host_consent: true,
+        launch: { state: 'blocked', reason: 'Blocked by policy', host_consent_available: false },
+        connection_id: 'preset:abc',
+        error: 'Blocked by policy',
+      },
+    ],
+    {
+      window: {
+        gatorShell: {
+          requestHostConsent: (id) => {
+            asked.push(id);
+            return Promise.resolve({ ok: true });
+          },
+        },
+      },
+    },
+  );
   assert.strictEqual(await context.connect(), false);
   assert.deepStrictEqual(asked, []);
   assert.match(els['google-ws-detail'].textContent, /Blocked by policy/);
 });
 
 test('a cancelled consent leaves the server unstarted and says so', async () => {
-  const { context, els } = load([{
-    ok: false,
-    launch: { state: 'needs_host', reason: 'Host access required.', host_consent_available: true },
-    connection_id: 'preset:abc',
-  }], {
-    window: { gatorShell: { requestHostConsent: () => Promise.resolve({ ok: false, cancelled: true }) } },
-  });
+  const { context, els } = load(
+    [
+      {
+        ok: false,
+        launch: {
+          state: 'needs_host',
+          reason: 'Host access required.',
+          host_consent_available: true,
+        },
+        connection_id: 'preset:abc',
+      },
+    ],
+    {
+      window: {
+        gatorShell: { requestHostConsent: () => Promise.resolve({ ok: false, cancelled: true }) },
+      },
+    },
+  );
   assert.strictEqual(await context.connect(), false);
   assert.match(els['google-ws-detail'].textContent, /did not allow/);
 });
 
 test('without host consent availability, the wizard does not call the desktop bridge', async () => {
   let asked = false;
-  const { context, els } = load([{
-    ok: false,
-    launch: { state: 'needs_host', reason: 'it runs a local server on a port', host_consent_available: false },
-    connection_id: 'preset:abc',
-  }], {
-    window: { gatorShell: { requestHostConsent: () => { asked = true; return Promise.resolve({ ok: true }); } } },
-  });
+  const { context, els } = load(
+    [
+      {
+        ok: false,
+        launch: {
+          state: 'needs_host',
+          reason: 'it runs a local server on a port',
+          host_consent_available: false,
+        },
+        connection_id: 'preset:abc',
+      },
+    ],
+    {
+      window: {
+        gatorShell: {
+          requestHostConsent: () => {
+            asked = true;
+            return Promise.resolve({ ok: true });
+          },
+        },
+      },
+    },
+  );
   assert.strictEqual(await context.connect(), false);
   assert.strictEqual(asked, false);
   // The wizard states the missing channel itself; it does not repeat the backend's description of the server.

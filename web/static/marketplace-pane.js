@@ -2200,7 +2200,12 @@
       if (typeof window._loadMcpConnections === 'function') window._loadMcpConnections();
       _openSetupQueue(rest, skill, onAllDone);
     }
-    window.openMcpSetupStepper(head, { entry: 'install', title: title, onDone: next, onClose: next });
+    window.openMcpSetupStepper(head, {
+      entry: 'install',
+      title: title,
+      onDone: next,
+      onClose: next,
+    });
   }
 
   async function _openSetupQueueForInstall(connectionIds, skill, onAllDone) {
@@ -2219,9 +2224,16 @@
     }
     var queue = [];
     connectionIds.forEach(function (id) {
-      var row = rows.find(function (c) { return c.id === id; });
+      var row = rows.find(function (c) {
+        return c.id === id;
+      });
       if (!row || !Array.isArray(row.setup)) return; // an older backend: leave it to Settings
-      if (!row.setup.every(function (s) { return s.state === 'done'; })) queue.push(row);
+      if (
+        !row.setup.every(function (s) {
+          return s.state === 'done';
+        })
+      )
+        queue.push(row);
     });
     _openSetupQueue(queue, skill, onAllDone);
   }

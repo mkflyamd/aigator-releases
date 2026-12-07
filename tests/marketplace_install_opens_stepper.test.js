@@ -49,16 +49,31 @@ test('install opens the stepper for each connection that still needs setup, one 
   const fetchCalls = [];
   const fns = loadFns(['_openSetupQueue', '_openSetupQueueForInstall'], {
     window: fakeWindow(openCalls),
-    fetch: async (url) => { fetchCalls.push(url); return THREE_ROWS; },
-    Promise, Object, Array, String,
+    fetch: async (url) => {
+      fetchCalls.push(url);
+      return THREE_ROWS;
+    },
+    Promise,
+    Object,
+    Array,
+    String,
   });
 
   let allDone = 0;
-  await fns._openSetupQueueForInstall(['m1', 'm2', 'm3'], { name: 'MyPlugin' }, () => { allDone += 1; });
+  await fns._openSetupQueueForInstall(['m1', 'm2', 'm3'], { name: 'MyPlugin' }, () => {
+    allDone += 1;
+  });
 
-  assert.ok(fetchCalls.some((u) => /\/api\/config\/mcp$/.test(u)), 'reads the rows to find setup work');
+  assert.ok(
+    fetchCalls.some((u) => /\/api\/config\/mcp$/.test(u)),
+    'reads the rows to find setup work',
+  );
   assert.strictEqual(openCalls.length, 1, 'only the first connection opens up front');
-  assert.strictEqual(openCalls[0].conn.id, 'm1', 'the ready connection (m3) and second (m2) wait their turn');
+  assert.strictEqual(
+    openCalls[0].conn.id,
+    'm1',
+    'the ready connection (m3) and second (m2) wait their turn',
+  );
   assert.strictEqual(openCalls[0].opts.entry, 'install');
   assert.match(openCalls[0].opts.title, /MyPlugin/);
 
@@ -76,7 +91,10 @@ test('closing a stepper mid-setup advances the queue instead of stranding the re
   const fns = loadFns(['_openSetupQueue', '_openSetupQueueForInstall'], {
     window: fakeWindow(openCalls),
     fetch: async () => THREE_ROWS,
-    Promise, Object, Array, String,
+    Promise,
+    Object,
+    Array,
+    String,
   });
   await fns._openSetupQueueForInstall(['m1', 'm2'], { name: 'P' }, () => {});
   assert.strictEqual(openCalls.length, 1);
@@ -91,11 +109,19 @@ test('connections with no setup field (older backend) are skipped, not opened', 
   const openCalls = [];
   const fns = loadFns(['_openSetupQueue', '_openSetupQueueForInstall'], {
     window: fakeWindow(openCalls),
-    fetch: async () => ({ ok: true, json: async () => ({ connections: [{ id: 'x', name: 'X' }] }) }),
-    Promise, Object, Array, String,
+    fetch: async () => ({
+      ok: true,
+      json: async () => ({ connections: [{ id: 'x', name: 'X' }] }),
+    }),
+    Promise,
+    Object,
+    Array,
+    String,
   });
   let allDone = 0;
-  await fns._openSetupQueueForInstall(['x'], { name: 'P' }, () => { allDone += 1; });
+  await fns._openSetupQueueForInstall(['x'], { name: 'P' }, () => {
+    allDone += 1;
+  });
   assert.strictEqual(openCalls.length, 0, 'no setup list means the Settings path is unchanged');
   assert.strictEqual(allDone, 1, 'reported done so the caller does not hang');
 });
@@ -104,7 +130,10 @@ test('with no stepper module the install path is unchanged', async () => {
   const fns = loadFns(['_openSetupQueue', '_openSetupQueueForInstall'], {
     window: {},
     fetch: async () => THREE_ROWS,
-    Promise, Object, Array, String,
+    Promise,
+    Object,
+    Array,
+    String,
   });
   // Should resolve without throwing and open nothing.
   await fns._openSetupQueueForInstall(['m1'], { name: 'P' }, () => {});
@@ -115,8 +144,11 @@ test('the consent preview note points at the stepper only when it is available',
   // other marketplace-pane tests use). Both the new and old strings must be present, gated on the stepper.
   assert.match(source, /You'll finish its setup right after install\./);
   assert.match(source, /After install, complete MCP setup under Settings/);
-  assert.match(source, /typeof window\.openMcpSetupStepper === 'function'[\s\S]{0,200}?You'll finish its setup right after install\./,
-    'the new note is gated on the stepper being available');
+  assert.match(
+    source,
+    /typeof window\.openMcpSetupStepper === 'function'[\s\S]{0,200}?You'll finish its setup right after install\./,
+    'the new note is gated on the stepper being available',
+  );
 });
 
 test('the dialog mount point is not inside a settings panel that is hidden while another tab is showing', () => {

@@ -20,8 +20,13 @@ function el(tag) {
     attrs: {},
     className: '',
     textContent: '',
-    setAttribute(k, v) { this.attrs[k] = v; },
-    appendChild(c) { this.children.push(c); return c; },
+    setAttribute(k, v) {
+      this.attrs[k] = v;
+    },
+    appendChild(c) {
+      this.children.push(c);
+      return c;
+    },
   };
 }
 
@@ -32,7 +37,8 @@ const ctx = vm.runInNewContext(
   { document: { createElement: el } },
 );
 
-const skill = (id, over) => Object.assign({ id, label: id, chipAlias: id, _userCreated: true, category: 'Community' }, over);
+const skill = (id, over) =>
+  Object.assign({ id, label: id, chipAlias: id, _userCreated: true, category: 'Community' }, over);
 const mcp = (id, label) => ({ id, label, chipAlias: id, _mcpInjected: true });
 const app = (id, label) => ({ id, label, chipAlias: id });
 
@@ -46,7 +52,9 @@ let t = ctx._pickerRowText(skill('snowflake-mcp', { label: 'snowflake-mcp-2.1.2.
 assert.deepStrictEqual({ ...t }, { alias: 'snowflake-mcp', right: 'Snowflake MCP' });
 t = ctx._pickerRowText(skill('motlab-assets__motlab', { label: 'Motlab' }));
 assert.deepStrictEqual({ ...t }, { alias: 'motlab', right: 'Motlab Assets' });
-t = ctx._pickerRowText(skill('git-issue-creator', { label: 'Git Issue Creator', category: 'Mine' }));
+t = ctx._pickerRowText(
+  skill('git-issue-creator', { label: 'Git Issue Creator', category: 'Mine' }),
+);
 assert.deepStrictEqual({ ...t }, { alias: 'git-issue-creator', right: 'Git Issue Creator' });
 t = ctx._pickerRowText(skill('pdf'));
 assert.strictEqual(t.right, 'PDF', 'a label that is just the id is made readable');
@@ -54,9 +62,15 @@ assert.strictEqual(t.right, 'PDF', 'a label that is just the id is made readable
 // An MCP row reads like the Settings page and differs from a skill of the same name
 t = ctx._pickerRowText(mcp('snowflake-mcp', 'snowflake-mcp'));
 assert.deepStrictEqual({ ...t }, { alias: 'snowflake-mcp', right: 'Snowflake MCP server' });
-assert.notStrictEqual(t.right, ctx._pickerRowText(skill('snowflake-mcp', { label: 'snowflake-mcp-2.1.2.zip' })).right);
+assert.notStrictEqual(
+  t.right,
+  ctx._pickerRowText(skill('snowflake-mcp', { label: 'snowflake-mcp-2.1.2.zip' })).right,
+);
 assert.strictEqual(ctx._pickerRowText(mcp('mcp-linear', 'Linear')).right, 'Linear server');
-assert.strictEqual(ctx._pickerRowText(mcp('x', 'Adobe Express add-on')).right, 'Adobe Express add-on server');
+assert.strictEqual(
+  ctx._pickerRowText(mcp('x', 'Adobe Express add-on')).right,
+  'Adobe Express add-on server',
+);
 assert.strictEqual(ctx._pickerRowText(mcp('x', 'Some server')).right, 'Some server');
 
 // Grouping: order, membership, empty groups dropped
@@ -71,15 +85,31 @@ const all = [
 ];
 let groups = ctx._groupPickerSkills(all, false);
 assert.deepStrictEqual(Array.from(groups.map((g) => g.title)), ['Skills', 'MCP servers', 'Apps']);
-assert.deepStrictEqual(Array.from(groups[0].items.map((s) => s.id)), ['mine-a', 'mine-b', 'alpha', 'zeta'], 'own skills first, then A-Z');
+assert.deepStrictEqual(
+  Array.from(groups[0].items.map((s) => s.id)),
+  ['mine-a', 'mine-b', 'alpha', 'zeta'],
+  'own skills first, then A-Z',
+);
 assert.deepStrictEqual(Array.from(groups[1].items.map((s) => s.id)), ['mcp-linear']);
-assert.deepStrictEqual(Array.from(groups[2].items.map((s) => s.id)), ['teams', 'g-gmail'], 'Google services sit under Apps');
+assert.deepStrictEqual(
+  Array.from(groups[2].items.map((s) => s.id)),
+  ['teams', 'g-gmail'],
+  'Google services sit under Apps',
+);
 
 groups = ctx._groupPickerSkills([mcp('mcp-linear', 'Linear')], true);
-assert.deepStrictEqual(Array.from(groups.map((g) => g.title)), ['MCP servers'], 'a group with no matches disappears');
+assert.deepStrictEqual(
+  Array.from(groups.map((g) => g.title)),
+  ['MCP servers'],
+  'a group with no matches disappears',
+);
 
 groups = ctx._groupPickerSkills([skill('zeta'), skill('alpha')], true);
-assert.deepStrictEqual(Array.from(groups[0].items.map((s) => s.id)), ['zeta', 'alpha'], 'a query keeps relevance order');
+assert.deepStrictEqual(
+  Array.from(groups[0].items.map((s) => s.id)),
+  ['zeta', 'alpha'],
+  'a query keeps relevance order',
+);
 
 // Group element: labelled, announced once
 const dd = el('div');

@@ -571,7 +571,7 @@ def launch_state(conn: dict) -> dict:
 
 _STEP_REVIEW = "review"
 _STEP_HOST = "host"
-_STEP_SECRETS = "secrets"
+_STEP_SECRETS = "secrets"  # pragma: allowlist secret
 _STEP_PREPARE = "prepare"
 _STEP_START = "start"
 

@@ -21240,8 +21240,12 @@ select.mcp-form-input {
   margin-right: 0.35em;
   text-decoration: none;
 }
-.mcp-whatrun-btn[aria-expanded="true"]::before { content: '\25BE\FE0E'; }
-.mcp-whatrun-code[hidden] { display: none; }
+.mcp-whatrun-btn[aria-expanded='true']::before {
+  content: '\25BE\FE0E';
+}
+.mcp-whatrun-code[hidden] {
+  display: none;
+}
 .mcp-whatrun-code {
   margin: 0.4rem 0 0;
   padding: 0.5rem 0.65rem;

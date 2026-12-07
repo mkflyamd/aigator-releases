@@ -8,7 +8,13 @@
 (function () {
   'use strict';
 
-  var PHASE_OF = { review: 'allow', host: 'allow', secrets: 'secrets', prepare: 'setup', start: 'setup' };
+  var PHASE_OF = {
+    review: 'allow',
+    host: 'allow',
+    secrets: 'secrets',
+    prepare: 'setup',
+    start: 'setup',
+  };
   var PHASE_LABELS = { allow: 'Allow', secrets: 'Secrets', setup: 'Set up' };
   var STILL_WORKING_MS = 20000;
 
@@ -47,7 +53,9 @@
   function permissionRows(decl) {
     if (!decl || typeof decl !== 'object') return [];
     var rows = [];
-    var read = (decl.fs_read || []).concat(decl.server_dir ? ['the folder it is installed in'] : []);
+    var read = (decl.fs_read || []).concat(
+      decl.server_dir ? ['the folder it is installed in'] : [],
+    );
     var write = decl.fs_write || [];
     var files = [];
     if (read.length) files.push('Read only: ' + read.join(', '));
@@ -65,16 +73,22 @@
     var args = Array.isArray(conn.args_hint) ? conn.args_hint : [];
     var lines = [[cmd].concat(args).join(' ')];
     var env = conn.env_hint && typeof conn.env_hint === 'object' ? conn.env_hint : {};
-    Object.keys(env).forEach(function (k) { lines.push(k + '=••••••••'); });
+    Object.keys(env).forEach(function (k) {
+      lines.push(k + '=••••••••');
+    });
     return lines;
   }
 
   // The index of the step the user acts on: the backend marks exactly one "current". If a row is momentarily all
   // done or failed, fall back to the first not-done step, else the last.
   function currentIndex(steps) {
-    var i = steps.findIndex(function (s) { return s.state === 'current'; });
+    var i = steps.findIndex(function (s) {
+      return s.state === 'current';
+    });
     if (i !== -1) return i;
-    i = steps.findIndex(function (s) { return s.state !== 'done'; });
+    i = steps.findIndex(function (s) {
+      return s.state !== 'done';
+    });
     return i !== -1 ? i : steps.length - 1;
   }
 
@@ -85,15 +99,28 @@
     var at = {};
     steps.forEach(function (s) {
       var k = PHASE_OF[s.key] || s.key;
-      if (!(k in at)) { at[k] = out.length; out.push({ key: k, label: PHASE_LABELS[k] || k, steps: [] }); }
+      if (!(k in at)) {
+        at[k] = out.length;
+        out.push({ key: k, label: PHASE_LABELS[k] || k, steps: [] });
+      }
       out[at[k]].steps.push(s);
     });
     out.forEach(function (p) {
-      var st = p.steps.map(function (s) { return s.state; });
-      p.state = st.indexOf('failed') !== -1 ? 'failed'
-        : st.indexOf('blocked') !== -1 ? 'blocked'
-        : st.every(function (x) { return x === 'done'; }) ? 'done'
-        : st.indexOf('current') !== -1 ? 'current' : 'pending';
+      var st = p.steps.map(function (s) {
+        return s.state;
+      });
+      p.state =
+        st.indexOf('failed') !== -1
+          ? 'failed'
+          : st.indexOf('blocked') !== -1
+            ? 'blocked'
+            : st.every(function (x) {
+                  return x === 'done';
+                })
+              ? 'done'
+              : st.indexOf('current') !== -1
+                ? 'current'
+                : 'pending';
     });
     return out;
   }
@@ -102,17 +129,17 @@
     opts = opts || {};
     var steps = Array.isArray(conn.setup) ? conn.setup : [];
     var name = prettyName(conn.name || conn.id);
-    var running = null;   // {key} while that step's action is in flight
-    var err = null;       // {key, detail, declined} when the current step's action failed
-    var notice = false;   // the backend sent the user back to Allow after an attempt: say so, neutrally
-    var preview = null;   // GET .../sandbox, read once for the Review permissions rows
+    var running = null; // {key} while that step's action is in flight
+    var err = null; // {key, detail, declined} when the current step's action failed
+    var notice = false; // the backend sent the user back to Allow after an attempt: say so, neutrally
+    var preview = null; // GET .../sandbox, read once for the Review permissions rows
     var previewAsked = false;
-    var slow = false;     // the running step has taken longer than STILL_WORKING_MS
+    var slow = false; // the running step has taken longer than STILL_WORKING_MS
     var hintTimer = null;
     var abandoned = false; // the user left before anything was running, so nothing should start on its own
     var runShown = false; // "Show what will run" is open
     var attempted = false; // an action has run (allowed or started), so Back no longer applies
-    var inflight = null;  // the promise of the action chain in flight
+    var inflight = null; // the promise of the action chain in flight
     var latestRow = null;
     var root = document.getElementById('mcp-modal-root');
     if (!root) return { close: function () {} };
@@ -128,10 +155,23 @@
     root.appendChild(overlay);
 
     var header = $el('div', { className: 'mcp-modal-header' });
-    var backBtn = $el('button', { class: 'mcp-modal-back', type: 'button', 'aria-label': 'Back', textContent: '‹' });
+    var backBtn = $el('button', {
+      class: 'mcp-modal-back',
+      type: 'button',
+      'aria-label': 'Back',
+      textContent: '‹',
+    });
     backBtn.style.visibility = 'hidden';
-    var title = $el('span', { className: 'mcp-modal-title', textContent: opts.title || name || 'Set up server' });
-    var closeBtn = $el('button', { className: 'mcp-modal-close', type: 'button', 'aria-label': 'Close', textContent: '×' });
+    var title = $el('span', {
+      className: 'mcp-modal-title',
+      textContent: opts.title || name || 'Set up server',
+    });
+    var closeBtn = $el('button', {
+      className: 'mcp-modal-close',
+      type: 'button',
+      'aria-label': 'Close',
+      textContent: '×',
+    });
     header.appendChild(backBtn);
     header.appendChild(title);
     header.appendChild(closeBtn);
@@ -202,7 +242,10 @@
 
     function startHint() {
       if (hintTimer || slow) return;
-      hintTimer = setTimeout(function () { slow = true; render(); }, STILL_WORKING_MS);
+      hintTimer = setTimeout(function () {
+        slow = true;
+        render();
+      }, STILL_WORKING_MS);
       if (hintTimer && hintTimer.unref) hintTimer.unref();
     }
     function stopHint() {
@@ -213,7 +256,12 @@
 
     // Prepare and Start run on their own once the user has allowed the server; only a step that has not failed does.
     function isAuto(step) {
-      return !!step && (step.key === 'prepare' || step.key === 'start') && step.state === 'current' && !err;
+      return (
+        !!step &&
+        (step.key === 'prepare' || step.key === 'start') &&
+        step.state === 'current' &&
+        !err
+      );
     }
 
     function render() {
@@ -222,26 +270,42 @@
       clear(body);
       clear(footer);
       if (!steps.length) {
-        body.appendChild($el('p', { className: 'mcp-step-text', textContent: 'This server is ready.' }));
+        body.appendChild(
+          $el('p', { className: 'mcp-step-text', textContent: 'This server is ready.' }),
+        );
         return;
       }
       var cur = currentIndex(steps);
       var step = steps[cur];
       var phases = phasesOf(steps);
-      var curPhase = phases.findIndex(function (p) { return p.steps.indexOf(step) !== -1; });
+      var curPhase = phases.findIndex(function (p) {
+        return p.steps.indexOf(step) !== -1;
+      });
 
       // A quiet chain of dots, one per phase the user sees: done ones carry a check, the current one is filled, a
       // failed/blocked one is red. Each dot keeps its name + state as screen-reader text.
       var chain = $el('ol', { class: 'mcp-dots', 'aria-label': 'Setup steps' });
       phases.forEach(function (p, i) {
         if (i) chain.appendChild($el('li', { class: 'mcp-step-ln', 'aria-hidden': 'true' }));
-        var bad = p.state === 'failed' || p.state === 'blocked' ||
-          (!!err && !err.declined && p.steps.some(function (s) { return s.key === err.key; }));
+        var bad =
+          p.state === 'failed' ||
+          p.state === 'blocked' ||
+          (!!err &&
+            !err.declined &&
+            p.steps.some(function (s) {
+              return s.key === err.key;
+            }));
         var dotCls = 'mcp-step-dot';
         if (bad) dotCls += ' off';
         else if (p.state === 'done') dotCls += ' done';
         else if (i === curPhase) dotCls += ' cur';
-        var stateWord = bad ? 'needs attention' : p.state === 'done' ? 'done' : i === curPhase ? 'current step' : 'pending';
+        var stateWord = bad
+          ? 'needs attention'
+          : p.state === 'done'
+            ? 'done'
+            : i === curPhase
+              ? 'current step'
+              : 'pending';
         var dot = $el('li', { class: dotCls }, [
           !bad && p.state === 'done' ? '✓' : String(i + 1),
           $el('span', { class: 'sr-only', textContent: p.label + ', ' + stateWord }),
@@ -251,20 +315,32 @@
         chain.appendChild(dot);
       });
       strip.appendChild(chain);
-      var allDone = steps.every(function (s) { return s.state === 'done'; });
+      var allDone = steps.every(function (s) {
+        return s.state === 'done';
+      });
 
       // Back is offered only on the first Allow screen of a flow that has a screen to go back to, and only while
       // nothing has been allowed or started: the caller discards the record it saved and reopens its paste screen.
-      var canBack = typeof opts.onBack === 'function' && !attempted && !running && cur === 0 &&
-        (step.key === 'review' || step.key === 'host') && step.state === 'current';
+      var canBack =
+        typeof opts.onBack === 'function' &&
+        !attempted &&
+        !running &&
+        cur === 0 &&
+        (step.key === 'review' || step.key === 'host') &&
+        step.state === 'current';
       backBtn.style.visibility = canBack ? 'visible' : 'hidden';
 
       if (allDone) return renderConnected();
       if (running && running.key !== 'host') return renderRunning(running.key);
       if (isAuto(step)) return renderRunning(step.key);
-      if (err && (step.key === 'prepare' || step.key === 'start')) return renderFailure(step, err.detail, true);
+      if (err && (step.key === 'prepare' || step.key === 'start'))
+        return renderFailure(step, err.detail, true);
       if (step.state === 'failed' || step.state === 'blocked') {
-        return renderFailure(step, step.detail || 'This step could not finish.', step.state !== 'blocked');
+        return renderFailure(
+          step,
+          step.detail || 'This step could not finish.',
+          step.state !== 'blocked',
+        );
       }
       if (step.key === 'secrets') return renderSecrets(step);
       return renderAllow(step);
@@ -272,7 +348,11 @@
 
     function manualLink() {
       if (opts.entry !== 'connect' || typeof window.openMcpManualForm !== 'function') return null;
-      var manual = $el('button', { class: 'mcp-manual-link', type: 'button', textContent: 'Configure manually' });
+      var manual = $el('button', {
+        class: 'mcp-manual-link',
+        type: 'button',
+        textContent: 'Configure manually',
+      });
       manual.onclick = function () {
         close();
         window.openMcpManualForm(conn);
@@ -286,8 +366,11 @@
       var manual = noManual ? null : manualLink();
       if (manual) footer.appendChild(manual);
       footer.appendChild($el('span', { class: 'grow' }));
-      var cancel = $el('button', { class: 'btn-ghost', type: 'button',
-        textContent: cancelLabel || (opts.entry === 'install' ? 'Skip this server' : 'Cancel') });
+      var cancel = $el('button', {
+        class: 'btn-ghost',
+        type: 'button',
+        textContent: cancelLabel || (opts.entry === 'install' ? 'Skip this server' : 'Cancel'),
+      });
       cancel.onclick = dismiss;
       footer.appendChild(cancel);
       if (primary) footer.appendChild(primary);
@@ -303,17 +386,28 @@
       var tx = $el('span', { class: 'tx' });
       if (heading) tx.appendChild($el('b', { textContent: heading }));
       tx.appendChild(document.createTextNode(text));
-      return $el('div', { class: 'mcp-cannot' }, [$el('span', { class: 'pill ' + tone, textContent: pill }), tx]);
+      return $el('div', { class: 'mcp-cannot' }, [
+        $el('span', { class: 'pill ' + tone, textContent: pill }),
+        tx,
+      ]);
     }
 
     // Which shape this server is: it runs in the sandbox (review), on this computer (host), or is hosted (neither).
     function flowKind() {
-      var keys = steps.map(function (s) { return s.key; });
-      return keys.indexOf('review') !== -1 ? 'sandbox' : keys.indexOf('host') !== -1 ? 'host' : 'hosted';
+      var keys = steps.map(function (s) {
+        return s.key;
+      });
+      return keys.indexOf('review') !== -1
+        ? 'sandbox'
+        : keys.indexOf('host') !== -1
+          ? 'host'
+          : 'hosted';
     }
     function secretsFollow(step) {
       var at = steps.indexOf(step);
-      return steps.slice(at + 1).some(function (s) { return s.key === 'secrets'; });
+      return steps.slice(at + 1).some(function (s) {
+        return s.key === 'secrets';
+      });
     }
 
     // What the user is asked to approve, read once. A failed read leaves the rows out rather than inventing them.
@@ -321,9 +415,14 @@
       if (previewAsked) return;
       previewAsked = true;
       fetch('/api/config/mcp/' + encodeURIComponent(conn.id) + '/sandbox')
-        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (r) {
+          return r.ok ? r.json() : null;
+        })
         .then(function (data) {
-          if (data && data.declaration) { preview = data; render(); }
+          if (data && data.declaration) {
+            preview = data;
+            render();
+          }
         })
         .catch(function () {});
     }
@@ -331,34 +430,56 @@
     function renderAllow(step) {
       var review = step.key === 'review';
       var noDesktop = !!(err && err.noDesktop);
-      body.appendChild($el('h3', { className: 'mcp-step-title',
-        textContent: review ? 'Review permissions' : 'Allow ' + name + ' to run on this computer' }));
+      body.appendChild(
+        $el('h3', {
+          className: 'mcp-step-title',
+          textContent: review ? 'Review permissions' : 'Allow ' + name + ' to run on this computer',
+        }),
+      );
       if (review) {
         loadPreview();
-        body.appendChild($el('p', { className: 'mcp-step-text',
-          textContent: name + ' runs in Gator’s sandbox and can reach only the following. Nothing else on this computer.' }));
+        body.appendChild(
+          $el('p', {
+            className: 'mcp-step-text',
+            textContent:
+              name +
+              ' runs in Gator’s sandbox and can reach only the following. Nothing else on this computer.',
+          }),
+        );
         var rows = permissionRows(preview && preview.declaration);
         if (rows.length) {
           var kv = $el('div', { class: 'mcp-kv' });
           rows.forEach(function (r) {
-            kv.appendChild($el('div', { class: 'mcp-kv-row' }, [
-              $el('span', { class: 'mcp-kv-k', textContent: r.key }),
-              $el('span', { class: 'mcp-kv-v', textContent: r.value }),
-            ]));
+            kv.appendChild(
+              $el('div', { class: 'mcp-kv-row' }, [
+                $el('span', { class: 'mcp-kv-k', textContent: r.key }),
+                $el('span', { class: 'mcp-kv-v', textContent: r.value }),
+              ]),
+            );
           });
           body.appendChild(kv);
         }
       } else {
-        body.appendChild($el('p', { className: 'mcp-step-text',
-          textContent: name + ' runs a program on your computer with your access to files and the network. ' +
-            'Windows will ask you to confirm.' }));
+        body.appendChild(
+          $el('p', {
+            className: 'mcp-step-text',
+            textContent:
+              name +
+              ' runs a program on your computer with your access to files and the network. ' +
+              'Windows will ask you to confirm.',
+          }),
+        );
       }
       var runLines = whatWillRun(conn);
       if (runLines.length) {
         var runCode = $el('pre', { class: 'mcp-whatrun-code', textContent: runLines.join('\n') });
         runCode.hidden = !runShown;
-        var runBtn = $el('button', { type: 'button', class: 'mcp-whatrun-btn', 'aria-expanded': runShown ? 'true' : 'false',
-          textContent: 'Show what will run' });
+        var runBtn = $el('button', {
+          type: 'button',
+          class: 'mcp-whatrun-btn',
+          'aria-expanded': runShown ? 'true' : 'false',
+          textContent: 'Show what will run',
+        });
         runBtn.onclick = function () {
           runShown = !runShown;
           runBtn.setAttribute('aria-expanded', runShown ? 'true' : 'false');
@@ -375,9 +496,14 @@
       if (err && err.declined) {
         body.appendChild(statusBox('Not allowed', 'p-idle', err.detail));
       } else if (noDesktop) {
-        body.appendChild(statusBox('Off', 'p-err',
-          'You’re in the browser. Open Gator on this computer and try again, or use a hosted server that runs in the cloud.',
-          'This needs the Gator desktop app'));
+        body.appendChild(
+          statusBox(
+            'Off',
+            'p-err',
+            'You’re in the browser. Open Gator on this computer and try again, or use a hosted server that runs in the cloud.',
+            'This needs the Gator desktop app',
+          ),
+        );
       } else if (err) {
         body.appendChild(statusBox('Off', 'p-err', err.detail));
       }
@@ -385,23 +511,41 @@
       var primary = $el('button', { class: 'btn-primary', type: 'button' });
       if (waiting) primary.textContent = 'Waiting for Windows…';
       else if (err) primary.textContent = 'Try again';
-      else if (review) primary.textContent = secretsFollow(step) ? 'Continue' : 'Approve and set up';
+      else if (review)
+        primary.textContent = secretsFollow(step) ? 'Continue' : 'Approve and set up';
       else primary.textContent = secretsFollow(step) ? 'Allow and continue' : 'Allow and set up';
       if (waiting) primary.disabled = true;
-      primary.onclick = function () { runAction(step); };
+      primary.onclick = function () {
+        runAction(step);
+      };
       footerWith(primary);
     }
 
     function renderSecrets(step) {
       body.appendChild($el('h3', { className: 'mcp-step-title', textContent: 'Secrets' }));
-      body.appendChild($el('p', { className: 'mcp-step-text',
-        textContent: 'Fill in the values this server needs. ' + (step.detail ? 'Missing: ' + step.detail : '') }));
+      body.appendChild(
+        $el('p', {
+          className: 'mcp-step-text',
+          textContent:
+            'Fill in the values this server needs. ' +
+            (step.detail ? 'Missing: ' + step.detail : ''),
+        }),
+      );
       if (err) body.appendChild(statusBox('Off', 'p-err', err.detail));
       buildSecretFields(step);
-      var primary = $el('button', { class: 'btn-primary', type: 'button', textContent: err ? 'Try again' : 'Continue' });
-      primary.onclick = function () { runAction(step); };
+      var primary = $el('button', {
+        class: 'btn-primary',
+        type: 'button',
+        textContent: err ? 'Try again' : 'Continue',
+      });
+      primary.onclick = function () {
+        runAction(step);
+      };
       footerWith(primary);
-      var first = body._secretHolder && body._secretHolder.querySelector && body._secretHolder.querySelector('input');
+      var first =
+        body._secretHolder &&
+        body._secretHolder.querySelector &&
+        body._secretHolder.querySelector('input');
       if (first && first.focus) first.focus();
     }
 
@@ -410,27 +554,56 @@
     function renderRunning(key) {
       var kind = flowKind();
       var starting = key === 'start';
-      var line = kind === 'hosted' ? 'Connecting to ' + name + '…'
-        : starting ? (kind === 'sandbox' ? 'Starting ' + name + ' in its sandbox…' : 'Starting ' + name + '…')
-        : (kind === 'sandbox' ? 'Building a sandbox for ' + name + '…' : 'Preparing packages…');
-      var why = kind === 'hosted' ? 'Gator is connecting to ' + name + ' and checking that it answers.'
-        : kind === 'sandbox'
-          ? 'Gator runs ' + name + ' in its own sandbox, so it can reach only what you approved. Building it takes a few minutes the first time, then it starts instantly.'
-          : name + ' runs on your computer, so Gator is downloading what it needs first. The first run takes a few minutes, then it starts instantly.';
+      var line =
+        kind === 'hosted'
+          ? 'Connecting to ' + name + '…'
+          : starting
+            ? kind === 'sandbox'
+              ? 'Starting ' + name + ' in its sandbox…'
+              : 'Starting ' + name + '…'
+            : kind === 'sandbox'
+              ? 'Building a sandbox for ' + name + '…'
+              : 'Preparing packages…';
+      var why =
+        kind === 'hosted'
+          ? 'Gator is connecting to ' + name + ' and checking that it answers.'
+          : kind === 'sandbox'
+            ? 'Gator runs ' +
+              name +
+              ' in its own sandbox, so it can reach only what you approved. Building it takes a few minutes the first time, then it starts instantly.'
+            : name +
+              ' runs on your computer, so Gator is downloading what it needs first. The first run takes a few minutes, then it starts instantly.';
       body.appendChild($el('h3', { className: 'mcp-step-title', textContent: 'Set up ' + name }));
-      body.appendChild($el('div', { class: 'gator-loading', 'aria-hidden': 'true' }, [
-        $el('div', { class: 'gator-loading-icon' }, [
-          $el('span', { class: 'gator-chomp', textContent: '🐊' }),
-          $el('span', { class: 'gator-dots' }, [$el('span', { textContent: '.' }), $el('span', { textContent: '.' }), $el('span', { textContent: '.' })]),
+      body.appendChild(
+        $el('div', { class: 'gator-loading', 'aria-hidden': 'true' }, [
+          $el('div', { class: 'gator-loading-icon' }, [
+            $el('span', { class: 'gator-chomp', textContent: '🐊' }),
+            $el('span', { class: 'gator-dots' }, [
+              $el('span', { textContent: '.' }),
+              $el('span', { textContent: '.' }),
+              $el('span', { textContent: '.' }),
+            ]),
+          ]),
         ]),
-      ]));
+      );
       var status = $el('div', { class: 'mcp-run-status', role: 'status', 'aria-live': 'polite' });
       status.appendChild($el('p', { class: 'mcp-status', textContent: line }));
       body.appendChild(status);
       body.appendChild($el('p', { class: 'mcp-step-text', textContent: why }));
-      if (slow) body.appendChild($el('p', { class: 'mcp-status sub', role: 'status', textContent: 'Still working. This only happens the first time.' }));
+      if (slow)
+        body.appendChild(
+          $el('p', {
+            class: 'mcp-status sub',
+            role: 'status',
+            textContent: 'Still working. This only happens the first time.',
+          }),
+        );
       footer.appendChild($el('span', { class: 'grow' }));
-      var bg = $el('button', { class: 'btn-ghost', type: 'button', textContent: 'Close, keep going in the background' });
+      var bg = $el('button', {
+        class: 'btn-ghost',
+        type: 'button',
+        textContent: 'Close, keep going in the background',
+      });
       bg.onclick = dismiss;
       footer.appendChild(bg);
       focusPrimary(bg);
@@ -439,12 +612,16 @@
     // A real failure only: the backend reported failed/blocked, or an action returned an error. A blocked server cannot
     // be retried, so only Close is offered. "Configure manually" is not offered here: the same server would fail again.
     function renderFailure(step, detail, canRetry) {
-      body.appendChild($el('h3', { className: 'mcp-step-title', textContent: name + ' didn’t start' }));
+      body.appendChild(
+        $el('h3', { className: 'mcp-step-title', textContent: name + ' didn’t start' }),
+      );
       body.appendChild(statusBox('Off', 'p-err', detail));
       var primary = null;
       if (canRetry) {
         primary = $el('button', { class: 'btn-primary', type: 'button', textContent: 'Try again' });
-        primary.onclick = function () { runAction(step); };
+        primary.onclick = function () {
+          runAction(step);
+        };
       }
       footerWith(primary, 'Close', true);
     }
@@ -454,11 +631,18 @@
       var tick = $el('span', { class: 'tick', 'aria-hidden': 'true', textContent: '✓' });
       var head = $el('span', {}, [
         $el('b', { textContent: name + ' is ready' }),
-        tools > 0 ? $el('span', { textContent: tools + ' tool' + (tools === 1 ? '' : 's') + ' available' }) : null,
+        tools > 0
+          ? $el('span', { textContent: tools + ' tool' + (tools === 1 ? '' : 's') + ' available' })
+          : null,
       ]);
       body.appendChild($el('div', { class: 'mcp-done' }, [tick, head]));
-      body.appendChild($el('p', { className: 'mcp-step-text',
-        textContent: tools > 0 ? 'Type / in chat to use them.' : 'Type / in chat to use its tools.' }));
+      body.appendChild(
+        $el('p', {
+          className: 'mcp-step-text',
+          textContent:
+            tools > 0 ? 'Type / in chat to use them.' : 'Type / in chat to use its tools.',
+        }),
+      );
       var doneBtn = $el('button', { class: 'btn-primary', type: 'button', textContent: 'Done' });
       doneBtn.onclick = finish;
       footer.appendChild($el('span', { class: 'grow' }));
@@ -469,7 +653,12 @@
     // A small container for the secrets inputs, carried across renders so the user's typing is not lost.
     function buildSecretFields(step) {
       var holder = $el('div', { class: 'mcp-step-kv' });
-      var names = String(step.detail || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+      var names = String(step.detail || '')
+        .split(',')
+        .map(function (s) {
+          return s.trim();
+        })
+        .filter(Boolean);
       names.forEach(function (n) {
         var field = $el('label', { class: 'mcp-step-field' });
         field.appendChild($el('span', { class: 'mcp-step-name', textContent: n }));
@@ -502,9 +691,17 @@
             // Re-read the row: if the user is sent to Allow or Secrets, say so quietly; otherwise show the failure.
             return refreshAndAdvance().then(function () {
               var now = steps[currentIndex(steps)];
-              var userStep = now && (now.key === 'host' || now.key === 'review' || now.key === 'secrets');
-              if (userStep && now.key !== step.key) notice = now.key === 'host' || now.key === 'review';
-              else if (now) err = { key: now.key, detail: result.error, declined: !!result.declined, noDesktop: !!result.noDesktop };
+              var userStep =
+                now && (now.key === 'host' || now.key === 'review' || now.key === 'secrets');
+              if (userStep && now.key !== step.key)
+                notice = now.key === 'host' || now.key === 'review';
+              else if (now)
+                err = {
+                  key: now.key,
+                  detail: result.error,
+                  declined: !!result.declined,
+                  noDesktop: !!result.noDesktop,
+                };
               render();
             });
           }
@@ -537,7 +734,10 @@
         return postJson(base + '/sandbox/approve', {}).then(function (r) {
           if (!r.ok) return { error: errorText(r.data, 'Could not approve this server.') };
           return postJson(base + '/sandbox/prepare', {}).then(function (p) {
-            if (!p.ok) return { error: errorText(p.data, 'Approved, but its packages could not be prepared.') };
+            if (!p.ok)
+              return {
+                error: errorText(p.data, 'Approved, but its packages could not be prepared.'),
+              };
             var job = p.data && p.data.job;
             if (!job) return { error: 'The server did not report a preparation job.' };
             return pollPrepare(base, job);
@@ -553,19 +753,25 @@
       if (step.key === 'secrets') {
         var holder = body._secretHolder;
         var values = {};
-        if (holder) holder.children.forEach(function (field) {
-          var input = field.children && field.children[1];
-          if (input && input.getAttribute) values[input.getAttribute('data-secret')] = input.value || '';
-        });
+        if (holder)
+          holder.children.forEach(function (field) {
+            var input = field.children && field.children[1];
+            if (input && input.getAttribute)
+              values[input.getAttribute('data-secret')] = input.value || '';
+          });
         return postJson(base + '/complete-secrets', { values: values }).then(function (r) {
-          if (!r.ok || (r.data && r.data.ok === false)) return { error: errorText(r.data, 'Could not save those values.') };
+          if (!r.ok || (r.data && r.data.ok === false))
+            return { error: errorText(r.data, 'Could not save those values.') };
           return null;
         });
       }
       if (step.key === 'host') {
         var shell = window.gatorShell;
         if (!shell || typeof shell.requestHostConsent !== 'function') {
-          return Promise.resolve({ error: 'Requesting host access needs the AI Gator desktop app.', noDesktop: true });
+          return Promise.resolve({
+            error: 'Requesting host access needs the AI Gator desktop app.',
+            noDesktop: true,
+          });
         }
         // The backend is the one that knows whether this shell has a consent channel. When it says there is none (the
         // shell attached to a backend started without the keys), the IPC has no handler and the invoke would reject
@@ -573,13 +779,15 @@
         var row = latestRow || conn;
         if (row.launch && row.launch.host_consent_available === false) {
           return Promise.resolve({
-            error: 'AI Gator was started without its consent channel. Relaunch it from the desktop app and try again.',
+            error:
+              'AI Gator was started without its consent channel. Relaunch it from the desktop app and try again.',
             noChannel: true,
           });
         }
         return Promise.resolve(shell.requestHostConsent(conn.id)).then(function (res) {
           if (res && res.ok === false) {
-            if (res.cancelled) return { error: 'Not allowed. Nothing was installed or started.', declined: true };
+            if (res.cancelled)
+              return { error: 'Not allowed. Nothing was installed or started.', declined: true };
             return { error: res.error || 'The request was not approved.' };
           }
           return null;
@@ -603,12 +811,21 @@
       return new Promise(function (resolve) {
         var tries = 0;
         function tick() {
-          fetch('/api/config/mcp').then(function (r) { return r.json(); }).then(function (data) {
-            var row = ((data && data.connections) || []).find(function (c) { return c.id === conn.id; });
-            latestRow = row || latestRow;
-            if (!row || row.connect_status !== 'connecting' || ++tries > 400) return resolve();
-            setTimeout(tick, 1500);
-          }).catch(function () { resolve(); });
+          fetch('/api/config/mcp')
+            .then(function (r) {
+              return r.json();
+            })
+            .then(function (data) {
+              var row = ((data && data.connections) || []).find(function (c) {
+                return c.id === conn.id;
+              });
+              latestRow = row || latestRow;
+              if (!row || row.connect_status !== 'connecting' || ++tries > 400) return resolve();
+              setTimeout(tick, 1500);
+            })
+            .catch(function () {
+              resolve();
+            });
         }
         tick();
       });
@@ -621,15 +838,23 @@
       return new Promise(function (resolve) {
         var tries = 0;
         function tick() {
-          fetch(base + '/sandbox/prepare/' + encodeURIComponent(job)).then(function (r) { return r.json(); }).then(function (data) {
-            if (data && data.state === 'done') return resolve(null);
-            if (data && data.state === 'failed') return resolve({ error: data.error || 'Preparation failed.' });
-            if (++tries > 900) return resolve({ error: 'Preparation is taking longer than expected.' });
-            setTimeout(tick, 2000);
-          }).catch(function () {
-            if (++tries > 900) return resolve({ error: 'Preparation is taking longer than expected.' });
-            setTimeout(tick, 2000);
-          });
+          fetch(base + '/sandbox/prepare/' + encodeURIComponent(job))
+            .then(function (r) {
+              return r.json();
+            })
+            .then(function (data) {
+              if (data && data.state === 'done') return resolve(null);
+              if (data && data.state === 'failed')
+                return resolve({ error: data.error || 'Preparation failed.' });
+              if (++tries > 900)
+                return resolve({ error: 'Preparation is taking longer than expected.' });
+              setTimeout(tick, 2000);
+            })
+            .catch(function () {
+              if (++tries > 900)
+                return resolve({ error: 'Preparation is taking longer than expected.' });
+              setTimeout(tick, 2000);
+            });
         }
         tick();
       });
@@ -637,20 +862,26 @@
 
     // Re-read the row so the next render shows the backend's own `setup` (the only source of truth for progress).
     function refreshAndAdvance() {
-      return fetch('/api/config/mcp').then(function (r) { return r.json(); }).then(function (data) {
-        var row = ((data && data.connections) || []).find(function (c) { return c.id === conn.id; });
-        if (row) {
-          latestRow = row;
-          if (row.tool_count != null) conn.tool_count = row.tool_count;
-          if (Array.isArray(row.setup)) {
-            conn.setup = row.setup;
-            steps = row.setup;
+      return fetch('/api/config/mcp')
+        .then(function (r) {
+          return r.json();
+        })
+        .then(function (data) {
+          var row = ((data && data.connections) || []).find(function (c) {
+            return c.id === conn.id;
+          });
+          if (row) {
+            latestRow = row;
+            if (row.tool_count != null) conn.tool_count = row.tool_count;
+            if (Array.isArray(row.setup)) {
+              conn.setup = row.setup;
+              steps = row.setup;
+            }
           }
-        }
-        render();
-        // Completion is reported once, by the all-done screen's Done button (finish()). Advancing the queue here
-        // would fire onDone and let the Done click fire it again.
-      });
+          render();
+          // Completion is reported once, by the all-done screen's Done button (finish()). Advancing the queue here
+          // would fire onDone and let the Done click fire it again.
+        });
     }
 
     function postJson(url, payload) {
@@ -659,7 +890,9 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload || {}),
       }).then(function (resp) {
-        return resp.json().then(function (data) { return { ok: resp.ok, data: data }; });
+        return resp.json().then(function (data) {
+          return { ok: resp.ok, data: data };
+        });
       });
     }
 
@@ -673,10 +906,15 @@
     render();
     inflight = autoRunNext();
     handle.runAction = runAction;
-    handle.whenIdle = function () { return inflight || Promise.resolve(); };
+    handle.whenIdle = function () {
+      return inflight || Promise.resolve();
+    };
     handle._render = render;
     handle._runAction = runAction;
-    handle._setSteps = function (next) { steps = next; render(); };
+    handle._setSteps = function (next) {
+      steps = next;
+      render();
+    };
     return handle;
   }
 

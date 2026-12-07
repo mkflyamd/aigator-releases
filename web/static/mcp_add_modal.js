@@ -423,7 +423,7 @@
     const imageNote = $el('p', {
       className: 'mcp-modal-hint',
       textContent:
-        "An https server can also supply images for chat. Gator fetches them with GET only, no credentials, images only.",
+        'An https server can also supply images for chat. Gator fetches them with GET only, no credentials, images only.',
     });
     const syncImageNote = function () {
       imageNote.style.display = /https:\/\//i.test(ta.value) ? '' : 'none';
@@ -1271,7 +1271,9 @@
     try {
       const r = await fetch('/api/config/mcp');
       const body = await r.json();
-      return ((body && body.connections) || []).map(function (c) { return c.id; });
+      return ((body && body.connections) || []).map(function (c) {
+        return c.id;
+      });
     } catch (e) {
       return null;
     }
@@ -1327,7 +1329,7 @@
       name: r.name || '',
       url: r.url || '',
       command: r.command || '',
-      args: Array.isArray(r.args) ? r.args.slice() : (r.args ? [String(r.args)] : []),
+      args: Array.isArray(r.args) ? r.args.slice() : r.args ? [String(r.args)] : [],
       auth_type: r.auth_type && r.auth_type !== 'oauth2' ? r.auth_type : 'none',
       auth_value: r.auth_value || '',
       headers: r.headers || r.extra_headers || {},
@@ -1405,11 +1407,14 @@
   // "linear-plugin" -> "Linear": the hint already says "plugin", so the id's own suffix is dropped.
   function _pluginDisplayName(id) {
     var bare = String(id || '').replace(/[-_ ]plugin$/i, '') || String(id || '');
-    return typeof window._mcpDisplayName === 'function' ? window._mcpDisplayName({ name: bare }) : bare;
+    return typeof window._mcpDisplayName === 'function'
+      ? window._mcpDisplayName({ name: bare })
+      : bare;
   }
 
   function _editJsonValue(key, value) {
-    if (typeof value !== 'string' || value === '' || _MASKED_VALUE.test(value)) return '{' + key + '}';
+    if (typeof value !== 'string' || value === '' || _MASKED_VALUE.test(value))
+      return '{' + key + '}';
     return value;
   }
 
@@ -1451,9 +1456,13 @@
     }
     var entry = data;
     if (data.mcpServers !== undefined) {
-      var names = data.mcpServers && typeof data.mcpServers === 'object' ? Object.keys(data.mcpServers) : [];
+      var names =
+        data.mcpServers && typeof data.mcpServers === 'object' ? Object.keys(data.mcpServers) : [];
       if (names.length !== 1) {
-        return { ok: false, error: 'Edit one server at a time: "mcpServers" must hold exactly one entry.' };
+        return {
+          ok: false,
+          error: 'Edit one server at a time: "mcpServers" must hold exactly one entry.',
+        };
       }
       entry = data.mcpServers[names[0]];
     }
@@ -1471,16 +1480,27 @@
       for (var i = 0; i < keys.length; i++) {
         var k = keys[i];
         var v = raw[k];
-        if (typeof v !== 'string') return { ok: false, error: 'The value of ' + k + ' must be text.' };
+        if (typeof v !== 'string')
+          return { ok: false, error: 'The value of ' + k + ' must be text.' };
         if (v === '{' + k + '}') {
           if (!Object.prototype.hasOwnProperty.call(known, k)) {
-            return { ok: false, error: k + ' has no saved value yet. Enter a value in place of {' + k + '}.' };
+            return {
+              ok: false,
+              error: k + ' has no saved value yet. Enter a value in place of {' + k + '}.',
+            };
           }
           out[k] = known[k];
         } else if (_PLACEHOLDER_ONLY.test(v)) {
           return {
             ok: false,
-            error: 'Replace ' + v + ' with a value, or write {' + k + '} to keep the saved value of ' + k + '.',
+            error:
+              'Replace ' +
+              v +
+              ' with a value, or write {' +
+              k +
+              '} to keep the saved value of ' +
+              k +
+              '.',
           };
         } else {
           out[k] = v;
@@ -1490,7 +1510,8 @@
     }
 
     if (original.transport === 'stdio') {
-      if (entry.url) return { ok: false, error: 'This is a local server: use "command", not "url".' };
+      if (entry.url)
+        return { ok: false, error: 'This is a local server: use "command", not "url".' };
       if (typeof entry.command !== 'string' || !entry.command.trim()) {
         return { ok: false, error: 'Add a "command" for this server.' };
       }
@@ -1509,7 +1530,8 @@
         },
       };
     }
-    if (entry.command) return { ok: false, error: 'This is a remote server: use "url", not "command".' };
+    if (entry.command)
+      return { ok: false, error: 'This is a remote server: use "url", not "command".' };
     if (typeof entry.url !== 'string' || !entry.url.trim()) {
       return { ok: false, error: 'Add a "url" for this server.' };
     }
@@ -1536,7 +1558,11 @@
     const hdr = $el('div', { className: 'mcp-modal-header' });
     // Editing a saved server has nowhere to go back to; only the connect flow steps back to the paste screen.
     if (!isEditMode) {
-      const backBtn = $el('button', { className: 'mcp-modal-back', textContent: '‹', title: 'Back' });
+      const backBtn = $el('button', {
+        className: 'mcp-modal-back',
+        textContent: '‹',
+        title: 'Back',
+      });
       backBtn.onclick = function () {
         renderStep1(rawInput);
       };
@@ -2895,22 +2921,33 @@
     try {
       const r = await fetch('/api/config/mcp');
       const body = await r.json();
-      row = ((body && body.connections) || []).find(function (c) { return c.id === data.id; }) || null;
+      row =
+        ((body && body.connections) || []).find(function (c) {
+          return c.id === data.id;
+        }) || null;
     } catch (e) {
       return false;
     }
     const steps = row && Array.isArray(row.setup) ? row.setup : null;
     if (!steps) return false; // an older backend without setup: keep the old path
-    const hasWork = steps.some(function (s) { return s.state !== 'done'; });
+    const hasWork = steps.some(function (s) {
+      return s.state !== 'done';
+    });
     if (!hasWork) return false;
     var conn = Object.assign({}, row);
     close();
-    window.openMcpSetupStepper(conn, Object.assign({
-      entry: 'connect',
-      onDone: function () {
-        if (typeof window._loadMcpConnections === 'function') window._loadMcpConnections();
-      },
-    }, extraOpts || {}));
+    window.openMcpSetupStepper(
+      conn,
+      Object.assign(
+        {
+          entry: 'connect',
+          onDone: function () {
+            if (typeof window._loadMcpConnections === 'function') window._loadMcpConnections();
+          },
+        },
+        extraOpts || {},
+      ),
+    );
     return true;
   }
 
@@ -3480,20 +3517,34 @@
   // the real outcome before it closes, so a build that fails after the POST returns is shown, not swallowed.
   function pollPrepareJob(connectionId, jobId) {
     const url =
-      '/api/config/mcp/' + encodeURIComponent(connectionId) + '/sandbox/prepare/' + encodeURIComponent(jobId);
+      '/api/config/mcp/' +
+      encodeURIComponent(connectionId) +
+      '/sandbox/prepare/' +
+      encodeURIComponent(jobId);
     return new Promise(function (resolve) {
       let tries = 0;
       function tick() {
         fetch(url)
-          .then(function (resp) { return resp.json(); })
+          .then(function (resp) {
+            return resp.json();
+          })
           .then(function (data) {
             if (data && data.state === 'done') return resolve({ state: 'done', error: '' });
-            if (data && data.state === 'failed') return resolve({ state: 'failed', error: data.error || '' });
-            if (++tries > 900) return resolve({ state: 'failed', error: 'Preparation is taking longer than expected.' });
+            if (data && data.state === 'failed')
+              return resolve({ state: 'failed', error: data.error || '' });
+            if (++tries > 900)
+              return resolve({
+                state: 'failed',
+                error: 'Preparation is taking longer than expected.',
+              });
             setTimeout(tick, 2000);
           })
           .catch(function () {
-            if (++tries > 900) return resolve({ state: 'failed', error: 'Preparation is taking longer than expected.' });
+            if (++tries > 900)
+              return resolve({
+                state: 'failed',
+                error: 'Preparation is taking longer than expected.',
+              });
             setTimeout(tick, 2000);
           });
       }
@@ -3616,9 +3667,10 @@
       } else if (launchState === 'failed') {
         intro = 'This server did not start.';
       } else if (hostContext) {
-        intro = launchState === 'connected'
-          ? 'This server is approved to run on this computer with your access.'
-          : 'This server runs on this computer with your access.';
+        intro =
+          launchState === 'connected'
+            ? 'This server is approved to run on this computer with your access.'
+            : 'This server runs on this computer with your access.';
       } else if (approved) {
         intro = 'This server is approved to run in a sandbox with the access below.';
       } else {
@@ -3627,7 +3679,8 @@
       body.appendChild($el('p', { className: 'mcp-modal-hint', textContent: intro }));
       if (launch && launch.reason) {
         const reasonInLines = (pv.lines || []).some((line) => String(line).includes(launch.reason));
-        if (!reasonInLines) body.appendChild($el('p', { className: 'mcp-modal-hint', textContent: launch.reason }));
+        if (!reasonInLines)
+          body.appendChild($el('p', { className: 'mcp-modal-hint', textContent: launch.reason }));
       }
       (pv.problems || []).forEach(function (p) {
         body.appendChild(
@@ -3644,13 +3697,20 @@
       }
 
       if (!canEditReview) {
-        if (launchState !== 'connected' && launchState !== 'connecting' && launchState !== 'blocked') {
-          body.appendChild($el('p', {
-            className: 'mcp-modal-hint',
-            textContent: launch && launch.reason
-              ? launch.reason
-              : 'This server is not currently ready to review or start.',
-          }));
+        if (
+          launchState !== 'connected' &&
+          launchState !== 'connecting' &&
+          launchState !== 'blocked'
+        ) {
+          body.appendChild(
+            $el('p', {
+              className: 'mcp-modal-hint',
+              textContent:
+                launch && launch.reason
+                  ? launch.reason
+                  : 'This server is not currently ready to review or start.',
+            }),
+          );
         }
         return;
       }
@@ -3766,7 +3826,9 @@
               }
               return pollPrepareJob(conn.id, job).then(function (jobState) {
                 if (jobState.state === 'failed')
-                  return fail(jobState.error || 'Approved, but its packages could not be prepared.');
+                  return fail(
+                    jobState.error || 'Approved, but its packages could not be prepared.',
+                  );
                 _pendingSandboxApprovals.delete(conn.id);
                 if (overlay !== thisOverlay) return;
                 close();

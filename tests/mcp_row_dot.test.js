@@ -16,15 +16,29 @@ vm.runInNewContext(source.slice(start, end), ctx);
 const dot = (c) => ctx._mcpDotClass(c);
 
 test('connected with tools is green', () => {
-  assert.strictEqual(dot({ enabled: true, tool_count: 3, launch: { state: 'connected' } }), 'st-ok');
+  assert.strictEqual(
+    dot({ enabled: true, tool_count: 3, launch: { state: 'connected' } }),
+    'st-ok',
+  );
 });
 
 test('connected with no tools listed is not green', () => {
-  assert.notStrictEqual(dot({ enabled: true, tool_count: 0, launch: { state: 'connected' } }), 'st-ok');
+  assert.notStrictEqual(
+    dot({ enabled: true, tool_count: 0, launch: { state: 'connected' } }),
+    'st-ok',
+  );
 });
 
 test('a disabled server is never green even if its health ping would say healthy', () => {
-  assert.strictEqual(dot({ enabled: false, tool_count: 0, connect_status: 'healthy', launch: { state: 'failed', reason: '' } }), 'st-err');
+  assert.strictEqual(
+    dot({
+      enabled: false,
+      tool_count: 0,
+      connect_status: 'healthy',
+      launch: { state: 'failed', reason: '' },
+    }),
+    'st-err',
+  );
 });
 
 test('failed and blocked are red; Preparing is amber; waiting on the user is neutral grey', () => {
@@ -44,7 +58,10 @@ test('no launch state leaves the dot to the health ping', () => {
 });
 
 test('a user-disabled server reads as off, not failed', () => {
-  assert.strictEqual(dot({ enabled: false, tool_count: 0, launch: { state: 'disabled', reason: '' } }), 'st-dim');
+  assert.strictEqual(
+    dot({ enabled: false, tool_count: 0, launch: { state: 'disabled', reason: '' } }),
+    'st-dim',
+  );
 });
 
 // ── Wiring: _renderMcpConnections must actually apply the dot, and still ping liveness for a stdio row ──────────────
@@ -121,12 +138,23 @@ function stdioConn(launch, extra = {}) {
 }
 
 test('a connected stdio row still gets a health ping, so the dot reflects liveness not just the fetch', () => {
-  const row = renderRow(stdioConn({ state: 'connected', reason: '', host_consent_available: false }));
+  const row = renderRow(
+    stdioConn({ state: 'connected', reason: '', host_consent_available: false }),
+  );
   assert.deepStrictEqual(row.pings, ['s1'], 'a connected row must confirm liveness');
 });
 
 test('a user-disabled stdio row is painted off and is not pinged', () => {
-  const row = renderRow(stdioConn({ state: 'disabled', reason: '', host_consent_available: false }, { enabled: false, tool_count: 0 }));
+  const row = renderRow(
+    stdioConn(
+      { state: 'disabled', reason: '', host_consent_available: false },
+      { enabled: false, tool_count: 0 },
+    ),
+  );
   assert.strictEqual(row.dotClass, 'section-status st-dim');
-  assert.deepStrictEqual(row.pings, [], 'a server the user switched off is not spawned just to paint its dot');
+  assert.deepStrictEqual(
+    row.pings,
+    [],
+    'a server the user switched off is not spawned just to paint its dot',
+  );
 });

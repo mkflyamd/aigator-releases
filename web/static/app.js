@@ -1822,7 +1822,18 @@ function _wireMentionRowFocus(item) {
   });
 }
 
-const _PICKER_ACRONYMS = new Set(['mcp', 'ai', 'api', 'sso', 'pdf', 'sql', 'ui', 'ux', 'csv', 'url']);
+const _PICKER_ACRONYMS = new Set([
+  'mcp',
+  'ai',
+  'api',
+  'sso',
+  'pdf',
+  'sql',
+  'ui',
+  'ux',
+  'csv',
+  'url',
+]);
 
 // A readable name from an id or file name: "snowflake-mcp-2.1.2.zip" -> "Snowflake MCP".
 function _readableSkillName(raw) {
@@ -1832,7 +1843,9 @@ function _readableSkillName(raw) {
     .split(/[-_\s]+/)
     .filter(Boolean)
     .map((w) =>
-      _PICKER_ACRONYMS.has(w.toLowerCase()) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1),
+      _PICKER_ACRONYMS.has(w.toLowerCase())
+        ? w.toUpperCase()
+        : w.charAt(0).toUpperCase() + w.slice(1),
     )
     .join(' ');
 }
@@ -20772,7 +20785,11 @@ async function _removeMcpConnection(id, name) {
     });
   }
   // Whatever happened, show what is actually saved rather than a row that no longer matches the server.
-  try { await _loadMcpConnections(); } catch (e) { console.error('MCP list reload failed', e); }
+  try {
+    await _loadMcpConnections();
+  } catch (e) {
+    console.error('MCP list reload failed', e);
+  }
   return removed;
 }
 window.removeMcpConnection = _removeMcpConnection;
@@ -20813,8 +20830,10 @@ window._mcpDisplayName = _mcpDisplayName;
 
 // The word next to the dot for a row that is not healthy; a healthy row carries none.
 function _mcpStatusChip(state) {
-  if (state === 'needs_review' || state === 'needs_host') return { text: 'Needs Allow', cls: 'p-idle' };
-  if (state === 'needs_prepare' || state === 'connecting') return { text: 'Preparing', cls: 'p-warn' };
+  if (state === 'needs_review' || state === 'needs_host')
+    return { text: 'Needs Allow', cls: 'p-idle' };
+  if (state === 'needs_prepare' || state === 'connecting')
+    return { text: 'Preparing', cls: 'p-warn' };
   if (state === 'failed') return { text: 'Failed', cls: 'p-err' };
   if (state === 'blocked') return { text: 'Blocked', cls: 'p-err' };
   if (state === 'disabled') return { text: 'Off', cls: 'p-idle' };
@@ -20869,9 +20888,10 @@ function _renderMcpConnections(connections) {
     const discoveredCount = compatibility ? compatibility.discovered : c.tool_count;
     // Never a meaningless "0/0 tools": before its tools are listed, the row says so and the launch line above it
     // carries the actual next step.
-    const toolsText = Number(discoveredCount || 0) > 0
-      ? `${usableCount}/${discoveredCount} tools usable`
-      : 'tools not listed yet';
+    const toolsText =
+      Number(discoveredCount || 0) > 0
+        ? `${usableCount}/${discoveredCount} tools usable`
+        : 'tools not listed yet';
     sub.textContent = `${connLabel} \u00b7 ${toolsText}`;
 
     info.appendChild(label);
@@ -20951,22 +20971,33 @@ function _renderMcpConnections(connections) {
         window.openMcpSandboxReviewModal(c, { onSuccess: () => _watchMcpConnections() });
       };
       if (state === 'blocked') {
-        note(launch.reason || 'Your administrator’s policy does not allow this server to start.', '#b3261e');
+        note(
+          launch.reason || 'Your administrator’s policy does not allow this server to start.',
+          '#b3261e',
+        );
       } else if (state === 'needs_host') {
-        note(launch.reason || 'This server cannot run in the sandbox, so it needs your approval to run here.');
+        note(
+          launch.reason ||
+            'This server cannot run in the sandbox, so it needs your approval to run here.',
+        );
         if (launch.host_consent_available) {
           act('Permissions', openReview); // the review dialog carries the one native approval button
         } else {
           // This settings page is already inside the desktop app, so telling the user to open it would be a loop. What is
           // missing is the per-launch channel: the backend was started without its consent key, so no dialog can be
           // signed. A relaunch from the app (tray / installed build) supplies it.
-          note('This AI Gator was started without its consent channel. Relaunch it from the desktop app to approve this server.');
+          note(
+            'This AI Gator was started without its consent channel. Relaunch it from the desktop app to approve this server.',
+          );
         }
       } else if (state === 'needs_review') {
         // The chip says Needs Allow; there is no reason line to add.
         act('Permissions', openReview);
       } else if (state === 'needs_prepare') {
-        note(launch.reason || 'This server’s packages need to be prepared before it can start.', '#b26a00');
+        note(
+          launch.reason || 'This server’s packages need to be prepared before it can start.',
+          '#b26a00',
+        );
         act('Permissions', openReview);
       } else if (state === 'connecting') {
         // The chip says Preparing; there is no reason line to add.
@@ -22307,7 +22338,8 @@ async function _pollGoogleWsStatus() {
       }
       if (data.connect_status === 'failed' || data.connect_error) {
         if (detail)
-          detail.textContent = 'Failed: ' + (_mcpErrorHeadline(data.connect_error) || 'connection attempt timed out');
+          detail.textContent =
+            'Failed: ' + (_mcpErrorHeadline(data.connect_error) || 'connection attempt timed out');
         if (dot) dot.className = 'section-status st-err';
         if (connectBtn) {
           connectBtn.disabled = false;
@@ -22409,22 +22441,34 @@ async function _connectGoogleWorkspace() {
         if (launch.host_consent_available !== true) {
           // Not launch.reason: that describes the server ("it runs a local server on a port"), not the one thing that
           // fixes this — the app was started without the channel that signs an approval, so it must be relaunched.
-          throw new Error('AI Gator was started without its consent channel. Relaunch it from the desktop app and try again.');
+          throw new Error(
+            'AI Gator was started without its consent channel. Relaunch it from the desktop app and try again.',
+          );
         }
         if (!(window.gatorShell && typeof window.gatorShell.requestHostConsent === 'function')) {
           throw new Error('Open AI Gator from the desktop app to allow its local server to start.');
         }
         detail.textContent = 'Waiting for your approval…';
         const consent = await window.gatorShell.requestHostConsent(spawnData.connection_id);
-        if (consent && consent.cancelled) throw new Error('You did not allow it, so it was not started.');
-        if (!consent || !consent.ok) throw new Error((consent && consent.error) || 'Could not allow the server.');
+        if (consent && consent.cancelled)
+          throw new Error('You did not allow it, so it was not started.');
+        if (!consent || !consent.ok)
+          throw new Error((consent && consent.error) || 'Could not allow the server.');
         detail.textContent = 'Starting server (this may take a moment)…';
         spawnData = (await spawnOnce()).data;
         if (!spawnData.ok && spawnData.launch && spawnData.launch.state === 'blocked') {
-          throw new Error(spawnData.launch.reason || spawnData.error || 'Administrator policy blocked this server.');
+          throw new Error(
+            spawnData.launch.reason ||
+              spawnData.error ||
+              'Administrator policy blocked this server.',
+          );
         }
         if (!spawnData.ok && spawnData.launch && spawnData.launch.state === 'needs_host') {
-          throw new Error(spawnData.error || spawnData.launch.reason || 'Host approval did not enable this server.');
+          throw new Error(
+            spawnData.error ||
+              spawnData.launch.reason ||
+              'Host approval did not enable this server.',
+          );
         }
       }
       if (!spawnData.ok) throw new Error(spawnData.error || 'Failed to start server');

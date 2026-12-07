@@ -6,7 +6,10 @@ const path = require('path');
 const test = require('node:test');
 const vm = require('vm');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'static', 'mcp_add_modal.js'), 'utf8');
+const source = fs.readFileSync(
+  path.join(__dirname, '..', 'web', 'static', 'mcp_add_modal.js'),
+  'utf8',
+);
 
 function element(tag) {
   const node = {
@@ -78,7 +81,11 @@ test('a host-only server shows its "not sandboxed" reason once, then the host st
     contained: false,
     reason,
     declaration: {},
-    lines: ['Command: open-computer-use mcp', 'Runs on this computer with your full user access.', 'Why it runs here and not in the sandbox: ' + reason],
+    lines: [
+      'Command: open-computer-use mcp',
+      'Runs on this computer with your full user access.',
+      'Why it runs here and not in the sandbox: ' + reason,
+    ],
     problems: [],
     approved: false,
     launch: { state: 'needs_host', reason, host_consent_available: false },
@@ -115,7 +122,11 @@ test('the canonical review state wins over contradictory legacy preview fields',
     lines: ['Command: npx some-pkg'],
     problems: [],
     approved: true,
-    launch: { state: 'needs_review', reason: 'Review before first start.', host_consent_available: false },
+    launch: {
+      state: 'needs_review',
+      reason: 'Review before first start.',
+      host_consent_available: false,
+    },
   });
   assert.match(text, /Review before first start/);
   assert.doesNotMatch(text, /Allow on this computer|legacy host reason/);
@@ -133,7 +144,10 @@ test('a policy-blocked server is not described as ready for sandbox launch', asy
     launch: { state: 'blocked', reason, host_consent_available: false },
   });
   assert.match(text, new RegExp(reason));
-  assert.doesNotMatch(text, /will run in a sandbox|Folders it can read|Allow on this computer|\bApprove\b/);
+  assert.doesNotMatch(
+    text,
+    /will run in a sandbox|Folders it can read|Allow on this computer|\bApprove\b/,
+  );
 });
 
 test('a connecting server is described as starting without offering another launch action', async () => {
@@ -147,7 +161,10 @@ test('a connecting server is described as starting without offering another laun
     launch: { state: 'connecting', reason: '', host_consent_available: false },
   });
   assert.match(text, /server is starting/i);
-  assert.doesNotMatch(text, /Folders it can read|Can reach the internet|Allow on this computer|\\bApprove\\b/);
+  assert.doesNotMatch(
+    text,
+    /Folders it can read|Can reach the internet|Allow on this computer|\\bApprove\\b/,
+  );
 });
 
 test('a connected host server is not mislabeled as sandboxed', async () => {
@@ -190,12 +207,19 @@ test('with the desktop shell, a host-only server offers an enabled native approv
       declaration: {},
       lines: ['Runs on this computer with your full user access.'],
       problems: [],
-      launch: { state: 'needs_host', reason: 'Windows will not let the sandbox reach something this server needs.', host_consent_available: true },
+      launch: {
+        state: 'needs_host',
+        reason: 'Windows will not let the sandbox reach something this server needs.',
+        host_consent_available: true,
+      },
     },
     { requestHostConsent: async () => ({ ok: true }) },
   );
   assert.ok(!/Network error/.test(text), text);
-  const buttons = findAll(root, (n) => n.tag === 'button' && /Allow on this computer/.test(n.textContent));
+  const buttons = findAll(
+    root,
+    (n) => n.tag === 'button' && /Allow on this computer/.test(n.textContent),
+  );
   assert.strictEqual(buttons.length, 1, text);
   assert.strictEqual(buttons[0].disabled, false);
 });

@@ -127,7 +127,9 @@ const GATOR_URL = process.env.GATOR_URL || `http://127.0.0.1:${GATOR_PORT}`;
 // Per-launch secret proving to the backend that a request comes from this shell. A launcher that started the
 // backend (the tray, a dev script) generated this key and hands it over in the environment; the shell only
 // generates its own when it also spawned the backend, so the key it sends is the key the backend verifies.
-const SHELL_KEY = process.env.AIGATOR_SHELL_KEY || (SPAWN_BACKEND ? require('crypto').randomBytes(32).toString('hex') : '');
+const SHELL_KEY =
+  process.env.AIGATOR_SHELL_KEY ||
+  (SPAWN_BACKEND ? require('crypto').randomBytes(32).toString('hex') : '');
 // Host-consent key for MCP servers that need to run outside the sandbox. When the shell spawns the backend itself it
 // keeps this in the OS credential store (safeStorage) in userData; when an attached backend was started by a
 // launcher, the launcher's key arrives in the environment and must win — a locally generated one would not verify.
