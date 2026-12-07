@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from mcp.normalizer import NormalizeResult, _try_json, _try_bare_command, GITHUB_API_BASE, _DANGEROUS
+from mcp.normalizer import NormalizeResult, _try_json, _try_bare_command, GITHUB_API_BASE, _DANGEROUS, _command_missing
 
 # Corporate proxies (Zscaler, etc.) intercept HTTPS with their own CA, which
 # is in the Windows system trust store but NOT in certifi's bundled cacert.pem.
@@ -324,7 +324,7 @@ def _fetch_doc_page(url: str, llm) -> NormalizeResult | None:
         return NormalizeResult(
             ok=True, transport="stdio", name=name, command=cmd, args=args, env=env,
             source="doc_page", confidence="medium",
-            prerequisite_warning=f"{cmd} must be installed on your machine",
+            prerequisite_warning=f"{cmd} must be installed on your machine" if _command_missing(cmd) else "",
         )
 
 

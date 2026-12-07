@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from dataclasses import dataclass, field
 from typing import Callable
 from urllib.parse import urlparse
@@ -100,6 +101,22 @@ class NormalizeResult:
     error: str = ""
 
 
+def _command_missing(command: str) -> bool:
+    """True only when a command the user would have to install cannot be found.
+
+    The app bundles Python and (in every distribution) a portable Node, and the interpreter running the server can always
+    run a Python MCP server. So warn only for a command that neither the BUNDLED set nor PATH can resolve — otherwise
+    every npx/uvx server tells the user to install something they already have, which is the noise that made the line
+    meaningless.
+    """
+    if command.lower() in {"python", "python3", "py"}:
+        return False
+    from proc_utils import ensure_bundled_node_on_path
+
+    ensure_bundled_node_on_path()
+    return shutil.which(command) is None
+
+
 # ── Layer 2: JSON parsers ─────────────────────────────────────────────────────
 
 
@@ -120,13 +137,8 @@ def _parse_server_entry(name: str, server: dict) -> NormalizeResult | None:
             return None
         args = [str(a) for a in server.get("args", [])]
         env = {str(k): str(v) for k, v in server.get("env", {}).items()}
-        # Only warn for commands the app doesn't bundle (not python/python3 — those are included)
-        _BUNDLED = {"python", "python3"}
-        warning = (
-            ""
-            if cmd.lower() in _BUNDLED
-            else f"{cmd} must be installed on your machine"
-        )
+        # Only warn when the command really has to be installed (python and the bundled Node never do).
+        warning = f"{cmd} must be installed on your machine" if _command_missing(cmd) else ""
         return NormalizeResult(
             ok=True,
             transport="stdio",
@@ -374,7 +386,7 @@ def _try_bare_command(text: str) -> NormalizeResult | None:
         args=args,
         source="bare_command",
         confidence="high",
-        prerequisite_warning=f"{cmd} must be installed on your machine",
+        prerequisite_warning=f"{cmd} must be installed on your machine" if _command_missing(cmd) else "",
     )
 
 
@@ -450,7 +462,7 @@ def _try_llm(text: str, llm: Callable[[str], str] | None) -> NormalizeResult | N
             env=env,
             source="llm",
             confidence=LLM_FALLBACK_CONFIDENCE,
-            prerequisite_warning=f"{cmd} must be installed on your machine",
+            prerequisite_warning=f"{cmd} must be installed on your machine" if _command_missing(cmd) else "",
         )
 
 
