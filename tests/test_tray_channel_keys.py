@@ -64,3 +64,25 @@ def test_start_watchdog_passes_both_keys(monkeypatch):
     tray._start_watchdog()
     assert captured["env"]["AIGATOR_SHELL_KEY"] == "aigator-fake-api-key"
     assert captured["env"]["AIGATOR_CONSENT_KEY"] == "aigator-fake-api-key"
+
+
+def test_spawn_electron_passes_the_channel_keys(monkeypatch):
+    # The attached shell can only draw the consent dialog and send the shell key if its launcher hands them over.
+    tray = load_tray()
+    monkeypatch.setattr(tray, "_electron_available", lambda: True)
+    monkeypatch.setattr(tray, "_channel_env", lambda: {
+        "AIGATOR_SHELL_KEY": "aigator-fake-api-key",
+        "AIGATOR_CONSENT_KEY": "aigator-fake-api-key",
+    })
+    monkeypatch.setattr(tray, "_electron_proc", None)
+    captured = {}
+
+    class _FakePopen:
+        def __init__(self, args, **kwargs):
+            captured["env"] = kwargs.get("env")
+
+    monkeypatch.setattr(tray.subprocess, "Popen", _FakePopen)
+    tray._spawn_electron()
+    assert captured["env"]["GATOR_URL"] == "http://localhost:8000"
+    assert captured["env"]["AIGATOR_SHELL_KEY"] == "aigator-fake-api-key"
+    assert captured["env"]["AIGATOR_CONSENT_KEY"] == "aigator-fake-api-key"

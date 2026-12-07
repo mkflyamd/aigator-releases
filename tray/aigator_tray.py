@@ -533,6 +533,9 @@ def _spawn_electron():
         return _electron_proc
     env = dict(os.environ)
     env["GATOR_URL"] = "http://localhost:8000"
+    # The same keys the watchdog gave the backend: the page's requests carry the shell key and the native host-consent
+    # dialog can be drawn, exactly as in the installer track where Electron makes these itself.
+    env.update(_channel_env())
     # Marks this Electron process as the owner of the tray-managed watchdog.
     # Other Electron/dev instances may attach to a backend but must never stop
     # the global stable watchdog when their own window closes.
