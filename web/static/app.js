@@ -16173,15 +16173,20 @@ form.addEventListener('submit', async (e) => {
               }
               _scheduleRender();
             } else if (msg.status) {
-              statusLines.push(msg.status);
-              statusStartedAt = msg.started_at ? msg.started_at * 1000 : Date.now();
-              _scheduleRender();
-              // Only update tool strip when user is on the submitting tab
-              if (_activeTabId === _tabKey) {
-                for (const skill of SKILL_REGISTRY) {
-                  if (skill.id !== 'gator' && msg.status.toLowerCase().includes(skill.id)) {
-                    _updateActiveTools(skill.id, true);
-                    break;
+              // A "Still working..." heartbeat is liveness, not a new step. Do not append it (it
+              // would become the timed line and bury the running step) and do not touch the clock,
+              // so a silent long tool keeps timing and reaches "Taking longer than usual".
+              if (!msg.heartbeat) {
+                statusLines.push(msg.status);
+                statusStartedAt = msg.started_at ? msg.started_at * 1000 : Date.now();
+                _scheduleRender();
+                // Only update tool strip when user is on the submitting tab
+                if (_activeTabId === _tabKey) {
+                  for (const skill of SKILL_REGISTRY) {
+                    if (skill.id !== 'gator' && msg.status.toLowerCase().includes(skill.id)) {
+                      _updateActiveTools(skill.id, true);
+                      break;
+                    }
                   }
                 }
               }

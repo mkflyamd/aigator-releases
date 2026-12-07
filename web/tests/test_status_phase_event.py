@@ -24,9 +24,19 @@ def test_a_status_event_defaults_to_now():
     assert isinstance(event["started_at"], float)
 
 
+def test_a_heartbeat_is_marked_so_the_page_keeps_the_phase_clock():
+    # The liveness heartbeat is not a new phase: it must be flagged so the page does not reset the
+    # running step's timer (otherwise a silent long tool never reaches "Taking longer than usual").
+    event = _payload(agent_loop._sse_status("Still working... (45s)"))
+    assert event.get("heartbeat") is True
+    # A real phase event is not a heartbeat.
+    assert "heartbeat" not in _payload(agent_loop._sse_status("Searching Jira..."))
+    assert "heartbeat" not in _payload(agent_loop._sse_status("Running code...", started_at=1000.0))
+
+
 def test_both_loops_send_status_through_the_helper():
     assert "json.dumps({'status': evt['status']})" not in SRC
-    assert SRC.count("_sse_status(evt[\"status\"])") == 2
+    assert SRC.count('_sse_status(evt["status"], evt.get("started_at"))') == 2
 
 
 def test_the_page_times_the_running_phase_without_more_events():

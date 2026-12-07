@@ -43,7 +43,20 @@ def _collect(run_tool_block, tc):
         asyncio.set_event_loop(asyncio.new_event_loop())
 
 
-def test_no_running_indicator_when_call_rejected_for_missing_args():
+def _register_run_python(monkeypatch):
+    """Register a real run_python handler (code is a required positional) so _input_rejection can see
+    its schema, exactly as execute_tool would."""
+    import shared
+
+    def handler(code, timeout=None, confirmed=False, _context_id=""):
+        return {"result": "ok"}
+
+    monkeypatch.setitem(shared.TOOL_DISPATCH, "run_python", handler)
+
+
+def test_no_running_indicator_when_call_rejected_for_missing_args(monkeypatch):
+    _register_run_python(monkeypatch)
+
     async def fake_execute(name, inputs, **kw):
         return {"error": "missing_required_params", "tool": name, "missing": ["code"]}
 
@@ -53,7 +66,9 @@ def test_no_running_indicator_when_call_rejected_for_missing_args():
     assert statuses == []
 
 
-def test_running_indicator_emitted_on_successful_call():
+def test_running_indicator_emitted_on_successful_call(monkeypatch):
+    _register_run_python(monkeypatch)
+
     async def fake_execute(name, inputs, **kw):
         return {"result": "ok"}
 
@@ -61,6 +76,35 @@ def test_running_indicator_emitted_on_successful_call():
     events = _collect(_build_runner(fake_execute), tc)
     statuses = [e for e in events if e.get("kind") == "status"]
     assert any(e["status"] == "Running code..." for e in statuses)
+
+
+def test_the_running_indicator_is_announced_before_the_tool_runs(monkeypatch):
+    # The page times a silent tool from the running status, so it must be emitted before the await,
+    # carrying the phase's start time — not after execute_tool returns.
+    _register_run_python(monkeypatch)
+    order = []
+
+    async def fake_execute(name, inputs, **kw):
+        order.append("ran")
+        return {"result": "ok"}
+
+    async def _go():
+        q = asyncio.Queue()
+        await _build_runner(fake_execute)(
+            SimpleNamespace(name="run_python", inputs={"code": "print(1)"}, id="c"), q
+        )
+        events = [q.get_nowait() for _ in range(q.qsize())]
+        return events
+
+    loop = asyncio.new_event_loop()
+    try:
+        events = loop.run_until_complete(_go())
+    finally:
+        loop.close()
+        asyncio.set_event_loop(asyncio.new_event_loop())
+    running = next(e for e in events if e.get("kind") == "status" and e["status"] == "Running code...")
+    assert isinstance(running.get("started_at"), float)
+    assert events.index(running) < events.index(next(e for e in events if e.get("kind") == "tool_result"))
 
 
 def test_draft_event_lists_the_sources_read_earlier_in_the_turn(monkeypatch):

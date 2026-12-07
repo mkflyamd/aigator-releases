@@ -42,4 +42,26 @@ assert.deepStrictEqual(line('Searching Jira...', null, at(130)), {
 
 assert.ok(source.includes('msg.started_at'), 'the status handler must read started_at');
 
+// P0: a silent tool call is timed by the running status, but "Still working..." heartbeats arrive
+// during it. If each heartbeat reset the clock, the phase would never reach the warning. Replay the
+// handler's clock rule with heartbeat-spaced events and assert the phase line still warns at 120s.
+{
+  // The handler keeps statusStartedAt fixed for heartbeat events (msg.heartbeat true) and only moves
+  // it for a real phase event. Reproduce that rule with the real _phaseLine.
+  let statusStartedAt = null;
+  const onStatus = (msg) => {
+    if (msg.heartbeat) return; // liveness only: clock untouched
+    statusStartedAt = msg.started_at ? msg.started_at * 1000 : Date.now();
+  };
+  onStatus({ status: 'Searching Jira...', started_at: t0 / 1000 });
+  const phases = [45, 90, 135].map((s) => {
+    onStatus({ status: `Still working... (${s}s)`, started_at: at(s) / 1000, heartbeat: true });
+    return ctx._phaseLine('Searching Jira...', statusStartedAt, at(s));
+  });
+  assert.strictEqual(phases[0].level, 'info');
+  assert.strictEqual(phases[1].level, 'info');
+  assert.strictEqual(phases[2].level, 'warn', 'the running phase warns after 120s despite heartbeats');
+  assert.ok(source.includes('if (!msg.heartbeat)'), 'the handler must not reset the clock on a heartbeat');
+}
+
 console.log('ok');

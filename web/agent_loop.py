@@ -300,9 +300,53 @@ def _sse_tool_result(call_id: str, status: str, summary: str) -> str:
     return f"data: {json.dumps({'tool_result': {'call_id': call_id, 'status': status, 'summary': summary}})}\n\n"
 
 
+_HEARTBEAT_STATUS = re.compile(r"^Still working\.\.\. \(\d+s\)$")
+
+
 def _sse_status(status: str, started_at: float | None = None) -> str:
+    explicit = started_at is not None
     started_at = time.time() if started_at is None else started_at
-    return f"data: {json.dumps({'status': status, 'started_at': started_at})}\n\n"
+    payload = {"status": status, "started_at": started_at}
+    # A "Still working..." heartbeat reports liveness, not a new phase. If it carried a fresh
+    # started_at the page would reset its clock on every beat and the running step would never reach
+    # "Taking longer than usual". Marking it a heartbeat lets the page keep the phase's real start.
+    if not explicit and _HEARTBEAT_STATUS.match(status):
+        payload["heartbeat"] = True
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+def _input_rejection(tool_name: str, inputs: dict) -> bool:
+    """True when execute_tool would reject this call before running it (truncated/missing required
+    args or a schema violation). The caller uses this to decide whether to announce a running step:
+    a rejected call never runs, so it must not show a "Running ..." indicator (#25)."""
+    import inspect
+
+    import shared
+    from tool_validation import validate_tool_inputs
+    from app import _EMPTY_OK_REQUIRED
+
+    fn = shared.TOOL_DISPATCH.get(tool_name)
+    if fn is None:
+        return False
+    params, _accepted, _var_kw, single_dict = shared.handler_arguments(fn)
+    if single_dict:
+        return validate_tool_inputs(tool_name, dict(inputs or {})) is not None
+    required = [
+        p.name for p in params
+        if p.default is inspect.Parameter.empty
+        and p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+        and p.name != "_context_id"
+    ]
+
+    def _blank(v) -> bool:
+        return v is None or (isinstance(v, str) and v.strip() == "")
+
+    if any(
+        r not in inputs or (_blank(inputs[r]) and (tool_name, r) not in _EMPTY_OK_REQUIRED)
+        for r in required
+    ):
+        return True
+    return validate_tool_inputs(tool_name, dict(inputs or {})) is not None
 
 
 _TOOL_CALL_FORWARD_TYPES = ("tool_call_start", "tool_call_progress", "tool_call_complete")
@@ -1087,6 +1131,12 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             if not confirmed:
                 return {"error": "Browser use cancelled by user."}
             await event_queue.put({"kind": "browser_hitl", "state": "active"})
+        # Announce the running step BEFORE awaiting the tool, so the page can time a silent call
+        # (a long Jira search sends no events until it returns). A call that would be rejected for
+        # missing/invalid args never runs, so it must not get an indicator (#25).
+        if not _input_rejection(tc.name, tc.inputs):
+            _status = TOOL_STATUS.get(tc.name, f"⚙️ Running {tc.name}...")
+            await event_queue.put({"kind": "status", "status": _status, "started_at": time.time()})
         result = await execute_tool(tc.name, tc.inputs)
         if tc.name == "search_people":
             result = people_context.apply(str((tc.inputs or {}).get("query", "")), result, _people_seen)
@@ -1145,14 +1195,6 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             if isinstance(r, str) and r == _SLACK_SAFE_MSG:
                 result = {"result": ""}
                 _slack_silent = True
-        # A call rejected for missing/truncated required args never ran — don't
-        # emit the "Running ..." indicator for it, so the UI shows at most one
-        # indicator per real execution even when the model retries (#25).
-        _rejected = isinstance(result, dict) and result.get("error") in (
-            "missing_required_params", "invalid_tool_input")
-        if not _slack_silent and not _rejected:
-            status = TOOL_STATUS.get(tc.name, f"⚙️ Running {tc.name}...")
-            await event_queue.put({"kind": "status", "status": status})
         if isinstance(result, dict) and "_draft" in result:
             _rule = data_sources.blocked_flow(_source_ids, result["_draft"])
             if _rule:
@@ -1697,7 +1739,7 @@ async def _single_agent_loop(
                     break
                 kind = evt["kind"]
                 if kind == "status":
-                    yield _sse_status(evt["status"])
+                    yield _sse_status(evt["status"], evt.get("started_at"))
                 elif kind == "tool_result":
                     yield _sse_tool_result(evt["call_id"], evt["status"], evt["summary"])
                 elif kind == "pane":
@@ -2246,7 +2288,7 @@ async def run_three_agent_loop(
                     break
                 kind = evt["kind"]
                 if kind == "status":
-                    yield _sse_status(evt["status"])
+                    yield _sse_status(evt["status"], evt.get("started_at"))
                 elif kind == "tool_result":
                     yield _sse_tool_result(evt["call_id"], evt["status"], evt["summary"])
                 elif kind == "pane":
