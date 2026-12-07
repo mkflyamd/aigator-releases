@@ -1819,19 +1819,22 @@ function publishEmailBadge(graphTotal) {
   updateRailBadge('email', typeof native === 'number' ? native : graphTotal);
 }
 function updateNativeBadge(id, count) {
+  // A non-number count means the native app has no opinion (Slack signed out, Outlook not
+  // running). For a shell-reported id that is not "keep the last number": the previous count is
+  // stale, so drop it and let the fallback (or zero) show.
+  if (typeof count !== 'number') {
+    clearNativeBadge(id);
+    return;
+  }
   window._nativeBadge = window._nativeBadge || {};
   window._nativeBadgeAt = window._nativeBadgeAt || {};
-  window._nativeBadge[id] = typeof count === 'number' ? count : undefined;
-  if (typeof count === 'number') {
-    window._nativeBadgeAt[id] = Date.now();
-    if (!window._nativeBadgeSweep)
-      window._nativeBadgeSweep = setInterval(() => expireStaleNativeBadges(Date.now()), 15000);
-  }
+  window._nativeBadge[id] = count;
+  window._nativeBadgeAt[id] = Date.now();
+  if (!window._nativeBadgeSweep)
+    window._nativeBadgeSweep = setInterval(() => expireStaleNativeBadges(Date.now()), 15000);
   if (id === 'teams') publishTeamsBadge(window._teamsBadgeChats);
-  else if (id === 'email') {
-    if (typeof window._emailBadgeGraph === 'number' || typeof count === 'number')
-      publishEmailBadge(window._emailBadgeGraph);
-  } else if (typeof count === 'number') updateRailBadge(id, count);
+  else if (id === 'email') publishEmailBadge(window._emailBadgeGraph);
+  else updateRailBadge(id, count);
 }
 
 /* The shell's view is gone or unreadable: drop its native count so the fallback (or zero) shows. */
@@ -1845,9 +1848,10 @@ function clearNativeBadge(id) {
 }
 
 /* The shell reports every 15s. Three missed reports mean polling stopped, so the last native
-   count is no longer true. */
+   count is no longer true. The desktop Outlook count is polled over HTTP and has the same
+   failure mode (a route that keeps failing never republishes), so it expires the same way. */
 function expireStaleNativeBadges(now) {
-  const shellReported = ['slack', 'teams'];
+  const shellReported = ['slack', 'teams', 'email'];
   const values = window._nativeBadge || {};
   const at = window._nativeBadgeAt || {};
   for (const id of shellReported) {
@@ -17659,12 +17663,17 @@ fetch('/api/teams/chats')
 
   // Desktop Outlook's own Inbox count (null when Outlook is not running -> rail falls back to Graph).
   const _pollNativeEmail = _pollOnce(async () => {
+    // A failed read (route down, timeout, Outlook closed) must not pin a stale native number.
+    // Fall back to the Graph total for this tick; the next good read republishes Outlook's count.
+    let count = null;
     try {
       const res = await fetch('/api/email/native-unread', { signal: AbortSignal.timeout(10000) });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (typeof updateNativeBadge === 'function') updateNativeBadge('email', data.count);
+      if (res.ok) {
+        const data = await res.json();
+        if (typeof data.count === 'number') count = data.count;
+      }
     } catch {}
+    if (typeof updateNativeBadge === 'function') updateNativeBadge('email', count);
   });
   _pollNativeEmail();
   setInterval(_pollNativeEmail, 30000);

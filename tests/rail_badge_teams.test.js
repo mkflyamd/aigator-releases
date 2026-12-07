@@ -110,6 +110,18 @@ const chat = (over) => ({ badge_unread: 1, unread_count: 1, ...over });
   assert.strictEqual(badges.slack, 0);
 }
 
+// The shell reports a Slack page that is present but signed out as a clear/zero. A numeric
+// count followed by that must publish 0, not keep the last number (Slack has no chat-list
+// fallback, so a stale number would sit there until reload).
+{
+  const { ctx, badges } = load();
+  ctx.updateNativeBadge('slack', 4);
+  assert.strictEqual(badges.slack, 4);
+  ctx.updateNativeBadge('slack', null);
+  assert.strictEqual(badges.slack, 0);
+  assert.strictEqual(ctx.window._nativeBadge.slack, undefined);
+}
+
 // Polling stopped: a native count not refreshed for three reports expires, a fresh one does not.
 {
   const { ctx, badges, intervals } = load();

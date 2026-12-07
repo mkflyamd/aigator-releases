@@ -4,6 +4,8 @@ Handles listing open files, identifying the active document, and
 targeting a specific open file by name.
 """
 
+import threading
+
 
 def get_excel_app():
     """Get the running Excel COM application. Returns (app, error_msg)."""
@@ -221,29 +223,59 @@ def verify_com_alive(app_type: str):
     return False, None
 
 
-def get_outlook_inbox_unread():
-    """Unread count of the default Inbox in running desktop Outlook, or None.
+# COM calls are synchronous and can block for a long time when Outlook is busy or wedged.
+# A probe runs on its own daemon thread so the HTTP route never pins a worker; at most one
+# probe runs at a time, so a permanently stuck Outlook leaks one thread instead of a new one
+# per poll.
+_outlook_probe = {"running": False}
+_outlook_probe_guard = threading.Lock()
 
-    None means Outlook is not running (or has no COM interface), so callers fall
-    back to the server count. Never launches Outlook.
-    """
-    try:
-        import pythoncom
-        import win32com.client
-    except Exception:
-        return None
-    try:
-        pythoncom.CoInitialize()
-    except Exception:
-        return None
+
+def _read_outlook_unread():
+    """The blocking COM read. Runs on the probe thread, which owns CoInitialize."""
+    import pythoncom
+    import win32com.client
+
+    pythoncom.CoInitialize()
     try:
         app = win32com.client.GetActiveObject("Outlook.Application")
         inbox = app.GetNamespace("MAPI").GetDefaultFolder(6)  # olFolderInbox
         return int(inbox.UnreadItemCount)
-    except Exception:
-        return None
     finally:
         try:
             pythoncom.CoUninitialize()
         except Exception:
             pass
+
+
+def get_outlook_inbox_unread(timeout=4.0):
+    """Unread count of the default Inbox in running desktop Outlook, or None.
+
+    None means Outlook is not running (or has no COM interface), is taking longer
+    than ``timeout`` to answer, or a previous probe is still stuck — so callers fall
+    back to the server count. Never launches Outlook.
+    """
+    try:
+        import pythoncom  # noqa: F401
+        import win32com.client  # noqa: F401
+    except Exception:
+        return None
+    with _outlook_probe_guard:
+        if _outlook_probe["running"]:
+            return None
+        _outlook_probe["running"] = True
+    box = {"value": None}
+
+    def run():
+        try:
+            box["value"] = _read_outlook_unread()
+        except Exception:
+            box["value"] = None
+        finally:
+            with _outlook_probe_guard:
+                _outlook_probe["running"] = False
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    return box["value"]

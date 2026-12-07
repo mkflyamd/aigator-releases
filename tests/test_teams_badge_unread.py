@@ -77,3 +77,12 @@ def test_read_chat_does_not_count(monkeypatch):
     read = _conv("19:read@thread.v2", "Chat", horizon="1800000000000;1800000000000;27")
     out = _badge(monkeypatch, [read])
     assert out["19:read@thread.v2"]["badge_unread"] == 0
+
+
+def test_missing_product_thread_type_does_not_crash(monkeypatch):
+    # read_chats.py emits "" for an absent productThreadType, but a source that omits the key
+    # entirely must not reach .startswith(None) and 500 the chat list.
+    conv = _conv("19:nokind@thread.v2", "Chat")
+    del conv["product_thread_type"]
+    out = _badge(monkeypatch, [conv])
+    assert out["19:nokind@thread.v2"]["badge_unread"] == 1

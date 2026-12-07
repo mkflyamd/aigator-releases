@@ -35,6 +35,7 @@ function load() {
     'publishEmailBadge',
     'updateNativeBadge',
     'clearNativeBadge',
+    'expireStaleNativeBadges',
   ]) {
     vm.runInContext(functionSource(fn), ctx);
   }
@@ -86,6 +87,30 @@ function load() {
   ctx.updateNativeBadge('email', 3);
   assert.strictEqual(badges.email, 3);
   ctx.clearNativeBadge('email');
+  assert.strictEqual(badges.email, 8);
+}
+
+// A native-unread poll that fails (route down, timeout, Outlook closed) reports null; the
+// last native number must not pin the rail, it falls back to the Graph total right away.
+{
+  const { ctx, badges } = load();
+  ctx.publishEmailBadge(8);
+  ctx.updateNativeBadge('email', 5);
+  assert.strictEqual(badges.email, 5);
+  ctx.updateNativeBadge('email', null);
+  assert.strictEqual(badges.email, 8);
+}
+
+// Email expires like Slack and Teams: a native number not refreshed for three reports is
+// dropped, since a permanently failing route never republishes it.
+{
+  const { ctx, badges } = load();
+  const t0 = Date.now();
+  ctx.publishEmailBadge(8);
+  ctx.updateNativeBadge('email', 5);
+  ctx.expireStaleNativeBadges(t0 + 30000);
+  assert.strictEqual(badges.email, 5);
+  ctx.expireStaleNativeBadges(t0 + 60000);
   assert.strictEqual(badges.email, 8);
 }
 

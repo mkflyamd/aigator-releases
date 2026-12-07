@@ -4077,8 +4077,9 @@ setTimeout(scanAll, 500);
   // ΓöÇΓöÇ Slack unread badge poller ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
   // Slack and Teams put their own unread counts in the window title ("1 new item",
   // "(5) Chat | ..."). Forward those so the rail badge shows the number the user sees in
-  // the native app. A null (page not signed in) tells the rail to fall back to its own count; a missing or
-  // destroyed view clears the count.
+  // the native app. A missing or destroyed view clears the count. A present Slack page with
+  // no count (signed out, or everything read) is a real zero; a present Teams page with no
+  // count falls back to the chat-list count.
   // Sent every tick, not only on change, so a reloaded Gator view picks the counts back up.
   // Runs regardless of which app is active (both views are always loaded).
   setInterval(() => {

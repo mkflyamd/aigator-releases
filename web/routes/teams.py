@@ -1209,7 +1209,7 @@ def _normalize_skype_chats(convs: list[dict]) -> list[dict]:
                 if _og and _og != _my_guid:
                     peer_mri = f"8:orgid:{_og}"
 
-        _product = conv.get("product_thread_type", "")
+        _product = conv.get("product_thread_type") or ""
         _sent_by_me = bool(
             _my_guid
             and conv.get("last_sender_mri", "").split(":")[-1].lower() == _my_guid

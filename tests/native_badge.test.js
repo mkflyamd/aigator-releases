@@ -5,6 +5,7 @@ const assert = require('assert');
 const {
   slackBadgeFromTitle,
   teamsBadgeFromTitle,
+  badgeDecisionForView,
   nativeBadgeScript,
 } = require('../shell/native-badge.js');
 
@@ -71,6 +72,48 @@ assert.strictEqual(
     slackBadgeFromTitle,
   ),
   clear('slack'),
+);
+
+// The shell poller decides what to publish for one view. A present Slack page with no count is
+// a real zero (signed out, or all read); a present Teams page with no count falls back to the
+// chat list (null count, not a clear); a missing or destroyed view is cleared.
+assert.deepStrictEqual(
+  badgeDecisionForView(liveView('general (Channel) - AMD - Slack'), 'slack', slackBadgeFromTitle),
+  { count: 0 },
+);
+assert.deepStrictEqual(
+  badgeDecisionForView(liveView('Slack | Sign in'), 'slack', slackBadgeFromTitle),
+  { count: 0 },
+);
+assert.deepStrictEqual(
+  badgeDecisionForView(
+    liveView('Alice (DM) - AMD - 3 new items - Slack'),
+    'slack',
+    slackBadgeFromTitle,
+  ),
+  { count: 3 },
+);
+assert.deepStrictEqual(
+  badgeDecisionForView(liveView('Chat | Alice | Microsoft Teams'), 'teams', teamsBadgeFromTitle),
+  { count: 0 },
+);
+assert.deepStrictEqual(
+  badgeDecisionForView(liveView('Microsoft Teams'), 'teams', teamsBadgeFromTitle),
+  { count: null },
+);
+assert.deepStrictEqual(badgeDecisionForView(undefined, 'slack', slackBadgeFromTitle), {
+  clear: true,
+});
+assert.deepStrictEqual(
+  badgeDecisionForView({ webContents: { isDestroyed: () => true } }, 'teams', teamsBadgeFromTitle),
+  { clear: true },
+);
+
+// End-to-end through the script the shell sends: a signed-out Slack view after a number clears
+// the badge to 0 (the app.js updateNativeBadge('slack', 0) path), not keeps the old number.
+assert.strictEqual(
+  nativeBadgeScript(liveView('Slack | Sign in'), 'slack', slackBadgeFromTitle),
+  'if(typeof updateNativeBadge==="function"){updateNativeBadge("slack",0);}',
 );
 
 console.log('native badge title parsing ok');

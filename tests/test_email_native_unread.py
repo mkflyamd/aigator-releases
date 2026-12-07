@@ -74,3 +74,20 @@ def test_route_reports_count_or_null(monkeypatch):
     assert email.tp_email_native_unread() == {"count": 5}
     monkeypatch.setattr(email, "get_outlook_inbox_unread", lambda: None)
     assert email.tp_email_native_unread() == {"count": None}
+
+
+def test_wedged_com_read_times_out_as_none_instead_of_pinning_a_worker(monkeypatch):
+    import threading
+
+    release = threading.Event()
+
+    def wedged():
+        release.wait(5)  # an Outlook COM call that never returns within the timeout
+        return 99
+
+    monkeypatch.setattr(_office_com, "_read_outlook_unread", wedged)
+    _office_com._outlook_probe["running"] = False
+    try:
+        assert _office_com.get_outlook_inbox_unread(timeout=0.05) is None
+    finally:
+        release.set()
