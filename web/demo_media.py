@@ -22,6 +22,7 @@ from pathlib import Path
 
 import demo_projects as dp
 import narration_approval
+from demo_media_probe import AUDIO_EXTS, VIDEO_EXTS
 
 EPS = 0.05
 DURATION_TOL = 0.30
@@ -31,7 +32,10 @@ MAX_LEDGER_SUMMARIES = 50
 INTRO_MODES = ("none", "hold", "card")
 INTRO_MIN_SEC, INTRO_MAX_SEC, INTRO_DEFAULT_SEC = 0.5, 10.0, 2.0
 INTRO_TITLE_MAX = 80
-MEDIA_SUFFIXES = {".mp4", ".mov", ".mkv", ".webm", ".mp3", ".m4a", ".wav"}
+# Every suffix the clip-upload route accepts as video/audio source. The leak check must fingerprint
+# all of them, or a raw source uploaded in one of the accepted-but-unlisted formats (e.g. .m4v, .flac)
+# could be copied into a served folder undetected.
+MEDIA_SUFFIXES = set(VIDEO_EXTS) | set(AUDIO_EXTS) | {".mkv"}
 TTS_SCRIPT = Path(__file__).parent / "skills" / "gator-demo-recorder" / "scripts" / "tts_pipeline.py"
 
 _OP_LOCK = threading.RLock()

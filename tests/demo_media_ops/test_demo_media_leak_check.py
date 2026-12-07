@@ -81,10 +81,39 @@ def test_renamed_byte_copy_of_the_source_is_flagged(project):
     ]
 
 
-def test_a_different_video_of_the_same_length_is_not_a_content_match(project):
+def test_a_different_video_is_not_a_content_match(project):
     pid, folder = project
     make_video(folder / "final" / "demo_v1.mp4", 3)
     assert not any(f["kind"] == "source_media_in_served" for f in dm.leak_check(pid)["findings"])
+
+
+def test_a_same_size_served_file_with_different_content_is_not_a_content_match(project):
+    # Same byte length as the source, but not the source: the size shortcut must fall through to the
+    # hash comparison and come back clean rather than flagging on size alone.
+    pid, folder = project
+    raw = (folder / "source" / "recording.mp4").read_bytes()
+    flipped = bytearray(raw)
+    flipped[-1] ^= 0xFF
+    served = folder / "final" / "demo_v1.mp4"
+    served.write_bytes(bytes(flipped))
+    assert served.stat().st_size == (folder / "source" / "recording.mp4").stat().st_size
+    assert not any(f["kind"] == "source_media_in_served" for f in dm.leak_check(pid)["findings"])
+
+
+def test_a_source_in_an_extra_accepted_format_is_fingerprinted(project):
+    # .m4v/.aac/.ogg/.flac uploads are accepted sources; a renamed copy of one must be caught. Give the
+    # source distinct bytes (so only it, never recording.mp4, can match the served file) and drop a
+    # renamed copy in the served folder.
+    pid, folder = project
+    raw = (folder / "source" / "recording.mp4").read_bytes()
+    extra = bytearray(raw)
+    extra[0] ^= 0xFF
+    (folder / "source" / "extra.m4v").write_bytes(bytes(extra))
+    shutil.copyfile(folder / "source" / "extra.m4v", folder / "final" / "download.bin")
+    result = dm.leak_check(pid)
+    assert ("source_media_in_served", "final/download.bin", "extra.m4v") in [
+        (f["kind"], f["rel"], f["matched"]) for f in result["findings"]
+    ]
 
 
 def test_a_source_too_large_to_hash_fails_closed_on_any_same_size_served_file(project, monkeypatch):
