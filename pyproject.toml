@@ -51,6 +51,10 @@ dev = [
   "pytest-asyncio",
   "pytest-httpserver",
 ]
+usage-sync = [
+  "cryptography",
+  "pymysql>=1.1",
+]
 
 [tool.uv]
 package = false

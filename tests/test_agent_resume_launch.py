@@ -181,3 +181,46 @@ def test_allow_duplicate_resumes_despite_a_live_process(env, monkeypatch):
     r = client().post("/api/generic-agent/terminal", json={**BODY, "allow_duplicate": True})
     assert r.status_code == 200 and r.json()["created"] is True
     assert len(env["spawn"]) == 1
+
+
+def test_resuming_after_a_backend_restart_reattaches_the_host_session(env, monkeypatch):
+    # A restart empties the in-memory link table but the PTY host still holds the
+    # session, labelled with the same stored session_id. Resume must find it there
+    # and reattach, not start a second process on one transcript.
+    import routes.terminal as terminal
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(generic_agent, "_linked_sessions", {})
+    monkeypatch.setattr(terminal, "get_pty_session", lambda sid: SimpleNamespace(done=False) if sid == "host-1" else None)
+    # The host has the session; the old in-memory linker does not.
+    monkeypatch.setattr(
+        terminal, "find_host_session",
+        lambda owner: "host-1" if owner.get("session_id") == "abc-1" else None,
+    )
+    r = client().post("/api/generic-agent/terminal", json=BODY)
+    assert r.status_code == 200
+    assert r.json() == {"pty_session_id": "host-1", "created": False}
+    assert env["spawn"] == []  # reattached, nothing new spawned
+    # The link is repaired so the next lookup is in-memory again.
+    assert generic_agent.linked_session_id("host-1") == "abc-1"
+
+
+def test_resume_opens_opencode_in_the_stored_worktree_not_the_main_checkout(env, monkeypatch, tmp_path):
+    # A stored worktree session must reopen in its own worktree; the POSIX branch
+    # passes req.repo_path, so this regressed to the main checkout before.
+    seen = []
+    monkeypatch.setattr(
+        ags, "find_session",
+        lambda repo, agent, sid, **kw: {"id": sid, "agent": agent, "source": "windows", "cwd": str(tmp_path)},
+    )
+
+    def fake_bare(repo_path, session_id=None):
+        seen.append((repo_path, session_id))
+        return ["C:\\bin\\opencode.exe", "--session", session_id, repo_path]
+
+    monkeypatch.setattr(generic_agent, "build_opencode_bare_command", fake_bare)
+    monkeypatch.setattr(generic_agent, "build_opencode_bare_env", lambda: {"OPENCODE_CONFIG_CONTENT": "{}"})
+    r = client().post("/api/generic-agent/terminal", json={**BODY, "agent": "opencode-bare"})
+    assert r.status_code == 200
+    assert seen == [(str(tmp_path), "abc-1")]
+    assert env["spawn"][-1]["cwd"] == str(tmp_path)

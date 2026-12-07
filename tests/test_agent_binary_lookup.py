@@ -39,3 +39,15 @@ def test_opencode_found_through_the_registry_path(monkeypatch):
     monkeypatch.setattr(ga.shutil, "which", _fake_which({}, {"opencode": "C:\\npm\\opencode.cmd"}))
     monkeypatch.setattr(ga, "_windows_registry_path", lambda: "C:\\npm")
     assert ga.build_opencode_bare_command("C:\\w")[0] == "C:\\npm\\opencode.cmd"
+
+
+def test_a_broken_bundled_opencode_reports_not_installed_instead_of_crashing(monkeypatch):
+    # No opencode on PATH; the bundled shim exists but its target cannot be
+    # repaired, so find_bundled_opencode raises. is_installed must answer False
+    # rather than raise and take the whole agent list and handoff targets down.
+    import skills.opencode_agent.binary as oc_binary
+
+    monkeypatch.setattr(ga, "_which", lambda name: None)
+    monkeypatch.setattr(oc_binary, "find_bundled_opencode", lambda: (_ for _ in ()).throw(RuntimeError("unrepairable")))
+    assert ga.build_opencode_bare_command("C:\\w") is None
+    assert ga.is_installed("opencode-bare") is False

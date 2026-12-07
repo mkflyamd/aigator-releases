@@ -2664,7 +2664,7 @@ async function openPinDropdown(query) {
 }
 
 // Build a canonical pin-ref chip element (icon + label, no X button).
-// Single source of truth for chip markup so every insertion path — the Shift+{
+// Single source of truth for chip markup so every insertion path — the Shift+?
 // dropdown AND the Electron shell's Slack/Teams pin forwarder — produces an
 // identical-looking chip. pin: { source, id, label }.
 function buildPinChipEl(pin) {
@@ -2675,7 +2675,7 @@ function buildPinChipEl(pin) {
   chip.dataset.pinId = pin.id;
   chip.title = `${pin.source}: ${pin.label}`;
   const iconHtml = _pinSourceIcon(pin.source, 14);
-  if (iconHtml.startsWith('<img')) {
+  if (iconHtml.startsWith('<img') || iconHtml.startsWith('<svg')) {
     chip.innerHTML = `${iconHtml} ${escapeHtml(pin.label)}`;
   } else {
     chip.textContent = `${iconHtml} ${pin.label}`;
@@ -2684,7 +2684,7 @@ function buildPinChipEl(pin) {
 }
 
 // Insert a pin chip at the current caret in the chat composer, exactly as the
-// Shift+{ dropdown does (no trailing line/space, no X button). Called by the
+// Shift+? dropdown does (no trailing line/space, no X button). Called by the
 // Electron shell's pin forwarder via executeJavaScript so shell-pinned chips
 // match dropdown-pinned chips. Returns 'ok' | 'no input'.
 window.insertPinChipAtCaret = function (pin) {
@@ -2715,7 +2715,7 @@ window.insertPinChipAtCaret = function (pin) {
 
 function commitPinMention(pin) {
   closePinDropdown();
-  _replaceAtHashInInput('{', () => buildPinChipEl(pin));
+  _replaceAtHashInInput('?', () => buildPinChipEl(pin));
 }
 
 /* ── @ mention dropdown ──────────────────────────────── */
@@ -4560,7 +4560,13 @@ function _deriveTitle(hist) {
   const first = hist.find((m) => m.role === 'user');
   if (!first) return 'New Chat';
   const text = typeof first.content === 'string' ? first.content : '';
-  return text.replace(/@\w+/g, '').trim().slice(0, 25) || 'New Chat';
+  return _stripPinTokens(text.replace(/@\w+/g, '')).slice(0, 25) || 'New Chat';
+}
+
+function _stripPinTokens(t) {
+  return String(t)
+    .replace(/\[Pin:[^\]]*(\]|$)/g, '')
+    .trim();
 }
 
 function _showChatOrOnboarding() {
@@ -5530,6 +5536,14 @@ function _togglePinPopover() {
   _showPinPopover();
 }
 
+function _groupPinsByScope(pins) {
+  const list = Array.isArray(pins) ? pins : [];
+  return {
+    globals: list.filter((p) => p.scope === 'global'),
+    locals: list.filter((p) => p.scope !== 'global'),
+  };
+}
+
 async function _showPinPopover() {
   const main = document.querySelector('.main');
   if (!main) return;
@@ -5537,7 +5551,7 @@ async function _showPinPopover() {
   backdrop.className = 'pin-popover-backdrop';
   const popover = document.createElement('div');
   popover.className = 'pin-popover';
-  popover.innerHTML = `<div class="pin-popover-header"><span class="pin-popover-title">\uD83D\uDC0A Gator's Context</span><span class="pin-popover-count"></span><button class="pin-popover-close">&times;</button></div><div class="pin-popover-hint"><span class="guide-key">Shift+{</span> in the prompt to reference a pinned item</div><div class="pin-popover-list"></div>`;
+  popover.innerHTML = `<div class="pin-popover-header"><span class="pin-popover-title">\uD83D\uDC0A Gator's Context</span><span class="pin-popover-count"></span><button class="pin-popover-close">&times;</button></div><div class="pin-popover-hint"><span class="guide-key">Shift+?</span> in the prompt to reference a pinned item</div><div class="pin-popover-list"></div>`;
   document.body.appendChild(backdrop);
   main.appendChild(popover);
   const onEsc = (e) => {
@@ -5554,6 +5568,9 @@ async function _showPinPopover() {
   document.addEventListener('keydown', onEsc);
 
   const contextId = _activeTabId || 'default';
+  const tabName =
+    _stripPinTokens(_tabs.find((t) => t.id === contextId)?.title || '').slice(0, 30) || 'this tab';
+  let scopeNote = '';
   let pins;
   if (_cachedPinsContextId === contextId && Array.isArray(_cachedPins)) {
     pins = _cachedPins;
@@ -5574,25 +5591,21 @@ async function _showPinPopover() {
   }
 
   try {
-    const _pinIcon = (id) =>
-      `<img src="/static/icons/${id}.svg" class="skill-icon-img" alt="${id}" style="width:20px;height:20px;">`;
     const _sourceConfig = {
-      email: { icon: _pinIcon('outlook'), label: 'Email' },
-      teams: { icon: _pinIcon('teams'), label: 'Teams' },
-      onedrive: { icon: _pinIcon('onedrive'), label: 'OneDrive' },
-      onenote: {
-        icon: '<img src="/static/icons/onenote.png" class="skill-icon-img" alt="onenote" style="width:20px;height:20px;">',
-        label: 'OneNote',
-      },
-      confluence: { icon: _pinIcon('confluence'), label: 'Confluence' },
-      jira: { icon: _pinIcon('jira'), label: 'Jira' },
-      slack: { icon: _pinIcon('slack'), label: 'Slack' },
-      calendar: { icon: _pinIcon('calendar'), label: 'Calendar' },
-      github: { icon: _pinIcon('github'), label: 'GitHub' },
+      email: { img: 'outlook.svg', label: 'Email' },
+      teams: { img: 'teams.svg', label: 'Teams' },
+      onedrive: { img: 'onedrive.svg', label: 'OneDrive' },
+      onenote: { img: 'onenote.png', label: 'OneNote' },
+      confluence: { img: 'confluence.svg', label: 'Confluence' },
+      jira: { img: 'jira.svg', label: 'Jira' },
+      slack: { img: 'slack.svg', label: 'Slack' },
+      calendar: { img: 'calendar.svg', label: 'Calendar' },
+      github: { img: 'github.svg', label: 'GitHub' },
+      webpin: { label: 'Web view' },
     };
 
-    pins.forEach((p) => {
-      const cfg = _sourceConfig[p.source] || { icon: '\uD83D\uDCCC', label: p.source };
+    const addCard = (p) => {
+      const cfg = _sourceConfig[p.source] || { label: p.source };
       const meta =
         p.source === 'onedrive'
           ? p.meta?.file_path || ''
@@ -5604,21 +5617,44 @@ async function _showPinPopover() {
                 ? p.meta?.type || 'chat'
                 : p.source === 'calendar'
                   ? _calendarPinMeta(p.meta)
-                  : '';
+                  : p.source === 'webpin'
+                    ? p.meta?.app_name || ''
+                    : '';
       const card = document.createElement('div');
       card.className = 'pin-card';
+      card.dataset.pinKey = p.source + '::' + p.id;
       card.innerHTML = `
-      <div class="pin-card-icon">${cfg.icon}</div>
+      <div class="pin-card-icon"></div>
       <div class="pin-card-body">
-        <div class="pin-card-label" title="${escapeHtml(p.label)}">${escapeHtml(p.label)}</div>
-        <div class="pin-card-meta" title="${escapeHtml(cfg.label)}${meta ? ' \u00B7 ' + escapeHtml(meta) : ''}">${escapeHtml(cfg.label)}${meta ? ' \u00B7 ' + escapeHtml(meta) : ''}</div>
+        <div class="pin-card-label"></div>
+        <div class="pin-card-meta"></div>
       </div>
       <div class="pin-card-actions">
         <button class="pin-card-btn pin-card-open" title="Open">&#8599;</button>
         <button class="pin-card-btn pin-card-ask" title="Insert into chat">\u2726</button>
+        <button class="pin-card-btn pin-card-scope">\uD83C\uDF10</button>
         <button class="pin-card-btn pin-card-remove" title="Unpin">&times;</button>
       </div>`;
+      const iconEl = card.querySelector('.pin-card-icon');
+      if (cfg.img) {
+        const img = document.createElement('img');
+        img.src = `/static/icons/${cfg.img}`;
+        img.className = 'skill-icon-img';
+        img.alt = cfg.img.split('.')[0];
+        img.style.cssText = 'width:20px;height:20px;';
+        iconEl.appendChild(img);
+      } else {
+        iconEl.textContent = '\uD83D\uDCCC';
+      }
+      card.querySelector('.pin-card-label').textContent = p.label;
+      card.querySelector('.pin-card-meta').textContent = meta
+        ? `${cfg.label} \u00B7 ${meta}`
+        : cfg.label;
+      const scopeBtn = card.querySelector('.pin-card-scope');
+      scopeBtn.classList.toggle('is-global', p.scope === 'global');
+      scopeBtn.setAttribute('aria-pressed', String(p.scope === 'global'));
       // ↗ Open item in its native pane (or browser for external sources)
+      if (p.source === 'webpin' && window.WebPins) window.WebPins.decorateCard(card, p);
       card.querySelector('.pin-card-open').addEventListener('click', () => {
         cleanup();
         const webUrl = p.meta?.web_url || p.meta?.url;
@@ -5800,7 +5836,7 @@ async function _showPinPopover() {
         }
       });
       // ✦ Insert pin reference into chat input — uses the canonical helper so
-      // the chip is identical to Shift+{ and shell-pinned chips (icon+label,
+      // the chip is identical to Shift+? and shell-pinned chips (icon+label,
       // no X, no trailing line/space).
       card.querySelector('.pin-card-ask').addEventListener('click', () => {
         if (typeof window.insertPinChipAtCaret === 'function') {
@@ -5808,17 +5844,104 @@ async function _showPinPopover() {
         }
         cleanup();
       });
+      // Titles go through the DOM: escapeHtml leaves quotes intact, so they cannot sit in an attribute
+      card.querySelector('.pin-card-label').title = p.label;
+      card.querySelector('.pin-card-meta').title = cfg.label + (meta ? ' \u00B7 ' + meta : '');
+      // Globe: global pins show in every tab; turning it off keeps the pin on this tab only
+      const scopeLabel =
+        p.scope === 'global'
+          ? 'Make tab-only (keeps it on \u201C' + tabName + '\u201D)'
+          : 'Make global';
+      card.querySelector('.pin-card-scope').title = scopeLabel;
+      card.querySelector('.pin-card-scope').setAttribute('aria-label', scopeLabel + ': ' + p.label);
+      card.querySelector('.pin-card-remove').setAttribute('aria-label', 'Unpin ' + p.label);
+      // A failed change stays on the card, announced to screen readers, and the pin keeps its scope
+      const showCardError = (message) => {
+        let err = card.querySelector('.pin-card-error');
+        if (!err) {
+          err = document.createElement('div');
+          err.className = 'pin-card-error';
+          err.setAttribute('role', 'alert');
+          card.querySelector('.pin-card-body').appendChild(err);
+        }
+        err.textContent = message;
+      };
+      card.querySelector('.pin-card-scope').addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        const toGlobal = p.scope !== 'global';
+        let moved = false;
+        try {
+          const res = await fetch('/api/context/pin/scope', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              source: p.source,
+              id: p.id,
+              scope: toGlobal ? 'global' : 'tab',
+              context_id: contextId,
+            }),
+          });
+          moved = res.ok && !!(await res.json().catch(() => ({}))).moved;
+        } catch {
+          moved = false;
+        }
+        if (!moved) {
+          btn.disabled = false;
+          btn.focus();
+          showCardError('Could not change this pin. It was left as it was. Try again.');
+          return;
+        }
+        _cachedPins = _cachedPins.map((pin) => {
+          if (!(pin.source === p.source && String(pin.id) === String(p.id))) return pin;
+          const next = { ...pin };
+          if (toGlobal) next.scope = 'global';
+          else delete next.scope;
+          return next;
+        });
+        scopeNote = toGlobal ? '' : 'Now only on \u201C' + tabName + '\u201D';
+        renderPins();
+        const sameCard = [...list.querySelectorAll('.pin-card')].find(
+          (c) => c.dataset.pinKey === p.source + '::' + p.id,
+        );
+        if (sameCard) sameCard.querySelector('.pin-card-scope').focus();
+      });
       // × Unpin
       card.querySelector('.pin-card-remove').addEventListener('click', async () => {
         const removeBtn = card.querySelector('.pin-card-remove');
+        const confirmed = removeBtn.dataset.confirmed === '1';
+        delete removeBtn.dataset.confirmed;
+        if (p.scope === 'global' && !confirmed) {
+          _showConfirmModal(
+            'Remove global pin',
+            `Remove "${escapeHtml(p.label)}" from all tabs?`,
+            'Remove',
+            () => {
+              removeBtn.dataset.confirmed = '1';
+              removeBtn.click();
+            },
+          );
+          return;
+        }
         removeBtn.disabled = true;
-        const res = await fetch(
-          `/api/context/pin/${p.source}/${encodeURIComponent(p.id)}?context_id=${contextId}`,
-          { method: 'DELETE' },
-        );
-        const result = res.ok ? await res.json().catch(() => ({})) : {};
-        if (!res.ok || !result.unpinned) {
+        let res = null;
+        try {
+          res = await fetch(
+            `/api/context/pin/${p.source}/${encodeURIComponent(p.id)}?context_id=${contextId}${p.scope === 'global' ? '&scope=global' : ''}`,
+            { method: 'DELETE' },
+          );
+        } catch {
+          res = null;
+        }
+        const result = res && res.ok ? await res.json().catch(() => ({})) : {};
+        if (!res || !res.ok || !result.unpinned) {
           removeBtn.disabled = false;
+          removeBtn.focus();
+          showCardError(
+            res && res.status === 409
+              ? 'This pin is no longer global. Reopen the pins to see its current state.'
+              : 'Could not unpin this item. It is still pinned. Try again.',
+          );
           return;
         }
         _cachedPins = _cachedPins.filter(
@@ -5830,36 +5953,69 @@ async function _showPinPopover() {
         card.style.opacity = '0';
         card.style.transform = 'scale(.95) translateX(-10px)';
         setTimeout(() => {
-          card.remove();
-          // Update badge locally from the already-correct _cachedPins — no network fetch needed
-          const orb = document.getElementById('pin-orb');
-          const badge = document.getElementById('pin-orb-badge');
-          const count = Array.isArray(_cachedPins) ? _cachedPins.length : 0;
-          if (badge) {
-            badge.textContent = count;
-            badge.classList.toggle('hidden', count === 0);
-          }
-          if (orb) {
-            orb.classList.toggle('has-pins', count > 0);
-          }
-          if (countEl)
-            countEl.textContent = list.children.length
-              ? `${list.children.length} item${list.children.length !== 1 ? 's' : ''}`
-              : '';
-          if (!list.children.length) {
-            const empty = document.createElement('div');
-            empty.className = 'pin-popover-empty';
-            const icon = document.createElement('div');
-            icon.style.cssText = 'font-size:1.4rem;margin-bottom:.4rem';
-            icon.textContent = '\uD83D\uDC0A';
-            empty.appendChild(icon);
-            empty.appendChild(document.createTextNode('All clear! No items pinned.'));
-            list.replaceChildren(empty);
-          }
+          syncBadge();
+          renderPins();
         }, 200);
       });
       list.appendChild(card);
-    });
+    };
+
+    // Badge from the already-correct _cachedPins -- no network fetch needed
+    const syncBadge = () => {
+      const orb = document.getElementById('pin-orb');
+      const badge = document.getElementById('pin-orb-badge');
+      const count = Array.isArray(_cachedPins) ? _cachedPins.length : 0;
+      if (badge) {
+        badge.textContent = count;
+        badge.classList.toggle('hidden', count === 0);
+      }
+      if (orb) orb.classList.toggle('has-pins', count > 0);
+    };
+
+    // Rebuilds the list from the cache. The initial empty state returns earlier, so an
+    // empty list here means the user just removed the last pin.
+    const renderPins = () => {
+      const current =
+        _cachedPinsContextId === contextId && Array.isArray(_cachedPins) ? _cachedPins : [];
+      list.replaceChildren();
+      if (countEl)
+        countEl.textContent = current.length
+          ? `${current.length} item${current.length !== 1 ? 's' : ''}`
+          : '';
+      if (!current.length) {
+        const empty = document.createElement('div');
+        empty.className = 'pin-popover-empty';
+        const icon = document.createElement('div');
+        icon.style.cssText = 'font-size:1.4rem;margin-bottom:.4rem';
+        icon.textContent = '\uD83D\uDC0A';
+        empty.appendChild(icon);
+        empty.appendChild(document.createTextNode('All clear! No items pinned.'));
+        list.replaceChildren(empty);
+        return;
+      }
+      if (scopeNote) {
+        const note = document.createElement('div');
+        note.className = 'pin-scope-note';
+        note.setAttribute('role', 'status');
+        note.textContent = scopeNote;
+        list.appendChild(note);
+        scopeNote = '';
+      }
+      const { globals, locals } = _groupPinsByScope(current);
+      const addGroup = (title, items) => {
+        if (globals.length && items.length) {
+          const header = document.createElement('div');
+          header.className = 'pin-group-title';
+          header.textContent = title;
+          list.appendChild(header);
+        }
+        items.forEach(addCard);
+      };
+      addGroup('Global', globals);
+      addGroup('This tab \u00B7 ' + tabName, locals);
+    };
+
+    renderPins();
   } catch {
     list.innerHTML = '<div class="pin-popover-empty">Could not load pins</div>';
   }
@@ -5953,6 +6109,7 @@ function openDrawer() {
   if (typeof _refreshUsageBar === 'function') _refreshUsageBar();
 }
 window._showConnectivityToast = _showConnectivityToast;
+window._injectDraftApprovalCard = _injectDraftApprovalCard;
 function _showConnectivityToast(message, type = 'success') {
   // Error toasts muted — too noisy for users switching tabs (re-enable when UX is refined)
   if (type === 'error') return;
@@ -6277,6 +6434,9 @@ function closeDrawer() {
     window._settingsSavedApp = null;
   }
 }
+// Exposed so flows that finish inside the drawer (e.g. Share when the draft card
+// lands in the chat) can dismiss it and reveal what they produced.
+window.closeDrawer = closeDrawer;
 settingsTrigger.addEventListener('click', openDrawer);
 drawerClose.addEventListener('click', closeDrawer);
 settingsBackdrop.addEventListener('click', closeDrawer);
@@ -6593,14 +6753,14 @@ function openAbout() {
   aboutModal.classList.remove('hidden');
   requestAnimationFrame(() => aboutModal.classList.add('is-open'));
   const versionEl = document.getElementById('about-version');
-  if (versionEl && !versionEl.textContent) {
-    fetch('/health')
-      .then((r) => r.json())
-      .then((d) => {
-        versionEl.textContent = 'v' + (d.version || '');
-      })
-      .catch(() => {});
-  }
+  const usageNoteEl = document.getElementById('about-usage-note');
+  fetch('/health')
+    .then((r) => r.json())
+    .then((d) => {
+      if (versionEl && !versionEl.textContent) versionEl.textContent = 'v' + (d.version || '');
+      if (usageNoteEl) usageNoteEl.classList.toggle('hidden', !d.usage_reporting);
+    })
+    .catch(() => {});
 }
 function closeAbout() {
   aboutModal.classList.remove('is-open');
@@ -9129,7 +9289,7 @@ function _replaceAtHashInInput(trigger, chipFactory) {
         ? /^#[\w-]*/
         : trigger === '/'
           ? /^\/[\w-]*/
-          : /^\{[^}\n]*/;
+          : /^\?\S*/;
   const afterQuery = text.slice(idx).replace(triggerRegex, '');
   const chip = chipFactory();
   const parent = node.parentNode;
@@ -9380,13 +9540,13 @@ input.addEventListener('input', () => {
   }
   _closeSlashDropdown();
 
-  // { trigger: open pin reference dropdown
-  const braceIdx = val.lastIndexOf('{');
-  if (braceIdx !== -1) {
-    const beforeBrace = val[braceIdx - 1];
-    if (_isTriggerBoundary(beforeBrace)) {
-      const afterBrace = val.slice(braceIdx + 1);
-      const query = (afterBrace.match(/^[^}\n]*/) || [''])[0];
+  // ? trigger: open pin reference dropdown (at start or after a space; a space
+  // after the ? ends it, so a sentence like "ok ? yes" never captures Enter)
+  const questionIdx = val.lastIndexOf('?');
+  if (questionIdx !== -1) {
+    const beforeQuestion = val[questionIdx - 1];
+    const query = val.slice(questionIdx + 1);
+    if (_isTriggerBoundary(beforeQuestion) && !/\s/.test(query)) {
       closeMentionDropdown();
       closeChannelDropdown();
       openPinDropdown(query);
@@ -9543,6 +9703,8 @@ input.addEventListener('keydown', (e) => {
     });
     return;
   }
+  // Enter with nothing highlighted is a plain send (e.g. a message ending in " ?")
+  if (_pinDropdown && e.key === 'Enter' && _pinFocusIdx < 0) closePinDropdown();
   // Pin dropdown navigation
   if (_pinDropdown) {
     const items = _pinDropdown.querySelectorAll('.skill-mention-item');
@@ -12906,6 +13068,13 @@ function _injectDraftApprovalCard(
       action: 'Send to ' + (data.to || ''),
       sendLabel: 'Send',
       openLabel: 'Open draft in Outlook',
+      ...(data.locked
+        ? {
+            customBody: `<div class="gcc-locked-body">${_draftEditorSeedHtml(data, data.body)}</div>`,
+            viewAvailable: false,
+            footerNote: 'This is the exact message. It sends only when you press Send.',
+          }
+        : {}),
     },
     'slack-post': {
       paneLabel: '@slack',
@@ -13106,7 +13275,9 @@ function _injectDraftApprovalCard(
   card.dataset.draftType = type;
   card.dataset.ownerTabId = ownerTabId || '';
   const replyRecipients =
-    (type === 'email-reply' || type === 'email-send') && Array.isArray(data.to_people)
+    (type === 'email-reply' || type === 'email-send') &&
+    !data.locked &&
+    Array.isArray(data.to_people)
       ? _buildReplyRecipientRows(data)
       : null;
   card.innerHTML = `
@@ -13138,7 +13309,7 @@ function _injectDraftApprovalCard(
               ${data.cc ? `<div class="gcc-meta-row"><span class="gcc-meta-key">CC</span><span class="gcc-meta-val">${escapeHtml(data.cc)}</span></div>` : ''}`
               }
               ${
-                type === 'email-send'
+                type === 'email-send' && !data.locked
                   ? '<div class="gcc-meta-row"><span class="gcc-meta-key">Subject</span><span class="gcc-meta-val"><input type="text" class="gcc-subject-input" maxlength="255" aria-label="Subject"></span></div>'
                   : data.subject
                     ? `<div class="gcc-meta-row"><span class="gcc-meta-key">Subject</span><span class="gcc-meta-val"><strong>${escapeHtml(data.subject)}</strong></span></div>`
@@ -13375,7 +13546,9 @@ function _injectDraftApprovalCard(
           _removeTabDraft(ownerTabId, draftId);
           card.remove();
           _showConnectivityToast(
-            'This draft expired or is no longer available. Ask Gator to re-draft it.',
+            data.locked
+              ? 'This share email expired. Share the skill again to draft a new one.'
+              : 'This draft expired or is no longer available. Ask Gator to re-draft it.',
             'info',
           );
         }
@@ -13723,15 +13896,32 @@ function _fuzzyFilterCommands(commands, query) {
   return scored.map((x) => x.command);
 }
 
-// Hosts whose https images may render inline in chat. Any other image URL stays a
-// plain link so model output can't beacon data out through an image request.
-const INLINE_IMAGE_HOSTS = ['mcp-platform.amd.com'];
+// Hosts whose https images may render inline in chat: the hosts the server says the user's
+// connected MCP servers allow (inline_image_hosts() in web/routes/inline_images.py, delivered in
+// the page bootstrap and by GET /api/config/mcp). Any other image URL stays a plain link so model
+// output can't beacon data out through an image request.
+const INLINE_IMAGE_HOSTS = new Set();
+
+window.setInlineImageHosts = function (hosts) {
+  INLINE_IMAGE_HOSTS.clear();
+  (Array.isArray(hosts) ? hosts : []).forEach((host) => {
+    if (typeof host === 'string' && host) INLINE_IMAGE_HOSTS.add(host.toLowerCase());
+  });
+};
+window.setInlineImageHosts(window.__INLINE_IMAGE_HOSTS__);
 
 function _isInlineImageUrl(href) {
   if (href.startsWith('/api/files/')) return !href.includes('..');
   try {
     const u = new URL(href.replace(/&amp;/g, '&'));
-    return u.protocol === 'https:' && INLINE_IMAGE_HOSTS.includes(u.hostname);
+    // Same URL limits as is_inline_image_url() on the server: https, default port, no credentials.
+    return (
+      u.protocol === 'https:' &&
+      INLINE_IMAGE_HOSTS.has(u.hostname) &&
+      u.port === '' &&
+      !u.username &&
+      !u.password
+    );
   } catch (_) {
     return false;
   }
@@ -17772,6 +17962,12 @@ function _initNotificationStream() {
         _handlePaneSignal(msg.pane, msg.paneData || {});
         return;
       }
+      if (msg.type === 'webpin-recapture') {
+        // Ownership (_tabs.some) is checked inside onRecaptureRequest.
+        if (window.WebPins && window.WebPins.onRecaptureRequest)
+          window.WebPins.onRecaptureRequest(msg);
+        return;
+      }
       if (msg.type === 'draft_signal' && msg.draft) {
         // Notification SSE is global. Route only to the tab that owns the
         // request; never inject into whichever tab happens to be visible.
@@ -17868,7 +18064,7 @@ function _initNotificationStream() {
           const banner = document.createElement('div');
           banner.id = '_slack_reconnect_banner';
           banner.style.cssText =
-            'display:flex;align-items:center;gap:8px;padding:8px 12px;margin:4px 0;background:var(--bg-elevated,#1e1e2e);border:1px solid var(--border,#333);border-radius:8px;font-size:0.85em;color:var(--text-muted,#aaa)';
+            'display:flex;align-items:center;gap:8px;padding:8px 12px;margin:4px 0;background:var(--bg-elevated,#1e1e2e);border:1px solid var(--border,#333);border-radius:8px;font-size:0.85em;color:var(--text-dim,#aaa)';
           banner.innerHTML =
             '<span style="color:#f59e0b">⚠️</span><span>Slack workspace access was restricted. Reconnecting may fix it if a scope was missing.</span>';
           const btn = document.createElement('button');
@@ -19771,6 +19967,25 @@ function _renderMcpConnections(connections) {
       actions.appendChild(completeBtn);
     }
 
+    if (c.transport === 'stdio') {
+      if (c.sandbox_approved === false) {
+        const needs = document.createElement('div');
+        needs.className = 'srow-sub';
+        needs.style.cssText = 'color:#b26a00';
+        needs.textContent = 'This server now runs in a sandbox. Review what it can access.';
+        info.appendChild(needs);
+      }
+      const reviewBtn = document.createElement('button');
+      reviewBtn.className = 'btn-ghost';
+      reviewBtn.style.cssText = 'font-size:.78rem';
+      reviewBtn.textContent = c.sandbox_approved === false ? 'Review access' : 'Access';
+      reviewBtn.addEventListener('click', () => {
+        if (typeof window.openMcpSandboxReviewModal !== 'function') return;
+        window.openMcpSandboxReviewModal(c, { onSuccess: () => _loadMcpConnections() });
+      });
+      actions.appendChild(reviewBtn);
+    }
+
     const editBtn = document.createElement('button');
     editBtn.className = 'btn-ghost';
     editBtn.style.cssText = 'font-size:.78rem';
@@ -19833,10 +20048,16 @@ async function _checkMcpHealth(id, dotEl) {
 }
 
 // Load and render connections — called on Settings open + after add/delete
+// A newer load supersedes an older one still in flight, and a failed load drops the inline
+// image hosts, so a stale answer can never keep a host trusted.
+let _mcpLoadGeneration = 0;
 async function _loadMcpConnections() {
+  const generation = ++_mcpLoadGeneration;
   try {
     const res = await fetch('/api/config/mcp');
+    if (generation !== _mcpLoadGeneration) return;
     if (!res.ok) {
+      window.setInlineImageHosts([]);
       while (mcpList.firstChild) mcpList.removeChild(mcpList.firstChild);
       const errDiv = document.createElement('div');
       errDiv.className = 'srow-sub';
@@ -19846,19 +20067,23 @@ async function _loadMcpConnections() {
       return;
     }
     const data = await res.json();
+    if (generation !== _mcpLoadGeneration) return;
     const connections = data.connections || [];
     // The page-load bootstrap is only a snapshot. Connections added through
     // specialized flows (notably Atlassian MCP OAuth) used to refresh the
     // Settings list but not SKILL_REGISTRY, so the backend could auto-select
     // the MCP while the / picker required Ctrl+R to see it. Reconcile every
     // enabled, tool-bearing connection into the live slash-skill registry.
-    connections.forEach((connection) => {
-      if (connection.enabled !== false && Number(connection.tool_count || 0) > 0) {
-        window.registerMcpSkill(connection.id, connection.name || connection.id);
-      }
-    });
+    const active = connections.filter(
+      (connection) => connection.enabled !== false && Number(connection.tool_count || 0) > 0,
+    );
+    active.forEach((connection) =>
+      window.registerMcpSkill(connection.id, connection.name || connection.id),
+    );
+    window.setInlineImageHosts(data.inline_image_hosts);
     _renderMcpConnections(connections);
   } catch (e) {
+    if (generation === _mcpLoadGeneration) window.setInlineImageHosts([]);
     console.error('Failed to load MCP connections', e);
   }
 }
@@ -20086,7 +20311,7 @@ _loadMcpConnections();
   }
 
   // ── Content fade: dim guide hints once the user has typed, NOT on focus.
-  // The hints (/, @, Shift+{, open file) are discovery affordances — most useful
+  // The hints (/, @, Shift+?, open file) are discovery affordances — most useful
   // when the box is focused-but-empty (about to type). Keep them readable then;
   // recede only after there's content so they don't compete with what's typed.
   if (chatInput && guideBar) {
@@ -20719,14 +20944,72 @@ if (document.readyState === 'loading') {
 // GitHub/Jira/Confluence: /api/config already returns these in plaintext, so
 // the secret field gets the real value (masked visually by type="password",
 // revealable via the Show/hide eye button), not an empty field.
+// Same shape as the Jira site rows: the first row is the default account.
+function addGoogleAccountRow(value = '', signedIn = null) {
+  const list = document.querySelector('#google-ws-accounts .site-list');
+  if (!list) return null;
+  const isDefault = list.children.length === 0;
+  const row = document.createElement('div');
+  row.className = 'site-row';
+  const input = document.createElement('input');
+  input.type = 'email';
+  input.className = 'key-field';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.placeholder = isDefault ? 'Your Google email (e.g. you@gmail.com)' : 'Another Google email';
+  input.value = value;
+  row.appendChild(input);
+  if (signedIn !== null) {
+    const status = document.createElement('span');
+    status.className = 'site-row-tag';
+    status.textContent = signedIn ? 'Signed in' : 'Not signed in';
+    row.appendChild(status);
+  }
+  if (isDefault) {
+    const tag = document.createElement('span');
+    tag.className = 'site-row-tag';
+    tag.textContent = 'Default';
+    row.appendChild(tag);
+  } else {
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'site-remove';
+    remove.title = 'Remove account';
+    remove.setAttribute('aria-label', 'Remove account');
+    remove.textContent = '×';
+    remove.addEventListener('click', () => row.remove());
+    row.appendChild(remove);
+  }
+  list.appendChild(row);
+  return input;
+}
+
+function setGoogleAccounts(accounts) {
+  const list = document.querySelector('#google-ws-accounts .site-list');
+  if (!list) return;
+  list.replaceChildren();
+  const rows = accounts && accounts.length ? accounts : [{ email: '', signed_in: null }];
+  rows.forEach((a) => addGoogleAccountRow(a.email, a.signed_in));
+}
+
+function googleAccountValues() {
+  const list = document.querySelector('#google-ws-accounts .site-list');
+  if (!list) return [];
+  return Array.from(list.querySelectorAll('input'))
+    .map((i) => i.value.trim())
+    .filter(Boolean);
+}
+
 async function _refreshGoogleWsCredentials() {
   try {
-    const [presetRes, cfgRes] = await Promise.all([
+    const [presetRes, cfgRes, statusRes] = await Promise.all([
       fetch('/api/config/mcp/presets/google'),
       fetch('/api/config'),
+      fetch('/api/config/google/status'),
     ]);
     const preset = await presetRes.json();
     const cfg = await cfgRes.json();
+    if (statusRes.ok) setGoogleAccounts((await statusRes.json()).accounts || []);
     const redirectEl = document.getElementById('google-ws-redirect-uri');
     if (redirectEl && preset.redirect_uri) redirectEl.textContent = preset.redirect_uri;
     const cidInput = document.getElementById('google-ws-client-id-input');
@@ -20752,7 +21035,6 @@ async function _saveGoogleWsCredentials() {
   const csecInput = document.getElementById('google-ws-client-secret-input');
   const saveBtn = document.getElementById('google-ws-cred-save-btn');
   const msg = document.getElementById('google-ws-cred-msg');
-  const connectBtn = document.getElementById('google-ws-connect-btn');
   const clientId = cidInput.value.trim();
   const clientSecret = csecInput.value.trim();
   if (!clientId || !clientSecret) {
@@ -20767,7 +21049,11 @@ async function _saveGoogleWsCredentials() {
     const res = await fetch('/api/config/google', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ client_id: clientId, client_secret: clientSecret }),
+      body: JSON.stringify({
+        client_id: clientId,
+        client_secret: clientSecret,
+        accounts: googleAccountValues(),
+      }),
     });
     const d = await res.json();
     if (!res.ok) {
@@ -20777,21 +21063,23 @@ async function _saveGoogleWsCredentials() {
       return;
     }
     saveBtn.textContent = 'Update';
-    // Not connected yet — a saved credential is useless on its own, so finish
-    // the job and connect right away instead of making the user find and
-    // click a second "Connect" button above. Only skip this when a
-    // connection already exists (rotating the secret shouldn't silently
-    // tear down and reconnect a working session).
-    const alreadyConnected = connectBtn && connectBtn.classList.contains('hidden');
-    if (alreadyConnected) {
-      msg.textContent = '✓ Credentials updated';
-      msg.style.color = 'var(--success)';
+    // Always reconnect: the running server only reads the client secret and
+    // default account at launch, so a changed value must restart it.
+    msg.textContent = '✓ Saved — connecting…';
+    msg.style.color = 'var(--success)';
+    const connected = await _connectGoogleWorkspace();
+    if (connected) {
+      msg.textContent = '';
     } else {
-      msg.textContent = '✓ Saved — connecting…';
-      msg.style.color = 'var(--success)';
-      await _connectGoogleWorkspace();
-      if (msg.textContent.indexOf('Failed') === -1) msg.textContent = '';
+      const detailText = document.getElementById('google-ws-detail')?.textContent || '';
+      const why = detailText.replace(/^Failed:\s*/, '');
+      msg.textContent =
+        '✓ Saved — but reconnecting to Google Workspace failed' +
+        (why ? ': ' + why : '') +
+        '. Use Connect to try again.';
+      msg.style.color = 'var(--warning)';
     }
+    _refreshGoogleWsCredentials();
   } catch (err) {
     msg.textContent = '✗ ' + err.message;
     msg.style.color = 'var(--danger)';
@@ -20927,9 +21215,10 @@ async function _connectGoogleWorkspace() {
   const disconnectBtn = document.getElementById('google-ws-disconnect-btn');
   const detail = document.getElementById('google-ws-detail');
   const dot = document.getElementById('google-ws-dot');
-  if (!connectBtn || !detail || !dot) return;
+  if (!connectBtn || !detail || !dot) return false;
   connectBtn.disabled = true;
   connectBtn.textContent = 'Connecting…';
+  let connected = false;
   detail.textContent = 'Loading preset…';
 
   try {
@@ -21023,12 +21312,14 @@ async function _connectGoogleWorkspace() {
     detail.textContent = 'Connected · ' + saveData.name;
     connectBtn.classList.add('hidden');
     disconnectBtn?.classList.remove('hidden');
+    connected = true;
   } catch (err) {
     detail.textContent = 'Failed: ' + err.message;
     dot.className = 'section-status st-err';
   }
   connectBtn.disabled = false;
   connectBtn.textContent = 'Connect';
+  return connected;
 }
 
 async function _disconnectGoogleWorkspace() {
@@ -21081,6 +21372,10 @@ function _initGoogleWorkspaceSettings() {
   _refreshGoogleWsCredentials();
   const credSaveBtn = document.getElementById('google-ws-cred-save-btn');
   if (credSaveBtn) credSaveBtn.addEventListener('click', () => _saveGoogleWsCredentials());
+  document.getElementById('google-ws-add-account')?.addEventListener('click', () => {
+    const input = addGoogleAccountRow();
+    if (input) input.focus();
+  });
   if (connectBtn) {
     connectBtn.addEventListener('click', (e) => {
       e.stopPropagation();
