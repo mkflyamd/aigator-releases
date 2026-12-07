@@ -704,6 +704,7 @@ function _caDiscardFile(file, status) {
           .catch(() => _caShowError('Could not reach the server. Please try again.'));
       });
     },
+    { html: true }, // body wraps the escapeHtml'd filename in <strong>
   );
 }
 

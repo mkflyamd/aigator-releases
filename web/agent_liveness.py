@@ -32,34 +32,42 @@ def _filetime_to_epoch(filetime: int) -> float:
     return filetime / 1e7 - _FILETIME_UNIX_EPOCH
 
 
-def _native_domain_prefix() -> str:
-    """The pidDomain prefix of pids that belong to this OS (WSL's own Linux pids are not Windows pids)."""
+def _domain_os(domain) -> str | None:
+    """The OS part of a pidDomain ("win32:HOST" -> "win32", "linux:Ubuntu" -> "linux"), or None."""
+    if not isinstance(domain, str):
+        return None
+    return domain.split(":", 1)[0] or None
+
+
+def _native_domain_os() -> str:
+    """The pidDomain OS of pids that belong to this machine (WSL's Linux pids are not Windows pids)."""
     if sys.platform == "win32":
-        return "win32:"
+        return "win32"
     if sys.platform == "darwin":
-        return "darwin:"
+        return "darwin"
     if sys.platform.startswith("linux"):
-        return "linux:"
-    return sys.platform + ":"
+        return "linux"
+    return sys.platform
 
 
 def _is_native_domain(domain) -> bool:
     """A missing domain is an older entry; a present one must belong to this OS or its pid means nothing here."""
-    return domain is None or (isinstance(domain, str) and domain.startswith(_native_domain_prefix()))
+    return domain is None or _domain_os(domain) == _native_domain_os()
 
 
 def _same_process(entry: dict) -> bool:
     """True if the pid is alive and is the process that wrote the entry, not a reused pid.
 
-    procStart is a Windows FILETIME only for a win32 domain; other platforms write a different clock, so there the
-    entry's startedAt is the check."""
+    procStart uses a platform-specific clock: a Windows FILETIME (100ns ticks since 1601) only for a
+    win32 domain. Linux writes jiffies since boot and macOS a wall-clock time, so neither can be
+    compared to create_time(); those entries are checked by their recorded startedAt instead.
+    """
     try:
         created = psutil.Process(int(entry["pid"])).create_time()
     except (psutil.Error, KeyError, TypeError, ValueError):
         return False
     proc_start = entry.get("procStart")
-    domain = entry.get("pidDomain")
-    if proc_start is not None and isinstance(domain, str) and domain.startswith("win32:"):
+    if proc_start is not None and _domain_os(entry.get("pidDomain")) == "win32":
         try:
             return abs(created - _filetime_to_epoch(int(proc_start))) <= _START_TOLERANCE_S
         except (TypeError, ValueError):
