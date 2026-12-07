@@ -9,7 +9,7 @@ from marketplace import installer
 from marketplace import state as skill_state
 from marketplace.permissions import declared_permissions, files_digest, summarize_package
 
-from . import bundle
+from . import bundle, messages
 from . import policy as sharing_policy
 from . import repo as skill_repo
 from .backend import JSON_MAX_BYTES as MAX_JSON_BYTES
@@ -158,13 +158,36 @@ def _fetch(provider, ref: dict, version: int | None) -> dict:
     }
 
 
-def _collision(skill_id: str) -> str:
+_SOURCE_META = ("kind", "web_url")
+
+
+def _source_ref(source: dict) -> dict:
+    return {k: v for k, v in source.items() if k not in _SOURCE_META}
+
+
+def _same_source(source: dict, ref: dict) -> bool:
+    """Sources saved before there was more than one service have no kind and are OneDrive."""
+    same_kind = source.get("kind", "onedrive") == ref.get("kind", "onedrive")
+    return same_kind and bool(_source_ref(ref)) and _source_ref(source) == _source_ref(ref)
+
+
+def _existing(skill_id: str, ref: dict, owner: dict) -> tuple[str, dict | None]:
+    """(collision, installed entry). A Community copy from this same place, by the same owner, is an update.
+
+    The same place under a different owner is a different skill, so it is a collision.
+    """
     entry = skill_state.get_entry(skill_id)
     if entry:
-        return "mine" if entry.get("tier") == "Mine" else "installed"
+        if (
+            entry.get("tier") == "Community"
+            and _same_source(entry.get("share_source") or {}, ref)
+            and update_allowed(entry, owner)
+        ):
+            return "", entry
+        return ("mine" if entry.get("tier") == "Mine" else "installed"), None
     if (_NATIVE_DIR / skill_id).exists():
-        return "native"
-    return ""
+        return "native", None
+    return "", None
 
 
 def pinned_owner(entry: dict | None) -> dict:
@@ -183,6 +206,7 @@ def _author(manifest: dict) -> str:
 def review(provider, ref: dict, version: int | None = None) -> dict:
     got = _fetch(provider, ref, version)
     manifest, files = got["manifest"], got["files"]
+    collision, installed = _existing(manifest["name"], ref, got["owner"])
     return {
         "skill_id": manifest["name"],
         "title": str(manifest.get("title") or manifest["name"]),
@@ -195,7 +219,9 @@ def review(provider, ref: dict, version: int | None = None) -> dict:
         "has_scripts": bundle.has_scripts(files),
         "requested_tools": declared_permissions(files).to_dict(),
         "summary": summarize_package(files),
-        "collision": _collision(manifest["name"]),
+        "collision": collision,
+        "installed_version": installed.get("shared_version") if installed else None,
+        "up_to_date": bool(installed) and installed.get("files_digest") == got["digest"],
     }
 
 
@@ -206,22 +232,70 @@ def install(provider, ref: dict, *, version: int, digest: str) -> dict:
     skill_id = got["manifest"]["name"]
     author = _author(got["manifest"])
     with _install_transaction():  # the name check, the install and the metadata update are one step, even across processes
-        collision = _collision(skill_id)
+        collision, installed = _existing(skill_id, ref, got["owner"])
         if collision:
             raise ShareError("collision", _COLLISION_TEXT[collision])
+
+        def record_share_state() -> None:
+            recorded = skill_state.update_entry(
+                skill_id,
+                {
+                    "share_source": {"kind": provider.kind, **_source_ref(ref)},
+                    "shared_version": got["version"],
+                    "files_digest": digest,
+                    "shared_by": author,
+                    "shared_owner": {
+                        "kind": provider.kind,
+                        "id": got["owner"]["id"],
+                        "tenant": got["owner"].get("tenant", ""),
+                    },
+                },
+            )
+            if not recorded:
+                raise RuntimeError("could not record where the skill came from")
+
         result = installer.install_skill_md(
-            skill_id, "", str(got["version"]), "Community", "", got["zip_bytes"], expected_digest=digest
+            skill_id,
+            "",
+            str(got["version"]),
+            "Community",
+            "",
+            got["zip_bytes"],
+            expected_digest=digest,
+            replace_files=installed is not None,
+            finalize=record_share_state,
         )
         if not result.get("ok"):
             return result
-        skill_state.update_entry(
-            result["skill_id"],
-            {
-                "share_source": {"kind": provider.kind, **{k: v for k, v in ref.items() if k != "kind"}},
-                "shared_version": got["version"],
-                "files_digest": digest,
-                "shared_by": author,
-                "shared_owner": {"kind": provider.kind, "id": got["owner"]["id"], "tenant": got["owner"].get("tenant", "")},
-            },
-        )
     return {**result, "version": got["version"], "digest": digest, "shared_by": author}
+
+
+def check_update(provider, skill_id: str) -> dict:
+    """Is there a newer version where a received skill came from? Reads only the version pointer and the owner."""
+    entry = skill_state.get_entry(skill_id)
+    source = (entry or {}).get("share_source") or {}
+    ref = _source_ref(source)
+    if not entry or entry.get("tier") != "Community" or not ref or source.get("kind", "onedrive") != provider.kind:
+        raise ShareError("invalid", "This skill was not shared with you.")
+    installed = entry.get("shared_version") if isinstance(entry.get("shared_version"), int) else 0
+    try:
+        location = provider.locate(ref)
+        pointer = provider.latest(location)
+        owner = provider.owner(location) if pointer is not None else None
+    except ShareError as err:
+        if err.code == "forbidden":
+            return {"status": "no_access", "installed": installed}
+        if err.code != "not_found":
+            raise
+        pointer = None
+    if pointer is None:
+        return {"status": "removed", "installed": installed}
+    if not update_allowed(entry, owner):
+        return {"status": "owner_changed", "installed": installed}
+    latest = pointer["doc"]["latest"]
+    return {
+        "status": "update" if latest > installed else "current",
+        "installed": installed,
+        "latest": latest,
+        "link": messages.make_share_link(ref, provider.kind),
+    }
