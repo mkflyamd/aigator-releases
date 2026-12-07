@@ -6,6 +6,7 @@ command, probes the output, and returns a result built only from those probes.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -21,6 +22,7 @@ from pathlib import Path
 
 import demo_projects as dp
 import narration_approval
+from demo_media_probe import AUDIO_EXTS, VIDEO_EXTS
 
 EPS = 0.05
 DURATION_TOL = 0.30
@@ -30,7 +32,10 @@ MAX_LEDGER_SUMMARIES = 50
 INTRO_MODES = ("none", "hold", "card")
 INTRO_MIN_SEC, INTRO_MAX_SEC, INTRO_DEFAULT_SEC = 0.5, 10.0, 2.0
 INTRO_TITLE_MAX = 80
-MEDIA_SUFFIXES = {".mp4", ".mov", ".mkv", ".webm", ".mp3", ".m4a", ".wav"}
+# Every suffix the clip-upload route accepts as video/audio source. The leak check must fingerprint
+# all of them, or a raw source uploaded in one of the accepted-but-unlisted formats (e.g. .m4v, .flac)
+# could be copied into a served folder undetected.
+MEDIA_SUFFIXES = set(VIDEO_EXTS) | set(AUDIO_EXTS) | {".mkv"}
 TTS_SCRIPT = Path(__file__).parent / "skills" / "gator-demo-recorder" / "scripts" / "tts_pipeline.py"
 
 _OP_LOCK = threading.RLock()
@@ -351,17 +356,81 @@ def _source_needles(folder: Path) -> list[str]:
     return sorted(names)
 
 
+_MAX_HASH_BYTES = 4 << 30  # a source larger than this is never hashed; a same-size file is reported as unverifiable
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _source_fingerprints(folder: Path) -> tuple[dict[int, dict[str, str]], dict[int, str]]:
+    """(size -> {sha256: source name}, size -> source name that could not be hashed).
+
+    A served file is only hashed when a source has its exact size. A source too large to hash, or one that
+    cannot be read, is remembered by size so a served file of that size fails the check instead of passing it.
+    """
+    src = folder / "source"
+    hashed: dict[int, dict[str, str]] = {}
+    unverifiable: dict[int, str] = {}
+    for p in sorted(src.glob("*")) if src.is_dir() else []:
+        if not p.is_file() or p.suffix.lower() not in MEDIA_SUFFIXES:
+            continue
+        try:
+            size = p.stat().st_size
+            if size == 0:
+                continue
+            if size > _MAX_HASH_BYTES:
+                unverifiable[size] = p.name
+            else:
+                hashed.setdefault(size, {})[_sha256(p)] = p.name
+        except OSError:
+            unverifiable[_safe_size(p)] = p.name
+    return hashed, unverifiable
+
+
+def _safe_size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return -1
+
+
+def _copy_of_source(path: Path, hashed: dict[int, dict[str, str]], unverifiable: dict[int, str]) -> tuple[str, str] | None:
+    """(finding kind, source name) when this served file is, or cannot be ruled out as, a copy of a source recording."""
+    size = _safe_size(path)
+    if size in unverifiable:
+        return "source_unverifiable", unverifiable[size]
+    same_size = hashed.get(size)
+    if not same_size:
+        return None
+    try:
+        name = same_size.get(_sha256(path))
+    except OSError:
+        return "source_unverifiable", next(iter(same_size.values()))
+    return ("source_media_in_served", name) if name else None
+
+
 def leak_check(project_id: str | None = None) -> dict:
     """Flag deliverables (everything outside source/, work/, previous/) that carry or name the raw source media."""
     with _OP_LOCK:
         pid, folder = project_for(project_id)
         needles = _source_needles(folder)
+        hashed, unverifiable = _source_fingerprints(folder)
         findings, checked = [], 0
         for path in sorted(folder.rglob("*")):
             parts = path.relative_to(folder).parts
             if not path.is_file() or parts[0] in _PRIVATE_DIRS or parts == ("project.json",):
                 continue
             rel, suffix = rel_of(folder, path), path.suffix.lower()
+            copy = _copy_of_source(path, hashed, unverifiable)
+            if copy:
+                checked += 1
+                findings.append({"kind": copy[0], "rel": rel, "matched": copy[1]})
+                continue
             if suffix in MEDIA_SUFFIXES:
                 checked += 1
                 if path.name.lower() in needles:

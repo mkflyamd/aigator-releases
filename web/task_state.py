@@ -28,6 +28,7 @@ class TaskState:
     confidence: float = 0.0
     turns_since_last_update: int = 0
     used_runners: list[str] = field(default_factory=list)
+    runners_recovered: bool = False
 
 
 class TaskStateStore:
