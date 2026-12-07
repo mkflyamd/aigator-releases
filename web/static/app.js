@@ -20081,7 +20081,10 @@ function _renderMcpConnections(connections) {
         if (launch.host_consent_available) {
           act('Permissions', openReview); // the review dialog carries the one native approval button
         } else {
-          note('Open AI Gator from the desktop app to approve it.');
+          // This settings page is already inside the desktop app, so telling the user to open it would be a loop. What is
+          // missing is the per-launch channel: the backend was started without its consent key, so no dialog can be
+          // signed. A relaunch from the app (tray / installed build) supplies it.
+          note('This AI Gator was started without its consent channel. Relaunch it from the desktop app to approve this server.');
         }
       } else if (state === 'needs_review') {
         // The chip says Needs Allow; there is no reason line to add.
@@ -21470,8 +21473,13 @@ async function _connectGoogleWorkspace() {
       // same step the Settings row offers, so both routes to Google Workspace end on the same approval.
       const launch = spawnData && spawnData.launch;
       if (!spawnData.ok && launch && launch.state === 'needs_host') {
-        if (launch.host_consent_available !== true || !(window.gatorShell && typeof window.gatorShell.requestHostConsent === 'function')) {
-          throw new Error(launch.reason || 'Open AI Gator from the desktop app to allow its local server to start.');
+        if (launch.host_consent_available !== true) {
+          // Not launch.reason: that describes the server ("it runs a local server on a port"), not the one thing that
+          // fixes this — the app was started without the channel that signs an approval, so it must be relaunched.
+          throw new Error('AI Gator was started without its consent channel. Relaunch it from the desktop app and try again.');
+        }
+        if (!(window.gatorShell && typeof window.gatorShell.requestHostConsent === 'function')) {
+          throw new Error('Open AI Gator from the desktop app to allow its local server to start.');
         }
         detail.textContent = 'Waiting for your approval…';
         const consent = await window.gatorShell.requestHostConsent(spawnData.connection_id);

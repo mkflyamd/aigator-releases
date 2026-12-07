@@ -567,6 +567,16 @@
         if (!shell || typeof shell.requestHostConsent !== 'function') {
           return Promise.resolve({ error: 'Requesting host access needs the AI Gator desktop app.', noDesktop: true });
         }
+        // The backend is the one that knows whether this shell has a consent channel. When it says there is none (the
+        // shell attached to a backend started without the keys), the IPC has no handler and the invoke would reject
+        // into a bare "Network error". Say what actually fixes it instead of asking.
+        var row = latestRow || conn;
+        if (row.launch && row.launch.host_consent_available === false) {
+          return Promise.resolve({
+            error: 'AI Gator was started without its consent channel. Relaunch it from the desktop app and try again.',
+            noChannel: true,
+          });
+        }
         return Promise.resolve(shell.requestHostConsent(conn.id)).then(function (res) {
           if (res && res.ok === false) {
             if (res.cancelled) return { error: 'Not allowed. Nothing was installed or started.', declined: true };

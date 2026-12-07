@@ -662,3 +662,27 @@ test('no command to show means no disclosure', () => {
   context.window.openMcpSetupStepper({ id: 'w2', name: 'Linear', setup: [{ key: 'review', state: 'current', detail: '' }] }, { entry: 'connect' });
   assert.equal(findButton(root, 'Show what will run'), null);
 });
+
+test('with no consent channel the Allow step says to open the app, not "Network error"', async () => {
+  // A shell that attached to a backend started without the channel has preload's requestHostConsent, but the main
+  // process never registered the handler, so the invoke rejects. Mapping that to "Network error" sends the user to
+  // retry a fetch that was never attempted; the backend already said the channel is absent, so say what to do.
+  const conn = { id: 'c1', name: 'Linear', launch: { state: 'needs_host', host_consent_available: false }, setup: [
+    { key: 'host', state: 'current', detail: 'It runs on this computer.' },
+    { key: 'start', state: 'pending', detail: '' },
+  ] };
+  const fetch = async (url) => (url.endsWith('/api/config/mcp')
+    ? { ok: true, json: async () => ({ connections: [conn] }) }
+    : { ok: true, json: async () => ({ ok: true }) });
+  const { context, root } = boot({ fetch });
+  let asked = false;
+  context.window.gatorShell = {
+    requestHostConsent: () => { asked = true; return Promise.reject(new Error('No handler registered')); },
+  };
+  const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
+  await h.runAction({ key: 'host' });
+  await h.whenIdle();
+  assert.equal(asked, false, 'the shell is not asked when the backend says there is no channel');
+  assert.doesNotMatch(text(root), /Network error/);
+  assert.match(text(root), /desktop app/i);
+});

@@ -149,12 +149,14 @@ test('without host consent availability, the wizard does not call the desktop br
   let asked = false;
   const { context, els } = load([{
     ok: false,
-    launch: { state: 'needs_host', reason: 'Relaunch in desktop app.', host_consent_available: false },
+    launch: { state: 'needs_host', reason: 'it runs a local server on a port', host_consent_available: false },
     connection_id: 'preset:abc',
   }], {
     window: { gatorShell: { requestHostConsent: () => { asked = true; return Promise.resolve({ ok: true }); } } },
   });
   assert.strictEqual(await context.connect(), false);
   assert.strictEqual(asked, false);
-  assert.match(els['google-ws-detail'].textContent, /Relaunch in desktop app/);
+  // The wizard states the missing channel itself; it does not repeat the backend's description of the server.
+  assert.match(els['google-ws-detail'].textContent, /started without its consent channel/);
+  assert.doesNotMatch(els['google-ws-detail'].textContent, /local server on a port/);
 });

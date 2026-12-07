@@ -105,10 +105,11 @@ test('a host-only server with its dialog available offers the review that carrie
   assert.strictEqual(row.buttons.filter((b) => /allow|permissions/i.test(b)).length, 1);
 });
 
-test('a host-only server without its dialog says where to approve it and offers no dead button', () => {
+test('a host-only server without its channel says why, not "open the app" from inside the app', () => {
   const row = render(stdio({ state: 'needs_host', reason: 'it serves a port', host_consent_available: false }));
   assert.deepStrictEqual(row.buttons, ['Edit']);
-  assert.ok(row.notes.some((n) => /desktop app/.test(n)));
+  assert.ok(row.notes.some((n) => /consent channel/.test(n)), 'it says the channel is missing');
+  assert.ok(row.notes.some((n) => /relaunch/i.test(n)), 'and that relaunching from the app fixes it');
 });
 
 test('a policy-blocked server shows the administrator’s reason and offers no action that could bypass it', () => {
@@ -175,4 +176,15 @@ test('with no servers the page says so and offers the one Connect button', () =>
   assert.ok(out.empty, 'an empty state is rendered');
   assert.strictEqual(out.empty.children[0].textContent, 'No servers yet.');
   assert.strictEqual(out.empty.children[1].tag, 'button');
+});
+
+test('the Google wizard names a missing consent channel in its own words, not the sandbox reason', () => {
+  // The wizard used to throw launch.reason ("it runs a local server on a port"), which describes the server rather
+  // than what the user must do. A missing channel is a relaunch, and the wizard now says exactly that.
+  const snippet = source.slice(source.indexOf("launch.state === 'needs_host'"));
+  assert.match(snippet, /started without its consent channel/);
+  assert.doesNotMatch(
+    source.slice(source.indexOf("launch.state === 'needs_host'"), source.indexOf("launch.state === 'needs_host'") + 500),
+    /throw new Error\(launch\.reason \|\| 'Open AI Gator from the desktop app/,
+  );
 });
