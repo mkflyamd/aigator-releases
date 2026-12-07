@@ -2,9 +2,15 @@
 
 import importlib.util as _ilu
 import types
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 from skills.calendar.tools import _availability_strip
+
+
+def _recent_iso() -> str:
+    """A timestamp inside the read's default window (720h). A fixed date would fall out of it as time passes."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _slot(organizer, *attendees):
@@ -44,7 +50,7 @@ def _read_chat(graph_members):
 
     mod = types.ModuleType("_teams_read_chats_fake")
     mod.get_auth = lambda: ("SKYPE_TOKEN", "https://msgsvc.example")
-    mod.read_messages = lambda *a, **k: ([{"id": "1", "time": "2026-10-30T10:00:00Z", "from": "James", "content": "hi"}], "")
+    mod.read_messages = lambda *a, **k: ([{"id": "1", "time": _recent_iso(), "from": "James", "content": "hi"}], "")
     mod.list_chats = lambda *a, **k: ([], "")
     fake_spec = types.SimpleNamespace(loader=types.SimpleNamespace(exec_module=lambda m: None))
 
@@ -113,7 +119,7 @@ def test_single_chat_read_includes_members_who_have_not_posted_from_the_thread_r
     mod = types.ModuleType("_teams_read_chats_fake")
     mod.get_auth = lambda: ("SKYPE_TOKEN", "https://msgsvc.example")
     mod.read_messages = lambda *a, **k: (
-        [{"id": "1", "time": "2026-10-30T10:00:00Z", "from": "Sherry", "from_mri": f"8:orgid:{sender}", "content": "hi"}],
+        [{"id": "1", "time": _recent_iso(), "from": "Sherry", "from_mri": f"8:orgid:{sender}", "content": "hi"}],
         "",
     )
     mod.list_chats = lambda *a, **k: ([{"id": "19:abc@thread.v2", "thread_members": []}], "")

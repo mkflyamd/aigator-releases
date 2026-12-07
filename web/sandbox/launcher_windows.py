@@ -15,6 +15,7 @@ crashed run. icacls works without admin because the user owns these paths
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import logging
 import os
@@ -24,16 +25,27 @@ import subprocess
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 from .paths import APP_FOLDER_REFUSAL, protects_app
-from . import MAX_RUN_SECONDS, RawArg, SandboxPathNotGrantable, SandboxRequest, SandboxResult, SandboxRunError, SandboxUnavailable
+from .spawned import SandboxProcess, SpawnRequest
+from . import (
+    MAX_RUN_SECONDS,
+    RawArg,
+    SandboxPathNotGrantable,
+    SandboxRequest,
+    SandboxResult,
+    SandboxRunError,
+    SandboxUnavailable,
+    install_node_shim,
+)
 
 _log = logging.getLogger(__name__)
 
 PROFILE_NAME = "AIGator.CodeRunner"
+MCP_PROFILE_PREFIX = "AIGator.Mcp."  # one AppContainer profile per MCP server, so two servers share no ACE
 SHELL_PROFILE_SUFFIX = ".Shell"  # run_shell's profile, so a persistent grant on the scratch folder is not shared with run_python
 INTERNET_CLIENT_SID = "S-1-15-3-1"
 
@@ -60,6 +72,21 @@ _RUN_LOCK = threading.Lock()
 _LEDGER_LOCK = threading.Lock()
 _RUN_LOCK_WAIT = float(MAX_RUN_SECONDS + 120)
 _LEDGER_LOCK_WAIT = 120.0
+
+# icacls applies a grant or revoke to every file under a folder, so on a huge folder it can run for an hour.
+# Every call is bounded; what a bounded call could not finish is recorded and finished in the background.
+ICACLS_TIMED_OUT = -9
+QUERY_SECONDS = 30.0      # reading one folder's DACL
+GRANT_SECONDS = 120.0     # one per-run grant or revoke inside a turn
+REINHERIT_SECONDS = 300.0
+REPAIR_SECONDS = 3600.0   # one revoke in the background repair, which no turn waits for
+SETUP_SECONDS = 180.0     # all grants of one launch
+TEARDOWN_SECONDS = 180.0  # all revokes of one launch
+SWEEP_SECONDS = 120.0     # all stale-entry revokes before a launch or at startup
+
+_REPAIRING: set[tuple[str, str]] = set()  # (sid, path) entries the repair thread is working on
+_REPAIR_GUARD = threading.Lock()
+_REPAIR_THREAD: threading.Thread | None = None
 _API: SimpleNamespace | None = None
 _LEDGER_VERSION = 2
 
@@ -357,7 +384,8 @@ def _container_dir_ok(folder: Path) -> bool:
     """Only Packages/<this profile>/AC, with neither it nor its parent a link, may be emptied."""
     return (
         folder.name.lower() == "ac"
-        and folder.parent.name.lower() in (PROFILE_NAME.lower(), (PROFILE_NAME + SHELL_PROFILE_SUFFIX).lower())
+        and (folder.parent.name.lower() in (PROFILE_NAME.lower(), (PROFILE_NAME + SHELL_PROFILE_SUFFIX).lower())
+             or folder.parent.name.lower().startswith(MCP_PROFILE_PREFIX.lower()))
         and folder.parent.parent.name.lower() == "packages"
         and not _is_link(folder)
         and not _is_link(folder.parent)
@@ -380,21 +408,25 @@ def _scrub_container(sid: str) -> None:
 
 # ── icacls and the grant ledger ─────────────────────────────────────────────
 
-def _icacls(path: Path, *args: str) -> tuple[int, str]:
+def _icacls(path: Path, *args: str, timeout: float = QUERY_SECONDS) -> tuple[int, str]:
+    """(returncode, output); ICACLS_TIMED_OUT when icacls was killed for outlasting its timeout."""
     _check_icacls_path(str(path))
-    r = subprocess.run(
-        [_icacls_exe(), str(path), *args], capture_output=True, text=True, errors="replace",
-        creationflags=CREATE_NO_WINDOW,
-    )
+    try:
+        r = subprocess.run(
+            [_icacls_exe(), str(path), *args], capture_output=True, text=True, errors="replace",
+            creationflags=CREATE_NO_WINDOW, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return ICACLS_TIMED_OUT, f"icacls timed out after {timeout:g}s"
     return r.returncode, (r.stdout + r.stderr).strip()
 
 
-def _grant(path: Path, sid: str, perm: str) -> tuple[int, str]:
-    return _icacls(path, "/grant", ace_spec(sid, perm, Path(path).is_dir()), "/Q")
+def _grant(path: Path, sid: str, perm: str, timeout: float = GRANT_SECONDS) -> tuple[int, str]:
+    return _icacls(path, "/grant", ace_spec(sid, perm, Path(path).is_dir()), "/Q", timeout=timeout)
 
 
-def _revoke(path: Path, sid: str) -> tuple[int, str]:
-    return _icacls(path, "/remove:g", f"*{sid}", "/Q")
+def _revoke(path: Path, sid: str, timeout: float = GRANT_SECONDS) -> tuple[int, str]:
+    return _icacls(path, "/remove:g", f"*{sid}", "/Q", timeout=timeout)
 
 
 # ── Reading a DACL without side effects ─────────────────────────────────────
@@ -539,11 +571,13 @@ def _ledger_load() -> dict:
     scratch = data.get("scratch") if isinstance(data.get("scratch"), dict) else {}
     born = data.get("runtime_born") if isinstance(data.get("runtime_born"), dict) else {}
     packages = data.get("package_children") if isinstance(data.get("package_children"), dict) else {}
+    needs_repair = data.get("needs_repair") if isinstance(data.get("needs_repair"), list) else []
+    mcp = data.get("mcp") if isinstance(data.get("mcp"), dict) else {}
     if data.get("v") != _LEDGER_VERSION:
         # Grants recorded before creation times were kept cannot be told from stale ones: grant them again.
         runtime, born = {}, {}
     return {"runtime": runtime, "per_run": per_run, "scratch": scratch, "runtime_born": born,
-            "package_children": packages}
+            "package_children": packages, "needs_repair": needs_repair, "mcp": mcp}
 
 
 def _ledger_save(data: dict) -> None:
@@ -567,9 +601,30 @@ def _ledger_remove_per_run(sid: str, path: Path) -> None:
     with _ledger_txn():
         data = _ledger_load()
         entry = [sid, str(path)]
-        if entry in data["per_run"]:
-            data["per_run"].remove(entry)
+        changed = False
+        for key in ("per_run", "needs_repair"):
+            if entry in data[key]:
+                data[key].remove(entry)
+                changed = True
+        if changed:
             _ledger_save(data)
+
+
+def _ledger_mark_needs_repair(sid: str, path: Path) -> None:
+    """Record that a grant or revoke on path was cut short, so ACEs may remain below the root.
+
+    Such an entry is only cleared by a revoke that completes: a root whose DACL looks clean proves nothing
+    about the files under it."""
+    with _ledger_txn():
+        data = _ledger_load()
+        entry = [sid, str(path)]
+        if entry not in data["needs_repair"]:
+            data["needs_repair"].append(entry)
+            _ledger_save(data)
+
+
+def _needs_repair(sid: str, path: Path) -> bool:
+    return [sid, str(path)] in _ledger_load()["needs_repair"]
 
 
 def _born(path: Path) -> int | None:
@@ -633,7 +688,7 @@ def _reinherit(path: Path) -> tuple[int, str]:
     A file that was moved into place (pip unpacks a wheel in a temp folder and moves it) keeps the
     temp folder's ACL, so it never receives the sandbox ACE the destination folder carries. Inherited
     ACEs are removed with the parent's, so a later revoke of the runtime grant still cleans these up."""
-    return _icacls(path, "/inheritance:e", "/T", "/C", "/Q")
+    return _icacls(path, "/inheritance:e", "/T", "/C", "/Q", timeout=REINHERIT_SECONDS)
 
 
 def _site_package_dirs() -> list[Path]:
@@ -704,21 +759,29 @@ def _ensure_scratch_grant(sid: str, path: Path) -> bool:
         return True
 
 
-def _revoke_ok(sid: str, path: Path) -> bool:
+def _revoke_ok(sid: str, path: Path, timeout: float | None = None) -> bool:
     """Revoke the SID's ACE on path; True when it is gone (or the path no longer exists).
 
     The DACL decides, not icacls's exit code: a ledger entry whose ACE was never written (the write-ahead
     entry of a grant that failed) or is already gone counts as revoked, and a revoke that errors but leaves no
-    ACE behind counts as done. Only an ACE that is still there keeps the entry."""
+    ACE behind counts as done. Only an ACE that is still there keeps the entry.
+
+    An entry flagged as cut short (a timed-out grant or revoke) is the exception: its root can look clean while
+    files below still carry the ACE, so only a revoke that completes clears it. A revoke that times out here
+    flags the entry."""
+    options = {} if timeout is None else {"timeout": timeout}
     try:
         if not Path(path).exists():
             return True
-        if _ace_present(path, sid) is False:
+        cut_short = _needs_repair(sid, path)
+        if not cut_short and _ace_present(path, sid) is False:
             return True
-        rc, _out = _revoke(path, sid)
+        rc, _out = _revoke(path, sid, **options)
         if rc == 0:
             return True
-        if _ace_present(path, sid) is False:
+        if rc == ICACLS_TIMED_OUT:
+            _ledger_mark_needs_repair(sid, path)
+        elif not cut_short and _ace_present(path, sid) is False:
             return True
     except Exception as exc:
         _log.warning("sandbox: revoke failed for a per-run grant (%s); entry kept for the next sweep", type(exc).__name__)
@@ -727,24 +790,85 @@ def _revoke_ok(sid: str, path: Path) -> bool:
     return False
 
 
-def _sweep_locked() -> tuple[int, int]:
-    """(cleared, remaining) per-run ledger entries. The caller holds _RUN_LOCK (not reentrant)."""
-    with _ledger_txn():
-        data = _ledger_load()
-        entries = list(data["per_run"])
-        kept = [[sid, path] for sid, path in entries if not _revoke_ok(sid, Path(path))]
-        if entries:
-            data["per_run"] = kept
-            _ledger_save(data)
-        return len(entries) - len(kept), len(kept)
+def _sweep_locked(budget: float | None = None) -> tuple[int, int]:
+    """(cleared, remaining) per-run ledger entries. The caller holds _RUN_LOCK (not reentrant).
+
+    Stops starting revokes once the budget is spent. Entries already cut short, or being repaired in the
+    background, are left alone: retrying them here would spend the turn on the same stall."""
+    try:
+        with _file_lock("repair.lock", 0.0):
+            pass
+    except SandboxUnavailable:
+        # Another process's repair is mid-revoke: clearing its entries now would let this launch grant a path
+        # whose revoke is still running.
+        return 0, len(_ledger_load()["per_run"])
+    deadline = time.monotonic() + (SWEEP_SECONDS if budget is None else budget)
+    data = _ledger_load()
+    cut_short = {tuple(entry) for entry in data["needs_repair"]}
+    cleared = 0
+    for sid, path in [tuple(entry) for entry in data["per_run"]]:
+        if (sid, path) in cut_short or (sid, path) in _REPAIRING:
+            continue
+        if time.monotonic() >= deadline:
+            break
+        if _revoke_ok(sid, Path(path)):
+            _ledger_remove_per_run(sid, Path(path))
+            cleared += 1
+    return cleared, len(_ledger_load()["per_run"])
+
+
+def _repair_stale_grants() -> None:
+    """Finish the revokes a turn could not: one at a time, each with a long timeout, no lock held meanwhile.
+
+    The entries are claimed under the run lock, so no run is live. A launch that arrives meanwhile sees the
+    claimed entries and is refused at once; the repair ends when each is revoked or has failed again. The
+    cross-process repair lock is taken under the run lock and held to the end, so only one process repairs and
+    no other process's sweep clears an entry whose revoke is still running."""
+    with ExitStack() as repair:
+        with _run_lock():
+            try:
+                repair.enter_context(_file_lock("repair.lock", 0.0))
+            except SandboxUnavailable:
+                return
+            claimed = [(sid, path) for sid, path in (tuple(e) for e in _ledger_load()["per_run"])]
+            _REPAIRING.update(claimed)
+        try:
+            for sid, path in claimed:
+                try:
+                    if _revoke_ok(sid, Path(path), timeout=REPAIR_SECONDS):
+                        _ledger_remove_per_run(sid, Path(path))
+                except Exception as exc:  # one stuck entry must not stop the others
+                    _log.warning("sandbox: background repair of a grant failed (%s)", type(exc).__name__)
+        finally:
+            _REPAIRING.difference_update(claimed)
+
+
+def _repair_main() -> None:
+    try:
+        _repair_stale_grants()
+    except Exception as exc:
+        _log.warning("sandbox: background grant repair stopped (%s)", type(exc).__name__)
+
+
+def _start_repair() -> None:
+    """Run the background repair unless one is already running."""
+    global _REPAIR_THREAD
+    with _REPAIR_GUARD:
+        if _REPAIR_THREAD is not None and _REPAIR_THREAD.is_alive():
+            return
+        _REPAIR_THREAD = threading.Thread(target=_repair_main, name="sandbox-grant-repair", daemon=True)
+        _REPAIR_THREAD.start()
 
 
 def sweep_stale_grants() -> int:
     """Revoke per-run grants left by a crashed run. Returns the number of entries cleared.
 
-    An entry whose revoke failed stays in the ledger so a later sweep retries it."""
+    An entry whose revoke failed or timed out stays in the ledger and is handed to the background repair."""
     with _run_lock():
-        return _sweep_locked()[0]
+        cleared, remaining = _sweep_locked()
+    if remaining:
+        _start_repair()
+    return cleared
 
 
 def revoke_runtime_grants() -> int:
@@ -781,6 +905,79 @@ def _valid(handle) -> bool:
     return handle.value not in (None, 0, INVALID_HANDLE_VALUE)
 
 
+def _create_suspended(a, argv: list[str], cwd: Path, env: dict[str, str], psid, network: bool, handles3):
+    """CreateProcessW in the AppContainer with exactly three inherited handles (stdin, stdout, stderr), suspended.
+
+    Returns the PROCESS_INFORMATION. SandboxUnavailable when the process could not be created."""
+    k32, HANDLE = a.k32, a.HANDLE
+    cap_sid = a.PVOID()
+    attr_buf = None
+    attr_ready = False
+    try:
+        caps = None
+        if network:
+            if not a.adv.ConvertStringSidToSidW(INTERNET_CLIENT_SID, ctypes.byref(cap_sid)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            caps = (a.SID_AND_ATTRIBUTES * 1)(a.SID_AND_ATTRIBUTES(cap_sid, SE_GROUP_ENABLED))
+        sc = a.SECURITY_CAPABILITIES(psid, ctypes.cast(caps, a.PVOID) if caps else None, 1 if caps else 0, 0)
+        hin, out_wr, err_wr = handles3
+        handles = (HANDLE * 3)(hin, out_wr, err_wr)
+
+        size = ctypes.c_size_t()
+        k32.InitializeProcThreadAttributeList(None, 2, 0, ctypes.byref(size))
+        attr_buf = ctypes.create_string_buffer(size.value)
+        if not k32.InitializeProcThreadAttributeList(attr_buf, 2, 0, ctypes.byref(size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        attr_ready = True
+        if not k32.UpdateProcThreadAttribute(attr_buf, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+                                             ctypes.byref(sc), ctypes.sizeof(sc), None, None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not k32.UpdateProcThreadAttribute(attr_buf, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                             ctypes.byref(handles), ctypes.sizeof(handles), None, None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        si = a.STARTUPINFOEXW()
+        si.StartupInfo.cb = ctypes.sizeof(si)
+        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES
+        si.StartupInfo.hStdInput, si.StartupInfo.hStdOutput, si.StartupInfo.hStdError = hin, out_wr, err_wr
+        si.lpAttributeList = ctypes.cast(attr_buf, a.PVOID)
+        block = _env_block(env)
+        envbuf = ctypes.create_unicode_buffer(block, len(block))
+        cmdline = ctypes.create_unicode_buffer(_cmdline(argv))
+        pi = a.PROCESS_INFORMATION()
+        flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NO_WINDOW
+        ok = k32.CreateProcessW(None, cmdline, None, None, True, flags, envbuf, str(cwd), ctypes.byref(si), ctypes.byref(pi))
+        err = ctypes.get_last_error()
+        if not ok:
+            raise SandboxUnavailable(f"The sandboxed process could not start (winerror {err}: {ctypes.FormatError(err).strip()}).")
+        return pi
+    finally:
+        if attr_ready:
+            k32.DeleteProcThreadAttributeList(attr_buf)
+        if cap_sid.value:
+            k32.LocalFree(cap_sid)
+
+
+def _kill_job_for(a, proc) -> int:
+    """A job that ends every process in it when its last handle closes, with `proc` (still suspended) assigned.
+
+    Returns the job handle value; closes the job itself on failure."""
+    k32 = a.k32
+    job = k32.CreateJobObjectW(None, None)
+    if job in (None, 0, INVALID_HANDLE_VALUE):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        ext = a.EXTENDED_LIMIT()
+        ext.Basic.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not k32.SetInformationJobObject(job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ctypes.byref(ext), ctypes.sizeof(ext)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not k32.AssignProcessToJobObject(job, proc):
+            raise ctypes.WinError(ctypes.get_last_error())
+    except BaseException:
+        k32.CloseHandle(job)
+        raise
+    return job
+
+
 def _run_contained(argv: list[str], cwd: Path, env: dict[str, str], psid, timeout: int, network: bool) -> SandboxResult:
     a = _api()
     k32, wt, HANDLE = a.k32, a.wt, a.HANDLE
@@ -789,9 +986,6 @@ def _run_contained(argv: list[str], cwd: Path, env: dict[str, str], psid, timeou
     owned: list = []   # every handle this function opens; closed exactly once in `finally`
     stuck: list = []   # read ends whose pump thread did not finish: leaked on purpose, never closed under it
     pumps: list = []   # (thread, read handle)
-    cap_sid = a.PVOID()
-    attr_buf = None
-    attr_ready = False
     finished = False
     resumed = False  # True once the child may have executed code
 
@@ -831,55 +1025,14 @@ def _run_contained(argv: list[str], cwd: Path, env: dict[str, str], psid, timeou
         if not _valid(hin):
             raise ctypes.WinError(ctypes.get_last_error())
 
-        caps = None
-        if network:
-            if not a.adv.ConvertStringSidToSidW(INTERNET_CLIENT_SID, ctypes.byref(cap_sid)):
-                raise ctypes.WinError(ctypes.get_last_error())
-            caps = (a.SID_AND_ATTRIBUTES * 1)(a.SID_AND_ATTRIBUTES(cap_sid, SE_GROUP_ENABLED))
-        sc = a.SECURITY_CAPABILITIES(psid, ctypes.cast(caps, a.PVOID) if caps else None, 1 if caps else 0, 0)
-        handles = (HANDLE * 3)(hin, out_wr, err_wr)
-
-        size = ctypes.c_size_t()
-        k32.InitializeProcThreadAttributeList(None, 2, 0, ctypes.byref(size))
-        attr_buf = ctypes.create_string_buffer(size.value)
-        if not k32.InitializeProcThreadAttributeList(attr_buf, 2, 0, ctypes.byref(size)):
-            raise ctypes.WinError(ctypes.get_last_error())
-        attr_ready = True
-        if not k32.UpdateProcThreadAttribute(attr_buf, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-                                             ctypes.byref(sc), ctypes.sizeof(sc), None, None):
-            raise ctypes.WinError(ctypes.get_last_error())
-        if not k32.UpdateProcThreadAttribute(attr_buf, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                             ctypes.byref(handles), ctypes.sizeof(handles), None, None):
-            raise ctypes.WinError(ctypes.get_last_error())
-        si = a.STARTUPINFOEXW()
-        si.StartupInfo.cb = ctypes.sizeof(si)
-        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES
-        si.StartupInfo.hStdInput, si.StartupInfo.hStdOutput, si.StartupInfo.hStdError = hin, out_wr, err_wr
-        si.lpAttributeList = ctypes.cast(attr_buf, a.PVOID)
-        block = _env_block(env)
-        envbuf = ctypes.create_unicode_buffer(block, len(block))
-        cmdline = ctypes.create_unicode_buffer(_cmdline(argv))
-        pi = a.PROCESS_INFORMATION()
-        flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NO_WINDOW
-        ok = k32.CreateProcessW(None, cmdline, None, None, True, flags, envbuf, str(cwd), ctypes.byref(si), ctypes.byref(pi))
-        err = ctypes.get_last_error()
-        if not ok:
-            raise SandboxUnavailable(f"The sandboxed process could not start (winerror {err}: {ctypes.FormatError(err).strip()}).")
+        pi = _create_suspended(a, argv, cwd, env, psid, network, (hin, out_wr, err_wr))
         proc.value, thread.value = pi.hProcess, pi.hThread
         # The child owns its copies now; closing ours lets the pipes reach EOF when it exits.
         for handle in (out_wr, err_wr, hin):
             close(handle)
 
         # The process is still suspended: contain it before it runs a single instruction.
-        job.value = k32.CreateJobObjectW(None, None)
-        if not _valid(job):
-            raise ctypes.WinError(ctypes.get_last_error())
-        ext = a.EXTENDED_LIMIT()
-        ext.Basic.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        if not k32.SetInformationJobObject(job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ctypes.byref(ext), ctypes.sizeof(ext)):
-            raise ctypes.WinError(ctypes.get_last_error())
-        if not k32.AssignProcessToJobObject(job, proc):
-            raise ctypes.WinError(ctypes.get_last_error())
+        job.value = _kill_job_for(a, proc)
         if k32.ResumeThread(thread) == WAIT_FAILED:
             raise ctypes.WinError(ctypes.get_last_error())
         resumed = True
@@ -926,13 +1079,9 @@ def _run_contained(argv: list[str], cwd: Path, env: dict[str, str], psid, timeou
             if _valid(job):
                 k32.TerminateJobObject(job, 1)
             reap()
-        if attr_ready:
-            k32.DeleteProcThreadAttributeList(attr_buf)
         for handle in owned:
             if not any(handle is s for s in stuck):
                 close(handle)
-        if cap_sid.value:
-            k32.LocalFree(cap_sid)
 
 
 def probe() -> str | None:
@@ -967,12 +1116,13 @@ def launch(req: SandboxRequest) -> SandboxResult:
         # A failed revoke leaves a live ACE for the shared SID that every later run would inherit.
         _cleared, remaining = _sweep_locked()
         if remaining:
+            _start_repair()
             stuck = ", ".join(sorted({path for _sid, path in _ledger_load()["per_run"]}))
             raise SandboxUnavailable(
                 "Access granted to an earlier sandboxed run could not be removed from "
-                f"{stuck}, so the sandbox is paused until it can be. Restarting AI Gator retries the removal; "
-                "if it keeps failing, fix the permissions on that folder (the sandbox's access entry must be "
-                "removable by your account)."
+                f"{stuck} yet, so the sandbox is paused. AI Gator keeps retrying in the background; try again "
+                "in a few minutes. If it keeps failing, restart AI Gator and fix the permissions on that folder "
+                "(the sandbox's access entry must be removable by your account)."
             )
         try:
             psid, sid = ensure_profile(PROFILE_NAME + SHELL_PROFILE_SUFFIX if req.scratch_path else PROFILE_NAME)
@@ -999,22 +1149,277 @@ def launch(req: SandboxRequest) -> SandboxResult:
                 raise SandboxPathNotGrantable(blocked)
             _scrub_container(sid)
             attempted: list[Path] = []
+            setup_deadline = time.monotonic() + SETUP_SECONDS
             try:
                 for path, perm in per_run:
+                    if time.monotonic() >= setup_deadline:
+                        raise SandboxUnavailable(
+                            "Setting up access for the command took too long, so it did not run. "
+                            "Ask again with a smaller folder."
+                        )
                     _ledger_add_per_run(sid, path)
                     attempted.append(path)
                     rc, out = _grant(path, sid, perm)
+                    if rc == ICACLS_TIMED_OUT:
+                        _ledger_mark_needs_repair(sid, path)
+                        raise SandboxUnavailable(
+                            f"Setting up access to {path} timed out, so the command did not run. Some permissions "
+                            "on that folder may have changed. Ask again with a smaller folder."
+                        )
                     if rc != 0:
                         raise SandboxUnavailable(f"The sandbox could not be given access to {path} ({out}).")
+                try:
+                    install_node_shim(req.env)
+                except OSError as exc:
+                    raise SandboxUnavailable(f"The sandbox could not prepare its Node preload ({exc}).") from exc
                 return _run_contained(req.argv, req.cwd, req.env, psid, req.timeout, req.network)
             finally:
+                teardown_deadline = time.monotonic() + TEARDOWN_SECONDS
                 for path in attempted:
-                    # A failed revoke keeps its ledger entry so the startup sweep retries it.
+                    if time.monotonic() >= teardown_deadline:
+                        break  # the rest keep their ledger entries and go to the background repair
+                    # A failed revoke keeps its ledger entry so the repair retries it.
                     try:
                         if _revoke_ok(sid, path):
                             _ledger_remove_per_run(sid, path)
                     except Exception as exc:  # one failure must not skip the other revokes or the scrub
                         _log.warning("sandbox: could not update the grant ledger (%s)", type(exc).__name__)
                 _scrub_container(sid)
+                if _ledger_load()["per_run"]:
+                    _start_repair()
         finally:
             _api().adv.FreeSid(psid)
+
+
+# ── Long-lived MCP servers ──────────────────────────────────────────────────
+# Each server gets its own AppContainer profile and persistent grants, recorded in ledger["mcp"][container] as
+# {"profile": name, "grants": [[path, perm, born]]}. The entry is written before the profile is created and
+# every grant is written before icacls runs, so a crash leaves something the next sweep can undo. Nothing here
+# takes _run_lock: one-shot runs go on while a server is alive. The job object ends the server with the backend.
+
+def mcp_profile_name(container: str) -> str:
+    return MCP_PROFILE_PREFIX + hashlib.sha256(container.encode("utf-8")).hexdigest()[:20]
+
+
+def _mcp_wanted(req: SpawnRequest) -> dict[str, tuple[Path, str]]:
+    """normcase path -> (path, perm). A path asked for both ways gets the wider (modify) grant."""
+    wanted: dict[str, tuple[Path, str]] = {}
+    for paths, perm in ((req.runtime_paths, "RX"), (req.read_paths, "RX"), (req.write_paths, "M"), ([req.cwd], "M")):
+        for path in paths:
+            key = os.path.normcase(os.path.abspath(str(path)))
+            if perm == "M" or key not in wanted:
+                wanted[key] = (Path(path), perm)
+    return wanted
+
+
+def _ensure_mcp_grants(container: str, profile: str, sid: str, wanted: dict[str, tuple[Path, str]]) -> None:
+    """Make the container's ACEs equal `wanted`: add the missing, replace a changed permission, revoke the rest."""
+    with _ledger_txn():
+        data = _ledger_load()
+        entry = data["mcp"].setdefault(container, {"profile": profile, "grants": []})
+        entry["profile"] = profile
+        grants = {os.path.normcase(os.path.abspath(g[0])): g for g in entry["grants"]}
+
+        for key in [k for k in grants if k not in wanted]:
+            if _revoke_ok(sid, Path(grants[key][0])):
+                del grants[key]
+        entry["grants"] = list(grants.values())
+        _ledger_save(data)
+
+        for key, (path, perm) in wanted.items():
+            now = _born(path)
+            have = grants.get(key)
+            if have and have[1] == perm and have[2] is not None and (now is None or have[2] == now):
+                continue
+            if have and have[1] != perm:
+                _revoke_ok(sid, path)
+            record = [str(path), perm, None]  # write-ahead: the ACE may exist from here on
+            grants[key] = record
+            entry["grants"] = list(grants.values())
+            _ledger_save(data)
+            rc, out = _grant(path, sid, perm)
+            if rc != 0:
+                raise SandboxUnavailable(f"The sandbox could not be given access to {path} ({out}).")
+            record[2] = now
+            _ledger_save(data)
+
+
+def _mcp_remove_locked(container: str, data: dict) -> bool:
+    """Revoke a container's ACEs and delete its profile; True when nothing is left. Caller holds _ledger_txn."""
+    entry = data["mcp"].get(container)
+    if not entry:
+        return True
+    profile = entry.get("profile") or mcp_profile_name(container)
+    if not profile.startswith(MCP_PROFILE_PREFIX):
+        profile = mcp_profile_name(container)
+    sid = None
+    try:
+        psid, sid = ensure_profile(profile)
+        _api().adv.FreeSid(psid)
+    except OSError as exc:
+        _log.warning("sandbox: could not open a server's profile to remove it (%s)", type(exc).__name__)
+    clean = sid is not None  # without the profile SID the grants cannot be revoked; keep the entry for the sweep
+    if sid is not None:
+        kept = [g for g in entry.get("grants", []) if not _revoke_ok(sid, Path(g[0]))]
+        entry["grants"] = kept
+        clean = not kept
+        if clean:
+            _scrub_container(sid)
+            clean = delete_profile(profile) in (0, 0x80070490)  # S_OK, or ELEMENT_NOT_FOUND (already gone)
+    if clean:
+        del data["mcp"][container]
+    return clean
+
+
+def remove_container(container: str) -> None:
+    """The server was removed: revoke its ACEs and delete its profile. A failure keeps the entry for the sweep."""
+    with _ledger_txn():
+        data = _ledger_load()
+        _mcp_remove_locked(container, data)
+        _ledger_save(data)
+
+
+def sweep_containers(live: set[str]) -> int:
+    """Remove every recorded server container whose server no longer exists. Returns the number removed."""
+    with _ledger_txn():
+        data = _ledger_load()
+        gone = [c for c in data["mcp"] if c not in live]
+        removed = sum(1 for c in gone if _mcp_remove_locked(c, data))
+        if gone:
+            _ledger_save(data)
+        return removed
+
+
+class _WindowsProcess(SandboxProcess):
+    def __init__(self, a, proc, job, pid: int, stdin, stdout, stderr):
+        self._a, self._proc, self._job = a, proc, job
+        super().__init__(pid, stdin, stdout, stderr)
+
+    def poll(self) -> int | None:
+        k32 = self._a.k32
+        if k32.WaitForSingleObject(self._proc, 0) == WAIT_TIMEOUT:
+            return None
+        code = self._a.wt.DWORD()
+        k32.GetExitCodeProcess(self._proc, ctypes.byref(code))
+        return int(code.value)
+
+    def wait(self, timeout: float | None = None) -> int:
+        ms = 0xFFFFFFFF if timeout is None else int(timeout * 1000)
+        if self._a.k32.WaitForSingleObject(self._proc, ms) == WAIT_TIMEOUT:
+            raise subprocess.TimeoutExpired("sandboxed server", timeout)
+        return self.poll()
+
+    def kill_tree(self) -> None:
+        self._a.k32.TerminateJobObject(self._job, 1)
+        self._a.k32.WaitForSingleObject(self._proc, 5000)
+
+    def _release(self) -> None:
+        for handle in (self._job, self._proc):
+            self._a.k32.CloseHandle(handle)
+
+
+def _wrap_handle(handle, flags: int, mode: str):
+    """A Python binary file object that owns a Win32 pipe handle (the handle is detached from the caller's)."""
+    import msvcrt
+
+    fd = msvcrt.open_osfhandle(handle.value, flags | os.O_BINARY)
+    handle.value = None
+    return os.fdopen(fd, mode, buffering=0)
+
+
+def _spawn_contained(a, req: SpawnRequest, psid) -> SandboxProcess:
+    k32, HANDLE = a.k32, a.HANDLE
+    sa = a.SECURITY_ATTRIBUTES(ctypes.sizeof(a.SECURITY_ATTRIBUTES), None, True)
+    owned: list = []
+    files: list = []
+    handed_over = False
+    proc, thread, job = HANDLE(), HANDLE(), HANDLE()
+    started = False
+
+    def own(handle):
+        owned.append(handle)
+        return handle
+
+    def close(handle) -> None:
+        if _valid(handle):
+            k32.CloseHandle(handle)
+        handle.value = None
+
+    def pipe(child_reads: bool):
+        rd, wr = own(HANDLE()), own(HANDLE())
+        if not k32.CreatePipe(ctypes.byref(rd), ctypes.byref(wr), ctypes.byref(sa), 0):
+            raise ctypes.WinError(ctypes.get_last_error())
+        k32.SetHandleInformation(wr if child_reads else rd, HANDLE_FLAG_INHERIT, 0)
+        return rd, wr
+
+    try:
+        in_rd, in_wr = pipe(child_reads=True)
+        out_rd, out_wr = pipe(child_reads=False)
+        err_rd, err_wr = pipe(child_reads=False)
+        pi = _create_suspended(a, req.argv, req.cwd, req.env, psid, req.network, (in_rd, out_wr, err_wr))
+        proc.value, thread.value = pi.hProcess, pi.hThread
+        for handle in (in_rd, out_wr, err_wr):
+            close(handle)
+        job.value = _kill_job_for(a, proc)
+        if k32.ResumeThread(thread) == WAIT_FAILED:
+            raise ctypes.WinError(ctypes.get_last_error())
+        started = True
+        files = [_wrap_handle(in_wr, os.O_WRONLY, "wb"), _wrap_handle(out_rd, os.O_RDONLY, "rb"),
+                 _wrap_handle(err_rd, os.O_RDONLY, "rb")]
+        result = _WindowsProcess(a, proc, job, pi.dwProcessId, *files)
+        handed_over = True
+        return result
+    except OSError as exc:
+        raise _run_error(started, f"The sandbox could not start the server ({exc}).") from exc
+    finally:
+        if not handed_over:
+            if _valid(job):
+                k32.TerminateJobObject(job, 1)
+            elif _valid(proc):
+                k32.TerminateProcess(proc, 1)
+            for f in files:
+                try:
+                    f.close()
+                except OSError:
+                    pass
+            for handle in owned + [proc, thread, job]:
+                close(handle)
+        else:
+            close(thread)
+            for handle in owned:
+                close(handle)
+
+
+def spawn(req: SpawnRequest) -> SandboxProcess:
+    wanted = _mcp_wanted(req)
+    shielded = [path for path, perm in wanted.values() if perm == "M"]
+    shielded += [Path(p) for p in req.read_paths]
+    shielded = [p for p in shielded if protects_app(p)]
+    if shielded:
+        raise SandboxPathNotGrantable(shielded, reason=APP_FOLDER_REFUSAL)
+    for path, _perm in wanted.values():
+        try:
+            _check_icacls_path(str(path))
+        except ValueError as exc:
+            raise SandboxUnavailable(str(exc)) from exc
+    profile = mcp_profile_name(req.container)
+    with _ledger_txn():  # the entry exists before the profile does, so a crash here is swept, not leaked
+        data = _ledger_load()
+        if req.container not in data["mcp"]:
+            data["mcp"][req.container] = {"profile": profile, "grants": []}
+            _ledger_save(data)
+    try:
+        psid, sid = ensure_profile(profile)
+    except OSError as exc:
+        raise SandboxUnavailable(f"Windows could not create the AppContainer sandbox profile ({exc}).") from exc
+    try:
+        # A folder every AppContainer can already read (Program Files) needs no grant of ours.
+        needs = {k: (p, perm) for k, (p, perm) in wanted.items() if not (perm == "RX" and _container_can_read(p))}
+        blocked = [p for p, _perm in needs.values() if Path(p).exists() and not _can_change_acl(p)]
+        if blocked:
+            raise SandboxPathNotGrantable(blocked)
+        _ensure_mcp_grants(req.container, profile, sid, needs)
+        _scrub_container(sid)
+        return _spawn_contained(_api(), req, psid)
+    finally:
+        _api().adv.FreeSid(psid)
