@@ -16985,12 +16985,26 @@ _initScrollOverride();
 selectSkill('gator');
 
 // ── Confirm modal (replaces browser confirm()) ─────────
-function _showConfirmModal(title, body, confirmLabel, onConfirm) {
+// Every overlay registers a document keydown listener that traps focus and handles Escape. Replace
+// or close an overlay only through its _dismiss hook, never overlay.remove(): a bare remove leaves
+// the listener registered, so after a confirm is replaced by an alert/prompt its Tab still swallows
+// focus and its Escape still fires, and a stale document listener lingers even after the alert closes.
+function _dismissOverlay(existing) {
+  if (!existing) return;
+  if (typeof existing._dismiss === 'function') existing._dismiss();
+  else existing.remove();
+}
+
+function _showConfirmModal(title, body, confirmLabel, onConfirm, opts) {
   const existing = document.getElementById('confirm-modal-overlay');
-  if (existing) {
-    if (typeof existing._dismiss === 'function') existing._dismiss();
-    else existing.remove();
-  }
+  _dismissOverlay(existing);
+  // Titles and bodies are plain text by default. A caller that needs inline markup passes
+  // html:true and is responsible for escaping the dynamic parts itself (e.g. tp-code-agent.js).
+  const asHtml = !!(opts && opts.html);
+  const fill = (el, text) => {
+    if (asHtml) el.innerHTML = text;
+    else el.textContent = text;
+  };
   const returnFocus = document.activeElement;
 
   const overlay = document.createElement('div');
@@ -17005,11 +17019,11 @@ function _showConfirmModal(title, body, confirmLabel, onConfirm) {
   const titleEl = document.createElement('div');
   titleEl.id = 'confirm-modal-title';
   titleEl.className = 'confirm-modal-title';
-  titleEl.innerHTML = title;
+  fill(titleEl, title);
   const bodyEl = document.createElement('div');
   bodyEl.id = 'confirm-modal-body';
   bodyEl.className = 'confirm-modal-body';
-  bodyEl.innerHTML = body;
+  fill(bodyEl, body);
   const actions = document.createElement('div');
   actions.className = 'confirm-modal-actions';
   const cancelBtn = document.createElement('button');
@@ -17019,7 +17033,7 @@ function _showConfirmModal(title, body, confirmLabel, onConfirm) {
   const okBtn = document.createElement('button');
   okBtn.type = 'button';
   okBtn.className = 'btn-primary confirm-modal-ok';
-  okBtn.innerHTML = confirmLabel;
+  okBtn.textContent = confirmLabel;
   actions.append(cancelBtn, okBtn);
   box.append(titleEl, bodyEl, actions);
   overlay.appendChild(box);
@@ -17078,7 +17092,7 @@ function _showConfirmModal(title, body, confirmLabel, onConfirm) {
 // Cancel (button, ESC, backdrop) does NOT invoke onSubmit.
 function _showPromptModal(title, label, defaultValue, placeholder, onSubmit) {
   const existing = document.getElementById('confirm-modal-overlay');
-  if (existing) existing.remove();
+  if (existing) _dismissOverlay(existing);
 
   const overlay = document.createElement('div');
   overlay.id = 'confirm-modal-overlay';
@@ -17152,7 +17166,7 @@ function _showAlert(msg, type) {
   const color =
     type === 'error' ? 'var(--danger)' : type === 'success' ? 'var(--success)' : 'var(--accent)';
   const existing = document.getElementById('confirm-modal-overlay');
-  if (existing) existing.remove();
+  if (existing) _dismissOverlay(existing);
   const overlay = document.createElement('div');
   overlay.id = 'confirm-modal-overlay';
   overlay.className = 'confirm-modal-overlay';

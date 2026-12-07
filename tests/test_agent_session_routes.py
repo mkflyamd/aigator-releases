@@ -111,6 +111,8 @@ def test_list_marks_sessions_open_elsewhere_and_prefers_the_live_name(scanned, m
     sessions = {s["id"]: s for s in data["sessions"]}
     assert sessions["c1"]["live_elsewhere"] is True
     assert sessions["c1"]["title"].startswith("Live ") and FAKE not in sessions["c1"]["title"]
+    # A session with no live process simply omits the flag; the key is only guaranteed on live
+    # records, where it is always present (true = open elsewhere, false = live but Gator's own).
     assert "live_elsewhere" not in sessions["x1"] and sessions["x1"]["title"].startswith("Use key")
 
 
@@ -118,7 +120,7 @@ def test_list_does_not_flag_a_session_gator_owns_but_shows_its_live_name(scanned
     live_claude(monkeypatch, "Live name")
     data = client().get("/api/agent-sessions", params={"project_name": "demo", "pty": ["claude:p1"]}).json()
     c1 = next(s for s in data["sessions"] if s["id"] == "c1")
-    assert c1["pty_session_id"] == "p1" and "live_elsewhere" not in c1 and c1["title"] == "Live name"
+    assert c1["pty_session_id"] == "p1" and c1["live_elsewhere"] is False and c1["title"] == "Live name"
 
 
 def test_list_keeps_the_stored_title_when_nothing_is_live(scanned):

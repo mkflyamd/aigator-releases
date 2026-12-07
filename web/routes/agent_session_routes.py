@@ -55,8 +55,9 @@ def _join_live_processes(records: list[dict], redact) -> list[dict]:
         rec = dict(rec)
         if proc["name"]:
             rec["title"] = redact(proc["name"])
-        if "pty_session_id" not in rec:
-            rec["live_elsewhere"] = True
+        # Emit the flag on every live record (not only the true case) so /api/agent-sessions
+        # responses are key-consistent: a client can read live_elsewhere without a has-key check.
+        rec["live_elsewhere"] = "pty_session_id" not in rec
         out.append(rec)
     return out
 
