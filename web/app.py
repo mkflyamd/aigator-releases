@@ -60,7 +60,7 @@ if not _mig.get("ok"):
 sweep_legacy_secrets()
 
 import shared
-from tool_validation import validate_tool_inputs
+from tool_validation import missing_required_args, validate_tool_inputs
 
 logger = logging.getLogger(__name__)
 
@@ -304,15 +304,6 @@ _load_mcp_connections()
 
 # ── Tool execution (used by lifespan worker and chat route) ──────────────────
 
-# (tool_name, arg) pairs where an empty string is a legitimate value for a
-# required arg, so it must NOT be treated as a truncated/missing arg (#25):
-# writing an empty file, or replacing matched text with nothing (deletion).
-_EMPTY_OK_REQUIRED = {
-    ("write_file", "content"),
-    ("edit_file", "new_str"),
-    ("update_onenote_page", "content"),
-}
-
 # ── Browser empty-result circuit breaker (context-scoped) ────────────────────
 # Keyed by (context_id, url_key) so two independent tabs/users navigating the
 # same URL never share a count. TTL-evicted to prevent unbounded growth.
@@ -493,16 +484,9 @@ async def _execute_tool_impl(
                                inspect.Parameter.KEYWORD_ONLY)
                 and p.name != "_context_id"
             ]
-            def _is_blank(v) -> bool:
-                # A truncated tool call can deliver a required arg present but empty;
-                # treat "" / whitespace-only as missing, same as absent (#25).
-                return v is None or (isinstance(v, str) and v.strip() == "")
-
-            missing = [
-                r for r in required
-                if r not in inputs
-                or (_is_blank(inputs[r]) and (name, r) not in _EMPTY_OK_REQUIRED)
-            ]
+            # Shared with the agent loop, which uses the same list to skip the running indicator for
+            # a call that never runs (#25).
+            missing = missing_required_args(name, inputs)
             if missing:
                 try:
                     payload_bytes = len(json.dumps(inputs, default=str).encode("utf-8"))

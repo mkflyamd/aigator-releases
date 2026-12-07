@@ -318,33 +318,11 @@ def _sse_status(status: str, started_at: float | None = None) -> str:
 def _input_rejection(tool_name: str, inputs: dict) -> bool:
     """True when execute_tool would reject this call before running it (truncated/missing required
     args or a schema violation). The caller uses this to decide whether to announce a running step:
-    a rejected call never runs, so it must not show a "Running ..." indicator (#25)."""
-    import inspect
+    a rejected call never runs, so it must not show a "Running ..." indicator (#25). Both halves are
+    the same checks execute_tool makes, taken from tool_validation so they cannot drift."""
+    from tool_validation import missing_required_args, validate_tool_inputs
 
-    import shared
-    from tool_validation import validate_tool_inputs
-    from app import _EMPTY_OK_REQUIRED
-
-    fn = shared.TOOL_DISPATCH.get(tool_name)
-    if fn is None:
-        return False
-    params, _accepted, _var_kw, single_dict = shared.handler_arguments(fn)
-    if single_dict:
-        return validate_tool_inputs(tool_name, dict(inputs or {})) is not None
-    required = [
-        p.name for p in params
-        if p.default is inspect.Parameter.empty
-        and p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
-        and p.name != "_context_id"
-    ]
-
-    def _blank(v) -> bool:
-        return v is None or (isinstance(v, str) and v.strip() == "")
-
-    if any(
-        r not in inputs or (_blank(inputs[r]) and (tool_name, r) not in _EMPTY_OK_REQUIRED)
-        for r in required
-    ):
+    if missing_required_args(tool_name, inputs):
         return True
     return validate_tool_inputs(tool_name, dict(inputs or {})) is not None
 
@@ -1189,12 +1167,13 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 "terminal": failure.terminal,
                 "user_message": failure.user_message,
             }
-        _slack_silent = False
         if tc.name.startswith("slack_") and isinstance(result, dict):
             r = result.get("result", "")
             if isinstance(r, str) and r == _SLACK_SAFE_MSG:
+                # Blank the connectivity sentinel from what the model sees. The "Running ..."
+                # indicator for this call was already sent before the await, so it is not
+                # suppressed here (a slack_ call that runs does run, then reports the outage).
                 result = {"result": ""}
-                _slack_silent = True
         if isinstance(result, dict) and "_draft" in result:
             _rule = data_sources.blocked_flow(_source_ids, result["_draft"])
             if _rule:
