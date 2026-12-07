@@ -179,7 +179,7 @@ def test_unavailable_never_runs(env):
 
 
 def test_launcher_failures_never_fall_back(env):
-    env.mp.setattr(sh.subprocess, "run", lambda *a, **k: pytest.fail("unsandboxed run"))
+    env.mp.setattr(sh, "_run_unsandboxed", lambda *a, **k: pytest.fail("unsandboxed run"))
     env.fake.raises = sandbox.SandboxRunError("boom")
     assert _run()["error"] == cr._RUN_ERROR_MSG
     env.fake.raises = sandbox.SandboxUnavailable("gone")
@@ -195,6 +195,34 @@ def test_result_shaping_and_hint(env):
     assert "[sandbox]" in r["stderr"]
     env.fake.result = sandbox.SandboxResult(-1, "", "", True)
     assert _run("sleep 9", timeout=1)["error"] == "Command timed out after 1s."
+
+
+def test_a_timed_out_command_gets_no_exit_note_because_it_never_exited_on_its_own(env):
+    env.fake.result = sandbox.SandboxResult(-1, "Viewer at http://127.0.0.1:4173/\n", "", True)
+    r = _run("serve", timeout=1)
+    assert r["error"] == "Command timed out after 1s."
+    assert "exit_note" not in r
+
+
+def test_a_sandboxed_nonzero_exit_that_printed_a_local_address_names_that_address(env):
+    env.fake.result = sandbox.SandboxResult(3, "Viewer at http://127.0.0.1:4173/.\n", "", False)
+    r = _run("motlab edit")
+    assert "printed http://127.0.0.1:4173/ and exited with code 3" in r["exit_note"]
+    assert r["error"].startswith("Command exited with code 3")
+
+
+def test_a_sandboxed_standalone_lookup_miss_is_not_found_and_not_an_error(env):
+    env.fake.result = sandbox.SandboxResult(1, "", "INFO: Could not find files for the given pattern(s).\n", False)
+    r = _run("where.exe whisper")
+    assert r["not_found"] is True and "error" not in r and r["exit_code"] == 1
+    assert "not found" in r["exit_note"]
+
+
+def test_a_sandboxed_chained_lookup_that_fails_stays_an_error(env):
+    env.fake.result = sandbox.SandboxResult(1, "", "FAIL test_x\n", False)
+    r = _run("which node & npm test")
+    assert "not_found" not in r and "exit_note" not in r
+    assert r["error"].startswith("Command exited with code 1")
 
 
 def test_git_cwd_error_gets_hint(env):

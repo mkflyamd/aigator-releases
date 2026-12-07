@@ -1,3 +1,5 @@
+import hashlib
+import json
 import uuid
 import pytest
 from skills.webpin import store
@@ -143,6 +145,70 @@ def test_image_not_served_when_it_does_not_match_the_snapshot():
     store.write_snapshot(pid, image=b"\x89PNG-a", text="t", meta={})
     (next(store.web_pin_dir(pid).glob("snapshot-*.png"))).write_bytes(b"\x89PNG-torn")
     assert store.read_image(pid) is None
+
+
+def test_tiles_are_served_only_when_they_match_and_a_shorter_refresh_drops_the_rest():
+    pid = str(uuid.uuid4())
+    d = store.web_pin_dir(pid)
+    store.write_snapshot(pid, image=b"\x89PNG-a", tiles=[b"\x89PNG-b", b"\x89PNG-c"], text="t", meta={})
+    assert store.tile_count(pid) == 3 and store.read_image(pid, 3) == b"\x89PNG-c"
+    first_tiles = sorted(d.glob("tile-*.png"))
+    first_tiles[0].write_bytes(b"\x89PNG-torn")
+    assert store.read_image(pid, 2) is None or store.read_image(pid, 3) is None
+    store.write_snapshot(pid, image=b"\x89PNG-a", tiles=[b"\x89PNG-b"], text="t", meta={})
+    assert store.tile_count(pid) == 2 and store.read_image(pid, 2) == b"\x89PNG-b" and store.read_image(pid, 3) is None
+    assert len(list(d.glob("tile-*.png"))) == 1 and not set(first_tiles) & set(d.glob("tile-*.png"))
+
+
+def test_a_failed_manifest_write_keeps_the_previous_tiles_and_leaves_no_new_files(monkeypatch):
+    pid = str(uuid.uuid4())
+    d = store.web_pin_dir(pid)
+    store.write_snapshot(pid, image=b"\x89PNG-a", tiles=[b"\x89PNG-b"], text="t", meta={})
+    before = sorted(p.name for p in d.iterdir())
+    real = store._atomic_write
+
+    def boom(path, data):
+        if path.name == "snapshot.json":
+            raise OSError("disk full")
+        real(path, data)
+
+    monkeypatch.setattr(store, "_atomic_write", boom)
+    with pytest.raises(OSError):
+        store.write_snapshot(pid, image=b"\x89PNG-x", tiles=[b"\x89PNG-y", b"\x89PNG-z"], text="t2", meta={})
+    monkeypatch.setattr(store, "_atomic_write", real)
+    assert sorted(p.name for p in d.iterdir()) == before
+    assert store.read_image(pid, 1) == b"\x89PNG-a" and store.read_image(pid, 2) == b"\x89PNG-b"
+
+
+def test_legacy_tile_names_are_still_served_and_cleaned_up_after_a_refresh():
+    pid = str(uuid.uuid4())
+    d = store.web_pin_dir(pid)
+    d.mkdir(parents=True)
+    sha = lambda b: hashlib.sha256(b).hexdigest()
+    (d / "snapshot.png").write_bytes(b"\x89PNG-a")
+    (d / "tile-2.png").write_bytes(b"\x89PNG-b")
+    (d / "snapshot.json").write_text(
+        json.dumps({"text": "t", "meta": {}, "image_sha": sha(b"\x89PNG-a"), "tile_shas": [sha(b"\x89PNG-b")]}),
+        encoding="utf-8",
+    )
+    assert store.tile_count(pid) == 2 and store.read_image(pid, 2) == b"\x89PNG-b"
+    store.write_snapshot(pid, image=b"\x89PNG-a", tiles=None, text="t", meta={})
+    assert store.tile_count(pid) == 1
+    assert not (d / "tile-2.png").exists() and not (d / "snapshot.png").exists()
+
+
+def test_a_tile_pointer_outside_the_pin_folder_is_never_read():
+    pid = str(uuid.uuid4())
+    d = store.web_pin_dir(pid)
+    d.mkdir(parents=True)
+    (d.parent / "secret.png").write_bytes(b"\x89PNG-secret")
+    sha = hashlib.sha256(b"\x89PNG-secret").hexdigest()
+    (d / "snapshot.json").write_text(
+        json.dumps({"text": "t", "meta": {}, "image_sha": sha, "image_file": "snapshot-" + "0" * 32 + ".png",
+                    "tile_shas": [sha], "tile_files": ["../secret.png"]}),
+        encoding="utf-8",
+    )
+    assert store.read_image(pid, 2) is None
 
 
 def test_failed_write_leaves_previous_snapshot_and_no_temp_files(monkeypatch):

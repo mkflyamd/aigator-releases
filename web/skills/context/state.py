@@ -176,6 +176,48 @@ def remove_pin(
     return result
 
 
+def _web_pin_ids_for_app(app_id: str) -> set[str]:
+    return {
+        e.get("id", "")
+        for bucket in pinned_contexts.values()
+        for e in bucket.values()
+        if e.get("source") == "webpin" and (e.get("meta") or {}).get("app_id") == app_id
+    }
+
+
+def count_web_pins_for_app(app_id: str) -> int:
+    with _lock:
+        return len(_web_pin_ids_for_app(app_id))
+
+
+def detach_web_pins_for_app(app_id: str) -> dict:
+    """Drop an app's web pins from the pin state and save. On a failed save the pins are put back and the result
+    carries SAVE_FAILED. Snapshots stay on disk: finish with cleanup_web_pins once the deletion is final."""
+    with _lock:
+        ids = _web_pin_ids_for_app(app_id)
+        removed: dict[str, dict] = {}
+        for context_id, bucket in pinned_contexts.items():
+            for key in [k for k, e in bucket.items() if e.get("source") == "webpin" and e.get("id") in ids]:
+                removed.setdefault(context_id, {})[key] = bucket.pop(key)
+        if removed and not _save():
+            restore_web_pins(removed)
+            return {"ids": ids, "removed": {}, "error": SAVE_FAILED}
+        return {"ids": ids, "removed": removed}
+
+
+def restore_web_pins(removed: dict[str, dict]) -> bool:
+    """Put pins taken out by detach_web_pins_for_app back, and save."""
+    with _lock:
+        for context_id, entries in removed.items():
+            pinned_contexts.setdefault(context_id, {}).update(entries)
+        return _save()
+
+
+def cleanup_web_pins(ids: set[str]) -> None:
+    for pin_id in ids:
+        _cleanup_web_pin("webpin", pin_id)
+
+
 def clear_pins(context_id: str = "default") -> dict:
     with _lock:
         had_bucket = context_id in pinned_contexts

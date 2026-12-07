@@ -1007,7 +1007,15 @@ def add_custom_app(req: CustomAppRequest):
 
 @router.delete("/api/config/custom-apps/{app_id}", dependencies=[Depends(verify_csrf)])
 def remove_custom_app(app_id: str):
-    from config import update_config
+    from config import load_config, update_config
+    from skills.context import state
+    if not any(a.get("id") == app_id for a in load_config().get("custom_apps", [])):
+        raise HTTPException(status_code=404, detail="Custom app not found")
+    # Pins first and snapshots last: the app is only gone once its pin state is saved, and a snapshot is only
+    # deleted once nothing can bring its pin back.
+    detached = state.detach_web_pins_for_app(app_id)
+    if detached.get("error"):
+        raise HTTPException(status_code=500, detail="Could not save your pins, so the app was not removed. Try again.")
     removed = [False]
     def _mutate(cfg: dict):
         apps = list(cfg.get("custom_apps", []))
@@ -1015,7 +1023,39 @@ def remove_custom_app(app_id: str):
         removed[0] = len(updated) != len(apps)
         cfg["custom_apps"] = updated
         return cfg
-    update_config(_mutate)
+    try:
+        update_config(_mutate)
+    except Exception:
+        state.restore_web_pins(detached["removed"])
+        logger.exception("custom-app remove failed: id=%s", app_id)
+        raise HTTPException(status_code=500, detail="Could not remove the app. Your pins were kept. Try again.")
     if not removed[0]:
+        state.restore_web_pins(detached["removed"])
         raise HTTPException(status_code=404, detail="Custom app not found")
+    state.cleanup_web_pins(detached["ids"])
     return {"ok": True}
+
+
+class CustomAppRename(BaseModel):
+    name: str
+
+
+@router.patch("/api/config/custom-apps/{app_id}", dependencies=[Depends(verify_csrf)])
+def rename_custom_app(app_id: str, req: CustomAppRename):
+    from config import update_config
+    name = req.name.strip()[:40]
+    if not name:
+        raise HTTPException(status_code=422, detail="Name is required")
+    holder: dict[str, dict] = {}
+    def _mutate(cfg: dict):
+        apps = list(cfg.get("custom_apps", []))
+        for a in apps:
+            if a.get("id") == app_id:
+                a["name"] = name
+                holder["app"] = a
+        cfg["custom_apps"] = apps
+        return cfg
+    update_config(_mutate)
+    if "app" not in holder:
+        raise HTTPException(status_code=404, detail="Custom app not found")
+    return {"ok": True, "app": holder["app"]}

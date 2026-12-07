@@ -1,4 +1,4 @@
-"""Two AI Gator processes installing the same shared skill: exactly one installs, the other sees the collision."""
+"""Two AI Gator processes installing the same shared skill take turns: the second is an update in place, so one entry remains."""
 
 import multiprocessing
 import shutil
@@ -15,7 +15,7 @@ from skills._sharing import messages, publisher  # noqa: E402
 _RESULT_WAIT = 120
 
 
-def test_two_processes_installing_the_same_skill_install_it_once(provider, make_mine, skills_dir, tmp_path):
+def test_two_processes_installing_the_same_skill_take_turns_and_leave_one_entry(provider, make_mine, skills_dir, tmp_path):
     skill_id = make_mine("Weekly Report")
     out = publisher.publish(provider, skill_id, author="Mayuresh Kulkarni")
     installer.save_installed([])
@@ -46,6 +46,6 @@ def test_two_processes_installing_the_same_skill_install_it_once(provider, make_
         worker.join(_RESULT_WAIT)
         assert worker.exitcode == 0
 
-    assert outcomes == ["collision", "installed"]
+    assert outcomes == ["installed", "installed"]
     assert [e["id"] for e in installer.load_installed() if e.get("id") == skill_id] == [skill_id]
     assert skill_state.get_entry(skill_id)["shared_version"] == 1
