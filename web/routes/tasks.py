@@ -159,6 +159,17 @@ async def browser_playwright_status():
     return {"installed": _ba.playwright_chromium_installed()}
 
 
+@router.get("/api/browser/default-engine")
+def browser_default_engine():
+    """Preselect the browser this computer already uses as its default.
+
+    Returns {"engine": "chrome"|"edge"|"pw", "installed": {"chrome": bool, "edge": bool}}.
+    """
+    import browser_agent as _ba
+
+    return _ba.default_browser_engine()
+
+
 @router.get("/api/browser/stream")
 async def browser_stream():
     """SSE stream of browser step updates (screenshots + status)."""

@@ -8,7 +8,7 @@ import os
 import re
 import time
 import uuid
-from typing import AsyncIterator
+from typing import AsyncIterator, Callable
 
 from tool_pipeline import (
     ToolCompatibilityError,
@@ -537,6 +537,81 @@ def awaiting_human(context_id: str | None):
             _awaiting_human.pop(context_id, None)
 
 
+# A tool that is still running produces no SSE chunk, so the chat stream's idle
+# watchdog must not read that silence as "the model went silent". This marker lets
+# the watchdog pause the clock while a tool is in flight — and, crucially, lets the
+# stream loop tell a stuck TOOL (surface "waiting on <tool>") apart from a silent
+# MODEL (surface "went silent"). Keyed by context_id; a tool is bounded by its own
+# timeout (e.g. browser_timeout), so this suspends the watchdog only for a bounded time.
+_tool_in_flight: dict[str, int] = {}
+_tool_in_flight_name: dict[str, str] = {}
+_tool_in_flight_max: dict[str, float] = {}
+_tool_in_flight_wake: dict[str, "Callable[[], None]"] = {}
+
+# Grace on top of a tool's own timeout before the chat watchdog calls it stuck.
+# run_browser_task already bounds a browser task at browser_timeout (default
+# 300s) and returns an error dict at that point; this margin only covers the
+# wrapper's own teardown so the watchdog fires just after, not during, the tool.
+_BROWSER_INFLIGHT_MARGIN_S = 15.0
+
+
+def is_tool_in_flight(context_id: str | None) -> bool:
+    return _tool_in_flight.get(context_id, 0) > 0
+
+
+def tool_in_flight_name(context_id: str | None) -> str:
+    return _tool_in_flight_name.get(context_id, "")
+
+
+def tool_in_flight_max_seconds(context_id: str | None) -> float | None:
+    """The in-flight tool's own timeout, if it declared one (e.g. browser_timeout)."""
+    return _tool_in_flight_max.get(context_id)
+
+
+def register_tool_in_flight_wake(context_id: str | None, wake: "Callable[[], None]") -> None:
+    """Let the stream's idle watchdog re-evaluate the instant a tool starts or ends."""
+    if context_id is None:
+        return
+    _tool_in_flight_wake[context_id] = wake
+
+
+def _notify_tool_in_flight(context_id: str | None) -> None:
+    wake = _tool_in_flight_wake.get(context_id)
+    if wake is not None:
+        try:
+            wake()
+        except Exception:
+            pass
+
+
+@contextlib.contextmanager
+def tool_in_flight(context_id: str | None, tool_name: str = "", max_seconds: float | None = None):
+    if context_id is None:
+        yield
+        return
+    _tool_in_flight[context_id] = _tool_in_flight.get(context_id, 0) + 1
+    if tool_name:
+        _tool_in_flight_name[context_id] = tool_name
+    if max_seconds is not None:
+        _tool_in_flight_max[context_id] = float(max_seconds)
+    _notify_tool_in_flight(context_id)
+    try:
+        yield
+    finally:
+        left = _tool_in_flight.get(context_id, 1) - 1
+        if left > 0:
+            _tool_in_flight[context_id] = left
+            _notify_tool_in_flight(context_id)
+        else:
+            # Wake BEFORE removing the registered callback, or the watchdog never
+            # learns the tool finished (it would sit out its bounded poll).
+            _notify_tool_in_flight(context_id)
+            _tool_in_flight.pop(context_id, None)
+            _tool_in_flight_name.pop(context_id, None)
+            _tool_in_flight_max.pop(context_id, None)
+            _tool_in_flight_wake.pop(context_id, None)
+
+
 def _clean_card_text(value, limit: int) -> str:
     """Model-controlled text for an approval card: control, bidi and zero-width characters and "|" removed, then cut."""
     text = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff|]+", " ", str(value)).strip()
@@ -1053,7 +1128,20 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             if not confirmed:
                 return {"error": "Browser use cancelled by user."}
             await event_queue.put({"kind": "browser_hitl", "state": "active"})
-        result = await execute_tool(tc.name, tc.inputs)
+        # Mark the tool in flight for the whole execution so the chat stream's idle
+        # watchdog pauses the clock instead of mistaking tool silence for a silent model.
+        # The browser tool is bounded by run_browser_task's own timeout; tell the watchdog
+        # that bound so the pause tracks it (a stuck task then reports "waiting on <tool>"
+        # right around the tool's real limit instead of the generic global cap).
+        _max_s = None
+        if is_browser:
+            try:
+                import shared as _shared_cfg
+                _max_s = float(_shared_cfg.cfg.get("browser_timeout", 300)) + _BROWSER_INFLIGHT_MARGIN_S
+            except Exception:
+                _max_s = None
+        with tool_in_flight(context_id, tc.name, max_seconds=_max_s):
+            result = await execute_tool(tc.name, tc.inputs)
         if tc.name == "search_people":
             result = people_context.apply(str((tc.inputs or {}).get("query", "")), result, _people_seen)
         elif tc.name in people_context.TRUSTED_TOOLS:
