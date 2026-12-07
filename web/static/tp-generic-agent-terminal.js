@@ -1420,7 +1420,7 @@ function _genAgentUnparkFromPopout(sess) {
   sess._outputSeq = -1;
   sess._retryAttempt = 0;
   sess._redrawOnOpen = true;
-  _genAgentConnect(sess, 0);
+  _genAgentConnect(sess);
 }
 
 function _genAgentOnPopoutClosed(ptySessionId) {
@@ -1437,7 +1437,7 @@ if (window.gatorShell && typeof window.gatorShell.onTerminalPopoutClosed === 'fu
 // WebSocket connect/reconnect - same shape as _ocConnect: the exit vs.
 // transient-drop distinction, backoff, and restart affordance are generically
 // useful, not OpenCode-specific.
-function _genAgentConnect(sess, retryDelay) {
+function _genAgentConnect(sess) {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const url =
     proto +
@@ -1447,23 +1447,16 @@ function _genAgentConnect(sess, retryDelay) {
     encodeURIComponent(sess.ptySessionId) +
     '&seq=' +
     (sess._outputSeq || 0);
-  const wasRetrying = !!retryDelay;
 
   sess.ws = new WebSocket(url);
   sess.ws.onopen = () => {
     _ocNoteEcho(sess);
     _genAgentClearReconnecting(sess);
-    if (wasRetrying && sess._retryAttempt) {
-      // Don't write [reconnected] text into the terminal - for TUI apps like
-      // opencode it injects text into the alternate screen and corrupts the
-      // layout. Instead send a resize event to force the TUI to fully redraw.
-      if (sess.term && sess.ws.readyState === WebSocket.OPEN) {
-        sess.ws.send(
-          JSON.stringify({ type: 'resize', cols: sess.term.cols, rows: sess.term.rows }),
-        );
-      }
-    }
-    _ocFit(sess);
+    // Force a size push to the PTY on every (re)connect, even when xterm's own
+    // size is unchanged: the PTY's size is independent of xterm's and may be
+    // stale (a reattached shell keeps its previous viewer's size). The resize
+    // also makes a TUI fully redraw without writing text into its alternate screen.
+    _ocFit(sess, true);
     if (sess._redrawOnOpen && sess.term) {
       // Back from a pop-out: the PTY may already be this size, and a resize to
       // the same size makes no app redraw. Nudge it so the app repaints.
@@ -1568,7 +1561,7 @@ function _genAgentConnect(sess, retryDelay) {
     _genAgentShowReconnecting(sess, attempt);
     setTimeout(() => {
       if (!sess.term || sess._closing || sess._dead || sess._parked) return;
-      _genAgentConnect(sess, next);
+      _genAgentConnect(sess);
     }, next);
   };
 }

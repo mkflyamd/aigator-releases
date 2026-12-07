@@ -78,6 +78,7 @@ from routes.actions import router as actions_router
 from routes.aigator import router as aigator_router
 from routes.usage_sharing import router as usage_sharing_router
 from routes.config_routes import router as config_router
+from routes.host_shell_routes import router as host_shell_router
 from routes.permissions_routes import router as permissions_router
 from routes.sandbox_routes import router as sandbox_router
 from routes.auth import router as auth_router
@@ -894,6 +895,8 @@ async def lifespan(app):
             await _t
         except asyncio.CancelledError:
             pass
+    from sandbox import host_requests as _host_requests
+    _host_requests.stop_all()
     # Cancel in-flight chat tasks so they don't block shutdown holding the
     # per-context lock. Without this, a stuck turn blocks uvicorn's lifespan
     # shutdown until the watchdog's 10s timeout force-kills the process.
@@ -946,6 +949,7 @@ app.include_router(usage_sharing_router)
 app.include_router(config_router)
 app.include_router(auth_router)
 app.include_router(sandbox_router)
+app.include_router(host_shell_router)
 app.include_router(permissions_router)
 app.include_router(health_router)
 app.include_router(chat_router)
