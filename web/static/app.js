@@ -14150,6 +14150,19 @@ function _injectDraftApprovalCard(
     Array.isArray(data.to_people)
       ? _buildReplyRecipientRows(data)
       : null;
+  // Draft-kind tag, email drafts only: makes Reply / Reply all / Forward / New
+  // obvious at a glance, so a reply never reads as a brand-new email. Always
+  // shown (never use absence for "new" — an empty-recipient reply would lie).
+  const kindTag =
+    config.service === 'email'
+      ? type === 'email-forward'
+        ? 'Forward'
+        : type === 'email-send'
+          ? 'New email'
+          : data.action === 'replyAll'
+            ? 'Reply all'
+            : 'Reply'
+      : '';
   card.innerHTML = `
     <div class="bubble card-bubble">
       <div class="gator-compose-card gator-draft-card">
@@ -14164,6 +14177,7 @@ function _injectDraftApprovalCard(
             <span class="gcc-pane-icon">${config.paneIcon}</span>
           </div>
           <div class="gcc-title">${config.title || 'Draft ready for approval'}</div>
+          ${kindTag ? `<span class="gcc-kind">${kindTag}</span>` : ''}
         </div>
         <div class="gcc-body">
           ${flowLine}
