@@ -2138,11 +2138,13 @@ async def chat(req: ChatRequest):
     try:
         from config import load_config as _load_cfg
         from google_accounts import configured_accounts
-        _cfg_now = _load_cfg()
+        _cfg_now = await asyncio.to_thread(_load_cfg)
         system = _append_google_account_context(
             system, _all_active, configured_accounts(_cfg_now)
         )
-        system = _append_jira_instance_context(system, _all_active, _cfg_now)
+        system = await asyncio.to_thread(
+            _append_jira_instance_context, system, _all_active, _cfg_now
+        )
     except Exception:
         pass
     active_tools = _filter_tools(_active_skill_no_gator, req.has_images, _all_active,

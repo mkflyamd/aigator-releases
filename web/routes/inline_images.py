@@ -124,7 +124,7 @@ def _load_local(path: str) -> tuple[bytes, str, str]:
 
 
 async def _load_remote(url: str) -> tuple[bytes, str, str]:
-    if not is_inline_image_url(url, inline_image_hosts()):
+    if not is_inline_image_url(url, await asyncio.to_thread(inline_image_hosts)):
         raise HTTPException(status_code=400, detail="Unsupported image URL")
     parts = urlsplit(url)
     name = unquote(parts.path.rsplit("/", 1)[-1])

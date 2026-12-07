@@ -15,6 +15,9 @@ def _spawn(monkeypatch, tmp_path, platform):
             seen["env"] = kw["env"]
 
     monkeypatch.setattr(sys, "platform", platform)
+    # Faking win32 on a POSIX runner: the flags the launcher reads only exist on real Windows.
+    if platform == "win32":
+        monkeypatch.setattr(consent.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
     monkeypatch.setattr(consent.subprocess, "Popen", FakePopen)
     monkeypatch.setattr(consent, "HostProcess", lambda proc: proc)
     monkeypatch.setattr(consent, "server_home", lambda _cid: tmp_path)

@@ -11,11 +11,11 @@
   var PHASE_OF = {
     review: 'allow',
     host: 'allow',
-    secrets: 'secrets',
+    secrets: 'secrets', // pragma: allowlist secret
     prepare: 'setup',
     start: 'setup',
   };
-  var PHASE_LABELS = { allow: 'Allow', secrets: 'Secrets', setup: 'Set up' };
+  var PHASE_LABELS = { allow: 'Allow', secrets: 'Secrets', setup: 'Set up' }; // pragma: allowlist secret
   var STILL_WORKING_MS = 20000;
 
   function $el(tag, attrs, children) {

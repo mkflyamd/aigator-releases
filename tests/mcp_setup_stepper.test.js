@@ -976,7 +976,7 @@ test('Allow carries a collapsed "Show what will run" button with the command and
       name: 'Linear',
       command_hint: 'npx',
       args_hint: ['-y', 'mcp-remote'],
-      env_hint: { LINEAR_API_KEY: '••••••••abcd' },
+      env_hint: { LINEAR_API_KEY: '••••••••abcd' }, // pragma: allowlist secret
       setup: [{ key: 'review', state: 'current', detail: '' }],
     },
     { entry: 'connect' },

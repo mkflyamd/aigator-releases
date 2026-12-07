@@ -21,14 +21,14 @@ def load_tray():
     return mod
 
 
-def test_channel_keys_are_created_once_and_reused(monkeypatch):
+def test_channel_keys_are_created_once_and_reused(monkeypatch, tmp_path):
     tray = load_tray()
     store = {}
     fake = mock.Mock()
     fake.get.side_effect = lambda name: store.get(name)
     fake.set.side_effect = lambda name, value: store.__setitem__(name, value)
     monkeypatch.setattr(tray, "_secure_store", lambda: fake)
-    monkeypatch.setattr(tray, "_electron_consent_key_file", lambda: Path(os.environ["TEMP"]) / "does-not-exist.bin")
+    monkeypatch.setattr(tray, "_electron_consent_key_file", lambda: tmp_path / "does-not-exist.bin")
     first = tray._ensure_channel_keys()
     second = tray._ensure_channel_keys()
     assert first == second
@@ -46,7 +46,7 @@ def test_channel_keys_never_raise_when_the_store_fails(monkeypatch):
     assert shell_key and consent_key
 
 
-def test_start_watchdog_passes_both_keys(monkeypatch):
+def test_start_watchdog_passes_both_keys(monkeypatch, tmp_path):
     tray = load_tray()
     monkeypatch.setattr(tray, "_ensure_channel_keys", lambda: ("aigator-fake-api-key", "aigator-fake-api-key"))
     monkeypatch.setattr(tray, "_evict_old_watchdog", lambda: None)
@@ -59,8 +59,8 @@ def test_start_watchdog_passes_both_keys(monkeypatch):
             captured["env"] = kwargs.get("env")
 
     monkeypatch.setattr(tray.subprocess, "Popen", _FakePopen)
-    monkeypatch.setattr(tray, "PID_FILE", Path(os.environ["TEMP"]) / "aigator-test-watchdog.pid")
-    monkeypatch.setattr(tray, "LOG_DIR", Path(os.environ["TEMP"]))
+    monkeypatch.setattr(tray, "PID_FILE", tmp_path / "aigator-test-watchdog.pid")
+    monkeypatch.setattr(tray, "LOG_DIR", tmp_path)
     tray._start_watchdog()
     assert captured["env"]["AIGATOR_SHELL_KEY"] == "aigator-fake-api-key"
     assert captured["env"]["AIGATOR_CONSENT_KEY"] == "aigator-fake-api-key"

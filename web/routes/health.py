@@ -591,7 +591,7 @@ async def root(request: Request):
     page_data = f'window.__CSRF_TOKEN__ = {script_json(get_csrf_token(host))}; window.__CSP_NONCE__ = {script_json(nonce)};'
     injections = "\n".join([
         _inline_script(page_data, nonce),
-        _mcp_skills_bootstrap(nonce),
+        await asyncio.to_thread(_mcp_skills_bootstrap, nonce),
         _user_skills_bootstrap(nonce),
         _plugin_commands_bootstrap(nonce),
     ])
