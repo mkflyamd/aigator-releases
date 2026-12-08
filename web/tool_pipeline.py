@@ -398,6 +398,8 @@ def _extract_error_code(result: dict) -> str:
         return "mcp_forbidden"
     if result.get("_mcp_auth_error"):
         return "mcp_authentication_required"
+    if result.get("_mcp_needs_host"):
+        return "mcp_needs_host"
     return ""
 
 
@@ -431,6 +433,12 @@ def classify_tool_failure(result: object, *, tool_name: str = "") -> ToolFailure
         return ToolFailure(
             "authentication", code, False, True,
             f"{service} authentication is missing or expired. Reconnect it in Settings, then retry.",
+        )
+    if code == "mcp_needs_host":
+        return ToolFailure(
+            "permission", code, False, True,
+            "This server needs your approval to run on this computer. "
+            "Click 'Allow on this computer' in the prompt below, then retry.",
         )
     if code in _PERMISSION_CODES:
         is_slack = code == "team_access_not_granted" or tool_name.startswith("slack_")

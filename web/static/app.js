@@ -6529,6 +6529,73 @@ function _showMcpAuthErrorCard(connectionId, connectionName) {
   card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
+function _showMcpHostConsentCard(connectionId, connectionName) {
+  const chatLog = document.querySelector('#chat-messages, .chat-log, .cc-messages');
+  if (!chatLog) return;
+
+  const card = document.createElement('div');
+  card.className = 'system-card system-card-failed';
+
+  const iconEl = document.createElement('span');
+  iconEl.className = 'system-card-icon';
+  iconEl.textContent = '🖥️';
+
+  const body = document.createElement('div');
+  body.className = 'system-card-body';
+  const titleEl = document.createElement('div');
+  titleEl.className = 'system-card-title';
+  titleEl.textContent = connectionName + ' needs to run on this computer';
+  const sub = document.createElement('div');
+  sub.className = 'system-card-sub';
+  sub.textContent = 'The sandbox cannot open your browser to sign in. Allow it to run outside the sandbox.';
+  body.append(titleEl, sub);
+
+  const actions = document.createElement('div');
+  actions.className = 'system-card-actions';
+
+  const allowBtn = document.createElement('button');
+  allowBtn.className = 'system-card-btn';
+  allowBtn.textContent = 'Allow on this computer…';
+  allowBtn.addEventListener('click', async () => {
+    if (!(window.gatorShell && typeof window.gatorShell.requestHostConsent === 'function')) {
+      sub.textContent = 'Open AI Gator from the desktop app to allow its local server to start.';
+      return;
+    }
+    allowBtn.disabled = true;
+    allowBtn.textContent = 'Waiting for the dialog…';
+    try {
+      const consent = await window.gatorShell.requestHostConsent(connectionId);
+      if (consent && consent.ok) {
+        card.remove();
+        // Refresh the connection list so the row updates from needs_host to connected.
+        if (typeof _loadMcpConnections === 'function') _loadMcpConnections();
+        return;
+      }
+      allowBtn.disabled = false;
+      allowBtn.textContent = 'Allow on this computer…';
+      if (consent && consent.cancelled) {
+        sub.textContent = 'You did not allow it. Click again when ready.';
+      } else {
+        sub.textContent = (consent && consent.error) || 'Could not reach the AI Gator app.';
+      }
+    } catch (_) {
+      allowBtn.disabled = false;
+      allowBtn.textContent = 'Allow on this computer…';
+      sub.textContent = 'Could not reach the AI Gator app.';
+    }
+  });
+
+  const dismissBtn = document.createElement('button');
+  dismissBtn.className = 'system-card-btn';
+  dismissBtn.textContent = 'Dismiss';
+  dismissBtn.addEventListener('click', () => card.remove());
+
+  actions.append(allowBtn, dismissBtn);
+  card.append(iconEl, body, actions);
+  chatLog.appendChild(card);
+  card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
 function closeDrawer() {
   _stopMcpPoll(); // no MCP list is visible now; cancel any pending reload
   settingsDrawer.classList.remove('is-open');
@@ -18954,6 +19021,10 @@ function _initNotificationStream() {
       }
       if (msg.type === 'mcp_auth_error' && msg.connection_id) {
         _showMcpAuthErrorCard(msg.connection_id, msg.name || msg.connection_id);
+        return;
+      }
+      if (msg.type === 'mcp_needs_host' && msg.connection_id) {
+        _showMcpHostConsentCard(msg.connection_id, msg.name || msg.connection_id);
         return;
       }
       if (msg.type === 'slack_reconnect_needed') {
