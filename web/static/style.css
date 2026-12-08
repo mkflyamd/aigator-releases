@@ -7623,6 +7623,11 @@ textarea.gcc-field-edit {
   color: var(--text-sub, #999);
   font-size: 0.75rem;
 }
+.gcc-repair .mcp-dropdown-trigger {
+  font-size: 0.82rem;
+  line-height: 1.5;
+  padding: 6px 8px;
+}
 .gcc-repair input[type='date'] {
   color-scheme: dark;
 }
