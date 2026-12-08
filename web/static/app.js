@@ -14629,6 +14629,29 @@ function _injectDraftApprovalCard(
         (_applyWording ? 'Applied \u2713' : 'Sent \u2713');
       approveBtn.classList.add('gcc-approved');
       approveBtn.classList.remove('gcc-failed');
+      if (config.service === 'jira' && _json.issue_key) {
+        const fieldsEl = card.querySelector('.gcc-fields');
+        if (fieldsEl) {
+          const label = ['Created ' + _json.issue_key];
+          if (data.issue_type) label.push('(' + data.issue_type + ')');
+          if (data.project) label.push('in ' + data.project);
+          const summary = label.join(' ');
+          const issueUrl = _json.issue_url || (_json.navigate_to && _json.navigate_to.url) || '';
+          const summaryRow = document.createElement('div');
+          summaryRow.className = 'gcc-created-summary';
+          summaryRow.textContent = summary + (issueUrl ? '. ' : '.');
+          if (issueUrl) {
+            const viewLink = document.createElement('a');
+            viewLink.href = issueUrl;
+            viewLink.target = '_blank';
+            viewLink.rel = 'noopener noreferrer';
+            viewLink.className = 'gcc-view-link';
+            viewLink.textContent = 'View in Jira →';
+            summaryRow.appendChild(viewLink);
+          }
+          fieldsEl.replaceWith(summaryRow);
+        }
+      }
       _removeJiraRepairBox(card);
       card
         .querySelectorAll('.gcc-draft-error, .gcc-tell-gator-btn, .gcc-finish-jira')

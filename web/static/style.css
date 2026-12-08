@@ -7676,6 +7676,21 @@ textarea.gcc-field-edit {
   opacity: 1;
   text-decoration: underline;
 }
+.gcc-created-summary {
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--text, #e0e0e0);
+  margin-top: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+}
+.gcc-created-summary .gcc-view-link {
+  font-size: inherit;
+  margin: 0;
+  white-space: nowrap;
+}
 
 .gcc-schedule-btn {
   background: none;
