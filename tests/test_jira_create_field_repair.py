@@ -1,0 +1,202 @@
+"""When Jira rejects a create over fields the project requires, the approve answers 422 with the
+fields Jira named (id, name, type, allowed values). The user fills them on the card and the same
+approve retries with ``field_values``. Only fields Jira named are accepted, coerced by type."""
+
+import json
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "web"))
+
+from unittest.mock import patch
+
+from app import app
+from fastapi.testclient import TestClient
+from skills import _drafts
+from skills.jira.mutations import JiraTarget
+
+SITE = "https://jira.example.com"
+START = "customfield_10015"
+TEAM = "customfield_10040"
+
+CREATE_META = {"projects": [{"key": "ARQ", "issuetypes": [
+    {"name": "Bug", "fields": {"customfield_99999": {"name": "Other", "schema": {"type": "string"}}}},
+    {"name": "Request", "fields": {
+        START: {"name": "Start date", "required": False, "schema": {"type": "date"}},
+        TEAM: {"name": "Team", "required": True, "schema": {"type": "option"},
+               "allowedValues": [{"id": "11", "value": "Red"}, {"id": "12", "value": "Blue"}]},
+        "summary": {"name": "Summary", "required": True, "schema": {"type": "string"}},
+    }},
+]}]}
+
+
+def _csrf():
+    from security import get_csrf_token
+    return get_csrf_token("testserver")
+
+
+def _direct():
+    return JiraTarget(id=f"builtin:{SITE}", base_url=SITE, adapter="builtin-rest", is_cloud=True)
+
+
+def _mcp():
+    return JiraTarget(id="atlassian-mcp:conn-1:cloud-1", base_url=SITE, adapter="atlassian-mcp",
+                      is_cloud=True, connection_id="conn-1", resource_id="cloud-1")
+
+
+def setup_function(function):
+    _drafts._pending_drafts.clear()
+
+
+def _draft(target=None, **extra):
+    params = {"project": "ARQ", "summary": "Borrow nodes", "issue_type": "Request", "description": "d",
+              "priority": "", "extra_fields": {}, "parent_key": "", "assignee_account_id": "",
+              "jira_target": (target or _direct()).to_dict()}
+    params.update(extra)
+    return _drafts.create_draft("jira-create", params, {})
+
+
+def _rest(errors, posted, meta=CREATE_META, always=False):
+    """Direct REST: create-meta answers ``meta``, the first create is rejected with ``errors``
+    unless the posted fields already carry them, then it succeeds."""
+    def _call(target, verb, path, body=None):
+        if verb == "GET" and "createmeta" in path:
+            if meta is None:
+                raise RuntimeError("HTTP 404: no create-meta")
+            return meta
+        if verb == "POST" and path == "issue":
+            posted.append(body["fields"])
+            if errors and (always or not all(k in body["fields"] for k in errors)):
+                raise RuntimeError("HTTP 400: " + json.dumps({"errorMessages": [], "errors": errors}))
+            return {"key": "ARQ-9"}
+        return {"key": "ARQ-9", "fields": {"summary": "Borrow nodes"}}
+    return _call
+
+
+def _approve(draft_id, rest, body=None, mcp_targets=(), mcp=None, targets=None):
+    with patch("skills.jira.mutations.available_targets", return_value=targets or [_direct()]), \
+         patch("skills.jira.mutations._registered_targets", return_value=list(mcp_targets)), \
+         patch("skills.jira.api.jira_browse_url", return_value=SITE), \
+         patch("skills.jira.api.jira_api_for_target", side_effect=rest), \
+         patch("skills.jira.mutations.atlassian_mcp_jira_call", side_effect=mcp or (lambda *a, **k: {})):
+        return TestClient(app).post(f"/api/drafts/{draft_id}/approve",
+                                    headers={"X-CSRF-Token": _csrf()}, json=body)
+
+
+def test_rejection_names_each_field_with_its_type_and_allowed_values():
+    errors = {START: "Start date is required.", TEAM: "Team is required."}
+    r = _approve(_draft(), _rest(errors, []))
+    assert r.status_code == 422
+    by_id = {f["id"]: f for f in r.json()["detail"]["fields"]}
+    assert by_id[START] == {"id": START, "name": "Start date", "message": "Start date is required.",
+                            "type": "date", "allowed": []}
+    assert by_id[TEAM]["type"] == "option"
+    assert by_id[TEAM]["allowed"] == [{"id": "11", "name": "Red"}, {"id": "12", "name": "Blue"}]
+
+
+def test_without_create_meta_the_field_is_still_offered_as_plain_text():
+    r = _approve(_draft(), _rest({START: "Start date is required."}, [], meta=None))
+    assert r.status_code == 422
+    assert r.json()["detail"]["fields"] == [
+        {"id": START, "name": START, "message": "Start date is required.", "type": "", "allowed": []}]
+
+
+def test_summary_and_description_errors_are_not_repair_fields():
+    r = _approve(_draft(), _rest({"summary": "Summary is too long."}, [], always=True))
+    assert r.status_code == 422
+    assert r.json()["detail"] == {"summary": "Summary is too long."}
+
+
+def test_the_retry_sends_the_coerced_values_and_creates_the_issue():
+    errors = {START: "Start date is required.", TEAM: "Team is required."}
+    posted = []
+    draft_id = _draft()
+    rest = _rest(errors, posted)
+    assert _approve(draft_id, rest).status_code == 422
+    r = _approve(draft_id, rest, body={"field_values": {START: "2026-12-31", TEAM: "blue"}})
+    assert r.status_code == 200, r.text
+    assert posted[-1][START] == "2026-12-31"
+    assert posted[-1][TEAM] == {"id": "12"}
+    assert posted[-1]["summary"] == "Borrow nodes"
+
+
+def test_a_field_jira_did_not_name_is_refused_and_nothing_is_sent():
+    posted = []
+    draft_id = _draft()
+    rest = _rest({START: "Start date is required."}, posted)
+    assert _approve(draft_id, rest).status_code == 422
+    r = _approve(draft_id, rest, body={"field_values": {"customfield_77777": "x"}})
+    assert r.status_code == 400
+    assert len(posted) == 1
+
+
+def test_field_values_before_any_rejection_are_refused():
+    r = _approve(_draft(), _rest({}, []), body={"field_values": {START: "2026-12-31"}})
+    assert r.status_code == 400
+
+
+def test_a_bad_value_is_a_plain_400_and_the_draft_stays_retryable():
+    posted = []
+    draft_id = _draft()
+    rest = _rest({START: "Start date is required."}, posted)
+    assert _approve(draft_id, rest).status_code == 422
+    for bad in ("next friday", "", "2026-13-40"):
+        r = _approve(draft_id, rest, body={"field_values": {START: bad}})
+        assert r.status_code == 400, bad
+    assert len(posted) == 1
+    r = _approve(draft_id, rest, body={"field_values": {START: "2026-12-31"}})
+    assert r.status_code == 200
+
+
+def test_an_option_outside_the_allowed_list_is_refused():
+    draft_id = _draft()
+    rest = _rest({TEAM: "Team is required."}, [])
+    assert _approve(draft_id, rest).status_code == 422
+    r = _approve(draft_id, rest, body={"field_values": {TEAM: "Green"}})
+    assert r.status_code == 400
+    assert "Red" in r.json()["detail"] and "Blue" in r.json()["detail"]
+
+
+def test_a_second_rejection_rebuilds_the_list_from_what_jira_now_names():
+    posted = []
+    draft_id = _draft()
+    first = {START: "Start date is required."}
+    calls = {"n": 0}
+    base = _rest(first, posted)
+
+    def rest(target, verb, path, body=None):
+        if verb == "POST" and path == "issue":
+            calls["n"] += 1
+            if calls["n"] == 2:
+                posted.append(body["fields"])
+                raise RuntimeError("HTTP 400: " + json.dumps({"errors": {TEAM: "Team is required."}}))
+        return base(target, verb, path, body)
+
+    assert _approve(draft_id, rest).status_code == 422
+    r = _approve(draft_id, rest, body={"field_values": {START: "2026-12-31"}})
+    assert r.status_code == 422
+    assert [f["id"] for f in r.json()["detail"]["fields"]] == [TEAM]
+    r = _approve(draft_id, rest, body={"field_values": {TEAM: "Red"}})
+    assert r.status_code == 200
+    assert posted[-1][START] == "2026-12-31" and posted[-1][TEAM] == {"id": "11"}
+
+
+def test_atlassian_mcp_missing_fields_are_merged_with_the_direct_rejection():
+    mcp_result = {"data": {"error": "MISSING_REQUIRED_FIELDS", "message": "Missing required fields: Start date.",
+                           "fields": [{"name": "Start date", "id": START}]}}
+    r = _approve(_draft(), _rest({START: "Start date is required."}, []), mcp_targets=[_mcp()],
+                 mcp=lambda *a, **k: mcp_result)
+    assert r.status_code == 422
+    fields = r.json()["detail"]["fields"]
+    assert [f["id"] for f in fields] == [START]
+    assert fields[0]["type"] == "date"
+    assert fields[0]["message"] == "Start date is required."
+
+
+def test_atlassian_mcp_only_site_still_offers_the_field_it_named():
+    mcp_result = {"data": {"error": "MISSING_REQUIRED_FIELDS", "message": "Missing required fields: Start date.",
+                           "fields": [{"name": "Start date", "id": START}]}}
+    r = _approve(_draft(_mcp()), _rest({}, []), mcp=lambda *a, **k: mcp_result, targets=[_mcp()])
+    assert r.status_code == 422
+    assert r.json()["detail"]["fields"] == [
+        {"id": START, "name": "Start date", "message": "Required by this Jira project.", "type": "", "allowed": []}]
