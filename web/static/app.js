@@ -10504,6 +10504,62 @@ function _approveFailureMessage(status, rawDetail) {
   return rawDetail || 'HTTP ' + status;
 }
 
+function _repairFieldsFromDetail(message) {
+  try {
+    const parsed = JSON.parse(message);
+    const fields = parsed && Array.isArray(parsed.fields) ? parsed.fields : [];
+    return fields.filter((f) => f && typeof f.id === 'string' && f.id);
+  } catch (_) {
+    return [];
+  }
+}
+
+// One input per field Jira rejected, placed above the Create button. Values typed earlier survive a rebuild.
+function _renderJiraRepairFields(card, anchor, fields) {
+  const kept = {};
+  card.querySelectorAll('[data-repair-id]').forEach((el) => (kept[el.dataset.repairId] = el.value));
+  card.querySelector('.gcc-repair')?.remove();
+  const box = document.createElement('div');
+  box.className = 'gcc-repair';
+  box.style.cssText = 'display:flex;flex-direction:column;gap:8px;margin-top:8px;';
+  fields.forEach((f) => {
+    const wrap = document.createElement('label');
+    wrap.style.cssText = 'display:flex;flex-direction:column;gap:2px;font-size:0.85em;';
+    const name = document.createElement('span');
+    name.textContent = f.name || f.id;
+    wrap.appendChild(name);
+    const allowed = Array.isArray(f.allowed) ? f.allowed : [];
+    let input;
+    if (allowed.length) {
+      input = document.createElement('select');
+      const blank = document.createElement('option');
+      blank.value = '';
+      blank.textContent = 'Choose…';
+      input.appendChild(blank);
+      allowed.forEach((a) => {
+        const opt = document.createElement('option');
+        opt.value = a.id;
+        opt.textContent = a.name;
+        input.appendChild(opt);
+      });
+    } else {
+      input = document.createElement('input');
+      input.type = f.type === 'date' ? 'date' : f.type === 'number' ? 'number' : 'text';
+    }
+    input.dataset.repairId = f.id;
+    if (kept[f.id]) input.value = kept[f.id];
+    wrap.appendChild(input);
+    if (f.message) {
+      const hint = document.createElement('span');
+      hint.style.cssText = 'opacity:0.7;';
+      hint.textContent = f.message;
+      wrap.appendChild(hint);
+    }
+    box.appendChild(wrap);
+  });
+  anchor.after(box);
+}
+
 function _showJiraTargetSelection(data, ownerTabId) {
   const targets = Array.isArray(data?.targets) ? data.targets : [];
   if (!targets.length) return;
@@ -14405,6 +14461,11 @@ function _injectDraftApprovalCard(
       jiraEditFields.forEach((el) => {
         if (el.value !== el.dataset.orig) editedFields[el.dataset.jiraEdit] = el.value;
       });
+      const repairValues = {};
+      card.querySelectorAll('[data-repair-id]').forEach((el) => {
+        if (el.value.trim()) repairValues[el.dataset.repairId] = el.value;
+        el.disabled = true;
+      });
       // Send the edited content, not the original draft.
       const richEditor = !!editArea?.classList.contains('gcc-rich-editor');
       const editedText =
@@ -14414,6 +14475,7 @@ function _injectDraftApprovalCard(
         ...(richEditor ? { edited_html: editArea.innerHTML } : {}),
         ...(editedText !== null ? { edited_message: editedText } : {}),
         ...(Object.keys(editedFields).length ? { edited_fields: editedFields } : {}),
+        ...(Object.keys(repairValues).length ? { field_values: repairValues } : {}),
         ...headerEdits(),
       });
       let res = await fetch('/api/drafts/' + draftId + '/approve', {
@@ -14493,9 +14555,17 @@ function _injectDraftApprovalCard(
         // Parse structured field errors from 422 responses (e.g. missing required Jira fields)
         let displayMsg = e.message;
         let tellGatorMsg = null;
+        const repairFields = _repairFieldsFromDetail(e.message);
+        card.querySelectorAll('[data-repair-id]').forEach((el) => (el.disabled = false));
         try {
           const parsed = JSON.parse(e.message);
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          if (repairFields.length) {
+            displayMsg = 'Jira needs more information to create this ticket.';
+            const names = repairFields.map((f) => f.name || f.id).join(', ');
+            tellGatorMsg = `The draft failed because Jira needs: ${names}. Please ask me for the values and re-draft.`;
+            _renderJiraRepairFields(card, errDiv, repairFields);
+            approveBtn.textContent = 'Add and create';
+          } else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             const lines = Object.entries(parsed).map(([f, m]) => `• ${f}: ${m}`);
             displayMsg = 'Required fields missing:\n' + lines.join('\n');
             tellGatorMsg = `The draft failed because these required fields are missing: ${lines.join(', ')}. Please ask me for the values and re-draft.`;
@@ -14519,7 +14589,7 @@ function _injectDraftApprovalCard(
               chatForm.dispatchEvent(new Event('submit', { bubbles: true }));
             }
           });
-          errDiv.after(tellBtn);
+          (card.querySelector('.gcc-repair') || errDiv).after(tellBtn);
         }
       }
     }
