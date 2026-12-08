@@ -707,7 +707,13 @@
           }
           return refreshAndAdvance().then(function () {
             var next = autoRunNext();
-            if (!next) stopHint();
+            if (!next) {
+              stopHint();
+              // The user dismissed during background work: the overlay is gone, so the Done
+              // button never fires and onDone never refreshes the Settings MCP table.
+              if (!overlay && typeof window._loadMcpConnections === 'function')
+                window._loadMcpConnections();
+            }
             return next;
           });
         })

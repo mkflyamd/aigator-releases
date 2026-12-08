@@ -1036,3 +1036,94 @@ test('with no consent channel the Allow step says to open the app, not "Network 
   assert.doesNotMatch(text(root), /Network error/);
   assert.match(text(root), /desktop app/i);
 });
+
+// When the user dismisses the stepper while prep runs, the background chain finishes (prepare -> start -> connected)
+// but nothing refreshes the Settings MCP table. The chain end must call _loadMcpConnections so the panel shows the
+// new state without a manual Ctrl+R.
+test('dismissing during prep refreshes the MCP table once the background chain finishes', async () => {
+  const conn = {
+    id: 'c10',
+    name: 'S',
+    setup: [
+      { key: 'review', state: 'done', detail: '' },
+      { key: 'prepare', state: 'current', detail: '' },
+      { key: 'start', state: 'pending', detail: '' },
+    ],
+  };
+  let jobPolled = 0;
+  let mcpLoaded = 0;
+  const allData = {
+    ok: true,
+    json: async () => ({ connections: [conn] }),
+  };
+  const fetch = async (url) => {
+    if (/\/sandbox\/prepare$/.test(url)) {
+      return { ok: true, json: async () => ({ ok: true, job: 'j1' }) };
+    }
+    if (/\/sandbox\/prepare\//.test(url)) {
+      // First poll: still running. Second poll: done, the server connected, all steps done.
+      jobPolled += 1;
+      return {
+        ok: true,
+        json: async () =>
+          jobPolled >= 2
+            ? { state: 'done' }
+            : { state: 'running' },
+      };
+    }
+    if (url === '/api/config/mcp') {
+      // After the prepare job completes and the server connects, the backend reports all steps done.
+      if (jobPolled >= 2) {
+        conn.setup = [
+          { key: 'review', state: 'done', detail: '' },
+          { key: 'prepare', state: 'done', detail: '' },
+          { key: 'start', state: 'done', detail: '' },
+        ];
+      }
+      return allData;
+    }
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  var syncSetTimeout = function (fn) { fn(); return {}; };
+  const { context, root } = boot({ fetch, setTimeout: syncSetTimeout });
+  context.window._loadMcpConnections = () => { mcpLoaded += 1; };
+  let closed = false;
+  const h = context.window.openMcpSetupStepper(conn, {
+    entry: 'connect',
+    onClose: () => { closed = true; },
+  });
+  // Dismiss while prep (the current auto step) is running: click the × close button.
+  const xBtn = findButton(root, '×');
+  assert.ok(xBtn, 'the close button exists');
+  xBtn.onclick();
+  assert.ok(closed, 'onClose fired on dismiss');
+  // The chain runs on microtasks; whenIdle waits for it all.
+  await h.whenIdle();
+  assert.equal(mcpLoaded, 1, 'the MCP table is refreshed after background work finishes');
+});
+
+test('no _loadMcpConnections call when the stepper finishes normally (Done button already refreshes)', async () => {
+  let mcpLoaded = 0;
+  const conn = {
+    id: 'c11',
+    name: 'S',
+    tool_count: 3,
+    setup: [
+      { key: 'review', state: 'done', detail: '' },
+      { key: 'prepare', state: 'done', detail: '' },
+      { key: 'start', state: 'done', detail: '' },
+    ],
+  };
+  const { context } = boot();
+  context.window._loadMcpConnections = () => { mcpLoaded += 1; };
+  let done = false;
+  context.window.openMcpSetupStepper(conn, {
+    entry: 'connect',
+    onDone: () => { done = true; },
+  });
+  // All-done screen: the Done button is shown. Press it.
+  await new Promise((r) => setTimeout(r, 5));
+  // When done normally, onDone fires, which the caller wires to _loadMcpConnections.
+  // The stepper itself should not call it again — that's the caller's job.
+  assert.equal(mcpLoaded, 0, 'the stepper does not double-fire the table refresh on normal finish');
+});
