@@ -549,21 +549,11 @@
       if (first && first.focus) first.focus();
     }
 
-    // The Gator loader and one status line that is replaced, never stacked, with one sentence on why it takes time.
-    // No percent and no timer: the backend job is what advances, and the page only says that it is working.
+    // Progress bar (matching mock) with a phase label, Cancel button, and elapsed time.
     function renderRunning(key) {
       var kind = flowKind();
       var starting = key === 'start';
-      var line =
-        kind === 'hosted'
-          ? 'Connecting to ' + name + '…'
-          : starting
-            ? kind === 'sandbox'
-              ? 'Starting ' + name + ' in its sandbox…'
-              : 'Starting ' + name + '…'
-            : kind === 'sandbox'
-              ? 'Building a sandbox for ' + name + '…'
-              : 'Preparing packages…';
+      var title = starting ? 'Starting ' + name + '…' : 'Set up ' + name;
       var why =
         kind === 'hosted'
           ? 'Gator is connecting to ' + name + ' and checking that it answers.'
@@ -573,31 +563,38 @@
               ' in its own sandbox, so it can reach only what you approved. Building it takes a few minutes the first time, then it starts instantly.'
             : name +
               ' runs on your computer, so Gator is downloading what it needs first. The first run takes a few minutes, then it starts instantly.';
-      body.appendChild($el('h3', { className: 'mcp-step-title', textContent: 'Set up ' + name }));
-      body.appendChild(
-        $el('div', { class: 'gator-loading', 'aria-hidden': 'true' }, [
-          $el('div', { class: 'gator-loading-icon' }, [
-            $el('span', { class: 'gator-chomp', textContent: '🐊' }),
-            $el('span', { class: 'gator-dots' }, [
-              $el('span', { textContent: '.' }),
-              $el('span', { textContent: '.' }),
-              $el('span', { textContent: '.' }),
-            ]),
-          ]),
-        ]),
-      );
-      var status = $el('div', { class: 'mcp-run-status', role: 'status', 'aria-live': 'polite' });
-      status.appendChild($el('p', { class: 'mcp-status', textContent: line }));
-      body.appendChild(status);
+      body.appendChild($el('h3', { className: 'mcp-step-title', textContent: title }));
       body.appendChild($el('p', { class: 'mcp-step-text', textContent: why }));
-      if (slow)
-        body.appendChild(
-          $el('p', {
-            class: 'mcp-status sub',
-            role: 'status',
-            textContent: 'Still working. This only happens the first time.',
-          }),
-        );
+
+      // Progress bar from the mock
+      var progBar = $el('div', { class: 'mcp-prog', role: 'progressbar', 'aria-label': 'Preparation progress' });
+      var progFill = $el('span', { id: '_mcp_prog_fill', style: 'display:block;height:100%;border-radius:99px;transition:width 0.3s' });
+      progFill.style.width = '0%';
+      progFill.style.background = 'var(--accent,#4ade80)';
+      progBar.appendChild(progFill);
+      body.appendChild(progBar);
+
+      // Stage label row
+      var stage = $el('div', { class: 'mcp-stage' });
+      var stageLabel = $el('span', { id: '_mcp_stage_label', textContent: starting ? 'Starting…' : 'Starting…' });
+      var stagePill = $el('span', {
+        class: 'pill p-idle chk',
+        id: '_mcp_stage_pill',
+        textContent: 'Working',
+      });
+      stage.appendChild(stageLabel);
+      stage.appendChild(stagePill);
+      body.appendChild(stage);
+
+      // Elapsed time
+      var elapsed = $el('span', { class: 'mcp-resume', id: '_mcp_elapsed', style: 'display:block;margin-top:4px' });
+
+      body.appendChild($el('p', {
+        class: 'mcp-resume',
+        id: '_mcp_progress_note',
+        textContent: 'Gator tells you when it\'s ready',
+      }));
+
       footer.appendChild($el('span', { class: 'grow' }));
       var bg = $el('button', {
         class: 'btn-ghost',
@@ -606,6 +603,20 @@
       });
       bg.onclick = dismiss;
       footer.appendChild(bg);
+
+      // Cancel button (ghost, inline right)
+      var cancelBtn = $el('button', {
+        class: 'btn-ghost',
+        id: '_mcp_cancel_btn',
+        type: 'button',
+        textContent: 'Cancel',
+      });
+      cancelBtn.onclick = function () {
+        cancelBtn.disabled = true;
+        cancelBtn.textContent = 'Cancelling…';
+        if (typeof _mcp_cancelJob === 'function') _mcp_cancelJob();
+      };
+      footer.appendChild(cancelBtn);
       focusPrimary(bg);
     }
 
@@ -838,32 +849,78 @@
     }
 
     // Poll GET .../sandbox/prepare/{job} to done or failed. Polling goes on if the dialog was closed (setup keeps going
-    // in the background); only render() is a no-op then.
+    // in the background); only render() is a no-op then. Updates the progress bar from the job's phase.
     function pollPrepare(base, job) {
       if (!job) return Promise.resolve({ error: 'No preparation job to wait on.' });
+      var started = Date.now();
+      var canceled = false;
+      window._mcp_cancelJob = function () {
+        canceled = true;
+        return fetch(base + '/sandbox/prepare/' + encodeURIComponent(job) + '/cancel', {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRFToken': _csrf() },
+          body: '{}',
+        }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () {});
+      };
+      var PHASE_LABEL = {
+        starting: 'Starting…',
+        venv: 'Creating virtual environment…',
+        install: 'Installing packages…',
+        cancelled: 'Cancelled',
+      };
       return new Promise(function (resolve) {
         var tries = 0;
         function tick() {
+          if (canceled) return resolve({ error: 'Preparation was cancelled.' });
           fetch(base + '/sandbox/prepare/' + encodeURIComponent(job))
-            .then(function (r) {
-              return r.json();
-            })
+            .then(function (r) { return r.json(); })
             .then(function (data) {
+              if (data && data.state === 'cancelled') return resolve({ error: 'Preparation was cancelled.' });
               if (data && data.state === 'done') return resolve(null);
               if (data && data.state === 'failed')
                 return resolve({ error: data.error || 'Preparation failed.' });
-              if (++tries > 900)
-                return resolve({ error: 'Preparation is taking longer than expected.' });
+              // Update progress bar and stage label from the job's phase
+              if (data && data.progress && data.progress.phase) {
+                var phase = data.progress.phase;
+                var lbl = document.getElementById('_mcp_stage_label');
+                var pill = document.getElementById('_mcp_stage_pill');
+                var fill = document.getElementById('_mcp_prog_fill');
+                if (lbl) lbl.textContent = PHASE_LABEL[phase] || phase;
+                if (pill) {
+                  pill.textContent = phase === 'cancelled' ? 'Stopped' : 'Working';
+                  pill.className = 'pill p-idle chk';
+                }
+                if (fill) {
+                  if (phase === 'venv') fill.style.width = '30%';
+                  else if (phase === 'install') fill.style.width = '60%';
+                  else if (phase === 'starting') fill.style.width = '5%';
+                }
+              }
+              if (++tries > 900) {
+                return resolve({ error: 'Preparation is taking longer than expected (' + _elapsed(started) + ' elapsed).' });
+              }
               setTimeout(tick, 2000);
             })
             .catch(function () {
               if (++tries > 900)
-                return resolve({ error: 'Preparation is taking longer than expected.' });
+                return resolve({ error: 'Preparation is taking longer than expected (' + _elapsed(started) + ' elapsed).' });
               setTimeout(tick, 2000);
             });
         }
         tick();
       });
+    }
+
+    function _elapsed(started) {
+      var sec = Math.round((Date.now() - started) / 1000);
+      if (sec < 60) return sec + 's';
+      var min = Math.floor(sec / 60);
+      var s = sec % 60;
+      return min + 'm ' + s + 's';
+    }
+
+    function _csrf() {
+      var el = document.querySelector('meta[name=csrf-token], input[name=_csrf_token]');
+      return el ? (el.content || el.value || '') : '';
     }
 
     // Re-read the row so the next render shows the backend's own `setup` (the only source of truth for progress).

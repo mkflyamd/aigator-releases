@@ -109,7 +109,22 @@ def sandbox_prepare_status(connection_id: str, job_id: str):
     job = mcp_service.prepare_job(job_id)
     if job is None or job["connection_id"] != connection_id:
         raise HTTPException(status_code=404, detail="No such preparation job.")
-    return {"ok": True, "state": job["state"], "error": job["error"]}
+    state = job["state"]
+    resp = {"ok": True, "state": state, "error": job["error"]}
+    if isinstance(job.get("progress"), dict):
+        resp["progress"] = job["progress"]
+    return resp
+
+
+@router.post("/api/config/mcp/{connection_id}/sandbox/prepare/{job_id}/cancel", dependencies=[Depends(verify_csrf), Depends(require_shell_key)])
+def sandbox_prepare_cancel(connection_id: str, job_id: str):
+    """Cancel a running preparation job so the dialog can stop polling and the user can retry later."""
+    from marketplace import mcp_service
+
+    cancelled = mcp_service.cancel_prepare_job(job_id)
+    if not cancelled:
+        raise HTTPException(status_code=404, detail="No such preparation job, or it is already done.")
+    return {"ok": True, "state": "cancelled"}
 
 
 def _connect_after_preparation(connection_id: str) -> None:

@@ -128,6 +128,9 @@ def test_a_containable_server_with_no_review_needs_the_review_not_the_host():
     "'foo' is not recognized as an internal or external command",
     "The command 'uvx' for this MCP server wasn't found on PATH.",
     "The sandbox is unavailable: AppContainer cannot be created",
+    "subprocess closed stdout (exit code 0xC0000142)",
+    "STATUS_DLL_INIT_FAILED: a native module could not load",
+    "The application was unable to start correctly (0xc0000142)",
 ])
 def test_a_failure_the_sandbox_caused_points_to_the_host(text):
     assert classify_failure(text)

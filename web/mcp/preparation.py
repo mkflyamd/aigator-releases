@@ -81,9 +81,12 @@ def _run(argv: list[str], uv: Path, deps: Path, cache: Path) -> tuple[bool, str]
 
 
 def prepare_python(connection_id: str, dependencies: Sequence[str], python: str, uv: Path,
-                   root: Path | None = None) -> PrepareResult:
+                   root: Path | None = None, progress: dict | None = None) -> PrepareResult:
     """Build `deps/venv` with `dependencies` installed, in the preparation sandbox. A uv-managed Python is downloaded
-    into `deps/python`, so the container never needs the user's own interpreter folder."""
+    into `deps/python`, so the container never needs the user's own interpreter folder.
+
+    `progress` (optional) is a shared dict that the background job reads; keys updated:
+    - ``phase``: ``"venv"``, then ``"install"``"""
     uv = Path(uv)
     bad = next((d for d in (*dependencies, python or "") if _option_like(d)), None)
     if bad is not None:
@@ -103,8 +106,12 @@ def prepare_python(connection_id: str, dependencies: Sequence[str], python: str,
                                     "replaced. Stop it and prepare again.")
     try:
         python_args = ["--python", python] if python else []
+        if progress is not None:
+            progress["phase"] = "venv"
         ok, error = _run([str(uv), "venv", "--managed-python", *python_args, str(deps / "venv")], uv, deps, cache)
         if ok and dependencies:
+            if progress is not None:
+                progress["phase"] = "install"
             ok, error = _run([str(uv), "pip", "install", "--python", str(venv_python(deps)), *dependencies], uv, deps, cache)
     finally:
         shutil.rmtree(cache, ignore_errors=True)

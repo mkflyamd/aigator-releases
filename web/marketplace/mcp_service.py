@@ -728,7 +728,7 @@ def _drop_baseline(target: dict) -> None:
         target["sandbox"].pop("baseline", None)
 
 
-def prepare(conn: dict, only_if_unbuilt: bool = False) -> Result:
+def prepare(conn: dict, only_if_unbuilt: bool = False, progress: dict | None = None) -> Result:
     """Build this server's packages in the preparation sandbox and record the baseline of what was built. Needs a
     current approval: the user has seen that packages are downloaded and where the network is on.
 
@@ -752,7 +752,8 @@ def prepare(conn: dict, only_if_unbuilt: bool = False) -> Result:
         # approval holds files in the old `deps/venv`: Windows then refuses the delete and the rebuild fails. The next
         # start spawns a fresh process under the new approval.
         release_all_for(connection_id)
-        built = preparation.prepare_python(connection_id, deps.get("dependencies", []), deps.get("python", ""), Path(uv))
+        built = preparation.prepare_python(connection_id, deps.get("dependencies", []), deps.get("python", ""), Path(uv),
+                                           progress=progress)
         if not built.ok:
             _update(connection_id, _drop_baseline)
             return Result(False, (connection_id,), built.error)
@@ -796,17 +797,23 @@ def start_prepare_job(conn: dict, on_success: Callable[[str], None] | None = Non
     running = _job_for(conn["id"])
     if running is not None:
         return running["id"]
-    job = {"id": uuid.uuid4().hex, "connection_id": conn["id"], "state": "running", "error": ""}
+    job = {"id": uuid.uuid4().hex, "connection_id": conn["id"], "state": "running", "error": "",
+           "progress": {"phase": "starting"}}
     with _PREPARE_JOBS_LOCK:
         _PREPARE_JOBS[job["id"]] = job
 
     def run():
         try:
-            result = prepare(dict(conn))
+            result = prepare(dict(conn), progress=job["progress"])
             job["error"] = "" if result.ok else (result.error or "Preparation failed.")
         except Exception as exc:  # a crash is a failed job, never a lost request
             job["error"] = f"Preparation failed: {exc}"
-        job["state"] = "failed" if job["error"] else "done"
+        # If the user cancelled while we were preparing, keep the cancelled state
+        # and skip both the error overwrite and the on_success callback.
+        with _PREPARE_JOBS_LOCK:
+            if job.get("state") == "cancelled":
+                return
+            job["state"] = "failed" if job["error"] else "done"
         if job["state"] == "done" and on_success is not None:
             try:
                 on_success(conn["id"])
@@ -815,6 +822,18 @@ def start_prepare_job(conn: dict, on_success: Callable[[str], None] | None = Non
 
     threading.Thread(target=run, daemon=True).start()
     return job["id"]
+
+
+def cancel_prepare_job(job_id: str) -> bool:
+    """Mark a running preparation job as cancelled. The worker thread still finishes but its result is discarded.
+    Returns False if the job was not found or is already done."""
+    with _PREPARE_JOBS_LOCK:
+        job = _PREPARE_JOBS.get(job_id)
+        if job is None or job["state"] not in ("running",):
+            return False
+        job["state"] = "cancelled"
+        job["progress"] = dict(job.get("progress") or {}, phase="cancelled")
+        return True
 
 
 def prepare_job(job_id: str) -> dict | None:

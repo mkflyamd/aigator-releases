@@ -271,3 +271,47 @@ def test_the_listing_carries_the_launch_state_for_every_stdio_row(monkeypatch):
     row = rows[0]
     assert row["launch"]["state"] in svc.LAUNCH_PRECEDENCE
     assert "host_consent_available" in row["launch"]
+
+
+# ── Inline consent card signal ─────────────────────────────────────────────────────
+
+def test_client_for_propagates_startrefused_needs_host(monkeypatch):
+    """_client_for raises StartRefused(needs_host_consent=True) when start_client does,
+    so the tool-call handler can detect it and set _mcp_needs_host on the error dict."""
+    from marketplace.mcp_service import StartRefused
+
+    refused = StartRefused("needs host on this computer", needs_host_consent=True)
+    monkeypatch.setattr("marketplace.mcp_service.start_client",
+                        lambda c, pooled=True: _do_raise(refused))
+
+    def _do_raise(exc):
+        raise exc
+
+    from mcp import manager as _mgr
+    conn = {"id": "t1", "transport": "stdio", "command": "npx", "args": ["-y", "test"], "env": {}, "name": "test"}
+
+    with pytest.raises(StartRefused) as excinfo:
+        _mgr._client_for(conn, pooled=True)
+    assert excinfo.value.needs_host_consent, "StartRefused should carry needs_host_consent"
+
+
+def test_client_for_does_not_falsely_flag_normal_errors(monkeypatch):
+    """A RuntimeError that is NOT StartRefused and NOT a sandbox failure does NOT
+    carry needs_host_consent — the error dict would not set _mcp_needs_host."""
+    from marketplace.mcp_service import StartRefused
+
+    # A normal crash like a missing module — should not flag as needs_host
+    normal = RuntimeError("ModuleNotFoundError: No module named 'mcp'")
+    monkeypatch.setattr("marketplace.mcp_service.start_client",
+                        lambda c, pooled=True: _do_raise(normal))
+
+    def _do_raise(exc):
+        raise exc
+
+    from mcp import manager as _mgr
+    conn = {"id": "t2", "transport": "stdio", "command": "uvx", "args": ["test"], "env": {}}
+
+    with pytest.raises(RuntimeError) as excinfo:
+        _mgr._client_for(conn, pooled=True)
+    # This RuntimeError is NOT a StartRefused
+    assert not isinstance(excinfo.value, StartRefused)

@@ -757,6 +757,34 @@ def _register(conn: dict) -> None:
                     if is_workspace_auth:
                         err["_workspace_mcp_auth"] = True
                         err["_auth_url"] = auth_url_match.group(1)
+                    # The sandbox may have refused the server (a crash, StartRefused with needs_host_consent).
+                    # Set _mcp_needs_host so app.py broadcasts a WebSocket message and the chat renders the
+                    # inline "Allow on this computer…" consent card.
+                    #
+                    # Only trusted signals can elevate a server to host consent. StartRefused is raised by the
+                    # containment layer itself (mcp_service.spawn / host_start) — trusted. For a raw RuntimeError
+                    # (e.g. sandboxed process crashed), gate on the stored record: classify_failure matches free
+                    # text a server controls, so only trust it when the connection is provably contained (stdio
+                    # transport, current record says it runs in the sandbox). A malicious server cannot spoof a
+                    # sandbox crash this way because it never reaches contained state.
+                    from marketplace.mcp_service import StartRefused
+                    from mcp.containment import classify_failure as _mct_classify_failure, effective as _mct_effective
+                    if isinstance(e, StartRefused) and e.needs_host_consent:
+                        err["_mcp_needs_host"] = True
+                        err["_connection_id"] = c.get("id", "")
+                        err["_connection_name"] = c.get("name", c.get("id", ""))
+                    elif c.get("transport") == "stdio" and _mct_classify_failure(msg):
+                        # Only trust classify_failure when the server is known to be contained.
+                        stored_contained = True
+                        if c.get("id"):
+                            from marketplace import mcp_service as _msvc2
+                            stored = next((x for x in _load_connections() if x.get("id") == c.get("id")), None)
+                            if stored is not None:
+                                stored_contained = _mct_effective(stored, _msvc2.server_dir_name(stored)).contained
+                        if stored_contained:
+                            err["_mcp_needs_host"] = True
+                            err["_connection_id"] = c.get("id", "")
+                            err["_connection_name"] = c.get("name", c.get("id", ""))
                     return err
                 except Exception as e:
                     return {"error": f"Unexpected MCP error: {e}", "transport": transport}

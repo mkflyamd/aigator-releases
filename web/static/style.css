@@ -21201,6 +21201,35 @@ select.mcp-form-input {
   animation: none;
   transition: width 0.3s ease;
 }
+
+/* Body progress bar (mock: .mcp-prog) */
+.mcp-prog {
+  height: 6px;
+  border-radius: 99px;
+  background: var(--surface2, #1a2332);
+  overflow: hidden;
+  margin: 6px 0 2px;
+}
+.mcp-prog span {
+  display: block;
+  height: 100%;
+  background: var(--accent, #4ade80);
+  border-radius: 99px;
+}
+
+/* Stage row (mock: .mcp-stage) */
+.mcp-stage {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+  color: var(--text-dim, #6b8db5);
+  margin-top: 4px;
+}
+.mcp-stage .pill {
+  margin-left: auto;
+}
+
 @keyframes mcp-shimmer {
   0% {
     transform: translateX(-100%);
@@ -21577,6 +21606,9 @@ select.mcp-form-input {
 /* Light-mode overrides */
 [data-theme='light'] .mcp-progress-bar {
   background: var(--border);
+}
+[data-theme='light'] .mcp-prog {
+  background: var(--surface2);
 }
 [data-theme='light'] .mcp-connect-server {
   border-bottom-color: var(--border);

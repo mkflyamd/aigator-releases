@@ -370,10 +370,15 @@ class StdioMCPClient:
         if self._limit_error:
             raise RuntimeError(f"{self._name}: {self._limit_error}")
         if line is _EOF:
+            detail = ""
             if self._proc is not None:
                 self._proc.wait(1.0)
+                exit_code = self._proc.poll()
+                if exit_code and exit_code != 0:
+                    detail = f" (exit code 0x{exit_code:X})"
             stderr = self._stderr_tail()
-            detail = f"\nServer stderr:\n{stderr}" if stderr else ""
+            if stderr:
+                detail += f"\nServer stderr:\n{stderr}"
             raise RuntimeError(f"{self._name}: subprocess closed stdout{detail}")
         with self._queued_lock:
             self._queued -= len(line)

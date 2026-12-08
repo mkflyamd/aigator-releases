@@ -142,6 +142,12 @@ _HOST_REASONS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r"wasn't found on PATH|not found on PATH", "The sandbox cannot find a program this server needs."),
         # The container itself could not be made (a policy, a DACL, a missing Windows feature).
         (r"sandbox (?:is )?unavailable|sandbox could not", "The sandbox could not be started on this computer."),
+        # Windows AppContainer: a native module's DllMain failed. node.exe exits 0xC0000142,
+        # often because the sandbox cannot read a VC++ redist DLL, an ODBC driver, or a crypto
+        # library the module links against. The exit code reaches classify_failure through the
+        # stderr tail (the OS dialog writes to the console) or the exit code captured on EOF.
+        (r"\b0xc0000142\b|STATUS_DLL_INIT_FAILED|DLL init failed|unable to start correctly",
+         "The sandbox could not load a native module this MCP server needs."),
     )
 )
 
