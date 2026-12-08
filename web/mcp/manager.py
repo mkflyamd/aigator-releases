@@ -2594,7 +2594,7 @@ def list_with_status() -> list[dict]:
             if mcp_service.prepare_running(conn["id"]):
                 # A background prepare is in flight: the row says Preparing, never Off, until the job ends.
                 row["launch"] = {"state": "needs_prepare", "reason": "Preparing its packages…",
-                                 "host_consent_available": False}
+                                 "host_consent_available": False, "preparing": True}
         else:
             row["url_hint"] = _url_hint(conn.get("url", ""))
             row["auth_type"] = conn.get("auth_type", "none")

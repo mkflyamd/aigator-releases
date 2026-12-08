@@ -1435,6 +1435,7 @@ def test_a_row_whose_prepare_job_is_running_reads_needs_prepare(monkeypatch):
     row = manager.list_with_status()[0]
     assert row["launch"]["state"] == "needs_prepare"
     assert "Preparing" in row["launch"]["reason"]
+    assert row["launch"]["preparing"] is True
 
 
 def test_a_connected_row_does_not_report_preparing(monkeypatch):
@@ -1448,3 +1449,4 @@ def test_a_connected_row_does_not_report_preparing(monkeypatch):
     monkeypatch.setattr(mcp_service, "prepare_running", lambda cid: False)
     row = manager.list_with_status()[0]
     assert row["launch"]["state"] == "connected"
+    assert not row["launch"].get("preparing")

@@ -21089,10 +21089,11 @@ async function _checkMcpHealth(id, dotEl) {
 let _mcpLoadGeneration = 0;
 
 // A start runs in the background, so a list loaded right after Allow/Approve shows the old row until the user reloads.
-// Keep reloading while any row is connecting, and for a few loads after the user's own action (the row has not yet
-// flipped to "connecting" when the first reload lands). Bounded so a stuck row cannot poll forever.
+// Keep reloading while any row is connecting or its packages are being prepared, and for a few loads after the user's
+// own action (the row has not yet flipped to "connecting" when the first reload lands). Bounded (15 min, longer than a
+// package install) so a stuck row cannot poll forever.
 const _MCP_POLL_MS = 2000;
-const _MCP_POLL_MAX = 150;
+const _MCP_POLL_MAX = 450;
 let _mcpPollTimer = null;
 let _mcpPollGrace = 0;
 let _mcpPollCount = 0;
@@ -21100,7 +21101,9 @@ function _scheduleMcpPoll(connections) {
   clearTimeout(_mcpPollTimer);
   _mcpPollTimer = null;
   const busy = connections.some(
-    (c) => c.connect_status === 'connecting' || (c.launch && c.launch.state === 'connecting'),
+    (c) =>
+      c.connect_status === 'connecting' ||
+      (c.launch && (c.launch.state === 'connecting' || c.launch.preparing === true)),
   );
   if (!busy && _mcpPollGrace <= 0) {
     _mcpPollCount = 0;

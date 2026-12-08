@@ -31,7 +31,7 @@ function harness() {
     },
     clearTimeout: (id) => timers.delete(id),
     _MCP_POLL_MS: 2000,
-    _MCP_POLL_MAX: 150,
+    _MCP_POLL_MAX: 450,
     _loadMcpConnections: () => {},
   };
   // The poll state is top-level `let` in app.js; slice the declarations together with the functions so the sandbox
@@ -56,6 +56,19 @@ test('a connecting row schedules a poll, and stopping cancels it', () => {
   ctx._stopMcpPoll();
   assert.strictEqual(timers.size, 0, 'stopping cancels the pending poll');
   assert.strictEqual(ctx.state().timer, null, 'the timer handle is cleared');
+});
+
+test('a row whose prepare job is running keeps the list polling until it finishes', () => {
+  const { ctx, timers } = harness();
+  ctx._scheduleMcpPoll([{ launch: { state: 'needs_prepare', preparing: true } }]);
+  assert.strictEqual(timers.size, 1, 'a preparing row schedules a poll so the row flips when the job ends');
+  ctx._stopMcpPoll();
+});
+
+test('a needs_prepare row with no job running does not poll forever', () => {
+  const { ctx, timers } = harness();
+  ctx._scheduleMcpPoll([{ launch: { state: 'needs_prepare' } }]);
+  assert.strictEqual(timers.size, 0, 'nothing is in flight, so there is nothing to wait for');
 });
 
 test('stopping also resets the grace and count so a later open starts clean', () => {
