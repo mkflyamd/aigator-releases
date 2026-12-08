@@ -25,6 +25,7 @@ function fakeElement(tag) {
     tagName: tag,
     children: [],
     dataset: {},
+    attrs: {},
     style: {},
     value: '',
     textContent: '',
@@ -38,12 +39,35 @@ function fakeElement(tag) {
     remove() {
       this.removed = true;
     },
+    setAttribute(k, v) {
+      this.attrs[k] = v;
+    },
+    addEventListener(type, fn) {
+      (this.listeners ||= {})[type] = fn;
+    },
+    focus() {
+      this.focused = true;
+    },
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) =>
+        n.children.forEach((c) => {
+          if (sel === '[data-repair-id]' && c.dataset.repairId) out.push(c);
+          walk(c);
+        });
+      walk(this);
+      return sel === '[data-repair-id]' ? out : [];
+    },
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    },
   };
   return el;
 }
 
 function render(fields, existing = []) {
   const created = [];
+  const replaced = [];
   const sandbox = {
     document: {
       createElement: (tag) => {
@@ -52,15 +76,28 @@ function render(fields, existing = []) {
         return el;
       },
     },
+    _replaceSelectWithDropdown: (select) => replaced.push(select),
   };
-  const fn = load('_renderJiraRepairFields', sandbox);
+  const start = source.indexOf('function _repairHint');
+  const end = source.indexOf(
+    '\nfunction ',
+    source.indexOf('function _renderJiraRepairFields') + 10,
+  );
+  vm.createContext(sandbox);
+  vm.runInContext(source.slice(start, end) + '\nthis.fn = _renderJiraRepairFields;', sandbox);
+  const box = { before: null };
   const card = {
     querySelectorAll: () => existing,
     querySelector: () => null,
   };
-  const anchor = fakeElement('div');
-  fn(card, anchor, fields);
-  return { box: anchor.prev, created };
+  const row = fakeElement('div');
+  const approveBtn = fakeElement('button');
+  approveBtn.parentNode = row;
+  sandbox.fn(card, approveBtn, fields);
+  created.forEach((el) => {
+    if (el.className === 'gcc-repair') box.el = el;
+  });
+  return { box: row.prev, created, replaced, approveBtn };
 }
 
 test('the repair fields are read from the 422 detail', () => {
@@ -122,7 +159,53 @@ test('values typed before a rebuild are kept and the old box is removed', () => 
   assert.strictEqual(created.find((e) => e.dataset.repairId === 'd').value, '2026-12-31');
 });
 
+test('the box opens with one alert sentence, then labelled inputs that reuse the card styles', () => {
+  const { box, created } = render([{ id: 'd', name: 'Start date', type: 'date', allowed: [] }]);
+  assert.strictEqual(box.children[0].className, 'gcc-repair-msg');
+  assert.strictEqual(box.children[0].attrs.role, 'alert');
+  assert.strictEqual(
+    box.children[0].textContent,
+    'Jira needs more information to create this ticket.',
+  );
+  const label = created.find((e) => e.tagName === 'label');
+  const input = created.find((e) => e.dataset.repairId === 'd');
+  assert.strictEqual(label.className, 'gcc-field-key');
+  assert.strictEqual(label.htmlFor, input.id);
+  assert.strictEqual(input.className, 'gcc-field-edit');
+  assert.strictEqual(input.attrs['aria-required'], 'true');
+  assert.strictEqual(input.focused, true);
+  assert(!created.some((e) => e.tagName === 'label' && e.children.length));
+});
+
+test('a choice field is swapped for the styled dropdown, never left as a native select', () => {
+  const { replaced } = render([
+    { id: 't', name: 'Team', type: 'option', allowed: [{ id: '11', name: 'Red' }] },
+  ]);
+  assert.strictEqual(replaced.length, 1);
+  assert.strictEqual(replaced[0].dataset.repairId, 't');
+});
+
+test('a hint shows only when it says more than "<name> is required."', () => {
+  const hint = load('_repairHint');
+  assert.strictEqual(hint({ name: 'Start date', message: 'Start date is required.' }), '');
+  assert.strictEqual(hint({ name: 'Start date', message: 'start date is required' }), '');
+  assert.strictEqual(hint({ name: 'Start date', message: 'Required by this Jira project.' }), '');
+  assert.strictEqual(hint({ name: 'Team', message: 'customfield_10020 is required' }), '');
+  assert.strictEqual(
+    hint({ name: 'Team', message: 'Pick a team you belong to.' }),
+    'Pick a team you belong to.',
+  );
+  assert.strictEqual(hint({ name: 'A (b)', message: 'A (b) is required.' }), '');
+});
+
+test('a field repair is not styled as a failure and success clears the box', () => {
+  assert(source.includes("if (!repairFields.length) approveBtn.classList.add('gcc-failed');"));
+  assert(source.includes("approveBtn.classList.remove('gcc-failed');"));
+  assert(source.includes("card.querySelectorAll('.gcc-draft-error, .gcc-tell-gator-btn')"));
+  assert(source.includes('el._destroyDropdown?.()'));
+});
+
 test('the approve handler sends the entered values as field_values', () => {
   assert(source.includes('{ field_values: repairValues }'));
-  assert(source.includes('_renderJiraRepairFields(card, approveBtn.parentNode, repairFields)'));
+  assert(source.includes('_renderJiraRepairFields(card, approveBtn, repairFields)'));
 });

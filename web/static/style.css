@@ -7598,6 +7598,37 @@ textarea.gcc-field-edit {
   margin-top: 6px;
   padding: 3px 10px;
 }
+.gcc-repair {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 8px 0;
+  width: 100%;
+  max-width: 320px;
+}
+.gcc-repair-msg {
+  color: var(--text-sub, #999);
+  font-size: 0.82rem;
+  margin: 0 0 2px;
+}
+.gcc-repair-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.gcc-repair-field .gcc-field-key {
+  min-width: unset;
+}
+.gcc-repair-hint {
+  color: var(--text-sub, #999);
+  font-size: 0.75rem;
+}
+.gcc-repair input[type='date'] {
+  color-scheme: dark;
+}
+[data-theme='light'] .gcc-repair input[type='date'] {
+  color-scheme: light;
+}
 
 .gcc-view-link {
   font-size: 0.78rem;

@@ -7526,6 +7526,7 @@ function _replaceSelectWithDropdown(selectEl) {
     selectEl.dispatchEvent(new Event('change', { bubbles: true }));
   });
   selectEl.style.display = 'none';
+  selectEl._destroyDropdown = drop.destroy;
   selectEl.parentNode.insertBefore(drop.el, selectEl);
   // Keep dropdown in sync when value is set programmatically (e.g. _llmFillForm)
   Object.defineProperty(selectEl, 'value', {
@@ -10514,20 +10515,48 @@ function _repairFieldsFromDetail(message) {
   }
 }
 
-// One input per field Jira rejected, placed above the row that holds the Create button. Values typed earlier survive a rebuild.
-function _renderJiraRepairFields(card, anchor, fields) {
+// Jira says "<name> is required." for every field it lists, so only a message that adds something is shown.
+function _repairHint(field) {
+  const message = String(field.message || '').trim();
+  if (!message || message.includes('customfield_')) return '';
+  const name = String(field.name || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp('^' + name + ' is required\\.?$', 'i').test(message)) return '';
+  if (/^required by this jira project\.?$/i.test(message)) return '';
+  return message;
+}
+
+let _jiraRepairSeq = 0;
+
+// A dropdown's menu lives on document.body, so it has to be torn down with its box.
+function _removeJiraRepairBox(card) {
+  card.querySelectorAll('[data-repair-id]').forEach((el) => el._destroyDropdown?.());
+  card.querySelector('.gcc-repair')?.remove();
+}
+
+// One input per field Jira rejected, above the row holding the Create button. Values typed earlier survive a rebuild.
+function _renderJiraRepairFields(card, approveBtn, fields) {
   const kept = {};
   card.querySelectorAll('[data-repair-id]').forEach((el) => (kept[el.dataset.repairId] = el.value));
-  card.querySelector('.gcc-repair')?.remove();
+  _removeJiraRepairBox(card);
   const box = document.createElement('div');
   box.className = 'gcc-repair';
-  box.style.cssText = 'display:flex;flex-direction:column;gap:10px;margin:8px 0;max-width:320px;';
-  fields.forEach((f) => {
-    const wrap = document.createElement('label');
-    wrap.style.cssText = 'display:flex;flex-direction:column;gap:2px;font-size:0.85em;';
-    const name = document.createElement('span');
-    name.textContent = f.name || f.id;
-    wrap.appendChild(name);
+  const msg = document.createElement('div');
+  msg.className = 'gcc-repair-msg';
+  msg.setAttribute('role', 'alert');
+  msg.textContent = 'Jira needs more information to create this ticket.';
+  box.appendChild(msg);
+  const selects = [];
+  const seq = ++_jiraRepairSeq;
+  fields.forEach((f, i) => {
+    const row = document.createElement('div');
+    row.className = 'gcc-repair-field';
+    const controlId = 'gcc-repair-' + seq + '-' + i;
+    const label = document.createElement('label');
+    label.className = 'gcc-field-key';
+    label.htmlFor = controlId;
+    label.id = controlId + '-label';
+    label.textContent = f.name || f.id;
+    row.appendChild(label);
     const allowed = Array.isArray(f.allowed) ? f.allowed : [];
     let input;
     if (allowed.length) {
@@ -10542,22 +10571,50 @@ function _renderJiraRepairFields(card, anchor, fields) {
         opt.textContent = a.name;
         input.appendChild(opt);
       });
+      selects.push(input);
     } else {
       input = document.createElement('input');
       input.type = f.type === 'date' ? 'date' : f.type === 'number' ? 'number' : 'text';
+      input.className = 'gcc-field-edit';
+      input.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' && !approveBtn.disabled) {
+          ev.preventDefault();
+          approveBtn.click();
+        }
+      });
     }
+    input.id = controlId;
     input.dataset.repairId = f.id;
-    if (kept[f.id]) input.value = kept[f.id];
-    wrap.appendChild(input);
-    if (f.message) {
-      const hint = document.createElement('span');
-      hint.style.cssText = 'opacity:0.7;';
-      hint.textContent = f.message;
-      wrap.appendChild(hint);
+    input.setAttribute('aria-required', 'true');
+    row.appendChild(input);
+    const hintText = _repairHint(f);
+    if (hintText) {
+      const hint = document.createElement('div');
+      hint.className = 'gcc-repair-hint';
+      hint.id = controlId + '-hint';
+      hint.textContent = hintText;
+      input.setAttribute('aria-describedby', hint.id);
+      row.appendChild(hint);
     }
-    box.appendChild(wrap);
+    box.appendChild(row);
   });
-  anchor.before(box);
+  approveBtn.parentNode.before(box);
+  selects.forEach((select) => _replaceSelectWithDropdown(select));
+  box.querySelectorAll('[data-repair-id]').forEach((el) => {
+    if (kept[el.dataset.repairId]) el.value = kept[el.dataset.repairId];
+  });
+  box.querySelectorAll('.mcp-dropdown-trigger').forEach((trigger) => {
+    const sel = trigger.closest('.gcc-repair-field')?.querySelector('[data-repair-id]');
+    if (sel) trigger.setAttribute('aria-labelledby', sel.id + '-label');
+  });
+  const empty =
+    Array.from(box.querySelectorAll('[data-repair-id]')).find((el) => !el.value) ||
+    box.querySelector('[data-repair-id]');
+  const target =
+    empty && empty.tagName === 'SELECT'
+      ? empty.parentNode.querySelector('.mcp-dropdown-trigger')
+      : empty;
+  target?.focus({ preventScroll: false });
 }
 
 function _showJiraTargetSelection(data, ownerTabId) {
@@ -14461,6 +14518,9 @@ function _injectDraftApprovalCard(
       jiraEditFields.forEach((el) => {
         if (el.value !== el.dataset.orig) editedFields[el.dataset.jiraEdit] = el.value;
       });
+      approveBtn.classList.remove('gcc-failed');
+      card.querySelector('.gcc-repair-msg')?.replaceChildren();
+      card.querySelector('.gcc-draft-error')?.replaceChildren();
       const repairValues = {};
       card.querySelectorAll('[data-repair-id]').forEach((el) => {
         if (el.value.trim()) repairValues[el.dataset.repairId] = el.value;
@@ -14522,6 +14582,9 @@ function _injectDraftApprovalCard(
         config.doneLabel ||
         (_applyWording ? 'Applied \u2713' : 'Sent \u2713');
       approveBtn.classList.add('gcc-approved');
+      approveBtn.classList.remove('gcc-failed');
+      _removeJiraRepairBox(card);
+      card.querySelectorAll('.gcc-draft-error, .gcc-tell-gator-btn').forEach((el) => el.remove());
       _removeTabDraft(ownerTabId, draftId);
       if (editLink) editLink.style.display = 'none';
       // Post-approval navigation: switch to the relevant native app and
@@ -14536,35 +14599,36 @@ function _injectDraftApprovalCard(
         closeThirdPane();
       }
     } catch (e) {
-      approveBtn.textContent = 'Failed \u2014 retry?';
+      const repairFields = e && e.message ? _repairFieldsFromDetail(e.message) : [];
+      approveBtn.textContent = repairFields.length ? 'Add and create' : 'Failed \u2014 retry?';
       approveBtn.disabled = false;
       lockHeader(false);
       if (openCalendarBtn) openCalendarBtn.disabled = false;
-      approveBtn.classList.add('gcc-failed');
+      if (!repairFields.length) approveBtn.classList.add('gcc-failed');
       if (e && e.message) {
-        const errDiv =
-          card.querySelector('.gcc-draft-error') ||
-          (() => {
-            const d = document.createElement('div');
-            d.className = 'gcc-draft-error';
-            d.style.cssText =
-              'color:var(--color-error,#c0392b);font-size:0.82em;margin-top:6px;white-space:pre-wrap;';
-            approveBtn.parentNode.insertBefore(d, approveBtn.nextSibling);
-            return d;
-          })();
+        // A field repair is a question, not a failure, so it gets no red error line.
+        const errDiv = repairFields.length
+          ? null
+          : card.querySelector('.gcc-draft-error') ||
+            (() => {
+              const d = document.createElement('div');
+              d.className = 'gcc-draft-error';
+              d.style.cssText =
+                'color:var(--color-error,#c0392b);font-size:0.82em;margin-top:6px;white-space:pre-wrap;';
+              approveBtn.parentNode.insertBefore(d, approveBtn.nextSibling);
+              return d;
+            })();
         // Parse structured field errors from 422 responses (e.g. missing required Jira fields)
         let displayMsg = e.message;
         let tellGatorMsg = null;
-        const repairFields = _repairFieldsFromDetail(e.message);
         card.querySelectorAll('[data-repair-id]').forEach((el) => (el.disabled = false));
         try {
           const parsed = JSON.parse(e.message);
           if (repairFields.length) {
-            displayMsg = 'Jira needs more information to create this ticket.';
+            card.querySelector('.gcc-draft-error')?.remove();
             const names = repairFields.map((f) => f.name || f.id).join(', ');
             tellGatorMsg = `The Jira card above is asking for: ${names}. Do not create a new draft. Explain what each one needs so I can fill it in on that card.`;
-            _renderJiraRepairFields(card, approveBtn.parentNode, repairFields);
-            approveBtn.textContent = 'Add and create';
+            _renderJiraRepairFields(card, approveBtn, repairFields);
           } else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             const lines = Object.entries(parsed).map(([f, m]) => `• ${f}: ${m}`);
             displayMsg = 'Required fields missing:\n' + lines.join('\n');
@@ -14574,7 +14638,7 @@ function _injectDraftApprovalCard(
             tellGatorMsg = `The draft failed: ${parsed.join(', ')}. Please re-draft with the correct values.`;
           }
         } catch (_) {}
-        errDiv.textContent = displayMsg;
+        if (errDiv) errDiv.textContent = displayMsg;
         if (tellGatorMsg && !card.querySelector('.gcc-tell-gator-btn')) {
           const tellBtn = document.createElement('button');
           tellBtn.className = 'gcc-tell-gator-btn btn-secondary';
@@ -14589,7 +14653,7 @@ function _injectDraftApprovalCard(
               chatForm.dispatchEvent(new Event('submit', { bubbles: true }));
             }
           });
-          errDiv.after(tellBtn);
+          (errDiv || approveBtn.parentNode).after(tellBtn);
         }
       }
     }
