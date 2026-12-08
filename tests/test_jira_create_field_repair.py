@@ -236,10 +236,12 @@ def test_a_field_id_or_page_dump_is_never_shown_as_jiras_words():
 
 def test_an_mcp_error_with_no_key_ends_with_jiras_words_and_a_link():
     mcp_result = {"data": {"error": "FORBIDDEN", "message": "No permission to create issues."}}
-    r = _approve(_draft(_mcp()), _rest({}, []), mcp=lambda *a, **k: mcp_result, targets=[_mcp()])
+    draft_id = _draft(_mcp())
+    r = _approve(draft_id, _rest({}, []), mcp=lambda *a, **k: mcp_result, targets=[_mcp()])
     detail = r.json()["detail"]
     assert r.status_code == 422
     assert detail["fields"] == [] and detail["messages"] == ["No permission to create issues."]
+    assert _drafts.get_draft(draft_id)["status"] == "pending"
     assert detail["finish_url"] == f"{SITE}/secure/CreateIssue!default.jspa"
 
 
