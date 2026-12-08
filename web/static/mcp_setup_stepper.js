@@ -514,6 +514,10 @@
       else if (review)
         primary.textContent = secretsFollow(step) ? 'Continue' : 'Approve and set up';
       else primary.textContent = secretsFollow(step) ? 'Allow and continue' : 'Allow and set up';
+      // An Approval step whose previous attempt failed because approval was needed (not a crash) still says Approve.
+      if (err && err.detail && err.detail.indexOf('needs your approval before it can start') !== -1) {
+        primary.textContent = 'Approve';
+      }
       if (waiting) primary.disabled = true;
       primary.onclick = function () {
         runAction(step);
@@ -550,6 +554,8 @@
     }
 
     // Progress bar (matching mock) with a phase label, Cancel button, and elapsed time.
+    // Only the prepare step shows the progress bar + phase tracking. The start step shows
+    // connecting status (the backend already started the server; we just wait for it).
     function renderRunning(key) {
       var kind = flowKind();
       var starting = key === 'start';
@@ -566,58 +572,70 @@
       body.appendChild($el('h3', { className: 'mcp-step-title', textContent: title }));
       body.appendChild($el('p', { class: 'mcp-step-text', textContent: why }));
 
-      // Progress bar from the mock
-      var progBar = $el('div', { class: 'mcp-prog', role: 'progressbar', 'aria-label': 'Preparation progress' });
-      var progFill = $el('span', { id: '_mcp_prog_fill', style: 'display:block;height:100%;border-radius:99px;transition:width 0.3s' });
-      progFill.style.width = '0%';
-      progFill.style.background = 'var(--accent,#4ade80)';
-      progBar.appendChild(progFill);
-      body.appendChild(progBar);
+      if (!starting) {
+        // Prepare step: progress bar + phase label + cancel + elapsed
+        var progBar = $el('div', { class: 'mcp-prog', role: 'progressbar', 'aria-label': 'Preparation progress' });
+        var progFill = $el('span', { id: '_mcp_prog_fill', style: 'display:block;height:100%;border-radius:99px;transition:width 0.3s' });
+        progFill.style.width = '0%';
+        progFill.style.background = 'var(--accent,#4ade80)';
+        progBar.appendChild(progFill);
+        body.appendChild(progBar);
 
-      // Stage label row
-      var stage = $el('div', { class: 'mcp-stage' });
-      var stageLabel = $el('span', { id: '_mcp_stage_label', textContent: starting ? 'Starting…' : 'Starting…' });
-      var stagePill = $el('span', {
-        class: 'pill p-idle chk',
-        id: '_mcp_stage_pill',
-        textContent: 'Working',
-      });
-      stage.appendChild(stageLabel);
-      stage.appendChild(stagePill);
-      body.appendChild(stage);
+        var stage = $el('div', { class: 'mcp-stage' });
+        var stageLabel = $el('span', { id: '_mcp_stage_label', textContent: 'Starting…' });
+        var stagePill = $el('span', {
+          class: 'pill p-idle chk',
+          id: '_mcp_stage_pill',
+          textContent: 'Working',
+        });
+        stage.appendChild(stageLabel);
+        stage.appendChild(stagePill);
+        body.appendChild(stage);
 
-      // Elapsed time
-      var elapsed = $el('span', { class: 'mcp-resume', id: '_mcp_elapsed', style: 'display:block;margin-top:4px' });
+        body.appendChild($el('p', {
+          class: 'mcp-resume',
+          id: '_mcp_progress_note',
+          textContent: 'Gator tells you when it\'s ready',
+        }));
 
-      body.appendChild($el('p', {
-        class: 'mcp-resume',
-        id: '_mcp_progress_note',
-        textContent: 'Gator tells you when it\'s ready',
-      }));
+        footer.appendChild($el('span', { class: 'grow' }));
+        var bg = $el('button', {
+          class: 'btn-ghost',
+          type: 'button',
+          textContent: 'Close, keep going in the background',
+        });
+        bg.onclick = dismiss;
+        footer.appendChild(bg);
 
-      footer.appendChild($el('span', { class: 'grow' }));
-      var bg = $el('button', {
-        class: 'btn-ghost',
-        type: 'button',
-        textContent: 'Close, keep going in the background',
-      });
-      bg.onclick = dismiss;
-      footer.appendChild(bg);
+        var cancelBtn = $el('button', {
+          class: 'btn-ghost',
+          id: '_mcp_cancel_btn',
+          type: 'button',
+          textContent: 'Cancel',
+        });
+        cancelBtn.onclick = function () {
+          cancelBtn.disabled = true;
+          cancelBtn.textContent = 'Cancelling…';
+          if (typeof _mcp_cancelJob === 'function') _mcp_cancelJob();
+        };
+        footer.appendChild(cancelBtn);
+        focusPrimary(bg);
+      } else {
+        // Start step: the backend is already connecting. Show a status line, not a progress bar.
+        var status = $el('div', { class: 'mcp-run-status', role: 'status', 'aria-live': 'polite' });
+        status.appendChild($el('p', { class: 'mcp-status', id: '_mcp_start_status', textContent: 'Server is starting…' }));
+        body.appendChild(status);
 
-      // Cancel button (ghost, inline right)
-      var cancelBtn = $el('button', {
-        class: 'btn-ghost',
-        id: '_mcp_cancel_btn',
-        type: 'button',
-        textContent: 'Cancel',
-      });
-      cancelBtn.onclick = function () {
-        cancelBtn.disabled = true;
-        cancelBtn.textContent = 'Cancelling…';
-        if (typeof _mcp_cancelJob === 'function') _mcp_cancelJob();
-      };
-      footer.appendChild(cancelBtn);
-      focusPrimary(bg);
+        footer.appendChild($el('span', { class: 'grow' }));
+        var bg2 = $el('button', {
+          class: 'btn-ghost',
+          type: 'button',
+          textContent: 'Close, keep going in the background',
+        });
+        bg2.onclick = dismiss;
+        footer.appendChild(bg2);
+        focusPrimary(bg2);
+      }
     }
 
     // A real failure only: the backend reported failed/blocked, or an action returned an error. A blocked server cannot
