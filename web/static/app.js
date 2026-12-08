@@ -6479,7 +6479,7 @@ function _showSystemCard(opts) {
 }
 
 function _showMcpAuthErrorCard(connectionId, connectionName) {
-  const chatLog = document.querySelector('#chat-messages, .chat-log, .cc-messages');
+  const chatLog = document.getElementById('messages');
   if (!chatLog) return;
 
   const card = document.createElement('div');
@@ -6530,7 +6530,7 @@ function _showMcpAuthErrorCard(connectionId, connectionName) {
 }
 
 function _showMcpHostConsentCard(connectionId, connectionName) {
-  const chatLog = document.querySelector('#chat-messages, .chat-log, .cc-messages');
+  const chatLog = document.getElementById('messages');
   if (!chatLog) return;
 
   const card = document.createElement('div');
@@ -19058,8 +19058,7 @@ function _initNotificationStream() {
               .catch(() => {});
           };
           banner.appendChild(btn);
-          const chatLog =
-            document.getElementById('chat-log') || document.querySelector('.chat-messages');
+          const chatLog = document.getElementById('messages');
           if (chatLog) chatLog.appendChild(banner);
         }
         return;
