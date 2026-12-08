@@ -54,7 +54,7 @@ def test_missing_required_fields_become_a_422_naming_each_field():
     assert [f["name"] for f in r.json()["detail"]["fields"]] == ["Start date"]
 
 
-def test_any_other_mcp_rejection_shows_jiras_message_on_a_500():
+def test_any_other_mcp_rejection_shows_jiras_message():
     r = _approve_with({"data": {"error": "FORBIDDEN", "message": "No permission to create issues."}})
-    assert r.status_code == 500
-    assert r.json()["detail"] == "Jira issue creation failed: No permission to create issues."
+    assert r.status_code == 422
+    assert r.json()["detail"]["messages"] == ["No permission to create issues."]

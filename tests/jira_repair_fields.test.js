@@ -201,16 +201,97 @@ test('a hint shows only when it says more than "<name> is required."', () => {
 test('a field repair is not styled as a failure and success clears the box', () => {
   assert(source.includes("if (!repairFields.length) approveBtn.classList.add('gcc-failed');"));
   assert(source.includes("approveBtn.classList.remove('gcc-failed');"));
-  assert(source.includes("card.querySelectorAll('.gcc-draft-error, .gcc-tell-gator-btn')"));
+  assert(
+    source.includes(".querySelectorAll('.gcc-draft-error, .gcc-tell-gator-btn, .gcc-finish-jira')"),
+  );
   assert(source.includes('el._destroyDropdown?.()'));
 });
 
 test('a field repair offers no Tell Gator button; the inputs are the way forward', () => {
   assert(!source.includes('Do not create a new draft'));
-  assert(source.includes("'Ask Gator to fix this \\u2192'"));
+  assert(source.includes("'Ask Gator about this →'"));
 });
 
 test('the approve handler sends the entered values as field_values', () => {
   assert(source.includes('{ field_values: repairValues }'));
   assert(source.includes('_renderJiraRepairFields(card, approveBtn, repairFields)'));
+});
+
+function actions(url, { clipFails = false } = {}) {
+  const anchor = { after: (node) => (anchor.box = node) };
+  const removed = [];
+  const written = [];
+  const timers = [];
+  const sandbox = {
+    document: { createElement: (tag) => fakeElement(tag) },
+    navigator: {
+      clipboard: {
+        writeText: (t) =>
+          clipFails ? Promise.reject(new Error('no')) : (written.push(t), Promise.resolve()),
+      },
+    },
+    setTimeout: (fn, ms) => timers.push([fn, ms]),
+  };
+  const card = { querySelectorAll: () => [{ remove: () => removed.push(true) }] };
+  load('_renderRejectionActions', sandbox);
+  // _makeTellGatorButton is a sibling helper; load it into the same sandbox.
+  const start = source.indexOf('function _makeTellGatorButton');
+  const end = source.indexOf('\nfunction ', start + 10);
+  vm.runInContext(source.slice(start, end), sandbox);
+  sandbox.fn(card, anchor, url, 'Title\n\nBody', 'ask');
+  return { anchor, removed, written, timers };
+}
+
+const tick = () => new Promise((r) => setImmediate(r));
+
+test('the action row leads with one link that opens the stored https page in a new tab', () => {
+  const { anchor, removed } = actions('https://jira.example.com/secure/CreateIssue!default.jspa');
+  const [link, ask, status] = anchor.box.children;
+  assert.strictEqual(anchor.box.className, 'gcc-finish-jira');
+  assert.strictEqual(link.tagName, 'a');
+  assert.strictEqual(link.className, 'btn-secondary');
+  assert.strictEqual(link.href, 'https://jira.example.com/secure/CreateIssue!default.jspa');
+  assert.strictEqual(link.target, '_blank');
+  assert.strictEqual(link.rel, 'noopener noreferrer');
+  assert.strictEqual(link.textContent, 'Copy and finish in Jira ↗');
+  assert(ask.className.includes('gcc-tell-gator-btn'));
+  assert.strictEqual(status.attrs.role, 'status');
+  assert.strictEqual(removed.length, 1);
+});
+
+test('without an https url the row holds only the Ask Gator button', () => {
+  for (const url of [null, undefined, '', 'http://jira.local/x', 'javascript:alert(1)']) {
+    const { anchor } = actions(url);
+    assert.deepStrictEqual(
+      anchor.box.children.map((c) => c.tagName),
+      ['button'],
+      String(url),
+    );
+  }
+});
+
+test('clicking the link copies the text, says so, and clears the note later', async () => {
+  const { anchor, written, timers } = actions('https://jira.example.com/x');
+  const [link, , status] = anchor.box.children;
+  link.listeners.click();
+  await tick();
+  assert.deepStrictEqual(written, ['Title\n\nBody']);
+  assert.strictEqual(status.textContent, 'Copied summary and description.');
+  assert.strictEqual(timers[0][1], 3000);
+  timers[0][0]();
+  assert.strictEqual(status.textContent, '');
+});
+
+test('a clipboard that refuses says so in the status note', async () => {
+  const { anchor } = actions('https://jira.example.com/x', { clipFails: true });
+  const [link, , status] = anchor.box.children;
+  link.listeners.click();
+  await tick();
+  assert.strictEqual(status.textContent, "Couldn't copy. Select the text on the card instead.");
+});
+
+test('every envelope, even one with no messages, takes the envelope branch', () => {
+  assert(source.includes('Array.isArray(parsed.fields) && Array.isArray(parsed.messages)'));
+  assert(source.includes("'Jira could not create this ticket.'"));
+  assert(source.includes('_renderRejectionActions('));
 });

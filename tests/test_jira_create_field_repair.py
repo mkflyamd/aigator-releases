@@ -104,7 +104,9 @@ def test_without_create_meta_the_field_is_still_offered_as_plain_text():
 def test_summary_and_description_errors_are_not_repair_fields():
     r = _approve(_draft(), _rest({"summary": "Summary is too long."}, [], always=True))
     assert r.status_code == 422
-    assert r.json()["detail"] == {"summary": "Summary is too long."}
+    detail = r.json()["detail"]
+    assert detail["fields"] == [] and detail["messages"] == ["Summary is too long."]
+    assert detail["finish_url"] == f"{SITE}/secure/CreateIssue!default.jspa"
 
 
 def test_the_retry_sends_the_coerced_values_and_creates_the_issue():
@@ -210,7 +212,48 @@ def test_a_field_named_only_in_error_messages_becomes_a_repair_field():
 def test_error_messages_naming_no_field_keep_the_plain_error():
     r = _approve(_draft(), _rest_messages(["Something else went wrong."], []))
     assert r.status_code == 422
-    assert r.json()["detail"] == ["Something else went wrong."]
+    detail = r.json()["detail"]
+    assert detail["fields"] == [] and detail["messages"] == ["Something else went wrong."]
+    assert detail["finish_url"].startswith("https://")
+
+
+def test_every_rejection_carries_the_same_envelope():
+    r = _approve(_draft(), _rest({"priority": "The priority selected is invalid."}, [], always=True))
+    assert r.status_code == 422
+    detail = r.json()["detail"]
+    assert set(detail) == {"fields", "messages", "finish_url"}
+    assert detail["messages"] == [] and detail["fields"]
+
+
+def test_a_field_id_or_page_dump_is_never_shown_as_jiras_words():
+    from routes import drafts
+    assert drafts._rejection_lines(["customfield_10042", "<html>oops</html>", "", None]) == [drafts._REJECTION_FALLBACK]
+    assert drafts._rejection_lines(["Start date is required.", "x" * 900]) == [
+        "Start date is required.", "x" * 300]
+
+
+def test_an_mcp_error_with_no_key_ends_with_jiras_words_and_a_link():
+    mcp_result = {"data": {"error": "FORBIDDEN", "message": "No permission to create issues."}}
+    r = _approve(_draft(_mcp()), _rest({}, []), mcp=lambda *a, **k: mcp_result, targets=[_mcp()])
+    detail = r.json()["detail"]
+    assert r.status_code == 422
+    assert detail["fields"] == [] and detail["messages"] == ["No permission to create issues."]
+    assert detail["finish_url"] == f"{SITE}/secure/CreateIssue!default.jspa"
+
+
+def test_a_rejection_that_names_no_field_forgets_the_earlier_rejected_fields():
+    from routes import drafts
+    p = {"rejected_fields": [{"id": START}]}
+    drafts._rejection_error(p, _direct(), ["Something else."])
+    assert p["rejected_fields"] == []
+
+
+def test_a_site_that_is_not_https_gets_no_finish_link():
+    from routes import drafts
+    http_target = JiraTarget(id="builtin:x", base_url="http://jira.local", adapter="builtin-rest", is_cloud=False)
+    assert drafts._finish_in_jira_url(http_target) is None
+    assert drafts._finish_in_jira_url(None) is None
+    assert drafts._finish_in_jira_url(_direct()) == f"{SITE}/secure/CreateIssue!default.jspa"
 
 
 def test_the_longest_field_name_wins_when_one_name_contains_another():
@@ -271,8 +314,8 @@ def test_an_mcp_field_with_only_a_name_is_never_offered_as_an_input():
     mcp_result = {"data": {"error": "MISSING_REQUIRED_FIELDS", "message": "Missing required fields: Start date.",
                            "fields": [{"name": "Start date"}]}}
     r = _approve(_draft(_mcp()), _rest({}, []), mcp=lambda *a, **k: mcp_result, targets=[_mcp()])
-    assert r.status_code == 500
-    assert "Start date" in r.json()["detail"]
+    assert r.status_code == 422
+    assert "Start date" in r.json()["detail"]["messages"][0]
 
 
 def test_a_number_that_is_not_finite_is_refused():

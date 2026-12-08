@@ -7598,6 +7598,35 @@ textarea.gcc-field-edit {
   margin-top: 6px;
   padding: 3px 10px;
 }
+.gcc-draft-error {
+  color: var(--danger);
+  font-size: 0.82em;
+  margin-top: 6px;
+  white-space: pre-wrap;
+}
+
+.gcc-finish-jira {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 0.82em;
+}
+
+.gcc-finish-jira .btn-secondary {
+  font-family: inherit;
+  font-size: inherit;
+  padding: 3px 10px;
+  text-decoration: none;
+}
+
+.gcc-finish-status {
+  flex-basis: 100%;
+  font-size: 0.75rem;
+  color: var(--text-sub, inherit);
+}
+
 .gcc-repair {
   display: flex;
   flex-direction: column;

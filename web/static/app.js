@@ -10505,6 +10505,56 @@ function _approveFailureMessage(status, rawDetail) {
   return rawDetail || 'HTTP ' + status;
 }
 
+// The one action row under a Jira rejection: finish by hand in Jira (with the text copied), or ask Gator.
+function _makeTellGatorButton(message) {
+  const btn = document.createElement('button');
+  btn.className = 'gcc-tell-gator-btn btn-secondary';
+  btn.textContent = 'Ask Gator about this →';
+  btn.addEventListener('click', () => {
+    const chatInput = document.getElementById('chat-input');
+    const chatForm = document.getElementById('chat-form');
+    if (chatInput && chatForm) {
+      chatInput.textContent = message;
+      chatInput.dispatchEvent(new Event('input', { bubbles: true }));
+      chatForm.dispatchEvent(new Event('submit', { bubbles: true }));
+    }
+  });
+  return btn;
+}
+
+function _renderRejectionActions(card, anchor, finishUrl, copyText, tellGatorMsg) {
+  card.querySelectorAll('.gcc-finish-jira, .gcc-tell-gator-btn').forEach((el) => el.remove());
+  const box = document.createElement('div');
+  box.className = 'gcc-finish-jira';
+  if (typeof finishUrl === 'string' && finishUrl.startsWith('https://')) {
+    const link = document.createElement('a');
+    link.className = 'btn-secondary';
+    link.href = finishUrl;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = 'Copy and finish in Jira ↗';
+    const status = document.createElement('span');
+    status.className = 'gcc-finish-status';
+    status.setAttribute('role', 'status');
+    link.addEventListener('click', () => {
+      Promise.resolve()
+        .then(() => navigator.clipboard.writeText(copyText))
+        .then(() => 'Copied summary and description.')
+        .catch(() => "Couldn't copy. Select the text on the card instead.")
+        .then((text) => {
+          status.textContent = text;
+          setTimeout(() => (status.textContent = ''), 3000);
+        });
+    });
+    box.appendChild(link);
+    box.appendChild(_makeTellGatorButton(tellGatorMsg));
+    box.appendChild(status);
+  } else {
+    box.appendChild(_makeTellGatorButton(tellGatorMsg));
+  }
+  anchor.after(box);
+}
+
 function _repairFieldsFromDetail(message) {
   try {
     const parsed = JSON.parse(message);
@@ -14584,7 +14634,9 @@ function _injectDraftApprovalCard(
       approveBtn.classList.add('gcc-approved');
       approveBtn.classList.remove('gcc-failed');
       _removeJiraRepairBox(card);
-      card.querySelectorAll('.gcc-draft-error, .gcc-tell-gator-btn').forEach((el) => el.remove());
+      card
+        .querySelectorAll('.gcc-draft-error, .gcc-tell-gator-btn, .gcc-finish-jira')
+        .forEach((el) => el.remove());
       _removeTabDraft(ownerTabId, draftId);
       if (editLink) editLink.style.display = 'none';
       // Post-approval navigation: switch to the relevant native app and
@@ -14613,8 +14665,7 @@ function _injectDraftApprovalCard(
             (() => {
               const d = document.createElement('div');
               d.className = 'gcc-draft-error';
-              d.style.cssText =
-                'color:var(--color-error,#c0392b);font-size:0.82em;margin-top:6px;white-space:pre-wrap;';
+              d.setAttribute('role', 'alert');
               approveBtn.parentNode.insertBefore(d, approveBtn.nextSibling);
               return d;
             })();
@@ -14626,9 +14677,31 @@ function _injectDraftApprovalCard(
           const parsed = JSON.parse(e.message);
           if (repairFields.length) {
             card
-              .querySelectorAll('.gcc-draft-error, .gcc-tell-gator-btn')
+              .querySelectorAll('.gcc-draft-error, .gcc-tell-gator-btn, .gcc-finish-jira')
               .forEach((el) => el.remove());
             _renderJiraRepairFields(card, approveBtn, repairFields);
+          } else if (parsed && Array.isArray(parsed.fields) && Array.isArray(parsed.messages)) {
+            // Jira named nothing we can ask for: show its words and offer to finish in Jira.
+            _removeJiraRepairBox(card);
+            const lines = parsed.messages.length
+              ? parsed.messages
+              : ['Jira could not create this ticket.'];
+            displayMsg = lines.join('\n');
+            const summaryEl = jiraEditFields.find((el) => el.dataset.jiraEdit === 'summary');
+            const descEl = jiraEditFields.find((el) => el.dataset.jiraEdit === 'description');
+            const copyText = [
+              summaryEl ? summaryEl.value : data.summary,
+              descEl ? descEl.value : data.description,
+            ]
+              .filter(Boolean)
+              .join('\n\n');
+            _renderRejectionActions(
+              card,
+              errDiv,
+              parsed.finish_url,
+              copyText,
+              `Jira would not create this ticket: ${lines.join(' ')} Tell me what to change, or finish it in Jira yourself.`,
+            );
           } else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             const lines = Object.entries(parsed).map(([f, m]) => `• ${f}: ${m}`);
             displayMsg = 'Required fields missing:\n' + lines.join('\n');
@@ -14639,20 +14712,10 @@ function _injectDraftApprovalCard(
           }
         } catch (_) {}
         if (errDiv) errDiv.textContent = displayMsg;
-        if (tellGatorMsg && !card.querySelector('.gcc-tell-gator-btn')) {
-          const tellBtn = document.createElement('button');
-          tellBtn.className = 'gcc-tell-gator-btn btn-secondary';
+        if (tellGatorMsg) {
+          card.querySelectorAll('.gcc-tell-gator-btn').forEach((el) => el.remove());
+          const tellBtn = _makeTellGatorButton(tellGatorMsg);
           tellBtn.style.cssText = 'margin-top:6px;font-size:0.82em;';
-          tellBtn.textContent = 'Ask Gator to fix this \u2192';
-          tellBtn.addEventListener('click', () => {
-            const chatInput = document.getElementById('chat-input');
-            const chatForm = document.getElementById('chat-form');
-            if (chatInput && chatForm) {
-              chatInput.textContent = tellGatorMsg;
-              chatInput.dispatchEvent(new Event('input', { bubbles: true }));
-              chatForm.dispatchEvent(new Event('submit', { bubbles: true }));
-            }
-          });
           (errDiv || approveBtn.parentNode).after(tellBtn);
         }
       }

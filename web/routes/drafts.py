@@ -449,7 +449,37 @@ async def _field_repair_error(p: dict, direct_target, rest_errors: dict, mcp_mis
     if not fields:
         return None
     p["rejected_fields"] = fields
-    return HTTPException(status_code=422, detail={"fields": fields})
+    return HTTPException(status_code=422, detail={"fields": fields, "messages": [], "finish_url": None})
+
+
+_REJECTION_FALLBACK = "Jira could not create this ticket."
+_REJECTION_LINE_MAX = 300
+
+
+def _rejection_lines(values) -> list[str]:
+    """Jira's own sentences, minus empties, field ids and raw page dumps, each kept short."""
+    lines: list[str] = []
+    for value in values:
+        text = " ".join(str(value or "").split())
+        if not text or "customfield_" in text or text.startswith("<"):
+            continue
+        lines.append(text[:_REJECTION_LINE_MAX])
+    return lines or [_REJECTION_FALLBACK]
+
+
+def _rejection_error(p: dict, target, values) -> HTTPException:
+    """The same body every rejected create carries: what Jira said, and where to finish by hand."""
+    p["rejected_fields"] = []
+    return HTTPException(status_code=422, detail={
+        "fields": [], "messages": _rejection_lines(values), "finish_url": _finish_in_jira_url(target),
+    })
+
+
+def _finish_in_jira_url(target) -> str | None:
+    """Jira's own create page on the draft's site, for when the card cannot ask for what Jira
+    wants. Built from the stored target, never from anything Jira replied."""
+    base = str(getattr(target, "base_url", "") or "").rstrip("/")
+    return f"{base}/secure/CreateIssue!default.jspa" if base.startswith("https://") else None
 
 
 _CALENDAR_EDIT_MAX_LEN = {"subject": 255, "body": 32768}
@@ -980,13 +1010,13 @@ async def approve_draft(draft_id: str, body: dict = None):
                             messages if isinstance(messages, list) else [])
                         if repair is not None:
                             raise repair from exc
-                        if field_errors:
-                            detail = field_errors
-                        elif messages:
-                            detail = messages
+                        if isinstance(field_errors, dict) and field_errors:
+                            values = list(field_errors.values())
+                        elif isinstance(messages, list) and messages:
+                            values = messages
                         else:
-                            detail = f"Jira rejected the request: {msg}"
-                        raise HTTPException(status_code=422, detail=detail) from exc
+                            values = [msg.removeprefix("HTTP 400:")]
+                        raise _rejection_error(p, target, values) from exc
                     _log.error("jira-create approve failed (adapter=%s site=%s project=%s): %s",
                                target.adapter, target.base_url, p.get("project"), msg)
                     created_obj = await _recover_created()
@@ -1023,10 +1053,13 @@ async def approve_draft(draft_id: str, body: dict = None):
                 reason = created_obj.get("message") if isinstance(created_obj, dict) else None
                 _log.error("jira-create approve returned no issue key (adapter=%s site=%s project=%s): %s",
                            target.adapter, target.base_url, p.get("project"), created_obj)
-                raise HTTPException(
-                    status_code=500,
-                    detail=f"Jira issue creation failed: {reason or 'no issue key returned'}",
-                )
+                if isinstance(rest_messages, list) and rest_messages:
+                    values = rest_messages
+                elif isinstance(rest_errors, dict) and rest_errors:
+                    values = list(rest_errors.values())
+                else:
+                    values = [reason]
+                raise _rejection_error(p, target, values)
 
             try:
                 read_back = await _read_issue(target, issue_key)
