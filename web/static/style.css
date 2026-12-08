@@ -20616,6 +20616,55 @@ select:focus {
   margin-bottom: 0.5rem;
 }
 
+/* ── Sandbox review dialog ── */
+.mcp-review-intro {
+  font-size: 0.85rem;
+  color: var(--text);
+  line-height: 1.5;
+  margin: 0;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid var(--border, #1e3a52);
+}
+
+.mcp-review-error {
+  color: var(--danger);
+  font-size: 0.82rem;
+  line-height: 1.5;
+  margin: 0;
+}
+
+.mcp-review-net-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--text);
+  font-size: 0.85rem;
+  cursor: pointer;
+  padding-top: 0.3rem;
+}
+
+.mcp-review-net-row input[type='checkbox'] {
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  flex-shrink: 0;
+}
+
+.mcp-review-net-label-text {
+  line-height: 1.4;
+}
+
+.mcp-review-net-helper {
+  color: var(--text-dim);
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+.mcp-edit-form .mcp-json-textarea {
+  min-height: 64px;
+}
+
 .mcp-review-name-row {
   display: flex;
   align-items: center;

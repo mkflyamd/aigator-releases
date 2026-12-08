@@ -3588,10 +3588,9 @@
     hdr.appendChild(
       $el('span', {
         textContent:
-          'Permissions — ' +
           (typeof window._mcpDisplayName === 'function'
             ? window._mcpDisplayName(conn)
-            : conn.name || conn.id),
+            : conn.name || conn.id) + ' permissions',
         className: 'mcp-modal-title',
       }),
     );
@@ -3604,6 +3603,7 @@
     const cancelBtn = $el('button', { textContent: 'Cancel', className: 'btn-secondary' });
     cancelBtn.onclick = close;
     footer.appendChild(cancelBtn);
+    footer.appendChild($el('span', { className: 'grow' }));
 
     modal.appendChild(hdr);
     modal.appendChild(body);
@@ -3621,13 +3621,12 @@
         if (overlay !== thisOverlay) return;
         clear(body);
         if (!res.ok) {
-          body.appendChild(
-            $el('p', {
-              className: 'mcp-modal-hint',
-              style: 'color:#b3261e',
-              textContent: _sandboxError(res.data, 'Could not load this server.'),
-            }),
-          );
+          const errEl = $el('p', {
+            className: 'mcp-review-error',
+            role: 'alert',
+            textContent: _sandboxError(res.data, 'Could not load this server.'),
+          });
+          body.appendChild(errEl);
           return;
         }
         renderSandboxReview(res.data);
@@ -3635,13 +3634,12 @@
       .catch(function () {
         if (overlay !== thisOverlay) return;
         clear(body);
-        body.appendChild(
-          $el('p', {
-            className: 'mcp-modal-hint',
-            style: 'color:#b3261e',
-            textContent: 'Network error — please try again.',
-          }),
-        );
+        const errEl = $el('p', {
+          className: 'mcp-review-error',
+          role: 'alert',
+          textContent: 'Network error — please try again.',
+        });
+        body.appendChild(errEl);
       });
 
     function renderSandboxReview(pv) {
@@ -3658,6 +3656,7 @@
         ? ['needs_prepare', 'connected', 'failed'].includes(launchState)
         : !!pv.approved;
       let intro;
+      let failedEditable = false;
       if (launchState === 'blocked') {
         intro = 'This server cannot start under the current policy.';
       } else if (launchState === 'disabled') {
@@ -3666,17 +3665,20 @@
         intro = 'This server is starting.';
       } else if (launchState === 'failed') {
         intro = 'This server did not start.';
+        failedEditable = canEditReview;
       } else if (hostContext) {
         intro =
           launchState === 'connected'
             ? 'This server is approved to run on this computer with your access.'
             : 'This server runs on this computer with your access.';
+      } else if (launch && launch.preparing) {
+        intro = 'Its packages are being prepared.';
       } else if (approved) {
         intro = 'This server is approved to run in a sandbox with the access below.';
       } else {
         intro = 'This server will run in a sandbox. Review what it can access.';
       }
-      body.appendChild($el('p', { className: 'mcp-modal-hint', textContent: intro }));
+      body.appendChild($el('p', { className: 'mcp-review-intro', textContent: intro }));
       if (launch && launch.reason) {
         const reasonInLines = (pv.lines || []).some((line) => String(line).includes(launch.reason));
         if (!reasonInLines)
@@ -3684,12 +3686,18 @@
       }
       (pv.problems || []).forEach(function (p) {
         body.appendChild(
-          $el('p', { className: 'mcp-modal-hint', style: 'color:#b3261e', textContent: p }),
+          $el('p', { className: 'mcp-review-error', textContent: p }),
         );
       });
       (pv.lines || []).forEach(function (line) {
         body.appendChild($el('p', { className: 'mcp-modal-hint', textContent: line }));
       });
+      if (failedEditable) {
+        body.appendChild($el('p', {
+          className: 'mcp-modal-hint',
+          textContent: 'Change what it can access below, then try again.',
+        }));
+      }
       if (hostOnly) {
         // The canonical launch state chooses the action; legacy preview lines remain the access explanation.
         renderHostConsent(launch);
@@ -3697,78 +3705,89 @@
       }
 
       if (!canEditReview) {
-        if (
-          launchState !== 'connected' &&
-          launchState !== 'connecting' &&
-          launchState !== 'blocked'
-        ) {
-          body.appendChild(
-            $el('p', {
-              className: 'mcp-modal-hint',
-              textContent:
-                launch && launch.reason
-                  ? launch.reason
-                  : 'This server is not currently ready to review or start.',
-            }),
-          );
-        }
+        cancelBtn.textContent = 'Close';
+        cancelBtn.focus();
         return;
       }
 
+      // A prepare job is running — the user has nothing to decide, so show read-only with a Close button.
+      if (pv.launch && pv.launch.preparing) {
+        cancelBtn.textContent = 'Close';
+        cancelBtn.focus();
+        return;
+      }
+
+      const form = $el('div', { className: 'mcp-edit-form' });
       let folderInput = null;
+      let readTa = null;
+      let writeTa = null;
+      let firstField = null;
       if (!conn.plugin_id) {
-        body.appendChild(
-          $el('label', { className: 'mcp-modal-hint', textContent: 'Script folder (optional)' }),
-        );
+        const row = $el('div', { className: 'mcp-edit-row' });
+        row.appendChild($el('label', { className: 'mcp-edit-label', textContent: 'Script folder (optional)' }));
         folderInput = $el('input', {
           type: 'text',
-          className: 'mcp-json-textarea',
-          'aria-label': 'Script folder',
+          className: 'mcp-edit-input',
           placeholder: 'The folder the server’s script is in',
         });
         folderInput.value = decl.server_dir || '';
-        body.appendChild(folderInput);
+        row.appendChild(folderInput);
+        form.appendChild(row);
+        firstField = folderInput;
       }
-      body.appendChild(
-        $el('label', {
-          className: 'mcp-modal-hint',
+      {
+        const row = $el('div', { className: 'mcp-edit-row' });
+        row.appendChild($el('label', {
+          className: 'mcp-edit-label',
           textContent: 'Extra folders it can read (one per line)',
-        }),
-      );
-      const readTa = $el('textarea', {
-        className: 'mcp-json-textarea',
-        'aria-label': 'Folders it can read',
-      });
-      readTa.value = (decl.fs_read || []).join('\n');
-      body.appendChild(readTa);
-      body.appendChild(
-        $el('label', {
-          className: 'mcp-modal-hint',
+        }));
+        readTa = $el('textarea', {
+          className: 'mcp-json-textarea',
+          'aria-label': 'Folders it can read',
+        });
+        readTa.value = (decl.fs_read || []).join('\n');
+        row.appendChild(readTa);
+        form.appendChild(row);
+        if (!firstField) firstField = readTa;
+      }
+      {
+        const row = $el('div', { className: 'mcp-edit-row' });
+        row.appendChild($el('label', {
+          className: 'mcp-edit-label',
           textContent: 'Extra folders it can change (one per line)',
-        }),
-      );
-      const writeTa = $el('textarea', {
-        className: 'mcp-json-textarea',
-        'aria-label': 'Folders it can change',
-      });
-      writeTa.value = (decl.fs_write || []).join('\n');
-      body.appendChild(writeTa);
+        }));
+        writeTa = $el('textarea', {
+          className: 'mcp-json-textarea',
+          'aria-label': 'Folders it can change',
+        });
+        writeTa.value = (decl.fs_write || []).join('\n');
+        row.appendChild(writeTa);
+        form.appendChild(row);
+      }
+      body.appendChild(form);
 
-      const netRow = $el('label', { className: 'mcp-modal-hint' });
-      const netBox = $el('input', { type: 'checkbox', 'aria-label': 'Can reach the internet' });
+      const netLabel = $el('label', { className: 'mcp-review-net-row' });
+      const netBox = $el('input', { type: 'checkbox' });
       netBox.checked = !!decl.network;
-      netRow.appendChild(netBox);
-      netRow.appendChild(document.createTextNode(' Can reach the internet'));
-      body.appendChild(netRow);
+      netLabel.appendChild(netBox);
+      const netText = $el('span', { className: 'mcp-review-net-label-text' });
+      netText.appendChild(document.createTextNode('Can reach the internet'));
+      const netHelper = $el('span', { className: 'mcp-review-net-helper', textContent: 'Lets this server send and receive data online.' });
+      netText.appendChild(document.createElement('br'));
+      netText.appendChild(netHelper);
+      netLabel.appendChild(netText);
+      body.appendChild(netLabel);
 
       const errorDiv = $el('div', {
-        className: 'mcp-modal-hint',
-        style: 'color:#b3261e;display:none',
+        className: 'mcp-review-error',
+        role: 'alert',
+        style: 'display:none',
       });
       body.appendChild(errorDiv);
 
+      const isFailed = launchState === 'failed';
       const approveBtn = $el('button', {
-        textContent: pv.approved ? 'Save' : 'Approve',
+        textContent: isFailed ? 'Save and try again' : pv.approved ? 'Save' : 'Allow',
         className: 'btn-primary',
       });
       approveBtn.onclick = function () {
@@ -3776,7 +3795,7 @@
         _pendingSandboxApprovals.add(conn.id);
         errorDiv.style.display = 'none';
         approveBtn.disabled = true;
-        approveBtn.textContent = 'Approving…';
+        approveBtn.textContent = 'Allowing…';
         const next = {
           fs_read: _linesToList(readTa.value),
           fs_write: _linesToList(writeTa.value),
@@ -3802,7 +3821,7 @@
           errorDiv.textContent = message;
           errorDiv.style.display = '';
           approveBtn.disabled = false;
-          approveBtn.textContent = pv.approved ? 'Save' : 'Approve';
+          approveBtn.textContent = pv.approved ? 'Save' : 'Allow';
         };
         // Start the prepare as a background job, then poll it to done/failed before closing. The POST returns at
         // once with a job id; a build that fails afterwards must show its reason here, never close as a success.
@@ -3841,8 +3860,14 @@
           });
       };
       footer.appendChild(approveBtn);
-      approveBtn.focus();
+      if (firstField) firstField.focus();
     }
+
+    // After the dialog draws, focus the first field in editable states, the
+    // Close / Cancel button otherwise. Skip auto-focus when the dialog is
+    // defensively read-only during a prepare.
+    // Focus logic is handled inline at the end of each path inside
+    // renderSandboxReview and renderHostConsent, not in a shared afterRender.
 
     // A server that cannot be sandboxed runs on this computer with the user's full access, so it needs a native consent
     // dialog the page cannot draw or script. The Ask button calls the shell's IPC; the main process fetches the preview
@@ -3897,7 +3922,8 @@
           });
       };
       footer.appendChild(askBtn);
-      if (canAsk) askBtn.focus();
+      if (canAsk) { cancelBtn.textContent = 'Cancel'; askBtn.focus(); }
+      else { cancelBtn.textContent = 'Close'; cancelBtn.focus(); }
     }
   };
 

@@ -20998,7 +20998,10 @@ function _renderMcpConnections(connections) {
           launch.reason || 'This server’s packages need to be prepared before it can start.',
           '#b26a00',
         );
-        act('Permissions', openReview);
+        // Only offer Permissions when the user can still change their mind about the grants. While
+        // a prepare job is actively building, any Approve would start a second one.
+        if (!(launch.preparing === true))
+          act('Permissions', openReview);
       } else if (state === 'connecting') {
         // The chip says Preparing; there is no reason line to add.
       } else if (state === 'failed') {
