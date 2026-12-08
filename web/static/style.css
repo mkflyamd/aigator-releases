@@ -7598,6 +7598,71 @@ textarea.gcc-field-edit {
   margin-top: 6px;
   padding: 3px 10px;
 }
+.gcc-draft-error {
+  color: var(--danger);
+  font-size: 0.82em;
+  margin-top: 6px;
+  white-space: pre-wrap;
+}
+
+.gcc-finish-jira {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 0.82em;
+}
+
+.gcc-finish-jira .btn-secondary {
+  font-family: inherit;
+  font-size: inherit;
+  padding: 3px 10px;
+  text-decoration: none;
+}
+
+.gcc-finish-status {
+  flex-basis: 100%;
+  font-size: 0.75rem;
+  color: var(--text-sub, inherit);
+}
+
+.gcc-repair {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 8px 0;
+  width: 100%;
+  max-width: 320px;
+}
+.gcc-repair-msg {
+  color: var(--text-sub, #999);
+  font-size: 0.82rem;
+  margin: 0 0 2px;
+}
+.gcc-repair-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.gcc-repair-field .gcc-field-key {
+  min-width: unset;
+}
+.gcc-repair-hint {
+  color: var(--text-sub, #999);
+  font-size: 0.75rem;
+}
+.gcc-repair .mcp-dropdown-trigger {
+  font-size: 0.82rem;
+  line-height: 1.5;
+  padding: 6px 8px;
+}
+.gcc-repair input[type='date'] {
+  color-scheme: dark;
+}
+[data-theme='light'] .gcc-repair input[type='date'] {
+  color-scheme: light;
+}
 
 .gcc-view-link {
   font-size: 0.78rem;
@@ -7610,6 +7675,21 @@ textarea.gcc-field-edit {
 .gcc-view-link:hover {
   opacity: 1;
   text-decoration: underline;
+}
+.gcc-created-summary {
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--text, #e0e0e0);
+  margin-top: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+}
+.gcc-created-summary .gcc-view-link {
+  font-size: inherit;
+  margin: 0;
+  white-space: nowrap;
 }
 
 .gcc-schedule-btn {

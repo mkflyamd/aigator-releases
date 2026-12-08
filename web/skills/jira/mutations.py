@@ -150,6 +150,10 @@ class JiraTarget:
         }
 
 
+def _direct_display_name(base_url: str) -> str:
+    return f"Jira ({urlparse(base_url).netloc})"
+
+
 def configured_builtin_target() -> JiraTarget:
     """Return the sole built-in target, normalized from trusted config.
 
@@ -165,7 +169,7 @@ def configured_builtin_target() -> JiraTarget:
         base_url=base_url,
         adapter="builtin-rest",
         is_cloud=is_cloud,
-        display_name="Jira",
+        display_name=_direct_display_name(base_url),
         # Advertise only operations that currently have a target-bound,
         # HITL-gated, read-back-verified direct REST implementation.
         capabilities=("read", "create", "update", "watcher", "attachment"),
@@ -183,7 +187,7 @@ def _extra_builtin_targets(primary: JiraTarget) -> list[JiraTarget]:
             base_url=url,
             adapter="builtin-rest",
             is_cloud=True,
-            display_name="Jira",
+            display_name=_direct_display_name(url),
             capabilities=primary.capabilities,
         )
         for url in configured_extra_urls()
