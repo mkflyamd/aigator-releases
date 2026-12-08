@@ -200,3 +200,46 @@ def test_atlassian_mcp_only_site_still_offers_the_field_it_named():
     assert r.status_code == 422
     assert r.json()["detail"]["fields"] == [
         {"id": START, "name": "Start date", "message": "Required by this Jira project.", "type": "", "allowed": []}]
+
+
+def _paginated_rest(errors, posted):
+    """A site where the classic create-meta is gone and only the per-issue-type form answers."""
+    base = _rest(errors, posted)
+
+    def _call(target, verb, path, body=None):
+        if verb == "GET" and path.startswith("issue/createmeta?"):
+            raise RuntimeError("HTTP 404: deprecated")
+        if verb == "GET" and path.endswith("/issuetypes"):
+            return {"values": [{"id": "5", "name": "Bug"}, {"id": "7", "name": "Request"}]}
+        if verb == "GET" and path.endswith("/issuetypes/7"):
+            return {"values": [
+                {"fieldId": TEAM, "name": "Team", "schema": {"type": "option"},
+                 "allowedValues": [{"id": "11", "value": "Red"}, {"id": "12", "value": "Blue"}]}]}
+        return base(target, verb, path, body)
+    return _call
+
+
+def test_the_paginated_create_meta_gives_an_option_field_its_choices():
+    r = _approve(_draft(), _paginated_rest({TEAM: "Team is required."}, []))
+    assert r.status_code == 422
+    field = r.json()["detail"]["fields"][0]
+    assert field["type"] == "option"
+    assert [a["name"] for a in field["allowed"]] == ["Red", "Blue"]
+
+
+def test_an_mcp_field_with_only_a_name_is_never_offered_as_an_input():
+    mcp_result = {"data": {"error": "MISSING_REQUIRED_FIELDS", "message": "Missing required fields: Start date.",
+                           "fields": [{"name": "Start date"}]}}
+    r = _approve(_draft(_mcp()), _rest({}, []), mcp=lambda *a, **k: mcp_result, targets=[_mcp()])
+    assert r.status_code == 500
+    assert "Start date" in r.json()["detail"]
+
+
+def test_a_number_that_is_not_finite_is_refused():
+    draft_id = _draft()
+    meta = {"projects": [{"key": "ARQ", "issuetypes": [{"name": "Request", "fields": {
+        "customfield_1": {"name": "Size", "schema": {"type": "number"}}}}]}]}
+    rest = _rest({"customfield_1": "Size is required."}, [], meta=meta)
+    assert _approve(draft_id, rest).status_code == 422
+    for bad in ("nan", "inf"):
+        assert _approve(draft_id, rest, body={"field_values": {"customfield_1": bad}}).status_code == 400

@@ -14562,7 +14562,7 @@ function _injectDraftApprovalCard(
           if (repairFields.length) {
             displayMsg = 'Jira needs more information to create this ticket.';
             const names = repairFields.map((f) => f.name || f.id).join(', ');
-            tellGatorMsg = `The draft failed because Jira needs: ${names}. Please ask me for the values and re-draft.`;
+            tellGatorMsg = `The Jira card above is asking for: ${names}. Do not create a new draft. Explain what each one needs so I can fill it in on that card.`;
             _renderJiraRepairFields(card, approveBtn.parentNode, repairFields);
             approveBtn.textContent = 'Add and create';
           } else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
