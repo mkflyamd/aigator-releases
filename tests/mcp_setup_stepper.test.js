@@ -644,6 +644,42 @@ test('a server the backend already reports healthy is not health-checked again',
   assert.match(text(root), /Snowflake is ready/);
 });
 
+test('a connect that succeeds (no connect_status on the row) ends the wait on launch.state connected', async () => {
+  const conn = {
+    id: 'c1',
+    name: 'Snowflake',
+    launch: { state: 'connecting', reason: '' },
+    connect_status: 'connecting',
+    setup: [{ key: 'start', state: 'current', detail: '' }],
+  };
+  let listed = 0;
+  const calls = [];
+  const fetch = async (url) => {
+    calls.push(url);
+    if (url.endsWith('/api/config/mcp')) {
+      listed += 1;
+      if (listed >= 3) {
+        delete conn.connect_status;
+        conn.launch = { state: 'connected', reason: '' };
+        conn.setup = [{ key: 'start', state: 'done', detail: '' }];
+      }
+      return { ok: true, json: async () => ({ connections: [conn] }) };
+    }
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  const { context, root } = boot({
+    fetch,
+    setTimeout: (fn) => {
+      fn();
+      return { unref() {} };
+    },
+  });
+  const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
+  await h.whenIdle();
+  assert.ok(listed < 10, 'the wait must end when the backend reports connected, not poll for minutes');
+  assert.match(text(root), /Snowflake is ready/);
+});
+
 function stepKeys(...keys) {
   return keys.map((k, i) => ({ key: k, state: i === 0 ? 'current' : 'pending', detail: '' }));
 }
@@ -660,7 +696,7 @@ test('the loader copy names the shape of the server: sandboxed, host-run or host
       { key: 'prepare', state: 'current' },
       { key: 'start', state: 'pending' },
     ]),
-    /Building a sandbox for Linear…[\s\S]*its own sandbox/,
+    /Set up Linear[\s\S]*its own sandbox/,
   );
   assert.match(
     copy([
@@ -676,7 +712,7 @@ test('the loader copy names the shape of the server: sandboxed, host-run or host
       { key: 'prepare', state: 'current' },
       { key: 'start', state: 'pending' },
     ]),
-    /Preparing packages…[\s\S]*runs on your computer/,
+    /Set up Linear[\s\S]*runs on your computer/,
   );
   assert.match(
     copy([{ key: 'start', state: 'current' }]),

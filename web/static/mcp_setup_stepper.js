@@ -333,13 +333,9 @@
       if (allDone) return renderConnected();
       if (running && running.key !== 'host') return renderRunning(running.key);
       if (isAuto(step)) return renderRunning(step.key);
-      // When a start step failed because the backend says consent/approval is needed (host
-      // consent or sandbox review), show the Allow screen — not a failure. The user needs to
-      // approve, not "try again." The backend is the ground truth for what kind of approval.
-      // When a prepare or start step fails because the backend says consent/approval is
-      // needed, show the Allow screen — not a failure. The prepare step runs the backend
-      // connect thread which may hit StartRefused, and the start step runs waitWhileConnecting
-      // which may find the server needs approval. The backend's launch.state is the ground truth.
+      // When a prepare or start step fails because the backend says consent/approval is needed, show the Allow
+      // screen, not a failure: the user needs to approve, not "try again". The prepare step's backend connect thread
+      // and the start step's wait can both find the server refused; launch.state says which approval it wants.
       if (err && (step.key === 'prepare' || step.key === 'start') && latestRow && latestRow.launch) {
         if (latestRow.launch.state === 'needs_host') {
           err = null;
@@ -578,7 +574,6 @@
     function renderRunning(key) {
       var kind = flowKind();
       var starting = key === 'start';
-      var title = starting ? 'Starting ' + name + '…' : 'Set up ' + name;
       var why =
         kind === 'hosted'
           ? 'Gator is connecting to ' + name + ' and checking that it answers.'
@@ -588,10 +583,10 @@
               ' in its own sandbox, so it can reach only what you approved. Building it takes a few minutes the first time, then it starts instantly.'
             : name +
               ' runs on your computer, so Gator is downloading what it needs first. The first run takes a few minutes, then it starts instantly.';
-      body.appendChild($el('h3', { className: 'mcp-step-title', textContent: title }));
-      body.appendChild($el('p', { class: 'mcp-step-text', textContent: why }));
+      body.appendChild($el('h3', { className: 'mcp-step-title', textContent: 'Set up ' + name }));
 
       if (!starting) {
+        body.appendChild($el('p', { class: 'mcp-step-text', textContent: why }));
         // Prepare step: progress bar + phase label + cancel + elapsed
         var progBar = $el('div', { class: 'mcp-prog', role: 'progressbar', 'aria-label': 'Preparation progress' });
         var progFill = $el('span', { id: '_mcp_prog_fill', style: 'display:block;height:100%;border-radius:99px;transition:width 0.3s' });
@@ -640,10 +635,30 @@
         footer.appendChild(cancelBtn);
         focusPrimary(bg);
       } else {
-        // Start step: the backend is already connecting. Show a status line, not a progress bar.
+        // Start step: the backend is already connecting, so there is nothing to measure. The Gator loader and one
+        // status line say it is working; the "still working" line joins after 20 seconds.
+        var line =
+          kind === 'hosted'
+            ? 'Connecting to ' + name + '…'
+            : kind === 'sandbox'
+              ? 'Starting ' + name + ' in its sandbox…'
+              : 'Starting ' + name + '…';
+        body.appendChild(
+          $el('div', { class: 'gator-loading', 'aria-hidden': 'true' }, [
+            $el('div', { class: 'gator-loading-icon' }, [
+              $el('span', { class: 'gator-chomp', textContent: '🐊' }),
+              $el('span', { class: 'gator-dots' }, [
+                $el('span', { textContent: '.' }),
+                $el('span', { textContent: '.' }),
+                $el('span', { textContent: '.' }),
+              ]),
+            ]),
+          ]),
+        );
         var status = $el('div', { class: 'mcp-run-status', role: 'status', 'aria-live': 'polite' });
-        status.appendChild($el('p', { class: 'mcp-status', id: '_mcp_start_status', textContent: 'Server is starting…' }));
+        status.appendChild($el('p', { class: 'mcp-status', textContent: line }));
         body.appendChild(status);
+        body.appendChild($el('p', { class: 'mcp-step-text', textContent: why }));
 
         footer.appendChild($el('span', { class: 'grow' }));
         var bg2 = $el('button', {
@@ -655,6 +670,14 @@
         footer.appendChild(bg2);
         focusPrimary(bg2);
       }
+      if (slow)
+        body.appendChild(
+          $el('p', {
+            class: 'mcp-status sub',
+            role: 'status',
+            textContent: 'Still working. This only happens the first time.',
+          }),
+        );
     }
 
     // A real failure only: the backend reported failed/blocked, or an action returned an error. A blocked server cannot
@@ -861,9 +884,14 @@
       });
     }
 
+    // A successful background connect rewrites the record without any connect_status, so success is never "healthy"
+    // on the row; the backend's own launch state is the signal. Keep waiting only while it says "connecting", plus a
+    // short grace while a just-approved server is still "disabled" (the connect worker has not marked it yet).
+    var START_GRACE_TICKS = 10;
     function waitWhileConnecting() {
       return new Promise(function (resolve) {
         var tries = 0;
+        var grace = 0;
         function tick() {
           fetch('/api/config/mcp')
             .then(function (r) {
@@ -874,12 +902,11 @@
                 return c.id === conn.id;
               });
               latestRow = row || latestRow;
-              // The row was deleted: stop polling. Terminal states (healthy, failed) also stop.
-              // Null / undefined / any transitional state keeps polling — the backend may still be
-              // classifying or starting the server; a correct slow wait beats a wrong fast failure.
               if (!row) return resolve();
-              if (row.connect_status === 'healthy') return resolve();
-              if (row.connect_status === 'failed') return resolve();
+              var state = row.launch && row.launch.state;
+              var waiting = state ? state === 'connecting' : row.connect_status === 'connecting';
+              if (!waiting && state === 'disabled' && ++grace <= START_GRACE_TICKS) waiting = true;
+              if (!waiting) return resolve();
               if (++tries > 400) return resolve();
               setTimeout(tick, 1500);
             })
