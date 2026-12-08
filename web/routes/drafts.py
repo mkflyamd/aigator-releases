@@ -343,7 +343,7 @@ def _rejected_fields(rest_errors: dict, mcp_missing: list, details: dict[str, di
     by_name = {d["name"].casefold(): fid for fid, d in details.items()}
     merged: dict[str, dict] = {}
 
-    def add(key: str, label: str, message: str, is_id: bool = True) -> None:
+    def _add_rejected(key: str, label: str, message: str, is_id: bool = True) -> None:
         fid = key if key in details else by_name.get(key.casefold())
         if fid is None:
             if not is_id:
@@ -356,7 +356,7 @@ def _rejected_fields(rest_errors: dict, mcp_missing: list, details: dict[str, di
                        "type": info.get("type", ""), "allowed": info.get("allowed", [])}
 
     for key, message in rest_errors.items():
-        add(str(key), "", str(message))
+        _add_rejected(str(key), "", str(message))
     by_length = sorted(((fid, d["name"].casefold()) for fid, d in details.items() if d.get("name")),
                        key=lambda pair: -len(pair[1]))
     for line in (messages or [])[:_REPAIR_MAX_FIELDS]:
@@ -366,11 +366,11 @@ def _rejected_fields(rest_errors: dict, mcp_missing: list, details: dict[str, di
         for fid, name in by_length:
             pattern = rf"(?<!\w){re.escape(name)}(?!\w)"
             if re.search(pattern, remaining):
-                add(fid, "", line)
+                _add_rejected(fid, "", line)
                 remaining = re.sub(pattern, " ", remaining)
     for item in mcp_missing:
         if isinstance(item, dict) and (item.get("id") or item.get("name")):
-            add(str(item.get("id") or item["name"]), str(item.get("name") or ""),
+            _add_rejected(str(item.get("id") or item["name"]), str(item.get("name") or ""),
                 "Required by this Jira project.", is_id=bool(item.get("id")))
     return list(merged.values())
 

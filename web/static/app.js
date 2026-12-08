@@ -6279,9 +6279,197 @@ async function _openTaskResult(taskId, inNewTab, opts = {}) {
         _renderTaskDraft(d);
       }
     }
+    if (Array.isArray(t.approvals) && t.approvals.length) {
+      _renderTaskApprovals(t.approvals, { focus: Boolean(opts.focusApprovals) });
+    }
   } catch (err) {
     console.warn('Open task failed:', err);
   }
+}
+
+// Actions a scheduled or background run was not allowed to take alone. The run saved each one
+// instead of guessing, and nothing happens until the person clicks Approve here.
+function _renderTaskApprovals(approvals, { focus = false } = {}) {
+  const messages = document.getElementById('messages');
+  if (!messages) return;
+  let first = null;
+  for (const a of approvals) {
+    if (document.querySelector(`[data-approval-id="${a.approval_id}"]`)) continue;
+    const card = _buildApprovalCard(a);
+    messages.appendChild(card);
+    if (!first) first = card;
+  }
+  if (!first) return;
+  messages.scrollTop = messages.scrollHeight;
+  if (focus) {
+    const calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    first.scrollIntoView({ block: 'nearest', behavior: calm ? 'auto' : 'smooth' });
+    first.focus({ preventScroll: true });
+  }
+}
+
+function _approvalVerbs(details) {
+  const copy = details.mode === 'copy';
+  return {
+    approve: copy ? 'Approve copy' : 'Approve move',
+    skip: copy ? "Don't copy" : "Don't move",
+    busy: copy ? 'Copying\u2026' : 'Moving\u2026',
+    done: copy ? 'Copied' : 'Moved',
+    note: copy
+      ? 'A copy is made and the original stays where it is.'
+      : 'If the file is locked or belongs to someone else, Gator copies it instead and leaves the original.',
+  };
+}
+
+function _approvalLink(url, text) {
+  if (!url) {
+    const span = document.createElement('span');
+    span.className = 'approval-target';
+    span.textContent = text;
+    return span;
+  }
+  const link = document.createElement('a');
+  link.className = 'approval-target';
+  link.href = url;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.textContent = text;
+  return link;
+}
+
+function _buildApprovalCard(a) {
+  const details = a.details || {};
+  const verbs = _approvalVerbs(details);
+  const card = document.createElement('section');
+  card.className = 'approval-card';
+  card.dataset.approvalId = a.approval_id;
+  card.tabIndex = -1;
+  card.setAttribute('aria-label', 'Approval needed: ' + (details.title || 'saved action'));
+
+  const head = document.createElement('div');
+  head.className = 'approval-head';
+  const dot = document.createElement('span');
+  dot.className = 'approval-dot';
+  dot.setAttribute('aria-hidden', 'true');
+  const kicker = document.createElement('span');
+  kicker.className = 'approval-kicker';
+  head.append(dot, kicker);
+
+  const title = document.createElement('div');
+  title.className = 'approval-title';
+  title.textContent = details.title || 'Saved action';
+
+  const route = document.createElement('div');
+  route.className = 'approval-route';
+  const to = document.createElement('span');
+  to.className = 'approval-route-word';
+  to.textContent = 'to';
+  route.append(
+    to,
+    _approvalLink(details.folder_url, details.folder_name || 'the destination folder'),
+  );
+
+  const note = document.createElement('div');
+  note.className = 'approval-note';
+  note.textContent = verbs.note;
+
+  const actions = document.createElement('div');
+  actions.className = 'approval-actions';
+  const approve = document.createElement('button');
+  approve.type = 'button';
+  approve.className = 'approval-btn approval-btn-primary';
+  const skip = document.createElement('button');
+  skip.type = 'button';
+  skip.className = 'approval-btn';
+  skip.textContent = verbs.skip;
+  actions.append(approve, skip);
+
+  const status = document.createElement('div');
+  status.className = 'approval-status';
+  status.setAttribute('role', 'status');
+  status.setAttribute('aria-live', 'polite');
+
+  card.append(head, title, route, note, actions, status);
+
+  const setState = (state, message, link) => {
+    card.dataset.state = state;
+    const open = state === 'open' || state === 'failed';
+    const busy = state === 'running';
+    kicker.textContent =
+      {
+        open: 'Needs your approval',
+        failed: "Didn't go through",
+        running: verbs.busy.replace('\u2026', ''),
+        approved: verbs.done,
+        skipped: 'Skipped',
+        expired: 'Expired',
+      }[state] || 'Saved action';
+    actions.hidden = !open && !busy;
+    note.hidden = !open && !busy;
+    approve.disabled = !open;
+    skip.disabled = !open;
+    approve.classList.toggle('is-busy', busy);
+    approve.textContent = busy ? verbs.busy : state === 'failed' ? 'Try again' : verbs.approve;
+    if (state === 'failed') card.insertBefore(status, actions);
+    else card.appendChild(status);
+    status.textContent = '';
+    if (message) {
+      const text = document.createElement('span');
+      text.textContent = message;
+      status.appendChild(text);
+    }
+    if (link && link.url) status.appendChild(_approvalLink(link.url, link.text));
+    status.hidden = !status.firstChild;
+  };
+
+  const decide = async (action) => {
+    setState('running', '');
+    card.focus({ preventScroll: true });
+    try {
+      const resp = await fetch('/api/approvals/' + a.approval_id + '/' + action, {
+        method: 'POST',
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setState('expired', body.detail || 'This request is no longer open.');
+      } else if (action === 'skip') {
+        setState('skipped', 'Nothing was changed.');
+      } else if (body.status === 'failed') {
+        setState('failed', body.result?.message || 'It did not go through.');
+      } else {
+        const r = body.result || {};
+        setState('approved', r.message || 'Done.', { url: r.dest_url, text: 'Open the file' });
+      }
+    } catch {
+      setState('failed', 'Could not reach Gator. Check your connection and try again.');
+    }
+    if (typeof _apRefreshBadge === 'function') _apRefreshBadge();
+    if (typeof _apRefresh === 'function') _apRefresh();
+  };
+  approve.addEventListener('click', () => decide('approve'));
+  skip.addEventListener('click', () => decide('skip'));
+
+  const prior = a.result || null;
+  if (a.status === 'approved') {
+    setState('approved', prior?.message || 'Done.', {
+      url: prior?.dest_url,
+      text: 'Open the file',
+    });
+  } else if (a.status === 'skipped') {
+    setState('skipped', 'Nothing was changed.');
+  } else if (a.status === 'running') {
+    setState('running', 'This is already running. Check back in a moment.');
+  } else if (a.expired) {
+    setState(
+      'expired',
+      'This request expired. Ask Gator to run the task again if you still want it.',
+    );
+  } else if (a.status === 'failed') {
+    setState('failed', prior?.message || 'It did not go through.');
+  } else {
+    setState('open');
+  }
+  return card;
 }
 
 function _renderTaskDraft(d) {
@@ -19147,20 +19335,7 @@ function _initNotificationStream() {
         // Refresh agents pane so run history + token counts update after task completes
         if (typeof _apRefresh === 'function') _apRefresh();
         // Update agents badge — but not if pane is open (user sees the list directly)
-        if (typeof _updateAgentsBadge === 'function') {
-          const paneOpen = document.getElementById('agents-pane')?.classList.contains('is-open');
-          if (!paneOpen) {
-            fetch('/api/tasks?limit=10')
-              .then((r) => (r.ok ? r.json() : []))
-              .then((tasks) => {
-                const completed = tasks.filter(
-                  (t) => t.status === 'done' || t.status === 'failed',
-                ).length;
-                _updateAgentsBadge(completed);
-              })
-              .catch(() => {});
-          }
-        }
+        if (typeof _apRefreshBadge === 'function') _apRefreshBadge();
       }
     } catch {}
   };
