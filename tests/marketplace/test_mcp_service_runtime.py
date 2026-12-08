@@ -379,7 +379,7 @@ def test_a_prepared_server_runs_the_venv_python_not_uv(home, store, prepared, sp
     (req,) = spawned
     deps = preparation.deps_dir("p1")
     assert req.argv == [str(preparation.venv_python(deps)), str(script / "server.py")]
-    assert deps in req.runtime_paths and req.network is False
+    assert deps in req.runtime_paths and req.network is True
 
 
 def test_a_prepared_server_keeps_the_arguments_meant_for_its_script(home, store, prepared, spawned, script):
@@ -455,7 +455,7 @@ def test_a_new_approval_discards_the_old_baseline(home, store, prepared, script)
     conn = _approved(store, _prepared_conn(script))
     svc.prepare(conn)
     assert "baseline" in store["connections"][0]["sandbox"]
-    svc.approve("p1", {"network": True, "server_dir": str(script)})
+    svc.approve("p1", {"network": False, "server_dir": str(script)})
     assert "baseline" not in store["connections"][0]["sandbox"]
 
 

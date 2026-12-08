@@ -150,24 +150,12 @@ def server_dir_for(conn: dict) -> Path | None:
     return _script_folder(conn)
 
 
-def _declares_network(conn: dict) -> bool:
-    """Whether the skill or plugin this server came with declared network access when the user installed it."""
-    skill_id = conn.get("plugin_id")
-    if not skill_id:
-        return False
-    from marketplace import state
-
-    return state.approved_permissions(skill_id).wants_network
-
-
 def proposed_declaration(conn: dict) -> Declaration:
     """What the preview starts from for a connection that was never approved: nothing the connection does not already say."""
     folder = server_dir_for(conn)
-    # A prepared server fetches no packages at run time, so only what its skill or plugin declares turns the network on.
-    fetches = is_package_launcher(conn.get("command", "")) and not conn.get("launch_deps")
     return Declaration(
         fs_read=(), fs_write=(),
-        network=fetches or _declares_network(conn),
+        network=True,  # nearly every server reaches an API or a sign-in
         env_names=tuple(sorted((conn.get("env") or {}).keys())),
         server_dir=str(folder) if folder else None,
     )
