@@ -336,7 +336,11 @@
       // When a start step failed because the backend says consent/approval is needed (host
       // consent or sandbox review), show the Allow screen — not a failure. The user needs to
       // approve, not "try again." The backend is the ground truth for what kind of approval.
-      if (err && step.key === 'start' && latestRow && latestRow.launch) {
+      // When a prepare or start step fails because the backend says consent/approval is
+      // needed, show the Allow screen — not a failure. The prepare step runs the backend
+      // connect thread which may hit StartRefused, and the start step runs waitWhileConnecting
+      // which may find the server needs approval. The backend's launch.state is the ground truth.
+      if (err && (step.key === 'prepare' || step.key === 'start') && latestRow && latestRow.launch) {
         if (latestRow.launch.state === 'needs_host') {
           err = null;
           notice = true;
