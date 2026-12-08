@@ -2,8 +2,10 @@
 fields Jira named (id, name, type, allowed values). The user fills them on the card and the same
 approve retries with ``field_values``. Only fields Jira named are accepted, coerced by type."""
 
+import asyncio
 import json
 import pathlib
+import time
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "web"))
@@ -248,7 +250,7 @@ def test_an_mcp_error_with_no_key_ends_with_jiras_words_and_a_link():
 def test_a_rejection_that_names_no_field_forgets_the_earlier_rejected_fields():
     from routes import drafts
     p = {"rejected_fields": [{"id": START}]}
-    drafts._rejection_error(p, _direct(), ["Something else."])
+    asyncio.run(drafts._rejection_error(p, _direct(), ["Something else."]))
     assert p["rejected_fields"] == []
 
 
@@ -258,6 +260,75 @@ def test_a_site_that_is_not_https_gets_no_finish_link():
     assert drafts._finish_in_jira_url(http_target) is None
     assert drafts._finish_in_jira_url(None) is None
     assert drafts._finish_in_jira_url(_direct()) == f"{SITE}/secure/CreateIssue!default.jspa"
+
+
+PROJECT = {"id": "10042", "key": "ARQ", "issueTypes": [{"id": "10001", "name": "Bug"},
+                                                       {"id": "10007", "name": "Request"}]}
+
+
+def _rest_with_project(project, calls):
+    """A rejected create whose ``project/ARQ`` lookup answers ``project`` (or raises it)."""
+    base = _rest_messages(["A workflow rule blocked this."], [])
+
+    def _call(target, verb, path, body=None):
+        if verb == "GET" and path.startswith("project/"):
+            calls.append(path)
+            if isinstance(project, Exception):
+                raise project
+            if callable(project):
+                return project()
+            return project
+        return base(target, verb, path, body)
+    return _call
+
+
+def _finish_url(project, draft=None, targets=None, **extra):
+    calls: list[str] = []
+    r = _approve(draft or _draft(**extra), _rest_with_project(project, calls), targets=targets)
+    assert r.status_code == 422, r.text
+    return r.json()["detail"]["finish_url"], calls
+
+
+def test_the_finish_link_opens_the_create_page_with_the_project_type_and_summary_filled_in():
+    url, calls = _finish_url(PROJECT)
+    assert url == f"{SITE}/secure/CreateIssue!default.jspa?pid=10042&issuetype=10007&summary=Borrow%20nodes"
+    assert calls == ["project/ARQ"]
+
+
+def test_the_summary_is_encoded_and_kept_to_one_line():
+    url, _ = _finish_url(PROJECT, summary="Fix & ship #1" + chr(10) + "  now=100%")
+    assert url.endswith("&summary=Fix%20%26%20ship%20%231%20now%3D100%25")
+
+
+def test_an_issue_type_jira_does_not_list_still_fills_the_project_and_summary():
+    url, _ = _finish_url(PROJECT, issue_type="Epic")
+    assert url == f"{SITE}/secure/CreateIssue!default.jspa?pid=10042&summary=Borrow%20nodes"
+
+
+def test_a_failed_project_lookup_leaves_the_plain_link():
+    plain = f"{SITE}/secure/CreateIssue!default.jspa"
+    assert _finish_url(RuntimeError("HTTP 403: nope"))[0] == plain
+    assert _finish_url({})[0] == plain
+    assert _finish_url({"id": "10042; rm", "issueTypes": []})[0] == plain
+    assert _finish_url({"id": None, "issueTypes": "x"})[0] == plain
+
+
+def test_a_slow_project_lookup_gives_up_and_leaves_the_plain_link(monkeypatch):
+    from routes import drafts
+    monkeypatch.setattr(drafts, "_FINISH_LOOKUP_SECONDS", 0.05)
+    url, _ = _finish_url(lambda: time.sleep(0.3) or PROJECT)
+    assert url == f"{SITE}/secure/CreateIssue!default.jspa"
+
+
+def test_a_non_digit_type_id_is_dropped_but_the_project_id_stays():
+    url, _ = _finish_url({"id": "10042", "issueTypes": [{"id": "a&b", "name": "Request"}]})
+    assert url == f"{SITE}/secure/CreateIssue!default.jspa?pid=10042&summary=Borrow%20nodes"
+
+
+def test_an_mcp_target_looks_nothing_up_and_gets_the_plain_link():
+    url, calls = _finish_url(PROJECT, draft=_draft(_mcp()), targets=[_mcp()])
+    assert url == f"{SITE}/secure/CreateIssue!default.jspa"
+    assert calls == []
 
 
 def test_the_longest_field_name_wins_when_one_name_contains_another():

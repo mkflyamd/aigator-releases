@@ -467,11 +467,12 @@ def _rejection_lines(values) -> list[str]:
     return lines or [_REJECTION_FALLBACK]
 
 
-def _rejection_error(p: dict, target, values) -> HTTPException:
+async def _rejection_error(p: dict, target, values, direct_target=None) -> HTTPException:
     """The same body every rejected create carries: what Jira said, and where to finish by hand."""
     p["rejected_fields"] = []
     return HTTPException(status_code=422, detail={
-        "fields": [], "messages": _rejection_lines(values), "finish_url": _finish_in_jira_url(target),
+        "fields": [], "messages": _rejection_lines(values),
+        "finish_url": await _prefilled_finish_url(p, target, direct_target),
     })
 
 
@@ -480,6 +481,47 @@ def _finish_in_jira_url(target) -> str | None:
     wants. Built from the stored target, never from anything Jira replied."""
     base = str(getattr(target, "base_url", "") or "").rstrip("/")
     return f"{base}/secure/CreateIssue!default.jspa" if base.startswith("https://") else None
+
+
+_FINISH_LOOKUP_SECONDS = 5
+
+
+def _project_and_type_ids(direct_target, project: str, issue_type: str) -> tuple[str, str]:
+    """The numeric project id and issue type id Jira's create page takes, or "" for any it cannot
+    say. Digits only: the ids go straight into a link."""
+    from skills.jira.api import jira_api_for_target
+
+    data = jira_api_for_target(direct_target, "GET", f"project/{quote(project)}")
+    project_id = str(data.get("id") or "")
+    type_id = next((str(t.get("id") or "") for t in data.get("issueTypes") or []
+                    if str(t.get("name", "")).casefold() == issue_type.casefold()), "")
+    return (project_id if project_id.isdigit() else "", type_id if type_id.isdigit() else "")
+
+
+async def _prefilled_finish_url(p: dict, target, direct_target=None) -> str | None:
+    """The finish link with the draft's project, issue type and summary filled in. Any lookup
+    that fails leaves the plain link, so a rejected create never gets worse."""
+    url = _finish_in_jira_url(target)
+    if url is None:
+        return None
+    params: dict[str, str] = {}
+    if direct_target is not None and p.get("project") and p.get("issue_type"):
+        try:
+            project_id, type_id = await asyncio.wait_for(
+                _run_sync(_project_and_type_ids, direct_target, str(p["project"]), str(p["issue_type"])),
+                _FINISH_LOOKUP_SECONDS)
+        except Exception as exc:
+            _log.info("project lookup for the finish link failed: %s", exc)
+        else:
+            if project_id:
+                params["pid"] = project_id
+                if type_id:
+                    params["issuetype"] = type_id
+    if params and p.get("summary"):
+        params["summary"] = " ".join(str(p["summary"]).split())
+    if not params:
+        return url
+    return url + "?" + "&".join(f"{k}={quote(v, safe='')}" for k, v in params.items())
 
 
 _CALENDAR_EDIT_MAX_LEN = {"subject": 255, "body": 32768}
@@ -1016,7 +1058,7 @@ async def approve_draft(draft_id: str, body: dict = None):
                             values = messages
                         else:
                             values = [msg.removeprefix("HTTP 400:")]
-                        raise _rejection_error(p, target, values) from exc
+                        raise await _rejection_error(p, target, values, direct_target) from exc
                     _log.error("jira-create approve failed (adapter=%s site=%s project=%s): %s",
                                target.adapter, target.base_url, p.get("project"), msg)
                     created_obj = await _recover_created()
@@ -1059,7 +1101,7 @@ async def approve_draft(draft_id: str, body: dict = None):
                     values = list(rest_errors.values())
                 else:
                     values = [reason]
-                raise _rejection_error(p, target, values)
+                raise await _rejection_error(p, target, values, direct_target)
 
             try:
                 read_back = await _read_issue(target, issue_key)
