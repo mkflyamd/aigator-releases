@@ -205,6 +205,11 @@ test('a field repair is not styled as a failure and success clears the box', () 
   assert(source.includes('el._destroyDropdown?.()'));
 });
 
+test('a field repair offers no Tell Gator button; the inputs are the way forward', () => {
+  assert(!source.includes('Do not create a new draft'));
+  assert(source.includes("'Ask Gator to fix this \\u2192'"));
+});
+
 test('the approve handler sends the entered values as field_values', () => {
   assert(source.includes('{ field_values: repairValues }'));
   assert(source.includes('_renderJiraRepairFields(card, approveBtn, repairFields)'));

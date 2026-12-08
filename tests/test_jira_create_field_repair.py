@@ -181,6 +181,46 @@ def test_a_second_rejection_rebuilds_the_list_from_what_jira_now_names():
     assert posted[-1][START] == "2026-12-31" and posted[-1][TEAM] == {"id": "11"}
 
 
+def _rest_messages(messages, posted):
+    """Create is rejected with a bare `errorMessages` list (a workflow validator) until START is sent."""
+    base = _rest({}, posted)
+
+    def _call(target, verb, path, body=None):
+        if verb == "POST" and path == "issue" and START not in body["fields"]:
+            posted.append(body["fields"])
+            raise RuntimeError("HTTP 400: " + json.dumps({"errorMessages": messages, "errors": {}}))
+        return base(target, verb, path, body)
+    return _call
+
+
+def test_a_field_named_only_in_error_messages_becomes_a_repair_field():
+    posted = []
+    draft_id = _draft()
+    rest = _rest_messages(["Field Start date is required."], posted)
+    r = _approve(draft_id, rest)
+    assert r.status_code == 422
+    assert r.json()["detail"]["fields"] == [
+        {"id": START, "name": "Start date", "message": "Field Start date is required.",
+         "type": "date", "allowed": []}]
+    r = _approve(draft_id, rest, body={"field_values": {START: "2026-12-31"}})
+    assert r.status_code == 200, r.text
+    assert START not in posted[0] and posted[-1][START] == "2026-12-31"
+
+
+def test_error_messages_naming_no_field_keep_the_plain_error():
+    r = _approve(_draft(), _rest_messages(["Something else went wrong."], []))
+    assert r.status_code == 422
+    assert r.json()["detail"] == ["Something else went wrong."]
+
+
+def test_the_longest_field_name_wins_when_one_name_contains_another():
+    from routes.drafts import _rejected_fields
+    details = {"d": {"name": "Date", "type": "date", "allowed": []},
+               START: {"name": "Start date", "type": "date", "allowed": []}}
+    fields = _rejected_fields({}, [], details, ["Field Start date is required."])
+    assert [f["id"] for f in fields] == [START]
+
+
 def test_atlassian_mcp_missing_fields_are_merged_with_the_direct_rejection():
     mcp_result = {"data": {"error": "MISSING_REQUIRED_FIELDS", "message": "Missing required fields: Start date.",
                            "fields": [{"name": "Start date", "id": START}]}}

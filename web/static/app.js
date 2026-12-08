@@ -14625,9 +14625,9 @@ function _injectDraftApprovalCard(
         try {
           const parsed = JSON.parse(e.message);
           if (repairFields.length) {
-            card.querySelector('.gcc-draft-error')?.remove();
-            const names = repairFields.map((f) => f.name || f.id).join(', ');
-            tellGatorMsg = `The Jira card above is asking for: ${names}. Do not create a new draft. Explain what each one needs so I can fill it in on that card.`;
+            card
+              .querySelectorAll('.gcc-draft-error, .gcc-tell-gator-btn')
+              .forEach((el) => el.remove());
             _renderJiraRepairFields(card, approveBtn, repairFields);
           } else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             const lines = Object.entries(parsed).map(([f, m]) => `• ${f}: ${m}`);
@@ -14643,7 +14643,7 @@ function _injectDraftApprovalCard(
           const tellBtn = document.createElement('button');
           tellBtn.className = 'gcc-tell-gator-btn btn-secondary';
           tellBtn.style.cssText = 'margin-top:6px;font-size:0.82em;';
-          tellBtn.textContent = 'Tell Gator \u2192';
+          tellBtn.textContent = 'Ask Gator to fix this \u2192';
           tellBtn.addEventListener('click', () => {
             const chatInput = document.getElementById('chat-input');
             const chatForm = document.getElementById('chat-form');

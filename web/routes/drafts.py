@@ -335,8 +335,11 @@ def _find_created_issue(target, p: dict, since: float) -> dict | None:
     return None
 
 
-def _rejected_fields(rest_errors: dict, mcp_missing: list, details: dict[str, dict]) -> list[dict]:
-    """Merge the fields Jira named (REST `errors` map, Atlassian MCP `fields` list) by field id."""
+def _rejected_fields(rest_errors: dict, mcp_missing: list, details: dict[str, dict],
+                     messages: list | None = None) -> list[dict]:
+    """Merge the fields Jira named by field id: the REST `errors` map, the Atlassian MCP `fields`
+    list, and any create-meta field whose name appears in a REST `errorMessages` line (workflow
+    validators report there, e.g. "Field Start date is required.")."""
     by_name = {d["name"].casefold(): fid for fid, d in details.items()}
     merged: dict[str, dict] = {}
 
@@ -354,6 +357,17 @@ def _rejected_fields(rest_errors: dict, mcp_missing: list, details: dict[str, di
 
     for key, message in rest_errors.items():
         add(str(key), "", str(message))
+    by_length = sorted(((fid, d["name"].casefold()) for fid, d in details.items() if d.get("name")),
+                       key=lambda pair: -len(pair[1]))
+    for line in (messages or [])[:_REPAIR_MAX_FIELDS]:
+        if not isinstance(line, str):
+            continue
+        remaining = line.casefold()
+        for fid, name in by_length:
+            pattern = rf"(?<!\w){re.escape(name)}(?!\w)"
+            if re.search(pattern, remaining):
+                add(fid, "", line)
+                remaining = re.sub(pattern, " ", remaining)
     for item in mcp_missing:
         if isinstance(item, dict) and (item.get("id") or item.get("name")):
             add(str(item.get("id") or item["name"]), str(item.get("name") or ""),
@@ -422,7 +436,8 @@ def _apply_jira_field_values(draft: dict, body: dict | None) -> None:
     p["extra_fields"] = {**(extra if isinstance(extra, dict) else {}), **coerced}
 
 
-async def _field_repair_error(p: dict, direct_target, rest_errors: dict, mcp_missing: list) -> HTTPException | None:
+async def _field_repair_error(p: dict, direct_target, rest_errors: dict, mcp_missing: list,
+                              messages: list | None = None) -> HTTPException | None:
     """A 422 listing the fields Jira named, or None when it named none we can offer."""
     details: dict[str, dict] = {}
     if direct_target is not None:
@@ -430,7 +445,7 @@ async def _field_repair_error(p: dict, direct_target, rest_errors: dict, mcp_mis
             details = await _run_sync(_create_field_details, direct_target, p["project"], p["issue_type"])
         except Exception as exc:
             _log.warning("create-meta lookup for the repair card failed: %s", exc)
-    fields = _rejected_fields(rest_errors, mcp_missing, details)
+    fields = _rejected_fields(rest_errors, mcp_missing, details, messages)
     if not fields:
         return None
     p["rejected_fields"] = fields
@@ -961,7 +976,8 @@ async def approve_draft(draft_id: str, body: dict = None):
                         field_errors = jira_err.get("errors") or {}
                         messages = jira_err.get("errorMessages") or []
                         repair = await _field_repair_error(
-                            p, direct_target, field_errors if isinstance(field_errors, dict) else {}, [])
+                            p, direct_target, field_errors if isinstance(field_errors, dict) else {}, [],
+                            messages if isinstance(messages, list) else [])
                         if repair is not None:
                             raise repair from exc
                         if field_errors:
@@ -995,10 +1011,13 @@ async def approve_draft(draft_id: str, body: dict = None):
                 missing = created_obj.get("fields") if isinstance(created_obj, dict) else None
                 if not (isinstance(missing, list) and created_obj.get("error") == "MISSING_REQUIRED_FIELDS"):
                     missing = []
-                rest_errors = _leading_json(rest_failures[0]).get("errors") if rest_failures else None
-                if missing or isinstance(rest_errors, dict):
+                rest_body = _leading_json(rest_failures[0]) if rest_failures else {}
+                rest_errors = rest_body.get("errors")
+                rest_messages = rest_body.get("errorMessages")
+                if missing or isinstance(rest_errors, dict) or rest_messages:
                     repair = await _field_repair_error(
-                        p, direct_target, rest_errors if isinstance(rest_errors, dict) else {}, missing)
+                        p, direct_target, rest_errors if isinstance(rest_errors, dict) else {}, missing,
+                        rest_messages if isinstance(rest_messages, list) else [])
                     if repair is not None:
                         raise repair
                 reason = created_obj.get("message") if isinstance(created_obj, dict) else None
