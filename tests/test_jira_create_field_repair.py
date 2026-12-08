@@ -325,6 +325,11 @@ def test_a_non_digit_type_id_is_dropped_but_the_project_id_stays():
     assert url == f"{SITE}/secure/CreateIssue!default.jspa?pid=10042&summary=Borrow%20nodes"
 
 
+def test_a_stray_entry_in_the_type_list_does_not_lose_the_project_id():
+    url, _ = _finish_url({"id": "10042", "issueTypes": ["x", None, {"id": "10007", "name": "Request"}]})
+    assert url == f"{SITE}/secure/CreateIssue!default.jspa?pid=10042&issuetype=10007&summary=Borrow%20nodes"
+
+
 def test_an_mcp_target_looks_nothing_up_and_gets_the_plain_link():
     url, calls = _finish_url(PROJECT, draft=_draft(_mcp()), targets=[_mcp()])
     assert url == f"{SITE}/secure/CreateIssue!default.jspa"

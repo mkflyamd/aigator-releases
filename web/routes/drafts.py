@@ -491,17 +491,17 @@ def _project_and_type_ids(direct_target, project: str, issue_type: str) -> tuple
     say. Digits only: the ids go straight into a link."""
     from skills.jira.api import jira_api_for_target
 
-    data = jira_api_for_target(direct_target, "GET", f"project/{quote(project)}")
+    data = jira_api_for_target(direct_target, "GET", f"project/{quote(project, safe='')}")
     project_id = str(data.get("id") or "")
     type_id = next((str(t.get("id") or "") for t in data.get("issueTypes") or []
-                    if str(t.get("name", "")).casefold() == issue_type.casefold()), "")
+                    if isinstance(t, dict) and str(t.get("name", "")).casefold() == issue_type.casefold()), "")
     return (project_id if project_id.isdigit() else "", type_id if type_id.isdigit() else "")
 
 
 async def _prefilled_finish_url(p: dict, target, direct_target=None) -> str | None:
     """The finish link with the draft's project, issue type and summary filled in. Any lookup
     that fails leaves the plain link, so a rejected create never gets worse."""
-    url = _finish_in_jira_url(target)
+    url = _finish_in_jira_url(target)  # host from the draft's target; ids from its REST target
     if url is None:
         return None
     params: dict[str, str] = {}
