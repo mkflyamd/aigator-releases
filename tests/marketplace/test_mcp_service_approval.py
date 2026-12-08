@@ -150,6 +150,37 @@ def test_re_approving_with_a_new_folder_stores_a_digest_that_is_current(store, t
     assert svc.approval_is_current(store["connections"][0])
 
 
+def test_a_reapproval_does_not_clear_a_proved_sandbox_failure(store, tmp_path):
+    from marketplace import mcp_service
+
+    script = tmp_path / "srv"
+    script.mkdir()
+    (script / "server.py").write_text("print(1)")
+    conn = {
+        "id": "p1", "transport": "stdio", "command": "python",
+        "args": [str(script / "server.py")], "env": {}, "server_dir": str(script.resolve()),
+        "sandbox": {
+            "runtime": {
+                "host_reason": "Windows will not let the sandbox reach something this server needs.",
+                "error": "some sandbox failure",
+                "launch": {
+                    "command": "python",
+                    "args": [str(script / "server.py")],
+                    "cwd": "",
+                    "env_names": [],
+                    "server_dir": str(script.resolve()),
+                },
+                "at": "2026-01-01T00:00:00+00:00",
+            },
+        },
+    }
+    store["connections"] = [conn]
+    result = mcp_service.approve("p1")
+    assert not result.ok
+    assert result.needs_host_consent
+    assert "cannot run in the sandbox" in result.error
+
+
 def test_a_server_that_cannot_be_contained_needs_host_consent_not_an_approval(store):
     store["connections"] = [{"id": "b", "transport": "stdio", "command": "npx", "args": ["-y", "chrome-devtools-mcp@latest"]}]
     result = svc.approve("b")

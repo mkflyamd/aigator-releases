@@ -676,7 +676,29 @@ def _register(conn: dict) -> None:
                     # that stale state as soon as a normal MCP call proves the
                     # connection is usable.
                     _mark_health_result(c.get("id", ""), ok=True)
+                    # Detect browser sign-in before the offer stores a finding, so we can tell the model what happened.
+                    from mcp.containment import detect_browser_login
+
+                    browser_login = detect_browser_login(raw)
+                    # Was this tool call running in the sandbox? Check the stored record before _offer_host_for_browser_login
+                    # writes a finding, so we can tell the model the browser could not open.
+                    if c.get("id") and browser_login is not None:
+                        from mcp.containment import effective
+                        from marketplace import mcp_service as _msvc
+                        stored = next((x for x in _load_connections() if x.get("id") == c.get("id")), None)
+                        sandbox_call = stored is not None and effective(stored, _msvc.server_dir_name(stored)).contained
+                    else:
+                        sandbox_call = False
                     _offer_host_for_browser_login(c, raw)
+                    if sandbox_call:
+                        # A contained server cannot open the user's browser, so the sign-in never appeared for the user.
+                        # Give the model an actionable message instead of the raw result it would misread as success.
+                        return {"error": (
+                            "The sandbox cannot open your web browser. This server needs to run on this computer "
+                            "to complete the sign-in. Open Settings → Connections → its Permissions, "
+                            "click 'Allow on this computer…', then retry."
+                        ), "transport": transport, "_mcp_needs_host": True,
+                                "_connection_id": c.get("id", ""), "_connection_name": c.get("name", c.get("id", ""))}
                     # Some MCP servers return an empty string
                     # for successful mutations (POST/DELETE with no response body).
                     # Return a success sentinel so the LLM doesn't misread "" as failure

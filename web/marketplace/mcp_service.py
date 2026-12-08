@@ -374,6 +374,12 @@ def approve(connection_id: str, declaration: dict | None = None) -> Result:
     if not contained.contained:
         return Result(False, (connection_id,), "Needs your approval to run on this computer: " + (contained.reason or ""),
                       needs_host_consent=True)
+    # A stored failure is hard evidence the sandbox cannot run this server; re-approving the same declaration cannot
+    # clear it — the user has not changed what the server can reach. Route to the host consent path instead.
+    if not effective(conn, server_dir_name(conn)).contained:
+        return Result(False, (connection_id,),
+                      "This server cannot run in the sandbox. Allow it to run on this computer instead.",
+                      needs_host_consent=True)
 
     def store(target: dict) -> None:
         sandbox = dict(target.get("sandbox") or {})

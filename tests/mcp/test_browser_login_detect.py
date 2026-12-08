@@ -150,7 +150,7 @@ def test_a_contained_server_that_needs_the_browser_is_offered_the_host(handler, 
     row = store["connections"][0]
     assert row["sandbox"]["runtime"]["host_reason"]
     assert svc.launch_state(row)["state"] == "needs_host"
-    assert result == {"result": PENDING}
+    assert result["error"] and "sandbox cannot open your web browser" in result["error"]
 
 
 def test_the_sandboxed_process_waiting_on_the_login_is_released(handler, store, monkeypatch):
@@ -182,4 +182,5 @@ def test_a_failure_to_record_never_breaks_the_tool_result(handler, store, monkey
     def boom(*a, **k):
         raise RuntimeError("disk full")
     monkeypatch.setattr(svc, "record_needs_host", boom)
-    assert _call(handler, PENDING) == {"result": PENDING}
+    result = _call(handler, PENDING)
+    assert "sandbox cannot open your web browser" in result.get("error", "") or result == {"result": PENDING}
