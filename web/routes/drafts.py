@@ -18,6 +18,7 @@ import json
 import logging
 import math
 import re
+import time
 from functools import partial
 from urllib.parse import quote
 _eid = lambda mid: quote(mid, safe="")  # encode Graph resource ID for path segment
@@ -300,6 +301,40 @@ def _create_field_details(target, project: str, issue_type: str) -> dict[str, di
     return details
 
 
+def _find_created_issue(target, p: dict, since: float) -> dict | None:
+    """The issue an earlier, uncertain create attempt already made: same project, same reporter,
+    exact same summary, created after `since`. Best effort; None when the search cannot tell."""
+    window = min(1440, int((time.time() - since) // 60) + 3)
+    project = str(p["project"]).replace("\\", "\\\\").replace('"', '\\"')
+    jql = f'project = "{project}" AND reporter = currentUser() AND created >= -{window}m ORDER BY created DESC'
+    wanted = str(p.get("summary", "")).strip().casefold()
+    try:
+        if target.adapter == "atlassian-mcp":
+            from skills.jira.mutations import atlassian_mcp_jira_call
+            data = atlassian_mcp_jira_call(
+                target, "search_issues", {"jql": jql, "maxResults": 20, "fields": ["summary", "created"]})
+        else:
+            from skills.jira.api import jira_api_for_target
+            path = "search/jql" if target.is_cloud else "search"
+            data = jira_api_for_target(
+                target, "POST", path, {"jql": jql, "maxResults": 20, "fields": ["summary", "created"]})
+    except Exception as exc:
+        _log.warning("duplicate check after an uncertain create failed: %s", exc)
+        return None
+    for issue in (data.get("issues") if isinstance(data, dict) else None) or []:
+        fields = issue.get("fields") or {}
+        created = str(fields.get("created") or "")
+        if len(created) > 5 and created[-5] in "+-" and created[-3] != ":":
+            created = created[:-2] + ":" + created[-2:]
+        try:
+            made_at = datetime.datetime.fromisoformat(created).timestamp()
+        except ValueError:
+            continue
+        if issue.get("key") and str(fields.get("summary", "")).strip().casefold() == wanted and made_at >= since - 60:
+            return {"key": issue["key"]}
+    return None
+
+
 def _rejected_fields(rest_errors: dict, mcp_missing: list, details: dict[str, dict]) -> list[dict]:
     """Merge the fields Jira named (REST `errors` map, Atlassian MCP `fields` list) by field id."""
     by_name = {d["name"].casefold(): fid for fid, d in details.items()}
@@ -336,11 +371,15 @@ def _coerce_repair_value(field: dict, raw) -> object:
         raise HTTPException(status_code=400, detail=f"{name} is too long.")
     ftype, allowed = field.get("type", ""), field.get("allowed") or []
     if allowed:
-        match = next((a for a in allowed if text == a["id"] or text.casefold() == a["name"].casefold()), None)
-        if match is None:
+        def pick(value: str):
+            return next((a for a in allowed if value == a["id"] or value.casefold() == a["name"].casefold()), None)
+
+        whole = pick(text)
+        parts = [whole] if whole or ftype != "array" else [pick(x.strip()) for x in text.split(",") if x.strip()]
+        if not parts or None in parts:
             options = ", ".join(a["name"] for a in allowed)
             raise HTTPException(status_code=400, detail=f"{name} must be one of: {options}.")
-        return [{"id": match["id"]}] if ftype == "array" else {"id": match["id"]}
+        return [{"id": m["id"]} for m in parts] if ftype == "array" else {"id": parts[0]["id"]}
     if ftype == "date":
         try:
             datetime.date.fromisoformat(text)
@@ -373,6 +412,8 @@ def _apply_jira_field_values(draft: dict, body: dict | None) -> None:
     if draft["type"] != "jira-create" or not isinstance(values, dict):
         raise HTTPException(status_code=400, detail=f"Draft type '{draft['type']}' takes no extra field values.")
     named = {f["id"]: f for f in p.get("rejected_fields") or []}
+    if not named:
+        raise HTTPException(status_code=400, detail="Jira has not asked for extra fields on this draft. Click Create again.")
     unknown = sorted(set(values) - set(named))
     if unknown:
         raise HTTPException(status_code=400, detail=f"Jira did not ask for: {', '.join(unknown)}.")
@@ -881,50 +922,74 @@ async def approve_draft(draft_id: str, body: dict = None):
                     rest_failures.append(str(rest_exc))
                     raise
 
-            try:
-                if target.adapter == "atlassian-mcp":
-                    created_obj = await _atlassian_mcp_create(target, fields)
-                else:
-                    async def _atlassian_mcp_create_for(atlassian_mcp_target):
-                        return await _atlassian_mcp_create(atlassian_mcp_target, _create_fields(atlassian_mcp_target))
+            attempt_start = time.time()
+            recovered = False
 
-                    created_obj, target, fallback_note = await _write_with_atlassian_mcp_fallback(
-                        target,
-                        _rest_create,
-                        _atlassian_mcp_create_for,
-                    )
-                    if fallback_note:
-                        fields = _create_fields(target)
-            except JiraTargetResolutionError as exc:
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
-            except RuntimeError as exc:
-                msg = str(exc)
-                # Jira 400 = missing/invalid fields â€” surface the field errors so
-                # the frontend can relay them to the model for re-drafting.
-                if msg.startswith("HTTP 400:"):
-                    jira_err = _leading_json(msg)
-                    field_errors = jira_err.get("errors") or {}
-                    messages = jira_err.get("errorMessages") or []
-                    repair = await _field_repair_error(
-                        p, direct_target, field_errors if isinstance(field_errors, dict) else {}, [])
-                    if repair is not None:
-                        raise repair from exc
-                    if field_errors:
-                        detail = field_errors
-                    elif messages:
-                        detail = messages
+            async def _recover_created():
+                # The attempt's outcome is unknown (timeout, 5xx, odd reply): Jira may have made the
+                # issue. Remember when we first tried and look for it before any second create.
+                p.setdefault("create_uncertain_since", attempt_start)
+                return await _run_sync(_find_created_issue, target, p, p["create_uncertain_since"])
+
+            created_obj = None
+            if p.get("create_uncertain_since"):
+                created_obj = await _run_sync(_find_created_issue, target, p, p["create_uncertain_since"])
+                recovered = created_obj is not None
+            if created_obj is None:
+                try:
+                    if target.adapter == "atlassian-mcp":
+                        created_obj = await _atlassian_mcp_create(target, fields)
                     else:
-                        detail = f"Jira rejected the request: {msg}"
-                    raise HTTPException(status_code=422, detail=detail) from exc
-                _log.error("jira-create approve failed (adapter=%s site=%s project=%s): %s",
-                           target.adapter, target.base_url, p.get("project"), msg)
-                raise HTTPException(status_code=500, detail=f"Jira issue creation failed: {msg}") from exc
-            except Exception as exc:
-                _log.exception("jira-create approve failed (adapter=%s site=%s project=%s): %s",
-                               target.adapter, target.base_url, p.get("project"), exc)
-                raise HTTPException(status_code=500, detail=f"Jira issue creation failed: {exc}") from exc
+                        async def _atlassian_mcp_create_for(atlassian_mcp_target):
+                            return await _atlassian_mcp_create(atlassian_mcp_target, _create_fields(atlassian_mcp_target))
+
+                        created_obj, target, fallback_note = await _write_with_atlassian_mcp_fallback(
+                            target,
+                            _rest_create,
+                            _atlassian_mcp_create_for,
+                        )
+                        if fallback_note:
+                            fields = _create_fields(target)
+                except JiraTargetResolutionError as exc:
+                    raise HTTPException(status_code=409, detail=str(exc)) from exc
+                except RuntimeError as exc:
+                    msg = str(exc)
+                    # Jira 400 = missing/invalid fields â€” surface the field errors so
+                    # the frontend can relay them to the model for re-drafting.
+                    if msg.startswith("HTTP 400:"):
+                        jira_err = _leading_json(msg)
+                        field_errors = jira_err.get("errors") or {}
+                        messages = jira_err.get("errorMessages") or []
+                        repair = await _field_repair_error(
+                            p, direct_target, field_errors if isinstance(field_errors, dict) else {}, [])
+                        if repair is not None:
+                            raise repair from exc
+                        if field_errors:
+                            detail = field_errors
+                        elif messages:
+                            detail = messages
+                        else:
+                            detail = f"Jira rejected the request: {msg}"
+                        raise HTTPException(status_code=422, detail=detail) from exc
+                    _log.error("jira-create approve failed (adapter=%s site=%s project=%s): %s",
+                               target.adapter, target.base_url, p.get("project"), msg)
+                    created_obj = await _recover_created()
+                    if created_obj is None:
+                        raise HTTPException(status_code=500, detail=f"Jira issue creation failed: {msg}") from exc
+                    recovered = True
+                except Exception as exc:
+                    _log.exception("jira-create approve failed (adapter=%s site=%s project=%s): %s",
+                                   target.adapter, target.base_url, p.get("project"), exc)
+                    created_obj = await _recover_created()
+                    if created_obj is None:
+                        raise HTTPException(status_code=500, detail=f"Jira issue creation failed: {exc}") from exc
+                    recovered = True
 
             issue_key = str(created_obj.get("key") or created_obj.get("issueKey") or "")
+            if not issue_key and isinstance(created_obj, dict) and "error" not in created_obj:
+                found = await _recover_created()
+                if found is not None:
+                    created_obj, issue_key, recovered = found, found["key"], True
             if not issue_key:
                 # The Atlassian MCP reports a rejected create as a normal result, not an exception.
                 missing = created_obj.get("fields") if isinstance(created_obj, dict) else None
@@ -954,6 +1019,8 @@ async def approve_draft(draft_id: str, body: dict = None):
                 f"{f} was not verified as requested: {ev['requested']!r}."
                 for f, ev in rejected.items()
             ]
+            if recovered:
+                warnings.insert(0, "An earlier attempt had already created this ticket, so it was not created again.")
             issue_url = target.issue_url(issue_key)
             delivery_result = verified_result(
                 target,

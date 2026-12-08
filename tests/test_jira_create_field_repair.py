@@ -243,3 +243,85 @@ def test_a_number_that_is_not_finite_is_refused():
     assert _approve(draft_id, rest).status_code == 422
     for bad in ("nan", "inf"):
         assert _approve(draft_id, rest, body={"field_values": {"customfield_1": bad}}).status_code == 400
+
+
+def _now_iso(offset_s=0):
+    import datetime
+    moment = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=offset_s)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.000+0000")
+
+
+def _flaky_rest(posted, issues, fail_with="HTTP 503: upstream timeout"):
+    """The create call fails without an answer; the search shows what Jira really holds."""
+    def _call(target, verb, path, body=None):
+        if verb == "POST" and path == "issue":
+            posted.append(body["fields"])
+            raise RuntimeError(fail_with)
+        if verb == "POST" and path.startswith("search"):
+            return {"issues": issues()}
+        if verb == "GET" and "createmeta" in path:
+            return CREATE_META
+        return {"key": "ARQ-9", "fields": {"summary": "Borrow nodes"}}
+    return _call
+
+
+def test_a_timeout_that_still_created_the_issue_is_adopted_not_repeated():
+    posted = []
+    rest = _flaky_rest(posted, lambda: [
+        {"key": "ARQ-9", "fields": {"summary": "Borrow nodes", "created": _now_iso()}}])
+    r = _approve(_draft(), rest)
+    assert r.status_code == 200, r.text
+    assert len(posted) == 1
+    assert r.json()["issue_key"] == "ARQ-9"
+    assert "not created again" in r.json()["warnings"][0]
+
+
+def test_a_second_click_after_an_unknown_outcome_finds_the_issue_instead_of_creating_another():
+    posted, held = [], []
+    rest = _flaky_rest(posted, lambda: held)
+    draft_id = _draft()
+    assert _approve(draft_id, rest).status_code == 500
+    held.append({"key": "ARQ-9", "fields": {"summary": "Borrow nodes", "created": _now_iso(5)}})
+    r = _approve(draft_id, rest)
+    assert r.status_code == 200, r.text
+    assert len(posted) == 1
+
+
+def test_with_nothing_found_the_retry_still_creates_the_issue():
+    posted = []
+    rest = _flaky_rest(posted, lambda: [])
+    draft_id = _draft()
+    assert _approve(draft_id, rest).status_code == 500
+    assert _approve(draft_id, rest).status_code == 500
+    assert len(posted) == 2
+
+
+def test_an_older_or_differently_named_issue_is_not_adopted():
+    posted = []
+    rest = _flaky_rest(posted, lambda: [
+        {"key": "ARQ-1", "fields": {"summary": "Borrow nodes", "created": _now_iso(-3600)}},
+        {"key": "ARQ-2", "fields": {"summary": "Something else", "created": _now_iso()}}])
+    assert _approve(_draft(), rest).status_code == 500
+
+
+def test_an_mcp_reply_without_a_key_or_error_is_checked_against_jira():
+    found = {"issues": [{"key": "ARQ-9", "fields": {"summary": "Borrow nodes", "created": _now_iso()}}]}
+
+    def mcp(target, op, args):
+        return found if op == "search_issues" else {"data": {"id": "1"}}
+    r = _approve(_draft(_mcp()), _rest({}, []), mcp=mcp, targets=[_mcp()])
+    assert r.status_code == 200, r.text
+    assert r.json()["issue_key"] == "ARQ-9"
+
+
+def test_a_multi_select_keeps_every_choice():
+    meta = {"projects": [{"key": "ARQ", "issuetypes": [{"name": "Request", "fields": {
+        "customfield_2": {"name": "Teams", "schema": {"type": "array"},
+                          "allowedValues": [{"id": "1", "value": "Red"}, {"id": "2", "value": "Blue"}]}}}]}]}
+    posted = []
+    draft_id = _draft()
+    rest = _rest({"customfield_2": "Teams is required."}, posted, meta=meta)
+    assert _approve(draft_id, rest).status_code == 422
+    r = _approve(draft_id, rest, body={"field_values": {"customfield_2": "Red, blue"}})
+    assert r.status_code == 200, r.text
+    assert posted[-1]["customfield_2"] == [{"id": "1"}, {"id": "2"}]
