@@ -86,6 +86,21 @@ def test_a_timeout_is_reported_and_leaves_nothing(runs, tmp_path):
     assert not prep.deps_dir("conn-1", tmp_path).exists()
 
 
+def test_a_cancel_during_the_venv_step_skips_the_install_and_leaves_nothing(runs, tmp_path, monkeypatch):
+    progress = {}
+    real = prep.launch_sandboxed
+
+    def cancel_while_running(req):
+        progress["cancelled"] = True  # the user cancels while uv is still creating the venv
+        return real(req)
+
+    monkeypatch.setattr(prep, "launch_sandboxed", cancel_while_running)
+    result = prep.prepare_python("conn-1", ["x==1"], "", UV, root=tmp_path, progress=progress)
+    assert not result.ok and result.error == prep.CANCELLED_MSG
+    assert len(runs) == 1  # the install never ran
+    assert not prep.deps_dir("conn-1", tmp_path).exists()
+
+
 def test_an_unavailable_sandbox_prepares_nothing_and_never_falls_back_to_the_host(monkeypatch, tmp_path):
     def unavailable(req):
         raise SandboxUnavailable("no sandbox here")
@@ -155,8 +170,35 @@ def test_a_failed_relabel_is_reported_and_retried(monkeypatch, tmp_path):
     deps = tmp_path / "deps"
     deps.mkdir()
     monkeypatch.setattr(prep.sys, "platform", "win32")
-    monkeypatch.setattr(prep.subprocess, "run", lambda argv, **kw: type("R", (), {"returncode": 5, "stderr": "Access is denied."})())
+    monkeypatch.setattr(prep.subprocess, "run", lambda argv, **kw: type("R", (), {"returncode": 5, "stdout": "", "stderr": "Access is denied."})())
     with pytest.raises(RuntimeError, match="Access is denied"):
+        prep.make_host_runnable(deps)
+    assert not (deps.parent / prep.HOST_RUNNABLE_MARKER).exists()
+
+
+def test_a_failed_relabel_reports_icacls_exit_code_and_its_stdout(monkeypatch, tmp_path):
+    # icacls writes its errors to stdout, so a reason read from stderr alone was empty ("runnable on this computer: ").
+    deps = tmp_path / "deps"
+    deps.mkdir()
+    monkeypatch.setattr(prep.sys, "platform", "win32")
+    monkeypatch.setattr(prep.subprocess, "run", lambda argv, **kw: type(
+        "R", (), {"returncode": 3221225794, "stdout": "venv\\Lib\\x.pyd: The process cannot access the file.", "stderr": ""})())
+    with pytest.raises(RuntimeError) as err:
+        prep.make_host_runnable(deps)
+    assert "0xC0000142" in str(err.value)
+    assert "cannot access the file" in str(err.value)
+
+
+def test_a_relabel_that_runs_out_of_time_is_reported_not_raised_as_a_timeout(monkeypatch, tmp_path):
+    deps = tmp_path / "deps"
+    deps.mkdir()
+    monkeypatch.setattr(prep.sys, "platform", "win32")
+
+    def slow(argv, **kw):
+        raise prep.subprocess.TimeoutExpired(argv, kw.get("timeout"))
+
+    monkeypatch.setattr(prep.subprocess, "run", slow)
+    with pytest.raises(RuntimeError, match="took too long"):
         prep.make_host_runnable(deps)
     assert not (deps.parent / prep.HOST_RUNNABLE_MARKER).exists()
 

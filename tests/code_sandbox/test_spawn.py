@@ -146,6 +146,33 @@ def test_forget_removes_the_record(tmp_path):
     assert json.loads((tmp_path / "procs.json").read_text()) == {}
 
 
+def test_reclaim_ends_a_leftover_from_this_backend_or_a_dead_one(tmp_path):
+    # A server that outlived its client (a lost pool entry, a backend that was killed) still holds its port and its
+    # auth lock, so a new start of the same server would fail until it is ended.
+    times = {100: "t100", 500: "t500", 600: "t600"}
+    rec, killed = _records(tmp_path, times, own_pid=100)
+    rec.record("a", 500)
+    assert rec.reclaim("a") is True     # this backend's own leftover
+    rec.record("b", 600)
+    times.pop(100)                      # the backend that started "b" died
+    new, killed2 = _records(tmp_path, {**times, 200: "t200"}, own_pid=200)
+    assert new.reclaim("b") is True
+    assert killed == [(500, _SIGKILL)] and killed2 == [(600, _SIGKILL)]
+    assert json.loads((tmp_path / "procs.json").read_text()) == {}
+
+
+def test_reclaim_leaves_another_live_backends_server_and_reused_pids_alone(tmp_path):
+    times = {100: "t100", 200: "t200", 500: "t500"}
+    rec, _ = _records(tmp_path, times, own_pid=100)
+    rec.record("a", 500)
+    other, killed = _records(tmp_path, times, own_pid=200)
+    assert other.reclaim("a") is False
+    assert other.reclaim("missing") is False
+    reused, killed2 = _records(tmp_path, {100: "t100", 500: "someone else"}, own_pid=100)
+    assert reused.reclaim("a") is False
+    assert killed == [] and killed2 == []
+
+
 # ── Windows ledger and grants (icacls and profiles faked, any OS) ─────────────
 
 @pytest.fixture

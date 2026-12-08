@@ -184,3 +184,34 @@ def test_a_failure_to_record_never_breaks_the_tool_result(handler, store, monkey
     monkeypatch.setattr(svc, "record_needs_host", boom)
     result = _call(handler, PENDING)
     assert "sandbox cannot open your web browser" in result.get("error", "") or result == {"result": PENDING}
+
+
+# ── a sandbox crash mid-call ────────────────────────────────────────────────────────────────────────────────
+
+def _crash(handler, error):
+    client = MagicMock()
+    client.call.side_effect = RuntimeError(error)
+    with patch("mcp.manager._client_for", return_value=client):
+        return handler()
+
+
+def test_a_sandbox_crash_mid_call_stores_the_finding_before_offering_the_host(handler, store):
+    """The card's Allow stores consent against the stored finding; a card shown without one could never succeed."""
+    result = _crash(handler, "Access is denied.")
+    row = store["connections"][0]
+    assert row["sandbox"]["runtime"]["host_reason"]
+    assert svc.launch_state(row)["state"] == "needs_host"
+    assert result["_mcp_needs_host"] is True
+    assert result["_connection_id"] == "sf"
+
+
+def test_no_host_offer_when_the_finding_could_not_be_stored(handler, store, monkeypatch):
+    monkeypatch.setattr(svc, "record_needs_host", lambda *a, **k: False)
+    result = _crash(handler, "Access is denied.")
+    assert "_mcp_needs_host" not in result
+
+
+def test_a_server_crash_mid_call_is_not_offered_the_host(handler, store):
+    result = _crash(handler, "ModuleNotFoundError: No module named 'mcp'")
+    assert "_mcp_needs_host" not in result
+    assert "runtime" not in store["connections"][0]["sandbox"]

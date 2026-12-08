@@ -92,7 +92,7 @@ def sandbox_service(monkeypatch):
     conn = {"id": "mcp-x", "transport": "stdio", "command": "python", "args": []}
     monkeypatch.setattr(mcp_routes, "_load_connections", lambda: [conn])
     monkeypatch.setattr(mcp_service, "approve", lambda cid, decl=None: seen.append(("approve", cid, decl)) or mcp_service.Result(True, (cid,)))
-    monkeypatch.setattr(mcp_service, "prepare", lambda c: seen.append(("prepare", c["id"])) or mcp_service.Result(True, (c["id"],)))
+    monkeypatch.setattr(mcp_service, "prepare", lambda c, progress=None: seen.append(("prepare", c["id"])) or mcp_service.Result(True, (c["id"],)))
     monkeypatch.setattr(mcp_service, "preview", lambda c: {"connection_id": c["id"], "lines": []})
     return seen
 

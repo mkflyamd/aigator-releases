@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 from mcp import digests
-from mcp.containment import server_home
+from mcp.containment import mcp_root, server_home
 from mcp.stdio_client import HostProcess
 
 _log = logging.getLogger(__name__)
@@ -254,6 +254,48 @@ _HOST_NETWORK_ENV = frozenset({
 })
 
 
+def _windows_start_time(pid: int) -> str | None:
+    import psutil
+
+    try:
+        return str(psutil.Process(pid).create_time())
+    except psutil.Error:
+        return None
+
+
+def _windows_kill_tree(pid: int, _sig: int) -> None:
+    import psutil
+
+    try:
+        root = psutil.Process(pid)
+        victims = root.children(recursive=True) + [root]
+    except psutil.NoSuchProcess:
+        raise ProcessLookupError(pid)
+    for victim in victims:
+        try:
+            victim.kill()
+        except psutil.Error:
+            pass
+
+
+_host_records = None
+
+
+def host_records():
+    """`~/.gator/mcp/host-procs.json`: the servers this or an earlier backend started outside the sandbox, so a leftover
+    can be ended at the next backend start or before the same server starts again."""
+    global _host_records
+    if _host_records is None:
+        from sandbox.spawned import ProcessRecords
+
+        path = mcp_root() / "host-procs.json"
+        if sys.platform == "win32":
+            _host_records = ProcessRecords(path, start_time=_windows_start_time, killpg=_windows_kill_tree)
+        else:
+            _host_records = ProcessRecords(path)
+    return _host_records
+
+
 def spawn_host(conn: dict, binary: Path, argv: list[str] | None = None) -> HostProcess:
     """Start a server outside the sandbox with the minimal environment and the same process limits as a contained
     start. Only called by the service, only after a verifying consent record was found under the start lock."""
@@ -274,6 +316,9 @@ def spawn_host(conn: dict, binary: Path, argv: list[str] | None = None) -> HostP
         if not str(name).upper().startswith("AIGATOR_"):
             env[name] = str(value)
     extra: dict = {"start_new_session": True} if sys.platform != "win32" else no_window_kwargs()
+    records = host_records()
+    if records.reclaim(conn["id"]):
+        _log.info("mcp: ended a leftover host process of connection %s", conn.get("id", ""))
     proc = subprocess.Popen(
         argv or [str(binary), *[str(a) for a in conn.get("args", [])]],
         stdin=subprocess.PIPE,
@@ -284,5 +329,6 @@ def spawn_host(conn: dict, binary: Path, argv: list[str] | None = None) -> HostP
         **({"cwd": conn["cwd"]} if conn.get("cwd") else {}),
         **extra,
     )
+    records.record(conn["id"], proc.pid)
     _log.info("mcp: host start of connection %s", conn.get("id", ""))
-    return HostProcess(proc)
+    return HostProcess(proc, on_release=lambda: records.forget(conn["id"]))

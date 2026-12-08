@@ -87,3 +87,28 @@ def test_an_approval_that_is_no_longer_current_puts_the_user_back_on_the_review_
         steps = mcp_service.setup_steps(conn)
     assert [s["key"] for s in steps] == ["review", "start"]
     assert [s["state"] for s in steps] == ["current", "pending"]
+
+
+def test_a_prepare_that_failed_in_the_background_shows_its_reason_when_the_dialog_opens_again(monkeypatch):
+    # "Close, keep going in the background" then a failed build: reopening must say why, not offer a blank Prepare.
+    conn = _conn(launch_deps={"dependencies": ["fastmcp"]}, sandbox={"approval": {"digest": "sha256:x"}})
+    monkeypatch.setattr(mcp_service, "_PREPARE_JOBS", {
+        "old": {"id": "old", "connection_id": "c1", "state": "done", "error": "", "seq": 1},
+        "new": {"id": "new", "connection_id": "c1", "state": "failed", "error": "No matching distribution", "seq": 2},
+    })
+    with mock.patch.object(mcp_service, "approval_is_current", return_value=True):
+        steps = mcp_service.setup_steps(conn)
+    prepare = next(s for s in steps if s["key"] == "prepare")
+    assert prepare == {"key": "prepare", "state": "failed", "detail": "No matching distribution"}
+    assert steps[-1]["state"] == "pending"
+
+
+def test_a_retried_prepare_no_longer_shows_the_old_failure(monkeypatch):
+    conn = _conn(launch_deps={"dependencies": ["fastmcp"]}, sandbox={"approval": {"digest": "sha256:x"}})
+    monkeypatch.setattr(mcp_service, "_PREPARE_JOBS", {
+        "old": {"id": "old", "connection_id": "c1", "state": "failed", "error": "boom", "seq": 1},
+        "new": {"id": "new", "connection_id": "c1", "state": "running", "error": "", "seq": 2},
+    })
+    with mock.patch.object(mcp_service, "approval_is_current", return_value=True):
+        steps = mcp_service.setup_steps(conn)
+    assert next(s for s in steps if s["key"] == "prepare")["state"] == "current"

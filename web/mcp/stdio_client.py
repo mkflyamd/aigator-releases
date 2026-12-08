@@ -31,7 +31,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from proc_utils import ensure_bundled_node_on_path, no_window_kwargs
+from proc_utils import bind_to_backend_lifetime, ensure_bundled_node_on_path, no_window_kwargs
 from sandbox.spawned import STDERR_LIMIT, SandboxProcess
 
 _log = logging.getLogger(__name__)
@@ -459,9 +459,17 @@ class StdioMCPClient:
 class HostProcess(SandboxProcess):
     """A server that runs outside the sandbox (host start). Same limits and tree kill as a contained one."""
 
-    def __init__(self, proc: subprocess.Popen):
+    def __init__(self, proc: subprocess.Popen, on_release: Callable[[], None] | None = None):
         self._proc = proc
+        self._on_release = on_release
+        # Windows ends the tree with the backend, even a force-killed one; a leftover would hold the server's port and
+        # lock files (mcp-remote's OAuth callback) and make every later start of it fail.
+        bind_to_backend_lifetime(proc)
         super().__init__(proc.pid, proc.stdin, proc.stdout, proc.stderr)
+
+    def _release(self) -> None:
+        if self._on_release:
+            self._on_release()
 
     def poll(self) -> int | None:
         return self._proc.poll()

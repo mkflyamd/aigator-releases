@@ -252,6 +252,19 @@ def _catalog_label(conn: dict) -> str | None:
     return catalog.label_for(conn.get("command", ""), conn.get("args", []))
 
 
+@router.post("/api/config/mcp/{connection_id}/connect", dependencies=[Depends(verify_csrf), Depends(require_shell_key)])
+def connection_connect(connection_id: str):
+    """Start a stored stdio server and register its tools: the setup dialog's Start for a server that is not on (a
+    failed connect, a backend that was killed mid-start). The same background connect preparing and allowing run;
+    a health check would only ping and never turn the server on. Returns at once; the row says "connecting"."""
+    from mcp import manager
+
+    result = manager.connect_after_preparation(connection_id)
+    if result.get("ok") is False:
+        return {"ok": False, "error": result.get("error") or "The server did not start."}
+    return result
+
+
 @router.post("/api/config/mcp/{connection_id}/health", dependencies=[Depends(verify_csrf)])
 def connection_health(connection_id: str):
     return health_check(connection_id)

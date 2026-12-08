@@ -773,15 +773,15 @@ def _register(conn: dict) -> None:
                         err["_mcp_needs_host"] = True
                         err["_connection_id"] = c.get("id", "")
                         err["_connection_name"] = c.get("name", c.get("id", ""))
-                    elif c.get("transport") == "stdio" and _mct_classify_failure(msg):
-                        # Only trust classify_failure when the server is known to be contained.
-                        stored_contained = True
-                        if c.get("id"):
-                            from marketplace import mcp_service as _msvc2
-                            stored = next((x for x in _load_connections() if x.get("id") == c.get("id")), None)
-                            if stored is not None:
-                                stored_contained = _mct_effective(stored, _msvc2.server_dir_name(stored)).contained
-                        if stored_contained:
+                    elif c.get("transport") == "stdio" and c.get("id") and _mct_classify_failure(msg):
+                        # Only trust classify_failure when the server is known to be contained, and offer the host
+                        # only once the finding is stored: the card's Allow stores consent against that finding, so a
+                        # card without one could never succeed.
+                        from marketplace import mcp_service as _msvc2
+                        stored = next((x for x in _load_connections() if x.get("id") == c.get("id")), None)
+                        if (stored is not None
+                                and _mct_effective(stored, _msvc2.server_dir_name(stored)).contained
+                                and _msvc2.record_needs_host(c["id"], msg)):
                             err["_mcp_needs_host"] = True
                             err["_connection_id"] = c.get("id", "")
                             err["_connection_name"] = c.get("name", c.get("id", ""))

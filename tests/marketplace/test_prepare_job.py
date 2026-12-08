@@ -12,7 +12,7 @@ def test_a_started_job_runs_the_existing_prepare_once(monkeypatch):
     calls = []
     release = threading.Event()
 
-    def fake_prepare(conn, only_if_unbuilt=False):
+    def fake_prepare(conn, only_if_unbuilt=False, progress=None):
         calls.append(conn["id"])
         release.wait(2)  # hold the job open so "while it runs" is deterministic, not a race
         return mcp_service.Result(True, (conn["id"],))
@@ -33,7 +33,7 @@ def test_a_started_job_runs_the_existing_prepare_once(monkeypatch):
 
 def test_a_failed_prepare_records_its_reason_on_the_job(monkeypatch):
     monkeypatch.setattr(mcp_service, "prepare",
-                        lambda conn, only_if_unbuilt=False: mcp_service.Result(False, (conn["id"],), "uv is not installed"))
+                        lambda conn, only_if_unbuilt=False, progress=None: mcp_service.Result(False, (conn["id"],), "uv is not installed"))
     mcp_service._PREPARE_JOBS.clear()
     job = mcp_service.start_prepare_job({"id": "c2", "launch_deps": {"dependencies": []}})
     for _ in range(200):
@@ -47,7 +47,7 @@ def test_a_failed_prepare_records_its_reason_on_the_job(monkeypatch):
 def test_prepare_running_is_true_only_while_a_job_is_in_flight(monkeypatch):
     release = threading.Event()
 
-    def fake_prepare(conn, only_if_unbuilt=False):
+    def fake_prepare(conn, only_if_unbuilt=False, progress=None):
         release.wait(2)
         return mcp_service.Result(True, (conn["id"],))
 
@@ -69,7 +69,7 @@ def test_a_successful_job_runs_the_route_supplied_start(monkeypatch):
     """The prepare route starts the server once packages are built; the job calls that start only on success."""
     started = []
     monkeypatch.setattr(mcp_service, "prepare",
-                        lambda conn, only_if_unbuilt=False: mcp_service.Result(True, (conn["id"],)))
+                        lambda conn, only_if_unbuilt=False, progress=None: mcp_service.Result(True, (conn["id"],)))
     mcp_service._PREPARE_JOBS.clear()
     job = mcp_service.start_prepare_job({"id": "c4", "launch_deps": {"dependencies": []}},
                                         on_success=lambda cid: started.append(cid))
@@ -83,7 +83,7 @@ def test_a_successful_job_runs_the_route_supplied_start(monkeypatch):
 def test_a_failed_job_does_not_run_the_start(monkeypatch):
     started = []
     monkeypatch.setattr(mcp_service, "prepare",
-                        lambda conn, only_if_unbuilt=False: mcp_service.Result(False, (conn["id"],), "boom"))
+                        lambda conn, only_if_unbuilt=False, progress=None: mcp_service.Result(False, (conn["id"],), "boom"))
     mcp_service._PREPARE_JOBS.clear()
     job = mcp_service.start_prepare_job({"id": "c5", "launch_deps": {"dependencies": []}},
                                         on_success=lambda cid: started.append(cid))

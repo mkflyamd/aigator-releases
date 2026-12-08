@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent / "web"))
 import pytest
 
 from marketplace import mcp_service as svc
-from mcp import containment, preparation
+from mcp import consent, containment, preparation
 from mcp.containment import NodeRuntime
 from mcp.preparation import PrepareResult
 
@@ -17,6 +17,8 @@ def home(monkeypatch, tmp_path):
     root = tmp_path / "mcp"
     monkeypatch.setattr(containment, "mcp_root", lambda: root)
     monkeypatch.setattr(svc, "mcp_root", lambda: root)
+    monkeypatch.setattr(consent, "mcp_root", lambda: root)
+    monkeypatch.setattr(consent, "_host_records", None)
     monkeypatch.setenv("GITHUB_TOKEN", "aigator-fake-api-key")
     monkeypatch.setenv("AIGATOR_SHELL_KEY", "aigator-fake-api-key")
     return root
@@ -337,7 +339,7 @@ def _prepared_conn(script):
 def prepared(monkeypatch, home):
     ran = []
 
-    def fake_prepare(connection_id, dependencies, python, uv, root=None):
+    def fake_prepare(connection_id, dependencies, python, uv, root=None, progress=None):
         deps = preparation.deps_dir(connection_id)
         (deps / "venv").mkdir(parents=True, exist_ok=True)
         (deps / "venv" / "lib.py").write_text("x")
@@ -369,6 +371,100 @@ def test_a_failed_preparation_reports_the_error_and_stores_no_baseline(home, sto
     result = svc.prepare(conn)
     assert not result.ok and "No matching distribution" in result.error
     assert "baseline" not in store["connections"][0]["sandbox"]
+
+
+def _runs_on(monkeypatch, host: bool):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(svc, "effective", lambda conn, name: SimpleNamespace(contained=not host, reason=""))
+
+
+def test_preparing_a_server_that_runs_on_this_computer_relabels_it_as_a_shown_phase(home, store, prepared, script,
+                                                                                   monkeypatch):
+    # The relabel takes about 30 seconds for a large venv. Done inside Start it was silent, and a failure there left a
+    # failed server; done here it is a step the progress bar names, and a failure is a prepare the user can retry.
+    conn = _approved(store, _prepared_conn(script))
+    _runs_on(monkeypatch, host=True)  # after the approval: approve refuses a server that cannot be contained
+    progress, seen = {}, []
+    monkeypatch.setattr(svc.preparation, "make_host_runnable", lambda deps: seen.append((deps, progress.get("phase"))))
+    assert svc.prepare(conn, progress=progress).ok
+    assert seen == [(preparation.deps_dir("p1"), "relabel")]
+
+
+def test_a_sandboxed_server_is_not_relabelled(home, store, prepared, script, monkeypatch):
+    conn = _approved(store, _prepared_conn(script))
+    _runs_on(monkeypatch, host=False)
+    seen = []
+    monkeypatch.setattr(svc.preparation, "make_host_runnable", seen.append)
+    assert svc.prepare(conn).ok
+    assert seen == []
+
+
+def test_a_failed_relabel_fails_the_prepare_with_its_reason_and_stores_no_baseline(home, store, prepared, script,
+                                                                                  monkeypatch):
+    conn = _approved(store, _prepared_conn(script))
+    _runs_on(monkeypatch, host=True)
+
+    def refuse(deps):
+        raise RuntimeError("Could not make the prepared packages runnable on this computer (icacls exit 5): denied")
+
+    monkeypatch.setattr(svc.preparation, "make_host_runnable", refuse)
+    result = svc.prepare(conn)
+    assert not result.ok and "icacls exit 5" in result.error
+    assert "baseline" not in store["connections"][0]["sandbox"]  # the prepare step stays to do, so Try again rebuilds
+
+
+def test_a_rebuild_drops_the_old_baseline_before_it_wipes_the_packages(home, store, prepared, script, monkeypatch):
+    # A backend killed mid-build must leave a server that needs preparing, not a baseline for a folder that is gone.
+    conn = _approved(store, _prepared_conn(script))
+    assert svc.prepare(conn).ok
+    assert "baseline" in store["connections"][0]["sandbox"]
+    seen = {}
+
+    def dies_mid_build(connection_id, dependencies, python, uv, root=None, progress=None):
+        seen["baseline"] = "baseline" in store["connections"][0]["sandbox"]
+        raise KeyboardInterrupt  # stands in for the process ending: nothing after this line runs
+
+    monkeypatch.setattr(svc.preparation, "prepare_python", dies_mid_build)
+    with pytest.raises(KeyboardInterrupt):
+        svc.prepare(store["connections"][0])
+    assert seen["baseline"] is False
+
+
+def test_a_build_cancelled_while_it_ran_keeps_nothing(home, store, prepared, script):
+    # The running uv step cannot be interrupted, so the cancel is honoured once it returns: a cancelled prepare must
+    # not leave a baseline that makes the server look prepared after the user said no.
+    conn = _approved(store, _prepared_conn(script))
+    result = svc.prepare(conn, progress={"cancelled": True})
+    assert not result.ok and result.error == preparation.CANCELLED_MSG
+    assert "baseline" not in store["connections"][0]["sandbox"]
+    assert not preparation.deps_dir("p1").exists()
+
+
+def test_cancelling_a_job_reaches_the_build_it_is_running(home, store, prepared, script, monkeypatch):
+    import threading
+
+    conn = _approved(store, _prepared_conn(script))
+    building, release, seen = threading.Event(), threading.Event(), {}
+
+    def slow_prepare(c, only_if_unbuilt=False, progress=None):
+        building.set()
+        release.wait(5)
+        seen["cancelled"] = preparation.cancelled(progress)
+        return svc.Result(False, (c["id"],), preparation.CANCELLED_MSG)
+
+    monkeypatch.setattr(svc, "prepare", slow_prepare)
+    started = []
+    job_id = svc.start_prepare_job(conn, on_success=started.append)
+    assert building.wait(5)
+    assert svc.cancel_prepare_job(job_id)
+    release.set()
+    for _ in range(100):
+        if "cancelled" in seen:
+            break
+        threading.Event().wait(0.02)
+    assert seen["cancelled"] is True
+    assert svc.prepare_job(job_id)["state"] == "cancelled" and started == []
 
 
 def test_a_prepared_server_runs_the_venv_python_not_uv(home, store, prepared, spawned, script):
@@ -502,7 +598,7 @@ def test_the_orphan_sweep_removes_only_what_no_connection_owns(home, monkeypatch
         folder.mkdir(parents=True)
     result = svc.sweep_orphans(["live"])
     assert live_home.exists() and other.exists() and not gone_home.exists()
-    assert seen["live"] == ["live"] and result == {"containers": 2, "grants": 1, "folders": 1}
+    assert seen["live"] == ["live"] and result == {"containers": 2, "grants": 1, "host": 0, "folders": 1}
 
 
 def test_a_corrupt_config_keeps_every_server_folder(home, monkeypatch):
@@ -519,7 +615,7 @@ def test_a_corrupt_config_keeps_every_server_folder(home, monkeypatch):
     result = svc.sweep_orphans([])
 
     assert orphan.exists()
-    assert result == {"containers": 3, "grants": 2, "folders": 0, "skipped": True}
+    assert result == {"containers": 3, "grants": 2, "host": 0, "folders": 0, "skipped": True}
     assert container_calls == [[]] and grant_calls == [True]
 
 

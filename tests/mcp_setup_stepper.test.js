@@ -208,6 +208,28 @@ test('a prepare job that fails shows its reason and leaves the step to try again
   );
 });
 
+test('a prepare job the backend no longer knows (it restarted) ends the wait at once with a retryable reason', async () => {
+  // Jobs live in the backend's memory. After a restart the status route answers 404 with no state; polling on would
+  // show the last phase for half an hour before saying anything.
+  const calls = [];
+  const conn = { id: 'c2', name: 'S', setup: [{ key: 'prepare', state: 'current', detail: '' }] };
+  const fetch = async (url) => {
+    calls.push({ url });
+    if (url.endsWith('/sandbox/prepare'))
+      return { ok: true, json: async () => ({ ok: true, job: 'gone' }) };
+    if (url.includes('/sandbox/prepare/gone'))
+      return { ok: false, status: 404, json: async () => ({ detail: 'Unknown preparation job.' }) };
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  const { context, root } = boot({ fetch });
+  const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
+  await h.whenIdle();
+  const t = text(root);
+  assert.match(t, /AI Gator restarted/);
+  assert.match(t, /Try again|Retry/i);
+  assert.equal(calls.filter((c) => c.url.includes('/sandbox/prepare/gone')).length, 1);
+});
+
 // Defect 3: when every step is done the dialog shows a Connected / Done screen, never a live Start button.
 test('an all-done setup shows a Connected body and a Done button, not a Start action', () => {
   let closed = false;
@@ -678,6 +700,79 @@ test('a connect that succeeds (no connect_status on the row) ends the wait on la
   await h.whenIdle();
   assert.ok(listed < 10, 'the wait must end when the backend reports connected, not poll for minutes');
   assert.match(text(root), /Snowflake is ready/);
+});
+
+test('Start on a failed server connects it again (turning it on), not a health ping that never enables it', async () => {
+  // After a killed backend the row is "failed" with review/host and prepare done, so Start is the step. A health check
+  // only pings: the server stays off with no tools and Start never finishes.
+  const conn = {
+    id: 'f1',
+    name: 'Linear',
+    launch: { state: 'failed', reason: 'Stopped when AI Gator restarted.' },
+    connect_status: 'failed',
+    setup: [{ key: 'start', state: 'current', detail: '' }],
+  };
+  const calls = [];
+  const fetch = async (url, opts) => {
+    calls.push(url);
+    if (url.endsWith('/connect')) {
+      conn.launch = { state: 'connecting', reason: '' };
+      conn.connect_status = 'connecting';
+      return { ok: true, json: async () => ({ ok: true, status: 'connecting' }) };
+    }
+    if (url.endsWith('/api/config/mcp')) {
+      if (conn.launch.state === 'connecting' && calls.filter((u) => u.endsWith('/api/config/mcp')).length > 2) {
+        delete conn.connect_status;
+        conn.launch = { state: 'connected', reason: '' };
+        conn.setup = [{ key: 'start', state: 'done', detail: '' }];
+      }
+      return { ok: true, json: async () => ({ connections: [conn] }) };
+    }
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  const { context, root } = boot({
+    fetch,
+    setTimeout: (fn) => {
+      fn();
+      return { unref() {} };
+    },
+  });
+  const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
+  await h.whenIdle();
+  assert.equal(calls.filter((u) => u.endsWith('/connect')).length, 1);
+  assert.equal(calls.filter((u) => u.endsWith('/health')).length, 0);
+  assert.match(text(root), /Linear is ready/);
+});
+
+test('a connect that fails again shows the backend reason and stays on Try again', async () => {
+  const conn = {
+    id: 'f2',
+    name: 'Linear',
+    launch: { state: 'failed', reason: '' },
+    connect_status: 'failed',
+    setup: [{ key: 'start', state: 'current', detail: '' }],
+  };
+  const fetch = async (url) => {
+    if (url.endsWith('/connect')) {
+      conn.launch = { state: 'failed', reason: '' };
+      conn.connect_error = 'Port 22227 is in use.';
+      return { ok: true, json: async () => ({ ok: true, status: 'connecting' }) };
+    }
+    if (url.endsWith('/api/config/mcp')) return { ok: true, json: async () => ({ connections: [conn] }) };
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  const { context, root } = boot({
+    fetch,
+    setTimeout: (fn) => {
+      fn();
+      return { unref() {} };
+    },
+  });
+  const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
+  await h.whenIdle();
+  const t = text(root);
+  assert.match(t, /Port 22227 is in use/);
+  assert.match(t, /Try again|Retry/i);
 });
 
 function stepKeys(...keys) {

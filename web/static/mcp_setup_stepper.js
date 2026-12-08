@@ -876,6 +876,24 @@
       return waitWhileConnecting().then(function () {
         // The backend already connected it and discovered its tools; a second round trip would only add waiting.
         if (latestRow && latestRow.connect_status === 'healthy') return null;
+        var state = latestRow && latestRow.launch && latestRow.launch.state;
+        if (state === 'connected') return null;
+        if (state === 'failed' || state === 'disabled') {
+          // Not on (a failed connect, a backend killed mid-start): connect it again, the same background connect
+          // Prepare and Allow run, which turns it on and registers its tools. A health check would only ping it.
+          return postJson(base + '/connect', {}).then(function (r) {
+            if (!r.ok || (r.data && r.data.ok === false))
+              return { error: errorText(r.data, 'The server did not start.') };
+            return waitWhileConnecting().then(function () {
+              var row = latestRow || {};
+              var now = row.launch && row.launch.state;
+              if (now === 'connected') return null;
+              return {
+                error: row.connect_error || (row.launch && row.launch.reason) || 'The server did not start.',
+              };
+            });
+          });
+        }
         return postJson(base + '/health', {}).then(function (r) {
           if (!r.ok || (r.data && r.data.ok === false))
             return { error: errorText(r.data, 'The server did not start.') };
@@ -935,6 +953,7 @@
         starting: 'Starting…',
         venv: 'Creating virtual environment…',
         install: 'Installing packages…',
+        relabel: 'Getting it ready to run on your computer…',
         cancelled: 'Cancelled',
       };
       return new Promise(function (resolve) {
@@ -942,7 +961,11 @@
         function tick() {
           if (canceled) return resolve({ error: 'Preparation was cancelled.' });
           fetch(base + '/sandbox/prepare/' + encodeURIComponent(job))
-            .then(function (r) { return r.json(); })
+            .then(function (r) {
+              // Jobs live in the backend's memory: a 404 means it restarted and this build is gone, not still running.
+              if (r.status === 404) return { state: 'failed', error: 'Preparation stopped because AI Gator restarted.' };
+              return r.json();
+            })
             .then(function (data) {
               if (data && data.state === 'cancelled') return resolve({ error: 'Preparation was cancelled.' });
               if (data && data.state === 'done') return resolve(null);
@@ -962,6 +985,7 @@
                 if (fill) {
                   if (phase === 'venv') fill.style.width = '30%';
                   else if (phase === 'install') fill.style.width = '60%';
+                  else if (phase === 'relabel') fill.style.width = '85%';
                   else if (phase === 'starting') fill.style.width = '5%';
                 }
               }

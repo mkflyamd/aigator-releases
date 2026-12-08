@@ -253,3 +253,22 @@ def test_preset_spawn_keeps_waiting_while_a_slow_first_start_is_still_alive(monk
     result = mcp_routes._spawn_server_process("uvx", ["slow"], {}, "http://127.0.0.1:8080/mcp")
     mcp_routes._spawned_pids.pop("uvx:slow", None)
     assert result["ok"] is True and result["ready"] is True
+
+
+def test_connect_starts_the_same_background_connect_prepare_and_allow_use():
+    # A failed server (a killed backend, a refused start) is turned back on by connecting it again, which registers its
+    # tools. A health check only pings: it never enables the server, so Start could never finish.
+    with patch("mcp.manager.connect_after_preparation",
+               return_value={"ok": True, "id": "c1", "status": "connecting"}) as connect:
+        r = client.post("/api/config/mcp/c1/connect")
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
+    connect.assert_called_once_with("c1")
+
+
+def test_connect_reports_a_refusal_as_a_plain_reason():
+    with patch("mcp.manager.connect_after_preparation",
+               return_value={"ok": False, "error": "This server needs your approval before it can start."}):
+        r = client.post("/api/config/mcp/c1/connect")
+    assert r.status_code == 200
+    assert r.json() == {"ok": False, "error": "This server needs your approval before it can start."}

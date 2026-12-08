@@ -172,7 +172,7 @@ def _route_client(monkeypatch, *, prepare_ok=True, launch_deps=True, calls=None)
     conn = _prepared_conn(id="mcp-x") if launch_deps else {"id": "mcp-x", "transport": "stdio", "command": "python"}
     monkeypatch.setattr(mcp_routes, "_load_connections", lambda: [conn])
     monkeypatch.setattr(security, "_SHELL_KEY", "aigator-fake-api-key")
-    monkeypatch.setattr(mcp_service, "prepare", lambda c: mcp_service.Result(prepare_ok, (c["id"],), "" if prepare_ok else "nope"))
+    monkeypatch.setattr(mcp_service, "prepare", lambda c, progress=None: mcp_service.Result(prepare_ok, (c["id"],), "" if prepare_ok else "nope"))
     monkeypatch.setattr(mcp_routes, "_connect_after_preparation", lambda cid: calls.append(cid))
     headers = {
         "X-CSRF-Token": security.get_csrf_token("testserver"),

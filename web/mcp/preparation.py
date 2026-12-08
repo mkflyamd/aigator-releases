@@ -64,6 +64,15 @@ def _prepare_env(deps: Path, cache: Path) -> dict[str, str]:
     return env
 
 
+CANCELLED_MSG = "Preparation was cancelled."
+
+
+def cancelled(progress: dict | None) -> bool:
+    """The user cancelled the background job this build reports to. A running step is not interrupted (the sandbox
+    launch has no cancel), so the build checks between steps and never keeps what it built after a cancel."""
+    return bool(progress and progress.get("cancelled"))
+
+
 def _run(argv: list[str], uv: Path, deps: Path, cache: Path) -> tuple[bool, str]:
     try:
         result = launch_sandboxed(SandboxRequest(
@@ -86,7 +95,8 @@ def prepare_python(connection_id: str, dependencies: Sequence[str], python: str,
     into `deps/python`, so the container never needs the user's own interpreter folder.
 
     `progress` (optional) is a shared dict that the background job reads; keys updated:
-    - ``phase``: ``"venv"``, then ``"install"``"""
+    - ``phase``: ``"venv"``, then ``"install"``
+    A ``cancelled`` key set by the job is honoured between steps: nothing further runs and what was built is deleted."""
     uv = Path(uv)
     bad = next((d for d in (*dependencies, python or "") if _option_like(d)), None)
     if bad is not None:
@@ -109,6 +119,8 @@ def prepare_python(connection_id: str, dependencies: Sequence[str], python: str,
         if progress is not None:
             progress["phase"] = "venv"
         ok, error = _run([str(uv), "venv", "--managed-python", *python_args, str(deps / "venv")], uv, deps, cache)
+        if ok and cancelled(progress):
+            ok, error = False, CANCELLED_MSG
         if ok and dependencies:
             if progress is not None:
                 progress["phase"] = "install"
@@ -135,8 +147,15 @@ def make_host_runnable(deps: Path) -> None:
     if marker.exists():
         return
     icacls = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "icacls.exe")
-    result = subprocess.run([icacls, str(deps), "/setintegritylevel", "M", "/T", "/Q"],
-                            capture_output=True, text=True, errors="replace", timeout=RELABEL_SECONDS)
+    prefix = "Could not make the prepared packages runnable on this computer"
+    try:
+        result = subprocess.run([icacls, str(deps), "/setintegritylevel", "M", "/T", "/Q"],
+                                capture_output=True, text=True, errors="replace", timeout=RELABEL_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"{prefix}: icacls took too long.") from None
     if result.returncode != 0:
-        raise RuntimeError(f"Could not make the prepared packages runnable on this computer: {(result.stderr or '').strip()[-300:]}")
+        # icacls reports its errors on stdout; a large unsigned exit (0xC0000142) means it never started at all.
+        code = result.returncode & 0xFFFFFFFF
+        output = ((result.stdout or "") + (result.stderr or "")).strip()[-300:]
+        raise RuntimeError(f"{prefix} (icacls exit {f'0x{code:X}' if code > 0xFFFF else code}): {output or 'no output'}")
     marker.write_text("")

@@ -6,6 +6,7 @@ and the stored approval. Part B (below) plans a start and spawns the process.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -634,6 +635,12 @@ def setup_steps(conn: dict) -> list[dict]:
             current = next((s for s in steps if s["state"] == "pending"), None)
         if current is not None:
             current["state"] = "current"
+            if current["key"] == _STEP_PREPARE and conn.get("id"):
+                # A build that failed while the dialog was closed ("keep going in the background") is shown with its
+                # reason when the dialog opens again, instead of a fresh Prepare that hides why the last one stopped.
+                failed = last_prepare_error(conn["id"])
+                if failed:
+                    current.update(state="failed", detail=failed)
     if connection_state in (LAUNCH_FAILED, LAUNCH_BLOCKED) and steps:
         steps[-1]["state"] = connection_state
         steps[-1]["detail"] = state["reason"]
@@ -728,6 +735,13 @@ def _drop_baseline(target: dict) -> None:
         target["sandbox"].pop("baseline", None)
 
 
+def _discard_cancelled(connection_id: str) -> Result:
+    """A cancelled build keeps nothing: no `deps/` and no baseline, so the prepare step is still to do."""
+    shutil.rmtree(preparation.deps_dir(connection_id), ignore_errors=True)
+    _update(connection_id, _drop_baseline)
+    return Result(False, (connection_id,), preparation.CANCELLED_MSG)
+
+
 def prepare(conn: dict, only_if_unbuilt: bool = False, progress: dict | None = None) -> Result:
     """Build this server's packages in the preparation sandbox and record the baseline of what was built. Needs a
     current approval: the user has seen that packages are downloaded and where the network is on.
@@ -752,16 +766,34 @@ def prepare(conn: dict, only_if_unbuilt: bool = False, progress: dict | None = N
         # approval holds files in the old `deps/venv`: Windows then refuses the delete and the rebuild fails. The next
         # start spawns a fresh process under the new approval.
         release_all_for(connection_id)
+        # The old baseline describes the `deps/` about to be wiped. Dropped first, so a backend that dies mid-build
+        # leaves a server that still needs preparing, never a stale baseline that refuses every start as modified.
+        _update(connection_id, _drop_baseline)
         built = preparation.prepare_python(connection_id, deps.get("dependencies", []), deps.get("python", ""), Path(uv),
                                            progress=progress)
         if not built.ok:
             _update(connection_id, _drop_baseline)
             return Result(False, (connection_id,), built.error)
+        if preparation.cancelled(progress):
+            return _discard_cancelled(connection_id)
+        if effective(conn, server_dir_name(conn)).contained is False:
+            # A server that runs on this computer needs the sandbox's Low label reset on what was just built. It is a
+            # phase of preparing, shown on the progress bar, rather than a silent half-minute inside the start; a
+            # failure leaves no baseline, so the prepare step stays to do and Try again builds afresh.
+            if progress is not None:
+                progress["phase"] = "relabel"
+            try:
+                preparation.make_host_runnable(preparation.deps_dir(connection_id))
+            except RuntimeError as exc:
+                _update(connection_id, _drop_baseline)
+                return Result(False, (connection_id,), str(exc))
         try:
             content = _current_content(conn)
         except (digests.UndigestableFolder, StartRefused) as exc:
             shutil.rmtree(preparation.deps_dir(connection_id), ignore_errors=True)
             return Result(False, (connection_id,), str(exc))
+        if preparation.cancelled(progress):
+            return _discard_cancelled(connection_id)
 
         def store(target: dict) -> None:
             sandbox = dict(target.get("sandbox") or {})
@@ -778,6 +810,7 @@ def prepare(conn: dict, only_if_unbuilt: bool = False, progress: dict | None = N
 
 _PREPARE_JOBS: dict[str, dict] = {}
 _PREPARE_JOBS_LOCK = threading.Lock()
+_PREPARE_JOB_SEQ = itertools.count()
 
 
 def _job_for(connection_id: str) -> dict | None:
@@ -800,6 +833,7 @@ def start_prepare_job(conn: dict, on_success: Callable[[str], None] | None = Non
     job = {"id": uuid.uuid4().hex, "connection_id": conn["id"], "state": "running", "error": "",
            "progress": {"phase": "starting"}}
     with _PREPARE_JOBS_LOCK:
+        job["seq"] = next(_PREPARE_JOB_SEQ)
         _PREPARE_JOBS[job["id"]] = job
 
     def run():
@@ -825,14 +859,17 @@ def start_prepare_job(conn: dict, on_success: Callable[[str], None] | None = Non
 
 
 def cancel_prepare_job(job_id: str) -> bool:
-    """Mark a running preparation job as cancelled. The worker thread still finishes but its result is discarded.
+    """Mark a running preparation job as cancelled. The step running now finishes; the build then stops and keeps
+    nothing, so the server is left unprepared rather than silently prepared after the user said no.
     Returns False if the job was not found or is already done."""
     with _PREPARE_JOBS_LOCK:
         job = _PREPARE_JOBS.get(job_id)
         if job is None or job["state"] not in ("running",):
             return False
         job["state"] = "cancelled"
-        job["progress"] = dict(job.get("progress") or {}, phase="cancelled")
+        # The worker holds this same dict: the flag is how the build learns of the cancel and discards its result.
+        job["progress"]["cancelled"] = True
+        job["progress"]["phase"] = "cancelled"
         return True
 
 
@@ -840,6 +877,14 @@ def prepare_job(job_id: str) -> dict | None:
     with _PREPARE_JOBS_LOCK:
         job = _PREPARE_JOBS.get(job_id)
         return dict(job) if job else None
+
+
+def last_prepare_error(connection_id: str) -> str:
+    """Why this connection's latest preparation failed, or "" when it did not (running, done, cancelled, none yet)."""
+    with _PREPARE_JOBS_LOCK:
+        jobs = [j for j in _PREPARE_JOBS.values() if j["connection_id"] == connection_id]
+    latest = max(jobs, key=lambda j: j["seq"], default=None)
+    return latest["error"] if latest is not None and latest["state"] == "failed" else ""
 
 
 def prepare_running(connection_id: str) -> bool:
@@ -1210,12 +1255,15 @@ def sweep_orphans(live_ids: Iterable[str]) -> dict:
     deleted. When the config is present but unparseable this returns without deleting anything: the folders stay until
     a later start can read the config and tell which connections are really gone."""
     from config import config_is_readable
+    from mcp import consent
 
+    host = consent.host_records().sweep(set())  # nothing this backend started is running yet
     if not config_is_readable():
         # Folders cannot be judged without a readable config. Still end servers and revoke grants a dead backend left
         # (an empty live set only ends servers no connection owns, which is safe); leave the folders for a later start.
         _log.warning("mcp sweep: config.json is unreadable, keeping every server folder")
-        return {"containers": sweep_containers([]), "grants": sweep_stale_grants(), "folders": 0, "skipped": True}
+        return {"containers": sweep_containers([]), "grants": sweep_stale_grants(), "host": host, "folders": 0,
+                "skipped": True}
     live = {i for i in live_ids if i}
     containers = sweep_containers(sorted(live))
     grants = sweep_stale_grants()
@@ -1227,4 +1275,4 @@ def sweep_orphans(live_ids: Iterable[str]) -> dict:
             if entry.is_dir() and _HOME_NAME.match(entry.name) and entry.name not in keep:
                 shutil.rmtree(entry, ignore_errors=True)
                 folders += 1
-    return {"containers": containers, "grants": grants, "folders": folders}
+    return {"containers": containers, "grants": grants, "host": host, "folders": folders}

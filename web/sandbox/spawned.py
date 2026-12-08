@@ -219,6 +219,34 @@ class ProcessRecords:
             if data.pop(container, None) is not None:
                 self._save(data)
 
+    def reclaim(self, container: str) -> bool:
+        """Before a new start of `container`: end its recorded group when this backend or a dead one started it. A
+        leftover keeps the server's port and lock files, so the new start would fail. Another live backend's server
+        and a reused pid are left alone."""
+        with self._lock:
+            data = self._load()
+            rec = data.get(container)
+            if rec is None:
+                return False
+            try:
+                pgid, started = int(rec["pgid"]), rec["started"]
+                owner, owner_started = int(rec["owner"]), rec["owner_started"]
+            except (KeyError, TypeError, ValueError):
+                del data[container]
+                self._save(data)
+                return False
+            if owner != self._own_pid and owner_started is not None and self._start_time(owner) == owner_started:
+                return False
+            del data[container]
+            self._save(data)
+            if self._start_time(pgid) != started:
+                return False
+            try:
+                self._killpg(pgid, _SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                return False
+            return True
+
     def sweep(self, running: set[str]) -> int:
         """End the recorded group of every server whose owner backend is gone (or is this backend and the server
         is not in `running`), when the group's leader is still the process that was recorded. A reused pid (the

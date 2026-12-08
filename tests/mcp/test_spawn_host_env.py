@@ -11,15 +11,28 @@ def _spawn(monkeypatch, tmp_path, platform):
     seen = {}
 
     class FakePopen:
+        pid = 4321
+
         def __init__(self, argv, **kw):
             seen["env"] = kw["env"]
 
+    class NoRecords:
+        def reclaim(self, container):
+            return False
+
+        def record(self, container, pid):
+            pass
+
+        def forget(self, container):
+            pass
+
+    monkeypatch.setattr(consent, "host_records", lambda: NoRecords())
     monkeypatch.setattr(sys, "platform", platform)
     # Faking win32 on a POSIX runner: the flags the launcher reads only exist on real Windows.
     if platform == "win32":
         monkeypatch.setattr(consent.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
     monkeypatch.setattr(consent.subprocess, "Popen", FakePopen)
-    monkeypatch.setattr(consent, "HostProcess", lambda proc: proc)
+    monkeypatch.setattr(consent, "HostProcess", lambda proc, on_release=None: proc)
     monkeypatch.setattr(consent, "server_home", lambda _cid: tmp_path)
     monkeypatch.setenv("PATH", "x")
     consent.spawn_host({"id": "c1", "args": ["--yes"], "env": {"NAME": "v"}}, Path("npx"))
