@@ -230,6 +230,8 @@ def test_a_field_id_or_page_dump_is_never_shown_as_jiras_words():
     assert drafts._rejection_lines(["customfield_10042", "<html>oops</html>", "", None]) == [drafts._REJECTION_FALLBACK]
     assert drafts._rejection_lines(["Start date is required.", "x" * 900]) == [
         "Start date is required.", "x" * 300]
+    assert drafts._rejection_lines(["Field Start date is required.", "Field owner missing"]) == [
+        "Start date is required.", "Field owner missing"]
 
 
 def test_an_mcp_error_with_no_key_ends_with_jiras_words_and_a_link():

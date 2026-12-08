@@ -10505,11 +10505,11 @@ function _approveFailureMessage(status, rawDetail) {
   return rawDetail || 'HTTP ' + status;
 }
 
-// The one action row under a Jira rejection: finish by hand in Jira (with the text copied), or ask Gator.
+// When Jira's complaint cannot become an input, the user can still finish in Jira with the text copied.
 function _makeTellGatorButton(message) {
   const btn = document.createElement('button');
   btn.className = 'gcc-tell-gator-btn btn-secondary';
-  btn.textContent = 'Ask Gator about this →';
+  btn.textContent = 'Tell Gator →';
   btn.addEventListener('click', () => {
     const chatInput = document.getElementById('chat-input');
     const chatForm = document.getElementById('chat-form');
@@ -10522,36 +10522,32 @@ function _makeTellGatorButton(message) {
   return btn;
 }
 
-function _renderRejectionActions(card, anchor, finishUrl, copyText, tellGatorMsg) {
-  card.querySelectorAll('.gcc-finish-jira, .gcc-tell-gator-btn').forEach((el) => el.remove());
+function _renderFinishInJira(card, anchor, finishUrl, copyText) {
+  card.querySelectorAll('.gcc-finish-jira').forEach((el) => el.remove());
+  if (typeof finishUrl !== 'string' || !finishUrl.startsWith('https://')) return;
   const box = document.createElement('div');
   box.className = 'gcc-finish-jira';
-  if (typeof finishUrl === 'string' && finishUrl.startsWith('https://')) {
-    const link = document.createElement('a');
-    link.className = 'btn-secondary';
-    link.href = finishUrl;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.textContent = 'Copy and finish in Jira ↗';
-    const status = document.createElement('span');
-    status.className = 'gcc-finish-status';
-    status.setAttribute('role', 'status');
-    link.addEventListener('click', () => {
-      Promise.resolve()
-        .then(() => navigator.clipboard.writeText(copyText))
-        .then(() => 'Copied summary and description.')
-        .catch(() => "Couldn't copy. Select the text on the card instead.")
-        .then((text) => {
-          status.textContent = text;
-          setTimeout(() => (status.textContent = ''), 3000);
-        });
-    });
-    box.appendChild(link);
-    box.appendChild(_makeTellGatorButton(tellGatorMsg));
-    box.appendChild(status);
-  } else {
-    box.appendChild(_makeTellGatorButton(tellGatorMsg));
-  }
+  const link = document.createElement('a');
+  link.className = 'btn-secondary';
+  link.href = finishUrl;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.textContent = 'Copy and finish in Jira ↗';
+  const status = document.createElement('span');
+  status.className = 'gcc-finish-status';
+  status.setAttribute('role', 'status');
+  link.addEventListener('click', () => {
+    Promise.resolve()
+      .then(() => navigator.clipboard.writeText(copyText))
+      .then(() => 'Copied summary and description.')
+      .catch(() => "Couldn't copy. Select the text on the card instead.")
+      .then((text) => {
+        status.textContent = text;
+        setTimeout(() => (status.textContent = ''), 3000);
+      });
+  });
+  box.appendChild(link);
+  box.appendChild(status);
   anchor.after(box);
 }
 
@@ -14695,13 +14691,7 @@ function _injectDraftApprovalCard(
             ]
               .filter(Boolean)
               .join('\n\n');
-            _renderRejectionActions(
-              card,
-              errDiv,
-              parsed.finish_url,
-              copyText,
-              `Jira would not create this ticket: ${lines.join(' ')} Tell me what to change, or finish it in Jira yourself.`,
-            );
+            _renderFinishInJira(card, errDiv, parsed.finish_url, copyText);
           } else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             const lines = Object.entries(parsed).map(([f, m]) => `• ${f}: ${m}`);
             displayMsg = 'Required fields missing:\n' + lines.join('\n');

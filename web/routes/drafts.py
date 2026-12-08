@@ -460,7 +460,7 @@ def _rejection_lines(values) -> list[str]:
     """Jira's own sentences, minus empties, field ids and raw page dumps, each kept short."""
     lines: list[str] = []
     for value in values:
-        text = " ".join(str(value or "").split())
+        text = re.sub(r"^Field (?=[A-Z])", "", " ".join(str(value or "").split()))
         if not text or "customfield_" in text or text.startswith("<"):
             continue
         lines.append(text[:_REJECTION_LINE_MAX])
