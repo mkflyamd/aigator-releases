@@ -32,8 +32,8 @@ function fakeElement(tag) {
       this.children.push(child);
       return child;
     },
-    after(node) {
-      this.next = node;
+    before(node) {
+      this.prev = node;
     },
     remove() {
       this.removed = true;
@@ -60,7 +60,7 @@ function render(fields, existing = []) {
   };
   const anchor = fakeElement('div');
   fn(card, anchor, fields);
-  return { box: anchor.next, created };
+  return { box: anchor.prev, created };
 }
 
 test('the repair fields are read from the 422 detail', () => {
@@ -124,5 +124,5 @@ test('values typed before a rebuild are kept and the old box is removed', () => 
 
 test('the approve handler sends the entered values as field_values', () => {
   assert(source.includes('{ field_values: repairValues }'));
-  assert(source.includes('_renderJiraRepairFields(card, errDiv, repairFields)'));
+  assert(source.includes('_renderJiraRepairFields(card, approveBtn.parentNode, repairFields)'));
 });

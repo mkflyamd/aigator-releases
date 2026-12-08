@@ -10514,14 +10514,14 @@ function _repairFieldsFromDetail(message) {
   }
 }
 
-// One input per field Jira rejected, placed above the Create button. Values typed earlier survive a rebuild.
+// One input per field Jira rejected, placed above the row that holds the Create button. Values typed earlier survive a rebuild.
 function _renderJiraRepairFields(card, anchor, fields) {
   const kept = {};
   card.querySelectorAll('[data-repair-id]').forEach((el) => (kept[el.dataset.repairId] = el.value));
   card.querySelector('.gcc-repair')?.remove();
   const box = document.createElement('div');
   box.className = 'gcc-repair';
-  box.style.cssText = 'display:flex;flex-direction:column;gap:8px;margin-top:8px;';
+  box.style.cssText = 'display:flex;flex-direction:column;gap:10px;margin:8px 0;max-width:320px;';
   fields.forEach((f) => {
     const wrap = document.createElement('label');
     wrap.style.cssText = 'display:flex;flex-direction:column;gap:2px;font-size:0.85em;';
@@ -10557,7 +10557,7 @@ function _renderJiraRepairFields(card, anchor, fields) {
     }
     box.appendChild(wrap);
   });
-  anchor.after(box);
+  anchor.before(box);
 }
 
 function _showJiraTargetSelection(data, ownerTabId) {
@@ -14563,7 +14563,7 @@ function _injectDraftApprovalCard(
             displayMsg = 'Jira needs more information to create this ticket.';
             const names = repairFields.map((f) => f.name || f.id).join(', ');
             tellGatorMsg = `The draft failed because Jira needs: ${names}. Please ask me for the values and re-draft.`;
-            _renderJiraRepairFields(card, errDiv, repairFields);
+            _renderJiraRepairFields(card, approveBtn.parentNode, repairFields);
             approveBtn.textContent = 'Add and create';
           } else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             const lines = Object.entries(parsed).map(([f, m]) => `• ${f}: ${m}`);
@@ -14589,7 +14589,7 @@ function _injectDraftApprovalCard(
               chatForm.dispatchEvent(new Event('submit', { bubbles: true }));
             }
           });
-          (card.querySelector('.gcc-repair') || errDiv).after(tellBtn);
+          errDiv.after(tellBtn);
         }
       }
     }
