@@ -49,6 +49,17 @@ def test_other_commands_propose_network_off():
     assert svc.proposed_declaration({"command": "python", "args": ["-m", "x"]}).network is False
 
 
+def test_a_prepared_server_proposes_network_on_when_its_skill_declares_network(monkeypatch):
+    from marketplace import state
+    from marketplace.permissions import Permissions
+
+    monkeypatch.setattr(state, "approved_permissions", lambda skill_id: Permissions(network=("example.com",)) if skill_id == "sk" else Permissions())
+    conn = {"command": "python", "args": ["-m", "x"], "plugin_id": "sk", "launch_deps": {"dependencies": ["x"], "python": ">=3.11"}}
+    assert svc.proposed_declaration(conn).network is True
+    assert svc.proposed_declaration({**conn, "plugin_id": "other"}).network is False
+    assert svc.proposed_declaration({"command": "python", "args": ["-m", "x"]}).network is False
+
+
 def test_a_command_with_no_script_has_no_server_folder():
     assert svc.server_dir_for({"command": "npx", "args": ["-y", "pkg"]}) is None
 

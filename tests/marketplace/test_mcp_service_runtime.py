@@ -275,6 +275,20 @@ def test_a_sandbox_start_of_the_same_prepared_server_is_still_refused(home, stor
     assert refused.value.needs_host_consent
 
 
+def test_a_refused_tool_call_names_the_click_that_fixes_it(home, store, monkeypatch):
+    from types import SimpleNamespace
+
+    conn = {**_host_conn(), "id": "c1"}
+    monkeypatch.setattr(svc, "_find", lambda cid: conn)
+    monkeypatch.setattr(svc, "policy_error", lambda c: "")
+    monkeypatch.setattr(svc, "effective", lambda c, d: SimpleNamespace(contained=False, reason="r"))
+    monkeypatch.setattr(svc, "has_host_consent", lambda c: False)
+    with pytest.raises(svc.StartRefused) as refused:
+        svc.start_client(conn)
+    assert refused.value.needs_host_consent
+    assert "Settings" in str(refused.value) and "Allow on this computer" in str(refused.value)
+
+
 def test_host_start_never_tells_a_preset_listener_it_can_run_in_the_sandbox(home, store, monkeypatch):
     # Google Workspace: a preset whose uvx process serves streamable-http on a port. It is host-only by kind, so
     # host_start must not reach the "can run in the sandbox" refusal that made every respawn log a contradiction.

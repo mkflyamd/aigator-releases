@@ -108,13 +108,17 @@ async function approveFlow(prepareState) {
   context.window.document = context.document;
   vm.createContext(context);
   vm.runInContext(source, context);
-  context.window.openMcpSandboxReviewModal({ id: 's1', name: 'Shell', transport: 'stdio' }, {});
+  const refreshes = [];
+  context.window.openMcpSandboxReviewModal(
+    { id: 's1', name: 'Shell', transport: 'stdio' },
+    { onSuccess: () => refreshes.push(calls.length) },
+  );
   for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
-  const approve = findButton(root, 'Approve');
-  assert.ok(approve, 'the Approve button rendered');
+  const approve = findButton(root, 'Allow');
+  assert.ok(approve, 'the Allow button rendered');
   approve.onclick();
   for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
-  return { calls, root };
+  return { calls, root, refreshes };
 }
 
 test('a failing prepare job shows its reason and does not close as success', async () => {
@@ -132,4 +136,15 @@ test('a successful prepare job polls to done before closing', async () => {
     calls.some((c) => c.url.includes('/sandbox/prepare/j1')),
     'the dialog polls the prepare job',
   );
+});
+
+test('the Settings list is refreshed as soon as the build starts, and again when it ends', async () => {
+  const done = await approveFlow('done');
+  assert.strictEqual(done.refreshes.length, 2);
+  assert.ok(
+    done.refreshes[0] < done.calls.findIndex((c) => c.url.includes('/sandbox/prepare/j1')) + 1,
+    'the first refresh happens before the job is polled',
+  );
+  const failed = await approveFlow('failed');
+  assert.strictEqual(failed.refreshes.length, 2);
 });

@@ -3843,15 +3843,17 @@
                 if (opts && typeof opts.onSuccess === 'function') opts.onSuccess(a.data);
                 return;
               }
+              // The row behind this dialog is stale until it is reloaded, and the user may close the dialog while the
+              // build runs: refresh the list now so it shows the build and keeps polling, and again when it ends.
+              if (opts && typeof opts.onSuccess === 'function') opts.onSuccess(a.data);
               return pollPrepareJob(conn.id, job).then(function (jobState) {
+                if (opts && typeof opts.onSuccess === 'function') opts.onSuccess(a.data);
                 if (jobState.state === 'failed')
                   return fail(
                     jobState.error || 'Approved, but its packages could not be prepared.',
                   );
                 _pendingSandboxApprovals.delete(conn.id);
-                if (overlay !== thisOverlay) return;
-                close();
-                if (opts && typeof opts.onSuccess === 'function') opts.onSuccess(a.data);
+                if (overlay === thisOverlay) close();
               });
             });
           })

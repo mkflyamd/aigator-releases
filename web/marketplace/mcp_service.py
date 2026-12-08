@@ -150,12 +150,24 @@ def server_dir_for(conn: dict) -> Path | None:
     return _script_folder(conn)
 
 
+def _declares_network(conn: dict) -> bool:
+    """Whether the skill or plugin this server came with declared network access when the user installed it."""
+    skill_id = conn.get("plugin_id")
+    if not skill_id:
+        return False
+    from marketplace import state
+
+    return state.approved_permissions(skill_id).wants_network
+
+
 def proposed_declaration(conn: dict) -> Declaration:
     """What the preview starts from for a connection that was never approved: nothing the connection does not already say."""
     folder = server_dir_for(conn)
+    # A prepared server fetches no packages at run time, so only what its skill or plugin declares turns the network on.
+    fetches = is_package_launcher(conn.get("command", "")) and not conn.get("launch_deps")
     return Declaration(
         fs_read=(), fs_write=(),
-        network=is_package_launcher(conn.get("command", "")) and not conn.get("launch_deps"),  # prepared servers fetch nothing at run time
+        network=fetches or _declares_network(conn),
         env_names=tuple(sorted((conn.get("env") or {}).keys())),
         server_dir=str(folder) if folder else None,
     )
@@ -1116,7 +1128,8 @@ def start_client(conn: dict, pooled: bool = True) -> StdioMCPClient:
     if conn.get("id") and contained and not probed and not approval_is_current(conn):
         raise StartRefused(_PROBE_ONLY_MSG, needs_approval=True)
     if not contained and conn.get("id") and not probed and not has_host_consent(conn):
-        raise StartRefused("This server needs your approval to run on this computer.", needs_host_consent=True)
+        raise StartRefused("This server needs your approval to run on this computer. In Settings → Connections, open "
+                           "its Permissions and click 'Allow on this computer…'.", needs_host_consent=True)
     if not probed:
         ensure_prepared(conn)
     if conn.get("id"):
