@@ -333,6 +333,21 @@
       if (allDone) return renderConnected();
       if (running && running.key !== 'host') return renderRunning(running.key);
       if (isAuto(step)) return renderRunning(step.key);
+      // When a start step failed because the backend says consent/approval is needed (host
+      // consent or sandbox review), show the Allow screen — not a failure. The user needs to
+      // approve, not "try again." The backend is the ground truth for what kind of approval.
+      if (err && step.key === 'start' && latestRow && latestRow.launch) {
+        if (latestRow.launch.state === 'needs_host') {
+          err = null;
+          notice = true;
+          return renderAllow({ key: 'host', state: step.state, detail: step.detail });
+        }
+        if (latestRow.launch.state === 'needs_review') {
+          err = null;
+          notice = true;
+          return renderAllow({ key: 'review', state: step.state, detail: step.detail });
+        }
+      }
       if (err && (step.key === 'prepare' || step.key === 'start'))
         return renderFailure(step, err.detail, true);
       if (step.state === 'failed' || step.state === 'blocked') {
@@ -855,7 +870,13 @@
                 return c.id === conn.id;
               });
               latestRow = row || latestRow;
-              if (!row || row.connect_status !== 'connecting' || ++tries > 400) return resolve();
+              // The row was deleted: stop polling. Terminal states (healthy, failed) also stop.
+              // Null / undefined / any transitional state keeps polling — the backend may still be
+              // classifying or starting the server; a correct slow wait beats a wrong fast failure.
+              if (!row) return resolve();
+              if (row.connect_status === 'healthy') return resolve();
+              if (row.connect_status === 'failed') return resolve();
+              if (++tries > 400) return resolve();
               setTimeout(tick, 1500);
             })
             .catch(function () {
