@@ -564,6 +564,11 @@ def _register(conn: dict) -> None:
 
         def _make_handler(orig_name: str, c: dict, limit_param: str | None, hints: dict, takes_email: bool = False):
             def _handler(**kwargs):
+                from log_sanitizer import tool_label as _ttl
+                from mcp import trace
+                _bucket = trace.safe_bucket(c.get("id", ""), c.get("command", ""))
+                _h_t0 = time.monotonic()
+                _h_outcome = "ok"
                 transport = c.get("transport", "http")
                 # Strip internal server-injected keys (e.g. _context_id) — MCP
                 # servers only accept the parameters declared in their input schema.
@@ -706,10 +711,13 @@ def _register(conn: dict) -> None:
                     result_text = raw if raw else "ok"
                     return {"result": result_text}
                 except CommandNotFoundError as e:
+                    _h_outcome = "error"
                     return {"error": f"Command not found: {e}", "transport": transport}
                 except ConflictError as e:
+                    _h_outcome = "error"
                     return {"error": f"MCP conflict: {e}", "transport": transport}
                 except TimeoutError as e:
+                    _h_outcome = "error"
                     # Pooled stdio process is hung (e.g. waiting for OAuth browser
                     # flow, or crashed). Release it so the next call spawns a fresh
                     # process instead of reusing the broken one.
@@ -720,6 +728,7 @@ def _register(conn: dict) -> None:
                             pass
                     return {"error": f"MCP server timed out: {e}", "transport": transport}
                 except RuntimeError as e:
+                    _h_outcome = "error"
                     msg = str(e)
                     is_auth = _is_auth_msg(msg) or "auth_error" in msg
                     # Strip "auth_error:<name>:" prefix so the LLM sees a clean
@@ -787,6 +796,7 @@ def _register(conn: dict) -> None:
                             err["_connection_name"] = c.get("name", c.get("id", ""))
                     return err
                 except Exception as e:
+                    _h_outcome = "error"
                     return {"error": f"Unexpected MCP error: {e}", "transport": transport}
                 finally:
                     # Pooled stdio clients are owned by the pool — do not close them.
@@ -797,6 +807,8 @@ def _register(conn: dict) -> None:
                                 close()
                             except Exception:
                                 pass
+                    trace.record(_bucket, "dispatch_total", (time.monotonic() - _h_t0) * 1000.0,
+                                 outcome=_h_outcome, tool=str(_ttl(orig_name)))
             return _handler
 
         shared.TOOL_DISPATCH[namespaced] = _make_handler(orig_name, conn_snapshot, limit_param, _tool_hints(t), takes_email)

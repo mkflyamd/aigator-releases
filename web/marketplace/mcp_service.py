@@ -1142,11 +1142,16 @@ def _start_key(conn: dict) -> str:
 
 def spawn(conn: dict) -> SandboxProcess:
     """Start this server in its sandbox. Raises StartRefused with the reason when it cannot be started."""
+    from mcp import trace
+    _bucket = trace.safe_bucket(conn.get("id", ""), conn.get("command", ""))
+    _trace = trace.Call()
+    _trace.mark("precheck")
     key = _start_key(conn)
     with _start_lock(key):
         _precheck(conn)
         folder = server_dir_for(conn)
         plan = plan_runtime(conn, folder)
+        _trace.mark("plan")
         probe = _probe_declaration(conn)
         if probe is not None:
             # The save probe grants exactly what the review will show, checked against the same rules an approval is.
@@ -1156,6 +1161,7 @@ def spawn(conn: dict) -> SandboxProcess:
                 raise StartRefused(str(exc)) from exc
         else:
             decl = _gate(conn)  # hashes the files now, immediately before anything is granted
+        _trace.mark("gate")
         deps = preparation.deps_dir(key) if conn.get("launch_deps") else None
         layout = layout_for(key, folder or server_home(key), deps)
         declared = {name: (conn.get("env") or {})[name] for name in decl.env_names if name in (conn.get("env") or {})}
@@ -1172,12 +1178,16 @@ def spawn(conn: dict) -> SandboxProcess:
             if extra.resolve() not in [p.resolve() for p in read_paths]:
                 read_paths.append(extra)
         try:
-            return spawn_sandboxed(SpawnRequest(
+            proc = spawn_sandboxed(SpawnRequest(
                 argv=plan.argv, cwd=layout.state, env=env,
                 runtime_paths=plan.runtime_paths, read_paths=read_paths,
                 write_paths=[layout.state, *[Path(p) for p in decl.fs_write]],
                 network=decl.network, container=key,
             ))
+            _trace.mark("launch_sandbox")
+            trace.record(_bucket, "spawn_total", _trace.total_ms())
+            trace.emit(_bucket, "start", _trace)
+            return proc
         except SandboxUnavailable as exc:
             raise StartRefused(str(exc)) from exc
 
@@ -1211,13 +1221,21 @@ def host_start(conn: dict) -> SandboxProcess:
         override = consent.administrator_override_error(conn, binary)
         if override:
             raise StartRefused(override)
+        from mcp import trace
+        _bucket = trace.safe_bucket(conn.get("id", ""), conn.get("command", ""))
+        _trace = trace.Call()
         argv = None
         if conn.get("launch_deps"):
             _gate(conn, host=True)  # re-runs the deps/ baseline comparison the approval digest does not cover
             # Preparation already installed the packages; the checked deps/ is what runs, not a second download.
             argv = plan_runtime(conn, server_dir_for(conn)).argv
             preparation.make_host_runnable(preparation.deps_dir(conn["id"]))
-        return consent.spawn_host(conn, binary, argv)
+            _trace.mark("host_prepare")
+        proc = consent.spawn_host(conn, binary, argv)
+        _trace.mark("host_spawn")
+        trace.record(_bucket, "host_start_total", _trace.total_ms())
+        trace.emit(_bucket, "host_start", _trace)
+        return proc
 
 
 def start_client(conn: dict, pooled: bool = True) -> StdioMCPClient:
@@ -1242,8 +1260,12 @@ def start_client(conn: dict, pooled: bool = True) -> StdioMCPClient:
     if not contained and conn.get("id") and not probed and not has_host_consent(conn):
         raise StartRefused("This server needs your approval to run on this computer. In Settings → Connections, open "
                            "its Permissions and click 'Allow on this computer…'.", needs_host_consent=True)
+    from mcp import trace
+    _bucket = trace.safe_bucket(conn.get("id", ""), conn.get("command", ""))
     if not probed:
+        _t = trace.now_ns()
         ensure_prepared(conn)
+        trace.record(_bucket, "ensure_prepared", (trace.now_ns() - _t) / 1e6)
     if conn.get("id"):
         conn = _find(conn["id"]) or conn  # preparation stores the baseline the start checks
     cfg = service_cfg(conn)

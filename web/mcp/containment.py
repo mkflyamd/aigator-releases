@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping
@@ -288,7 +289,13 @@ def containable_node(exe: Path, progress: Callable[[int, int], None] | None = No
     with _probe_lock:
         if key in _probe_cache:
             return _probe_cache[key]
+        _t0 = time.monotonic()
         found = _resolve_node(exe, progress)
+        try:
+            from mcp import trace
+            trace.record("mcp", "node_runtime_probe", (time.monotonic() - _t0) * 1000.0)
+        except Exception:
+            pass
         if found is not None:  # a failure is tried again next time, so a repaired machine recovers without a restart
             _probe_cache[key] = found
         return found
@@ -302,14 +309,23 @@ def _resolve_node(exe: Path, progress: Callable[[int, int], None] | None) -> Nod
     if version is None:
         return None
     managed = runtimes_root() / f"node-{version}"
+    _copied_seconds = 0.0
     try:
         if not _node_exe(managed).exists():
             runtimes_root().mkdir(parents=True, exist_ok=True)
+            _ct0 = time.monotonic()
             _copy_tree(exe.parent, managed, progress)
+            _copied_seconds = time.monotonic() - _ct0
     except OSError as exc:
         _log.warning("mcp: could not make a managed copy of node (%s)", type(exc).__name__)
         return None
     copy = _node_exe(managed)
     if _contained_node_can_start_node(copy):
+        if _copied_seconds:
+            try:
+                from mcp import trace
+                trace.record("mcp", "node_runtime_copy", _copied_seconds * 1000.0)
+            except Exception:
+                pass
         return NodeRuntime(managed, copy, managed=True)
     return None

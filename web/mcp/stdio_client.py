@@ -144,12 +144,16 @@ def acquire_pooled(cfg: dict, process_factory: ProcessFactory | None = None) -> 
     # Building a client waits for the server's `initialize` reply, which for a browser sign-in takes minutes. That wait
     # holds only this server's lock; the shared pool lock guards dictionary access alone, so other servers, their
     # health checks and their removal never queue behind it.
+    from mcp import trace
+    _bucket = trace.safe_bucket(str(cfg.get("connection_id", "")), str(cfg.get("command", "")))
     with _pool_lock:
         key_lock = _key_locks.setdefault(key, threading.Lock())
     with key_lock:
+        _t_start = time.perf_counter_ns()
         with _pool_lock:
             existing = _pool.get(key)
             if existing is not None and existing._proc is not None and existing._proc.poll() is None:
+                trace.record(_bucket, "start_warm", (time.perf_counter_ns() - _t_start) / 1e6)
                 return existing
             if existing is not None:
                 del _pool[key]
@@ -174,7 +178,9 @@ def acquire_pooled(cfg: dict, process_factory: ProcessFactory | None = None) -> 
         # profile locked by another Chrome instance). Raises ConflictError with
         # a user-readable message so the UI can surface it instead of hanging.
         _run_preflight(cfg)
+        _t_spawn = time.perf_counter_ns()
         client = StdioMCPClient(cfg, process_factory=process_factory) if process_factory else StdioMCPClient(cfg)
+        trace.record(_bucket, "start_spawn", (time.perf_counter_ns() - _t_spawn) / 1e6)
         with _pool_lock:
             _pool[key] = client
             pool_size = len(_pool)
@@ -350,17 +356,24 @@ class StdioMCPClient:
         msg = {"jsonrpc": "2.0", "method": method, "id": req_id}
         if params is not None:
             msg["params"] = params
+        from mcp import trace
+        _bucket = trace.safe_bucket(str(self._cfg.get("connection_id", "")), str(self._cfg.get("command", "")))
+        _t_write = time.perf_counter_ns()
         try:
             self._write(json.dumps(msg) + "\n")
         except (BrokenPipeError, OSError, ValueError) as e:
+            trace.record(_bucket, f"rpc_{method}_write", (time.perf_counter_ns() - _t_write) / 1e6, code="error")
             raise RuntimeError(
                 f"{self._name}: failed to write to subprocess: {e}"
             ) from e
+        trace.record(_bucket, f"rpc_{method}_write", (time.perf_counter_ns() - _t_write) / 1e6)
 
         actual_timeout = timeout if timeout is not None else self._timeout
+        _t_wait = time.perf_counter_ns()
         try:
             line = self._queue.get(timeout=actual_timeout)
         except queue.Empty:
+            trace.record(_bucket, f"rpc_{method}_wait", (time.perf_counter_ns() - _t_wait) / 1e6, code="timeout")
             stderr = self._stderr_tail()
             self.close()
             detail = f"\nServer stderr:\n{stderr}" if stderr else ""
@@ -370,6 +383,7 @@ class StdioMCPClient:
         if self._limit_error:
             raise RuntimeError(f"{self._name}: {self._limit_error}")
         if line is _EOF:
+            trace.record(_bucket, f"rpc_{method}_wait", (time.perf_counter_ns() - _t_wait) / 1e6, code="eof")
             detail = ""
             if self._proc is not None:
                 self._proc.wait(1.0)
@@ -382,6 +396,7 @@ class StdioMCPClient:
             raise RuntimeError(f"{self._name}: subprocess closed stdout{detail}")
         with self._queued_lock:
             self._queued -= len(line)
+        trace.record(_bucket, f"rpc_{method}_wait", (time.perf_counter_ns() - _t_wait) / 1e6)
         try:
             return json.loads(line)
         except ValueError as e:
@@ -401,12 +416,18 @@ class StdioMCPClient:
             pass
 
     def _connect(self) -> None:
+        from mcp import trace
+        _bucket = trace.safe_bucket(str(self._cfg.get("connection_id", "")), str(self._cfg.get("command", "")))
+        _t_spawn = time.perf_counter_ns()
         self._proc = self._spawn()
+        trace.record(_bucket, "connect_spawn", (time.perf_counter_ns() - _t_spawn) / 1e6)
         self._reader = threading.Thread(
             target=self._reader_loop, args=(self._proc.stdout,), daemon=True
         )
         self._reader.start()
+        _t_init = time.perf_counter_ns()
         resp = self._send("initialize", _INIT_PARAMS, timeout=_INITIALIZE_SECONDS)
+        trace.record(_bucket, "connect_initialize", (time.perf_counter_ns() - _t_init) / 1e6)
         if "error" in resp:
             raise RuntimeError(f"MCP init failed: {resp['error']}")
         self._server_info = resp.get("result", {}).get("serverInfo", {})
@@ -416,26 +437,41 @@ class StdioMCPClient:
         return self._server_info
 
     def list_tools(self, timeout: float | None = None) -> list[dict]:
+        from mcp import trace
+        _bucket = trace.safe_bucket(str(self._cfg.get("connection_id", "")), str(self._cfg.get("command", "")))
+        _t_list = time.perf_counter_ns()
         resp = self._send("tools/list", {}, timeout=timeout)
+        trace.record(_bucket, "list_tools", (time.perf_counter_ns() - _t_list) / 1e6)
         if "error" in resp:
             raise RuntimeError(f"tools/list failed: {resp['error']}")
         return resp.get("result", {}).get("tools", [])
 
     def call(self, tool: str, arguments: dict[str, Any] | None = None) -> str:
         from mcp.audit import schedule_mcp_call
+        from mcp import trace
+        from log_sanitizer import tool_label
 
         started_at = time.perf_counter()
+        _bucket = trace.safe_bucket(str(self._cfg.get("connection_id", "")), str(self._cfg.get("command", "")))
+        _call_t = trace.Call()
+        _label = str(tool_label(tool)) or "tool"
         try:
+            _t_rpc = time.perf_counter_ns()
             resp = self._send("tools/call", {"name": tool, "arguments": arguments or {}})
+            _call_t.add("call", time.perf_counter_ns() - _t_rpc)
             if "error" in resp:
                 raise RuntimeError(
                     f"{self._name}: {resp['error'].get('message', 'tool call failed')}"
                 )
             content = resp.get("result", {}).get("content", [])
             result = "\n".join(c.get("text", "") for c in content if c.get("type") == "text")
+            trace.record(_bucket, "call_total", (time.perf_counter() - started_at) * 1000.0, tool=_label)
+            trace.emit(_bucket, _label, _call_t)
             schedule_mcp_call(self._cfg, tool, "success", started_at)
             return result
         except Exception:
+            trace.record(_bucket, "call_total", (time.perf_counter() - started_at) * 1000.0, code="error",
+                         tool=_label)
             schedule_mcp_call(self._cfg, tool, "error", started_at, "mcp_error")
             raise
 
