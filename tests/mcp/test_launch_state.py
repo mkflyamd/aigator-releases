@@ -125,6 +125,7 @@ def test_a_containable_server_with_no_review_needs_the_review_not_the_host():
     "Error: spawn EPERM",
     "permission denied: /dev/input",
     "spawn blocked: the AI Gator sandbox cannot create piped stdio for child processes",
+    "Could not open a browser automatically. Please copy and paste the URL above into your browser.",
     "'foo' is not recognized as an internal or external command",
     "The command 'uvx' for this MCP server wasn't found on PATH.",
     "The sandbox is unavailable: AppContainer cannot be created",

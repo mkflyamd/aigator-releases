@@ -920,6 +920,8 @@ class RuntimePlan:
     argv: list[str]
     runtime_paths: list[Path]
     path_prepend: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    read_paths: list[Path] = field(default_factory=list)
 
 
 def _which(command: str) -> Path:
@@ -962,6 +964,41 @@ def _uv_command_args(args: list[str]) -> list[str]:
     return []
 
 
+def _node_ca_env() -> dict[str, str]:
+    """The corporate MITM CA, forwarded to a contained npm/npx so its TLS verifies exactly as it does on the host.
+    The sandbox's environment allow-list drops every host variable that is not in its whitelist, so `NODE_EXTRA_CA_CERTS`
+    never reaches the child on its own; the plan carries it back."""
+    value = os.environ.get("NODE_EXTRA_CA_CERTS")
+    if not value:
+        return {}
+    return {"NODE_EXTRA_CA_CERTS": value}
+
+
+def _node_ca_read() -> list[Path]:
+    """The ready-to-read path of that CA file, if it still exists (it may be on the cloud image too)."""
+    value = _node_ca_env().get("NODE_EXTRA_CA_CERTS")
+    if not value:
+        return []
+    path = Path(value)
+    return [path] if path.is_file() else []
+
+
+def _windows_shim_entry(stem: str, runtime: NodeRuntime, exe: Path) -> Path | None:
+    """The real Node program behind a Windows npm/npx batch shim, or None when no reroute applies.
+
+    A `.cmd`/`.bat` shim cannot be started by CreateProcessW inside an AppContainer (the batch, or the `node` child
+    it kicks, exits with STATUS_DLL_INIT_FAILED / "Access is denied"), so a contained node server that uses npx or npm
+    must call `node <prefix>/node_modules/npm/bin/<cli>.js` directly instead: the exact command the shim would run."""
+    if sys.platform != "win32" or stem not in ("npx", "npm"):
+        return None
+    if not exe.name.lower().endswith((".cmd", ".bat")):
+        return None
+    # The runtime's own folder carries its npm/npx JS (the Node installer ships npm there, and the managed copy
+    # is a full tree copy), so the reroute works for a system node the container can read too.
+    candidate = runtime.folder / "node_modules" / "npm" / "bin" / (("npx" if stem == "npx" else "npm") + "-cli.js")
+    return candidate if candidate.exists() else None
+
+
 def plan_runtime(conn: dict, folder: Path | None) -> RuntimePlan:
     command = str(conn.get("command", ""))
     stem = command_stem(command)
@@ -985,14 +1022,26 @@ def plan_runtime(conn: dict, folder: Path | None) -> RuntimePlan:
         if runtime is None:
             raise StartRefused("Node cannot run inside the sandbox on this computer, so this server needs your approval to run on this computer.",
                                needs_host_consent=True)
-        prepend: list[str] = []
-        if runtime.managed:
-            exe = runtime.folder / exe.name
-            prepend = [str(runtime.folder)]
+        prepend = [str(runtime.folder)] if runtime.managed else []
         paths.append(runtime.folder)
-        if sys.platform != "win32" and runtime.folder.name == "bin":
-            paths.append(runtime.folder.parent)  # npm and npx live under <prefix>/lib
-        return RuntimePlan([str(exe), *args], paths, prepend)
+        plan_env: dict[str, str] = {}
+        plan_read: list[Path] = []
+        cli = _windows_shim_entry(stem, runtime, exe)
+        if cli is not None:
+            # On Windows npm and npx are batch shims (`npx.CMD`). CreateProcessW cannot start a batch file inside
+            # an AppContainer (the batch, or the hand-kicked `node` child, exits with STATUS_DLL_INIT_FAILED /
+            # "Access is denied"), so reroute the shim to the real Node program, `node <prefix>/node_modules/npm/bin/<cli>`,
+            # exactly the command the shim would run. The node folder goes first on PATH so a child `node` spawned
+            # by npx/npm (npx-cli.js spawns `node` by name) resolves to the containable copy, not the system node
+            # the container cannot run (spike 2026-12-08).
+            argv = [str(runtime.exe), str(cli), *args]
+            prepend = [str(runtime.folder)]
+        else:
+            run_exe = runtime.folder / exe.name if runtime.managed else exe
+            argv = [str(run_exe), *args]
+        plan_env.update(_node_ca_env())
+        plan_read += _node_ca_read()
+        return RuntimePlan(argv, paths, prepend, plan_env, plan_read)
 
     return RuntimePlan([str(exe), *args], [*paths, exe.parent])
 
@@ -1117,10 +1166,15 @@ def spawn(conn: dict) -> SandboxProcess:
         env.update(_launcher_caches(conn, layout.state))
         if plan.path_prepend:
             env["PATH"] = os.pathsep.join([*plan.path_prepend, env.get("PATH", "")])
+        env.update(plan.env)
+        read_paths = [Path(p) for p in decl.fs_read]
+        for extra in plan.read_paths:
+            if extra.resolve() not in [p.resolve() for p in read_paths]:
+                read_paths.append(extra)
         try:
             return spawn_sandboxed(SpawnRequest(
                 argv=plan.argv, cwd=layout.state, env=env,
-                runtime_paths=plan.runtime_paths, read_paths=[Path(p) for p in decl.fs_read],
+                runtime_paths=plan.runtime_paths, read_paths=read_paths,
                 write_paths=[layout.state, *[Path(p) for p in decl.fs_write]],
                 network=decl.network, container=key,
             ))

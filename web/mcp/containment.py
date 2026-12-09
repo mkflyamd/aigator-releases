@@ -133,6 +133,11 @@ _HOST_REASONS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r"permission denied", "The sandbox is not allowed to reach something this server needs."),
         (r"\bEPERM\b", "The sandbox is not allowed to reach something this server needs."),
         (r"\bEACCES\b", "The sandbox is not allowed to reach something this server needs."),
+        # A server that opens the user's own browser for sign-in cannot do it inside the container: the sandbox
+        # cannot spawn the desktop browser process at all (mcp-remote deliberately fails with a "could not open a
+        # browser" warning, then crashes trying to spawn it over piped stdio).
+        (r"could not open a browser automatically|cannot open.*browser|could not open.*browser",
+         "This server signs you in through your web browser, which the sandbox cannot open."),
         # node_shim.js: a child asked for piped stdio, which the AppContainer cannot create. Blaming the server
         # would be a lie — the container is what refused.
         (r"spawn blocked: the AI Gator sandbox cannot create piped stdio",

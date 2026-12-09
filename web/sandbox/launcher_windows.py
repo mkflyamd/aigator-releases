@@ -1447,6 +1447,10 @@ def spawn(req: SpawnRequest) -> SandboxProcess:
         _ensure_mcp_grants(req.container, profile, sid, needs)
         _scrub_container(sid)
         prepare_known_folders(profile, req.env)
+        try:
+            install_node_shim(req.env)
+        except OSError as exc:
+            raise SandboxUnavailable(f"The sandbox could not prepare its Node preload ({exc}).") from exc
         return _spawn_contained(_api(), req, psid)
     finally:
         _api().adv.FreeSid(psid)

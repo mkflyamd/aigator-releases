@@ -163,6 +163,66 @@ def test_a_node_server_runs_from_the_runtime_the_container_can_read(home, store,
     assert req.env["npm_config_cache"].startswith(str(state))
 
 
+def test_npx_shim_is_rerouted_to_the_managed_nodes_real_program(home, store, spawned, tmp_path, monkeypatch):
+    """A `.cmd` batch shim cannot be CreateProcessW'd inside an AppContainer (STATUS_DLL_INIT_FAILED / Access is
+    denied), so `npx` must run as `node <managed>/node_modules/npm/bin/npx-cli.js <args>` — the exact command the
+    shim would run — with the managed node folder first on PATH so a child `node` resolves to the containable copy."""
+    import sys
+
+    managed = tmp_path / "managed"
+    bin_dir = managed / "node_modules" / "npm" / "bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "npx-cli.js").write_text("1")
+    monkeypatch.setattr(svc, "_which", lambda command: Path("/usr/lib/node/npx.cmd"))
+    monkeypatch.setattr(svc, "containable_node",
+                        lambda exe: NodeRuntime(managed, managed / "node.exe", managed=True))
+    conn = _approved(store, _node_conn(tmp_path))
+    svc.spawn(conn)
+    (req,) = spawned
+    assert Path(req.argv[0]) == managed / "node.exe"
+    assert Path(req.argv[1]) == bin_dir / "npx-cli.js"
+    assert req.argv[2:] == ["-y", "some-pkg@1.0.0"]
+    assert req.env["PATH"].split(svc.os.pathsep)[0] == str(managed)
+    assert managed in req.runtime_paths
+
+
+def test_an_exe_npx_is_not_rewritten(home, store, spawned, tmp_path, monkeypatch):
+    """A real .exe launcher (no batch shim) is not routed to a `-cli.js`, only the managed-copy rewrite applies."""
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    real = tmp_path / "npx.exe"
+    real.touch()
+    (managed / "npx.exe").touch()  # the managed copy carries the sibling exe
+    monkeypatch.setattr(svc, "_which", lambda command: real)
+    monkeypatch.setattr(svc, "containable_node", lambda exe: NodeRuntime(managed, managed / "node.exe", managed=True))
+    conn = _approved(store, _node_conn(tmp_path))
+    svc.spawn(conn)
+    (req,) = spawned
+    assert Path(req.argv[0]) == managed / "npx.exe"  # managed copy, but NOT the -cli.js reroute
+    assert req.argv[1:] == ["-y", "some-pkg@1.0.0"]
+    assert req.env["PATH"].split(svc.os.pathsep)[0] == str(managed)
+
+
+def test_contained_npm_forwards_the_host_ca_file_and_grants_read_on_it(tmp_path, monkeypatch, home, store, spawned):
+    """The sandbox strips NODE_EXTRA_CA_CERTS, so the plan carries the host's corporate CA back into the container and
+    asks for read on the file itself (ProgramData is not grantable as a folder, but the file is)."""
+    ca = tmp_path / "srv-ca.crt"
+    ca.write_text("-----BEGIN CERTIFICATE-----")
+    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", str(ca))
+    managed = tmp_path / "managed"
+    bin_dir = managed / "node_modules" / "npm" / "bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "npx-cli.js").write_text("1")
+    monkeypatch.setattr(svc, "_which", lambda command: Path("/usr/lib/node/npx.cmd"))
+    monkeypatch.setattr(svc, "containable_node",
+                        lambda exe: NodeRuntime(managed, managed / "node.exe", managed=True))
+    conn = _approved(store, _node_conn(tmp_path))
+    svc.spawn(conn)
+    (req,) = spawned
+    assert req.env.get("NODE_EXTRA_CA_CERTS") == str(ca)
+    assert ca.resolve() in [p.resolve() for p in req.read_paths]
+
+
 def test_node_that_cannot_be_contained_needs_consent_on_this_computer(home, store, spawned, tmp_path, monkeypatch):
     monkeypatch.setattr(svc, "_which", lambda command: Path("/usr/lib/node/npx"))
     monkeypatch.setattr(svc, "containable_node", lambda exe: None)
