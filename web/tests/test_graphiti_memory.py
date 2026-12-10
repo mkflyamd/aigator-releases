@@ -49,9 +49,9 @@ def _make_mock_graphiti():
 async def _init_engine(engine, enabled: bool = True):
     """Toggle + mark ready with a mock graphiti — bypasses real Graphiti init.
 
-    Graphiti's constructor always creates a real OpenAIRerankerClient, so we
-    can't call ``engine.initialize()`` in tests.  This helper sets the internal
-    state directly, which is what ``_ensure_ready`` would do on success.
+    Building a real Graphiti needs live LLM/embedder/reranker clients (the
+    gateway), so tests set the internal state directly, which is what
+    ``_ensure_ready`` would do on success.
     """
     engine.toggle(enabled)
     engine._driver = MagicMock()  # satisfy type checks in _ensure_ready path
@@ -83,6 +83,49 @@ class TestMemoryEngineInit:
         assert engine.enabled
         engine.toggle(False)
         assert not engine.enabled
+
+    def test_builders_use_graphiti_config_types(self, monkeypatch):
+        """Embedder/reranker must use Graphiti's own config classes.
+
+        Requires the real graphiti_core (it asserts the concrete classes), which
+        CI's ``uv sync --locked`` does not install — skip there rather than stub.
+
+        Regression: _build_embedder previously passed an LLMConfig to
+        OpenAIEmbedder, which raised ``'LLMConfig' object has no attribute
+        'embedding_model'`` on the first search — invisible to mock-based tests.
+        """
+        # The module-level stub only installs a bare graphiti_core.nodes; a real
+        # install (which exposes Graphiti) is needed for the embedder/reranker
+        # classes asserted below.
+        import graphiti_core
+
+        if not hasattr(graphiti_core, "Graphiti"):
+            pytest.skip("real graphiti_core not installed (CI stub active)")
+
+        import llm.registry as reg
+
+        fake_profile = {
+            "id": "test",
+            "name": "Test Gateway",
+            "type": "gateway",
+            "base_url": "https://llm-api.example.com/Unified",
+            "api_key": "aigator-fake-api-key",
+        }
+        monkeypatch.setattr(reg, "get_active_profile", lambda: fake_profile)
+        monkeypatch.setattr(reg, "get_active_model", lambda: "test-model")
+
+        from graphiti_core.embedder.openai import OpenAIEmbedder, OpenAIEmbedderConfig
+        from graphiti_core.cross_encoder.openai_reranker_client import OpenAIRerankerClient
+        from graphiti_memory import MemoryEngine
+
+        engine = MemoryEngine()
+        embedder = engine._build_embedder()
+        assert isinstance(embedder, OpenAIEmbedder)
+        assert isinstance(embedder.config, OpenAIEmbedderConfig)
+        assert embedder.config.embedding_model  # has the required attribute
+
+        reranker = engine._build_cross_encoder()
+        assert isinstance(reranker, OpenAIRerankerClient)
 
 
 # ---------------------------------------------------------------------------

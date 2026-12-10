@@ -63,11 +63,13 @@ class MemoryEngine:
         driver: Any = None,         # GraphDriver-compatible instance
         llm_client: Any = None,     # Pre-built LLM client (for testing)
         embedder: Any = None,       # Pre-built embedder (for testing)
+        cross_encoder: Any = None,  # Pre-built reranker (for testing)
     ) -> None:
         self._db_path = Path(db_path) if db_path else _MEMORY_DB_FILE
         self._driver = driver       # None → build Relate in _ensure_ready()
         self._llm_client = llm_client  # None → build from active profile
         self._embedder = embedder      # None → build from active profile
+        self._cross_encoder = cross_encoder  # None → build from active profile
         self._graphiti: Any = None
         self._ready = False
         self._enabled = False
@@ -110,12 +112,20 @@ class MemoryEngine:
             # --- embedder ---
             embedder = self._embedder or self._build_embedder()
 
+            # --- cross-encoder (reranker) ---
+            # Graphiti's constructor builds a bare OpenAIRerankerClient() when we
+            # don't pass one, which instantiates AsyncOpenAI() with no key and
+            # crashes against a gateway profile.  Build it from the same active
+            # profile so every OpenAI client goes through the configured gateway.
+            cross_encoder = self._cross_encoder or self._build_cross_encoder()
+
             from graphiti_core import Graphiti
 
             self._graphiti = Graphiti(
                 graph_driver=graph_driver,
                 llm_client=llm_client,
                 embedder=embedder,
+                cross_encoder=cross_encoder,
             )
             await self._graphiti.build_indices_and_constraints()
             self._ready = True
@@ -343,7 +353,36 @@ class MemoryEngine:
         base_url = normalize_openai_base_url(raw_url)
 
         from openai import AsyncOpenAI
-        from graphiti_core.embedder.openai import OpenAIEmbedder
+        from graphiti_core.embedder.openai import OpenAIEmbedder, OpenAIEmbedderConfig
+
+        headers = profile_headers(profile)
+        client = AsyncOpenAI(
+            api_key=api_key,
+            base_url=base_url,
+            default_headers=headers,
+        )
+        config = OpenAIEmbedderConfig(api_key=api_key, base_url=base_url)
+        return OpenAIEmbedder(config=config, client=client)
+
+    def _build_cross_encoder(self):
+        """Build an OpenAI-compatible reranker from the active profile.
+
+        Graphiti's default (no cross_encoder passed) constructs a bare
+        ``OpenAIRerankerClient()`` → ``AsyncOpenAI()`` with no key, which fails
+        against a gateway profile that needs its subscription key header.  Pass
+        a client built from the same profile as the LLM/embedder instead.
+        """
+        from llm.registry import get_active_profile, get_active_model
+        from llm.gateway import profile_headers, normalize_openai_base_url
+
+        profile = get_active_profile()
+        api_key = profile.get("api_key", "")
+        raw_url = profile.get("base_url", "")
+        base_url = normalize_openai_base_url(raw_url)
+        model = get_active_model() or profile.get("active_model", "")
+
+        from openai import AsyncOpenAI
+        from graphiti_core.cross_encoder.openai_reranker_client import OpenAIRerankerClient
         from graphiti_core.llm_client.config import LLMConfig
 
         headers = profile_headers(profile)
@@ -352,8 +391,8 @@ class MemoryEngine:
             base_url=base_url,
             default_headers=headers,
         )
-        config = LLMConfig(api_key=api_key, base_url=base_url)
-        return OpenAIEmbedder(config=config, client=client)
+        config = LLMConfig(api_key=api_key, model=model, base_url=base_url)
+        return OpenAIRerankerClient(config=config, client=client)
 
 
 # ---------------------------------------------------------------------------
