@@ -1,4 +1,5 @@
 """Starting, preparing, stopping and sweeping stdio MCP servers through the one service (sandbox calls mocked)."""
+import os
 import sys
 from pathlib import Path
 
@@ -163,6 +164,7 @@ def test_a_node_server_runs_from_the_runtime_the_container_can_read(home, store,
     assert req.env["npm_config_cache"].startswith(str(state))
 
 
+@pytest.mark.skipif(os.name != "nt", reason="npx/npm `.cmd` shims only exist on Windows")
 def test_npx_shim_is_rerouted_to_the_managed_nodes_real_program(home, store, spawned, tmp_path, monkeypatch):
     """A `.cmd` batch shim cannot be CreateProcessW'd inside an AppContainer (STATUS_DLL_INIT_FAILED / Access is
     denied), so `npx` must run as `node <managed>/node_modules/npm/bin/npx-cli.js <args>` — the exact command the
