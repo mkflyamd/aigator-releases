@@ -97,6 +97,14 @@ def prepare_python(connection_id: str, dependencies: Sequence[str], python: str,
     `progress` (optional) is a shared dict that the background job reads; keys updated:
     - ``phase``: ``"venv"``, then ``"install"``
     A ``cancelled`` key set by the job is honoured between steps: nothing further runs and what was built is deleted."""
+    # The build is the cold-E2E's first and heaviest leg (uv downloads a managed
+    # Python + installs packages in the prep sandbox), so per-step and build-total
+    # latencies land in /api/perf under mcp.<bucket>.prepare_*. Bucket is derived
+    # the same way the rest of the MCP tracing does it, so Snowflake/Linear/Google
+    # group under the same names as their connect and call legs.
+    from mcp import trace
+    bucket = trace.safe_bucket(connection_id, "")
+    _call = trace.Call()
     uv = Path(uv)
     bad = next((d for d in (*dependencies, python or "") if _option_like(d)), None)
     if bad is not None:
@@ -118,15 +126,21 @@ def prepare_python(connection_id: str, dependencies: Sequence[str], python: str,
         python_args = ["--python", python] if python else []
         if progress is not None:
             progress["phase"] = "venv"
-        ok, error = _run([str(uv), "venv", "--managed-python", *python_args, str(deps / "venv")], uv, deps, cache)
+        with trace.span(bucket, "prepare_venv") as _el:
+            ok, error = _run([str(uv), "venv", "--managed-python", *python_args, str(deps / "venv")], uv, deps, cache)
+        _call.add("venv", _el())
         if ok and cancelled(progress):
             ok, error = False, CANCELLED_MSG
         if ok and dependencies:
             if progress is not None:
                 progress["phase"] = "install"
-            ok, error = _run([str(uv), "pip", "install", "--python", str(venv_python(deps)), *dependencies], uv, deps, cache)
+            with trace.span(bucket, "prepare_install") as _el:
+                ok, error = _run([str(uv), "pip", "install", "--python", str(venv_python(deps)), *dependencies], uv, deps, cache)
+            _call.add("install", _el())
     finally:
         shutil.rmtree(cache, ignore_errors=True)
+    trace.record(bucket, "prepare_total", _call.total_ms(), ok=ok, code="ok" if ok else "error")
+    trace.emit(bucket, "prepare", _call)
     if not ok:
         _log.info("mcp: preparation for a server failed")
         shutil.rmtree(deps, ignore_errors=True)
