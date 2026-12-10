@@ -1,13 +1,20 @@
-"""Workflow builder route — React Flow graph → scheduled job."""
+"""Workflow builder route — node graph → scheduled job."""
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from pathlib import Path
 
-from security import verify_csrf, get_csrf_token
+from security import (
+    build_csp,
+    csp_header_name,
+    get_csrf_token,
+    new_csp_nonce,
+    require_shell_key,
+    verify_csrf,
+)
 
 router = APIRouter()
 
@@ -15,24 +22,31 @@ BUILDER_HTML = Path(__file__).parent.parent / "static" / "workflow-builder.html"
 
 
 class WorkflowSaveRequest(BaseModel):
-    graph: dict  # React Flow serialized {nodes, edges}
+    graph: dict  # serialized {nodes, edges}
 
 
-@router.get("/workflow-builder")
+@router.get("/workflow-builder", dependencies=[Depends(require_shell_key)])
 async def workflow_builder(request: Request):
-    """Serve the React Flow workflow builder page with embedded CSRF token."""
+    """Serve the workflow builder page.
+
+    Gated like the main shell and served with the same CSP + nonce-scoped token
+    injection, so the page's inline script runs only under the shell key and the
+    CSRF token is never exposed to a page the shell did not open.
+    """
+    from routes.health import inject_page_data
+
+    host = request.headers.get("host", "")
+    nonce = new_csp_nonce()
     html = BUILDER_HTML.read_text(encoding="utf-8")
-    csrf = get_csrf_token(request.headers.get("host", ""))
-    injected = html.replace(
-        '<div class="wf-toolbar">',
-        f'<script>window.__CSRF_TOKEN__ = "{csrf}";</script>\n<div class="wf-toolbar">',
+    return HTMLResponse(
+        inject_page_data(html, host, nonce),
+        headers={csp_header_name(): build_csp(nonce, host)},
     )
-    return HTMLResponse(content=injected)
 
 
 @router.post("/api/workflow/save", dependencies=[Depends(verify_csrf)])
 async def save_workflow(body: WorkflowSaveRequest):
-    """Compile a React Flow graph and create a scheduled job."""
+    """Compile a node graph and create a scheduled job."""
     from workflow_compiler import compile_workflow
 
     kwargs = compile_workflow(body.graph)

@@ -138,7 +138,7 @@ async def _execute_job(job_id: str) -> None:
 
             engine = get_memory_engine()
             engine.toggle(True)
-            memory_ctx = await engine.retrieve_context(prompt)
+            memory_ctx = await engine.retrieve_context(prompt, job_id=job_id)
             if memory_ctx:
                 prompt = memory_ctx + "\n" + prompt
                 _log.info("[scheduler] Memory context injected for job %s", job_id)

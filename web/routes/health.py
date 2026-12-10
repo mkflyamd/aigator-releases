@@ -18,7 +18,7 @@ import perf
 import shared
 import updater
 import usage_report
-from security import require_shell_key, script_json
+from security import get_csrf_token, require_shell_key, script_json
 
 
 def _inline_script(js: str, nonce: str) -> str:
@@ -570,7 +570,25 @@ async def root(request: Request):
     nonce = new_csp_nonce()
     html = (Path(__file__).parent.parent / "static" / "index.html").read_text(encoding="utf-8")
     html = html.replace("<script>", f'<script nonce="{nonce}">')
-    page_data = f'window.__CSRF_TOKEN__ = {script_json(get_csrf_token(host))}; window.__CSP_NONCE__ = {script_json(nonce)};'
+    # Inject before </head> so data is available before app.js parses SKILL_REGISTRY
+    return HTMLResponse(
+        inject_page_data(html, host, nonce),
+        headers={csp_header_name(): build_csp(nonce, host)},
+    )
+
+
+def inject_page_data(html: str, host: str, nonce: str) -> str:
+    """Inject the page's runtime data (CSRF token, CSP nonce, skill bootstraps)
+    as nonce-tagged inline scripts immediately before ``</head>``.
+
+    Shared by ``root()`` (index.html) and the workflow builder
+    (workflow-builder.html) so both pages get the same gated, CSP-clean
+    bootstrap instead of a second ad-hoc injection path.
+    """
+    page_data = (
+        f"window.__CSRF_TOKEN__ = {script_json(get_csrf_token(host))}; "
+        f"window.__CSP_NONCE__ = {script_json(nonce)};"
+    )
     injections = "\n".join([
         _inline_script(page_data, nonce),
         _mcp_skills_bootstrap(nonce),
@@ -579,11 +597,10 @@ async def root(request: Request):
     ])
     if os.environ.get("DEV_MODE"):
         injections += '\n<script src="/static/dev-overlay.js"></script>'
-    # Inject before </head> so data is available before app.js parses SKILL_REGISTRY
-    return HTMLResponse(
-        html.replace("</head>", f"{injections}\n</head>", 1),
-        headers={csp_header_name(): build_csp(nonce, host)},
-    )
+    # A page whose own inline scripts carry a __CSP_NONCE__ placeholder gets the
+    # nonce stamped in, so those scripts satisfy the nonce-only script-src.
+    html = html.replace("__CSP_NONCE__", nonce)
+    return html.replace("</head>", f"{injections}\n</head>", 1)
 
 
 # ── Perf report (internal, local-only) ───────────────────────────────────────
