@@ -14,8 +14,13 @@ _VERDICT_WORDS = re.compile(r"probably|crashed|not running|succeeded|\bdied\b", 
 _FACTS = {"urls_seen": ["http://127.0.0.1:4173/p/demo/"], "ports_opened": [4173], "children_left": []}
 
 
-def _record(state, code=None, facts=None, **extra):
-    return {"id": "r1", "state": state, "exit": exit_info(code), "facts": facts or {}, **extra}
+def _record(state, code=None, facts=None, run_started_at=None, finished_at=None, **extra):
+    rec = {"id": "r1", "state": state, "exit": exit_info(code), "facts": facts or {}, **extra}
+    if run_started_at is not None:
+        rec["run_started_at"] = run_started_at
+    if finished_at is not None:
+        rec["finished_at"] = finished_at
+    return rec
 
 
 def test_the_result_has_one_shape_with_run_id_state_exit_facts_and_output():
@@ -84,3 +89,13 @@ def test_no_error_or_refusal_message_the_model_can_read_uses_verdict_words(path)
 def test_a_run_with_no_exit_code_gets_no_abnormal_exit_note():
     out = model_result(_record("timed_out", None, _FACTS), {})
     assert "ports_opened" not in out.get("message", "")
+
+
+def test_duration_is_computed_from_started_and_finished_at():
+    out = model_result(_record("finished", 0, run_started_at=100.0, finished_at=101.5), {})
+    assert out["duration_ms"] == 1500
+
+
+def test_a_still_running_record_has_no_duration():
+    out = model_result(_record("running", run_started_at=100.0), {})
+    assert "duration_ms" not in out

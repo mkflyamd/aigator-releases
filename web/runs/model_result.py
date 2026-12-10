@@ -35,6 +35,10 @@ def model_result(record: dict, result: dict | None) -> dict:
     facts = dict(record.get("facts") or {})
     exit_info = record.get("exit")
     out: dict = {"run_id": record.get("id", ""), "state": state}
+    started = record.get("run_started_at")
+    finished = record.get("finished_at")
+    if started and finished:
+        out["duration_ms"] = int((finished - started) * 1000)
     note = _ACTIVE_NOTES.get(state) or _END_NOTES.get(state, "")
     if state == "failed_to_start":
         reason = record.get("reason") or record.get("error") or "the command did not start"

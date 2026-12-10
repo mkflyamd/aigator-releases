@@ -379,19 +379,20 @@ class RunSupervisor:
         except Exception:
             return []
 
-    def begin_probe(self, run_id: str, context_id: str, url: str, max_probes: int) -> list[str]:
-        """Log a probe on the record, counting it against the run's cap. Returns the URLs the run printed so far."""
+    def begin_probe(self, run_id: str, context_id: str, url: str, max_probes: int) -> tuple[int, list[str]]:
+        """Log a probe on the record, counting it against the run's cap. Returns (index, urls_seen)."""
         rec = self._owned(run_id, context_id)
         live = self._live_urls(run_id)
         with self._lock:
             made = [p for p in rec.probe_log if "refused" not in p]
             if len(made) >= max_probes or len(rec.probe_log) >= _MAX_PROBE_LOG:
                 raise RunError(429, f"This run has already used its {max_probes} probes.")
+            idx = len(rec.probe_log)
             rec.probe_log.append({"url": url, "at": self._clock()})
             urls_seen = list(rec.facts.get("urls_seen") or []) or live
             snapshot = self._snapshot_locked(rec)
         self._write(snapshot)
-        return urls_seen
+        return idx, urls_seen
 
     @contextmanager
     def probing(self, run_id: str, turn_id: str, cancel):
@@ -412,12 +413,12 @@ class RunSupervisor:
         for cancel in hits:
             cancel.cancel("stopped")
 
-    def finish_probe(self, run_id: str, outcome: dict) -> None:
+    def finish_probe(self, run_id: str, idx: int, outcome: dict) -> None:
         with self._lock:
             rec = self._records.get(run_id)
-            if rec is None or not rec.probe_log:
+            if rec is None or idx >= len(rec.probe_log):
                 return
-            rec.probe_log[-1].update(outcome)
+            rec.probe_log[idx].update(outcome)
             snapshot = self._snapshot_locked(rec)
         self._write(snapshot)
 

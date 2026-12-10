@@ -1246,7 +1246,7 @@ def _tool_probe_local_url(run_id: str, url: str, _context_id: str = "") -> dict:
     supervisor = get_supervisor()
     url = str(url or "").strip()
     try:
-        urls_seen = supervisor.begin_probe(str(run_id or ""), _context_id, url, probe.MAX_PROBES_PER_RUN)
+        probe_idx, urls_seen = supervisor.begin_probe(str(run_id or ""), _context_id, url, probe.MAX_PROBES_PER_RUN)
     except RunError as exc:
         return _shell_error(str(exc))
     cancel = probe.ProbeCancel()
@@ -1254,12 +1254,12 @@ def _tool_probe_local_url(run_id: str, url: str, _context_id: str = "") -> dict:
         with supervisor.probing(str(run_id), current_turn.get(), cancel):
             outcome = probe.probe(url, urls_seen, cancel=cancel)
     except probe.ProbeRefused as exc:
-        supervisor.finish_probe(str(run_id), {"refused": str(exc)})
+        supervisor.finish_probe(str(run_id), probe_idx, {"refused": str(exc)})
         return _shell_error(str(exc))
     except probe.ProbeCancelled as exc:
-        supervisor.finish_probe(str(run_id), {"stopped": True})
+        supervisor.finish_probe(str(run_id), probe_idx, {"stopped": True})
         return _shell_error(str(exc))
-    supervisor.finish_probe(str(run_id), {"reached": outcome.get("reached"), "status": outcome.get("status")})
+    supervisor.finish_probe(str(run_id), probe_idx, {"reached": outcome.get("reached"), "status": outcome.get("status")})
     return outcome
 
 

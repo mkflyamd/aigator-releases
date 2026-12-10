@@ -201,3 +201,18 @@ def test_a_stopped_turn_ends_its_probe_at_once(client, csrf, tmp_path, monkeypat
         for conn in held:
             conn.close()
         listener.close()
+
+
+def test_concurrent_probes_write_to_their_own_log_entries_not_the_last_one():
+    sup = get_supervisor()
+    sup.open_approval(run_id="r1", context_id="tab-1", path="host", kind="command", scope="tab",
+                      expires_at=time.time() + 600)
+    sup.start("r1", "tab-1", lambda h: {"stdout": "http://127.0.0.1:1/", "stderr": "", "exit_code": 0}, timeouts.Budgets(0, 2000, 100))
+    sup.wait("r1", 5)
+    idx1, _ = sup.begin_probe("r1", "tab-1", "http://127.0.0.1:1/a", 10)
+    idx2, _ = sup.begin_probe("r1", "tab-1", "http://127.0.0.1:1/b", 10)
+    sup.finish_probe("r1", idx2, {"reached": False, "status": None})
+    sup.finish_probe("r1", idx1, {"reached": True, "status": 200})
+    log = sup.get("r1", "tab-1")["probe_log"]
+    assert log[idx1]["url"] == "http://127.0.0.1:1/a" and log[idx1]["reached"] is True
+    assert log[idx2]["url"] == "http://127.0.0.1:1/b" and log[idx2]["reached"] is False

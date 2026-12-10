@@ -72,6 +72,24 @@ def test_a_child_that_outlives_its_parent_is_reported_as_left_behind(tmp_path):
             p.kill()
 
 
+def test_fast_sampling_catches_a_quickly_exiting_child(tmp_path):
+    """A child that exits quickly must still be seen by the 5-ms early sampling window."""
+    script = tmp_path / "fast_exit.py"
+    pid_file = tmp_path / "fp.pid"
+    script.write_text(
+        "import pathlib, subprocess, sys, time\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'time.sleep(0.2)'])\n"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(p.pid))\n"
+        "p.wait()\n"
+    )
+    proc = subprocess.Popen([PYTHON, str(script)])
+    watcher = facts.TreeWatcher(proc.pid, interval=0.005).start()
+    child = fakes.child_pid(tmp_path, "fp", seconds=5)
+    assert fakes.wait_for(lambda: child in watcher.pids, seconds=5)
+    proc.wait(5)
+    left = watcher.finish()["children_left"]
+    assert child not in [c["pid"] for c in left]
+
 def test_a_port_held_by_a_process_outside_the_run_is_reported_as_outside_the_tree(tmp_path):
     script = tmp_path / "other.py"
     script.write_text(
