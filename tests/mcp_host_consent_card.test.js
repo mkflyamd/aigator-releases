@@ -43,11 +43,12 @@ function element(tag) {
 
 function makeContext(shell, loadConnFn) {
   const chatLog = element('div');
-  chatLog.id = 'chat-messages';
+  chatLog.id = 'messages';
   const ctx = {
     document: {
       createElement: (tag) => element(tag),
-      querySelector: (sel) => (sel === '#chat-messages, .chat-log, .cc-messages' ? chatLog : null),
+      getElementById: (id) => (id === 'messages' ? chatLog : null),
+      querySelector: (sel) => null,
     },
     window: { gatorShell: shell },
   };
@@ -163,7 +164,10 @@ test('Dismiss removes the card', () => {
 
 test('no chat log in the DOM is a no-op', () => {
   const ctx = {
-    document: { querySelector: () => null },
+    document: {
+      getElementById: () => null,
+      createElement: (tag) => element(tag),
+    },
   };
   vm.createContext(ctx);
   vm.runInContext(fnSource + '\nthis.render = _showMcpHostConsentCard;', ctx);

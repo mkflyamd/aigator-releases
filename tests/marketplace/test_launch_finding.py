@@ -69,6 +69,9 @@ def test_a_finding_is_never_written_for_a_host_server_by_kind(store):
 
 
 def test_a_new_review_clears_the_finding_so_the_sandbox_is_tried_again(store, tmp_path, monkeypatch):
+    """A fresh approval is a deliberate new try at the sandbox. On a launch the finding named, re-approving must
+    route to host consent (the user has not changed what the server reaches), so the only way a review clears the
+    finding is on a changed launch; then the next contained start answers with fresh evidence."""
     folder = tmp_path / "srv"
     folder.mkdir()
     (folder / "server.py").write_text("print(1)")
@@ -80,6 +83,15 @@ def test_a_new_review_clears_the_finding_so_the_sandbox_is_tried_again(store, tm
     store["connections"] = [conn]
     monkeypatch.setattr(svc, "policy_error", lambda c: "")
     assert not svc.effective(conn, str(folder.resolve())).contained
+    # Re-approving the same launch cannot clear a proved failure: the sandbox has not changed, so it would fail again.
+    result = svc.approve("p1", {"server_dir": str(folder)})
+    assert not result.ok and result.needs_host_consent
+    assert "runtime" in store["connections"][0]["sandbox"]
+
+    # A new review of a *changed* launch clears the finding so the sandbox is tried again. The stored finding keeps
+    # its old launch, so runtime_host_reason (a finding's launch must equal the current launch_fields) lets it go
+    # stale: the row is embraced by an unchanged sandbox again and the review may clear it.
+    conn["args"] = [str(folder / "server.py") + "--fresh"]
     assert svc.approve("p1", {"server_dir": str(folder)}).ok
     assert "runtime" not in store["connections"][0]["sandbox"]
     assert svc.effective(store["connections"][0], str(folder.resolve())).contained
