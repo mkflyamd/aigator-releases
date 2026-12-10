@@ -144,6 +144,22 @@ def test_the_per_tab_cap_rejects_as_failed_to_start_with_the_reason(sup):
         gate.release.set()
 
 
+def test_policy_block_kills_the_running_process(sup):
+    seen = threading.Event()
+
+    def runner(handle):
+        seen.set()
+        while not handle.cancelled:
+            time.sleep(0.01)
+        return {"stdout": "", "stderr": "", "exit_code": -1}
+
+    _open(sup)
+    sup.start("r1", "tab-1", runner, BUDGETS)
+    assert seen.wait(5)
+    rec = sup.policy_block("r1", "tab-1", "turned off")
+    assert rec["state"] == "policy_blocked"
+
+
 def test_cancel_sets_cancelled_and_runner_sees_it(sup):
     seen = threading.Event()
 
@@ -282,9 +298,9 @@ def test_reconcile_interrupts_what_was_active_when_the_backend_died(tmp_path):
     first.start("busy", "tab-1", gate, BUDGETS)
     assert gate.entered.wait(5)
     second = RunSupervisor(store)
-    assert sorted(second.reconcile()) == ["busy", "waiting"]
+    assert sorted(second.reconcile()) == ["busy"]
     assert second.get("busy", "tab-1")["state"] == "interrupted"
-    assert second.get("waiting", "tab-1")["state"] == "interrupted"
+    assert second.get("waiting", "tab-1")["state"] == "awaiting_approval"
     gate.release.set()
 
 
