@@ -39,7 +39,7 @@ async def workflow_builder(request: Request):
     nonce = new_csp_nonce()
     html = BUILDER_HTML.read_text(encoding="utf-8")
     return HTMLResponse(
-        inject_page_data(html, host, nonce),
+        await inject_page_data(html, host, nonce),
         headers={csp_header_name(): build_csp(nonce, host)},
     )
 

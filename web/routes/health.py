@@ -572,12 +572,12 @@ async def root(request: Request):
     html = html.replace("<script>", f'<script nonce="{nonce}">')
     # Inject before </head> so data is available before app.js parses SKILL_REGISTRY
     return HTMLResponse(
-        inject_page_data(html, host, nonce),
+        await inject_page_data(html, host, nonce),
         headers={csp_header_name(): build_csp(nonce, host)},
     )
 
 
-def inject_page_data(html: str, host: str, nonce: str) -> str:
+async def inject_page_data(html: str, host: str, nonce: str) -> str:
     """Inject the page's runtime data (CSRF token, CSP nonce, skill bootstraps)
     as nonce-tagged inline scripts immediately before ``</head>``.
 
@@ -591,7 +591,7 @@ def inject_page_data(html: str, host: str, nonce: str) -> str:
     )
     injections = "\n".join([
         _inline_script(page_data, nonce),
-        _mcp_skills_bootstrap(nonce),
+        await asyncio.to_thread(_mcp_skills_bootstrap, nonce),
         _user_skills_bootstrap(nonce),
         _plugin_commands_bootstrap(nonce),
     ])
