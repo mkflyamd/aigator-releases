@@ -1,27 +1,158 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Workflow Builder — AI Gator</title>
     <link rel="icon" href="/static/favicon.ico" />
     <link rel="stylesheet" href="/static/style.css" />
-    <script crossorigin src="https://unpkg.com/react@19/umd/react.production.min.js"></script>
-    <script crossorigin src="https://unpkg.com/react-dom@19/umd/react-dom.production.min.js"></script>
     <style>
       * { margin: 0; padding: 0; box-sizing: border-box; }
-      body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
-      .wf-toolbar { height: 48px; display: flex; align-items: center; padding: 0 14px; gap: 10px; border-bottom: 1px solid var(--border); background: var(--surface); flex-shrink: 0; }
-      .wf-logo { font-weight: 700; font-size: 0.92rem; color: var(--accent); letter-spacing: .03em; margin-right: auto; }
-      .wf-btn { padding: 6px 16px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface2); color: var(--text); font-size: 0.8rem; cursor: pointer; font-weight: 600; transition: all .12s; }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
+      }
+      .wf-toolbar {
+        height: 48px;
+        display: flex;
+        align-items: center;
+        padding: 0 14px;
+        gap: 10px;
+        border-bottom: 1px solid var(--border);
+        background: var(--surface);
+        flex-shrink: 0;
+      }
+      .wf-logo { font-weight: 700; font-size: 0.92rem; color: var(--accent); letter-spacing: 0.03em; margin-right: auto; }
+      .wf-btn {
+        padding: 6px 16px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--surface2);
+        color: var(--text);
+        font-size: 0.8rem;
+        cursor: pointer;
+        font-weight: 600;
+        transition: all 0.12s;
+      }
       .wf-btn:hover { border-color: var(--accent); }
       .wf-btn-primary { background: var(--accent); color: #000; border-color: var(--accent); }
-      .wf-btn-primary:hover { opacity: .88; }
-      .wf-btn:disabled { opacity: .4; cursor: not-allowed; }
-      .wf-msg { font-size: 0.78rem; color: var(--text-sub); }
+      .wf-btn-primary:hover { opacity: 0.88; }
+      .wf-msg { font-size: 0.78rem; color: var(--text-sub); max-width: 42vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .wf-msg.error { color: #ef4444; }
       .wf-msg.ok { color: #22c55e; }
-      #wf-canvas { flex: 1; }
+      #wf-canvas {
+        flex: 1;
+        position: relative;
+        overflow: hidden;
+        background-image: radial-gradient(circle, var(--border) 1px, transparent 1px);
+        background-size: 22px 22px;
+      }
+      #wf-edges { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+      path.wf-edge { fill: none; stroke: var(--accent); stroke-width: 1.8; }
+      path.wf-temp { fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-dasharray: 5 4; }
+      .wf-node {
+        position: absolute;
+        min-width: 170px;
+        max-width: 260px;
+        border-radius: 10px;
+        padding: 10px 14px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        font-size: 0.82rem;
+        cursor: grab;
+        user-select: none;
+        z-index: 2;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+      }
+      .wf-node:active { cursor: grabbing; }
+      .wf-node.trigger { background: color-mix(in srgb, var(--accent) 14%, var(--surface)); border-color: var(--accent); }
+      .wf-node.memory { background: color-mix(in srgb, #9b59b6 14%, var(--surface)); border-color: #9b59b6; }
+      .wf-node-title { font-weight: 600; margin-bottom: 4px; display: flex; align-items: center; gap: 4px; }
+      .wf-node-sub {
+        font-size: 0.7rem;
+        color: var(--text-sub);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .wf-x {
+        position: absolute;
+        top: -7px;
+        right: -7px;
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        border: 1px solid var(--border);
+        background: var(--surface2);
+        color: var(--text-sub);
+        font-size: 0.65rem;
+        line-height: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        opacity: 0.75;
+        z-index: 3;
+      }
+      .wf-x:hover { opacity: 1; color: #ef4444; border-color: #ef4444; }
+      .wf-port {
+        position: absolute;
+        top: 50%;
+        transform: translateY(-50%);
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: var(--accent);
+        opacity: 0.85;
+        z-index: 3;
+      }
+      .wf-port:hover { opacity: 1; transform: translateY(-50%) scale(1.3); }
+      .wf-port.in { left: -6px; cursor: default; }
+      .wf-port.out { right: -6px; cursor: crosshair; }
+      .wf-hint {
+        position: absolute;
+        left: 14px;
+        bottom: 12px;
+        font-size: 0.7rem;
+        color: var(--text-muted, var(--text-sub));
+        opacity: 0.7;
+        pointer-events: none;
+      }
+      .wf-edit-overlay {
+        position: fixed;
+        inset: 0;
+        background: rgba(0, 0, 0, 0.45);
+        z-index: 100;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .wf-edit-box {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 20px;
+        min-width: 300px;
+        max-width: 420px;
+        box-shadow: 0 8px 30px rgba(0, 0, 0, 0.3);
+      }
+      .wf-edit-title { font-weight: 700; font-size: 0.92rem; margin-bottom: 14px; }
+      .wf-edit-form { display: flex; flex-direction: column; gap: 8px; }
+      .wf-edit-form input, .wf-edit-form select {
+        padding: 7px 10px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--surface2);
+        color: var(--text);
+        font-size: 0.82rem;
+      }
+      .wf-edit-form label { display: flex; flex-direction: column; gap: 3px; font-size: 0.72rem; color: var(--text-sub); }
+      .wf-edit-form .wf-check { flex-direction: row; align-items: center; gap: 8px; font-size: 0.82rem; color: var(--text); cursor: pointer; }
+      .wf-edit-btns { display: flex; gap: 8px; margin-top: 14px; justify-content: flex-end; }
     </style>
   </head>
   <body>
@@ -30,357 +161,466 @@
       <button class="wf-btn" id="wf-add-trigger" title="Add a trigger">+ Trigger</button>
       <button class="wf-btn" id="wf-add-skill" title="Add a skill step">+ Skill</button>
       <button class="wf-btn" id="wf-add-memory" title="Enable memory">+ Memory</button>
-      <button class="wf-btn wf-btn-primary" id="wf-save" title="Save and schedule">Save & Schedule</button>
+      <button class="wf-btn wf-btn-primary" id="wf-save" title="Save and schedule">Save &amp; Schedule</button>
       <span class="wf-msg" id="wf-msg"></span>
     </div>
-    <div id="wf-canvas"></div>
+    <div id="wf-canvas">
+      <svg id="wf-edges" aria-hidden="true">
+        <defs>
+          <marker id="wf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--accent)" />
+          </marker>
+        </defs>
+      </svg>
+      <div id="wf-nodes"></div>
+      <div class="wf-hint">Drag nodes to move · drag from a node's right dot onto another node to connect · click a node to edit · ✕ to delete</div>
+    </div>
 
-    <!-- React Flow UMD -->
-    <script src="https://unpkg.com/@xyflow/react@12/umd/index.js"></script>
     <script>
       (function () {
-        var React = window.React;
-        var ReactDOM = window.ReactDOM;
-        var RF = window.ReactFlow;
-        var ReactFlow = RF.ReactFlow;
-        var Background = RF.Background;
-        var Controls = RF.Controls;
-        var MiniMap = RF.MiniMap;
-        var useNodesState = RF.useNodesState;
-        var useEdgesState = RF.useEdgesState;
-        var addEdge = RF.addEdge;
-        var MarkerType = RF.MarkerType;
+        'use strict';
 
-        var nextId = (function () { var c = 1; return function () { return 'n' + c++; }; })();
+        var SVG_NS = 'http://www.w3.org/2000/svg';
+        var canvas = document.getElementById('wf-canvas');
+        var svg = document.getElementById('wf-edges');
+        var nodesEl = document.getElementById('wf-nodes');
+        var msg = document.getElementById('wf-msg');
+
+        var nodes = []; // {id, type, pos:{x,y}, data:{...}}
+        var edges = []; // {source, target}
+        var seq = 1;
 
         var triggerTypes = {
-          interval: { label: 'Interval', fields: [{ key: 'minutes', label: 'Every (min)', placeholder: '60', def: '60' }] },
-          cron: { label: 'Cron', fields: [
-            { key: 'day_of_week', label: 'Day of week', placeholder: '*', def: '*' },
-            { key: 'hour', label: 'Hour', placeholder: '9', def: '9' },
-            { key: 'minute', label: 'Minute', placeholder: '0', def: '0' },
-            { key: 'timezone', label: 'Timezone', placeholder: '', def: '' }
-          ] },
-          date: { label: 'Once', fields: [{ key: 'run_date', label: 'Run at (ISO)', placeholder: '2026-12-10T09:00:00', def: '' }] }
+          interval: { label: 'Interval', fields: [{ key: 'minutes', label: 'Every (minutes)', def: '60', placeholder: '60' }] },
+          cron: {
+            label: 'Cron',
+            fields: [
+              { key: 'day_of_week', label: 'Day of week', def: '*', placeholder: '*' },
+              { key: 'hour', label: 'Hour', def: '9', placeholder: '9' },
+              { key: 'minute', label: 'Minute', def: '0', placeholder: '0' },
+              { key: 'timezone', label: 'Timezone (optional)', def: '', placeholder: '' }
+            ]
+          },
+          date: { label: 'Once', fields: [{ key: 'run_date', label: 'Run at (ISO)', def: '', placeholder: '2026-12-25T09:00:00' }] }
         };
 
-        function defaultName() { return 'Workflow ' + new Date().toLocaleTimeString(); }
-
-        // We store skill IDs as a window-level list (fetched from Gator)
-        window._wfSkills = [];
-
-        function fetchSkills() {
-          fetch('/api/tools')
-            .then(function (r) { return r.json(); })
-            .then(function (data) {
-              var ids = [];
-              var seen = {};
-              (data.tools || []).forEach(function (t) {
-                var sid = t.skill_id || t.id || t.name || '';
-                if (sid && !seen[sid]) { seen[sid] = 1; ids.push(sid); }
-              });
-              window._wfSkills = ids.sort();
-            })
-            .catch(function () { /* non-critical */ });
+        function uid() { return 'n' + seq++; }
+        function defaultName() {
+          return 'Workflow ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         }
-        fetchSkills();
+        function byId(id) {
+          for (var i = 0; i < nodes.length; i++) if (nodes[i].id === id) return nodes[i];
+          return null;
+        }
+        function setMsg(text, cls) {
+          msg.textContent = text;
+          msg.className = 'wf-msg' + (cls ? ' ' + cls : '');
+        }
 
-        // ── Node templates ──
-        function triggerNode(trigType, label) {
-          trigType = trigType || 'interval';
+        function makeNode(type, data) {
           return {
-            id: nextId(),
-            type: 'trigger',
-            position: { x: 50, y: 200 + Math.random() * 100 },
-            data: { label: label || defaultName(), type: trigType },
-            style: { background: 'color-mix(in srgb, var(--accent) 14%, var(--surface))', border: '1px solid var(--accent)', borderRadius: 10, padding: '10px 16px', fontSize: '0.82rem', minWidth: 160 }
+            id: uid(),
+            type: type,
+            pos: { x: 60 + Math.random() * 140, y: 70 + Math.random() * 160 },
+            data: data
           };
         }
 
-        function skillNode(skillId) {
-          return {
-            id: nextId(),
-            type: 'skill',
-            position: { x: 320, y: 200 + Math.random() * 100 },
-            data: { id: skillId || 'email', label: skillId || 'email', instruction: '' },
-            style: { background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 10, padding: '10px 16px', fontSize: '0.82rem', minWidth: 160 }
-          };
+        // ── Rendering ──────────────────────────────────────────────
+
+        function nodeTitle(n) {
+          if (n.type === 'trigger') return '⏰ ' + (n.data.label || 'Trigger');
+          if (n.type === 'memory') return '🧠 Memory';
+          return '🔧 ' + (n.data.id || 'skill');
         }
 
-        function memoryNode() {
-          return {
-            id: nextId(),
-            type: 'memory',
-            position: { x: 320, y: 80 + Math.random() * 100 },
-            data: { enabled: true },
-            style: { background: 'color-mix(in srgb, #9b59b6 12%, var(--surface))', border: '1px solid #9b59b6', borderRadius: 10, padding: '10px 16px', fontSize: '0.82rem', minWidth: 140 }
-          };
+        function nodeSub(n) {
+          if (n.type === 'trigger') return n.data.type || 'interval';
+          if (n.type === 'memory') return n.data.enabled === false ? 'Off' : 'Recalls facts across runs';
+          return n.data.instruction || 'click to set instruction';
         }
 
-        // ── Custom node renderer ──
-        function CustomNode(props) {
-          var data = props.data || {};
-          var type = props.type;
-          var id = props.id;
+        function render() {
+          nodesEl.replaceChildren();
+          nodes.forEach(function (n) {
+            var el = document.createElement('div');
+            el.className = 'wf-node ' + n.type;
+            el.dataset.id = n.id;
+            el.style.left = n.pos.x + 'px';
+            el.style.top = n.pos.y + 'px';
 
-          var Icon = null;
-          if (type === 'trigger') { Icon = React.createElement('span', null, '⏰ '); }
-          else if (type === 'memory') { Icon = React.createElement('span', null, '🧠 '); }
-          else if (type === 'skill') { Icon = React.createElement('span', null, '🔧 '); }
+            var t = document.createElement('div');
+            t.className = 'wf-node-title';
+            t.textContent = nodeTitle(n);
+            var s = document.createElement('div');
+            s.className = 'wf-node-sub';
+            s.textContent = nodeSub(n);
 
-          var children = [];
-          children.push(React.createElement('div', { style: { fontWeight: 600, marginBottom: 4 } }, Icon, data.label || type));
+            var x = document.createElement('div');
+            x.className = 'wf-x';
+            x.textContent = '✕';
+            x.title = 'Delete';
+            x.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
+            x.addEventListener('click', function (e) {
+              e.stopPropagation();
+              removeNode(n.id);
+            });
 
-          if (type === 'trigger') {
-            children.push(React.createElement('div', { style: { fontSize: '0.7rem', color: 'var(--text-sub)' } }, data.type));
-          }
-          if (type === 'skill' && data.id) {
-            children.push(React.createElement('div', { style: { fontSize: '0.7rem', color: 'var(--text-sub)' } }, data.id));
-          }
-          if (type === 'memory') {
-            children.push(React.createElement('div', { style: { fontSize: '0.7rem', color: 'var(--text-sub)' } }, data.enabled ? 'Active' : 'Off'));
-          }
-          if (data.instruction) {
-            children.push(React.createElement('div', { style: { fontSize: '0.65rem', color: 'var(--text-muted)', marginTop: 3, maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, data.instruction));
-          }
+            // Input port — not on a trigger (nothing may point at it)
+            if (n.type !== 'trigger') {
+              var pin = document.createElement('div');
+              pin.className = 'wf-port in';
+              el.appendChild(pin);
+            }
+            // Output port — not on a trigger-less graph; all nodes can feed the next step
+            var pout = document.createElement('div');
+            pout.className = 'wf-port out';
+            pout.title = 'Drag to the next node';
+            pout.addEventListener('pointerdown', function (e) { startConnect(e, n, pout); });
+            el.appendChild(pout);
 
-          return React.createElement('div', { style: { position: 'relative' } },
-            React.createElement('div', { style: { position: 'absolute', top: -2, right: -2, cursor: 'pointer', fontSize: '0.7rem', opacity: .5, padding: '1px 5px', borderRadius: 4 } },
-              React.createElement('span', {
-                onMouseDown: function (e) { e.stopPropagation(); var ev = new CustomEvent('wf-delete-node', { detail: id }); window.dispatchEvent(ev); },
-                style: { cursor: 'pointer' },
-                title: 'Delete'
-              }, '✕')
-            ),
-            children
+            el.appendChild(t);
+            el.appendChild(s);
+            el.appendChild(x);
+            nodesEl.appendChild(el);
+
+            el.addEventListener('pointerdown', function (e) { startDrag(e, n, el); });
+          });
+          drawEdges();
+        }
+
+        function drawEdges() {
+          var paths = svg.querySelectorAll('path.wf-edge');
+          for (var i = 0; i < paths.length; i++) paths[i].remove();
+
+          edges.forEach(function (ed) {
+            var s = byId(ed.source);
+            var t = byId(ed.target);
+            if (!s || !t) return;
+            var a = outPoint(s);
+            var b = inPoint(t);
+            if (!a || !b) return;
+            var dx = Math.max(40, Math.abs(b.x - a.x) / 2);
+            var p = document.createElementNS(SVG_NS, 'path');
+            p.setAttribute('class', 'wf-edge');
+            p.setAttribute('marker-end', 'url(#wf-arrow)');
+            p.setAttribute(
+              'd',
+              'M ' + a.x + ' ' + a.y + ' C ' + (a.x + dx) + ' ' + a.y + ', ' + (b.x - dx) + ' ' + b.y + ', ' + b.x + ' ' + b.y
+            );
+            svg.appendChild(p);
+          });
+        }
+
+        function nodeEl(id) {
+          return nodesEl.querySelector('[data-id="' + id + '"]');
+        }
+        function outPoint(n) {
+          var el = nodeEl(n.id);
+          if (!el) return null;
+          return { x: n.pos.x + el.offsetWidth, y: n.pos.y + el.offsetHeight / 2 };
+        }
+        function inPoint(n) {
+          var el = nodeEl(n.id);
+          if (!el) return null;
+          return { x: n.pos.x, y: n.pos.y + el.offsetHeight / 2 };
+        }
+        function canvasXY(e) {
+          var r = canvas.getBoundingClientRect();
+          return { x: e.clientX - r.left, y: e.clientY - r.top };
+        }
+
+        // ── Dragging ───────────────────────────────────────────────
+
+        var dragState = null;
+
+        function startDrag(e, n, el) {
+          if (e.button !== 0) return;
+          if (e.target.classList.contains('wf-port') || e.target.classList.contains('wf-x')) return;
+          dragState = {
+            node: n,
+            el: el,
+            startX: e.clientX,
+            startY: e.clientY,
+            origX: n.pos.x,
+            origY: n.pos.y,
+            moved: false
+          };
+          el.setPointerCapture(e.pointerId);
+          e.preventDefault();
+        }
+
+        document.addEventListener('pointermove', function (e) {
+          if (!dragState) return;
+          var dx = e.clientX - dragState.startX;
+          var dy = e.clientY - dragState.startY;
+          if (!dragState.moved && Math.abs(dx) + Math.abs(dy) > 4) dragState.moved = true;
+          dragState.node.pos.x = Math.max(0, dragState.origX + dx);
+          dragState.node.pos.y = Math.max(0, dragState.origY + dy);
+          dragState.el.style.left = dragState.node.pos.x + 'px';
+          dragState.el.style.top = dragState.node.pos.y + 'px';
+          drawEdges();
+        });
+
+        document.addEventListener('pointerup', function () {
+          if (!dragState) return;
+          var wasClick = !dragState.moved;
+          var node = dragState.node;
+          dragState = null;
+          if (wasClick) openEdit(node);
+        });
+
+        // ── Connecting ─────────────────────────────────────────────
+
+        var connState = null;
+
+        function startConnect(e, n, portEl) {
+          if (e.button !== 0) return;
+          e.stopPropagation();
+          e.preventDefault();
+          var line = document.createElementNS(SVG_NS, 'path');
+          line.setAttribute('class', 'wf-temp');
+          svg.appendChild(line);
+          connState = { source: n, line: line };
+          portEl.setPointerCapture(e.pointerId);
+
+          portEl.addEventListener('pointermove', onConnectMove);
+          portEl.addEventListener('pointerup', onConnectUp);
+        }
+
+        function onConnectMove(e) {
+          if (!connState) return;
+          var a = outPoint(connState.source);
+          var b = canvasXY(e);
+          if (!a) return;
+          var dx = Math.max(30, Math.abs(b.x - a.x) / 2);
+          connState.line.setAttribute(
+            'd',
+            'M ' + a.x + ' ' + a.y + ' C ' + (a.x + dx) + ' ' + a.y + ', ' + (b.x - dx) + ' ' + b.y + ', ' + b.x + ' ' + b.y
           );
         }
 
-        var nodeTypes = { trigger: CustomNode, skill: CustomNode, memory: CustomNode };
+        function onConnectUp(e) {
+          var portEl = e.currentTarget;
+          portEl.removeEventListener('pointermove', onConnectMove);
+          portEl.removeEventListener('pointerup', onConnectUp);
+          if (!connState) return;
 
-        // ── Click-to-edit overlay ──
-        function showEditPanel(nid, nodes, setNodes) {
-          var node = nodes.find(function (n) { return n.id === nid; });
-          if (!node) return;
+          var src = connState.source;
+          connState.line.remove();
+          connState = null;
 
-          var data = node.data;
-          var type = node.type;
-          var existing = document.getElementById('wf-edit-overlay');
-          if (existing) existing.remove();
+          var hit = document.elementFromPoint(e.clientX, e.clientY);
+          var targetEl = hit && hit.closest ? hit.closest('.wf-node') : null;
+          if (!targetEl) { setMsg(''); return; }
+          var target = byId(targetEl.dataset.id);
+          if (!target || target.id === src.id) return;
+          if (target.type === 'trigger') {
+            setMsg('A trigger cannot be a target — connect into a skill or memory node.', 'error');
+            return;
+          }
 
+          // One incoming edge per target, one outgoing per source (linear chain)
+          edges = edges.filter(function (ed) { return ed.target !== target.id && ed.source !== src.id; });
+          edges.push({ source: src.id, target: target.id });
+          setMsg('');
+          render();
+        }
+
+        // ── Delete ─────────────────────────────────────────────────
+
+        function removeNode(id) {
+          nodes = nodes.filter(function (n) { return n.id !== id; });
+          edges = edges.filter(function (ed) { return ed.source !== id && ed.target !== id; });
+          render();
+        }
+
+        // ── Edit panel ─────────────────────────────────────────────
+
+        function openEdit(n) {
           var overlay = document.createElement('div');
-          overlay.id = 'wf-edit-overlay';
-          overlay.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,.45);z-index:100;display:flex;align-items:center;justify-content:center;';
+          overlay.className = 'wf-edit-overlay';
           var box = document.createElement('div');
-          box.style.cssText = 'background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:20px;min-width:300px;max-width:420px;box-shadow:0 8px 30px rgba(0,0,0,.3);';
+          box.className = 'wf-edit-box';
+
           var title = document.createElement('div');
-          title.style.cssText = 'font-weight:700;font-size:0.92rem;margin-bottom:14px;';
-          title.textContent = 'Edit ' + (type === 'trigger' ? 'Trigger' : type === 'skill' ? 'Skill' : 'Memory');
+          title.className = 'wf-edit-title';
+          title.textContent = 'Edit ' + (n.type === 'trigger' ? 'Trigger' : n.type === 'skill' ? 'Skill step' : 'Memory');
 
           var form = document.createElement('div');
-          form.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
+          form.className = 'wf-edit-form';
 
-          if (type === 'trigger') {
+          if (n.type === 'trigger') {
+            var nameLabel = document.createElement('label');
+            nameLabel.textContent = 'Workflow name';
+            var nameInp = document.createElement('input');
+            nameInp.value = n.data.label || '';
+            nameInp.oninput = function () { n.data.label = nameInp.value; };
+            nameLabel.appendChild(nameInp);
+            form.appendChild(nameLabel);
+
+            var typeLabel = document.createElement('label');
+            typeLabel.textContent = 'Schedule type';
             var sel = document.createElement('select');
-            sel.style.cssText = 'padding:7px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface2);color:var(--text);font-size:.82rem;';
             Object.keys(triggerTypes).forEach(function (k) {
               var o = document.createElement('option');
               o.value = k;
               o.textContent = triggerTypes[k].label;
-              if (k === data.type) o.selected = true;
+              if (k === (n.data.type || 'interval')) o.selected = true;
               sel.appendChild(o);
             });
-            sel.onchange = function () {
-              data.type = sel.value;
-              setNodes(nodes.map(function (n) { return n.id === nid ? { ...n, data: { ...data } } : n; }));
-            };
-            form.appendChild(sel);
+            typeLabel.appendChild(sel);
+            form.appendChild(typeLabel);
 
-            var nameInp = document.createElement('input');
-            nameInp.placeholder = 'Workflow name';
-            nameInp.value = data.label || '';
-            nameInp.style.cssText = 'padding:7px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface2);color:var(--text);font-size:.82rem;';
-            nameInp.oninput = function () { data.label = nameInp.value; setNodes(nodes.map(function (n) { return n.id === nid ? { ...n, data: { ...data } } : n; })); };
-            form.appendChild(nameInp);
-
-            (triggerTypes[data.type] || triggerTypes.interval).fields.forEach(function (f) {
-              var inp = document.createElement('input');
-              inp.type = 'text';
-              inp.placeholder = f.placeholder;
-              inp.value = data[f.key] || f.def || '';
-              inp.style.cssText = 'padding:7px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface2);color:var(--text);font-size:.82rem;';
-              inp.oninput = function () { data[f.key] = inp.value; setNodes(nodes.map(function (n) { return n.id === nid ? { ...n, data: { ...data } } : n; })); };
-
-              var row = document.createElement('label');
-              row.style.cssText = 'display:flex;flex-direction:column;gap:3px;font-size:.72rem;color:var(--text-sub);';
-              row.textContent = f.label;
-              row.appendChild(inp);
-              form.appendChild(row);
-            });
-          } else if (type === 'skill') {
-            var skillSel = document.createElement('select');
-            skillSel.style.cssText = 'padding:7px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface2);color:var(--text);font-size:.82rem;';
-            var curSkill = data.id || '';
-            (window._wfSkills || []).forEach(function (sid) {
-              var o = document.createElement('option');
-              o.value = sid;
-              o.textContent = sid;
-              if (sid === curSkill) o.selected = true;
-              skillSel.appendChild(o);
-            });
-            if (!(window._wfSkills || []).length) {
-              var o = document.createElement('option');
-              o.value = '';
-              o.textContent = curSkill || 'loading...';
-              skillSel.appendChild(o);
+            var fieldHost = document.createElement('div');
+            fieldHost.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
+            function renderFields() {
+              fieldHost.replaceChildren();
+              var spec = triggerTypes[n.data.type || 'interval'];
+              spec.fields.forEach(function (f) {
+                var l = document.createElement('label');
+                l.textContent = f.label;
+                var inp = document.createElement('input');
+                inp.placeholder = f.placeholder || '';
+                inp.value = n.data[f.key] !== undefined ? n.data[f.key] : f.def;
+                inp.oninput = function () { n.data[f.key] = inp.value; };
+                l.appendChild(inp);
+                fieldHost.appendChild(l);
+              });
             }
-            skillSel.onchange = function () { data.id = skillSel.value; data.label = skillSel.value; setNodes(nodes.map(function (n) { return n.id === nid ? { ...n, data: { ...data } } : n; })); };
-            form.appendChild(skillSel);
+            sel.onchange = function () {
+              n.data.type = sel.value;
+              renderFields();
+            };
+            n.data.type = n.data.type || 'interval';
+            renderFields();
+            form.appendChild(fieldHost);
+          } else if (n.type === 'skill') {
+            var idLabel = document.createElement('label');
+            idLabel.textContent = 'Skill ID (e.g. email, jira, onedrive, teams)';
+            var idInp = document.createElement('input');
+            idInp.value = n.data.id || '';
+            idInp.placeholder = 'email';
+            idInp.oninput = function () { n.data.id = idInp.value.trim(); };
+            idLabel.appendChild(idInp);
+            form.appendChild(idLabel);
 
+            var instrLabel = document.createElement('label');
+            instrLabel.textContent = 'Instruction';
             var instrInp = document.createElement('input');
-            instrInp.placeholder = 'Instruction (e.g. "Check my email for Q3 planning updates")';
-            instrInp.value = data.instruction || '';
-            instrInp.style.cssText = 'padding:7px 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface2);color:var(--text);font-size:.82rem;';
-            instrInp.oninput = function () { data.instruction = instrInp.value; setNodes(nodes.map(function (n) { return n.id === nid ? { ...n, data: { ...data } } : n; })); };
-            form.appendChild(instrInp);
-          } else if (type === 'memory') {
+            instrInp.value = n.data.instruction || '';
+            instrInp.placeholder = 'e.g. Check my email for Q3 planning updates';
+            instrInp.oninput = function () { n.data.instruction = instrInp.value; };
+            instrLabel.appendChild(instrInp);
+            form.appendChild(instrLabel);
+          } else if (n.type === 'memory') {
             var cb = document.createElement('label');
-            cb.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:.82rem;cursor:pointer;';
+            cb.className = 'wf-check';
             var chk = document.createElement('input');
             chk.type = 'checkbox';
-            chk.checked = data.enabled !== false;
-            chk.onchange = function () { data.enabled = chk.checked; setNodes(nodes.map(function (n) { return n.id === nid ? { ...n, data: { ...data } } : n; })); };
+            chk.checked = n.data.enabled !== false;
+            chk.onchange = function () { n.data.enabled = chk.checked; };
             cb.appendChild(chk);
-            cb.appendChild(document.createTextNode('Remember across runs (temporal memory)'));
+            cb.appendChild(document.createTextNode('Remember facts across runs (temporal memory)'));
             form.appendChild(cb);
           }
 
           var btns = document.createElement('div');
-          btns.style.cssText = 'display:flex;gap:8px;margin-top:14px;justify-content:flex-end;';
-          var okBtn = document.createElement('button');
-          okBtn.textContent = 'Done';
-          okBtn.className = 'wf-btn wf-btn-primary';
-          okBtn.onclick = function () { overlay.remove(); };
-          btns.appendChild(okBtn);
+          btns.className = 'wf-edit-btns';
+          var done = document.createElement('button');
+          done.className = 'wf-btn wf-btn-primary';
+          done.textContent = 'Done';
+          done.onclick = function () {
+            overlay.remove();
+            render();
+          };
+          btns.appendChild(done);
+
           box.appendChild(title);
           box.appendChild(form);
           box.appendChild(btns);
           overlay.appendChild(box);
-          overlay.onclick = function (e) { if (e.target === overlay) overlay.remove(); };
+          overlay.addEventListener('pointerdown', function (e) {
+            if (e.target === overlay) { overlay.remove(); render(); }
+          });
           document.body.appendChild(overlay);
+          if (nameInp) nameInp.focus();
         }
 
-        // ── App component ──
-        function WorkflowBuilder() {
-          var _s = React.useState;
-          var nodesState = _s([triggerNode('interval')]);
-          var edgesState = _s([]);
-          var nodes = nodesState[0], setNodes = nodesState[1];
-          var edges = edgesState[0], setEdges = edgesState[1];
+        // ── Toolbar ────────────────────────────────────────────────
 
-          var onConnect = React.useCallback(function (conn) {
-            setEdges(function (eds) { return addEdge({ ...conn, markerEnd: { type: MarkerType.ArrowClosed } }, eds); });
-          }, []);
+        function addTrigger() {
+          var name = prompt('Workflow name:', defaultName());
+          if (name === null) return;
+          nodes.push(makeNode('trigger', { label: name || defaultName(), type: 'interval', minutes: '60' }));
+          render();
+        }
 
-          var onNodeClick = React.useCallback(function (ev, node) {
-            showEditPanel(node.id, nodes, setNodes);
-          }, [nodes]);
-
-          // Listen for delete events
-          React.useEffect(function () {
-            var handler = function (e) {
-              setNodes(function (ns) { return ns.filter(function (n) { return n.id !== e.detail; }); });
-              setEdges(function (es) { return es.filter(function (e) { return e.source !== e.detail && e.target !== e.detail; }); });
-            };
-            window.addEventListener('wf-delete-node', handler);
-            return function () { window.removeEventListener('wf-delete-node', handler); };
-          }, []);
-
-          // Expose for toolbar
-          window._wfState = { nodes: nodes, setNodes: setNodes, edges: edges, setEdges: setEdges };
-
-          return React.createElement(ReactFlow, {
-            nodes: nodes,
-            edges: edges,
-            onNodesChange: RF.applyNodeChanges,
-            onEdgesChange: RF.applyEdgeChanges,
-            onConnect: onConnect,
-            onNodeClick: onNodeClick,
-            nodeTypes: nodeTypes,
-            fitView: true,
-            deleteKeyCode: ['Backspace', 'Delete'],
-            multiSelectionKeyCode: 'Shift',
-            style: { background: 'var(--bg)' }
-          },
-            React.createElement(Background, { color: 'var(--border)', gap: 20 }),
-            React.createElement(Controls, { style: { display: 'none' } }),
-            React.createElement(MiniMap, { nodeStrokeColor: 'var(--border)', maskColor: 'rgba(0,0,0,.1)', style: { background: 'var(--surface)' } })
+        function addSkill() {
+          var id = prompt(
+            'Skill ID (e.g. email, jira, onedrive, teams, confluence):',
+            'email'
           );
-        }
-
-        // ── Mount ──
-        var root = document.getElementById('wf-canvas');
-        var app = React.createElement(WorkflowBuilder);
-        ReactDOM.createRoot(root).render(app);
-
-        // ── Toolbar handlers ──
-        function addNode(node) {
-          if (!window._wfState) return;
-          window._wfState.setNodes(function (ns) { return ns.concat([node]); });
-        }
-
-        document.getElementById('wf-add-trigger').onclick = function () {
-          var label = prompt('Workflow name:', defaultName());
-          if (label === null) return;
-          var type = prompt('Trigger type (interval / cron / date):', 'interval');
-          if (!type || !triggerTypes[type]) type = 'interval';
-          addNode(triggerNode(type, label));
-        };
-
-        document.getElementById('wf-add-skill').onclick = function () {
-          var skills = window._wfSkills || [];
-          var id = prompt('Skill ID (e.g. email, jira, onedrive, teams):' + (skills.length ? '\nInstalled: ' + skills.join(', ') : ''), skills[0] || 'email');
           if (!id) return;
-          addNode(skillNode(id));
-        };
+          nodes.push(makeNode('skill', { id: id.trim(), instruction: '' }));
+          render();
+        }
 
-        document.getElementById('wf-add-memory').onclick = function () {
-          addNode(memoryNode());
-        };
+        function addMemory() {
+          nodes.push(makeNode('memory', { enabled: true }));
+          render();
+        }
 
-        document.getElementById('wf-save').onclick = function () {
-          var msg = document.getElementById('wf-msg');
-          msg.textContent = 'Saving...';
-          msg.className = 'wf-msg';
-
-          if (!window._wfState || !window._wfState.nodes.length) {
-            msg.textContent = 'Add at least a trigger node.';
-            msg.className = 'wf-msg error';
+        function save() {
+          var trig = nodes.filter(function (n) { return n.type === 'trigger'; })[0];
+          if (!trig) {
+            setMsg('Add a trigger node first.', 'error');
             return;
           }
+          setMsg('Saving…');
 
-          var graph = { nodes: window._wfState.nodes, edges: window._wfState.edges };
+          var graph = {
+            nodes: nodes.map(function (n) {
+              return { id: n.id, type: n.type, position: { x: n.pos.x, y: n.pos.y }, data: n.data };
+            }),
+            edges: edges.map(function (ed, i) {
+              return { id: 'e' + i, source: ed.source, target: ed.target };
+            })
+          };
+
+          var headers = { 'Content-Type': 'application/json' };
+          if (window.__CSRF_TOKEN__) headers['X-CSRF-Token'] = window.__CSRF_TOKEN__;
 
           fetch('/api/workflow/save', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: headers,
             body: JSON.stringify({ graph: graph })
           })
             .then(function (r) { return r.json(); })
             .then(function (data) {
               if (data.ok) {
-                msg.textContent = 'Scheduled! Name: ' + data.name + (data.next_run_time ? ', first run: ' + new Date(data.next_run_time).toLocaleString() : '');
-                msg.className = 'wf-msg ok';
+                var when = data.next_run_time
+                  ? ' First run: ' + new Date(data.next_run_time).toLocaleString() + '.'
+                  : '';
+                setMsg('Scheduled "' + data.name + '".' + when + ' Check the Agents pane.', 'ok');
               } else {
-                msg.textContent = data.error || 'Unknown error';
-                msg.className = 'wf-msg error';
+                setMsg(data.error || 'Unknown error', 'error');
               }
             })
             .catch(function (e) {
-              msg.textContent = 'Save failed: ' + e.message;
-              msg.className = 'wf-msg error';
+              setMsg('Save failed: ' + e.message, 'error');
             });
-        };
+        }
+
+        document.getElementById('wf-add-trigger').addEventListener('click', addTrigger);
+        document.getElementById('wf-add-skill').addEventListener('click', addSkill);
+        document.getElementById('wf-add-memory').addEventListener('click', addMemory);
+        document.getElementById('wf-save').addEventListener('click', save);
+
+        // Seed one trigger so the canvas isn't empty on first open
+        nodes.push(makeNode('trigger', { label: defaultName(), type: 'interval', minutes: '60' }));
+        nodes[0].pos = { x: 80, y: 180 };
+        render();
       })();
     </script>
   </body>
