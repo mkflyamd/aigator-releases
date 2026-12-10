@@ -2,9 +2,30 @@
 
 from __future__ import annotations
 
+import sys
+import types
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+
+# graphiti-core is an optional dependency (web/requirements.txt only — CI's
+# `uv sync --locked` from pyproject does not install it).  The engine imports
+# graphiti lazily inside each method, so a minimal stub is enough for the
+# mock-based tests to reach their assertions without the real package.
+if "graphiti_core" not in sys.modules:
+    try:
+        import graphiti_core  # noqa: F401
+    except ModuleNotFoundError:
+        _core = types.ModuleType("graphiti_core")
+        _nodes = types.ModuleType("graphiti_core.nodes")
+
+        class _EpisodeType:
+            text = "text"
+
+        _nodes.EpisodeType = _EpisodeType
+        _core.nodes = _nodes
+        sys.modules["graphiti_core"] = _core
+        sys.modules["graphiti_core.nodes"] = _nodes
 
 
 # ---------------------------------------------------------------------------
