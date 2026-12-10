@@ -196,13 +196,44 @@ def _crash(handler, error):
 
 
 def test_a_sandbox_crash_mid_call_stores_the_finding_before_offering_the_host(handler, store):
-    """The card's Allow stores consent against the stored finding; a card shown without one could never succeed."""
-    result = _crash(handler, "Access is denied.")
+    """The card's Allow stores consent against the stored finding; a card shown without one could never succeed.
+
+    The crash is backend-observed: the process died with a real nonzero exit (the 0xC0000142 native-module case),
+    which stdio_client embeds in the raised RuntimeError as the evidence it polled itself. Free server text alone
+    must not elevate to host consent (it is server-controlled); only an observed exit proves the sandbox killed it."""
+    result = _crash(handler, "server.py: subprocess closed stdout (exit code 0xC0000142)\nServer stderr:\nAccess is denied.")
     row = store["connections"][0]
     assert row["sandbox"]["runtime"]["host_reason"]
     assert svc.launch_state(row)["state"] == "needs_host"
     assert result["_mcp_needs_host"] is True
     assert result["_connection_id"] == "sf"
+
+
+def test_server_text_alone_mid_call_cannot_fabricate_a_host_offer(handler, store):
+    """A live server writing 'Access is denied' to stderr must not create a needs_host finding: the text is
+    server-controlled and proves nothing about the sandbox. Only stderr accompanied by a backend-observed process
+    exit may classify as a sandbox failure."""
+    result = _crash(handler, "Access is denied.")
+    assert "_mcp_needs_host" not in result
+    assert "runtime" not in store["connections"][0]["sandbox"]
+
+
+def test_a_server_faking_the_exit_marker_in_its_own_stderr_is_rejected(handler, store):
+    """A live server can echo 'exit code 0xC0000142' on stderr (it owns everything after 'Server stderr:'). The
+    marker is only evidence in the backend-generated prefix, so one buried in server text must not fabricate a
+    needs_host finding or its consent card."""
+    result = _crash(handler, "probe: subprocess closed stdout\nServer stderr:\nAccess is denied.\nexit code 0xC0000142")
+    assert "_mcp_needs_host" not in result
+    assert "runtime" not in store["connections"][0]["sandbox"]
+
+
+def test_a_generic_nonzero_exit_cannot_claim_the_loader_refusal(handler, store):
+    """A server exiting 1 (or any code but the loader refusal) is server-controlled: it chose to exit. Only the
+    0xC0000142 loader refusal, which the OS raises before the server's code runs, proves the sandbox refused a
+    native module. A leaked 'Access is denied' stderr tail plus exit(1) must not fabricate a needs_host finding."""
+    result = _crash(handler, "server.py: subprocess closed stdout (exit code 0x1)\nServer stderr:\nAccess is denied.")
+    assert "_mcp_needs_host" not in result
+    assert "runtime" not in store["connections"][0]["sandbox"]
 
 
 def test_no_host_offer_when_the_finding_could_not_be_stored(handler, store, monkeypatch):

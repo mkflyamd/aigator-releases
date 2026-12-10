@@ -783,17 +783,28 @@ def _register(conn: dict) -> None:
                         err["_connection_id"] = c.get("id", "")
                         err["_connection_name"] = c.get("name", c.get("id", ""))
                     elif c.get("transport") == "stdio" and c.get("id") and _mct_classify_failure(msg):
-                        # Only trust classify_failure when the server is known to be contained, and offer the host
-                        # only once the finding is stored: the card's Allow stores consent against that finding, so a
-                        # card without one could never succeed.
+                        # Only trust classify_failure when the server is known to be contained, AND the backend
+                        # independently observed the *loader refusal itself*. Stderr is server-controlled free text,
+                        # so a live server could write "Access is denied" or even exit nonzero and fabricate a
+                        # needs_host Finding + consent card. The one signal no running server can conjure is the
+                        # AppContainer DLL-init refusal, 0xC0000142 (STATUS_DLL_INIT_FAILED): the OS loader aborts
+                        # before the server's own code runs, so only the sandbox can produce it.
+                        #
+                        # The marker must sit in the backend-generated prefix, before the "Server stderr:" section:
+                        # stdio_client builds f"{name}: subprocess closed stdout (exit code 0x...)" and only then
+                        # appends "\nServer stderr:\n{stderr}". A server owns everything after that point, so a
+                        # marker found there is its own text and proves nothing. Only 0xC0000142 in the prefix is
+                        # evidence a contained start was refused.
                         from marketplace import mcp_service as _msvc2
-                        stored = next((x for x in _load_connections() if x.get("id") == c.get("id")), None)
-                        if (stored is not None
-                                and _mct_effective(stored, _msvc2.server_dir_name(stored)).contained
-                                and _msvc2.record_needs_host(c["id"], msg)):
-                            err["_mcp_needs_host"] = True
-                            err["_connection_id"] = c.get("id", "")
-                            err["_connection_name"] = c.get("name", c.get("id", ""))
+                        _prefix = msg.split("Server stderr:", 1)[0]
+                        if _re.search(r"exit code 0xc0000142", _prefix, _re.IGNORECASE):
+                            stored = next((x for x in _load_connections() if x.get("id") == c.get("id")), None)
+                            if (stored is not None
+                                    and _mct_effective(stored, _msvc2.server_dir_name(stored)).contained
+                                    and _msvc2.record_needs_host(c["id"], msg)):
+                                err["_mcp_needs_host"] = True
+                                err["_connection_id"] = c.get("id", "")
+                                err["_connection_name"] = c.get("name", c.get("id", ""))
                     return err
                 except Exception as e:
                     _h_outcome = "error"
