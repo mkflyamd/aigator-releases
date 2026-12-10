@@ -80,6 +80,7 @@ from routes.usage_sharing import router as usage_sharing_router
 from routes.config_routes import router as config_router
 from routes.host_shell_routes import router as host_shell_router
 from routes.permissions_routes import router as permissions_router
+from routes.workflow import router as workflow_router
 from routes.sandbox_routes import router as sandbox_router
 from routes.auth import router as auth_router
 from routes.health import router as health_router
@@ -679,6 +680,25 @@ async def lifespan(app):
         if job_info:
             label = f"{job_info['name']} {'completed' if status == 'done' else 'failed'}"
             msg["job_name"] = job_info["name"]
+
+            # Feed completed task into temporal memory (fire-and-forget)
+            if job_info.get("memory_enabled") and status == "done":
+                try:
+                    from task_queue import get_task as _get_task
+                    task_row = await _get_task(task_id)
+                    if task_row:
+                        import graphiti_memory as _gm
+                        engine = _gm.get_memory_engine()
+                        engine.toggle(True)
+                        asyncio.create_task(
+                            engine.ingest_turn(
+                                job_id=job_info["job_id"],
+                                prompt=task_row.get("prompt", ""),
+                                result_text=task_row.get("result", ""),
+                            )
+                        )
+                except Exception:
+                    logger.exception("Memory ingest failed for task %s", task_id)
         else:
             label = "complete" if status == "done" else "failed"
         shared.notify_all(msg)
@@ -911,6 +931,11 @@ async def lifespan(app):
         pass
     await shutdown_browser()
     await sched.shutdown_scheduler()
+    try:
+        from graphiti_memory import shutdown_memory_engine
+        await shutdown_memory_engine()
+    except Exception:
+        pass
     await stop_worker()
     try:
         import turn_telemetry
@@ -975,6 +1000,7 @@ app.include_router(dictation_router)
 app.include_router(demo_clips_router)
 app.include_router(demo_projects_router)
 app.include_router(code_agent_router, prefix="/api/code_agent")
+app.include_router(workflow_router)
 
 
 def sweep_sandbox_leftovers() -> None:

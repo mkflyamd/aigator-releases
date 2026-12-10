@@ -25097,6 +25097,10 @@ body.tab-fullscreen {
 .confirm-diagram .node.missing rect {
   stroke: #e5534b !important;
 }
+.confirm-diagram .node.memory rect {
+  fill: color-mix(in srgb, #9b59b6 12%, var(--surface)) !important;
+  stroke: #9b59b6 !important;
+}
 .confirm-diagram .nodeLabel,
 .confirm-diagram .nodeLabel b,
 .confirm-diagram foreignObject div {

@@ -48,12 +48,14 @@ CREATE TABLE IF NOT EXISTS job_meta (
     token_budget    INTEGER DEFAULT 0,
     skills          TEXT DEFAULT '[]',
     tab_context_id  TEXT,
+    memory_enabled  INTEGER DEFAULT 0,
     created_at      TEXT NOT NULL
 );
 """
 
 _DDL_ADD_SKILLS_COL = "ALTER TABLE job_meta ADD COLUMN skills TEXT DEFAULT '[]'"
 _DDL_ADD_TAB_COL = "ALTER TABLE job_meta ADD COLUMN tab_context_id TEXT"
+_DDL_ADD_MEMORY_COL = "ALTER TABLE job_meta ADD COLUMN memory_enabled INTEGER DEFAULT 0"
 
 _DDL_JOB_HISTORY = """
 CREATE TABLE IF NOT EXISTS job_history (
@@ -117,7 +119,7 @@ async def _execute_job(job_id: str) -> None:
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
-            "SELECT prompt, skills, tab_context_id FROM job_meta WHERE job_id = ?",
+            "SELECT prompt, skills, tab_context_id, memory_enabled FROM job_meta WHERE job_id = ?",
             (job_id,),
         ) as cur:
             row = await cur.fetchone()
@@ -127,6 +129,21 @@ async def _execute_job(job_id: str) -> None:
     prompt: str = row["prompt"]
     skills: list[str] = json.loads(row["skills"] or "[]")
     tab_context_id: str | None = row["tab_context_id"]
+    memory_enabled: bool = bool(row["memory_enabled"])
+
+    # 1a. Retrieve memory context before building the final prompt
+    if memory_enabled:
+        try:
+            from graphiti_memory import get_memory_engine
+
+            engine = get_memory_engine()
+            engine.toggle(True)
+            memory_ctx = await engine.retrieve_context(prompt)
+            if memory_ctx:
+                prompt = memory_ctx + "\n" + prompt
+                _log.info("[scheduler] Memory context injected for job %s", job_id)
+        except Exception:
+            _log.exception("[scheduler] Memory retrieve failed for job %s", job_id)
 
     # Inject pinned-context prefix if this job is bound to a tab
     if tab_context_id:
@@ -212,7 +229,7 @@ async def init_scheduler() -> None:
         await db.execute(_DDL_JOB_META)
         await db.execute(_DDL_JOB_HISTORY)
         # Migrations: add new columns if missing (existing DBs)
-        for _ddl in (_DDL_ADD_SKILLS_COL, _DDL_ADD_TAB_COL):
+        for _ddl in (_DDL_ADD_SKILLS_COL, _DDL_ADD_TAB_COL, _DDL_ADD_MEMORY_COL):
             try:
                 await db.execute(_ddl)
             except Exception:
@@ -245,6 +262,7 @@ async def add_job(
     end_date: str | None = None,
     skills: list[str] | None = None,
     tab_context_id: str | None = None,
+    memory_enabled: bool = False,
 ) -> dict:
     """Add a scheduled job. Returns metadata dict with job_id and next_run_time."""
     job_id = str(uuid.uuid4())
@@ -267,8 +285,8 @@ async def add_job(
     now = datetime.now(timezone.utc).isoformat()
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
-            "INSERT INTO job_meta (job_id, name, prompt, trigger_type, trigger_args, token_budget, skills, tab_context_id, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO job_meta (job_id, name, prompt, trigger_type, trigger_args, token_budget, skills, tab_context_id, memory_enabled, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 job_id,
                 name,
@@ -278,6 +296,7 @@ async def add_job(
                 token_budget,
                 json.dumps(skills or []),
                 tab_context_id,
+                int(memory_enabled),
                 now,
             ),
         )

@@ -1748,6 +1748,9 @@ function _apOpenNewScheduleModal(prefill = '') {
 document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('ap-close-btn')?.addEventListener('click', closeAgentsPane);
   document.getElementById('ap-new-btn')?.addEventListener('click', () => _apStartSchedulePrompt());
+  document.getElementById('ap-builder-btn')?.addEventListener('click', () => {
+    window.open('/workflow-builder', '_blank');
+  });
   document.getElementById('ap-back-btn')?.addEventListener('click', () => {
     const btn = document.getElementById('ap-back-btn');
     if (btn?._exitDetail) btn._exitDetail();

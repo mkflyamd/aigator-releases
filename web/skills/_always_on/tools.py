@@ -155,6 +155,7 @@ TOOL_DEFS = [
                 "end_date": {"type": "string", "description": "Optional ISO8601 datetime when recurring schedule should stop. Use when user says 'till EOD', 'until 5pm', 'for the next 2 hours'. E.g. '2026-05-11T17:00:00'."},
                 "token_budget": {"type": "integer", "description": "Max tokens per run. Default 50000.", "default": 50000},
                 "skills": {"type": "array", "items": {"type": "string"}, "description": "Skill IDs this job needs when it runs (e.g. ['teams'], ['email', 'calendar']). REQUIRED and must be non-empty for any task that reads or sends data. If you cannot confidently determine the skills from the user's request, do NOT call this tool with an empty or guessed list — ask the user which data sources to include first, then schedule. Briefings/digests typically need ['email', 'calendar', 'teams']."},
+                "memory_enabled": {"type": "boolean", "description": "Enable temporal memory: facts from each run are stored in a knowledge graph and recalled on future runs. Use when the user wants the workflow to remember context across executions. Default false.", "default": False},
             },
             "required": ["name", "prompt", "trigger_type", "skills"],
         },
@@ -1078,7 +1079,8 @@ async def _tool_schedule_task(name, prompt, trigger_type, **kwargs):
     job = await sched.add_job(name=name, prompt=prompt, trigger_type=trigger_type,
                                trigger_args=trigger_args, token_budget=kwargs.get("token_budget", 50000),
                                end_date=end_date, skills=skills,
-                               tab_context_id=tab_context_id)
+                               tab_context_id=tab_context_id,
+                               memory_enabled=kwargs.get("memory_enabled", False))
     end_note = f" (runs until {end_date})" if end_date else ""
     return {"ok": True, "job_id": job["job_id"], "name": name,
             "next_run_time": job.get("next_run_time"),
