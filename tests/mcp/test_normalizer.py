@@ -34,8 +34,18 @@ def test_json_mcpservers_command_with_env():
     assert r.env == {"PWTEST_SCREENSHOT": "on"}
 
 def test_json_mcpservers_command_prerequisite_warning():
-    r = _one(PLAYWRIGHT_MCPSERVERS_COMMAND)
+    # The warning is about a command the user does not have; on a machine with npx there is nothing to install.
+    from unittest import mock
+    with mock.patch("mcp.normalizer.shutil.which", lambda cmd: None):
+        r = _one(PLAYWRIGHT_MCPSERVERS_COMMAND)
     assert "npx" in r.prerequisite_warning
+
+
+def test_no_install_warning_when_the_command_resolves():
+    from unittest import mock
+    with mock.patch("mcp.normalizer.shutil.which", lambda cmd: "/usr/bin/" + cmd):
+        r = _one(PLAYWRIGHT_MCPSERVERS_COMMAND)
+    assert r.prerequisite_warning == ""
 
 # Format 2: mcpServers + url
 def test_json_mcpservers_url():
@@ -157,7 +167,16 @@ def test_bare_command_npx():
     assert r.ok and r.transport == "stdio"
     assert r.command == "npx"
     assert "@playwright/mcp@latest" in r.args
-    assert "npx" in r.prerequisite_warning
+
+
+def test_bare_command_warns_only_when_the_command_is_missing():
+    from unittest import mock
+    with mock.patch("mcp.normalizer.shutil.which", lambda cmd: None):
+        missing = _try_bare_command(PLAYWRIGHT_COMMAND)
+    with mock.patch("mcp.normalizer.shutil.which", lambda cmd: "/usr/bin/" + cmd):
+        present = _try_bare_command(PLAYWRIGHT_COMMAND)
+    assert "npx" in missing.prerequisite_warning
+    assert present.prerequisite_warning == ""
 
 def test_bare_command_uvx():
     r = _try_bare_command(FETCH_COMMAND)

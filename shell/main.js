@@ -124,14 +124,19 @@ const _backendAvailable = (() => {
 const SPAWN_BACKEND = !process.env.GATOR_URL && _backendAvailable;
 const GATOR_PORT = app.isPackaged ? 8000 : 8002;
 const GATOR_URL = process.env.GATOR_URL || `http://127.0.0.1:${GATOR_PORT}`;
-// Per-launch secret proving to the backend that a request comes from this shell.
-// Only generated when the shell spawns the backend itself.
-const SHELL_KEY = SPAWN_BACKEND ? require('crypto').randomBytes(32).toString('hex') : '';
-// Host-consent key for MCP servers that need to run outside the sandbox. Kept by the OS credential store
-// (safeStorage) in userData; the backend only verifies with it. Generated here, before startBackend, so it is in the
-// backend's environment at spawn. No backend spawn (attached mode) means no consent channel, and the route says so.
+// Per-launch secret proving to the backend that a request comes from this shell. A launcher that started the
+// backend (the tray, a dev script) generated this key and hands it over in the environment; the shell only
+// generates its own when it also spawned the backend, so the key it sends is the key the backend verifies.
+const SHELL_KEY =
+  process.env.AIGATOR_SHELL_KEY ||
+  (SPAWN_BACKEND ? require('crypto').randomBytes(32).toString('hex') : '');
+// Host-consent key for MCP servers that need to run outside the sandbox. When the shell spawns the backend itself it
+// keeps this in the OS credential store (safeStorage) in userData; when an attached backend was started by a
+// launcher, the launcher's key arrives in the environment and must win — a locally generated one would not verify.
 const { createConsentKeyStore, registerHostConsent } = require('./host-consent-main');
-const CONSENT_KEY = SPAWN_BACKEND ? createConsentKeyStore().get() : '';
+// May be replaced in whenReady from the credential store (safeStorage reports unavailable until the app is ready,
+// which made every launch's key ephemeral and every stored approval stop verifying after a restart).
+let CONSENT_KEY = process.env.AIGATOR_CONSENT_KEY || '';
 
 // Set only by tray/aigator_tray.py for the Electron process whose lifecycle
 // owns the stable watchdog. Dev/secondary shells may attach to a backend, but
@@ -6553,10 +6558,12 @@ app.whenReady().then(() => {
     splashWin = null;
   });
 
+  if (SPAWN_BACKEND && !CONSENT_KEY) CONSENT_KEY = createConsentKeyStore().get();
   startBackend();
-  // Register the host-consent IPC as soon as the app is ready. The renderer only asks; this process fetches the
-  // preview, shows a native dialog, and (on Allow) signs the host-approval digest for the backend to store.
-  if (SPAWN_BACKEND) {
+  // Register the host-consent IPC as soon as the app is ready, whenever there is a key to sign with — including the
+  // launcher-provided key of an attached backend. The renderer only asks; this process fetches the preview, shows a
+  // native dialog, and (on Allow) signs the host-approval digest for the backend to store.
+  if (CONSENT_KEY) {
     registerHostConsent({
       gatorUrl: GATOR_URL,
       consentKey: CONSENT_KEY,

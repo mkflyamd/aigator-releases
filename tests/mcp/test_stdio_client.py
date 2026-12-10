@@ -76,6 +76,27 @@ def test_env_merge_preserves_path():
         client.close()
 
 
+def test_the_handshake_waits_for_a_sign_in_but_later_calls_do_not(monkeypatch):
+    """A server such as mcp-remote opens the browser and waits for the sign-in before it answers `initialize`, so the
+    handshake gets minutes; every later request keeps the short per-request budget."""
+    waits = {}
+    original = StdioMCPClient._send
+
+    def spy(self, method, params=None, timeout=None):
+        waits[method] = timeout
+        return original(self, method, params, timeout)
+
+    monkeypatch.setattr(StdioMCPClient, "_send", spy)
+    client = StdioMCPClient(_cfg())
+    try:
+        client.list_tools()
+    finally:
+        client.close()
+
+    assert waits["initialize"] >= 300
+    assert waits["tools/list"] is None
+
+
 def test_timeout_kills_hung_server():
     import time
 

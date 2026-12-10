@@ -401,6 +401,8 @@ def _tool_execution_outcome(result: object) -> tuple[str, str | None]:
         return "rejected", "unknown_tool"
     if result.get("_mcp_auth_error"):
         return "error", "mcp_auth_error"
+    if result.get("_mcp_needs_host"):
+        return "error", "mcp_needs_host"
     return "error", "tool_error"
 
 
@@ -542,6 +544,13 @@ async def _execute_tool_impl(
         if isinstance(result, dict) and result.get("_mcp_auth_error"):
             shared.notify_all({
                 "type": "mcp_auth_error",
+                "connection_id": result.get("_connection_id", ""),
+                "name": result.get("_connection_name", ""),
+            })
+        # MCP needs host — broadcast a notification so the chat UI can offer an inline consent button.
+        if isinstance(result, dict) and result.get("_mcp_needs_host"):
+            shared.notify_all({
+                "type": "mcp_needs_host",
                 "connection_id": result.get("_connection_id", ""),
                 "name": result.get("_connection_name", ""),
             })

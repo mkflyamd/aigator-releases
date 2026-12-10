@@ -963,33 +963,28 @@
 
           <!-- ═══ MCP Panel ═══ -->
           <div class="smodal-panel hidden" id="spanel-mcp">
-            <div class="spanel-title">MCP Servers</div>
-            <div class="spanel-sub">Connect any MCP-compatible tool to AI Gator.</div>
-            <div class="spanel-sub">
-              Connecting a server over https also lets AI Gator fetch images from any path on that
-              server's host, so images it generates can show in chat. The fetch is GET only, on port
-              443, follows no redirects, sends no credentials, accepts only image types and is
-              size-capped.
-            </div>
-
-            <div class="spanel-divider mcp-divider">
-              <span>Connected</span>
+            <div class="mcp-page-head">
+              <div class="mcp-page-head-text">
+                <div class="spanel-title">MCP Servers</div>
+                <div class="spanel-sub">Connect any MCP-compatible tool to AI Gator.</div>
+              </div>
               <button
                 id="mcp-add-btn"
-                class="mcp-add-pill"
+                class="btn-primary mcp-connect-btn"
                 title="Connect an MCP server"
                 aria-label="Connect an MCP server"
               >
                 <svg
                   xmlns="http://www.w3.org/2000/svg"
-                  width="11"
-                  height="11"
+                  width="13"
+                  height="13"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
-                  stroke-width="3"
+                  stroke-width="2.4"
                   stroke-linecap="round"
                   stroke-linejoin="round"
+                  aria-hidden="true"
                 >
                   <line x1="12" y1="5" x2="12" y2="19" />
                   <line x1="5" y1="12" x2="19" y2="12" />
@@ -1000,9 +995,6 @@
 
             <!-- Existing connections render here -->
             <div id="mcp-connections-list"></div>
-
-            <!-- Modal mount point (populated by mcp_add_modal.js) -->
-            <div id="mcp-modal-root"></div>
           </div>
 
           <!-- ═══ Skills Panel ═══ -->
@@ -2145,6 +2137,13 @@
       document.head.appendChild(_ms);
     </script>
     <script>
+      // The MCP setup stepper. Loaded after mcp_add_modal.js so it can reuse that file's modal chrome helpers.
+      var _ssb = '?t=' + Date.now();
+      var _ss = document.createElement('script');
+      _ss.src = '/static/mcp_setup_stepper.js' + _ssb;
+      document.head.appendChild(_ss);
+    </script>
+    <script>
       var _cb = '?t=' + Date.now();
       document.write('<scr' + 'ipt src="/static/gator-empty-state.js' + _cb + '"><\/scr' + 'ipt>');
       document.write('<scr' + 'ipt src="/static/onboarding.js' + _cb + '"><\/scr' + 'ipt>');
@@ -2208,5 +2207,8 @@
         </div>
       </div>
     </div>
+    <!-- MCP dialog mount point (populated by mcp_add_modal.js and mcp_setup_stepper.js). Kept outside the settings
+         panels so a dialog opened from another tab (a skill install) is visible, not hidden with the MCP panel. -->
+    <div id="mcp-modal-root"></div>
   </body>
 </html>

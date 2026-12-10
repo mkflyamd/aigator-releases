@@ -25,8 +25,10 @@ def test_build_env_windows_keeps_allow_list_and_drops_tokens(tmp_path):
         "Path": r"C:\Windows\System32", "SystemRoot": r"C:\Windows", "windir": r"C:\Windows",
         "ComSpec": r"C:\Windows\System32\cmd.exe", "PATHEXT": ".EXE", "GITHUB_TOKEN": FAKE,
         "JIRA_API_TOKEN": FAKE, "USERPROFILE": r"C:\Users\me", "OPENAI_API_KEY": FAKE,
+        "USERNAME": "me",
     }
     env = sandbox.build_env(parent, tmp_path, r"C:\npm\node_modules", platform="win32")
+    assert env["USERNAME"] == "me"  # identity, not a secret; code that signs the user in needs it
     assert env["PATH"] == r"C:\Windows\System32"
     assert env["SYSTEMROOT"] == r"C:\Windows"
     assert env["COMSPEC"].endswith("cmd.exe")

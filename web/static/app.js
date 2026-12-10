@@ -1822,6 +1822,95 @@ function _wireMentionRowFocus(item) {
   });
 }
 
+const _PICKER_ACRONYMS = new Set([
+  'mcp',
+  'ai',
+  'api',
+  'sso',
+  'pdf',
+  'sql',
+  'ui',
+  'ux',
+  'csv',
+  'url',
+]);
+
+// A readable name from an id or file name: "snowflake-mcp-2.1.2.zip" -> "Snowflake MCP".
+function _readableSkillName(raw) {
+  return String(raw || '')
+    .replace(/\.(zip|skill|md)$/i, '')
+    .replace(/[-_ ]v?\d+(\.\d+)+$/i, '')
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((w) =>
+      _PICKER_ACRONYMS.has(w.toLowerCase())
+        ? w.toUpperCase()
+        : w.charAt(0).toUpperCase() + w.slice(1),
+    )
+    .join(' ');
+}
+
+// What a picker row shows: the name after "/" and the readable text on the right. A bundled skill
+// ("plugin__skill") shows its own name with the plugin on the right; a label that is really a file
+// name or an internal id is replaced by a readable name.
+function _pickerRowText(s) {
+  const sep = s.id.indexOf('__');
+  if (sep > 0) {
+    return { alias: s.id.slice(sep + 2), right: _readableSkillName(s.id.slice(0, sep)) };
+  }
+  const label = s.label || '';
+  if (s._mcpInjected) {
+    // Same capitalise-the-id rule as the Settings page; "server" tells it apart from a skill of the same name.
+    const name = /^[a-z0-9][a-z0-9_.-]*$/.test(label) ? _readableSkillName(label) : label;
+    return { alias: s.chipAlias || s.id, right: /server$/i.test(name) ? name : name + ' server' };
+  }
+  const rough = !label || label === s.id || /\.(zip|skill|md)$/i.test(label);
+  return { alias: s.chipAlias || s.id, right: rough ? _readableSkillName(label || s.id) : label };
+}
+
+function _pickerGroupOf(s) {
+  if (s._mcpInjected) return 'mcp';
+  return s._userCreated ? 'skills' : 'apps';
+}
+
+// Split filtered skills into the picker's labelled groups, in order; a group with no matches is
+// dropped. Browsing (no query) lists the user's own skills first, then installed ones A-Z; a query
+// keeps the relevance order.
+function _groupPickerSkills(matches, hasQuery) {
+  const defs = [
+    { key: 'skills', title: 'Skills' },
+    { key: 'mcp', title: 'MCP servers' },
+    { key: 'apps', title: 'Apps' },
+  ];
+  return defs
+    .map((d) => {
+      let items = matches.filter((s) => _pickerGroupOf(s) === d.key);
+      if (d.key === 'skills' && !hasQuery) {
+        const rank = (s) => (s.category === 'Mine' ? 0 : 1);
+        items = items.slice().sort((a, b) => {
+          const key = (s) => (s.chipAlias || s.id).toLowerCase();
+          return rank(a) - rank(b) || key(a).localeCompare(key(b));
+        });
+      }
+      return { key: d.key, title: d.title, items };
+    })
+    .filter((g) => g.items.length);
+}
+
+function _addPickerGroup(dd, title) {
+  const group = document.createElement('div');
+  group.className = 'skill-mention-group';
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', title);
+  const lbl = document.createElement('div');
+  lbl.className = 'skill-mention-section';
+  lbl.setAttribute('aria-hidden', 'true');
+  lbl.textContent = title;
+  group.appendChild(lbl);
+  dd.appendChild(group);
+  return group;
+}
+
 // Fills a "/" menu row's main zone: icon, then the name and badge on one line
 // with an optional one-line description under them. The description is
 // user-installed SKILL.md text, so it is only ever set via textContent.
@@ -1864,7 +1953,12 @@ function _openSkillPickerDropdown(query) {
     return;
   }
 
-  if (skillMatches.length) _addSectionLabel(_mentionDropdown, 'SKILLS');
+  const pickerGroups = _groupPickerSkills(skillMatches, !!q);
+  const groupEls = {};
+  pickerGroups.forEach((g) => {
+    groupEls[g.key] = _addPickerGroup(_mentionDropdown, g.title);
+  });
+  const orderedSkills = pickerGroups.flatMap((g) => g.items);
 
   const hasImages = _aigatorImages.length > 0;
 
@@ -1887,8 +1981,8 @@ function _openSkillPickerDropdown(query) {
   // them in the fallback flat section below.
   const _nestedCommandNames = new Set();
 
-  skillMatches.forEach((s) => {
-    const alias = s.chipAlias || s.id;
+  orderedSkills.forEach((s) => {
+    const rowText = _pickerRowText(s);
     const badgeHtml = s.labelBadge ? ` <span class="skill-alpha-badge">${s.labelBadge}</span>` : '';
     const actions = (s.actions || []).filter(
       (a) => !(s.id === 'gator' && a.group === 'export' && !hasImages),
@@ -1919,8 +2013,8 @@ function _openSkillPickerDropdown(query) {
     _fillMentionMain(
       mainZone,
       s.icon,
-      `/${escapeHtml(alias)}`,
-      `${escapeHtml(s.label)}${badgeHtml}`,
+      `/${escapeHtml(rowText.alias)}`,
+      `${escapeHtml(rowText.right)}${badgeHtml}`,
       s.description,
     );
     if (s.description) item.title = s.description;
@@ -2008,7 +2102,7 @@ function _openSkillPickerDropdown(query) {
 
     _wireMentionRowFocus(item);
 
-    _mentionDropdown.appendChild(wrapper);
+    groupEls[_pickerGroupOf(s)].appendChild(wrapper);
   });
 
   // Fallback flat COMMANDS section — only for commands whose plugin skill
@@ -2017,7 +2111,7 @@ function _openSkillPickerDropdown(query) {
   // corresponding skill row).  Commands already nested above are excluded.
   const orphanedCommands = commandMatches.filter((c) => !_nestedCommandNames.has(c.name));
   if (orphanedCommands.length) {
-    _addSectionLabel(_mentionDropdown, 'COMMANDS');
+    const commandsGroup = _addPickerGroup(_mentionDropdown, 'Commands');
     orphanedCommands.forEach((cmd) => {
       const item = document.createElement('div');
       item.className = 'skill-mention-item';
@@ -2037,7 +2131,7 @@ function _openSkillPickerDropdown(query) {
 
       _wireMentionRowFocus(item);
 
-      _mentionDropdown.appendChild(item);
+      commandsGroup.appendChild(item);
     });
   }
 
@@ -6385,7 +6479,7 @@ function _showSystemCard(opts) {
 }
 
 function _showMcpAuthErrorCard(connectionId, connectionName) {
-  const chatLog = document.querySelector('#chat-messages, .chat-log, .cc-messages');
+  const chatLog = document.getElementById('messages');
   if (!chatLog) return;
 
   const card = document.createElement('div');
@@ -6435,7 +6529,92 @@ function _showMcpAuthErrorCard(connectionId, connectionName) {
   card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
+function _showMcpHostConsentCard(connectionId, connectionName) {
+  const chatLog = document.getElementById('messages');
+  if (!chatLog) return;
+
+  const card = document.createElement('div');
+  card.className = 'system-card system-card-failed';
+
+  const iconEl = document.createElement('span');
+  iconEl.className = 'system-card-icon';
+  iconEl.textContent = '🖥️';
+
+  const body = document.createElement('div');
+  body.className = 'system-card-body';
+  const titleEl = document.createElement('div');
+  titleEl.className = 'system-card-title';
+  titleEl.textContent = connectionName + ' needs to run on this computer';
+  const sub = document.createElement('div');
+  sub.className = 'system-card-sub';
+  sub.textContent = 'The sandbox cannot open your browser to sign in. Allow it to run outside the sandbox.';
+  body.append(titleEl, sub);
+
+  const actions = document.createElement('div');
+  actions.className = 'system-card-actions';
+
+  const allowBtn = document.createElement('button');
+  allowBtn.className = 'system-card-btn';
+  allowBtn.textContent = 'Allow on this computer…';
+  allowBtn.addEventListener('click', async () => {
+    if (!(window.gatorShell && typeof window.gatorShell.requestHostConsent === 'function')) {
+      sub.textContent = 'Open AI Gator from the desktop app to allow its local server to start.';
+      return;
+    }
+    allowBtn.disabled = true;
+    allowBtn.textContent = 'Waiting for the dialog…';
+    try {
+      const consent = await window.gatorShell.requestHostConsent(connectionId);
+      if (consent && consent.ok) {
+        card.remove();
+        // Refresh the connection list so the row updates from needs_host to connected.
+        if (typeof _loadMcpConnections === 'function') _loadMcpConnections();
+        // Re-submit the last user message so the model retries with consent now stored.
+        // Pattern matches the Jira site picker (line ~10690): finding the last user prompt
+        // re-runs the same request that triggered this consent card, with the server now allowed.
+        var tabHistory = typeof _loadTabHistory === 'function' && typeof _activeTabId === 'string'
+          ? _loadTabHistory(_activeTabId) : null;
+        var lastUser = (Array.isArray(tabHistory)
+          ? Array.from(tabHistory).reverse().find(function (e) { return e && e.role === 'user'; })
+          : null);
+        var retryText = lastUser && typeof lastUser.content === 'string' ? lastUser.content : '';
+        if (retryText && _activeTabId) {
+          var inp = document.getElementById('chat-input');
+          var frm = document.getElementById('chat-form');
+          if (inp && frm) {
+            inp.textContent = retryText;
+            frm.requestSubmit();
+          }
+        }
+        return;
+      }
+      allowBtn.disabled = false;
+      allowBtn.textContent = 'Allow on this computer…';
+      if (consent && consent.cancelled) {
+        sub.textContent = 'You did not allow it. Click again when ready.';
+      } else {
+        sub.textContent = (consent && consent.error) || 'Could not reach the AI Gator app.';
+      }
+    } catch (_) {
+      allowBtn.disabled = false;
+      allowBtn.textContent = 'Allow on this computer…';
+      sub.textContent = 'Could not reach the AI Gator app.';
+    }
+  });
+
+  const dismissBtn = document.createElement('button');
+  dismissBtn.className = 'system-card-btn';
+  dismissBtn.textContent = 'Dismiss';
+  dismissBtn.addEventListener('click', () => card.remove());
+
+  actions.append(allowBtn, dismissBtn);
+  card.append(iconEl, body, actions);
+  chatLog.appendChild(card);
+  card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
 function closeDrawer() {
+  _stopMcpPoll(); // no MCP list is visible now; cancel any pending reload
   settingsDrawer.classList.remove('is-open');
   // Wait for transition to finish before hiding
   setTimeout(() => {
@@ -18861,6 +19040,10 @@ function _initNotificationStream() {
         _showMcpAuthErrorCard(msg.connection_id, msg.name || msg.connection_id);
         return;
       }
+      if (msg.type === 'mcp_needs_host' && msg.connection_id) {
+        _showMcpHostConsentCard(msg.connection_id, msg.name || msg.connection_id);
+        return;
+      }
       if (msg.type === 'slack_reconnect_needed') {
         // Show a non-intrusive reconnect banner in the chat — bypasses _SLACK_POISON
         // sanitizer because this signal comes from the backend, not the LLM.
@@ -18892,8 +19075,7 @@ function _initNotificationStream() {
               .catch(() => {});
           };
           banner.appendChild(btn);
-          const chatLog =
-            document.getElementById('chat-log') || document.querySelector('.chat-messages');
+          const chatLog = document.getElementById('messages');
           if (chatLog) chatLog.appendChild(banner);
         }
         return;
@@ -20665,41 +20847,107 @@ if (mcpAddBtn) {
   });
 }
 
-// Delete a connection — uses DOM methods, not innerHTML
-function _deleteMcpConnection(id, name, pluginId) {
-  // For plugin-owned connections, clarify this only removes the MCP server
-  // record, not the whole plugin (skills and commands remain installed).
-  const isPluginOwned = !!pluginId;
-  const confirmMsg = isPluginOwned
-    ? `Remove the MCP connection for the "${pluginId}" plugin? The plugin's skills will remain installed. To remove the full plugin, use Settings \u2192 Skills & Plugins \u2192 Installed.`
-    : `Remove "${name}"? The /${name.toLowerCase()} skill chip will disappear.`;
+// Remove a connection. The caller has already asked the user (the Edit dialog's inline confirm); this does the
+// removal and resolves true once the server is gone, so the dialog knows whether to close.
+async function _removeMcpConnection(id, name) {
+  let removed = false;
+  try {
+    const res = await fetch(`/api/config/mcp/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    // A 404 means it is already gone, which is what the user asked for.
+    removed = res.ok || res.status === 404;
+    if (!removed) _showAlert('Failed to remove connection — please try again.', 'error');
+  } catch (e) {
+    console.error('MCP delete failed', e);
+    _showAlert('Failed to remove connection — please try again.', 'error');
+  }
+  if (removed) {
+    // Remove from skill registry so the chip disappears immediately.
+    // Try both the connection id (plugin-owned: "plugin:slack:slack") and
+    // the display name as a skill id (native: "slack") so the chip is
+    // reliably removed in both cases.
+    [id, String(name || id).toLowerCase()].forEach((candidate) => {
+      const idx = SKILL_REGISTRY.findIndex((s) => s.id === candidate);
+      if (idx !== -1) SKILL_REGISTRY.splice(idx, 1);
+      delete SKILL_MAP[candidate];
+    });
+  }
+  // Whatever happened, show what is actually saved rather than a row that no longer matches the server.
+  try {
+    await _loadMcpConnections();
+  } catch (e) {
+    console.error('MCP list reload failed', e);
+  }
+  return removed;
+}
+window.removeMcpConnection = _removeMcpConnection;
 
-  _showConfirmModal('Remove Connection', confirmMsg, 'Remove', async () => {
-    try {
-      const res = await fetch(`/api/config/mcp/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      if (!res.ok) {
-        _showAlert('Failed to remove connection \u2014 please try again.', 'error');
-        return;
-      }
-      // Remove from skill registry so the chip disappears immediately.
-      // Try both the connection id (plugin-owned: "plugin:slack:slack") and
-      // the display name as a skill id (native: "slack") so the chip is
-      // reliably removed in both cases.
-      [id, name.toLowerCase()].forEach((candidate) => {
-        const idx = SKILL_REGISTRY.findIndex((s) => s.id === candidate);
-        if (idx !== -1) SKILL_REGISTRY.splice(idx, 1);
-        delete SKILL_MAP[candidate];
-      });
-      await _loadMcpConnections();
-    } catch (e) {
-      console.error('MCP delete failed', e);
-    }
-  });
+// One headline for a failure, matching mcp_service._headline: the first non-blank line. The stored error ends with the
+// server's own stderr (banners, promotions, log lines); that is evidence for a log, not a row's text. Exposed so the
+// async-loaded mcp_add_modal.js uses the same cut instead of keeping the full error or split('\n')[0].
+function _mcpErrorHeadline(error) {
+  const lines = String(error == null ? '' : error).split('\n');
+  for (const line of lines) {
+    if (line.trim()) return line.trim();
+  }
+  return '';
+}
+window._mcpErrorHeadline = _mcpErrorHeadline;
+
+// The row dot is the backend launch state, so it is right on first paint and agrees with the row's text and button.
+// null means there is no launch state (an http server or an older backend): only then does the health ping decide.
+function _mcpDotClass(c) {
+  const state = c.launch ? c.launch.state : '';
+  if (state === 'connected') return Number(c.tool_count || 0) > 0 ? 'st-ok' : 'st-warn';
+  if (state === 'failed' || state === 'blocked') return 'st-err';
+  if (state === 'disabled') return 'st-dim'; // the user switched it off; not an error
+  if (state === 'needs_host' || state === 'needs_review') return 'st-dim'; // waiting on the user, nothing is running
+  if (state === 'connecting' || state === 'needs_prepare') return 'st-warn'; // amber is for Preparing
+  return null;
+}
+
+// A server without a display name is shown by its id, readable: "linear" -> "Linear", "open-computer-use" ->
+// "Open computer use", "snowflake-mcp" -> "Snowflake MCP". A name someone chose ("Adobe Express add-on") is kept as is.
+function _mcpDisplayName(c) {
+  const raw = String((c && (c.name || c.id)) || '');
+  if (!/^[a-z0-9][a-z0-9_.-]*$/.test(raw)) return raw;
+  const words = raw.replace(/[-_]+/g, ' ').replace(/\bmcp\b/g, 'MCP');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+window._mcpDisplayName = _mcpDisplayName;
+
+// The word next to the dot for a row that is not healthy; a healthy row carries none.
+function _mcpStatusChip(state) {
+  if (state === 'needs_review' || state === 'needs_host')
+    return { text: 'Needs Allow', cls: 'p-idle' };
+  if (state === 'needs_prepare' || state === 'connecting')
+    return { text: 'Preparing', cls: 'p-warn' };
+  if (state === 'failed') return { text: 'Failed', cls: 'p-err' };
+  if (state === 'blocked') return { text: 'Blocked', cls: 'p-err' };
+  if (state === 'disabled') return { text: 'Off', cls: 'p-idle' };
+  return null;
 }
 
 // Render the connections list using DOM methods (no innerHTML with user data)
 function _renderMcpConnections(connections) {
   while (mcpList.firstChild) mcpList.removeChild(mcpList.firstChild);
+
+  if (!connections.length) {
+    const empty = document.createElement('div');
+    empty.className = 'mcp-empty';
+    const msg = document.createElement('p');
+    msg.textContent = 'No servers yet.';
+    const connect = document.createElement('button');
+    connect.className = 'btn-primary mcp-connect-btn';
+    connect.textContent = 'Connect a server';
+    connect.addEventListener('click', () => {
+      const header = document.getElementById('mcp-add-btn');
+      if (header) header.click();
+    });
+    empty.appendChild(msg);
+    empty.appendChild(connect);
+    mcpList.appendChild(empty);
+    return;
+  }
 
   for (const c of connections) {
     // Row container
@@ -20717,7 +20965,7 @@ function _renderMcpConnections(connections) {
 
     const label = document.createElement('div');
     label.className = 'srow-label';
-    label.textContent = c.name;
+    label.textContent = _mcpDisplayName(c);
 
     const sub = document.createElement('div');
     sub.className = 'srow-sub';
@@ -20725,7 +20973,13 @@ function _renderMcpConnections(connections) {
     const compatibility = c.tool_compatibility || null;
     const usableCount = compatibility ? compatibility.usable : c.tool_count;
     const discoveredCount = compatibility ? compatibility.discovered : c.tool_count;
-    sub.textContent = `${connLabel} \u00b7 ${usableCount}/${discoveredCount} tools usable`;
+    // Never a meaningless "0/0 tools": before its tools are listed, the row says so and the launch line above it
+    // carries the actual next step.
+    const toolsText =
+      Number(discoveredCount || 0) > 0
+        ? `${usableCount}/${discoveredCount} tools usable`
+        : 'tools not listed yet';
+    sub.textContent = `${connLabel} \u00b7 ${toolsText}`;
 
     info.appendChild(label);
     info.appendChild(sub);
@@ -20756,14 +21010,21 @@ function _renderMcpConnections(connections) {
     const actions = document.createElement('div');
     actions.className = 'srow-actions';
 
+    const chip = _mcpStatusChip(c.launch ? c.launch.state : '');
+    if (chip) {
+      const chipEl = document.createElement('span');
+      chipEl.className = 'mcp-status-chip ' + chip.cls;
+      chipEl.textContent = chip.text;
+      actions.appendChild(chipEl);
+    }
+
     // Pending-secret completion (Increment 4b) — a plugin-registered
     // connection left disabled with unresolved secrets otherwise has no UI
     // path to ever become usable (Increment 3's open TODO). Shown before
     // Edit/Remove since it's the primary action for a pending row.
     if (c.enabled === false && (c.missing_secrets || []).length) {
       const completeBtn = document.createElement('button');
-      completeBtn.className = 'btn-ghost';
-      completeBtn.style.cssText = 'font-size:.78rem';
+      completeBtn.className = 'btn-ghost btn-sm';
       completeBtn.textContent = 'Complete setup';
       completeBtn.addEventListener('click', () => {
         if (typeof window.openMcpCompleteSecretsModal !== 'function') return; // pragma: allowlist secret
@@ -20773,41 +21034,86 @@ function _renderMcpConnections(connections) {
     }
 
     if (c.transport === 'stdio') {
-      if (c.sandbox_approved === false) {
-        const needs = document.createElement('div');
-        needs.className = 'srow-sub';
-        needs.style.cssText = 'color:#b26a00';
-        needs.textContent = 'This server now runs in a sandbox. Review what it can access.';
-        info.appendChild(needs);
-      }
-      const reviewBtn = document.createElement('button');
-      reviewBtn.className = 'btn-ghost';
-      reviewBtn.style.cssText = 'font-size:.78rem';
-      reviewBtn.textContent = c.sandbox_approved === false ? 'Review access' : 'Access';
-      reviewBtn.addEventListener('click', () => {
+      // The row's one next step comes from the backend's launch state (mcp_service.decide), never from
+      // `sandbox_approved` or the server's name. Every state below is exhaustive by construction: the states are
+      // the model's own, and a state this page does not know is shown without a button rather than guessed at.
+      const launch = c.launch || null;
+      const state = launch ? launch.state : '';
+      const note = (text, color) => {
+        const row = document.createElement('div');
+        row.className = 'srow-sub';
+        if (color) row.style.cssText = 'color:' + color;
+        row.textContent = text;
+        info.appendChild(row);
+      };
+      const act = (label, fn) => {
+        const btn = document.createElement('button');
+        btn.className = 'btn-ghost btn-sm';
+        btn.textContent = label;
+        btn.addEventListener('click', fn);
+        actions.appendChild(btn);
+      };
+      const openReview = () => {
         if (typeof window.openMcpSandboxReviewModal !== 'function') return;
-        window.openMcpSandboxReviewModal(c, { onSuccess: () => _loadMcpConnections() });
-      });
-      actions.appendChild(reviewBtn);
+        window.openMcpSandboxReviewModal(c, { onSuccess: () => _watchMcpConnections() });
+      };
+      if (state === 'blocked') {
+        note(
+          launch.reason || 'Your administrator’s policy does not allow this server to start.',
+          '#b3261e',
+        );
+      } else if (state === 'needs_host') {
+        note(
+          launch.reason ||
+            'This server cannot run in the sandbox, so it needs your approval to run here.',
+        );
+        if (launch.host_consent_available) {
+          act('Permissions', openReview); // the review dialog carries the one native approval button
+        } else {
+          // This settings page is already inside the desktop app, so telling the user to open it would be a loop. What is
+          // missing is the per-launch channel: the backend was started without its consent key, so no dialog can be
+          // signed. A relaunch from the app (tray / installed build) supplies it.
+          note(
+            'This AI Gator was started without its consent channel. Relaunch it from the desktop app to approve this server.',
+          );
+        }
+      } else if (state === 'needs_review') {
+        // The chip says Needs Allow; there is no reason line to add.
+        act('Permissions', openReview);
+      } else if (state === 'needs_prepare') {
+        note(
+          launch.reason || 'This server’s packages need to be prepared before it can start.',
+          '#b26a00',
+        );
+        // Only offer Permissions when the user can still change their mind about the grants. While
+        // a prepare job is actively building, any Approve would start a second one.
+        if (!(launch.preparing === true))
+          act('Permissions', openReview);
+      } else if (state === 'connecting') {
+        // The chip says Preparing; there is no reason line to add.
+      } else if (state === 'failed') {
+        if (launch.reason) note(launch.reason, '#b3261e');
+        act('Permissions', openReview);
+      } else if (state === 'disabled') {
+        // The user switched this server off. Nothing failed and there is no step to take, so the chip says Off and
+        // the row offers no launch action — Permissions would open a dialog whose only answer is "it is off".
+      } else if (state === 'connected') {
+        act('Permissions', openReview);
+      } else {
+        act('Permissions', openReview); // an older backend without a launch state; the dialog explains what is needed
+      }
     }
 
     const editBtn = document.createElement('button');
-    editBtn.className = 'btn-ghost';
-    editBtn.style.cssText = 'font-size:.78rem';
+    editBtn.className = 'btn-ghost btn-sm';
     editBtn.textContent = 'Edit';
     editBtn.addEventListener('click', () => {
       if (typeof window.openMcpEditModal !== 'function') return;
-      window.openMcpEditModal(c, { onSuccess: () => _loadMcpConnections() });
+      window.openMcpEditModal(c, { onSuccess: () => _watchMcpConnections() });
     });
 
-    const delBtn = document.createElement('button');
-    delBtn.className = 'btn-ghost';
-    delBtn.style.cssText = 'font-size:.78rem';
-    delBtn.textContent = 'Remove';
-    delBtn.addEventListener('click', () => _deleteMcpConnection(c.id, c.name, c.plugin_id));
-
+    // Edit is always last so the column lines up; Remove lives inside Edit.
     actions.appendChild(editBtn);
-    actions.appendChild(delBtn);
     row.appendChild(dot);
     row.appendChild(info);
     row.appendChild(actions);
@@ -20827,9 +21133,24 @@ function _renderMcpConnections(connections) {
     // setup" button is correctly gated on non-empty missing_secrets so it
     // won't show either). Mirrors the same condition the "Complete setup"
     // button above is gated on.
+    //
+    // The launch state paints the dot right on first paint and stays the
+    // authority for shape (off/blocked/needs_*/failed are never pinged — a
+    // server the user switched off, or one waiting on the user, must not be
+    // spawned just to colour its dot). But a *connected* row must still be
+    // pinged: the list is a snapshot, and a server that died after it was
+    // fetched would otherwise keep a green dot. So only a connected launch
+    // state falls through to the health ping.
+    const launchDot = _mcpDotClass(c);
+    const launchState = c.launch ? c.launch.state : '';
     if (c.enabled === false && (c.missing_secrets || []).length) {
       dot.title = 'Pending setup';
+    } else if (launchDot && launchState !== 'connected') {
+      dot.className = 'section-status ' + launchDot;
+      const entry = SKILL_MAP[c.id];
+      if (entry) entry.connected = launchDot === 'st-ok';
     } else {
+      if (launchDot) dot.className = 'section-status ' + launchDot;
       _checkMcpHealth(c.id, dot);
     }
   }
@@ -20856,6 +21177,47 @@ async function _checkMcpHealth(id, dotEl) {
 // A newer load supersedes an older one still in flight, and a failed load drops the inline
 // image hosts, so a stale answer can never keep a host trusted.
 let _mcpLoadGeneration = 0;
+
+// A start runs in the background, so a list loaded right after Allow/Approve shows the old row until the user reloads.
+// Keep reloading while any row is connecting or its packages are being prepared, and for a few loads after the user's
+// own action (the row has not yet flipped to "connecting" when the first reload lands). Bounded (15 min, longer than a
+// package install) so a stuck row cannot poll forever.
+const _MCP_POLL_MS = 2000;
+const _MCP_POLL_MAX = 450;
+let _mcpPollTimer = null;
+let _mcpPollGrace = 0;
+let _mcpPollCount = 0;
+function _scheduleMcpPoll(connections) {
+  clearTimeout(_mcpPollTimer);
+  _mcpPollTimer = null;
+  const busy = connections.some(
+    (c) =>
+      c.connect_status === 'connecting' ||
+      (c.launch && (c.launch.state === 'connecting' || c.launch.preparing === true)),
+  );
+  if (!busy && _mcpPollGrace <= 0) {
+    _mcpPollCount = 0;
+    return;
+  }
+  if (!busy) _mcpPollGrace -= 1;
+  if (++_mcpPollCount > _MCP_POLL_MAX) return;
+  _mcpPollTimer = setTimeout(_loadMcpConnections, _MCP_POLL_MS);
+}
+function _watchMcpConnections() {
+  _mcpPollGrace = 3;
+  _mcpPollCount = 0;
+  return _loadMcpConnections();
+}
+
+// Settings closing cancels a poll nobody can see. Without this, a row still connecting keeps the list re-fetching
+// every 2s in the background for up to five minutes after the drawer is gone.
+function _stopMcpPoll() {
+  clearTimeout(_mcpPollTimer);
+  _mcpPollTimer = null;
+  _mcpPollGrace = 0;
+  _mcpPollCount = 0;
+}
+
 async function _loadMcpConnections() {
   const generation = ++_mcpLoadGeneration;
   try {
@@ -20887,6 +21249,7 @@ async function _loadMcpConnections() {
     );
     window.setInlineImageHosts(data.inline_image_hosts);
     _renderMcpConnections(connections);
+    _scheduleMcpPoll(connections);
   } catch (e) {
     if (generation === _mcpLoadGeneration) window.setInlineImageHosts([]);
     console.error('Failed to load MCP connections', e);
@@ -21927,9 +22290,16 @@ async function _saveGoogleWsCredentials() {
     saveBtn.textContent = 'Update';
     // Always reconnect: the running server only reads the client secret and
     // default account at launch, so a changed value must restart it.
-    msg.textContent = '✓ Saved — connecting…';
-    msg.style.color = 'var(--success)';
-    const connected = await _connectGoogleWorkspace();
+    msg.style.color = 'var(--text-sub)';
+    saveBtn.textContent = 'Updating…';
+    const stopProgress = _showGoogleWsProgress(msg);
+    let connected = false;
+    try {
+      connected = await _connectGoogleWorkspace();
+    } finally {
+      stopProgress();
+      saveBtn.textContent = 'Update';
+    }
     if (connected) {
       msg.textContent = '';
     } else {
@@ -21947,6 +22317,31 @@ async function _saveGoogleWsCredentials() {
     msg.style.color = 'var(--danger)';
   }
   saveBtn.disabled = false;
+}
+
+// Shows the stage the connect is on (the same text the status row carries) beside a swimming gator, plus a first-run
+// hint after 15s, so Update never leaves a static screen while the server starts. Returns a stop function.
+function _showGoogleWsProgress(msg) {
+  const started = Date.now();
+  const icon = document.createElement('span');
+  icon.className = 'gator-chomp';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.textContent = '🐊';
+  const label = document.createElement('span');
+  label.setAttribute('role', 'status');
+  const paint = () => {
+    const stage = document.getElementById('google-ws-detail')?.textContent || '';
+    const slow = Date.now() - started > 15000 ? ' The first start can take a minute.' : '';
+    label.textContent = ' Saved. ' + (stage || 'Connecting…') + slow;
+  };
+  msg.textContent = '';
+  msg.append(icon, label);
+  paint();
+  const timer = setInterval(paint, 500);
+  return () => {
+    clearInterval(timer);
+    msg.textContent = '';
+  };
 }
 
 // A local Workspace MCP server can need a few seconds to accept its first
@@ -22002,8 +22397,8 @@ async function _refreshGoogleWsStatus(resetRetries = true) {
       // but it may also have been caught during local-server startup; recheck
       // briefly so the dot recovers without requiring Ctrl+R.
       dot.className = 'section-status st-err';
-      detail.textContent =
-        'Server unreachable' + (data.connect_error ? ' · ' + data.connect_error : '');
+      const why = _mcpErrorHeadline(data.connect_error);
+      detail.textContent = 'Server unreachable' + (why ? ' · ' + why : '');
       connectBtn?.classList.add('hidden');
       disconnectBtn?.classList.remove('hidden');
       _retryGoogleWsStatus();
@@ -22036,7 +22431,8 @@ async function _pollGoogleWsStatus() {
       }
       if (data.connect_status === 'failed' || data.connect_error) {
         if (detail)
-          detail.textContent = 'Failed: ' + (data.connect_error || 'connection attempt timed out');
+          detail.textContent =
+            'Failed: ' + (_mcpErrorHeadline(data.connect_error) || 'connection attempt timed out');
         if (dot) dot.className = 'section-status st-err';
         if (connectBtn) {
           connectBtn.disabled = false;
@@ -22110,20 +22506,64 @@ async function _connectGoogleWorkspace() {
     // For HTTP presets with a command, spawn the server first
     if (resolved.transport === 'http' && resolved.command) {
       detail.textContent = 'Starting server (this may take a moment)…';
-      const spawnResp = await fetch('/api/config/mcp/presets/spawn', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: server.name,
-          transport: server.transport,
-          command: server.command,
-          args: server.args,
-          url: server.url || '',
-          env_mapping: server.env_mapping || {},
-          env_defaults: server.env_defaults || {},
-        }),
-      });
-      const spawnData = await spawnResp.json();
+      const spawnOnce = () =>
+        fetch('/api/config/mcp/presets/spawn', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: server.name,
+            transport: server.transport,
+            command: server.command,
+            args: server.args,
+            url: server.url || '',
+            env_mapping: server.env_mapping || {},
+            env_defaults: server.env_defaults || {},
+          }),
+        }).then(async (r) => ({ status: r.status, data: await r.json() }));
+      let spawnData;
+      try {
+        spawnData = (await spawnOnce()).data;
+      } catch (e) {
+        throw new Error('Failed to start server');
+      }
+      // A preset listener cannot run in the sandbox, so the backend starts it only behind the native-dialog consent.
+      // Ask for that consent here (the shell draws a dialog a page cannot) and spawn again once it is stored — the
+      // same step the Settings row offers, so both routes to Google Workspace end on the same approval.
+      const launch = spawnData && spawnData.launch;
+      if (!spawnData.ok && launch && launch.state === 'needs_host') {
+        if (launch.host_consent_available !== true) {
+          // Not launch.reason: that describes the server ("it runs a local server on a port"), not the one thing that
+          // fixes this — the app was started without the channel that signs an approval, so it must be relaunched.
+          throw new Error(
+            'AI Gator was started without its consent channel. Relaunch it from the desktop app and try again.',
+          );
+        }
+        if (!(window.gatorShell && typeof window.gatorShell.requestHostConsent === 'function')) {
+          throw new Error('Open AI Gator from the desktop app to allow its local server to start.');
+        }
+        detail.textContent = 'Waiting for your approval…';
+        const consent = await window.gatorShell.requestHostConsent(spawnData.connection_id);
+        if (consent && consent.cancelled)
+          throw new Error('You did not allow it, so it was not started.');
+        if (!consent || !consent.ok)
+          throw new Error((consent && consent.error) || 'Could not allow the server.');
+        detail.textContent = 'Starting server (this may take a moment)…';
+        spawnData = (await spawnOnce()).data;
+        if (!spawnData.ok && spawnData.launch && spawnData.launch.state === 'blocked') {
+          throw new Error(
+            spawnData.launch.reason ||
+              spawnData.error ||
+              'Administrator policy blocked this server.',
+          );
+        }
+        if (!spawnData.ok && spawnData.launch && spawnData.launch.state === 'needs_host') {
+          throw new Error(
+            spawnData.error ||
+              spawnData.launch.reason ||
+              'Host approval did not enable this server.',
+          );
+        }
+      }
       if (!spawnData.ok) throw new Error(spawnData.error || 'Failed to start server');
       // The spawn endpoint now waits for the port to be ready before
       // returning (up to 30s for uvx package fetch on first run), so no

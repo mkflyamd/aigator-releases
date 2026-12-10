@@ -341,6 +341,74 @@ def test_sanitize_connect_error_truncates_overlong_input():
     assert len(out) <= tools._CE_MAX + 1  # +1 for the ellipsis char
 
 
+# ── launch state → the one next action the model should tell the user ────────
+# A host/host-review/prepare server is not a "connection error": it is waiting on one
+# click the user makes in Settings. The tool must say that literally, and carry the
+# launch state through, so the chat model stops inventing "reply approve" / "Start server".
+
+
+def _launch_rows():
+    return [
+        {  # needs one-click host approval, dialog available
+            "id": "mcp-linear", "name": "Linear", "transport": "stdio", "enabled": False,
+            "tool_count": 0, "connect_error": "This server needs your approval to run on this computer.",
+            "launch": {"state": "needs_host", "reason": "Needs to run on this computer.", "host_consent_available": True},
+            "setup": [{"key": "host", "state": "current", "detail": ""}, {"key": "start", "state": "pending", "detail": ""}],
+        },
+        {  # needs host approval, but this backend can't show the dialog (attach mode)
+            "id": "mcp-nowin", "name": "NoWin", "transport": "stdio", "enabled": False,
+            "tool_count": 0, "connect_error": "started without the consent channel",
+            "launch": {"state": "needs_host", "reason": "Needs to run on this computer.", "host_consent_available": False},
+        },
+        {  # approval given, packages built, just needs the start click
+            "id": "mcp-prep", "name": "Prep", "transport": "stdio", "enabled": True,
+            "tool_count": 0, "launch": {"state": "needs_prepare", "reason": "Packages need preparing.", "host_consent_available": False},
+        },
+        {  # enabled with cached tools but launch says it still needs review (the "Ready" lie)
+            "id": "mcp-review", "name": "Review", "transport": "stdio", "enabled": True,
+            "tool_count": 3, "launch": {"state": "needs_review", "reason": "Needs approval to start.", "host_consent_available": False},
+        },
+    ]
+
+
+def test_needs_host_reports_allow_on_this_computer_not_a_connection_error():
+    tools = _tools_module()
+    with patch("skills._always_on.tools._mcp_list_with_status", return_value=_launch_rows()):
+        conn = tools.TOOL_HANDLERS["mcp_connection_status"](filter="linear")["connections"][0]
+    assert conn["launch"]["state"] == "needs_host"
+    assert "Allow on this computer" in conn["status"]
+    assert "Connection error" not in conn["status"]
+    assert conn["next_action"] == {
+        "kind": "allow_on_this_computer",
+        "where": "Settings → Connections → Permissions",
+    }
+
+
+def test_needs_host_without_consent_channel_says_launch_from_the_app():
+    tools = _tools_module()
+    with patch("skills._always_on.tools._mcp_list_with_status", return_value=_launch_rows()):
+        conn = tools.TOOL_HANDLERS["mcp_connection_status"](filter="nowin")["connections"][0]
+    assert conn["next_action"]["kind"] == "relaunch_from_app"
+    assert "app" in conn["status"].lower()
+
+
+def test_needs_prepare_says_review_access_not_complete_setup():
+    tools = _tools_module()
+    with patch("skills._always_on.tools._mcp_list_with_status", return_value=_launch_rows()):
+        conn = tools.TOOL_HANDLERS["mcp_connection_status"](filter="prep")["connections"][0]
+    assert conn["next_action"]["kind"] == "review_access"
+
+
+def test_enabled_with_cached_tools_but_needs_review_is_not_ready():
+    """The exact lie: 3 cached tools but launch says needs_review. Must not say Ready."""
+    tools = _tools_module()
+    with patch("skills._always_on.tools._mcp_list_with_status", return_value=_launch_rows()):
+        conn = tools.TOOL_HANDLERS["mcp_connection_status"](filter="review")["connections"][0]
+    assert conn["status"] != "Ready"
+    assert conn["launch"]["state"] == "needs_review"
+    assert "Permissions" in conn["status"]
+
+
 def test_tool_output_connect_error_is_sanitized_no_secret_leaks_to_model():
     """A connection whose connect_error embeds a real credential in the URL must
     never reach the model's context via this tool — neither in the connect_error

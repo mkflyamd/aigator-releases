@@ -2092,13 +2092,6 @@ details + .spanel-divider,
 .persona-editor + .spanel-divider {
   border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
-.spanel-divider.mcp-divider {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-top: 8px;
-}
-
 /* â”€â”€ LLM Profile Cards â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 .llm-profile-cards {
   display: flex;
@@ -4429,6 +4422,18 @@ body.gator-chat-expanded .gator-expand-btn {
 }
 .skill-mention-section:first-child {
   border-top: none;
+}
+/* The slash picker's labelled groups: the label stays at the top while its group scrolls. */
+.skill-mention-group > .skill-mention-section {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.skill-mention-group + .skill-mention-group {
+  margin-top: 4px;
+}
+.skill-mention-group + .skill-mention-group > .skill-mention-section {
+  border-top: 1px solid var(--border);
 }
 
 .lookup-provider-toggle {
@@ -20150,43 +20155,63 @@ select:focus {
 
 /* â”€â”€ MCP Add Modal â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 
-.mcp-divider {
+.mcp-page-head {
   display: flex;
-  align-items: center;
-  /* flex-start so + Connect sits right next to "Connected" label, not
-     pushed to the far edge (hard to spot on wide monitors). */
-  justify-content: flex-start;
-  gap: 8px;
+  align-items: flex-start;
+  gap: 14px;
+  margin-bottom: 18px;
 }
-
-.mcp-add-pill {
+.mcp-page-head-text {
+  flex: 1;
+  min-width: 0;
+}
+.mcp-page-head .spanel-sub {
+  margin-bottom: 0;
+}
+.mcp-connect-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 9px 2px 6px;
-  border-radius: 20px;
-  border: 1px solid var(--accent, #4ade80);
-  background: transparent;
-  color: var(--accent, #4ade80);
+  gap: 6px;
+  white-space: nowrap;
+}
+.mcp-empty {
+  margin: 56px auto 0;
+  text-align: center;
+  color: var(--text-dim);
+}
+.mcp-empty p {
+  margin: 0 0 12px;
+}
+.btn-ghost.btn-sm {
+  padding: 0.25rem 0.7rem;
+  font-size: 0.76rem;
+}
+.mcp-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 0.7rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition:
-    background-color 140ms ease,
-    color 140ms ease,
-    box-shadow 140ms ease;
+  font-weight: 600;
+  padding: 2px 8px 2px 6px;
+  border-radius: 99px;
+  white-space: nowrap;
+  background: color-mix(in srgb, currentColor 12%, transparent);
 }
-.mcp-add-pill:hover {
-  background: var(--accent, #4ade80);
-  color: var(--bg, #0a0f1a);
-  box-shadow: 0 0 0 3px var(--accent-glow, rgba(74, 222, 128, 0.18));
+.mcp-status-chip::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
 }
-.mcp-add-pill:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px var(--accent-glow, rgba(74, 222, 128, 0.35));
+.mcp-status-chip.p-warn {
+  color: var(--warn);
+}
+.mcp-status-chip.p-err {
+  color: var(--danger);
+}
+.mcp-status-chip.p-idle {
+  color: var(--text-dim);
 }
 
 .mcp-modal-overlay {
@@ -20294,10 +20319,10 @@ select:focus {
 }
 
 .mcp-modal-footer {
-  padding: 12px 18px;
+  padding: 11px 18px;
   border-top: 1px solid var(--border, #1e3a52);
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
   gap: 8px;
   background: rgba(10, 15, 26, 0.4);
 }
@@ -20591,6 +20616,55 @@ select:focus {
   margin-bottom: 0.5rem;
 }
 
+/* ── Sandbox review dialog ── */
+.mcp-review-intro {
+  font-size: 0.85rem;
+  color: var(--text);
+  line-height: 1.5;
+  margin: 0;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid var(--border, #1e3a52);
+}
+
+.mcp-review-error {
+  color: var(--danger);
+  font-size: 0.82rem;
+  line-height: 1.5;
+  margin: 0;
+}
+
+.mcp-review-net-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--text);
+  font-size: 0.85rem;
+  cursor: pointer;
+  padding-top: 0.3rem;
+}
+
+.mcp-review-net-row input[type='checkbox'] {
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  flex-shrink: 0;
+}
+
+.mcp-review-net-label-text {
+  line-height: 1.4;
+}
+
+.mcp-review-net-helper {
+  color: var(--text-dim);
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+.mcp-edit-form .mcp-json-textarea {
+  min-height: 64px;
+}
+
 .mcp-review-name-row {
   display: flex;
   align-items: center;
@@ -20679,6 +20753,120 @@ select:focus {
 }
 select.mcp-edit-input {
   cursor: pointer;
+}
+
+/* Edit dialog: Form | JSON tabs, JSON editor, inline remove confirm */
+.mcp-edit-tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--border);
+  margin: -2px 0 2px;
+}
+.mcp-edit-tab {
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 6px 12px;
+  color: var(--text-dim);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mcp-edit-tab:hover {
+  color: var(--text);
+}
+.mcp-edit-tab[aria-selected='true'] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+.mcp-edit-jwrap {
+  position: relative;
+}
+.mcp-edit-json {
+  width: 100%;
+  min-height: 200px;
+  box-sizing: border-box;
+  resize: vertical;
+  background: var(--surface2, #1a2332);
+  color: var(--text, #dbeafe);
+  border: 1px solid var(--border, #1e3a52);
+  border-radius: var(--radius-sm, 6px);
+  padding: 0.5rem 0.6rem;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  outline: none;
+}
+.mcp-edit-json:focus {
+  border-color: var(--accent, #4ade80);
+  box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.15);
+}
+.mcp-edit-json[readonly] {
+  color: var(--text-dim);
+}
+.mcp-edit-copy {
+  position: absolute;
+  right: 24px;
+  top: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-dim);
+  font-size: 0.72rem;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.mcp-edit-copy:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.mcp-edit-hint {
+  display: block;
+  margin-top: 6px;
+  font-size: 0.74rem;
+  color: var(--text-sub, var(--text-dim));
+}
+.mcp-linkdanger {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--danger);
+  font-size: 0.78rem;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.mcp-modal-footer .btn-primary:disabled,
+.mcp-modal-footer .btn-primary:disabled:hover {
+  background: var(--surface2);
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+.mcp-modal-footer .btn-danger {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+.mcp-modal-footer .btn-danger:hover {
+  background: var(--danger);
+  color: #fff;
+}
+.mcp-modal-footer .btn-danger:disabled:hover {
+  background: var(--surface2);
+  color: var(--danger);
+}
+.mcp-remove-confirm {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  font-size: 0.82rem;
+}
+.mcp-remove-confirm b {
+  font-weight: 600;
+}
+.mcp-remove-confirm span {
+  color: var(--text-dim);
 }
 
 /* â”€â”€ Auth helper text (inline under the Auth field) â”€â”€ */
@@ -21013,6 +21201,35 @@ select.mcp-form-input {
   animation: none;
   transition: width 0.3s ease;
 }
+
+/* Body progress bar (mock: .mcp-prog) */
+.mcp-prog {
+  height: 6px;
+  border-radius: 99px;
+  background: var(--surface2, #1a2332);
+  overflow: hidden;
+  margin: 6px 0 2px;
+}
+.mcp-prog span {
+  display: block;
+  height: 100%;
+  background: var(--accent, #4ade80);
+  border-radius: 99px;
+}
+
+/* Stage row (mock: .mcp-stage) */
+.mcp-stage {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+  color: var(--text-dim, #6b8db5);
+  margin-top: 4px;
+}
+.mcp-stage .pill {
+  margin-left: auto;
+}
+
 @keyframes mcp-shimmer {
   0% {
     transform: translateX(-100%);
@@ -21020,6 +21237,266 @@ select.mcp-form-input {
   100% {
     transform: translateX(260%);
   }
+}
+
+/* ── MCP setup stepper (design/mocks/mcp-setup-stepper.html) ─────────────────────────────────────────────
+   A quiet numbered step strip over the existing mcp-modal chrome. Only these classes are new; the modal, footer,
+   buttons, progress bar and pills are the shared ones above. */
+.mcp-scope {
+  font-size: 0.76rem;
+  color: var(--text-dim, #6b8db5);
+  padding: 8px 18px 0;
+}
+.mcp-steps {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px 0;
+  flex-wrap: wrap;
+}
+/* The dot chain: one numbered circle per step, joined by short connector lines. Mirrors the approved mock. */
+.mcp-dots {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.mcp-step-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid var(--border2, #2a4a6b);
+  display: grid;
+  place-items: center;
+  font-size: 0.6rem;
+  font-weight: 600;
+  color: var(--text-sub, #4a6a8a);
+  flex: none;
+}
+.mcp-step-dot.done {
+  border-color: var(--accent, #4ade80);
+  color: var(--accent, #4ade80);
+  background: color-mix(in srgb, var(--accent, #4ade80) 10%, transparent);
+}
+.mcp-step-dot.cur {
+  border-color: var(--accent, #4ade80);
+  background: color-mix(in srgb, var(--accent, #4ade80) 18%, transparent);
+  color: var(--accent, #4ade80);
+  font-weight: 700;
+}
+.mcp-step-dot.off {
+  border-color: var(--danger, #ef4444);
+  color: var(--danger, #ef4444);
+}
+.mcp-step-ln {
+  width: 16px;
+  height: 1px;
+  background: var(--border2, #2a4a6b);
+  flex: none;
+  list-style: none;
+}
+.mcp-whatrun {
+  margin: 0.6rem 0 0;
+  font-size: 0.8rem;
+  color: var(--text-dim, #6b8db5);
+}
+.mcp-whatrun-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.mcp-whatrun-btn::before {
+  content: '\25B8\FE0E';
+  display: inline-block;
+  margin-right: 0.35em;
+  text-decoration: none;
+}
+.mcp-whatrun-btn[aria-expanded='true']::before {
+  content: '\25BE\FE0E';
+}
+.mcp-whatrun-code[hidden] {
+  display: none;
+}
+.mcp-whatrun-code {
+  margin: 0.4rem 0 0;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+  border-radius: 6px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.76rem;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--text, inherit);
+}
+/* The stepper uses the shared Gator loader (.gator-loading). With reduced motion the dots stay put and visible. */
+.mcp-modal-overlay .gator-loading {
+  flex: none;
+  padding: 0.75rem 0;
+  min-height: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mcp-modal-overlay .gator-dots span {
+    opacity: 1;
+    animation: none;
+  }
+}
+.mcp-step-error {
+  color: var(--danger, #ef4444);
+}
+.mcp-run-status {
+  margin-top: 8px;
+}
+.mcp-status {
+  font-size: 0.82rem;
+  color: var(--text);
+  margin: 2px 0 0;
+}
+.mcp-status.sub {
+  color: var(--text-dim);
+  font-size: 0.76rem;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+/* What a server may reach, as a quiet two-column table (Review permissions). */
+.mcp-kv {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  margin: 4px 0;
+}
+.mcp-kv > .mcp-kv-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 7px 10px;
+  font-size: 0.8rem;
+}
+.mcp-kv > .mcp-kv-row + .mcp-kv-row {
+  border-top: 1px solid var(--border);
+}
+.mcp-kv-k {
+  color: var(--text-dim);
+  width: 86px;
+  flex: none;
+}
+.mcp-kv-v {
+  color: var(--text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* A state said in one box: a pill that names it, then one plain sentence. Only Off is red. */
+.mcp-cannot {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface1);
+  padding: 10px 12px;
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+.mcp-cannot .tx {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.8rem;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+.mcp-cannot .tx b {
+  display: block;
+  color: var(--text);
+  font-size: 0.84rem;
+  margin-bottom: 2px;
+}
+.mcp-modal-overlay .pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 2px 8px 2px 6px;
+  border-radius: 99px;
+  white-space: nowrap;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.mcp-modal-overlay .pill::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.mcp-modal-overlay .pill.p-ok {
+  color: var(--success);
+}
+.mcp-modal-overlay .pill.p-warn {
+  color: var(--warn);
+}
+.mcp-modal-overlay .pill.p-err {
+  color: var(--danger);
+}
+.mcp-modal-overlay .pill.p-idle {
+  color: var(--text-dim);
+}
+.mcp-done {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 0 2px;
+}
+.mcp-done .tick {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  color: var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.1rem;
+  flex: none;
+}
+.mcp-done b {
+  display: block;
+  font-size: 0.95rem;
+  color: var(--text);
+}
+.mcp-done span span {
+  display: block;
+  font-size: 0.8rem;
+  color: var(--text-dim);
+}
+
+.mcp-step-title {
+  font-size: 0.95rem;
+  font-weight: 600;
+  margin: 2px 0 0;
+}
+.mcp-step-text {
+  font-size: 0.82rem;
+  color: var(--text-dim, #6b8db5);
+  line-height: 1.5;
+  margin: 0;
+}
+.mcp-resume {
+  font-size: 0.74rem;
+  color: var(--text-sub, #4a6a8a);
+  white-space: nowrap;
+}
+.mcp-modal-footer .grow {
+  flex: 1;
 }
 
 .mcp-connect-body {
@@ -21129,6 +21606,9 @@ select.mcp-form-input {
 /* Light-mode overrides */
 [data-theme='light'] .mcp-progress-bar {
   background: var(--border);
+}
+[data-theme='light'] .mcp-prog {
+  background: var(--surface2);
 }
 [data-theme='light'] .mcp-connect-server {
   border-bottom-color: var(--border);
@@ -24541,6 +25021,9 @@ body.tab-fullscreen {
     flex: 1 1 100%;
     justify-content: flex-start;
     margin-left: 22px;
+  }
+  .srow[data-mcp-id] .srow-info {
+    flex: 1 1 calc(100% - 18px);
   }
   .sform-card {
     margin-left: 0;

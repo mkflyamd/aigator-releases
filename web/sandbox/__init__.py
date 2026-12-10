@@ -197,6 +197,9 @@ def sweep_stale_grants() -> int:
 _WINDOWS_ENV = (
     "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
     "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS",
+    # The signed-in account's name. Nothing secret, and code that identifies the user (SSO helpers) needs it;
+    # a redirected profile has no other way to learn it.
+    "USERNAME",
 )
 _WINDOWS_RUN_DIR_ENV = ("TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "USERPROFILE")
 _POSIX_ENV = ("PATH", "LANG", "LC_ALL", "LC_CTYPE")

@@ -164,7 +164,7 @@ function registerHostConsent({ gatorUrl, consentKey, shellKey, origin }) {
 
   ipcMain.handle('mcp-host-consent', async (event, connectionId) => {
     const frame = event.senderFrame;
-    if (!frame || frame.url !== origin)
+    if (!frame || !hostConsent.isGatorFrame(frame.url, origin))
       return { ok: false, error: 'Not from the AI Gator window.' };
     if (typeof connectionId !== 'string' || !connectionId)
       return { ok: false, error: 'No server given.' };

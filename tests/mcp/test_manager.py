@@ -1361,6 +1361,34 @@ def test_a_server_prepared_with_launch_deps_is_registered_without_a_start_and_ke
     _unregister(result["id"])
 
 
+def test_a_deferred_stdio_save_stores_the_server_awaiting_approval_and_starts_nothing(tmp_path, monkeypatch):
+    """The add flow saves first and lets the setup stepper start the server, so the user's Allow click is the only
+    thing that starts it. A deferred save must not probe or start the server."""
+    from mcp import manager
+    from mcp.manager import add_or_update, _CONNECT_STATUS_APPROVAL
+
+    _write_policy(tmp_path, monkeypatch)
+    storage: list[dict] = []
+    monkeypatch.setattr(manager, "_load_connections", lambda: [dict(c) for c in storage])
+    monkeypatch.setattr(manager, "_save_connections", lambda conns: storage.__setitem__(slice(None), [dict(c) for c in conns]))
+    started = []
+    monkeypatch.setattr(manager, "_add_or_update_stdio_async", lambda *a, **k: started.append("async") or {"ok": True})
+    monkeypatch.setattr(manager, "_stdio_connect_and_discover", lambda *a, **k: started.append("probe") or ({}, {}, None))
+
+    result = add_or_update({"transport": "stdio", "command": "npx", "args": ["-y", "linear-mcp"], "env": {},
+                            "name": "Linear", "defer_start": True})
+
+    assert result["ok"] is True, result
+    assert result["enabled"] is False
+    assert result["connect_status"] == _CONNECT_STATUS_APPROVAL
+    assert started == []
+    assert len(storage) == 1
+    assert storage[0]["id"] == result["id"]
+    assert storage[0]["enabled"] is False
+    assert storage[0]["connect_status"] == _CONNECT_STATUS_APPROVAL
+    assert storage[0]["command"] == "npx"
+
+
 def test_a_stored_sandbox_approval_survives_an_edit_and_a_caller_cannot_supply_one(tmp_path, monkeypatch):
     from mcp.manager import add_or_update
 
@@ -1382,3 +1410,43 @@ def test_a_stored_sandbox_approval_survives_an_edit_and_a_caller_cannot_supply_o
     monkeypatch.setattr("mcp.manager._load_connections", lambda: [])
     add_or_update({"transport": "stdio", "command": "python", "connection_id": "new", "sandbox": forged, "_sync": False})
     assert "sandbox" not in seen
+
+
+def test_a_rendered_stdio_row_carries_its_setup_steps(monkeypatch):
+    from mcp import manager
+    from marketplace import mcp_service
+
+    conn = {"id": "s1", "name": "Shell", "transport": "stdio", "enabled": False,
+            "command": "npx", "args": ["-y", "x"], "sandbox": {}}
+    monkeypatch.setattr(manager, "_load_connections", lambda: [dict(conn)])
+    row = manager.list_with_status()[0]
+    assert [s["key"] for s in row["setup"]] == ["review", "start"]
+    assert row["setup"][0]["state"] == "current"
+
+
+def test_a_row_whose_prepare_job_is_running_reads_needs_prepare(monkeypatch):
+    from mcp import manager
+    from marketplace import mcp_service
+
+    conn = {"id": "s2", "name": "Shell", "transport": "stdio", "enabled": False,
+            "command": "npx", "args": ["-y", "x"], "sandbox": {}}
+    monkeypatch.setattr(manager, "_load_connections", lambda: [dict(conn)])
+    monkeypatch.setattr(mcp_service, "prepare_running", lambda cid: cid == "s2")
+    row = manager.list_with_status()[0]
+    assert row["launch"]["state"] == "needs_prepare"
+    assert "Preparing" in row["launch"]["reason"]
+    assert row["launch"]["preparing"] is True
+
+
+def test_a_connected_row_does_not_report_preparing(monkeypatch):
+    from mcp import manager
+    from marketplace import mcp_service
+
+    conn = {"id": "s3", "name": "Shell", "transport": "stdio", "enabled": True, "command": "npx",
+            "args": ["-y", "x"], "cached_tools": [{"name": "t"}],
+            "sandbox": {"approval": {"digest": "sha256:x"}}}
+    monkeypatch.setattr(manager, "_load_connections", lambda: [dict(conn)])
+    monkeypatch.setattr(mcp_service, "prepare_running", lambda cid: False)
+    row = manager.list_with_status()[0]
+    assert row["launch"]["state"] == "connected"
+    assert not row["launch"].get("preparing")

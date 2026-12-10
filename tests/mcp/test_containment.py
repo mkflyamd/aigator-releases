@@ -1,4 +1,7 @@
 """Server layout, contained environment, the not-containable markers and the Node runtime gate."""
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -65,6 +68,23 @@ def test_browser_servers_are_not_containable(cfg):
 
 def test_other_servers_are_containable():
     assert classify({"command": "python", "args": ["server.py"]}).contained
+
+
+@pytest.mark.parametrize("conn", [
+    # Google Workspace: a preset whose local process serves streamable-http on a port.
+    {"transport": "stdio", "preset": True, "command": "uvx",
+     "args": ["workspace-mcp", "--transport", "streamable-http", "--tool-tier", "complete"],
+     "url": "http://127.0.0.1:8080/mcp"},
+    # A saved spawn spec / preset shape with a listener but no explicit preset flag.
+    {"transport": "stdio", "command": "uvx", "args": ["some-mcp", "--http"], "url": "http://127.0.0.1:9000/mcp"},
+])
+def test_a_server_that_serves_a_local_port_is_never_containable(conn):
+    result = classify(conn)
+    assert not result.contained and "port" in result.reason
+
+
+def test_a_plain_stdio_server_with_no_listener_stays_containable():
+    assert classify({"transport": "stdio", "command": "python", "args": ["server.py"]}).contained
 
 
 # ── Node runtime gate ─────────────────────────────────────────────────────────────
@@ -163,3 +183,38 @@ def test_the_app_bundled_node_is_never_probed_or_granted(windows, monkeypatch, t
 
 def test_a_missing_node_is_not_containable(windows, tmp_path):
     assert containable_node(tmp_path / "nope" / "node.exe") is None
+
+
+# ── The probe script, run for real under the shipped Node shim ───────────────────
+# node_shim.js fails any child with piped stdio fast (EPERM), so a probe that runs node with the default
+# piped stdio always fails inside the AppContainer. That made every npx/npm server "need host consent".
+
+def _node_shim():
+    return Path(__file__).parent.parent.parent / "web" / "sandbox" / "node_shim.js"
+
+
+def _run_probe_under_shim(tmp_path, script):
+    node = shutil.which("node") or shutil.which("node.exe")
+    if not node:
+        pytest.skip("no node on PATH")
+    shim = tmp_path / "node-shim.js"
+    shim.write_text(_node_shim().read_text(encoding="utf-8"), encoding="utf-8")
+    env = dict(os.environ, NODE_OPTIONS=f'--require="{shim.as_posix()}"')
+    return subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=60, env=env)
+
+
+def test_the_probe_uses_stdio_ignore_so_the_shim_does_not_block_it(tmp_path):
+    assert "stdio:'ignore'" in ct._PROBE_SCRIPT.replace('"', "'") or \
+           "stdio: 'ignore'" in ct._PROBE_SCRIPT.replace('"', "'")
+
+
+def test_the_shipped_probe_starts_a_second_node_under_the_shim(tmp_path):
+    out = _run_probe_under_shim(tmp_path, ct._PROBE_SCRIPT)
+    assert out.returncode == 0, out.stderr
+
+
+def test_a_piped_probe_would_fail_under_the_shim(tmp_path):
+    # The premise the fix rests on: this is the probe this test replaces. If the shim ever allowed piped
+    # stdio, this fails and the fix's reason is gone.
+    piped = "require('child_process').execFileSync(process.execPath,['--version'])"
+    assert _run_probe_under_shim(tmp_path, piped).returncode != 0

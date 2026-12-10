@@ -146,6 +146,33 @@ def test_forget_removes_the_record(tmp_path):
     assert json.loads((tmp_path / "procs.json").read_text()) == {}
 
 
+def test_reclaim_ends_a_leftover_from_this_backend_or_a_dead_one(tmp_path):
+    # A server that outlived its client (a lost pool entry, a backend that was killed) still holds its port and its
+    # auth lock, so a new start of the same server would fail until it is ended.
+    times = {100: "t100", 500: "t500", 600: "t600"}
+    rec, killed = _records(tmp_path, times, own_pid=100)
+    rec.record("a", 500)
+    assert rec.reclaim("a") is True     # this backend's own leftover
+    rec.record("b", 600)
+    times.pop(100)                      # the backend that started "b" died
+    new, killed2 = _records(tmp_path, {**times, 200: "t200"}, own_pid=200)
+    assert new.reclaim("b") is True
+    assert killed == [(500, _SIGKILL)] and killed2 == [(600, _SIGKILL)]
+    assert json.loads((tmp_path / "procs.json").read_text()) == {}
+
+
+def test_reclaim_leaves_another_live_backends_server_and_reused_pids_alone(tmp_path):
+    times = {100: "t100", 200: "t200", 500: "t500"}
+    rec, _ = _records(tmp_path, times, own_pid=100)
+    rec.record("a", 500)
+    other, killed = _records(tmp_path, times, own_pid=200)
+    assert other.reclaim("a") is False
+    assert other.reclaim("missing") is False
+    reused, killed2 = _records(tmp_path, {100: "t100", 500: "someone else"}, own_pid=100)
+    assert reused.reclaim("a") is False
+    assert killed == [] and killed2 == []
+
+
 # ── Windows ledger and grants (icacls and profiles faked, any OS) ─────────────
 
 @pytest.fixture
@@ -297,6 +324,18 @@ def test_spawn_refuses_the_app_folder(win, tmp_path, monkeypatch):
     with pytest.raises(sandbox.SandboxPathNotGrantable):
         lw.spawn(_req(tmp_path, write=[tmp_path / "app"]))
     assert win.grants == []
+
+
+def test_spawn_creates_the_known_folders_for_its_own_profile(win, tmp_path, monkeypatch):
+    run = tmp_path / "state"
+    monkeypatch.setattr(lw, "_spawn_contained", lambda *a: run / "started")
+    req = _req(tmp_path)
+    req.env.update(build_env({}, run, None, platform="win32"))
+    lw.spawn(req)
+    profile = lw.mcp_profile_name("mcp-1")
+    assert (run / "AppData" / "Roaming").is_dir()
+    assert (run / "AppData" / "Local" / "Packages" / profile / "AC").is_dir()
+    assert (run / "Packages" / profile / "AC" / "Temp").is_dir()
 
 
 def test_spawn_makes_the_ledger_entry_before_the_profile(win, tmp_path, monkeypatch):
