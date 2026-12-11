@@ -577,7 +577,7 @@
             setMsg('Add a trigger node first.', 'error');
             return;
           }
-          setMsg('Saving…');
+          setMsg(editJobId ? 'Updating…' : 'Saving…');
 
           var graph = {
             nodes: nodes.map(function (n) {
@@ -588,21 +588,28 @@
             })
           };
 
+          var payload = { graph: graph };
+          if (editJobId) payload.job_id = editJobId;
+
           var headers = { 'Content-Type': 'application/json' };
           if (window.__CSRF_TOKEN__) headers['X-CSRF-Token'] = window.__CSRF_TOKEN__;
 
           fetch('/api/workflow/save', {
             method: 'POST',
             headers: headers,
-            body: JSON.stringify({ graph: graph })
+            body: JSON.stringify(payload)
           })
             .then(function (r) { return r.json(); })
             .then(function (data) {
               if (data.ok) {
                 var when = data.next_run_time
-                  ? ' First run: ' + new Date(data.next_run_time).toLocaleString() + '.'
+                  ? ' Next run: ' + new Date(data.next_run_time).toLocaleString() + '.'
                   : '';
-                setMsg('Scheduled "' + data.name + '".' + when + ' Check the Agents pane.', 'ok');
+                setMsg(
+                  (editJobId ? 'Updated "' : 'Scheduled "') + data.name + '".' + when +
+                  ' Check the Agents pane.',
+                  'ok'
+                );
               } else {
                 setMsg(data.error || 'Unknown error', 'error');
               }
@@ -617,10 +624,63 @@
         document.getElementById('wf-add-memory').addEventListener('click', addMemory);
         document.getElementById('wf-save').addEventListener('click', save);
 
-        // Seed one trigger so the canvas isn't empty on first open
-        nodes.push(makeNode('trigger', { label: defaultName(), type: 'interval', minutes: '60' }));
-        nodes[0].pos = { x: 80, y: 180 };
-        render();
+        // Edit mode: ?job_id=<id> loads a saved workflow instead of a blank canvas.
+        var editJobId = new URLSearchParams(location.search).get('job_id');
+
+        function hydrate(graph) {
+          seq = 1;
+          nodes = [];
+          edges = [];
+          (graph.nodes || []).forEach(function (n) {
+            var node = {
+              id: n.id,
+              type: n.type,
+              pos: {
+                x: (n.position && n.position.x) || 60 + Math.random() * 140,
+                y: (n.position && n.position.y) || 70 + Math.random() * 160
+              },
+              data: n.data || {}
+            };
+            // Keep ids unique in this session even if the saved graph predates them
+            var m = /^n(\d+)$/.exec(n.id);
+            if (m) seq = Math.max(seq, parseInt(m[1], 10) + 1);
+            nodes.push(node);
+          });
+          (graph.edges || []).forEach(function (e, i) {
+            edges.push({ source: e.source, target: e.target });
+          });
+          render();
+        }
+
+        if (editJobId) {
+          fetch('/api/workflow/graph/' + encodeURIComponent(editJobId))
+            .then(function (r) {
+              if (!r.ok) throw new Error('HTTP ' + r.status);
+              return r.json();
+            })
+            .then(function (data) {
+              if (data.graph && data.graph.nodes && data.graph.nodes.length) {
+                hydrate(data.graph);
+                setMsg('Editing "' + data.name + '" — Save updates this workflow.', 'ok');
+              } else {
+                setMsg('This workflow has no saved graph; started a new one.', 'error');
+                nodes.push(makeNode('trigger', { label: data.name || defaultName(), type: 'interval', minutes: '60' }));
+                nodes[0].pos = { x: 80, y: 180 };
+                render();
+              }
+            })
+            .catch(function () {
+              setMsg('Could not load workflow (not found?) — started a blank canvas.', 'error');
+              nodes.push(makeNode('trigger', { label: defaultName(), type: 'interval', minutes: '60' }));
+              nodes[0].pos = { x: 80, y: 180 };
+              render();
+            });
+        } else {
+          // Seed one trigger so the canvas isn't empty on first open
+          nodes.push(makeNode('trigger', { label: defaultName(), type: 'interval', minutes: '60' }));
+          nodes[0].pos = { x: 80, y: 180 };
+          render();
+        }
       })();
     </script>
   </body>

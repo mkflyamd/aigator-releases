@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from pathlib import Path
@@ -23,6 +23,7 @@ BUILDER_HTML = Path(__file__).parent.parent / "static" / "workflow-builder.html"
 
 class WorkflowSaveRequest(BaseModel):
     graph: dict  # serialized {nodes, edges}
+    job_id: str | None = None  # present → update the existing job instead of creating
 
 
 @router.get("/workflow-builder", dependencies=[Depends(require_shell_key)])
@@ -44,9 +45,20 @@ async def workflow_builder(request: Request):
     )
 
 
+@router.get("/api/workflow/graph/{job_id}")
+async def get_workflow_graph(job_id: str):
+    """Return the saved builder graph for one job."""
+    import scheduler as sched
+
+    job = await sched.get_job(job_id)
+    if job is None or not job.get("graph"):
+        raise HTTPException(status_code=404, detail="Workflow graph not found")
+    return {"job_id": job_id, "name": job["name"], "graph": job["graph"]}
+
+
 @router.post("/api/workflow/save", dependencies=[Depends(verify_csrf)])
 async def save_workflow(body: WorkflowSaveRequest):
-    """Compile a node graph and create a scheduled job."""
+    """Compile a node graph and create or update a scheduled job."""
     from workflow_compiler import compile_workflow
 
     kwargs = compile_workflow(body.graph)
@@ -56,7 +68,12 @@ async def save_workflow(body: WorkflowSaveRequest):
     import scheduler as sched
 
     try:
-        job = await sched.add_job(**kwargs)
+        if body.job_id:
+            job = await sched.update_job(body.job_id, graph=body.graph, **kwargs)
+            if job is None:
+                return {"ok": False, "error": "Job not found.", "not_found": True}
+            return {"ok": True, "updated": True, **job}
+        job = await sched.add_job(graph=body.graph, **kwargs)
         return {"ok": True, **job}
     except Exception as e:
         return {"ok": False, "error": str(e)}

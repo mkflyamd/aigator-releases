@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS job_meta (
 _DDL_ADD_SKILLS_COL = "ALTER TABLE job_meta ADD COLUMN skills TEXT DEFAULT '[]'"
 _DDL_ADD_TAB_COL = "ALTER TABLE job_meta ADD COLUMN tab_context_id TEXT"
 _DDL_ADD_MEMORY_COL = "ALTER TABLE job_meta ADD COLUMN memory_enabled INTEGER DEFAULT 0"
+_DDL_ADD_GRAPH_COL = "ALTER TABLE job_meta ADD COLUMN graph TEXT"
 
 _DDL_JOB_HISTORY = """
 CREATE TABLE IF NOT EXISTS job_history (
@@ -229,7 +230,12 @@ async def init_scheduler() -> None:
         await db.execute(_DDL_JOB_META)
         await db.execute(_DDL_JOB_HISTORY)
         # Migrations: add new columns if missing (existing DBs)
-        for _ddl in (_DDL_ADD_SKILLS_COL, _DDL_ADD_TAB_COL, _DDL_ADD_MEMORY_COL):
+        for _ddl in (
+            _DDL_ADD_SKILLS_COL,
+            _DDL_ADD_TAB_COL,
+            _DDL_ADD_MEMORY_COL,
+            _DDL_ADD_GRAPH_COL,
+        ):
             try:
                 await db.execute(_ddl)
             except Exception:
@@ -263,6 +269,7 @@ async def add_job(
     skills: list[str] | None = None,
     tab_context_id: str | None = None,
     memory_enabled: bool = False,
+    graph: dict | None = None,
 ) -> dict:
     """Add a scheduled job. Returns metadata dict with job_id and next_run_time."""
     job_id = str(uuid.uuid4())
@@ -285,8 +292,8 @@ async def add_job(
     now = datetime.now(timezone.utc).isoformat()
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
-            "INSERT INTO job_meta (job_id, name, prompt, trigger_type, trigger_args, token_budget, skills, tab_context_id, memory_enabled, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO job_meta (job_id, name, prompt, trigger_type, trigger_args, token_budget, skills, tab_context_id, memory_enabled, graph, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 job_id,
                 name,
@@ -297,6 +304,7 @@ async def add_job(
                 json.dumps(skills or []),
                 tab_context_id,
                 int(memory_enabled),
+                json.dumps(graph) if graph is not None else None,
                 now,
             ),
         )
@@ -391,6 +399,8 @@ async def list_jobs() -> list[dict]:
     # Enrich with APScheduler state and latest history row
     for row in rows:
         row["trigger_args"] = json.loads(row["trigger_args"])
+        if row.get("graph"):
+            row["graph"] = json.loads(row["graph"])
         jid = row["job_id"]
 
         # APScheduler state
@@ -430,8 +440,11 @@ async def update_job(
     trigger_args: dict | None = None,
     end_date: str | None = None,
     tab_context_id=_TAB_SENTINEL,
+    memory_enabled: bool | None = None,
+    graph: dict | None = None,
+    skills: list[str] | None = None,
 ) -> dict | None:
-    """Update name, prompt, and/or schedule of an existing job."""
+    """Update name, prompt, schedule, and/or builder graph of an existing job."""
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
@@ -453,6 +466,13 @@ async def update_job(
         new_tab_context_id = (
             row["tab_context_id"] if tab_context_id is _TAB_SENTINEL else tab_context_id
         )
+        new_memory = (
+            int(memory_enabled) if memory_enabled is not None else row["memory_enabled"]
+        )
+        new_skills = (
+            json.dumps(skills) if skills is not None else row["skills"]
+        )
+        new_graph = json.dumps(graph) if graph is not None else row["graph"]
 
         # Inject end_date into trigger_args for APScheduler
         if end_date and new_trigger_type in ("interval", "cron"):
@@ -462,13 +482,16 @@ async def update_job(
             new_trigger_args.pop("end_date", None)
 
         await db.execute(
-            "UPDATE job_meta SET name = ?, prompt = ?, trigger_type = ?, trigger_args = ?, tab_context_id = ? WHERE job_id = ?",
+            "UPDATE job_meta SET name = ?, prompt = ?, trigger_type = ?, trigger_args = ?, tab_context_id = ?, memory_enabled = ?, graph = ?, skills = ? WHERE job_id = ?",
             (
                 new_name,
                 new_prompt,
                 new_trigger_type,
                 json.dumps(new_trigger_args),
                 new_tab_context_id,
+                new_memory,
+                new_graph,
+                new_skills,
                 job_id,
             ),
         )
@@ -512,6 +535,8 @@ async def get_job(job_id: str) -> dict | None:
 
     result = dict(row)
     result["trigger_args"] = json.loads(result["trigger_args"])
+    if result.get("graph"):
+        result["graph"] = json.loads(result["graph"])
 
     ap_job = _scheduler.get_job(job_id)
     if ap_job is not None:

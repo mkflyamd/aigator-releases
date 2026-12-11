@@ -1237,7 +1237,18 @@ function _openJobDetail(job) {
   delBtn.textContent = 'Delete';
   delBtn.addEventListener('click', () => _apDelete(job.job_id));
 
-  actions.append(runBtn, pauseBtn, delBtn);
+  actions.append(runBtn, pauseBtn);
+  // Jobs built in the visual builder carry their graph — reopen it there.
+  if (job.graph) {
+    const editBtn = document.createElement('button');
+    editBtn.className = 'ap-card-btn';
+    editBtn.textContent = 'Edit in Builder';
+    editBtn.addEventListener('click', () => {
+      window.open('/workflow-builder?job_id=' + encodeURIComponent(job.job_id), '_blank');
+    });
+    actions.append(editBtn);
+  }
+  actions.append(delBtn);
   body.appendChild(actions);
 }
 

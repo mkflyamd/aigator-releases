@@ -1,0 +1,150 @@
+"""Tests for workflow builder round-trip: graph persistence + create-or-update routes."""
+
+from __future__ import annotations
+
+import pytest
+from unittest.mock import AsyncMock, MagicMock
+
+GRAPH = {
+    "nodes": [
+        {"id": "n1", "type": "trigger", "position": {"x": 60, "y": 200}, "data": {"label": "WF", "type": "interval", "minutes": "30"}},
+        {"id": "n2", "type": "skill", "position": {"x": 400, "y": 200}, "data": {"id": "jira", "instruction": "Check issues"}},
+        {"id": "n3", "type": "memory", "position": {"x": 700, "y": 200}, "data": {"enabled": True}},
+    ],
+    "edges": [{"id": "e0", "source": "n1", "target": "n2"}, {"id": "e1", "source": "n2", "target": "n3"}],
+}
+
+
+import aiosqlite
+
+
+async def _make_fake_db(tmp_path, monkeypatch, name="sched.db"):
+    """Point scheduler.DB_PATH at a temp file with the job_meta schema created.
+
+    Tables are created straight from the DDL constants (init_scheduler would
+    start the real APScheduler and touch the real user DB path).
+    """
+    import scheduler as sched
+    from scheduler import (
+        _DDL_JOB_META,
+        _DDL_JOB_HISTORY,
+        _DDL_ADD_SKILLS_COL,
+        _DDL_ADD_TAB_COL,
+        _DDL_ADD_MEMORY_COL,
+        _DDL_ADD_GRAPH_COL,
+    )
+
+    db_file = tmp_path / name
+    async with aiosqlite.connect(db_file) as db:
+        await db.execute(_DDL_JOB_META)
+        await db.execute(_DDL_JOB_HISTORY)
+        for ddl in (_DDL_ADD_SKILLS_COL, _DDL_ADD_TAB_COL, _DDL_ADD_MEMORY_COL, _DDL_ADD_GRAPH_COL):
+            try:
+                await db.execute(ddl)
+            except Exception:
+                pass  # column already exists
+        await db.commit()
+
+    scheduler_mock = MagicMock()
+    ap_job = MagicMock(next_run_time=None)
+    # APScheduler's AsyncIOScheduler methods are sync — add_job/get_job/remove_job.
+    scheduler_mock.add_job = MagicMock(return_value=ap_job)
+    scheduler_mock.get_job = MagicMock(return_value=ap_job)
+    scheduler_mock.remove_job = MagicMock()
+    monkeypatch.setattr(sched, "_scheduler", scheduler_mock)
+    monkeypatch.setattr(sched, "DB_PATH", db_file)
+    return sched
+
+
+class TestGraphPersistence:
+    @pytest.mark.asyncio
+    async def test_add_job_persists_graph_and_get_job_returns_it(self, tmp_path, monkeypatch):
+        """add_job(graph=...) stores the graph; get_job parses it back to a dict."""
+        sched = await _make_fake_db(tmp_path, monkeypatch)
+
+        job = await sched.add_job(
+            name="WF", prompt="p", trigger_type="interval",
+            trigger_args={"minutes": 30}, skills=["jira"], memory_enabled=True, graph=GRAPH,
+        )
+        saved = await sched.get_job(job["job_id"])
+        assert saved["graph"] == GRAPH
+        assert saved["memory_enabled"] == 1
+
+    @pytest.mark.asyncio
+    async def test_update_job_replaces_graph(self, tmp_path, monkeypatch):
+        """update_job(graph=new) swaps the stored graph."""
+        sched = await _make_fake_db(tmp_path, monkeypatch)
+
+        new_graph = {"nodes": GRAPH["nodes"][:1], "edges": []}
+        job = await sched.add_job(
+            name="WF", prompt="p", trigger_type="interval",
+            trigger_args={"minutes": 30}, graph=GRAPH,
+        )
+        await sched.update_job(job["job_id"], graph=new_graph)
+        saved = await sched.get_job(job["job_id"])
+        assert saved["graph"] == new_graph
+
+    @pytest.mark.asyncio
+    async def test_jobs_without_graph_stay_none(self, tmp_path, monkeypatch):
+        """add_job without graph → get_job returns graph=None (not a JSON string)."""
+        sched = await _make_fake_db(tmp_path, monkeypatch)
+
+        job = await sched.add_job(
+            name="WF", prompt="p", trigger_type="interval", trigger_args={"minutes": 30},
+        )
+        saved = await sched.get_job(job["job_id"])
+        assert saved["graph"] is None
+
+
+class TestSaveRoute:
+    @pytest.mark.asyncio
+    async def test_save_without_job_id_creates(self, monkeypatch):
+        from routes.workflow import WorkflowSaveRequest, save_workflow
+
+        captured = {}
+
+        async def fake_add(**kw):
+            captured.update(kw)
+            return {"job_id": "new-1", "name": kw["name"], "next_run_time": None}
+
+        import scheduler as sched
+        monkeypatch.setattr(sched, "add_job", fake_add)
+
+        resp = await save_workflow(WorkflowSaveRequest(graph=GRAPH))
+        assert resp["ok"] is True
+        assert captured["graph"] == GRAPH
+        assert captured["memory_enabled"] is True
+
+    @pytest.mark.asyncio
+    async def test_save_with_job_id_updates(self, monkeypatch):
+        from routes.workflow import WorkflowSaveRequest, save_workflow
+
+        captured = {}
+
+        async def fake_update(job_id, **kw):
+            captured.update(kw)
+            captured["job_id"] = job_id
+            return {"job_id": job_id, "name": kw["name"], "next_run_time": None}
+
+        import scheduler as sched
+        monkeypatch.setattr(sched, "update_job", fake_update)
+
+        resp = await save_workflow(WorkflowSaveRequest(graph=GRAPH, job_id="existing-9"))
+        assert resp["ok"] is True
+        assert resp["updated"] is True
+        assert captured["job_id"] == "existing-9"
+        assert captured["graph"] == GRAPH
+
+    @pytest.mark.asyncio
+    async def test_save_with_unknown_job_id_reports_not_found(self, monkeypatch):
+        from routes.workflow import WorkflowSaveRequest, save_workflow
+
+        async def fake_update(job_id, **kw):
+            return None
+
+        import scheduler as sched
+        monkeypatch.setattr(sched, "update_job", fake_update)
+
+        resp = await save_workflow(WorkflowSaveRequest(graph=GRAPH, job_id="ghost"))
+        assert resp["ok"] is False
+        assert resp.get("not_found") is True
