@@ -51,7 +51,25 @@
         background-image: radial-gradient(circle, var(--border) 1px, transparent 1px);
         background-size: 22px 22px;
       }
-      #wf-edges { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+      #wf-edges { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+      #wf-world { position: absolute; inset: 0; transform-origin: 0 0; }
+      #wf-canvas { cursor: grab; }
+      #wf-canvas.is-panning { cursor: grabbing; }
+      .wf-zoom { display: flex; align-items: center; gap: 4px; }
+      .wf-zoom button {
+        height: 26px;
+        min-width: 26px;
+        padding: 0 6px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--surface2);
+        color: var(--text);
+        font-size: 0.78rem;
+        cursor: pointer;
+        line-height: 1;
+      }
+      .wf-zoom button:hover { border-color: var(--accent); }
+      .wf-zoom .wf-zoom-label { min-width: 46px; text-align: center; }
       path.wf-edge { fill: none; stroke: var(--accent); stroke-width: 1.8; }
       path.wf-temp { fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-dasharray: 5 4; }
       .wf-node {
@@ -161,19 +179,27 @@
       <button class="wf-btn" id="wf-add-trigger" title="Add a trigger">+ Trigger</button>
       <button class="wf-btn" id="wf-add-skill" title="Add a skill step">+ Skill</button>
       <button class="wf-btn" id="wf-add-memory" title="Enable memory">+ Memory</button>
+      <span class="wf-zoom">
+        <button id="wf-zoom-out" title="Zoom out">−</button>
+        <button id="wf-zoom-label" class="wf-zoom-label" title="Reset zoom to 100%">100%</button>
+        <button id="wf-zoom-in" title="Zoom in">+</button>
+        <button id="wf-zoom-fit" title="Fit all nodes on screen">Fit</button>
+      </span>
       <button class="wf-btn wf-btn-primary" id="wf-save" title="Save and schedule">Save &amp; Schedule</button>
       <span class="wf-msg" id="wf-msg"></span>
     </div>
     <div id="wf-canvas">
-      <svg id="wf-edges" aria-hidden="true">
-        <defs>
-          <marker id="wf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-            <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--accent)" />
-          </marker>
-        </defs>
-      </svg>
-      <div id="wf-nodes"></div>
-      <div class="wf-hint">Drag nodes to move · drag from a node's right dot onto another node to connect · click a node to edit · ✕ to delete</div>
+      <div id="wf-world">
+        <svg id="wf-edges" aria-hidden="true">
+          <defs>
+            <marker id="wf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--accent)" />
+            </marker>
+          </defs>
+        </svg>
+        <div id="wf-nodes"></div>
+      </div>
+      <div class="wf-hint">Drag a node to move · drag empty canvas to pan · scroll to zoom · drag right dot onto a node to connect · click a node to edit · ✕ to delete</div>
     </div>
 
     <script nonce="__CSP_NONCE__">
@@ -182,9 +208,101 @@
 
         var SVG_NS = 'http://www.w3.org/2000/svg';
         var canvas = document.getElementById('wf-canvas');
+        var world = document.getElementById('wf-world');
         var svg = document.getElementById('wf-edges');
         var nodesEl = document.getElementById('wf-nodes');
         var msg = document.getElementById('wf-msg');
+
+        // ── Viewport (pan + zoom) ──────────────────────────────────
+        // Nodes live in world coordinates; #wf-world is the transformed
+        // layer, so saved graphs are independent of what the user sees.
+        var view = { x: 0, y: 0, k: 1 };
+        var zoomLabel = document.getElementById('wf-zoom-label');
+
+        function applyView() {
+          view.k = Math.min(2.5, Math.max(0.25, view.k));
+          world.style.transform =
+            'translate(' + view.x + 'px, ' + view.y + 'px) scale(' + view.k + ')';
+          canvas.style.backgroundPosition = view.x + 'px ' + view.y + 'px';
+          canvas.style.backgroundSize = 22 * view.k + 'px ' + 22 * view.k + 'px';
+          if (zoomLabel) zoomLabel.textContent = Math.round(view.k * 100) + '%';
+        }
+
+        function screenToWorld(pt) {
+          return { x: (pt.x - view.x) / view.k, y: (pt.y - view.y) / view.k };
+        }
+
+        function zoomAt(cx, cy, factor) {
+          // Keep the world point under (cx, cy in canvas px) fixed.
+          var k2 = Math.min(2.5, Math.max(0.25, view.k * factor));
+          var wx = (cx - view.x) / view.k;
+          var wy = (cy - view.y) / view.k;
+          view.k = k2;
+          view.x = cx - wx * k2;
+          view.y = cy - wy * k2;
+          applyView();
+        }
+
+        function zoomCenter(factor) {
+          zoomAt(canvas.clientWidth / 2, canvas.clientHeight / 2, factor);
+        }
+
+        function fitView() {
+          if (!nodes.length) return;
+          var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+          nodes.forEach(function (n) {
+            var el = nodeEl(n.id);
+            var w = el ? el.offsetWidth : 200, h = el ? el.offsetHeight : 60;
+            minX = Math.min(minX, n.pos.x);
+            minY = Math.min(minY, n.pos.y);
+            maxX = Math.max(maxX, n.pos.x + w);
+            maxY = Math.max(maxY, n.pos.y + h);
+          });
+          var pad = 60;
+          var cw = canvas.clientWidth - pad * 2, ch = canvas.clientHeight - pad * 2;
+          var k = Math.min(1, Math.min(cw / (maxX - minX), ch / (maxY - minY)));
+          view.k = Math.max(0.25, k);
+          view.x = pad + (cw - (maxX - minX) * view.k) / 2 - minX * view.k;
+          view.y = pad + (ch - (maxY - minY) * view.k) / 2 - minY * view.k;
+          applyView();
+        }
+
+        // Pan: drag empty canvas. Node drags stop propagation before this.
+        var panState = null;
+        canvas.addEventListener('pointerdown', function (e) {
+          if (e.button !== 0) return;
+          if (e.target.closest('.wf-node') || e.target.closest('.wf-hint')) return;
+          panState = { sx: e.clientX, sy: e.clientY, ox: view.x, oy: view.y };
+          canvas.classList.add('is-panning');
+          canvas.setPointerCapture(e.pointerId);
+          e.preventDefault();
+        });
+        canvas.addEventListener('pointermove', function (e) {
+          if (!panState) return;
+          view.x = panState.ox + (e.clientX - panState.sx);
+          view.y = panState.oy + (e.clientY - panState.sy);
+          applyView();
+        });
+        canvas.addEventListener('pointerup', function () {
+          panState = null;
+          canvas.classList.remove('is-panning');
+        });
+
+        // Wheel = zoom at cursor; wheel with Ctrl (trackpad pinch) too.
+        canvas.addEventListener('wheel', function (e) {
+          e.preventDefault();
+          var r = canvas.getBoundingClientRect();
+          zoomAt(e.clientX - r.left, e.clientY - r.top, e.deltaY < 0 ? 1.12 : 1 / 1.12);
+        }, { passive: false });
+
+        document.getElementById('wf-zoom-in').addEventListener('click', function () { zoomCenter(1.2); });
+        document.getElementById('wf-zoom-out').addEventListener('click', function () { zoomCenter(1 / 1.2); });
+        document.getElementById('wf-zoom-fit').addEventListener('click', fitView);
+        zoomLabel.addEventListener('click', function () {
+          view = { x: 0, y: 0, k: 1 };
+          applyView();
+        });
+        applyView();
 
         var nodes = []; // {id, type, pos:{x,y}, data:{...}}
         var edges = []; // {source, target}
@@ -217,11 +335,18 @@
           msg.className = 'wf-msg' + (cls ? ' ' + cls : '');
         }
 
+        var addCascade = 0;
         function makeNode(type, data) {
+          // Land near the middle of what's visible (not world origin) so a
+          // panned-away canvas still shows the node; small cascade so
+          // repeated adds don't stack exactly.
+          addCascade = (addCascade + 1) % 6;
+          var r = canvas.getBoundingClientRect();
+          var c = screenToWorld({ x: r.width / 2, y: r.height / 2 });
           return {
             id: uid(),
             type: type,
-            pos: { x: 60 + Math.random() * 140, y: 70 + Math.random() * 160 },
+            pos: { x: c.x - 90 + addCascade * 26, y: c.y - 30 + addCascade * 34 },
             data: data
           };
         }
@@ -327,7 +452,7 @@
         }
         function canvasXY(e) {
           var r = canvas.getBoundingClientRect();
-          return { x: e.clientX - r.left, y: e.clientY - r.top };
+          return screenToWorld({ x: e.clientX - r.left, y: e.clientY - r.top });
         }
 
         // ── Dragging ───────────────────────────────────────────────
@@ -352,11 +477,13 @@
 
         document.addEventListener('pointermove', function (e) {
           if (!dragState) return;
-          var dx = e.clientX - dragState.startX;
-          var dy = e.clientY - dragState.startY;
+          // Screen deltas → world deltas (÷ zoom); nodes may go negative now
+          // that panning exists — the viewport, not the origin, frames them.
+          var dx = (e.clientX - dragState.startX) / view.k;
+          var dy = (e.clientY - dragState.startY) / view.k;
           if (!dragState.moved && Math.abs(dx) + Math.abs(dy) > 4) dragState.moved = true;
-          dragState.node.pos.x = Math.max(0, dragState.origX + dx);
-          dragState.node.pos.y = Math.max(0, dragState.origY + dy);
+          dragState.node.pos.x = dragState.origX + dx;
+          dragState.node.pos.y = dragState.origY + dy;
           dragState.el.style.left = dragState.node.pos.x + 'px';
           dragState.el.style.top = dragState.node.pos.y + 'px';
           drawEdges();
@@ -661,6 +788,7 @@
             .then(function (data) {
               if (data.graph && data.graph.nodes && data.graph.nodes.length) {
                 hydrate(data.graph);
+                fitView(); // wide workflows (chat jobs synthesize a long row) must not overflow
                 setMsg(
                   (data.synthesized
                     ? 'Reconstructed "' + data.name + '" from its schedule — '
