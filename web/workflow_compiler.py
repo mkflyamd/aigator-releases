@@ -69,12 +69,15 @@ def compile_workflow(graph: dict | str) -> dict | None:
             pass  # already captured
         elif ntype == "skill":
             sid = ndata.get("id", "")
+            instr = ndata.get("instruction", "")
             if sid:
                 skills.append(sid)
-            instr = ndata.get("instruction", "")
             if instr:
-                skill_prompts.append(f"Use {sid} to: {instr}")
-            else:
+                # A skill node with no id is a prompt holder (from chat-job
+                # synthesis) — keep its text verbatim so the job's prompt
+                # survives the first builder save.
+                skill_prompts.append(instr if not sid else f"Use {sid} to: {instr}")
+            elif sid:
                 skill_prompts.append(f"Run the {sid} skill")
         elif ntype == "memory":
             memory_enabled = ndata.get("enabled", True)
@@ -115,6 +118,74 @@ def compile_workflow(graph: dict | str) -> dict | None:
         "memory_enabled": memory_enabled,
         "end_date": end_date,
     }
+
+
+def workflow_graph_from_job(job: dict) -> dict | None:
+    """Reconstruct a builder graph from a job row that has no saved graph.
+
+    Chat-created schedules (schedule_task) and jobs predating graph
+    persistence store only text — name, prompt, trigger, skills, memory.
+    This synthesizes the equivalent linear graph (trigger → skills → memory)
+    so every workflow can be opened and edited in the builder; the first
+    save turns the synthesis into a real persisted graph. The job's full
+    prompt becomes the first skill node's instruction so nothing is lost.
+
+    Expects a get_job()-style dict (trigger_args parsed to a dict; graph
+    and skills may be raw values — handled defensively).
+    """
+    import json as _json
+
+    trigger_type = job.get("trigger_type") or "interval"
+    if trigger_type not in TRIGGER_TYPES:
+        return None
+
+    trigger_args = job.get("trigger_args") or {}
+    if isinstance(trigger_args, str):
+        try:
+            trigger_args = _json.loads(trigger_args)
+        except _json.JSONDecodeError:
+            trigger_args = {}
+
+    skills = job.get("skills") or []
+    if isinstance(skills, str):
+        try:
+            skills = _json.loads(skills)
+        except _json.JSONDecodeError:
+            skills = []
+
+    memory_enabled = bool(job.get("memory_enabled"))
+
+    nodes: list[dict] = []
+    edges: list[dict] = []
+    prompt = job.get("prompt") or ""
+
+    trigger_data = {"label": job.get("name") or "Workflow", "type": trigger_type}
+    trigger_data.update(trigger_args)
+    nodes.append({"id": "n1", "type": "trigger", "position": {"x": 80, "y": 180},
+                  "data": trigger_data})
+
+    seq = 2
+    skill_ids = [s for s in skills if s]
+    if not skill_ids:
+        # No skill steps — one id-less node carries the whole prompt so
+        # editing + save can't silently drop it.
+        skill_ids = [""]
+    for i, sid in enumerate(skill_ids):
+        instruction = prompt if i == 0 else ""
+        nodes.append({"id": f"n{seq}", "type": "skill",
+                      "position": {"x": 80 + seq * 240, "y": 180},
+                      "data": {"id": sid, "instruction": instruction}})
+        edges.append({"id": f"e{len(edges)}", "source": f"n{seq - 1}", "target": f"n{seq}"})
+        seq += 1
+
+    if memory_enabled:
+        nodes.append({"id": f"n{seq}", "type": "memory",
+                      "position": {"x": 80 + seq * 240, "y": 180},
+                      "data": {"enabled": True}})
+        edges.append({"id": f"e{len(edges)}", "source": f"n{seq - 1}", "target": f"n{seq}"})
+        seq += 1
+
+    return {"nodes": nodes, "edges": edges}
 
 
 def _build_trigger_args(trigger: dict, trigger_type: str) -> dict:

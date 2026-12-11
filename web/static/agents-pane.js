@@ -1238,16 +1238,16 @@ function _openJobDetail(job) {
   delBtn.addEventListener('click', () => _apDelete(job.job_id));
 
   actions.append(runBtn, pauseBtn);
-  // Jobs built in the visual builder carry their graph — reopen it there.
-  if (job.graph) {
-    const editBtn = document.createElement('button');
-    editBtn.className = 'ap-card-btn';
-    editBtn.textContent = 'Edit in Builder';
-    editBtn.addEventListener('click', () => {
-      _openWorkflowBuilder('?job_id=' + encodeURIComponent(job.job_id));
-    });
-    actions.append(editBtn);
-  }
+  // Every job can be reopened in the builder: graphed jobs hydrate their
+  // saved canvas; chat jobs get a graph synthesized from name/skills/prompt
+  // (GET /api/workflow/graph). First save persists it.
+  const editBtn = document.createElement('button');
+  editBtn.className = 'ap-card-btn';
+  editBtn.textContent = 'Edit in Builder';
+  editBtn.addEventListener('click', () => {
+    _openWorkflowBuilder('?job_id=' + encodeURIComponent(job.job_id));
+  });
+  actions.append(editBtn);
   actions.append(delBtn);
   body.appendChild(actions);
 }

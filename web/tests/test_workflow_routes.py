@@ -96,6 +96,106 @@ class TestGraphPersistence:
         assert saved["graph"] is None
 
 
+class TestGraphSynthesis:
+    """Chat-created jobs (no stored graph) reopen in the builder via synthesis."""
+
+    def test_synthesizes_linear_graph(self):
+        from workflow_compiler import workflow_graph_from_job
+
+        job = {
+            "name": "Email Digest", "prompt": "Read my inbox",
+            "trigger_type": "interval", "trigger_args": {"minutes": 30},
+            "skills": ["email"], "memory_enabled": 1, "graph": None,
+        }
+        graph = workflow_graph_from_job(job)
+        types = [n["type"] for n in graph["nodes"]]
+        assert types == ["trigger", "skill", "memory"]
+        trig = graph["nodes"][0]["data"]
+        assert trig["label"] == "Email Digest"
+        assert trig["type"] == "interval" and trig["minutes"] == 30
+        assert graph["nodes"][1]["data"] == {"id": "email", "instruction": "Read my inbox"}
+        assert graph["edges"] == [
+            {"id": "e0", "source": "n1", "target": "n2"},
+            {"id": "e1", "source": "n2", "target": "n3"},
+        ]
+
+    def test_no_skills_keeps_prompt_in_holder_node(self):
+        from workflow_compiler import workflow_graph_from_job
+
+        job = {
+            "name": "Plain", "prompt": "Just do the thing",
+            "trigger_type": "cron", "trigger_args": {"hour": 9, "minute": 0},
+            "skills": [], "memory_enabled": 0,
+        }
+        graph = workflow_graph_from_job(job)
+        types = [n["type"] for n in graph["nodes"]]
+        assert types == ["trigger", "skill"]
+        assert graph["nodes"][1]["data"] == {"id": "", "instruction": "Just do the thing"}
+
+    def test_prompt_survives_compile_round_trip(self):
+        """compile(synthesize(job)) keeps prompt text, skills, memory, trigger."""
+        from workflow_compiler import compile_workflow, workflow_graph_from_job
+
+        job = {
+            "name": "Email Digest", "prompt": "Read my inbox and report",
+            "trigger_type": "interval", "trigger_args": {"minutes": 30},
+            "skills": ["email", "teams"], "memory_enabled": 1,
+        }
+        compiled = compile_workflow(workflow_graph_from_job(job))
+        assert compiled["name"] == "Email Digest"
+        assert compiled["trigger_type"] == "interval"
+        assert compiled["trigger_args"]["minutes"] == 30
+        assert compiled["skills"] == ["email", "teams"]
+        assert compiled["memory_enabled"] is True
+        assert "Read my inbox and report" in compiled["prompt"]
+
+    def test_holder_prompt_compiles_verbatim(self):
+        from workflow_compiler import compile_workflow, workflow_graph_from_job
+
+        job = {
+            "name": "Plain", "prompt": "Do the exact thing",
+            "trigger_type": "interval", "trigger_args": {"minutes": 15},
+            "skills": [], "memory_enabled": 0,
+        }
+        compiled = compile_workflow(workflow_graph_from_job(job))
+        assert "Do the exact thing" in compiled["prompt"]
+        assert compiled["prompt"].count("Do the exact thing") == 1
+        assert compiled["skills"] == []
+
+    def test_unknown_trigger_returns_none(self):
+        from workflow_compiler import workflow_graph_from_job
+
+        assert workflow_graph_from_job({"trigger_type": "webhook"}) is None
+
+    @pytest.mark.asyncio
+    async def test_graph_route_synthesizes_for_chat_job(self, tmp_path, monkeypatch):
+        sched = await _make_fake_db(tmp_path, monkeypatch)
+        job = await sched.add_job(  # chat path: no graph
+            name="Email Digest", prompt="Read my inbox", trigger_type="interval",
+            trigger_args={"minutes": 30}, skills=["email"], memory_enabled=True,
+        )
+        # The route imports scheduler by module object — patch through it.
+        from routes.workflow import get_workflow_graph
+
+        resp = await get_workflow_graph(job["job_id"])
+        assert resp["synthesized"] is True
+        assert resp["name"] == "Email Digest"
+        assert [n["type"] for n in resp["graph"]["nodes"]] == ["trigger", "skill", "memory"]
+
+    @pytest.mark.asyncio
+    async def test_graph_route_reports_saved_graph_not_synthesized(self, tmp_path, monkeypatch):
+        sched = await _make_fake_db(tmp_path, monkeypatch)
+        job = await sched.add_job(
+            name="WF", prompt="p", trigger_type="interval",
+            trigger_args={"minutes": 30}, graph=GRAPH,
+        )
+        from routes.workflow import get_workflow_graph
+
+        resp = await get_workflow_graph(job["job_id"])
+        assert resp["synthesized"] is False
+        assert resp["graph"] == GRAPH
+
+
 class TestSaveRoute:
     @pytest.mark.asyncio
     async def test_save_without_job_id_creates(self, monkeypatch):

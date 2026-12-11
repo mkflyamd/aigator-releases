@@ -47,13 +47,29 @@ async def workflow_builder(request: Request):
 
 @router.get("/api/workflow/graph/{job_id}")
 async def get_workflow_graph(job_id: str):
-    """Return the saved builder graph for one job."""
+    """Return the builder graph for one job.
+
+    Jobs with a persisted graph (saved from the builder) return it as-is.
+    Chat-created jobs and pre-graph jobs have no stored graph — one is
+    synthesized from their text fields so every workflow is editable in the
+    builder; 'synthesized' tells the page to label it, and the first save
+    persists it for real.
+    """
     import scheduler as sched
+    from workflow_compiler import workflow_graph_from_job
 
     job = await sched.get_job(job_id)
-    if job is None or not job.get("graph"):
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    graph = job.get("graph")
+    synthesized = False
+    if not graph:
+        graph = workflow_graph_from_job(job)
+        synthesized = True
+    if not graph:
         raise HTTPException(status_code=404, detail="Workflow graph not found")
-    return {"job_id": job_id, "name": job["name"], "graph": job["graph"]}
+    return {"job_id": job_id, "name": job["name"], "graph": graph,
+            "synthesized": synthesized}
 
 
 @router.post("/api/workflow/save", dependencies=[Depends(verify_csrf)])

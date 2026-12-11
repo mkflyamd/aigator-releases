@@ -661,7 +661,13 @@
             .then(function (data) {
               if (data.graph && data.graph.nodes && data.graph.nodes.length) {
                 hydrate(data.graph);
-                setMsg('Editing "' + data.name + '" — Save updates this workflow.', 'ok');
+                setMsg(
+                  (data.synthesized
+                    ? 'Reconstructed "' + data.name + '" from its schedule — '
+                    : 'Editing "' + data.name + '" — ') +
+                  'Save updates this workflow.',
+                  'ok'
+                );
               } else {
                 setMsg('This workflow has no saved graph; started a new one.', 'error');
                 nodes.push(makeNode('trigger', { label: data.name || defaultName(), type: 'interval', minutes: '60' }));
