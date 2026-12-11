@@ -1244,7 +1244,7 @@ function _openJobDetail(job) {
     editBtn.className = 'ap-card-btn';
     editBtn.textContent = 'Edit in Builder';
     editBtn.addEventListener('click', () => {
-      window.open('/workflow-builder?job_id=' + encodeURIComponent(job.job_id), '_blank');
+      _openWorkflowBuilder('?job_id=' + encodeURIComponent(job.job_id));
     });
     actions.append(editBtn);
   }
@@ -1754,13 +1754,29 @@ function _apOpenNewScheduleModal(prefill = '') {
   document.addEventListener('keydown', _keydown);
 }
 
+/* ── Builder window ──────────────────────────────────── */
+
+// /workflow-builder is shell-key gated, and the Electron Gator view denies
+// window.open (routes it to the system browser — which has no shell key, so
+// it 403s). Open it through the shell's openGatorWindow IPC instead: a real
+// Gator window on the same session, so the webRequest handler injects
+// X-AIGator-Shell-Key. Browser mode falls back to window.open.
+function _openWorkflowBuilder(suffix) {
+  const url = new URL('/workflow-builder' + (suffix || ''), window.location.origin).href;
+  if (window.gatorShell && typeof window.gatorShell.openGatorWindow === 'function') {
+    window.gatorShell.openGatorWindow(url);
+  } else {
+    window.open(url, '_blank');
+  }
+}
+
 /* ── Init ────────────────────────────────────────────── */
 
 document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('ap-close-btn')?.addEventListener('click', closeAgentsPane);
   document.getElementById('ap-new-btn')?.addEventListener('click', () => _apStartSchedulePrompt());
   document.getElementById('ap-builder-btn')?.addEventListener('click', () => {
-    window.open('/workflow-builder', '_blank');
+    _openWorkflowBuilder('');
   });
   document.getElementById('ap-back-btn')?.addEventListener('click', () => {
     const btn = document.getElementById('ap-back-btn');
