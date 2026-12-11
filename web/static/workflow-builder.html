@@ -549,21 +549,21 @@
 
         // ── Toolbar ────────────────────────────────────────────────
 
+        // window.prompt() is unsupported in Electron (silently returns null),
+        // so add nodes with defaults and open the inline editor — same modal
+        // as clicking an existing node.
         function addTrigger() {
-          var name = prompt('Workflow name:', defaultName());
-          if (name === null) return;
-          nodes.push(makeNode('trigger', { label: name || defaultName(), type: 'interval', minutes: '60' }));
+          var n = makeNode('trigger', { label: defaultName(), type: 'interval', minutes: '60' });
+          nodes.push(n);
           render();
+          openEdit(n);
         }
 
         function addSkill() {
-          var id = prompt(
-            'Skill ID (e.g. email, jira, onedrive, teams, confluence):',
-            'email'
-          );
-          if (!id) return;
-          nodes.push(makeNode('skill', { id: id.trim(), instruction: '' }));
+          var n = makeNode('skill', { id: 'email', instruction: '' });
+          nodes.push(n);
           render();
+          openEdit(n);
         }
 
         function addMemory() {
