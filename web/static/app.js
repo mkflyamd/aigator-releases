@@ -669,6 +669,7 @@ const SKILL_REGISTRY = [
     label: 'Browse Web',
     icon: ICON('browser'),
     chipAlias: 'browse',
+    _browserPane: true,
     category: 'Productivity',
     chipClass: 'chip-browser',
     connected: true,
@@ -837,6 +838,7 @@ _GOOGLE_SERVICES.forEach((svc) => {
     chipClass: 'chip-skill',
     railHidden: true,
     _userCreated: true,
+    description: s.description || '',
     actions: [],
   });
 });
@@ -1029,6 +1031,7 @@ const DEFAULT_DOCK_FAVS = [
   'jira',
   'slack',
   'code_agent',
+  'browser',
 ];
 const DOCK_ICON_MAP = { email: 'outlook' };
 const _dockIconFile = (id) => DOCK_ICON_MAP[id] || id;
@@ -1547,7 +1550,14 @@ const _TP_SKILL_IDS = new Set([
   'slack',
   'confluence',
   'code_agent',
+  'browser',
 ]); // defined before third-pane.js loads
+
+// Skills that open as a native shell web pane: user-added apps, Google Workspace services,
+// and the built-in Browser.
+function _isShellWebPaneSkill(skill) {
+  return !!(skill && (skill._customApp || skill._googleService || skill._browserPane));
+}
 // Google Workspace service skills — open as native shell panes.
 _GOOGLE_SERVICES.forEach((svc) => {
   _TP_SKILL_IDS.add(svc.id);
@@ -1601,6 +1611,7 @@ function _setPromptDisabled(disabled) {
 function selectSkill(id) {
   const skill = SKILL_MAP[id];
   if (!skill) return;
+  window.gatorShell?.paneTraceClick?.(id);
 
   // Coming-soon skills show inline panel instead of acting
   if (_COMING_SOON_SKILLS[id]) {
@@ -1811,6 +1822,26 @@ function _wireMentionRowFocus(item) {
   });
 }
 
+// Fills a "/" menu row's main zone: icon, then the name and badge on one line
+// with an optional one-line description under them. The description is
+// user-installed SKILL.md text, so it is only ever set via textContent.
+function _fillMentionMain(mainZone, iconHtml, nameHtml, badgeHtml, description) {
+  mainZone.innerHTML = `<span class="skill-mention-icon">${iconHtml}</span>`;
+  const text = document.createElement('span');
+  text.className = 'skill-mention-text';
+  const line = document.createElement('span');
+  line.className = 'skill-mention-line';
+  line.innerHTML = `<span class="skill-mention-name">${nameHtml}</span><span class="skill-mention-badge">${badgeHtml}</span>`;
+  text.appendChild(line);
+  if (description) {
+    const desc = document.createElement('span');
+    desc.className = 'skill-mention-desc';
+    desc.textContent = description;
+    text.appendChild(desc);
+  }
+  mainZone.appendChild(text);
+}
+
 function _openSkillPickerDropdown(query) {
   // If dropdown is already open with the same query, don't rebuild (preserves expanded state)
   if (_mentionDropdown && _slashCurrentQuery === query) return;
@@ -1885,7 +1916,14 @@ function _openSkillPickerDropdown(query) {
 
     const mainZone = document.createElement('span');
     mainZone.className = 'skill-mention-main';
-    mainZone.innerHTML = `<span class="skill-mention-icon">${s.icon}</span><span class="skill-mention-name">/${alias}</span><span class="skill-mention-badge">${escapeHtml(s.label)}${badgeHtml}</span>`;
+    _fillMentionMain(
+      mainZone,
+      s.icon,
+      `/${escapeHtml(alias)}`,
+      `${escapeHtml(s.label)}${badgeHtml}`,
+      s.description,
+    );
+    if (s.description) item.title = s.description;
     mainZone.addEventListener('mousedown', (e) => {
       e.preventDefault();
       _commitSkillChipOnly(s, '/');
@@ -1989,7 +2027,8 @@ function _openSkillPickerDropdown(query) {
       const mainZone = document.createElement('span');
       mainZone.className = 'skill-mention-main';
       const subtitle = cmd.description || (cmd.plugin_id ? `from ${cmd.plugin_id}` : '');
-      mainZone.innerHTML = `<span class="skill-mention-icon">/</span><span class="skill-mention-name">/${escapeHtml(cmd.name)}</span><span class="skill-mention-badge">${escapeHtml(subtitle)}</span>`;
+      _fillMentionMain(mainZone, '/', `/${escapeHtml(cmd.name)}`, '', subtitle);
+      if (subtitle) item.title = subtitle;
       mainZone.addEventListener('mousedown', (e) => {
         e.preventDefault();
         _commitCommandOnly(cmd);
@@ -4275,7 +4314,7 @@ function _renderTabDrafts(tabId) {
 }
 
 function _renderTabSandboxCards(tabId) {
-  _pendingSandboxCards.get(tabId)?.forEach((data) => _showSandboxApproval(data, tabId));
+  _pendingSandboxCards.get(tabId)?.forEach((data) => _showSandboxApproval(data, tabId, true));
 }
 
 function _routeDraftToTab(tabId, draft, data) {
@@ -6051,8 +6090,7 @@ function openDrawer() {
       // code_agent pane both go through hideCustomApp — covers all current and
       // future custom-pane types in one branch.
       const skill = typeof SKILL_MAP !== 'undefined' ? SKILL_MAP[t] : null;
-      const isCustomPane =
-        (skill && (skill._customApp || skill._googleService)) || t === 'code_agent';
+      const isCustomPane = _isShellWebPaneSkill(skill) || t === 'code_agent';
       if (isCustomPane && window.gatorShell.hideCustomApp) {
         window._settingsSavedApp = t;
         window.gatorShell.hideCustomApp(t);
@@ -6423,12 +6461,11 @@ function closeDrawer() {
     ];
     // Only restore if the current pane is still a native app type (or null =
     // no pane opened while settings was up).
-    if (currentType === null || nativeTypes.indexOf(currentType) !== -1) {
+    if (currentType === null || currentType === app || nativeTypes.indexOf(currentType) !== -1) {
       // Custom apps (Google Workspace, custom web apps) and code_agent restore
       // through showCustomApp — covers all current and future custom-pane types.
       const skill = typeof SKILL_MAP !== 'undefined' ? SKILL_MAP[app] : null;
-      const isCustomPane =
-        (skill && (skill._customApp || skill._googleService)) || app === 'code_agent';
+      const isCustomPane = _isShellWebPaneSkill(skill) || app === 'code_agent';
       if (isCustomPane && window.gatorShell.showCustomApp) {
         window.gatorShell.showCustomApp(app);
       } else if (app === 'slack' && window.gatorShell.showSlack) window.gatorShell.showSlack();
@@ -12555,7 +12592,7 @@ function _renderHostEnableCard(data, requestId, cardTab, tabId) {
   card.scrollIntoView({ behavior: 'smooth', block: 'end' });
 }
 
-function _renderHostCommandCard(data, requestId, cardTab, tabId) {
+function _renderHostCommandCard(data, requestId, cardTab, tabId, reload) {
   if (data.enable_required === true && _hostShell.state !== 'on') {
     _renderHostEnableCard(data, requestId, cardTab, tabId);
     return;
@@ -12724,6 +12761,63 @@ function _renderHostCommandCard(data, requestId, cardTab, tabId) {
     countdown.textContent =
       left <= 60 ? `Expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : '';
   }, 1000);
+  const activeStates = ['awaiting_approval', 'preparing', 'running'];
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const waitForRun = async () => {
+    let misses = 0;
+    for (;;) {
+      const res = await fetch(
+        `/api/host-shell/${encodeURIComponent(requestId)}?context_id=${encodeURIComponent(contextId)}`,
+      ).catch(() => null);
+      if (res && (res.status === 404 || res.status === 410)) return { gone: true };
+      const body = res && res.ok ? await res.json().catch(() => null) : null;
+      if (body && body.run && !activeStates.includes(body.run.state)) return body;
+      misses = body ? 0 : misses + 1;
+      if (misses >= 30) return { lost: true };
+      await pause(700);
+    }
+  };
+  const describeRun = (state, record, result) => {
+    if (state === 'finished')
+      return result.exit_code === 0
+        ? '✓ Finished · exit code 0'
+        : `Failed · exit code ${result.exit_code}`;
+    if (state === 'timed_out') return 'Timed out · the command was stopped at its time limit.';
+    if (state === 'cancelled') return 'You stopped this command.';
+    if (state === 'policy_blocked')
+      return 'Blocked · your administrator has turned off running commands on this computer.';
+    if (state === 'interrupted') return 'AI Gator restarted while this command was running.';
+    if (state === 'failed_to_start')
+      return record?.reason === 'concurrency_cap'
+        ? 'Could not start · too many commands are already running in this tab.'
+        : 'Could not start the command.';
+    return `Ended · ${state}`;
+  };
+  const settleRun = (body, tellAgent) => {
+    if (body.gone) {
+      expire();
+      return;
+    }
+    settled = true;
+    stopClock();
+    actions.remove();
+    _pendingSandboxCards.get(cardTab)?.delete(requestId);
+    if (body.lost) {
+      footNote.textContent =
+        'Lost contact with AI Gator. The command may still be running. Reload to see where it ended.';
+      return;
+    }
+    const result = body.result || {};
+    const text = [result.stdout, result.stderr, result.error].filter(Boolean).join('\n');
+    output.textContent = text || '(no output)';
+    output.hidden = false;
+    footNote.textContent = describeRun(body.run?.state, body.run, result);
+    if (tellAgent)
+      _sendSandboxFollowUp(
+        tabId,
+        `I ran command request ${requestId}. Call host_command_result with that request_id to read the output.`,
+      ).catch((e) => console.warn('[host-shell] follow-up not sent:', e));
+  };
   const showRunning = () => {
     running = true;
     busy = true;
@@ -12737,34 +12831,26 @@ function _renderHostCommandCard(data, requestId, cardTab, tabId) {
     try {
       const out = await call;
       const first = action !== 'run' || _hostRunsInFlight.delete(requestId);
+      if (action === 'run') {
+        settleRun(out, first);
+        return;
+      }
+      if (out?.status === 'expired') {
+        expire();
+        return;
+      }
       settled = true;
       stopClock();
       actions.remove();
       _pendingSandboxCards.get(cardTab)?.delete(requestId);
-      if (action === 'cancel' && out?.status === 'done') {
+      if (out?.status && out.status !== 'denied') {
         footNote.textContent = 'This command had already finished.';
         return;
       }
-      if (action === 'cancel') {
-        footNote.textContent = 'You cancelled this. Nothing was run.';
-        _sendSandboxFollowUp(
-          tabId,
-          `Cancelled. I did not run command request ${requestId}. Do not retry it; carry on without it, or ask me what I want.`,
-        ).catch((e) => console.warn('[host-shell] follow-up not sent:', e));
-        return;
-      }
-      const result = out.result || {};
-      const text = [result.stdout, result.stderr, result.error].filter(Boolean).join('\n');
-      output.textContent = text || '(no output)';
-      output.hidden = false;
-      footNote.textContent =
-        result.exit_code === 0
-          ? '✓ Finished · exit code 0'
-          : `Failed · exit code ${result.exit_code}`;
-      if (!first) return;
+      footNote.textContent = 'You cancelled this. Nothing was run.';
       _sendSandboxFollowUp(
         tabId,
-        `I ran command request ${requestId}. Call host_command_result with that request_id to read the output.`,
+        `Cancelled. I did not run command request ${requestId}. Do not retry it; carry on without it, or ask me what I want.`,
       ).catch((e) => console.warn('[host-shell] follow-up not sent:', e));
     } catch (err) {
       const first = action !== 'run' || _hostRunsInFlight.delete(requestId);
@@ -12793,7 +12879,7 @@ function _renderHostCommandCard(data, requestId, cardTab, tabId) {
     } else {
       cancel.disabled = true;
     }
-    const call = send(action);
+    const call = action === 'run' ? send('run').then(() => waitForRun()) : send(action);
     if (action === 'run') _hostRunsInFlight.set(requestId, call);
     await follow(action, call);
   };
@@ -12820,10 +12906,37 @@ function _renderHostCommandCard(data, requestId, cardTab, tabId) {
   if (inFlight) {
     showRunning();
     follow('run', inFlight);
+  } else if (reload) {
+    // The page was reloaded: this card is drawn fresh, but its command may already be running or over.
+    // Nothing else is following the run, so this card only shows where it stands and does not tell the agent.
+    (async () => {
+      const res = await fetch(`/api/runs?context_id=${encodeURIComponent(contextId)}`).catch(
+        () => null,
+      );
+      const listed = res && res.ok ? await res.json().catch(() => null) : null;
+      const record = Array.isArray(listed?.runs)
+        ? listed.runs.find((r) => r.id === requestId)
+        : null;
+      if (!record || record.state === 'awaiting_approval' || settled) return;
+      if (record.state === 'expired') {
+        expire();
+        return;
+      }
+      if (record.state === 'denied') {
+        settled = true;
+        stopClock();
+        actions.remove();
+        _pendingSandboxCards.get(cardTab)?.delete(requestId);
+        footNote.textContent = 'You cancelled this. Nothing was run.';
+        return;
+      }
+      if (activeStates.includes(record.state)) showRunning();
+      settleRun(await waitForRun(), false);
+    })().catch((err) => console.warn('[host-shell] could not rejoin the run:', err));
   }
 }
 
-function _showSandboxApproval(data, ownerTabId) {
+function _showSandboxApproval(data, ownerTabId, reload) {
   const requestId = data && typeof data.request_id === 'string' ? data.request_id : '';
   if (!requestId) return;
   // The card belongs to the tab that asked. Keep it for that tab and draw it when the tab is shown,
@@ -12840,7 +12953,13 @@ function _showSandboxApproval(data, ownerTabId) {
   );
   if (seen) return;
   if (data.tool === 'run_on_host') {
-    _renderHostCommandCard(data, requestId, cardTab, ownerTabId || _activeTabId || 'default');
+    _renderHostCommandCard(
+      data,
+      requestId,
+      cardTab,
+      ownerTabId || _activeTabId || 'default',
+      reload,
+    );
     return;
   }
   const card = document.createElement('div');
@@ -13043,26 +13162,23 @@ function _showSandboxApproval(data, ownerTabId) {
 function _gatorNavAfterApproval(nav, card) {
   const app = nav.app;
   const gs = window.gatorShell;
+  // openThirdPane closes any classic pane (e.g. the coding agent) before it tiles the native
+  // app, and syncs the dock spin; a direct gatorShell.show*() would leave both open.
   if (app === 'outlook') {
-    if (gs.showOutlook) gs.showOutlook();
+    openThirdPane('email');
   } else if (app === 'slack') {
-    if (gs.showSlack) gs.showSlack();
+    openThirdPane('slack');
     if (nav.channel_id && gs.navigateSlackPin) {
       const target = nav.thread_ts ? `${nav.channel_id}:${nav.thread_ts}` : nav.channel_id;
       gs.navigateSlackPin(target);
     }
   } else if (app === 'teams') {
-    if (gs.showTeams) gs.showTeams();
+    openThirdPane('teams');
     if (nav.chat_id && gs.navigateTeamsPin) gs.navigateTeamsPin(nav.chat_id);
   } else if (app === 'jira' && nav.url) {
-    if (gs.showJira) gs.showJira();
-    if (gs.navigateJiraPin) gs.navigateJiraPin(nav.url);
+    openThirdPane('jira');
+    if (gs.navigateJiraPin && _jiraNativeEnabled()) gs.navigateJiraPin(nav.url);
   }
-  // Post-approval navigation opens native apps directly instead of going
-  // through openThirdPane(), which normally invokes this hook. Reuse the
-  // same pane-open UI synchronization so the split-view restore button is
-  // visible for both automatic navigation and a later "View in …" click.
-  window._gatorSpinOnPaneOpen?.(app);
   // Inject 'View in [App] \u2197' link into card footer
   const footer = card && card.querySelector('.gcc-footer');
   if (!footer) return;
@@ -14535,18 +14651,17 @@ function _injectDraftApprovalCard(
         } else if (config.service === 'teams') {
           if (!data.chat_id || !window.gatorShell?.navigateTeamsPin)
             throw new Error('No Teams conversation');
-          if (window.gatorShell.showTeams) window.gatorShell.showTeams();
-          await window.gatorShell.navigateTeamsPin(data.chat_id);
+          await _openNativePinPane('teams', data.chat_id);
           editLink.textContent = 'Viewing Teams \u2197';
         } else if (config.service === 'slack') {
           if (!data.channel_id || !window.gatorShell?.navigateSlackPin)
             throw new Error('No Slack conversation');
-          if (window.gatorShell.showSlack) window.gatorShell.showSlack();
-          await window.gatorShell.navigateSlackPin(data.channel_id);
+          await _openNativePinPane('slack', data.channel_id);
           editLink.textContent = 'Viewing Slack \u2197';
         }
       } catch (err) {
         editLink.textContent = config.openLabel || 'Open in ' + config.paneLabel;
+        console.warn('Approval card: could not open ' + config.service + ' pane', err);
         if (config.service === 'email' && err && err.message) {
           _showConnectivityToast("Couldn't open in Outlook: " + err.message, 'warn');
         }
@@ -14557,6 +14672,16 @@ function _injectDraftApprovalCard(
 
   document.getElementById('messages').appendChild(card);
   if (scroll) card.scrollIntoView({ behavior: 'smooth', block: 'end' });
+}
+
+// Open Teams/Slack via openThirdPane so any classic pane is closed first; a direct
+// gatorShell.show*() would leave it open beside the native tile.
+async function _openNativePinPane(service, id) {
+  const shell = window.gatorShell;
+  if (typeof openThirdPane === 'function') openThirdPane(service);
+  else if (service === 'teams' && shell.showTeams) shell.showTeams();
+  else if (service === 'slack' && shell.showSlack) shell.showSlack();
+  await (service === 'teams' ? shell.navigateTeamsPin(id) : shell.navigateSlackPin(id));
 }
 
 function addMessage(role, html) {
@@ -19113,7 +19238,7 @@ const GatorChat = {
     if (GATOR_NATIVE_PANE_TYPES.indexOf(t) !== -1) return true;
     // Custom web apps and Google Workspace services are also native shell panes
     const skill = typeof SKILL_MAP !== 'undefined' ? SKILL_MAP[t] : null;
-    return !!(skill && (skill._customApp || skill._googleService));
+    return _isShellWebPaneSkill(skill);
   },
 
   _paneOpen() {
@@ -21460,11 +21585,36 @@ function _initOnReady() {
     .catch(() => {});
   const addBtn = document.getElementById('custom-app-add-btn');
   if (addBtn) addBtn.addEventListener('click', _addCustomApp);
+  _initSearchEngineSetting();
   _initGoogleWorkspaceSettings();
   _initClearCredentialsSettings();
   _initSandboxSettings();
   _initHostShell();
   _initPermissionSettings();
+}
+
+async function _initSearchEngineSetting() {
+  const row = document.getElementById('search-engine-row');
+  const select = document.getElementById('search-engine-select');
+  const shell = window.gatorShell;
+  if (!row || !select || !shell || !shell.getSearchEngine) return;
+  try {
+    const { engine, engines } = await shell.getSearchEngine();
+    select.replaceChildren(
+      ...engines.map((e) => {
+        const opt = document.createElement('option');
+        opt.value = e.id;
+        opt.textContent = e.name;
+        return opt;
+      }),
+    );
+    select.value = engine;
+    select.addEventListener('change', async () => {
+      const ok = await shell.setSearchEngine(select.value);
+      if (!ok) select.value = (await shell.getSearchEngine()).engine;
+    });
+    row.classList.remove('hidden');
+  } catch {}
 }
 
 function _initClearCredentialsSettings() {

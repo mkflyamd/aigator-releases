@@ -6,6 +6,10 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('gatorShell', {
   isShell: true,
   platform: process.platform,
+  ...(process.env.AIGATOR_PANE_TRACE === '1'
+    ? { paneTraceClick: (app) => ipcRenderer.send('pane-trace:click', app, Date.now()) }
+    : {}),
+  switchPane: (to, seq) => ipcRenderer.invoke('pane:switch', to, seq),
 
   // ── Slack (backwards-compatible — existing callers unchanged) ──────
   showSlack: () => ipcRenderer.invoke('external-pane:show', 'slack'),
@@ -92,6 +96,8 @@ contextBridge.exposeInMainWorld('gatorShell', {
   // ── Generic custom app panes ───────────────────────────────────────
   // show/hide/navigate for any custom app by id (e.g. 'custom-gmail').
   showCustomApp: (id) => ipcRenderer.invoke('external-pane:show', id),
+  getSearchEngine: () => ipcRenderer.invoke('search-engine:get'),
+  setSearchEngine: (id) => ipcRenderer.invoke('search-engine:set', id),
   hideCustomApp: (id) => ipcRenderer.invoke('external-pane:hide', id),
   createCustomApp: (appConfig) => ipcRenderer.invoke('custom-app:create', appConfig),
   customAppSetHidden: (id, hidden) => ipcRenderer.invoke('custom-app:set-hidden', id, hidden),

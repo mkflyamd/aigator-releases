@@ -6,6 +6,10 @@ routes/host_shell_routes.py. Every request is single use: it runs once, for the
 tab that asked, and expires 10 minutes after it was created. In-memory
 (single-process desktop backend): a restart forgets pending requests, which only
 means asking again.
+
+This module is the approval registry for host cards. The run itself (its state, process,
+Stop and persisted record) belongs to runs/supervisor.py; creating a request opens its
+record there, and the one expiry clock here tells the supervisor when a request lapsed.
 """
 from __future__ import annotations
 
@@ -13,9 +17,7 @@ import re
 import threading
 import time
 import uuid
-from dataclasses import dataclass
-
-from proc_utils import kill_process_tree
+from dataclasses import dataclass, replace
 
 REQUEST_TTL_SECONDS = 600
 RESULT_TTL_SECONDS = 1800
@@ -59,17 +61,17 @@ class HostRequest:
     timeout: int
     risks: tuple[str, ...]
     created_at: float
-    status: str = "pending"  # pending | running | done | denied
+    expires_at: float
+    status: str = "pending"  # pending | running | done | denied | expired
     result: dict | None = None
     finished_at: float = 0.0
-    proc: object | None = None
-    stopped: bool = False
     needs_enable: bool = False
     started_at: float = 0.0
 
 
 _LOCK = threading.Lock()
 _REQUESTS: dict[str, HostRequest] = {}
+_EXPIRED_EVENTS: list[str] = []
 _ENABLE_DECLINED: set[str] = set()
 
 
@@ -96,16 +98,38 @@ def _purge(now: float) -> None:
         del _REQUESTS[rid]
 
 
+def _expire_locked(now: float) -> None:
+    for req in _REQUESTS.values():
+        if req.status == "pending" and now >= req.expires_at:
+            req.status, req.finished_at = "expired", now
+            _EXPIRED_EVENTS.append(req.id)
+
+
+def expire_due(now: float | None = None) -> list[str]:
+    """The one expiry clock: lapse every overdue pending request and return the ids not yet reported."""
+    now = time.time() if now is None else now
+    with _LOCK:
+        _expire_locked(now)
+        events = list(_EXPIRED_EVENTS)
+        _EXPIRED_EVENTS.clear()
+    return events
+
+
 def create(context_id: str, command: str, cwd: str, shell: str, reason: str, timeout: int,
            now: float | None = None) -> HostRequest:
     now = time.time() if now is None else now
     req = HostRequest(
         id=uuid.uuid4().hex, context_id=context_id or "", command=command, cwd=cwd, shell=shell,
         reason=reason, timeout=timeout, risks=risk_flags(command), created_at=now,
+        expires_at=now + REQUEST_TTL_SECONDS,
     )
     with _LOCK:
         _purge(now)
         _REQUESTS[req.id] = req
+    from runs.supervisor import get_supervisor
+
+    get_supervisor().open_approval(run_id=req.id, context_id=req.context_id, path="host", kind="command",
+                                   scope="tab", expires_at=req.expires_at)
     return req
 
 
@@ -120,15 +144,16 @@ def _owned(request_id: str, context_id: str) -> HostRequest:
 
 def claim(request_id: str, context_id: str, now: float | None = None) -> HostRequest:
     """pending -> running. Raises unless the request is pending, unexpired, this tab's, and running commands is
-    still turned on. The setting is read under the lock that stop_all takes, so a turn-off either lands before
-    this claim (refused here) or after it (stop_all sees the running request and stops it)."""
+    still turned on. The setting is read under the lock, so a turn-off that lands before this claim is refused
+    here; one that lands after it is caught by the Run route, which stops the run it just started."""
     now = time.time() if now is None else now
     with _LOCK:
         req = _owned(request_id, context_id)
+        _expire_locked(now)
+        if req.status == "expired":
+            raise HostRequestError(410, "This command request expired (requests last 10 minutes). Ask AI Gator to propose it again.")
         if req.status != "pending":
             raise HostRequestError(409, f"This command request was already {req.status}.")
-        if now - req.created_at > REQUEST_TTL_SECONDS:
-            raise HostRequestError(410, "This command request expired (requests last 10 minutes). Ask AI Gator to propose it again.")
         if not user_enabled():
             raise HostRequestError(409, "Running commands is turned off. Turn it on, then run the command.")
         req.status = "running"
@@ -141,30 +166,6 @@ def finish(request_id: str, result: dict, now: float | None = None) -> None:
         req = _REQUESTS.get(request_id)
         if req is not None:
             req.status, req.result, req.finished_at = "done", result, time.time() if now is None else now
-            req.proc = None
-
-
-def attach(request_id: str, proc) -> None:
-    """Remember the running process so Stop and app quit can kill it; kill it now if Stop already came."""
-    with _LOCK:
-        req = _REQUESTS.get(request_id)
-        if req is None:
-            return
-        req.proc = proc
-        kill_now = req.stopped
-    if kill_now:
-        kill_process_tree(proc)
-
-
-def stop_all() -> None:
-    """App quit: kill every command still running."""
-    with _LOCK:
-        running = [r for r in _REQUESTS.values() if r.status == "running"]
-        for req in running:
-            req.stopped = True
-        procs = [r.proc for r in running if r.proc is not None]
-    for proc in procs:
-        kill_process_tree(proc)
 
 
 def deny(request_id: str, context_id: str, now: float | None = None) -> HostRequest:
@@ -178,8 +179,9 @@ def deny(request_id: str, context_id: str, now: float | None = None) -> HostRequ
 
 
 def cancel(request_id: str, context_id: str, now: float | None = None) -> HostRequest:
-    """The user's Cancel or Stop click. Pending is denied, running is killed, and one that already ended
-    (the click raced the command finishing, or was repeated) is returned as it is, so the outcome is not an error."""
+    """The user's Cancel click on a pending request: it is denied, and declining the turn-on card is remembered so
+    the model is not asked to propose the command again. A request that is no longer pending is returned as it is;
+    stopping a running one belongs to the Run Supervisor."""
     now = time.time() if now is None else now
     with _LOCK:
         req = _owned(request_id, context_id)
@@ -187,14 +189,7 @@ def cancel(request_id: str, context_id: str, now: float | None = None) -> HostRe
             req.status, req.finished_at = "denied", now
             if req.needs_enable:
                 _ENABLE_DECLINED.add(req.context_id)
-            return req
-        if req.status != "running":
-            return req
-        req.stopped = True
-        proc = req.proc
-    if proc is not None:
-        kill_process_tree(proc)
-    return req
+        return req
 
 
 def lookup(request_id: str, context_id: str, now: float | None = None) -> tuple[str, HostRequest | None]:
@@ -204,9 +199,46 @@ def lookup(request_id: str, context_id: str, now: float | None = None) -> tuple[
         req = _REQUESTS.get(request_id)
         if req is None or req.context_id != (context_id or ""):
             return "none", None
-        if req.status == "pending" and now - req.created_at > REQUEST_TTL_SECONDS:
-            return "expired", req
+        _expire_locked(now)
         return req.status, req
+
+
+def sync_expiry() -> None:
+    """Lapse overdue requests and let the supervisor's records follow. Every reader of a request calls this first."""
+    events = expire_due()
+    if not events:
+        return
+    from runs.supervisor import get_supervisor
+
+    for request_id in events:
+        get_supervisor().mark_expired(request_id)
+
+
+_ENDED_STATES = ("finished", "timed_out", "cancelled", "failed_to_start", "interrupted")
+
+
+def _result_from_record(record: dict, req: HostRequest) -> dict:
+    code = (record.get("exit") or {}).get("code")
+    result = {"stdout": record.get("output_tail") or "", "stderr": "", "exit_code": -1 if code is None else code,
+              "ran_on": "host", "cwd": req.cwd}
+    if record.get("error"):
+        result["error"] = record["error"]
+    if record["state"] == "timed_out":
+        result["timed_out"] = True
+    return result
+
+
+def lookup_settled(request_id: str, context_id: str, now: float | None = None) -> tuple[str, HostRequest | None]:
+    """lookup(), except a command whose run record has ended but whose result is not stored yet reads as done."""
+    status, req = lookup(request_id, context_id, now)
+    if status != "running" or req is None:
+        return status, req
+    from runs.supervisor import get_supervisor
+
+    record = get_supervisor().get(request_id, context_id)
+    if record is None or record["state"] not in _ENDED_STATES:
+        return status, req
+    return "done", replace(req, status="done", result=_result_from_record(record, req))
 
 
 def enable_declined(context_id: str) -> bool:
@@ -248,13 +280,29 @@ def _display_text(value: str, limit: int) -> str:
 
 
 def running_commands() -> list[dict]:
+    from runs.supervisor import get_supervisor
+
     with _LOCK:
-        return [{"request_id": r.id, "context_id": r.context_id, "command": _display_text(r.command, 300),
-                 "started_at": r.started_at, "stopping": r.stopped}
-                for r in _REQUESTS.values() if r.status == "running"]
+        known = dict(_REQUESTS)
+    commands = []
+    for run in get_supervisor().active("host"):
+        req = known.get(run["id"])
+        if req is not None:
+            commands.append({"request_id": run["id"], "context_id": run["context_id"],
+                             "command": _display_text(req.command, 300), "started_at": req.started_at,
+                             "stopping": bool(run["teardown_started_at"])})
+    return commands
+
+
+def stop_all() -> None:
+    """Turn-off and app quit: stop every running host command through the Run Supervisor."""
+    from runs.supervisor import get_supervisor
+
+    get_supervisor().stop_all("host")
 
 
 def _reset() -> None:
     with _LOCK:
         _REQUESTS.clear()
+        _EXPIRED_EVENTS.clear()
         _ENABLE_DECLINED.clear()
