@@ -196,6 +196,73 @@ class TestGraphSynthesis:
         assert resp["graph"] == GRAPH
 
 
+class TestMemoryFactsEndpoint:
+    @pytest.mark.asyncio
+    async def test_memory_off_reports_disabled(self, tmp_path, monkeypatch):
+        """Job without memory → route says enabled=false and loads nothing."""
+        sched = await _make_fake_db(tmp_path, monkeypatch)
+        job = await sched.add_job(
+            name="NoMem", prompt="p", trigger_type="interval", trigger_args={"minutes": 5},
+        )
+
+        def boom(*a, **k):
+            raise AssertionError("engine must not be touched when memory is off")
+
+        import graphiti_memory
+
+        monkeypatch.setattr(graphiti_memory, "get_memory_engine", boom)
+
+        from routes.workflow import get_workflow_memory
+
+        resp = await get_workflow_memory(job["job_id"])
+        assert resp == {"job_id": job["job_id"], "enabled": False, "facts": []}
+
+    @pytest.mark.asyncio
+    async def test_memory_on_returns_engine_facts(self, tmp_path, monkeypatch):
+        sched = await _make_fake_db(tmp_path, monkeypatch)
+        job = await sched.add_job(
+            name="Mem", prompt="p", trigger_type="interval", trigger_args={"minutes": 5},
+            memory_enabled=True,
+        )
+
+        class FakeEngine:
+            async def list_facts(self, job_id, query=""):
+                assert job_id == job["job_id"]  # scoped to this job only
+                return ["codename is purple-otter"]
+
+        import graphiti_memory
+
+        monkeypatch.setattr(graphiti_memory, "get_memory_engine", lambda: FakeEngine())
+
+        from routes.workflow import get_workflow_memory
+
+        resp = await get_workflow_memory(job["job_id"])
+        assert resp["enabled"] is True
+        assert resp["facts"] == ["codename is purple-otter"]
+
+    @pytest.mark.asyncio
+    async def test_list_facts_scopes_group_and_dedupes(self, monkeypatch):
+        """Engine.list_facts searches the job's group only and strips dupes/empties."""
+        from graphiti_memory import MemoryEngine
+
+        engine = MemoryEngine(db_path=":memory:")
+        engine._enabled = True
+        engine._ready = True
+
+        async def fake_search(query, num_results=8, group_ids=None):
+            assert group_ids == ["job-abc123"]
+            return [
+                MagicMock(fact="  first fact  "),
+                MagicMock(fact="first fact"),
+                MagicMock(fact=""),
+                MagicMock(fact="second fact"),
+            ]
+
+        engine._graphiti = MagicMock(search=fake_search)
+        facts = await engine.list_facts("abc123")
+        assert facts == ["first fact", "second fact"]
+
+
 class TestSaveRoute:
     @pytest.mark.asyncio
     async def test_save_without_job_id_creates(self, monkeypatch):

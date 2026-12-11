@@ -72,6 +72,30 @@ async def get_workflow_graph(job_id: str):
             "synthesized": synthesized}
 
 
+@router.get("/api/workflow/memory/{job_id}")
+async def get_workflow_memory(job_id: str, q: str = ""):
+    """Facts the temporal graph holds for one job, for the builder's memory panel.
+
+    Read-only view so users can see what the 🧠 node will actually recall on
+    the next run. Returns enabled=false when memory is off for the job (the
+    node itself is the toggle), and an empty list when nothing is stored yet.
+    """
+    import scheduler as sched
+
+    job = await sched.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    if not job.get("memory_enabled"):
+        return {"job_id": job_id, "enabled": False, "facts": []}
+
+    from graphiti_memory import get_memory_engine
+
+    engine = get_memory_engine()
+    facts = await engine.list_facts(job_id, query=q)
+    return {"job_id": job_id, "enabled": True, "facts": facts}
+
+
 @router.post("/api/workflow/save", dependencies=[Depends(verify_csrf)])
 async def save_workflow(body: WorkflowSaveRequest):
     """Compile a node graph and create or update a scheduled job."""

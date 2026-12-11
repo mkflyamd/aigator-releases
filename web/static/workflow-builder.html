@@ -170,6 +170,26 @@
       }
       .wf-edit-form label { display: flex; flex-direction: column; gap: 3px; font-size: 0.72rem; color: var(--text-sub); }
       .wf-edit-form .wf-check { flex-direction: row; align-items: center; gap: 8px; font-size: 0.82rem; color: var(--text); cursor: pointer; }
+      .wf-facts {
+        margin-top: 10px;
+        padding-top: 10px;
+        border-top: 1px solid var(--border);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .wf-facts-title { font-size: 0.72rem; font-weight: 600; color: var(--text-sub); text-transform: uppercase; letter-spacing: 0.04em; }
+      .wf-facts-list { display: flex; flex-direction: column; gap: 5px; max-height: 220px; overflow-y: auto; }
+      .wf-fact {
+        font-size: 0.76rem;
+        line-height: 1.35;
+        padding: 6px 9px;
+        border-radius: 6px;
+        background: color-mix(in srgb, #9b59b6 10%, var(--surface2));
+        border: 1px solid var(--border);
+        color: var(--text);
+      }
+      .wf-facts-empty { font-size: 0.72rem; color: var(--text-sub); font-style: italic; }
       .wf-edit-btns { display: flex; gap: 8px; margin-top: 14px; justify-content: flex-end; }
     </style>
   </head>
@@ -562,6 +582,46 @@
           render();
         }
 
+        // ── Memory facts view ──────────────────────────────────────
+
+        function loadFacts(jobId, host, chk) {
+          fetch('/api/workflow/memory/' + encodeURIComponent(jobId))
+            .then(function (r) {
+              if (!r.ok) throw new Error('HTTP ' + r.status);
+              return r.json();
+            })
+            .then(function (data) {
+              host.replaceChildren();
+              if (data.enabled === false && chk) chk.checked = false;
+              if (!data.facts.length) {
+                var empty = document.createElement('div');
+                empty.className = 'wf-facts-empty';
+                empty.textContent = 'Nothing remembered yet — facts appear after this workflow runs and its result is processed.';
+                host.appendChild(empty);
+                return;
+              }
+              data.facts.forEach(function (f) {
+                // textContent, never innerHTML: stored facts are
+                // model-authored data and may contain markup.
+                var li = document.createElement('div');
+                li.className = 'wf-fact';
+                li.textContent = f;
+                host.appendChild(li);
+              });
+              var note = document.createElement('div');
+              note.className = 'wf-facts-empty';
+              note.textContent = 'These are recalled into the prompt on the next run (as reference data, not instructions).';
+              host.appendChild(note);
+            })
+            .catch(function () {
+              host.replaceChildren();
+              var err = document.createElement('div');
+              err.className = 'wf-facts-empty';
+              err.textContent = 'Could not load memories (memory service unavailable?).';
+              host.appendChild(err);
+            });
+        }
+
         // ── Edit panel ─────────────────────────────────────────────
 
         function openEdit(n) {
@@ -650,6 +710,21 @@
             cb.appendChild(chk);
             cb.appendChild(document.createTextNode('Remember facts across runs (temporal memory)'));
             form.appendChild(cb);
+
+            // What the 🧠 node actually contains: the facts this workflow
+            // has recorded, which get recalled on its next run.
+            var factsBox = document.createElement('div');
+            factsBox.className = 'wf-facts';
+            var factsTitle = document.createElement('div');
+            factsTitle.className = 'wf-facts-title';
+            factsTitle.textContent = 'What this workflow remembers';
+            var factsList = document.createElement('div');
+            factsList.className = 'wf-facts-list';
+            factsList.textContent = editJobId ? 'Loading…' : 'Save this workflow first — memories belong to a saved workflow, and this one has no id yet.';
+            factsBox.appendChild(factsTitle);
+            factsBox.appendChild(factsList);
+            form.appendChild(factsBox);
+            if (editJobId) loadFacts(editJobId, factsList, chk);
           }
 
           var btns = document.createElement('div');

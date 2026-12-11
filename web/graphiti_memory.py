@@ -282,6 +282,41 @@ class MemoryEngine:
 
         return "\n".join([header, *lines, footer]) + "\n"
 
+    async def list_facts(
+        self,
+        job_id: str,
+        query: str = "",
+        limit: int = 12,
+    ) -> list[str]:
+        """Facts the graph currently holds for *job_id*'s group, for display.
+
+        Same scoping and search as ``retrieve_context`` but returns the raw
+        fact strings with no untrusted-data wrapper — callers render them as
+        plain text so a user can see what a workflow will recall next run.
+        Because search is semantic, this is the facts most relevant to *query*
+        (all facts when no query is given), not a full dump.
+        """
+        if not self._enabled:
+            return []
+        await self._ensure_ready()
+
+        try:
+            results = await self._graphiti.search(
+                query or "what does this workflow know?",
+                num_results=limit,
+                group_ids=[_group_id(job_id)],
+            )
+        except Exception:
+            _log.exception("Memory fact listing failed for job %s", job_id)
+            return []
+
+        facts: list[str] = []
+        for edge in results or []:
+            fact = (getattr(edge, "fact", "") or "").strip()
+            if fact and fact not in facts:
+                facts.append(fact)
+        return facts
+
     # -- internal helpers -----------------------------------------------------
 
     def _build_llm_client(self):
