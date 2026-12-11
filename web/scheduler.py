@@ -57,6 +57,7 @@ _DDL_ADD_SKILLS_COL = "ALTER TABLE job_meta ADD COLUMN skills TEXT DEFAULT '[]'"
 _DDL_ADD_TAB_COL = "ALTER TABLE job_meta ADD COLUMN tab_context_id TEXT"
 _DDL_ADD_MEMORY_COL = "ALTER TABLE job_meta ADD COLUMN memory_enabled INTEGER DEFAULT 0"
 _DDL_ADD_GRAPH_COL = "ALTER TABLE job_meta ADD COLUMN graph TEXT"
+_DDL_ADD_MODEL_COL = "ALTER TABLE job_meta ADD COLUMN model TEXT"
 
 _DDL_JOB_HISTORY = """
 CREATE TABLE IF NOT EXISTS job_history (
@@ -120,7 +121,7 @@ async def _execute_job(job_id: str) -> None:
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
-            "SELECT prompt, skills, tab_context_id, memory_enabled FROM job_meta WHERE job_id = ?",
+            "SELECT prompt, skills, tab_context_id, memory_enabled, model FROM job_meta WHERE job_id = ?",
             (job_id,),
         ) as cur:
             row = await cur.fetchone()
@@ -131,6 +132,7 @@ async def _execute_job(job_id: str) -> None:
     skills: list[str] = json.loads(row["skills"] or "[]")
     tab_context_id: str | None = row["tab_context_id"]
     memory_enabled: bool = bool(row["memory_enabled"])
+    job_model: str | None = row["model"] or None  # per-job pin; None → active model
 
     # 1a. Retrieve memory context before building the final prompt
     if memory_enabled:
@@ -188,7 +190,9 @@ async def _execute_job(job_id: str) -> None:
     # because the "View in this chat" button in agents-pane.js routes results
     # by matching context_id against open tabs. If we used the tab's id here,
     # viewing a scheduled result would hijack the user's tab view.
-    task_id = await task_queue.enqueue(prompt, skills=skills, context_id=job_id)
+    task_id = await task_queue.enqueue(
+        prompt, skills=skills, context_id=job_id, model=job_model
+    )
 
     # 3. Record in job_history
     now = datetime.now(timezone.utc).isoformat()
@@ -235,6 +239,7 @@ async def init_scheduler() -> None:
             _DDL_ADD_TAB_COL,
             _DDL_ADD_MEMORY_COL,
             _DDL_ADD_GRAPH_COL,
+            _DDL_ADD_MODEL_COL,
         ):
             try:
                 await db.execute(_ddl)
@@ -270,8 +275,13 @@ async def add_job(
     tab_context_id: str | None = None,
     memory_enabled: bool = False,
     graph: dict | None = None,
+    model: str | None = None,
 ) -> dict:
-    """Add a scheduled job. Returns metadata dict with job_id and next_run_time."""
+    """Add a scheduled job. Returns metadata dict with job_id and next_run_time.
+
+    *model* pins the LLM model this job's runs use; None → the globally
+    active model at execution time (unchanged default behavior).
+    """
     job_id = str(uuid.uuid4())
 
     # Inject end_date into trigger_args for APScheduler (interval and cron support it natively)
@@ -292,8 +302,8 @@ async def add_job(
     now = datetime.now(timezone.utc).isoformat()
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
-            "INSERT INTO job_meta (job_id, name, prompt, trigger_type, trigger_args, token_budget, skills, tab_context_id, memory_enabled, graph, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO job_meta (job_id, name, prompt, trigger_type, trigger_args, token_budget, skills, tab_context_id, memory_enabled, graph, model, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 job_id,
                 name,
@@ -305,6 +315,7 @@ async def add_job(
                 tab_context_id,
                 int(memory_enabled),
                 json.dumps(graph) if graph is not None else None,
+                model or None,
                 now,
             ),
         )
@@ -359,7 +370,7 @@ async def run_job_now(job_id: str) -> str:
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
-            "SELECT prompt, skills, tab_context_id FROM job_meta WHERE job_id = ?",
+            "SELECT prompt, skills, tab_context_id, model FROM job_meta WHERE job_id = ?",
             (job_id,),
         ) as cur:
             row = await cur.fetchone()
@@ -376,7 +387,11 @@ async def run_job_now(job_id: str) -> str:
         for sid in pin_skills:
             if sid not in skills:
                 skills.append(sid)
-    task_id = await task_queue.enqueue(prompt, skills=skills, context_id=job_id)
+    # Same per-job model pin as the scheduled path — a Run-now must use the
+    # model the user chose for the job, not whatever the global is.
+    task_id = await task_queue.enqueue(
+        prompt, skills=skills, context_id=job_id, model=row["model"] or None
+    )
 
     now = datetime.now(timezone.utc).isoformat()
     async with aiosqlite.connect(DB_PATH) as db:
@@ -443,8 +458,12 @@ async def update_job(
     memory_enabled: bool | None = None,
     graph: dict | None = None,
     skills: list[str] | None = None,
+    model: str | None = None,
 ) -> dict | None:
-    """Update name, prompt, schedule, and/or builder graph of an existing job."""
+    """Update name, prompt, schedule, builder graph, and/or pinned model.
+
+    *model* uses None = no change; clear the pin with an empty string.
+    """
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
@@ -473,6 +492,7 @@ async def update_job(
             json.dumps(skills) if skills is not None else row["skills"]
         )
         new_graph = json.dumps(graph) if graph is not None else row["graph"]
+        new_model = (model or None) if model is not None else row["model"]
 
         # Inject end_date into trigger_args for APScheduler
         if end_date and new_trigger_type in ("interval", "cron"):
@@ -482,7 +502,7 @@ async def update_job(
             new_trigger_args.pop("end_date", None)
 
         await db.execute(
-            "UPDATE job_meta SET name = ?, prompt = ?, trigger_type = ?, trigger_args = ?, tab_context_id = ?, memory_enabled = ?, graph = ?, skills = ? WHERE job_id = ?",
+            "UPDATE job_meta SET name = ?, prompt = ?, trigger_type = ?, trigger_args = ?, tab_context_id = ?, memory_enabled = ?, graph = ?, skills = ?, model = ? WHERE job_id = ?",
             (
                 new_name,
                 new_prompt,
@@ -492,6 +512,7 @@ async def update_job(
                 new_memory,
                 new_graph,
                 new_skills,
+                new_model,
                 job_id,
             ),
         )

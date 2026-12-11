@@ -622,6 +622,20 @@
             });
         }
 
+        // ── Model list (fetched once per builder window) ──
+
+        var _modelStatus = null;
+        function ensureModelStatus(cb) {
+          if (_modelStatus) { cb(_modelStatus); return; }
+          fetch('/api/config/model/status')
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (st) {
+              _modelStatus = st;
+              cb(st);
+            })
+            .catch(function () { cb(null); });
+        }
+
         // ── Edit panel ─────────────────────────────────────────────
 
         function openEdit(n) {
@@ -682,6 +696,35 @@
             n.data.type = n.data.type || 'interval';
             renderFields();
             form.appendChild(fieldHost);
+
+            // Per-job model pin. Empty = follow the globally active model
+            // (unchanged default); a chosen model survives Settings changes.
+            var modelLabel = document.createElement('label');
+            modelLabel.textContent = 'Model for runs of this workflow';
+            var modelSel = document.createElement('select');
+            function fillModels(st) {
+              modelSel.replaceChildren();
+              var defOpt = document.createElement('option');
+              defOpt.value = '';
+              defOpt.textContent = st && st.model
+                ? 'Active model — ' + st.model
+                : 'Active model (default)';
+              modelSel.appendChild(defOpt);
+              var names = (st && st.available ? st.available.slice() : []);
+              if (n.data.model && names.indexOf(n.data.model) === -1) names.unshift(n.data.model);
+              names.forEach(function (m) {
+                var o = document.createElement('option');
+                o.value = m;
+                o.textContent = m;
+                if (m === n.data.model) o.selected = true;
+                modelSel.appendChild(o);
+              });
+              modelSel.value = n.data.model || '';
+            }
+            modelSel.onchange = function () { n.data.model = modelSel.value; };
+            modelLabel.appendChild(modelSel);
+            form.appendChild(modelLabel);
+            ensureModelStatus(fillModels);
           } else if (n.type === 'skill') {
             var idLabel = document.createElement('label');
             idLabel.textContent = 'Skill ID (e.g. email, jira, onedrive, teams)';

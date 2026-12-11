@@ -32,13 +32,15 @@ async def _make_fake_db(tmp_path, monkeypatch, name="sched.db"):
         _DDL_ADD_TAB_COL,
         _DDL_ADD_MEMORY_COL,
         _DDL_ADD_GRAPH_COL,
+        _DDL_ADD_MODEL_COL,
     )
 
     db_file = tmp_path / name
     async with aiosqlite.connect(db_file) as db:
         await db.execute(_DDL_JOB_META)
         await db.execute(_DDL_JOB_HISTORY)
-        for ddl in (_DDL_ADD_SKILLS_COL, _DDL_ADD_TAB_COL, _DDL_ADD_MEMORY_COL, _DDL_ADD_GRAPH_COL):
+        for ddl in (_DDL_ADD_SKILLS_COL, _DDL_ADD_TAB_COL, _DDL_ADD_MEMORY_COL,
+                    _DDL_ADD_GRAPH_COL, _DDL_ADD_MODEL_COL):
             try:
                 await db.execute(ddl)
             except Exception:
@@ -261,6 +263,100 @@ class TestMemoryFactsEndpoint:
         engine._graphiti = MagicMock(search=fake_search)
         facts = await engine.list_facts("abc123")
         assert facts == ["first fact", "second fact"]
+
+
+class TestPerJobModel:
+    """Jobs can pin an LLM model; unpinned jobs follow the global active model."""
+
+    @pytest.mark.asyncio
+    async def test_add_and_get_job_round_trips_model(self, tmp_path, monkeypatch):
+        sched = await _make_fake_db(tmp_path, monkeypatch)
+        job = await sched.add_job(
+            name="WF", prompt="p", trigger_type="interval",
+            trigger_args={"minutes": 30}, model="claude-opus-4-1",
+        )
+        saved = await sched.get_job(job["job_id"])
+        assert saved["model"] == "claude-opus-4-1"
+
+    @pytest.mark.asyncio
+    async def test_no_model_defaults_to_null(self, tmp_path, monkeypatch):
+        sched = await _make_fake_db(tmp_path, monkeypatch)
+        job = await sched.add_job(
+            name="WF", prompt="p", trigger_type="interval", trigger_args={"minutes": 30},
+        )
+        saved = await sched.get_job(job["job_id"])
+        assert saved["model"] is None
+
+    @pytest.mark.asyncio
+    async def test_update_none_keeps_empty_clears(self, tmp_path, monkeypatch):
+        """update_job(model=None) leaves the pin alone; model="" clears it."""
+        sched = await _make_fake_db(tmp_path, monkeypatch)
+        job = await sched.add_job(
+            name="WF", prompt="p", trigger_type="interval",
+            trigger_args={"minutes": 30}, model="claude-opus-4-1",
+        )
+        await sched.update_job(job["job_id"], name="Renamed")  # model untouched
+        assert (await sched.get_job(job["job_id"]))["model"] == "claude-opus-4-1"
+
+        await sched.update_job(job["job_id"], model="")  # builder: back to active
+        assert (await sched.get_job(job["job_id"]))["model"] is None
+
+    @pytest.mark.asyncio
+    async def test_update_can_switch_model(self, tmp_path, monkeypatch):
+        sched = await _make_fake_db(tmp_path, monkeypatch)
+        job = await sched.add_job(
+            name="WF", prompt="p", trigger_type="interval",
+            trigger_args={"minutes": 30}, model="claude-sonnet-5",
+        )
+        await sched.update_job(job["job_id"], model="claude-opus-4-1")
+        assert (await sched.get_job(job["job_id"]))["model"] == "claude-opus-4-1"
+
+    def test_compile_carries_model_and_defaults_to_empty(self):
+        from workflow_compiler import compile_workflow
+
+        import copy
+        with_model = copy.deepcopy(GRAPH)
+        with_model["nodes"][0]["data"]["model"] = "claude-opus-4-1"
+        assert compile_workflow(with_model)["model"] == "claude-opus-4-1"
+        # No pin on the trigger → "" which update_job reads as "clear the pin".
+        assert compile_workflow(GRAPH)["model"] == ""
+
+    def test_synthesis_round_trips_model(self):
+        from workflow_compiler import compile_workflow, workflow_graph_from_job
+
+        job = {
+            "name": "Email Digest", "prompt": "Read my inbox",
+            "trigger_type": "interval", "trigger_args": {"minutes": 30},
+            "skills": ["email"], "memory_enabled": 0, "model": "claude-opus-4-1",
+        }
+        graph = workflow_graph_from_job(job)
+        assert graph["nodes"][0]["data"]["model"] == "claude-opus-4-1"
+        assert compile_workflow(graph)["model"] == "claude-opus-4-1"
+        # Unpinned job synthesizes no model key at all.
+        job.pop("model")
+        assert "model" not in workflow_graph_from_job(job)["nodes"][0]["data"]
+
+    @pytest.mark.asyncio
+    async def test_enqueue_stores_model_and_run_fn_receives_it(self, tmp_path, monkeypatch):
+        import task_queue as tq
+
+        monkeypatch.setattr(tq, "DB_PATH", tmp_path / "tasks.db")
+        await tq.init_db()
+
+        task_id = await tq.enqueue("do the thing", model="claude-opus-4-1")
+        assert (await tq.get_task(task_id))["model"] == "claude-opus-4-1"
+
+        plain_id = await tq.enqueue("no pin")
+        assert (await tq.get_task(plain_id))["model"] is None
+
+        seen = {}
+
+        async def run_fn(prompt, skills=None, model=None):
+            seen["model"] = model
+            yield "data: [DONE]\n\n"
+
+        await tq._run_task(task_id, "do the thing", run_fn, model="claude-opus-4-1")
+        assert seen["model"] == "claude-opus-4-1"
 
 
 class TestSaveRoute:

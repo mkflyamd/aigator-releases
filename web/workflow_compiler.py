@@ -117,6 +117,9 @@ def compile_workflow(graph: dict | str) -> dict | None:
         "skills": skills,
         "memory_enabled": memory_enabled,
         "end_date": end_date,
+        # Per-job model pin lives on the trigger node (empty → active model).
+        # "" is meaningful for update_job: it clears a previous pin.
+        "model": (trigger.get("model") or "").strip(),
     }
 
 
@@ -161,6 +164,8 @@ def workflow_graph_from_job(job: dict) -> dict | None:
 
     trigger_data = {"label": job.get("name") or "Workflow", "type": trigger_type}
     trigger_data.update(trigger_args)
+    if job.get("model"):
+        trigger_data["model"] = job["model"]
     nodes.append({"id": "n1", "type": "trigger", "position": {"x": 80, "y": 180},
                   "data": trigger_data})
 

@@ -153,7 +153,7 @@ if _web_dir not in sys.path:
 import browser_agent  # noqa: F401 -- confirms ANONYMIZED_TELEMETRY=False (web/ now on path)
 
 # LLM provider abstraction
-from llm import get_provider, get_active_model, set_active_model
+from llm import available_models, get_provider, get_active_model, set_active_model
 from config import migrate_llm_config, save_config, sync_active_llm_profile
 
 # ── Migrate legacy api_key → llm_profiles if needed ─────────────────────────
@@ -716,7 +716,9 @@ async def lifespan(app):
     import loop_watchdog
     loop_watchdog.start(asyncio.get_running_loop())
 
-    async def _bg_run_fn(prompt: str, skills: list[str] | None = None):
+    async def _bg_run_fn(
+        prompt: str, skills: list[str] | None = None, model: str | None = None
+    ):
         import json as _json
         from agent_loop import _single_agent_loop
         from routes.chat import (
@@ -725,8 +727,17 @@ async def lifespan(app):
         )
         from skill_router import match_intent, execute_direct
         from tool_pipeline import expand_google_umbrella, select_tools_with_budget
-        provider = get_provider()
-        model = get_active_model()
+        # Per-job model: the scheduler enqueues a task with the job's pinned
+        # model (set in the builder). Unknown model (registry changed, profile
+        # switched since) → warn and run on the active model rather than fail
+        # an unattended run nobody is watching.
+        if model and model not in available_models():
+            logger.warning(
+                "[bg] job model %r not in registry — running on active model", model
+            )
+            model = None
+        provider = get_provider(model)
+        model = model or get_active_model()
         _now = datetime.now()
         system = shared.get_system_prompt().replace("{date}", _now.strftime("%B %d, %Y")).replace(
             "{unix_ts}", str(int(_now.timestamp()))
