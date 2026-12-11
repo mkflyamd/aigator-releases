@@ -197,6 +197,34 @@ def test_result_shaping_and_hint(env):
     assert _run("sleep 9", timeout=1)["error"] == "Command timed out after 1s."
 
 
+def test_a_timed_out_command_gets_no_exit_note_because_it_never_exited_on_its_own(env):
+    env.fake.result = sandbox.SandboxResult(-1, "Viewer at http://127.0.0.1:4173/\n", "", True)
+    r = _run("serve", timeout=1)
+    assert r["error"] == "Command timed out after 1s."
+    assert "exit_note" not in r
+
+
+def test_a_sandboxed_nonzero_exit_that_printed_a_local_address_names_that_address(env):
+    env.fake.result = sandbox.SandboxResult(3, "Viewer at http://127.0.0.1:4173/.\n", "", False)
+    r = _run("motlab edit")
+    assert "printed http://127.0.0.1:4173/ and exited with code 3" in r["exit_note"]
+    assert r["error"].startswith("Command exited with code 3")
+
+
+def test_a_sandboxed_standalone_lookup_miss_is_not_found_and_not_an_error(env):
+    env.fake.result = sandbox.SandboxResult(1, "", "INFO: Could not find files for the given pattern(s).\n", False)
+    r = _run("where.exe whisper")
+    assert r["not_found"] is True and "error" not in r and r["exit_code"] == 1
+    assert "not found" in r["exit_note"]
+
+
+def test_a_sandboxed_chained_lookup_that_fails_stays_an_error(env):
+    env.fake.result = sandbox.SandboxResult(1, "", "FAIL test_x\n", False)
+    r = _run("which node & npm test")
+    assert "not_found" not in r and "exit_note" not in r
+    assert r["error"].startswith("Command exited with code 1")
+
+
 def test_git_cwd_error_gets_hint(env):
     env.fake.result = sandbox.SandboxResult(128, "", "fatal: Unable to read current working directory: x\n", False)
     assert "[sandbox]" in _run("git status")["stderr"]
@@ -258,3 +286,27 @@ def test_run_shell_path_offers_enabled_skill_shims_only(env):
     path = env.fake.requests[0].env["PATH"].split(os.pathsep)
     assert path[0] == "/skills/on-skill/bin"
     assert "/skills/off-skill/bin" not in path
+
+
+def _big_folder(env):
+    from sandbox import paths
+
+    env.mp.setattr(paths, "ACL_GRANTS_WALK_TREE", True)
+    env.mp.setattr(paths, "MAX_GRANT_ENTRIES", 10)
+    big = env.tmp / "big"
+    big.mkdir()
+    for i in range(20):
+        (big / f"f{i}").write_text("x")
+    return big
+
+
+def test_too_broad_cwd_is_refused_without_a_card(env):
+    r = _run(cwd=str(_big_folder(env)))
+    assert "too broad" in r["error"] and "approval_required" not in r
+    assert approvals._REQUESTS == {} and env.fake.requests == []
+
+
+def test_too_broad_extra_path_is_refused_without_a_card(env):
+    r = _run(extra_read_paths=[str(_big_folder(env))])
+    assert "too broad" in r["error"] and "approval_required" not in r
+    assert approvals._REQUESTS == {} and env.fake.requests == []

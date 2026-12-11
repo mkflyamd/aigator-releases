@@ -31,6 +31,9 @@ class ModelEntry:
     # informational: it lets a UI surface a note for other multi-request
     # patterns this doesn't cover, without blocking model selection.
     low_concurrency: bool = False
+    # Whether the model accepts images. Only a profile's `model_vision` map ({model_id: bool}) says so, filled from
+    # the endpoint's model metadata or set by hand; a model it does not list is treated as not seeing images.
+    supports_vision: bool = False
 
 
 # Runtime state — populated by load_profile()
@@ -59,6 +62,10 @@ _LOW_CONCURRENCY_PATTERNS = ("glm-", "-distill-", "llama-4-", "qwen")
 def _is_low_concurrency_model(model_id: str) -> bool:
     lower = model_id.lower()
     return any(pattern in lower for pattern in _LOW_CONCURRENCY_PATTERNS)
+
+
+def _supports_vision(model_id: str, vision: dict[str, bool]) -> bool:
+    return vision.get(model_id) is True
 
 
 def get_active_model() -> str:
@@ -98,6 +105,33 @@ def model_supports_thinking(model_id: str) -> bool:
     return entry.supports_thinking if entry else False
 
 
+def model_supports_vision(model_id: str) -> bool:
+    with _lock:
+        entry = MODEL_REGISTRY.get(model_id)
+    return entry.supports_vision if entry else False
+
+
+def vision_known(model_id: str) -> bool:
+    """True when the active profile's model_vision map says yes or no for this model (metadata, hand-set or probed)."""
+    with _lock:
+        vision = _active_profile.get("model_vision")
+    return isinstance(vision, dict) and isinstance(vision.get(model_id), bool)
+
+
+def record_vision(model_id: str, value: bool) -> None:
+    """Remember a probed answer for the running app. An existing entry is never overwritten."""
+    with _lock:
+        vision = _active_profile.get("model_vision")
+        vision = dict(vision) if isinstance(vision, dict) else {}
+        if isinstance(vision.get(model_id), bool):
+            return
+        vision[model_id] = value
+        _active_profile["model_vision"] = vision
+        entry = MODEL_REGISTRY.get(model_id)
+        if entry:
+            entry.supports_vision = value
+
+
 def is_low_concurrency_model(model_id: str) -> bool:
     with _lock:
         entry = MODEL_REGISTRY.get(model_id)
@@ -131,6 +165,12 @@ def load_profile(profile: dict) -> None:
                         ctx_windows[_k] = _i
                 except (TypeError, ValueError):
                     pass
+        _raw_vision = profile.get("model_vision")
+        vision_map = (
+            {k: v for k, v in _raw_vision.items() if isinstance(k, str) and isinstance(v, bool)}
+            if isinstance(_raw_vision, dict)
+            else {}
+        )
         MODEL_REGISTRY.clear()
         for mid in profile.get("models", []):
             # Route Claude models through AnthropicProvider when anthropic_url is set
@@ -145,6 +185,7 @@ def load_profile(profile: dict) -> None:
                 display_name=mid,
                 supports_thinking=False,
                 low_concurrency=_is_low_concurrency_model(mid),
+                supports_vision=_supports_vision(mid, vision_map),
             )
 
         active = profile.get("active_model", "")
@@ -164,6 +205,7 @@ def load_profile(profile: dict) -> None:
                     display_name=active,
                     supports_thinking=False,
                     low_concurrency=_is_low_concurrency_model(active),
+                    supports_vision=_supports_vision(active, vision_map),
                 )
             _active_model = active
         elif MODEL_REGISTRY:
