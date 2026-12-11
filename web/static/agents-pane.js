@@ -553,6 +553,42 @@ function _openJobDetail(job) {
     backBtn._exitDetail = _exitDetail; // update handler for this job
   }
 
+  // Primary actions — FIRST thing in the detail view, above the job name,
+  // per user feedback ("move run, resume, edit, delete all the way up").
+  const actions = document.createElement('div');
+  actions.style.cssText =
+    'padding: 4px 16px 10px; border-bottom: 1px solid var(--border); display: flex; gap: 8px;';
+
+  const runBtn = document.createElement('button');
+  runBtn.className = 'ap-card-btn primary';
+  runBtn.textContent = 'Run now';
+  runBtn.addEventListener('click', () => _apRunNow(job.job_id));
+
+  const pauseBtn = document.createElement('button');
+  pauseBtn.className = 'ap-card-btn';
+  pauseBtn.textContent = job.paused ? 'Resume' : 'Pause';
+  pauseBtn.addEventListener('click', () => _apTogglePause(job.job_id, job.paused));
+
+  const delBtn = document.createElement('button');
+  delBtn.className = 'ap-card-btn danger';
+  delBtn.style.marginLeft = 'auto';
+  delBtn.textContent = 'Delete';
+  delBtn.addEventListener('click', () => _apDelete(job.job_id));
+
+  actions.append(runBtn, pauseBtn);
+  // Every job can be reopened in the builder: graphed jobs hydrate their
+  // saved canvas; chat jobs get a graph synthesized from name/skills/prompt
+  // (GET /api/workflow/graph). First save persists it.
+  const editBtn = document.createElement('button');
+  editBtn.className = 'ap-card-btn';
+  editBtn.textContent = 'Edit in Builder';
+  editBtn.addEventListener('click', () => {
+    _openWorkflowBuilder('?job_id=' + encodeURIComponent(job.job_id));
+  });
+  actions.append(editBtn);
+  actions.append(delBtn);
+  body.appendChild(actions);
+
   // Job header
   const header = document.createElement('div');
   header.style.cssText = 'padding: 4px 16px 12px; border-bottom: 1px solid var(--border);';
@@ -564,6 +600,12 @@ function _openJobDetail(job) {
   jobSched.style.cssText = 'font-size: 0.78rem; color: var(--text-sub); margin-top: 2px;';
   jobSched.textContent = _humanSchedule(job) + (job.paused ? ' \u00B7 Paused' : '');
   header.appendChild(jobSched);
+  // Which LLM the runs use: pinned per job in the builder (trigger node),
+  // otherwise the globally active model.
+  const jobModel = document.createElement('div');
+  jobModel.style.cssText = 'font-size: 0.78rem; color: var(--text-sub); margin-top: 2px;';
+  jobModel.textContent = job.model ? 'Model: ' + job.model : 'Model: active (Settings)';
+  header.appendChild(jobModel);
   if (job.prompt !== undefined) {
     const promptLabel = document.createElement('div');
     promptLabel.style.cssText =
@@ -677,7 +719,10 @@ function _openJobDetail(job) {
   const wfLabel = document.createElement('div');
   wfLabel.style.cssText =
     'font-size: 0.68rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-sub); margin-bottom: 10px;';
-  wfLabel.textContent = 'Workflow';
+  // Section renamed "Schedule" per user feedback — that is what these steps
+  // describe (when it runs + what it does); "Workflow" collided with the
+  // builder naming.
+  wfLabel.textContent = 'Schedule';
   workflow.appendChild(wfLabel);
 
   // ── Trigger step (editable) ──────────────────────────────────────────────
@@ -1104,42 +1149,6 @@ function _openJobDetail(job) {
     }
   });
   body.appendChild(workflow);
-
-  // Primary actions — directly under the workflow summary, where users
-  // look first (they asked for these above the history, not at the bottom).
-  const actions = document.createElement('div');
-  actions.style.cssText =
-    'padding: 12px 16px; border-top: 1px solid var(--border); display: flex; gap: 8px;';
-
-  const runBtn = document.createElement('button');
-  runBtn.className = 'ap-card-btn primary';
-  runBtn.textContent = 'Run now';
-  runBtn.addEventListener('click', () => _apRunNow(job.job_id));
-
-  const pauseBtn = document.createElement('button');
-  pauseBtn.className = 'ap-card-btn';
-  pauseBtn.textContent = job.paused ? 'Resume' : 'Pause';
-  pauseBtn.addEventListener('click', () => _apTogglePause(job.job_id, job.paused));
-
-  const delBtn = document.createElement('button');
-  delBtn.className = 'ap-card-btn danger';
-  delBtn.style.marginLeft = 'auto';
-  delBtn.textContent = 'Delete';
-  delBtn.addEventListener('click', () => _apDelete(job.job_id));
-
-  actions.append(runBtn, pauseBtn);
-  // Every job can be reopened in the builder: graphed jobs hydrate their
-  // saved canvas; chat jobs get a graph synthesized from name/skills/prompt
-  // (GET /api/workflow/graph). First save persists it.
-  const editBtn = document.createElement('button');
-  editBtn.className = 'ap-card-btn';
-  editBtn.textContent = 'Edit in Builder';
-  editBtn.addEventListener('click', () => {
-    _openWorkflowBuilder('?job_id=' + encodeURIComponent(job.job_id));
-  });
-  actions.append(editBtn);
-  actions.append(delBtn);
-  body.appendChild(actions);
 
   // Run history
   const histSection = document.createElement('div');
@@ -1754,8 +1763,10 @@ function _openWorkflowBuilder(suffix) {
 
 document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('ap-close-btn')?.addEventListener('click', closeAgentsPane);
-  document.getElementById('ap-new-btn')?.addEventListener('click', () => _apStartSchedulePrompt());
-  document.getElementById('ap-builder-btn')?.addEventListener('click', () => {
+  // "+" schedules a new task by opening the workflow builder directly — the
+  // builder is the primary authoring surface now (the separate builder button
+  // in the toolbar was removed; model pin, memory and steps all live there).
+  document.getElementById('ap-new-btn')?.addEventListener('click', () => {
     _openWorkflowBuilder('');
   });
   document.getElementById('ap-back-btn')?.addEventListener('click', () => {
