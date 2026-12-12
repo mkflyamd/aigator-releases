@@ -8,6 +8,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent.parent.parent / "web"))
 import pytest
 
 import timeouts
+import runs.supervisor as supervisor_mod
 from runs.records import RunRecord, RunStore
 from runs.supervisor import RunError, RunSupervisor
 
@@ -142,6 +143,33 @@ def test_the_per_tab_cap_rejects_as_failed_to_start_with_the_reason(sup):
     assert sup.start("other", "tab-2", _ok(), BUDGETS)["state"] != "failed_to_start"
     for gate in gates:
         gate.release.set()
+
+
+def test_policy_block_before_attach_still_kills_the_late_process(sup, monkeypatch):
+    """policy_block landing in the spawn window (proc not attached yet) must still stop the
+    run: the cancelled flag, not the proc check, carries the order across attach."""
+    killed = []
+    monkeypatch.setattr(supervisor_mod, "kill_process_tree", lambda proc: killed.append(proc))
+    entered, blocked = threading.Event(), threading.Event()
+
+    def runner(handle):
+        entered.set()
+        assert blocked.wait(5)  # the block lands while proc is still None
+        late = object()  # the real Popen finishes spawning only now
+        handle.attach(late)
+        return {"stdout": "", "stderr": "", "exit_code": 0}
+
+    _open(sup)
+    sup.start("r1", "tab-1", runner, BUDGETS)
+    assert entered.wait(5)
+    rec = sup.policy_block("r1", "tab-1", "turned off")
+    assert rec["state"] == "policy_blocked"
+    blocked.set()
+    for _ in range(500):
+        if killed:
+            break
+        time.sleep(0.01)
+    assert len(killed) == 1  # attach saw the cancelled flag and killed the late process
 
 
 def test_policy_block_kills_the_running_process(sup):
