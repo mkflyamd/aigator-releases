@@ -44,3 +44,27 @@ wrong; both deviations stand). Four non-blocking build nits, folded into spec §
    painting like saved text → render fallbacks in `var(--text-dim)` italic.
 Post-build: they want one real-app screenshot per theme (mid-edit state) for a
 spot-check — not a re-review.
+
+## 2026-12-12 — USER REJECTED v2 → v3 dock-rail redesign
+
+User verdict on mock v2: "i dont like the UX". Four demands, all in v3
+(`design/mocks/2026-12-12-builder-v3-dock.html`, PNGs v3-1…v3-5):
+1. **On-brand icons only** — the real `/static/icons/<id>.svg` brand assets the
+   app dock uses, not emoji tiles. Chrome glyphs (clock/send/brain) stay
+   monochrome inline SVG; only *content* carries brand color.
+2. **Dock-style left rail** — 56px `--dock-w`, exact `.dock-item` tile recipe
+   (40px, radius 10, hover scale 1.05, accent active ring+dot), mirrored to the
+   left. The 240px list survives only as a hover flyout.
+3. **Progressive disclosure** — empty canvas = ONE question ("What should this
+   run do?") + rail; suggested steps first, all 16 behind "Show all"; inspector
+   opens only on selection; "When" preset chips before cron fields. User's words:
+   differentiated, intuitive, not overwhelming; Design Head's Slack/Apple/Adobe
+   pedigree is the bar.
+4. **Window controls** — builder had NONE (frameless window, hidden titlebar, no
+   custom controls). Decision: LEFT like the gator shell topbar
+   (`.topbar-wincontrols` recipe, close→max→min, `#e81123` hover, macOS omitted)
+   — the builder is a sibling workspace window, not a floating widget. Widgets
+   (right-side controls) are the HUD convention; rejected here.
+Also: unsaved-dot ● in the title; rail footer affordance; brand icons copied to
+`design/mocks/icons/` for the mock; v3 screens sent to Design Head with the ask
+to put them in the design hub.
