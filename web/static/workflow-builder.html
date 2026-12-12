@@ -122,6 +122,27 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
 .ntb{position:absolute;z-index:15;display:flex;gap:1px;background:var(--surface);border:1px solid var(--border2);border-radius:var(--radius-sm);box-shadow:var(--shadow);padding:2px;transform:translate(0,-50%)}
 .ntb .rf-btn.del:hover{color:var(--danger)}
 
+/* Add-step picker (mock lines 119-134) */
+.pk{position:absolute;z-index:40;width:320px;max-height:440px;display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--border2);border-radius:var(--radius);box-shadow:var(--shadow);padding:8px}
+.pk input{width:100%;background:var(--field-bg);border:1px solid var(--field-bd);border-radius:9px;padding:8px 11px;color:var(--text);font:inherit;font-size:.78rem;outline:0}
+.pk input:focus{border-color:var(--field-bd-f)}
+.pk-list{overflow-y:auto;margin-top:6px;scrollbar-width:thin}
+.pk-list::-webkit-scrollbar{width:4px}.pk-list::-webkit-scrollbar-thumb{background:var(--surface3);border-radius:2px}
+.sec{font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--text-sub);padding:8px 8px 4px}
+.pk-row{display:flex;align-items:center;gap:10px;padding:6px 8px;border-radius:var(--radius-sm);cursor:pointer;border:0;background:none;width:100%;text-align:left;color:var(--text);font:inherit}
+.pk-row:hover{background:var(--surface2)}
+.pk-row:focus-visible,.pk-more:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.pk-row .tile{width:30px;height:30px;border-radius:8px}.pk-row .tile img{width:19px;height:19px}
+.pk-row .t{min-width:0;flex:1}
+.pk-row .nm{display:block;font-size:.78rem}
+.pk-row .ds{display:block;font-size:.66rem;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pk-more{display:flex;align-items:center;gap:6px;width:100%;padding:8px;margin-top:2px;border:0;border-top:1px solid var(--border);background:none;font:inherit;font-size:.72rem;color:var(--text-dim);cursor:pointer}
+.pk-more:hover{color:var(--accent)}
+.pk-foot{font-size:.66rem;color:var(--text-sub);padding:6px 8px 0}
+.pk-empty{font-size:.74rem;color:var(--text-dim);padding:14px 8px}
+.pk-empty.err{color:var(--danger);background:rgba(239,68,68,.08);border-radius:var(--radius-sm);margin:2px 0}
+.pk-empty .btn{margin-top:8px;display:block}
+
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 </head>
@@ -158,12 +179,19 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     steps: [],             // [{uid, id, ins}] — chain order IS array order
     mem: false, facts: null,
     sel: null,             // null | 'trig' | 'out' | step uid
-    pk: null, qry: '', all: false, dd: false,
+    pk: null,              // null | {at: insert index, from: 'edge' | null}
+    qry: '', all: false, dd: false,
     lock: false, zoomAdj: null, drag: null,
     hist: [], redo: [], dirty: false
   };
   var editJobId = new URLSearchParams(location.search).get('job_id');
   var esc = function (s) { var d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; };
+  // esc() leaves quotes alone (fine in text position); anything placed inside an attribute goes through attr().
+  function attr(s) { return esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+  // Palette: the Add-step catalogue, fetched once at boot from GET /api/workflow/palette.
+  var PAL = [];                 // [{id, label, description}], API order (A-Z by label)
+  var palState = 'loading';     // 'loading' | 'ok' | 'err'
+  var SUGG = ['email', 'teams', 'browser', 'jira', 'calendar', 'slack'];
 
   function defaultName() {
     return 'Workflow ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -257,9 +285,29 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   var ic = function (n, s) {
     return '<svg class="i" viewBox="0 0 24 24"' + (s ? ' style="' + s + '"' : '') + '>' + I[n] + '</svg>';
   };
-  // Palette brand icons arrive with the Add-step picker; until then every step shows the grid glyph.
-  function iconFor(id) { return ic('grid'); }
-  function stepName(id) { return id || 'Prompt'; }
+  // Brand icons for palette skills (mirrors app.js DOCK_ICON_MAP + png cases + globe fallback).
+  // A missing file falls back to globe.svg with the fb invert class (capture listener on the canvas; CSP forbids inline onerror).
+  var ICON_PNG = { docx: 'word-file.png', excel: 'excel-file.png', ppt: 'ppt-file.png', onenote: 'onenote.png' };
+  var ICON_ALIAS = { email: 'outlook', contacts: 'globe', people: 'globe' };
+  function iconSrc(id) {
+    if (ICON_PNG[id]) return { img: '/static/icons/' + ICON_PNG[id], fb: false };
+    if (ICON_ALIAS[id]) return { img: '/static/icons/' + ICON_ALIAS[id] + '.svg', fb: id !== 'email' };
+    return { img: '/static/icons/' + encodeURIComponent(id) + '.svg', fb: false };
+  }
+  function iconFor(id) {
+    if (!id) return ic('grid');                 // id-less prompt holder
+    var c = iconSrc(id);
+    return '<img' + (c.fb ? ' class="fb"' : '') + ' data-ic="1" src="' + attr(c.img) + '" alt="">';
+  }
+  function palRow(id) {
+    for (var i = 0; i < PAL.length; i++) if (PAL[i].id === id) return PAL[i];
+    return null;
+  }
+  function stepName(id) {
+    if (!id) return 'Run prompt';
+    var r = palRow(id);
+    return r ? r.label : id;
+  }
   function preLabel(k) {
     if (k === 'custom' && S.cronKind === 'interval' && S.minutes) return 'Every ' + S.minutes + ' min';
     return { '10m': 'Every 10 min', 'hourly': 'Hourly', 'daily': 'Daily 09:00',
@@ -322,10 +370,81 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     if (i < 0 || to < 0 || to >= S.steps.length || to === i) return;
     commit(function () { var s = S.steps.splice(i, 1)[0]; S.steps.splice(to, 0, s); S.sel = uid; });
   }
-  // The Add-step picker is built separately; this only records where it was asked to open.
+  // ── Add-step picker: popover over the canvas, anchored at an insert index ──
   function openPicker(at, fromEdge) {
-    S.pk = S.pk && S.pk.at === at ? null : { at: at, from: fromEdge ? 'edge' : null };
+    if (S.pk && S.pk.at === at && !!S.pk.from === !!fromEdge) return closePicker();
+    S.pk = { at: at, from: fromEdge ? 'edge' : null };
+    S.qry = ''; S.all = false;
     render();
+  }
+  function closePicker() {
+    if (!S.pk) return;
+    S.pk = null; S.qry = ''; S.all = false;
+    render();
+  }
+  function addAt(id, at) {
+    var uid = 'u' + (++uidSeq);
+    at = Math.max(0, Math.min(S.steps.length, at));
+    commit(function () {
+      S.steps.splice(at, 0, { uid: uid, id: id, ins: '', holder: false });
+      S.sel = uid; S.zoomAdj = null;
+      S.pk = null; S.qry = ''; S.all = false;
+    });
+  }
+  function pickRow(c) {
+    return '<button class="pk-row" data-pick="' + attr(c.id) + '"><span class="tile">' + iconFor(c.id) +
+      '</span><span class="t"><span class="nm">' + esc(c.label) + '</span><span class="ds" title="' + attr(c.description) + '">' +
+      esc(c.description) + '</span></span></button>';
+  }
+  function pickerList() {
+    if (palState === 'loading') return '<div class="pk-empty">Loading skills…</div>';
+    if (palState === 'err') {
+      return '<div class="pk-empty err">Could not load skills.<button class="btn" id="pkretry">Retry</button></div>';
+    }
+    if (!PAL.length) return '<div class="pk-empty">No skills are available.</div>';
+    var qq = S.qry.trim().toLowerCase();
+    if (qq) {
+      var r = PAL.filter(function (c) { return (c.label + ' ' + c.description).toLowerCase().indexOf(qq) >= 0; });
+      return r.length ? r.map(pickRow).join('') : '<div class="pk-empty">No step matches "' + esc(S.qry) + '".</div>';
+    }
+    var h = '<div class="sec">Suggested</div>' +
+      SUGG.map(palRow).filter(Boolean).map(pickRow).join('');
+    var rest = PAL.filter(function (c) { return SUGG.indexOf(c.id) < 0; })
+      .sort(function (a, b) { return a.label.localeCompare(b.label); });
+    h += S.all
+      ? '<div class="sec">All steps</div>' + rest.map(pickRow).join('')
+      : '<button class="pk-more" id="pkall">' + ic('grid') + ' Show all ' + PAL.length + ' steps</button>';
+    return h;
+  }
+  function pickerHTML(L, z, tx, ty) {
+    var cw = canvasEl.clientWidth || 900, px = 12, py = 52;
+    if (S.pk.from === 'edge') {      // beside the edge it was opened from, clamped inside the canvas
+      px = Math.max(8, Math.min(cw - 336, tx + (W + 30) * z));
+      py = Math.max(8, Math.min(L.ch - 452, ty + (S.pk.at * (H + GAP) + H + GAP / 2) * z - 40));
+    }
+    return '<div class="pk" style="left:' + px + 'px;top:' + py + 'px"><input id="pkq" placeholder="Search steps" value="' +
+      attr(S.qry) + '" autocomplete="off" aria-label="Search steps"><div class="pk-list" id="pkl">' + pickerList() +
+      '</div><div class="pk-foot">Click to add here. Esc closes.</div></div>';
+  }
+  function refreshPickerList() {        // keeps the search input (and its focus) intact
+    var l = document.getElementById('pkl');
+    if (l) l.innerHTML = pickerList();
+  }
+  function loadPalette() {
+    palState = 'loading';
+    if (S.pk) render();
+    fetch('/api/workflow/palette')
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (d) {
+        PAL = (d && Array.isArray(d.skills) ? d.skills : []).filter(function (s) { return s && s.id; })
+          .map(function (s) { return { id: String(s.id), label: String(s.label || s.id), description: String(s.description || '') }; });
+        palState = 'ok';
+      })
+      .catch(function () { palState = 'err'; })
+      .then(function () { render(); });     // step tiles pick up real labels; an open picker shows rows or the error
   }
 
   // ── Render ──
@@ -420,7 +539,14 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
       '<button class="rf-btn sq" data-act="zout" title="Zoom out">' + ic('minus') + '</button>' +
       '<button class="rf-btn sq" data-act="fit" title="Fit view">' + ic('fit') + '</button>' +
       '<button class="rf-btn sq" data-act="lock" title="' + (S.lock ? 'Unlock' : 'Lock') + ' canvas">' + ic(S.lock ? 'lock' : 'unlock') + '</button></div></div>' +
-      mm;
+      mm + (S.pk ? pickerHTML(L, z, tx, ty) : '');
+    if (S.pk) {
+      var pq = document.getElementById('pkq');
+      if (pq && typeof pq.focus === 'function') {
+        pq.focus();
+        if (pq.setSelectionRange) pq.setSelectionRange(pq.value.length, pq.value.length);
+      }
+    }
     renderStatus();
   }
 
@@ -441,6 +567,13 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   var clickGuard = false;   // the click that ends a reorder drag must not re-select / deselect
   canvasEl.addEventListener('click', function (e) {
     if (clickGuard) return;
+    if (S.pk) {                                   // picker interactions first
+      var pr = e.target.closest('[data-pick]');
+      if (pr) return addAt(pr.getAttribute('data-pick'), S.pk.at);
+      if (e.target.closest('#pkall')) { S.all = true; return refreshPickerList(); }
+      if (e.target.closest('#pkretry')) return loadPalette();
+      if (e.target.closest('.pk')) return;
+    }
     var a = e.target.closest('[data-act]'); if (a) return act(a.getAttribute('data-act'));
     var ad = e.target.closest('[data-add]'); if (ad) return openPicker(+ad.getAttribute('data-add'), true);
     if (e.target.closest('#addb')) return openPicker(S.steps.length, false);
@@ -457,7 +590,27 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
       e.preventDefault(); S.sel = nd.getAttribute('data-n'); render();
     }
   });
+  canvasEl.addEventListener('input', function (e) {
+    if (e.target.id !== 'pkq') return;
+    S.qry = e.target.value;
+    refreshPickerList();
+  });
+  canvasEl.addEventListener('error', function (e) {      // error events do not bubble: capture phase
+    var im = e.target;
+    if (!im || im.tagName !== 'IMG' || !im.hasAttribute('data-ic') || im.hasAttribute('data-fbk')) return;
+    im.setAttribute('data-fbk', '1');
+    im.classList.add('fb');
+    im.src = '/static/icons/globe.svg';
+  }, true);
+  // Escape or a click outside the canvas closes the picker (clicks inside it are handled above).
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && S.pk) { e.preventDefault(); closePicker(); }
+  });
+  document.addEventListener('click', function (e) {
+    if (S.pk && !canvasEl.contains(e.target)) closePicker();
+  }, true);
   canvasEl.addEventListener('wheel', function (e) {
+    if (e.target.closest && e.target.closest('.pk')) return;   // let the list scroll
     e.preventDefault();
     zoomBy(e.deltaY < 0 ? 1.2 : 1 / 1.2);
   }, { passive: false });
@@ -617,6 +770,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   wireTitlebar();
   render();
   document.getElementById('insp').textContent = 'Workflow settings';
+  loadPalette();                // never blocks the canvas; the picker shows its own loading / error state
   if (editJobId) {
     fetch('/api/workflow/graph/' + encodeURIComponent(editJobId))
       .then(function (r) {

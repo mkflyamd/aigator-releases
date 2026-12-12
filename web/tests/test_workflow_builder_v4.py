@@ -102,7 +102,9 @@ global.performance = { now: () => 0 };
 global.fetch = () => new Promise(() => {});
 const body = input.script.replace(/\}\)\(\);\s*$/,
   'window.__t = { S: S, emitGraph: emitGraph, hydrate: hydrate, moveStep: moveStep, ' +
-  'dragTarget: dragTarget, undo: undo, redo: redo, render: render };})();');
+  'dragTarget: dragTarget, undo: undo, redo: redo, render: render, iconFor: iconFor, attr: attr, ' +
+  'openPicker: openPicker, closePicker: closePicker, addAt: addAt, pickerList: pickerList, ' +
+  'loadPalette: loadPalette, stepName: stepName, palState: function () { return palState; } };})();');
 (0, eval)(body);
 const t = global.window.__t;
 const out = {};
@@ -186,7 +188,69 @@ t.hydrate({ nodes: [{ id: 'n1', type: 'trigger', data: { type: 'interval', minut
             edges: [{ source: 'n1', target: 'n2' }] });
 t.render();
 out.escaped = !html().includes('<img src=x') && html().includes('&lt;img');
-console.log(JSON.stringify(out));
+
+// 7. Add-step picker: icons, attr escaping, fetch lifecycle, rows, insert wiring
+const ICON_IDS = ['browser', 'calendar', 'contacts', 'docx', 'email', 'excel', 'jira', 'onenote',
+                  'people', 'ppt', 'slack', 'teams'];
+out.icons = ICON_IDS.map(id => t.iconFor(id));
+out.iconHolder = t.iconFor('').includes('<svg');
+out.attr = t.attr('a"b\'c<d>&');
+const picks = (s) => (s.match(/data-pick="([^"]*)"/g) || []).map(x => x.slice(11, -1));
+const ROWS = ['browser', 'calendar', 'contacts', 'docx', 'email', 'excel', 'jira', 'onenote', 'people', 'ppt', 'slack', 'teams',
+              'azure', 'github', 'sharepoint', 'zoom'].map(id => ({ id: id, label: id.toUpperCase(), description: 'About ' + id }));
+const mkFetch = (ok, body) => () => Promise.resolve({ ok: ok, json: () => Promise.resolve(body) });
+(async () => {
+  global.fetch = () => Promise.reject(new Error('offline'));
+  t.hydrate({ nodes: [], edges: [] });
+  t.openPicker(0, false);
+  out.pkLoading = t.pickerList().includes('Loading skills');
+  await t.loadPalette(); await new Promise(r => setTimeout(r, 0));
+  out.pkErr = { state: t.palState(), body: t.pickerList(), html: html() };
+  global.fetch = mkFetch(false, {});
+  t.loadPalette(); await new Promise(r => setTimeout(r, 0));
+  out.pkErr500 = t.palState();
+  const evil = { id: 'x"y', label: '<b>"L"</b>', description: "d'<i>" };
+  global.fetch = mkFetch(true, { skills: ROWS.concat([evil]) });
+  t.loadPalette(); await new Promise(r => setTimeout(r, 0));
+  out.pkOk = { state: t.palState(), sugg: picks(t.pickerList()), more: t.pickerList().includes('Show all 17 steps') };
+  t.S.all = true;
+  const all = picks(t.pickerList());
+  out.pkAll = { n: all.length, rest: all.slice(6), unique: new Set(all).size === all.length };
+  out.pkEvil = { noRaw: !t.pickerList().includes('<b>"L"') && !t.pickerList().includes('data-pick="x"y"'),
+                 escLabel: t.pickerList().includes('&lt;b&gt;"L"&lt;/b&gt;'), attrId: t.pickerList().includes('data-pick="x&quot;y"') };
+  t.S.all = false;
+  t.S.qry = 'ABOUT GIT';
+  out.pkSearch = picks(t.pickerList());
+  t.S.qry = 'zzz<q>';
+  out.pkNone = t.pickerList();
+  t.S.qry = '';
+  // anchoring and insertion
+  t.hydrate({ nodes: [{ id: 'n1', type: 'trigger', data: { type: 'interval', minutes: 60 } }].concat(
+      ['a', 'b', 'c'].map((id, i) => ({ id: 'n' + (i + 2), type: 'skill', data: { id: id, instruction: id } }))),
+    edges: [1, 2, 3].map(i => ({ source: 'n' + i, target: 'n' + (i + 1) })) });
+  t.openPicker(1, true);
+  const left = (h) => Number(/class="pk" style="left:([\d.]+)px;top:([\d.]+)px/.exec(h).slice(1, 3)[0]);
+  const top = (h) => Number(/class="pk" style="left:([\d.]+)px;top:([\d.]+)px/.exec(h)[2]);
+  out.pkEdge = { at: t.S.pk.at, from: t.S.pk.from, left: left(html()), top: top(html()), on: html().includes('class="eb on"') };
+  t.openPicker(3, false);
+  out.pkPanel = { at: t.S.pk.at, from: t.S.pk.from, left: left(html()), top: top(html()) };
+  t.openPicker(3, false);
+  out.pkToggled = t.S.pk === null && !html().includes('class="pk"');
+  t.openPicker(1, true);
+  t.S.qry = 'q'; t.S.all = true;
+  t.addAt('jira', 1);
+  out.added = { ids: t.S.steps.map(s => s.id).join(''), sel: t.S.sel === t.S.steps[1].uid, pk: t.S.pk, qry: t.S.qry, all: t.S.all,
+                ins: t.S.steps[1].ins, holder: t.S.steps[1].holder, closed: !html().includes('class="pk"') };
+  t.undo(); out.addedUndo = t.S.steps.map(s => s.id).join('');
+  t.addAt('slack', 3); out.addedEnd = t.S.steps.map(s => s.id).join('');
+  t.hydrate({ nodes: [{ id: 'n1', type: 'trigger', data: { type: 'interval', minutes: 60 } },
+                      { id: 'n2', type: 'skill', data: { id: 'email', instruction: 'x' } },
+                      { id: 'n3', type: 'skill', data: { instruction: 'hold' } }], edges: [{ source: 'n1', target: 'n2' }, { source: 'n2', target: 'n3' }] });
+  t.render();
+  out.names = [t.stepName('email'), t.stepName('nope'), t.stepName('')];
+  out.holderHtml = html().includes('Run prompt') && html().includes('hold') && html().includes('src="/static/icons/outlook.svg"');
+  console.log(JSON.stringify(out));
+})();
 """
 
 
@@ -270,3 +334,57 @@ def test_empty_and_escaping(harness):
     assert e["ghost"] and e["ask"] and e["hint"] and e["nodes"] == 2
     assert e["emit"] == ["trigger"]
     assert harness["escaped"] is True
+
+
+def test_add_step_picker():
+    for needle in (
+        '/api/workflow/palette', 'Suggested', 'Show all', 'No step matches',
+        'Could not load skills', 'Retry', 'data-pick', 'pk-list', 'pk-foot',
+        '/static/icons/', 'function attr(',
+    ):
+        assert needle in SRC, needle
+    assert "['email', 'teams', 'browser', 'jira', 'calendar', 'slack']" in SRC
+    assert '/api/skills' not in SRC          # wrong endpoint (5 manifests); palette is the only source
+    assert 'onerror=' not in SRC             # CSP forbids inline handlers; icon fallback is a capture listener
+
+
+def test_picker_icons_and_escaping(harness):
+    got = [(' class="fb"' in s, re.search(r'src="([^"]+)"', s).group(1)) for s in harness["icons"]]
+    assert got == [
+        (False, "/static/icons/browser.svg"), (False, "/static/icons/calendar.svg"),
+        (True, "/static/icons/globe.svg"), (False, "/static/icons/word-file.png"),
+        (False, "/static/icons/outlook.svg"), (False, "/static/icons/excel-file.png"),
+        (False, "/static/icons/jira.svg"), (False, "/static/icons/onenote.png"),
+        (True, "/static/icons/globe.svg"), (False, "/static/icons/ppt-file.png"),
+        (False, "/static/icons/slack.svg"), (False, "/static/icons/teams.svg")]
+    assert harness["iconHolder"] is True
+    assert harness["attr"] == "a&quot;b&#39;c&lt;d&gt;&amp;"
+
+
+def test_picker_fetch_lifecycle_and_rows(harness):
+    assert harness["pkLoading"] is True
+    e = harness["pkErr"]
+    assert e["state"] == "err"
+    assert "Could not load skills" in e["body"] and 'id="pkretry"' in e["body"] and "Retry" in e["body"]
+    assert 'class="pk"' in e["html"] and "Could not load skills" in e["html"]
+    assert harness["pkErr500"] == "err"                        # non-ok response is a failure too
+    ok = harness["pkOk"]
+    assert ok["state"] == "ok" and ok["more"] is True
+    assert ok["sugg"] == ["email", "teams", "browser", "jira", "calendar", "slack"]
+    a = harness["pkAll"]
+    assert a["n"] == 17 and a["unique"] is True                # six suggested + the other eleven
+    assert a["rest"] and "email" not in a["rest"]
+    assert harness["pkEvil"] == {"noRaw": True, "escLabel": True, "attrId": True}
+    assert harness["pkSearch"] == ["github"]                   # description is searched, case-insensitive
+    assert 'No step matches "zzz&lt;q&gt;"' in harness["pkNone"]
+
+
+def test_picker_anchor_insert_and_holder_rows(harness):
+    assert harness["pkEdge"] == {"at": 1, "from": "edge", "left": 564, "top": 248, "on": True}
+    assert harness["pkPanel"] == {"at": 3, "from": None, "left": 12, "top": 52}
+    assert harness["pkToggled"] is True
+    assert harness["added"] == {"ids": "ajirabc", "sel": True, "pk": None, "qry": "", "all": False,
+                                "ins": "", "holder": False, "closed": True}
+    assert harness["addedUndo"] == "abc" and harness["addedEnd"] == "abcslack"
+    assert harness["names"] == ["EMAIL", "nope", "Run prompt"]  # palette label, raw id fallback, holder
+    assert harness["holderHtml"] is True
