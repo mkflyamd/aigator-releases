@@ -435,3 +435,37 @@ class TestSaveRoute:
         resp = await save_workflow(WorkflowSaveRequest(graph=GRAPH, job_id="ghost"))
         assert resp["ok"] is False
         assert resp.get("not_found") is True
+
+
+PALETTE_IDS = {
+    "browser", "calendar", "confluence", "contacts", "docx", "email", "excel",
+    "github", "jira", "onedrive", "onenote", "people", "ppt", "sharepoint",
+    "slack", "teams",
+}
+
+
+class TestPaletteRoute:
+    @pytest.mark.asyncio
+    async def test_palette_returns_the_sixteen_workflow_steps(self):
+        from routes.workflow import get_workflow_palette
+        resp = await get_workflow_palette()
+        ids = [s["id"] for s in resp["skills"]]
+        assert set(ids) == PALETTE_IDS
+        assert len(ids) == 16
+        import shared
+        assert set(ids) <= set(shared._BUILTIN_SKILL_IDS)
+        labels = [s["label"] for s in resp["skills"]]
+        assert labels == sorted(labels, key=str.lower)
+        for s in resp["skills"]:
+            assert s["label"]
+            assert isinstance(s["description"], str)
+
+    def test_palette_excludes_internal_ids_and_m365_aliases(self):
+        from routes.workflow import _palette_excluded
+        for hidden in ("context", "skill_manager", "tabs", "pin", "webpin",
+                       "fetch_image", "gator-demo-recorder", "code_agent",
+                       "file_ops", "code_runner", "shell_runner",
+                       "m365-email", "m365-teams", "opencode_agent"):
+            assert _palette_excluded(hidden), hidden
+        for shown in ("email", "teams", "docx", "jira"):
+            assert not _palette_excluded(shown), shown

@@ -102,6 +102,50 @@ async def get_workflow_memory(job_id: str, q: str = ""):
     return {"job_id": job_id, "enabled": True, "facts": facts}
 
 
+# Builder Add-step picker catalog (v4). Design-approved subset: every
+# built-in skill a user would sensibly schedule, minus internal chat
+# plumbing and minus the m365-* provider aliases (each duplicates a plain
+# id). If a new skill id appears in _BUILTIN_SKILL_IDS, adding it here is
+# a deliberate choice — not an accidental picker row.
+_PALETTE_INTERNAL = frozenset({
+    "context", "skill_manager", "tabs", "pin", "webpin", "fetch_image",
+    "gator-demo-recorder", "code_agent", "file_ops", "code_runner",
+    "shell_runner", "opencode_agent",
+})
+
+# Design-approved display names (workflow-builder-next.html CAT table);
+# descriptions come live from SKILL.md frontmatter via shared.SKILL_DESCRIPTIONS.
+_PALETTE_LABELS = {
+    "browser": "Browser", "calendar": "Calendar", "confluence": "Confluence",
+    "contacts": "Contacts", "docx": "Word", "email": "Email", "excel": "Excel",
+    "github": "GitHub", "jira": "Jira", "onedrive": "OneDrive",
+    "onenote": "OneNote", "people": "People", "ppt": "PowerPoint",
+    "sharepoint": "SharePoint", "slack": "Slack", "teams": "Teams",
+}
+
+
+def _palette_excluded(skill_id: str) -> bool:
+    return skill_id in _PALETTE_INTERNAL or skill_id.startswith("m365-")
+
+
+@router.get("/api/workflow/palette")
+async def get_workflow_palette():
+    """Skill steps the workflow builder offers. GET → no CSRF dependency."""
+    import shared
+
+    items = []
+    for skill_id in sorted(shared._BUILTIN_SKILL_IDS):
+        if _palette_excluded(skill_id):
+            continue
+        items.append({
+            "id": skill_id,
+            "label": _PALETTE_LABELS.get(skill_id, skill_id.replace("_", " ").title()),
+            "description": shared.SKILL_DESCRIPTIONS.get(skill_id, ""),
+        })
+    items.sort(key=lambda s: s["label"].lower())
+    return {"skills": items}
+
+
 @router.post("/api/workflow/save", dependencies=[Depends(verify_csrf)])
 async def save_workflow(body: WorkflowSaveRequest):
     """Compile a node graph and create or update a scheduled job."""
