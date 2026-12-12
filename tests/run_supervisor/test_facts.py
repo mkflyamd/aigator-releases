@@ -72,13 +72,19 @@ def test_a_child_that_outlives_its_parent_is_reported_as_left_behind(tmp_path):
             p.kill()
 
 
+def test_the_early_sample_window_is_pinned_at_5ms():
+    """The production watcher (default interval 0.5 s) samples at _EARLY_SAMPLE_SECONDS
+    in its first 2 s; revert 0.005 to 0.05 and this fails, pinning the claimed fix."""
+    assert facts._EARLY_SAMPLE_SECONDS == 0.005
+
+
 def test_fast_sampling_catches_a_quickly_exiting_child(tmp_path):
     """A child that exits quickly must still be seen by the 5-ms early sampling window."""
     script = tmp_path / "fast_exit.py"
     pid_file = tmp_path / "fp.pid"
     script.write_text(
         "import pathlib, subprocess, sys, time\n"
-        "p = subprocess.Popen([sys.executable, '-c', 'time.sleep(0.2)'])\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(0.2)'])\n"
         f"pathlib.Path({str(pid_file)!r}).write_text(str(p.pid))\n"
         "p.wait()\n"
     )
