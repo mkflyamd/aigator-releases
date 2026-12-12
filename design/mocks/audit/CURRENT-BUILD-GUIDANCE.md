@@ -1,0 +1,31 @@
+# Current-Build Guidance Log
+
+Peer-agent (Design Head) guidance for the in-flight build, reconciled each iteration.
+Design truth is `web/static/style.css` + `web/static/styleguide.md`.
+
+## 2026-12-11 — Workflow Builder shell + palette drawer (Design Head rulings A–F)
+
+Source: Design Head review of the builder audit (this branch, `poc/graphiti-workflow-memory`).
+Rulings adopted for the spec `docs/superpowers/specs/2026-12-11-workflow-builder-shell-design.md`:
+
+- **A1** Toolbar → `var(--topbar-h)` = **40px** (Design Head correction: token is 40px at style.css:111, not 52px — styleguide.md is stale on this; style.css is truth).
+- **A2** No native `<select>`. Local custom dropdown (trigger + body-portal panel), reuse `.mcp-dropdown-trigger` class pattern from style.css.
+- **A3** Guide input recipe (rgba(255,255,255,.06)/.11, radius 9, padding 9px 12px).
+- **A4** Primary hover: `background: var(--accent2); color:#fff`, radius `var(--radius-sm)`, no opacity hack.
+- **A5/C** **No purple memory node.** No new accent tokens. Node types distinguished by icon+label; memory = `--surface2` + `var(--border)` + 🧠 glyph. Fact chips = styleguide §3 chip recipe.
+- **A6** Floating shadow `0 4px 16px rgba(0,0,0,.45)`; radius 12 stays.
+- **A7** 4px thin scrollbars everywhere (both axes).
+- **A8** `--text-muted` → `var(--text-dim)`. (Fact-check: `--text-muted` DOES exist — it's an alias of `--text-sub` at style.css:127. Ruling still adopted on its merits: hint copy reads better at text-dim; but the stated premise was wrong.)
+- **A9** Section headers 10px/600/uppercase/.06em but color from `var(--text-sub)` (theme-safe; guide's hardcoded white is dark-only).
+- **A10** Use `.gator-loading` (exists in style.css) for the facts panel.
+- **B** Standalone window stays this release; app chrome *language* inside (40px topbar, tokens, favicon). Embedding = unscoped redesign.
+- **D** Drawer 240px fixed (`--skill-panel-w`), not collapsible yet. Order: **STEPS, SCHEDULE, OUTPUT, MEMORY**. Click-to-add + drag. Empty-canvas copy: "Pick a step from the left to start your workflow." Branch/loop: hidden entirely (compiler can't compile them; no broken promises).
+- **E** Skill catalog: flat, searchable, A–Z, accent chip per skill, vocabulary "Skills" everywhere.
+- **F** Title stays "Workflow Builder — AI Gator"; hint bar kept, 0.78rem `var(--text-dim)`.
+- **Structural note** (from compiler read): `memory_enabled` is a whole-workflow boolean → drawer MEMORY entry is a **toggle**, canvas keeps the memory node visual; `output_format` is fixed "motlab" → drawer OUTPUT must not offer format choice.
+
+### Corrections to Design Head's rulings (flagged back 2026-12-11)
+
+1. **`GET /api/skills` (health.py:250) is the wrong catalog source** — it reads only `web/skills/*/manifest.json`, which exist for 5 skills (gator, docx, excel, onenote, ppt). `email`, `teams`, `jira`, `slack`, … are SKILL.md skills; their ids are `shared._BUILTIN_SKILL_IDS` (= `SKILL_PROMPTS.keys()`, 35 entries) with names/descriptions in `shared.SKILL_DESCRIPTIONS`. A palette fed from /api/skills shows five items. Spec adds `GET /api/workflow/palette` built from `shared.*` instead (awaiting Design Head OK on the extra route). Palette = the 35 minus internal ids minus all `m365-*` alias duplicates → 16 rows.
+2. **`.p-idle`/`.p-ok` pill classes do not exist** in style.css/static — chips use the styleguide §3 recipe (10% bg / 30% border / full color text) rendered per-skill from a static id→accent map mirroring §3.
+3. `SKILL_TOOLS_MAP` is empty at import time (populated at app startup) — palette must not filter on it; filter comes from `_BUILTIN_SKILL_IDS` minus internal ids.

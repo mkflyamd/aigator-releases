@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<!--
+  MOCK ONLY — pre-build review screens for the Workflow Builder drawer spec
+  (docs/superpowers/specs/2026-12-11-workflow-builder-shell-design.md).
+  Three states (empty canvas / one node selected / drawer open with skills)
+  in dark and light, 1280px frames. Colors are copied verbatim from
+  web/static/style.css (:root + [data-theme='light']) so this renders exactly
+  what the real app's tokens say. Not loaded by the app; delete after review.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mock — Workflow Builder drawer (dark + light)</title>
+<style>
+  /* token values verbatim from style.css:88 (dark) and :22279 (light) */
+  .frame, .frame * { box-sizing: border-box; }
+  .frame {
+    color-scheme: dark;
+    --bg:#0a0f1a; --surface:#111827; --surface1:#0e1520; --surface2:#1a2332; --surface3:#1f2d40;
+    --border:#1e3a52; --border2:#2a4a6b; --accent:#4ade80; --accent2:#22c55e;
+    --text:#dbeafe; --text-dim:#6b8db5; --text-sub:#4a6a8a;
+    --danger:#ef4444; --warn:#f59e0b; --radius:12px; --radius-sm:8px; --topbar-h:40px;
+    --accent-rgb:74, 222, 128;
+  }
+  .frame.light {
+    color-scheme: light;
+    --bg:#f0f4f8; --surface:#ffffff; --surface1:#f8fafc; --surface2:#e8eef5; --surface3:#dde5ef;
+    --border:#cbd5e1; --border2:#94a3b8; --accent:#16a34a; --accent2:#15803d;
+    --text:#0f172a; --text-dim:#475569; --text-sub:#64748b;
+    --danger:#dc2626; --warn:#d97706;
+    --accent-rgb:22, 163, 74;
+  }
+  body { margin:0; background:#05080f; font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',system-ui,sans-serif; color:#dbeafe; }
+  h1 { font-size:15px; margin:20px 24px 4px; }
+  p.note { font-size:12px; color:#6b8db5; margin:2px 24px 14px; }
+  .frame { width:1280px; height:760px; margin:0 24px 36px; background:var(--bg); border:1px solid var(--border);
+           border-radius:var(--radius); overflow:hidden; position:relative; color:var(--text); }
+  .caption { font-size:12px; color:var(--text-dim); margin:-30px 0 30px 26px; width:1280px; }
+
+  /* ── toolbar: 40px per ruling A1 ── */
+  .tb { height:var(--topbar-h); display:flex; align-items:center; gap:10px; padding:0 12px;
+        background:var(--surface); border-bottom:1px solid var(--border); }
+  .tb-title { font-size:0.82rem; font-weight:600; }
+  .tb-title small { color:var(--text-dim); font-weight:400; }
+  .tb-spacer { flex:1; }
+  .tb-name { width:220px; }
+  input.g { /* input recipe A3 */
+    background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.11); border-radius:9px;
+    padding:7px 10px; color:var(--text); font-size:0.78rem; outline:none; width:100%;
+  }
+  .light input.g { background:rgba(15,23,42,.04); border-color:rgba(15,23,42,.12); }
+  .frame.light .dd-trigger { background:#f8fafc; border-color:#cbd5e1; color:#0f172a; }
+  /* light: the UA paints rgba-less controls dark unless pinned; solid tint of
+     surface1 keeps the guide recipe's look (rgba 4% ink ≈ #f8fafc on white) */
+  .frame.light input.g, .frame.light textarea.g { background:#f8fafc; border-color:#cbd5e1; color:#0f172a; }
+  input.g:focus { border-color:rgba(255,255,255,.2); }
+  .light input.g:focus { border-color:rgba(15,23,42,.25); }
+
+  /* custom model dropdown (ruling A2) — trigger + panel, no native select */
+  .dd { position:relative; }
+  .dd-trigger { display:flex; align-items:center; gap:8px; min-width:170px; cursor:pointer;
+    background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.11); border-radius:9px;
+    padding:7px 10px; font-size:0.78rem; color:var(--text); }
+  .light .dd-trigger { background:rgba(15,23,42,.04); border-color:rgba(15,23,42,.12); }
+  .dd-caret { margin-left:auto; color:var(--text-dim); font-size:9px; }
+  .dd-panel { position:absolute; top:calc(100% + 4px); right:0; min-width:230px; z-index:30;
+    background:var(--surface); border:1px solid var(--border2); border-radius:var(--radius);
+    box-shadow:0 4px 16px rgba(0,0,0,.45); padding:4px; }
+  .dd-opt { padding:7px 10px; border-radius:var(--radius-sm); font-size:0.78rem; cursor:pointer; display:flex; gap:8px; align-items:center; }
+  .dd-opt:hover { background:var(--surface2); }
+  .dd-opt.sel { background:rgba(var(--accent-rgb),.1); color:var(--accent); }
+  .dd-opt small { color:var(--text-dim); margin-left:auto; font-size:0.68rem; }
+
+  button.p { /* primary (A4) */
+    background:var(--accent); color:#000; border:none; border-radius:var(--radius-sm);
+    padding:7px 14px; font-size:0.78rem; font-weight:600; cursor:pointer;
+  }
+  .light button.p { color:#fff; }
+  button.p:hover { background:var(--accent2); }
+  button.g2 { background:transparent; color:var(--text-dim); border:1px solid var(--border);
+    border-radius:var(--radius-sm); padding:7px 12px; font-size:0.78rem; cursor:pointer; }
+  button.g2:hover { color:var(--text); border-color:var(--border2); }
+
+  /* ── layout ── */
+  .body { display:flex; height:calc(100% - var(--topbar-h)); }
+
+  /* drawer: 240px fixed (ruling D) */
+  .dr { width:240px; min-width:240px; background:var(--surface); border-right:1px solid var(--border);
+        overflow-y:auto; padding:10px 0 16px; }
+  .dr::-webkit-scrollbar, .cv::-webkit-scrollbar, .fct::-webkit-scrollbar { width:4px; height:4px; }
+  .dr::-webkit-scrollbar-thumb, .cv::-webkit-scrollbar-thumb, .fct::-webkit-scrollbar-thumb { background:var(--surface3); border-radius:2px; }
+  .sec { font-size:10px; font-weight:600; letter-spacing:.06em; text-transform:uppercase;
+         color:var(--text-sub); padding:14px 14px 6px; }
+  .dr .sec:first-child { padding-top:4px; }
+  .srch { padding:0 10px 8px; }
+  .row { display:flex; gap:9px; align-items:center; padding:7px 12px; cursor:grab; border-radius:0; }
+  .row:hover { background:var(--surface2); }
+  .chip { /* §3 chip recipe: 10% bg / 30% border / full color */
+    width:26px; height:26px; min-width:26px; border-radius:var(--radius-sm); display:flex;
+    align-items:center; justify-content:center; font-size:13px; }
+  .row .nm { font-size:0.82rem; color:var(--text); }
+  .row .ds { font-size:0.68rem; color:var(--text-dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .row .txt { min-width:0; }
+  .row.single .chip { background:var(--surface2); border:1px solid var(--border); }
+
+  /* memory toggle row (structural ruling: toggle, not draggable) */
+  .tog { margin-left:auto; width:30px; height:17px; border-radius:9px; background:var(--surface3);
+         border:1px solid var(--border2); position:relative; flex:none; }
+  .tog::after { content:''; position:absolute; top:2px; left:2px; width:11px; height:11px; border-radius:50%; background:var(--text-dim); }
+  .tog.on { background:rgba(var(--accent-rgb),.25); border-color:var(--accent); }
+  .tog.on::after { left:14px; background:var(--accent); }
+
+  /* canvas */
+  .cv { flex:1; position:relative; overflow:auto;
+        background-image:radial-gradient(var(--surface3) 1px, transparent 1px); background-size:22px 22px; }
+  .light .cv { background-image:radial-gradient(#c3cfdd 1px, transparent 1px); }
+  .empty { position:absolute; inset:0; display:flex; flex-direction:column; gap:8px; align-items:center; justify-content:center;
+           color:var(--text-dim); font-size:0.9rem; pointer-events:none; }
+  .empty small { font-size:0.72rem; color:var(--text-sub); }
+
+  /* nodes (A6: radius 12, shadow) */
+  .node { position:absolute; width:200px; background:var(--surface); border:1px solid var(--border);
+          border-radius:var(--radius); box-shadow:0 4px 16px rgba(0,0,0,.45); padding:10px 12px; }
+  .light .node { box-shadow:0 4px 16px rgba(15,23,42,.12); }
+  .node.sel { border-color:var(--accent); }
+  .node .hd { display:flex; align-items:center; gap:8px; }
+  .node .tp { font-size:10px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--text-sub); }
+  .node .lb { font-size:0.82rem; font-weight:600; margin-top:4px; }
+  .node .meta { font-size:0.7rem; color:var(--text-dim); margin-top:2px; }
+  .node.mem { background:var(--surface2); border-color:var(--border); } /* A5: surface2 + border, no purple */
+  .port { position:absolute; width:10px; height:10px; border-radius:50%; background:var(--surface3); border:1px solid var(--border2); top:50%; margin-top:-5px; }
+  .port.in { left:-6px; } .port.out { right:-6px; }
+  svg.links { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+  svg.links path { stroke:var(--border2); stroke-width:1.5; fill:none; }
+
+  /* hint bar (ruling F, A8) */
+  .hint { position:absolute; left:252px; bottom:12px; right:12px; font-size:0.78rem; color:var(--text-dim);
+          background:rgba(0,0,0,.25); border:1px solid var(--border); border-radius:var(--radius-sm); padding:6px 10px; }
+  .light .hint { background:rgba(255,255,255,.7); }
+
+  /* inspector overlay (node selected state) */
+  .insp { position:absolute; top:12px; right:12px; width:280px; background:var(--surface);
+          border:1px solid var(--border); border-radius:var(--radius); box-shadow:0 4px 16px rgba(0,0,0,.45); padding:12px; }
+  .light .insp { box-shadow:0 4px 16px rgba(15,23,42,.12); }
+  .insp .sec2 { font-size:10px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--text-sub); margin:10px 0 4px; }
+  .insp .sec2:first-child { margin-top:0; }
+  .insp label { display:block; font-size:0.72rem; color:var(--text-dim); margin:8px 0 3px; }
+  .insp textarea.g { resize:vertical; min-height:56px; font-family:inherit; }
+  .fact { display:inline-flex; align-items:center; gap:5px; font-size:0.7rem; padding:3px 8px; border-radius:99px;
+          background:rgba(var(--accent-rgb),.1); border:1px solid rgba(var(--accent-rgb),.3); color:var(--accent); margin:3px 3px 0 0; }
+  .err { background:rgba(239,68,68,.1); border:1px solid rgba(239,68,68,.3); color:var(--danger); }
+</style>
+</head>
+<body>
+<h1>Workflow Builder — element drawer · design mock</h1>
+<p class="note">Spec: docs/superpowers/specs/2026-12-11-workflow-builder-shell-design.md · tokens copied verbatim from style.css · rulings A1–F per Design Head 2026-12-11</p>
+
+<div id="stage"></div>
+
+<script>
+// Real palette = shared._BUILTIN_SKILL_IDS minus internal minus m365-* aliases; names/descs from SKILL_DESCRIPTIONS.
+var SKILLS = [
+  ['🌐','Browser','Open websites, search the web, interact with forms','#4ade80'],
+  ['📅','Calendar','M365 Calendar — events, availability, meetings','#38bdf8'],
+  ['📚','Confluence','Search/read/create/edit Confluence pages','#818cf8'],
+  ['👤','Contacts','M365 Contacts — search, create, delete','#38bdf8'],
+  ['📄','Word','Create, read, edit Word documents (.docx)','#60a5fa'],
+  ['✉️','Email','Outlook Email — read inbox, search, compose, reply','#f59e0b'],
+  ['📊','Excel','Read, write, recalculate spreadsheets (.xlsx)','#22c55e'],
+  ['🐙','GitHub','Repos, issues, pull requests, code search','#e2e8f0'],
+  ['🎫','Jira','Search issues, create tickets, manage links','#60a5fa'],
+  ['☁️','OneDrive','Browse, search, read, upload files and folders','#38bdf8'],
+  ['📓','OneNote','Read, create, update pages, notebooks','#f472b6'],
+  ['🧑‍💼','People','Coworkers, org charts, reports (Graph)','#38bdf8'],
+  ['📽️','PowerPoint','Create, read, edit presentations (.pptx)','#fb923c'],
+  ['🗂️','SharePoint','Search sites, browse drives, list files','#38bdf8'],
+  ['💬','Slack','Search messages, read channels/threads','#e879a6'],
+  ['🎥','Teams','Read/send chats, channels, transcripts','#818cf8'],
+];
+
+function esc(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;'); }
+
+function drawerHTML(withSearch) {
+  var rows = '';
+  for (var i=0;i<SKILLS.length;i++) {
+    var s = SKILLS[i];
+    rows += '<div class="row"><span class="chip" style="background:'+hexA(s[3],.1)+';border:1px solid '+hexA(s[3],.3)+'">'+s[0]+'</span>'
+         + '<span class="txt"><div class="nm">'+s[1]+'</div><div class="ds">'+esc(s[2])+'</div></span></div>';
+  }
+  return '<div class="dr">'
+    + '<div class="sec">Steps</div>'
+    + (withSearch ? '<div class="srch"><input class="g" placeholder="Search steps…" value=""></div>' : '')
+    + rows
+    + '<div class="sec">Schedule</div>'
+    + '<div class="row single"><span class="chip">⏱️</span><span class="txt"><div class="nm">Trigger</div><div class="ds">When this runs — every day, hour…</div></span></div>'
+    + '<div class="sec">Output</div>'
+    + '<div class="row single"><span class="chip">📤</span><span class="txt"><div class="nm">Report output</div><div class="ds">Delivers the run as a Gator report</div></span></div>'
+    + '<div class="sec">Memory</div>'
+    + '<div class="row" style="cursor:pointer"><span class="chip">🧠</span><span class="txt"><div class="nm">Remember across runs</div><div class="ds">Temporal facts this job recalls</div></span><span class="tog on"></span></div>'
+    + '</div>';
+}
+function hexA(hex, a){ var n=parseInt(hex.slice(1),16); return 'rgba('+(n>>16&255)+','+(n>>8&255)+','+(n&255)+','+a+')'; }
+
+function toolbar() {
+  return '<div class="tb"><span class="tb-title">Workflow Builder <small>— AI Gator</small></span>'
+    + '<span class="tb-spacer"></span>'
+    + '<input class="g tb-name" value="Cohere JAX/RCCL Chat Monitor">'
+    + '<div class="dd"><div class="dd-trigger">Model: claude-sonnet-5 <span class="dd-caret">▼</span></div></div>'
+    + '<button class="g2">Cancel</button><button class="p">Schedule</button></div>';
+}
+
+function nodeHTML(cls, icon, type, label, meta, x, y, sel, ports) {
+  var h = '<div class="node '+cls+(sel?' sel':'')+'" style="left:'+x+'px;top:'+y+'px"><div class="hd"><span>'+icon+'</span><span class="tp">'+type+'</span></div><div class="lb">'+label+'</div>';
+  if (meta) h += '<div class="meta">'+meta+'</div>';
+  h += '</div>';
+  if (ports && ports.indexOf('in')>=0) h = h.replace('</div><div class="lb"', ' style="left:'+x+'px;top:'+y+'px"><span class="port in"></span></div><div class="lb"'); // cosmetic only
+  return h;
+}
+
+function frame(inner, light) { return '<div class="frame'+(light?' light':'')+'">'+inner+'</div>'; }
+
+// 1 — empty canvas
+var empty = toolbar() + '<div class="body">' + drawerHTML(true)
+  + '<div class="cv"><div class="empty">Pick a step from the left to start your workflow.<small>Click adds it after the last step · drag to place it</small></div></div></div>';
+
+// 2 — one node selected, with dropdown open + inspector
+var sel = toolbar()
+  + '<div class="body">' + drawerHTML(false)
+  + '<div class="cv">'
+  + '<svg class="links"><path d="M250 130 C 300 130 300 130 350 130"></path><path d="M560 130 C 610 130 610 130 660 130"></path><path d="M870 130 C 910 130 910 130 950 130"></path></svg>'
+  + nodeHTML('','⏱️','Schedule','Cohere JAX/RCCL Chat Monitor','Every 10 min',50,90,false)
+  + nodeHTML('','✉️','Step','Email','Read the RCCL channel…',360,90,true)
+  + nodeHTML('mem','🧠','Memory','Remember across runs','8 facts stored',670,90,false)
+  + nodeHTML('','📤','Output','Report output','Gator report',960,90,false)
+  + '<div class="dd" style="position:absolute;right:178px;top:44px;z-index:40"><div class="dd-panel">'
+  + '<div class="dd-opt">Active model (Settings)<small>follows app</small></div>'
+  + '<div class="dd-opt sel">claude-sonnet-5</div><div class="dd-opt">claude-opus-4-1</div><div class="dd-opt">gpt-5</div>'
+  + '</div></div>'
+  + '<div class="insp"><div class="sec2">Step · Email</div>'
+  + '<label>Skill</label><div class="dd-trigger" style="min-width:0">✉️ Email</div>'
+  + '<label>Instruction</label><textarea class="g">Check the RCCL channel for new JAX/RCCL threads and summarize them.</textarea>'
+  + '<div class="sec2">Memory · what this workflow remembers</div>'
+  + '<span class="fact">channel #rccl-jax is the primary source</span><span class="fact">weekly digest goes to Archana</span>'
+  + '<span class="fact err">graphiti_core not installed</span>'
+  + '</div>'
+  + '</div></div>';
+
+// 3 — scrolled drawer mid-list (search state), light theme variant of empty
+var light1 = empty;
+var light2 = sel;
+
+document.getElementById('stage').innerHTML =
+    '<div class="caption">1 · Empty canvas + drawer (dark) — STEPS searchable A–Z · SCHEDULE · OUTPUT (fixed) · MEMORY (toggle, not draggable)</div>' + frame(empty)
+  + '<div class="caption">2 · One step selected (dark) — custom model dropdown open (no native select), inspector with §3 fact chips + error chip</div>' + frame(sel)
+  + '<div class="caption">3 · Empty canvas (light theme)</div>' + frame(light1, true)
+  + '<div class="caption">4 · Node selected + dropdown open (light theme)</div>' + frame(light2, true);
+</script>
+</body>
+</html>
