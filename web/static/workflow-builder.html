@@ -593,6 +593,15 @@
             .then(function (data) {
               host.replaceChildren();
               if (data.enabled === false && chk) chk.checked = false;
+              if (data.error) {
+                // Route answers 200 with {error} when the memory service is
+                // unavailable — show the reason instead of "nothing yet".
+                var err = document.createElement('div');
+                err.className = 'wf-facts-empty';
+                err.textContent = 'Memory service unavailable: ' + data.error;
+                host.appendChild(err);
+                return;
+              }
               if (!data.facts.length) {
                 var empty = document.createElement('div');
                 empty.className = 'wf-facts-empty';

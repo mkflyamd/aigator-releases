@@ -89,10 +89,16 @@ async def get_workflow_memory(job_id: str, q: str = ""):
     if not job.get("memory_enabled"):
         return {"job_id": job_id, "enabled": False, "facts": []}
 
-    from graphiti_memory import get_memory_engine
+    try:
+        from graphiti_memory import get_memory_engine
 
-    engine = get_memory_engine()
-    facts = await engine.list_facts(job_id, query=q)
+        engine = get_memory_engine()
+        facts = await engine.list_facts(job_id, query=q)
+    except Exception as e:
+        # Memory unavailable (graphiti-core not installed, DB locked, gateway
+        # down) — the facts panel is a convenience view; never 500 the
+        # builder over it. The reason goes to the page as a plain string.
+        return {"job_id": job_id, "enabled": True, "facts": [], "error": str(e)}
     return {"job_id": job_id, "enabled": True, "facts": facts}
 
 

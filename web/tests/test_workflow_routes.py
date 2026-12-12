@@ -243,6 +243,30 @@ class TestMemoryFactsEndpoint:
         assert resp["facts"] == ["codename is purple-otter"]
 
     @pytest.mark.asyncio
+    async def test_memory_engine_failure_degrades_to_error_field(self, tmp_path, monkeypatch):
+        """graphiti missing / DB locked → 200 with {error}, never a 500."""
+        sched = await _make_fake_db(tmp_path, monkeypatch)
+        job = await sched.add_job(
+            name="Mem", prompt="p", trigger_type="interval", trigger_args={"minutes": 5},
+            memory_enabled=True,
+        )
+
+        class BrokenEngine:
+            async def list_facts(self, job_id, query=""):
+                raise ModuleNotFoundError("No module named 'graphiti_core'")
+
+        import graphiti_memory
+
+        monkeypatch.setattr(graphiti_memory, "get_memory_engine", lambda: BrokenEngine())
+
+        from routes.workflow import get_workflow_memory
+
+        resp = await get_workflow_memory(job["job_id"])
+        assert resp["enabled"] is True
+        assert resp["facts"] == []
+        assert "graphiti_core" in resp["error"]
+
+    @pytest.mark.asyncio
     async def test_list_facts_scopes_group_and_dedupes(self, monkeypatch):
         """Engine.list_facts searches the job's group only and strips dupes/empties."""
         from graphiti_memory import MemoryEngine
