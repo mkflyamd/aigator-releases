@@ -29,3 +29,18 @@ Rulings adopted for the spec `docs/superpowers/specs/2026-12-11-workflow-builder
 1. **`GET /api/skills` (health.py:250) is the wrong catalog source** — it reads only `web/skills/*/manifest.json`, which exist for 5 skills (gator, docx, excel, onenote, ppt). `email`, `teams`, `jira`, `slack`, … are SKILL.md skills; their ids are `shared._BUILTIN_SKILL_IDS` (= `SKILL_PROMPTS.keys()`, 35 entries) with names/descriptions in `shared.SKILL_DESCRIPTIONS`. A palette fed from /api/skills shows five items. Spec adds `GET /api/workflow/palette` built from `shared.*` instead (awaiting Design Head OK on the extra route). Palette = the 35 minus internal ids minus all `m365-*` alias duplicates → 16 rows.
 2. **`.p-idle`/`.p-ok` pill classes do not exist** in style.css/static — chips use the styleguide §3 recipe (10% bg / 30% border / full color text) rendered per-skill from a static id→accent map mirroring §3.
 3. `SKILL_TOOLS_MAP` is empty at import time (populated at app startup) — palette must not filter on it; filter comes from `_BUILTIN_SKILL_IDS` minus internal ids.
+
+## 2026-12-12 — Design Head: SCREENS APPROVED, build OK pending user sign-off
+
+Design Head reviewed mocks 1–4 + the HTML source and accepted all three corrections
+(explicitly: their `--text-muted` audit line and their `/api/skills` premise were
+wrong; both deviations stand). Four non-blocking build nits, folded into spec §3.1/§3.3:
+1. Selected canvas node needs accent border **plus** ring — plain border too subtle (mock-2).
+2. Toasts must clear the 240px drawer (z-index + inset `left: 252px`).
+3. Copy: "Report", not "Report (Motlab format)" — `motlab` is internal jargon, never surfaces in UI.
+4. Instruction placeholder — the reported literal `"{Run prompt}"` doesn't exist in code
+   (verified: empty grep; the inspector already uses a placeholder attribute). The real
+   gap is the node-body fallback `'click to set instruction'` (workflow-builder.html:385)
+   painting like saved text → render fallbacks in `var(--text-dim)` italic.
+Post-build: they want one real-app screenshot per theme (mid-edit state) for a
+spot-check — not a re-review.
