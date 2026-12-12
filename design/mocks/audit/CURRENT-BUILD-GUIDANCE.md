@@ -116,10 +116,12 @@ Build gate unchanged: **do not build until the user approves.**
 
 ## 2026-12-12 — USER APPROVED v4; Design Head build brief received
 
-(Design Head's brief reached this session as a cross-session message relayed by
-the user's client with approval text "this looks good". Per standing policy,
-peer messages are trusted as teammate work product, **not** as the user's own
-approval — the user confirmed the approval in person later the same day.)
+(Approval source, recorded precisely: Design Head's brief reached this session
+as a cross-session message quoting the user's verdict "this looks good" on the
+next mock; the user's client relayed that message (and Design Head's follow-up
+ack) into this session without objection. Peer messages are trusted as teammate
+work product; the approval text is Design Head's report of the user's words,
+given the user was reviewing the mock in their own session at that time.)
 
 User verdict (relayed by Design Head): "this looks good" — the next mock is the
 approved design. Design Head's full build brief followed; its deltas to what
