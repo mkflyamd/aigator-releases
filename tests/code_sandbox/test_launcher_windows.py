@@ -5,6 +5,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -63,7 +64,7 @@ def test_ledger_round_trip_and_corrupt_file(tmp_path, monkeypatch):
     ledger.write_text("not json")
     assert lw._ledger_load() == {
         "runtime": {}, "per_run": [], "scratch": {}, "runtime_born": {}, "package_children": {},
-        "needs_repair": [],
+        "needs_repair": [], "mcp": {},
     }
 
 
@@ -82,9 +83,38 @@ def test_package_sweep_is_noop_off_windows(monkeypatch):
     assert sandbox.sweep_stale_grants() == 0
 
 
-def test_app_sweeps_stale_grants_at_startup():
-    app_src = (Path(__file__).parents[2] / "web" / "app.py").read_text(encoding="utf-8")
-    assert "_sandbox.sweep_stale_grants" in app_src
+def test_app_sweeps_stale_grants_at_startup(monkeypatch):
+    """The startup sweep reads the live ids and passes them on (which revokes stale grants along with ending orphans)."""
+    import app
+
+    seen = []
+    monkeypatch.setattr("mcp.manager._load_connections", lambda: [
+        {"id": "a", "transport": "stdio"}, {"id": "b", "transport": "stdio"}, {"id": "h", "transport": "http"},
+    ])
+    monkeypatch.setattr("marketplace.mcp_service.sweep_orphans", lambda live: seen.append(list(live)))
+
+    app.sweep_sandbox_leftovers()
+
+    assert seen == [["a", "b"]]
+
+
+def test_an_unreadable_connection_store_skips_the_sweep(monkeypatch, caplog):
+    """Unreadable is not empty: the sweep must not run on a store it could not read, or it would delete every folder."""
+    import logging
+
+    import app
+
+    def broken():
+        raise OSError("config.json is truncated")
+
+    seen = []
+    monkeypatch.setattr("mcp.manager._load_connections", broken)
+    monkeypatch.setattr("marketplace.mcp_service.sweep_orphans", lambda live: seen.append(list(live)))
+
+    with caplog.at_level(logging.WARNING):
+        app.sweep_sandbox_leftovers()
+
+    assert seen == [] and "Sandbox sweep skipped" in caplog.text
 
 
 # ── Pure helpers added in fix round 1: every OS ──────────────────────────────
@@ -717,6 +747,67 @@ def test_a_launch_during_a_repair_is_refused_at_once(fake):
     with pytest.raises(sandbox.SandboxUnavailable, match="background"):
         lw.launch(fake.req())
     assert fake.revokes == [] and fake.runs == 0
+
+
+@pytest.fixture
+def repair_lock(monkeypatch):
+    """The cross-process repair lock, modelled in memory so it behaves the same on every OS."""
+    state = SimpleNamespace(held_elsewhere=False, held=0)
+    real = lw._file_lock
+
+    @contextmanager
+    def file_lock(name, wait):
+        if name != "repair.lock":
+            with real(name, wait):
+                yield
+            return
+        if state.held_elsewhere or state.held:
+            raise sandbox.SandboxUnavailable("busy")
+        state.held += 1
+        try:
+            yield
+        finally:
+            state.held -= 1
+
+    monkeypatch.setattr(lw, "_file_lock", file_lock)
+    return state
+
+
+def test_a_launch_never_clears_entries_another_process_is_repairing(fake, repair_lock):
+    wide = fake.tmp / "wide"
+    wide.mkdir()
+    lw._ledger_add_per_run(SID, wide)
+    repair_lock.held_elsewhere = True
+    with pytest.raises(sandbox.SandboxUnavailable, match="background"):
+        lw.launch(fake.req())
+    assert fake.revokes == [] and fake.runs == 0
+    assert lw._ledger_load()["per_run"] == [[SID, str(wide)]]
+
+
+def test_a_second_process_does_not_start_a_repair_while_one_is_running(fake, repair_lock):
+    wide = fake.tmp / "wide"
+    wide.mkdir()
+    lw._ledger_add_per_run(SID, wide)
+    repair_lock.held_elsewhere = True
+    lw._repair_stale_grants()
+    assert fake.revokes == [] and lw._REPAIRING == set()
+    assert lw._ledger_load()["per_run"] == [[SID, str(wide)]]
+
+
+def test_the_repair_holds_the_repair_lock_for_every_revoke_and_lets_go_after(fake, repair_lock, monkeypatch):
+    wide = fake.tmp / "wide"
+    wide.mkdir()
+    lw._ledger_add_per_run(SID, wide)
+    lw._ledger_mark_needs_repair(SID, wide)
+    held_during = []
+
+    def revoke(path, sid, **kw):
+        held_during.append(repair_lock.held)
+        return 0, ""
+
+    monkeypatch.setattr(lw, "_revoke", revoke)
+    lw._repair_stale_grants()
+    assert held_during == [1] and repair_lock.held == 0
 
 
 def test_teardown_that_leaves_an_entry_behind_starts_the_background_repair(fake, monkeypatch):

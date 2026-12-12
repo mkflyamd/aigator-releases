@@ -205,3 +205,52 @@ def test_run_shell_description_sends_multi_line_files_to_write_file():
     import skills.shell_runner.tools as mod
     desc = next(t for t in mod.TOOL_DEFS if t["name"] == "run_shell")["description"]
     assert "write_file" in desc and "multi-line" in desc
+
+
+def test_lookup_commands_exiting_one_are_described_as_not_found_not_as_a_failure():
+    from skills.shell_runner.tools import _exit_note
+    assert "not found" in _exit_note("where.exe whisper", 1, "", "").lower()
+    assert "not found" in _exit_note("which ffmpeg", 1, "", "").lower()
+    assert _exit_note("python build.py", 1, "", "") is None
+
+
+@pytest.mark.parametrize("command", ["which node && npm test", "where git; npm test", "which node || npm test", "which node | head", "which node & npm test", "where git & npm test"])
+def test_a_lookup_chained_with_another_command_is_not_called_a_non_failure(command):
+    from skills.shell_runner.tools import _exit_note
+    assert _exit_note(command, 1, "", "FAIL test_x") is None
+
+
+def test_a_standalone_lookup_miss_is_a_not_found_outcome_not_a_failure(monkeypatch):
+    import skills.shell_runner.tools as mod
+    from skills.shell_runner.tools import _run_unsandboxed
+
+    # run_on_host executes through _run_captured (process-tree kill + output cap),
+    # not subprocess.run; stub at that seam so the real command never runs.
+    monkeypatch.setattr(mod, "_run_captured", lambda *a, **k: (1, "", "INFO: Could not find files for the given pattern(s)."))
+    result = _run_unsandboxed("where.exe whisper", "", "", 10, False)
+    assert result["not_found"] is True
+    assert "error" not in result
+    assert result["exit_code"] == 1
+    assert "not found" in result["exit_note"]
+
+
+def test_a_chained_lookup_that_exits_one_is_still_an_error(monkeypatch):
+    import skills.shell_runner.tools as mod
+    from skills.shell_runner.tools import _run_unsandboxed
+
+    monkeypatch.setattr(mod, "_run_captured", lambda *a, **k: (1, "", "FAIL test_x"))
+    result = _run_unsandboxed("which node & npm test", "", "", 10, False)
+    assert "not_found" not in result and "exit_note" not in result
+    assert result["error"].startswith("Command exited with code 1")
+
+
+@pytest.mark.parametrize("printed, expected", [
+    ("Viewer at http://127.0.0.1:4173/.", "http://127.0.0.1:4173/"),
+    ("see (http://localhost:4173/p/demo),", "http://localhost:4173/p/demo"),
+    ("Open http://localhost:4173.", "http://localhost:4173"),
+    ("go to http://[::1]:4173/x?a=1; then", "http://[::1]:4173/x?a=1"),
+    ("<http://localhost:4173/a>", "http://localhost:4173/a"),
+])
+def test_the_printed_address_excludes_terminal_punctuation(printed, expected):
+    from skills.shell_runner.tools import _exit_note
+    assert f"printed {expected} and exited" in _exit_note("motlab edit", 3, printed, "")

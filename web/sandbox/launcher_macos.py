@@ -13,6 +13,7 @@ import subprocess
 from pathlib import Path, PurePath
 
 from . import SandboxRequest, SandboxResult, SandboxRunError, SandboxUnavailable, run_process_group
+from .spawned import PosixProcess, ProcessRecords, SandboxProcess, SpawnRequest, popen_group
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 SYSTEM_READ_PATHS = ("/usr", "/System", "/Library", "/bin", "/private/etc")
@@ -107,3 +108,37 @@ def launch(req: SandboxRequest) -> SandboxResult:
         raise SandboxUnavailable(f"macOS sandbox-exec could not be started ({type(exc).__name__}).") from exc
     except OSError as exc:
         raise SandboxRunError(f"The sandboxed process failed ({type(exc).__name__}).") from exc
+
+
+def _records() -> ProcessRecords:
+    return ProcessRecords(Path.home() / ".gator" / "sandbox" / "mcp-procs.json")
+
+
+def spawn(req: SpawnRequest) -> SandboxProcess:
+    """A long-lived server under sandbox-exec. Seatbelt has no parent-death option, so the process group is
+    recorded and the next backend start ends it (sweep_containers)."""
+    if not os.path.exists(SANDBOX_EXEC):
+        raise SandboxUnavailable("macOS sandbox-exec was not found at /usr/bin/sandbox-exec.")
+    real = dataclasses.replace(
+        req,
+        cwd=_real(req.cwd),
+        runtime_paths=[_real(p) for p in req.runtime_paths],
+        read_paths=[_real(p) for p in req.read_paths],
+        write_paths=[_real(p) for p in req.write_paths],
+    )
+    argv = [SANDBOX_EXEC, "-p", build_profile(real), *req.argv]
+    try:
+        proc = popen_group(argv, real.cwd, req.env)
+    except (FileNotFoundError, PermissionError) as exc:
+        raise SandboxUnavailable(f"macOS sandbox-exec could not be started ({type(exc).__name__}).") from exc
+    except OSError as exc:
+        raise SandboxRunError(f"The sandboxed process failed ({type(exc).__name__}).") from exc
+    records = _records()
+    records.record(req.container, proc.pid)
+    return PosixProcess(proc, on_release=lambda: records.forget(req.container))
+
+
+def sweep_containers(live: set[str]) -> int:
+    """At backend start: end the servers a dead backend left running. `live` (the servers that still exist)
+    does not matter here, because nothing this backend started is running yet."""
+    return _records().sweep(set())

@@ -877,6 +877,13 @@ def _tool_run_python(
         return fail(str(exc), f"runner exception: {exc}")
 
 
+_NEVER_GRANTED = (
+    "These can never be granted, so do not ask: drive roots, the home folder itself, ~/.gator "
+    "(only ~/.gator/outputs is allowed), ~/.ssh, ~/.aws, ~/.azure, ~/.kube, ~/.gnupg, ~/.config/gcloud, "
+    "shell startup files and autostart locations, and network or device paths. "
+    "For those, write into OUTPUT_DIR instead."
+)
+
 TOOL_DEFS = [
     {
         "name": "run_python",
@@ -919,12 +926,12 @@ TOOL_DEFS = [
                 "extra_read_paths": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Absolute paths of existing files or folders outside OUTPUT_DIR the code must read. Needs the user's approval; request only what the task needs. These can never be granted, so do not ask: ~/.gator (only ~/.gator/outputs is allowed), the home folder, drive roots, system folders. For those, write into OUTPUT_DIR instead.",
+                    "description": "Absolute paths of existing files or folders outside OUTPUT_DIR the code must read. Needs the user's approval; request only what the task needs. " + _NEVER_GRANTED,
                 },
                 "extra_write_paths": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Absolute paths of existing folders or files outside OUTPUT_DIR the code must write. Needs the user's approval. These can never be granted, so do not ask: ~/.gator (only ~/.gator/outputs is allowed), the home folder, drive roots, system folders. For those, write into OUTPUT_DIR instead.",
+                    "description": "Absolute paths of existing folders or files outside OUTPUT_DIR the code must write. Needs the user's approval. " + _NEVER_GRANTED,
                 },
                 "network_hosts": {
                     "type": "array",

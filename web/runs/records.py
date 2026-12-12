@@ -19,6 +19,7 @@ STATES = (
     "policy_blocked", "expired", "failed_to_start", "interrupted", "abandoned",
 )
 ACTIVE_STATES = frozenset({"awaiting_approval", "preparing", "running"})
+_RUNNING_STATES = frozenset({"preparing", "running"})  # genuinely had a process; interruptible
 OUTPUT_TAIL_CHARS = 2000
 _CRASH_VALUE_FLOOR = 0xC0000000
 
@@ -119,7 +120,7 @@ class RunStore:
         self._run(lambda conn: conn.execute(
             "INSERT INTO runs (id, context_id, state, created_at, finished_at, rev, data) VALUES (?,?,?,?,?,?,?) "
             "ON CONFLICT(id) DO UPDATE SET state=excluded.state, finished_at=excluded.finished_at, "
-            "rev=excluded.rev, data=excluded.data WHERE excluded.rev >= runs.rev",
+            "rev=excluded.rev, data=excluded.data WHERE excluded.rev > runs.rev",
             (data["id"], data["context_id"], data["state"], data.get("created_at", 0.0),
              data.get("finished_at", 0.0), data.get("rev", 0), json.dumps(data))))
 
@@ -133,12 +134,13 @@ class RunStore:
         return [json.loads(r[0]) for r in rows]
 
     def interrupt_active(self, now: float, skip=None) -> list[dict]:
-        """Startup: records that were still active when the backend stopped become interrupted. `skip(id)` spares
-        a record the caller knows is live."""
-        marks = ",".join("?" * len(ACTIVE_STATES))
+        """Startup: records that had a running process when the backend stopped become interrupted. `skip(id)`
+        spares a record the caller knows is live. Awaiting-approval rows are never interrupted — no process
+        was ever started."""
+        marks = ",".join("?" * len(_RUNNING_STATES))
 
         def work(conn):
-            rows = conn.execute(f"SELECT data FROM runs WHERE state IN ({marks})", tuple(ACTIVE_STATES)).fetchall()
+            rows = conn.execute(f"SELECT data FROM runs WHERE state IN ({marks})", tuple(_RUNNING_STATES)).fetchall()
             changed = []
             for (raw,) in rows:
                 data = json.loads(raw)
@@ -147,6 +149,25 @@ class RunStore:
                 data.update(state="interrupted", finished_at=now, rev=int(data.get("rev", 0)) + 1)
                 conn.execute("UPDATE runs SET state=?, finished_at=?, rev=?, data=? WHERE id=?",
                              ("interrupted", now, data["rev"], json.dumps(data), data["id"]))
+                changed.append(data)
+            return changed
+
+        return self._run(work, [])
+
+    def expire_awaiting(self, now: float, skip=None) -> list[dict]:
+        """Startup: approvals cannot outlive the process that held them — the in-memory request
+        registry the Run click claims from died with it, so the row can never be approved, expired
+        by its timer, or purged while it stays active. Give it its real terminal state."""
+        def work(conn):
+            rows = conn.execute("SELECT data FROM runs WHERE state=?", ("awaiting_approval",)).fetchall()
+            changed = []
+            for (raw,) in rows:
+                data = json.loads(raw)
+                if skip is not None and skip(data["id"]):
+                    continue
+                data.update(state="expired", finished_at=now, rev=int(data.get("rev", 0)) + 1)
+                conn.execute("UPDATE runs SET state=?, finished_at=?, rev=?, data=? WHERE id=?",
+                             ("expired", now, data["rev"], json.dumps(data), data["id"]))
                 changed.append(data)
             return changed
 

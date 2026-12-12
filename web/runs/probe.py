@@ -21,6 +21,10 @@ TIMEOUT_SECONDS = 5
 TOTAL_SECONDS = 8
 _LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
 _CONTROL_PORTS = frozenset({2375, 2376})
+# Gator's own CDP debug ports, always listening while a browser token capture is live — probing
+# them would read open tab titles and URLs from /json/list. 9222 is the Electron dev-mode debug
+# port (dev-shell.ps1 / launch-dev.ps1 pass --remote-debugging-port=9222), same leak over the shell.
+_CDP_PORTS = frozenset({9222, 9224, 9225})
 
 
 class ProbeRefused(Exception):
@@ -108,7 +112,7 @@ def check(url: str, urls_seen: list[str], blocked_ports: set[int]) -> tuple[str,
     if (parts.hostname or "") not in _LOOPBACK_NAMES:
         raise ProbeRefused("Only 127.0.0.1, localhost and [::1] can be probed.")
     port = port or 80
-    if port in blocked_ports or port in _CONTROL_PORTS:
+    if port in blocked_ports or port in _CONTROL_PORTS or port in _CDP_PORTS:
         raise ProbeRefused("That port belongs to AI Gator or to container control and cannot be probed.")
     wanted = _origin(url)
     if not any(_origin(seen) == wanted for seen in urls_seen):

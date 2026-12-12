@@ -71,8 +71,8 @@ def test_store_interrupts_active_records_only(tmp_path):
     store = RunStore(tmp_path / "runs.db")
     for rid, state in [("a", "awaiting_approval"), ("b", "preparing"), ("c", "running"), ("d", "finished")]:
         store.upsert(RunRecord(id=rid, context_id="t", path="host", kind="command", scope="tab", state=state).to_dict())
-    assert sorted(r["id"] for r in store.interrupt_active(now=50.0)) == ["a", "b", "c"]
-    assert [store.get(x)["state"] for x in "abcd"] == ["interrupted"] * 3 + ["finished"]
+    assert sorted(r["id"] for r in store.interrupt_active(now=50.0)) == ["b", "c"]
+    assert [store.get(x)["state"] for x in "abcd"] == ["awaiting_approval", "interrupted", "interrupted", "finished"]
 
 
 def test_store_purges_old_terminal_records_only(tmp_path):

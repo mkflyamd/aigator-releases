@@ -192,6 +192,15 @@ class RunSupervisor:
 
     def policy_block(self, run_id: str, context_id: str, reason: str) -> dict:
         self._owned(run_id, context_id)
+        # A blocked run must not keep running: mark it cancelled first so a
+        # process that attaches right after this point is killed by attach
+        # itself, and kill the one that is already live.
+        with self._lock:
+            handle = self._handles.get(run_id)
+        if handle is not None:
+            handle._cancelled.set()
+            if handle.proc is not None:
+                kill_process_tree(handle.proc)
         return self._terminal(run_id, "policy_blocked", reason=reason)
 
     def mark_expired(self, run_id: str) -> dict | None:
@@ -457,19 +466,20 @@ class RunSupervisor:
         except Exception:
             return []
 
-    def begin_probe(self, run_id: str, context_id: str, url: str, max_probes: int) -> list[str]:
-        """Log a probe on the record, counting it against the run's cap. Returns the URLs the run printed so far."""
+    def begin_probe(self, run_id: str, context_id: str, url: str, max_probes: int) -> tuple[int, list[str]]:
+        """Log a probe on the record, counting it against the run's cap. Returns (index, urls_seen)."""
         rec = self._owned(run_id, context_id)
         live = self._live_urls(run_id)
         with self._lock:
             made = [p for p in rec.probe_log if "refused" not in p]
             if len(made) >= max_probes or len(rec.probe_log) >= _MAX_PROBE_LOG:
                 raise RunError(429, f"This run has already used its {max_probes} probes.")
+            idx = len(rec.probe_log)
             rec.probe_log.append({"url": url, "at": self._clock()})
             urls_seen = list(rec.facts.get("urls_seen") or []) or live
             snapshot = self._snapshot_locked(rec)
         self._write(snapshot)
-        return urls_seen
+        return idx, urls_seen
 
     @contextmanager
     def probing(self, run_id: str, turn_id: str, cancel):
@@ -490,12 +500,12 @@ class RunSupervisor:
         for cancel in hits:
             cancel.cancel("stopped")
 
-    def finish_probe(self, run_id: str, outcome: dict) -> None:
+    def finish_probe(self, run_id: str, idx: int, outcome: dict) -> None:
         with self._lock:
             rec = self._records.get(run_id)
-            if rec is None or not rec.probe_log:
+            if rec is None or idx >= len(rec.probe_log):
                 return
-            rec.probe_log[-1].update(outcome)
+            rec.probe_log[idx].update(outcome)
             snapshot = self._snapshot_locked(rec)
         self._write(snapshot)
 
@@ -516,6 +526,9 @@ class RunSupervisor:
         interrupted = self._store.interrupt_active(now, skip=self._is_mine)
         for data in interrupted:
             self._sweep_process(data.get("owner_pid") or 0, data.get("owner_create_time") or 0.0)
+        # Approvals from a previous process can never be claimed (the request registry died with
+        # it); expire them so they reach a terminal state and purge can collect them later.
+        self._store.expire_awaiting(now, skip=self._is_mine)
         self._store.purge(now - _RETENTION_SECONDS)
         return [d["id"] for d in interrupted]
 

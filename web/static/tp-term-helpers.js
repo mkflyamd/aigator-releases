@@ -42,6 +42,7 @@ function _ocSpawnTerm(sess) {
   sess.fitAddon = new FitAddon.FitAddon();
   sess.term.loadAddon(sess.fitAddon);
   sess.term.open(sess.container);
+  sess.term.onTitleChange((title) => _ocFollowProgramTitle(sess, title));
 
   sess.container.addEventListener(
     'paste',
@@ -101,28 +102,49 @@ function _ocSpawnTerm(sess) {
   });
 }
 
-function _ocFit(sess) {
-  if (!sess || !sess.fitAddon || !sess.term) return;
+// force: also tell the PTY when xterm's own size is unchanged. Needed when the
+// websocket (re)opens, because the PTY's size is independent of xterm's and may
+// be stale (e.g. a reattached shell keeps the size of its previous viewer).
+function _ocFit(sess, force) {
+  if (!sess || !sess.fitAddon || !sess.term || sess._parked) return;
   const el = sess.container;
-  if (!el || !el.offsetParent || el.clientWidth < 40) return;
+  if (!el || !el.offsetParent || el.clientWidth < 40) {
+    // A hidden panel cannot be measured, but a (re)connect still has to tell the
+    // PTY the last fitted size so a TUI redraws. A never-fitted xterm still holds
+    // its 80x24 default, which would be a bogus size for the PTY.
+    if (force && sess._ocFitted) _ocSendSize(sess);
+    return;
+  }
   const prevCols = sess.term.cols;
   const prevRows = sess.term.rows;
   try {
     sess.fitAddon.fit();
+    sess._ocFitted = true;
   } catch (_) {
     /* not visible yet */
+  }
+  // Output written while hidden leaves xterm's scroll area a screen short; fit() no-ops at the same size.
+  try {
+    sess.term._core?.viewport?.syncScrollArea?.(true);
+  } catch (_) {
+    /* xterm internals changed */
   }
   // Only send resize + clear if dimensions actually changed. Sending a
   // resize when nothing changed makes TUI apps redraw needlessly; clearing
   // the buffer on a no-op resize would wipe the screen for nothing.
-  if (sess.term.cols === prevCols && sess.term.rows === prevRows) return;
+  const changed = sess.term.cols !== prevCols || sess.term.rows !== prevRows;
+  if (!changed && !force) return;
   // A post-start reset clears the TUI frame xterm has already painted. That
   // is especially visible for a newly opened second session: it receives and
   // renders OpenCode's first frame, then this late fit wipes it and leaves a
   // blank canvas until OpenCode eventually redraws. A reset is safe only
   // before the session has produced visible output; after that, let the PTY's
   // resize notification drive the application's normal redraw.
-  if (!sess._hasOutput) sess.term.reset();
+  if (changed && !sess._hasOutput) sess.term.reset();
+  _ocSendSize(sess);
+}
+
+function _ocSendSize(sess) {
   if (sess.ws && sess.ws.readyState === WebSocket.OPEN) {
     sess.ws.send(
       JSON.stringify({
@@ -144,6 +166,51 @@ function _ocGuardSize(sess) {
   });
   observer.observe(sess.container);
   sess._sizeObserver = observer;
+}
+
+const _OC_GENERIC_TITLES = new Set(['claude', 'claude code', 'opencode', 'crush', 'codex']);
+const _OC_TITLE_MAX = 40;
+
+// Claude Code prefixes its title with a status glyph that animates while it works (✳ idle, ◐/◑ busy).
+function _ocCleanProgramTitle(raw) {
+  let t = String(raw == null ? '' : raw)
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/^[\p{So}\p{Sk}\p{Z}\s*·•]+/u, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (_OC_GENERIC_TITLES.has(t.toLowerCase())) return '';
+  if (t.length > _OC_TITLE_MAX) t = t.slice(0, _OC_TITLE_MAX - 1).trimEnd() + '…';
+  return t;
+}
+
+// A manual rename sets sess._manualRename, which ends the following for good.
+function _ocFollowProgramTitle(sess, raw) {
+  if (sess.agent === 'terminal' || sess._closing || sess._manualRename) return;
+  const title = _ocCleanProgramTitle(raw);
+  if (!title || title === sess.label) return;
+  if (typeof _genAgentEditing !== 'undefined' && _genAgentEditing) {
+    // Re-rendering now would destroy the open rename input. xterm does not replay
+    // title events, so keep the latest one and apply it when editing ends.
+    sess._pendingTitle = title;
+    return;
+  }
+  sess.label = title;
+  if (typeof _genAgentRenderTabs === 'function') _genAgentRenderTabs(sess.tabId);
+}
+
+// Applies titles held back during a rename; returns true if any label changed.
+function _ocApplyPendingTitles(state) {
+  let changed = false;
+  state.order.forEach((id) => {
+    const sess = state.sessions[id];
+    if (!sess || !sess._pendingTitle) return;
+    const title = sess._pendingTitle;
+    sess._pendingTitle = null;
+    if (sess._manualRename || sess._closing || title === sess.label) return;
+    sess.label = title;
+    changed = true;
+  });
+  return changed;
 }
 
 function _ocHeaderTabStripId() {

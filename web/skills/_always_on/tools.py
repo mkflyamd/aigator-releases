@@ -9,7 +9,6 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-import urllib.request as _urllib
 from pathlib import Path
 
 import shared
@@ -29,17 +28,21 @@ def _normalize_mcp(raw_input: str) -> _NR:
 
 
 def _save_mcp_connection(payload: dict) -> dict:
-    """POST to /api/config/mcp and return the JSON response."""
-    import json as _json
-    data = _json.dumps(payload).encode()
-    req = _urllib.Request(
-        "http://localhost:8765/api/config/mcp",
-        data=data,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with _urllib.urlopen(req, timeout=30) as resp:
-        return _json.loads(resp.read())
+    """Save an MCP connection in-process through the shared service, bounded by
+    its wall-clock deadline."""
+    from pydantic import ValidationError
+    from mcp.service import MCPConnectionRequest, MCPSaveError, save_connection_within_deadline
+
+    try:
+        req = MCPConnectionRequest(**payload)
+    except ValidationError as e:
+        # str(e) echoes the offending input values, which can be credentials.
+        fields = ", ".join(sorted({".".join(str(p) for p in err["loc"]) for err in e.errors()}))
+        return {"ok": False, "error": f"invalid connection parameters: {fields}"}
+    try:
+        return save_connection_within_deadline(req)
+    except MCPSaveError as e:
+        return {"ok": False, "error": e.detail}
 
 
 TOOL_DEFS = [
@@ -1118,6 +1121,11 @@ def _tool_connect_mcp_server(
     url: str = "", auth_type: str = "none", auth_value: str = "",
     command: str = "", args: list = None, env: dict = None,
 ) -> str:
+    if transport == "stdio":
+        return (
+            "I can't start a local MCP server for you: it runs code on this computer. "
+            "Open Settings > Connections > Add, paste the command, and approve it there."
+        )
     payload = {
         "transport": transport, "name": name,
         "url": url, "auth_type": auth_type, "auth_value": auth_value,
@@ -1126,7 +1134,7 @@ def _tool_connect_mcp_server(
     try:
         data = _save_mcp_connection(payload)
     except Exception as e:
-        return f"Connection failed: {e}"
+        return _connect_failed(e)
     if data.get("ok"):
         tool_count = data.get("tool_count", 0)
         status = data.get("status")
@@ -1138,7 +1146,7 @@ def _tool_connect_mcp_server(
                 f"Check Settings > Connections to monitor progress."
             )
         return f"✓ **{name}** added successfully ({tool_count} tool{'s' if tool_count != 1 else ''} available). Use `/{name.lower()}` to activate it."
-    return f"Connection failed: {data.get('error', 'unknown error')}"
+    return _connect_failed(data.get("error"))
 
 
 def _mcp_list_with_status() -> list:
@@ -1172,6 +1180,12 @@ def _sanitize_connect_error(msg: str) -> str:
     if len(s) > _CE_MAX:
         s = s[:_CE_MAX] + "…"
     return s
+
+
+def _connect_failed(detail) -> str:
+    """Failure text for the model: save errors can echo credential-bearing URLs,
+    stdio stderr, or text controlled by the MCP server, so redact and bound it."""
+    return f"Connection failed: {_sanitize_connect_error(detail) or 'unknown error'}"
 
 
 def _tool_mcp_connection_status(filter: str = "") -> dict:

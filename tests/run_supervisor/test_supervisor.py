@@ -8,6 +8,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent.parent.parent / "web"))
 import pytest
 
 import timeouts
+import runs.supervisor as supervisor_mod
 from runs.records import RunRecord, RunStore
 from runs.supervisor import RunError, RunSupervisor
 
@@ -142,6 +143,49 @@ def test_the_per_tab_cap_rejects_as_failed_to_start_with_the_reason(sup):
     assert sup.start("other", "tab-2", _ok(), BUDGETS)["state"] != "failed_to_start"
     for gate in gates:
         gate.release.set()
+
+
+def test_policy_block_before_attach_still_kills_the_late_process(sup, monkeypatch):
+    """policy_block landing in the spawn window (proc not attached yet) must still stop the
+    run: the cancelled flag, not the proc check, carries the order across attach."""
+    killed = []
+    monkeypatch.setattr(supervisor_mod, "kill_process_tree", lambda proc: killed.append(proc))
+    entered, blocked = threading.Event(), threading.Event()
+
+    def runner(handle):
+        entered.set()
+        assert blocked.wait(5)  # the block lands while proc is still None
+        late = object()  # the real Popen finishes spawning only now
+        handle.attach(late)
+        return {"stdout": "", "stderr": "", "exit_code": 0}
+
+    _open(sup)
+    sup.start("r1", "tab-1", runner, BUDGETS)
+    assert entered.wait(5)
+    rec = sup.policy_block("r1", "tab-1", "turned off")
+    assert rec["state"] == "policy_blocked"
+    blocked.set()
+    for _ in range(500):
+        if killed:
+            break
+        time.sleep(0.01)
+    assert len(killed) == 1  # attach saw the cancelled flag and killed the late process
+
+
+def test_policy_block_kills_the_running_process(sup):
+    seen = threading.Event()
+
+    def runner(handle):
+        seen.set()
+        while not handle.cancelled:
+            time.sleep(0.01)
+        return {"stdout": "", "stderr": "", "exit_code": -1}
+
+    _open(sup)
+    sup.start("r1", "tab-1", runner, BUDGETS)
+    assert seen.wait(5)
+    rec = sup.policy_block("r1", "tab-1", "turned off")
+    assert rec["state"] == "policy_blocked"
 
 
 def test_cancel_sets_cancelled_and_runner_sees_it(sup):
@@ -282,10 +326,21 @@ def test_reconcile_interrupts_what_was_active_when_the_backend_died(tmp_path):
     first.start("busy", "tab-1", gate, BUDGETS)
     assert gate.entered.wait(5)
     second = RunSupervisor(store)
-    assert sorted(second.reconcile()) == ["busy", "waiting"]
+    assert sorted(second.reconcile()) == ["busy"]
     assert second.get("busy", "tab-1")["state"] == "interrupted"
-    assert second.get("waiting", "tab-1")["state"] == "interrupted"
+    # The approval died with the request registry: it can never be claimed again, so reconcile
+    # gives it its real terminal state instead of leaving it active forever.
+    assert second.get("waiting", "tab-1")["state"] == "expired"
     gate.release.set()
+
+
+def test_reconcile_expires_approvals_a_new_process_cannot_claim(tmp_path):
+    store = RunStore(tmp_path / "runs.db")
+    first = RunSupervisor(store)
+    _open(first, run_id="waiting")
+    second = RunSupervisor(store)
+    second.reconcile()
+    assert second.get("waiting", "tab-1")["state"] == "expired"
 
 
 def test_a_stale_pid_from_an_interrupted_run_is_swept_only_if_it_is_the_same_process(tmp_path):

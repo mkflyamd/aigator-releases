@@ -60,12 +60,14 @@ def set_disabled(skill_id: str, disabled: bool) -> bool:
     return update_entry(skill_id, {"disabled": True if disabled else None})
 
 
-def record_approval(skill_id: str, perms_dict: dict) -> bool:
-    return update_entry(skill_id, {
+def record_approval(skill_id: str, perms_dict: dict, keep_disabled: bool = False) -> bool:
+    changes = {
         "permissions": perms_dict,
         "approved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "disabled": None,
-    })
+    }
+    if not keep_disabled:
+        changes["disabled"] = None
+    return update_entry(skill_id, changes)
 
 
 def approved_permissions(skill_id: str) -> Permissions:

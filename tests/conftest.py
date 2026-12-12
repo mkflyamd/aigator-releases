@@ -47,16 +47,14 @@ def _isolated_secure_store(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _jira_browse_url_default():
-    """Ensure jira_browse_url() succeeds in CI where JIRA_BASE_URL is not set.
+def _jira_browse_url_default(monkeypatch):
+    """Make jira_browse_url() independent of the host's JIRA_BASE_URL.
 
     Uses a URL that differs from every test target URL so the synthesized
     builtin target never deduplicates away a atlassian-mcp target that shares
     its base_url (e.g. https://jira.example.com used by Atlassian MCP test targets).
     """
-    if os.environ.get("JIRA_BASE_URL"):
-        yield
-        return
+    monkeypatch.delenv("JIRA_BASE_URL", raising=False)
     with patch("skills.jira.api.jira_browse_url", return_value=_JIRA_TEST_URL), \
          patch("skills.jira.api.jira_is_cloud", return_value=True):
         yield
@@ -84,6 +82,8 @@ def _restore_shared_state():
             "SKILL_TOOLS_MAP": copy.deepcopy(shared.SKILL_TOOLS_MAP),
             "TOOL_DISPATCH": copy.deepcopy(shared.TOOL_DISPATCH),
             "MCP_TOOL_DIAGNOSTICS": copy.deepcopy(shared.MCP_TOOL_DIAGNOSTICS),
+            "_ALWAYS_ON_TOOLS": set(shared._ALWAYS_ON_TOOLS),
+            "_ALWAYS_ON_SKILLS": set(shared._ALWAYS_ON_SKILLS),
         }
     except ModuleNotFoundError:
         pass
@@ -102,6 +102,10 @@ def _restore_shared_state():
         shared.SKILL_TOOLS_MAP = snapshots["shared"]["SKILL_TOOLS_MAP"]
         shared.TOOL_DISPATCH = snapshots["shared"]["TOOL_DISPATCH"]
         shared.MCP_TOOL_DIAGNOSTICS = snapshots["shared"]["MCP_TOOL_DIAGNOSTICS"]
+        # Restored in place: _load_skill_modules() adds to these sets, and callers hold the same objects.
+        for name in ("_ALWAYS_ON_TOOLS", "_ALWAYS_ON_SKILLS"):
+            getattr(shared, name).clear()
+            getattr(shared, name).update(snapshots["shared"][name])
     if "config" in snapshots:
         import config
         if snapshots["config"]["WORK_DIR"] is not None:
@@ -156,6 +160,7 @@ def windows_container(tmp_path_factory):
     try:
         yield lw
     finally:
+        lw.sweep_containers(set())
         lw.sweep_stale_grants()
         lw.revoke_runtime_grants()
         lw.delete_profile(name)

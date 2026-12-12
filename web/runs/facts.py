@@ -14,7 +14,7 @@ _MAX_URLS = 10
 _LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 _SAMPLE_SECONDS = 0.5
 # A shell that starts a daemon and exits can be gone in well under a second, so the first seconds are sampled fast.
-_EARLY_SAMPLE_SECONDS = 0.05
+_EARLY_SAMPLE_SECONDS = 0.005
 _EARLY_WINDOW_SECONDS = 2.0
 
 

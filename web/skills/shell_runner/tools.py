@@ -740,6 +740,52 @@ def _with_shell_hint(cr, stderr: str) -> str:
     return stderr
 
 
+_LOCAL_URL = re.compile(
+    r"https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:[^\s'\"<>)]*[^\s'\"<>).,;:!?\]}])?")
+_LOOKUP_COMMAND = re.compile(r"^\s*(?:where(?:\.exe)?|which|command\s+-v|get-command)\b", re.IGNORECASE)
+_CHAINED = re.compile(r"[&;|\r\n]")  # the exit code may then belong to a later command, not the lookup
+_LOOKUP_MISS_NOTE = "The program was not found. That is an answer to the lookup, not a failed task."
+
+
+def _is_lookup_miss(command: str, exit_code) -> bool:
+    """A standalone where/which that exited 1: the program is not installed, which is the lookup's answer."""
+    return exit_code == 1 and bool(_LOOKUP_COMMAND.match(command or "")) and not _CHAINED.search(command)
+
+
+def _exit_note(command: str, exit_code, stdout: str, stderr: str) -> str | None:
+    """Facts about a non-zero exit, with no verdict on whether a server the command started is alive."""
+    if not exit_code:
+        return None
+    if _is_lookup_miss(command, exit_code):
+        return _LOOKUP_MISS_NOTE
+    url = _LOCAL_URL.search(f"{stdout}\n{stderr}")
+    if url:
+        raw = exit_code & 0xFFFFFFFF
+        note = (f"The command printed {url.group(0)} and exited with code {exit_code} (0x{raw:08X}). "
+                "The exit code describes the command process only; it does not show whether anything "
+                "is listening at that address.")
+        if raw >= 0xC0000000:
+            note += " A code in the 0xC0000000 range is a Windows status code."
+        return note
+    return None
+
+
+def _settle_nonzero_exit(result: dict, command: str, exit_code, stdout: str, stderr: str) -> None:
+    """Add the exit note, and either the failure error or, for a standalone lookup miss, the not_found outcome."""
+    note = _exit_note(command, exit_code, stdout, stderr)
+    if note:
+        result["exit_note"] = note
+    if _is_lookup_miss(command, exit_code):
+        result["not_found"] = True
+        return
+    # Lead with the part that explains why it failed: the stall banner truncates this to 160 chars.
+    # stderr is usually where that lives; some tools (e.g. npm) only print the reason to stdout.
+    tail = (stderr or stdout or "").strip().splitlines()
+    reason = " ".join(tail[-3:]) if tail else ""
+    result["error"] = (f"Command exited with code {exit_code}: {reason}" if reason
+                       else f"Command exited with code {exit_code}")
+
+
 def _run_sandboxed(cr, command, shell, cwd, timeout, background, requested, policy, context_id) -> dict:
     if background:
         return _shell_error(_BACKGROUND_REFUSED_MSG)
@@ -828,10 +874,7 @@ def _run_sandboxed(cr, command, shell, cwd, timeout, background, requested, poli
     elif res.cancelled:
         result["error"] = "You stopped this command before it finished."
     elif res.returncode != 0:
-        tail = (res.stderr or res.stdout or "").strip().splitlines()
-        reason = " ".join(tail[-3:]) if tail else ""
-        result["error"] = (f"Command exited with code {res.returncode}: {reason}" if reason
-                           else f"Command exited with code {res.returncode}")
+        _settle_nonzero_exit(result, command, res.returncode, result["stdout"], result["stderr"])
     return with_run_fields(result, record)
 
 
@@ -1032,17 +1075,7 @@ def _run_unsandboxed(command, shell, cwd, timeout, background, env=None, as_type
         if _new_files:
             result["output_files"] = _new_files
         if returncode != 0:
-            # Include the actual failure text, not just the exit code — the stall
-            # banner in agent_loop.py truncates this to 160 chars, so lead with the
-            # part that explains *why* the command failed. stderr is usually where
-            # that lives; some tools (e.g. npm) only print the reason to stdout.
-            _tail = (stderr or stdout or "").strip().splitlines()
-            _reason = " ".join(_tail[-3:]) if _tail else ""
-            result["error"] = (
-                f"Command exited with code {returncode}: {_reason}"
-                if _reason
-                else f"Command exited with code {returncode}"
-            )
+            _settle_nonzero_exit(result, command, returncode, result["stdout"], result["stderr"])
         return result
 
     except subprocess.TimeoutExpired as exc:
@@ -1258,7 +1291,7 @@ def _tool_probe_local_url(run_id: str, url: str, _context_id: str = "") -> dict:
     supervisor = get_supervisor()
     url = str(url or "").strip()
     try:
-        urls_seen = supervisor.begin_probe(str(run_id or ""), _context_id, url, probe.MAX_PROBES_PER_RUN)
+        probe_idx, urls_seen = supervisor.begin_probe(str(run_id or ""), _context_id, url, probe.MAX_PROBES_PER_RUN)
     except RunError as exc:
         return _shell_error(str(exc))
     cancel = probe.ProbeCancel()
@@ -1266,12 +1299,12 @@ def _tool_probe_local_url(run_id: str, url: str, _context_id: str = "") -> dict:
         with supervisor.probing(str(run_id), current_turn.get(), cancel):
             outcome = probe.probe(url, urls_seen, cancel=cancel)
     except probe.ProbeRefused as exc:
-        supervisor.finish_probe(str(run_id), {"refused": str(exc)})
+        supervisor.finish_probe(str(run_id), probe_idx, {"refused": str(exc)})
         return _shell_error(str(exc))
     except probe.ProbeCancelled as exc:
-        supervisor.finish_probe(str(run_id), {"stopped": True})
+        supervisor.finish_probe(str(run_id), probe_idx, {"stopped": True})
         return _shell_error(str(exc))
-    supervisor.finish_probe(str(run_id), {"reached": outcome.get("reached"), "status": outcome.get("status")})
+    supervisor.finish_probe(str(run_id), probe_idx, {"reached": outcome.get("reached"), "status": outcome.get("status")})
     return outcome
 
 
