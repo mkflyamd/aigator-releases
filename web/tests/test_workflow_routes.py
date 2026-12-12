@@ -469,3 +469,27 @@ class TestPaletteRoute:
             assert _palette_excluded(hidden), hidden
         for shown in ("email", "teams", "docx", "jira"):
             assert not _palette_excluded(shown), shown
+
+
+GRAPH_V4 = {
+    "nodes": [
+        {"id": "n1", "type": "trigger", "position": {"x": 0, "y": 0},
+         "data": {"label": "WF", "type": "interval", "minutes": "30"}},
+        {"id": "s2", "type": "skill", "position": {"x": 0, "y": 120},
+         "data": {"id": "jira", "instruction": "Check issues"}},
+        {"id": "m1", "type": "memory", "position": {"x": 0, "y": 240},
+         "data": {"enabled": True}},
+    ],
+    "edges": [{"id": "e0", "source": "n1", "target": "s2"},
+              {"id": "e1", "source": "s2", "target": "m1"}],
+}
+
+
+def test_v4_graph_shape_compiles_like_legacy():
+    """v4 emits a vertical chain, no output node, hidden memory node —
+    compile_workflow output must match the legacy free-position graph."""
+    from workflow_compiler import compile_workflow
+
+    legacy = compile_workflow(GRAPH)
+    v4 = compile_workflow(GRAPH_V4)
+    assert v4 == legacy  # same ids-irrelevant: identical name/prompt/trigger/skills/memory/model

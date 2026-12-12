@@ -53,3 +53,21 @@ def test_no_banned_patterns():
     for banned in ('<select', '-webkit-app-region', 'window.prompt',
                    'motlab', 'wf-port', 'startConnect', '🐊', '🧠', '⏰'):
         assert banned not in SRC, banned
+
+
+def test_canvas_engine_wiring():
+    for needle in (
+        'function render()', 'function chain()', 'function emitGraph()',
+        'function hydrate(', 'function commit(', 'function undo(',
+        'arrowclosed', 'markerWidth="12.5"', 'auto-start-reverse',
+        'deletable', 'nodesConnectable', 'snap', 'Move here',
+        'Add your first step', 'When should this run?', 'Report in Gator chat',
+        'rf-minimap', 'rf-controls', 'ntb',
+    ):
+        assert needle in SRC, needle
+
+
+def test_chain_derived_edges_no_free_connect():
+    js = "\n".join(_inline_scripts())
+    for banned in ('onConnectMove', 'startConnect', 'wf-temp', 'drag left dot'):
+        assert banned not in js, banned

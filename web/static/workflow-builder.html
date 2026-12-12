@@ -70,6 +70,58 @@ html[data-theme='light'] .btn.p{color:#fff}
 .wf-toast.err{border-color:var(--danger)}
 .wf-toast.warn{border-color:var(--warn)}
 
+/* ───────── canvas (React Flow vocabulary, mock lines 68-134) ───────── */
+svg.i{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+#world{position:absolute;left:0;top:0;transform-origin:0 0}
+.rf-edges{position:absolute;left:0;top:0;width:1px;height:1px;overflow:visible;pointer-events:none}
+.rf-edge{fill:none;stroke:var(--border2);stroke-width:1.5}
+.rf-edge.hot{stroke:var(--accent);stroke-width:2}
+.rf-node{position:absolute;left:0;width:280px;height:60px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);display:flex;align-items:center;gap:12px;padding:0 14px 0 12px;cursor:grab;user-select:none;touch-action:none}
+.rf-node:not([data-step]){cursor:pointer}
+#canvas.locked .rf-node{cursor:default}
+.rf-node:hover{border-color:var(--border2)}
+.rf-node.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent),var(--shadow)}
+.rf-node.ghost{border-style:dashed;background:transparent;box-shadow:none}
+.rf-node.lift{box-shadow:var(--shadow-lift);z-index:20;cursor:grabbing}
+.rf-node:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.tile{width:36px;height:36px;border-radius:9px;background:var(--surface2);display:flex;align-items:center;justify-content:center;flex:none}
+.tile img{width:22px;height:22px;object-fit:contain;border-radius:4px}
+.tile img.fb{filter:invert(1) opacity(.6)}
+html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
+.tile svg.i{width:18px;height:18px;color:var(--text-dim)}
+.nt{min-width:0;flex:1}
+.nt .tp{font-size:9px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--text-sub)}
+.nt .lb{font-size:.8rem;font-weight:600;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nt .mt{font-size:.68rem;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nt .mt.ph{font-style:italic}
+/* handle anchors only: edges are derived, so there is no visible port */
+.rf-handle{position:absolute;left:50%;width:1px;height:1px;opacity:0;pointer-events:none}
+.rf-handle.t{top:0}.rf-handle.b{bottom:0}
+.eb{position:absolute;width:22px;height:22px;margin:-11px 0 0 -11px;border-radius:50%;background:var(--surface);border:1px solid var(--border2);color:var(--text-dim);display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0}
+.eb:hover,.eb.on{border-color:var(--accent);color:var(--accent)}
+.eb svg.i{width:12px;height:12px}
+.eb.move{width:auto;height:22px;border-radius:99px;padding:0 10px;font-size:.66rem;color:var(--accent);border-color:var(--accent);white-space:nowrap;margin:0;transform:translate(-50%,-50%);cursor:default}
+.hint{position:absolute;font-size:.74rem;color:var(--accent);white-space:nowrap;pointer-events:none;display:flex;align-items:center;gap:6px}
+.rf-panel{position:absolute;z-index:10}
+.rf-panel.tl{top:12px;left:12px;display:flex;align-items:center;gap:8px}
+.rf-panel.bl{bottom:12px;left:12px}
+.rf-panel.br{bottom:12px;right:12px}
+.pill-bar{display:flex;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);box-shadow:var(--shadow);padding:2px}
+.rf-btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 9px;border:0;background:none;color:var(--text-dim);border-radius:6px;font-size:.76rem;cursor:pointer}
+.rf-btn:hover{background:var(--surface2);color:var(--text)}
+.rf-btn[disabled]{color:var(--text-sub);cursor:default;background:none}
+.rf-btn.sq{width:28px;padding:0;justify-content:center}
+.rf-btn.add{color:var(--text)}
+.rf-btn:focus-visible,.eb:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.sepv{width:1px;height:16px;background:var(--border);margin:0 2px}
+.rf-controls{display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);box-shadow:var(--shadow);padding:2px;gap:1px}
+.rf-minimap{width:156px;height:108px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);box-shadow:var(--shadow);position:relative;overflow:hidden}
+.rf-minimap i{position:absolute;border-radius:2px;background:var(--surface3);border:1px solid var(--border2)}
+.rf-minimap i.sel{background:rgba(var(--accent-rgb),.35);border-color:var(--accent)}
+.rf-minimap u{position:absolute;border:1.5px solid var(--text-dim);background:rgba(var(--accent-rgb),.06);border-radius:2px}
+.ntb{position:absolute;z-index:15;display:flex;gap:1px;background:var(--surface);border:1px solid var(--border2);border-radius:var(--radius-sm);box-shadow:var(--shadow);padding:2px;transform:translate(0,-50%)}
+.ntb .rf-btn.del:hover{color:var(--danger)}
+
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 </head>
@@ -186,11 +238,407 @@ html[data-theme='light'] .btn.p{color:#fff}
   document.getElementById('wfname').addEventListener('input', function (e) {
     S.name = e.target.value; S.dirty = true;
   });
+  // ── Icons (monochrome chrome glyphs, mock lines 240-255; brand icons come from the palette) ──
+  var I = {
+    plus: '<path d="M12 5v14M5 12h14"/>', minus: '<path d="M5 12h14"/>', x: '<path d="M6 6l12 12M18 6 6 18"/>',
+    up: '<path d="M12 19V5M6 11l6-6 6 6"/>', down: '<path d="M12 5v14M6 13l6 6 6-6"/>',
+    trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12h10l1-12M9 7V4h6v3"/>',
+    undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
+    redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>',
+    fit: '<path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4"/>',
+    lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+    unlock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.5-1.5"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    send: '<path d="M21 3 3 10.5l7 3 3 7L21 3z"/><path d="M10 13.5 21 3"/>',
+    search: '<circle cx="11" cy="11" r="6"/><path d="m20 20-4-4"/>',
+    grid: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>'
+  };
+  var ic = function (n, s) {
+    return '<svg class="i" viewBox="0 0 24 24"' + (s ? ' style="' + s + '"' : '') + '>' + I[n] + '</svg>';
+  };
+  // Palette brand icons arrive with the Add-step picker; until then every step shows the grid glyph.
+  function iconFor(id) { return ic('grid'); }
+  function stepName(id) { return id || 'Prompt'; }
+  function preLabel(k) {
+    if (k === 'custom' && S.cronKind === 'interval' && S.minutes) return 'Every ' + S.minutes + ' min';
+    return { '10m': 'Every 10 min', 'hourly': 'Hourly', 'daily': 'Daily 09:00',
+             'weekdays': 'Weekdays 09:00', 'once': 'Once', 'custom': 'Custom cron' }[k];
+  }
+
+  // ── Chain model: order of S.steps is the only source of truth; edges are derived ──
+  // (React Flow flags the mock uses: nodesConnectable=false, deletable=false on
+  // trigger/output, snapToGrid [20,20] -- node size and gaps are multiples of 20;
+  // every edge is the built-in kind with markerEnd type arrowclosed, see the marker defs.)
+  var W = 280, H = 60, GAP = 60;
+  var uidSeq = 0;
+  var canvasEl = document.getElementById('canvas');
+  function chain() {
+    var seq = [{ k: 'trig' }];
+    S.steps.forEach(function (s) { seq.push({ k: s.uid, s: s }); });
+    seq.push({ k: 'out' });
+    return seq;
+  }
+  function layout() {
+    var seq = chain(), total = seq.length * H + (seq.length - 1) * GAP;
+    var ch = canvasEl.clientHeight || 600, cw = canvasEl.clientWidth || 900;
+    var z = S.zoomAdj != null ? S.zoomAdj : Math.max(.62, Math.min(1, (ch - 130) / total));
+    return { z: z, tx: (cw - W * z) / 2, ty: Math.max(40, (ch - total * z) / 2), total: total, ch: ch };
+  }
+  function stepIndex(uid) {
+    for (var i = 0; i < S.steps.length; i++) if (S.steps[i].uid === uid) return i;
+    return -1;
+  }
+  function selectedUid() { return stepIndex(S.sel) >= 0 ? S.sel : null; }
+
+  // ── History (mock lines 276-279) over steps + preset + memory ──
+  function snap() { return JSON.stringify({ steps: S.steps, preset: S.preset, mem: S.mem }); }
+  function restore(json) {
+    var o = JSON.parse(json);
+    S.steps = o.steps; S.preset = o.preset; S.mem = o.mem;
+    if (S.sel !== 'trig' && S.sel !== 'out' && stepIndex(S.sel) < 0) S.sel = null;
+  }
+  function commit(fn) {
+    S.hist.push(snap()); S.redo = [];
+    fn();
+    S.dirty = true;
+    render();
+  }
+  function undo() {
+    if (!S.hist.length) return;
+    S.redo.push(snap()); restore(S.hist.pop()); S.dirty = true; render();
+  }
+  function redo() {
+    if (!S.redo.length) return;
+    S.hist.push(snap()); restore(S.redo.pop()); S.dirty = true; render();
+  }
+  function removeStep(uid) {
+    var i = stepIndex(uid);
+    if (i < 0) return;
+    commit(function () { S.steps.splice(i, 1); S.sel = null; });
+  }
+  function moveStep(uid, to) {
+    var i = stepIndex(uid);
+    if (i < 0 || to < 0 || to >= S.steps.length || to === i) return;
+    commit(function () { var s = S.steps.splice(i, 1)[0]; S.steps.splice(to, 0, s); S.sel = uid; });
+  }
+  // The Add-step picker is built separately; this only records where it was asked to open.
+  function openPicker(at, fromEdge) {
+    S.pk = S.pk && S.pk.at === at ? null : { at: at, from: fromEdge ? 'edge' : null };
+    render();
+  }
+
+  // ── Render ──
+  function nodeHTML(o) {
+    return '<div class="rf-node' + (o.sel ? ' sel' : '') + (o.ghost ? ' ghost' : '') + (o.lift ? ' lift' : '') +
+      '" data-n="' + esc(o.k) + '"' + (o.step ? ' data-step="' + esc(o.k) + '"' : '') +
+      ' style="top:' + o.y + 'px' + (o.dx ? ';left:' + o.dx + 'px' : '') + '" tabindex="0">' +
+      (o.tgt ? '<span class="rf-handle t"></span>' : '') + '<div class="tile">' + o.tile + '</div>' +
+      '<div class="nt"><div class="tp">' + esc(o.tp) + '</div><div class="lb">' + esc(o.lb) + '</div>' +
+      '<div class="mt' + (o.ph ? ' ph' : '') + '">' + esc(o.mt) + '</div></div>' +
+      (o.src ? '<span class="rf-handle b"></span>' : '') + '</div>';
+  }
+  function stepMeta(s) {
+    var nm = stepName(s.id);
+    return s.ins ? { lb: nm, mt: s.ins, ph: false } : { lb: nm, mt: 'What should ' + nm + ' do?', ph: true };
+  }
+  function render() {
+    var L = layout(), z = L.z, tx = L.tx, ty = L.ty;
+    var dragging = !!(S.drag && S.drag.moved);
+    var dragUid = dragging ? S.drag.uid : null;
+    var seq = chain().filter(function (e) { return e.k !== dragUid; });
+    var nodes = '', edges = '', ebs = '';
+    seq.forEach(function (e, i) {
+      var y = i * (H + GAP);
+      if (e.k === 'trig') {
+        var ghost = S.preset === null;
+        nodes += nodeHTML({ k: 'trig', y: y, tile: ic('clock'), tp: 'When', ghost: ghost, ph: ghost, sel: S.sel === 'trig', src: true,
+          lb: ghost ? 'When should this run?' : preLabel(S.preset), mt: ghost ? 'Choose a schedule' : (S.tz || 'Default timezone') });
+      } else if (e.k === 'out') {
+        nodes += nodeHTML({ k: 'out', y: y, tile: ic('send'), tp: 'Output', lb: 'Report in Gator chat',
+          mt: S.mem ? 'Remembers across runs' : 'Nothing is sent to anyone', tgt: true, sel: S.sel === 'out' });
+      } else {
+        var m = stepMeta(e.s);
+        nodes += nodeHTML({ k: e.k, y: y, tile: iconFor(e.s.id), tp: 'Step ' + i, lb: m.lb, mt: m.mt, ph: m.ph,
+          sel: S.sel === e.k, tgt: true, src: true, step: true });
+      }
+    });
+    var hotEdge = dragging ? S.drag.to : -1;
+    for (var i = 0; i < seq.length - 1; i++) {
+      var y1 = i * (H + GAP) + H, y2 = (i + 1) * (H + GAP), x = W / 2, my = (y1 + y2) / 2;
+      var hot = i === hotEdge;
+      edges += '<path class="rf-edge' + (hot ? ' hot' : '') + '" d="M' + x + ',' + y1 + ' L' + x + ',' + y2 +
+        '" marker-end="url(#' + (hot ? 'ah' : 'ad') + ')"/>';
+      if (hot) ebs += '<span class="eb move" style="left:' + x + 'px;top:' + my + 'px">Move here</span>';
+      else ebs += '<button class="eb' + (S.pk && S.pk.at === i ? ' on' : '') + '" data-add="' + i +
+        '" title="Add a step here" aria-label="Add a step here" style="left:' + x + 'px;top:' + my + 'px">' + ic('plus') + '</button>';
+    }
+    if (dragging) {
+      var ds = S.steps[stepIndex(dragUid)], dm = stepMeta(ds);
+      nodes += nodeHTML({ k: 'drag', y: H + GAP / 2 - H / 2, dx: W + 56, tile: iconFor(ds.id), tp: 'Moving', lb: dm.lb, mt: dm.mt,
+        ph: dm.ph, lift: true, sel: true, tgt: true, src: true });
+    }
+    var hint = '';
+    if (!S.steps.length && S.preset === null && !S.pk) {
+      hint = '<div class="hint" style="left:' + (W / 2 + 22) + 'px;top:' + (H + GAP / 2 - 9) + 'px">' +
+        ic('plus', 'width:12px;height:12px') + ' Add your first step</div>';
+    }
+    var defs = '<defs>' + ['ad', 'ah'].map(function (id) {
+      return '<marker id="' + id + '" markerWidth="12.5" markerHeight="12.5" viewBox="-10 -10 20 20" markerUnits="strokeWidth" orient="auto-start-reverse" refX="0" refY="0"><polyline style="stroke:var(--' + (id === 'ah' ? 'accent' : 'border2') + ');fill:var(--' + (id === 'ah' ? 'accent' : 'border2') + ');stroke-width:1" stroke-linecap="round" stroke-linejoin="round" points="-5,-4 0,0 -5,4 -5,-4"/></marker>';
+    }).join('') + '</defs>';
+    // NodeToolbar: right of the selected step only (trigger/output are not deletable)
+    var ntb = '', si = stepIndex(S.sel);
+    if (si >= 0 && !dragging) {
+      var ty0 = (si + 1) * (H + GAP);
+      ntb = '<div class="ntb" style="left:' + (tx + (W + 12) * z) + 'px;top:' + (ty + (ty0 + H / 2) * z) + 'px">' +
+        '<button class="rf-btn sq" data-act="up" title="Move up"' + (si === 0 ? ' disabled' : '') + '>' + ic('up') + '</button>' +
+        '<button class="rf-btn sq" data-act="down" title="Move down"' + (si === S.steps.length - 1 ? ' disabled' : '') + '>' + ic('down') + '</button>' +
+        '<span class="sepv" style="margin-top:6px"></span><button class="rf-btn sq del" data-act="del" title="Remove step">' + ic('trash') + '</button></div>';
+    }
+    // MiniMap only once the chain is longer than 6 nodes
+    var mm = '';
+    if (chain().length > 6) {
+      var s = Math.min(132 / W, 88 / L.total), ox = (156 - W * s) / 2, oy = (108 - L.total * s) / 2;
+      var v0 = Math.max(-ty / z, -20), v1 = Math.min((L.ch - ty) / z, L.total + 20);
+      mm = '<div class="rf-panel br"><div class="rf-minimap">' + seq.map(function (e, i) {
+        return '<i class="' + (S.sel === e.k ? 'sel' : '') + '" style="left:' + ox + 'px;top:' + (oy + i * (H + GAP) * s) +
+          'px;width:' + W * s + 'px;height:' + H * s + 'px"></i>';
+      }).join('') + '<u style="left:' + (ox - 4) + 'px;top:' + (oy + v0 * s) + 'px;width:' + (W * s + 8) + 'px;height:' +
+        ((v1 - v0) * s) + 'px"></u></div></div>';
+    }
+    canvasEl.className = S.lock ? 'locked' : '';
+    canvasEl.style.backgroundSize = (20 * z) + 'px ' + (20 * z) + 'px';
+    canvasEl.style.backgroundPosition = tx + 'px ' + ty + 'px';
+    canvasEl.innerHTML =
+      '<div id="world" style="transform:translate(' + tx + 'px,' + ty + 'px) scale(' + z + ')"><svg class="rf-edges">' + defs + edges + '</svg>' + nodes + ebs + hint + '</div>' +
+      ntb +
+      '<div class="rf-panel tl"><div class="pill-bar"><button class="rf-btn add" id="addb">' + ic('plus') + ' Add step</button><span class="sepv"></span>' +
+      '<button class="rf-btn sq" data-act="undo" title="Undo"' + (S.hist.length ? '' : ' disabled') + '>' + ic('undo') + '</button>' +
+      '<button class="rf-btn sq" data-act="redo" title="Redo"' + (S.redo.length ? '' : ' disabled') + '>' + ic('redo') + '</button></div></div>' +
+      '<div class="rf-panel bl"><div class="rf-controls">' +
+      '<button class="rf-btn sq" data-act="zin" title="Zoom in">' + ic('plus') + '</button>' +
+      '<button class="rf-btn sq" data-act="zout" title="Zoom out">' + ic('minus') + '</button>' +
+      '<button class="rf-btn sq" data-act="fit" title="Fit view">' + ic('fit') + '</button>' +
+      '<button class="rf-btn sq" data-act="lock" title="' + (S.lock ? 'Unlock' : 'Lock') + ' canvas">' + ic(S.lock ? 'lock' : 'unlock') + '</button></div></div>' +
+      mm;
+    renderStatus();
+  }
+
+  // ── Interaction ──
+  function zoomBy(f) { S.zoomAdj = Math.max(.62, Math.min(2.5, layout().z * f)); render(); }
+  function act(a) {
+    var uid = selectedUid(), i = stepIndex(uid);
+    if (a === 'undo') undo();
+    else if (a === 'redo') redo();
+    else if (a === 'del' && uid) removeStep(uid);
+    else if (a === 'up' && uid) moveStep(uid, i - 1);
+    else if (a === 'down' && uid) moveStep(uid, i + 1);
+    else if (a === 'zin') zoomBy(1.2);
+    else if (a === 'zout') zoomBy(1 / 1.2);
+    else if (a === 'fit') { S.zoomAdj = null; render(); }
+    else if (a === 'lock') { S.lock = !S.lock; render(); }
+  }
+  var clickGuard = false;   // the click that ends a reorder drag must not re-select / deselect
+  canvasEl.addEventListener('click', function (e) {
+    if (clickGuard) return;
+    var a = e.target.closest('[data-act]'); if (a) return act(a.getAttribute('data-act'));
+    var ad = e.target.closest('[data-add]'); if (ad) return openPicker(+ad.getAttribute('data-add'), true);
+    if (e.target.closest('#addb')) return openPicker(S.steps.length, false);
+    var nd = e.target.closest('.rf-node');
+    if (nd) {
+      if (nd.getAttribute('data-n') === 'drag') return;
+      S.sel = nd.getAttribute('data-n'); S.pk = null; return render();
+    }
+    if (!e.target.closest('.rf-panel, .ntb, .eb')) { S.sel = null; S.pk = null; render(); }
+  });
+  canvasEl.addEventListener('keydown', function (e) {
+    var nd = e.target.closest && e.target.closest('.rf-node');
+    if (nd && e.target === nd && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault(); S.sel = nd.getAttribute('data-n'); render();
+    }
+  });
+  canvasEl.addEventListener('wheel', function (e) {
+    e.preventDefault();
+    zoomBy(e.deltaY < 0 ? 1.2 : 1 / 1.2);
+  }, { passive: false });
+
+  // Reorder drag: pointer picks the chain slot it is over; release re-orders S.steps.
+  function dragTarget(clientY) {
+    var r = canvasEl.getBoundingClientRect(), L = layout();
+    var wy = (clientY - r.top - L.ty) / L.z;
+    var at = Math.round((wy - H / 2) / (H + GAP));      // chain slot under the pointer: 0 = trigger, 1..n = steps
+    return Math.max(0, Math.min(S.steps.length - 1, at - 1));
+  }
+  function onDragMove(e) {
+    var d = S.drag; if (!d) return;
+    if (!d.moved) {
+      if (Math.abs(e.clientX - d.x0) < 4 && Math.abs(e.clientY - d.y0) < 4) return;
+      d.moved = true;
+    }
+    var to = dragTarget(e.clientY);
+    d.to = to;
+    render();
+  }
+  function endDrag(commitIt) {
+    document.removeEventListener('pointermove', onDragMove);
+    document.removeEventListener('pointerup', onDragUp);
+    document.removeEventListener('pointercancel', onDragCancel);
+    var d = S.drag; S.drag = null;
+    if (!d || !d.moved) return;
+    clickGuard = true; setTimeout(function () { clickGuard = false; }, 0);   // click fires in the same task as pointerup
+    if (commitIt && d.to !== d.from) moveStep(d.uid, d.to); else render();
+  }
+  function onDragUp() { endDrag(true); }
+  function onDragCancel() { endDrag(false); }
+  canvasEl.addEventListener('pointerdown', function (e) {
+    var nd = e.target.closest('.rf-node[data-step]');
+    if (!nd || S.lock || e.button !== 0 || e.target.closest('.ntb')) return;
+    var uid = nd.getAttribute('data-step'), idx = stepIndex(uid);
+    if (idx < 0) return;
+    S.drag = { uid: uid, x0: e.clientX, y0: e.clientY, from: idx, to: idx, moved: false };
+    document.addEventListener('pointermove', onDragMove);
+    document.addEventListener('pointerup', onDragUp);
+    document.addEventListener('pointercancel', onDragCancel);
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+    var ae = document.activeElement, tag = ae ? ae.tagName : '';
+    if (/INPUT|TEXTAREA|SELECT/.test(tag) || (ae && ae.isContentEditable)) return;
+    var uid = selectedUid();
+    if (uid) { e.preventDefault(); removeStep(uid); }
+  });
+  window.addEventListener('resize', function () { render(); });
+
+  // ── Graph contract: emit (save payload) and hydrate (load) ──
+  // Trigger resolver: Task 5 completes the schedule-to-args table; the interval default stands in.
+  function triggerData() {
+    var d = { label: S.name.trim() || (S._hydrateLabel || defaultName()), type: 'interval', minutes: String(S.minutes || 60) };
+    if (S.model) d.model = S.model;
+    if (S.tz) d.timezone = S.tz;
+    return d;
+  }
+  function emitGraph() {
+    var nodes = [], edges = [], prev = 'n1';
+    nodes.push({ id: 'n1', type: 'trigger', position: { x: 0, y: 0 }, data: triggerData() });
+    S.steps.forEach(function (s, i) {
+      var id = 's' + (i + 2);
+      nodes.push({ id: id, type: 'skill', position: { x: 0, y: (i + 1) * (H + GAP) },
+                   data: { id: s.id, instruction: s.ins } });
+      edges.push({ id: 'e' + i, source: prev, target: id }); prev = id;
+    });
+    if (S.mem) {
+      nodes.push({ id: 'm1', type: 'memory',
+                   position: { x: 0, y: (S.steps.length + 1) * (H + GAP) },
+                   data: { enabled: true } });
+      edges.push({ id: 'e' + S.steps.length, source: prev, target: 'm1' });
+    }
+    // NOTE: no output node. Output is a canvas affordance only; adding one
+    // would append a format line to the compiled prompt and break lossless
+    // re-save of previously saved workflows (the compiler picks its default
+    // output format on its own anyway).
+    return { nodes: nodes, edges: edges };
+  }
+  function detectPreset(d) {
+    if (d.type === 'interval') {
+      var mins = d.minutes == null || d.minutes === '' ? 60 : Number(d.minutes);
+      return mins === 10 ? '10m' : mins === 60 ? 'hourly' : 'custom';
+    }
+    if (d.type === 'date') return 'once';
+    if (d.type === 'cron') {
+      var dw = d.day_of_week == null || d.day_of_week === '' ? '*' : String(d.day_of_week);
+      var h = Number(d.hour || d.cron_hour || 9), m = d.minute == null || d.minute === '' ? 0 : Number(d.minute);
+      if (dw === '*' && h === 9 && m === 0) return 'daily';
+      if (dw === '1-5' && h === 9 && m === 0) return 'weekdays';
+      return 'custom';
+    }
+    return null;
+  }
+  function applyPresetToFields(d) {
+    var str = function (v) { return v == null ? '' : String(v); };
+    S.cronKind = d.type === 'interval' ? 'interval' : d.type === 'date' ? 'date' : 'cron';
+    S.minutes = str(d.minutes);
+    S.hour = str(d.hour != null ? d.hour : d.cron_hour);
+    S.minute = str(d.minute);
+    S.dow = str(d.day_of_week);
+    S.cronHour = S.hour; S.cronMin = S.minute; S.cronDow = S.dow;
+    S.runDate = ''; S.runTime = '';
+    var rd = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}))?/.exec(str(d.run_date));
+    if (rd) { S.runDate = rd[1]; S.runTime = rd[2] || ''; }
+  }
+  function hydrate(graph) {
+    var byId = {};
+    (graph.nodes || []).forEach(function (n) { byId[n.id] = n; });
+    var srcOf = {};                       // target -> source (first wins = compiler order)
+    (graph.edges || []).forEach(function (e) {
+      if (e && e.target && !(e.target in srcOf)) srcOf[e.target] = e.source;
+    });
+    var trig = null;
+    Object.keys(byId).forEach(function (id) {
+      if (byId[id].type === 'trigger' && !(id in srcOf) && !trig) trig = byId[id];
+    });
+    var order = [], cur = trig, guard = 0;
+    while (cur && guard++ < 1000) {
+      order.push(cur);
+      var nxt = Object.keys(byId).filter(function (id) { return srcOf[id] === cur.id; })[0];
+      cur = nxt ? byId[nxt] : null;
+    }
+    var reached = {}; order.forEach(function (n) { reached[n.id] = true; });
+    Object.keys(byId).forEach(function (id) {          // orphans: keep, don't drop
+      if (!reached[id]) order.push(byId[id]);
+    });
+    S.steps = []; S.mem = false; S.preset = null;
+    S.sel = null; S.hist = []; S.redo = []; S.zoomAdj = null; S.pk = null;
+    var seenTrigger = false;
+    order.forEach(function (n) {
+      if (n.type === 'skill') {
+        S.steps.push({ uid: 'u' + (++uidSeq), id: (n.data && n.data.id) || '',
+                       ins: (n.data && n.data.instruction) || '',
+                       holder: !(n.data && n.data.id) });  // id-less prompt holder (chat jobs)
+      } else if (n.type === 'memory') {
+        S.mem = !(n.data && n.data.enabled === false);     // memory node -> toggle
+      } else if (n.type === 'trigger' && !seenTrigger) {
+        seenTrigger = true;
+        var d = n.data || {};
+        S._hydrateLabel = d.label || '';
+        S.name = d.label || '';
+        S.model = d.model || '';
+        S.tz = d.timezone || '';
+        S.preset = detectPreset(d);
+        applyPresetToFields(d);   // raw field values for 'custom' / 'once'
+      }
+      // n.type === 'output' (legacy hand-saved) -> ignored: affordance is implicit
+    });
+    S.dirty = false;
+    document.getElementById('wfname').value = S.name;
+  }
+
+  // ── Startup ──
   renderStatus();
   wireTitlebar();
-  // Task 3 adds render(); until then:
-  function render() { renderStatus(); }
+  render();
   document.getElementById('insp').textContent = 'Workflow settings';
+  if (editJobId) {
+    fetch('/api/workflow/graph/' + encodeURIComponent(editJobId))
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (data) {
+        if (data.graph && data.graph.nodes && data.graph.nodes.length) {
+          hydrate(data.graph);
+          render();
+          setToast((data.synthesized
+            ? 'Reconstructed "' + data.name + '" from its schedule — '
+            : 'Editing "' + data.name + '" — ') + 'Save updates this workflow.');
+        } else {
+          if (data.name) { S.name = data.name; document.getElementById('wfname').value = data.name; }
+          setToast('This workflow has no saved graph; started a new one.', 'err');
+        }
+      })
+      .catch(function () {
+        setToast('Could not load workflow (not found?) — started a blank canvas.', 'err');
+      });
+  }
 })();
 </script>
 </body>
