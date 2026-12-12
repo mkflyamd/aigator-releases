@@ -168,6 +168,13 @@ class RunSupervisor:
 
     def policy_block(self, run_id: str, context_id: str, reason: str) -> dict:
         self._owned(run_id, context_id)
+        # If the process is already running, kill it first — a blocked run must
+        # not keep running in the background.
+        with self._lock:
+            handle = self._handles.get(run_id)
+        if handle is not None and handle.proc is not None:
+            handle._cancelled.set()
+            kill_process_tree(handle.proc)
         return self._terminal(run_id, "policy_blocked", reason=reason)
 
     def mark_expired(self, run_id: str) -> dict | None:

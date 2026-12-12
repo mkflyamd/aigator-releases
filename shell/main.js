@@ -10,7 +10,12 @@
   screen,
 } = require('electron');
 const { applyMediaPermissions } = require('./media-permissions');
-const { applyNavigationPolicy, setToolbarAttacher } = require('./navigation-policy');
+const { applyBrowserPermissions, createPermissionPrompt } = require('./browser-permissions');
+const { applyNavigationPolicy, setToolbarAttacher, _hostMatches } = require('./navigation-policy');
+const addressInput = require('./address-input');
+const paneTrace = require('./pane-trace').createPaneTrace({
+  enabled: process.env.AIGATOR_PANE_TRACE === '1',
+});
 const { resolveAtlassianUrls } = require('./atlassian-urls');
 const { createHudRecorder } = require('./hud_recorder');
 const { confirmQuit } = require('./quit-guard');
@@ -122,6 +127,11 @@ const GATOR_URL = process.env.GATOR_URL || `http://127.0.0.1:${GATOR_PORT}`;
 // Per-launch secret proving to the backend that a request comes from this shell.
 // Only generated when the shell spawns the backend itself.
 const SHELL_KEY = SPAWN_BACKEND ? require('crypto').randomBytes(32).toString('hex') : '';
+// Host-consent key for MCP servers that need to run outside the sandbox. Kept by the OS credential store
+// (safeStorage) in userData; the backend only verifies with it. Generated here, before startBackend, so it is in the
+// backend's environment at spawn. No backend spawn (attached mode) means no consent channel, and the route says so.
+const { createConsentKeyStore, registerHostConsent } = require('./host-consent-main');
+const CONSENT_KEY = SPAWN_BACKEND ? createConsentKeyStore().get() : '';
 
 // Set only by tray/aigator_tray.py for the Electron process whose lifecycle
 // owns the stable watchdog. Dev/secondary shells may attach to a backend, but
@@ -390,17 +400,22 @@ function attachToolbarToWindow(childWin) {
       childWc.reloadIgnoringCache();
     } catch {}
   };
-  const navigateHandler = (e, url) => {
-    if (e.sender.id !== tbWcId || typeof url !== 'string' || !/^https:\/\//.test(url)) return;
+  const navigateHandler = (e, typed) => {
+    if (e.sender.id !== tbWcId || typeof typed !== 'string') return;
     // The shared toolbar emits one navigation channel for both main panes and
     // child windows. Child toolbars previously had no handler, so Enter in a
     // visible address bar appeared to do nothing.
-    childWc.loadURL(url).catch((error) => {
-      console.error(`[toolbar] child navigation failed for ${url}: ${error.message}`);
-      try {
-        tbWc.send('toolbar:navigation-error', { url, message: error.message });
-      } catch {}
-    });
+    addressInput.loadAddressInput(
+      childWc,
+      typed,
+      (error, url) => {
+        console.error(`[toolbar] child navigation failed for ${url}: ${error.message}`);
+        try {
+          tbWc.send('toolbar:navigation-error', { url, message: error.message });
+        } catch {}
+      },
+      _engineStore.searchUrl(),
+    );
   };
   const openBrowserHandler = (e, url) => {
     if (e.sender.id !== tbWcId) return;
@@ -613,6 +628,28 @@ const DOCK_W = 56;
 // keep it visually flush with the native pane's left edge, and hide it
 // cleanly without fighting Gator's topbar z-index/layout.
 const TOOLBAR_H = 40;
+// Extra height the toolbar view grows by while its star bubble is open, so the bubble
+// is not clipped by the 40px bar. The pane stays below TOOLBAR_H and the toolbar overlays it.
+let _toolbarExpandedH = 0;
+// The Browser pane's local-network permission bar sits under the toolbar and pushes the page down.
+// _permBarH is the height the toolbar page measured for it (the bar wraps on narrow panes).
+let _permBarHost = '';
+let _permBarToken = '';
+let _permBarH = 46;
+let _permBarTake = false;
+let _permBarAnnounce = '';
+function _permBarShown() {
+  return !!_permBarHost && activeExternalApp === BROWSER_PANE_ID;
+}
+function _permBarOffset() {
+  return _permBarShown() ? _permBarH : 0;
+}
+
+// The address-bar search engine, shared by every pane and the Browser pane's start page.
+const searchEngine = require('./search-engine');
+const _engineStore = searchEngine.createStore(
+  path.join(app.getPath('userData'), 'search-engine.json'),
+);
 
 // Persist the last Slack workspace URL so we skip the chooser on restart.
 const SLACK_LAST_URL_FILE = path.join(app.getPath('userData'), 'slack-last-url.txt');
@@ -631,6 +668,36 @@ function saveLastSlackUrl(url) {
   }
 }
 
+const { createSwitchGate, applyPaneBackground } = require('./pane-switch');
+const _switchGate = createSwitchGate();
+const _paneBgStates = new WeakMap();
+const _applyPaneBackground = (view) => applyPaneBackground(view, _effectiveTheme, _paneBgStates);
+
+// Re-adding an existing child moves it to the top of the stack, which keeps the
+// toolbar's dropdown above a lazily created pane.
+function _raiseToolbarView() {
+  if (!win || !toolbarView) return;
+  try {
+    win.contentView.addChildView(toolbarView);
+  } catch {}
+}
+
+function _applyPaneBackgrounds() {
+  const views = [
+    slackView,
+    teamsView,
+    outlookView,
+    onedriveView,
+    onenoteView,
+    confluenceView,
+    jiraView,
+    githubView,
+  ];
+  for (const pane of Object.values(_genericPanes)) views.push(pane.view);
+  // Theme changes only touch views still waiting for their first load.
+  for (const v of views) _applyPaneBackground(v);
+}
+
 // Helper: return the WebContentsView for the given app name, or null.
 function viewForApp(appName) {
   if (appName === 'slack') return slackView;
@@ -642,7 +709,7 @@ function viewForApp(appName) {
   if (appName === 'jira') return jiraView;
   if (appName === 'github') return githubView;
   // Generic panes
-  if (_genericPanes[appName]) return _genericPanes[appName].view;
+  if (Object.hasOwn(_genericPanes, appName)) return _genericPanes[appName].view;
   return null;
 }
 
@@ -688,6 +755,21 @@ function _liveToolbarWebContents() {
   }
 }
 
+const toolbarStar = require('./toolbar-star');
+const _hiddenCustomApps = new Set();
+
+// Star state for the address bar: user-added apps and the built-in Browser get a star. In the
+// Browser it is filled when the page's site is already a starred app. Apps pending deletion
+// (Undo window) are ignored so the star empties as soon as Remove is clicked.
+function _starFor(app, url) {
+  if (!_isPinnablePane(app)) return { state: 'hidden', appId: null, name: '' };
+  const apps = [..._customAppIds]
+    .filter((id) => _genericPanes[id])
+    .map((id) => ({ id, url: _genericPanes[id].url }));
+  const s = toolbarStar.starState(url, apps, _hiddenCustomApps);
+  return { state: s.state, appId: s.appId, name: s.appId ? _genericPanes[s.appId].name : '' };
+}
+
 function _toolbarPushState() {
   const toolbarWc = _liveToolbarWebContents();
   if (!toolbarWc) return;
@@ -712,7 +794,19 @@ function _toolbarPushState() {
     loading: false,
     visible: !!app,
     appHomeUrls: APP_HOME_URL,
+    pinnable: _isPinnablePane(app),
+    star: _starFor(app, url),
+    pinMode: !!_webPinPicking && _webPinPicking === app,
+    pinLabel: _webPinLabel,
+    pinKind: _webPinKind,
+    pinAnnounce: _webPinAnnounce,
+    permHost: _permBarShown() ? _permBarHost : '',
+    permToken: _permBarShown() ? _permBarToken : '',
+    permTake: _permBarTake,
+    permAnnounce: _permBarAnnounce,
   };
+  _permBarTake = false;
+  _permBarAnnounce = '';
   try {
     toolbarWc.send('toolbar:state', state);
   } catch {}
@@ -782,6 +876,7 @@ function _attachToolbarListeners(view, appName) {
     _toolbarPushState();
   });
   const notifyJiraNavigation = () => {
+    if (_genericPanes[appName]) return;
     const url = wc.getURL() || '';
     // The renderer owns the active tab/context.  It forwards this trusted
     // Electron navigation to the CSRF-protected backend binding endpoint.
@@ -793,6 +888,21 @@ function _attachToolbarListeners(view, appName) {
         .catch(() => {});
     }
   };
+  // Ctrl+L / Alt+D jump to the address bar, as in a browser.
+  wc.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || activeExternalApp !== appName) return;
+    const key = String(input.key || '').toLowerCase();
+    const mod = input.control || input.meta;
+    if (!((mod && !input.alt && !input.shift && key === 'l') || (input.alt && !mod && key === 'd')))
+      return;
+    const toolbarWc = _liveToolbarWebContents();
+    if (!toolbarWc) return;
+    event.preventDefault();
+    try {
+      toolbarWc.focus();
+      toolbarWc.send('toolbar:focus-url');
+    } catch {}
+  });
   wc.on('did-navigate', () => {
     if (activeExternalApp === appName) _toolbarPushState();
     notifyJiraNavigation();
@@ -972,6 +1082,7 @@ async function createGitHubView() {
       },
     );
     win.contentView.addChildView(githubView);
+    _raiseToolbarView();
     githubView.setVisible(false);
     githubView.webContents.loadURL(GITHUB_URL).catch((error) => {
       console.error(`[github] could not navigate to ${GITHUB_URL}: ${error.message}`);
@@ -1002,9 +1113,13 @@ let createAtlassianView = null;
 const atlassianViewPromises = {};
 
 function _fetchConfigJson() {
+  return _fetchGatorJson('/api/config');
+}
+
+function _fetchGatorJson(path) {
   return new Promise((resolve) => {
     http
-      .get(GATOR_URL.replace(/\/$/, '') + '/api/config', (response) => {
+      .get(GATOR_URL.replace(/\/$/, '') + path, (response) => {
         let body = '';
         response.setEncoding('utf8');
         response.on('data', (chunk) => {
@@ -1052,6 +1167,40 @@ let _pendingCustomApps = [];
 // activeExternalApp: which external pane is currently shown ('slack'|'teams'|'custom-gmail'|null).
 // Only one is visible at a time ΓÇö activating one hides the other.
 let activeExternalApp = null;
+
+// Web pane pins. _customAppIds holds user-added apps only (the g-* Google panes also use
+// createGenericPane and must not get pin controls). _webPinPicking is the app id in pick mode.
+const _customAppIds = new Set();
+// Built-in panes that open any site like a browser and get pin controls without being starred.
+const _PINNABLE_BUILTIN_PANES = new Set(['browser']);
+const _isPinnablePane = (id) => _customAppIds.has(id) || _PINNABLE_BUILTIN_PANES.has(id);
+let _webPinPicking = null;
+let _webPinLabel = '';
+let _webPinKind = '';
+let _webPinAnnounce = '';
+const _sendToGator = (channel, payload) => {
+  if (gatorView && !gatorView.webContents.isDestroyed()) {
+    gatorView.webContents.send(channel, payload);
+  }
+};
+const _webPin = require('./web-pin').createWebPin({
+  getPane: (appId) => {
+    const pane = _isPinnablePane(appId) ? _genericPanes[appId] : null;
+    return pane && pane.view && !pane.view.webContents.isDestroyed() ? pane.view.webContents : null;
+  },
+  isPaneVisible: (appId) => activeExternalApp === appId,
+  onState: ({ appId, picking, label, kind, announce }) => {
+    _webPinPicking = picking ? appId : null;
+    _webPinLabel = picking ? label : '';
+    _webPinKind = picking ? kind || '' : '';
+    // Sent with one push only, so later state pushes do not repeat the announcement.
+    _webPinAnnounce = announce || '';
+    _toolbarPushState();
+    _webPinAnnounce = '';
+  },
+  onCaptured: (payload) => _sendToGator('web-pin:captured', payload),
+  onError: (err) => _sendToGator('web-pin:event', { type: 'error', ...err }),
+});
 // Dedup guard for the injected hide/show button poller (see below).
 // Hoisted to module scope so the gator-pane:show/hide IPC handlers (which can
 // also change Gator's visibility, e.g. from a dock click) can keep it in sync
@@ -1075,6 +1224,7 @@ function startBackend() {
     AIGATOR_APP_DIR: path.dirname(process.execPath),
   };
   if (SHELL_KEY) backendEnv.AIGATOR_SHELL_KEY = SHELL_KEY;
+  if (CONSENT_KEY) backendEnv.AIGATOR_CONSENT_KEY = CONSENT_KEY;
   if (app.isPackaged && !IS_WINDOWS) {
     const runtimeDir = path.join(app.getPath('userData'), 'backend-runtime');
     fs.mkdirSync(runtimeDir, { recursive: true });
@@ -1225,6 +1375,20 @@ function createWindow() {
   // Match the splash so the unpainted moment before the page's first frame is
   // dark instead of Chromium's default white.
   gatorView.setBackgroundColor('#0a0f1a');
+  gatorView.webContents.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame) {
+      _gatorSplitApplied = null;
+      // Only a real document load restarts the renderer's pane-switch seq (not a hash change).
+      if (!isInPlace) _switchGate.reset();
+    }
+  });
+  // A layout between navigation start and commit can toggle the old document.
+  gatorView.webContents.on('dom-ready', () => {
+    _gatorSplitApplied = null;
+  });
+  gatorView.webContents.on('did-finish-load', () => {
+    _gatorSplitApplied = null;
+  });
 
   // Raise the listener cap on the Gator webContents. gatorView gets a dom-ready
   // listener added on EVERY navigation (see early-context redispatch below),
@@ -1279,23 +1443,81 @@ function createWindow() {
   });
 
   gatorView.webContents.loadURL(GATOR_URL);
+  // When the backend is unreachable, show a "Reconnecting" page and reload Gator
+  // as soon as /health answers, instead of stranding the window on a dead page.
+  let reconnecting = false;
+  const reconnectGator = (detail) => {
+    if (reconnecting) return;
+    reconnecting = true;
+    gatorView.webContents.loadURL(
+      'data:text/html;charset=utf-8,' +
+        encodeURIComponent(
+          '<!doctype html><html><body style="font:16px system-ui;padding:32px;background:#111827;color:#f8fafc">' +
+            '<h1>Reconnecting to AI Gator&hellip;</h1><p>The local backend is not responding. ' +
+            'This window reloads automatically when it is back.</p><p style="color:#94a3b8">' +
+            String(detail) +
+            '</p></body></html>',
+        ),
+    );
+    waitForBackend(() => {
+      reconnecting = false;
+      if (gatorView && !gatorView.webContents.isDestroyed()) {
+        gatorView.webContents.loadURL(GATOR_URL);
+      }
+    }, Infinity);
+  };
   gatorView.webContents.on(
     'did-fail-load',
     (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
       if (isMainFrame === false || errorCode === -3) return;
-      gatorView.webContents.loadURL(
-        'data:text/html;charset=utf-8,' +
-          encodeURIComponent(
-            '<!doctype html><html><body style="font:16px system-ui;padding:32px;background:#111827;color:#f8fafc">' +
-              '<h1>AI Gator could not start</h1><p>The local backend did not load.</p><p>' +
-              String(errorDescription) +
-              ' (' +
-              String(errorCode) +
-              ')</p></body></html>',
-          ),
-      );
+      reconnectGator(`${errorDescription} (${errorCode})`);
     },
   );
+  // A page that is already loaded gets no did-fail-load when the backend goes
+  // away, so watch /health too. A restart shorter than the grace period (a dev
+  // hot-reload, a quick tray restart) is left alone so the page keeps its state.
+  const HEALTH_POLL_MS = 3000;
+  const HEALTH_GRACE_FAILURES = 5;
+  let healthFailures = 0;
+  const healthTimer = setInterval(() => {
+    if (!gatorView || gatorView.webContents.isDestroyed()) {
+      clearInterval(healthTimer);
+      return;
+    }
+    if (reconnecting) return;
+    // Only a refused/reset connection counts: a slow answer means a busy backend,
+    // and reloading would not help it.
+    let timedOut = false;
+    const req = http.get(
+      GATOR_URL.replace(/\/$/, '') + '/health',
+      { timeout: 5000 },
+      (response) => {
+        response.resume();
+        healthFailures = 0;
+      },
+    );
+    req.on('timeout', () => {
+      timedOut = true;
+      req.destroy();
+    });
+    req.on('error', () => {
+      if (timedOut) return;
+      healthFailures += 1;
+      if (healthFailures < HEALTH_GRACE_FAILURES) return;
+      healthFailures = 0;
+      // Reloading would drop the open coding-agent terminals, which reconnect
+      // to their sessions on their own. Leave a page that has any.
+      gatorView.webContents
+        .executeJavaScript(
+          "typeof _genAgentTerminals !== 'undefined' && " +
+            'Object.values(_genAgentTerminals).some((t) => t && t.sessions && Object.keys(t.sessions).length > 0)',
+        )
+        .catch(() => false)
+        .then((hasTerminals) => {
+          if (!hasTerminals) reconnectGator('The backend stopped responding.');
+        });
+    });
+  }, HEALTH_POLL_MS);
   // Dismiss the splash screen once the Gator page has finished loading.
   // The page's own #gator-splash (renderer-side prefetch) takes over from here.
   gatorView.webContents.once('did-finish-load', () => {
@@ -1321,6 +1543,8 @@ function createWindow() {
       sandbox: false,
     },
   });
+  // Transparent so the area below the bar (shown only while the star bubble or menu is open) lets the pane show through.
+  toolbarView.setBackgroundColor('#00000000');
   toolbarView.webContents.loadFile(path.join(__dirname, 'toolbar.html'));
   win.contentView.addChildView(toolbarView);
   // Hide until an external app activates. _layoutNow() will show it.
@@ -3062,6 +3286,7 @@ setTimeout(scanAll, 500);
     win.contentView.addChildView(githubView);
     githubView.setBounds({ x: 1599, y: 0, width: 1, height: 900 });
   }
+  _raiseToolbarView();
 
   // ΓöÇΓöÇ Outlook pin module: inject ONCE on dom-ready ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
   // Selectors confirmed by spike/native-outlook-pane/:
@@ -3303,6 +3528,13 @@ setTimeout(scanAll, 500);
 
   _layoutNow();
   win.on('resize', layout);
+  // A pop-out is a window too, so left open it would keep the app and its
+  // backend alive after the main window is gone.
+  win.on('closed', () => {
+    for (const popout of _terminalPopouts.values()) {
+      if (!popout.isDestroyed()) popout.destroy();
+    }
+  });
   _attachMaximizeListener();
 
   // ΓöÇΓöÇ Context capture: watch Slack URL (Teams context is DOM-only) ΓöÇΓöÇΓöÇΓöÇ
@@ -3929,7 +4161,7 @@ setTimeout(scanAll, 500);
         var pinLabel = ctx.label || ctx.channel || ctx.id || source;
         var pinKind = ctx.kind || 'channel';
         // Insert the chip via Gator's own canonical helper so shell-pinned
-        // chips are IDENTICAL to Shift+{ dropdown chips (same icon+label, no X
+        // chips are IDENTICAL to Shift+? dropdown chips (same icon+label, no X
         // button, no trailing line/space). See window.insertPinChipAtCaret in
         // web/static/app.js. Also keep _nativeSlack._currentCtx in sync for
         // Slack so the send handler has the live context.
@@ -4147,7 +4379,7 @@ setTimeout(scanAll, 500);
   if (_pendingCustomApps && _pendingCustomApps.length) {
     for (const appCfg of _pendingCustomApps) {
       try {
-        createGenericPane(appCfg);
+        createCustomApp(appCfg);
       } catch (e) {
         console.error('[custom-app] failed to create pane:', appCfg.id, e);
       }
@@ -4187,8 +4419,11 @@ function layout() {
   }, 0);
 }
 
+let _gatorSplitApplied = null;
 function _layoutNow() {
   if (!win) return;
+  paneTrace.mark('layout', { active: activeExternalApp });
+  if (_webPinPicking && _webPinPicking !== activeExternalApp) _webPin.stop();
   const [w, h] = win.getContentSize();
   const activeView = viewForApp(activeExternalApp);
 
@@ -4211,7 +4446,8 @@ function _layoutNow() {
   if (githubView && githubView.setVisible) githubView.setVisible(activeExternalApp === 'github');
   // Generic panes
   for (const [paneId, pane] of Object.entries(_genericPanes)) {
-    if (pane.view && pane.view.setVisible) pane.view.setVisible(activeExternalApp === paneId);
+    if (pane.view && pane.view.setVisible)
+      pane.view.setVisible(activeExternalApp === paneId && !_hiddenCustomApps.has(paneId));
   }
 
   // Toolbar: shown only when an external app is active. Sits flush at the top
@@ -4235,7 +4471,10 @@ function _layoutNow() {
     // issues on Windows). The toolbar is a lightweight HTML page so blanking
     // its compositor surface is fine — unlike Slack/Teams which go white if
     // parked off-screen (see M6 in native-pane-pin-injection.md).
-    if (!showToolbar) toolbarView.setBounds({ x: w, y: 0, width: 1, height: 1 });
+    if (!showToolbar) {
+      _toolbarExpandedH = 0;
+      toolbarView.setBounds({ x: w, y: 0, width: 1, height: 1 });
+    }
     if (_toolbarVisible !== showToolbar) {
       _toolbarVisible = showToolbar;
       toolbarView.setVisible(showToolbar);
@@ -4247,8 +4486,9 @@ function _layoutNow() {
     const gatorSliver = STICKY_RIGHT_RAIL ? DOCK_W : 1;
     const extW = w - gatorSliver;
     if (showToolbar) {
-      toolbarView.setBounds({ x: 0, y: 0, width: extW, height: TOOLBAR_H });
-      activeView.setBounds({ x: 0, y: TOOLBAR_H, width: extW, height: h - TOOLBAR_H });
+      const top = TOOLBAR_H + _permBarOffset();
+      toolbarView.setBounds({ x: 0, y: 0, width: extW, height: top + _toolbarExpandedH });
+      activeView.setBounds({ x: 0, y: top, width: extW, height: h - top });
     } else {
       activeView.setBounds({ x: 0, y: 0, width: extW, height: h });
     }
@@ -4267,8 +4507,14 @@ function _layoutNow() {
     const gatorW = Math.max(w - extTileWidth, GATOR_MIN_WIDTH);
     const extW = w - gatorW;
     if (showToolbar) {
-      toolbarView.setBounds({ x: 0, y: 0, width: extW - SEAM, height: TOOLBAR_H });
-      activeView.setBounds({ x: 0, y: TOOLBAR_H, width: extW - SEAM, height: h - TOOLBAR_H });
+      const top = TOOLBAR_H + _permBarOffset();
+      toolbarView.setBounds({
+        x: 0,
+        y: 0,
+        width: extW - SEAM,
+        height: top + _toolbarExpandedH,
+      });
+      activeView.setBounds({ x: 0, y: top, width: extW - SEAM, height: h - top });
     } else {
       activeView.setBounds({ x: 0, y: 0, width: extW - SEAM, height: h });
     }
@@ -4288,6 +4534,7 @@ function _layoutNow() {
   // After any layout change, sync the toolbar's state so the URL/back-forward
   // reflect the now-active app immediately (not just on the next nav event).
   if (showToolbar) _toolbarPushState();
+  paneTrace.layoutApplied();
 }
 
 function parseSlackUrl(url) {
@@ -4340,9 +4587,13 @@ function _syncGatorSqueezed(squeezed) {
 
 function _syncGatorSplit(split) {
   if (!gatorView || !gatorView.webContents || gatorView.webContents.isDestroyed()) return;
+  if (_gatorSplitApplied === split) return;
+  _gatorSplitApplied = split;
   gatorView.webContents
     .executeJavaScript("document.body.classList.toggle('gator-split', " + split + ');')
-    .catch(() => {});
+    .catch(() => {
+      _gatorSplitApplied = null;
+    });
 }
 
 // Generic external-pane IPC ΓÇö used by both Slack and Teams.
@@ -4374,6 +4625,36 @@ const APP_HOME_URL = {
   'g-script': 'https://script.google.com',
 };
 
+const BROWSER_PANE_ID = 'browser';
+
+// Local-network requests from sites in the Browser pane surface as a bar under the toolbar.
+const _browserPrompt = createPermissionPrompt({
+  onChange: (ev) => {
+    if (ev.type === 'show') {
+      _permBarHost = ev.host;
+      _permBarToken = ev.token;
+      _permBarTake =
+        activeExternalApp === BROWSER_PANE_ID && !(gatorView && gatorView.webContents.isFocused());
+    } else {
+      const wasShown = _permBarShown();
+      _permBarHost = '';
+      _permBarToken = '';
+      _permBarTake = false;
+      if (wasShown) {
+        _permBarAnnounce = ev.allowed
+          ? `Allowed this time: ${ev.host} can connect to devices on your local network.`
+          : `Blocked: ${ev.host} cannot connect to devices on your local network.`;
+        const tb = _liveToolbarWebContents();
+        const pane = viewForApp(BROWSER_PANE_ID);
+        if (tb && tb.isFocused() && pane && !pane.webContents.isDestroyed())
+          pane.webContents.focus();
+      }
+    }
+    layout();
+    _toolbarPushState();
+  },
+});
+
 // Extend APP_HOME_URL with generic pane URLs at runtime.
 function _refreshAppHomeUrls() {
   for (const [id, pane] of Object.entries(_genericPanes)) {
@@ -4392,12 +4673,22 @@ function createGenericPane(appConfig) {
 
   const partition = `persist:custom-${id}`;
   const ses = session.fromPartition(partition);
-  applyMediaPermissions(ses);
+  if (id === BROWSER_PANE_ID) applyBrowserPermissions(ses, _browserPrompt);
+  else applyMediaPermissions(ses);
 
   const view = new WebContentsView({
     webPreferences: { session: ses, contextIsolation: true, nodeIntegration: false },
   });
   view.webContents.setBackgroundThrottling(false);
+  if (id === BROWSER_PANE_ID) {
+    // Registered before pick mode's own Escape handler, so Esc closes an open bar first.
+    view.webContents.on('before-input-event', (event, input) => {
+      if (input.type === 'keyDown' && input.key === 'Escape' && _permBarShown()) {
+        event.preventDefault();
+        _browserPrompt.answer(_permBarToken, false);
+      }
+    });
+  }
 
   // Derive homeHosts from the URL's hostname so navigation policy keeps
   // same-host links in-pane and sends external links to the system browser.
@@ -4410,30 +4701,98 @@ function createGenericPane(appConfig) {
   applyNavigationPolicy(view, {
     name: id,
     homeHosts: homeHosts.length ? homeHosts : ['*'],
+    openLinksInPane: !!appConfig.openLinksInPane,
   });
 
   view.webContents.loadURL(url);
   win.contentView.addChildView(view);
   view.setBounds({ x: 1599, y: 0, width: 1, height: 900 });
+  _attachToolbarListeners(view, id);
+  _raiseToolbarView();
 
-  _genericPanes[id] = { id, name, url, view, partition };
+  _genericPanes[id] = { id, name, url, view, partition, homeHosts };
   _refreshAppHomeUrls();
   return view;
 }
 
-ipcMain.handle('external-pane:show', async (_e, appName) => {
+// A user-added app pane: a generic pane plus pin support (right-click menu, toolbar buttons).
+function createCustomApp(appConfig) {
+  const view = createGenericPane(appConfig);
+  if (!_customAppIds.has(appConfig.id)) {
+    _customAppIds.add(appConfig.id);
+    view.webContents.on('context-menu', () => {
+      Menu.buildFromTemplate([
+        { label: 'Pin this view to Gator', click: () => _webPin.pinView(appConfig.id) },
+        { label: 'Pin an element...', click: () => _webPin.start(appConfig.id) },
+      ]).popup();
+    });
+  }
+  return view;
+}
+
+// The native switch currently in flight (set synchronously, cleared when that same ticket
+// finishes). A hide that arrives meanwhile must leave nothing native visible.
+let _pendingSwitchApp = null;
+let _pendingSwitchTicket = null;
+
+async function showNativePane(appName, ticket) {
+  if (ticket !== null) {
+    _pendingSwitchApp = appName;
+    _pendingSwitchTicket = ticket;
+  }
+  try {
+    return await _showNativePaneImpl(appName, ticket);
+  } finally {
+    // A later switch may have replaced the pending value; only clear our own.
+    if (ticket !== null && _pendingSwitchTicket === ticket) {
+      _pendingSwitchApp = null;
+      _pendingSwitchTicket = null;
+    }
+  }
+}
+
+async function _showNativePaneImpl(appName, ticket) {
+  const preexisting = !!viewForApp(appName);
   let view = viewForApp(appName);
   if (!view && (appName === 'jira' || appName === 'confluence'))
     view = await ensureAtlassianView(appName);
+  // The built-in Browser pane: a general-purpose pane that starts on the search engine's home.
+  if (!view && appName === BROWSER_PANE_ID) {
+    try {
+      view = createGenericPane({
+        id: BROWSER_PANE_ID,
+        name: 'Browser',
+        url: _engineStore.homeUrl(),
+        openLinksInPane: true,
+      });
+    } catch {}
+  }
   // Auto-create a generic pane for apps that have a home URL but no pane yet
   // (e.g. Google Workspace service skills g-gmail, g-calendar).
-  if (!view && APP_HOME_URL[appName]) {
+  if (!view && Object.hasOwn(APP_HOME_URL, appName) && APP_HOME_URL[appName]) {
     try {
       view = createGenericPane({ id: appName, name: appName, url: APP_HOME_URL[appName] });
     } catch {}
   }
   if (appName === 'github' && !view) view = await ensureGitHubView();
-  if (!view) return false;
+  if (!view) {
+    // The target could not be created: do not leave the previous pane showing while the
+    // renderer redirects to Settings. The legacy path (no ticket) already hid it renderer-side.
+    if (ticket !== null && _switchGate.isCurrent(ticket)) {
+      activeExternalApp = null;
+      layout();
+    }
+    return false;
+  }
+  // A view created during an await is already on the stack, so raise the toolbar
+  // above it even when this switch was superseded.
+  if (!preexisting) _raiseToolbarView();
+  if (ticket !== null && !_switchGate.isCurrent(ticket)) {
+    // Park the just-created view at its proper (hidden) bounds.
+    if (!preexisting) layout();
+    return 'superseded';
+  }
+  _applyPaneBackground(view);
   if (activeExternalApp === appName && view.webContents && !view.webContents.isDestroyed()) {
     const home =
       appName === 'github'
@@ -4450,6 +4809,47 @@ ipcMain.handle('external-pane:show', async (_e, appName) => {
     activeExternalApp = appName;
   }
   layout();
+  if (paneTrace.enabled && view.webContents && !view.webContents.isDestroyed()) {
+    paneTrace.armFrame(() =>
+      activeExternalApp === appName && !view.webContents.isDestroyed()
+        ? view.webContents.executeJavaScript(
+            'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))',
+          )
+        : Promise.reject(new Error('pane no longer active')),
+    );
+  }
+  return true;
+}
+ipcMain.handle('external-pane:show', async (_e, appName) => {
+  // A legacy show (closeDrawer, restore, post-approval) must not be replaced by an in-flight switch.
+  _switchGate.invalidate();
+  paneTrace.mark('ipc-show', { app: appName });
+  return showNativePane(appName, null);
+});
+ipcMain.handle('pane:switch', async (_e, to, seq) => {
+  if (typeof to !== 'string' || !to || to.length > 200) return false;
+  paneTrace.mark('ipc-show', { app: to.slice(0, 64) });
+  const ticket = _switchGate.begin(seq);
+  if (ticket === null) return 'superseded';
+  return showNativePane(to, ticket);
+});
+if (paneTrace.enabled) {
+  ipcMain.on('pane-trace:click', (_e, app, t) => {
+    if (typeof app === 'string' && Number.isFinite(t)) paneTrace.click(app.slice(0, 64), t);
+  });
+}
+ipcMain.handle('search-engine:get', () => ({
+  engine: _engineStore.get(),
+  engines: searchEngine.listEngines(),
+}));
+ipcMain.handle('search-engine:set', (_e, id) => {
+  if (!_engineStore.set(id)) return false;
+  // The Browser pane's start page follows the engine, so a re-click goes to the new home.
+  const pane = _genericPanes[BROWSER_PANE_ID];
+  if (pane) {
+    pane.url = _engineStore.homeUrl();
+    _refreshAppHomeUrls();
+  }
   return true;
 });
 ipcMain.handle('github-pane:refresh', async (_e, baseUrl) => {
@@ -4467,7 +4867,13 @@ ipcMain.handle('github-pane:refresh', async (_e, baseUrl) => {
   }
 });
 ipcMain.handle('external-pane:hide', (_e, appName) => {
-  if (activeExternalApp === appName) {
+  paneTrace.mark('ipc-hide', { app: appName, noop: activeExternalApp !== appName });
+  _switchGate.invalidate();
+  if (_pendingSwitchApp !== null) {
+    // Close / classic open / Settings arrived mid-switch: nothing native may stay visible.
+    activeExternalApp = null;
+    layout();
+  } else if (activeExternalApp === appName) {
     activeExternalApp = null;
     layout();
   }
@@ -4475,7 +4881,7 @@ ipcMain.handle('external-pane:hide', (_e, appName) => {
 // Create a custom app pane at runtime (when user adds an app via Settings)
 ipcMain.handle('custom-app:create', (_e, appConfig) => {
   try {
-    createGenericPane(appConfig);
+    createCustomApp(appConfig);
     return { ok: true };
   } catch (e) {
     return { ok: false, error: String(e) };
@@ -4523,7 +4929,12 @@ ipcMain.handle('external-pane:get-width', () => extTileWidth);
 // goes through the generic external-pane:show handler (see preload.js),
 // which already knows how to resolve Slack's view and home URL.
 ipcMain.handle('slack-pane:hide', () => {
-  if (activeExternalApp === 'slack') {
+  paneTrace.mark('ipc-hide', { app: 'slack', noop: activeExternalApp !== 'slack' });
+  _switchGate.invalidate();
+  if (_pendingSwitchApp !== null) {
+    activeExternalApp = null;
+    layout();
+  } else if (activeExternalApp === 'slack') {
     activeExternalApp = null;
     layout();
   }
@@ -4679,6 +5090,50 @@ ipcMain.handle('outlook-pane:navigate-pin', (_e, convId) => {
 // opens in a browser tab. The pin's web URL is passed in from the renderer
 // (p.meta.web_url); if absent, the pane just opens at OneDrive root.
 // Open a specific OWA draft URL in the Outlook WebContentsView.
+// Coding-agent terminal "Pop out": opens one session in its own window, attached
+// to the same PTY session as the main window. The window shares the default
+// session, so the backend's shell-key header is added to its requests too.
+const _terminalPopouts = new Map();
+ipcMain.handle('terminal:pop-out', (e, sessionId, label) => {
+  if (!gatorView || e.sender !== gatorView.webContents) return false;
+  if (typeof sessionId !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(sessionId)) return false;
+  const existing = _terminalPopouts.get(sessionId);
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isMinimized()) existing.restore();
+    existing.focus();
+    return true;
+  }
+  const popout = new BrowserWindow({
+    width: 1000,
+    height: 640,
+    backgroundColor: '#0b0d12',
+    autoHideMenuBar: true,
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  _terminalPopouts.set(sessionId, popout);
+  popout.on('closed', () => {
+    _terminalPopouts.delete(sessionId);
+    if (gatorView && !gatorView.webContents.isDestroyed()) {
+      gatorView.webContents.send('terminal:popout-closed', sessionId);
+    }
+  });
+  popout.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  popout.webContents.on('will-navigate', (event) => event.preventDefault());
+  const url = new URL(GATOR_URL.replace(/\/$/, '') + '/static/terminal-popout.html');
+  url.searchParams.set('session_id', sessionId);
+  url.searchParams.set('label', String(label || 'Terminal').slice(0, 80));
+  popout.loadURL(url.toString());
+  return true;
+});
+
+ipcMain.handle('terminal:close-pop-out', (e, sessionId) => {
+  if (!gatorView || e.sender !== gatorView.webContents) return false;
+  const popout = _terminalPopouts.get(sessionId);
+  if (!popout || popout.isDestroyed()) return false;
+  popout.close();
+  return true;
+});
+
 // Called by the 'Open in Outlook' button on Gator draft cards after the
 // backend creates a real Graph draft message and returns its OWA URL.
 ipcMain.handle('outlook-pane:open-draft', async (_e, url) => {
@@ -4852,6 +5307,77 @@ ipcMain.on('toolbar:ready', (e) => {
   _pushThemeToToolbar();
 });
 
+ipcMain.on('toolbar:web-pin-start', (e) => {
+  if (!_isMainToolbar(e)) return;
+  if (_webPinPicking) {
+    _webPin.stop();
+    return;
+  }
+  if (_isPinnablePane(activeExternalApp)) _webPin.start(activeExternalApp);
+});
+
+ipcMain.on('toolbar:web-pin-view', (e) => {
+  if (!_isMainToolbar(e)) return;
+  if (_isPinnablePane(activeExternalApp)) _webPin.pinView(activeExternalApp);
+});
+
+ipcMain.on('toolbar:web-pin-cancel', (e) => {
+  if (!_isMainToolbar(e)) return;
+  _webPin.stop(require('./web-pin').CANCELLED);
+});
+
+// Keys typed while the toolbar has focus during picking (the user pressed the Pin button, so
+// focus is here, not in the page). The page path is handled by before-input-event in web-pin.js.
+ipcMain.on('toolbar:web-pin-key', (e, input) => {
+  if (!_isMainToolbar(e) || !_webPinPicking || !input || typeof input !== 'object') return;
+  _webPin.key({
+    key: String(input.key || ''),
+    shift: input.shift === true,
+    control: input.control === true,
+    alt: input.alt === true,
+    meta: input.meta === true,
+  });
+});
+
+ipcMain.handle('web-pin:recapture', (e, appId, locator, url) => {
+  if (!gatorView || e.sender.id !== gatorView.webContents.id) return { status: 'pane_unavailable' };
+  if (typeof appId !== 'string' || !_isPinnablePane(appId)) return { status: 'pane_unavailable' };
+  return _webPin.recapture(
+    appId,
+    locator && typeof locator === 'object' ? locator : null,
+    typeof url === 'string' ? url : '',
+  );
+});
+
+ipcMain.handle('web-pin:go-to', async (e, appId, url) => {
+  if (!gatorView || e.sender.id !== gatorView.webContents.id) return false;
+  if (typeof appId !== 'string' || !_isPinnablePane(appId)) return false;
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+  const pane = _genericPanes[appId];
+  if (!pane || !pane.view || pane.view.webContents.isDestroyed()) return false;
+  // loadURL skips will-navigate, so the pane's home-host restriction is enforced here:
+  // only the app's own hosts, and never http for an https app. A built-in browser pane has no home site.
+  if (
+    !_PINNABLE_BUILTIN_PANES.has(appId) &&
+    (!pane.homeHosts.length || !_hostMatches(parsed.hostname, pane.homeHosts))
+  )
+    return false;
+  if (new URL(pane.url).protocol === 'https:' && parsed.protocol !== 'https:') return false;
+  try {
+    await pane.view.webContents.loadURL(parsed.href);
+    return true;
+  } catch (err) {
+    // ERR_ABORTED (-3) is what loadURL rejects with when a redirect replaces the navigation.
+    return !!err && (err.errno === -3 || err.code === 'ERR_ABORTED');
+  }
+});
+
 // ΓöÇΓöÇ Theme IPC (renderer ΓåÆ main ΓåÆ toolbar) ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
 // The Gator renderer's ThemeManager calls this when the user switches themes
 // (or when 'system' mode resolves on init). main.js forwards the effective
@@ -4859,6 +5385,7 @@ ipcMain.on('toolbar:ready', (e) => {
 ipcMain.handle('shell:set-theme', (_e, choice) => {
   _effectiveTheme = _resolveTheme(choice);
   _pushThemeToToolbar();
+  _applyPaneBackgrounds();
 });
 
 // OS theme changes affect 'system' mode ΓÇö re-resolve and push if needed.
@@ -4874,6 +5401,7 @@ nativeTheme.on('updated', () => {
     if (newEffective !== _effectiveTheme) {
       _effectiveTheme = newEffective;
       _pushThemeToToolbar();
+      _applyPaneBackgrounds();
     }
   } catch {}
 });
@@ -4962,33 +5490,137 @@ ipcMain.on('toolbar:collapse-gator', (e) => {
   _syncGatorSqueezed(!gatorVisible);
 });
 
-ipcMain.on('toolbar:navigate', (e, url) => {
-  if (!_isMainToolbar(e) || typeof url !== 'string' || !/^https:\/\//.test(url)) return;
+ipcMain.on('toolbar:navigate', (e, typed) => {
+  if (!_isMainToolbar(e) || typeof typed !== 'string') return;
   const v = viewForApp(activeExternalApp);
   if (v && !v.webContents.isDestroyed()) {
-    v.webContents.loadURL(url).catch((error) => {
-      console.error(`[toolbar] navigation failed for ${url}: ${error.message}`);
-      try {
-        _liveToolbarWebContents()?.send('toolbar:navigation-error', {
-          url,
-          message: error.message,
-        });
-      } catch {}
-    });
+    addressInput.loadAddressInput(
+      v.webContents,
+      typed,
+      (error, url) => {
+        console.error(`[toolbar] navigation failed for ${url}: ${error.message}`);
+        try {
+          _liveToolbarWebContents()?.send('toolbar:navigation-error', {
+            url,
+            message: error.message,
+          });
+        } catch {}
+      },
+      _engineStore.searchUrl(),
+    );
   }
 });
 
-ipcMain.on('toolbar:save-custom-app', (e, url) => {
-  if (!_isMainToolbar(e) || !url || !gatorView || gatorView.webContents.isDestroyed()) return;
+ipcMain.on('toolbar:set-expanded', (e, h) => {
+  if (!_isMainToolbar(e)) return;
+  _toolbarExpandedH = Math.max(0, Math.min(Number(h) || 0, 400));
+  layout();
+});
+
+ipcMain.on('toolbar:permission-answer', (e, answer) => {
+  if (!_isMainToolbar(e) || !answer || typeof answer !== 'object') return;
+  _browserPrompt.answer(answer.token, answer.allow === true);
+});
+
+ipcMain.on('toolbar:permission-height', (e, h) => {
+  if (!_isMainToolbar(e)) return;
+  const next = Math.max(0, Math.min(Math.round(Number(h)) || 0, 120));
+  if (!next || next === _permBarH) return;
+  _permBarH = next;
+  if (_permBarShown()) layout();
+});
+
+// Star actions are relayed to the Gator renderer, which owns the config calls, the dock
+// and the Undo toast.
+ipcMain.on('toolbar:star-add', (e) => {
+  if (!_isMainToolbar(e) || !activeExternalApp) return;
+  const v = viewForApp(activeExternalApp);
+  if (!v || v.webContents.isDestroyed()) return;
+  _sendToGator('custom-app:star-event', {
+    kind: 'add',
+    url: v.webContents.getURL(),
+    name: toolbarStar.defaultAppName(v.webContents.getTitle(), v.webContents.getURL()),
+    fromAppId: activeExternalApp,
+  });
+});
+ipcMain.on('toolbar:star-rename', (e, appId, name) => {
+  if (!_isMainToolbar(e) || !_customAppIds.has(appId) || typeof name !== 'string') return;
+  _sendToGator('custom-app:star-event', { kind: 'rename', appId, name: name.trim().slice(0, 40) });
+});
+ipcMain.handle('toolbar:star-removal-note', async (e, appId) => {
+  if (!_isMainToolbar(e) || !_customAppIds.has(appId)) {
+    return { count: null, note: toolbarStar.removalNote(null) };
+  }
+  const data = await _fetchGatorJson('/api/web-pins/count?app_id=' + encodeURIComponent(appId));
+  const count = data && Number.isInteger(data.count) ? data.count : null;
+  return { count, note: toolbarStar.removalNote(count) };
+});
+// The add toast's Rename action lives in the Gator renderer; the bubble lives in the toolbar.
+ipcMain.on('custom-app:open-rename', (_e, appId) => {
+  if (typeof appId !== 'string' || !_customAppIds.has(appId)) return;
+  const toolbarWc = _liveToolbarWebContents();
+  if (toolbarWc) toolbarWc.send('toolbar:open-bubble', appId);
+});
+ipcMain.on('toolbar:star-remove', (e, appId) => {
+  if (!_isMainToolbar(e) || !_customAppIds.has(appId)) return;
+  _sendToGator('custom-app:star-event', { kind: 'remove', appId });
+});
+
+// Undo window: a removed app's pane is hidden but kept alive until the renderer commits.
+ipcMain.handle('custom-app:set-hidden', (_e, appId, hidden) => {
+  if (typeof appId !== 'string' || !_customAppIds.has(appId)) return false;
+  if (hidden) {
+    _hiddenCustomApps.add(appId);
+    if (activeExternalApp === appId) activeExternalApp = null;
+  } else {
+    _hiddenCustomApps.delete(appId);
+  }
+  layout();
+  return true;
+});
+
+// The renderer calls this once the server has confirmed a rename, so the star bubble never shows the old name.
+ipcMain.handle('custom-app:renamed', (_e, appId, name) => {
+  const pane = typeof appId === 'string' && _customAppIds.has(appId) ? _genericPanes[appId] : null;
+  if (!pane || typeof name !== 'string' || !name.trim()) return false;
+  pane.name = name.trim().slice(0, 40);
+  _toolbarPushState();
+  return true;
+});
+
+// Saved sign-in goes first and its failure is reported: the pane stays in shell state so the user can retry.
+ipcMain.handle('custom-app:clear-data', async (_e, appId) => {
+  if (typeof appId !== 'string' || !_customAppIds.has(appId))
+    return { ok: false, error: 'unknown app' };
+  const pane = _genericPanes[appId];
+  if (!pane || !pane.partition) return { ok: true };
   try {
-    gatorView.webContents
-      .executeJavaScript(
-        'if(typeof window._shellSuggestCustomApp==="function")window._shellSuggestCustomApp(' +
-          JSON.stringify(url) +
-          ')',
-      )
-      .catch(() => {});
-  } catch {}
+    await session.fromPartition(pane.partition).clearStorageData();
+    return { ok: true };
+  } catch (err) {
+    console.warn('custom app storage clear failed', appId, err && err.message);
+    return { ok: false, error: (err && err.message) || 'could not clear saved sign-in' };
+  }
+});
+
+ipcMain.handle('custom-app:teardown', async (_e, appId) => {
+  if (typeof appId !== 'string' || !_customAppIds.has(appId)) return false;
+  const pane = _genericPanes[appId];
+  if (activeExternalApp === appId) activeExternalApp = null;
+  _customAppIds.delete(appId);
+  _hiddenCustomApps.delete(appId);
+  delete _genericPanes[appId];
+  delete APP_HOME_URL[appId];
+  if (pane && pane.view) {
+    try {
+      win.contentView.removeChildView(pane.view);
+    } catch {}
+    try {
+      pane.view.webContents.close();
+    } catch {}
+  }
+  layout();
+  return true;
 });
 
 // Poll nav state (canGoBack/canGoForward) at 500ms so the toolbar buttons
@@ -5011,7 +5643,8 @@ let _toolbarNavPoll = setInterval(() => {
     return;
   }
   try {
-    toolbarWc.send('toolbar:state', { nav, url: wc.getURL() || '' });
+    const url = wc.getURL() || '';
+    toolbarWc.send('toolbar:state', { nav, url, star: _starFor(activeExternalApp, url) });
   } catch {}
 }, 500);
 
@@ -5921,6 +6554,16 @@ app.whenReady().then(() => {
   });
 
   startBackend();
+  // Register the host-consent IPC as soon as the app is ready. The renderer only asks; this process fetches the
+  // preview, shows a native dialog, and (on Allow) signs the host-approval digest for the backend to store.
+  if (SPAWN_BACKEND) {
+    registerHostConsent({
+      gatorUrl: GATOR_URL,
+      consentKey: CONSENT_KEY,
+      shellKey: SHELL_KEY,
+      origin: GATOR_URL,
+    });
+  }
   waitForBackend((error) => {
     if (error) {
       showStartupError(error);

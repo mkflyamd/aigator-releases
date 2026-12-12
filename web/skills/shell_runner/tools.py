@@ -18,7 +18,7 @@ from sandbox import approvals as sandbox_approvals
 import permissions
 from sandbox import host_requests, saved_permissions, task_grants
 from sandbox.command_programs import programs_in
-from sandbox.paths import PathNotGrantable, is_within, normalize_grant_paths
+from sandbox.paths import PathNotGrantable, check_grant_size, is_within, normalize_grant_paths
 from sandbox.policy import load_policy
 
 from proc_utils import (
@@ -679,6 +679,7 @@ def _locate_cwd(cwd: str, policy, cr):
         return cr._FS_REFUSED_MSG
     try:
         (project,) = normalize_grant_paths([cwd])
+        check_grant_size([project])
     except (PathNotGrantable, ValueError) as exc:
         return f"{exc} Do not retry with this value."
     if not project.is_dir():
@@ -736,6 +737,52 @@ def _with_shell_hint(cr, stderr: str) -> str:
         hint = _SHELL_HINT + (" " + _WINDOWS_SHELL_HINT if os.name == "nt" else "")
         return stderr.rstrip("\n") + "\n" + hint + "\n"
     return stderr
+
+
+_LOCAL_URL = re.compile(
+    r"https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:[^\s'\"<>)]*[^\s'\"<>).,;:!?\]}])?")
+_LOOKUP_COMMAND = re.compile(r"^\s*(?:where(?:\.exe)?|which|command\s+-v|get-command)\b", re.IGNORECASE)
+_CHAINED = re.compile(r"[&;|\r\n]")  # the exit code may then belong to a later command, not the lookup
+_LOOKUP_MISS_NOTE = "The program was not found. That is an answer to the lookup, not a failed task."
+
+
+def _is_lookup_miss(command: str, exit_code) -> bool:
+    """A standalone where/which that exited 1: the program is not installed, which is the lookup's answer."""
+    return exit_code == 1 and bool(_LOOKUP_COMMAND.match(command or "")) and not _CHAINED.search(command)
+
+
+def _exit_note(command: str, exit_code, stdout: str, stderr: str) -> str | None:
+    """Facts about a non-zero exit, with no verdict on whether a server the command started is alive."""
+    if not exit_code:
+        return None
+    if _is_lookup_miss(command, exit_code):
+        return _LOOKUP_MISS_NOTE
+    url = _LOCAL_URL.search(f"{stdout}\n{stderr}")
+    if url:
+        raw = exit_code & 0xFFFFFFFF
+        note = (f"The command printed {url.group(0)} and exited with code {exit_code} (0x{raw:08X}). "
+                "The exit code describes the command process only; it does not show whether anything "
+                "is listening at that address.")
+        if raw >= 0xC0000000:
+            note += " A code in the 0xC0000000 range is a Windows status code."
+        return note
+    return None
+
+
+def _settle_nonzero_exit(result: dict, command: str, exit_code, stdout: str, stderr: str) -> None:
+    """Add the exit note, and either the failure error or, for a standalone lookup miss, the not_found outcome."""
+    note = _exit_note(command, exit_code, stdout, stderr)
+    if note:
+        result["exit_note"] = note
+    if _is_lookup_miss(command, exit_code):
+        result["not_found"] = True
+        return
+    # Lead with the part that explains why it failed: the stall banner truncates this to 160 chars.
+    # stderr is usually where that lives; some tools (e.g. npm) only print the reason to stdout.
+    tail = (stderr or stdout or "").strip().splitlines()
+    reason = " ".join(tail[-3:]) if tail else ""
+    result["error"] = (f"Command exited with code {exit_code}: {reason}" if reason
+                       else f"Command exited with code {exit_code}")
 
 
 def _run_sandboxed(cr, command, shell, cwd, timeout, background, requested, policy, context_id) -> dict:
@@ -821,10 +868,7 @@ def _run_sandboxed(cr, command, shell, cwd, timeout, background, requested, poli
     if res.timed_out:
         result["error"] = f"Command timed out after {timeout}s."
     elif res.returncode != 0:
-        tail = (res.stderr or res.stdout or "").strip().splitlines()
-        reason = " ".join(tail[-3:]) if tail else ""
-        result["error"] = (f"Command exited with code {res.returncode}: {reason}" if reason
-                           else f"Command exited with code {res.returncode}")
+        _settle_nonzero_exit(result, command, res.returncode, result["stdout"], result["stderr"])
     return result
 
 
@@ -1025,17 +1069,7 @@ def _run_unsandboxed(command, shell, cwd, timeout, background, env=None, as_type
         if _new_files:
             result["output_files"] = _new_files
         if returncode != 0:
-            # Include the actual failure text, not just the exit code — the stall
-            # banner in agent_loop.py truncates this to 160 chars, so lead with the
-            # part that explains *why* the command failed. stderr is usually where
-            # that lives; some tools (e.g. npm) only print the reason to stdout.
-            _tail = (stderr or stdout or "").strip().splitlines()
-            _reason = " ".join(_tail[-3:]) if _tail else ""
-            result["error"] = (
-                f"Command exited with code {returncode}: {_reason}"
-                if _reason
-                else f"Command exited with code {returncode}"
-            )
+            _settle_nonzero_exit(result, command, returncode, result["stdout"], result["stderr"])
         return result
 
     except subprocess.TimeoutExpired as exc:
@@ -1279,6 +1313,8 @@ TOOL_DEFS = [
             "approves in the chat; call again with exactly the same values only after the user says they approved. "
             "background=true is not available with the sandbox on. "
             "Use file_ops tools for simple read/write/list — use run_shell when you need a full command pipeline. "
+            "A command is one line: to create a multi-line file (a script, config or HTML page), use write_file "
+            "instead of echo or a heredoc. "
             "Only when the sandbox is off: for a long-running process that does not exit on its own — an LLM "
             'inference server, a dev server (`npm run dev`), a foreground `docker run`, or `ssh host "<server>"` — '
             "set background=true. It returns "
