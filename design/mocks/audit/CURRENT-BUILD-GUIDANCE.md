@@ -68,3 +68,98 @@ User verdict on mock v2: "i dont like the UX". Four demands, all in v3
 Also: unsaved-dot ● in the title; rail footer affordance; brand icons copied to
 `design/mocks/icons/` for the mock; v3 screens sent to Design Head with the ask
 to put them in the design hub.
+
+## 2026-12-12 — USER REJECTED v3 → Design Head's "next" mock is authoritative
+
+User verdict on v3: rejected. Design Head reworked it themselves:
+`design/mocks/workflow-builder-next.html` (their commit cc1ff11f in aigator-design;
+copied into this branch, icons resolve against the existing `design/mocks/icons/`).
+Superseded: the v2 drawer mock and the v3 dock-rail mock (kept on disk for audit
+trail only). Design Head's diagnosis of v3, adopted:
+
+1. **No dock, no rail, no flyout.** The 56px mirrored-left rail copied the app dock
+   and broke the standing rule (Gator right, dock far right — see memory
+   `feedback_gator_sits_on_right`); brand tiles in a column read "open this app"
+   when a workflow step is not an app. Steps are added from a **searchable popover**
+   opened by the "Add step" Panel button or the **+ on any edge** (EdgeLabelRenderer
+   custom edge). Brand icons appear only *inside* a step (node, picker row,
+   inspector header) where they identify the tool the step uses.
+2. **Canvas speaks React Flow vocabulary only**: vertical chain, custom stepNode
+   (280×60), smoothstep edge + markerEnd arrowclosed, edge-button insert, Panel
+   (Add step / Undo / Redo top-left), Controls bottom-left, MiniMap only when >6
+   nodes, NodeToolbar (move up/down/remove) at Position.Right, Background dots
+   gap 20, snapToGrid [20,20]. Trigger + Output `deletable:false`;
+   `nodesConnectable:false` (compiler can't compile branches). Reorder = drag a
+   step, target edge turns accent with "Move here".
+3. **Inspector is a docked 300px right column**, not an overlay — nothing on the
+   canvas is ever covered. No selection → Workflow settings (Model dropdown,
+   Memory toggle + fact chips, fixed Report output, summary).
+4. **Memory is no longer a node** (it is a workflow-level bool — settings row with
+   a switch + "What it knows now" chips). **Model moved out of the titlebar** (it
+   wrapped) into Workflow settings.
+5. **Empty state pre-seeds the skeleton**: dashed Trigger ("When should this
+   run?") + Output already on canvas joined by an arrow, "Add your first step"
+   beside the +. Schedule button disabled with a status word ("Needs a schedule")
+   until valid.
+6. **Window controls: LEFT, Mac-style** — close→max→min at 26px in the titlebar
+   (`.wb` recipe matches `.topbar-wincontrols`: close hover `#e81123`). v3's
+   §3.3b placement decision survives; only the rail around it died. Titlebar also
+   carries the workflow-name input and status pill + Cancel/Schedule.
+
+**Open question for the user (Design Head explicitly left this to the user):**
+adopting the real React Flow library means vendoring a prebuilt bundle (+React)
+into `web/static/vendor` — the app has no bundler and no React today, the builder
+canvas is hand-rolled SVG. The mock holds either way (its DOM mirrors React
+Flow's output); visuals don't change, only the implementation cost/risk does.
+
+Build gate unchanged: **do not build until the user approves.**
+
+## 2026-12-12 — USER APPROVED v4; Design Head build brief received
+
+User verdict (relayed by Design Head): "this looks good" — the next mock is the
+approved design. Design Head's full build brief followed; its deltas to what
+this log and the spec recorded earlier:
+
+- **Fork resolved: vanilla canvas, NO new dependency.** No vendored React Flow.
+  The saved graph JSON stays React-Flow-shaped (`{nodes:[{id,type,position,data}],
+  edges:[{id,source,target}]}`) — already the compiler's input — so a later swap
+  is cheap. Vertical only; no orientation toggle (user asked about horizontal,
+  no toggle requested → out of scope).
+- **Exact canvas constants** (mock is spec): W=280 H=60 GAP=60, snap 20×20,
+  dots gap 20, auto-fit `z = max(.62, min(1,(canvasH−130)/totalH))`. Handles
+  1px invisible anchors (opacity 0), no port circles. Edge marker markup +
+  hot/default colors verbatim in spec §3.3. **Edges derived from node order**,
+  never user-drawn — replaces startConnect/onConnectMove/onConnectUp.
+- **Status words** (mock:305): `!trig → "Needs a schedule"`, `!steps →
+  "Add a step"`, else `"Ready to schedule"`. NO name gate — the name input
+  writes trigger `data.label` (= job name, compiler :59, fallback "Workflow").
+  Schedule enabled iff trigger + ≥1 step; disabled = surface3 bg + text-sub,
+  no opacity trick.
+- **NodeToolbar at Position.Right** (above would cover the edge +). Controls
+  bottom-left add a lock-canvas toggle. MiniMap only >6 nodes, viewport rect
+  clamped to content ±20 flow px. Reorder drag offsets the dragged node to the
+  right, off the hot edge. Delete key removes selected step. Undo/Redo = our own
+  history stack over the step list.
+- **Memory on save:** emit however the compiler reads it today (hidden
+  `type:"memory"` node in graph data). **Hydrate migration:** old graphs with a
+  memory node / free positions → chain in edge order, memory node → toggle.
+  Tests required for: hydrate migration, derived edges, palette route,
+  Schedule-disabled rules. Contracts to keep lossless: `compile_workflow` input,
+  POST /api/workflow/save (+CSRF), GET /api/workflow/graph/<job_id> incl.
+  synthesized graphs for chat-created jobs.
+- **Do-not-build list:** user-drawn connections, branch/loop/multi-handle nodes
+  (hidden, not greyed), groups, animated edges, resizers, auto-layout engines.
+- **Deliverable after build:** one real-app screenshot per theme (mid-edit,
+  selected step, inspector showing) to Design Head; raise any deviation from
+  the mock BEFORE shipping.
+
+### Mock verified, no defect (2026-12-12)
+
+All five states render faithfully from `workflow-builder-next.html` in my
+worktree (screenshots `design/mocks/v4-1..4`): empty/dark, editing+picker/dark,
+settings+long/light, trigger-inspector, long/dark (8-node chain at y=i·120,
+7 edges, MiniMap >6 nodes, fit-z≈.62). An initial "long scenario renders
+overlapping steps" alarm was **my capture pipeline** (stale frame screenshot —
+third recurrence, DOM probe + fresh capture proved the mock correct), not the
+design. Design Head's mock is the build reference as-is; brand icons all load
+(49/49 verified earlier; picker-row probe: 6/6 suggested load).
