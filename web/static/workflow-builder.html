@@ -64,6 +64,42 @@ html[data-theme='light'] .btn.p{color:#fff}
 /* inspector: plain right panel, not a dock */
 .insp{width:300px;flex:none;background:var(--surface);border-left:1px solid var(--border);padding:14px;overflow-y:auto;scrollbar-width:thin;position:relative}
 .insp::-webkit-scrollbar{width:4px}.insp::-webkit-scrollbar-thumb{background:var(--surface3);border-radius:2px}
+.ih{display:flex;align-items:center;gap:10px}
+.ih .tile{width:32px;height:32px}.ih .tile img{width:20px;height:20px}
+.ih .tp{font-size:9px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--text-sub)}
+.ih .nm{font-size:.86rem;font-weight:600}
+.ih .x{margin-left:auto}
+.h{font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--text-sub);margin:18px 0 6px}
+.insp .p{font-size:.72rem;color:var(--text-dim);line-height:1.5;margin:0}
+.insp label{display:block;font-size:.7rem;color:var(--text-dim);margin:10px 0 4px}
+.field{width:100%;background:var(--field-bg);border:1px solid var(--field-bd);border-radius:9px;padding:8px 11px;color:var(--text);font:inherit;font-size:.78rem;outline:0}
+.field:focus{border-color:var(--field-bd-f)}
+textarea.field{resize:vertical;min-height:92px;line-height:1.45}
+.dd{position:relative}
+.dd-t{display:flex;align-items:center;gap:8px;cursor:pointer;background:var(--field-bg);border:1px solid var(--field-bd);border-radius:9px;padding:8px 11px;font:inherit;font-size:.78rem;color:var(--text);width:100%;text-align:left}
+.dd-t span.c{margin-left:auto;color:var(--text-dim);font-size:9px}
+.dd-p{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:30;background:var(--surface);border:1px solid var(--border2);border-radius:var(--radius);box-shadow:var(--shadow);padding:4px;max-height:240px;overflow-y:auto}
+.dd-o{padding:7px 10px;border-radius:var(--radius-sm);font-size:.78rem;cursor:pointer;display:flex}
+.dd-o:hover,.dd-o.act{background:var(--surface2)}.dd-o.sel{background:rgba(var(--accent-rgb),.1);color:var(--accent)}
+.dd-o small{margin-left:auto;color:var(--text-dim);font-size:.68rem}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font:inherit;font-size:.72rem;padding:5px 10px;border-radius:99px;background:var(--field-bg);border:1px solid var(--field-bd);color:var(--text-dim);cursor:pointer}
+.chip:hover{color:var(--text)}
+.chip.on{background:rgba(var(--accent-rgb),.1);border-color:rgba(var(--accent-rgb),.3);color:var(--accent)}
+.chips.sub{margin-top:10px}.chips.sub .chip{font-size:.68rem;padding:3px 9px}
+.row{display:flex;align-items:center;gap:10px}
+.sw{width:32px;height:18px;border-radius:9px;background:var(--surface3);border:1px solid var(--border2);position:relative;flex:none;cursor:pointer;padding:0}
+.sw::after{content:'';position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--text-dim)}
+.sw.on{background:rgba(var(--accent-rgb),.25);border-color:var(--accent)}
+.sw.on::after{left:16px;background:var(--accent)}
+.dd-t:focus-visible,.chip:focus-visible,.sw:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.fact{display:inline-block;font-size:.68rem;padding:3px 9px;border-radius:99px;background:var(--field-bg);border:1px solid var(--field-bd);color:var(--text-dim);margin:0 4px 4px 0}
+.mono,.field.mono{font-family:ui-monospace,Consolas,monospace;font-size:.7rem}
+.insp p.mono{color:var(--text-dim);margin:0}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}
+.btn.danger{color:var(--danger);border-color:var(--border)}
+.btn.danger:hover{border-color:var(--danger);color:var(--danger)}
+.kv{font-size:.74rem;line-height:1.8;color:var(--text-dim)}.kv b{color:var(--text);font-weight:600}
 
 /* toast: bottom-center of the canvas area, never under the 300px inspector */
 .wf-toast{position:fixed;bottom:20px;right:312px;z-index:60;max-width:420px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);box-shadow:var(--shadow);padding:8px 14px;font-size:.76rem;color:var(--text)}
@@ -180,11 +216,15 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     mem: false, facts: null,
     sel: null,             // null | 'trig' | 'out' | step uid
     pk: null,              // null | {at: insert index, from: 'edge' | null}
-    qry: '', all: false, dd: false,
+    qry: '', all: false, dd: false, ddi: 0,   // dd: model dropdown open; ddi: keyboard-highlighted option
     lock: false, zoomAdj: null, drag: null,
-    hist: [], redo: [], dirty: false
+    hist: [], redo: [], dirty: false,
+    nextRun: ''            // next-run text the last save returned (summary hint)
   };
   var editJobId = new URLSearchParams(location.search).get('job_id');
+  if (!editJobId) {        // new workflow: start in the user's own timezone
+    try { S.tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { S.tz = ''; }
+  }
   var esc = function (s) { var d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; };
   // esc() leaves quotes alone (fine in text position); anything placed inside an attribute goes through attr().
   function attr(s) { return esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
@@ -310,8 +350,8 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   }
   function preLabel(k) {
     if (k === 'custom' && S.cronKind === 'interval' && S.minutes) return 'Every ' + S.minutes + ' min';
-    return { '10m': 'Every 10 min', 'hourly': 'Hourly', 'daily': 'Daily 09:00',
-             'weekdays': 'Weekdays 09:00', 'once': 'Once', 'custom': 'Custom cron' }[k];
+    return { '10m': 'Every 10 min', 'hourly': 'Hourly', 'daily': 'Daily ' + (S.runTime || '09:00'),
+             'weekdays': 'Weekdays ' + (S.runTime || '09:00'), 'once': 'Once', 'custom': 'Custom cron' }[k];
   }
 
   // ── Chain model: order of S.steps is the only source of truth; edges are derived ──
@@ -461,7 +501,8 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     var nm = stepName(s.id);
     return s.ins ? { lb: nm, mt: s.ins, ph: false } : { lb: nm, mt: 'What should ' + nm + ' do?', ph: true };
   }
-  function render() {
+  function render() { renderCanvas(); paintInspector(); }
+  function renderCanvas() {
     var L = layout(), z = L.z, tx = L.tx, ty = L.ty;
     var dragging = !!(S.drag && S.drag.moved);
     var dragUid = dragging ? S.drag.uid : null;
@@ -550,6 +591,292 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     renderStatus();
   }
 
+  // ── Inspector: docked 300px aside, three states (settings / trigger / step) ──
+  var PRE = [['10m', 'Every 10 min'], ['hourly', 'Hourly'], ['daily', 'Daily'], ['weekdays', 'Weekdays'],
+             ['once', 'Once'], ['custom', 'Custom cron']];
+  var CK = [['cron', 'Cron fields'], ['interval', 'Every N minutes'], ['date', 'One date']];
+  var _modelStatus = null;                       // GET /api/config/model/status, cached per window
+  var factsData = null, factsLoading = false;    // GET /api/workflow/memory/<job>, cached until a save creates the job
+  var lastInsHtml = null, lastInsKey = null, insFocus = null, insSnapped = false;
+
+  function ensureModelStatus(cb) {
+    if (_modelStatus) { cb(_modelStatus); return; }
+    fetch('/api/config/model/status')
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (st) {
+        _modelStatus = st;
+        cb(st);
+      })
+      .catch(function () { cb(null); });
+  }
+  function renderFacts(host, data) {
+    host.replaceChildren();
+    var note = function (text) {
+      var d = document.createElement('div');
+      d.className = 'p';
+      d.textContent = text;
+      host.appendChild(d);
+    };
+    if (data.failed) return note('Could not load memories (memory service unavailable?).');
+    // Route answers 200 with {error} when the memory service is unavailable.
+    if (data.error) return note('Memory service unavailable: ' + data.error);
+    if (!data.facts || !data.facts.length) {
+      return note('Nothing remembered yet — facts appear after this workflow runs and its result is processed.');
+    }
+    data.facts.forEach(function (f) {
+      // textContent, never innerHTML: stored facts are model-authored data and may contain markup.
+      var c = document.createElement('span');
+      c.className = 'fact';
+      c.textContent = f;
+      host.appendChild(c);
+    });
+    note('These are recalled into the prompt on the next run (as reference data, not instructions).');
+  }
+  function loadFacts(jobId, host) {
+    factsLoading = true;
+    fetch('/api/workflow/memory/' + encodeURIComponent(jobId))
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (data) {
+        factsData = data || {};
+        factsLoading = false;
+        renderFacts(document.getElementById('inspfacts') || host, factsData);
+      })
+      .catch(function () {
+        factsLoading = false;
+        renderFacts(document.getElementById('inspfacts') || host, { failed: true });
+      });
+  }
+  function syncFacts() {                         // only a saved workflow has memories to show
+    if (!S.mem || !editJobId) return;
+    var h = document.getElementById('inspfacts');
+    if (!h) return;
+    if (factsData) renderFacts(h, factsData);
+    else if (!factsLoading) loadFacts(editJobId, h);
+  }
+
+  function inspState() { return stepIndex(S.sel) >= 0 ? 'step' : S.sel === 'trig' ? 'trig' : 'set'; }
+  function inspHead(tile, tp, nm, closable) {
+    return '<div class="ih"><div class="tile">' + tile + '</div><div><div class="tp">' + esc(tp) + '</div><div class="nm">' +
+      esc(nm) + '</div></div>' + (closable ? '<button class="rf-btn sq x" data-act="desel" title="Close" aria-label="Close inspector">' +
+      ic('x') + '</button>' : '') + '</div>';
+  }
+  function savedAs() {                           // the trigger exactly as it will be saved
+    if (!S.preset) return 'Not set yet';
+    var d = triggerData();
+    if (d.type === 'interval') return 'interval · every ' + d.minutes + ' min';
+    if (d.type === 'date') return 'date · ' + d.run_date;
+    return 'cron · ' + [d.minute, d.hour, '* *', d.day_of_week].join(' ') + (d.timezone ? ' · ' + d.timezone : '');
+  }
+  function triggerHTML() {
+    var cur = S.preset;
+    var h = inspHead(ic('clock'), 'When this runs', 'Schedule', true);
+    h += '<div class="h">Repeat</div><div class="chips" role="group" aria-label="Repeat">' + PRE.map(function (p) {
+      return '<button class="chip' + (cur === p[0] ? ' on' : '') + '" id="pre-' + p[0] + '" data-pre="' + p[0] +
+        '" aria-pressed="' + (cur === p[0]) + '">' + esc(p[1]) + '</button>';
+    }).join('') + '</div>';
+    var tm = '<label for="f-time">Time</label><input class="field" id="f-time" type="time" data-f="time" value="' +
+      attr(S.runTime || '09:00') + '">';
+    var dt = '<label for="f-date">Date</label><input class="field" id="f-date" type="date" data-f="date" value="' +
+      attr(S.runDate) + '">';
+    var cf = function (label, id, f, ph, val) {
+      return '<div><label for="' + id + '">' + label + '</label><input class="field mono" id="' + id + '" data-f="' + f +
+        '" placeholder="' + attr(ph) + '" value="' + attr(val) + '" autocomplete="off"></div>';
+    };
+    if (cur === 'daily' || cur === 'weekdays') h += tm;
+    else if (cur === 'once') h += tm + dt;
+    else if (cur === 'custom') {
+      h += '<div class="chips sub" role="group" aria-label="Custom schedule kind">' + CK.map(function (k) {
+        return '<button class="chip' + (S.cronKind === k[0] ? ' on' : '') + '" id="ck-' + k[0] + '" data-ck="' + k[0] +
+          '" aria-pressed="' + (S.cronKind === k[0]) + '">' + esc(k[1]) + '</button>';
+      }).join('') + '</div>';
+      if (S.cronKind === 'interval') {
+        h += '<label for="f-min">Minutes between runs</label><input class="field" id="f-min" type="number" min="1" ' +
+          'data-f="minutes" placeholder="60" value="' + attr(S.minutes) + '">';
+      } else if (S.cronKind === 'date') {
+        h += tm + dt;
+      } else {
+        h += '<div class="grid3">' + cf('Minute', 'f-cmin', 'cmin', '0', S.cronMin) + cf('Hour', 'f-chour', 'chour', '9', S.cronHour) +
+          cf('Day of week', 'f-cdow', 'cdow', '*', S.cronDow) + '</div>';
+      }
+    }
+    h += '<label for="f-tz">Timezone</label><input class="field" id="f-tz" data-f="tz" placeholder="Default timezone" ' +
+      'value="' + attr(S.tz) + '" autocomplete="off"><div class="p" style="margin-top:4px">Applies to Daily, Weekdays and cron schedules.</div>';
+    h += '<div class="h">Saved as</div><p class="mono" id="inssaved">' + esc(savedAs()) + '</p>';
+    return h;
+  }
+  function stepHTML() {
+    var i = stepIndex(S.sel), s = S.steps[i], nm = stepName(s.id), r = s.id ? palRow(s.id) : null;
+    var desc = r && r.description ? r.description.replace(/\s+$/, '') : (s.id ? '' : 'Runs the instruction as a plain prompt');
+    if (desc && !/[.!?]$/.test(desc)) desc += '.';
+    return inspHead(iconFor(s.id), 'Step ' + (i + 1), nm, true) +
+      '<div class="h">Instruction</div><textarea class="field" id="insi" data-f="ins" data-uid="' + attr(s.uid) +
+      '" placeholder="' + attr('What should ' + nm + ' do? For example: summarize unread from leadership') + '">' + esc(s.ins) + '</textarea>' +
+      '<div class="h">About this step</div><p class="p">' + esc((desc ? desc + ' ' : '') +
+      'Runs as part of the schedule, in the order shown on the canvas.') + '</p>' +
+      '<div style="margin-top:22px"><button class="btn danger" data-act="del">Remove step</button></div>';
+  }
+  function ddOpts() {                            // '' = Active model (clears the pin)
+    var st = _modelStatus;
+    var o = [{ v: '', t: st && st.model ? 'Active model — ' + st.model : 'Active model' }];
+    var names = st && Array.isArray(st.available) ? st.available.map(String) : [];
+    if (S.model && names.indexOf(S.model) < 0) names.unshift(S.model);   // keep a pinned model visible
+    names.forEach(function (n) { o.push({ v: n, t: n }); });
+    return o;
+  }
+  function curIdx() {
+    var o = ddOpts();
+    for (var i = 0; i < o.length; i++) if (o[i].v === S.model) return i;
+    return 0;
+  }
+  function settingsHTML() {
+    var o = ddOpts(), ci = curIdx(), n = S.steps.length;
+    var h = inspHead(ic('gear'), 'Workflow', 'Settings', false);
+    h += '<div class="h">Model</div><div class="dd"><button class="dd-t" id="ddt" aria-haspopup="listbox" aria-expanded="' + !!S.dd +
+      '"><span>' + esc(o[ci].t) + '</span><span class="c">&#9660;</span></button>';
+    if (S.dd) {
+      h += '<div class="dd-p" role="listbox" aria-label="Model">' + o.map(function (x, i) {
+        return '<div class="dd-o' + (i === ci ? ' sel' : '') + (i === S.ddi ? ' act' : '') + '" role="option" aria-selected="' +
+          (i === ci) + '" data-mi="' + i + '">' + esc(x.t) + '</div>';
+      }).join('') + '</div>';
+    }
+    h += '</div><div class="h">Memory</div><div class="row"><button class="sw' + (S.mem ? ' on' : '') + '" id="memsw" role="switch" aria-checked="' +
+      !!S.mem + '" aria-label="Remember across runs"></button><div><div style="font-size:.78rem">Remember across runs</div>' +
+      '<div class="p">Recalls on start, learns after each run.</div></div></div>';
+    if (S.mem) {
+      h += '<div class="h">What it knows now</div>' + (editJobId
+        ? '<div id="inspfacts"><div class="p">Loading…</div></div>'
+        : '<div class="p" id="inspfacts">Save this workflow first — memories belong to a saved workflow.</div>');
+    }
+    h += '<div class="h">Output</div><div class="row"><div class="tile" style="width:30px;height:30px">' + ic('send') +
+      '</div><div><div style="font-size:.78rem">Report in Gator chat</div><div class="p">Always. Nothing is sent to anyone.</div></div></div>';
+    h += '<div class="h">Summary</div><div class="kv"><b>' + n + ' step' + (n === 1 ? '' : 's') + '</b> · ' +
+      esc(S.preset ? preLabel(S.preset) : 'no schedule yet') + '<br>Memory <b>' + (S.mem ? 'on' : 'off') + '</b>' +
+      (S.nextRun ? '<br>Next run: ' + esc(S.nextRun) : '') + '</div>';
+    return h;
+  }
+  function inspector() {
+    var st = inspState();
+    return st === 'step' ? stepHTML() : st === 'trig' ? triggerHTML() : settingsHTML();
+  }
+  // Paint the aside. A focused text field of the SAME state is never replaced (typing keeps its caret);
+  // identical markup is not repainted either (scroll position survives canvas drags).
+  function paintInspector() {
+    var host = document.getElementById('insp');
+    if (!host) return;
+    var key = inspState() + (inspState() === 'step' ? S.sel : '');
+    var ae = document.activeElement;
+    if (lastInsKey === key && ae && /^(INPUT|TEXTAREA)$/.test(ae.tagName || '') && host.contains && host.contains(ae)) {
+      insFocus = null;
+      return;
+    }
+    lastInsKey = key;
+    var h = inspector();
+    if (h !== lastInsHtml) {
+      host.innerHTML = h;
+      lastInsHtml = h;
+      if (inspState() === 'set') syncFacts();
+    }
+    if (insFocus) {
+      var f = document.getElementById(insFocus);
+      insFocus = null;
+      if (f && typeof f.focus === 'function') f.focus();
+    }
+  }
+  function tomorrow() {
+    var d = new Date(Date.now() + 864e5), p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }
+  function pickPreset(k) {
+    insFocus = 'pre-' + k;
+    commit(function () {
+      S.preset = k;
+      if (k === 'once' && !S.runDate) S.runDate = tomorrow();   // brand-new selection only
+    });
+  }
+  function toggleDd() {
+    insFocus = 'ddt';
+    if (S.dd) { S.dd = false; return paintInspector(); }
+    S.dd = true; S.ddi = curIdx();
+    ensureModelStatus(function () { if (S.dd) { S.ddi = curIdx(); paintInspector(); } });
+    paintInspector();
+  }
+  function pickModel(i) {
+    var o = ddOpts()[i];
+    if (!o) return;
+    S.model = o.v; S.dd = false; S.dirty = true;
+    insFocus = 'ddt';
+    paintInspector();
+  }
+  function onInspClick(e) {
+    var t = e.target, b;
+    if (!t || !t.closest) return;
+    if ((b = t.closest('[data-act]'))) {
+      var a = b.getAttribute('data-act');
+      if (a === 'desel') { S.sel = null; S.dd = false; render(); }
+      else if (a === 'del' && stepIndex(S.sel) >= 0) removeStep(S.sel);
+      return;
+    }
+    if ((b = t.closest('[data-pre]'))) return pickPreset(b.getAttribute('data-pre'));
+    if ((b = t.closest('[data-ck]'))) {
+      S.cronKind = b.getAttribute('data-ck'); S.dirty = true;
+      insFocus = 'ck-' + S.cronKind;
+      return render();
+    }
+    if (t.closest('#memsw')) { insFocus = 'memsw'; return commit(function () { S.mem = !S.mem; }); }
+    if ((b = t.closest('.dd-o'))) return pickModel(+b.getAttribute('data-mi'));
+    if (t.closest('.dd-t')) return toggleDd();
+  }
+  function onInspInput(e) {
+    var t = e.target, f = t && t.getAttribute && t.getAttribute('data-f');
+    if (!f) return;
+    var v = t.value;
+    if (f === 'ins') {
+      var i = stepIndex(t.getAttribute('data-uid'));
+      if (i < 0) return;
+      if (!insSnapped) { S.hist.push(snap()); S.redo = []; insSnapped = true; }   // one undo step per typing session
+      S.steps[i].ins = v;
+    } else if (f === 'tz') S.tz = v;
+    else if (f === 'time') S.runTime = v;
+    else if (f === 'date') S.runDate = v;
+    else if (f === 'minutes') S.minutes = v;
+    else if (f === 'cmin') S.cronMin = v;
+    else if (f === 'chour') S.cronHour = v;
+    else if (f === 'cdow') S.cronDow = v;
+    else return;
+    S.dirty = true;
+    renderCanvas();                              // the aside is NOT repainted: the field keeps focus
+    if (f !== 'ins') {
+      var sv = document.getElementById('inssaved');
+      if (sv) sv.textContent = savedAs();
+    }
+  }
+  function onInspKey(e) {
+    var t = e.target;
+    if (!t || !t.closest || !t.closest('.dd')) return;
+    var k = e.key;
+    if (k === 'ArrowDown' || k === 'ArrowUp') {
+      e.preventDefault();
+      if (!S.dd) return toggleDd();
+      var n = ddOpts().length;
+      S.ddi = (S.ddi + (k === 'ArrowDown' ? 1 : n - 1)) % n;
+      insFocus = 'ddt';
+      paintInspector();
+    } else if ((k === 'Enter' || k === ' ') && S.dd) {
+      e.preventDefault();
+      pickModel(S.ddi);
+    }
+  }
+  (function wireInspector() {
+    var el = document.getElementById('insp');
+    el.addEventListener('click', onInspClick);
+    el.addEventListener('input', onInspInput);
+    el.addEventListener('keydown', onInspKey);
+    el.addEventListener('focusout', function () { insSnapped = false; });
+  })();
+
   // ── Interaction ──
   function zoomBy(f) { S.zoomAdj = Math.max(.62, Math.min(2.5, layout().z * f)); render(); }
   function act(a) {
@@ -603,11 +930,16 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     im.src = '/static/icons/globe.svg';
   }, true);
   // Escape or a click outside the canvas closes the picker (clicks inside it are handled above).
+  // Escape peels one layer: picker, then the model dropdown, then the selection (back to Settings).
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && S.pk) { e.preventDefault(); closePicker(); }
+    if (e.key !== 'Escape') return;
+    if (S.pk) { e.preventDefault(); closePicker(); }
+    else if (S.dd) { e.preventDefault(); S.dd = false; insFocus = 'ddt'; paintInspector(); }
+    else if (S.sel) { e.preventDefault(); S.sel = null; render(); }
   });
   document.addEventListener('click', function (e) {
     if (S.pk && !canvasEl.contains(e.target)) closePicker();
+    if (S.dd && !(e.target.closest && e.target.closest('.dd'))) { S.dd = false; paintInspector(); }
   }, true);
   canvasEl.addEventListener('wheel', function (e) {
     if (e.target.closest && e.target.closest('.pk')) return;   // let the list scroll
@@ -663,11 +995,34 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   window.addEventListener('resize', function () { render(); });
 
   // ── Graph contract: emit (save payload) and hydrate (load) ──
-  // Trigger resolver: Task 5 completes the schedule-to-args table; the interval default stands in.
+  // Trigger resolver: every chip maps to args the workflow compiler already accepts.
+  // The compiler reads `hour or cron_hour or 9`, which turns an int 0 into 9; a midnight hour is
+  // therefore emitted as the (truthy) string "0".
   function triggerData() {
-    var d = { label: S.name.trim() || (S._hydrateLabel || defaultName()), type: 'interval', minutes: String(S.minutes || 60) };
+    var d = { label: S.name.trim() || (S._hydrateLabel || defaultName()) };
     if (S.model) d.model = S.model;
-    if (S.tz) d.timezone = S.tz;
+    else if (editJobId) d.model = '';                   // '' clears the pin (update_job semantics)
+    var runAt = function () { return S.runDate + 'T' + (S.runTime || '09:00') + ':00'; };
+    var clock = function () {                           // Daily / Weekdays honour the chosen Time
+      var m = /^(\d{1,2}):(\d{2})/.exec(S.runTime || '');
+      if (!m || (+m[1] === 9 && +m[2] === 0)) { d.hour = 9; d.minute = 0; }
+      else { d.hour = String(+m[1]); d.minute = +m[2]; }
+    };
+    if (S.preset === '10m') { d.type = 'interval'; d.minutes = 10; }
+    else if (S.preset === 'hourly') { d.type = 'interval'; d.minutes = 60; }
+    else if (S.preset === 'daily') { d.type = 'cron'; d.day_of_week = '*'; clock(); }
+    else if (S.preset === 'weekdays') { d.type = 'cron'; d.day_of_week = '1-5'; clock(); }
+    else if (S.preset === 'once') { d.type = 'date'; d.run_date = runAt(); }
+    else if (S.preset === 'custom') {
+      if (S.cronKind === 'interval') {
+        var n = parseInt(S.minutes, 10);
+        d.type = 'interval'; d.minutes = String(n > 0 ? n : 60);
+      } else if (S.cronKind === 'date') { d.type = 'date'; d.run_date = runAt(); }
+      else {
+        d.type = 'cron'; d.day_of_week = S.cronDow || '*'; d.hour = S.cronHour || '9'; d.minute = S.cronMin || '0';
+      }
+    } else { d.type = 'interval'; d.minutes = 60; }
+    if (d.type === 'cron' && S.tz) d.timezone = S.tz;   // only cron carries a timezone
     return d;
   }
   function emitGraph() {
@@ -699,7 +1054,9 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     if (d.type === 'date') return 'once';
     if (d.type === 'cron') {
       var dw = d.day_of_week == null || d.day_of_week === '' ? '*' : String(d.day_of_week);
-      var h = Number(d.hour || d.cron_hour || 9), m = d.minute == null || d.minute === '' ? 0 : Number(d.minute);
+      // An explicit 0 is midnight, not the compiler's "unset" default of 9.
+      var hv = d.hour != null && d.hour !== '' ? d.hour : d.cron_hour;
+      var h = hv == null || hv === '' ? 9 : Number(hv), m = d.minute == null || d.minute === '' ? 0 : Number(d.minute);
       if (dw === '*' && h === 9 && m === 0) return 'daily';
       if (dw === '1-5' && h === 9 && m === 0) return 'weekdays';
       return 'custom';
@@ -740,6 +1097,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
       if (!reached[id]) order.push(byId[id]);
     });
     S.steps = []; S.mem = false; S.preset = null;
+    S.nextRun = ''; S.dd = false; factsData = null; factsLoading = false;
     S.sel = null; S.hist = []; S.redo = []; S.zoomAdj = null; S.pk = null;
     var seenTrigger = false;
     order.forEach(function (n) {
@@ -765,12 +1123,50 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     document.getElementById('wfname').value = S.name;
   }
 
+  // ── Save: POST /api/workflow/save (create, or update when editing) ──
+  var saving = false;
+  function save() {
+    if (saving || !isReady()) return;
+    var td = triggerData();
+    if (td.type === 'date' && !S.runDate) { setToast('Pick a date for this schedule first.', 'err'); return; }
+    var payload = { graph: emitGraph() };
+    if (editJobId) payload.job_id = editJobId;
+    var headers = { 'Content-Type': 'application/json' };
+    if (window.__CSRF_TOKEN__) headers['X-CSRF-Token'] = window.__CSRF_TOKEN__;
+    var updating = !!editJobId;
+    saving = true;
+    document.getElementById('btn-schedule').disabled = true;
+    setToast(updating ? 'Updating…' : 'Saving…');
+    fetch('/api/workflow/save', { method: 'POST', headers: headers, body: JSON.stringify(payload) })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        saving = false;
+        if (data && data.ok) {
+          S.dirty = false;
+          if (!updating && data.job_id) { editJobId = data.job_id; factsData = null; factsLoading = false; }
+          S.nextRun = data.next_run_time ? new Date(data.next_run_time).toLocaleString() : '';
+          lastInsHtml = null;
+          setToast((updating ? 'Updated "' : 'Scheduled "') + (data.name || S.name || 'workflow') + '".' +
+            (S.nextRun ? ' Next run: ' + S.nextRun + '.' : '') + ' Check the Agents pane.', 'ok');
+        } else {
+          setToast((data && data.error) || 'Unknown error', 'err');
+        }
+        render();
+      })
+      .catch(function (e) {
+        saving = false;
+        setToast('Save failed: ' + (e && e.message ? e.message : 'network error'), 'err');
+        renderStatus();
+      });
+  }
+  document.getElementById('btn-schedule').onclick = save;
+
   // ── Startup ──
   renderStatus();
   wireTitlebar();
   render();
-  document.getElementById('insp').textContent = 'Workflow settings';
-  loadPalette();                // never blocks the canvas; the picker shows its own loading / error state
+  loadPalette();
+  if (editJobId) ensureModelStatus(function () { lastInsHtml = null; paintInspector(); });                // never blocks the canvas; the picker shows its own loading / error state
   if (editJobId) {
     fetch('/api/workflow/graph/' + encodeURIComponent(editJobId))
       .then(function (r) {

@@ -96,7 +96,7 @@ global.document = {
   },
   body: { appendChild() {} },
 };
-global.location = { search: '' };
+global.location = { search: input.search || '' };
 global.navigator = { platform: 'Win32' };
 global.performance = { now: () => 0 };
 global.fetch = () => new Promise(() => {});
@@ -104,7 +104,8 @@ const body = input.script.replace(/\}\)\(\);\s*$/,
   'window.__t = { S: S, emitGraph: emitGraph, hydrate: hydrate, moveStep: moveStep, ' +
   'dragTarget: dragTarget, undo: undo, redo: redo, render: render, iconFor: iconFor, attr: attr, ' +
   'openPicker: openPicker, closePicker: closePicker, addAt: addAt, pickerList: pickerList, ' +
-  'loadPalette: loadPalette, stepName: stepName, palState: function () { return palState; } };})();');
+  'loadPalette: loadPalette, stepName: stepName, palState: function () { return palState; }, ' +
+  'triggerData: triggerData, onInspClick: onInspClick, onInspInput: onInspInput, onInspKey: onInspKey };})();');
 (0, eval)(body);
 const t = global.window.__t;
 const out = {};
@@ -199,6 +200,88 @@ const picks = (s) => (s.match(/data-pick="([^"]*)"/g) || []).map(x => x.slice(11
 const ROWS = ['browser', 'calendar', 'contacts', 'docx', 'email', 'excel', 'jira', 'onenote', 'people', 'ppt', 'slack', 'teams',
               'azure', 'github', 'sharepoint', 'zoom'].map(id => ({ id: id, label: id.toUpperCase(), description: 'About ' + id }));
 const mkFetch = (ok, body) => () => Promise.resolve({ ok: ok, json: () => Promise.resolve(body) });
+// 8. final trigger resolver table (every chip -> compiler-valid args), midnight, model pin
+const trig = (patch, preset) => {
+  t.hydrate({ nodes: [{ id: 'n1', type: 'trigger', data: { label: 'L', type: 'interval', minutes: 60 } }], edges: [] });
+  Object.assign(t.S, patch); t.S.preset = preset;
+  return t.triggerData();
+};
+out.trig = {
+  m10: trig({}, '10m'), hourly: trig({}, 'hourly'),
+  daily: trig({ tz: 'Asia/Kolkata' }, 'daily'), weekdays: trig({}, 'weekdays'),
+  dailyAt: trig({ runTime: '00:30' }, 'daily'),
+  once: trig({ runDate: '2026-12-20', runTime: '' }, 'once'),
+  onceAt: trig({ runDate: '2026-12-20', runTime: '14:05' }, 'once'),
+  cInt: trig({ cronKind: 'interval', minutes: '15' }, 'custom'),
+  cIntEmpty: trig({ cronKind: 'interval', minutes: '' }, 'custom'),
+  cDate: trig({ cronKind: 'date', runDate: '2027-01-02', runTime: '' }, 'custom'),
+  cCron: trig({ cronKind: 'cron', cronDow: '1', cronHour: '7', cronMin: '30', tz: 'UTC' }, 'custom'),
+  cCronDef: trig({ cronKind: 'cron', cronDow: '', cronHour: '', cronMin: '', tz: '' }, 'custom'),
+  none: trig({}, null), hourlyTz: trig({ tz: 'UTC' }, 'hourly'),
+  pinned: trig({ model: 'claude-x' }, 'hourly'), unpinned: trig({ model: '' }, 'hourly'),
+};
+out.midnight = [[0, 0], ['0', '0'], [0, 15]].map(([h, m]) => {
+  t.hydrate({ nodes: [{ id: 'n1', type: 'trigger', data: { label: 'M', type: 'cron', day_of_week: '*', hour: h, minute: m } }], edges: [] });
+  return { preset: t.S.preset, kind: t.S.cronKind, data: t.emitGraph().nodes[0].data };
+});
+
+// 9. inspector paints (pure strings on the stub) and its handlers
+const insp = () => stubs['insp'].innerHTML;
+const evt = (map) => ({ preventDefault() {}, target: { closest: (s) => map[s] ? { getAttribute: (k) => map[s][k] } : null } });
+const inp = (f, value, extra) => ({ target: { value: value, getAttribute: (k) => Object.assign({ 'data-f': f }, extra || {})[k] } });
+t.hydrate(input.GRAPH_V4);                         // memory on, one jira step, interval 30 custom
+t.S.sel = null; t.render(); out.inspSettings = insp();
+t.S.sel = 'out'; t.render(); out.outSameAsSettings = insp() === out.inspSettings;
+t.S.mem = false; t.S.sel = null; t.render(); out.inspMemOff = insp(); t.S.mem = true;
+t.S.dd = true; t.render(); out.inspDd = insp(); t.S.dd = false;
+t.S.sel = 'trig'; t.render(); out.inspTrig = insp();
+t.S.tz = 'x"><b>y'; t.render(); out.inspTrigEvil = insp(); t.S.tz = '';
+t.S.preset = 'weekdays'; t.render(); out.inspWeekdays = insp();
+t.S.preset = 'once'; t.S.runDate = '2026-12-20'; t.render(); out.inspOnce = insp();
+t.S.preset = 'custom'; t.S.cronKind = 'cron'; t.render(); out.inspCustomCron = insp();
+t.hydrate({ nodes: [{ id: 'n1', type: 'trigger', data: { type: 'interval', minutes: 60 } },
+                    { id: 'n2', type: 'skill', data: { id: 'email', instruction: '</textarea><img src=x onerror=1>' } },
+                    { id: 'n3', type: 'skill', data: { id: 'jira', instruction: '' } }],
+            edges: [{ source: 'n1', target: 'n2' }, { source: 'n2', target: 'n3' }] });
+t.S.sel = t.S.steps[0].uid; t.render(); out.inspStep = insp();
+
+// interactions through the real handlers
+t.S.sel = 'trig'; t.render();
+t.onInspClick(evt({ '[data-pre]': { 'data-pre': 'once' } }));
+out.pickOnce = { preset: t.S.preset, runDate: /^\d{4}-\d{2}-\d{2}$/.test(t.S.runDate), hist: t.S.hist.length, dirty: t.S.dirty };
+t.S.runTime = '';
+t.onInspClick(evt({ '[data-pre]': { 'data-pre': 'daily' } }));
+t.onInspInput(inp('time', '08:30'));
+out.timeEdit = { data: (({ hour, minute, type }) => ({ hour, minute, type }))(t.triggerData()), saved: stubs['inssaved'].textContent };
+t.onInspInput(inp('tz', 'Europe/London'));
+out.tzEdit = { tz: t.S.tz, saved: stubs['inssaved'].textContent, canvas: html().includes('Europe/London') };
+t.onInspClick(evt({ '[data-pre]': { 'data-pre': 'custom' } }));
+t.onInspClick(evt({ '[data-ck]': { 'data-ck': 'interval' } }));
+t.onInspInput(inp('minutes', '45'));
+out.kindEdit = { kind: t.S.cronKind, data: t.triggerData(), label: html().includes('Every 45 min') };
+
+t.S.sel = t.S.steps[1].uid; t.render();
+const h0 = t.S.hist.length, uid1 = t.S.steps[1].uid;
+t.onInspInput(inp('ins', 'sum', { 'data-uid': uid1 }));
+t.onInspInput(inp('ins', 'summarize', { 'data-uid': uid1 }));
+out.insEdit = { ins: t.S.steps[1].ins, hist: t.S.hist.length - h0, canvas: html().includes('summarize'), dirty: t.S.dirty };
+t.undo(); out.insUndo = t.S.steps[1].ins;
+t.S.sel = t.S.steps[1].uid;
+t.onInspClick(evt({ '[data-act]': { 'data-act': 'del' } }));
+out.removed = { n: t.S.steps.length, sel: t.S.sel };
+t.S.sel = 'trig'; t.onInspClick(evt({ '[data-act]': { 'data-act': 'desel' } }));
+out.desel = t.S.sel;
+t.S.mem = false; t.onInspClick(evt({ '#memsw': {} })); out.memOn = t.S.mem;
+t.undo(); out.memUndo = t.S.mem;
+t.S.model = 'claude-x'; t.S.dd = true; t.S.sel = null; t.render();
+out.ddNoStatus = count(insp(), 'class="dd-o');
+t.onInspClick(evt({ '.dd-o': { 'data-mi': '0' } }));
+out.ddClear = { model: t.S.model, open: t.S.dd };
+// edit-mode page (?job_id=): unresolved facts/model fetches must not break painting
+t.hydrate(input.GRAPH_V4); t.S.sel = null; t.render();
+out.editSettings = { facts: insp().includes('id="inspfacts"'), staticCopy: insp().includes('Save this workflow first') };
+out.editModel = trig({ model: '' }, 'hourly').model;
+
 (async () => {
   global.fetch = () => Promise.reject(new Error('offline'));
   t.hydrate({ nodes: [], edges: [] });
@@ -249,13 +332,25 @@ const mkFetch = (ok, body) => () => Promise.resolve({ ok: ok, json: () => Promis
   t.render();
   out.names = [t.stepName('email'), t.stepName('nope'), t.stepName('')];
   out.holderHtml = html().includes('Run prompt') && html().includes('hold') && html().includes('src="/static/icons/outlook.svg"');
+  // model dropdown: status fetched on open, keyboard moves and picks
+  global.fetch = mkFetch(true, { model: 'm-a', available: ['m-b', 'm-c'] });
+  t.hydrate({ nodes: [{ id: 'n1', type: 'trigger', data: { type: 'interval', minutes: 60, model: 'm-c' } }], edges: [] });
+  t.S.sel = null; t.S.dd = false; t.render();
+  t.onInspClick(evt({ '.dd-t': {} }));
+  await new Promise(r => setTimeout(r, 0));
+  out.ddOpen = { open: t.S.dd, opts: count(insp(), 'class="dd-o'), first: insp().includes('Active model — m-a') };
+  const key = (k) => ({ key: k, preventDefault() {}, target: { closest: (s) => s === '.dd' ? {} : null } });
+  t.onInspKey(key('ArrowUp'));     // current m-c is index 2 -> 1
+  t.onInspKey(key('ArrowUp'));     // -> 0
+  t.onInspKey(key('ArrowDown'));   // -> 1 (m-b)
+  t.onInspKey(key('Enter'));
+  out.ddKeys = { model: t.S.model, closed: t.S.dd === false };
   console.log(JSON.stringify(out));
 })();
 """
 
 
-@pytest.fixture(scope="module")
-def harness(tmp_path_factory):
+def _run_harness(tmp_path_factory, search):
     import json
 
     node = shutil.which("node")
@@ -266,12 +361,23 @@ def harness(tmp_path_factory):
     d = tmp_path_factory.mktemp("wfharness")
     (d / "runner.js").write_text(_RUNNER, encoding="utf-8")
     (d / "input.json").write_text(json.dumps(
-        {"script": _inline_scripts()[-1], "GRAPH": GRAPH, "GRAPH_V4": GRAPH_V4}),
-        encoding="utf-8")
+        {"script": _inline_scripts()[-1], "GRAPH": GRAPH, "GRAPH_V4": GRAPH_V4,
+         "search": search}), encoding="utf-8")
     r = subprocess.run([node, str(d / "runner.js"), str(d / "input.json")],
-                       capture_output=True, text=True, timeout=60)
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+@pytest.fixture(scope="module")
+def harness(tmp_path_factory):
+    return _run_harness(tmp_path_factory, "")
+
+
+@pytest.fixture(scope="module")
+def harness_edit(tmp_path_factory):
+    # same page opened as ?job_id=j1: facts / model fetches fire (the stub never resolves them)
+    return _run_harness(tmp_path_factory, "?job_id=j1")
 
 
 def test_emit_graph_of_legacy_graph_equals_v4_shape(harness):
@@ -388,3 +494,128 @@ def test_picker_anchor_insert_and_holder_rows(harness):
     assert harness["addedUndo"] == "abc" and harness["addedEnd"] == "abcslack"
     assert harness["names"] == ["EMAIL", "nope", "Run prompt"]  # palette label, raw id fallback, holder
     assert harness["holderHtml"] is True
+
+
+def test_inspector_states():
+    for needle in (
+        'Workflow', 'Settings', 'Remember across runs', 'What it knows now',
+        'Report in Gator chat', 'Nothing is sent to anyone', 'Summary',
+        'Every 10 min', 'Hourly', 'Daily', 'Weekdays', 'Once', 'Custom cron',
+        'Saved as', 'Timezone', 'What should ', 'Remove step',
+        'About this step', 'dd-t', 'dd-p', 'dd-o',
+    ):
+        assert needle in SRC, needle
+    assert 'ensureModelStatus' in SRC
+    assert 'loadFacts' in SRC
+    assert '<select' not in SRC and 'role="switch"' in SRC
+
+
+def test_trigger_resolver_maps_every_chip_to_compiler_args(harness):
+    t = harness["trig"]
+    base = {"label": "L"}
+    assert t["m10"] == {**base, "type": "interval", "minutes": 10}
+    assert t["hourly"] == {**base, "type": "interval", "minutes": 60}
+    assert t["daily"] == {**base, "type": "cron", "day_of_week": "*", "hour": 9, "minute": 0,
+                          "timezone": "Asia/Kolkata"}
+    assert t["weekdays"] == {**base, "type": "cron", "day_of_week": "1-5", "hour": 9, "minute": 0}
+    # a chosen Time on Daily is honoured; hour stays a string so a midnight 0 survives
+    # the compiler's `hour or cron_hour or 9`
+    assert t["dailyAt"] == {**base, "type": "cron", "day_of_week": "*", "hour": "0", "minute": 30}
+    assert t["once"] == {**base, "type": "date", "run_date": "2026-12-20T09:00:00"}
+    assert t["onceAt"]["run_date"] == "2026-12-20T14:05:00"
+    assert t["cInt"] == {**base, "type": "interval", "minutes": "15"}
+    assert t["cIntEmpty"]["minutes"] == "60"
+    assert t["cDate"] == {**base, "type": "date", "run_date": "2027-01-02T09:00:00"}
+    assert t["cCron"] == {**base, "type": "cron", "day_of_week": "1", "hour": "7",
+                          "minute": "30", "timezone": "UTC"}
+    assert t["cCronDef"] == {**base, "type": "cron", "day_of_week": "*", "hour": "9", "minute": "0"}
+    assert t["none"] == {**base, "type": "interval", "minutes": 60}
+    assert "timezone" not in t["hourlyTz"]                 # only cron carries a timezone
+    assert t["pinned"]["model"] == "claude-x"
+    assert "model" not in t["unpinned"]                    # new job: no pin, nothing to clear
+
+
+def test_midnight_cron_round_trips_as_hour_zero(harness):
+    for m in harness["midnight"]:
+        assert m["preset"] == "custom" and m["kind"] == "cron"
+        assert str(m["data"]["hour"]) == "0"               # never coerced to the 9 default
+        assert m["data"]["type"] == "cron" and m["data"]["day_of_week"] == "*"
+    assert harness["midnight"][2]["data"]["minute"] == "15"
+
+
+def test_edit_mode_clears_model_pin_with_empty_string(harness, harness_edit):
+    assert "editModel" not in harness
+    assert harness_edit["editModel"] == ""                 # update_job: '' clears the pin
+    assert harness_edit["editSettings"] == {"facts": True, "staticCopy": False}
+
+
+def test_inspector_settings_state(harness):
+    h = harness["inspSettings"]
+    for needle in ('Workflow', 'Settings', 'Remember across runs', 'role="switch"',
+                   'aria-checked="true"', 'Recalls on start, learns after each run.',
+                   'What it knows now', 'Save this workflow first', 'Report in Gator chat',
+                   'Always. Nothing is sent to anyone.', 'Summary', '<b>1 step</b>',
+                   'Memory <b>on</b>', 'class="dd-t"', 'Active model'):
+        assert needle in h, needle
+    assert 'dd-p' not in h                                 # closed by default
+    assert harness["outSameAsSettings"] is True            # Output click falls through to settings
+    off = harness["inspMemOff"]
+    assert 'What it knows now' not in off and 'aria-checked="false"' in off and 'Memory <b>off</b>' in off
+    dd = harness["inspDd"]
+    assert 'dd-p' in dd and 'role="listbox"' in dd and 'dd-o sel' in dd
+
+
+def test_inspector_trigger_state(harness):
+    h = harness["inspTrig"]
+    for needle in ('When this runs', 'Repeat', 'Every 10 min', 'Hourly', 'Daily', 'Weekdays',
+                   'Once', 'Custom cron', 'Timezone', 'Saved as', 'id="inssaved"'):
+        assert needle in h, needle
+    assert 'class="chip on"' in h                          # hydrated custom interval -> Custom cron chip
+    ev = harness["inspTrigEvil"]
+    assert '<b>y' not in ev and 'x&quot;&gt;&lt;b&gt;y' in ev
+    assert 'data-f="time"' in harness["inspWeekdays"] and 'data-f="date"' not in harness["inspWeekdays"]
+    assert 'data-f="date"' in harness["inspOnce"] and 'value="2026-12-20"' in harness["inspOnce"]
+    c = harness["inspCustomCron"]
+    assert 'data-f="cdow"' in c and 'data-f="chour"' in c and 'data-f="cmin"' in c
+
+
+def test_inspector_step_state_escapes_and_lists_actions(harness):
+    h = harness["inspStep"]
+    for needle in ('Step 1', 'Instruction',
+                   'placeholder="What should email do? For example: summarize unread from leadership"',
+                   'About this step', 'Runs as part of the schedule, in the order shown on the canvas.',
+                   'Remove step', 'data-act="del"', 'data-act="desel"'):
+        assert needle in h, needle
+    assert '&lt;/textarea&gt;&lt;img' in h and '</textarea><img' not in h
+
+
+def test_inspector_handlers_drive_state(harness):
+    p = harness["pickOnce"]
+    assert p == {"preset": "once", "runDate": True, "hist": 1, "dirty": True}   # preset change is undoable
+    assert harness["timeEdit"]["data"] == {"type": "cron", "hour": "8", "minute": 30}
+    assert harness["timeEdit"]["saved"] == "cron · 30 8 * * *"
+    assert harness["tzEdit"] == {"tz": "Europe/London", "canvas": True,
+                                 "saved": "cron · 30 8 * * * · Europe/London"}
+    k = harness["kindEdit"]
+    assert k["kind"] == "interval" and k["label"] is True
+    assert k["data"]["type"] == "interval" and k["data"]["minutes"] == "45"
+    # typing an instruction: canvas + state follow, ONE history entry per typing session
+    assert harness["insEdit"] == {"ins": "summarize", "hist": 1, "canvas": True, "dirty": True}
+    assert harness["insUndo"] == ""
+    assert harness["removed"] == {"n": 1, "sel": None}
+    assert harness["desel"] is None
+    assert harness["memOn"] is True and harness["memUndo"] is False
+    assert harness["ddNoStatus"] == 2                      # Active model + the pinned name (status not loaded)
+    assert harness["ddClear"] == {"model": "", "open": False}   # Active-model option clears the pin
+
+
+def test_model_dropdown_fetches_on_open_and_is_keyboard_operable(harness):
+    assert harness["ddOpen"] == {"open": True, "opts": 3, "first": True}
+    assert harness["ddKeys"] == {"model": "m-b", "closed": True}
+
+
+def test_inspector_ports_old_page_data_helpers():
+    assert "'/api/workflow/memory/'" in SRC and "'/api/config/model/status'" in SRC
+    assert "X-CSRF-Token" in SRC and "'/api/workflow/save'" in SRC
+    assert "textContent = f" in SRC                        # facts are model-authored: textContent only
+    assert 'id="inspfacts"' in SRC
