@@ -950,6 +950,16 @@ def test_admin_off_wins_over_the_enable_route(client, csrf, cfg, monkeypatch):
     assert client.get("/api/host-shell/status").json()["state"] == "admin_off"
 
 
+def test_require_sandbox_offs_the_enable_route_like_deny(client, csrf, cfg, monkeypatch):
+    # _admin_off() has two terms; the enable route must block the require_sandbox one too.
+    cfg.clear()
+    monkeypatch.setattr(host_routes, "load_policy", lambda: Policy(require_sandbox=True))
+    r = client.put("/api/host-shell/enabled", json={"enabled": True}, headers=csrf)
+    assert r.status_code == 403
+    assert host_requests.user_enabled() is False
+    assert client.get("/api/host-shell/status").json()["state"] == "admin_off"
+
+
 def test_admin_off_wins_even_when_the_user_had_it_on(client, csrf, cfg, monkeypatch):
     monkeypatch.setattr(host_routes, "load_policy", lambda: Policy(host_shell="deny"))
     assert client.get("/api/host-shell/status").json()["state"] == "admin_off"

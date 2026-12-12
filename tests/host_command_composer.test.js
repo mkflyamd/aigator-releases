@@ -235,6 +235,21 @@ const view = (w, { streaming = false, canQueue = false } = {}) =>
     assert.strictEqual(m(false, false, false, true), 'send', 'card open, box empty: idle Send');
     assert.strictEqual(m(false, true, false, true), 'queue', 'card open, text typed: Queue');
     assert.strictEqual(
+      m(false, false, true, true),
+      'send',
+      'card open and a command running, box empty: Send, never Stop command',
+    );
+    assert.strictEqual(
+      m(false, true, true, true),
+      'queue',
+      'card open and a command running, text typed: Queue',
+    );
+    assert.strictEqual(
+      m(true, false, true, true),
+      'send',
+      'card open over a running command and a live reply: still never Stop',
+    );
+    assert.strictEqual(
       m(true, false, false, true),
       'send',
       'card open with a reply still live: never Stop',
@@ -284,6 +299,24 @@ const view = (w, { streaming = false, canQueue = false } = {}) =>
     assert.strictEqual(typed.stopHidden, true, 'never a Stop while a card is open');
     const live = view(w, { streaming: true, canQueue: true });
     assert.strictEqual(live.stopHidden, true, 'not even with a reply still live');
+  }
+  {
+    // A waiting card AND a running command at once (the card is not the command's own):
+    // the card wins — the button never stops the command out from under the answer.
+    const w = world();
+    w.addRun('r1');
+    w.card('r2');
+    const empty = view(w);
+    assert.strictEqual(empty.mode, 'send', 'card + command, box empty: Send, not Stop command');
+    assert.strictEqual(empty.stopHidden, true, 'and no outline Stop beside it');
+    assert.strictEqual(
+      empty.placeholder,
+      'Enter to queue',
+      'the command still holds Enter in the queue',
+    );
+    const typed = view(w, { canQueue: true });
+    assert.strictEqual(typed.mode, 'queue', 'card + command, text typed: Queue');
+    assert.strictEqual(typed.stopHidden, true, 'queuing hides the Stop until the card is answered');
   }
   {
     const w = world({ turn: true });
