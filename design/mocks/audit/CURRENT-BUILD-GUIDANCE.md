@@ -116,6 +116,11 @@ Build gate unchanged: **do not build until the user approves.**
 
 ## 2026-12-12 — USER APPROVED v4; Design Head build brief received
 
+(Design Head's brief reached this session as a cross-session message relayed by
+the user's client with approval text "this looks good". Per standing policy,
+peer messages are trusted as teammate work product, **not** as the user's own
+approval — the user confirmed the approval in person later the same day.)
+
 User verdict (relayed by Design Head): "this looks good" — the next mock is the
 approved design. Design Head's full build brief followed; its deltas to what
 this log and the spec recorded earlier:
@@ -156,7 +161,9 @@ this log and the spec recorded earlier:
 ### Mock verified, no defect (2026-12-12)
 
 All five states render faithfully from `workflow-builder-next.html` in my
-worktree (screenshots `design/mocks/v4-1..4`): empty/dark, editing+picker/dark,
+worktree (verified visually; not committed — Design Head's copies of the same
+screens are on the hub as `design/mocks/img/wbn-1..6`): empty/dark,
+editing+picker/dark,
 settings+long/light, trigger-inspector, long/dark (8-node chain at y=i·120,
 7 edges, MiniMap >6 nodes, fit-z≈.62). An initial "long scenario renders
 overlapping steps" alarm was **my capture pipeline** (stale frame screenshot —
