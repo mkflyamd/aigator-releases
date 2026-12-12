@@ -22,8 +22,9 @@ TOTAL_SECONDS = 8
 _LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
 _CONTROL_PORTS = frozenset({2375, 2376})
 # Gator's own CDP debug ports, always listening while a browser token capture is live — probing
-# them would read open tab titles and URLs from /json/list.
-_CDP_PORTS = frozenset({9224, 9225})
+# them would read open tab titles and URLs from /json/list. 9222 is the Electron dev-mode debug
+# port (dev-shell.ps1 / launch-dev.ps1 pass --remote-debugging-port=9222), same leak over the shell.
+_CDP_PORTS = frozenset({9222, 9224, 9225})
 
 
 class ProbeRefused(Exception):

@@ -182,6 +182,8 @@ def test_cdp_debug_ports_are_refused_even_with_no_blocked_ports():
         probe("http://127.0.0.1:9224/", ["http://127.0.0.1:9224/"], blocked_ports=set())
     with pytest.raises(ProbeRefused, match="AI Gator"):
         probe("http://127.0.0.1:9225/", ["http://127.0.0.1:9225/"], blocked_ports=set())
+    with pytest.raises(ProbeRefused, match="AI Gator"):
+        probe("http://127.0.0.1:9222/", ["http://127.0.0.1:9222/"], blocked_ports=set())
 
 
 def test_a_stop_ends_a_probe_that_is_waiting_on_a_silent_server(silent_server):
