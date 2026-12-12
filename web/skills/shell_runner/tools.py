@@ -987,7 +987,7 @@ def _run_captured(argv, cwd, env, timeout, on_start=None, output_limit=None):
 
 
 def _run_unsandboxed(command, shell, cwd, timeout, background, env=None, as_typed=False, on_start=None,
-                     output_limit=None) -> dict:
+                     output_limit=None, is_cancelled=None) -> dict:
     # Windows auto-correct: `python3` doesn't exist on Windows (it opens the
     # Microsoft Store stub). The model often uses `python3` out of habit from
     # Linux/macOS. Replace with `python` on Windows only — `python` is the
@@ -1074,7 +1074,10 @@ def _run_unsandboxed(command, shell, cwd, timeout, background, env=None, as_type
         _new_files = diff_outputs(_before, _watch_dirs)
         if _new_files:
             result["output_files"] = _new_files
-        if returncode != 0:
+        if is_cancelled is not None and is_cancelled():
+            # Stop tree-killed it, so the exit code is the kill signal, not the command's verdict.
+            result["error"] = "You stopped this command before it finished."
+        elif returncode != 0:
             _settle_nonzero_exit(result, command, returncode, result["stdout"], result["stderr"])
         return result
 
@@ -1142,7 +1145,8 @@ def _tool_run_shell(
             return _run_unsandboxed(command, shell, cwd, timeout, background)
         record, result = run_inline(
             "shell", "shell", _context_id, timeout,
-            lambda handle: _run_unsandboxed(command, shell, cwd, timeout, False, on_start=handle.attach))
+            lambda handle: _run_unsandboxed(command, shell, cwd, timeout, False, on_start=handle.attach,
+                                            is_cancelled=lambda: handle.cancelled))
         return with_run_fields(result, record)
     return _run_sandboxed(cr, command, shell, cwd, sandbox.clamp_run_timeout(timeout), background, requested, policy, _context_id)
 
