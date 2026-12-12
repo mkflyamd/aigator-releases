@@ -446,6 +446,9 @@ class RunSupervisor:
         interrupted = self._store.interrupt_active(now, skip=self._is_mine)
         for data in interrupted:
             self._sweep_process(data.get("owner_pid") or 0, data.get("owner_create_time") or 0.0)
+        # Approvals from a previous process can never be claimed (the request registry died with
+        # it); expire them so they reach a terminal state and purge can collect them later.
+        self._store.expire_awaiting(now, skip=self._is_mine)
         self._store.purge(now - _RETENTION_SECONDS)
         return [d["id"] for d in interrupted]
 

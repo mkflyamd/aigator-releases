@@ -300,8 +300,19 @@ def test_reconcile_interrupts_what_was_active_when_the_backend_died(tmp_path):
     second = RunSupervisor(store)
     assert sorted(second.reconcile()) == ["busy"]
     assert second.get("busy", "tab-1")["state"] == "interrupted"
-    assert second.get("waiting", "tab-1")["state"] == "awaiting_approval"
+    # The approval died with the request registry: it can never be claimed again, so reconcile
+    # gives it its real terminal state instead of leaving it active forever.
+    assert second.get("waiting", "tab-1")["state"] == "expired"
     gate.release.set()
+
+
+def test_reconcile_expires_approvals_a_new_process_cannot_claim(tmp_path):
+    store = RunStore(tmp_path / "runs.db")
+    first = RunSupervisor(store)
+    _open(first, run_id="waiting")
+    second = RunSupervisor(store)
+    second.reconcile()
+    assert second.get("waiting", "tab-1")["state"] == "expired"
 
 
 def test_a_stale_pid_from_an_interrupted_run_is_swept_only_if_it_is_the_same_process(tmp_path):

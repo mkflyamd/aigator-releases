@@ -154,6 +154,25 @@ class RunStore:
 
         return self._run(work, [])
 
+    def expire_awaiting(self, now: float, skip=None) -> list[dict]:
+        """Startup: approvals cannot outlive the process that held them — the in-memory request
+        registry the Run click claims from died with it, so the row can never be approved, expired
+        by its timer, or purged while it stays active. Give it its real terminal state."""
+        def work(conn):
+            rows = conn.execute("SELECT data FROM runs WHERE state=?", ("awaiting_approval",)).fetchall()
+            changed = []
+            for (raw,) in rows:
+                data = json.loads(raw)
+                if skip is not None and skip(data["id"]):
+                    continue
+                data.update(state="expired", finished_at=now, rev=int(data.get("rev", 0)) + 1)
+                conn.execute("UPDATE runs SET state=?, finished_at=?, rev=?, data=? WHERE id=?",
+                             ("expired", now, data["rev"], json.dumps(data), data["id"]))
+                changed.append(data)
+            return changed
+
+        return self._run(work, [])
+
     def purge(self, older_than: float) -> None:
         marks = ",".join("?" * len(ACTIVE_STATES))
         self._run(lambda conn: conn.execute(
