@@ -122,11 +122,13 @@
   .node { position:absolute; width:200px; background:var(--surface); border:1px solid var(--border);
           border-radius:var(--radius); box-shadow:0 4px 16px rgba(0,0,0,.45); padding:10px 12px; }
   .light .node { box-shadow:0 4px 16px rgba(15,23,42,.12); }
-  .node.sel { border-color:var(--accent); }
+  .node.sel { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent), 0 4px 16px rgba(0,0,0,.45); } /* Design Head nit 1: ring, border alone was too subtle */
   .node .hd { display:flex; align-items:center; gap:8px; }
   .node .tp { font-size:10px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--text-sub); }
   .node .lb { font-size:0.82rem; font-weight:600; margin-top:4px; }
   .node .meta { font-size:0.7rem; color:var(--text-dim); margin-top:2px; }
+  /* Design Head nit 4 (corrected): fallback text on canvas must not read as saved content */
+  .node .meta.ph, .node .lb.ph { color:var(--text-dim); font-style:italic; font-weight:400; }
   .node.mem { background:var(--surface2); border-color:var(--border); } /* A5: surface2 + border, no purple */
   .port { position:absolute; width:10px; height:10px; border-radius:50%; background:var(--surface3); border:1px solid var(--border2); top:50%; margin-top:-5px; }
   .port.in { left:-6px; } .port.out { right:-6px; }
@@ -194,7 +196,7 @@ function drawerHTML(withSearch) {
     + '<div class="sec">Schedule</div>'
     + '<div class="row single"><span class="chip">⏱️</span><span class="txt"><div class="nm">Trigger</div><div class="ds">When this runs — every day, hour…</div></span></div>'
     + '<div class="sec">Output</div>'
-    + '<div class="row single"><span class="chip">📤</span><span class="txt"><div class="nm">Report output</div><div class="ds">Delivers the run as a Gator report</div></span></div>'
+    + '<div class="row single"><span class="chip">📤</span><span class="txt"><div class="nm">Report</div><div class="ds">Delivers the run as a Gator report</div></span></div>'
     + '<div class="sec">Memory</div>'
     + '<div class="row" style="cursor:pointer"><span class="chip">🧠</span><span class="txt"><div class="nm">Remember across runs</div><div class="ds">Temporal facts this job recalls</div></span><span class="tog on"></span></div>'
     + '</div>';
@@ -209,12 +211,10 @@ function toolbar() {
     + '<button class="g2">Cancel</button><button class="p">Schedule</button></div>';
 }
 
-function nodeHTML(cls, icon, type, label, meta, x, y, sel, ports) {
+function nodeHTML(cls, icon, type, label, meta, x, y, sel, ph) {
   var h = '<div class="node '+cls+(sel?' sel':'')+'" style="left:'+x+'px;top:'+y+'px"><div class="hd"><span>'+icon+'</span><span class="tp">'+type+'</span></div><div class="lb">'+label+'</div>';
-  if (meta) h += '<div class="meta">'+meta+'</div>';
-  h += '</div>';
-  if (ports && ports.indexOf('in')>=0) h = h.replace('</div><div class="lb"', ' style="left:'+x+'px;top:'+y+'px"><span class="port in"></span></div><div class="lb"'); // cosmetic only
-  return h;
+  if (meta) h += '<div class="meta'+(ph?' ph':'')+'">'+meta+'</div>';
+  return h + '</div>';
 }
 
 function frame(inner, light) { return '<div class="frame'+(light?' light':'')+'">'+inner+'</div>'; }
@@ -231,7 +231,8 @@ var sel = toolbar()
   + nodeHTML('','⏱️','Schedule','Cohere JAX/RCCL Chat Monitor','Every 10 min',50,90,false)
   + nodeHTML('','✉️','Step','Email','Read the RCCL channel…',360,90,true)
   + nodeHTML('mem','🧠','Memory','Remember across runs','8 facts stored',670,90,false)
-  + nodeHTML('','📤','Output','Report output','Gator report',960,90,false)
+  + nodeHTML('','📤','Output','Report','Gator report',960,90,false)
+  + nodeHTML('','🔧','Step','prompt holder','click to set instruction',360,320,false,true)
   + '<div class="dd" style="position:absolute;right:178px;top:44px;z-index:40"><div class="dd-panel">'
   + '<div class="dd-opt">Active model (Settings)<small>follows app</small></div>'
   + '<div class="dd-opt sel">claude-sonnet-5</div><div class="dd-opt">claude-opus-4-1</div><div class="dd-opt">gpt-5</div>'
