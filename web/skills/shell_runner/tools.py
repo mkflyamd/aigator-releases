@@ -16,6 +16,7 @@ from uuid import uuid4
 import sandbox
 from sandbox import approvals as sandbox_approvals
 import permissions
+from runs.inline import RunRefused, launch_supervised, run_inline, with_run_fields
 from sandbox import host_requests, saved_permissions, task_grants
 from sandbox.command_programs import programs_in
 from sandbox.paths import PathNotGrantable, check_grant_size, is_within, normalize_grant_paths
@@ -845,7 +846,9 @@ def _run_sandboxed(cr, command, shell, cwd, timeout, background, requested, poli
     )
     start = time.monotonic()
     try:
-        res = sandbox.launch_sandboxed(request)
+        res, record = launch_supervised(request, context_id=context_id, kind="shell")
+    except RunRefused as exc:
+        return _shell_error(str(exc), shell_used, **tags)
     except sandbox.SandboxUnavailable as exc:
         return _shell_error(cr._launch_refusal_message(exc), shell_used, **tags)
     except sandbox.SandboxRunError:
@@ -866,10 +869,13 @@ def _run_sandboxed(cr, command, shell, cwd, timeout, background, requested, poli
     if new_files:
         result["output_files"] = new_files
     if res.timed_out:
+        result["timed_out"] = True
         result["error"] = f"Command timed out after {timeout}s."
+    elif res.cancelled:
+        result["error"] = "You stopped this command before it finished."
     elif res.returncode != 0:
         _settle_nonzero_exit(result, command, res.returncode, result["stdout"], result["stderr"])
-    return result
+    return with_run_fields(result, record)
 
 
 _CAPTURE_CAP_CHARS = 1_000_000
@@ -981,7 +987,7 @@ def _run_captured(argv, cwd, env, timeout, on_start=None, output_limit=None):
 
 
 def _run_unsandboxed(command, shell, cwd, timeout, background, env=None, as_typed=False, on_start=None,
-                     output_limit=None) -> dict:
+                     output_limit=None, is_cancelled=None) -> dict:
     # Windows auto-correct: `python3` doesn't exist on Windows (it opens the
     # Microsoft Store stub). The model often uses `python3` out of habit from
     # Linux/macOS. Replace with `python` on Windows only — `python` is the
@@ -1068,7 +1074,10 @@ def _run_unsandboxed(command, shell, cwd, timeout, background, env=None, as_type
         _new_files = diff_outputs(_before, _watch_dirs)
         if _new_files:
             result["output_files"] = _new_files
-        if returncode != 0:
+        if is_cancelled is not None and is_cancelled():
+            # Stop tree-killed it, so the exit code is the kill signal, not the command's verdict.
+            result["error"] = "You stopped this command before it finished."
+        elif returncode != 0:
             _settle_nonzero_exit(result, command, returncode, result["stdout"], result["stderr"])
         return result
 
@@ -1132,7 +1141,13 @@ def _tool_run_shell(
     if mode == "unavailable":
         return _shell_error(cr._unavailable_message(reason, in_settings=True), _DETECTED_SHELL)
     if mode == "off":
-        return _run_unsandboxed(command, shell, cwd, timeout, background)
+        if background:
+            return _run_unsandboxed(command, shell, cwd, timeout, background)
+        record, result = run_inline(
+            "shell", "shell", _context_id, timeout,
+            lambda handle: _run_unsandboxed(command, shell, cwd, timeout, False, on_start=handle.attach,
+                                            is_cancelled=lambda: handle.cancelled))
+        return with_run_fields(result, record)
     return _run_sandboxed(cr, command, shell, cwd, sandbox.clamp_run_timeout(timeout), background, requested, policy, _context_id)
 
 
