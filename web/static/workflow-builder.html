@@ -699,7 +699,8 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
         h += tm + dt;
       } else {
         h += '<div class="grid3">' + cf('Minute', 'f-cmin', 'cmin', '0', S.cronMin) + cf('Hour', 'f-chour', 'chour', '9', S.cronHour) +
-          cf('Day of week', 'f-cdow', 'cdow', '*', S.cronDow) + '</div>';
+          cf('Day of week', 'f-cdow', 'cdow', '*', S.cronDow) + '</div>' +
+          '<div class="p" style="margin-top:4px">Day of week: e.g. mon-fri, mon,wed,fri, 0-4 (0=Mon)</div>';
       }
     }
     h += '<label for="f-tz">Timezone</label><input class="field" id="f-tz" data-f="tz" placeholder="Default timezone" ' +
@@ -1011,7 +1012,8 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     if (S.preset === '10m') { d.type = 'interval'; d.minutes = 10; }
     else if (S.preset === 'hourly') { d.type = 'interval'; d.minutes = 60; }
     else if (S.preset === 'daily') { d.type = 'cron'; d.day_of_week = '*'; clock(); }
-    else if (S.preset === 'weekdays') { d.type = 'cron'; d.day_of_week = '1-5'; clock(); }
+    // APScheduler numbers weeks from Monday=0, so crontab '1-5' would fire Tue-Sat; use names.
+    else if (S.preset === 'weekdays') { d.type = 'cron'; d.day_of_week = 'mon-fri'; clock(); }
     else if (S.preset === 'once') { d.type = 'date'; d.run_date = runAt(); }
     else if (S.preset === 'custom') {
       if (S.cronKind === 'interval') {
@@ -1058,7 +1060,8 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
       var hv = d.hour != null && d.hour !== '' ? d.hour : d.cron_hour;
       var h = hv == null || hv === '' ? 9 : Number(hv), m = d.minute == null || d.minute === '' ? 0 : Number(d.minute);
       if (dw === '*' && h === 9 && m === 0) return 'daily';
-      if (dw === '1-5' && h === 9 && m === 0) return 'weekdays';
+      // 'mon-fri' is what we save; legacy graphs saved '1-5' and still load as Weekdays.
+      if ((dw.toLowerCase() === 'mon-fri' || dw === '1-5') && h === 9 && m === 0) return 'weekdays';
       return 'custom';
     }
     return null;

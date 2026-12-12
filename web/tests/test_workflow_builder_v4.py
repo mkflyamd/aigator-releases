@@ -86,15 +86,16 @@ const el = () => ({
   querySelector() { return el(); }, remove() {},
 });
 global.window = { addEventListener() {}, gatorShell: {} };
+const toasts = [];     // elements the page appended to <body> (setToast), oldest first
 global.document = {
   getElementById(id) { return stubs[id] || (stubs[id] = el()); },
   addEventListener() {}, querySelector() { return null; },
   createElement() {
-    return { set textContent(v) {
+    return { setAttribute() {}, remove() {}, set textContent(v) {
       this.innerHTML = String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     } };
   },
-  body: { appendChild() {} },
+  body: { appendChild(n) { toasts.push(n); } },
 };
 global.location = { search: input.search || '' };
 global.navigator = { platform: 'Win32' };
@@ -105,7 +106,8 @@ const body = input.script.replace(/\}\)\(\);\s*$/,
   'dragTarget: dragTarget, undo: undo, redo: redo, render: render, iconFor: iconFor, attr: attr, ' +
   'openPicker: openPicker, closePicker: closePicker, addAt: addAt, pickerList: pickerList, ' +
   'loadPalette: loadPalette, stepName: stepName, palState: function () { return palState; }, ' +
-  'triggerData: triggerData, onInspClick: onInspClick, onInspInput: onInspInput, onInspKey: onInspKey };})();');
+  'triggerData: triggerData, onInspClick: onInspClick, onInspInput: onInspInput, onInspKey: onInspKey, ' +
+  'editJobId: function () { return editJobId; } };})();');
 (0, eval)(body);
 const t = global.window.__t;
 const out = {};
@@ -149,7 +151,14 @@ out.presets = [
   pre({ type: 'cron', day_of_week: '1-5', hour: 9, minute: 0 }),
   pre({ type: 'cron', day_of_week: '1', hour: 7, minute: 30 }),
   pre({ type: 'date', run_date: '2026-12-15 08:30' }), pre({}),
+  pre({ type: 'cron', day_of_week: 'mon-fri', hour: 9, minute: 0 }),   // current form
+  pre({ type: 'cron', day_of_week: 'mon-fri', hour: 8, minute: 0 }),   // other time: custom, not weekdays
 ];
+// a legacy '1-5' graph hydrates as Weekdays and re-saves normalised to 'mon-fri'
+pre({ type: 'cron', day_of_week: '1-5', hour: 9, minute: 0 });
+out.legacyWeekdaysEmit = t.emitGraph().nodes[0].data;
+pre({ type: 'cron', day_of_week: 'mon-fri', hour: 8, minute: 0 });
+out.monFriCustom = { kind: t.S.cronKind, dow: t.S.cronDow, data: t.emitGraph().nodes[0].data };
 
 // 5. reorder + drop-slot math (5 steps, 700px canvas -> z=.7308, ty=65)
 t.hydrate({
@@ -345,7 +354,54 @@ out.editModel = trig({ model: '' }, 'hourly').model;
   t.onInspKey(key('ArrowDown'));   // -> 1 (m-b)
   t.onInspKey(key('Enter'));
   out.ddKeys = { model: t.S.model, closed: t.S.dd === false };
-  console.log(JSON.stringify(out));
+
+  // save(): drive the real Schedule button against a recording fetch
+  global.window.__CSRF_TOKEN__ = 'aigator-fake-api-key';
+  const calls = [];
+  const rec = (reply) => (url, opts) => {
+    // the Settings pane may fetch memories after a save (needs a real DOM host to paint, so it stays
+    // pending here); only /api/workflow/save is recorded
+    if (url !== '/api/workflow/save') return new Promise(() => {});
+    calls.push({ url: url, method: opts.method, headers: opts.headers, body: JSON.parse(opts.body) });
+    return reply instanceof Error ? Promise.reject(reply)
+      : Promise.resolve({ ok: true, json: () => Promise.resolve(reply) });
+  };
+  const tick = () => new Promise(r => setTimeout(r, 0));
+  const lastToast = () => toasts.length ? { text: toasts[toasts.length - 1].innerHTML, cls: toasts[toasts.length - 1].className } : null;
+  const clickSchedule = async (reply) => {
+    calls.length = 0; toasts.length = 0;
+    global.fetch = rec(reply);
+    stubs['btn-schedule'].onclick();
+    await tick(); await tick();
+    return { calls: calls.slice(), toast: lastToast() };
+  };
+  const ready = () => { t.hydrate(input.GRAPH_V4); t.S.dirty = true; };
+  const ok = { ok: true, job_id: 'j9', name: 'Morning digest', next_run_time: '2026-12-13T09:00:00' };
+  ready();
+  const expectGraph = JSON.stringify(t.emitGraph());      // what the Schedule click must send
+  const first = await clickSchedule(ok);
+  out.saveFirst = { n: first.calls.length, call: first.calls[0], dirty: t.S.dirty,
+                    graphMatches: JSON.stringify(first.calls[0].body.graph) === expectGraph,
+                    editJobId: t.editJobId(), nextRun: !!t.S.nextRun, toast: first.toast };
+  t.S.dirty = true;
+  const second = await clickSchedule({ ok: true, job_id: 'j9', name: 'Morning digest', next_run_time: null });
+  out.saveSecond = { call: second.calls[0], dirty: t.S.dirty, editJobId: t.editJobId(), toast: second.toast,
+                     button: stubs['btn-schedule'].disabled };
+  t.S.dirty = true;
+  const bad = await clickSchedule({ ok: false, error: 'Invalid workflow graph' });
+  out.saveBad = { n: bad.calls.length, dirty: t.S.dirty, editJobId: t.editJobId(), toast: bad.toast,
+                  button: stubs['btn-schedule'].disabled };
+  const net = await clickSchedule(new Error('offline'));
+  out.saveNet = { toast: net.toast, button: stubs['btn-schedule'].disabled };
+  // guards: Once without a date, and nothing to schedule yet -> no request at all
+  ready(); t.S.preset = 'once'; t.S.runDate = ''; t.render();
+  const nodate = await clickSchedule(ok);
+  out.saveNoDate = { n: nodate.calls.length, toast: nodate.toast };
+  t.S.preset = null; t.render();
+  const notReady = await clickSchedule(ok);
+  out.saveNotReady = { n: notReady.calls.length, disabled: stubs['btn-schedule'].disabled };
+
+  process.stdout.write(JSON.stringify(out), () => process.exit(0));   // toast timers must not hold the process
 })();
 """
 
@@ -413,7 +469,18 @@ def test_hydrate_walks_edges_keeps_orphans_and_holders(harness):
 
 
 def test_preset_detection_table(harness):
-    assert harness["presets"] == ["10m", "hourly", "daily", "weekdays", "custom", "once", None]
+    assert harness["presets"] == ["10m", "hourly", "daily", "weekdays", "custom", "once", None,
+                                  "weekdays", "custom"]    # legacy '1-5' and 'mon-fri' at 9:00 both -> Weekdays
+
+
+def test_weekdays_use_mon_fri_not_crontab_numbers(harness):
+    # APScheduler numbers weeks from Monday=0, so '1-5' would fire Tue-Sat
+    assert harness["legacyWeekdaysEmit"]["day_of_week"] == "mon-fri"     # re-save normalises the legacy form
+    m = harness["monFriCustom"]                                          # mon-fri at 8:00 is NOT the Weekdays chip
+    assert m["kind"] == "cron" and m["dow"] == "mon-fri"
+    assert m["data"]["day_of_week"] == "mon-fri" and str(m["data"]["hour"]) == "8"
+    assert "mon-fri, mon,wed,fri, 0-4 (0=Mon)" in harness["inspCustomCron"]
+    assert "cron · 0 9 * * mon-fri" in harness["inspWeekdays"]           # "Saved as" derives from triggerData
 
 
 def test_drop_slot_math_and_history(harness):
@@ -517,7 +584,7 @@ def test_trigger_resolver_maps_every_chip_to_compiler_args(harness):
     assert t["hourly"] == {**base, "type": "interval", "minutes": 60}
     assert t["daily"] == {**base, "type": "cron", "day_of_week": "*", "hour": 9, "minute": 0,
                           "timezone": "Asia/Kolkata"}
-    assert t["weekdays"] == {**base, "type": "cron", "day_of_week": "1-5", "hour": 9, "minute": 0}
+    assert t["weekdays"] == {**base, "type": "cron", "day_of_week": "mon-fri", "hour": 9, "minute": 0}
     # a chosen Time on Daily is honoured; hour stays a string so a midnight 0 survives
     # the compiler's `hour or cron_hour or 9`
     assert t["dailyAt"] == {**base, "type": "cron", "day_of_week": "*", "hour": "0", "minute": 30}
@@ -547,6 +614,55 @@ def test_edit_mode_clears_model_pin_with_empty_string(harness, harness_edit):
     assert "editModel" not in harness
     assert harness_edit["editModel"] == ""                 # update_job: '' clears the pin
     assert harness_edit["editSettings"] == {"facts": True, "staticCopy": False}
+
+
+def _assert_save_request(call):
+    assert call["url"] == "/api/workflow/save" and call["method"] == "POST"
+    assert call["headers"] == {"Content-Type": "application/json", "X-CSRF-Token": "aigator-fake-api-key"}
+
+
+def test_save_creates_then_updates(harness):
+    f = harness["saveFirst"]
+    assert f["n"] == 1
+    _assert_save_request(f["call"])
+    assert set(f["call"]["body"]) == {"graph"}              # create: no job_id at all
+    assert f["graphMatches"] is True                        # body.graph IS emitGraph()
+    assert f["call"]["body"]["graph"]["nodes"][0]["type"] == "trigger"
+    assert f["dirty"] is False and f["editJobId"] == "j9" and f["nextRun"] is True
+    assert 'Scheduled "Morning digest".' in f["toast"]["text"] and "Next run:" in f["toast"]["text"]
+    assert "err" not in f["toast"]["cls"]
+    s = harness["saveSecond"]                               # the same window now updates the job it created
+    _assert_save_request(s["call"])
+    assert s["call"]["body"]["job_id"] == "j9"
+    assert s["dirty"] is False and s["editJobId"] == "j9"
+    assert 'Updated "Morning digest".' in s["toast"]["text"] and "Next run:" not in s["toast"]["text"]
+    assert s["button"] is False                             # Schedule is usable again after a save
+
+
+def test_save_in_edit_mode_sends_job_id_and_clears_model_pin(harness_edit):
+    f = harness_edit["saveFirst"]
+    _assert_save_request(f["call"])
+    assert f["call"]["body"]["job_id"] == "j1"
+    assert f["call"]["body"]["graph"]["nodes"][0]["data"]["model"] == ""   # '' clears the pin on update
+    assert 'Updated "Morning digest".' in f["toast"]["text"]
+    assert f["editJobId"] == "j1" and f["dirty"] is False   # an update keeps the job it edits
+
+
+def test_save_failures_keep_state_and_report(harness):
+    b = harness["saveBad"]
+    assert b["n"] == 1 and b["dirty"] is True and b["editJobId"] == "j9"    # nothing is marked saved
+    assert "Invalid workflow graph" in b["toast"]["text"] and "err" in b["toast"]["cls"]
+    assert b["button"] is False
+    n = harness["saveNet"]
+    assert "Save failed: offline" in n["toast"]["text"] and "err" in n["toast"]["cls"]
+    assert n["button"] is False                             # a failed save does not wedge the button
+
+
+def test_save_guards_send_no_request(harness):
+    d = harness["saveNoDate"]
+    assert d["n"] == 0 and "Pick a date" in d["toast"]["text"] and "err" in d["toast"]["cls"]
+    r = harness["saveNotReady"]
+    assert r["n"] == 0 and r["disabled"] is True            # no schedule -> Schedule is disabled and inert
 
 
 def test_inspector_settings_state(harness):
