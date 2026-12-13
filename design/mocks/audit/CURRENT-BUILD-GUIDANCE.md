@@ -244,10 +244,11 @@ until preset + step, Schedule creates the job, reopen with `?job_id=` is lossles
 a reconstructed graph. Dark and light both render titlebar, canvas and inspector
 without dark-field glitches. Zero uncaught console errors, no CSP violations.
 
-### Screenshots (workspace-local PNGs, untracked)
+### Screenshots (design/mocks/, tracked)
 
-Workspace-local PNGs under the SDD workspace for this build (untracked); copy to
-`design/mocks/img/` for the hub:
+The v4 review record, committed next to the v3 set (Design Head's review record for
+this branch — no further design gate unless builder visuals change beyond what is
+logged here):
 
 - `live-3-editing-dark.png` — 2 steps, step selected, step inspector, dark
 - `live-5-editing-light.png` — same state, light
@@ -257,6 +258,19 @@ Workspace-local PNGs under the SDD workspace for this build (untracked); copy to
 - `live-1-drag-mid.png` — reorder drag, hot edge + "Move here"
 - `live-2-dd-open-dark.png` — model dropdown open
 - `live-7-minimap-light.png` — 6-step chain with MiniMap, light
+- `mock-editing-dark.png` / `mock-editing-light.png` — the approved mock
+  (`workflow-builder-next.html`) in the same mid-edit state, for side-by-side
+
+### Design sign-off — 2026-12-12
+
+Design Head spot-checked live-3/4/5/7 against the mock and granted sign-off: visual
+truth met in both themes, all five logged deviations approved (including the `mon-fri`
+ruling). One raised item — "step node text hierarchy swapped" — was checked against
+`stepMeta` (workflow-builder.html:500-503) and the mock's `stepMeta` (:297) and
+withdrawn: line 1 is the palette display name, line 2 the instruction, as specced. The
+raw skill id appears only as a line-1 fallback for an unknown/retired id, so a stale
+job stays readable instead of blank. No further design gate on this branch; if builder
+visuals change beyond what is logged here, re-ping Design Head with the delta.
 
 ### Render artifacts to remember
 
