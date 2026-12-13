@@ -891,3 +891,18 @@ def test_rows_of_other_folders_are_filtered_when_there_are_too_many_folders_for_
     ags.refresh_index(PROJECT, homes=[home_for(tmp_path)])
     homes = [home_for(tmp_path), *(ags.SourceHome("windows", tmp_path, f"C:\\n{i}") for i in range(ags.index._MAX_KEYS))]
     assert [r["id"] for r in ags.scan_project(PROJECT, homes=homes, agents=("claude",))] == ["c1"]
+
+
+def test_a_session_title_with_a_lone_surrogate_does_not_stop_the_sync(tmp_path):
+    # json.dumps writes the surrogate as a "\ud83d" escape; parsing it back yields the
+    # lone surrogate, which sqlite3 refuses to bind. Before the index cleaned rows, the
+    # whole unit's batch rolled back on every refresh and History never listed anything.
+    # The bad file is newest, so it lands in the first executemany it participates in.
+    home = home_for(tmp_path)
+    put_claude(tmp_path, "good", [claude_user("fine")], mtime=1_700_000_000)
+    put_claude(tmp_path, "bad", [claude_user("crash \ud83d now")], mtime=1_800_000_000)
+    assert sorted(r["id"] for r in scan(homes=[home])) == ["bad", "good"]
+    unit = ags._units([home])[0]
+    assert unit.key in ags._SYNCED, "the unit counts as synced, so no refresh retries forever"
+    titles = {r["id"]: r.get("title", "") for r in ags.scan_project(PROJECT, homes=[home], agents=("claude",))}
+    assert "?" in titles["bad"] and "\ud83d" not in titles["bad"]

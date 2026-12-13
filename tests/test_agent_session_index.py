@@ -1,3 +1,4 @@
+import json
 import sqlite3
 
 import pytest
@@ -120,3 +121,14 @@ def test_deleted_conversation_text_is_overwritten():
         assert con.execute("PRAGMA secure_delete").fetchone()[0] == 1
     finally:
         con.close()
+
+
+def test_a_lone_surrogate_row_does_not_lose_the_batch():
+    # A transcript can carry a "\ud83d" escape that json.loads turns into a lone
+    # surrogate. sqlite3 refuses to bind one, and inside executemany that rolls back
+    # the whole transaction -- one damaged file would stop History for good.
+    bad = {**row("bad", sid="s2"), "title": json.loads('"oops \\ud83d"')}
+    index.apply([row("a"), bad], [])
+    assert sorted(index.known("u1")) == ["a", "bad"]
+    titles = {r["session_id"]: r for r in index.rows("windows", "claude", ["c:/work/app"])}
+    assert "?" in titles["s2"]["title"] and "\ud83d" not in titles["s2"]["title"]

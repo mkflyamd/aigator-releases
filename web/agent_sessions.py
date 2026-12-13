@@ -596,7 +596,9 @@ def _sync_unit(unit: Unit, red, slugs: frozenset[str] | None = None) -> bool:
                     batch = []
             if batch or gone:
                 index.apply(batch, gone)
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, ValueError) as exc:
+            # ValueError: a damaged transcript can fail the same way in a parser as it
+            # would in the index binding; one unit must not break the History route.
             _log.warning("History index could not be updated: %s", exc)
             _SYNCED.clear()  # the index may have been rebuilt from scratch; check every unit again
             return True

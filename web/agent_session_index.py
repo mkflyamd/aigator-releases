@@ -115,15 +115,31 @@ def populated() -> set[str]:
         return {u for (u,) in con.execute("SELECT DISTINCT unit FROM sessions")}
 
 
+def _encodable(value: str) -> str:
+    r"""Text sqlite can bind. A transcript can hold a lone surrogate (a "\ud83d" escape
+    that survives json.loads), and sqlite3 raises UnicodeEncodeError for one — inside
+    executemany that rolls back every other row in the batch, so one damaged file would
+    stop History for good. A ? stands in for the character that cannot be encoded."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return value.encode("utf-8", "replace").decode("utf-8")
+    return value
+
+
+def _clean(row: dict) -> dict:
+    return {k: _encodable(v) if isinstance(v, str) else v for k, v in row.items()}
+
+
 def apply(rows: list[dict], removed: list[str]) -> None:
     """Upsert parsed rows and delete rows for vanished files in one transaction."""
     with _WRITE_LOCK, _db() as con:
-        con.executemany("DELETE FROM sessions WHERE path = ?", [(p,) for p in removed])
+        con.executemany("DELETE FROM sessions WHERE path = ?", [(_encodable(p),) for p in removed])
         con.executemany(
             "INSERT OR REPLACE INTO sessions (path, unit, home, source, agent, session_id, cwd, cwd_key, title, branch, "
             "started_at, last_active_at, mtime_ns, size, preview) VALUES (:path, :unit, :home, :source, :agent, "
             ":session_id, :cwd, :cwd_key, :title, :branch, :started_at, :last_active_at, :mtime_ns, :size, :preview)",
-            rows,
+            [_clean(r) for r in rows],
         )
 
 
