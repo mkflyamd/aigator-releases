@@ -298,6 +298,35 @@ stubs['insp'].innerHTML = 'DIRTY'; t.undo();
 out.undoRepaint = stubs['insp'].innerHTML !== 'DIRTY';
 stubs['insp'].innerHTML = 'DIRTY'; t.redo();
 out.redoRepaint = stubs['insp'].innerHTML !== 'DIRTY';
+// trigger end_date survives hydrate -> emit -> hydrate (a time-boxed job must stay time-boxed)
+const g1 = (data) => ({ nodes: [{ id: 'n1', type: 'trigger', data: data },
+                                { id: 'n2', type: 'skill', data: { id: 'jira', instruction: 'x' } }],
+                        edges: [{ source: 'n1', target: 'n2' }] });
+t.hydrate(g1({ type: 'interval', minutes: 30, end_date: '2027-01-01' }));
+const ed1 = t.emitGraph(); t.hydrate(ed1); const ed2 = t.emitGraph();
+t.hydrate(g1({ type: 'interval', minutes: 30 }));
+out.endDate = { first: ed1.nodes[0].data.end_date, idem: JSON.stringify(ed2) === JSON.stringify(ed1),
+                cleared: !('end_date' in t.emitGraph().nodes[0].data) };
+// chat cron with a minute but no hour is really hourly: it must stay hourly, not become Daily 09:00
+out.hourlyCron = {};
+[0, 30].forEach((m) => {
+  t.hydrate(g1({ type: 'cron', minute: m }));
+  t.S.sel = 'trig'; t.render();
+  const first = t.triggerData(), shown = insp();
+  t.hydrate(t.emitGraph()); const again = t.triggerData();
+  out.hourlyCron[m] = { preset: t.S.preset, hour: first.hour, minute: first.minute, again: JSON.stringify(again) === JSON.stringify(first),
+                        form: shown.includes('id="f-chour"') && shown.includes('value="*"'),
+                        saved: shown.includes('cron · ' + m + ' * * * *'), noDailyChip: !shown.includes('id="pre-daily" data-pre="daily" aria-pressed="true"') };
+});
+// an open picker must not steal focus from a field being typed into in the inspector
+t.hydrate(g1({ type: 'interval', minutes: 30 })); t.openPicker(0, false);
+let pkFocus = 0; const ta = {};
+stubs['pkq'] = Object.assign(el(), { focus() { pkFocus++; }, value: '' });
+stubs['insp'].contains = (x) => x === ta;
+document.activeElement = ta; t.render(); const whileTyping = pkFocus;
+document.activeElement = null; t.render();
+out.pickerFocus = { whileTyping: whileTyping, otherwise: pkFocus - whileTyping };
+t.closePicker();
 
 (async () => {
   global.fetch = () => Promise.reject(new Error('offline'));
@@ -736,6 +765,22 @@ def test_inspector_handlers_drive_state(harness):
 def test_undo_redo_repaint_a_dirty_inspector(harness):
     assert harness["undoRepaint"] is True
     assert harness["redoRepaint"] is True
+
+
+def test_trigger_end_date_survives_resave(harness):
+    assert harness["endDate"] == {"first": "2027-01-01", "idem": True, "cleared": True}
+
+
+def test_picker_does_not_steal_focus_from_the_inspector(harness):
+    assert harness["pickerFocus"] == {"whileTyping": 0, "otherwise": 1}
+
+
+@pytest.mark.parametrize("minute", ["0", "30"])
+def test_chat_cron_without_hour_stays_hourly(harness, minute):
+    c = harness["hourlyCron"][minute]
+    assert c["preset"] == "custom"                      # never Daily/Weekdays: those pin hour 9
+    assert c["hour"] == "*" and c["minute"] == minute   # '*' is truthy for the compiler: still every hour
+    assert c["again"] is True and c["form"] is True and c["saved"] is True and c["noDailyChip"] is True
 
 
 def test_model_dropdown_fetches_on_open_and_is_keyboard_operable(harness):

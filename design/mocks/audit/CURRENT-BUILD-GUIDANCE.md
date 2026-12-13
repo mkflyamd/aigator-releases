@@ -214,9 +214,17 @@ inventory + full `web/tests` suite (1016 passed, 1 skipped) green.
 - Fixed during the pass (5f1c0c3f): after Undo of an instruction edit the inspector
   textarea kept the typed text (inspector repaint skipped on identical markup).
   Pinned by `test_undo_redo_repaint_a_dirty_inspector`.
-- Pre-existing, not v4: a cron trigger with a minute but no hour hydrates as
-  "Daily 09:00" (compiler default `hour or cron_hour or 9`), so re-saving such a job
-  would change its schedule.
+- Fixed in the final review wave: a chat-created cron with a minute but no hour (it
+  fires every hour) used to hydrate as Daily 09:00 or a Custom cron with a blank Hour,
+  and re-save pinned hour 9. It now loads as Custom cron with Hour `*` and re-saves
+  hourly ("Saved as" `cron · 30 * * * *`). A trigger `end_date` is now carried through
+  hydrate and re-save instead of being dropped.
+- Known gap (follow-up issue): a Daily/Weekdays job saved at another time (e.g. 07:30)
+  loads as Custom cron, because the Daily/Weekdays chips only match 09:00. Detecting
+  it as Daily would re-emit 09:00 and change the schedule unless those presets gain
+  editable times.
+- Known gap (follow-up issue): a one-time job's `run_date` loses its UTC offset on
+  re-save; keeping it needs field-edit tracking.
 
 ### Not covered by the live pass
 
@@ -236,18 +244,19 @@ until preset + step, Schedule creates the job, reopen with `?job_id=` is lossles
 a reconstructed graph. Dark and light both render titlebar, canvas and inspector
 without dark-field glitches. Zero uncaught console errors, no CSP violations.
 
-### Screenshots (untracked, in the build worktree)
+### Screenshots (workspace-local PNGs, untracked)
 
-Copy to `design/mocks/img/` on the hub:
+Workspace-local PNGs under the SDD workspace for this build (untracked); copy to
+`design/mocks/img/` for the hub:
 
-- `C:\Users\maykulka\POCs\aigator-graphiti-workflow\.superpowers\sdd\2026-12-12-workflow-builder-v4\live-3-editing-dark.png` — 2 steps, step selected, step inspector, dark
-- `...\live-5-editing-light.png` — same state, light
-- `...\live-4-saved-as-dark.png` — trigger inspector with "Saved as", dark
-- `...\live-6-saved-as-light.png` — trigger inspector with "Saved as", light
-- `...\live-0-empty-dark.png` — ghost empty state, settings inspector, dark
-- `...\live-1-drag-mid.png` — reorder drag, hot edge + "Move here"
-- `...\live-2-dd-open-dark.png` — model dropdown open
-- `...\live-7-minimap-light.png` — 6-step chain with MiniMap, light
+- `live-3-editing-dark.png` — 2 steps, step selected, step inspector, dark
+- `live-5-editing-light.png` — same state, light
+- `live-4-saved-as-dark.png` — trigger inspector with "Saved as", dark
+- `live-6-saved-as-light.png` — trigger inspector with "Saved as", light
+- `live-0-empty-dark.png` — ghost empty state, settings inspector, dark
+- `live-1-drag-mid.png` — reorder drag, hot edge + "Move here"
+- `live-2-dd-open-dark.png` — model dropdown open
+- `live-7-minimap-light.png` — 6-step chain with MiniMap, light
 
 ### Render artifacts to remember
 

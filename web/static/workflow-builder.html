@@ -208,7 +208,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   // ── State (single source; render() is a pure function of it) ──
   var S = {
     preset: null,          // null | '10m'|'hourly'|'daily'|'weekdays'|'once'|'custom'
-    name: '', model: '', tz: '',
+    name: '', model: '', tz: '', endDate: '',   // endDate: carried through from a loaded job (no field edits it)
     minutes: '', hour: '', minute: '', dow: '', runDate: '', runTime: '',
     cronMin: '', cronHour: '', cronDow: '',   // custom-cron fields (compiler args)
     cronKind: 'cron',        // custom preset sub-choice: 'cron' | 'interval' | 'date'
@@ -582,8 +582,9 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
       '<button class="rf-btn sq" data-act="lock" title="' + (S.lock ? 'Unlock' : 'Lock') + ' canvas">' + ic(S.lock ? 'lock' : 'unlock') + '</button></div></div>' +
       mm + (S.pk ? pickerHTML(L, z, tx, ty) : '');
     if (S.pk) {
-      var pq = document.getElementById('pkq');
-      if (pq && typeof pq.focus === 'function') {
+      var pq = document.getElementById('pkq'), ia = document.getElementById('insp'), fa = document.activeElement;
+      // do not steal focus from a field being typed into in the inspector (it re-renders the canvas per keystroke)
+      if (pq && typeof pq.focus === 'function' && !(fa && ia && ia.contains && ia.contains(fa))) {
         pq.focus();
         if (pq.setSelectionRange) pq.setSelectionRange(pq.value.length, pq.value.length);
       }
@@ -1025,6 +1026,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
       }
     } else { d.type = 'interval'; d.minutes = 60; }
     if (d.type === 'cron' && S.tz) d.timezone = S.tz;   // only cron carries a timezone
+    if (S.endDate) d.end_date = S.endDate;              // time-boxed jobs stay time-boxed (compiler reads trigger.end_date)
     return d;
   }
   function emitGraph() {
@@ -1058,7 +1060,9 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
       var dw = d.day_of_week == null || d.day_of_week === '' ? '*' : String(d.day_of_week);
       // An explicit 0 is midnight, not the compiler's "unset" default of 9.
       var hv = d.hour != null && d.hour !== '' ? d.hour : d.cron_hour;
-      var h = hv == null || hv === '' ? 9 : Number(hv), m = d.minute == null || d.minute === '' ? 0 : Number(d.minute);
+      // No hour at all (chat crons omit it) means every hour, which no Daily/Weekdays chip can express.
+      if (hv == null || hv === '') return 'custom';
+      var h = Number(hv), m = d.minute == null || d.minute === '' ? 0 : Number(d.minute);
       if (dw === '*' && h === 9 && m === 0) return 'daily';
       // 'mon-fri' is what we save; legacy graphs saved '1-5' and still load as Weekdays.
       if ((dw.toLowerCase() === 'mon-fri' || dw === '1-5') && h === 9 && m === 0) return 'weekdays';
@@ -1074,6 +1078,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     S.minute = str(d.minute);
     S.dow = str(d.day_of_week);
     S.cronHour = S.hour; S.cronMin = S.minute; S.cronDow = S.dow;
+    if (d.type === 'cron' && !S.hour) S.cronHour = '*';   // hour-less cron fires hourly: keep it so on re-save
     S.runDate = ''; S.runTime = '';
     var rd = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}))?/.exec(str(d.run_date));
     if (rd) { S.runDate = rd[1]; S.runTime = rd[2] || ''; }
@@ -1099,7 +1104,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     Object.keys(byId).forEach(function (id) {          // orphans: keep, don't drop
       if (!reached[id]) order.push(byId[id]);
     });
-    S.steps = []; S.mem = false; S.preset = null;
+    S.steps = []; S.mem = false; S.preset = null; S.endDate = '';
     S.nextRun = ''; S.dd = false; factsData = null; factsLoading = false;
     S.sel = null; S.hist = []; S.redo = []; S.zoomAdj = null; S.pk = null;
     var seenTrigger = false;
@@ -1117,6 +1122,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
         S.name = d.label || '';
         S.model = d.model || '';
         S.tz = d.timezone || '';
+        S.endDate = d.end_date || '';
         S.preset = detectPreset(d);
         applyPresetToFields(d);   // raw field values for 'custom' / 'once'
       }
