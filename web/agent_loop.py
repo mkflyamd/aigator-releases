@@ -795,6 +795,12 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             lines.append(f"Timezone: {clean(inputs['cron_timezone'], 40)}")
         if inputs.get("token_budget") is not None:
             lines.append(f"Token budget: {clean(inputs['token_budget'], 10)}")
+        memory = inputs.get("memory_enabled")
+        if memory is True:
+            lines.append(
+                "\U0001f9e0 Memory: enabled — facts from each run are "
+                "stored in a knowledge graph and recalled on future runs"
+            )
         lines.append("It will run on its own later without asking again")
         lines.append(f"Instructions (first 300 characters): {clean(inputs.get('prompt') or '', 300)}")
         return "\n".join(lines)
@@ -822,7 +828,14 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             return f'  {node_id}("{text}"):::{kind}'
 
         chosen, extra, left_out = _schedule_skill_view(inputs)
+        memory = inputs.get("memory_enabled") is True
         out = ["flowchart LR", node("trigger", "T", when, "Starts the job")]
+        if memory:
+            out += [
+                node("memory", "M", "\U0001f9e0 Memory",
+                     "Facts saved &amp; recalled across runs"),
+                "  T --> M",
+            ]
         for i, sid in enumerate(chosen):
             if _skill_known(sid):
                 n = len(_shared.SKILL_TOOLS_MAP.get(sid, ()))
@@ -830,6 +843,8 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                         f"  T --> S{i}", f"  S{i} --> R"]
             else:
                 out += [node("missing", f"S{i}", label(sid, 40), "not installed"), f"  T --> S{i}"]
+        if memory:
+            out += ["  M --> S0" if chosen else "  M --> R"]
         if extra:
             out += [node("skill", "SX", f"and {extra} more"), "  T --> SX", "  SX --> R"]
         for i, (sid, word) in enumerate(left_out):

@@ -21,7 +21,7 @@ def _run_coro(coro):
 
 
 def _make_draft_run_fn(draft_type: str, draft_data: dict, final_text: str = "Draft ready."):
-    async def _run_fn(prompt, skills=None):
+    async def _run_fn(prompt, skills=None, model=None):
         yield f"data: {json.dumps({'draft': draft_type, 'draftData': draft_data})}\n\n"
         yield f"data: {json.dumps({'text': final_text})}\n\n"
         yield "data: [DONE]\n\n"
@@ -119,7 +119,7 @@ def test_multiple_drafts_from_one_task_both_persisted(env):
     d1 = _drafts.create_draft("email-send", {"to": "a@b.com"}, {})
     d2 = _drafts.create_draft("slack-post", {"channel_id": "C1", "message": "hi"}, {})
 
-    async def _run_fn(prompt, skills=None):
+    async def _run_fn(prompt, skills=None, model=None):
         yield f"data: {json.dumps({'draft': 'email-send', 'draftData': {'draft_id': d1}})}\n\n"
         yield f"data: {json.dumps({'draft': 'slack-post', 'draftData': {'draft_id': d2}})}\n\n"
         yield "data: [DONE]\n\n"

@@ -132,6 +132,7 @@ SENSITIVE_ROUTES: frozenset[str] = frozenset({
     "POST /api/upload/onedrive",
     "POST /api/web-pins",
     "POST /api/web-pins/{pin_id}/snapshot",
+    "POST /api/workflow/save",
     "POST /api/widgets",
     "DELETE /api/widgets/{widget_id}",
     "PATCH /api/widgets/{widget_id}",
