@@ -111,17 +111,47 @@ def test_each_distro_keeps_its_own_saved_result(monkeypatch):
     assert _saved("Debian")["found"] == {"claude": "claude"}
 
 
-def test_a_failed_probe_is_not_remembered(monkeypatch):
-    _probe_env(monkeypatch, False, None)
+def test_a_failed_probe_is_remembered_as_a_failure_not_as_a_result(monkeypatch):
+    calls = _probe_env(monkeypatch, False, None)
     assert generic_agent._wsl_probe() == ("Ubuntu", {})
-    assert not generic_agent._WSL_STATE.exists()
+    # The two cold-start tries of one ask, and no found key: the distro's answer is unknown.
+    assert len(calls) == 2
+    assert "found" not in _saved()
+    assert _saved()["probe_failed_at"] == pytest.approx(time.time(), abs=60)
+
+
+def test_a_failed_probe_is_not_asked_again_before_the_reprobe_age(monkeypatch):
+    calls = _probe_env(monkeypatch, False, None)
+    generic_agent._wsl_probe()
+    generic_agent._wsl_probe()
+    assert len(calls) == 2, "a stopped distro is not booted again on the next refresh"
+
+
+def test_a_failure_older_than_the_reprobe_age_boots_again(monkeypatch):
+    calls = _probe_env(monkeypatch, False)
+    _save_state(Ubuntu={"probe_failed_at": time.time() - generic_agent._WSL_REPROBE_SECONDS - 1})
+    assert generic_agent._wsl_probe() == ("Ubuntu", {"codex": "codex"})
+    assert len(calls) == 1
+
+
+def test_a_probe_that_works_clears_the_failure(monkeypatch):
+    calls = _probe_env(monkeypatch, False, None)
+    generic_agent._wsl_probe()
+    assert _saved()["probe_failed_at"] != 0
+    monkeypatch.setattr(generic_agent, "_wsl_run", lambda args, script=None: "codex=/home/u/.local/bin/codex\n")
+    assert generic_agent._wsl_probe(max_age=0) == ("Ubuntu", {"codex": "codex"})
+    assert _saved()["probe_failed_at"] == 0
+    assert _saved()["found"] == {"codex": "codex"}
 
 
 def test_a_failed_reprobe_keeps_the_last_saved_agents(monkeypatch):
-    _probe_env(monkeypatch, True, None)
+    calls = _probe_env(monkeypatch, True, None)
     _save_state(Ubuntu={"found": {"claude": "claude"}, "found_at": 1})
     assert generic_agent._wsl_probe() == ("Ubuntu", {"claude": "claude"})
     assert _saved()["found"] == {"claude": "claude"}
+    # The failure ages out the re-probe too: a running distro is not asked again next minute.
+    generic_agent._wsl_probe()
+    assert len(calls) == 2
 
 
 def test_redetect_is_throttled_to_once_a_minute(monkeypatch):

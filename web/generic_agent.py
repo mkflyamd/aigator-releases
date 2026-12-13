@@ -331,6 +331,10 @@ def _wsl_probe(max_age: float = _WSL_REPROBE_SECONDS) -> tuple[str | None, dict[
     saved = _wsl_state(distro)
     if _wsl_state_usable(saved, "found", distro, max_age):
         return distro, saved["found"]
+    if time.time() - saved.get("probe_failed_at", 0) < max_age:
+        # The last ask failed, and failures age out on the same clock as results: asking
+        # again would start a stopped distro once a minute instead of once per re-probe.
+        return distro, saved.get("found", {})
     names: dict[str, str] = {}
     for agent in SUPPORTED_AGENTS:
         if _wsl_capable(agent):
@@ -351,8 +355,11 @@ def _wsl_probe(max_age: float = _WSL_REPROBE_SECONDS) -> tuple[str | None, dict[
         if name in names and path.startswith("/") and not path.startswith("/mnt/"):
             found.setdefault(names[name], name)
     if out is None:
+        # Remember only that the ask failed. Saving found={} here would mark a stopped
+        # distro as probed for good, so its agents would never be seen after an install.
+        _wsl_state_save(distro, probe_failed_at=time.time())
         return distro, saved.get("found", {})
-    _wsl_state_save(distro, found=found, found_at=time.time())
+    _wsl_state_save(distro, found=found, found_at=time.time(), probe_failed_at=0)
     return distro, found
 
 
