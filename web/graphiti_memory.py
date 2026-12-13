@@ -307,8 +307,10 @@ class MemoryEngine:
                 group_ids=[_group_id(job_id)],
             )
         except Exception:
+            # Re-raise: the only caller (the workflow memory route) logs it and shows
+            # an error, so a failed search is not mistaken for "nothing remembered".
             _log.exception("Memory fact listing failed for job %s", job_id)
-            return []
+            raise
 
         facts: list[str] = []
         for edge in results or []:

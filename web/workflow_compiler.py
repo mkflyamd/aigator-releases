@@ -5,7 +5,7 @@ Input shape (from @xyflow/react):
 
 Output shape:
   {"name": ..., "prompt": ..., "trigger_type": ..., "trigger_args": ...,
-   "skills": [...], "memory_enabled": ...}
+   "skills": [...], "memory_enabled": ..., "end_date": ..., "model": ...}
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ def compile_workflow(graph: dict | str) -> dict | None:
     """Compile a React Flow node graph into scheduler.add_job() kwargs.
 
     Returns None on invalid input, or a dict with keys:
-      name, prompt, trigger_type, trigger_args, skills, memory_enabled, end_date
+      name, prompt, trigger_type, trigger_args, skills, memory_enabled, end_date, model
     """
     if isinstance(graph, str):
         try:

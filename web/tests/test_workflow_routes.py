@@ -228,6 +228,11 @@ class TestMemoryFactsEndpoint:
         )
 
         class FakeEngine:
+            toggled = []
+
+            def toggle(self, on):
+                self.toggled.append(on)
+
             async def list_facts(self, job_id, query=""):
                 assert job_id == job["job_id"]  # scoped to this job only
                 return ["codename is purple-otter"]
@@ -241,10 +246,38 @@ class TestMemoryFactsEndpoint:
         resp = await get_workflow_memory(job["job_id"])
         assert resp["enabled"] is True
         assert resp["facts"] == ["codename is purple-otter"]
+        assert FakeEngine.toggled == [True]   # the route turns the engine on itself
 
     @pytest.mark.asyncio
-    async def test_memory_engine_failure_degrades_to_error_field(self, tmp_path, monkeypatch):
-        """graphiti missing / DB locked → 200 with {error}, never a 500."""
+    async def test_memory_route_enables_a_cold_engine(self, tmp_path, monkeypatch):
+        """After a restart the engine is off until something toggles it; the facts
+        panel must not read 'Nothing remembered yet' because of that."""
+        sched = await _make_fake_db(tmp_path, monkeypatch)
+        job = await sched.add_job(
+            name="Mem", prompt="p", trigger_type="interval", trigger_args={"minutes": 5},
+            memory_enabled=True,
+        )
+        import graphiti_memory
+        from graphiti_memory import MemoryEngine
+
+        engine = MemoryEngine(db_path=":memory:")
+        engine._ready = True            # skip building the real graph; _enabled stays False (cold start)
+
+        async def fake_search(query, num_results=8, group_ids=None):
+            return [MagicMock(fact="codename is purple-otter")]
+
+        engine._graphiti = MagicMock(search=fake_search)
+        assert engine.enabled is False
+        monkeypatch.setattr(graphiti_memory, "get_memory_engine", lambda: engine)
+
+        from routes.workflow import get_workflow_memory
+
+        resp = await get_workflow_memory(job["job_id"])
+        assert resp["facts"] == ["codename is purple-otter"]
+
+    @pytest.mark.asyncio
+    async def test_memory_engine_failure_degrades_to_error_field(self, tmp_path, monkeypatch, caplog):
+        """graphiti missing / DB locked → 200 with a fixed message, logged, never a 500."""
         sched = await _make_fake_db(tmp_path, monkeypatch)
         job = await sched.add_job(
             name="Mem", prompt="p", trigger_type="interval", trigger_args={"minutes": 5},
@@ -252,8 +285,11 @@ class TestMemoryFactsEndpoint:
         )
 
         class BrokenEngine:
+            def toggle(self, on):
+                pass
+
             async def list_facts(self, job_id, query=""):
-                raise ModuleNotFoundError("No module named 'graphiti_core'")
+                raise ModuleNotFoundError("No module named 'graphiti_core' at C:\\internal\\path")
 
         import graphiti_memory
 
@@ -261,10 +297,29 @@ class TestMemoryFactsEndpoint:
 
         from routes.workflow import get_workflow_memory
 
-        resp = await get_workflow_memory(job["job_id"])
+        with caplog.at_level("ERROR"):
+            resp = await get_workflow_memory(job["job_id"])
         assert resp["enabled"] is True
         assert resp["facts"] == []
-        assert "graphiti_core" in resp["error"]
+        assert resp["error"] == "Memory service unavailable"   # never the raw exception text
+        assert "internal" not in str(resp)
+        assert "graphiti_core" in caplog.text                   # the detail goes to the log
+
+    @pytest.mark.asyncio
+    async def test_list_facts_propagates_search_failure(self, monkeypatch):
+        """A failed search must surface (route shows an error), not read as 'no facts'."""
+        from graphiti_memory import MemoryEngine
+
+        engine = MemoryEngine(db_path=":memory:")
+        engine.toggle(True)
+        engine._ready = True
+
+        async def failing_search(query, num_results=8, group_ids=None):
+            raise RuntimeError("db locked")
+
+        engine._graphiti = MagicMock(search=failing_search)
+        with pytest.raises(RuntimeError, match="db locked"):
+            await engine.list_facts("abc123")
 
     @pytest.mark.asyncio
     async def test_list_facts_scopes_group_and_dedupes(self, monkeypatch):
@@ -272,7 +327,7 @@ class TestMemoryFactsEndpoint:
         from graphiti_memory import MemoryEngine
 
         engine = MemoryEngine(db_path=":memory:")
-        engine._enabled = True
+        engine.toggle(True)
         engine._ready = True
 
         async def fake_search(query, num_results=8, group_ids=None):

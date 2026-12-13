@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
@@ -15,6 +17,8 @@ from security import (
     require_shell_key,
     verify_csrf,
 )
+
+_log = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -93,12 +97,16 @@ async def get_workflow_memory(job_id: str, q: str = ""):
         from graphiti_memory import get_memory_engine
 
         engine = get_memory_engine()
+        # The engine starts disabled after every restart (list_facts returns []
+        # while off); this job has memory on, so turn it on like scheduler.py does.
+        engine.toggle(True)
         facts = await engine.list_facts(job_id, query=q)
-    except Exception as e:
+    except Exception:
         # Memory unavailable (graphiti-core not installed, DB locked, gateway
         # down) — the facts panel is a convenience view; never 500 the
-        # builder over it. The reason goes to the page as a plain string.
-        return {"job_id": job_id, "enabled": True, "facts": [], "error": str(e)}
+        # builder over it. The detail goes to the log, the page gets a fixed message.
+        _log.exception("Workflow memory facts failed for job %s", job_id)
+        return {"job_id": job_id, "enabled": True, "facts": [], "error": "Memory service unavailable"}
     return {"job_id": job_id, "enabled": True, "facts": facts}
 
 
