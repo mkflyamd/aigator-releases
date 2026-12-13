@@ -81,7 +81,7 @@ const stubs = {};
 const el = () => ({
   style: {}, className: '', innerHTML: '', value: '', disabled: false, title: '', lastChild: {},
   clientHeight: 700, clientWidth: 900,
-  addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {},
+  ls: {}, addEventListener(n, f) { this.ls[n] = f; }, removeEventListener() {}, setAttribute() {}, removeAttribute() {},
   getBoundingClientRect() { return { top: 0, left: 0 }; },
   querySelector() { return el(); }, remove() {},
 });
@@ -290,6 +290,14 @@ out.ddClear = { model: t.S.model, open: t.S.dd };
 t.hydrate(input.GRAPH_V4); t.S.sel = null; t.render();
 out.editSettings = { facts: insp().includes('id="inspfacts"'), staticCopy: insp().includes('Save this workflow first') };
 out.editModel = trig({ model: '' }, 'hourly').model;
+// undo must repaint the inspector even when its markup equals the last paint (a typed-in textarea ignores its HTML content)
+t.hydrate(input.GRAPH_V4); t.S.sel = t.S.steps[0].uid; t.render();
+stubs['insp'].ls.focusout();                       // end any earlier typing session so this one snapshots
+t.onInspInput(inp('ins', 'typed', { 'data-uid': t.S.steps[0].uid }));
+stubs['insp'].innerHTML = 'DIRTY'; t.undo();
+out.undoRepaint = stubs['insp'].innerHTML !== 'DIRTY';
+stubs['insp'].innerHTML = 'DIRTY'; t.redo();
+out.redoRepaint = stubs['insp'].innerHTML !== 'DIRTY';
 
 (async () => {
   global.fetch = () => Promise.reject(new Error('offline'));
@@ -723,6 +731,11 @@ def test_inspector_handlers_drive_state(harness):
     assert harness["memOn"] is True and harness["memUndo"] is False
     assert harness["ddNoStatus"] == 2                      # Active model + the pinned name (status not loaded)
     assert harness["ddClear"] == {"model": "", "open": False}   # Active-model option clears the pin
+
+
+def test_undo_redo_repaint_a_dirty_inspector(harness):
+    assert harness["undoRepaint"] is True
+    assert harness["redoRepaint"] is True
 
 
 def test_model_dropdown_fetches_on_open_and_is_keyboard_operable(harness):

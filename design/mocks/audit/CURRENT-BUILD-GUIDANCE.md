@@ -188,6 +188,16 @@ inventory + full `web/tests` suite (1016 passed, 1 skipped) green.
 - New workflows start with a ghost trigger ("When should this run? / Choose a
   schedule") — spec: empty state = unconfigured. No default preset.
 - Weekdays emits `mon-fri` (not `1-5`); legacy `1-5` graphs still load as Weekdays.
+  USER RULING 2026-12-12: APScheduler's `day_of_week` numbers weeks from Monday=0, so
+  crontab-style `1-5` fires Tue-Sat; `mon-fri` is correct. `detectPreset` also accepts
+  legacy `1-5`.
+- Icon fallback uses a capture-phase `error` listener, NOT inline `onerror=`, because
+  the CSP is nonce-only (`web/security.py:181`, no unsafe-inline).
+- The `emitGraph` NOTE comment was reworded to avoid the banned word "motlab": the
+  plan's own comment text contradicted the file-wide banned-pattern test. Meaning kept.
+- Reorder drop uses a symmetric drop-slot formula
+  `target = clamp(round((wy-H/2)/(H+GAP)) - 1, 0, n-1)` instead of the plan's
+  off-by-one `at` formula; dropping on a node takes that node's slot.
 - No unsaved-dot in the v4 titlebar.
 - Window controls (close/max/min) are hidden in a plain browser; the mock draws them
   at the left. They show only inside the Electron shell.
@@ -203,6 +213,16 @@ inventory + full `web/tests` suite (1016 passed, 1 skipped) green.
   available list comes from `/api/config/model/status`); degrades cleanly.
 - Fixed during the pass (5f1c0c3f): after Undo of an instruction edit the inspector
   textarea kept the typed text (inspector repaint skipped on identical markup).
+  Pinned by `test_undo_redo_repaint_a_dirty_inspector`.
+- Pre-existing, not v4: a cron trigger with a minute but no hour hydrates as
+  "Daily 09:00" (compiler default `hour or cron_hour or 9`), so re-saving such a job
+  would change its schedule.
+
+### Not covered by the live pass
+
+- Model pin/clear (no gateway in the isolated instance).
+- Electron window controls (hidden in a plain browser).
+- Opening via the real Agents pane "Edit in Builder" button (jobs were opened by URL).
 
 ### Live-pass results (isolated instance, own temp profile, not the user's app)
 
@@ -234,4 +254,5 @@ Copy to `design/mocks/img/` on the hub:
 - Stale screenshots: a re-saved file at the same name can show an old render. DOM-probe
   computed styles, and re-save under a NEW filename before believing a broken render.
 - Light theme needs `color-scheme: light` on the root (native time/date inputs render
-  dark otherwise); probed `colorScheme: light` on `<html>` and the Time field in this pass.
+  dark otherwise); probed computed `colorScheme: light` on `<html>` and on `#f-time`
+  (with the trigger inspector open) in this pass. Date and other inputs were not probed.
