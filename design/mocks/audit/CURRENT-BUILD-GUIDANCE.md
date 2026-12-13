@@ -172,3 +172,66 @@ overlapping steps" alarm was **my capture pipeline** (stale frame screenshot —
 third recurrence, DOM probe + fresh capture proved the mock correct), not the
 design. Design Head's mock is the build reference as-is; brand icons all load
 (49/49 verified earlier; picker-row probe: 6/6 suggested load).
+
+## Build done 2026-12-12 — v4 shipped to branch
+
+v4 builder is on `poc/graphiti-workflow-memory` (palette route, shell, canvas engine,
+picker, docked inspector, save). Not pushed. Regression: 67 workflow tests + 5 CSRF
+inventory + full `web/tests` suite (1016 passed, 1 skipped) green.
+
+### Sanctioned deviations from `workflow-builder-next.html`
+
+- Picker descriptions are the real SKILL.md frontmatter text from
+  `GET /api/workflow/palette`, not the mock's short copy.
+- No Output node in the saved graph (lossless compile contract). The canvas Output
+  node is derived chrome; it is never emitted, and `hydrate` ignores a legacy one.
+- New workflows start with a ghost trigger ("When should this run? / Choose a
+  schedule") — spec: empty state = unconfigured. No default preset.
+- Weekdays emits `mon-fri` (not `1-5`); legacy `1-5` graphs still load as Weekdays.
+- No unsaved-dot in the v4 titlebar.
+- Window controls (close/max/min) are hidden in a plain browser; the mock draws them
+  at the left. They show only inside the Electron shell.
+- MiniMap appears only with more than 6 nodes (as spec'd); the 2-step screens
+  therefore have none.
+
+### New deviations found in the live pass
+
+- Edit-mode primary button still reads "Schedule" (not "Update"); a status toast
+  ("Editing "<name>" — Save updates this workflow.") sits bottom-right, which the
+  mock does not draw.
+- Model dropdown lists only "Active model" when no gateway is configured (the
+  available list comes from `/api/config/model/status`); degrades cleanly.
+- Fixed during the pass (5f1c0c3f): after Undo of an instruction edit the inspector
+  textarea kept the typed text (inspector repaint skipped on identical markup).
+
+### Live-pass results (isolated instance, own temp profile, not the user's app)
+
+Ghost empty state, Daily chip, Add step via panel and via edge "+" (search "excel"),
+instruction italic placeholder, undo/redo, step inspector, reorder drag (hot edge +
+"Move here", drop position correct), Delete key (ignored inside the textarea),
+memory switch ("Save this workflow first" in new mode, facts panel in edit mode),
+model dropdown opens with Active option and closes on Escape, Schedule disabled
+until preset + step, Schedule creates the job, reopen with `?job_id=` is lossless
+(name, step order, instructions, memory, schedule chip), a chat-created job opens as
+a reconstructed graph. Dark and light both render titlebar, canvas and inspector
+without dark-field glitches. Zero uncaught console errors, no CSP violations.
+
+### Screenshots (untracked, in the build worktree)
+
+Copy to `design/mocks/img/` on the hub:
+
+- `C:\Users\maykulka\POCs\aigator-graphiti-workflow\.superpowers\sdd\2026-12-12-workflow-builder-v4\live-3-editing-dark.png` — 2 steps, step selected, step inspector, dark
+- `...\live-5-editing-light.png` — same state, light
+- `...\live-4-saved-as-dark.png` — trigger inspector with "Saved as", dark
+- `...\live-6-saved-as-light.png` — trigger inspector with "Saved as", light
+- `...\live-0-empty-dark.png` — ghost empty state, settings inspector, dark
+- `...\live-1-drag-mid.png` — reorder drag, hot edge + "Move here"
+- `...\live-2-dd-open-dark.png` — model dropdown open
+- `...\live-7-minimap-light.png` — 6-step chain with MiniMap, light
+
+### Render artifacts to remember
+
+- Stale screenshots: a re-saved file at the same name can show an old render. DOM-probe
+  computed styles, and re-save under a NEW filename before believing a broken render.
+- Light theme needs `color-scheme: light` on the root (native time/date inputs render
+  dark otherwise); probed `colorScheme: light` on `<html>` and the Time field in this pass.
