@@ -103,7 +103,7 @@ global.performance = { now: () => 0 };
 global.fetch = () => new Promise(() => {});
 const body = input.script.replace(/\}\)\(\);\s*$/,
   'window.__t = { S: S, emitGraph: emitGraph, hydrate: hydrate, moveStep: moveStep, ' +
-  'dragTarget: dragTarget, undo: undo, redo: redo, render: render, iconFor: iconFor, attr: attr, ' +
+  'dragTarget: dragTarget, zoomBy: zoomBy, isReady: isReady, undo: undo, redo: redo, render: render, iconFor: iconFor, attr: attr, ' +
   'openPicker: openPicker, closePicker: closePicker, addAt: addAt, pickerList: pickerList, ' +
   'loadPalette: loadPalette, stepName: stepName, palState: function () { return palState; }, ' +
   'triggerData: triggerData, onInspClick: onInspClick, onInspInput: onInspInput, onInspKey: onInspKey, ' +
@@ -327,6 +327,39 @@ document.activeElement = ta; t.render(); const whileTyping = pkFocus;
 document.activeElement = null; t.render();
 out.pickerFocus = { whileTyping: whileTyping, otherwise: pkFocus - whileTyping };
 t.closePicker();
+// zoom: the +/- buttons and the wheel share zoomBy; the range is the signed-off mock's [.3, 1.5]
+t.hydrate(g1({ type: 'interval', minutes: 30 }));
+for (let i = 0; i < 40; i++) t.zoomBy(1 / 1.2);
+const zMin = t.S.zoomAdj;
+for (let i = 0; i < 40; i++) t.zoomBy(1.2);
+out.zoom = { min: zMin, max: t.S.zoomAdj };
+// one-shot run_date round-trips verbatim until the Date/Time fields are edited
+const onceOut = (rd) => { t.hydrate(g1({ type: 'date', run_date: rd })); return t.triggerData().run_date; };
+out.runDate = { dateOnly: onceOut('2026-12-13'), offset: onceOut('2026-12-20T17:00:00-05:00'),
+                seconds: onceOut('2026-12-20T17:00:30') };
+t.hydrate(g1({ type: 'date', run_date: '2026-12-20T17:00:00-05:00' }));
+t.S.sel = 'trig'; t.render();
+t.onInspInput(inp('time', '08:15'));
+out.runDate.timeEdit = t.triggerData().run_date;
+t.hydrate(g1({ type: 'date', run_date: '2026-12-20T17:00:00-05:00' }));
+t.onInspInput(inp('date', '2027-01-02'));
+out.runDate.dateEdit = t.triggerData().run_date;
+t.hydrate(g1({ type: 'interval', minutes: 30 }));        // brand-new Once: composite from the fields
+t.S.preset = 'once'; t.S.runDate = '2027-02-03'; t.S.runTime = '';
+out.runDate.fresh = t.triggerData().run_date;
+t.hydrate(g1({ type: 'date', run_date: '2026-12-20T17:00:00-05:00' }));
+t.hydrate(g1({ type: 'date', run_date: '2026-12-21' }));  // a later load must not inherit the previous raw
+out.runDate.noLeak = t.triggerData().run_date;
+// an empty prompt-holder step (no skill id, no text) must not be saveable
+t.hydrate({ nodes: [{ id: 'n1', type: 'trigger', data: { type: 'interval', minutes: 30 } },
+                    { id: 'n2', type: 'skill', data: { id: '', instruction: '   ' } }],
+            edges: [{ source: 'n1', target: 'n2' }] });
+out.holderReady = { empty: t.isReady() };
+t.S.sel = t.S.steps[0].uid; t.render();
+t.onInspInput(inp('ins', 'do the thing', { 'data-uid': t.S.steps[0].uid }));
+out.holderReady.typed = t.isReady();
+t.hydrate(g1({ type: 'interval', minutes: 30 }));
+out.holderReady.skillStep = t.isReady();                  // a skill step needs no text
 
 (async () => {
   global.fetch = () => Promise.reject(new Error('offline'));
@@ -781,6 +814,26 @@ def test_chat_cron_without_hour_stays_hourly(harness, minute):
     assert c["preset"] == "custom"                      # never Daily/Weekdays: those pin hour 9
     assert c["hour"] == "*" and c["minute"] == minute   # '*' is truthy for the compiler: still every hour
     assert c["again"] is True and c["form"] is True and c["saved"] is True and c["noDailyChip"] is True
+
+
+def test_zoom_range_matches_the_signed_off_mock(harness):
+    assert harness["zoom"]["min"] == pytest.approx(0.3)
+    assert harness["zoom"]["max"] == pytest.approx(1.5)
+
+
+def test_once_run_date_round_trips_verbatim_unless_edited(harness):
+    r = harness["runDate"]
+    assert r["dateOnly"] == "2026-12-13"                         # fires at 00:00; must not become 09:00
+    assert r["offset"] == "2026-12-20T17:00:00-05:00"            # keeps its UTC offset
+    assert r["seconds"] == "2026-12-20T17:00:30"
+    assert r["timeEdit"] == "2026-12-20T08:15:00"                # edited: rebuilt from the fields
+    assert r["dateEdit"] == "2027-01-02T17:00:00"
+    assert r["fresh"] == "2027-02-03T09:00:00"                   # new Once job: unchanged behaviour
+    assert r["noLeak"] == "2026-12-21"
+
+
+def test_empty_prompt_holder_step_is_not_schedulable(harness):
+    assert harness["holderReady"] == {"empty": False, "typed": True, "skillStep": True}
 
 
 def test_model_dropdown_fetches_on_open_and_is_keyboard_operable(harness):

@@ -210,6 +210,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     preset: null,          // null | '10m'|'hourly'|'daily'|'weekdays'|'once'|'custom'
     name: '', model: '', tz: '', endDate: '',   // endDate: carried through from a loaded job (no field edits it)
     minutes: '', hour: '', minute: '', dow: '', runDate: '', runTime: '',
+    runDateRaw: '',        // loaded run_date, emitted verbatim until the Date/Time fields are edited
     cronMin: '', cronHour: '', cronDow: '',   // custom-cron fields (compiler args)
     cronKind: 'cron',        // custom preset sub-choice: 'cron' | 'interval' | 'date'
     steps: [],             // [{uid, id, ins}] — chain order IS array order
@@ -236,10 +237,13 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   function defaultName() {
     return 'Workflow ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   }
-  function isReady() { return !!S.preset && S.steps.length > 0; }
+  // An id-less prompt-holder step carries the whole prompt: the compiler drops it when its text is empty.
+  function holderEmpty() { return S.steps.some(function (s) { return !s.id && !(s.ins || '').trim(); }); }
+  function isReady() { return !!S.preset && S.steps.length > 0 && !holderEmpty(); }
   function renderStatus() {
     var st = !S.preset ? ['warn', 'Needs a schedule']
            : !S.steps.length ? ['warn', 'Add a step']
+           : holderEmpty() ? ['warn', 'Add instructions to the empty step']
            : ['ok', 'Ready to schedule'];
     var el = document.getElementById('tb-status');
     el.className = 'status ' + st[0];
@@ -841,8 +845,8 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
       if (!insSnapped) { S.hist.push(snap()); S.redo = []; insSnapped = true; }   // one undo step per typing session
       S.steps[i].ins = v;
     } else if (f === 'tz') S.tz = v;
-    else if (f === 'time') S.runTime = v;
-    else if (f === 'date') S.runDate = v;
+    else if (f === 'time') { S.runTime = v; S.runDateRaw = ''; }
+    else if (f === 'date') { S.runDate = v; S.runDateRaw = ''; }
     else if (f === 'minutes') S.minutes = v;
     else if (f === 'cmin') S.cronMin = v;
     else if (f === 'chour') S.cronHour = v;
@@ -880,7 +884,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   })();
 
   // ── Interaction ──
-  function zoomBy(f) { S.zoomAdj = Math.max(.62, Math.min(2.5, layout().z * f)); render(); }
+  function zoomBy(f) { S.zoomAdj = Math.max(.3, Math.min(1.5, layout().z * f)); render(); }
   function act(a) {
     var uid = selectedUid(), i = stepIndex(uid);
     if (a === 'undo') undo();
@@ -1004,7 +1008,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     var d = { label: S.name.trim() || (S._hydrateLabel || defaultName()) };
     if (S.model) d.model = S.model;
     else if (editJobId) d.model = '';                   // '' clears the pin (update_job semantics)
-    var runAt = function () { return S.runDate + 'T' + (S.runTime || '09:00') + ':00'; };
+    var runAt = function () { return S.runDateRaw || S.runDate + 'T' + (S.runTime || '09:00') + ':00'; };
     var clock = function () {                           // Daily / Weekdays honour the chosen Time
       var m = /^(\d{1,2}):(\d{2})/.exec(S.runTime || '');
       if (!m || (+m[1] === 9 && +m[2] === 0)) { d.hour = 9; d.minute = 0; }
@@ -1079,7 +1083,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     S.dow = str(d.day_of_week);
     S.cronHour = S.hour; S.cronMin = S.minute; S.cronDow = S.dow;
     if (d.type === 'cron' && !S.hour) S.cronHour = '*';   // hour-less cron fires hourly: keep it so on re-save
-    S.runDate = ''; S.runTime = '';
+    S.runDate = ''; S.runTime = ''; S.runDateRaw = d.type === 'date' ? str(d.run_date) : '';
     var rd = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}))?/.exec(str(d.run_date));
     if (rd) { S.runDate = rd[1]; S.runTime = rd[2] || ''; }
   }
