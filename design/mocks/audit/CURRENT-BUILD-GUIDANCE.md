@@ -223,8 +223,21 @@ inventory + full `web/tests` suite (1016 passed, 1 skipped) green.
   loads as Custom cron, because the Daily/Weekdays chips only match 09:00. Detecting
   it as Daily would re-emit 09:00 and change the schedule unless those presets gain
   editable times.
-- Known gap (follow-up issue): a one-time job's `run_date` loses its UTC offset on
-  re-save; keeping it needs field-edit tracking.
+- Fixed in the Orylo fix wave: a one-time job's `run_date` (date-only, UTC offset,
+  seconds) now round-trips verbatim on re-save; it is rebuilt from the Date/Time
+  fields only after one of them is edited. New Once jobs still emit
+  `date + "T" + time + ":00"`.
+- Zoom range now matches the mock: `[.3, 1.5]` for the +/- buttons and the wheel
+  (the auto-fit floor stays .62, as in the mock).
+
+### Mock-drift decisions, now logged as sanctioned deviations
+
+Found by the Orylo review; they were shipped but not logged.
+
+- Timezone is a free-text input (mock: a dropdown).
+- Custom repeat shows sub-chips (Cron fields / Every N minutes / One date) plus
+  minute / hour / day-of-week fields (mock: a single "Cron expression" field).
+- Cancel needs two clicks when there are unsaved changes (mock: closes immediately).
 
 ### Not covered by the live pass
 
