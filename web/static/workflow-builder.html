@@ -394,11 +394,11 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   }
   function undo() {
     if (!S.hist.length) return;
-    S.redo.push(snap()); restore(S.hist.pop()); S.dirty = true; render();
+    S.redo.push(snap()); restore(S.hist.pop()); S.dirty = true; lastInsHtml = null; render();   // lastInsHtml: a typed-in textarea must repaint even when the markup matches
   }
   function redo() {
     if (!S.redo.length) return;
-    S.hist.push(snap()); restore(S.redo.pop()); S.dirty = true; render();
+    S.hist.push(snap()); restore(S.redo.pop()); S.dirty = true; lastInsHtml = null; render();
   }
   function removeStep(uid) {
     var i = stepIndex(uid);
