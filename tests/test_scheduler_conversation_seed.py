@@ -30,7 +30,7 @@ async def _enqueue_with_context(db_path, prompt, context_id):
 def _make_run_fn(response_text: str):
     """Minimal async generator that yields a single assistant response."""
 
-    async def _run_fn(prompt, skills=None):
+    async def _run_fn(prompt, skills=None, model=None):
         yield f"data: {json.dumps({'text': response_text})}\n\n"
         yield "data: [DONE]\n\n"
 
@@ -108,7 +108,7 @@ class TestRunTaskSeedsConversationStore:
         context_id = str(uuid.uuid4())
         captured = {}
 
-        async def _fake_run_task(task_id, prompt, run_fn, skills=None, context_id=None):
+        async def _fake_run_task(task_id, prompt, run_fn, skills=None, context_id=None, model=None):
             captured["context_id"] = context_id
 
         monkeypatch.setattr(tq, "_run_task", _fake_run_task)
