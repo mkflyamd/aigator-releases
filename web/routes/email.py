@@ -620,18 +620,30 @@ def tp_email_respond(message_id: str, req: MeetingRespondRequest):
         # "Resource not found for segment 'accept'" (#137), and the
         # eventMessageRequest type-cast doesn't expose the action either.
         # Resolve the event id from (in order):
-        from skills._m365.helpers import get_cal_client
+        from skills._m365.helpers import get_cal_client, resolve_graph_message_id
 
         cal_gc = get_cal_client()
         event_id = req.event_id
 
-        # 1) /me/messages/{id}/event navigation property
+        # 1) /me/messages/{id}/event navigation property. A pinned item can
+        # carry an OWA/EWS id with '/' or a conversationId; both 400 on the
+        # direct path and would leave both lookups below empty. On failure,
+        # resolve once with the shared recovery chain and retry.
         if not event_id:
             try:
                 ev = gc.get(f"/me/messages/{_eid(message_id)}/event", {"$select": "id"})
                 event_id = ev.get("id", "") if ev else ""
             except Exception:
                 event_id = ""
+            if not event_id:
+                resolved = resolve_graph_message_id(gc, message_id) or ""
+                if resolved and resolved != message_id:
+                    message_id = resolved
+                    try:
+                        ev = gc.get(f"/me/messages/{_eid(message_id)}/event", {"$select": "id"})
+                        event_id = ev.get("id", "") if ev else ""
+                    except Exception:
+                        event_id = ""
 
         # 2) iCalUId or subject+start match against the calendar. eventMessageRequest
         #    invites often lack iCalUId and the /event nav prop, but always carry a
@@ -775,36 +787,51 @@ def tp_email_reply(req: EmailReplyRequest):
 
         gc = get_graph_client()
 
-        # -- SAFETY: Verify message exists and belongs to user --
+        # -- SAFETY: Verify message exists and belongs to user. An OWA/EWS id
+        # with '/' (or a conversationId) 400s on a direct fetch, so on failure
+        # resolve it to a fetchable restId and retry before giving up. --
+        msg_id = req.message_id
         try:
             msg_check = gc.get(
-                f"/me/messages/{_eid(req.message_id)}", {"$select": "id,subject,from"}
-            )
-            from_name = (
-                (msg_check.get("from") or {}).get("emailAddress", {}).get("name", "")
-            )
-            print(
-                f'[email-reply] VERIFIED message_id={req.message_id[:20]}... subject="{msg_check.get("subject", "")[:40]}" from={from_name} reply_all={req.reply_all}',
-                flush=True,
+                f"/me/messages/{_eid(msg_id)}", {"$select": "id,subject,from"}
             )
         except Exception as verify_err:
-            print(
-                f"[email-reply] SAFETY BLOCK: message_id={req.message_id[:20]}... verification failed: {verify_err}",
-                flush=True,
-            )
             if _is_auth_error(verify_err):
                 raise HTTPException(
                     status_code=401,
                     detail="Your Microsoft 365 session has expired — sign in via Settings → Apps → Microsoft 365, then try again.",
                 )
-            raise HTTPException(
-                status_code=404,
-                detail="Original message not found -- it may have been deleted or moved",
-            )
+            from skills._m365.helpers import resolve_graph_message_id_strict
+
+            resolved = resolve_graph_message_id_strict(gc, req.message_id)
+            if not resolved:
+                print(
+                    f"[email-reply] SAFETY BLOCK: message_id={req.message_id[:20]}... verification failed: {verify_err}",
+                    flush=True,
+                )
+                raise HTTPException(
+                    status_code=404,
+                    detail="Original message not found -- it may have been deleted or moved",
+                )
+            msg_id = resolved
+            try:
+                msg_check = gc.get(f"/me/messages/{_eid(msg_id)}", {"$select": "id,subject,from"})
+            except Exception:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Original message not found -- it may have been deleted or moved",
+                )
+        from_name = (
+            (msg_check.get("from") or {}).get("emailAddress", {}).get("name", "")
+        )
+        print(
+            f'[email-reply] VERIFIED message_id={msg_id[:20]}... subject="{msg_check.get("subject", "")[:40]}" from={from_name} reply_all={req.reply_all}',
+            flush=True,
+        )
 
         # Step 1: Create a draft reply (preserves original thread + headers)
         action = "createReplyAll" if req.reply_all else "createReply"
-        draft = gc.post(f"/me/messages/{_eid(req.message_id)}/{action}", {})
+        draft = gc.post(f"/me/messages/{_eid(msg_id)}/{action}", {})
         draft_id = draft.get("id", "")
         # Step 2: Prepend the new text to the draft's existing body. createReply
         # already populated the draft with the quoted original thread; replacing
@@ -856,32 +883,46 @@ def tp_email_forward(req: EmailForwardRequest):
                 status_code=400, detail="No recipients specified for forward"
             )
 
-        # -- SAFETY: Verify message exists and belongs to user --
+        # -- SAFETY: Verify message exists and belongs to user. Resolve an
+        # OWA/EWS '/' id (or conversationId) to a fetchable restId on failure. --
+        msg_id = req.message_id
         try:
             msg_check = gc.get(
-                f"/me/messages/{_eid(req.message_id)}", {"$select": "id,subject"}
-            )
-            print(
-                f'[email-forward] VERIFIED message_id={req.message_id[:20]}... subject="{msg_check.get("subject", "")[:40]}" to={",".join(recipients_list)}',
-                flush=True,
+                f"/me/messages/{_eid(msg_id)}", {"$select": "id,subject"}
             )
         except Exception as verify_err:
-            print(
-                f"[email-forward] SAFETY BLOCK: message_id={req.message_id[:20]}... verification failed: {verify_err}",
-                flush=True,
-            )
             if _is_auth_error(verify_err):
                 raise HTTPException(
                     status_code=401,
                     detail="Your Microsoft 365 session has expired — sign in via Settings → Apps → Microsoft 365, then try again.",
                 )
-            raise HTTPException(
-                status_code=404,
-                detail="Original message not found -- it may have been deleted or moved",
-            )
+            from skills._m365.helpers import resolve_graph_message_id_strict
+
+            resolved = resolve_graph_message_id_strict(gc, req.message_id)
+            if not resolved:
+                print(
+                    f"[email-forward] SAFETY BLOCK: message_id={req.message_id[:20]}... verification failed: {verify_err}",
+                    flush=True,
+                )
+                raise HTTPException(
+                    status_code=404,
+                    detail="Original message not found -- it may have been deleted or moved",
+                )
+            msg_id = resolved
+            try:
+                msg_check = gc.get(f"/me/messages/{_eid(msg_id)}", {"$select": "id,subject"})
+            except Exception:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Original message not found -- it may have been deleted or moved",
+                )
+        print(
+            f'[email-forward] VERIFIED message_id={msg_id[:20]}... subject="{msg_check.get("subject", "")[:40]}" to={",".join(recipients_list)}',
+            flush=True,
+        )
 
         # Step 1: Create a draft forward (preserves original message + attachments)
-        draft = gc.post(f"/me/messages/{_eid(req.message_id)}/createForward", {})
+        draft = gc.post(f"/me/messages/{_eid(msg_id)}/createForward", {})
         draft_id = draft.get("id", "")
         # Step 2: Set recipients, and prepend any comment to the draft's existing
         # body. createForward already populated the draft with the quoted original

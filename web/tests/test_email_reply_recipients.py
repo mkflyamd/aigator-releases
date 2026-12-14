@@ -19,6 +19,8 @@ def _orig(sender, to=(), cc=()):
         return [{"name": a.split("@")[0].title(), "email": a} for a in addresses]
 
     return {
+        "ok": True,
+        "message_id": "M1",
         "subject": "Prep Session",
         "from_addr": sender,
         "from_name": sender.split("@")[0].title(),
