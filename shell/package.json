@@ -41,6 +41,7 @@
       "main.js",
       "media-permissions.js",
       "menu.js",
+      "native-badge.js",
       "navigation-policy.js",
       "pane-switch.js",
       "pane-trace.js",

@@ -17,6 +17,7 @@ const paneTrace = require('./pane-trace').createPaneTrace({
   enabled: process.env.AIGATOR_PANE_TRACE === '1',
 });
 const { resolveAtlassianUrls } = require('./atlassian-urls');
+const { slackBadgeFromTitle, teamsBadgeFromTitle, nativeBadgeScript } = require('./native-badge');
 const { createHudRecorder } = require('./hud_recorder');
 const { confirmQuit } = require('./quit-guard');
 const path = require('path');
@@ -4312,32 +4313,20 @@ setTimeout(scanAll, 500);
   }, 300);
 
   // ΓöÇΓöÇ Slack unread badge poller ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
-  // The Slack Web API token is for a different/old workspace, so we can't
-  // fetch unread counts via conversations.list. Instead, read the count
-  // directly from the Slack WebContentsView's DOM: Slack marks unread
-  // channels/DMs with .p-channel_sidebar__channel--unread. Forward the count
-  // to the Gator view's updateRailBadge so the dock badge stays in sync.
-  // Runs regardless of which app is active (Slack is always loaded).
-  let _lastSlackUnread = -1;
+  // Slack and Teams put their own unread counts in the window title ("1 new item",
+  // "(5) Chat | ..."). Forward those so the rail badge shows the number the user sees in
+  // the native app. A missing or destroyed view clears the count. A present Slack page with
+  // no count (signed out, or everything read) is a real zero; a present Teams page with no
+  // count falls back to the chat-list count.
+  // Sent every tick, not only on change, so a reloaded Gator view picks the counts back up.
+  // Runs regardless of which app is active (both views are always loaded).
   setInterval(() => {
-    if (!slackView || !slackView.webContents || slackView.webContents.isDestroyed()) return;
-    // The Slack view may be hidden (setVisible(false)) but its DOM is still
-    // live ΓÇö executeJavaScript works on hidden views.
-    slackView.webContents
-      .executeJavaScript('document.querySelectorAll(".p-channel_sidebar__channel--unread").length')
-      .then((count) => {
-        if (typeof count !== 'number') return;
-        if (count === _lastSlackUnread) return; // no change
-        _lastSlackUnread = count;
-        if (gatorView && gatorView.webContents && !gatorView.webContents.isDestroyed()) {
-          gatorView.webContents
-            .executeJavaScript(
-              'if(typeof updateRailBadge==="function"){updateRailBadge("slack",' + count + ');}',
-            )
-            .catch(() => {});
-        }
-      })
-      .catch(() => {});
+    if (!gatorView || !gatorView.webContents || gatorView.webContents.isDestroyed()) return;
+    const report = (view, id, parse) => {
+      gatorView.webContents.executeJavaScript(nativeBadgeScript(view, id, parse)).catch(() => {});
+    };
+    report(slackView, 'slack', slackBadgeFromTitle);
+    report(teamsView, 'teams', teamsBadgeFromTitle);
   }, 15000);
 
   // Pass a getter for the active external view so Back/Forward in the Navigate
