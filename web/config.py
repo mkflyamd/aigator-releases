@@ -7,6 +7,7 @@ import uuid
 import os
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import secure_store
@@ -367,6 +368,22 @@ def _refresh_backup(target: Path) -> None:
         _log.warning("Could not refresh config backup: %s", exc)
 
 
+# Windows refuses to replace a file that another handle (a reader, an indexer, antivirus) holds open for a moment.
+_REPLACE_ATTEMPTS = 8
+_REPLACE_BACKOFF_SECONDS = 0.05
+
+
+def _replace_with_retry(src, dst) -> None:
+    for attempt in range(_REPLACE_ATTEMPTS):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == _REPLACE_ATTEMPTS - 1:
+                raise
+            time.sleep(_REPLACE_BACKOFF_SECONDS * (attempt + 1))
+
+
 def _atomic_write_json(data: dict, target: Path) -> None:
     fd, tmp_name = tempfile.mkstemp(prefix="config.", suffix=".tmp", dir=target.parent)
     try:
@@ -374,7 +391,7 @@ def _atomic_write_json(data: dict, target: Path) -> None:
             json.dump(data, handle, indent=2)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_name, target)
+        _replace_with_retry(tmp_name, target)
     finally:
         try:
             if os.path.exists(tmp_name):

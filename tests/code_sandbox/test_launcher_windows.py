@@ -224,6 +224,64 @@ def test_scrub_refuses_when_ac_or_its_parent_is_a_link(tmp_path, monkeypatch):
     assert (real / "top.txt").exists()
 
 
+def _redirected(run):
+    """The paths a contained process resolves the known folders and temp to under a run folder."""
+    return (
+        run / "AppData" / "Roaming",
+        run / "AppData" / "Local" / "Packages" / lw.PROFILE_NAME / "AC",
+        run / "Packages" / lw.PROFILE_NAME / "AC" / "Temp",
+    )
+
+
+def test_known_folders_are_created_where_the_container_resolves_them(tmp_path):
+    run = tmp_path / "run"
+    run.mkdir()
+    lw.prepare_known_folders(lw.PROFILE_NAME, build_env({}, run, None, platform="win32"))
+    assert all(path.is_dir() for path in _redirected(run))
+
+
+def test_known_folders_follow_the_profile_in_use(tmp_path):
+    run = tmp_path / "run"
+    run.mkdir()
+    shell = lw.PROFILE_NAME + lw.SHELL_PROFILE_SUFFIX
+    lw.prepare_known_folders(shell, build_env({}, run, None, platform="win32"))
+    assert (run / "AppData" / "Local" / "Packages" / shell / "AC").is_dir()
+    assert (run / "Packages" / shell / "AC" / "Temp").is_dir()
+    assert not (run / "Packages" / lw.PROFILE_NAME).exists()
+
+
+def test_known_folders_are_a_noop_without_a_profile_variable(tmp_path, caplog):
+    run = tmp_path / "run"
+    run.mkdir()
+    lw.prepare_known_folders(lw.PROFILE_NAME, {})
+    assert list(run.iterdir()) == []
+
+
+def test_known_folder_failure_is_never_raised(tmp_path, monkeypatch):
+    def boom(*args, **kwargs):
+        raise OSError("access denied")
+
+    monkeypatch.setattr(Path, "mkdir", boom)
+    lw.prepare_known_folders(lw.PROFILE_NAME, {"USERPROFILE": str(tmp_path / "run")})
+
+
+def test_launch_creates_the_known_folders_before_running(fake):
+    seen = []
+
+    def run_contained(*_args, **_kwargs):
+        seen.extend(path.is_dir() for path in _redirected(fake.run))
+        return sandbox.SandboxResult(0, "", "", False)
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(lw, "_run_contained", run_contained)
+    try:
+        lw.launch(SandboxRequest(argv=["python"], cwd=fake.run, env=build_env({}, fake.run, None, platform="win32"),
+                                 runtime_paths=[], read_paths=[], write_paths=[], network=False, timeout=5))
+    finally:
+        monkeypatch.undo()
+    assert seen == [True, True, True]
+
+
 def test_ledger_add_does_not_duplicate_entries(tmp_path, monkeypatch):
     monkeypatch.setattr(lw, "ledger_path", lambda: tmp_path / "g.json")
     lw._ledger_add_per_run("S-1-15-2-9", tmp_path)

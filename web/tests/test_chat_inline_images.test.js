@@ -171,6 +171,10 @@ async function runLoader(responses) {
     mcpList: { firstChild: null, removeChild() {}, appendChild() {} },
     document: { createElement: () => ({ style: {} }) },
     _renderMcpConnections: () => {},
+    // The loader slice also holds the connecting-row poll scheduler, so the fake context needs timer stubs or the
+    // final _scheduleMcpPoll throws and the catch path clears the hosts the test is about.
+    clearTimeout: () => {},
+    setTimeout: () => 0,
     console: { error() {} },
     Number,
   };
@@ -232,13 +236,9 @@ const okResponse = (hosts) => () =>
 })();
 
 (function connectionsHelpTextStatesTheTrust() {
-  const html = fs.readFileSync(path.join(__dirname, '..', 'static', 'index.html'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'static', 'mcp_add_modal.js'), 'utf8');
   const text = html.replace(/\s+/g, ' ');
-  for (const phrase of [
-    "fetch images from any path on that server's host",
-    'port 443',
-    'follows no redirects',
-  ]) {
+  for (const phrase of ['supply images for chat', 'GET only', 'no credentials']) {
     assert.ok(text.includes(phrase), `MCP panel must disclose: ${phrase}`);
   }
 })();
