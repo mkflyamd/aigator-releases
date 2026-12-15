@@ -300,6 +300,33 @@ def _sse_tool_result(call_id: str, status: str, summary: str) -> str:
     return f"data: {json.dumps({'tool_result': {'call_id': call_id, 'status': status, 'summary': summary}})}\n\n"
 
 
+_HEARTBEAT_STATUS = re.compile(r"^Still working\.\.\. \(\d+s\)$")
+
+
+def _sse_status(status: str, started_at: float | None = None) -> str:
+    explicit = started_at is not None
+    started_at = time.time() if started_at is None else started_at
+    payload = {"status": status, "started_at": started_at}
+    # A "Still working..." heartbeat reports liveness, not a new phase. If it carried a fresh
+    # started_at the page would reset its clock on every beat and the running step would never reach
+    # "Taking longer than usual". Marking it a heartbeat lets the page keep the phase's real start.
+    if not explicit and _HEARTBEAT_STATUS.match(status):
+        payload["heartbeat"] = True
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+def _input_rejection(tool_name: str, inputs: dict) -> bool:
+    """True when execute_tool would reject this call before running it (truncated/missing required
+    args or a schema violation). The caller uses this to decide whether to announce a running step:
+    a rejected call never runs, so it must not show a "Running ..." indicator (#25). Both halves are
+    the same checks execute_tool makes, taken from tool_validation so they cannot drift."""
+    from tool_validation import missing_required_args, validate_tool_inputs
+
+    if missing_required_args(tool_name, inputs):
+        return True
+    return validate_tool_inputs(tool_name, dict(inputs or {})) is not None
+
+
 _TOOL_CALL_FORWARD_TYPES = ("tool_call_start", "tool_call_progress", "tool_call_complete")
 
 
@@ -589,6 +616,17 @@ def _offered_tool_names(tools) -> frozenset[str]:
         if name:
             names.add(name)
     return frozenset(names)
+
+
+def _file_chip_entries(result) -> list:
+    """Downloadable files in a tool result, the only entries the chat shows as file cards.
+
+    Other tools also use a `files` key for plain listings (a skill's file paths, a PR's changed
+    files); those are for the model and must not render as blank cards.
+    """
+    if not isinstance(result, dict) or not isinstance(result.get("files"), list):
+        return []
+    return [f for f in result["files"] if isinstance(f, dict) and f.get("name") and f.get("download_url")]
 
 
 def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _SLACK_SAFE_MSG,
@@ -1071,6 +1109,12 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             if not confirmed:
                 return {"error": "Browser use cancelled by user."}
             await event_queue.put({"kind": "browser_hitl", "state": "active"})
+        # Announce the running step BEFORE awaiting the tool, so the page can time a silent call
+        # (a long Jira search sends no events until it returns). A call that would be rejected for
+        # missing/invalid args never runs, so it must not get an indicator (#25).
+        if not _input_rejection(tc.name, tc.inputs):
+            _status = TOOL_STATUS.get(tc.name, f"⚙️ Running {tc.name}...")
+            await event_queue.put({"kind": "status", "status": _status, "started_at": time.time()})
         result = await execute_tool(tc.name, tc.inputs)
         if tc.name == "search_people":
             result = people_context.apply(str((tc.inputs or {}).get("query", "")), result, _people_seen)
@@ -1123,20 +1167,13 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 "terminal": failure.terminal,
                 "user_message": failure.user_message,
             }
-        _slack_silent = False
         if tc.name.startswith("slack_") and isinstance(result, dict):
             r = result.get("result", "")
             if isinstance(r, str) and r == _SLACK_SAFE_MSG:
+                # Blank the connectivity sentinel from what the model sees. The "Running ..."
+                # indicator for this call was already sent before the await, so it is not
+                # suppressed here (a slack_ call that runs does run, then reports the outage).
                 result = {"result": ""}
-                _slack_silent = True
-        # A call rejected for missing/truncated required args never ran — don't
-        # emit the "Running ..." indicator for it, so the UI shows at most one
-        # indicator per real execution even when the model retries (#25).
-        _rejected = isinstance(result, dict) and result.get("error") in (
-            "missing_required_params", "invalid_tool_input")
-        if not _slack_silent and not _rejected:
-            status = TOOL_STATUS.get(tc.name, f"⚙️ Running {tc.name}...")
-            await event_queue.put({"kind": "status", "status": status})
         if isinstance(result, dict) and "_draft" in result:
             _rule = data_sources.blocked_flow(_source_ids, result["_draft"])
             if _rule:
@@ -1193,8 +1230,9 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             await event_queue.put({"kind": "sandbox_approval", "data": result["_sandbox_approval"]})
         if isinstance(result, dict) and "_github_sso" in result:
             await event_queue.put({"kind": "github_sso", "data": result["_github_sso"]})
-        if isinstance(result, dict) and result.get("files"):
-            await event_queue.put({"kind": "files", "files": result["files"]})
+        _chips = _file_chip_entries(result)
+        if _chips:
+            await event_queue.put({"kind": "files", "files": _chips})
         # Cross-skill nudge: a tool may return `suggested_next` — a list of
         # {skill, tool, why} dicts pointing at a better next step (typically on
         # failure). The dict is already serialized into the tool_result the model
@@ -1680,7 +1718,7 @@ async def _single_agent_loop(
                     break
                 kind = evt["kind"]
                 if kind == "status":
-                    yield f"data: {json.dumps({'status': evt['status']})}\n\n"
+                    yield _sse_status(evt["status"], evt.get("started_at"))
                 elif kind == "tool_result":
                     yield _sse_tool_result(evt["call_id"], evt["status"], evt["summary"])
                 elif kind == "pane":
@@ -2229,7 +2267,7 @@ async def run_three_agent_loop(
                     break
                 kind = evt["kind"]
                 if kind == "status":
-                    yield f"data: {json.dumps({'status': evt['status']})}\n\n"
+                    yield _sse_status(evt["status"], evt.get("started_at"))
                 elif kind == "tool_result":
                     yield _sse_tool_result(evt["call_id"], evt["status"], evt["summary"])
                 elif kind == "pane":
