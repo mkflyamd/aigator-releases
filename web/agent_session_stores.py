@@ -156,7 +156,7 @@ def latest_crush_session(cwd: str, since: float | None, known_id: str | None = N
     was touched since this terminal started.
     """
     db = _crush_db(cwd)
-    if not db.is_file():
+    if not _readable_file(db):
         return None
     floor = 0 if since is None else since - SESSION_START_SLACK_SECONDS
     try:
