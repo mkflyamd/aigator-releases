@@ -21,9 +21,11 @@ from sandbox.paths import PathNotGrantable, check_grant_size, is_within, normali
 from sandbox.policy import load_policy
 
 from proc_utils import (
+    attach_job,
     group_kwargs,
     bind_to_backend_lifetime,
     kill_process_tree,
+    release_job,
     no_window_kwargs,
     watched_output_dirs,
     snapshot_outputs,
@@ -869,86 +871,95 @@ def _run_sandboxed(cr, command, shell, cwd, timeout, background, requested, poli
     return result
 
 
-class _BoundedTail:
-    """The last `limit` characters of a stream; older text is counted, not kept."""
+_CAPTURE_CAP_CHARS = 1_000_000
 
-    def __init__(self, limit: int):
-        self.limit = limit
-        self.omitted = 0
-        self._text = ""
 
-    @property
-    def held(self) -> int:
-        return len(self._text)
+class _TailCapture:
+    """Reads one pipe to EOF, keeping only the last `cap` characters."""
 
-    def add(self, chunk: str) -> None:
-        self._text += chunk
-        if len(self._text) > self.limit:
-            self.omitted += len(self._text) - self.limit
-            self._text = self._text[-self.limit:]
+    def __init__(self, stream, cap=_CAPTURE_CAP_CHARS):
+        self._stream = stream
+        self._cap = cap
+        self._chunks: list[str] = []
+        self._kept = 0
+        self._omitted = 0
+        self.thread = threading.Thread(target=self._pump, daemon=True)
+        self.thread.start()
+
+    def _compact(self):
+        text = "".join(self._chunks)
+        cap = self._cap
+        if len(text) > cap:
+            self._omitted += len(text) - cap
+            text = text[-cap:]
+        self._chunks = [text]
+        self._kept = len(text)
+
+    def _pump(self):
+        try:
+            while True:
+                chunk = self._stream.read(65536)
+                if not chunk:
+                    return
+                self._chunks.append(chunk)
+                self._kept += len(chunk)
+                if self._kept > 2 * self._cap:
+                    self._compact()
+        except (ValueError, OSError):
+            return
 
     def text(self) -> str:
-        if not self.omitted:
-            return self._text
-        return f"[first {self.omitted} characters omitted]\n" + self._text
-
-
-def _drain(stream, tail: _BoundedTail) -> None:
-    try:
-        while True:
-            chunk = stream.read(8192)
-            if not chunk:
-                return
-            tail.add(chunk)
-    except (OSError, ValueError):
-        return
+        self._compact()
+        body = self._chunks[0] if self._chunks else ""
+        if self._omitted:
+            return f"[first {self._omitted} characters omitted]\n{body}"
+        return body
 
 
 def _run_captured(argv, cwd, env, timeout, on_start=None, output_limit=None):
     """Run argv to completion in its own process group; on timeout kill the whole tree, not just the shell.
 
-    With output_limit, stdout and stderr are read as the command runs and only their last output_limit
-    characters are kept, so a chatty command cannot fill memory.
+    Output is held as a bounded tail (the last output_limit characters, by default a million), so a command
+    that floods its pipes cannot exhaust memory.
     """
     proc = subprocess.Popen(
         argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace", **group_kwargs(),
     )
-    if on_start is not None:
-        on_start(proc)
-    if output_limit is None:
-        try:
-            out, err = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            kill_process_tree(proc)
-            try:
-                proc.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
-                for stream in (proc.stdout, proc.stderr):
-                    stream.close()
-                proc.wait()
-            raise
-        return proc.returncode, out, err
-
-    tails = (_BoundedTail(output_limit), _BoundedTail(output_limit))
-    readers = [threading.Thread(target=_drain, args=(stream, tail), daemon=True)
-               for stream, tail in zip((proc.stdout, proc.stderr), tails)]
-    for reader in readers:
-        reader.start()
-    deadline = time.monotonic() + timeout
+    attach_job(proc)
+    limit = output_limit or _CAPTURE_CAP_CHARS
+    out_cap, err_cap = _TailCapture(proc.stdout, limit), _TailCapture(proc.stderr, limit)
     try:
+        if on_start is not None:
+            on_start(proc)
+        deadline = time.monotonic() + timeout
         proc.wait(timeout=timeout)
-        for reader in readers:
-            reader.join(max(0.0, deadline - time.monotonic()))
-        if any(reader.is_alive() for reader in readers):
+        # A child that outlives the shell can hold the pipes open; that counts against the same deadline.
+        for cap in (out_cap, err_cap):
+            cap.thread.join(max(0.0, deadline - time.monotonic()))
+        if out_cap.thread.is_alive() or err_cap.thread.is_alive():
             raise subprocess.TimeoutExpired(argv, timeout)
-    except subprocess.TimeoutExpired:
+    except BaseException as exc:
         kill_process_tree(proc)
-        proc.wait()
-        for reader in readers:
-            reader.join(5)
+        for cap in (out_cap, err_cap):
+            cap.thread.join(5)
+        if isinstance(exc, subprocess.TimeoutExpired):
+            exc.output, exc.stderr = out_cap.text(), err_cap.text()
+        for cap, stream in ((out_cap, proc.stdout), (err_cap, proc.stderr)):
+            if cap.thread.is_alive():
+                continue  # closing a pipe another thread is blocked reading can hang
+            try:
+                stream.close()
+            except (ValueError, OSError):
+                pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
         raise
-    return proc.returncode, tails[0].text(), tails[1].text()
+    finally:
+        release_job(proc)
+    return proc.returncode, out_cap.text(), err_cap.text()
 
 
 def _run_unsandboxed(command, shell, cwd, timeout, background, env=None, as_typed=False, on_start=None,
@@ -1043,14 +1054,15 @@ def _run_unsandboxed(command, shell, cwd, timeout, background, env=None, as_type
             _settle_nonzero_exit(result, command, returncode, result["stdout"], result["stderr"])
         return result
 
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         elapsed_ms = int((time.monotonic() - start) * 1000)
         return {
-            "stdout": "",
-            "stderr": "",
+            "stdout": exc.output if isinstance(exc.output, str) else "",
+            "stderr": exc.stderr if isinstance(exc.stderr, str) else "",
             "exit_code": -1,
             "shell_used": shell_used,
             "runtime_ms": elapsed_ms,
+            "timed_out": True,
             "error": f"Command timed out after {timeout}s.",
         }
     except Exception as exc:
@@ -1129,18 +1141,15 @@ _HOST_NOT_NOW_MSG = (
 )
 
 
-def _track_host_process(request_id):
-    def on_start(proc):
-        bind_to_backend_lifetime(proc)
-        host_requests.attach(request_id, proc)
-    return on_start
-
-
-def run_host_request(req) -> dict:
+def run_host_request(req, on_start=None, timeout=None) -> dict:
     """Run an approved request outside the sandbox with the user's own environment (secrets removed)."""
-    result = _run_unsandboxed(req.command, req.shell, req.cwd, req.timeout, False,
-                              env=host_requests.host_env(os.environ), as_typed=True,
-                              on_start=_track_host_process(req.id),
+    def started(proc):
+        bind_to_backend_lifetime(proc)
+        if on_start is not None:
+            on_start(proc)
+
+    result = _run_unsandboxed(req.command, req.shell, req.cwd, req.timeout if timeout is None else timeout, False,
+                              env=host_requests.host_env(os.environ), as_typed=True, on_start=started,
                               output_limit=host_requests.OUTPUT_LIMIT)
     result["ran_on"] = "host"
     result["cwd"] = req.cwd
@@ -1229,7 +1238,8 @@ def _tool_run_on_host(
 
 def _tool_host_command_result(request_id: str, _context_id: str = "") -> dict:
     """What happened to a command proposed with run_on_host."""
-    status, req = host_requests.lookup(str(request_id or ""), _context_id)
+    host_requests.sync_expiry()
+    status, req = host_requests.lookup_settled(str(request_id or ""), _context_id)
     if status == "none":
         return _shell_error("No such command request in this tab. Do not retry; propose the command again.")
     if status == "expired":
