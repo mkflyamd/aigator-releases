@@ -287,6 +287,26 @@ def test_a_chained_lookup_that_exits_one_is_still_an_error(monkeypatch):
     assert result["error"].startswith("Command exited with code 1")
 
 
+def test_a_stopped_unsandboxed_run_reads_as_stopped_not_as_its_kill_code(monkeypatch):
+    import skills.shell_runner.tools as mod
+    from skills.shell_runner.tools import _run_unsandboxed
+
+    # Stop tree-kills the process, so the exit code is the kill signal; the run was cancelled.
+    monkeypatch.setattr(mod, "_run_captured", lambda *a, **k: (-9, "partial output", ""))
+    result = _run_unsandboxed("python serve.py", "", "", 10, False, is_cancelled=lambda: True)
+    assert result["error"] == "You stopped this command before it finished."
+    assert "exited with code" not in result["error"]
+
+
+def test_a_run_that_was_not_stopped_keeps_its_exit_code_error(monkeypatch):
+    import skills.shell_runner.tools as mod
+    from skills.shell_runner.tools import _run_unsandboxed
+
+    monkeypatch.setattr(mod, "_run_captured", lambda *a, **k: (-9, "", "boom"))
+    result = _run_unsandboxed("python crash.py", "", "", 10, False, is_cancelled=lambda: False)
+    assert result["error"].startswith("Command exited with code -9")
+
+
 @pytest.mark.parametrize("printed, expected", [
     ("Viewer at http://127.0.0.1:4173/.", "http://127.0.0.1:4173/"),
     ("see (http://localhost:4173/p/demo),", "http://localhost:4173/p/demo"),
