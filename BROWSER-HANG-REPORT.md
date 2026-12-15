@@ -22,7 +22,7 @@ problems:
 1. **A long-running tool was read as a silent model.** While a tool runs it emits no
    SSE chunk, so the inter-chunk watchdog tripped mid-tool, killed the turn, and
    (worse) DISCARDED the model's follow-up once the tool returned. In the old code the
-   stalled banner even quoted the last *tool* error as "(… went silent …)".
+   stalled banner even quoted the last _tool_ error as "(… went silent …)".
 
 2. **A genuinely stuck tool hung the turn forever.** The loop blocked on a bare
    `await _stream_gen.__anext__()`. When the tool never returned, that await never
@@ -202,7 +202,7 @@ in practice meant "no feedback for up to ~300s, then a misleading message".
 - Full suite: `python -m pytest -q -m "not real_sandbox"` →
   `6599 passed, 26 skipped, 19 deselected, 2 errors`. The 2 errors are setup
   errors in `tests/marketplace/test_installer.py` (`fixture 'httpserver' not
-  found` — `pytest_httpserver` is not installed in this environment); that file
+found` — `pytest_httpserver` is not installed in this environment); that file
   is unchanged by this branch. The `real_sandbox` test
   (`tests/code_runner/test_run_python.py::test_real_sandboxed_run_on_windows`)
   hangs on this machine, also unrelated to this change.
