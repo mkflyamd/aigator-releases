@@ -61,7 +61,11 @@ test('a connecting row schedules a poll, and stopping cancels it', () => {
 test('a row whose prepare job is running keeps the list polling until it finishes', () => {
   const { ctx, timers } = harness();
   ctx._scheduleMcpPoll([{ launch: { state: 'needs_prepare', preparing: true } }]);
-  assert.strictEqual(timers.size, 1, 'a preparing row schedules a poll so the row flips when the job ends');
+  assert.strictEqual(
+    timers.size,
+    1,
+    'a preparing row schedules a poll so the row flips when the job ends',
+  );
   ctx._stopMcpPoll();
 });
 

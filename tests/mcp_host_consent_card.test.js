@@ -29,12 +29,26 @@ function element(tag) {
     attrs: {},
     disabled: false,
     style: {},
-    appendChild(child) { this.children.push(child); return child; },
-    append(...kids) { for (const k of kids) this.children.push(k); },
-    removeChild(child) { this.children = this.children.filter((c) => c !== child); return child; },
-    setAttribute(k, v) { this.attrs[k] = v; },
-    addEventListener(event, fn) { (this._events = this._events || {})[event] = fn; },
-    remove() { this.removed = true; },
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+    append(...kids) {
+      for (const k of kids) this.children.push(k);
+    },
+    removeChild(child) {
+      this.children = this.children.filter((c) => c !== child);
+      return child;
+    },
+    setAttribute(k, v) {
+      this.attrs[k] = v;
+    },
+    addEventListener(event, fn) {
+      (this._events = this._events || {})[event] = fn;
+    },
+    remove() {
+      this.removed = true;
+    },
     scrollIntoView() {},
   };
   Object.defineProperty(node, 'firstChild', { get: () => node.children[0] || null });

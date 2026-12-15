@@ -6547,7 +6547,8 @@ function _showMcpHostConsentCard(connectionId, connectionName) {
   titleEl.textContent = connectionName + ' needs to run on this computer';
   const sub = document.createElement('div');
   sub.className = 'system-card-sub';
-  sub.textContent = 'The sandbox cannot open your browser to sign in. Allow it to run outside the sandbox.';
+  sub.textContent =
+    'The sandbox cannot open your browser to sign in. Allow it to run outside the sandbox.';
   body.append(titleEl, sub);
 
   const actions = document.createElement('div');
@@ -6572,11 +6573,17 @@ function _showMcpHostConsentCard(connectionId, connectionName) {
         // Re-submit the last user message so the model retries with consent now stored.
         // Pattern matches the Jira site picker (line ~10690): finding the last user prompt
         // re-runs the same request that triggered this consent card, with the server now allowed.
-        var tabHistory = typeof _loadTabHistory === 'function' && typeof _activeTabId === 'string'
-          ? _loadTabHistory(_activeTabId) : null;
-        var lastUser = (Array.isArray(tabHistory)
-          ? Array.from(tabHistory).reverse().find(function (e) { return e && e.role === 'user'; })
-          : null);
+        var tabHistory =
+          typeof _loadTabHistory === 'function' && typeof _activeTabId === 'string'
+            ? _loadTabHistory(_activeTabId)
+            : null;
+        var lastUser = Array.isArray(tabHistory)
+          ? Array.from(tabHistory)
+              .reverse()
+              .find(function (e) {
+                return e && e.role === 'user';
+              })
+          : null;
         var retryText = lastUser && typeof lastUser.content === 'string' ? lastUser.content : '';
         if (retryText && _activeTabId) {
           var inp = document.getElementById('chat-input');
@@ -21087,8 +21094,7 @@ function _renderMcpConnections(connections) {
         );
         // Only offer Permissions when the user can still change their mind about the grants. While
         // a prepare job is actively building, any Approve would start a second one.
-        if (!(launch.preparing === true))
-          act('Permissions', openReview);
+        if (!(launch.preparing === true)) act('Permissions', openReview);
       } else if (state === 'connecting') {
         // The chip says Preparing; there is no reason line to add.
       } else if (state === 'failed') {

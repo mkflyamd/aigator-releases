@@ -22,7 +22,7 @@ from typing import Callable, Iterable
 
 from mcp import digests, preparation
 from mcp.containment import (Containment, classify, classify_failure, containable_node, contained_env, effective,
-                             layout_for, launch_fields, mcp_root, server_home)
+                             layout_for, launch_fields, mcp_root, NodeRuntime, server_home)
 from mcp.stdio_client import StdioMCPClient, acquire_pooled, release_all_for, release_from_pool
 from sandbox import SandboxUnavailable, remove_container, spawn_sandboxed, sweep_containers, sweep_stale_grants
 from sandbox.paths import PathNotGrantable, normalize_grant_paths

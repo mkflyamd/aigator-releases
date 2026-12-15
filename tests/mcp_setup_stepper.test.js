@@ -698,7 +698,10 @@ test('a connect that succeeds (no connect_status on the row) ends the wait on la
   });
   const h = context.window.openMcpSetupStepper(conn, { entry: 'connect' });
   await h.whenIdle();
-  assert.ok(listed < 10, 'the wait must end when the backend reports connected, not poll for minutes');
+  assert.ok(
+    listed < 10,
+    'the wait must end when the backend reports connected, not poll for minutes',
+  );
   assert.match(text(root), /Snowflake is ready/);
 });
 
@@ -721,7 +724,10 @@ test('Start on a failed server connects it again (turning it on), not a health p
       return { ok: true, json: async () => ({ ok: true, status: 'connecting' }) };
     }
     if (url.endsWith('/api/config/mcp')) {
-      if (conn.launch.state === 'connecting' && calls.filter((u) => u.endsWith('/api/config/mcp')).length > 2) {
+      if (
+        conn.launch.state === 'connecting' &&
+        calls.filter((u) => u.endsWith('/api/config/mcp')).length > 2
+      ) {
         delete conn.connect_status;
         conn.launch = { state: 'connected', reason: '' };
         conn.setup = [{ key: 'start', state: 'done', detail: '' }];
@@ -758,7 +764,8 @@ test('a connect that fails again shows the backend reason and stays on Try again
       conn.connect_error = 'Port 22227 is in use.';
       return { ok: true, json: async () => ({ ok: true, status: 'connecting' }) };
     }
-    if (url.endsWith('/api/config/mcp')) return { ok: true, json: async () => ({ connections: [conn] }) };
+    if (url.endsWith('/api/config/mcp'))
+      return { ok: true, json: async () => ({ connections: [conn] }) };
     return { ok: true, json: async () => ({ ok: true }) };
   };
   const { context, root } = boot({
@@ -1196,10 +1203,7 @@ test('dismissing during prep refreshes the MCP table once the background chain f
       jobPolled += 1;
       return {
         ok: true,
-        json: async () =>
-          jobPolled >= 2
-            ? { state: 'done' }
-            : { state: 'running' },
+        json: async () => (jobPolled >= 2 ? { state: 'done' } : { state: 'running' }),
       };
     }
     if (url === '/api/config/mcp') {
@@ -1215,13 +1219,20 @@ test('dismissing during prep refreshes the MCP table once the background chain f
     }
     return { ok: true, json: async () => ({ ok: true }) };
   };
-  var syncSetTimeout = function (fn) { fn(); return {}; };
+  var syncSetTimeout = function (fn) {
+    fn();
+    return {};
+  };
   const { context, root } = boot({ fetch, setTimeout: syncSetTimeout });
-  context.window._loadMcpConnections = () => { mcpLoaded += 1; };
+  context.window._loadMcpConnections = () => {
+    mcpLoaded += 1;
+  };
   let closed = false;
   const h = context.window.openMcpSetupStepper(conn, {
     entry: 'connect',
-    onClose: () => { closed = true; },
+    onClose: () => {
+      closed = true;
+    },
   });
   // Dismiss while prep (the current auto step) is running: click the × close button.
   const xBtn = findButton(root, '×');
@@ -1246,11 +1257,15 @@ test('no _loadMcpConnections call when the stepper finishes normally (Done butto
     ],
   };
   const { context } = boot();
-  context.window._loadMcpConnections = () => { mcpLoaded += 1; };
+  context.window._loadMcpConnections = () => {
+    mcpLoaded += 1;
+  };
   let done = false;
   context.window.openMcpSetupStepper(conn, {
     entry: 'connect',
-    onDone: () => { done = true; },
+    onDone: () => {
+      done = true;
+    },
   });
   // All-done screen: the Done button is shown. Press it.
   await new Promise((r) => setTimeout(r, 5));

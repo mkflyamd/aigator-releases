@@ -3685,18 +3685,18 @@
           body.appendChild($el('p', { className: 'mcp-modal-hint', textContent: launch.reason }));
       }
       (pv.problems || []).forEach(function (p) {
-        body.appendChild(
-          $el('p', { className: 'mcp-review-error', textContent: p }),
-        );
+        body.appendChild($el('p', { className: 'mcp-review-error', textContent: p }));
       });
       (pv.lines || []).forEach(function (line) {
         body.appendChild($el('p', { className: 'mcp-modal-hint', textContent: line }));
       });
       if (failedEditable) {
-        body.appendChild($el('p', {
-          className: 'mcp-modal-hint',
-          textContent: 'Change what it can access below, then try again.',
-        }));
+        body.appendChild(
+          $el('p', {
+            className: 'mcp-modal-hint',
+            textContent: 'Change what it can access below, then try again.',
+          }),
+        );
       }
       if (hostOnly) {
         // The canonical launch state chooses the action; legacy preview lines remain the access explanation.
@@ -3724,7 +3724,9 @@
       let firstField = null;
       if (!conn.plugin_id) {
         const row = $el('div', { className: 'mcp-edit-row' });
-        row.appendChild($el('label', { className: 'mcp-edit-label', textContent: 'Script folder (optional)' }));
+        row.appendChild(
+          $el('label', { className: 'mcp-edit-label', textContent: 'Script folder (optional)' }),
+        );
         folderInput = $el('input', {
           type: 'text',
           className: 'mcp-edit-input',
@@ -3737,10 +3739,12 @@
       }
       {
         const row = $el('div', { className: 'mcp-edit-row' });
-        row.appendChild($el('label', {
-          className: 'mcp-edit-label',
-          textContent: 'Extra folders it can read (one per line)',
-        }));
+        row.appendChild(
+          $el('label', {
+            className: 'mcp-edit-label',
+            textContent: 'Extra folders it can read (one per line)',
+          }),
+        );
         readTa = $el('textarea', {
           className: 'mcp-json-textarea',
           'aria-label': 'Folders it can read',
@@ -3752,10 +3756,12 @@
       }
       {
         const row = $el('div', { className: 'mcp-edit-row' });
-        row.appendChild($el('label', {
-          className: 'mcp-edit-label',
-          textContent: 'Extra folders it can change (one per line)',
-        }));
+        row.appendChild(
+          $el('label', {
+            className: 'mcp-edit-label',
+            textContent: 'Extra folders it can change (one per line)',
+          }),
+        );
         writeTa = $el('textarea', {
           className: 'mcp-json-textarea',
           'aria-label': 'Folders it can change',
@@ -3772,7 +3778,10 @@
       netLabel.appendChild(netBox);
       const netText = $el('span', { className: 'mcp-review-net-label-text' });
       netText.appendChild(document.createTextNode('Can reach the internet'));
-      const netHelper = $el('span', { className: 'mcp-review-net-helper', textContent: 'Lets this server send and receive data online.' });
+      const netHelper = $el('span', {
+        className: 'mcp-review-net-helper',
+        textContent: 'Lets this server send and receive data online.',
+      });
       netText.appendChild(document.createElement('br'));
       netText.appendChild(netHelper);
       netLabel.appendChild(netText);
@@ -3924,8 +3933,13 @@
           });
       };
       footer.appendChild(askBtn);
-      if (canAsk) { cancelBtn.textContent = 'Cancel'; askBtn.focus(); }
-      else { cancelBtn.textContent = 'Close'; cancelBtn.focus(); }
+      if (canAsk) {
+        cancelBtn.textContent = 'Cancel';
+        askBtn.focus();
+      } else {
+        cancelBtn.textContent = 'Close';
+        cancelBtn.focus();
+      }
     }
   };
 

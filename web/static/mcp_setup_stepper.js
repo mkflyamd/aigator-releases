@@ -336,7 +336,12 @@
       // When a prepare or start step fails because the backend says consent/approval is needed, show the Allow
       // screen, not a failure: the user needs to approve, not "try again". The prepare step's backend connect thread
       // and the start step's wait can both find the server refused; launch.state says which approval it wants.
-      if (err && (step.key === 'prepare' || step.key === 'start') && latestRow && latestRow.launch) {
+      if (
+        err &&
+        (step.key === 'prepare' || step.key === 'start') &&
+        latestRow &&
+        latestRow.launch
+      ) {
         if (latestRow.launch.state === 'needs_host') {
           err = null;
           notice = true;
@@ -530,7 +535,11 @@
         primary.textContent = secretsFollow(step) ? 'Continue' : 'Approve and set up';
       else primary.textContent = secretsFollow(step) ? 'Allow and continue' : 'Allow and set up';
       // An Approval step whose previous attempt failed because approval was needed (not a crash) still says Approve.
-      if (err && err.detail && err.detail.indexOf('needs your approval before it can start') !== -1) {
+      if (
+        err &&
+        err.detail &&
+        err.detail.indexOf('needs your approval before it can start') !== -1
+      ) {
         primary.textContent = 'Approve';
       }
       if (waiting) primary.disabled = true;
@@ -588,8 +597,15 @@
       if (!starting) {
         body.appendChild($el('p', { class: 'mcp-step-text', textContent: why }));
         // Prepare step: progress bar + phase label + cancel + elapsed
-        var progBar = $el('div', { class: 'mcp-prog', role: 'progressbar', 'aria-label': 'Preparation progress' });
-        var progFill = $el('span', { id: '_mcp_prog_fill', style: 'display:block;height:100%;border-radius:99px;transition:width 0.3s' });
+        var progBar = $el('div', {
+          class: 'mcp-prog',
+          role: 'progressbar',
+          'aria-label': 'Preparation progress',
+        });
+        var progFill = $el('span', {
+          id: '_mcp_prog_fill',
+          style: 'display:block;height:100%;border-radius:99px;transition:width 0.3s',
+        });
         progFill.style.width = '0%';
         progFill.style.background = 'var(--accent,#4ade80)';
         progBar.appendChild(progFill);
@@ -606,11 +622,13 @@
         stage.appendChild(stagePill);
         body.appendChild(stage);
 
-        body.appendChild($el('p', {
-          class: 'mcp-resume',
-          id: '_mcp_progress_note',
-          textContent: 'Gator tells you when it\'s ready',
-        }));
+        body.appendChild(
+          $el('p', {
+            class: 'mcp-resume',
+            id: '_mcp_progress_note',
+            textContent: "Gator tells you when it's ready",
+          }),
+        );
 
         footer.appendChild($el('span', { class: 'grow' }));
         var bg = $el('button', {
@@ -889,7 +907,10 @@
               var now = row.launch && row.launch.state;
               if (now === 'connected') return null;
               return {
-                error: row.connect_error || (row.launch && row.launch.reason) || 'The server did not start.',
+                error:
+                  row.connect_error ||
+                  (row.launch && row.launch.reason) ||
+                  'The server did not start.',
               };
             });
           });
@@ -945,9 +966,14 @@
       window._mcp_cancelJob = function () {
         canceled = true;
         return fetch(base + '/sandbox/prepare/' + encodeURIComponent(job) + '/cancel', {
-          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRFToken': _csrf() },
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRFToken': _csrf() },
           body: '{}',
-        }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () {});
+        })
+          .then(function (r) {
+            return r.ok ? r.json() : null;
+          })
+          .catch(function () {});
       };
       var PHASE_LABEL = {
         starting: 'Starting…',
@@ -963,11 +989,16 @@
           fetch(base + '/sandbox/prepare/' + encodeURIComponent(job))
             .then(function (r) {
               // Jobs live in the backend's memory: a 404 means it restarted and this build is gone, not still running.
-              if (r.status === 404) return { state: 'failed', error: 'Preparation stopped because AI Gator restarted.' };
+              if (r.status === 404)
+                return {
+                  state: 'failed',
+                  error: 'Preparation stopped because AI Gator restarted.',
+                };
               return r.json();
             })
             .then(function (data) {
-              if (data && data.state === 'cancelled') return resolve({ error: 'Preparation was cancelled.' });
+              if (data && data.state === 'cancelled')
+                return resolve({ error: 'Preparation was cancelled.' });
               if (data && data.state === 'done') return resolve(null);
               if (data && data.state === 'failed')
                 return resolve({ error: data.error || 'Preparation failed.' });
@@ -990,13 +1021,23 @@
                 }
               }
               if (++tries > 900) {
-                return resolve({ error: 'Preparation is taking longer than expected (' + _elapsed(started) + ' elapsed).' });
+                return resolve({
+                  error:
+                    'Preparation is taking longer than expected (' +
+                    _elapsed(started) +
+                    ' elapsed).',
+                });
               }
               setTimeout(tick, 2000);
             })
             .catch(function () {
               if (++tries > 900)
-                return resolve({ error: 'Preparation is taking longer than expected (' + _elapsed(started) + ' elapsed).' });
+                return resolve({
+                  error:
+                    'Preparation is taking longer than expected (' +
+                    _elapsed(started) +
+                    ' elapsed).',
+                });
               setTimeout(tick, 2000);
             });
         }
@@ -1014,7 +1055,7 @@
 
     function _csrf() {
       var el = document.querySelector('meta[name=csrf-token], input[name=_csrf_token]');
-      return el ? (el.content || el.value || '') : '';
+      return el ? el.content || el.value || '' : '';
     }
 
     // Re-read the row so the next render shows the backend's own `setup` (the only source of truth for progress).
