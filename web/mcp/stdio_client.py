@@ -48,6 +48,7 @@ _INIT_PARAMS = {
 }
 
 _EOF = object()  # sentinel pushed by reader thread when stdout closes
+_ABANDONED = object()  # sentinel for a call whose caller stopped waiting: its reply is dropped when it arrives
 
 # Broker limits. A frame over a bound ends the session with an error naming the limit; nothing is dropped.
 MAX_LINE_BYTES = 16 * 1024 * 1024    # one JSON-RPC line (MCP image results are base64 and reach several MiB)
@@ -166,10 +167,7 @@ def acquire_pooled(cfg: dict, process_factory: ProcessFactory | None = None) -> 
             # immediately with an EOF signal rather than waiting up to 30s for
             # the queue.get() timeout. Without this, the agent loop hangs for
             # the full timeout after a chrome-devtools/browser process dies.
-            try:
-                existing._queue.put_nowait(_EOF)
-            except Exception:
-                pass
+            existing._wake_waiters(_EOF)
             try:
                 existing.close()
             except Exception:
@@ -188,11 +186,18 @@ def acquire_pooled(cfg: dict, process_factory: ProcessFactory | None = None) -> 
         return client
 
 
-def release_from_pool(cfg: dict) -> None:
-    """Terminate and evict the pooled process for this config (call on connection delete)."""
+def release_from_pool(cfg: dict, client: "StdioMCPClient | None" = None) -> None:
+    """Terminate and evict the pooled process for this config (call on connection delete).
+
+    With `client`, close exactly that process and evict it only if it is still the pooled one, so a caller that
+    gave up on an old process never evicts the fresh one that replaced it.
+    """
     key = _pool_key(cfg)
     with _pool_lock:
-        client = _pool.pop(key, None)
+        if client is None:
+            client = _pool.pop(key, None)
+        elif _pool.get(key) is client:
+            del _pool[key]
     if client is not None:
         try:
             client.close()
@@ -236,11 +241,18 @@ class StdioMCPClient:
         self._process_factory = process_factory
         self._proc: SandboxProcess | None = None
         self._next_id = 1
-        self._queue: queue.Queue = queue.Queue()
+        # One reply mailbox per request in flight, so a call only ever sees the reply carrying its own id and
+        # one call being abandoned never disturbs another. The boxes are unbounded: unread bytes are capped
+        # reader-side by MAX_QUEUED_BYTES, which fails the session instead of silently dropping a line.
+        self._pending: dict[int, queue.Queue] = {}
+        # Requests whose caller stopped waiting and which the server has not answered yet.
+        self._cancelled: set[int] = set()
+        self._eof = False
         self._queued = 0
         self._queued_lock = threading.Lock()
         self._limit_error: str | None = None
         self._reader: threading.Thread | None = None
+        self._id_lock = threading.Lock()
         try:
             self._connect()
         except Exception:
@@ -309,6 +321,73 @@ class StdioMCPClient:
         if proc is not None:
             threading.Thread(target=proc.kill_tree, daemon=True).start()
 
+    def _open_mailbox(self) -> tuple[int, queue.Queue]:
+        # Unbounded like main's queue: memory is bounded by the reader's byte caps, not per-box.
+        box: queue.Queue = queue.Queue()
+        with self._id_lock:
+            req_id = self._next_id
+            self._next_id += 1
+            self._pending[req_id] = box
+            if self._eof:
+                box.put_nowait(_EOF)
+        return req_id, box
+
+    def _close_mailbox(self, req_id: int) -> None:
+        with self._id_lock:
+            self._pending.pop(req_id, None)
+
+    def in_flight(self) -> int:
+        """How many requests are waiting for a reply on this process."""
+        with self._id_lock:
+            return len(self._pending)
+
+    def has_unanswered_cancels(self, request_ids) -> bool:
+        """True while the server still owes a reply to one of these cancelled requests on a live process."""
+        with self._id_lock:
+            if self._eof or self._proc is None or self._proc.poll() is not None:
+                return False
+            return any(i in self._cancelled for i in list(request_ids))
+
+    def _wake_waiters(self, item) -> None:
+        with self._id_lock:
+            if item is _EOF:
+                self._eof = True
+            boxes = list(self._pending.values())
+        for box in boxes:
+            try:
+                box.put_nowait(item)
+            except queue.Full:
+                pass
+
+    def _route(self, line: bytes) -> None:
+        """Hand one raw line to the request it answers.
+
+        Main's byte accounting stays reader-global, exactly: a counted line leaves the ledger only when
+        a waiter consumes it (`_exchange`). A line that arrives with no one waiting is still unread
+        output from the server — exactly the flood the queue bound exists to end — so dropping it does
+        not un-count it.
+        """
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            # Not JSON-RPC, so it cannot be tied to a request. One waiter reports it (the oldest, as the shared
+            # queue did); failing every call on the process would lose replies that are still due.
+            with self._id_lock:
+                box = self._pending[min(self._pending)] if self._pending else None
+            if box is None:
+                return  # counted and unreleased: main's bound is on bytes read, not on bytes retained
+            box.put_nowait(line)
+            return
+        req_id = msg.get("id") if isinstance(msg, dict) else None
+        box = None
+        with self._id_lock:
+            if isinstance(req_id, int):
+                box = self._pending.get(req_id)
+                self._cancelled.discard(req_id)
+        if box is None:
+            return  # a notification, or the reply to a request nobody waits for any more; still counted
+        box.put_nowait(line)
+
     def _reader_loop(self, stdout) -> None:
         reader = io.BufferedReader(stdout)
         try:
@@ -325,11 +404,11 @@ class StdioMCPClient:
                 if over:
                     self._fail(f"unread output from the server is over the {MAX_QUEUED_BYTES // (1024 * 1024)} MiB queue limit")
                     break
-                self._queue.put(line)
+                self._route(line)
         except Exception:
             pass
         finally:
-            self._queue.put(_EOF)
+            self._wake_waiters(_EOF)
 
     def _stderr_tail(self, max_lines: int = 10) -> str:
         proc = self._proc
@@ -346,13 +425,26 @@ class StdioMCPClient:
             data = data[n:] if n else data
         stdin.flush()
 
-    def _send(self, method: str, params: dict | None = None, timeout: float | None = None) -> dict:
+    def _send(
+        self,
+        method: str,
+        params: dict | None = None,
+        timeout: float | None = None,
+        on_request: Callable[[int], None] | None = None,
+    ) -> dict:
         if self._limit_error:
             raise RuntimeError(f"{self._name}: {self._limit_error}")
         if self._proc is None or self._proc.poll() is not None:
             raise RuntimeError(f"{self._name}: subprocess is not running")
-        req_id = self._next_id
-        self._next_id += 1
+        req_id, box = self._open_mailbox()
+        try:
+            return self._exchange(req_id, box, method, params, timeout, on_request)
+        finally:
+            self._close_mailbox(req_id)
+
+    def _exchange(self, req_id, box, method, params, timeout, on_request) -> dict:
+        if on_request is not None:
+            on_request(req_id)
         msg = {"jsonrpc": "2.0", "method": method, "id": req_id}
         if params is not None:
             msg["params"] = params
@@ -371,7 +463,7 @@ class StdioMCPClient:
         actual_timeout = timeout if timeout is not None else self._timeout
         _t_wait = time.perf_counter_ns()
         try:
-            line = self._queue.get(timeout=actual_timeout)
+            line = box.get(timeout=actual_timeout)
         except queue.Empty:
             trace.record(_bucket, f"rpc_{method}_wait", (time.perf_counter_ns() - _t_wait) / 1e6, code="timeout")
             stderr = self._stderr_tail()
@@ -382,6 +474,8 @@ class StdioMCPClient:
             )
         if self._limit_error:
             raise RuntimeError(f"{self._name}: {self._limit_error}")
+        if line is _ABANDONED:
+            raise RuntimeError(f"{self._name}: the caller stopped waiting for this request")
         if line is _EOF:
             trace.record(_bucket, f"rpc_{method}_wait", (time.perf_counter_ns() - _t_wait) / 1e6, code="eof")
             detail = ""
@@ -446,7 +540,13 @@ class StdioMCPClient:
             raise RuntimeError(f"tools/list failed: {resp['error']}")
         return resp.get("result", {}).get("tools", [])
 
-    def call(self, tool: str, arguments: dict[str, Any] | None = None) -> str:
+    def call(
+        self,
+        tool: str,
+        arguments: dict[str, Any] | None = None,
+        on_request: Callable[[int], None] | None = None,
+        timeout: float | None = None,
+    ) -> str:
         from mcp.audit import schedule_mcp_call
         from mcp import trace
         from log_sanitizer import tool_label
@@ -457,7 +557,9 @@ class StdioMCPClient:
         _label = str(tool_label(tool)) or "tool"
         try:
             _t_rpc = time.perf_counter_ns()
-            resp = self._send("tools/call", {"name": tool, "arguments": arguments or {}})
+            resp = self._send(
+                "tools/call", {"name": tool, "arguments": arguments or {}}, timeout=timeout, on_request=on_request
+            )
             _call_t.add("call", time.perf_counter_ns() - _t_rpc)
             if "error" in resp:
                 raise RuntimeError(
@@ -474,6 +576,22 @@ class StdioMCPClient:
                          tool=_label)
             schedule_mcp_call(self._cfg, tool, "error", started_at, "mcp_error")
             raise
+
+    def cancel_request(self, request_id: int, reason: str = "cancelled") -> None:
+        """Stop waiting for one request and tell the server (MCP notifications/cancelled). Best effort.
+
+        Only this request's wait ends: a reply that still arrives for it is dropped, and the process and every
+        other call on it carry on."""
+        with self._id_lock:
+            box = self._pending.pop(request_id, None)
+            if box is not None:
+                self._cancelled.add(request_id)
+        if box is not None:
+            try:
+                box.put_nowait(_ABANDONED)
+            except queue.Full:
+                pass
+        self._send_notification("notifications/cancelled", {"requestId": request_id, "reason": reason})
 
     def close(self) -> None:
         proc = self._proc
