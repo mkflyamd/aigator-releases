@@ -1321,9 +1321,16 @@ function createWindow() {
   });
   win.loadURL('data:text/html,<html><body style="margin:0;background:transparent"></body></html>');
   win.on('close', (e) => {
-    if (_quitConfirmed) return;
+    // macOS: the red button closes the window and keeps the app in the dock (base
+    // behavior); quitting goes through Cmd+Q/the menu, where before-quit confirms.
+    if (_quitConfirmed || IS_MAC) return;
     e.preventDefault();
     _confirmThenQuit();
+  });
+  win.on('closed', () => {
+    // Release the reference when the window really closes (the macOS red button,
+    // or the final shutdown), so app.on('activate') recreates it from the dock.
+    win = null;
   });
 
   // ΓöÇΓöÇ Gator view ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ

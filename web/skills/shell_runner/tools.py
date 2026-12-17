@@ -1255,18 +1255,26 @@ def _tool_run_on_host(
     reason = host_requests.strip_hidden_characters(str(reason or ""))[:500]
     req = host_requests.create(_context_id, command, cwd, shell, reason, timeout)
     req.needs_enable = needs_enable
+    return {"status": "awaiting_user_click", "request_id": req.id,
+            "message": _HOST_ENABLE_MSG if needs_enable else _HOST_AWAITING_MSG,
+            "_sandbox_approval": host_command_card(req)}
+
+
+def host_command_card(req) -> dict:
+    """What the Run card shows for a request. A reloaded page asks for it again to draw a command that is still running."""
+    from config import WORK_DIR
+
     environment = dict(os.environ)
-    card = {
+    return {
         "request_id": req.id, "context_id": req.context_id, "tool": "run_on_host", "command": req.command,
         "cwd": req.cwd, "shell": req.shell or _DETECTED_SHELL, "reason": req.reason,
         "risks": list(req.risks), "timeout": req.timeout,
         "expires_at": req.created_at + host_requests.REQUEST_TTL_SECONDS,
         "cwd_is_ai_workspace": _is_inside(req.cwd, WORK_DIR),
         "env_removed": len(environment) - len(host_requests.host_env(environment)),
-        "enable_required": needs_enable,
+        "enable_required": getattr(req, "needs_enable", False),
     }
-    return {"status": "awaiting_user_click", "request_id": req.id,
-            "message": _HOST_ENABLE_MSG if needs_enable else _HOST_AWAITING_MSG, "_sandbox_approval": card}
+
 
 
 def _tool_host_command_result(request_id: str, _context_id: str = "") -> dict:

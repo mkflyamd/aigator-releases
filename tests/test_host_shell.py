@@ -312,6 +312,74 @@ def test_cancel_route(client, csrf):
     assert run.status_code == 409
 
 
+@pytest.fixture
+def queue(tmp_path):
+    import chat_queue
+
+    q = chat_queue.MessageQueue(tmp_path / "queue.db")
+    chat_queue.reset_queue(q)
+    yield q
+    chat_queue.reset_queue(None)
+
+
+def _start_and_hold(client, csrf, tmp_path, monkeypatch):
+    import threading
+    import time
+
+    release = threading.Event()
+    monkeypatch.setattr(shell_tools, "run_host_request", lambda req, **kw: release.wait(10) and {"stdout": "", "stderr": "", "exit_code": 0})
+    req = host_requests.create("tab-1", "echo hi", str(tmp_path), "", "", 60)
+    client.post(f"/api/host-shell/{req.id}/run", json={"context_id": "tab-1"}, headers=csrf)
+    for _ in range(100):
+        if get_supervisor().get(req.id, "tab-1")["state"] == "running":
+            break
+        time.sleep(0.05)
+    return req, release
+
+
+def test_stopping_a_running_command_pauses_the_queue(client, csrf, tmp_path, monkeypatch, queue):
+    req, release = _start_and_hold(client, csrf, tmp_path, monkeypatch)
+    queue.enqueue("tab-1", "a", {"text": "next", "images": []})
+    supervisor = get_supervisor()
+    real_cancel = supervisor.cancel
+    paused_at_cancel = []
+
+    def spy(*args, **kwargs):
+        paused_at_cancel.append(queue.snapshot("tab-1")["paused"])
+        return real_cancel(*args, **kwargs)
+
+    monkeypatch.setattr(supervisor, "cancel", spy)
+    r = client.post(f"/api/host-shell/{req.id}/cancel", json={"context_id": "tab-1"}, headers=csrf)
+    release.set()
+    assert r.status_code == 200 and r.json()["status"] == "cancelled"
+    assert paused_at_cancel == [True], "the queue is paused before the run is cancelled, so no drain can slip in"
+    snap = queue.snapshot("tab-1")
+    assert snap["paused"] and snap["reason"] == "command_stopped"
+    assert [i["id"] for i in snap["items"]] == ["a"]
+
+
+def test_status_carries_the_card_so_a_reloaded_page_can_draw_it_again(client, tmp_path):
+    proposed = _propose(tmp_path, reason="check the build")
+    sent = proposed["_sandbox_approval"]
+    body = client.get(f"/api/host-shell/{sent['request_id']}", params={"context_id": "tab-1"}).json()
+    assert body["card"] == sent
+    assert client.get(f"/api/host-shell/{sent['request_id']}", params={"context_id": "tab-2"}).status_code == 404
+
+
+def test_stopping_a_command_with_nothing_queued_pauses_nothing(client, csrf, tmp_path, monkeypatch, queue):
+    req, release = _start_and_hold(client, csrf, tmp_path, monkeypatch)
+    client.post(f"/api/host-shell/{req.id}/cancel", json={"context_id": "tab-1"}, headers=csrf)
+    release.set()
+    assert not queue.snapshot("tab-1")["paused"]
+
+
+def test_cancelling_a_card_nobody_ran_does_not_pause_the_queue(client, csrf, queue):
+    queue.enqueue("tab-1", "a", {"text": "next", "images": []})
+    req = host_requests.create("tab-1", "echo hi", "C:/x", "", "", 60)
+    client.post(f"/api/host-shell/{req.id}/cancel", json={"context_id": "tab-1"}, headers=csrf)
+    assert not queue.snapshot("tab-1")["paused"]
+
+
 # --- review findings -----------------------------------------------------
 
 def test_host_env_drops_app_injected_credentials():
@@ -876,6 +944,16 @@ def test_the_enable_route_needs_the_csrf_token(client, cfg):
 def test_admin_off_wins_over_the_enable_route(client, csrf, cfg, monkeypatch):
     cfg.clear()
     monkeypatch.setattr(host_routes, "load_policy", lambda: Policy(host_shell="deny"))
+    r = client.put("/api/host-shell/enabled", json={"enabled": True}, headers=csrf)
+    assert r.status_code == 403
+    assert host_requests.user_enabled() is False
+    assert client.get("/api/host-shell/status").json()["state"] == "admin_off"
+
+
+def test_require_sandbox_offs_the_enable_route_like_deny(client, csrf, cfg, monkeypatch):
+    # _admin_off() has two terms; the enable route must block the require_sandbox one too.
+    cfg.clear()
+    monkeypatch.setattr(host_routes, "load_policy", lambda: Policy(require_sandbox=True))
     r = client.put("/api/host-shell/enabled", json={"enabled": True}, headers=csrf)
     assert r.status_code == 403
     assert host_requests.user_enabled() is False
