@@ -145,6 +145,68 @@ def test_invalid_json_response():
         client.close()
 
 
+def test_undecodable_stdout_fails_fast_with_a_protocol_error():
+    """#146 pin: bytes that are not UTF-8 on stdout are a protocol error to the caller, never an
+    answer of replacement text and never a leak or a hang.
+
+    `json.loads` on the raw line raises UnicodeDecodeError, not JSONDecodeError; `_route` must
+    treat it like undecodable output and hand the line to its waiter, where `_exchange` names
+    the cause. Without that, the error escapes the reader loop, waiters wake on EOF, and the
+    caller gets a bare subprocess.TimeoutExpired (or hangs to its timeout) instead of a failure
+    it can report. The replacement char in the message is the *report* of the raw bytes; no
+    answer reaches the caller — a stall would raise TimeoutError, not RuntimeError."""
+    client = StdioMCPClient(_cfg())
+    client._timeout = 5.0
+    try:
+        with pytest.raises(RuntimeError) as ei:
+            client.call("badutf8", {})
+        assert "invalid JSON" in str(ei.value), (
+            f"the failure must name the cause, got: {str(ei.value)!r}"
+        )
+    finally:
+        client.close()
+
+
+def test_undecodable_stderr_does_not_stall_server_and_is_bounded():
+    """#146 pin, rewritten against main: undecodable bytes on stderr must not stall the
+    server — the call answers, the reader survives, later calls still work — and stderr
+    retention stays bounded: the ring keeps the last STDERR_LIMIT bytes (older bytes
+    dropped, never retained), and _stderr_tail replace-decodes them."""
+    import time
+
+    from sandbox.spawned import STDERR_LIMIT
+
+    client = StdioMCPClient(_cfg())
+    proc = client._proc
+    try:
+        out = client.call("noisy", {}, timeout=30)
+        assert out == "done", "heavy undecodable stderr must not stall the server"
+
+        deadline = time.monotonic() + 5.0
+        raw = b""
+        while time.monotonic() < deadline:
+            raw = proc.stderr_tail()
+            if raw.endswith(b"undecodable log line 19999\n"):
+                break
+            time.sleep(0.05)
+        assert raw.endswith(b"undecodable log line 19999\n"), (
+            "the ring must keep the TAIL of the flood, not the head"
+        )
+        assert len(raw) == STDERR_LIMIT, (
+            f"retention must be bounded: the ring holds {len(raw)} bytes, the cap is {STDERR_LIMIT}"
+        )
+
+        tail = client._stderr_tail()
+        assert isinstance(tail, str)
+        assert "�" in tail, "undecodable bytes must be replacement-decoded at the tail"
+
+        assert "alive" in client.call("echo", {"text": "alive"}), (
+            "the stderr reader must survive the flood and the session must stay usable"
+        )
+    finally:
+        client.close()
+
+
 def test_preflight_no_error_when_no_lock(tmp_path, monkeypatch):
     """No SingletonLock → preflight passes silently."""
     import pathlib

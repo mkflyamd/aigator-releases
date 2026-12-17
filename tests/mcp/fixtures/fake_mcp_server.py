@@ -10,6 +10,8 @@ Supports:
   - tools/call "crash"   → exits 1 immediately (for crash recovery tests)
   - tools/call "hang"    → sleeps forever (for timeout tests)
   - tools/call "garbage" → writes a non-JSON line to stdout
+  - tools/call "noisy"   → writes many undecodable bytes to stderr, then answers "done"
+  - tools/call "badutf8" → writes a valid JSON frame with undecodable UTF-8 bytes to stdout
 """
 
 import json
@@ -113,6 +115,17 @@ def main():
             elif tool == "garbage":
                 sys.stdout.write("this is not json\n")
                 sys.stdout.flush()
+            elif tool == "noisy":
+                for i in range(20000):
+                    sys.stderr.buffer.write(b"\x90\xff undecodable log line %d\n" % i)
+                sys.stderr.buffer.flush()
+                respond(req_id, {"content": [{"type": "text", "text": "done"}]})
+            elif tool == "badutf8":
+                sys.stdout.buffer.write(
+                    b'{"jsonrpc":"2.0","id":%d,"result":{"content":[{"type":"text","text":"\xff\xfe"}]}}\n'
+                    % req_id
+                )
+                sys.stdout.buffer.flush()
             else:
                 respond(
                     req_id, error={"code": -32601, "message": f"unknown tool: {tool}"}

@@ -369,9 +369,11 @@ class StdioMCPClient:
         """
         try:
             msg = json.loads(line)
-        except json.JSONDecodeError:
-            # Not JSON-RPC, so it cannot be tied to a request. One waiter reports it (the oldest, as the shared
-            # queue did); failing every call on the process would lose replies that are still due.
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            # Not decodable JSON-RPC, so it cannot be tied to a request. One waiter reports it (the oldest, as the
+            # shared queue did); failing every call on the process would lose replies that are still due. A line that
+            # is not valid UTF-8 raises UnicodeDecodeError, not JSONDecodeError: left uncaught it would kill the
+            # reader, wake waiters with EOF, and surface as a bare TimeoutExpired instead of a named protocol error.
             with self._id_lock:
                 box = self._pending[min(self._pending)] if self._pending else None
             if box is None:
