@@ -251,3 +251,11 @@ def test_refresh_interval_counts_from_when_the_scan_finishes():
     # A scan can take longer than FETCH_MS; stamping only at request start made the next one fire at once.
     finally_block = re.search(r"\} finally \{\s*ui\.busy = false;(.*?)\}", HISTORY, re.S)
     assert finally_block and "ui.fetchedAt = Date.now();" in finally_block.group(1)
+
+
+def test_row_vendor_icon_does_not_inherit_the_tab_strip_margin():
+    # .gtp-tab-icon carries margin-right for the tab strip; inside the 28px
+    # tile that margin makes flex centring treat the icon as wider than it is
+    # and pushes the artwork left of centre.
+    rule = CSS.split(".ah-lead .gtp-tab-icon {")[1].split("}")[0]
+    assert re.search(r"margin:\s*0\s*;", rule)
