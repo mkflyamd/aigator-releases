@@ -21,7 +21,9 @@ function loadTerminal() {
     console,
     clearTimeout,
     setTimeout,
-    document: { createElement: makeEl, getElementById: () => makeEl() },
+    // The terminal script registers a visibility timer and listener at load; the test needs neither.
+    setInterval: () => 0,
+    document: { createElement: makeEl, getElementById: () => makeEl(), addEventListener() {} },
     window: {},
     requestAnimationFrame: (fn) => fn(),
     _caSessionKey: (id) => String(id),
