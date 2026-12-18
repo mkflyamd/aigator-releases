@@ -19598,6 +19598,7 @@ function _dismissOverlay(existing) {
   else existing.remove();
 }
 
+// opts.cancelFirst: start on Cancel instead of the confirm button (destructive actions).
 function _showConfirmModal(title, body, confirmLabel, onConfirm, opts) {
   const existing = document.getElementById('confirm-modal-overlay');
   _dismissOverlay(existing);
@@ -19687,7 +19688,7 @@ function _showConfirmModal(title, body, confirmLabel, onConfirm, opts) {
   overlay.addEventListener('click', (e) => {
     if (e.target === overlay) close();
   });
-  okBtn.focus();
+  (opts && opts.cancelFirst ? cancelBtn : okBtn).focus();
 }
 
 // Prompt modal — styled replacement for browser prompt().
