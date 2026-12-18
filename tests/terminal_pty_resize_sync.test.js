@@ -71,6 +71,7 @@ function makeContext() {
     addEventListener() {},
     appendChild() {},
     querySelector: () => null,
+    getClientRects: () => [{}],
   });
 
   const ctx = {
@@ -81,9 +82,10 @@ function makeContext() {
       observe() {}
     },
     location: { protocol: 'http:', host: 'localhost' },
-    document: { createElement: makeEl, getElementById: () => null },
+    document: { createElement: makeEl, getElementById: () => null, addEventListener() {} },
     requestAnimationFrame: (cb) => cb(),
     setTimeout: (cb) => timers.push(cb),
+    setInterval: () => 0,
     clearTimeout: () => {},
     console,
   };
