@@ -6270,6 +6270,7 @@ async function _showPinPopover() {
               removeBtn.dataset.confirmed = '1';
               removeBtn.click();
             },
+            { html: true }, // body carries the escapeHtml'd label
           );
           return;
         }
