@@ -217,6 +217,9 @@ function agentStrip(order = ['a', 'b', 'c'], activeId = 'a', { popOut = false } 
     tpState: { type: 'code_agent' },
     _caSessionKey: (id) => id,
     _activeTabId: 'T',
+    // app.js owns the tab-arrow helpers; this sandbox loads only the terminal scripts.
+    _wireTabScrollArrows: () => () => {},
+    _tabRevealInfo: () => ({ outOfView: false, target: 0 }),
     WebSocket: class {},
     DOMParser: class {
       parseFromString() {
