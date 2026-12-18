@@ -268,12 +268,21 @@ const buttonNamed = (doc, name) => doc.body.all().find((e) => e.className.includ
 // The body is plain text unless the caller passes html:true, so a caller that pre-escapes its body
 // must pass it: otherwise R&D shows as R&amp;D.
 {
-  const third = fs.readFileSync(path.join(__dirname, '..', 'web', 'static', 'third-pane.js'), 'utf8');
-  for (const [name, text] of [['app.js', source], ['third-pane.js', third]]) {
+  const third = fs.readFileSync(
+    path.join(__dirname, '..', 'web', 'static', 'third-pane.js'),
+    'utf8',
+  );
+  for (const [name, text] of [
+    ['app.js', source],
+    ['third-pane.js', third],
+  ]) {
     const at = text.indexOf("'Remove global pin'");
     const call = text.slice(at, text.indexOf('return;', at));
     assert(call.includes('escapeHtml'), `${name} global-pin confirm still escapes its label`);
-    assert(call.includes('html: true'), `${name} global-pin confirm renders its escaped body as html`);
+    assert(
+      call.includes('html: true'),
+      `${name} global-pin confirm renders its escaped body as html`,
+    );
   }
 }
 
