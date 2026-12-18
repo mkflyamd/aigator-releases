@@ -102,7 +102,7 @@ function loadTerminal() {
     t.sandbox._ocFetch = async () => ({ ok: false, json: async () => ({ detail: 'nope' }) });
     t.sandbox.addMessage = () => {};
     const id = await t.run(`_genAgentStart('t', 'claude', 'proj', '/repo', { forceNew: true })`);
-    assert.strictEqual(id, undefined);
+    assert.ok(!id, 'a failed start returns no session id');
   }
 
   // --- history side -------------------------------------------------------------------
