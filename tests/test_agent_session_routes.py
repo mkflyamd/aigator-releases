@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 import agent_handoff as ah
 import agent_sessions as ags
+import agent_suspend
 import generic_agent
 from routes import agent_session_routes as asr
 
@@ -90,6 +91,13 @@ def test_list_joins_live_terminals_by_pinned_id(scanned):
     assert r.status_code == 200
     joined = {s["id"]: s.get("pty_session_id") for s in r.json()["sessions"]}
     assert joined == {"x1": None, "c1": "p1"}
+
+
+def test_list_joins_a_suspended_terminal_to_its_stored_session(scanned, monkeypatch):
+    monkeypatch.setattr(agent_suspend, "suspended_record", lambda pty: {"agent": "claude", "session_id": "c1"} if pty == "p7" else None)
+    r = client().get("/api/agent-sessions", params={"project_name": "demo", "pty": ["claude:p7", "claude:p8", "codex:p7"]})
+    joined = {s["id"]: s.get("pty_session_id") for s in r.json()["sessions"]}
+    assert joined == {"x1": None, "c1": "p7"}
 
 
 def test_list_joins_codex_by_start_time(scanned, monkeypatch):

@@ -194,6 +194,7 @@ function makeContext(extra = {}) {
     document,
     console,
     setTimeout: () => 0,
+    setInterval: () => 0,
     clearTimeout() {},
     localStorage: { getItem: () => null, setItem() {} },
     addEventListener() {},

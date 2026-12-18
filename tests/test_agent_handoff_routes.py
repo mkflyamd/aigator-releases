@@ -336,3 +336,27 @@ def test_created_session_keeps_its_labels_so_handoff_prepare_accepts_it(tmp_path
         assert r.status_code == 200
     finally:
         terminal.close_pty_session("s9")
+
+
+def test_reopen_does_not_kill_a_live_host_agent_it_could_not_adopt(spawned, monkeypatch):
+    import routes.terminal as terminal
+
+    sent = []
+
+    def host_request(info, req):
+        sent.append(req["op"])
+        if req["op"] == "status":
+            raise terminal.pty_client.HostError("host busy")
+        return {}
+
+    monkeypatch.setattr(generic_agent, "_active_sessions", {("demo", "opencode-bare"): "existing"})
+    monkeypatch.setattr(terminal, "_pty_sessions", {})
+    monkeypatch.setattr(terminal.pty_client, "host_enabled", lambda: True)
+    monkeypatch.setattr(terminal.pty_client, "instance_key", lambda: "k")
+    monkeypatch.setattr(terminal.pty_client, "find_host", lambda key: object())
+    monkeypatch.setattr(terminal.pty_client, "host_request", host_request)
+
+    r = _app().post("/api/generic-agent/terminal", json=OPENCODE_LAUNCH)
+
+    assert r.status_code == 200
+    assert "close" not in sent

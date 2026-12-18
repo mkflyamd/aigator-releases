@@ -418,4 +418,62 @@ const term = (pty, agent, out, viewed) => ({
   delete global.document;
 }
 
-console.log('agent_history: ok');
+// a suspended terminal keeps its row, and "go" resumes it in place
+{
+  const sessions = [
+    rec('s1', 'claude', 'Suspended work', at(10, 15, 9, 0), { pty_session_id: 'p1' }),
+  ];
+  const rows = h.buildRows(sessions, [term('p1', 'claude', NOW - 1000, 0)], NOW);
+  assert.strictEqual(rows.length, 1, 'no duplicate live: row for the suspended tab');
+  assert.strictEqual(rows[0].ptySessionId, 'p1');
+  const action = h.rowActions(rows[0]).find((a) => a.id === 'go' || a === 'go');
+  assert.ok(action, 'a suspended tab offers go, not a forceNew resume');
+}
+
+(async () => {
+  const calls = [];
+  const sess = { ptySessionId: 'p1', agent: 'claude', _dead: true, _resumeId: 's1' };
+  global.document = { getElementById: () => null };
+  global._activeTabId = 7;
+  global._caProjects = [{ name: 'demo', repo_path: '/r' }];
+  global._caActiveProject = 'demo';
+  global._caSessionKey = (t) => 'k' + t;
+  global._genAgentTerminals = { k7: { projectId: 'demo', order: ['p1'], sessions: { p1: sess } } };
+  global._genAgentActivateSession = (tab, pty) => calls.push(['activate', tab, pty]);
+  global._genAgentRestartSession = async (tab, pty) => (calls.push(['restart', tab, pty]), false);
+  global._genAgentStart = () => calls.push(['start']);
+
+  await h.goToTerminal({ ptySessionId: 'p1' });
+  assert.deepStrictEqual(calls, [
+    ['activate', 7, 'p1'],
+    ['restart', 7, 'p1'],
+  ]);
+  assert.ok(!calls.some((c) => c[0] === 'start'), 'never opens a second tab');
+
+  calls.length = 0;
+  sess._restarting = true;
+  await h.goToTerminal({ ptySessionId: 'p1' });
+  assert.deepStrictEqual(calls, [['activate', 7, 'p1']], 'no double start while restarting');
+
+  calls.length = 0;
+  sess._restarting = false;
+  sess._dead = false;
+  await h.goToTerminal({ ptySessionId: 'p1' });
+  assert.deepStrictEqual(calls, [['activate', 7, 'p1']], 'a live tab is only activated');
+
+  [
+    '_activeTabId',
+    '_caProjects',
+    '_caActiveProject',
+    '_caSessionKey',
+    '_genAgentTerminals',
+  ].forEach((k) => delete global[k]);
+  delete global.document;
+  ['_genAgentActivateSession', '_genAgentRestartSession', '_genAgentStart'].forEach(
+    (k) => delete global[k],
+  );
+  console.log('agent_history: ok');
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
