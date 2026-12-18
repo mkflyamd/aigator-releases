@@ -473,7 +473,7 @@
       takeoverBody(target),
       'Close and open here',
       () => takeover(row, target),
-      { cancelFirst: true },
+      { cancelFirst: true, html: true },
     );
   }
 

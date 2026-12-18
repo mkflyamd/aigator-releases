@@ -287,7 +287,7 @@ def test_takeover_request_carries_the_process_the_user_confirmed():
 def test_takeover_dialog_is_destructive_so_it_starts_on_cancel():
     start = HISTORY.index("function confirmTakeover(row, where)")
     body = HISTORY[start : HISTORY.index("async function takeover", start)]
-    assert "{ cancelFirst: true }" in body
+    assert "{ cancelFirst: true, html: true }" in body  # takeoverBody is already HTML-escaped
     assert "() => takeover(row, target)" in body
 
 
