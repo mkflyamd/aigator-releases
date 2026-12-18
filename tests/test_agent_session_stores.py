@@ -170,6 +170,15 @@ def test_opencode_unreadable_database_does_not_raise(tmp_path, monkeypatch):
     assert stores.scan_opencode(home, str(tmp_path), lambda a, b: a == b) == []
 
 
+def test_latest_crush_session_unreadable_database_is_none(tmp_path, monkeypatch):
+    path_cls = _unreadable({"crush.db"})
+    monkeypatch.setattr(stores, "Path", path_cls)
+    db = path_cls(str(tmp_path)) / ".crush" / "crush.db"
+    db.parent.mkdir()
+    db.write_bytes(b"not a database")
+    assert stores.latest_crush_session(str(tmp_path), 0) is None
+
+
 def test_scan_project_includes_store_agents_and_worktrees(tmp_path):
     main, wt = tmp_path / "main", tmp_path / "wt"
     main.mkdir()
