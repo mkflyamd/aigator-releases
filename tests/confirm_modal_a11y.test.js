@@ -119,7 +119,13 @@ function setup() {
   vm.runInContext(functionSource('_showPromptModal'), ctx);
   const confirmed = [];
   const open = (opts) =>
-    ctx._showConfirmModal('Open elsewhere', 'Already open.', 'Take over', () => confirmed.push(1), opts);
+    ctx._showConfirmModal(
+      'Open elsewhere',
+      'Already open.',
+      'Take over',
+      () => confirmed.push(1),
+      opts,
+    );
   const alert = (msg) => ctx._showAlert(msg, 'error');
   const prompt = () => ctx._showPromptModal('Rename', 'New name', '', '', () => {});
   return { doc, press, opener, open, alert, prompt, confirmed };
