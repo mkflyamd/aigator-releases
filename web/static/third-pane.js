@@ -1644,6 +1644,7 @@ async function _unpinItem(source, id, confirmedGlobal = false) {
         'Remove "' + escapeHtml(pin.label || '') + '" from all tabs?',
         'Remove',
         () => _unpinItem(source, id, true),
+        { html: true }, // body carries the escapeHtml'd label
       );
       return;
     }

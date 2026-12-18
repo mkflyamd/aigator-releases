@@ -6270,6 +6270,7 @@ async function _showPinPopover() {
               removeBtn.dataset.confirmed = '1';
               removeBtn.click();
             },
+            { html: true }, // body carries the escapeHtml'd label
           );
           return;
         }
@@ -19587,35 +19588,106 @@ selectSkill('gator');
 _queueReturn(_activeTabId);
 
 // ── Confirm modal (replaces browser confirm()) ─────────
-function _showConfirmModal(title, body, confirmLabel, onConfirm) {
+// Every overlay registers a document keydown listener that traps focus and handles Escape. Replace
+// or close an overlay only through its _dismiss hook, never overlay.remove(): a bare remove leaves
+// the listener registered, so after a confirm is replaced by an alert/prompt its Tab still swallows
+// focus and its Escape still fires, and a stale document listener lingers even after the alert closes.
+function _dismissOverlay(existing) {
+  if (!existing) return;
+  if (typeof existing._dismiss === 'function') existing._dismiss();
+  else existing.remove();
+}
+
+function _showConfirmModal(title, body, confirmLabel, onConfirm, opts) {
   const existing = document.getElementById('confirm-modal-overlay');
-  if (existing) existing.remove();
+  _dismissOverlay(existing);
+  // Titles and bodies are plain text by default. A caller that needs inline markup passes
+  // html:true and is responsible for escaping the dynamic parts itself (e.g. tp-code-agent.js).
+  const asHtml = !!(opts && opts.html);
+  const fill = (el, text) => {
+    if (asHtml) el.innerHTML = text;
+    else el.textContent = text;
+  };
+  const returnFocus = document.activeElement;
 
   const overlay = document.createElement('div');
   overlay.id = 'confirm-modal-overlay';
   overlay.className = 'confirm-modal-overlay';
-  overlay.innerHTML = `
-    <div class="confirm-modal-box">
-      <div class="confirm-modal-title">${title}</div>
-      <div class="confirm-modal-body">${body}</div>
-      <div class="confirm-modal-actions">
-        <button class="btn-ghost confirm-modal-cancel">Cancel</button>
-        <button class="btn-primary confirm-modal-ok">${confirmLabel}</button>
-      </div>
-    </div>`;
+  const box = document.createElement('div');
+  box.className = 'confirm-modal-box';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', 'true');
+  box.setAttribute('aria-labelledby', 'confirm-modal-title');
+  box.setAttribute('aria-describedby', 'confirm-modal-body');
+  const titleEl = document.createElement('div');
+  titleEl.id = 'confirm-modal-title';
+  titleEl.className = 'confirm-modal-title';
+  fill(titleEl, title);
+  const bodyEl = document.createElement('div');
+  bodyEl.id = 'confirm-modal-body';
+  bodyEl.className = 'confirm-modal-body';
+  fill(bodyEl, body);
+  const actions = document.createElement('div');
+  actions.className = 'confirm-modal-actions';
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'btn-ghost confirm-modal-cancel';
+  cancelBtn.textContent = 'Cancel';
+  const okBtn = document.createElement('button');
+  okBtn.type = 'button';
+  okBtn.className = 'btn-primary confirm-modal-ok';
+  okBtn.textContent = confirmLabel;
+  actions.append(cancelBtn, okBtn);
+  box.append(titleEl, bodyEl, actions);
+  overlay.appendChild(box);
   document.body.appendChild(overlay);
 
-  const close = () => overlay.remove();
-  overlay.querySelector('.confirm-modal-cancel').addEventListener('click', close);
-  overlay.querySelector('.confirm-modal-ok').addEventListener('click', () => {
+  let closed = false;
+  const onKey = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    const stops = box.querySelectorAll(
+      'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    );
+    if (!stops.length) return;
+    const first = stops[0];
+    const last = stops[stops.length - 1];
+    const here = document.activeElement;
+    if (!box.contains(here)) {
+      e.preventDefault();
+      first.focus();
+    } else if (e.shiftKey && here === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && here === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener('keydown', onKey, true);
+    overlay.remove();
+    if (returnFocus && typeof returnFocus.focus === 'function' && returnFocus.isConnected !== false)
+      returnFocus.focus();
+  };
+  overlay._dismiss = close;
+  document.addEventListener('keydown', onKey, true);
+  cancelBtn.addEventListener('click', close);
+  okBtn.addEventListener('click', () => {
     close();
     onConfirm();
   });
   overlay.addEventListener('click', (e) => {
     if (e.target === overlay) close();
   });
-  // Focus the confirm button
-  overlay.querySelector('.confirm-modal-ok').focus();
+  okBtn.focus();
 }
 
 // Prompt modal — styled replacement for browser prompt().
@@ -19623,7 +19695,7 @@ function _showConfirmModal(title, body, confirmLabel, onConfirm) {
 // Cancel (button, ESC, backdrop) does NOT invoke onSubmit.
 function _showPromptModal(title, label, defaultValue, placeholder, onSubmit) {
   const existing = document.getElementById('confirm-modal-overlay');
-  if (existing) existing.remove();
+  if (existing) _dismissOverlay(existing);
 
   const overlay = document.createElement('div');
   overlay.id = 'confirm-modal-overlay';
@@ -19697,7 +19769,7 @@ function _showAlert(msg, type) {
   const color =
     type === 'error' ? 'var(--danger)' : type === 'success' ? 'var(--success)' : 'var(--accent)';
   const existing = document.getElementById('confirm-modal-overlay');
-  if (existing) existing.remove();
+  if (existing) _dismissOverlay(existing);
   const overlay = document.createElement('div');
   overlay.id = 'confirm-modal-overlay';
   overlay.className = 'confirm-modal-overlay';
