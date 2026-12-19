@@ -268,6 +268,15 @@ async def test_stop_all_cancels_in_flight_messages_and_ends_links(world):
     assert code_of(await world.relay.send_on_link(link.id, A, "no")) == "no_link"
 
 
+async def test_a_stop_from_a_request_thread_cancels_the_delivery_on_the_loop(world):
+    world.adapter.gate = asyncio.Event()
+    pending = asyncio.ensure_future(world.relay.submit(D, "Beta", "slow"))
+    await asyncio.sleep(0)
+    await asyncio.to_thread(world.relay.stop_all)
+    assert state_of(await pending) == CANCELED
+    assert world.adapter.delivered == []
+
+
 async def test_stop_all_after_the_delivery_finished_does_not_report_it_as_canceled(world):
     deliver = world.adapter.deliver
 

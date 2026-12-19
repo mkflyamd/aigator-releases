@@ -116,3 +116,41 @@ def test_the_users_own_switch_repairs_a_damaged_file(world):
     settings.set_user_messaging(True)
     assert settings.user_allows_messaging()
     assert not settings.opted_out("pty:a")
+
+
+def test_a_truncated_file_keeps_the_opt_outs_it_can_still_read(world):
+    path = settings.settings_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"opted_out": ["pty:a", "pty:b"')
+    settings.set_user_messaging(True)
+    assert settings.user_allows_messaging()
+    assert settings.opted_out("pty:a")
+    assert settings.opted_out("pty:b")
+    assert not settings.opted_out("pty:c")
+
+
+def test_a_change_that_cannot_be_saved_is_reported_not_kept(world, monkeypatch):
+    def refuse(path, text):
+        raise OSError("file is locked")
+
+    monkeypatch.setattr(agent_suspend, "_write_atomic", refuse)
+    with pytest.raises(OSError):
+        settings.set_user_messaging(False)
+    assert settings.user_allows_messaging()
+    assert not settings.settings_file().exists()
+
+
+def test_a_save_that_fails_once_is_retried(world, monkeypatch):
+    real_write = agent_suspend._write_atomic
+    calls = []
+
+    def flaky(path, text):
+        calls.append(path)
+        if len(calls) == 1:
+            raise OSError("replace refused")
+        real_write(path, text)
+
+    monkeypatch.setattr(agent_suspend, "_write_atomic", flaky)
+    settings.set_user_messaging(False)
+    assert len(calls) == 2
+    assert not settings.user_allows_messaging()

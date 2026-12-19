@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
+import time
 from pathlib import Path
 
 import agent_suspend
 from sandbox import policy
 
 logger = logging.getLogger(__name__)
+
+SAVE_TRIES = 3
+SAVE_RETRY_SECONDS = 0.1
+_PTY_ID = re.compile(r'"(pty:[^"\\]*)"')
 
 _lock = threading.Lock()
 
@@ -43,21 +49,34 @@ def _load() -> dict | None:
 
 
 def _salvage() -> dict:
-    """What a damaged file still tells us for certain: the agents the user opted out."""
+    """What a damaged file still tells us for certain: the agents the user opted out. A file
+    that no longer parses is read for its "pty:" ids, so a repair never drops an opt-out."""
     try:
-        found = json.loads(settings_file().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        text = settings_file().read_text(encoding="utf-8")
+    except OSError:
         return {}
+    try:
+        found = json.loads(text)
+    except ValueError:
+        kept = sorted(set(_PTY_ID.findall(text)))
+        return {"opted_out": kept} if kept else {}
     opted = found.get("opted_out") if isinstance(found, dict) else None
     kept = sorted({e for e in opted if isinstance(e, str)}) if isinstance(opted, list) else []
     return {"opted_out": kept} if kept else {}
 
 
 def _save(data: dict) -> None:
-    try:
-        agent_suspend._write_atomic(settings_file(), json.dumps(data))
-    except OSError:
-        logger.warning("could not save the relay settings", exc_info=True)
+    """Raises when the file cannot be written, so a change that did not stick is never reported
+    as done. A Windows replace can fail while a scanner holds the old file; one short retry covers it."""
+    for attempt in range(SAVE_TRIES):
+        try:
+            agent_suspend._write_atomic(settings_file(), json.dumps(data))
+            return
+        except OSError:
+            if attempt == SAVE_TRIES - 1:
+                logger.warning("could not save the relay settings", exc_info=True)
+                raise
+            time.sleep(SAVE_RETRY_SECONDS)
 
 
 def admin_allows_messaging() -> bool:

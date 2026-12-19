@@ -153,14 +153,18 @@ class Relay:
 
     def links(self) -> list[dict]:
         now = self._clock()
-        return [link.as_dict(now) for link in self._links.values() if link.active(now)]
+        with self._lock:
+            found = list(self._links.values())
+        return [link.as_dict(now) for link in found if link.active(now)]
 
     def create_link(self, a: Endpoint, b: Endpoint, seconds: float = DEFAULT_LINK_SECONDS) -> Link:
-        """Only a user action calls this. A link is the standing approval for the pair."""
+        """Only a user action calls this. A link is the standing approval for the pair.
+        It writes the audit file, so the route runs it off the event loop."""
         if a.id == b.id:
             raise ValueError("A link needs two different endpoints.")
         link = Link(new_id(), a, b, self._clock() + max(1.0, min(float(seconds), MAX_LINK_SECONDS)))
-        self._links[link.id] = link
+        with self._lock:
+            self._links[link.id] = link
         self._audit({"at": iso(self._clock()), "event": "link_created", "link": link.id, "a": a.id, "b": b.id})
         return link
 
@@ -168,7 +172,8 @@ class Relay:
         link = self._links.get(link_id)
         if link is None or not link.active(self._clock()):
             return False
-        link.settled = frozenset(t.id for t in self._tasks.values() if t.context_id == f"link:{link.id}")
+        with self._lock:
+            link.settled = frozenset(t.id for t in self._tasks.values() if t.context_id == f"link:{link.id}")
         link.paused = ""
         return True
 
@@ -184,17 +189,20 @@ class Relay:
 
     def stop_all(self) -> None:
         self._cancel_pending(lambda task: True)
-        for link in self._links.values():
+        with self._lock:
+            found = list(self._links.values())
+        for link in found:
             link.stopped = True
         self._audit({"at": iso(self._clock()), "event": "stop_all"})
 
     def _cancel_pending(self, matches) -> None:
+        """Called from a request thread. The runner belongs to the event loop, so it is cancelled
+        there; the CANCELED state is set by `_finish` once the delivery has actually stopped."""
         for task_id, runner in list(self._running.items()):
             task = self._tasks.get(task_id)
             if task is not None and not runner.done() and matches(task):
                 self._canceled.add(task_id)
-                task.state, task.code, task.reason = TaskState.CANCELED, "canceled", "Stopped by the user."
-                runner.cancel()
+                runner.get_loop().call_soon_threadsafe(runner.cancel)
 
     async def submit(
         self, sender: Endpoint, target_ref: str, text: str, *, message_id: str | None = None, mode: str = SUBMIT
@@ -211,7 +219,9 @@ class Relay:
         if not wanted:
             return None
         now = self._clock()
-        for link in self._links.values():
+        with self._lock:
+            found = list(self._links.values())
+        for link in found:
             other = link.other(sender.id)
             if other is not None and link.active(now) and wanted in (other.id.casefold(), other.name.casefold()):
                 return link

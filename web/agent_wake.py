@@ -385,7 +385,19 @@ async def _type_message(pty_id: str, text: str) -> None:
 
     if not await asyncio.to_thread(terminal.write_pty_session, pty_id, f"\x1b[200~{text}\x1b[201~"):
         raise WakeRefused("failed", "The message could not be typed into the terminal.")
-    await asyncio.sleep(PASTE_TO_ENTER_SECONDS)
+    try:
+        await asyncio.sleep(PASTE_TO_ENTER_SECONDS)
+    except asyncio.CancelledError:
+        # A stop landed after the paste: no Enter is sent, so the text stays in the agent's input. Say so.
+        await asyncio.to_thread(
+            audit_refusal,
+            None,
+            pty_id,
+            "canceled",
+            "Stopped after the text was typed and before it was submitted; the text is still in the agent's input.",
+            text,
+        )
+        raise
     state = agent_state.read_states([pty_id]).get(pty_id)
     # Enter is only safe on an idle prompt; at a permission prompt it would answer it.
     if not state or state["state"] != "idle":

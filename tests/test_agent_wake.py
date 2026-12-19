@@ -1,5 +1,6 @@
 """Waking a suspended agent session to hand it one message from another agent."""
 
+import asyncio
 import json
 import time
 import uuid
@@ -715,6 +716,24 @@ async def test_enter_is_not_sent_when_the_agent_turned_to_a_permission_prompt(mo
         await agent_wake._type_message(pid, "hello")
     assert exc.value.code == "failed"
     assert "\r" not in writes
+
+
+async def test_a_stop_between_the_paste_and_the_enter_sends_no_enter_and_is_audited(tmp_path, monkeypatch, writes):
+    monkeypatch.setattr(agent_suspend, "STATE_FILE", tmp_path / "suspended-agents.json")
+    pid = pty_id()
+    monkeypatch.setattr(agent_wake, "PASTE_TO_ENTER_SECONDS", 5)
+    monkeypatch.setattr(agent_state, "read_states", lambda ids: {pid: {"state": "idle", "at": 1.0}})
+    typing = asyncio.ensure_future(agent_wake._type_message(pid, "hello"))
+    while not writes and not typing.done():
+        await asyncio.sleep(0.01)
+    assert writes, typing.exception()
+    typing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await typing
+    assert writes == ["\x1b[200~hello\x1b[201~"]
+    line = agent_wake.recent_audit(1)[0]
+    assert line["outcome"] == "canceled" and line["message_bytes"] == len("hello")
+    assert "hello" not in str(line)
 
 
 async def test_a_terminal_that_refuses_the_write_is_a_failure(monkeypatch):

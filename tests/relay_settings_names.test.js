@@ -171,4 +171,35 @@ const agent = (id, extra) => ({
   assert(/^tomorrow /.test(api.untilText(nextDay.toISOString())));
 }
 
-console.log('relay settings names: ok');
+// a failed refresh keeps the agents and toggles already on screen
+(async () => {
+  const refresh = source.match(/  async function refresh\(\) \{[\s\S]*?\n  \}/);
+  assert(refresh, 'refresh not found');
+  const ctx = vm.createContext({});
+  vm.runInContext(
+    `let state = null;
+    let renders = 0;
+    let reads = 0;
+    const call = async () => {
+      reads += 1;
+      if (reads > 1) throw new Error('HTTP 500');
+      return { agents: [{ id: 'pty:aaaa1111', name: 'Opus', state: 'live', opted_out: false }], links: [] };
+    };
+    const render = () => { renders += 1; };
+    ${refresh[0]}
+    this.api = { refresh, state: () => state, renders: () => renders, reads: () => reads };`,
+    ctx,
+  );
+  const api = ctx.api;
+  await api.refresh();
+  const onScreen = api.state();
+  assert.strictEqual(api.renders(), 1);
+  await api.refresh();
+  assert.strictEqual(api.reads(), 2);
+  assert.strictEqual(api.state(), onScreen);
+  assert.strictEqual(api.renders(), 1);
+  console.log('relay settings names: ok');
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

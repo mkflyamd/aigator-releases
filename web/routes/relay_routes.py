@@ -79,7 +79,7 @@ async def create_relay_link(body: RelayLinkRequest):
         ends.append(_endpoint(entry))
     if ends[0].id == ends[1].id:
         raise HTTPException(status_code=400, detail="A link needs two different agents.")
-    link = get_relay().create_link(ends[0], ends[1], body.hours * 3600)
+    link = await asyncio.to_thread(get_relay().create_link, ends[0], ends[1], body.hours * 3600)
     return next(item for item in get_relay().links() if item["id"] == link.id)
 
 
