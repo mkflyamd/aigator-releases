@@ -87,6 +87,11 @@ async def init_db():
         await task_drafts.init_table()
     except Exception:
         pass
+    try:
+        import task_approvals
+        await task_approvals.init_table()
+    except Exception:
+        pass
 
 
 async def enqueue(
@@ -221,6 +226,9 @@ async def _run_task(
     _final_start = 0
     _pane_data = None  # capture last pane signal for "View in chat" replay
     try:
+        import task_approvals
+
+        task_approvals.current_task_id.set(task_id)
         # Deliberately the FIRST thing inside this try (not before it): a
         # cancel() landing in this narrow window, before the try/except
         # below existed, would raise CancelledError here uncaught (it's a
