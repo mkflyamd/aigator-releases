@@ -124,7 +124,8 @@ OPENCODE_LAUNCH = {"agent": "opencode-bare", "project_id": "demo", "repo_path": 
 
 def test_live_session_is_reused_without_handoff(handoff_env, live_existing, spawned):
     r = _app().post("/api/generic-agent/terminal", json=OPENCODE_LAUNCH)
-    assert r.json() == {"pty_session_id": "existing", "created": False}
+    assert r.json()["pty_session_id"] == "existing"
+    assert r.json()["created"] is False
     assert spawned == []
 
 

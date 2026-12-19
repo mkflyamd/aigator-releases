@@ -96,6 +96,48 @@ def test_resume_of_a_wsl_session_runs_in_its_distro_with_the_linux_path(env, mon
     assert env["spawn"][-1]["cwd"] == "C:\\work\\app"
 
 
+def test_a_start_in_another_worktree_does_not_reattach_the_main_folders_agent(env, monkeypatch, tmp_path):
+    # A live agent is recorded for the project in the main folder. The user
+    # selects a different worktree and presses Start (no resume): that is a new
+    # terminal in that worktree, so the main-folder agent must not be reattached.
+    import routes.terminal as terminal
+    from types import SimpleNamespace
+
+    main_folder = str(tmp_path / "main")
+    worktree = str(tmp_path / "wt")
+    (tmp_path / "main").mkdir()
+    (tmp_path / "wt").mkdir()
+    monkeypatch.setattr(generic_agent, "_pty_cwd", {})
+    monkeypatch.setattr(generic_agent, "_active_sessions", {("demo", "claude"): "main-pty"})
+    generic_agent.remember_session_cwd("main-pty", main_folder)
+    monkeypatch.setattr(terminal, "get_pty_session", lambda sid: SimpleNamespace(done=False))
+    # A fresh spawn needs a command; the point here is which folder it uses.
+    monkeypatch.setattr(generic_agent, "build_command", lambda *a, **kw: ["claude"])
+    body = {"agent": "claude", "project_id": "demo", "repo_path": main_folder, "cwd": worktree}
+    r = client().post("/api/generic-agent/terminal", json=body).json()
+    assert r["created"] is True and r["pty_session_id"] != "main-pty"
+    assert env["spawn"][-1]["cwd"] == worktree
+
+
+def test_a_start_in_the_same_folder_reattaches_its_agent_and_reports_the_cwd(env, monkeypatch, tmp_path):
+    # The folder matches the recorded terminal, so Start reconnects to it and
+    # answers with the authoritative cwd (adopted as the label's folder).
+    import routes.terminal as terminal
+    from types import SimpleNamespace
+
+    folder = str(tmp_path / "main")
+    (tmp_path / "main").mkdir()
+    monkeypatch.setattr(generic_agent, "_pty_cwd", {})
+    monkeypatch.setattr(generic_agent, "_active_sessions", {("demo", "claude"): "live-pty"})
+    generic_agent.remember_session_cwd("live-pty", folder)
+    monkeypatch.setattr(terminal, "get_pty_session", lambda sid: SimpleNamespace(done=False))
+    body = {"agent": "claude", "project_id": "demo", "repo_path": folder, "cwd": folder}
+    r = client().post("/api/generic-agent/terminal", json=body).json()
+    assert r["created"] is False and r["pty_session_id"] == "live-pty"
+    assert generic_agent.normalize_cwd(r["cwd"]) == generic_agent.normalize_cwd(folder)
+    assert env["spawn"] == []
+
+
 def test_resume_rejects_bad_requests(env):
     c = client()
     assert c.post("/api/generic-agent/terminal", json={**BODY, "agent": "aider"}).status_code == 400
@@ -121,7 +163,10 @@ def test_resuming_a_session_that_is_already_live_reuses_its_terminal(env, monkey
     first = c.post("/api/generic-agent/terminal", json=BODY).json()
     second = c.post("/api/generic-agent/terminal", json=BODY).json()
     assert first["created"] is True
-    assert second == {"pty_session_id": first["pty_session_id"], "created": False}
+    assert second["pty_session_id"] == first["pty_session_id"]
+    assert second["created"] is False
+    # Same folder; both report its normalized path.
+    assert second["cwd"] == first["cwd"]
     assert len(env["spawn"]) == 1
 
 
@@ -223,7 +268,7 @@ async def test_a_wake_resumes_under_the_old_terminal_id_and_marks_who_woke_it(en
     req = generic_agent_routes.GenericAgentTerminalRequest(**BODY)
     old = "11111111-2222-3333-4444-555555555555"
     result = await generic_agent_routes.resume_suspended(req, old, "Turn issues", "please look")
-    assert result == {"pty_session_id": old, "created": True}
+    assert (result["pty_session_id"], result["created"]) == (old, True)
     spawn = env["spawn"][-1]
     assert spawn["sid"] == old
     assert spawn["meta"]["woken_by"] == "Turn issues" and spawn["meta"]["woken_preview"] == "please look"
@@ -248,7 +293,7 @@ async def test_a_wake_of_a_session_that_is_already_running_returns_that_terminal
     monkeypatch.setattr(terminal, "get_pty_session", lambda sid: SimpleNamespace(done=False))
     req = generic_agent_routes.GenericAgentTerminalRequest(**BODY)
     result = await generic_agent_routes.resume_suspended(req, "old-pty", "Turn issues")
-    assert result == {"pty_session_id": "live-1", "created": False}
+    assert (result["pty_session_id"], result["created"]) == ("live-1", False)
     assert env["spawn"] == []
 
 
