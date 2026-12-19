@@ -18,7 +18,18 @@
   // Row button that should get keyboard focus back once a re-render has rebuilt it.
   let _pendingFocusKey = null;
   let _loaded = false; // the first marketplace fetch finished
-  let _addSubTab = 'import'; // 'import' | 'create' — active section inside the Add tab
+  // The Add tab is a picker plus one step per door. `door` is null on the
+  // picker, or 'github' | 'shared' | 'file' | 'write'. `status` is
+  // '' | 'checking' | 'ready' | 'installing' | 'failed' | 'done'.
+  let _addFlow = null;
+  // A skill installed through the Add tab that the Installed list should
+  // highlight the next time it is drawn (the "View in Installed" button).
+  let _pendingHighlight = null;
+  // The picker hides File or folder in the browser, where the native file
+  // dialog (window.gatorShell.pickLocalSkill) does not exist.
+  function _desktopPickers() {
+    return !!(window.gatorShell && typeof window.gatorShell.pickLocalSkill === 'function');
+  }
 
   // Skills currently mid-flow through the verified-plugin consent install
   // path (preview fetch → optional modal → consent-install fetch). Guards
@@ -122,6 +133,13 @@
 
     // Single delegated listener for install/remove buttons
     content.addEventListener('click', _handleContentClick);
+    // Escape steps back to the Add picker (capture phase, so it pre-empts the
+    // Settings drawer's own Escape handler while an Add step is open).
+    document.addEventListener('keydown', _onAddKeydown, true);
+  }
+
+  function _onAddKeydown(e) {
+    _addEscape(e);
   }
 
   // Mount the pane contents inside an existing host element (e.g., a drawer
@@ -168,20 +186,6 @@
       _shareMineSkill(btn.dataset.skillId);
     } else if (action === 'check-update' || action === 'apply-update') {
       _startUpdateAction(btn, action);
-    } else if (action === 'submit-create') {
-      _submitCreate();
-    } else if (action === 'mp-import-fetch') {
-      _importFetchPreview();
-    } else if (action === 'mp-import-cancel') {
-      const urlInput = document.querySelector('.mp-import-url');
-      if (urlInput) urlInput.value = '';
-      const previewArea = document.getElementById('mp-import-preview');
-      if (previewArea) {
-        previewArea.classList.remove('active');
-        while (previewArea.firstChild) previewArea.removeChild(previewArea.firstChild);
-      }
-    } else if (action === 'mp-import-install') {
-      _importInstall(btn);
     } else if (action === 'disable' || action === 'enable') {
       _setSkillDisabled(btn.dataset.skillId, action === 'disable');
     }
@@ -297,8 +301,10 @@
     // Clear safely
     while (content.firstChild) content.removeChild(content.firstChild);
     if (_activeTab === 'browse') _renderBrowse(content);
-    else if (_activeTab === 'installed') _renderInstalled(content);
-    else if (_activeTab === 'add') _renderAdd(content);
+    else if (_activeTab === 'installed') {
+      _renderInstalled(content);
+      _applyPendingHighlight(content);
+    } else if (_activeTab === 'add') _renderAdd(content);
     if (resetScroll) return;
     content.scrollTop = scrollTop;
     const target = focusKey ? _findRowButton(content, focusKey) : null;
@@ -1097,6 +1103,7 @@
     standaloneSkills.forEach((skill) => {
       const row = document.createElement('div');
       row.className = 'mp-installed-row tier-' + (skill.tier || '').toLowerCase();
+      row.dataset.skillId = skill.id;
 
       const text = document.createElement('div');
       text.className = 'mp-installed-text';
@@ -1199,282 +1206,956 @@
     }
   }
 
+  // ── Add tab: a picker, then one step per door ─────────────────────────────
+  // State lives in _addFlow; _addHost is the #mp-content element it draws into,
+  // so internal transitions redraw in place instead of rebuilding the whole pane.
+  let _addHost = null;
+
+  function _emptyAddFlow(door, opts) {
+    return {
+      door: door || null, // null | 'github' | 'shared' | 'file' | 'write'
+      status: '', // '' | 'checking' | 'ready' | 'installing' | 'failed' | 'done'
+      url: '',
+      preview: null,
+      error: '',
+      message: '',
+      installError: '',
+      orphan: '',
+      pickedName: '',
+      form: null,
+      desktop: opts && opts.desktop !== undefined ? opts.desktop : _desktopPickers(),
+      doneSkillId: '',
+      doneName: '',
+    };
+  }
+
+  function _resetAddFlow(door, opts) {
+    _addFlow = _emptyAddFlow(door, opts);
+    return _addFlow;
+  }
+
+  function _redrawAdd() {
+    if (!_addHost) return;
+    while (_addHost.firstChild) _addHost.removeChild(_addHost.firstChild);
+    _renderAdd(_addHost);
+  }
+
+  function _pickDoor(door) {
+    const desktop = _addFlow ? _addFlow.desktop : true;
+    _resetAddFlow(door, { desktop: desktop });
+    _redrawAdd();
+  }
+
   function _renderAdd(content) {
-    // Sub-tabs so the user picks one path at a time (Import OR Create).
-    const subTabs = document.createElement('div');
-    subTabs.className = 'mp-subtabs';
-    [
-      ['import', 'Import from URL'],
-      ['create', 'Create your own'],
-    ].forEach(([id, label]) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'mp-subtab' + (_addSubTab === id ? ' mp-subtab-active' : '');
-      b.textContent = label;
-      b.addEventListener('click', () => {
-        _addSubTab = id;
-        _render();
-      });
-      subTabs.appendChild(b);
-    });
-    content.appendChild(subTabs);
-
-    if (_addSubTab === 'import') _renderImport(content);
-    else _renderCreate(content);
-  }
-
-  function _renderCreate(content) {
-    const form = document.createElement('div');
-    form.className = 'mp-create-form';
-
-    const hint = document.createElement('p');
-    hint.className = 'mp-create-hint';
-    hint.textContent =
-      'Create a custom skill by writing instructions for the AI. No code required.';
-    form.appendChild(hint);
-
-    [
-      ['mp-create-name', 'Name', 'text', 'My Workflow'],
-      ['mp-create-desc', 'Description', 'text', 'One line shown in the catalog'],
-    ].forEach(([id, label, type, placeholder]) => {
-      const lbl = document.createElement('label');
-      lbl.textContent = label;
-      const inp = document.createElement('input');
-      inp.id = id;
-      inp.type = type;
-      inp.placeholder = placeholder;
-      inp.className = 'mp-input';
-      lbl.appendChild(inp);
-      form.appendChild(lbl);
-    });
-
-    // ── Instructions: label row + toggle + drop zone + textarea ──────────
-    const instrLbl = document.createElement('div');
-    instrLbl.className = 'mp-instr-label-row';
-
-    const instrLblText = document.createElement('span');
-    instrLblText.textContent = 'Instructions';
-
-    const uploadToggle = document.createElement('button');
-    uploadToggle.className = 'mp-upload-toggle';
-    uploadToggle.textContent = '\uD83D\uDCC4 Upload .md';
-    uploadToggle.type = 'button';
-
-    instrLbl.appendChild(instrLblText);
-    instrLbl.appendChild(uploadToggle);
-    form.appendChild(instrLbl);
-
-    // Drop zone (collapsed by default)
-    const dropZone = document.createElement('div');
-    dropZone.className = 'mp-drop-zone';
-    dropZone.style.display = 'none';
-    dropZone.textContent = 'Drag & drop a .md file here, or click to browse';
-
-    const fileInput = document.createElement('input');
-    fileInput.type = 'file';
-    fileInput.accept = '.md,text/markdown';
-    fileInput.style.display = 'none';
-
-    const uploadError = document.createElement('div');
-    uploadError.style.cssText =
-      'font-size:0.78rem;color:var(--error,#f87171);display:none;margin-top:2px;';
-
-    form.appendChild(dropZone);
-    form.appendChild(fileInput);
-    form.appendChild(uploadError);
-
-    // Textarea — always visible, upload populates it
-    const instrArea = document.createElement('textarea');
-    instrArea.id = 'mp-create-instr';
-    instrArea.rows = 8;
-    instrArea.className = 'mp-input mp-textarea';
-    instrArea.placeholder = 'Describe what this skill does and how the AI should behave\u2026';
-    form.appendChild(instrArea);
-
-    // ── Toggle: open/close drop zone, or clear a loaded file ────────────
-    uploadToggle.addEventListener('click', () => {
-      if (uploadToggle.dataset.loaded === '1') {
-        // File was loaded — clicking toggle clears it and resets
-        instrArea.value = '';
-        uploadToggle.textContent = '\uD83D\uDCC4 Upload .md';
-        uploadToggle.classList.remove('mp-upload-toggle-active');
-        delete uploadToggle.dataset.loaded;
-        dropZone.style.display = 'none';
-        uploadError.style.display = 'none';
-      } else {
-        // No file loaded — toggle the drop zone visibility
-        const open = dropZone.style.display === 'none';
-        dropZone.style.display = open ? '' : 'none';
-        uploadToggle.classList.toggle('mp-upload-toggle-active', open);
-        uploadError.style.display = 'none';
-      }
-    });
-
-    // ── File reading ─────────────────────────────────────────────────────
-    function _loadFile(file) {
-      uploadError.style.display = 'none';
-      const ext = file.name.split('.').pop().toLowerCase();
-      if (ext !== 'md') {
-        uploadError.textContent = 'Only .md files are supported.';
-        uploadError.style.display = '';
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        instrArea.value = e.target.result;
-        // Collapse drop zone; update toggle to show filename with × hint
-        dropZone.style.display = 'none';
-        uploadToggle.classList.remove('mp-upload-toggle-active');
-        uploadToggle.textContent = '\uD83D\uDCC4 ' + file.name + '  \u00D7';
-        uploadToggle.dataset.loaded = '1';
-      };
-      reader.readAsText(file);
+    _addHost = content;
+    if (!_addFlow) _resetAddFlow(null);
+    // The flag is resolved once when the flow starts; a re-render keeps it, so
+    // the desktop-only File row never flickers mid-flow.
+    if (_addFlow.desktop === undefined) _addFlow.desktop = _desktopPickers();
+    if (!_addFlow.door) {
+      _renderPicker(content);
+      return;
     }
-
-    dropZone.addEventListener('click', () => fileInput.click());
-    fileInput.addEventListener('change', () => {
-      if (fileInput.files[0]) _loadFile(fileInput.files[0]);
-      fileInput.value = '';
-    });
-    dropZone.addEventListener('dragover', (e) => {
-      e.preventDefault();
-      dropZone.classList.add('drag-over');
-    });
-    dropZone.addEventListener('dragleave', (e) => {
-      if (!dropZone.contains(e.relatedTarget)) dropZone.classList.remove('drag-over');
-    });
-    dropZone.addEventListener('drop', (e) => {
-      e.preventDefault();
-      dropZone.classList.remove('drag-over');
-      if (e.dataTransfer.files[0]) _loadFile(e.dataTransfer.files[0]);
-    });
-
-    const saveBtn = document.createElement('button');
-    saveBtn.className = 'mp-create-save-btn';
-    saveBtn.textContent = 'Save Skill';
-    saveBtn.dataset.action = 'submit-create';
-    form.appendChild(saveBtn);
-
-    const result = document.createElement('div');
-    result.id = 'mp-create-result';
-    form.appendChild(result);
-
-    content.appendChild(form);
+    if (_addFlow.door === 'github' || _addFlow.door === 'shared') {
+      _renderLinkStep(content);
+      return;
+    }
+    if (_addFlow.door === 'file') {
+      _renderFileStep(content);
+      return;
+    }
+    _renderWriteStep(content);
   }
 
-  // ── Import from URL ────────────────────────────────────────────────────────
-  function _renderImport(content) {
+  const _ADD_ICONS = {
+    link: '🔗',
+    folder: '📁',
+    people: '👥',
+    pencil: '✏️',
+    doc: '📄',
+    check: '✓',
+  };
+
+  function _addBack(content) {
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'mp-add-back';
+    back.dataset.addAction = 'back';
+    back.textContent = '‹ Add a skill';
+    back.addEventListener('click', () => {
+      if (_addFlow.status === 'installing') return;
+      _resetAddFlow(null);
+      _redrawAdd();
+    });
+    content.appendChild(back);
+  }
+
+  function _renderPicker(content) {
     const wrap = document.createElement('div');
-    wrap.className = 'mp-import';
+    wrap.className = 'mp-add-picker';
+    const title = document.createElement('div');
+    title.className = 'mp-add-title';
+    title.textContent = 'Add a skill';
+    wrap.appendChild(title);
+    const sub = document.createElement('div');
+    sub.className = 'mp-add-sub';
+    sub.textContent = 'Pick how you want to start';
+    wrap.appendChild(sub);
 
-    const label = document.createElement('label');
-    label.textContent = 'GitHub URL \u2014 skill or plugin:';
-    label.className = 'mp-import-label';
-
-    const inputRow = document.createElement('div');
-    inputRow.className = 'mp-import-row';
-
-    const urlInput = document.createElement('input');
-    urlInput.type = 'text';
-    urlInput.className = 'mp-input mp-import-url';
-    urlInput.placeholder = 'https://github.com/owner/repo/tree/main/my-skill-or-plugin';
-
-    const fetchBtn = document.createElement('button');
-    fetchBtn.type = 'button';
-    fetchBtn.className = 'ap-card-btn primary';
-    fetchBtn.textContent = 'Fetch';
-    fetchBtn.dataset.action = 'mp-import-fetch';
-
-    inputRow.appendChild(urlInput);
-    inputRow.appendChild(fetchBtn);
-
-    const errorArea = document.createElement('div');
-    errorArea.id = 'mp-import-error';
-    errorArea.className = 'mp-import-error';
-
-    const previewArea = document.createElement('div');
-    previewArea.id = 'mp-import-preview';
-    previewArea.className = 'mp-import-preview';
-
-    wrap.appendChild(label);
-    wrap.appendChild(inputRow);
-    wrap.appendChild(errorArea);
-    wrap.appendChild(previewArea);
-
-    // ── Local file install (Electron only) ──────────────────────────────
-    if (window.gatorShell && typeof window.gatorShell.pickLocalSkill === 'function') {
-      const divider = document.createElement('div');
-      divider.className = 'mp-import-divider';
-      divider.textContent = 'or install from local file';
-      wrap.appendChild(divider);
-
-      const localRow = document.createElement('div');
-      localRow.className = 'mp-import-local-row';
-
-      const zipBtn = document.createElement('button');
-      zipBtn.type = 'button';
-      zipBtn.className = 'ap-card-btn';
-      zipBtn.textContent = '\uD83D\uDDC2\uFE0F Choose ZIP/.skill\u2026';
-      zipBtn.addEventListener('click', () => _pickLocalSkill('zip', errorArea));
-
-      const folderBtn = document.createElement('button');
-      folderBtn.type = 'button';
-      folderBtn.className = 'ap-card-btn';
-      folderBtn.textContent = '\uD83D\uDCC2 Choose Folder\u2026';
-      folderBtn.addEventListener('click', () => _pickLocalSkill('folder', errorArea));
-
-      localRow.appendChild(zipBtn);
-      localRow.appendChild(folderBtn);
-      wrap.appendChild(localRow);
+    const rows = [
+      ['github', 'link', 'GitHub link', 'A skill or plugin from a repo or folder on GitHub'],
+      ['file', 'folder', 'File or folder', 'A .zip, .skill or folder on this computer'],
+      ['shared', 'people', 'Shared with you', 'A link someone sent you'],
+      ['write', 'pencil', 'Write your own', 'Describe it in plain words, no code'],
+    ];
+    const list = document.createElement('div');
+    list.className = 'mp-add-opts';
+    for (const [door, icon, label, blurb] of rows) {
+      if (door === 'file' && !_addFlow.desktop) continue;
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'mp-add-opt';
+      row.dataset.addDoor = door;
+      const tile = document.createElement('span');
+      tile.className = 'mp-add-tile';
+      tile.textContent = _ADD_ICONS[icon];
+      const text = document.createElement('span');
+      text.className = 'mp-add-opt-text';
+      const b = document.createElement('b');
+      b.textContent = label;
+      const span = document.createElement('span');
+      span.textContent = blurb;
+      text.appendChild(b);
+      text.appendChild(span);
+      const chev = document.createElement('span');
+      chev.className = 'mp-add-chev';
+      row.appendChild(tile);
+      row.appendChild(text);
+      row.appendChild(chev);
+      row.addEventListener('click', () => _pickDoor(door));
+      list.appendChild(row);
     }
+    wrap.appendChild(list);
+    content.appendChild(wrap);
+  }
 
-    // ── Open a skill someone shared (works with or without Electron) ────
-    const shareDivider = document.createElement('div');
-    shareDivider.className = 'mp-import-divider';
-    shareDivider.textContent = 'or open a skill someone shared with you';
-    wrap.appendChild(shareDivider);
+  function _linkKindFor(door) {
+    return door === 'shared' ? 'shared' : 'github';
+  }
 
-    const shareLabel = document.createElement('label');
-    shareLabel.className = 'mp-import-label';
-    shareLabel.textContent = 'Share link:';
-    const shareInputId = 'mp-share-link-input';
-    shareLabel.setAttribute('for', shareInputId);
+  function _addStatusChip(word, kind) {
+    const chip = document.createElement('span');
+    chip.className = 'mp-add-chip mp-add-chip-' + (kind || 'idle');
+    chip.appendChild(document.createTextNode(word));
+    return chip;
+  }
 
-    const shareRow = document.createElement('div');
-    shareRow.className = 'mp-import-row';
-    const shareInput = document.createElement('input');
-    shareInput.type = 'text';
-    shareInput.id = shareInputId;
-    shareInput.className = 'mp-input mp-import-url';
-    shareInput.placeholder = 'ai-gator-skill://...';
-    shareInput.setAttribute('autocomplete', 'off');
+  function _addErrorRow(word, sentence) {
+    const err = document.createElement('div');
+    err.className = 'mp-add-error';
+    err.setAttribute('role', 'alert');
+    const chip = document.createElement('span');
+    chip.className = 'mp-add-chip mp-add-chip-err';
+    chip.appendChild(document.createTextNode(word));
+    const text = document.createElement('span');
+    text.textContent = sentence;
+    err.appendChild(chip);
+    err.appendChild(text);
+    return err;
+  }
+
+  function _addProgressBar() {
+    const track = document.createElement('div');
+    track.className = 'mp-add-progress';
+    track.setAttribute('role', 'progressbar');
+    track.setAttribute('aria-label', 'Installing');
+    const fill = document.createElement('i');
+    track.appendChild(fill);
+    return track;
+  }
+
+  function _renderLinkStep(content) {
+    const flow = _addFlow;
+    if (flow.status === 'done') {
+      _addBack(content);
+      _renderDoneCard(content, flow.doneName);
+      return;
+    }
+    const shared = _linkKindFor(flow.door) === 'shared';
+    const meta = shared
+      ? {
+          title: 'Shared with you',
+          sub: 'Paste the link someone sent you.',
+          label: 'Share link',
+          placeholder: 'ai-gator-skill://…',
+          notRecognised: "That isn't a Gator share link. It starts with ai-gator-skill://",
+        }
+      : {
+          title: 'GitHub link',
+          sub: 'A skill or plugin from a repo or folder on GitHub.',
+          label: 'GitHub link',
+          placeholder: 'https://github.com/owner/repo/tree/main/my-skill-or-plugin',
+          notRecognised: "That isn't a GitHub link. Paste the address of a repo or folder.",
+        };
+
+    _addBack(content);
+    const wrap = document.createElement('div');
+    wrap.className = 'mp-add-step';
+    const head = document.createElement('div');
+    head.className = 'mp-add-head';
+    const h = document.createElement('div');
+    h.className = 'mp-add-title';
+    h.textContent = meta.title;
+    const p = document.createElement('div');
+    p.className = 'mp-add-sub';
+    p.textContent = meta.sub;
+    head.appendChild(h);
+    head.appendChild(p);
+    wrap.appendChild(head);
+
+    const field = document.createElement('div');
+    field.className = 'mp-add-field';
+    const lbl = document.createElement('label');
+    lbl.textContent = meta.label;
+    field.appendChild(lbl);
+
+    const row = document.createElement('div');
+    row.className = 'mp-add-row';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'mp-add-link-input';
+    input.placeholder = meta.placeholder;
+    input.setAttribute('autocomplete', 'off');
+    input.setAttribute('spellcheck', 'false');
+    input.value = flow.url || '';
+    if (flow.error) input.setAttribute('aria-invalid', 'true');
+
     const reviewBtn = document.createElement('button');
     reviewBtn.type = 'button';
-    reviewBtn.className = 'ap-card-btn primary';
-    reviewBtn.textContent = 'Review';
-    const reviewShared = () => _reviewSharedLink(shareInput.value, errorArea);
-    reviewBtn.addEventListener('click', reviewShared);
-    shareInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
+    const cardUp =
+      flow.status === 'ready' || flow.status === 'installing' || flow.status === 'failed';
+    reviewBtn.className = cardUp ? 'ap-card-btn' : 'ap-card-btn primary';
+    reviewBtn.textContent = flow.status === 'checking' ? 'Checking…' : 'Review';
+    reviewBtn.disabled =
+      flow.status === 'checking' || flow.status === 'installing' || !String(input.value).trim();
+    input.addEventListener('input', () => {
+      flow.url = input.value;
+      reviewBtn.disabled = !String(input.value).trim();
+    });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !reviewBtn.disabled) {
         e.preventDefault();
-        reviewShared();
+        _reviewLink();
       }
     });
-    shareInput.addEventListener('paste', (e) => {
-      const pasted = e.clipboardData ? e.clipboardData.getData('text') : '';
-      const sharing = window.SkillSharing;
-      const link =
-        sharing && typeof sharing.extractLink === 'function' ? sharing.extractLink(pasted) : '';
-      if (!link) return;
-      e.preventDefault();
-      shareInput.value = link;
-    });
-    shareRow.appendChild(shareInput);
-    shareRow.appendChild(reviewBtn);
-    wrap.appendChild(shareLabel);
-    wrap.appendChild(shareRow);
+    if (shared) {
+      // Reuse #134's paste trimming so a whole message becomes just the link.
+      input.addEventListener('paste', (e) => {
+        const pasted = e.clipboardData ? e.clipboardData.getData('text') : '';
+        const sharing = window.SkillSharing;
+        const link =
+          sharing && typeof sharing.extractLink === 'function' ? sharing.extractLink(pasted) : '';
+        if (!link) return;
+        e.preventDefault();
+        input.value = link;
+        flow.url = link;
+        reviewBtn.disabled = false;
+      });
+    }
+    reviewBtn.addEventListener('click', () => _reviewLink());
+    row.appendChild(input);
+    row.appendChild(reviewBtn);
+    field.appendChild(row);
 
+    if (flow.error) field.appendChild(_addErrorRow(flow.error, flow.message));
+    else if (flow.status === 'checking') {
+      const wait = document.createElement('div');
+      wait.className = 'mp-add-wait';
+      wait.appendChild(_addStatusChip('Checking the link', 'idle mp-add-pulse'));
+      field.appendChild(wait);
+    }
+    wrap.appendChild(field);
+
+    if (cardUp) _renderReviewCard(wrap, flow);
     content.appendChild(wrap);
+  }
+
+  function _renderReviewCard(host, flow) {
+    const body = flow.preview || {};
+    const card = document.createElement('div');
+    card.className = 'mp-add-review';
+
+    const head = document.createElement('div');
+    head.className = 'mp-add-review-head';
+    const tile = document.createElement('span');
+    tile.className = 'mp-add-tile';
+    tile.textContent = _ADD_ICONS.doc;
+    const tx = document.createElement('span');
+    const name = document.createElement('b');
+    name.textContent = body.name || body.skill_id || 'Skill';
+    tx.appendChild(name);
+    if (body.description) {
+      const desc = document.createElement('span');
+      desc.textContent = body.description;
+      tx.appendChild(desc);
+    }
+    head.appendChild(tile);
+    head.appendChild(tx);
+    card.appendChild(head);
+
+    const note = document.createElement('div');
+    note.className = 'mp-add-note mp-add-note-warn';
+    note.appendChild(_addStatusChip('Unverified source', 'warn'));
+    const warnText = document.createElement('span');
+    warnText.textContent =
+      'This skill can run code on your machine. Only install from sources you trust.';
+    note.appendChild(warnText);
+    card.appendChild(note);
+
+    if ((body.warnings || []).includes('overwrite')) {
+      const ow = document.createElement('div');
+      ow.className = 'mp-add-note';
+      ow.appendChild(_addStatusChip('Already installed', 'idle'));
+      const owText = document.createElement('span');
+      owText.textContent =
+        'A skill named “' +
+        (body.skill_id || 'this one') +
+        '” is installed. Installing will overwrite it.';
+      ow.appendChild(owText);
+      card.appendChild(ow);
+      card.appendChild(_addOrphanChoice(flow));
+    }
+
+    const fileCount = body.files_count || (body.files || []).length || 0;
+    const kb = Math.max(1, Math.round((body.total_size || 0) / 1024));
+    const meta = document.createElement('div');
+    meta.className = 'mp-add-meta';
+    meta.textContent =
+      'Will install · Community, unverified · ' +
+      fileCount +
+      ' file' +
+      (fileCount === 1 ? '' : 's') +
+      ', ' +
+      kb +
+      ' KB';
+    card.appendChild(meta);
+
+    const paths = (body.files || []).map((f) => (typeof f === 'string' ? f : f.path)).filter(Boolean);
+    if (paths.length) {
+      const files = document.createElement('ul');
+      files.className = 'mp-add-files';
+      paths.forEach((pth) => {
+        const li = document.createElement('li');
+        li.textContent = pth;
+        files.appendChild(li);
+      });
+      card.appendChild(files);
+    }
+
+    const busy = flow.status === 'installing';
+    const failed = flow.status === 'failed';
+
+    const trust = document.createElement('label');
+    trust.className = 'mp-add-trust';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = busy || failed;
+    cb.disabled = busy;
+    trust.appendChild(cb);
+    trust.appendChild(document.createTextNode(' I trust this source'));
+    card.appendChild(trust);
+
+    if (busy) {
+      const wait = document.createElement('div');
+      wait.className = 'mp-add-wait';
+      wait.setAttribute('role', 'status');
+      wait.appendChild(_addStatusChip('Installing', 'idle mp-add-pulse'));
+      card.appendChild(wait);
+      card.appendChild(_addProgressBar());
+    }
+    if (failed) card.appendChild(_addErrorRow('Install failed', flow.installError));
+
+    const actions = document.createElement('div');
+    actions.className = 'mp-add-actions';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'ap-card-btn';
+    cancel.textContent = 'Cancel';
+    cancel.disabled = busy;
+    cancel.addEventListener('click', () => {
+      if (busy) return;
+      _resetAddFlow(null);
+      _redrawAdd();
+    });
+    const install = document.createElement('button');
+    install.type = 'button';
+    install.className = 'ap-card-btn primary';
+    install.textContent = busy ? 'Installing…' : failed ? 'Try again' : 'Install';
+    const refreshInstall = () => {
+      install.disabled = busy ? true : !(cb.checked && _orphanReady(flow, body));
+    };
+    refreshInstall();
+    cb.addEventListener('change', refreshInstall);
+    install.addEventListener('click', () => {
+      if (install.disabled || busy) return;
+      _installFromReview();
+    });
+    actions.appendChild(cancel);
+    actions.appendChild(install);
+    card.appendChild(actions);
+
+    host.appendChild(card);
+  }
+
+  function _orphanReady(flow, body) {
+    if (!(body.orphans && body.orphans.length)) return true;
+    return !!flow.orphan;
+  }
+
+  function _addOrphanChoice(flow) {
+    const box = document.createElement('div');
+    box.className = 'mp-add-orphans';
+    const b = document.createElement('b');
+    b.textContent = 'Files the new version no longer has';
+    box.appendChild(b);
+    const mk = (value, label) => {
+      const wrap = document.createElement('label');
+      const r = document.createElement('input');
+      r.type = 'radio';
+      r.name = 'mp-add-orphan';
+      r.value = value;
+      r.addEventListener('change', () => {
+        flow.orphan = value;
+        _redrawAdd();
+      });
+      wrap.appendChild(r);
+      wrap.appendChild(document.createTextNode(' ' + label));
+      return wrap;
+    };
+    box.appendChild(mk('keep', 'Keep them on disk'));
+    box.appendChild(mk('delete', 'Delete them'));
+    return box;
+  }
+
+  function _renderDoneCard(content, name) {
+    const flow = _addFlow;
+    const card = document.createElement('div');
+    card.className = 'mp-add-done';
+    const head = document.createElement('div');
+    head.className = 'mp-add-review-head';
+    const tile = document.createElement('span');
+    tile.className = 'mp-add-tile mp-add-tile-ok';
+    tile.textContent = _ADD_ICONS.check;
+    const tx = document.createElement('span');
+    const b = document.createElement('b');
+    b.textContent = name || flow.doneSkillId || 'Skill';
+    tx.appendChild(b);
+    const chip = document.createElement('span');
+    chip.className = 'mp-add-chip mp-add-chip-ok';
+    chip.appendChild(document.createTextNode('Installed'));
+    tx.appendChild(chip);
+    head.appendChild(tile);
+    head.appendChild(tx);
+    card.appendChild(head);
+
+    const p = document.createElement('p');
+    p.textContent = 'Ready to use. Type / in chat to pick it.';
+    card.appendChild(p);
+
+    const actions = document.createElement('div');
+    actions.className = 'mp-add-actions';
+    const another = document.createElement('button');
+    another.type = 'button';
+    another.className = 'ap-card-btn';
+    another.textContent = 'Add another';
+    another.dataset.addAction = 'add-another';
+    another.addEventListener('click', () => {
+      _resetAddFlow(null);
+      _redrawAdd();
+    });
+    const view = document.createElement('button');
+    view.type = 'button';
+    view.className = 'ap-card-btn primary';
+    view.textContent = 'View in Installed';
+    view.dataset.addAction = 'view-installed';
+    view.addEventListener('click', () => {
+      _pendingHighlight = flow.doneSkillId || null;
+      _resetAddFlow(null);
+      _switchTab('installed');
+    });
+    actions.appendChild(another);
+    actions.appendChild(view);
+    card.appendChild(actions);
+    content.appendChild(card);
+  }
+
+  function _renderFileStep(content) {
+    const flow = _addFlow;
+    if (flow.status === 'done') {
+      _addBack(content);
+      _renderDoneCard(content, flow.doneName);
+      return;
+    }
+    _addBack(content);
+    const wrap = document.createElement('div');
+    wrap.className = 'mp-add-step';
+    const head = document.createElement('div');
+    head.className = 'mp-add-head';
+    const h = document.createElement('div');
+    h.className = 'mp-add-title';
+    h.textContent = 'File or folder';
+    const p = document.createElement('div');
+    p.className = 'mp-add-sub';
+    p.textContent = 'A .zip, .skill or folder on this computer.';
+    head.appendChild(h);
+    head.appendChild(p);
+    wrap.appendChild(head);
+
+    if (flow.status === 'installing') {
+      const busy = document.createElement('div');
+      busy.className = 'mp-add-wait';
+      busy.setAttribute('role', 'status');
+      busy.appendChild(_addStatusChip('Installing', 'idle mp-add-pulse'));
+      if (flow.pickedName) busy.appendChild(document.createTextNode(' ' + flow.pickedName));
+      wrap.appendChild(busy);
+      wrap.appendChild(_addProgressBar());
+    } else {
+      const btns = document.createElement('div');
+      btns.className = 'mp-add-btns';
+      const zip = document.createElement('button');
+      zip.type = 'button';
+      zip.className = 'ap-card-btn';
+      zip.textContent = 'Choose file';
+      zip.addEventListener('click', () => _installLocalPicked('zip'));
+      const folder = document.createElement('button');
+      folder.type = 'button';
+      folder.className = 'ap-card-btn';
+      folder.textContent = 'Choose folder';
+      folder.addEventListener('click', () => _installLocalPicked('folder'));
+      btns.appendChild(zip);
+      btns.appendChild(folder);
+      wrap.appendChild(btns);
+    }
+    if (flow.error) wrap.appendChild(_addErrorRow(flow.error, flow.message));
+    content.appendChild(wrap);
+  }
+
+  function _writeReady(saved) {
+    return !!(saved && saved.name.trim() && saved.instructions.trim());
+  }
+
+  function _chooseWriteFile(saved) {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.md,text/markdown';
+    input.addEventListener('change', () => {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        saved.instructions = String(e.target.result || '');
+        saved.fileName = file.name;
+        _redrawAdd();
+      };
+      reader.readAsText(file);
+    });
+    input.click();
+  }
+
+  function _renderWriteStep(content) {
+    const flow = _addFlow;
+    if (flow.status === 'done') {
+      _addBack(content);
+      _renderDoneCard(content, flow.doneName);
+      return;
+    }
+    _addBack(content);
+    const wrap = document.createElement('div');
+    wrap.className = 'mp-add-step';
+    const head = document.createElement('div');
+    head.className = 'mp-add-head';
+    const h = document.createElement('div');
+    h.className = 'mp-add-title';
+    h.textContent = 'Write your own';
+    const p = document.createElement('div');
+    p.className = 'mp-add-sub';
+    p.textContent = 'Describe what it should do in plain words. No code needed.';
+    head.appendChild(h);
+    head.appendChild(p);
+    wrap.appendChild(head);
+
+    const saved = flow.form || (flow.form = { name: '', description: '', instructions: '' });
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'ap-card-btn primary';
+    saveBtn.textContent = 'Save skill';
+    saveBtn.disabled = !_writeReady(saved);
+    saveBtn.addEventListener('click', () => _writeSkill(saved));
+
+    const mkField = (key, label, placeholder, isArea) => {
+      const fld = document.createElement('div');
+      fld.className = 'mp-add-field';
+      const lbl = document.createElement('label');
+      lbl.textContent = label;
+      fld.appendChild(lbl);
+      const inp = document.createElement(isArea ? 'textarea' : 'input');
+      inp.className = 'mp-add-input';
+      inp.dataset.addField = key;
+      inp.placeholder = placeholder;
+      inp.value = saved[key] || '';
+      inp.addEventListener('input', () => {
+        saved[key] = inp.value;
+        saveBtn.disabled = !_writeReady(saved);
+      });
+      fld.appendChild(inp);
+      return fld;
+    };
+    wrap.appendChild(mkField('name', 'Name', 'Weekly status update', false));
+    wrap.appendChild(mkField('description', 'Description', 'One line on what it does', false));
+
+    const instrFld = document.createElement('div');
+    instrFld.className = 'mp-add-field';
+    const lh = document.createElement('div');
+    lh.className = 'mp-add-field-head';
+    const instrLbl = document.createElement('label');
+    instrLbl.textContent = 'Instructions';
+    const swap = document.createElement('button');
+    swap.type = 'button';
+    swap.className = 'mp-add-link';
+    swap.textContent = saved.upload ? 'Type instead' : 'Upload a .md file instead';
+    swap.addEventListener('click', () => {
+      saved.upload = !saved.upload;
+      _redrawAdd();
+    });
+    lh.appendChild(instrLbl);
+    lh.appendChild(swap);
+    instrFld.appendChild(lh);
+
+    if (saved.upload) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ap-card-btn';
+      btn.textContent = 'Choose file';
+      btn.addEventListener('click', () => _chooseWriteFile(saved));
+      instrFld.appendChild(btn);
+      if (saved.fileName) {
+        const note = document.createElement('div');
+        note.className = 'mp-add-meta';
+        note.textContent = saved.fileName;
+        instrFld.appendChild(note);
+      }
+    } else {
+      const area = document.createElement('textarea');
+      area.className = 'mp-add-input mp-add-textarea';
+      area.rows = 6;
+      area.dataset.addField = 'instructions';
+      area.placeholder =
+        'When I ask for a status update, look at my calendar and sent mail for the week and…';
+      area.value = saved.instructions || '';
+      area.addEventListener('input', () => {
+        saved.instructions = area.value;
+        saveBtn.disabled = !_writeReady(saved);
+      });
+      instrFld.appendChild(area);
+    }
+    wrap.appendChild(instrFld);
+
+    const actions = document.createElement('div');
+    actions.className = 'mp-add-actions mp-add-actions-start';
+    actions.appendChild(saveBtn);
+    wrap.appendChild(actions);
+
+    if (flow.error) wrap.appendChild(_addErrorRow(flow.error, flow.message));
+    content.appendChild(wrap);
+  }
+
+  async function _reviewLink() {
+    const flow = _addFlow;
+    if (!flow || flow.status === 'checking' || flow.status === 'installing') return;
+    const url = String(flow.url || '').trim();
+    const kind = _linkKindFor(flow.door);
+    flow.error = '';
+    flow.message = '';
+    flow.preview = null;
+    if (!url) {
+      flow.error = 'Not recognised';
+      flow.message =
+        kind === 'shared'
+          ? "That isn't a Gator share link. It starts with ai-gator-skill://"
+          : "That isn't a GitHub link. Paste the address of a repo or folder.";
+      _redrawAdd();
+      return;
+    }
+    if (kind === 'shared') {
+      // #134 owns the shared-link review and install; hand the link to it.
+      _reviewSharedLink(url);
+      return;
+    }
+    flow.status = 'checking';
+    _redrawAdd();
+    let out;
+    try {
+      out = await _postJson('/api/marketplace/preview', { url });
+    } catch (e) {
+      flow.status = '';
+      flow.error = "Can't open";
+      flow.message = "We couldn't open that link. Check that the repo is public.";
+      _redrawAdd();
+      return;
+    }
+    const body = (out && out.body) || {};
+    if (!out || !out.resp || !out.resp.ok) {
+      flow.status = '';
+      if (/^https?:\/\/github\.com\//i.test(url)) {
+        flow.error = "Can't open";
+        flow.message = "We couldn't open that link. Check that the repo is public.";
+      } else {
+        flow.error = 'Not recognised';
+        flow.message = "That isn't a GitHub link. Paste the address of a repo or folder.";
+      }
+      _redrawAdd();
+      return;
+    }
+    if (body.is_plugin) {
+      // Plugin bundles keep today's consent dialog, not this card.
+      flow.status = '';
+      _redrawAdd();
+      _showUrlPluginConsentModal(body, url);
+      return;
+    }
+    flow.preview = body;
+    flow.status = 'ready';
+    _redrawAdd();
+  }
+
+  function _addInstallResult(flow, out, body) {
+    const data = (out && out.body) || {};
+    const ok = out && out.resp && out.resp.ok && data.ok !== false && !data.consent_required;
+    if (!ok) {
+      flow.status = 'failed';
+      // Design Head call (d): the route's detail is the one sentence, verbatim.
+      flow.installError =
+        data && data.detail !== undefined ? String(data.detail) : _errorMessage(data);
+      _redrawAdd();
+      return;
+    }
+    const skillId = data.skill_id || body.skill_id || '';
+    const name = body.name || skillId || 'Skill';
+    _markInstalledSkill(skillId, name);
+    if (typeof window.registerUserSkill === 'function' && skillId) {
+      window.registerUserSkill(skillId, name, 'Community');
+    }
+    if (data.tools_error || (data.mcp_compatibility_warnings || []).length) {
+      _handleInstallOutcome(true, data, { id: skillId, name, tier: 'Community' });
+    }
+    flow.status = 'done';
+    flow.doneSkillId = skillId;
+    flow.doneName = name;
+    _redrawAdd();
+  }
+
+  async function _installFromReview() {
+    const flow = _addFlow;
+    if (!flow || flow.status === 'installing' || flow.status === 'done') return;
+    const body = flow.preview || {};
+    const url = String(flow.url || '').trim();
+    flow.status = 'installing';
+    flow.installError = '';
+    _redrawAdd();
+
+    const payload = { skill_id: body.skill_id, install_url: url, tier: 'Community' };
+    if (flow.orphan) payload.orphan_resolution = flow.orphan;
+    let out;
+    try {
+      out = await _postJson('/api/marketplace/install', payload);
+    } catch (e) {
+      flow.status = 'failed';
+      flow.installError = e && e.message ? e.message : 'Network error';
+      _redrawAdd();
+      return;
+    }
+    const data = (out && out.body) || {};
+    if (out && out.resp && out.resp.ok && data.consent_required) {
+      let second;
+      try {
+        second = await _postJson(
+          '/api/marketplace/install',
+          _consentPayload(payload, data),
+        );
+      } catch (e) {
+        flow.status = 'failed';
+        flow.installError = e && e.message ? e.message : 'Network error';
+        _redrawAdd();
+        return;
+      }
+      return _addInstallResult(flow, second, body);
+    }
+    return _addInstallResult(flow, out, body);
+  }
+
+  function _addLocalResult(flow, out, picked) {
+    const data = (out && out.body) || {};
+    const ok = out && out.resp && out.resp.ok && data.ok !== false && !data.consent_required;
+    if (!ok) {
+      const raw = data && data.detail !== undefined ? String(data.detail) : _errorMessage(data);
+      flow.status = '';
+      if (/No SKILL\.md/i.test(raw)) {
+        flow.error = 'Not a skill';
+        flow.message = "We couldn't find a SKILL.md in that. A skill folder has one at its top.";
+      } else {
+        flow.error = 'Install failed';
+        flow.message = raw;
+      }
+      _redrawAdd();
+      return;
+    }
+    const skillId = data.skill_id || '';
+    const name = picked.name || skillId || 'Skill';
+    _markInstalledSkill(skillId, name);
+    if (typeof window.registerUserSkill === 'function' && skillId) {
+      window.registerUserSkill(skillId, name, 'Community');
+    }
+    if (data.tools_error) {
+      _handleInstallOutcome(true, data, { id: skillId, name, tier: 'Community' });
+    }
+    flow.status = 'done';
+    flow.doneSkillId = skillId;
+    flow.doneName = name;
+    _redrawAdd();
+  }
+
+  async function _installLocalPicked(kind) {
+    const flow = _addFlow;
+    if (!flow || flow.status === 'installing') return;
+    flow.error = '';
+    flow.message = '';
+    let picked;
+    try {
+      picked = await window.gatorShell.pickLocalSkill(kind);
+    } catch (e) {
+      flow.error = "Can't open";
+      flow.message = 'Could not open file dialog: ' + e.message;
+      _redrawAdd();
+      return;
+    }
+    if (!picked || picked.cancelled) return;
+    flow.pickedName = picked.name || '';
+    flow.status = 'installing';
+    _redrawAdd();
+    const payload = { kind: picked.kind, name: picked.name || '' };
+    if (picked.kind === 'zip') payload.b64 = picked.b64;
+    else payload.files = picked.files || [];
+
+    let out;
+    try {
+      out = await _postJson('/api/marketplace/install-local', payload);
+    } catch (e) {
+      flow.status = '';
+      flow.error = 'Install failed';
+      flow.message = e && e.message ? e.message : 'Network error';
+      _redrawAdd();
+      return;
+    }
+    const data = (out && out.body) || {};
+    if (out && out.resp && out.resp.ok && data.consent_required) {
+      let second;
+      try {
+        second = await _postJson(
+          '/api/marketplace/install-local',
+          _consentPayload(payload, data),
+        );
+      } catch (e) {
+        flow.status = '';
+        flow.error = 'Install failed';
+        flow.message = e && e.message ? e.message : 'Network error';
+        _redrawAdd();
+        return;
+      }
+      return _addLocalResult(flow, second, picked);
+    }
+    return _addLocalResult(flow, out, picked);
+  }
+
+  async function _writeSkill(saved) {
+    const flow = _addFlow;
+    if (!flow || !_writeReady(saved)) return;
+    flow.status = 'installing';
+    flow.error = '';
+    _redrawAdd();
+    let out;
+    try {
+      out = await _postJson('/api/marketplace/create', {
+        name: saved.name.trim(),
+        description: (saved.description || '').trim(),
+        instructions: saved.instructions.trim(),
+      });
+    } catch (e) {
+      flow.status = '';
+      flow.error = 'Save failed';
+      flow.message = e && e.message ? e.message : 'Network error';
+      _redrawAdd();
+      return;
+    }
+    const data = (out && out.body) || {};
+    if (!out || !out.resp || !out.resp.ok || data.ok !== true) {
+      flow.status = '';
+      flow.error = 'Save failed';
+      flow.message = data.detail !== undefined ? String(data.detail) : _errorMessage(data);
+      _redrawAdd();
+      return;
+    }
+    const skillId = data.skill_id || '';
+    const name = data.display_name || saved.name.trim();
+    _markInstalledSkill(skillId, name);
+    if (typeof window.registerUserSkill === 'function' && skillId) {
+      window.registerUserSkill(skillId, name);
+    }
+    flow.status = 'done';
+    flow.doneSkillId = skillId;
+    flow.doneName = name;
+    _redrawAdd();
+  }
+
+  // Escape mirrors the Back link: inert while installing, otherwise back to the
+  // picker. It never closes the pane. Registered once, in capture phase, so it
+  // can pre-empt the Settings drawer's own Escape handler while a step is open.
+  function _addEscape(e) {
+    if (!e || e.key !== 'Escape') return false;
+    if (_activeTab !== 'add' || !_addFlow) return false;
+    if (typeof e.stopPropagation === 'function') e.stopPropagation();
+    if (typeof e.preventDefault === 'function') e.preventDefault();
+    if (!_addFlow.door) return true; // picker: still swallow, so the drawer stays up
+    if (_addFlow.status === 'installing') return true; // inert while installing
+    _resetAddFlow(null);
+    _redrawAdd();
+    return true;
+  }
+
+  function _markInstalledSkill(skillId, name) {
+    if (!skillId) return;
+    _pendingHighlight = skillId;
+    if (!_installed.some((s) => s.id === skillId) && typeof _installed.concat === 'function') {
+      _installed = _installed.concat([{ id: skillId, display_name: name, tier: 'Community' }]);
+    }
+    refresh();
+  }
+
+  function _applyPendingHighlight(content) {
+    const id = _pendingHighlight;
+    if (!id) return;
+    _pendingHighlight = null;
+    const row = _findInstalledRow(content, id);
+    if (!row) return;
+    row.classList.add('mp-installed-row-new');
+  }
+
+  function _findInstalledRow(content, skillId) {
+    const rows = content.querySelectorAll('.mp-installed-row');
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].dataset && rows[i].dataset.skillId === skillId) return rows[i];
+    }
+    return null;
   }
 
   function _sharedChip(skill) {
