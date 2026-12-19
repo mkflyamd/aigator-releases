@@ -134,4 +134,6 @@ def test_terminals_start_in_the_worktree_selected_when_the_user_clicks():
     assert "_caActiveFolder(state.projectId)" in term
     prompt = term.split("function _genAgentShowStartPrompt", 1)[1].split("\nfunction ", 1)[0]
     assert "_caActiveFolder(projectId)" in prompt
-    assert "setTimeout(() => _genAgentStart(tabId, agent, projectId, folder), 0)" in prompt
+    assert "_genAgentStart(tabId, agent, projectId, folder, resumeId ? { resumeId } : undefined)" in " ".join(
+        prompt.split()
+    )

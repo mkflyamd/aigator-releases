@@ -73,7 +73,7 @@ def test_a_failed_resume_offers_a_resume_retry_not_a_fresh_start():
     )[0]
     assert "errMsg, resumeId) {" in SOURCE
     assert "resumeId ? 'Resume' : 'Start'" in prompt
-    assert "_genAgentStart(tabId, agent, projectId, repoPath, resumeId ? { resumeId } : undefined)" in " ".join(
+    assert "_genAgentStart(tabId, agent, projectId, folder, resumeId ? { resumeId } : undefined)" in " ".join(
         prompt.split()
     )
 

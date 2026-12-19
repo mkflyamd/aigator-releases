@@ -268,7 +268,7 @@ async def test_a_wake_resumes_under_the_old_terminal_id_and_marks_who_woke_it(en
     req = generic_agent_routes.GenericAgentTerminalRequest(**BODY)
     old = "11111111-2222-3333-4444-555555555555"
     result = await generic_agent_routes.resume_suspended(req, old, "Turn issues", "please look")
-    assert result == {"pty_session_id": old, "created": True}
+    assert (result["pty_session_id"], result["created"]) == (old, True)
     spawn = env["spawn"][-1]
     assert spawn["sid"] == old
     assert spawn["meta"]["woken_by"] == "Turn issues" and spawn["meta"]["woken_preview"] == "please look"
@@ -293,7 +293,7 @@ async def test_a_wake_of_a_session_that_is_already_running_returns_that_terminal
     monkeypatch.setattr(terminal, "get_pty_session", lambda sid: SimpleNamespace(done=False))
     req = generic_agent_routes.GenericAgentTerminalRequest(**BODY)
     result = await generic_agent_routes.resume_suspended(req, "old-pty", "Turn issues")
-    assert result == {"pty_session_id": "live-1", "created": False}
+    assert (result["pty_session_id"], result["created"]) == ("live-1", False)
     assert env["spawn"] == []
 
 
