@@ -298,7 +298,7 @@ class Relay:
             "reason": reason,
             "hop": task.hop,
         }
-        if state in (TaskState.REJECTED, TaskState.FAILED):
+        if state in (TaskState.REJECTED, TaskState.FAILED, TaskState.CANCELED):
             line["message_bytes"] = len(task.text.encode("utf-8"))
         else:
             line["message"] = task.text[:PREVIEW_CHARS]

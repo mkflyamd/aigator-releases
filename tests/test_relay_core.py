@@ -206,6 +206,14 @@ async def test_opted_out_target_refuses(world):
     assert world.adapter.delivered == []
 
 
+async def test_opted_out_target_refuses_a_send_on_a_link(world):
+    link = world.relay.create_link(A, B)
+    settings.set_opted_out(B.id, True)
+    task = await world.relay.send_on_link(link.id, A, "Hello")
+    assert state_of(task) == REJECTED and code_of(task) == "opted_out"
+    assert world.adapter.delivered == []
+
+
 @pytest.mark.parametrize("text", ["", "   ", "x" * 5000])
 async def test_empty_and_oversized_messages_are_refused(world, text):
     task = await world.relay.submit(A, "Beta", text)
@@ -359,6 +367,16 @@ async def test_stopping_a_link_cancels_what_is_in_flight(world):
     after = await world.relay.send_on_link(link.id, A, "too late")
     assert code_of(after) == "no_link"
     assert world.relay.links() == []
+
+
+async def test_a_stopped_message_is_audited_by_size_only(world):
+    world.adapter.gate = asyncio.Event()
+    pending = asyncio.ensure_future(world.relay.submit(D, "Beta", "slow secret"))
+    await asyncio.sleep(0)
+    world.relay.stop_all()
+    assert state_of(await pending) == CANCELED
+    stopped = [line for line in world.audit if line.get("state") == CANCELED][0]
+    assert "message" not in stopped and stopped["message_bytes"] == len("slow secret")
 
 
 async def test_stop_all_cancels_in_flight_messages_and_ends_links(world):
