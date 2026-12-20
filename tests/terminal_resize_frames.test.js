@@ -98,29 +98,6 @@ vm.runInContext(read('tp-term-helpers.js'), helperCtx);
   assert.strictEqual(sent.length, 2);
 }
 
-// a reconnect at the size the PTY already has sends nothing; at a new size it sends one frame
-{
-  const gen = read('tp-generic-agent-terminal.js');
-  const block = cut(
-    gen,
-    /if \(wasRetrying && sess\._retryAttempt\) \{[\s\S]*?\n    \}\n    _ocFit/,
-    'reconnect block',
-  ).replace(/_ocFit$/, '');
-  const run = (sess) => {
-    const ctx = { sess, wasRetrying: true, _ocSendSize: helperCtx._ocSendSize };
-    vm.createContext(ctx);
-    vm.runInContext(block, ctx);
-  };
-  const { sess, sent } = fakeSession();
-  sess._retryAttempt = 1;
-  sess._sentSize = { cols: 100, rows: 30 };
-  run(sess);
-  assert.deepStrictEqual(sent, [], 'reconnect at the same size sends no frame');
-  sess.term.cols = 90;
-  run(sess);
-  assert.deepStrictEqual(sent, [{ type: 'resize', cols: 90, rows: 30 }]);
-}
-
 // the dock shell terminal sends only a changed size
 {
   const src = cut(read('terminal.js'), /function _fit\(sess\) \{[\s\S]*?\n  \}/, 'dock _fit');

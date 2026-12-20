@@ -1814,17 +1814,14 @@ function _genAgentConnect(sess) {
     '&seq=' +
     (sess._outputSeq || 0);
 
+  sess._sentSize = null;
   sess.ws = new WebSocket(url);
   sess.ws.onopen = () => {
     _ocNoteEcho(sess);
     _genAgentClearReconnecting(sess);
     _genAgentReportVisible(sess, true);
-    if (wasRetrying && sess._retryAttempt) {
-      // Don't write [reconnected] text into the terminal - it corrupts a TUI's
-      // alternate screen. The replay repaints it; only a changed size needs telling.
-      _ocSendSize(sess);
-    }
     _ocFit(sess);
+    if (sess._ocFitted) _ocSendSize(sess);
     if (sess._redrawOnOpen && sess.term) {
       // Back from a pop-out: the PTY may already be this size, and a resize to
       // the same size makes no app redraw. Nudge it so the app repaints.

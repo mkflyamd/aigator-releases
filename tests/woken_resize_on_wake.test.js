@@ -36,7 +36,7 @@ class FakeSocket {
 }
 FakeSocket.OPEN = 1;
 
-function wokenSession({ fitted }) {
+function wokenSession({ fitted, lastSize = null }) {
   const ctx = {
     WebSocket: FakeSocket,
     location: { protocol: 'http:', host: 'localhost' },
@@ -44,6 +44,8 @@ function wokenSession({ fitted }) {
     _genAgentClearReconnecting: () => {},
     _genAgentReportVisible: () => {},
     _genAgentShowWokenBanner: () => {},
+    _ocFit: () => {},
+    _genAgentArmNoOutputWatchdog: () => {},
     setTimeout: () => ({}),
     clearTimeout: () => {},
   };
@@ -52,11 +54,12 @@ function wokenSession({ fitted }) {
   vm.runInContext(fn('_ocSendSize', helpers), ctx);
   const sess = {
     ptySessionId: 'pty-1',
-    term: { cols: 132, rows: 43, reset() {} },
+    term: { cols: 132, rows: 43, reset() {}, focus() {} },
     container: { querySelector: () => null },
     _awaitingWake: true,
   };
   if (fitted) sess._ocFitted = true;
+  if (lastSize) sess._sentSize = lastSize;
   ctx._genAgentConnect(sess);
   return FakeSocket.last;
 }
@@ -78,6 +81,16 @@ function deliverWoken(socket) {
     socket.sent,
     [],
     'a never-fitted terminal does not send its 80x24 default',
+  );
+}
+
+{
+  const socket = wokenSession({ fitted: true, lastSize: { cols: 132, rows: 43 } });
+  socket.onopen();
+  assert.deepStrictEqual(
+    socket.sent,
+    [{ type: 'resize', cols: 132, rows: 43 }],
+    'a reconnect sends its size even when it matches the last frame',
   );
 }
 
