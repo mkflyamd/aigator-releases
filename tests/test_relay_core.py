@@ -29,8 +29,11 @@ class FakeAdapter:
         self.delivered = []
         self.gate = None
         self.error = None
+        self.lookup_error = None
 
     async def resolve(self, ref, sender, *, allow_cross_project):
+        if self.lookup_error is not None:
+            raise self.lookup_error
         found = [e for e in self.endpoints if ref in (e.id, e.name)]
         if allow_cross_project or self.leaky:
             return found
@@ -125,6 +128,25 @@ async def test_the_same_message_sent_by_id_then_by_name_is_delivered_once(world)
     assert again["id"] == first["id"]
     assert state_of(again) == WORKING
     assert [d[1] for d in world.adapter.delivered] == [B.id]
+
+
+async def test_an_identical_retry_is_still_a_retry_after_the_target_stops_resolving(world):
+    first = await world.relay.submit(A, "Beta", "Hello", message_id="m6")
+    world.adapter.endpoints = [e for e in world.adapter.endpoints if e != B]
+    again = await world.relay.submit(A, "Beta", "Hello", message_id="m6")
+    assert again["id"] == first["id"]
+    assert state_of(again) == WORKING and code_of(again) == ""
+    assert [d[1] for d in world.adapter.delivered] == [B.id]
+
+
+async def test_a_lookup_that_raises_is_refused_and_audited(world):
+    world.adapter.lookup_error = OSError("settings locked")
+    task = await world.relay.submit(A, "Beta", "Hello", message_id="m7")
+    assert state_of(task) == FAILED and code_of(task) == "lookup_failed"
+    assert "locked" not in str(task)
+    assert world.audit[-1]["code"] == "lookup_failed" and world.audit[-1]["state"] == FAILED
+    world.adapter.lookup_error = None
+    assert state_of(await world.relay.submit(A, "Beta", "Hello", message_id="m7")) == WORKING
 
 
 async def test_admin_lock_wins_over_the_user_switch(world):

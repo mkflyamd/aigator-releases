@@ -74,6 +74,7 @@ class Task:
     delivery: str = ""
     extra: dict = field(default_factory=dict)
     resolved: str = ""
+    named: str = ""
 
     def as_a2a(self) -> dict:
         """The task as an A2A Task. The relay's own fields live under one namespaced metadata key."""

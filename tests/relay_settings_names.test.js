@@ -171,6 +171,36 @@ const agent = (id, extra) => ({
   assert(/^tomorrow /.test(api.untilText(nextDay.toISOString())));
 }
 
+// a settings file that cannot be read locks the switch off and says why
+{
+  const el = (tag, props, ...kids) => ({ tag, props: props || {}, kids, setAttribute() {}, addEventListener() {} });
+  const walk = (node, found = []) => {
+    if (node.tag) found.push(node);
+    node.kids.forEach((kid) => walk(kid, found));
+    return found;
+  };
+  const switchFor = (readable) => {
+    const ctx = {
+      state: { admin_allows: true, enabled: true, settings_readable: readable },
+      el,
+      act() {},
+    };
+    vm.createContext(ctx);
+    vm.runInContext(`${fn('switchRow')}\n${fn('toggle')}\nthis.switchRow = switchRow;`, ctx);
+    const nodes = walk(ctx.switchRow());
+    const input = nodes.find((n) => n.tag === 'input');
+    const sub = nodes.find((n) => n.props.className === 'srow-sub');
+    return { disabled: input.props.disabled, checked: input.props.checked, sub: sub.props.textContent };
+  };
+  const locked = switchFor(false);
+  assert.strictEqual(locked.disabled, true);
+  assert.strictEqual(locked.checked, false);
+  assert(/cannot read its agent messaging settings file/.test(locked.sub), locked.sub);
+  const open = switchFor(true);
+  assert.strictEqual(open.disabled, false);
+  assert.strictEqual(open.checked, true);
+}
+
 // a failed refresh keeps the agents and toggles already on screen
 (async () => {
   const refresh = source.match(/  async function refresh\(\) \{[\s\S]*?\n  \}/);

@@ -131,6 +131,13 @@ def write_audit(line: dict) -> None:
         logger.warning("could not write the relay audit line", exc_info=True)
 
 
+def _same_target(prior: Task, named: str, resolved: str) -> bool:
+    """A retry names the same agent: by the agent it resolved to, else by the same reference as stored."""
+    if resolved and prior.resolved:
+        return prior.resolved == resolved
+    return prior.named == named
+
+
 class Relay:
     def __init__(self, *, clock=time.time, audit=write_audit):
         self._clock = clock
@@ -349,18 +356,24 @@ class Relay:
         now = self._clock()
         link = self._links.get(link_id) if link_id else None
         cleaned = agent_wake.clean(text)
-        matches = await self._matches(link_id, link, sender, target_ref, twins)
+        named = link_id or target_ref or ""
+        try:
+            matches = await self._matches(link_id, link, sender, target_ref, twins)
+            lookup_failed = False
+        except OSError:
+            matches, lookup_failed = [], True
         resolved = matches[0].id if len(matches) == 1 else ""
         with self._lock:
             prior = self._tasks.get(self._by_message.get((sender.id, message_id), ""))
             if prior is not None and prior.state not in (TaskState.REJECTED, TaskState.FAILED):
-                if prior.text == cleaned and prior.resolved == resolved:
+                if prior.text == cleaned and _same_target(prior, named, resolved):
                     return prior.as_a2a()
                 conflict = Task(new_id(), "", message_id, sender, None, cleaned, 1, now, resolved=resolved)
             else:
                 conflict = None
                 task = self._make_task(sender, cleaned, message_id, f"link:{link.id}" if link else "", now)
                 task.resolved = resolved
+                task.named = named
         if conflict is not None:
             return self._refuse(conflict, "invalid", "That message id was already used for a different message.", now)
 
@@ -379,6 +392,10 @@ class Relay:
         if link is not None and link.paused:
             return self._refuse(task, "link_paused", "This link is paused. The user can resume it in Settings.", now)
 
+        if lookup_failed:
+            return self._refuse(
+                task, "lookup_failed", "AI Gator could not look up the agent. Try again.", now, permanent=False
+            )
         if twins:
             return self._refuse(
                 task, "ambiguous", "More than one agent has that name; choose one by id.", now, permanent=False,
