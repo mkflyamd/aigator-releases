@@ -151,7 +151,7 @@ def set_user_self_chat_autosend(enabled: bool) -> None:
             _keep_untrusted_copy()
             data = {**_salvage(), "agent_messaging": False}
         data["self_chat_autosend"] = bool(enabled)
-        _save(data)
+        _save_settings(data)
 
 
 def opted_out(endpoint_id: str) -> bool:
