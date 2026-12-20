@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 SAVE_TRIES = 3
 SAVE_RETRY_SECONDS = 0.1
-_PTY_ID = re.compile(r'"(pty:[^"\\]*)"')
+_PTY_ID = re.compile(r'"(pty:[^"\\]*)(?:"|$)')
 
 _lock = threading.Lock()
 

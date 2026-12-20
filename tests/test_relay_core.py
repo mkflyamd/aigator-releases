@@ -296,13 +296,23 @@ async def test_a_stop_that_lands_as_the_delivery_finishes_does_not_cancel_it(wor
     pending = asyncio.ensure_future(world.relay.submit(D, "Beta", "almost done"))
     await asyncio.sleep(0)
     world.adapter.gate.set()
-    world.relay._cancel_pending(lambda task: True)
+    world.relay.stop_all()
     task = await pending
     assert world.adapter.delivered and state_of(task) == WORKING
 
 
 async def test_two_linked_agents_with_one_name_are_not_routed_silently(world):
     twin = pty_endpoint("b2", "Beta", "demo")
+    world.adapter.endpoints.append(twin)
+    world.relay.create_link(A, B)
+    world.relay.create_link(A, twin)
+    task = await world.relay.submit(A, "Beta", "Hello")
+    assert state_of(task) == FAILED and code_of(task) == "ambiguous"
+    assert world.adapter.delivered == []
+
+
+async def test_a_name_shared_by_two_linked_agents_is_refused_even_when_one_shares_the_project(world):
+    twin = pty_endpoint("b2", "Beta", "other")
     world.adapter.endpoints.append(twin)
     world.relay.create_link(A, B)
     world.relay.create_link(A, twin)

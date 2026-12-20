@@ -129,6 +129,15 @@ def test_a_truncated_file_keeps_the_opt_outs_it_can_still_read(world):
     assert not settings.opted_out("pty:c")
 
 
+def test_a_truncated_opt_out_id_cut_inside_its_closing_quote_is_kept(world):
+    path = settings.settings_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"opted_out": ["pty:a", "pty:b')
+    settings.set_user_messaging(True)
+    assert settings.opted_out("pty:a")
+    assert settings.opted_out("pty:b")
+
+
 def test_a_change_that_cannot_be_saved_is_reported_not_kept(world, monkeypatch):
     def refuse(path, text):
         raise OSError("file is locked")

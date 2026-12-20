@@ -174,7 +174,7 @@ class Relay:
             return False
         with self._lock:
             link.settled = frozenset(t.id for t in self._tasks.values() if t.context_id == f"link:{link.id}")
-        link.paused = ""
+            link.paused = ""
         self._audit({"at": iso(self._clock()), "event": "link_resumed", "link": link.id})
         return True
 
@@ -212,18 +212,18 @@ class Relay:
     ) -> dict:
         """An agent-initiated message. It goes over an active link when the target is the other
         end of one the sender has; otherwise it is same project only."""
-        link = self._link_to(sender, target_ref)
+        link, twins = self._link_to(sender, target_ref)
         if link is not None:
             return await self._run(sender, None, link.id, text, message_id or new_id(), SUBMIT)
-        return await self._run(sender, target_ref, None, text, message_id or new_id(), mode)
+        return await self._run(sender, target_ref, None, text, message_id or new_id(), mode, twins=twins)
 
-    def _link_to(self, sender: Endpoint, ref: str) -> Link | None:
+    def _link_to(self, sender: Endpoint, ref: str) -> tuple[Link | None, tuple[Endpoint, ...]]:
         """The active link to the agent `ref` names: by id, name or session id. A paused link yields
         to an unpaused one for the same pair. Two different linked agents that match `ref` are
-        ambiguous, so no link is returned and the name is resolved, and refused, like any other."""
+        ambiguous: no link is returned, and the send is refused and lists them."""
         wanted = agent_wake.clean(ref).casefold()
         if not wanted:
-            return None
+            return None, ()
         now = self._clock()
         with self._lock:
             found = list(self._links.values())
@@ -234,10 +234,11 @@ class Relay:
                 continue
             if wanted in (other.id.casefold(), other.name.casefold(), other.session_id.casefold()):
                 hits.append((link, other))
-        if len({other.id for _, other in hits}) > 1:
-            return None
+        twins = tuple({other.id: other for _, other in hits}.values())
+        if len(twins) > 1:
+            return None, twins
         ranked = sorted(hits, key=lambda hit: bool(hit[0].paused))
-        return ranked[0][0] if ranked else None
+        return (ranked[0][0] if ranked else None), ()
 
     async def send_on_link(
         self, link_id: str, sender: Endpoint, text: str, *, message_id: str | None = None
@@ -325,6 +326,8 @@ class Relay:
         text: str,
         message_id: str,
         mode: str,
+        *,
+        twins: tuple[Endpoint, ...] = (),
     ) -> dict:
         now = self._clock()
         link = self._links.get(link_id) if link_id else None
@@ -353,6 +356,11 @@ class Relay:
         if link is not None:
             matches = [link.other(sender.id)]
             allow_cross_project = True
+        elif twins:
+            return self._refuse(
+                task, "ambiguous", "More than one agent has that name; choose one by id.", now, permanent=False,
+                candidates=[t.as_dict() for t in twins],
+            )
         else:
             matches = []
             for adapter in self._adapters:
@@ -382,11 +390,14 @@ class Relay:
             return self._refuse(task, "hop_limit", "This conversation went back and forth too many times.", now)
 
         if link is not None:
-            if self._repeated(task, link.settled):
-                link.paused = "repeated"
+            with self._lock:
+                repeated = self._repeated(task, link.settled)
+                limited = not repeated and self._count(task, now, on_link=True, settled=link.settled) > LINK_LIMIT
+                if repeated or limited:
+                    link.paused = "repeated" if repeated else "limit_reached"
+            if repeated:
                 return self._refuse(task, "repeated", "The same message was sent several times; the link is paused.", now)
-            if self._count(task, now, on_link=True, settled=link.settled) > LINK_LIMIT:
-                link.paused = "limit_reached"
+            if limited:
                 return self._refuse(task, "limit_reached", "This link reached its hourly limit and is paused.", now)
         elif self._count(task, now, on_link=False) > UNLINKED_LIMIT:
             return self._refuse(
