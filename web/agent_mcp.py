@@ -54,6 +54,10 @@ TOOL = {
         "properties": {
             "to": {"type": "string", "description": "Session name (as /rename set it) or session id."},
             "message": {"type": "string", "description": f"Plain text, at most {agent_wake.MESSAGE_MAX_BYTES} bytes."},
+            "message_id": {
+                "type": "string",
+                "description": "Optional. Reuse the same id to retry a send without delivering it twice.",
+            },
         },
         "required": ["to", "message"],
         "additionalProperties": False,
@@ -194,15 +198,19 @@ def _text_result(text: str, is_error: bool = False) -> dict:
 
 
 async def _call_tool(caller: dict, arguments: dict) -> dict:
-    to, message = arguments.get("to"), arguments.get("message")
+    to, message, message_id = arguments.get("to"), arguments.get("message"), arguments.get("message_id")
     sender = await _sender(caller)
     if not isinstance(to, str) or not isinstance(message, str):
         reason = "Both 'to' and 'message' are required text."
         await asyncio.to_thread(agent_wake.audit_refusal, sender, to, "invalid", reason, message)
         return _text_result(reason, True)
+    if message_id is not None and not isinstance(message_id, str):
+        reason = "'message_id' must be text."
+        await asyncio.to_thread(agent_wake.audit_refusal, sender, to, "invalid", reason, message)
+        return _text_result(reason, True)
     endpoint = pty_endpoint(caller["pty_id"], sender["name"], sender["project_id"])
     try:
-        task = await get_relay().submit(endpoint, to, message)
+        task = await get_relay().submit(endpoint, to, message, message_id=message_id)
     except Exception:
         logger.exception("relay failed")
         reason = "AI Gator could not deliver the message."

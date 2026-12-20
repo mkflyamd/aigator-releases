@@ -27,14 +27,14 @@ def settings_file() -> Path:
     return agent_suspend.STATE_FILE.parent / "relay" / "settings.json"
 
 
-def _load() -> dict | None:
-    """No file yet means the defaults. A file that exists but cannot be trusted returns None:
-    callers then deny, because it may hold opt-outs the user relied on."""
+def _read() -> dict | None:
+    """No file yet means the defaults. A file that is there but does not parse returns None. A read
+    that fails raises, so a write never treats a file it could not read as damaged."""
     try:
         text = settings_file().read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError):
+    except UnicodeDecodeError:
         return None
     try:
         found = json.loads(text)
@@ -50,14 +50,19 @@ def _load() -> dict | None:
     return found
 
 
+def _load() -> dict | None:
+    """For reads: a file that cannot be read or trusted returns None, and callers deny."""
+    try:
+        return _read()
+    except OSError:
+        return None
+
+
 def _salvage() -> dict:
     """What a damaged file still tells us for certain: the agents the user opted out. Bytes that
     are not UTF-8 are replaced, and a file that no longer parses is read for its "pty:" ids, so a
     repair never drops an opt-out."""
-    try:
-        text = settings_file().read_bytes().decode("utf-8", errors="replace")
-    except OSError:
-        return {}
+    text = settings_file().read_bytes().decode("utf-8", errors="replace")
     try:
         found = json.loads(text)
     except ValueError:
@@ -107,7 +112,7 @@ def messaging_allowed() -> bool:
 def set_user_messaging(enabled: bool) -> None:
     """The user's own switch: it also repairs a file that could not be trusted."""
     with _lock:
-        data = _load()
+        data = _read()
         if data is None:
             _keep_untrusted_copy()
             data = _salvage()
@@ -122,7 +127,7 @@ def opted_out(endpoint_id: str) -> bool:
 
 def set_opted_out(endpoint_id: str, value: bool) -> None:
     with _lock:
-        data = _load()
+        data = _read()
         if data is None:
             _keep_untrusted_copy()
             data = {**_salvage(), "agent_messaging": False}

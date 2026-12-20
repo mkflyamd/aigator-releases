@@ -74,6 +74,27 @@ def test_a_settings_file_that_cannot_be_read_turns_messaging_off_and_denies_ever
     assert settings.opted_out("pty:a")
 
 
+def test_a_valid_file_that_cannot_be_read_during_a_change_is_left_alone(world, monkeypatch):
+    path = settings.settings_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    original = '{"agent_messaging": true, "opted_out": ["pty:a"]}'
+    path.write_text(original)
+    real_read_text = type(path).read_text
+
+    def locked(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError("locked by a scanner")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(path), "read_text", locked)
+    with pytest.raises(OSError):
+        settings.set_opted_out("pty:b", True)
+    with pytest.raises(OSError):
+        settings.set_user_messaging(False)
+    assert path.read_bytes().decode("utf-8") == original
+    assert not list(path.parent.glob("*.untrusted-*"))
+
+
 def test_no_settings_file_yet_means_the_defaults(world):
     assert not settings.settings_file().exists()
     assert settings.user_allows_messaging()
