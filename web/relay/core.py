@@ -360,7 +360,7 @@ class Relay:
         try:
             matches = await self._matches(link_id, link, sender, target_ref, twins)
             lookup_failed = False
-        except OSError:
+        except Exception:
             matches, lookup_failed = [], True
         resolved = matches[0].id if len(matches) == 1 else ""
         with self._lock:

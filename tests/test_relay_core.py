@@ -139,8 +139,19 @@ async def test_an_identical_retry_is_still_a_retry_after_the_target_stops_resolv
     assert [d[1] for d in world.adapter.delivered] == [B.id]
 
 
-async def test_a_lookup_that_raises_is_refused_and_audited(world):
-    world.adapter.lookup_error = OSError("settings locked")
+async def test_a_retry_to_a_name_that_now_means_another_agent_is_refused(world):
+    first = await world.relay.submit(A, "Beta", "Hello", message_id="m8")
+    new_beta = pty_endpoint("e", "Beta", "demo")
+    world.adapter.endpoints = [e for e in world.adapter.endpoints if e != B] + [new_beta]
+    again = await world.relay.submit(A, "Beta", "Hello", message_id="m8")
+    assert again["id"] != first["id"]
+    assert state_of(again) == REJECTED and code_of(again) == "invalid"
+    assert [d[1] for d in world.adapter.delivered] == [B.id]
+
+
+@pytest.mark.parametrize("error", [OSError("settings locked"), KeyError("session_id")])
+async def test_a_lookup_that_raises_is_refused_and_audited(world, error):
+    world.adapter.lookup_error = error
     task = await world.relay.submit(A, "Beta", "Hello", message_id="m7")
     assert state_of(task) == FAILED and code_of(task) == "lookup_failed"
     assert "locked" not in str(task)
