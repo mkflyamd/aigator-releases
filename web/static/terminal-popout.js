@@ -69,6 +69,7 @@
     );
     ws.onopen = () => {
       statusEl.textContent = '';
+      sentSize = null;
       refit();
       term.focus();
     };

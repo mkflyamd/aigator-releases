@@ -166,6 +166,14 @@ vm.runInContext(read('tp-term-helpers.js'), helperCtx);
   assert.deepStrictEqual(sent[2], { type: 'resize', cols: 140, rows: 30 });
 }
 
+// a reconnected pop-out forgets the size it last sent, since the PTY may have been resized by the main window meanwhile
+{
+  assert(
+    /ws\.onopen = \(\) => \{[^}]*sentSize = null;[^}]*refit\(\);/.test(read('terminal-popout.js')),
+    'pop-out onopen clears sentSize before refitting',
+  );
+}
+
 // returning from a pop-out still nudges cols-1 then cols, since the PTY may hold the pop-out's size
 {
   const block = cut(
