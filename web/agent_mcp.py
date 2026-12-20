@@ -26,6 +26,8 @@ import agent_state
 import agent_suspend
 import agent_wake
 import generic_agent
+from relay.model import META_KEY, TaskState, pty_endpoint
+from relay.service import get_relay
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +42,7 @@ INSTRUCTIONS = (
     f"{TOOL_NAME} tool. If a peer is not in ListAgents, it may be suspended: check "
     "~/.gator/wake/targets.json for its name, then call the tool with that name."
 )
+MESSAGE_ID_MAX = 128
 TOOL = {
     "name": TOOL_NAME,
     "description": (
@@ -52,6 +55,11 @@ TOOL = {
         "properties": {
             "to": {"type": "string", "description": "Session name (as /rename set it) or session id."},
             "message": {"type": "string", "description": f"Plain text, at most {agent_wake.MESSAGE_MAX_BYTES} bytes."},
+            "message_id": {
+                "type": "string",
+                "maxLength": MESSAGE_ID_MAX,
+                "description": "Optional. Reuse the same id to retry a send without delivering it twice.",
+            },
         },
         "required": ["to", "message"],
         "additionalProperties": False,
@@ -192,22 +200,33 @@ def _text_result(text: str, is_error: bool = False) -> dict:
 
 
 async def _call_tool(caller: dict, arguments: dict) -> dict:
-    to, message = arguments.get("to"), arguments.get("message")
+    to, message, message_id = arguments.get("to"), arguments.get("message"), arguments.get("message_id")
     sender = await _sender(caller)
     if not isinstance(to, str) or not isinstance(message, str):
         reason = "Both 'to' and 'message' are required text."
         await asyncio.to_thread(agent_wake.audit_refusal, sender, to, "invalid", reason, message)
         return _text_result(reason, True)
+    if message_id is not None and (not isinstance(message_id, str) or len(message_id) > MESSAGE_ID_MAX):
+        reason = f"'message_id' must be text of at most {MESSAGE_ID_MAX} characters."
+        await asyncio.to_thread(agent_wake.audit_refusal, sender, to, "invalid", reason, message)
+        return _text_result(reason, True)
+    endpoint = pty_endpoint(caller["pty_id"], sender["name"], sender["project_id"])
     try:
-        result = await agent_wake.wake_and_deliver(sender, to, message)
-    except agent_wake.WakeRefused as exc:
-        return _text_result(json.dumps(exc.as_result()), True)
+        task = await get_relay().submit(endpoint, to, message, message_id=message_id)
     except Exception:
-        logger.exception("wake failed")
+        logger.exception("relay failed")
         reason = "AI Gator could not deliver the message."
         await asyncio.to_thread(agent_wake.audit_refusal, sender, to, "failed", reason, message)
         return _text_result(reason, True)
-    return _text_result(json.dumps(result))
+    meta = task["metadata"][META_KEY]
+    if task["status"]["state"] == TaskState.WORKING.value:
+        delivered = {"status": "delivered", "woke": bool(meta.get("woke")), "target": meta["target"], "task_id": task["id"]}
+        return _text_result(json.dumps(delivered))
+    refused = {"status": meta["code"], "reason": task["status"]["message"]["parts"][0]["text"]}
+    if "candidates" in meta:
+        refused["candidates"] = meta["candidates"]
+    await asyncio.to_thread(agent_wake.audit_refusal, sender, to, refused["status"], refused["reason"], message)
+    return _text_result(json.dumps(refused), True)
 
 
 def _rpc_error(request_id, code: int, message: str) -> dict:

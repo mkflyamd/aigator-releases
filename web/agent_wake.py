@@ -25,6 +25,7 @@ from pathlib import Path
 import agent_sessions
 import agent_state
 import agent_suspend
+from relay import settings as relay_settings
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,7 @@ SENDER_LIMIT = 5
 SENDER_WINDOW_SECONDS = 3600.0
 WAKE_READY_SECONDS = 90.0
 LIVE_READY_SECONDS = 300.0
+USER_TYPING_SECONDS = 20.0
 READY_POLL_SECONDS = 0.5
 PASTE_TO_ENTER_SECONDS = 0.4
 AUDIT_KEEP = 200
@@ -167,7 +169,7 @@ def _write_audit(line: dict) -> None:
         with _audit_lock:
             lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
             lines = [*lines[-(AUDIT_KEEP - 1) :], json.dumps(line)]
-            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            agent_suspend._write_atomic(path, "\n".join(lines) + "\n")
     except OSError:
         logger.warning("could not write the wake audit line", exc_info=True)
 
@@ -226,32 +228,76 @@ def find_targets(target: str, project_id: str | None, allow_cross_project: bool 
         found.append(entry)
 
     for pty_id, record in agent_suspend.all_records().items():
-        consider(
-            {
-                "state": "suspended",
-                "pty_id": pty_id,
-                "agent": record.get("agent", ""),
-                "project_id": record.get("project_id"),
-                "session_id": record.get("session_id", ""),
-                "title": record.get("title") or "",
-            }
-        )
+        consider(_suspended_entry(pty_id, record))
     for pty_id, meta in terminal.live_pty_labels().items():
         if meta.get("agent") != "claude" or not meta.get("session_id"):
             continue
         if not allow_cross_project and meta.get("project_id") != project_id:
             continue
-        consider(
-            {
-                "state": "live",
-                "pty_id": pty_id,
-                "agent": "claude",
-                "project_id": meta.get("project_id"),
-                "session_id": meta["session_id"],
-                "title": title_of(meta.get("project_id"), "claude", meta["session_id"]),
-            }
-        )
+        consider(_live_entry(pty_id, meta))
     return found
+
+
+def _suspended_entry(pty_id: str, record: dict) -> dict:
+    return {
+        "state": "suspended",
+        "pty_id": pty_id,
+        "agent": record.get("agent", ""),
+        "project_id": record.get("project_id"),
+        "session_id": record.get("session_id", ""),
+        "title": record.get("title") or "",
+    }
+
+
+def _live_entry(pty_id: str, meta: dict) -> dict:
+    return {
+        "state": "live",
+        "pty_id": pty_id,
+        "agent": "claude",
+        "project_id": meta.get("project_id"),
+        "session_id": meta["session_id"],
+        "title": title_of(meta.get("project_id"), "claude", meta["session_id"]),
+    }
+
+
+def find_by_pty(pty_id: str) -> dict | None:
+    """The suspended or running Claude session that holds this terminal id. Blocking."""
+    from routes import terminal
+
+    record = agent_suspend.all_records().get(pty_id)
+    if record is not None and record.get("agent") == "claude" and record.get("session_id"):
+        return _suspended_entry(pty_id, record)
+    meta = terminal.live_pty_labels().get(pty_id)
+    if meta and meta.get("agent") == "claude" and meta.get("session_id"):
+        return _live_entry(pty_id, meta)
+    return None
+
+
+def list_entries() -> list[dict]:
+    """Every Claude session that can be messaged, suspended or running. Blocking."""
+    from routes import terminal
+
+    found = {
+        pty_id: _suspended_entry(pty_id, record)
+        for pty_id, record in agent_suspend.all_records().items()
+        if record.get("agent") == "claude" and record.get("session_id")
+    }
+    for pty_id, meta in terminal.live_pty_labels().items():
+        if pty_id not in found and meta.get("agent") == "claude" and meta.get("session_id"):
+            found[pty_id] = _live_entry(pty_id, meta)
+    return list(found.values())
+
+
+def check_switches() -> None:
+    if not relay_settings.admin_allows_messaging():
+        raise WakeRefused("admin_denied", "Your administrator has turned off agent messaging.")
+    if not relay_settings.user_allows_messaging():
+        raise WakeRefused("switched_off", "Agent messaging is switched off.")
+
+
+def _check_target_accepts(entry: dict) -> None:
+    if relay_settings.opted_out(f"pty:{entry['pty_id']}"):
+        raise WakeRefused("opted_out", "That agent does not accept messages from other agents.")
 
 
 def _candidate(entry: dict) -> dict:
@@ -306,6 +352,8 @@ def _ready_now(pty_id: str, pty_entry) -> str:
         return "unknown"
     if state["state"] != "idle":
         return state["state"]
+    if time.time() - getattr(pty_entry, "last_user_input", 0.0) < USER_TYPING_SECONDS:
+        return "typing"
     try:
         output, _ = pty_entry.read_from(0)
         painted = BRACKETED_PASTE_ON in output or pty_entry.first_offset > 0
@@ -332,21 +380,50 @@ async def _wait_ready(pty_id: str, timeout: float) -> None:
     reason = {
         "asking": "The agent is waiting for the user to answer a permission prompt.",
         "working": "The agent is busy with a turn.",
+        "typing": "The user is typing in that terminal.",
     }.get(last, "The agent did not become ready in time.")
     raise WakeRefused("not_ready", reason)
+
+
+async def _finish_once_started(step):
+    """Run a step to its end even when a stop lands during it. Once the Enter is written the
+    message is with the agent, so the stop cannot undo it: the send is reported as it happened."""
+    task = asyncio.ensure_future(step)
+    while True:
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            continue
 
 
 async def _type_message(pty_id: str, text: str) -> None:
     from routes import terminal
 
-    if not await asyncio.to_thread(terminal.write_pty_session, pty_id, f"\x1b[200~{text}\x1b[201~"):
+    write = asyncio.ensure_future(
+        asyncio.to_thread(terminal.write_pty_session, pty_id, f"\x1b[200~{text}\x1b[201~")
+    )
+    try:
+        typed = await asyncio.shield(write)
+        if typed:
+            await asyncio.sleep(PASTE_TO_ENTER_SECONDS)
+    except asyncio.CancelledError:
+        # The write's result is only known once the thread finishes, so wait for it before saying what happened.
+        typed = await _finish_once_started(write)
+        reason = (
+            "Stopped after the text was typed and before it was submitted; the text is still in the agent's input."
+            if typed
+            else "Stopped while the text was being typed; the terminal did not accept it, so nothing was typed."
+        )
+        await asyncio.to_thread(audit_refusal, None, pty_id, "canceled", reason, text)
+        raise
+    if not typed:
         raise WakeRefused("failed", "The message could not be typed into the terminal.")
-    await asyncio.sleep(PASTE_TO_ENTER_SECONDS)
     state = agent_state.read_states([pty_id]).get(pty_id)
     # Enter is only safe on an idle prompt; at a permission prompt it would answer it.
     if not state or state["state"] != "idle":
         raise WakeRefused("failed", "The agent changed state before the message was sent; it was typed but not submitted.")
-    if not await asyncio.to_thread(terminal.write_pty_session, pty_id, "\r"):
+    sent = await _finish_once_started(asyncio.to_thread(terminal.write_pty_session, pty_id, "\r"))
+    if not sent:
         raise WakeRefused("failed", "The message could not be submitted.")
 
 
@@ -365,8 +442,8 @@ async def wake_and_deliver(
 
 
 async def _wake_and_deliver(sender: dict, target: str, message: str, allow_cross_project: bool) -> dict:
-    now = time.time()
-    text = frame(sender.get("name", ""), message)
+    check_switches()
+    frame(sender.get("name", ""), message)
     matches = await asyncio.to_thread(find_targets, target, sender.get("project_id"), allow_cross_project)
     if not matches:
         raise WakeRefused("not_found", "No suspended or running Claude agent with that name or id in this project.")
@@ -376,14 +453,24 @@ async def _wake_and_deliver(sender: dict, target: str, message: str, allow_cross
             "More than one agent has that name; choose one by session id.",
             candidates=[_candidate(m) for m in matches],
         )
-    entry = matches[0]
-    if entry["session_id"] == sender.get("session_id"):
+    return await deliver_entry(sender, matches[0], message)
+
+
+async def deliver_entry(sender: dict, entry: dict, message: str, *, spend_slot: bool = True) -> dict:
+    """Deliver one message to a session `find_targets` or `find_by_pty` returned, waking it
+    first when it is suspended. The relay core passes spend_slot=False: it keeps its own limits."""
+    now = time.time()
+    check_switches()
+    text = frame(sender.get("name", ""), message)
+    if entry["session_id"] == sender.get("session_id") or entry["pty_id"] == sender.get("pty_id"):
         raise WakeRefused("invalid", "An agent cannot message itself.")
+    _check_target_accepts(entry)
     key = entry["session_id"]
     if not claim(key):
         raise WakeRefused("busy", "This agent is being woken, messaged or suspended right now; try again shortly.")
     try:
-        _spend_sender_slot(sender.get("pty_id") or sender.get("session_id") or sender.get("name", ""), now)
+        if spend_slot:
+            _spend_sender_slot(sender.get("pty_id") or sender.get("session_id") or sender.get("name", ""), now)
         if entry["state"] == "suspended":
             entry["record"] = agent_suspend.suspended_record(entry["pty_id"])
             if entry["record"] is None:
@@ -402,6 +489,9 @@ async def _wake_and_deliver(sender: dict, target: str, message: str, allow_cross
             if not agent_state.read_states([pty_id]).get(pty_id):
                 raise WakeRefused("not_ready", "This agent does not report its state, so it cannot be messaged safely.")
             await _wait_ready(pty_id, LIVE_READY_SECONDS)
+        # The wait can last minutes: the user may have switched messaging off or blocked this agent meanwhile.
+        check_switches()
+        _check_target_accepts(entry)
         await _type_message(pty_id, text)
     except WakeRefused as exc:
         if entry["state"] == "suspended" and exc.code == "failed":
@@ -413,5 +503,5 @@ async def _wake_and_deliver(sender: dict, target: str, message: str, allow_cross
         raise
     finally:
         release(key)
-    await asyncio.to_thread(_audit, sender, entry, "delivered", clean(message), now)
+    await _finish_once_started(asyncio.to_thread(_audit, sender, entry, "delivered", clean(message), now))
     return {"status": "delivered", "woke": entry["state"] == "suspended", "target": _candidate(entry)}

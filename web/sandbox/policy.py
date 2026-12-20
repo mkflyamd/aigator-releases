@@ -38,6 +38,8 @@ class Policy:
     persistent_permissions: str = "allow"   # allow | deny; deny = "Always allow" on approval cards is hidden and stored rules are ignored
     host_mcp_user_consent: bool = True   # True = a host start needs only the user's native-dialog consent; False = it also needs a matching host_mcp_exceptions entry
     host_mcp_exceptions: tuple[dict, ...] = ()   # optional stricter override; () = off. See mcp/consent.py for the matching rule
+    agent_messaging: str = "allow"   # allow | deny; deny = agents cannot message each other and the user's switch is locked
+    self_chat_autosend: str = "allow"   # allow | deny; deny = nothing auto-sends to the user's own Teams/Slack chat
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -46,7 +48,8 @@ class Policy:
 DEFAULT_POLICY = Policy()
 FAIL_CLOSED_POLICY = Policy(code_runner="enabled", network="deny", filesystem="strict", require_sandbox=True,
                             saved_permissions="deny", host_shell="deny", persistent_permissions="deny", marketplace_allowed_tiers=("Native", "Verified"),
-                            require_pinned_installs=True, block_bundle_stdio_mcp=True, host_mcp_user_consent=False)
+                            require_pinned_installs=True, block_bundle_stdio_mcp=True, host_mcp_user_consent=False,
+                            agent_messaging="deny", self_chat_autosend="deny")
 _ALLOWED = {
     "code_runner": {"enabled", "disabled"},
     "network": {"ask", "deny"},
@@ -54,6 +57,8 @@ _ALLOWED = {
     "saved_permissions": {"allow", "deny"},
     "host_shell": {"allow", "deny"},
     "persistent_permissions": {"allow", "deny"},
+    "agent_messaging": {"allow", "deny"},
+    "self_chat_autosend": {"allow", "deny"},
 }
 _TIERS = {"Native", "Verified", "Community", "Mine"}
 FLOW_SOURCES = {"*", "email", "calendar", "contacts", "people", "teams", "onedrive", "sharepoint", "onenote",
