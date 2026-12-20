@@ -36,7 +36,7 @@ class RelayOptOutRequest(BaseModel):
 
 
 def _endpoint(entry: dict) -> Endpoint:
-    return pty_endpoint(entry["pty_id"], entry["title"], entry["project_id"])
+    return pty_endpoint(entry["pty_id"], entry["title"], entry["project_id"], entry.get("session_id", ""))
 
 
 @router.get("/api/relay", dependencies=[Depends(verify_csrf)])
@@ -80,7 +80,10 @@ async def create_relay_link(body: RelayLinkRequest):
     if ends[0].id == ends[1].id:
         raise HTTPException(status_code=400, detail="A link needs two different agents.")
     link = await asyncio.to_thread(get_relay().create_link, ends[0], ends[1], body.hours * 3600)
-    return next(item for item in get_relay().links() if item["id"] == link.id)
+    created = next((item for item in get_relay().links() if item["id"] == link.id), None)
+    if created is None:
+        raise HTTPException(status_code=409, detail="The link ended before it could be shown.")
+    return created
 
 
 @router.delete("/api/relay/links/{link_id}", dependencies=[Depends(verify_csrf)])

@@ -203,3 +203,55 @@ const agent = (id, extra) => ({
   console.error(e);
   process.exitCode = 1;
 });
+
+// a first load that fails renders the couldn't-load panel, not an empty screen
+(async () => {
+  const refresh = source.match(/  async function refresh\(\) \{[\s\S]*?\n  \}/);
+  assert(refresh, 'refresh not found');
+  const ctx = vm.createContext({});
+  vm.runInContext(
+    `let state = null;
+    const rendered = [];
+    const call = async () => { throw new Error('HTTP 500'); };
+    const render = () => { rendered.push(state); };
+    ${refresh[0]}
+    this.api = { refresh, rendered: () => JSON.stringify(rendered) };`,
+    ctx,
+  );
+  await ctx.api.refresh();
+  assert.strictEqual(ctx.api.rendered(), JSON.stringify([null]));
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});
+
+// a refused change says why in a toast, then reads the state again
+(async () => {
+  const act = source.match(/  async function act\(method, url, body\) \{[\s\S]*?\n  \}/);
+  assert(act, 'act not found');
+  const ctx = vm.createContext({});
+  vm.runInContext(
+    `const toasts = [];
+    let refreshes = 0;
+    const call = async () => {
+      const e = new Error('HTTP 403');
+      e.reason = 'Your administrator has turned off agent messaging.';
+      throw e;
+    };
+    const refresh = () => { refreshes += 1; };
+    const _showConnectivityToast = (message, kind) => { toasts.push([message, kind]); };
+    ${act[0]}
+    this.api = { act, toasts: () => JSON.stringify(toasts), refreshes: () => refreshes };`,
+    ctx,
+  );
+  await ctx.api.act('POST', '/api/relay/settings', { enabled: true });
+  assert.strictEqual(
+    ctx.api.toasts(),
+    JSON.stringify([['Your administrator has turned off agent messaging.', 'warn']]),
+  );
+  assert.strictEqual(ctx.api.refreshes(), 1);
+  console.log('relay settings refresh and act: ok');
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

@@ -32,6 +32,7 @@ class Endpoint:
     id: str
     name: str = ""
     project_id: str | None = None
+    session_id: str = ""
 
     @property
     def kind(self) -> str:
@@ -41,8 +42,8 @@ class Endpoint:
         return {"id": self.id, "name": self.name, "project_id": self.project_id}
 
 
-def pty_endpoint(pty_id: str, name: str = "", project_id: str | None = None) -> Endpoint:
-    return Endpoint(f"pty:{pty_id}", name, project_id)
+def pty_endpoint(pty_id: str, name: str = "", project_id: str | None = None, session_id: str = "") -> Endpoint:
+    return Endpoint(f"pty:{pty_id}", name, project_id, session_id)
 
 
 def chat_endpoint(tab: str, name: str = "", project_id: str | None = None) -> Endpoint:

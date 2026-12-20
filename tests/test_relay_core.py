@@ -345,6 +345,36 @@ async def test_a_message_on_a_link_cannot_come_from_a_stranger(world):
     assert world.adapter.delivered == []
 
 
+async def test_a_message_addressed_by_session_id_goes_over_the_link(world):
+    partner = pty_endpoint("e", "Epsilon", "demo", "sess-b")
+    world.adapter.endpoints.append(partner)
+    link = world.relay.create_link(A, partner)
+    task = await world.relay.submit(A, "sess-b", "Hello")
+    assert state_of(task) == WORKING and task["contextId"] == f"link:{link.id}"
+
+
+async def test_a_paused_link_yields_to_another_link_to_the_same_agent(world):
+    paused = world.relay.create_link(A, B)
+    paused.paused = "repeated"
+    fresh = world.relay.create_link(A, B)
+    task = await world.relay.submit(A, "Beta", "Hello")
+    assert state_of(task) == WORKING and task["contextId"] == f"link:{fresh.id}"
+
+
+async def test_a_stop_that_lands_mid_send_refuses_the_send(world, monkeypatch):
+    link = world.relay.create_link(A, B)
+    answer = settings.opted_out
+
+    def stop_then_answer(endpoint_id):
+        world.relay.stop_link(link.id)
+        return answer(endpoint_id)
+
+    monkeypatch.setattr(settings, "opted_out", stop_then_answer)
+    task = await world.relay.send_on_link(link.id, A, "Hello")
+    assert state_of(task) == REJECTED and code_of(task) == "no_link"
+    assert world.adapter.delivered == []
+
+
 @pytest.mark.parametrize(
     "error, state, code",
     [
@@ -375,7 +405,19 @@ async def test_every_message_is_audited_with_a_short_preview(world):
     assert events == ["link_created", "message", "message"]
     sent = world.audit[1]
     assert sent["state"] == WORKING and len(sent["message"]) == core.PREVIEW_CHARS
-    assert world.audit[2]["code"] == "not_found"
+    refused = world.audit[2]
+    assert refused["code"] == "not_found"
+    assert "message" not in refused and refused["message_bytes"] == len("Hello")
+
+
+async def test_a_refused_message_is_audited_by_size_only(world):
+    secret = ("private " * 40).strip()
+    await world.relay.submit(A, "Beta", secret, message_id="secret")
+    settings.set_user_messaging(False)
+    await world.relay.submit(A, "Beta", secret, message_id="refused")
+    refused = [line for line in world.audit if line.get("code") == "switched_off"]
+    assert refused and all("message" not in line and secret not in str(line) for line in refused)
+    assert refused[0]["message_bytes"] == len(secret)
 
 
 def test_audit_file_is_capped(tmp_path, monkeypatch):

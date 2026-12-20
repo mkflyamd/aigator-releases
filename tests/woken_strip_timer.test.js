@@ -206,4 +206,17 @@ function world({ reducedMotion = false } = {}) {
   assert.strictEqual(w.live().length, 0);
 }
 
+// a wake that lands while the previous strip is still fading keeps its styling when the old fade ends
+{
+  const w = world();
+  w.show({ by: 'Design head', at: 1000 });
+  w.onScreen(true);
+  w.live()[0].callback();
+  const oldFade = w.live()[0];
+  w.show({ by: 'Design head', at: 2000 });
+  assert(!w.sess.container.classes.has('gtp-term--woken-leaving'));
+  oldFade.callback();
+  assert(w.sess.container.classes.has('gtp-term--woken'), 'the new strip is still styled');
+}
+
 console.log('woken strip timer: ok');

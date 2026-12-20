@@ -154,3 +154,22 @@ def test_a_save_that_fails_once_is_retried(world, monkeypatch):
     settings.set_user_messaging(False)
     assert len(calls) == 2
     assert not settings.user_allows_messaging()
+
+
+def test_a_file_that_is_not_utf8_turns_messaging_off_and_denies_every_agent(world):
+    path = settings.settings_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'{"opted_out": ["pty:a"], "note": "\xff\xfe"}')
+    assert not settings.user_allows_messaging()
+    assert settings.opted_out("pty:b")
+
+
+def test_repairing_a_damaged_file_keeps_a_copy_of_it_and_its_opt_outs(world):
+    path = settings.settings_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    damaged = b'{"opted_out": ["pty:a"], "junk": \xff'
+    path.write_bytes(damaged)
+    settings.set_user_messaging(True)
+    assert path.with_name(path.name + ".untrusted").read_bytes() == damaged
+    assert settings.opted_out("pty:a")
+    assert settings.user_allows_messaging()

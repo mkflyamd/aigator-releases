@@ -2049,6 +2049,7 @@ function _genAgentShowWokenBanner(sess, msg) {
   el.addEventListener('focusout', () => hold(el.matches(':hover')));
   _genAgentWokenRenderText(w);
 
+  sess.container.classList.remove('gtp-term--woken-leaving');
   sess.container.classList.add('gtp-term--woken');
   sess.container.appendChild(el);
   _ocFit(sess);
@@ -2131,7 +2132,7 @@ function _genAgentWokenDismiss(sess, immediate) {
   _genAgentWokenMarkSeen(sess, w.at);
   const finish = () => {
     w.el.remove();
-    if (sess.container)
+    if (sess.container && !sess._woken)
       sess.container.classList.remove('gtp-term--woken', 'gtp-term--woken-leaving');
     _ocFit(sess);
   };

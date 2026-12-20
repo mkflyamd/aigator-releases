@@ -182,27 +182,29 @@ class Relay:
         link = self._links.get(link_id)
         if link is None:
             return False
+        with self._lock:
+            link.stopped = True
         self._cancel_pending(lambda task: task.context_id == f"link:{link.id}")
-        link.stopped = True
         self._audit({"at": iso(self._clock()), "event": "link_stopped", "link": link.id})
         return True
 
     def stop_all(self) -> None:
-        self._cancel_pending(lambda task: True)
         with self._lock:
-            found = list(self._links.values())
-        for link in found:
-            link.stopped = True
+            for link in self._links.values():
+                link.stopped = True
+        self._cancel_pending(lambda task: True)
         self._audit({"at": iso(self._clock()), "event": "stop_all"})
 
     def _cancel_pending(self, matches) -> None:
         """Called from a request thread. The runner belongs to the event loop, so it is cancelled
-        there; the CANCELED state is set by `_finish` once the delivery has actually stopped."""
-        for task_id, runner in list(self._running.items()):
-            task = self._tasks.get(task_id)
-            if task is not None and not runner.done() and matches(task):
-                self._canceled.add(task_id)
-                runner.get_loop().call_soon_threadsafe(runner.cancel)
+        there; the CANCELED state is set by `_finish` once the delivery has actually stopped. The
+        lock makes this scan see every runner that `_run` registered after its own stopped check."""
+        with self._lock:
+            for task_id, runner in list(self._running.items()):
+                task = self._tasks.get(task_id)
+                if task is not None and not runner.done() and matches(task):
+                    self._canceled.add(task_id)
+                    runner.get_loop().call_soon_threadsafe(runner.cancel)
 
     async def submit(
         self, sender: Endpoint, target_ref: str, text: str, *, message_id: str | None = None, mode: str = SUBMIT
@@ -215,17 +217,24 @@ class Relay:
         return await self._run(sender, target_ref, None, text, message_id or new_id(), mode)
 
     def _link_to(self, sender: Endpoint, ref: str) -> Link | None:
+        """The active link to the agent `ref` names: by id, name or session id. A paused link yields
+        to an unpaused one for the same pair, so a second link the user made still works."""
         wanted = agent_wake.clean(ref).casefold()
         if not wanted:
             return None
         now = self._clock()
         with self._lock:
             found = list(self._links.values())
+        paused = None
         for link in found:
             other = link.other(sender.id)
-            if other is not None and link.active(now) and wanted in (other.id.casefold(), other.name.casefold()):
-                return link
-        return None
+            if other is None or not link.active(now):
+                continue
+            if wanted in (other.id.casefold(), other.name.casefold(), other.session_id.casefold()):
+                if not link.paused:
+                    return link
+                paused = paused or link
+        return paused
 
     async def send_on_link(
         self, link_id: str, sender: Endpoint, text: str, *, message_id: str | None = None
@@ -264,21 +273,23 @@ class Relay:
             self._canceled.discard(task.id)
             state, code, reason = TaskState.CANCELED, "canceled", "Stopped by the user."
         task.state, task.code, task.reason = state, code, reason
-        self._audit(
-            {
-                "at": iso(now),
-                "event": "message",
-                "task": task.id,
-                "context": task.context_id,
-                "sender": task.sender.id,
-                "target": task.target.id if task.target else "",
-                "state": state.value,
-                "code": code,
-                "reason": reason,
-                "hop": task.hop,
-                "message": task.text[:PREVIEW_CHARS],
-            }
-        )
+        line = {
+            "at": iso(now),
+            "event": "message",
+            "task": task.id,
+            "context": task.context_id,
+            "sender": task.sender.id,
+            "target": task.target.id if task.target else "",
+            "state": state.value,
+            "code": code,
+            "reason": reason,
+            "hop": task.hop,
+        }
+        if state in (TaskState.REJECTED, TaskState.FAILED):
+            line["message_bytes"] = len(task.text.encode("utf-8"))
+        else:
+            line["message"] = task.text[:PREVIEW_CHARS]
+        self._audit(line)
         return task.as_a2a()
 
     def _refuse(self, task: Task, code: str, reason: str, now: float, *, permanent: bool = True, **extra) -> dict:
@@ -383,12 +394,19 @@ class Relay:
         if adapter is None:
             return self._refuse(task, "no_adapter", "That kind of agent cannot receive messages yet.", now, permanent=False)
         with self._lock:
-            if target.id in self._busy:
-                return self._refuse(task, "busy", "That agent is being messaged right now; try again shortly.", now, permanent=False)
-            self._busy.add(target.id)
-        task.state = TaskState.WORKING
-        runner = asyncio.ensure_future(adapter.deliver(sender, target, cleaned, mode))
-        self._running[task.id] = runner
+            busy = target.id in self._busy
+            stopped = link is not None and link.stopped
+            if not (busy or stopped):
+                # The stopped check and the registration share the lock with `stop_link`, so a stop
+                # either refuses here or finds this runner in `_running`.
+                self._busy.add(target.id)
+                task.state = TaskState.WORKING
+                runner = asyncio.ensure_future(adapter.deliver(sender, target, cleaned, mode))
+                self._running[task.id] = runner
+        if busy:
+            return self._refuse(task, "busy", "That agent is being messaged right now; try again shortly.", now, permanent=False)
+        if stopped:
+            return self._refuse(task, "no_link", "There is no active link for these agents.", now)
         try:
             outcome = await runner
             task.delivery, details = outcome if isinstance(outcome, tuple) else (outcome, {})

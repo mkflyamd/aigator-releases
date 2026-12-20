@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -32,7 +33,7 @@ def _load() -> dict | None:
         text = settings_file().read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
-    except OSError:
+    except (OSError, ValueError):
         return None
     try:
         found = json.loads(text)
@@ -49,10 +50,11 @@ def _load() -> dict | None:
 
 
 def _salvage() -> dict:
-    """What a damaged file still tells us for certain: the agents the user opted out. A file
-    that no longer parses is read for its "pty:" ids, so a repair never drops an opt-out."""
+    """What a damaged file still tells us for certain: the agents the user opted out. Bytes that
+    are not UTF-8 are replaced, and a file that no longer parses is read for its "pty:" ids, so a
+    repair never drops an opt-out."""
     try:
-        text = settings_file().read_text(encoding="utf-8")
+        text = settings_file().read_bytes().decode("utf-8", errors="replace")
     except OSError:
         return {}
     try:
@@ -63,6 +65,13 @@ def _salvage() -> dict:
     opted = found.get("opted_out") if isinstance(found, dict) else None
     kept = sorted({e for e in opted if isinstance(e, str)}) if isinstance(opted, list) else []
     return {"opted_out": kept} if kept else {}
+
+
+def _keep_untrusted_copy() -> None:
+    """Before a repair overwrites an untrusted file, keep its bytes beside it for the user to read."""
+    path = settings_file()
+    if path.exists():
+        shutil.copyfile(path, path.with_name(path.name + ".untrusted"))
 
 
 def _save(data: dict) -> None:
@@ -97,6 +106,7 @@ def set_user_messaging(enabled: bool) -> None:
     with _lock:
         data = _load()
         if data is None:
+            _keep_untrusted_copy()
             data = _salvage()
         data["agent_messaging"] = bool(enabled)
         _save(data)
@@ -111,6 +121,7 @@ def set_opted_out(endpoint_id: str, value: bool) -> None:
     with _lock:
         data = _load()
         if data is None:
+            _keep_untrusted_copy()
             data = {**_salvage(), "agent_messaging": False}
         opted = set(data.get("opted_out", []))
         opted.add(endpoint_id) if value else opted.discard(endpoint_id)
