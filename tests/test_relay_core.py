@@ -93,6 +93,30 @@ async def test_same_message_id_is_delivered_once(world):
     assert len(world.adapter.delivered) == 1
 
 
+async def test_a_retry_while_the_first_send_is_still_in_flight_is_not_reported_delivered(world):
+    world.adapter.gate = asyncio.Event()
+    first = asyncio.ensure_future(world.relay.submit(A, "Beta", "Hello", message_id="m1"))
+    await asyncio.sleep(0)
+    retry = await world.relay.submit(A, "Beta", "Hello", message_id="m1")
+    assert state_of(retry) == FAILED and code_of(retry) == "busy"
+    world.adapter.gate.set()
+    done = await first
+    assert state_of(done) == WORKING
+    again = await world.relay.submit(A, "Beta", "Hello", message_id="m1")
+    assert again["id"] == done["id"]
+    assert len(world.adapter.delivered) == 1
+
+
+async def test_a_send_abandoned_before_delivery_can_be_retried_with_the_same_id(world):
+    world.adapter.error = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        await world.relay.submit(A, "Beta", "Hello", message_id="m1")
+    world.adapter.error = None
+    retried = await world.relay.submit(A, "Beta", "Hello", message_id="m1")
+    assert state_of(retried) == WORKING
+    assert len(world.adapter.delivered) == 1
+
+
 async def test_a_retry_after_a_refusal_is_delivered_once_it_can_go(world):
     late = pty_endpoint("e", "Eta", "demo")
     refused = await world.relay.submit(A, "Eta", "Hello", message_id="r1")

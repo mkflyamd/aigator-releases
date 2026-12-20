@@ -371,17 +371,26 @@ class Relay:
         resolved = matches[0].id if len(matches) == 1 else ""
         with self._lock:
             prior = self._tasks.get(self._by_message.get((sender.id, message_id), ""))
+            if prior is not None and prior.state is TaskState.WORKING and not prior.delivery and prior.id not in self._running:
+                prior = None  # started, then abandoned before it was delivered: this send is a new attempt
+            conflict = replay = None
             if prior is not None and prior.state not in (TaskState.REJECTED, TaskState.FAILED):
                 if prior.text == cleaned and _same_target(prior, named, resolved):
-                    return prior.as_a2a()
-                conflict = Task(new_id(), "", message_id, sender, None, cleaned, 1, now, resolved=resolved)
+                    if prior.id not in self._running:
+                        return prior.as_a2a()
+                    replay = Task(new_id(), "", message_id, sender, None, cleaned, 1, now, resolved=resolved)
+                else:
+                    conflict = Task(new_id(), "", message_id, sender, None, cleaned, 1, now, resolved=resolved)
             else:
-                conflict = None
                 task = self._make_task(sender, cleaned, message_id, f"link:{link.id}" if link else "", now)
                 task.resolved = resolved
                 task.named = named
         if conflict is not None:
             return self._refuse(conflict, "invalid", "That message id was already used for a different message.", now)
+        if replay is not None:
+            return self._refuse(
+                replay, "busy", "That message is still being delivered; try again shortly.", now, permanent=False
+            )
 
         if link_id is not None and (link is None or not link.active(now) or link.other(sender.id) is None):
             return self._refuse(task, "no_link", "There is no active link for these agents.", now)
