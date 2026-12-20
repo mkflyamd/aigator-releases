@@ -380,6 +380,17 @@ async def _wait_ready(pty_id: str, timeout: float) -> None:
     raise WakeRefused("not_ready", reason)
 
 
+async def _finish_once_started(step):
+    """Run a step to its end even when a stop lands during it. Once the Enter is written the
+    message is with the agent, so the stop cannot undo it: the send is reported as it happened."""
+    task = asyncio.ensure_future(step)
+    while True:
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            continue
+
+
 async def _type_message(pty_id: str, text: str) -> None:
     from routes import terminal
 
@@ -402,12 +413,7 @@ async def _type_message(pty_id: str, text: str) -> None:
     # Enter is only safe on an idle prompt; at a permission prompt it would answer it.
     if not state or state["state"] != "idle":
         raise WakeRefused("failed", "The agent changed state before the message was sent; it was typed but not submitted.")
-    enter = asyncio.ensure_future(asyncio.to_thread(terminal.write_pty_session, pty_id, "\r"))
-    try:
-        sent = await asyncio.shield(enter)
-    except asyncio.CancelledError:
-        # The Enter is already on its way to the agent and cannot be recalled: finish it and report the send.
-        sent = await enter
+    sent = await _finish_once_started(asyncio.to_thread(terminal.write_pty_session, pty_id, "\r"))
     if not sent:
         raise WakeRefused("failed", "The message could not be submitted.")
 
@@ -486,5 +492,5 @@ async def deliver_entry(sender: dict, entry: dict, message: str, *, spend_slot: 
         raise
     finally:
         release(key)
-    await asyncio.to_thread(_audit, sender, entry, "delivered", clean(message), now)
+    await _finish_once_started(asyncio.to_thread(_audit, sender, entry, "delivered", clean(message), now))
     return {"status": "delivered", "woke": entry["state"] == "suspended", "target": _candidate(entry)}

@@ -755,9 +755,22 @@ async def test_a_stop_during_the_enter_write_still_submits_and_is_not_reported_a
     while "\r" not in sent:
         await asyncio.sleep(0.01)
     typing.cancel()
+    await asyncio.sleep(0.01)
+    typing.cancel()
     release.set()
     await typing
     assert sent == ["\x1b[200~hello\x1b[201~", "\r"]
+
+
+async def test_a_stop_during_a_step_that_must_finish_still_gets_its_result():
+    async def audit_write():
+        await asyncio.sleep(0.05)
+        return "recorded"
+
+    step = asyncio.ensure_future(agent_wake._finish_once_started(audit_write()))
+    await asyncio.sleep(0.01)
+    step.cancel()
+    assert await step == "recorded"
 
 
 async def test_a_terminal_that_refuses_the_write_is_a_failure(monkeypatch):
