@@ -36,9 +36,7 @@ function wokenSession({ fitted }) {
   const ctx = {
     WebSocket: FakeSocket,
     location: { protocol: 'http:', host: 'localhost' },
-    _ocNoteEcho: (s) => {
-      s._quietUntil = 1;
-    },
+    _ocNoteEcho: () => {},
     _genAgentClearReconnecting: () => {},
     _genAgentReportVisible: () => {},
     _genAgentShowWokenBanner: () => {},
@@ -55,7 +53,7 @@ function wokenSession({ fitted }) {
   };
   if (fitted) sess._ocFitted = true;
   ctx._genAgentConnect(sess);
-  return { socket: FakeSocket.last, sess };
+  return FakeSocket.last;
 }
 
 function deliverWoken(socket) {
@@ -63,21 +61,19 @@ function deliverWoken(socket) {
 }
 
 {
-  const { socket, sess } = wokenSession({ fitted: true });
+  const socket = wokenSession({ fitted: true });
   deliverWoken(socket);
   assert.deepStrictEqual(socket.sent, [{ type: 'resize', cols: 132, rows: 43 }]);
-  assert.strictEqual(sess._quietUntil, 1, 'the resize repaint is kept out of session history');
 }
 
 {
-  const { socket, sess } = wokenSession({ fitted: false });
+  const socket = wokenSession({ fitted: false });
   deliverWoken(socket);
   assert.deepStrictEqual(
     socket.sent,
     [],
     'a never-fitted terminal does not send its 80x24 default',
   );
-  assert.strictEqual(sess._quietUntil, undefined);
 }
 
 console.log('woken resize on wake: ok');

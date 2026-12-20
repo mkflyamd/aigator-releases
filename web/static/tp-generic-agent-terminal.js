@@ -1931,7 +1931,6 @@ function _genAgentConnect(sess) {
         // The woken agent was spawned at the default size, not this terminal's.
         // A never-fitted xterm still holds its 80x24 default, which is not a real size.
         if (sess.ws && sess.ws.readyState === WebSocket.OPEN && sess._ocFitted) {
-          _ocNoteEcho(sess);
           sess.ws.send(
             JSON.stringify({ type: 'resize', cols: sess.term.cols, rows: sess.term.rows }),
           );
