@@ -81,6 +81,8 @@ class PtySession:
         self._held = ""
         self._held_gen = 0
         self._lock = threading.Lock()
+        # Serializes resizes so the recorded order matches the order sent to the PTY; never held by the reader.
+        self._resize_lock = threading.Lock()
         self._caught_up = threading.Condition(self._lock)
         self._subs: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
         # Every size the PTY has had, as (n, offset, cols, rows): the stream from offset on
@@ -264,13 +266,15 @@ class PtySession:
         self.pty.write(data)
 
     def resize(self, cols: int, rows: int) -> None:
-        self.pty.resize(cols, rows)
         if self._sizes_come_from_host:
+            self.pty.resize(cols, rows)
             return
-        with self._lock:
-            recorded = self._record_size_locked(self._end, cols, rows)
-            if recorded:
-                self._caught_up.notify_all()
+        with self._resize_lock:
+            with self._lock:
+                recorded = self._record_size_locked(self._end, cols, rows)
+                if recorded:
+                    self._caught_up.notify_all()
+            self.pty.resize(cols, rows)
         if recorded:
             self._notify()
 

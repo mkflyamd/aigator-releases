@@ -579,6 +579,51 @@ def test_resizes_are_recorded_at_the_offset_where_they_happened():
     pty.end()
 
 
+class _RedrawsOnResize(_FakePty):
+    """A child that prints at the new size as soon as it is resized."""
+
+    def resize(self, cols, rows):
+        super().resize(cols, rows)
+        self.feed("NEW")
+        _wait(self._q.empty)
+        time.sleep(0.05)
+
+
+def test_output_drawn_at_a_new_size_is_never_stored_before_that_size_is_recorded():
+    pty = _RedrawsOnResize()
+    session = PtySession(pty, initial_size=(120, 40))
+    pty.feed("aaaa")
+    assert _wait(lambda: session.read_from(0)[1] == 4)
+    session.resize(100, 30)
+    assert _wait(lambda: session.read_from(0)[1] == 7)
+    assert session.size_at(3) == (120, 40)
+    assert session.size_at(4) == (100, 30)
+    pty.end()
+
+
+class _WaitsForOutputOnResize(_FakePty):
+    """A PTY whose resize cannot return until the reader has stored what the child printed."""
+
+    session = None
+    stored = False
+
+    def resize(self, cols, rows):
+        super().resize(cols, rows)
+        self.feed("DRAIN")
+        self.stored = _wait(lambda: self.session._end == 9)
+
+
+def test_output_keeps_flowing_while_a_resize_is_in_progress():
+    pty = _WaitsForOutputOnResize()
+    session = PtySession(pty, initial_size=(120, 40))
+    pty.session = session
+    pty.feed("aaaa")
+    assert _wait(lambda: session.read_from(0)[1] == 4)
+    session.resize(100, 30)
+    assert pty.stored
+    pty.end()
+
+
 def test_a_session_that_never_resized_has_no_sizes_to_replay():
     pty = _FakePty()
     session = PtySession(pty)
