@@ -20,6 +20,9 @@ from security import verify_csrf
 router = APIRouter()
 
 
+UNSAVED = "Agent messaging settings could not be read or saved, so nothing was changed."
+
+
 class RelaySettingsRequest(BaseModel):
     enabled: bool
 
@@ -56,6 +59,7 @@ async def relay_state():
     return {
         "admin_allows": settings.admin_allows_messaging(),
         "enabled": settings.user_allows_messaging(),
+        "settings_readable": settings.readable(),
         "agents": agents,
         "links": get_relay().links(),
     }
@@ -63,7 +67,10 @@ async def relay_state():
 
 @router.post("/api/relay/settings", dependencies=[Depends(verify_csrf)])
 def set_relay_settings(body: RelaySettingsRequest):
-    settings.set_user_messaging(body.enabled)
+    try:
+        settings.set_user_messaging(body.enabled)
+    except OSError:
+        raise HTTPException(status_code=503, detail=UNSAVED)
     return {"enabled": settings.user_allows_messaging()}
 
 
@@ -112,7 +119,10 @@ def stop_all_relay():
 def set_relay_opt_out(body: RelayOptOutRequest):
     if not body.endpoint_id.startswith("pty:"):
         raise HTTPException(status_code=400, detail="Unknown agent.")
-    settings.set_opted_out(body.endpoint_id, body.opted_out)
+    try:
+        settings.set_opted_out(body.endpoint_id, body.opted_out)
+    except OSError:
+        raise HTTPException(status_code=503, detail=UNSAVED)
     return {"endpoint_id": body.endpoint_id, "opted_out": settings.opted_out(body.endpoint_id)}
 
 

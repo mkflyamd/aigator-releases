@@ -42,6 +42,7 @@ INSTRUCTIONS = (
     f"{TOOL_NAME} tool. If a peer is not in ListAgents, it may be suspended: check "
     "~/.gator/wake/targets.json for its name, then call the tool with that name."
 )
+MESSAGE_ID_MAX = 128
 TOOL = {
     "name": TOOL_NAME,
     "description": (
@@ -56,6 +57,7 @@ TOOL = {
             "message": {"type": "string", "description": f"Plain text, at most {agent_wake.MESSAGE_MAX_BYTES} bytes."},
             "message_id": {
                 "type": "string",
+                "maxLength": MESSAGE_ID_MAX,
                 "description": "Optional. Reuse the same id to retry a send without delivering it twice.",
             },
         },
@@ -204,8 +206,8 @@ async def _call_tool(caller: dict, arguments: dict) -> dict:
         reason = "Both 'to' and 'message' are required text."
         await asyncio.to_thread(agent_wake.audit_refusal, sender, to, "invalid", reason, message)
         return _text_result(reason, True)
-    if message_id is not None and not isinstance(message_id, str):
-        reason = "'message_id' must be text."
+    if message_id is not None and (not isinstance(message_id, str) or len(message_id) > MESSAGE_ID_MAX):
+        reason = f"'message_id' must be text of at most {MESSAGE_ID_MAX} characters."
         await asyncio.to_thread(agent_wake.audit_refusal, sender, to, "invalid", reason, message)
         return _text_result(reason, True)
     endpoint = pty_endpoint(caller["pty_id"], sender["name"], sender["project_id"])

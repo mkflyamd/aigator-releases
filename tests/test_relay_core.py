@@ -119,6 +119,14 @@ async def test_a_reused_message_id_for_a_different_target_is_refused_not_dropped
     assert [d[1] for d in world.adapter.delivered] == [B.id]
 
 
+async def test_the_same_message_sent_by_id_then_by_name_is_delivered_once(world):
+    first = await world.relay.submit(A, B.id, "Hello", message_id="m4")
+    again = await world.relay.submit(A, "Beta", "Hello", message_id="m4")
+    assert again["id"] == first["id"]
+    assert state_of(again) == WORKING
+    assert [d[1] for d in world.adapter.delivered] == [B.id]
+
+
 async def test_admin_lock_wins_over_the_user_switch(world):
     (world.tmp / "sandbox-policy.json").write_text('{"agent_messaging": "deny"}')
     settings.set_user_messaging(True)

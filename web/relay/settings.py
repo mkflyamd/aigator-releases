@@ -50,6 +50,14 @@ def _read() -> dict | None:
     return found
 
 
+def readable() -> bool:
+    try:
+        _read()
+    except OSError:
+        return False
+    return True
+
+
 def _load() -> dict | None:
     """For reads: a file that cannot be read or trusted returns None, and callers deny."""
     try:

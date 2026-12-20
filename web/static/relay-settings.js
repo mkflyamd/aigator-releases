@@ -169,15 +169,18 @@
 
   function offReason() {
     if (!state.admin_allows) return 'Your administrator has turned agent messaging off.';
+    if (state.settings_readable === false) return 'AI Gator cannot read its agent messaging settings.';
     if (!state.enabled) return 'Agent messaging is off.';
     return '';
   }
 
   function switchRow() {
-    const locked = !state.admin_allows;
-    const sub = locked
+    const locked = !state.admin_allows || state.settings_readable === false;
+    const sub = !state.admin_allows
       ? 'Your administrator has turned agent messaging off.'
-      : 'Agents in the same project can message each other. You can allow pairs across projects below.';
+      : state.settings_readable === false
+        ? 'AI Gator cannot read its agent messaging settings file, so messaging stays off until it can.'
+        : 'Agents in the same project can message each other. You can allow pairs across projects below.';
     return el(
       'div',
       { className: 'srow' },

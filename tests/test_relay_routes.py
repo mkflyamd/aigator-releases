@@ -103,6 +103,29 @@ def test_the_user_switch_round_trips(client, csrf, world):
     assert client.get("/api/relay", headers=csrf).json()["enabled"] is True
 
 
+def test_an_unreadable_settings_file_refuses_the_change_and_is_reported(client, csrf, world, monkeypatch):
+    relay_settings.set_user_messaging(True)
+    path = relay_settings.settings_file()
+    before = path.read_bytes()
+    a = agent(world, "alpha")
+    real_read_text = pathlib.Path.read_text
+
+    def unreadable(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError("locked")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", unreadable)
+    switched = client.post("/api/relay/settings", json={"enabled": False}, headers=csrf)
+    assert switched.status_code == 503
+    assert "nothing was changed" in switched.json()["detail"]
+    opted = client.post("/api/relay/opt-out", json={"endpoint_id": a, "opted_out": True}, headers=csrf)
+    assert opted.status_code == 503
+    state = client.get("/api/relay", headers=csrf).json()
+    assert state["settings_readable"] is False and state["enabled"] is False
+    assert path.read_bytes() == before
+
+
 def test_a_link_is_made_between_two_known_agents_and_can_be_stopped(client, csrf, world):
     a, b = agent(world, "alpha"), agent(world, "beta", project="other")
     made = client.post("/api/relay/links", json={"a": a, "b": b, "hours": 2}, headers=csrf)

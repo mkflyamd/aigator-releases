@@ -320,6 +320,21 @@ class Relay:
         tail = earlier[-(REPEAT_LIMIT - 1) :]
         return len(tail) == REPEAT_LIMIT - 1 and all(t.text == task.text for t in tail)
 
+    async def _matches(
+        self, link_id: str | None, link: Link | None, sender: Endpoint, target_ref: str | None, twins: tuple[Endpoint, ...]
+    ) -> list[Endpoint]:
+        """Where a message would go, found without side effects: the other end of the link, or the
+        agents the ref names in the sender's project. Matching by id, name or session id is the same."""
+        if twins:
+            return []
+        if link_id is not None:
+            other = link.other(sender.id) if link is not None else None
+            return [other] if other is not None else []
+        found: list[Endpoint] = []
+        for adapter in self._adapters:
+            found += await adapter.resolve(target_ref or "", sender, allow_cross_project=False)
+        return found
+
     async def _run(
         self,
         sender: Endpoint,
@@ -334,17 +349,18 @@ class Relay:
         now = self._clock()
         link = self._links.get(link_id) if link_id else None
         cleaned = agent_wake.clean(text)
-        ref = link_id or target_ref or ""
+        matches = await self._matches(link_id, link, sender, target_ref, twins)
+        resolved = matches[0].id if len(matches) == 1 else ""
         with self._lock:
             prior = self._tasks.get(self._by_message.get((sender.id, message_id), ""))
             if prior is not None and prior.state not in (TaskState.REJECTED, TaskState.FAILED):
-                if prior.text == cleaned and prior.ref == ref:
+                if prior.text == cleaned and prior.resolved == resolved:
                     return prior.as_a2a()
-                conflict = Task(new_id(), "", message_id, sender, None, cleaned, 1, now, ref=ref)
+                conflict = Task(new_id(), "", message_id, sender, None, cleaned, 1, now, resolved=resolved)
             else:
                 conflict = None
                 task = self._make_task(sender, cleaned, message_id, f"link:{link.id}" if link else "", now)
-                task.ref = ref
+                task.resolved = resolved
         if conflict is not None:
             return self._refuse(conflict, "invalid", "That message id was already used for a different message.", now)
 
@@ -363,19 +379,11 @@ class Relay:
         if link is not None and link.paused:
             return self._refuse(task, "link_paused", "This link is paused. The user can resume it in Settings.", now)
 
-        if link is not None:
-            matches = [link.other(sender.id)]
-            allow_cross_project = True
-        elif twins:
+        if twins:
             return self._refuse(
                 task, "ambiguous", "More than one agent has that name; choose one by id.", now, permanent=False,
                 candidates=[t.as_dict() for t in twins],
             )
-        else:
-            matches = []
-            for adapter in self._adapters:
-                matches += await adapter.resolve(target_ref or "", sender, allow_cross_project=False)
-            allow_cross_project = False
         if not matches:
             return self._refuse(
                 task, "not_found", "No agent with that name or id in this project.", now, permanent=False
@@ -392,7 +400,7 @@ class Relay:
         task.hop = self._hop_of(task)
         if target.id == sender.id:
             return self._refuse(task, "invalid", "An agent cannot message itself.", now)
-        if not allow_cross_project and sender.project_id != target.project_id:
+        if link is None and sender.project_id != target.project_id:
             return self._refuse(task, "cross_project", "Agents can only message agents in their own project.", now)
         if settings.opted_out(target.id):
             return self._refuse(task, "opted_out", "That agent does not accept messages from other agents.", now)
