@@ -173,7 +173,13 @@ const agent = (id, extra) => ({
 
 // a settings file that cannot be read locks the switch off and says why
 {
-  const el = (tag, props, ...kids) => ({ tag, props: props || {}, kids, setAttribute() {}, addEventListener() {} });
+  const el = (tag, props, ...kids) => ({
+    tag,
+    props: props || {},
+    kids,
+    setAttribute() {},
+    addEventListener() {},
+  });
   const walk = (node, found = []) => {
     if (node.tag) found.push(node);
     node.kids.forEach((kid) => walk(kid, found));
@@ -190,7 +196,11 @@ const agent = (id, extra) => ({
     const nodes = walk(ctx.switchRow());
     const input = nodes.find((n) => n.tag === 'input');
     const sub = nodes.find((n) => n.props.className === 'srow-sub');
-    return { disabled: input.props.disabled, checked: input.props.checked, sub: sub.props.textContent };
+    return {
+      disabled: input.props.disabled,
+      checked: input.props.checked,
+      sub: sub.props.textContent,
+    };
   };
   const locked = switchFor(false);
   assert.strictEqual(locked.disabled, true);

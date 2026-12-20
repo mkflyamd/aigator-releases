@@ -169,7 +169,8 @@
 
   function offReason() {
     if (!state.admin_allows) return 'Your administrator has turned agent messaging off.';
-    if (state.settings_readable === false) return 'AI Gator cannot read its agent messaging settings.';
+    if (state.settings_readable === false)
+      return 'AI Gator cannot read its agent messaging settings.';
     if (!state.enabled) return 'Agent messaging is off.';
     return '';
   }
