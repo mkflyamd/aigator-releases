@@ -39,7 +39,7 @@ class Endpoint:
         return self.id.partition(":")[0]
 
     def as_dict(self) -> dict:
-        return {"id": self.id, "name": self.name, "project_id": self.project_id}
+        return {"id": self.id, "name": self.name, "project_id": self.project_id, "session_id": self.session_id}
 
 
 def pty_endpoint(pty_id: str, name: str = "", project_id: str | None = None, session_id: str = "") -> Endpoint:

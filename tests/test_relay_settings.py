@@ -170,6 +170,27 @@ def test_repairing_a_damaged_file_keeps_a_copy_of_it_and_its_opt_outs(world):
     damaged = b'{"opted_out": ["pty:a"], "junk": \xff'
     path.write_bytes(damaged)
     settings.set_user_messaging(True)
-    assert path.with_name(path.name + ".untrusted").read_bytes() == damaged
+    copies = list(path.parent.glob(path.name + ".untrusted-*"))
+    assert [copy.read_bytes() for copy in copies] == [damaged]
     assert settings.opted_out("pty:a")
     assert settings.user_allows_messaging()
+
+
+def test_a_second_repair_keeps_the_first_damaged_copy(world):
+    path = settings.settings_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    first, second = b'{"opted_out": ["pty:a"], "junk": \xff', b'{"opted_out": [], "junk": \xfe'
+    path.write_bytes(first)
+    settings.set_user_messaging(True)
+    path.write_bytes(second)
+    settings.set_user_messaging(True)
+    copies = list(path.parent.glob(path.name + ".untrusted-*"))
+    assert sorted(copy.read_bytes() for copy in copies) == sorted([first, second])
+
+
+def test_an_opt_out_written_as_a_single_string_survives_a_repair(world):
+    path = settings.settings_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'{"opted_out": "pty:a", "note": "\xff"}')
+    settings.set_user_messaging(True)
+    assert settings.opted_out("pty:a")

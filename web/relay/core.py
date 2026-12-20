@@ -175,6 +175,7 @@ class Relay:
         with self._lock:
             link.settled = frozenset(t.id for t in self._tasks.values() if t.context_id == f"link:{link.id}")
         link.paused = ""
+        self._audit({"at": iso(self._clock()), "event": "link_resumed", "link": link.id})
         return True
 
     def stop_link(self, link_id: str) -> bool:
@@ -218,23 +219,25 @@ class Relay:
 
     def _link_to(self, sender: Endpoint, ref: str) -> Link | None:
         """The active link to the agent `ref` names: by id, name or session id. A paused link yields
-        to an unpaused one for the same pair, so a second link the user made still works."""
+        to an unpaused one for the same pair. Two different linked agents that match `ref` are
+        ambiguous, so no link is returned and the name is resolved, and refused, like any other."""
         wanted = agent_wake.clean(ref).casefold()
         if not wanted:
             return None
         now = self._clock()
         with self._lock:
             found = list(self._links.values())
-        paused = None
+        hits = []
         for link in found:
             other = link.other(sender.id)
             if other is None or not link.active(now):
                 continue
             if wanted in (other.id.casefold(), other.name.casefold(), other.session_id.casefold()):
-                if not link.paused:
-                    return link
-                paused = paused or link
-        return paused
+                hits.append((link, other))
+        if len({other.id for _, other in hits}) > 1:
+            return None
+        ranked = sorted(hits, key=lambda hit: bool(hit[0].paused))
+        return ranked[0][0] if ranked else None
 
     async def send_on_link(
         self, link_id: str, sender: Endpoint, text: str, *, message_id: str | None = None
@@ -411,6 +414,7 @@ class Relay:
             outcome = await runner
             task.delivery, details = outcome if isinstance(outcome, tuple) else (outcome, {})
             task.extra.update(details)
+            self._canceled.discard(task.id)
         except asyncio.CancelledError:
             if task.id in self._canceled:
                 return self._finish(task, TaskState.CANCELED, "canceled", "Stopped by the user.", now)

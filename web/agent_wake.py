@@ -169,7 +169,7 @@ def _write_audit(line: dict) -> None:
         with _audit_lock:
             lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
             lines = [*lines[-(AUDIT_KEEP - 1) :], json.dumps(line)]
-            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            agent_suspend._write_atomic(path, "\n".join(lines) + "\n")
     except OSError:
         logger.warning("could not write the wake audit line", exc_info=True)
 

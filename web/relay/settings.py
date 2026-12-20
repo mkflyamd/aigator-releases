@@ -8,6 +8,7 @@ import re
 import shutil
 import threading
 import time
+import uuid
 from pathlib import Path
 
 import agent_suspend
@@ -63,6 +64,8 @@ def _salvage() -> dict:
         kept = sorted(set(_PTY_ID.findall(text)))
         return {"opted_out": kept} if kept else {}
     opted = found.get("opted_out") if isinstance(found, dict) else None
+    if isinstance(opted, str):
+        opted = [opted]
     kept = sorted({e for e in opted if isinstance(e, str)}) if isinstance(opted, list) else []
     return {"opted_out": kept} if kept else {}
 
@@ -71,12 +74,12 @@ def _keep_untrusted_copy() -> None:
     """Before a repair overwrites an untrusted file, keep its bytes beside it for the user to read."""
     path = settings_file()
     if path.exists():
-        shutil.copyfile(path, path.with_name(path.name + ".untrusted"))
+        shutil.copyfile(path, path.with_name(f"{path.name}.untrusted-{uuid.uuid4().hex}"))
 
 
 def _save(data: dict) -> None:
     """Raises when the file cannot be written, so a change that did not stick is never reported
-    as done. A Windows replace can fail while a scanner holds the old file; one short retry covers it."""
+    as done. A Windows replace can fail while a scanner holds the old file; two short retries cover it."""
     for attempt in range(SAVE_TRIES):
         try:
             agent_suspend._write_atomic(settings_file(), json.dumps(data))

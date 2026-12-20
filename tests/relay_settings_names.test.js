@@ -207,19 +207,70 @@ const agent = (id, extra) => ({
 // a first load that fails renders the couldn't-load panel, not an empty screen
 (async () => {
   const refresh = source.match(/  async function refresh\(\) \{[\s\S]*?\n  \}/);
-  assert(refresh, 'refresh not found');
+  const render = source.match(/  function render\(\) \{[\s\S]*?\n  \}/);
+  assert(refresh && render, 'refresh or render not found');
   const ctx = vm.createContext({});
   vm.runInContext(
     `let state = null;
-    const rendered = [];
+    const shown = [];
     const call = async () => { throw new Error('HTTP 500'); };
-    const render = () => { rendered.push(state); };
+    const el = (tag, props, ...kids) => ({
+      tag,
+      props: props || {},
+      kids,
+      addEventListener(type, fn) { this.listener = fn; },
+    });
+    const root = { replaceChildren: (...nodes) => { shown.push(nodes); } };
+    const document = { activeElement: null };
     ${refresh[0]}
-    this.api = { refresh, rendered: () => JSON.stringify(rendered) };`,
+    ${render[0]}
+    this.api = { refresh, shown: () => shown };`,
     ctx,
   );
   await ctx.api.refresh();
-  assert.strictEqual(ctx.api.rendered(), JSON.stringify([null]));
+  const [[panel]] = ctx.api.shown();
+  const texts = [];
+  const walk = (node) => {
+    if (node.props.textContent) texts.push(node.props.textContent);
+    node.kids.forEach(walk);
+  };
+  walk(panel);
+  assert(texts.includes("Couldn't load agent messaging."), texts.join(' | '));
+  assert(texts.includes('Retry'), texts.join(' | '));
+  console.log('relay settings first load: ok');
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});
+
+// a stale CSRF token is refreshed once and the change is sent again
+(async () => {
+  const call = source.match(/  async function call\(method, url, body\) \{[\s\S]*?\n  \}/);
+  assert(call, 'call not found');
+  const ctx = vm.createContext({});
+  vm.runInContext(
+    `const window = { __CSRF_TOKEN__: 'stale' };
+    const sent = [];
+    const fetch = async (url, opts) => {
+      if (url === '/api/csrf') return { ok: true, json: async () => ({ csrf_token: 'fresh' }) };
+      sent.push([url, opts.headers['X-CSRF-Token']]);
+      if (sent.length === 1) return { ok: false, status: 403, json: async () => ({}) };
+      return { ok: true, status: 200, json: async () => ({ done: true }) };
+    };
+    ${call[0]}
+    this.api = { call, sent: () => JSON.stringify(sent) };`,
+    ctx,
+  );
+  const result = await ctx.api.call('POST', '/api/relay/settings', { enabled: true });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(result)), { done: true });
+  assert.strictEqual(
+    ctx.api.sent(),
+    JSON.stringify([
+      ['/api/relay/settings', 'stale'],
+      ['/api/relay/settings', 'fresh'],
+    ]),
+  );
+  console.log('relay settings csrf retry: ok');
 })().catch((e) => {
   console.error(e);
   process.exitCode = 1;

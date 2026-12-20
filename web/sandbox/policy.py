@@ -38,7 +38,7 @@ class Policy:
     persistent_permissions: str = "allow"   # allow | deny; deny = "Always allow" on approval cards is hidden and stored rules are ignored
     host_mcp_user_consent: bool = True   # True = a host start needs only the user's native-dialog consent; False = it also needs a matching host_mcp_exceptions entry
     host_mcp_exceptions: tuple[dict, ...] = ()   # optional stricter override; () = off. See mcp/consent.py for the matching rule
-    agent_messaging: str = "allow"   # allow | deny; deny = agents cannot message each other and the user's switch is hidden
+    agent_messaging: str = "allow"   # allow | deny; deny = agents cannot message each other and the user's switch is locked
     self_chat_autosend: str = "allow"   # allow | deny; deny = nothing auto-sends to the user's own Teams/Slack chat
 
     def as_dict(self) -> dict:
