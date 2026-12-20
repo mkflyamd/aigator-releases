@@ -185,6 +185,18 @@ const scrollback = (term) => term.buffer.active.length - term.rows;
     assert(scrollback(term) > 100, 'the normal buffer keeps its scrollback');
   }
 
+  // a resize that sends no frame (the socket is closed) gets no repaint, so the scrollback stays
+  {
+    const { sess, term, trims, paint, resizeTo } = makeSession();
+    sess.ws.readyState = 3;
+    await paint(200);
+    resizeTo(90, 30);
+    await advance(1000);
+    await flush(term);
+    assert.strictEqual(trims.length, 0, 'nothing sent, nothing to trim');
+    assert(scrollback(term) > 0, 'scrollback kept');
+  }
+
   // no trim without a real resize, and none before the session has produced output
   {
     const { trims, paint, resizeTo, term } = makeSession();

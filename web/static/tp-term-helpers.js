@@ -159,11 +159,14 @@ function _ocFit(sess) {
   // before the session has produced visible output; after that, let the PTY's
   // resize notification drive the application's normal redraw.
   if (!sess._hasOutput) sess.term.reset();
-  if (sess._hasOutput) {
-    sess._trimArmed = true;
-    _ocTrimSoon(sess);
+  // A frame that never reached the agent gets no repaint, so there is no ghost to trim.
+  if (_ocSendSize(sess)) {
+    _ocNoteEcho(sess);
+    if (sess._hasOutput) {
+      sess._trimArmed = true;
+      _ocTrimSoon(sess);
+    }
   }
-  if (_ocSendSize(sess)) _ocNoteEcho(sess);
 }
 
 // The agent repaints its whole screen on a real resize and xterm's reflow wraps the old one
