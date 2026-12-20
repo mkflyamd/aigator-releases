@@ -90,7 +90,7 @@ def _keep_untrusted_copy() -> None:
         shutil.copyfile(path, path.with_name(f"{path.name}.untrusted-{uuid.uuid4().hex}"))
 
 
-def _save(data: dict) -> None:
+def _save_settings(data: dict) -> None:
     """Raises when the file cannot be written, so a change that did not stick is never reported
     as done. A Windows replace can fail while a scanner holds the old file; two short retries cover it."""
     for attempt in range(SAVE_TRIES):
@@ -125,7 +125,7 @@ def set_user_messaging(enabled: bool) -> None:
             _keep_untrusted_copy()
             data = _salvage()
         data["agent_messaging"] = bool(enabled)
-        _save(data)
+        _save_settings(data)
 
 
 def opted_out(endpoint_id: str) -> bool:
@@ -142,4 +142,4 @@ def set_opted_out(endpoint_id: str, value: bool) -> None:
         opted = set(data.get("opted_out", []))
         opted.add(endpoint_id) if value else opted.discard(endpoint_id)
         data["opted_out"] = sorted(opted)
-        _save(data)
+        _save_settings(data)
