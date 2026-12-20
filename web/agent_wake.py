@@ -402,7 +402,13 @@ async def _type_message(pty_id: str, text: str) -> None:
     # Enter is only safe on an idle prompt; at a permission prompt it would answer it.
     if not state or state["state"] != "idle":
         raise WakeRefused("failed", "The agent changed state before the message was sent; it was typed but not submitted.")
-    if not await asyncio.to_thread(terminal.write_pty_session, pty_id, "\r"):
+    enter = asyncio.ensure_future(asyncio.to_thread(terminal.write_pty_session, pty_id, "\r"))
+    try:
+        sent = await asyncio.shield(enter)
+    except asyncio.CancelledError:
+        # The Enter is already on its way to the agent and cannot be recalled: finish it and report the send.
+        sent = await enter
+    if not sent:
         raise WakeRefused("failed", "The message could not be submitted.")
 
 
