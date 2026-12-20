@@ -90,6 +90,35 @@ async def test_same_message_id_is_delivered_once(world):
     assert len(world.adapter.delivered) == 1
 
 
+async def test_a_retry_after_a_refusal_is_delivered_once_it_can_go(world):
+    late = pty_endpoint("e", "Eta", "demo")
+    refused = await world.relay.submit(A, "Eta", "Hello", message_id="r1")
+    assert state_of(refused) == FAILED
+    world.adapter.endpoints.append(late)
+    retried = await world.relay.submit(A, "Eta", "Hello", message_id="r1")
+    assert state_of(retried) == WORKING
+    again = await world.relay.submit(A, "Eta", "Hello", message_id="r1")
+    assert again["id"] == retried["id"]
+    assert [d[1] for d in world.adapter.delivered] == [late.id]
+
+
+async def test_a_reused_message_id_for_different_text_is_refused_not_dropped(world):
+    first = await world.relay.submit(A, "Beta", "Hello", message_id="m2")
+    other = await world.relay.submit(A, "Beta", "Other words", message_id="m2")
+    assert state_of(other) == REJECTED
+    assert code_of(other) == "invalid"
+    assert other["id"] != first["id"]
+    assert world.relay.task(first["id"]) == first
+    assert [d[2] for d in world.adapter.delivered] == ["Hello"]
+
+
+async def test_a_reused_message_id_for_a_different_target_is_refused_not_dropped(world):
+    await world.relay.submit(A, "Beta", "Hello", message_id="m3")
+    other = await world.relay.submit(A, "Delta", "Hello", message_id="m3")
+    assert state_of(other) == REJECTED
+    assert [d[1] for d in world.adapter.delivered] == [B.id]
+
+
 async def test_admin_lock_wins_over_the_user_switch(world):
     (world.tmp / "sandbox-policy.json").write_text('{"agent_messaging": "deny"}')
     settings.set_user_messaging(True)

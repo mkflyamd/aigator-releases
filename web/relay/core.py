@@ -263,7 +263,9 @@ class Relay:
         if surplus > 0:
             for old in [t for t in self._tasks.values() if self._evictable(t, now)][:surplus]:
                 del self._tasks[old.id]
-                self._by_message.pop((old.sender.id, old.message_id), None)
+                key = (old.sender.id, old.message_id)
+                if self._by_message.get(key) == old.id:
+                    del self._by_message[key]
         return task
 
     def _evictable(self, task: Task, now: float) -> bool:
@@ -332,11 +334,19 @@ class Relay:
         now = self._clock()
         link = self._links.get(link_id) if link_id else None
         cleaned = agent_wake.clean(text)
+        ref = link_id or target_ref or ""
         with self._lock:
-            known = self._by_message.get((sender.id, message_id))
-            if known and known in self._tasks:
-                return self._tasks[known].as_a2a()
-            task = self._make_task(sender, cleaned, message_id, f"link:{link.id}" if link else "", now)
+            prior = self._tasks.get(self._by_message.get((sender.id, message_id), ""))
+            if prior is not None and prior.state not in (TaskState.REJECTED, TaskState.FAILED):
+                if prior.text == cleaned and prior.ref == ref:
+                    return prior.as_a2a()
+                conflict = Task(new_id(), "", message_id, sender, None, cleaned, 1, now, ref=ref)
+            else:
+                conflict = None
+                task = self._make_task(sender, cleaned, message_id, f"link:{link.id}" if link else "", now)
+                task.ref = ref
+        if conflict is not None:
+            return self._refuse(conflict, "invalid", "That message id was already used for a different message.", now)
 
         if link_id is not None and (link is None or not link.active(now) or link.other(sender.id) is None):
             return self._refuse(task, "no_link", "There is no active link for these agents.", now)
