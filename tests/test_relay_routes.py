@@ -139,6 +139,24 @@ def test_the_self_chat_switch_round_trips_and_shows_the_admin_lock(client, csrf,
     assert relay_settings.self_chat_autosend_allowed() is False
 
 
+def test_an_unreadable_settings_file_refuses_the_self_chat_switch(client, csrf, world, monkeypatch):
+    relay_settings.set_user_messaging(True)
+    path = relay_settings.settings_file()
+    before = path.read_bytes()
+    real_read_text = pathlib.Path.read_text
+
+    def unreadable(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError("locked")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", unreadable)
+    switched = client.post("/api/relay/self-chat-autosend", json={"enabled": True}, headers=csrf)
+    assert switched.status_code == 503
+    assert "nothing was changed" in switched.json()["detail"]
+    assert path.read_bytes() == before
+
+
 def test_a_link_is_made_between_two_known_agents_and_can_be_stopped(client, csrf, world):
     a, b = agent(world, "alpha"), agent(world, "beta", project="other")
     made = client.post("/api/relay/links", json={"a": a, "b": b, "hours": 2}, headers=csrf)

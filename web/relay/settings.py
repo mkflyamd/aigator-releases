@@ -146,8 +146,9 @@ def self_chat_autosend_allowed() -> bool:
 
 def set_user_self_chat_autosend(enabled: bool) -> None:
     with _lock:
-        data = _load()
+        data = _read()
         if data is None:
+            _keep_untrusted_copy()
             data = {**_salvage(), "agent_messaging": False}
         data["self_chat_autosend"] = bool(enabled)
         _save(data)

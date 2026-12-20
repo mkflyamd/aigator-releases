@@ -82,7 +82,10 @@ def set_relay_settings(body: RelaySettingsRequest):
 
 @router.post("/api/relay/self-chat-autosend", dependencies=[Depends(verify_csrf)])
 def set_self_chat_autosend(body: SelfChatAutosendRequest):
-    settings.set_user_self_chat_autosend(body.enabled)
+    try:
+        settings.set_user_self_chat_autosend(body.enabled)
+    except OSError:
+        raise HTTPException(status_code=503, detail=UNSAVED)
     return {"enabled": settings.user_allows_self_chat_autosend()}
 
 
