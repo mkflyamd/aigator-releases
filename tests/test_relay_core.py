@@ -291,6 +291,16 @@ async def test_same_message_over_and_over_pauses_the_link(world):
     assert world.relay.links()[0]["paused"] == "repeated"
 
 
+async def test_refused_sends_of_the_same_text_do_not_pause_the_link(world):
+    link = world.relay.create_link(A, B)
+    world.adapter.error = core.Refused("not_ready", "The agent is busy with a turn.")
+    for _ in range(core.REPEAT_LIMIT):
+        assert state_of(await world.relay.send_on_link(link.id, A, "ping")) == FAILED
+    assert world.relay.links()[0]["paused"] == ""
+    world.adapter.error = None
+    assert state_of(await world.relay.send_on_link(link.id, A, "ping")) == WORKING
+
+
 async def test_back_and_forth_stops_at_the_hop_cap(world):
     link = world.relay.create_link(A, B)
     senders = [A, B]

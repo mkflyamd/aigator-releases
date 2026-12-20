@@ -319,10 +319,16 @@ class Relay:
         return sum(1 for t in self._tasks.values() if now - t.created_at < HOUR and t.state in COUNTED_STATES and same(t))
 
     def _repeated(self, task: Task, settled: frozenset[str] = frozenset()) -> bool:
+        """The same text sent REPEAT_LIMIT times in a row. Refused and failed sends are not counted,
+        as in `_count`: a sender told to try again shortly must not be paused for doing so."""
         earlier = [
             t
             for t in self._tasks.values()
-            if t is not task and t.context_id == task.context_id and t.sender.id == task.sender.id and t.id not in settled
+            if t is not task
+            and t.context_id == task.context_id
+            and t.sender.id == task.sender.id
+            and t.id not in settled
+            and t.state in COUNTED_STATES
         ]
         tail = earlier[-(REPEAT_LIMIT - 1) :]
         return len(tail) == REPEAT_LIMIT - 1 and all(t.text == task.text for t in tail)
