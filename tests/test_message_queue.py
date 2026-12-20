@@ -561,8 +561,12 @@ class _ToolCallingProvider:
 
 def _run_tool_loop(monkeypatch, tool_result, three_agent):
     import agent_loop
+    import data_sources
 
     flagged = []
+    # Without this tab grant the Slack read card waits for a human for the full 300s confirm timeout.
+    monkeypatch.setattr(data_sources, "_ALLOWED", set(data_sources._ALLOWED))
+    data_sources.allow("ctx-1", "data:Slack:read")
     monkeypatch.setattr(agent_loop, "_flag_turn_error", lambda task_id: flagged.append(task_id))
     provider = _ToolCallingProvider()
     provider.three_agent = three_agent
