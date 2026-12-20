@@ -295,6 +295,11 @@ def check_switches() -> None:
         raise WakeRefused("switched_off", "Agent messaging is switched off.")
 
 
+def _check_target_accepts(entry: dict) -> None:
+    if relay_settings.opted_out(f"pty:{entry['pty_id']}"):
+        raise WakeRefused("opted_out", "That agent does not accept messages from other agents.")
+
+
 def _candidate(entry: dict) -> dict:
     return {
         "session_id": entry["session_id"],
@@ -459,8 +464,7 @@ async def deliver_entry(sender: dict, entry: dict, message: str, *, spend_slot: 
     text = frame(sender.get("name", ""), message)
     if entry["session_id"] == sender.get("session_id") or entry["pty_id"] == sender.get("pty_id"):
         raise WakeRefused("invalid", "An agent cannot message itself.")
-    if relay_settings.opted_out(f"pty:{entry['pty_id']}"):
-        raise WakeRefused("opted_out", "That agent does not accept messages from other agents.")
+    _check_target_accepts(entry)
     key = entry["session_id"]
     if not claim(key):
         raise WakeRefused("busy", "This agent is being woken, messaged or suspended right now; try again shortly.")
@@ -485,6 +489,9 @@ async def deliver_entry(sender: dict, entry: dict, message: str, *, spend_slot: 
             if not agent_state.read_states([pty_id]).get(pty_id):
                 raise WakeRefused("not_ready", "This agent does not report its state, so it cannot be messaged safely.")
             await _wait_ready(pty_id, LIVE_READY_SECONDS)
+        # The wait can last minutes: the user may have switched messaging off or blocked this agent meanwhile.
+        check_switches()
+        _check_target_accepts(entry)
         await _type_message(pty_id, text)
     except WakeRefused as exc:
         if entry["state"] == "suspended" and exc.code == "failed":

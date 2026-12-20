@@ -894,6 +894,36 @@ async def test_an_agent_that_opted_out_is_not_woken_or_messaged(world, policy_fi
     assert world["typed"] == []
 
 
+async def test_a_switch_turned_off_while_waiting_for_the_agent_stops_the_message(world, policy_file, monkeypatch):
+    from relay import settings
+
+    go_live(world)
+
+    async def wait_then_switch_off(pid, timeout):
+        settings.set_user_messaging(False)
+
+    monkeypatch.setattr(agent_wake, "_wait_ready", wait_then_switch_off)
+    with pytest.raises(agent_wake.WakeRefused) as exc:
+        await send()
+    assert exc.value.code == "switched_off"
+    assert world["typed"] == []
+
+
+async def test_an_agent_blocked_while_waiting_for_it_is_not_messaged(world, policy_file, monkeypatch):
+    from relay import settings
+
+    live = go_live(world)
+
+    async def wait_then_block(pid, timeout):
+        settings.set_opted_out(f"pty:{live}", True)
+
+    monkeypatch.setattr(agent_wake, "_wait_ready", wait_then_block)
+    with pytest.raises(agent_wake.WakeRefused) as exc:
+        await send()
+    assert exc.value.code == "opted_out"
+    assert world["typed"] == []
+
+
 # --- the relay's terminal adapter ----------------------------------------------
 
 
