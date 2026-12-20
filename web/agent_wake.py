@@ -394,9 +394,9 @@ async def _finish_once_started(step):
 async def _type_message(pty_id: str, text: str) -> None:
     from routes import terminal
 
-    if not await asyncio.to_thread(terminal.write_pty_session, pty_id, f"\x1b[200~{text}\x1b[201~"):
-        raise WakeRefused("failed", "The message could not be typed into the terminal.")
     try:
+        if not await asyncio.to_thread(terminal.write_pty_session, pty_id, f"\x1b[200~{text}\x1b[201~"):
+            raise WakeRefused("failed", "The message could not be typed into the terminal.")
         await asyncio.sleep(PASTE_TO_ENTER_SECONDS)
     except asyncio.CancelledError:
         # A stop landed after the paste: no Enter is sent, so the text stays in the agent's input. Say so.

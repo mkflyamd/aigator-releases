@@ -737,6 +737,34 @@ async def test_a_stop_between_the_paste_and_the_enter_sends_no_enter_and_is_audi
     assert "hello" not in str(line)
 
 
+async def test_a_stop_during_the_first_write_is_audited_as_typed(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent_suspend, "STATE_FILE", tmp_path / "suspended-agents.json")
+    pid = pty_id()
+    monkeypatch.setattr(agent_state, "read_states", lambda ids: {pid: {"state": "idle", "at": 1.0}})
+    started = threading.Event()
+    release = threading.Event()
+    sent = []
+
+    def slow_write(pid_, data):
+        sent.append(data)
+        started.set()
+        release.wait(5)
+        return True
+
+    monkeypatch.setattr(terminal, "write_pty_session", slow_write)
+    typing = asyncio.ensure_future(agent_wake._type_message(pid, "hello"))
+    while not started.is_set():
+        await asyncio.sleep(0.01)
+    typing.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await typing
+    assert sent == ["\x1b[200~hello\x1b[201~"]
+    line = agent_wake.recent_audit(1)[0]
+    assert line["outcome"] == "canceled" and line["message_bytes"] == len("hello")
+    assert "hello" not in str(line)
+
+
 async def test_a_stop_during_the_enter_write_still_submits_and_is_not_reported_as_canceled(monkeypatch):
     pid = pty_id()
     monkeypatch.setattr(agent_wake, "PASTE_TO_ENTER_SECONDS", 0)
