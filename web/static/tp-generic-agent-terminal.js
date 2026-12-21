@@ -1926,7 +1926,16 @@ function _genAgentConnect(sess) {
       sess._dead = false;
       sess._resumeId = null;
       clearTimeout(sess._wakeWatch);
-      if (sess._awaitingWake && sess.term) sess.term.reset();
+      if (sess._awaitingWake && sess.term) {
+        sess.term.reset();
+        // The woken agent was spawned at the default size, not this terminal's.
+        // A never-fitted xterm still holds its 80x24 default, which is not a real size.
+        if (sess.ws && sess.ws.readyState === WebSocket.OPEN && sess._ocFitted) {
+          sess.ws.send(
+            JSON.stringify({ type: 'resize', cols: sess.term.cols, rows: sess.term.rows }),
+          );
+        }
+      }
       sess._awaitingWake = false;
       const overlay = sess.container && sess.container.querySelector('.oc-restart-overlay');
       if (overlay) overlay.remove();
@@ -2052,7 +2061,6 @@ function _genAgentShowWokenBanner(sess, msg) {
   sess.container.classList.remove('gtp-term--woken-leaving');
   sess.container.classList.add('gtp-term--woken');
   sess.container.appendChild(el);
-  _ocFit(sess);
 
   // The timer starts only once the strip is actually on screen, so a wake that lands on a
   // background tab is still there when the user switches to it.
@@ -2134,7 +2142,6 @@ function _genAgentWokenDismiss(sess, immediate) {
     w.el.remove();
     if (sess.container && !sess._woken)
       sess.container.classList.remove('gtp-term--woken', 'gtp-term--woken-leaving');
-    _ocFit(sess);
   };
   const reduced =
     window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
