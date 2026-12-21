@@ -235,7 +235,7 @@ def test_tools_list_offers_exactly_one_tool_that_takes_a_name_and_a_message(door
     tools = door["client"].post("/", json=rpc("tools/list"), headers=bearer(token)).json()["result"]["tools"]
     assert [t["name"] for t in tools] == ["message_agent"]
     assert tools[0]["inputSchema"]["required"] == ["to", "message"]
-    assert set(tools[0]["inputSchema"]["properties"]) == {"to", "message"}
+    assert set(tools[0]["inputSchema"]["properties"]) == {"to", "message", "message_id"}
 
 
 def test_notifications_are_accepted_without_a_reply(door):
@@ -265,6 +265,24 @@ def test_a_tool_call_returns_the_delivery_result_as_text(door):
     body = json.loads(result["content"][0]["text"])
     assert body["status"] == "delivered" and body["woke"] is True
     assert body["target"]["name"] == "Design head" and body["task_id"]
+
+
+def test_a_retry_with_the_same_message_id_is_delivered_once(door):
+    _, token = launch(door, "sess-a")
+    first = door["client"].post("/", json=tool_call(message_id="retry-1"), headers=bearer(token)).json()["result"]
+    again = door["client"].post("/", json=tool_call(message_id="retry-1"), headers=bearer(token)).json()["result"]
+    assert json.loads(first["content"][0]["text"])["task_id"] == json.loads(again["content"][0]["text"])["task_id"]
+    assert len(door["calls"]) == 1
+
+
+def test_a_message_id_at_the_cap_is_delivered_and_one_longer_is_refused(door):
+    _, token = launch(door, "sess-a")
+    longest = door["client"].post("/", json=tool_call(message_id="x" * 128), headers=bearer(token)).json()["result"]
+    assert longest["isError"] is False
+    too_long = door["client"].post("/", json=tool_call(message_id="x" * 129), headers=bearer(token)).json()["result"]
+    assert too_long["isError"] is True
+    assert "at most 128 characters" in too_long["content"][0]["text"]
+    assert len(door["calls"]) == 1
 
 
 def test_the_admin_lock_turns_the_tool_into_a_refusal(door, tmp_path):
