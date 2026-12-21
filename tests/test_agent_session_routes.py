@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 import agent_handoff as ah
 import agent_sessions as ags
+import agent_suspend
 import generic_agent
 from routes import agent_session_routes as asr
 
@@ -27,6 +28,7 @@ def rec(agent, sid, title, last, source="windows"):
 
 @pytest.fixture(autouse=True)
 def env(monkeypatch):
+    monkeypatch.setattr(ags, "ensure_fresh", lambda repo: None)
     monkeypatch.setattr(
         asr.code_projects, "get_project",
         lambda name: {"name": name, "repo_path": "C:\\work\\app"} if name == "demo" else None,
@@ -34,7 +36,6 @@ def env(monkeypatch):
     monkeypatch.setattr(generic_agent, "is_installed", lambda a: a in ("claude", "codex"))
     monkeypatch.setattr(generic_agent, "linked_session_id", lambda pty: "c1" if pty == "p1" else None)
     monkeypatch.setattr(ags, "wsl_sessions", lambda repo: ([], False))
-    monkeypatch.setattr(ags, "cached_wsl_records", lambda repo: [])
     monkeypatch.setattr(ah, "_configured_api_keys", lambda: [FAKE])
     monkeypatch.setattr(ah, "_session_started_at", lambda sid: None)
 
@@ -92,24 +93,136 @@ def test_list_joins_live_terminals_by_pinned_id(scanned):
     assert joined == {"x1": None, "c1": "p1"}
 
 
+def test_list_joins_a_suspended_terminal_to_its_stored_session(scanned, monkeypatch):
+    monkeypatch.setattr(agent_suspend, "suspended_record", lambda pty: {"agent": "claude", "session_id": "c1"} if pty == "p7" else None)
+    r = client().get("/api/agent-sessions", params={"project_name": "demo", "pty": ["claude:p7", "claude:p8", "codex:p7"]})
+    joined = {s["id"]: s.get("pty_session_id") for s in r.json()["sessions"]}
+    assert joined == {"x1": None, "c1": "p7"}
+
+
 def test_list_joins_codex_by_start_time(scanned, monkeypatch):
     monkeypatch.setattr(ah, "_session_started_at", lambda sid: 200.0 if sid == "p9" else None)
     r = client().get("/api/agent-sessions", params={"project_name": "demo", "pty": "codex:p9"})
     assert {s["id"]: s.get("pty_session_id") for s in r.json()["sessions"]}["x1"] == "p9"
 
 
-def write_transcript(path: Path):
-    lines = [
-        {"type": "user", "cwd": "C:\\work\\app", "message": {"role": "user", "content": "hello"}},
-        {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": f"key {FAKE}"}]}},
-    ]
-    path.write_text("\n".join(json.dumps(o) for o in lines) + "\n", encoding="utf-8")
+def test_list_refreshes_the_index_before_reading_it(scanned, monkeypatch):
+    order = []
+    monkeypatch.setattr(ags, "ensure_fresh", lambda repo: order.append(("fresh", repo)))
+    real = ags.scan_project
+    monkeypatch.setattr(ags, "scan_project", lambda *a, **kw: order.append("scan") or real(*a, **kw))
+    client().get("/api/agent-sessions", params={"project_name": "demo"})
+    assert order == [("fresh", "C:\\work\\app"), "scan"]
 
 
-def test_preview_returns_redacted_messages(tmp_path, monkeypatch):
-    p = tmp_path / "c1.jsonl"
-    write_transcript(p)
-    monkeypatch.setattr(ags, "find_session", lambda repo, agent, sid, **kw: {"agent": "claude", "path": str(p)})
+def live_claude(monkeypatch, name):
+    import agent_liveness
+
+    proc = {"pid": 7, "session_id": "c1", "name": name, "started_at": 5.0, "created": 50.5,
+            "source": "claude-registry"}
+    monkeypatch.setattr(agent_liveness, "live_processes", lambda agent, sid=None: [proc] if agent == "claude" else [])
+
+
+def test_list_marks_sessions_open_elsewhere_and_prefers_the_live_name(scanned, monkeypatch):
+    live_claude(monkeypatch, f"Live {FAKE}")
+    data = client().get("/api/agent-sessions", params={"project_name": "demo"}).json()
+    sessions = {s["id"]: s for s in data["sessions"]}
+    assert sessions["c1"]["live_elsewhere"] is True
+    assert sessions["c1"]["title"].startswith("Live ") and FAKE not in sessions["c1"]["title"]
+    # A session with no live process simply omits the flag; the key is only guaranteed on live
+    # records, where it is always present (true = open elsewhere, false = live but Gator's own).
+    assert "live_elsewhere" not in sessions["x1"] and sessions["x1"]["title"].startswith("Use key")
+
+
+def test_list_does_not_flag_a_session_gator_owns_but_shows_its_live_name(scanned, monkeypatch):
+    live_claude(monkeypatch, "Live name")
+    data = client().get("/api/agent-sessions", params={"project_name": "demo", "pty": ["claude:p1"]}).json()
+    c1 = next(s for s in data["sessions"] if s["id"] == "c1")
+    assert c1["pty_session_id"] == "p1" and c1["live_elsewhere"] is False and c1["title"] == "Live name"
+
+
+def test_list_links_a_live_process_to_the_gator_terminal_that_owns_it(scanned, monkeypatch):
+    import agent_liveness
+    from routes import terminal
+
+    live_claude(monkeypatch, "Live name")
+    monkeypatch.setattr(terminal, "pty_pid_map", lambda strict=False: {99: "p-owner"})
+    monkeypatch.setattr(agent_liveness, "owning_pty", lambda pid, owners: owners.get(99) if pid == 7 else None)
+    data = client().get("/api/agent-sessions", params={"project_name": "demo"}).json()
+    c1 = next(s for s in data["sessions"] if s["id"] == "c1")
+    assert c1["pty_session_id"] == "p-owner" and c1["live_elsewhere"] is False and c1["title"] == "Live name"
+
+
+def test_list_still_flags_a_process_no_gator_terminal_owns(scanned, monkeypatch):
+    import agent_liveness
+    from routes import terminal
+
+    live_claude(monkeypatch, "Live name")
+    monkeypatch.setattr(terminal, "pty_pid_map", lambda strict=False: {99: "p-owner"})
+    monkeypatch.setattr(agent_liveness, "owning_pty", lambda pid, owners: None)
+    data = client().get("/api/agent-sessions", params={"project_name": "demo"}).json()
+    c1 = next(s for s in data["sessions"] if s["id"] == "c1")
+    assert c1["live_elsewhere"] is True and "pty_session_id" not in c1
+
+
+def test_list_says_where_a_session_open_outside_gator_is_running(scanned, monkeypatch):
+    import agent_liveness
+    from routes import terminal
+
+    live_claude(monkeypatch, "Live name")
+    monkeypatch.setattr(terminal, "pty_pid_map", lambda strict=False: {})
+    monkeypatch.setattr(agent_liveness, "owning_pty", lambda pid, owners: None)
+    monkeypatch.setattr(agent_liveness, "location_label", lambda pid: "Orca" if pid == 7 else None)
+    monkeypatch.setattr(agent_liveness, "closable", lambda agent, pid: (True, None))
+    data = client().get("/api/agent-sessions", params={"project_name": "demo"}).json()
+    c1 = next(s for s in data["sessions"] if s["id"] == "c1")
+    assert c1["live_elsewhere_in"] == {
+        "app": "Orca", "pid": 7, "created": 50.5, "session_id": "c1", "can_close": True, "reason": None,
+    }
+
+
+def test_list_does_not_offer_to_close_a_process_it_cannot_tell_from_a_gator_terminal(scanned, monkeypatch):
+    import agent_liveness
+    from routes import terminal
+
+    live_claude(monkeypatch, "Live name")
+
+    def strict_fails(strict=False):
+        if strict:
+            raise terminal.pty_client.HostError("old host")
+        return {}
+
+    monkeypatch.setattr(terminal, "pty_pid_map", strict_fails)
+    monkeypatch.setattr(agent_liveness, "owning_pty", lambda pid, owners: None)
+    monkeypatch.setattr(agent_liveness, "location_label", lambda pid: "Orca")
+    monkeypatch.setattr(agent_liveness, "closable", lambda agent, pid: (True, None))
+    data = client().get("/api/agent-sessions", params={"project_name": "demo"}).json()
+    c1 = next(s for s in data["sessions"] if s["id"] == "c1")
+    assert c1["live_elsewhere"] is True
+    assert c1["live_elsewhere_in"]["can_close"] is False and c1["live_elsewhere_in"]["reason"]
+
+
+def test_list_does_not_offer_to_close_an_unrecognised_process(scanned, monkeypatch):
+    import agent_liveness
+
+    live_claude(monkeypatch, "Live name")
+    monkeypatch.setattr(agent_liveness, "owning_pty", lambda pid, owners: None)
+    monkeypatch.setattr(agent_liveness, "closable", lambda agent, pid: (False, "Close it yourself."))
+    data = client().get("/api/agent-sessions", params={"project_name": "demo"}).json()
+    c1 = next(s for s in data["sessions"] if s["id"] == "c1")
+    assert c1["live_elsewhere_in"]["can_close"] is False
+    assert c1["live_elsewhere_in"]["reason"] == "Close it yourself."
+
+
+def test_list_keeps_the_stored_title_when_nothing_is_live(scanned):
+    data = client().get("/api/agent-sessions", params={"project_name": "demo"}).json()
+    c1 = next(s for s in data["sessions"] if s["id"] == "c1")
+    assert c1["title"] == "Older claude" and "live_elsewhere" not in c1
+
+
+def test_preview_returns_redacted_messages(monkeypatch):
+    stored = [{"role": "user", "text": "hello"}, {"role": "assistant", "text": f"key {FAKE}"}]
+    monkeypatch.setattr(ags, "find_session", lambda repo, agent, sid, **kw: {"agent": "claude", "preview": stored})
     r = client().get("/api/agent-sessions/claude/c1/preview", params={"project_name": "demo"})
     assert r.status_code == 200
     msgs = r.json()["messages"]
@@ -122,12 +235,16 @@ def test_preview_rejects_bad_agent_and_id():
     assert client().get("/api/agent-sessions/claude/bad%20id/preview", params={"project_name": "demo"}).status_code == 400
 
 
-def test_preview_unknown_project_session_or_deleted_file_is_404(tmp_path, monkeypatch):
+def test_preview_unknown_project_session_or_unreadable_store_is_404(monkeypatch):
     assert client().get("/api/agent-sessions/claude/c1/preview", params={"project_name": "nope"}).status_code == 404
     monkeypatch.setattr(ags, "find_session", lambda repo, agent, sid, **kw: None)
     assert client().get("/api/agent-sessions/claude/c1/preview", params={"project_name": "demo"}).status_code == 404
-    gone = {"agent": "claude", "path": str(tmp_path / "gone.jsonl")}
-    monkeypatch.setattr(ags, "find_session", lambda repo, agent, sid, **kw: gone)
+    monkeypatch.setattr(ags, "find_session", lambda repo, agent, sid, **kw: {"agent": "crush"})
+
+    def unreadable(rec):
+        raise OSError("database is gone")
+
+    monkeypatch.setattr(ags, "preview", unreadable)
     assert client().get("/api/agent-sessions/claude/c1/preview", params={"project_name": "demo"}).status_code == 404
 
 
