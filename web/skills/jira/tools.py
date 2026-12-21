@@ -1708,6 +1708,10 @@ def _tool_jira_open_create_form(
                         continue
                     if fkey == "assignee" and assignee_account_id:
                         continue
+                    if fkey == "description" and description:
+                        continue
+                    if fkey == "reporter":
+                        continue
                     if fkey in ("parent", "customfield_10014") and parent_key:
                         continue
                     if fkey in parsed_extra:
