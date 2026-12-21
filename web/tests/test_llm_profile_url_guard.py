@@ -265,6 +265,32 @@ def test_model_fetch_ignores_invalid_optional_context_metadata():
     assert profile["model_context_windows"] == {"known-context": 8192}
 
 
+def test_model_fetch_reads_vision_from_endpoint_metadata_and_keeps_hand_set_entries():
+    profile = {
+        "type": "local",
+        "base_url": "http://localhost:1234/v1",
+        "api_key": "",
+        "api_key_header": "",
+        "user_id": "",
+        "model_vision": {"hand-set": False},
+    }
+    v1_resp = _make_httpx_response(200, {"data": [
+        {"id": "sees", "architecture": {"input_modalities": ["text", "image"]}},
+        {"id": "text-only", "input_modalities": ["text"]},
+        {"id": "flagged", "capabilities": {"vision": True}},
+        {"id": "hand-set", "supports_vision": True},
+        {"id": "claude-looking-name"},
+    ]})
+    lms_resp = _make_httpx_response(200, {"data": [{"id": "lms-vlm", "type": "vlm"}, {"id": "lms-llm", "type": "llm"}]})
+
+    with patch("httpx.get", side_effect=[v1_resp, lms_resp]):
+        cr._fetch_profile_models(profile)
+
+    assert profile["model_vision"] == {
+        "sees": True, "text-only": False, "flagged": True, "hand-set": False, "lms-vlm": True, "lms-llm": False,
+    }
+
+
 # ── model_context_windows normalization via real load_profile ─────────────────
 
 @pytest.mark.parametrize("ctx_windows,model_id,expected_ctx", [
@@ -319,3 +345,35 @@ def test_context_window_mixed_valid_invalid_via_load_profile():
     assert registry.MODEL_REGISTRY["b"].context_window == 200000
     assert registry.MODEL_REGISTRY["c"].context_window == 200000
     assert registry.MODEL_REGISTRY["d"].context_window == 4096
+
+
+# ── Stale gateway key header must not hijack direct-provider auth ─────────────
+
+_REAL_FETCH = cr._fetch_profile_models  # captured before _stub_config replaces it
+
+@pytest.mark.parametrize("ptype", ["openai", "anthropic", "gemini", "local"])
+async def test_save_drops_key_header_for_types_without_header_field(ptype, monkeypatch):
+    """The Add Provider form defaults api_key_header to the gateway's
+    Ocp-Apim-Subscription-Key and hides the field for direct providers, but
+    still submits it. The server must not use it: OpenAI got the key in the
+    wrong header, no Bearer, and answered 401 'Invalid API key'."""
+    cfg = _stub_config(monkeypatch)
+    sent = {}
+
+    def fake_get(url, headers=None, **kwargs):
+        sent["headers"] = headers
+        return _make_httpx_response(200, {"data": [{"id": "gpt-4o"}]})
+
+    monkeypatch.setattr(cr, "_fetch_profile_models", _REAL_FETCH)
+    with patch("httpx.get", side_effect=fake_get):
+        await cr.create_or_update_llm_profile({
+            "type": ptype,
+            "base_url": "https://api.openai.com",
+            "api_key": "aigator-fake-api-key",  # pragma: allowlist secret
+            "api_key_header": "Ocp-Apim-Subscription-Key",  # pragma: allowlist secret
+            "name": "direct",
+        })
+
+    assert sent["headers"].get("Authorization") == "Bearer aigator-fake-api-key"
+    assert "Ocp-Apim-Subscription-Key" not in sent["headers"]
+    assert cfg["llm_profiles"][0]["api_key_header"] == ""
