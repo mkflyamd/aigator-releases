@@ -313,15 +313,16 @@ async def test_a_quiet_window_can_be_opened_again(w):
     assert w.host.delivered == [("pty-1", "run the tests")]
 
 
-async def test_a_stale_untagged_message_is_skipped_with_the_notice_and_does_not_extend_the_window(w):
+async def test_a_stale_untagged_message_is_skipped_with_the_notice_and_the_notice_extends_the_window(w):
     await opened(w)
     w.clock.now += 20 * MINUTE
     await say(w, "too old", age=16 * MINUTE)
     assert w.host.delivered == []
     assert w.channel.posted[-1] == commands.stale_skipped(1, 900)
+    assert window_of(w)[1] == pytest.approx(w.clock.now + WINDOW)
     w.clock.now += 11 * MINUTE
     await w.runner.tick()
-    assert window_of(w) is None
+    assert window_of(w) is not None
 
 
 async def test_a_waiting_prompt_keeps_the_window_open(w):
@@ -393,6 +394,35 @@ async def test_the_12_hour_deadline_closes_the_window_and_posts_only_the_timeout
     await w.runner.tick()
     assert w.channel.posted == [commands.greeting(False), commands.timed_out(12 * 3600)]
     assert window_of(w) is None
+
+
+async def test_the_12_hour_cap_still_closes_a_window_that_posts_keep_open(w):
+    await opened(w)
+    deadline = w.runner._master.record()["deadline"]
+    while w.clock.now < deadline - 45 * MINUTE:
+        w.clock.now += 25 * MINUTE
+        await w.runner._post("Still working.")
+    assert window_of(w) is not None
+    assert w.runner._master.record()["deadline"] == deadline
+    w.clock.now = deadline + 1
+    await w.runner.tick()
+    assert w.channel.posted[-1] == commands.timed_out(12 * 3600)
+    assert window_of(w) is None
+
+
+async def test_the_turns_off_soon_notice_does_not_extend_the_window(w):
+    await opened(w)
+    deadline = w.runner._master.record()["deadline"]
+    while w.clock.now < deadline - 45 * MINUTE:
+        w.clock.now += 25 * MINUTE
+        await w.runner._post("Still working.")
+    w.clock.now = deadline - 20 * MINUTE
+    await w.runner._post("Still working.")
+    until = window_of(w)[1]
+    w.clock.now = deadline - 10 * MINUTE
+    await w.runner.tick()
+    assert w.channel.posted[-1] == commands.turns_off_soon(900)
+    assert window_of(w)[1] == until
 
 
 # ---------------------------------------------------------------- restart
@@ -1154,14 +1184,12 @@ async def test_too_long_is_said_every_time_and_the_attachment_line_once_per_wind
     assert w.host.delivered == []
 
 
-async def test_a_held_back_message_does_not_slide_the_window(w):
+async def test_a_held_back_message_is_not_run_and_its_notice_keeps_the_window_open(w):
     await opened(w)
     w.clock.now += 20 * MINUTE
     await say(w, LONG)
-    w.clock.now += 11 * MINUTE
-    await say(w, "run the tests")
     assert w.host.delivered == []
-    assert commands.chat_closed_quiet() in w.channel.posted
+    assert window_of(w)[1] == pytest.approx(w.clock.now + WINDOW)
 
 
 async def test_the_plain_line_is_not_posted_once_remote_control_is_stopped(w):

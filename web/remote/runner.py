@@ -397,7 +397,7 @@ class RemoteRunner:
     async def notify_post(self, text: str, peer_session_id: str = "") -> NotifyOutcome:
         """One update an agent chose to send, as the chat's own message. It goes straight to the adapter, which
         still checks the recipient, the marker and the auto-send gate, and says how it ended: `_post` would
-        swallow a refusal. It touches no session, prompt, menu or window. A post whose id is known is remembered
+        swallow a refusal. It touches no session, prompt or menu; a posted update keeps an open window open. A post whose id is known is remembered
         for the loop guard, and with `peer_session_id` a quote-reply to it goes back to that agent."""
         if not self.live:
             return NotifyOutcome.NOT_LIVE
@@ -414,6 +414,7 @@ class RemoteRunner:
             _log.warning("Remote control got no clear answer posting an agent's update: %s", exc)
             return NotifyOutcome.UNCERTAIN
         self._remember_peer_message(message_id or "", peer_session_id)
+        self._keep_open()
         return NotifyOutcome.POSTED
 
     async def report_queued_after_switch_off(self) -> None:
@@ -493,12 +494,12 @@ class RemoteRunner:
         slept = self._slept
         await self._post(commands.asleep(*slept) if slept else commands.stale_skipped(skipped, limit(self._stale)))
 
-    async def _post(self, text: str) -> str:
+    async def _post(self, text: str, keeps_open: bool = True) -> str:
         """The id of the posted message, or "" when nothing was posted or the channel gave no id."""
-        return await self._try_post(text) or ""
+        return await self._try_post(text, keeps_open) or ""
 
     def _keep_open(self) -> None:
-        """An agent's own update keeps an open window open. A closed window is not revived, so a closed notice never does."""
+        """Any post Gator makes restarts the quiet period of an open window. A closed window is never revived."""
         if self._window.is_open():
             self._window.extend()
 
@@ -545,16 +546,16 @@ class RemoteRunner:
                     notice = commands.part_unsure(number, len(parts))
                 await self._post_now(notice, quiet=True)
 
-    async def _try_post(self, text: str) -> str | None:
+    async def _try_post(self, text: str, keeps_open: bool = True) -> str | None:
         """The id of the posted message ("" when the channel posted but gave no id), or None when it did not post.
         Waits for a reply in parts to finish, so nothing lands between its parts."""
         async with self._parts_lock:
-            return await self._post_now(text, quiet=True)
+            return await self._post_now(text, quiet=True, keeps_open=keeps_open)
 
-    async def _post_now(self, text: str, quiet: bool = False) -> str | None:
+    async def _post_now(self, text: str, quiet: bool = False, keeps_open: bool = True) -> str | None:
         """One post. Raises PostUncertain when the chat may have received it, unless `quiet`."""
         try:
-            return await asyncio.to_thread(self._channel.post, text) or ""
+            posted = await asyncio.to_thread(self._channel.post, text) or ""
         except AutosendOff:
             if not self._autosend_noticed:
                 self._autosend_noticed = True
@@ -565,6 +566,10 @@ class RemoteRunner:
                 raise
         except Exception as exc:
             _log.warning("Remote control could not post a reply: %s", exc)
+        else:
+            if keeps_open:
+                self._keep_open()
+            return posted
         return None
 
     async def poll(self) -> None:
@@ -689,7 +694,7 @@ class RemoteRunner:
         """The first plain message after the chat closes gets one line on how to reopen it; then nothing until it opens."""
         if self._hint_armed and self._enabled and self._guard.armed:
             self._hint_armed = False
-            await self._post(commands.chat_closed_hint(self._ticks()))
+            await self._post(commands.chat_closed_hint(self._ticks()), keeps_open=False)
 
     async def _note_not_armed(self, message: InboundMessage) -> None:
         """A command that arrives while the switch is on but no window is open gets one plain line,
@@ -704,7 +709,10 @@ class RemoteRunner:
         if message.created_at > 0 and self._clock() - message.created_at > limit(self._stale):
             return
         self._not_armed_noticed = key
-        await self._post(commands.not_armed() if record is None else commands.timed_out_reply(master_window.ARM_SECONDS))
+        await self._post(
+            commands.not_armed() if record is None else commands.timed_out_reply(master_window.ARM_SECONDS),
+            keeps_open=False,
+        )
 
     async def _note_not_sent(self, message: InboundMessage, reply: Callable[[], str]) -> bool:
         if not self.live or self._clock() - message.created_at > limit(self._stale):
@@ -735,7 +743,7 @@ class RemoteRunner:
     async def _close_if_expired(self) -> None:
         if self._window.expired() and not self._anyone_waiting():
             self._window.close()
-            await self._post(commands.chat_closed_quiet(back=self._drop_target()))
+            await self._post(commands.chat_closed_quiet(back=self._drop_target()), keeps_open=False)
 
     def _is_own(self, message: InboundMessage) -> bool:
         return commands.is_own_message(message.text) or self._state.is_own_post(
@@ -797,7 +805,7 @@ class RemoteRunner:
             await self._open_chat()
         elif kind == "bye":
             self._window.close()
-            await self._post(commands.chat_closed_bye(back=self._drop_target()))
+            await self._post(commands.chat_closed_bye(back=self._drop_target()), keeps_open=False)
         elif kind == "list":
             await self._post(await self._list_text())
         elif kind in ("summon", "summonall"):
@@ -1984,7 +1992,6 @@ class RemoteRunner:
         message_id = await self._try_post(text)
         if message_id is None:
             return False
-        self._keep_open()
         # Posted but the channel gave no id: remember it as sent so it is never posted twice; no reply can route to it.
         route_id = message_id or f"{UNROUTED_PREFIX}{prompt.id}"
         try:
@@ -2174,7 +2181,6 @@ class RemoteRunner:
             if self.live:
                 await self._notify_waiting()
         elif event.kind == "completed":
-            self._keep_open()
             waiting = commands.asks_a_question(event.text)
             session.waiting = waiting
             ref = self._peer_ref(session)
@@ -2383,7 +2389,8 @@ class RemoteRunner:
             await self._post(
                 commands.timed_out(
                     master_window.ARM_SECONDS, asleep=asleep, waiting=waiting, back=self._drop_target(), away=had_away
-                )
+                ),
+                keeps_open=False,
             )
 
     async def _warn_if_due(self) -> None:
@@ -2397,4 +2404,4 @@ class RemoteRunner:
         if self._state.channel_value(channel, "warned") == deadline:
             return
         self._state.set_channel_value(channel, "warned", deadline)
-        await self._post(commands.turns_off_soon(master_window.WARN_SECONDS))
+        await self._post(commands.turns_off_soon(master_window.WARN_SECONDS), keeps_open=False)
