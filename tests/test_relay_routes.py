@@ -59,7 +59,19 @@ def test_state_lists_the_agents_and_the_switches(client, csrf, world):
     assert body["admin_allows"] is True and body["enabled"] is True
     assert [a["id"] for a in body["agents"]] == [first]
     assert body["agents"][0]["name"] == "alpha" and body["agents"][0]["opted_out"] is False
+    assert body["agents"][0]["agent"] == "claude"
     assert body["links"] == []
+
+
+def test_an_agent_without_a_title_is_sent_with_an_empty_name_not_a_session_id(client, csrf, world, monkeypatch):
+    monkeypatch.setattr("agent_wake.title_of", lambda project, agent, session: "")
+    pid = str(uuid.uuid4())
+    now = time.time()
+    agent_suspend._remember(
+        pid, {"agent": "claude", "project_id": "demo", "session_id": "a3267b7a-0000", "title": "", "at": now}, now
+    )
+    body = client.get("/api/relay", headers=csrf).json()
+    assert body["agents"][0]["name"] == ""
 
 
 def test_the_admin_lock_shows_in_the_state(client, csrf, world):
@@ -93,6 +105,29 @@ def test_the_user_switch_round_trips(client, csrf, world):
     assert client.get("/api/relay", headers=csrf).json()["enabled"] is True
 
 
+def test_an_unreadable_settings_file_refuses_the_change_and_is_reported(client, csrf, world, monkeypatch):
+    relay_settings.set_user_messaging(True)
+    path = relay_settings.settings_file()
+    before = path.read_bytes()
+    a = agent(world, "alpha")
+    real_read_text = pathlib.Path.read_text
+
+    def unreadable(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError("locked")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", unreadable)
+    switched = client.post("/api/relay/settings", json={"enabled": False}, headers=csrf)
+    assert switched.status_code == 503
+    assert "nothing was changed" in switched.json()["detail"]
+    opted = client.post("/api/relay/opt-out", json={"endpoint_id": a, "opted_out": True}, headers=csrf)
+    assert opted.status_code == 503
+    state = client.get("/api/relay", headers=csrf).json()
+    assert state["settings_readable"] is False and state["enabled"] is False
+    assert path.read_bytes() == before
+
+
 def test_the_self_chat_switch_round_trips_and_shows_the_admin_lock(client, csrf, world):
     state = client.get("/api/relay", headers=csrf).json()
     assert state["self_chat_autosend"] is False and state["self_chat_admin_allows"] is True
@@ -102,6 +137,24 @@ def test_the_self_chat_switch_round_trips_and_shows_the_admin_lock(client, csrf,
     pol._reset_cache()
     assert client.get("/api/relay", headers=csrf).json()["self_chat_admin_allows"] is False
     assert relay_settings.self_chat_autosend_allowed() is False
+
+
+def test_an_unreadable_settings_file_refuses_the_self_chat_switch(client, csrf, world, monkeypatch):
+    relay_settings.set_user_messaging(True)
+    path = relay_settings.settings_file()
+    before = path.read_bytes()
+    real_read_text = pathlib.Path.read_text
+
+    def unreadable(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError("locked")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", unreadable)
+    switched = client.post("/api/relay/self-chat-autosend", json={"enabled": True}, headers=csrf)
+    assert switched.status_code == 503
+    assert "nothing was changed" in switched.json()["detail"]
+    assert path.read_bytes() == before
 
 
 def test_a_link_is_made_between_two_known_agents_and_can_be_stopped(client, csrf, world):
