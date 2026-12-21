@@ -53,7 +53,7 @@ def _close_fakes(monkeypatch, meta, host_labels=None):
 
     closed, unpinned = [], []
     monkeypatch.setattr(terminal, "_pty_sessions", {"pty-9": _Registered(meta)} if meta is not None else {})
-    monkeypatch.setattr(terminal, "host_session_labels", lambda sid: host_labels or {})
+    monkeypatch.setattr(terminal, "_list_host_sessions", lambda: [{"id": "pty-9", "meta": host_labels}] if host_labels else [])
     monkeypatch.setattr(terminal, "close_pty_session", lambda sid: closed.append(sid) or True)
     monkeypatch.setattr(generic_agent, "unpin_session", lambda sid: unpinned.append(sid))
     monkeypatch.setattr(agent_suspend, "forget", lambda sid: None)
