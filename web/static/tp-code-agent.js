@@ -4,7 +4,7 @@
 // ── State ──────────────────────────────────────────────────────────────────────
 let _caProjects = []; // [{name, repo_path, source}]
 let _caActiveProject = null; // active project name string (global to this browser tab)
-let _caLeftView = 'scm'; // 'scm' | 'explorer' | 'history' — which view the left pane shows
+let _caLeftView = 'history'; // 'history' | 'scm' | 'explorer' — which view the left pane shows
 let _caOpenDiffFile = null; // repo-relative path of the file currently open in the right pane (if a Changes diff), else null
 
 // ── Session scoping ───────────────────────────────────────────────────────────
@@ -103,7 +103,7 @@ function _initCodeAgentPane() {
     leftCol.style.display = '';
     // Render source control panel into the left column
     leftCol.innerHTML = _caSourceControlPanel();
-    if (_caLeftView !== 'scm') _caSetLeftView(_caLeftView);
+    if (_caLeftView !== 'history') _caSetLeftView(_caLeftView);
   }
   const rightCol = document.getElementById('tp-right-col');
   if (rightCol) {
@@ -122,6 +122,7 @@ function _initCodeAgentPane() {
     _caRenderProjectSwitcher(_caActiveProject, _caProjects);
     _caRefreshSourceControl();
     _caStartSourceControlPolling();
+    if (_caActiveProject) _caSetLeftView(_caStoredLeftView(_caActiveProject));
     // Re-attach any already-live terminal into the freshly-rebuilt DOM BEFORE
     // deciding whether to show Start/Resume. This path runs on a full return
     // from another skill (Teams/Email), which tears down and rebuilds
@@ -143,7 +144,7 @@ function _initCodeAgentPane() {
     if (_caActiveProject && typeof _activeTabId !== 'undefined') {
       const _proj = _caProjects.find((p) => p.name === _caActiveProject);
       if (_proj && _proj.repo_path) {
-        _caShowAgentStartOrTerminal(_activeTabId, _proj, _proj.repo_path);
+        _caShowAgentStartOrTerminal(_activeTabId, _proj, _caActiveFolder(_proj));
       }
     }
   };
@@ -167,11 +168,11 @@ function _caSourceControlPanel() {
   return `
     <div class="ca-sc-panel">
       <div class="ca-sc-viewtabs">
+        <button class="ca-sc-viewtab active" id="ca-viewtab-history" aria-pressed="true" title="History" aria-label="History"${gatorActionAttrs('_caSetLeftView', ['history'])}>${_CA_TAB_ICON_HISTORY}</button>
+        <button class="ca-sc-viewtab" id="ca-viewtab-scm" aria-pressed="false" title="Changes" aria-label="Changes"${gatorActionAttrs('_caSetLeftView', ['scm'])}>${_CA_TAB_ICON_CHANGES}</button>
         <button class="ca-sc-viewtab" id="ca-viewtab-explorer" aria-pressed="false" title="Files" aria-label="Files"${gatorActionAttrs('_caSetLeftView', ['explorer'])}>${_CA_TAB_ICON_FILES}</button>
-        <button class="ca-sc-viewtab active" id="ca-viewtab-scm" aria-pressed="true" title="Changes" aria-label="Changes"${gatorActionAttrs('_caSetLeftView', ['scm'])}>${_CA_TAB_ICON_CHANGES}</button>
-        <button class="ca-sc-viewtab" id="ca-viewtab-history" aria-pressed="false" title="History" aria-label="History"${gatorActionAttrs('_caSetLeftView', ['history'])}>${_CA_TAB_ICON_HISTORY}</button>
       </div>
-      <div id="ca-scm-view" class="ca-scm-view">
+      <div id="ca-scm-view" class="ca-scm-view" style="display:none">
         <div class="ca-sc-section-wrapper">
           <div class="ca-sc-section-label" id="ca-sc-files-label" style="display:none">CHANGES</div>
           <div id="ca-sc-files" class="ca-sc-scroll-region ca-sc-files-scroll">
@@ -188,7 +189,7 @@ function _caSourceControlPanel() {
           <div class="ca-sc-loading"></div>
         </div>
       </div>
-      <div id="ca-hist-view" class="ca-hist-view" style="display:none">
+      <div id="ca-hist-view" class="ca-hist-view">
         <div class="ah-search">
           <input
             id="ca-hist-search"
@@ -199,16 +200,33 @@ function _caSourceControlPanel() {
           />
         </div>
         <div id="ca-hist-list" class="ah-list"></div>
+        <div id="ah-status" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
       </div>
     </div>`;
 }
 
-// ── Left pane view toggle (Source Control / Explorer / History) ─────────────
+// ── Left pane view toggle (History / Changes / Files) ───────────────────────
+const _CA_LEFT_VIEWS = ['history', 'scm', 'explorer'];
+const _CA_LEFT_VIEW_KEY = 'gator.codeagent.leftview.';
+
+function _caStoredLeftView(project) {
+  try {
+    const v = localStorage.getItem(_CA_LEFT_VIEW_KEY + project);
+    if (_CA_LEFT_VIEWS.includes(v)) return v;
+  } catch (_) {}
+  return 'history';
+}
+
 function _caSetLeftView(view) {
-  const panes = { scm: 'ca-scm-view', explorer: 'ca-fe-view', history: 'ca-hist-view' };
-  if (!panes[view]) view = 'scm';
+  const panes = { history: 'ca-hist-view', scm: 'ca-scm-view', explorer: 'ca-fe-view' };
+  if (!panes[view]) view = 'history';
   if (!Object.values(panes).every((id) => document.getElementById(id))) return;
   _caLeftView = view;
+  if (_caActiveProject) {
+    try {
+      localStorage.setItem(_CA_LEFT_VIEW_KEY + _caActiveProject, view);
+    } catch (_) {}
+  }
   Object.entries(panes).forEach(([name, id]) => {
     document.getElementById(id).style.display = name === view ? '' : 'none';
     const tab = document.getElementById('ca-viewtab-' + name);
@@ -237,7 +255,85 @@ function _caLeftViewRefresh() {
 // its own) - Gator has no way to know when to invalidate automatically, so
 // caching for the browser session and relying on the existing refresh
 // button as the manual escape hatch is the simplest correct fix.
-const _caGitCache = {}; // project name -> {status, log, sig}
+const _caGitCache = {}; // project|folder key -> {status, log, sig}
+const _caWorktreeSel = {}; // project name -> selected worktree path ('' / absent = project folder)
+const _caWorktreeLists = {}; // project name -> worktrees from the last fetch
+const _caBranchOf = {}; // project name -> branch shown for its selected folder
+
+function _caSelectedWorktree(project) {
+  return _caWorktreeSel[project] || '';
+}
+
+function _caCacheKey(project) {
+  return window.codeBranchHelpers.folderKey(project, _caSelectedWorktree(project));
+}
+
+// Read-route URL for the project's selected folder (the project itself, or one of its worktrees).
+function _caApiUrl(path, project, extra) {
+  const wt = _caSelectedWorktree(project);
+  return (
+    `/api/code_agent/${path}?project_name=${encodeURIComponent(project)}` +
+    (wt ? `&worktree=${encodeURIComponent(wt)}` : '') +
+    (extra || '')
+  );
+}
+
+// Folder that views and new terminals should use: the selected worktree, else the project folder.
+function _caActiveFolder(project) {
+  const p = typeof project === 'string' ? _caProjects.find((x) => x.name === project) : project;
+  if (!p) return '';
+  return _caSelectedWorktree(p.name) || p.repo_path || '';
+}
+
+// Branch and worktree-ness of a terminal's folder, for tab tooltips and badges.
+function _caFolderInfo(projectName, cwd) {
+  const h = window.codeBranchHelpers;
+  const proj = _caProjects.find((p) => p.name === projectName);
+  const hit = (_caWorktreeLists[projectName] || []).find((w) => h.sameFolder(w.path, cwd));
+  return {
+    branch: hit ? hit.branch || '' : '',
+    inWorktree: !!proj && h.isWorktreeFolder(cwd, proj.repo_path),
+  };
+}
+
+async function _caRefreshWorktrees(project) {
+  let list;
+  try {
+    const r = await fetch(
+      `/api/code_agent/git/worktrees?project_name=${encodeURIComponent(project)}`,
+    );
+    if (!r.ok) return;
+    list = (await r.json()).worktrees || [];
+  } catch (_) {
+    return;
+  }
+  const changed = JSON.stringify(list) !== JSON.stringify(_caWorktreeLists[project] || []);
+  _caWorktreeLists[project] = list;
+  const sel = _caSelectedWorktree(project);
+  if (sel && !list.some((w) => window.codeBranchHelpers.sameFolder(w.path, sel))) {
+    // The worktree was removed outside Gator: fall back to the project folder.
+    delete _caWorktreeSel[project];
+    if (project === _caActiveProject) _caRefreshSourceControl(true);
+  }
+  if (changed && typeof _genAgentRenderTabs === 'function' && typeof _activeTabId !== 'undefined') {
+    _genAgentRenderTabs(_activeTabId);
+  }
+}
+
+// Point the Changes and Files views (and new terminals) at a worktree; '' means the project folder.
+function _caSelectWorktree(project, path) {
+  const main = (_caWorktreeLists[project] || []).find((w) => w.is_main);
+  const target =
+    !path || (main && window.codeBranchHelpers.sameFolder(main.path, path)) ? '' : path;
+  if (_caSelectedWorktree(project) === target) return;
+  if (target) _caWorktreeSel[project] = target;
+  else delete _caWorktreeSel[project];
+  if (project !== _caActiveProject) return;
+  if (_caOpenDiffFile) _caCloseFileDiff('ca-file-diff-view');
+  _caRefreshSourceControl(true);
+  const tree = document.getElementById('ca-fe-root');
+  if (tree) _caLoadFileTree('', tree, 0);
+}
 
 // Cheap signature of everything _caRenderSourceControl actually draws - lets
 // the background poller below skip re-rendering (and thus flickering) when a
@@ -258,7 +354,8 @@ function _caGitSig(status, log) {
 
 function _caRefreshSourceControl(force) {
   if (!_caActiveProject) return;
-  const cached = _caGitCache[_caActiveProject];
+  _caRefreshWorktrees(_caActiveProject);
+  const cached = _caGitCache[_caCacheKey(_caActiveProject)];
   if (cached && !force) {
     _caRenderSourceControl(cached.status, cached.log);
     return;
@@ -272,20 +369,18 @@ function _caRefreshSourceControl(force) {
     commitsEl.style.display = 'none';
   }
   const _project = _caActiveProject;
+  const _key = _caCacheKey(_project);
   Promise.all([
-    fetch(`/api/code_agent/git/status?project_name=${encodeURIComponent(_project)}`).then((r) =>
-      r.ok ? r.json() : null,
-    ),
-    fetch(`/api/code_agent/git/log?project_name=${encodeURIComponent(_project)}`).then((r) =>
-      r.ok ? r.json() : null,
-    ),
+    fetch(_caApiUrl('git/status', _project)).then((r) => (r.ok ? r.json() : null)),
+    fetch(_caApiUrl('git/log', _project)).then((r) => (r.ok ? r.json() : null)),
   ])
     .then(([status, log]) => {
-      _caGitCache[_project] = { status, log, sig: _caGitSig(status, log) };
+      _caGitCache[_key] = { status, log, sig: _caGitSig(status, log) };
       // The user may have switched to a different project while this was in
       // flight - still cache the result for later, but don't render stale
       // data over whatever's now showing.
-      if (_project === _caActiveProject) _caRenderSourceControl(status, log);
+      if (_project === _caActiveProject && _key === _caCacheKey(_project))
+        _caRenderSourceControl(status, log);
     })
     .catch(() => {
       if (_project === _caActiveProject && filesEl)
@@ -330,20 +425,18 @@ function _caStartSourceControlPolling() {
       return;
     }
     const _project = _caActiveProject;
+    const _key = _caCacheKey(_project);
+    _caRefreshWorktrees(_project);
     Promise.all([
-      fetch(`/api/code_agent/git/status?project_name=${encodeURIComponent(_project)}`).then((r) =>
-        r.ok ? r.json() : null,
-      ),
-      fetch(`/api/code_agent/git/log?project_name=${encodeURIComponent(_project)}`).then((r) =>
-        r.ok ? r.json() : null,
-      ),
+      fetch(_caApiUrl('git/status', _project)).then((r) => (r.ok ? r.json() : null)),
+      fetch(_caApiUrl('git/log', _project)).then((r) => (r.ok ? r.json() : null)),
     ])
       .then(([status, log]) => {
-        if (_project !== _caActiveProject) return; // switched away while in flight
+        if (_project !== _caActiveProject || _key !== _caCacheKey(_project)) return; // switched away while in flight
         const newSig = _caGitSig(status, log);
-        const cached = _caGitCache[_project];
+        const cached = _caGitCache[_key];
         if (cached && cached.sig === newSig) return; // nothing changed - skip render, no flicker
-        _caGitCache[_project] = { status, log, sig: newSig };
+        _caGitCache[_key] = { status, log, sig: newSig };
         _caRenderSourceControl(status, log);
       })
       .catch(() => {})
@@ -413,17 +506,42 @@ function _caRenderSourceControl(status, log) {
   if (log) {
     // Cache branch name so _caRenderRefBadges can highlight the active branch
     window._caCurrentBranch = log.branch || '';
+    if (_caBranchOf[_caActiveProject] !== (log.branch || '')) {
+      _caBranchOf[_caActiveProject] = log.branch || '';
+      _caRenderProjectSwitcher(_caActiveProject, _caProjects);
+    }
     // Header: branch name + ahead/behind indicator
-    const aheadHtml = log.ahead
-      ? `<span class="ca-sc-sync-local" title="${log.ahead} unpushed commit${log.ahead !== 1 ? 's' : ''}">↑${log.ahead}</span>`
-      : '';
-    const behindHtml = log.behind
-      ? `<span class="ca-sc-sync-remote" title="${log.behind} unpulled commit${log.behind !== 1 ? 's' : ''}">↓${log.behind}</span>`
-      : '';
-    const syncBadge =
-      log.ahead || log.behind ? ` <span class="ca-sc-sync">${aheadHtml}${behindHtml}</span>` : '';
+    const syncPart = (cls, arrow, count, noun) => {
+      const part = document.createElement('span');
+      part.className = cls;
+      part.title = `${count} ${noun} commit${count !== 1 ? 's' : ''}`;
+      part.textContent = arrow + count;
+      return part;
+    };
     if (commitsLabel) {
-      commitsLabel.innerHTML = _caEsc(log.branch || 'main') + syncBadge;
+      const branchBtn = document.createElement('button');
+      branchBtn.type = 'button';
+      branchBtn.className = 'ca-sc-branch-btn';
+      branchBtn.title = 'Switch branch or worktree';
+      branchBtn.setAttribute('aria-haspopup', 'menu');
+      branchBtn.dataset.call = '_caShowBranchMenu';
+      branchBtn.dataset.args = JSON.stringify([{ $el: true }]);
+      branchBtn.textContent = (log.branch || 'main') + ' ▾';
+      commitsLabel.replaceChildren(branchBtn);
+      if (_caSelectedWorktree(_caActiveProject)) {
+        const wtBadge = document.createElement('span');
+        wtBadge.className = 'gtp-tab-wt';
+        wtBadge.title = 'Showing a worktree of this project';
+        wtBadge.textContent = 'worktree';
+        commitsLabel.append(' ', wtBadge);
+      }
+      if (log.ahead || log.behind) {
+        const sync = document.createElement('span');
+        sync.className = 'ca-sc-sync';
+        if (log.ahead) sync.append(syncPart('ca-sc-sync-local', '↑', log.ahead, 'unpushed'));
+        if (log.behind) sync.append(syncPart('ca-sc-sync-remote', '↓', log.behind, 'unpulled'));
+        commitsLabel.append(' ', sync);
+      }
       commitsLabel.style.display = '';
     }
     if (commitsEl) {
@@ -583,7 +701,7 @@ function _caShowFileDiff(file, staged) {
   _caMountFileHeaderChip(file, diffId);
 
   fetch(
-    `/api/code_agent/git/diff?project_name=${encodeURIComponent(_caActiveProject)}&file=${encodeURIComponent(file)}&staged=${staged}`,
+    _caApiUrl('git/diff', _caActiveProject, `&file=${encodeURIComponent(file)}&staged=${staged}`),
   )
     .then((r) => r.json())
     .then((data) => {
@@ -690,7 +808,11 @@ function _caDiscardFile(file, status) {
         fetch('/api/code_agent/git/discard', {
           method: 'POST',
           headers: hdrs,
-          body: JSON.stringify({ project_name: _caActiveProject, file }),
+          body: JSON.stringify({
+            project_name: _caActiveProject,
+            file,
+            worktree: _caSelectedWorktree(_caActiveProject),
+          }),
         })
           .then(async (r) => ({ ok: r.ok, data: await r.json().catch(() => ({})) }))
           .then(({ ok, data }) => {
@@ -704,6 +826,7 @@ function _caDiscardFile(file, status) {
           .catch(() => _caShowError('Could not reach the server. Please try again.'));
       });
     },
+    { html: true }, // body wraps the escapeHtml'd filename in <strong>
   );
 }
 
@@ -714,9 +837,7 @@ function _caDiscardFile(file, status) {
 function _caLoadFileTree(relPath, container) {
   if (!_caActiveProject || !container) return;
   container.innerHTML = '<div class="ca-sc-loading"></div>';
-  fetch(
-    `/api/code_agent/files/tree?project_name=${encodeURIComponent(_caActiveProject)}&path=${encodeURIComponent(relPath)}`,
-  )
+  fetch(_caApiUrl('files/tree', _caActiveProject, `&path=${encodeURIComponent(relPath)}`))
     .then((r) => (r.ok ? r.json() : Promise.reject()))
     .then((data) => {
       const entries = data.entries || [];
@@ -795,7 +916,7 @@ function _caBuildFileTreeRow(entry, depth) {
 // what "the current state of this file" means), otherwise a read-only view.
 function _caOpenExplorerFile(file) {
   if (!_caActiveProject) return;
-  const status = _caGitCache[_caActiveProject]?.status;
+  const status = _caGitCache[_caCacheKey(_caActiveProject)]?.status;
   const staged = (status?.staged || []).find((f) => f.file === file);
   const unstaged = (status?.unstaged || []).find((f) => f.file === file);
   const untracked = (status?.untracked || []).find((f) => f.file === file);
@@ -831,9 +952,7 @@ function _caShowFileContent(file) {
   diffEl.innerHTML = `<div id="ca-file-diff-monaco" class="ca-monaco-container"></div>`;
   _caMountFileHeaderChip(file, diffId);
 
-  fetch(
-    `/api/code_agent/file/content?project_name=${encodeURIComponent(_caActiveProject)}&file=${encodeURIComponent(file)}`,
-  )
+  fetch(_caApiUrl('file/content', _caActiveProject, `&file=${encodeURIComponent(file)}`))
     .then((r) => r.json())
     .then((data) => {
       const container = document.getElementById('ca-file-diff-monaco');
@@ -891,11 +1010,11 @@ function _caEmptyState() {
   return `
     <div class="ca-empty-state">
       <div class="ca-empty-icon">&lt;/&gt;</div>
-      <div class="ca-empty-title">Connect your first app</div>
-      <div class="ca-empty-subtitle">Point Gator at your codebase to start making changes in plain English.</div>
+      <div class="ca-empty-title">Open a project folder</div>
+      <div class="ca-empty-subtitle">Point Gator at a folder to start working with a coding agent.</div>
       <div class="ca-empty-actions">
-        <button class="ca-btn-secondary"${gatorActionAttrs('_caAddLocalProject')}>Browse for folder</button>
-        <button class="ca-btn-secondary"${gatorActionAttrs('_caAddGitHubProject')}>Paste a GitHub link</button>
+        <button class="ca-btn-primary"${gatorActionAttrs('_caAddLocalProject')}>Open folder…</button>
+        <button class="ca-btn-link"${gatorActionAttrs('_caAddGitHubProject')}>Paste a GitHub link</button>
       </div>
     </div>`;
 }
@@ -909,20 +1028,16 @@ function _caNoProjectSelectedState() {
     <div class="ca-empty-state">
       <div class="ca-empty-icon">&lt;/&gt;</div>
       <div class="ca-empty-title">Select a project to get started</div>
-      <div class="ca-empty-subtitle">Pick one of your connected apps and I'll open its OpenCode terminal here.</div>
+      <div class="ca-empty-subtitle">Pick one of your projects to open its terminals here.</div>
       <div class="ca-empty-actions">
         <button class="ca-btn-secondary"${gatorActionAttrs('_caShowSessionDropdown')}>Select project ▾</button>
       </div>
     </div>`;
 }
 
-// ── Session selector (project + agent, one chip → one unified dropdown) ──────
-// The left-pane header is narrow. Two separate pills (project ▾ + agent ▾)
-// crammed in together were unclear and truncated. Now a SINGLE chip shows the
-// current state compactly — "● myrepo · OpenCode ▾" — and opens one dropdown
-// with two labeled sections (PROJECT / CODING AGENT). One click, one menu,
-// half the horizontal footprint. A coding "session" = project + agent, which
-// is exactly what this picks.
+// ── Project chip ──────────────────────────────────────────────────────────────
+// One chip ("● project ▾") opens the Projects menu. Rendered in the left pane
+// and cloned into the topbar, next to the Needs-you count.
 function _caRenderProjectSwitcher(activeProject, allProjects) {
   const area = document.getElementById('ca-sc-project-area');
   if (area) {
@@ -934,18 +1049,27 @@ function _caRenderProjectSwitcher(activeProject, allProjects) {
     .forEach((el) => el.remove());
 
   const proj = activeProject ? (allProjects || []).find((p) => p.name === activeProject) : null;
-  const agentLabel = proj ? _CA_AGENT_LABELS[_caProjectAgent(proj)] || _caProjectAgent(proj) : '';
-
   const chip = document.createElement('span');
   chip.className = 'ca-project-switcher ca-session-chip';
-  // "● project · Agent ▾" — the dot signals a project is active; without one
-  // it reads "Select project ▾". The agent label follows after "· " so both
-  // pieces of state are glanceable in the chip itself.
-  chip.textContent = proj ? '● ' + proj.name + ' · ' + agentLabel + ' ▾' : 'Select project ▾';
+  chip.tabIndex = 0;
+  chip.setAttribute('role', 'button');
+  chip.setAttribute('aria-haspopup', 'menu');
+  // "● project ▾": the dot signals a project is active. Which agent a terminal
+  // runs is chosen in the tab strip's "+" menu, so it is not shown here.
+  const branch = proj ? _caBranchOf[proj.name] || '' : '';
+  chip.textContent = proj
+    ? '● ' + proj.name + (branch ? ' · ' + branch : '') + ' ▾'
+    : 'Select project ▾';
   chip.title = proj
-    ? 'Project: ' + proj.name + '  ·  Agent: ' + agentLabel + ' — click to switch'
+    ? 'Project: ' + proj.name + (branch ? ' on ' + branch : '') + ' — click to switch'
     : 'Select a project to work on';
   chip.onclick = _caShowSessionDropdown;
+  chip.onkeydown = (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      _caShowSessionDropdown();
+    }
+  };
   if (area) area.appendChild(chip);
 
   // Also render into the topbar's code-agent area (if the Code tab is active
@@ -955,7 +1079,17 @@ function _caRenderProjectSwitcher(activeProject, allProjects) {
     topbarArea.innerHTML = '';
     const topbarChip = chip.cloneNode(true);
     topbarChip.onclick = _caShowSessionDropdown;
+    topbarChip.onkeydown = chip.onkeydown;
     topbarArea.appendChild(topbarChip);
+    const attn = document.createElement('span');
+    attn.id = 'ca-topbar-attn';
+    attn.className = 'ca-topbar-attn';
+    attn.hidden = true;
+    attn.setAttribute('role', 'status');
+    topbarArea.appendChild(attn);
+    if (window.agentHistory && typeof window.agentHistory.updateDot === 'function') {
+      window.agentHistory.updateDot();
+    }
   }
 }
 
@@ -1200,21 +1334,70 @@ function _caInstallBodyObserver() {
 
 // ── Terminal theme ─────────────────────────────────────────────────────────────
 
-function _caXtermTheme() {
+// xterm's built-in ANSI palette is tuned for dark backgrounds: white, bright
+// white and yellow text (shell syntax highlighting, TUI agents) vanishes on a
+// light canvas. Light mode needs its own palette.
+const _CA_XTERM_LIGHT_ANSI = {
+  black: '#24292f',
+  red: '#cf222e',
+  green: '#116329',
+  yellow: '#7d4e00',
+  blue: '#0550ae',
+  magenta: '#8250df',
+  cyan: '#1b7c83',
+  white: '#6e7781',
+  brightBlack: '#57606a',
+  brightRed: '#a40e26',
+  brightGreen: '#1a7f37',
+  brightYellow: '#633c01',
+  brightBlue: '#0969da',
+  brightMagenta: '#6639ba',
+  brightCyan: '#1b7c83',
+  brightWhite: '#57606a',
+};
+
+function _caIsLightTheme() {
   // The app theme is the single source of truth (ThemeManager sets data-theme).
-  const light = document.documentElement.getAttribute('data-theme') === 'light';
-  return light
-    ? { background: '#ffffff', foreground: '#0f172a', cursor: '#0f172a' }
-    : { background: '#0b0d12', foreground: '#d4d4d4', cursor: '#d4d4d4' };
+  return document.documentElement.getAttribute('data-theme') === 'light';
+}
+
+function _caThemeVar(name, fallback) {
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return v || fallback;
+}
+
+function _caXtermTheme() {
+  if (!_caIsLightTheme()) {
+    return { background: '#0b0d12', foreground: '#d4d4d4', cursor: '#d4d4d4' };
+  }
+  const text = _caThemeVar('--text', '#0f172a');
+  return {
+    ..._CA_XTERM_LIGHT_ANSI,
+    background: _caThemeVar('--surface', '#ffffff'),
+    foreground: text,
+    cursor: text,
+    cursorAccent: _caThemeVar('--surface', '#ffffff'),
+    selectionBackground: _caThemeVar('--user-bg', '#dbeafe'),
+    selectionForeground: text,
+  };
+}
+
+// TUI agents also emit 256-colour / truecolour text designed for dark
+// backgrounds; xterm lifts any cell below this contrast ratio on light.
+function _caXtermMinContrast() {
+  return _caIsLightTheme() ? 4.5 : 1;
 }
 
 function _caApplyTerminalTheme() {
   const theme = _caXtermTheme();
+  const contrast = _caXtermMinContrast();
   // Apply to all live generic-agent terminal sessions
   if (typeof _genAgentTerminals !== 'undefined') {
     Object.values(_genAgentTerminals).forEach((state) => {
       Object.values(state.sessions || {}).forEach((sess) => {
-        if (sess.term) sess.term.options.theme = theme;
+        if (!sess.term) return;
+        sess.term.options.theme = theme;
+        sess.term.options.minimumContrastRatio = contrast;
       });
     });
   }
@@ -1241,182 +1424,266 @@ window.addEventListener('gator:theme-change', () => {
   _caRefreshThemePill();
 });
 
-// Small "using: <agent>" pill next to the project switcher - lets the user
-// pick which coding agent this project uses. Persists via PUT /projects/
-// agent; defaults to opencode for any project that's never set this, so
-// every existing project's behavior is unchanged until a user explicitly
-// opts a project into a different agent.
-//
-// Switching while a session is live detaches it first - same "hide, don't
-// destroy" treatment already used for switching PROJECTS (_genAgentDetachAllForTab
-// closes the WebSocket/disposes xterm but never touches the backend
-// session/process). That keeps the pane clean without being destructive,
-// and means switching back later reattaches to the SAME still-running
-// session with its conversation state intact.
-const _CA_AGENT_LABELS = {
-  'opencode-bare': 'OpenCode',
-  claude: 'Claude Code',
-  codex: 'Codex',
-  crush: 'Crush',
-  terminal: 'Terminal',
-};
-// "terminal" is a plain shell in the project directory - not a coding agent
-// at all, but the maximally-flexible fallback for a tool that isn't in this
-// list (or no tool - just wanting a shell scoped to the project).
-const _CA_AGENT_OPTIONS = ['opencode-bare', 'claude', 'codex', 'crush', 'terminal'];
-
-function _caAgentHasLiveSession(agent) {
-  if (typeof _activeTabId === 'undefined') return false;
-  return (
-    typeof _genAgentIsTerminalMounted === 'function' &&
-    _genAgentIsTerminalMounted(_activeTabId, agent)
-  );
+// Saves the agent picked from a terminal tab's "+" menu as the project's default, so the next
+// "+" menu marks it and a cold reopen offers it first. True once the server and the local
+// project model both hold it.
+async function _caRememberProjectAgent(projectName, agent) {
+  const proj = _caProjects.find((p) => p.name === projectName);
+  if (!proj) return false;
+  if (_caProjectAgent(proj) === agent) return true;
+  try {
+    const headers = await _caHeadersAsync();
+    const resp = await _caFetchWithCsrfRetry('/api/code_agent/projects/agent', {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ name: projectName, agent }),
+    });
+    if (!resp.ok) return false;
+    proj.agent = agent;
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
-// Detaches (never destroys) the generic-agent terminal state for this tab, so
-// the pane is clean before showing a different agent's prompt. A no-op when
-// there's nothing mounted.
-function _caDetachCurrentAgentTab() {
-  if (typeof _activeTabId === 'undefined') return;
-  if (typeof _genAgentDetachAllForTab === 'function') _genAgentDetachAllForTab(_activeTabId);
+// The first project opens in this window. Once one is active here, others open
+// in a new window so this window's running terminals are never torn down.
+// In the Electron shell, openGatorWindow creates a real BrowserWindow (the
+// Gator view's setWindowOpenHandler would otherwise deny window.open and send
+// it to the system browser); browser mode falls back to window.open.
+function _caOpenProject(name) {
+  if (!_caActiveProject) {
+    _caSetActiveProject(name);
+    return;
+  }
+  const url = new URL(window.location.href);
+  url.search = '';
+  url.searchParams.set('open_project', name);
+  if (window.gatorShell && typeof window.gatorShell.openGatorWindow === 'function') {
+    window.gatorShell.openGatorWindow(url.toString());
+  } else {
+    window.open(url.toString(), '_blank');
+  }
 }
 
-// Unified dropdown for the session selector — two labeled sections in one
-// menu: PROJECT (switch / add) then CODING AGENT (per-project, persists via
-// PUT /projects/agent). Replaces the former separate _caShowProjectDropdown
-// and _caShowAgentDropdown so the user picks both halves of a session from a
-// single affordance. The project list and agent list logic are unchanged from
-// those two functions — only the container is merged.
+async function _caRemoveProject(name) {
+  const headers = await _caHeadersAsync();
+  const resp = await _caFetchWithCsrfRetry('/api/code_agent/projects/' + encodeURIComponent(name), {
+    method: 'DELETE',
+    headers,
+  });
+  if (!resp.ok) throw new Error('remove failed');
+  await _caLoadProjects();
+}
+
+const _CA_RECENT_COUNT = 5;
+const _CA_SEARCH_MIN_PROJECTS = 7;
+
+// The Projects menu: switch, search, remove, or open a folder. One job only;
+// which agent a terminal runs is chosen where terminals are created (the tab
+// strip's "+" menu).
 function _caShowSessionDropdown() {
   document.querySelector('.ca-project-dropdown')?.remove();
 
   // If projects haven't loaded yet, load them first then re-show.
   if (_caProjects.length === 0) {
-    _caLoadProjects().then(() => _caShowSessionDropdown());
+    _caLoadProjects().then(() => {
+      if (_caProjects.length > 0) _caShowSessionDropdown();
+    });
     return;
   }
 
+  const helpers = window.codePickerHelpers;
   const dropdown = document.createElement('div');
   dropdown.className = 'ca-project-dropdown';
+  dropdown.setAttribute('role', 'menu');
+  dropdown.setAttribute('aria-label', 'Projects');
 
-  // ── Section: PROJECT ───────────────────────────────────────────────
-  const projHeader = document.createElement('div');
-  projHeader.className = 'ca-project-section';
-  projHeader.textContent = 'PROJECT';
-  dropdown.appendChild(projHeader);
+  let search = null;
+  if (_caProjects.length > _CA_SEARCH_MIN_PROJECTS) {
+    search = document.createElement('input');
+    search.type = 'search';
+    search.className = 'ca-project-search';
+    search.placeholder = 'Search projects';
+    search.setAttribute('aria-label', 'Search projects');
+    search.autocomplete = 'off';
+    dropdown.appendChild(search);
+  }
+  const list = document.createElement('div');
+  list.className = 'ca-project-list';
+  dropdown.appendChild(list);
 
-  _caProjects.forEach((p) => {
-    const item = document.createElement('div');
-    const isCurrent = p.name === _caActiveProject;
-    item.className = 'ca-project-item' + (isCurrent ? ' ca-project-item--active' : '');
-    item.textContent = (isCurrent ? '● ' : '') + p.name;
-    if (isCurrent) {
-      item.title = 'Current project';
-      item.style.cursor = 'default';
-    } else if (!_caActiveProject) {
-      item.title = 'Select ' + p.name;
-      item.onclick = () => {
-        dropdown.remove();
-        _caSetActiveProject(p.name);
-      };
-    } else {
-      // Switching from an existing project — open in a new window.
-      // In the Electron shell, openGatorWindow creates a real BrowserWindow
-      // (the Gator view's setWindowOpenHandler would otherwise deny the
-      // window.open and send it to the system browser). Browser mode falls
-      // back to window.open.
-      item.title = 'Open ' + p.name + ' in a new window';
-      item.onclick = () => {
-        dropdown.remove();
-        const _newUrl = new URL(window.location.href);
-        _newUrl.search = '';
-        _newUrl.searchParams.set('open_project', p.name);
-        const _url = _newUrl.toString();
-        if (window.gatorShell && typeof window.gatorShell.openGatorWindow === 'function') {
-          window.gatorShell.openGatorWindow(_url);
-        } else {
-          window.open(_url, '_blank');
-        }
-      };
-    }
-    dropdown.appendChild(item);
-  });
-
-  const addDivider = document.createElement('div');
-  addDivider.className = 'ca-project-divider';
-  dropdown.appendChild(addDivider);
-
+  const divider = document.createElement('div');
+  divider.className = 'ca-project-divider';
+  dropdown.appendChild(divider);
   const addItem = document.createElement('div');
   addItem.className = 'ca-project-item ca-project-add';
-  addItem.textContent = '+ Add app';
+  addItem.setAttribute('role', 'menuitem');
+  addItem.tabIndex = -1;
+  addItem.textContent = 'Open folder…';
   addItem.onclick = () => {
-    dropdown.remove();
+    close();
     _caAddLocalProject();
   };
   dropdown.appendChild(addItem);
 
-  // ── Section: CODING AGENT ──────────────────────────────────────────
-  // Only meaningful once a project is selected — the agent is a per-project
-  // setting (PUT /projects/agent needs a project name). Hide the whole section
-  // when no project is active so the menu doesn't show inert choices.
-  const activeProj = _caActiveProject ? _caProjects.find((p) => p.name === _caActiveProject) : null;
-  if (activeProj) {
-    const agentHeader = document.createElement('div');
-    agentHeader.className = 'ca-project-section';
-    agentHeader.textContent = 'CODING AGENT';
-    dropdown.appendChild(agentHeader);
+  const addSection = (text) => {
+    const header = document.createElement('div');
+    header.className = 'ca-project-section';
+    header.textContent = text;
+    list.appendChild(header);
+  };
 
-    const current = _caProjectAgent(activeProj);
-    _CA_AGENT_OPTIONS.forEach((agent) => {
-      const item = document.createElement('div');
-      const isCurrent = agent === current;
-      item.className = 'ca-project-item' + (isCurrent ? ' ca-project-item--active' : '');
-      item.textContent = (isCurrent ? '● ' : '') + (_CA_AGENT_LABELS[agent] || agent);
-      if (isCurrent) {
-        item.style.cursor = 'default';
-      } else {
-        item.onclick = async () => {
-          dropdown.remove();
-          const headers =
-            typeof _caHeadersAsync === 'function'
-              ? await _caHeadersAsync()
-              : { 'Content-Type': 'application/json' };
-          try {
-            const resp = await fetch('/api/code_agent/projects/agent', {
-              method: 'PUT',
-              headers,
-              body: JSON.stringify({ name: activeProj.name, agent }),
-            });
-            if (!resp.ok) {
-              alert('Could not change the coding agent for this project.');
-              return;
-            }
-            // Detach (never destroy) BOTH agent modules' state BEFORE switching,
-            // same "hide, don't destroy" treatment as switching projects - keeps
-            // the pane clean without killing anything, and means switching back
-            // later reattaches to a still-running session rather than losing it.
-            _caDetachCurrentAgentTab();
-            activeProj.agent = agent;
-            _caRenderProjectSwitcher(_caActiveProject, _caProjects);
-            // Re-show the Start/Resume prompt for the newly-selected agent —
-            // otherwise it stays rendered for the PREVIOUS agent (e.g.
-            // "Launch OpenCode for X" left showing after switching to Claude).
-            if (
-              typeof _activeTabId !== 'undefined' &&
-              typeof _caShowAgentStartOrTerminal === 'function' &&
-              activeProj.repo_path
-            ) {
-              _caShowAgentStartOrTerminal(_activeTabId, activeProj, activeProj.repo_path);
-            }
-          } catch (_) {
-            alert('Could not change the coding agent for this project.');
-          }
-        };
+  const confirmRow = (p) => {
+    const row = document.createElement('div');
+    row.className = 'ca-project-item ca-project-confirm';
+    const msg = document.createElement('div');
+    msg.className = 'ca-project-confirm-msg';
+    msg.textContent = 'Remove from Gator? Your files are not touched.';
+    const actions = document.createElement('div');
+    actions.className = 'ca-project-confirm-actions';
+    const yes = document.createElement('button');
+    yes.type = 'button';
+    yes.className = 'ca-project-confirm-yes';
+    yes.textContent = 'Remove';
+    const no = document.createElement('button');
+    no.type = 'button';
+    no.className = 'ca-project-confirm-no';
+    no.textContent = 'Cancel';
+    yes.onclick = async () => {
+      yes.disabled = true;
+      const wasOpen = p.name === _caActiveProject;
+      try {
+        await _caRemoveProject(p.name);
+        if (wasOpen) {
+          // _caLoadProjects already moved _caActiveProject to the server's successor (or null),
+          // so force the switch: the removed project's terminals detach from this window.
+          close();
+          _caSetActiveProject(_caActiveProject, { force: true });
+          return;
+        }
+        if (_caProjects.length === 0) {
+          close();
+          _caRenderPane();
+          _caRenderProjectSwitcher(_caActiveProject, _caProjects);
+          return;
+        }
+        render();
+      } catch (_) {
+        msg.textContent = 'Could not remove ' + p.name + '. Try again.';
+        yes.disabled = false;
       }
-      dropdown.appendChild(item);
-    });
+    };
+    no.onclick = () => render();
+    actions.append(yes, no);
+    row.append(msg, actions);
+    return row;
+  };
+
+  const projectRow = (p) => {
+    const isCurrent = p.name === _caActiveProject;
+    const row = document.createElement('div');
+    row.className =
+      'ca-project-item ca-project-row' + (isCurrent ? ' ca-project-item--active' : '');
+    row.setAttribute('role', 'menuitem');
+    row.tabIndex = -1;
+    const dot = document.createElement('span');
+    dot.className = 'ca-project-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    const text = document.createElement('span');
+    text.className = 'ca-project-text';
+    const name = document.createElement('span');
+    name.className = 'ca-project-name';
+    name.textContent = p.name;
+    const path = document.createElement('span');
+    path.className = 'ca-project-path';
+    path.textContent = p.repo_path || '';
+    path.title = p.repo_path || '';
+    text.append(name, path);
+    row.append(dot, text);
+    if (isCurrent) {
+      row.title = 'Open in this window';
+      row.style.cursor = 'default';
+    } else {
+      row.title = _caActiveProject ? 'Open ' + p.name + ' in a new window' : 'Select ' + p.name;
+      row.onclick = () => {
+        close();
+        _caOpenProject(p.name);
+      };
+    }
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'ca-project-remove';
+    remove.title = 'Remove from Gator';
+    remove.setAttribute('aria-label', 'Remove ' + p.name + ' from Gator');
+    remove.textContent = '×';
+    remove.onclick = (e) => {
+      e.stopPropagation();
+      row.replaceWith(confirmRow(p));
+    };
+    row.appendChild(remove);
+    return row;
+  };
+
+  function render() {
+    list.replaceChildren();
+    const query = search ? search.value : '';
+    const sorted = helpers.sortProjects(_caProjects);
+    if (query.trim()) {
+      const hits = helpers.filterProjects(sorted, query);
+      if (!hits.length) addSection('No matching projects');
+      hits.forEach((p) => list.appendChild(projectRow(p)));
+      return;
+    }
+    const recent = sorted.filter((p) => p.last_opened).slice(0, _CA_RECENT_COUNT);
+    const rest = sorted.filter((p) => !recent.includes(p));
+    if (recent.length) {
+      addSection('Recent');
+      recent.forEach((p) => list.appendChild(projectRow(p)));
+    }
+    if (rest.length) {
+      if (recent.length) addSection('All projects');
+      rest.forEach((p) => list.appendChild(projectRow(p)));
+    }
   }
 
+  function close() {
+    dropdown.remove();
+    document.removeEventListener('click', onOutside);
+    document.removeEventListener('keydown', onKey, true);
+  }
+  function onOutside(e) {
+    if (!dropdown.contains(e.target) && !e.target.classList.contains('ca-project-switcher')) {
+      close();
+    }
+  }
+  const focusables = () => [
+    ...(search ? [search] : []),
+    ...dropdown.querySelectorAll('.ca-project-row, .ca-project-add'),
+  ];
+  function onKey(e) {
+    if (!dropdown.isConnected) {
+      close();
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+      document.querySelector('.ca-session-chip')?.focus?.();
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const items = focusables();
+      const at = items.indexOf(document.activeElement);
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      items[(at + step + items.length) % items.length]?.focus();
+    } else if (e.key === 'Enter' && document.activeElement?.classList.contains('ca-project-item')) {
+      e.preventDefault();
+      document.activeElement.click();
+    }
+  }
+
+  render();
+  if (search) search.addEventListener('input', render);
   document.body.appendChild(dropdown);
 
   // Position below the chip.
@@ -1438,23 +1705,317 @@ function _caShowSessionDropdown() {
     dropdown.style.left = rect.left + 'px';
   }
 
-  // Close on outside click.
-  const _close = (e) => {
-    if (!dropdown.contains(e.target) && !e.target.classList.contains('ca-project-switcher')) {
-      dropdown.remove();
-      document.removeEventListener('click', _close);
-    }
-  };
-  setTimeout(() => document.addEventListener('click', _close), 0);
+  (search || focusables()[0])?.focus();
+  document.addEventListener('keydown', onKey, true);
+  setTimeout(() => document.addEventListener('click', onOutside), 0);
 }
 
-function _caSetActiveProject(name) {
+// ── Branch and worktree menu ───────────────────────────────────────────────────
+// Opened from the branch button in the Changes header. Every action goes through
+// the git routes, which refuse anything unsafe (dirty switch, unmerged delete,
+// current/default branch, dirty worktree); the menu shows git's reason and, for a
+// dirty switch, offers an explicit "Switch anyway".
+async function _caShowBranchMenu(anchor) {
+  const open = document.querySelector('.ca-branch-menu');
+  if (open) {
+    open._close();
+    return;
+  }
+  const project = _caActiveProject;
+  const h = window.codeBranchHelpers;
+  if (!project || !h) return;
+
+  const mkButton = (text, cls) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = cls;
+    b.textContent = text;
+    return b;
+  };
+  const menu = document.createElement('div');
+  menu.className = 'gtp-new-menu ca-branch-menu';
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', 'Branches and worktrees');
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.className = 'ca-branch-search';
+  search.placeholder = 'Find or create a branch';
+  search.setAttribute('aria-label', 'Find or create a branch');
+  search.autocomplete = 'off';
+  const list = document.createElement('div');
+  list.className = 'ca-branch-list';
+  const note = document.createElement('div');
+  note.className = 'ca-branch-note';
+  note.setAttribute('role', 'status');
+  menu.append(search, list, note);
+
+  let branches = null;
+  let worktrees = [];
+  let busy = false;
+  const folder = () => _caSelectedWorktree(project);
+  const say = (text) => {
+    note.replaceChildren();
+    note.textContent = text || '';
+  };
+  const ask = (message, yesLabel, onYes) => {
+    note.replaceChildren();
+    const msg = document.createElement('div');
+    msg.textContent = message;
+    const actions = document.createElement('div');
+    actions.className = 'ca-branch-note-actions';
+    const yes = mkButton(yesLabel, 'ca-branch-note-yes');
+    const no = mkButton('Cancel', 'ca-branch-note-no');
+    yes.onclick = () => {
+      say('');
+      onYes();
+    };
+    no.onclick = () => say('');
+    actions.append(yes, no);
+    note.append(msg, actions);
+    yes.focus();
+  };
+
+  async function call(method, path, body) {
+    const headers = await _caHeadersAsync();
+    const resp = await _caFetchWithCsrfRetry('/api/code_agent/' + path, {
+      method,
+      headers,
+      body: JSON.stringify({ project_name: project, ...body }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    const d = typeof data.detail === 'string' ? { message: data.detail } : data.detail || {};
+    return { ok: resp.ok, code: d.code || '', message: d.message || 'Something went wrong.', data };
+  }
+
+  async function act(method, path, body, done, refused) {
+    if (busy) return;
+    busy = true;
+    say('Working…');
+    let res;
+    try {
+      res = await call(method, path, body);
+    } catch (_) {
+      res = { ok: false, code: '', message: 'Could not reach the server.' };
+    }
+    busy = false;
+    if (res.ok) {
+      say('');
+      await done(res.data);
+    } else if (!(refused && refused(res))) {
+      say(res.message);
+    }
+  }
+
+  async function load() {
+    const get = (url) =>
+      fetch(url)
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null);
+    const [b, w] = await Promise.all([
+      get(_caApiUrl('git/branches', project)),
+      get(`/api/code_agent/git/worktrees?project_name=${encodeURIComponent(project)}`),
+    ]);
+    if (!menu.isConnected) return;
+    branches = b;
+    worktrees = (w && w.worktrees) || [];
+    if (w) _caWorktreeLists[project] = worktrees;
+    render();
+  }
+  const afterChange = async () => {
+    _caRefreshSourceControl(true);
+    _caRefreshWorktrees(project);
+    await load();
+  };
+
+  function checkout(name, confirmDirty) {
+    act(
+      'POST',
+      'git/checkout',
+      { name, confirm_dirty: !!confirmDirty, worktree: folder() },
+      afterChange,
+      (res) => {
+        if (res.code !== 'dirty') return false;
+        ask(res.message, 'Switch anyway', () => checkout(name, true));
+        return true;
+      },
+    );
+  }
+  const createBranch = (name) =>
+    act('POST', 'git/branch', { name, worktree: folder() }, afterChange);
+  const deleteBranch = (name) =>
+    ask(`Delete branch ${name}? Git only deletes it when its work is merged.`, 'Delete', () =>
+      act('DELETE', 'git/branch', { name, worktree: folder() }, afterChange),
+    );
+  const addWorktree = (branch) =>
+    act('POST', 'git/worktree', { branch, worktree: folder() }, async (data) => {
+      await _caRefreshWorktrees(project);
+      _caSelectWorktree(project, data.path);
+      close();
+    });
+  const removeWorktree = (w) =>
+    ask(
+      `Remove the worktree ${w.label}? Its folder is deleted; the branch is kept.`,
+      'Remove',
+      () =>
+        act('DELETE', 'git/worktree', { path: w.path }, async () => {
+          if (h.sameFolder(folder(), w.path)) _caSelectWorktree(project, '');
+          await afterChange();
+        }),
+    );
+
+  function itemRow(item) {
+    const el = document.createElement('div');
+    el.className = 'gtp-new-menu-item ca-branch-row';
+    el.setAttribute('role', 'menuitem');
+    el.tabIndex = -1;
+    const mark = document.createElement('span');
+    mark.className = 'ca-branch-mark';
+    mark.setAttribute('aria-hidden', 'true');
+    const text = document.createElement('span');
+    text.className = 'ca-branch-name';
+    el.append(mark, text);
+    const extra = (label, title, fn) => {
+      const b = mkButton(label, 'ca-branch-act');
+      b.title = title;
+      b.setAttribute('aria-label', title);
+      b.onclick = (e) => {
+        e.stopPropagation();
+        fn();
+      };
+      el.append(b);
+    };
+
+    if (item.kind === 'worktree') {
+      mark.textContent = item.selected ? '✓' : '';
+      text.textContent = item.label + (item.isMain ? ' · project folder' : '');
+      text.title = item.path;
+      el.onclick = () => {
+        _caSelectWorktree(project, item.path);
+        close();
+      };
+      if (item.removable) extra('×', 'Remove worktree', () => removeWorktree(item));
+    } else if (item.kind === 'branch') {
+      mark.textContent = item.current ? '✓' : '';
+      text.textContent = item.name;
+      const where = (branches.local.find((b) => b.name === item.name) || {}).worktree;
+      if (item.inWorktree && !item.current) {
+        text.title = 'Checked out in ' + where;
+        const tag = document.createElement('span');
+        tag.className = 'ca-branch-tag';
+        tag.textContent = 'worktree';
+        el.insertBefore(tag, null);
+      }
+      el.onclick = () => {
+        if (item.current) return close();
+        if (item.inWorktree) {
+          _caSelectWorktree(project, where);
+          return close();
+        }
+        checkout(item.name);
+      };
+      if (!item.inWorktree)
+        extra('Worktree', 'Open this branch in a new worktree', () => addWorktree(item.name));
+      if (item.deletable) extra('×', 'Delete branch', () => deleteBranch(item.name));
+    } else if (item.kind === 'remote') {
+      text.textContent = item.name;
+      el.onclick = () => checkout(item.name);
+    } else {
+      text.textContent = `Create branch "${item.name}"`;
+      el.onclick = () => createBranch(item.name);
+      extra('Worktree', 'Create it in a new worktree', () => addWorktree(item.name));
+    }
+    return el;
+  }
+
+  function render() {
+    list.replaceChildren();
+    if (!branches) {
+      const e = document.createElement('div');
+      e.className = 'ca-branch-empty';
+      e.textContent = 'Branches are not available for this project.';
+      list.append(e);
+      return;
+    }
+    const sections = h.buildBranchMenu({
+      branches,
+      worktrees,
+      selected: folder(),
+      query: search.value,
+    });
+    if (!sections.length) {
+      const e = document.createElement('div');
+      e.className = 'ca-branch-empty';
+      e.textContent = 'No matches';
+      list.append(e);
+      return;
+    }
+    sections.forEach((sec) => {
+      const t = document.createElement('div');
+      t.className = 'ca-branch-section';
+      t.textContent = sec.title;
+      list.append(t);
+      sec.items.forEach((item) => list.append(itemRow(item)));
+    });
+  }
+
+  function close() {
+    menu.remove();
+    document.removeEventListener('click', onOutside);
+    document.removeEventListener('keydown', onKey, true);
+  }
+  menu._close = close;
+  function onOutside(e) {
+    // composedPath still lists the menu when the clicked button was just removed from it.
+    const path = e.composedPath();
+    if (!path.includes(menu) && !(anchor && path.includes(anchor))) close();
+  }
+  function onKey(e) {
+    if (!menu.isConnected) {
+      close();
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+      if (anchor && anchor.isConnected) anchor.focus();
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const items = [search, ...menu.querySelectorAll('.ca-branch-row')];
+      const at = items.indexOf(document.activeElement);
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      items[(at + step + items.length) % items.length].focus();
+    } else if (e.key === 'Enter' && document.activeElement?.classList.contains('ca-branch-row')) {
+      e.preventDefault();
+      document.activeElement.click();
+    }
+  }
+
+  const loading = document.createElement('div');
+  loading.className = 'ca-branch-empty';
+  loading.textContent = 'Loading…';
+  list.append(loading);
+  search.addEventListener('input', render);
+  document.body.appendChild(menu);
+  const rect = anchor.getBoundingClientRect();
+  menu.style.left =
+    Math.max(8, Math.min(rect.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+  menu.style.top = rect.bottom + 4 + 'px';
+  menu.style.maxHeight =
+    Math.max(160, Math.min(window.innerHeight - rect.bottom - 12, window.innerHeight * 0.7)) + 'px';
+  search.focus();
+  document.addEventListener('keydown', onKey, true);
+  setTimeout(() => document.addEventListener('click', onOutside), 0);
+  await load();
+}
+
+function _caSetActiveProject(name, opts) {
   document.querySelector('.ca-project-dropdown')?.remove();
+  const changing = !!(opts && opts.force) || name !== _caActiveProject;
 
   // If the project is actually changing, tear down the current session completely.
   // A session is bound to a repo at creation time — switching projects means the
   // old session would submit follow-ups to the wrong repo.
-  if (name !== _caActiveProject && typeof _activeTabId !== 'undefined') {
+  if (changing && typeof _activeTabId !== 'undefined') {
     // Detach (don't discard) the terminal - the actual session binding for the
     // OLD project is kept, so switching back to it later can still reattach.
     if (typeof _genAgentDetachAllForTab === 'function') {
@@ -1471,15 +2032,18 @@ function _caSetActiveProject(name) {
   _caRenderPane();
   _caRenderProjectSwitcher(_caActiveProject, _caProjects);
   _caRefreshSourceControl();
+  if (name) _caSetLeftView(_caStoredLeftView(name));
 
   // Persist active project on the server so new sessions use the right repo
-  _caHeadersAsync().then((hdrs) => {
-    fetch('/api/code_agent/projects/active', {
-      method: 'PUT',
-      headers: hdrs,
-      body: JSON.stringify({ name }),
-    }).catch(() => {});
-  });
+  if (name) {
+    _caHeadersAsync().then((hdrs) => {
+      fetch('/api/code_agent/projects/active', {
+        method: 'PUT',
+        headers: hdrs,
+        body: JSON.stringify({ name }),
+      }).catch(() => {});
+    });
+  }
 
   // Reattach to an existing OpenCode session for the NEWLY selected project,
   // or auto-start a bare one if none exists yet. Two real bugs found via
@@ -1493,7 +2057,7 @@ function _caSetActiveProject(name) {
     const _proj = _caProjects.find((p) => p.name === name);
     if (_proj && _proj.repo_path) {
       // Guided: show the Start/Resume prompt (no auto cold-spawn on select).
-      _caShowAgentStartOrTerminal(_activeTabId, _proj, _proj.repo_path);
+      _caShowAgentStartOrTerminal(_activeTabId, _proj, _caActiveFolder(_proj));
     }
   }
 }
@@ -1514,9 +2078,18 @@ function _caLoadProjects() {
           url.searchParams.delete('open_project');
           history.replaceState({}, '', url);
         } catch (_) {}
-      } else if (!_caActiveProject) {
+      } else {
+        // The open project may have been removed in another window. Follow the server's
+        // active pointer (it moves to the next most recent) so chat and this view agree;
+        // with none left the no-project states show instead of a blank pane.
+        _caActiveProject = window.codePickerHelpers.resolveActiveProject(
+          _caProjects,
+          _caActiveProject,
+          data.active,
+        );
         // Auto-select if only one project exists
-        _caActiveProject = _caProjects.length === 1 ? _caProjects[0].name : null;
+        if (!_caActiveProject)
+          _caActiveProject = _caProjects.length === 1 ? _caProjects[0].name : null;
       }
       // NOTE: no fire-and-forget /api/opencode/warm here anymore. Guided start
       // means OpenCode only spawns on an explicit user click (Start/Resume), so
