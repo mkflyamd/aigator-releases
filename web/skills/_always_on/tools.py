@@ -1,4 +1,5 @@
 """Always-on skill -- 3 tools (always available regardless of active skill)."""
+import difflib
 import json
 import logging
 import math
@@ -8,7 +9,6 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-import urllib.request as _urllib
 from pathlib import Path
 
 import shared
@@ -28,17 +28,21 @@ def _normalize_mcp(raw_input: str) -> _NR:
 
 
 def _save_mcp_connection(payload: dict) -> dict:
-    """POST to /api/config/mcp and return the JSON response."""
-    import json as _json
-    data = _json.dumps(payload).encode()
-    req = _urllib.Request(
-        "http://localhost:8765/api/config/mcp",
-        data=data,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with _urllib.urlopen(req, timeout=30) as resp:
-        return _json.loads(resp.read())
+    """Save an MCP connection in-process through the shared service, bounded by
+    its wall-clock deadline."""
+    from pydantic import ValidationError
+    from mcp.service import MCPConnectionRequest, MCPSaveError, save_connection_within_deadline
+
+    try:
+        req = MCPConnectionRequest(**payload)
+    except ValidationError as e:
+        # str(e) echoes the offending input values, which can be credentials.
+        fields = ", ".join(sorted({".".join(str(p) for p in err["loc"]) for err in e.errors()}))
+        return {"ok": False, "error": f"invalid connection parameters: {fields}"}
+    try:
+        return save_connection_within_deadline(req)
+    except MCPSaveError as e:
+        return {"ok": False, "error": e.detail}
 
 
 TOOL_DEFS = [
@@ -71,7 +75,8 @@ TOOL_DEFS = [
                     "description": (
                         "File paths to read from disk. "
                         "For extract_data: paths to images to extract fields from. "
-                        "For analyze_sequence: ordered list of video frame paths — each is read, "
+                        "For analyze_sequence: ordered list of video frame paths (up to 32; they are sent for "
+                        "analysis in batches of 8 automatically) — each is read, "
                         "labeled with its index/timestamp, and described in the returned timeline."
                     ),
                 },
@@ -209,8 +214,14 @@ TOOL_DEFS = [
             "whether the server is already working, or still needs the user to configure it. "
             "If a connection reports needs_setup, tell the user to open Settings → Connections, "
             "find that connection, and click 'Complete setup' to enter the required values — do "
-            "NOT instruct the user to run CLI slash commands or edit files. Returns masked status "
-            "only; never returns secret values."
+            "NOT instruct the user to run CLI slash commands or edit files. When a connection "
+            "includes next_action, that is the ONE step it is waiting on: relay its kind in that "
+            "connection's status line verbatim and do not add steps of your own. 'allow_on_this_"
+            "computer' means the user clicks 'Allow on this computer' in Settings → Connections → "
+            "Permissions; 'review_access' means they open that same Permissions dialog; "
+            "'relaunch_from_app' means they must start AI Gator from the desktop app first. There is "
+            "no 'Start server' button in chat, so never tell the user to click one. Returns masked "
+            "status only; never returns secret values."
         ),
         "input_schema": {
             "type": "object",
@@ -482,6 +493,7 @@ _IMAGE_MEDIA_TYPES = {
     ".gif": "image/gif", ".webp": "image/webp",
 }
 _MAX_SEQUENCE_FRAMES = 8
+_MAX_SEQUENCE_BATCHES = 4
 _FRAME_MIN_INTERVAL_SEC = 5
 
 
@@ -542,6 +554,26 @@ async def _analyze_video(video_path: str) -> dict:
     return result
 
 
+async def _analyze_frame_batches(image_paths: list, fps: float) -> dict | None:
+    """Analyze any number of frames by sending them in batches the vision call accepts."""
+    step = _MAX_SEQUENCE_FRAMES
+    if len(image_paths) <= step:
+        return await _analyze_frame_sequence(image_paths, fps)
+    timeline: list = []
+    summaries: list = []
+    for start in range(0, len(image_paths), step):
+        part = await _analyze_frame_sequence(image_paths[start:start + step], fps, start_index=start)
+        if part is None or not part.get("ok"):
+            error = (part or {}).get("error") or "Frame sequence analysis failed for an unknown reason."
+            return {"ok": False, "error": error, "frames_analyzed": len(timeline),
+                    "frames_total": len(image_paths), "timeline": timeline}
+        timeline.extend(part.get("timeline", []))
+        if part.get("summary"):
+            summaries.append(part["summary"])
+    return {"ok": True, "task": "analyze_sequence", "timeline": timeline,
+            "summary": " ".join(summaries), "frame_count": len(timeline)}
+
+
 async def _tool_describe_images(task: str, image_paths: list | None = None,
                                fields: list | None = None, fps: float = 0.2,
                                video_path: str | None = None) -> dict:
@@ -553,11 +585,12 @@ async def _tool_describe_images(task: str, image_paths: list | None = None,
         if not video_path:
             return {"ok": False, "error": "analyze_video requires video_path."}
         return await _analyze_video(video_path)
-    if task == "analyze_sequence" and len(image_paths or []) > _MAX_SEQUENCE_FRAMES:
+    _max_frames = _MAX_SEQUENCE_FRAMES * _MAX_SEQUENCE_BATCHES
+    if task == "analyze_sequence" and len(image_paths or []) > _max_frames:
         return {
             "ok": False,
             "error": (
-                f"analyze_sequence accepts at most {_MAX_SEQUENCE_FRAMES} frames, got {len(image_paths)}. "
+                f"analyze_sequence accepts at most {_max_frames} frames, got {len(image_paths)}. "
                 "For a video file use task='analyze_video' with video_path."
             ),
         }
@@ -575,7 +608,7 @@ async def _tool_describe_images(task: str, image_paths: list | None = None,
                     f"image path(s) do not exist on disk. First missing: {missing[:3]}"
                 ),
             }
-        result = await _analyze_frame_sequence(image_paths, fps)
+        result = await _analyze_frame_batches(image_paths, fps)
         if result is not None and result.get("ok"):
             return result
         if result is not None:
@@ -726,7 +759,7 @@ def _extract_structured_fields(image_paths: list, fields: list) -> dict | None:
     return None
 
 
-async def _analyze_frame_sequence(image_paths: list, fps: float = 0.2) -> dict | None:
+async def _analyze_frame_sequence(image_paths: list, fps: float = 0.2, start_index: int = 0) -> dict | None:
     """Read video frames from disk and return a per-frame timeline via vision API.
 
     Uses httpx.AsyncClient instead of the synchronous Anthropic SDK so the
@@ -754,11 +787,11 @@ async def _analyze_frame_sequence(image_paths: list, fps: float = 0.2) -> dict |
             data = base64.b64encode(path.read_bytes()).decode()
         except Exception:
             continue
-        time_sec = round(i / fps) if fps > 0 else i * 5
+        time_sec = round((start_index + i) / fps) if fps > 0 else (start_index + i) * 5
         time_label = f"{time_sec // 60:02d}:{time_sec % 60:02d}"
         content.append({
             "type": "text",
-            "text": f"--- Frame {i + 1}: {path.name} (timestamp {time_label}) ---",
+            "text": f"--- Frame {start_index + i + 1}: {path.name} (timestamp {time_label}) ---",
         })
         content.append({
             "type": "image",
@@ -919,7 +952,7 @@ def _read_skill_file(skill_dir: Path, file: str) -> dict:
     if not target.is_relative_to(root):
         return {"error": "file must be inside the skill folder"}
     if not target.is_file():
-        return {"error": f"No file '{file}' in this skill.", "files": _skill_files(skill_dir)}
+        return {"error": f"No file '{file}' in this skill.", "skill_files": _skill_files(skill_dir)}
     if target.suffix.lower() not in _SKILL_FILE_TEXT_SUFFIXES:
         return {"path": str(target), "note": "Not a text file, so it is not read here. Use this path from a script."}
     if target.stat().st_size > _SKILL_FILE_MAX_BYTES:
@@ -954,7 +987,7 @@ def _tool_read_skill(skill_id: str, file: str = "") -> dict:
         result["skill_guide"] = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
         listing = _skill_files(skill_dir)
         if listing:
-            result["files"] = listing
+            result["skill_files"] = listing
     if not result:
         # Check if this is a registered MCP connection — no SKILL.md needed, describe its tools
         # g-* synthetic skills (g-gmail, g-sheets, etc.) route to the mcp-google-workspace connection
@@ -976,7 +1009,18 @@ def _tool_read_skill(skill_id: str, file: str = "") -> dict:
             guide = f"# {conn_name} (MCP Connection)\n\nThis skill connects to an external MCP server.\n\n## Available Tools\n\n" + "\n".join(tool_descs)
             return {"skill_guide": guide}
         available = [d.name for d in web_skills_root.iterdir() if d.is_dir() and (d / "SKILL.md").exists()] if web_skills_root.exists() else []
-        return {"error": f"No SKILL.md found for skill '{skill_id}'. Available skills: {available}"}
+        from config import USER_SKILL_DIRS
+        for root in USER_SKILL_DIRS:
+            if root.exists():
+                available.extend(c.parent.name for c in root.rglob("SKILL.md"))
+        available = sorted(set(available))
+        missing = {"error": f"No SKILL.md found for skill '{skill_id}'. Available skills: {available}"}
+        wanted = skill_id.lower()
+        close = [a for a in available if a.lower() in wanted or wanted in a.lower()]
+        close = close or difflib.get_close_matches(wanted, [a.lower() for a in available], n=3, cutoff=0.6)
+        if close:
+            missing["did_you_mean"] = close[:3]
+        return missing
     return result
 
 
@@ -1083,6 +1127,11 @@ def _tool_connect_mcp_server(
     url: str = "", auth_type: str = "none", auth_value: str = "",
     command: str = "", args: list = None, env: dict = None,
 ) -> str:
+    if transport == "stdio":
+        return (
+            "I can't start a local MCP server for you: it runs code on this computer. "
+            "Open Settings > Connections > Add, paste the command, and approve it there."
+        )
     payload = {
         "transport": transport, "name": name,
         "url": url, "auth_type": auth_type, "auth_value": auth_value,
@@ -1091,7 +1140,7 @@ def _tool_connect_mcp_server(
     try:
         data = _save_mcp_connection(payload)
     except Exception as e:
-        return f"Connection failed: {e}"
+        return _connect_failed(e)
     if data.get("ok"):
         tool_count = data.get("tool_count", 0)
         status = data.get("status")
@@ -1103,7 +1152,7 @@ def _tool_connect_mcp_server(
                 f"Check Settings > Connections to monitor progress."
             )
         return f"✓ **{name}** added successfully ({tool_count} tool{'s' if tool_count != 1 else ''} available). Use `/{name.lower()}` to activate it."
-    return f"Connection failed: {data.get('error', 'unknown error')}"
+    return _connect_failed(data.get("error"))
 
 
 def _mcp_list_with_status() -> list:
@@ -1139,6 +1188,63 @@ def _sanitize_connect_error(msg: str) -> str:
     return s
 
 
+def _connect_failed(detail) -> str:
+    """Failure text for the model: save errors can echo credential-bearing URLs,
+    stdio stderr, or text controlled by the MCP server, so redact and bound it."""
+    return f"Connection failed: {_sanitize_connect_error(detail) or 'unknown error'}"
+
+
+# The Settings path the row and the setup stepper both use for a server that is not on yet. Every actionable launch
+# state points here, because that is where the one click lives (Permissions → Allow on this computer / Prepare /
+# Start the server). Naming the same place in every line keeps the model from improvising a different route.
+_MCP_SETUP_WHERE = "Settings → Connections → Permissions"
+
+# Launch states that mean "one click from working", mapped to the action the user takes. A row in one of these states
+# is waiting on the user in a way no error string describes, so the tool must say the action literally — otherwise the
+# chat model reads "Connection error" and invents buttons that do not exist.
+_MCP_LAUNCH_ACTIONS = {
+    "needs_host": "allow_on_this_computer",
+    "needs_review": "review_access",
+    "needs_prepare": "review_access",
+}
+
+
+def _mcp_next_action(launch: dict) -> dict | None:
+    """The one action a launch state asks of the user, or None when it asks nothing (connected, off, connecting)."""
+    state = launch.get("state")
+    if state == "needs_host" and not launch.get("host_consent_available"):
+        # The row needs the Allow click, but this backend was not started by the app, so it cannot show the native
+        # dialog. Telling the user to click would strand them; the honest action is to start the app itself.
+        return {"kind": "relaunch_from_app"}
+    kind = _MCP_LAUNCH_ACTIONS.get(state)
+    if kind == "allow_on_this_computer":
+        return {"kind": kind, "where": _MCP_SETUP_WHERE}
+    if kind == "review_access":
+        return {"kind": kind, "where": _MCP_SETUP_WHERE}
+    if state == "blocked":
+        return {"kind": "contact_administrator"}
+    return None
+
+
+def _mcp_launch_status(launch: dict) -> str | None:
+    """The row's status as a sentence about what the user does next, or None to fall back to the plain heuristics.
+    Only the four actionable states speak here; connected/off/connecting keep their short words."""
+    state = launch.get("state")
+    if state == "needs_host" and not launch.get("host_consent_available"):
+        return ("Needs to run as the AI Gator app — start it from the app, then click "
+                "'Allow on this computer' in " + _MCP_SETUP_WHERE)
+    if state == "needs_host":
+        return "Needs your approval — in " + _MCP_SETUP_WHERE + " click 'Allow on this computer'"
+    if state == "needs_review":
+        return "Needs your approval — open " + _MCP_SETUP_WHERE
+    if state == "needs_prepare":
+        return "Needs its packages prepared — open " + _MCP_SETUP_WHERE
+    if state == "blocked":
+        reason = str(launch.get("reason") or "").strip()
+        return "Blocked" + (f": {_sanitize_connect_error(reason)}" if reason else " by administrator policy")
+    return None
+
+
 def _tool_mcp_connection_status(filter: str = "") -> dict:
     """Report setup/connection status for MCP connections, built entirely on
     top of mcp.manager.list_with_status()'s already-masked, UI-safe rows —
@@ -1169,7 +1275,16 @@ def _tool_mcp_connection_status(filter: str = "") -> dict:
         connect_error = _sanitize_connect_error(r.get("connect_error") or "")
         needs_setup = (not enabled) and bool(missing_secrets)
 
-        if enabled and tool_count > 0:
+        # The launch state is the single source of truth the Settings row and stepper already render from. When the
+        # row carries it, it decides the status: a host/review/prepare server is waiting on one click, not broken,
+        # and a server with cached tools can still be needs_review (never claim "Ready" then). Fall back to the plain
+        # heuristics only for rows that predate launch state.
+        launch = r.get("launch") if isinstance(r.get("launch"), dict) else None
+        launch_status = _mcp_launch_status(launch) if launch else None
+
+        if launch_status is not None:
+            status = launch_status
+        elif enabled and tool_count > 0:
             # connect_error takes priority — health_check writes it back when
             # the server is down, so "Ready" must not override a known failure.
             if connect_error:
@@ -1193,6 +1308,12 @@ def _tool_mcp_connection_status(filter: str = "") -> dict:
             "needs_setup": needs_setup,
             "status": status,
         }
+        if launch:
+            entry["launch"] = {"state": launch.get("state"),
+                               "host_consent_available": launch.get("host_consent_available", False)}
+            next_action = _mcp_next_action(launch)
+            if next_action:
+                entry["next_action"] = next_action
         if r.get("plugin_id"):
             entry["plugin_id"] = r["plugin_id"]
         if missing_secrets:
