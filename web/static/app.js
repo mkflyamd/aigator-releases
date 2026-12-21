@@ -10918,6 +10918,13 @@ function _buildJiraFieldRows(data, editable = {}) {
         ]);
         return;
       }
+      // A field resolved from editmeta shows its human name and value, never the id or the JSON sent.
+      const shownName = data.field_names && data.field_names[key];
+      const shownText = data.field_display && data.field_display[key];
+      if (shownName && typeof shownText === 'string') {
+        rows.push([shownName, escapeHtml(shownText)]);
+        return;
+      }
       const { html, block } = _renderJiraFieldValue(key, value);
       rows.push([key, html, block]);
     });
