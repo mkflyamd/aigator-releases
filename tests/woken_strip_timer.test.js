@@ -83,6 +83,7 @@ function world({ reducedMotion = false } = {}) {
   const timers = [];
   const storage = new Map();
   let io = null;
+  const fits = [];
   const ctx = {
     document: { createElement: () => new FakeElement() },
     window: { matchMedia: () => ({ matches: reducedMotion }) },
@@ -106,7 +107,7 @@ function world({ reducedMotion = false } = {}) {
     clearTimeout: (timer) => {
       if (timer) timer.live = false;
     },
-    _ocFit: () => {},
+    _ocFit: (sess) => fits.push(sess),
     _genAgentSetWokenMark: () => {},
     Date,
   };
@@ -116,6 +117,7 @@ function world({ reducedMotion = false } = {}) {
   return {
     ctx,
     sess,
+    fits,
     storage,
     live: () => timers.filter((t) => t.live),
     onScreen: (visible) => io.callback([{ isIntersecting: visible }]),
@@ -204,6 +206,33 @@ function world({ reducedMotion = false } = {}) {
   w.show({ by: 'Design head', at: 1000 });
   assert.strictEqual(w.sess._woken, undefined);
   assert.strictEqual(w.live().length, 0);
+}
+
+// a wake that lands while the previous strip is still fading keeps its styling when the old fade ends
+{
+  const w = world();
+  w.show({ by: 'Design head', at: 1000 });
+  w.onScreen(true);
+  w.live()[0].callback();
+  const oldFade = w.live()[0];
+  w.show({ by: 'Design head', at: 2000 });
+  assert(!w.sess.container.classes.has('gtp-term--woken-leaving'));
+  oldFade.callback();
+  assert(w.sess.container.classes.has('gtp-term--woken'), 'the new strip is still styled');
+}
+
+// a dismissed strip does not refit the terminal
+{
+  const w = world();
+  w.show({ by: 'Design head', at: 1000 });
+  w.sess._woken.el.children[2].fire('click');
+  assert.strictEqual(w.fits.length, 0, 'no refit when the user dismisses it');
+}
+
+// and the stylesheet does not give the strip a band by padding the terminal
+{
+  const css = fs.readFileSync(path.join(__dirname, '..', 'web', 'static', 'style.css'), 'utf8');
+  assert(!/\.gtp-term--woken[^{]*\.xterm\s*\{/.test(css), 'no rule resizes .xterm for the strip');
 }
 
 console.log('woken strip timer: ok');

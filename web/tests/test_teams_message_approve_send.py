@@ -84,6 +84,32 @@ class TestTeamsApproveSend:
         sent_req = fake_send.await_args.args[0]
         assert sent_req.message == "HUMAN EDITED"
 
+    def test_reserved_self_chat_deny_does_not_block_an_approved_self_chat_send(self, tmp_path, monkeypatch, request):
+        """Pins the reserved flag: it parses as deny and has no effect until an auto-send path exists."""
+        from sandbox import policy as pol
+        from skills._drafts import create_draft
+
+        path = tmp_path / "sandbox-policy.json"
+        path.write_text('{"self_chat_autosend": "deny"}', encoding="utf-8")
+        monkeypatch.setattr(pol, "policy_path", lambda: path)
+        monkeypatch.setattr(pol, "_is_posix", lambda: False)
+        pol._reset_cache()
+        request.addfinalizer(pol._reset_cache)
+        assert pol.load_policy().self_chat_autosend == "deny"
+
+        client = TestClient(app)
+        did = create_draft(
+            "teams-message",
+            {"to": "", "message": "note to self", "chat_id": "48:notes", "recipients": [], "mentions": []},
+            {"message_snippet": "note to self"},
+        )
+        fake_send = AsyncMock(return_value={"sent": True, "chat_id": "48:notes"})
+        with patch("routes.teams.tp_teams_send_message", fake_send):
+            r = _approve(client, did)
+        assert r.status_code == 200, r.text
+        assert r.json().get("sent") is True
+        fake_send.assert_awaited_once()
+
 
 class TestNoHardcodedPort:
     def test_approve_handler_has_no_hardcoded_localhost_port(self):

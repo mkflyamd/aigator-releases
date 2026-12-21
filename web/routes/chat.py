@@ -3,7 +3,9 @@
 import asyncio
 import json
 import logging
+import os
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
@@ -11,9 +13,11 @@ from pydantic import BaseModel
 
 from config import load_config as _load_config
 from conversation_store import index_of_message
+from resume_note import resume_note
 import shared
 from security import verify_csrf
 from skill_pin import pin_context_block as _pin_context_block, resolve_pin as _resolve_pin
+from tool_pipeline import GOOGLE_UMBRELLA_ID, expand_google_umbrella
 
 import re as _re
 
@@ -44,6 +48,16 @@ def parse_slash_command(message: str) -> dict | None:
 
 
 router = APIRouter()
+
+
+async def _pause_queue(context_id: str | None, reason: str) -> None:
+    """A stopped or failed turn holds back what the user queued behind it until they resume."""
+    if context_id:
+        from chat_queue import get_queue
+        try:
+            await asyncio.to_thread(get_queue().pause_if_queued, context_id, reason)
+        except Exception:
+            logging.getLogger(__name__).warning("could not pause the message queue", exc_info=True)
 
 
 # ── Pydantic models ───────────────────────────────────────────────────────────
@@ -261,6 +275,7 @@ class ChatRequest(BaseModel):
     scoped_skill: str | None = None           # skill ID injected into active_skills for this request
     pinned_skill: str | None = None           # per-tab skill pin (client); activates and locks skill selection
     pinned_project_id: str | None = None      # project the pinned skill is working on
+    queued_id: str | None = None              # a queued message being sent now; removed from the queue when the turn is accepted
 
 
 # ── Tool filtering ────────────────────────────────────────────────────────────
@@ -310,9 +325,12 @@ def _best_capability_group(conn_id: str, message: str) -> str | None:
 
 
 def _granted_runners(context_id: str | None) -> list[str]:
-    """Runners the user approved on a request_skill card in this tab."""
+    """Runners approved in this tab, or saved with "Always allow"."""
     import data_sources
-    return [s for s in data_sources.allowed_with_prefix(context_id or "default", "capability:") if s in _GATED_DEP_SKILLS]
+    import permissions
+    granted = {s for s in data_sources.allowed_with_prefix(context_id or "default", "capability:") if s in _GATED_DEP_SKILLS}
+    granted.update(g for g in _GATED_DEP_SKILLS if permissions.decision(context_id, f"capability:{g}") == "allow")
+    return sorted(granted)
 
 
 def _ungranted_gated_deps(req) -> list[str]:
@@ -338,6 +356,7 @@ def _register_dep_approval(context_id: str, dep_ids: list[str]) -> str:
 
 class ApproveDepsRequest(BaseModel):
     approval_id: str
+    scope: Literal["always", "tab"] | None = None
 
 
 @router.post("/api/chat/approve-deps", dependencies=[Depends(verify_csrf)])
@@ -345,14 +364,20 @@ async def approve_deps(body: ApproveDepsRequest):
     """The user clicked Allow on a permission card: grant exactly what that card asked for, for its tab."""
     import time
     import data_sources
+    import permissions
     from fastapi import HTTPException
     entry = _PENDING_DEP_APPROVALS.pop(body.approval_id, None)
     if entry is None or time.monotonic() - entry[2] > _PENDING_DEP_APPROVAL_TTL:
         raise HTTPException(status_code=404, detail="This permission request has expired. Send the message again.")
     context_id, dep_ids, _ = entry
+    applied = "tab"
     for dep in dep_ids:
-        data_sources.allow(context_id, f"capability:{dep}")
-    return {"approved": dep_ids}
+        key = f"capability:{dep}"
+        applied = permissions.apply_scope(context_id, key, "", body.scope)
+        if applied == "once":
+            data_sources.allow(context_id, key)
+            applied = "tab"
+    return {"approved": dep_ids, "scope": applied}
 
 
 _RUNNER_REASONS = {
@@ -379,10 +404,28 @@ def _blocked_gated_deps(skill_ids: list[str], req) -> list[tuple[str, dict]]:
     return blocked
 
 
+async def _take_queued_for_gate(queued_id: str, context_id: str):
+    """Remove a queued message that the permission card is answering; the refusal response, or None when taken."""
+    from chat_queue import QueueError, get_queue
+    from fastapi.responses import JSONResponse
+
+    try:
+        taken = await asyncio.to_thread(get_queue().take, context_id or "default", queued_id)
+    except QueueError as exc:
+        return JSONResponse({"error": exc.code, "detail": exc.message}, status_code=exc.status)
+    if not taken:
+        return JSONResponse(
+            {"error": "queue_item_gone", "detail": "That queued message was already sent or removed."},
+            status_code=409,
+        )
+    return None
+
+
 def _permission_gate_response(blocked: list[tuple[str, dict]], context_id: str):
     """Answer the chat POST with a permission_required event instead of running the turn."""
     import asyncio as _asyncio
     import uuid as _uuid
+    import permissions
     from fastapi.responses import JSONResponse
 
     def _dep_label(dep_id: str) -> str:
@@ -391,6 +434,12 @@ def _permission_gate_response(blocked: list[tuple[str, dict]], context_id: str):
                 return line[2:].strip()
         return dep_id.replace("-", " ").title()
 
+    cards = [c for c in (permissions.card_options(f"capability:{dep['id']}") for _, dep in blocked) if c]
+    card = None
+    if cards:
+        scopes = [sc for sc in cards[0]["scopes"] if all(sc in c["scopes"] for c in cards)]
+        primary = "tab" if any(c["primary"] == "tab" for c in cards) else cards[0]["primary"]
+        card = {"scopes": scopes, "primary": primary if primary in scopes else scopes[0]}
     payload = {
         "type": "permission_required",
         "approval_id": _register_dep_approval(context_id, [dep["id"] for _, dep in blocked]),
@@ -400,6 +449,8 @@ def _permission_gate_response(blocked: list[tuple[str, dict]], context_id: str):
             for _, dep in blocked
         ],
     }
+    if card:
+        payload["card"] = card
     chunk = f"data: {json.dumps(payload)}\n\n"
     task_id = str(_uuid.uuid4())
     shared.chat_task_store.create_task(task_id, context_id or "default")
@@ -436,6 +487,7 @@ def _filter_tools(active_skill: str, has_images: bool, active_skills: list[str] 
     for sid in (active_skills or []):
         if _is_routable(sid):
             primary_ids.add(sid)
+    primary_ids = set(expand_google_umbrella(sorted(primary_ids), message, shared.SKILL_TOOLS_MAP))
     _unapproved = set(unapproved_deps or [])
     # A runner chosen directly is gated like one pulled in as a dependency.
     skill_ids = {
@@ -526,7 +578,17 @@ def _append_jira_instance_context(system: str, active_skill_ids: list[str], cfg:
     )
 
 
-def _append_google_account_context(system: str, active_skill_ids: list[str], google_email: str) -> str:
+def _tool_budget_overflow_message(required_count: int, max_tools: int, active_count: int) -> str:
+    return (
+        f"⚠️ Tool budget overflow: this request needs {required_count} required tools "
+        f"but the active model accepts at most {max_tools}. "
+        f"Total active tools: {active_count}. "
+        f"To resolve: disable optional skills in Settings → Tools, or deselect skills "
+        f"not needed for this request."
+    )
+
+
+def _append_google_account_context(system: str, active_skill_ids: list[str], accounts: list[str]) -> str:
     """Add Workspace account guidance for backend-defined Google service IDs."""
     from tool_pipeline import is_google_workspace_service
 
@@ -536,11 +598,18 @@ def _append_google_account_context(system: str, active_skill_ids: list[str], goo
         or is_google_workspace_service(skill_id)
         for skill_id in active_skill_ids
     )
-    if not has_workspace or not google_email or "GOOGLE ACCOUNT:" in system:
+    if not has_workspace or not accounts or "GOOGLE ACCOUNT:" in system:
         return system
+    if len(accounts) == 1:
+        return system + (
+            f"\n\nGOOGLE ACCOUNT: The user's Google email is {accounts[0]}. "
+            f"Pass this as the user_google_email parameter to all Google Workspace tools. "
+            f"Do NOT ask the user for their email address."
+        )
     return system + (
-        f"\n\nGOOGLE ACCOUNT: The user's Google email is {google_email}. "
-        f"Pass this as the user_google_email parameter to all Google Workspace tools. "
+        f"\n\nGOOGLE ACCOUNT: The user has these Google accounts: {', '.join(accounts)}. "
+        f"The default is {accounts[0]}. Pass the account the user names as the user_google_email "
+        f"parameter to Google Workspace tools; use the default when they do not name one. "
         f"Do NOT ask the user for their email address."
     )
 
@@ -818,7 +887,7 @@ def _mcp_catalog() -> dict[str, str]:
                 continue
             cid = conn.get("id")
             name = _sanitize_catalog_text(conn.get("name") or cid or "", max_len=40)
-            if not cid:
+            if not cid or cid == GOOGLE_UMBRELLA_ID:
                 continue
             tools = conn.get("cached_tools", []) or []
             tool_names = [_sanitize_catalog_text(t.get("name", ""), max_len=30)
@@ -1132,6 +1201,34 @@ def _gated_runners_for_tools(tool_names) -> list[str]:
     )
 
 
+def _runners_in_play(context_id: str | None, tool_names) -> list[str]:
+    """Runners this chat has used (remembered per tab) plus those the user approved.
+
+    The tool history is a sliding window, so a runner used early in a long chat is
+    remembered on the tab state instead of being re-derived each turn.
+    """
+    used = _gated_runners_for_tools(tool_names)
+    state = shared.task_state_store.get(context_id) if context_id else None
+    if state is not None:
+        used = list(dict.fromkeys([*state.used_runners, *used]))
+    if used and context_id:
+        shared.task_state_store.get_or_create(context_id).used_runners = used
+    return list(dict.fromkeys([*used, *_granted_runners(context_id)]))
+
+
+async def _carried_runners_for(context_id: str | None) -> list[str]:
+    """Runners this chat keeps. The whole history is read once per tab to recover what ran before this
+    process knew the tab (a reload, a restored chat); after that each turn reads only the recent window and
+    adds to the tab's remembered set."""
+    state = shared.task_state_store.get_or_create(context_id) if context_id else None
+    if state is None or state.runners_recovered:
+        names = await shared.conversation_store.recent_tool_names(context_id)
+    else:
+        names = await shared.conversation_store.recent_tool_names(context_id, last_n=None)
+        state.runners_recovered = True
+    return _runners_in_play(context_id, names)
+
+
 def _classify_skills_via_llm(message: str, extra_skills: dict | None = None) -> list[str] | None:
     """Use a fast LLM call to classify which skills a message needs.
 
@@ -1205,11 +1302,22 @@ _HEARTBEAT_EVERY_INTERVALS = 2   # then re-emit every ~30s of continued silence
 _FIRST_TOKEN_TIMEOUT_S = 300
 _INTER_CHUNK_TIMEOUT_S = 180
 _WATCHDOG_POLL_S = 1.0
+# A tool in flight suspends the idle watchdog (a running tool emits no chunks), but
+# not forever: a tool that never returns must still end the turn with a clear
+# "stopped waiting on <tool>" message, never a silent hang. The browser passes its own
+# cap (browser_timeout + a margin); this is the fallback for every other tool. While a
+# tool is in flight the watchdog uses THIS cap, not the inter-chunk budget, so the
+# "stopped waiting on <tool>" message wins over a misleading "went silent" one.
+_TOOL_IN_FLIGHT_MAX_S = float(os.environ.get("GATOR_TOOL_IN_FLIGHT_MAX_S", "370"))
+_TOOL_CAP_POLL = 1.0
 # The browser opens the task SSE stream immediately after receiving task_id.
 # Wait briefly for that subscription before starting model generation so the
 # first text delta cannot race the POST response and disappear from the UI.
 # Non-SSE/API callers still proceed through the existing buffered replay path.
 _STREAM_SUBSCRIBER_READY_TIMEOUT_S = 3.0
+# After Stop, how long a new message waits for the stopped turn to finish unwinding
+# before it is refused with 409 turn_in_progress.
+_STOP_UNWIND_GRACE_S = 5.0
 
 
 def _heartbeat_status(silent_intervals: int, interval_seconds: int = 15) -> str | None:
@@ -1223,6 +1331,17 @@ def _heartbeat_status(silent_intervals: int, interval_seconds: int = 15) -> str 
     if (silent_intervals - _HEARTBEAT_AFTER_INTERVALS) % _HEARTBEAT_EVERY_INTERVALS != 0:
         return None
     return f"Still working... ({silent_intervals * interval_seconds}s)"
+
+
+def _run_status(record: dict | None, now: float) -> str | None:
+    """The status line for a turn's command that is still going, or None when nothing is running."""
+    if not record:
+        return None
+    preparing = record["state"] == "preparing"
+    since = record["created_at"] if preparing else (record.get("run_started_at") or record["created_at"])
+    seconds = max(0, int(now - since))
+    text = f"{'Preparing the sandbox' if preparing else 'Running a command'} · {seconds}s"
+    return text + " · taking longer than usual, Stop cancels it" if seconds >= 30 else text
 
 
 @router.get("/api/chat/stream/{task_id}")
@@ -1242,6 +1361,8 @@ async def chat_stream(task_id: str, request: Request):
 
     async def _gen():
         import asyncio as _asyncio
+        import time as _time
+        from runs.supervisor import get_supervisor
 
         # The task buffer is the only data transport. The per-subscriber queue
         # returned here is merely a coalesced wake signal. A slow browser can
@@ -1292,7 +1413,9 @@ async def chat_stream(task_id: str, request: Request):
                 except _asyncio.TimeoutError:
                     _silent_intervals += 1
                     yield ": ping\n\n"
-                    status = _heartbeat_status(_silent_intervals)
+                    active = await _asyncio.to_thread(get_supervisor().active_for_turn, task_id)
+                    status = (_run_status(active[0] if active else None, _time.time())
+                              or _heartbeat_status(_silent_intervals))
                     if status is not None:
                         yield f"data: {json.dumps({'status': status})}\n\n"
                     continue
@@ -1335,6 +1458,8 @@ async def chat_stream(task_id: str, request: Request):
 async def cancel_chat(task_id: str):
     """Cancel a running chat task."""
     cancelled = shared.chat_task_store.cancel(task_id)
+    from runs.supervisor import get_supervisor
+    await asyncio.to_thread(get_supervisor().cancel_turn, task_id)
     # Also stop browser agent if running
     try:
         from browser_agent import is_browser_active, cancel_browser_task
@@ -1342,6 +1467,8 @@ async def cancel_chat(task_id: str):
             cancel_browser_task()
     except Exception:
         pass
+    if cancelled:
+        await _pause_queue(shared.chat_task_store.context_of(task_id), "stopped")
     return {"cancelled": cancelled}
 
 
@@ -1435,6 +1562,7 @@ async def chat(req: ChatRequest):
     _pin = _resolve_pin(req.pinned_skill, req.pinned_project_id, shared.SKILL_PROMPTS,
                         slash_active=bool(slash_cmd))
     _skills_locked = bool(req.scoped_skill or _pin)
+    _scoped_request = bool(req.scoped_skill)
     _active_sids = set()
     if req.active_skill and req.active_skill in shared.SKILL_PROMPTS:
         _active_sids.add(req.active_skill)
@@ -1653,6 +1781,12 @@ async def chat(req: ChatRequest):
                     from skills.onenote.state import pin_site_text as _pin_site_text
                     _site_txt = _pin_site_text(m.get("site_id"))
                     _pin_lines.append(f"- OneNote: \"{lbl}\" (page_id: {pid}, notebook: {m.get('notebook','?')}, section: {m.get('section','?')}{_site_txt}) \u2192 use update_onenote_page or read with this page_id{' and site_id' if _site_txt else ''}")
+            elif s == "webpin":
+                from skills.webpin.prompt import web_pin_prompt_line as _web_pin_line
+
+                _wp_line = _web_pin_line(lbl, pid, m)
+                if _wp_line:
+                    _pin_lines.append(_wp_line)
             elif s == "onedrive":
                 _od_drive = m.get('drive_id', '')
                 _od_drive_hint = f", drive_id: {_od_drive}" if _od_drive else ""
@@ -1822,6 +1956,12 @@ async def chat(req: ChatRequest):
             "\n- If given a SharePoint share-link you cannot resolve, say so explicitly. NEVER silently substitute a name-search guess — if you fall back to search, label it clearly as a guess and ask the user to confirm before continuing."
             "\n- If read_onedrive_file returns unresolved=True, stop and tell the user the link could not be resolved; do not proceed with assumptions."
         )
+    if _pins:
+        from skills.webpin.prompt import web_pin_compare_line as _web_pin_compare_line
+
+        _wp_compare = _web_pin_compare_line(_pins)
+        if _wp_compare:
+            system += "\n\n" + _wp_compare
     # Legacy: keep OneNote state in sync for tools that read it directly,
     # but ONLY inject into prompt if this is the default context (no tabs)
     # to prevent pin bleed across tabs.
@@ -1974,12 +2114,14 @@ async def chat(req: ChatRequest):
                 print(f"[skill-detect] answer to a question keeps the skills it was asked under: {_answer_carried}", flush=True)
                 _inferred = [*_inferred, *_answer_carried]
 
-        # A runner the chat already used stays available whether this message names another
-        # skill ("use ppt") or gives no signal at all ("proceed").
-        _carried_runners = list(dict.fromkeys([*_gated_runners_for_tools(_tools_already_run), *_granted_runners(_context_id)]))
-        if _carried_runners:
-            print(f"[skill-detect] runners already used in this chat stay available: {_carried_runners}", flush=True)
-            _inferred = list(dict.fromkeys([*_inferred, *_carried_runners]))
+    # A runner the chat already used stays available whether this message names another
+    # skill ("use ppt"), gives no signal at all ("proceed"), or a skill is pinned. A scoped
+    # request offers exactly its own tool set.
+    if not _scoped_request:
+        _carried_runners = await _carried_runners_for(_context_id)
+    if _carried_runners:
+        print(f"[skill-detect] runners already used in this chat stay available: {_carried_runners}", flush=True)
+        _inferred = list(dict.fromkeys([*_inferred, *_carried_runners]))
 
     # A request to describe/recap an existing image needs authenticated image
     # retrieval before the first model turn. Waiting for reactive activation
@@ -2001,7 +2143,10 @@ async def chat(req: ChatRequest):
     # Refresh installed skill prompts so SKILL.md edits (including `requires:`)
     # take effect on the next request without a server restart.
     shared.load_installed_skill_prompts()
-    _all_active = list(set(_explicit_no_gator + _pin_skills + _inferred))
+    _explicit_skill_ids = set(expand_google_umbrella(sorted(_explicit_skill_ids), _msg_text, shared.SKILL_TOOLS_MAP))
+    _all_active = expand_google_umbrella(
+        list(set(_explicit_no_gator + _pin_skills + _inferred)), _msg_text, shared.SKILL_TOOLS_MAP
+    )
     # Rank + cap AUTO-detected skills before dep expansion so a dropped skill
     # doesn't drag in its dependencies. Explicit skills are exempt (never capped).
     # Ranking is by provenance (official vendor sources beat flaky in-house native);
@@ -2070,6 +2215,12 @@ async def chat(req: ChatRequest):
     _gate_order = [s for s in (req.active_skill, *(req.active_skills or [])) if s] + sorted(_all_active)
     _blocked = _blocked_gated_deps(_gate_order, req)
     if _blocked:
+        # The card answers this send, and the approved resend carries no queued id, so the row must leave the
+        # queue now or the drain would send the same message again.
+        if req.queued_id:
+            _gone = await _take_queued_for_gate(req.queued_id, req.context_id)
+            if _gone is not None:
+                return _gone
         return _permission_gate_response(_blocked, req.context_id)
     # Google Workspace service skills are registered by mcp.manager as
     # service-specific tool groups. Do not activate the complete 100+ tool
@@ -2080,11 +2231,14 @@ async def chat(req: ChatRequest):
     # and mid-turn reactivation consistently.
     try:
         from config import load_config as _load_cfg
-        _cfg_now = _load_cfg()
+        from google_accounts import configured_accounts
+        _cfg_now = await asyncio.to_thread(_load_cfg)
         system = _append_google_account_context(
-            system, _all_active, _cfg_now.get("google_user_email", "")
+            system, _all_active, configured_accounts(_cfg_now)
         )
-        system = _append_jira_instance_context(system, _all_active, _cfg_now)
+        system = await asyncio.to_thread(
+            _append_jira_instance_context, system, _all_active, _cfg_now
+        )
     except Exception:
         pass
     active_tools = _filter_tools(_active_skill_no_gator, req.has_images, _all_active,
@@ -2270,8 +2424,11 @@ async def chat(req: ChatRequest):
             _required_skill_ids.update(
                 sid for sid in _all_active if sid.startswith("mcp-") and sid.endswith(("-read", "-write"))
             )
-        if req.active_skill and req.active_skill in shared.SKILL_TOOLS_MAP:
-            _required_skill_ids.add(req.active_skill)
+        for _sid in expand_google_umbrella(
+            [req.active_skill] if req.active_skill else [], _msg_text, shared.SKILL_TOOLS_MAP
+        ):
+            if _sid in shared.SKILL_TOOLS_MAP:
+                _required_skill_ids.add(_sid)
         if _image_analysis_requested and "fetch_image" in _all_active:
             _required_skill_ids.add("fetch_image")
         _required_names = _required_tool_names(_required_skill_ids)
@@ -2306,15 +2463,10 @@ async def chat(req: ChatRequest):
             _max = int(getattr(provider, "max_tools", 128))
             _required_count = len(_required_names)
             _active_count = len(active_tools)
-            _overflow_msg = (
-                f"⚠️ Tool budget overflow: this request needs {_required_count} required tools "
-                f"but the active model accepts at most {_max}. "
-                f"Total active tools: {_active_count}. "
-                f"To resolve: disable optional skills in Settings → Tools, or deselect skills "
-                f"not needed for this request."
-            )
+            _overflow_msg = _tool_budget_overflow_message(_required_count, _max, _active_count)
             yield f"data: {_json.dumps({'status': _overflow_msg})}\n\n"
             yield f"data: {_json.dumps({'text': _overflow_msg})}\n\n"
+            shared.chat_task_store.mark_error(task_id)
             yield "data: [DONE]\n\n"
             return
 
@@ -2395,7 +2547,7 @@ async def chat(req: ChatRequest):
                     execute_tool=execute_tool, COM_BOUND_TOOLS=shared.COM_BOUND_TOOLS,
                     TOOL_STATUS=shared.TOOL_STATUS, _tool_toast=_tool_toast,
                     _SLACK_SAFE_MSG=shared._SLACK_SAFE_MSG,
-                    context_id=context_id,
+                    context_id=context_id, task_id=task_id,
                 )
                 async for chunk in loop:
                     if chunk.startswith("data: ") and not chunk.startswith("data: [DONE]"):
@@ -2451,10 +2603,11 @@ async def chat(req: ChatRequest):
                 turn_user_msg=_turn_user_msg,
             )
 
-        _current_loop = _build_loop(_selected_active_tools, system, msgs, _required_names)
+        _turn_system = system + resume_note(history_window)
+        _current_loop = _build_loop(_selected_active_tools, _turn_system, msgs, _required_names)
         _loop_tools = _selected_active_tools
         _loop_required = _required_names
-        _current_system = system
+        _current_system = _turn_system
         _current_msgs = msgs
         _assistant_text_parts: list[str] = []
         _retry_count = 0
@@ -2503,7 +2656,12 @@ async def chat(req: ChatRequest):
                 _new_skills: list[str] = []
                 if _retry_count < _MAX_AUTO_ACTIVATE_RETRIES and not use_three_agent:
                     _turn_text = "".join(_turn_text_parts)
-                    _new_skills = _detect_requested_skills(_turn_text, _all_active)
+                    _new_skills = [
+                        s for s in expand_google_umbrella(
+                            _detect_requested_skills(_turn_text, _all_active), _msg_text, shared.SKILL_TOOLS_MAP
+                        )
+                        if s not in _all_active
+                    ]
 
                 if not _new_skills and _retry_count < _MAX_AUTO_ACTIVATE_RETRIES and not use_three_agent:
                     _already = _already_active_skill_requests("".join(_after_last_tool_parts), _all_active)
@@ -2539,8 +2697,17 @@ async def chat(req: ChatRequest):
                     required_names=_mid_required,
                     priority_groups=[set(shared.SKILL_TOOLS_MAP.get(s, set())) for s in _new_skills],
                 )
-                if not _mid_selection.required_overflow:
-                    _new_tools = _mid_selection.tools
+                if _mid_selection.required_overflow:
+                    _mid_msg = _tool_budget_overflow_message(
+                        len(_mid_required), int(getattr(provider, "max_tools", 128)), len(_new_tools)
+                    )
+                    yield f"data: {_json.dumps({'status': _mid_msg})}\n\n"
+                    yield f"data: {_json.dumps({'text': _mid_msg})}\n\n"
+                    _stream_emitted_done = True
+                    _done_emitted_flag[0] = True
+                    yield "data: [DONE]\n\n"
+                    return
+                _new_tools = _mid_selection.tools
                 # MCP skills have tools but no SKILL.md prompt — skip those that
                 # aren't in SKILL_PROMPTS; their tools alone are enough for the
                 # model to use. Route through _append_skill_prompt so a plugin
@@ -2555,8 +2722,9 @@ async def chat(req: ChatRequest):
                             _new_system, s, _mid_preamble_done)
                 try:
                     from config import load_config as _load_cfg
+                    from google_accounts import configured_accounts
                     _new_system = _append_google_account_context(
-                        _new_system, _new_skills, _load_cfg().get("google_user_email", "")
+                        _new_system, _new_skills, configured_accounts(_load_cfg())
                     )
                 except Exception:
                     pass
@@ -2641,6 +2809,50 @@ async def chat(req: ChatRequest):
             except Exception:
                 pass
 
+    # One live turn per conversation. The check and the registration below have no await
+    # between them, so two requests cannot both pass (a queued send re-checks after taking its message). A stopped turn may still be unwinding
+    # (and holding the turn lock): give it a moment instead of refusing a quick resend.
+    def _turn_busy(live_id):
+        return JSONResponse(
+            {
+                "error": "turn_in_progress",
+                "detail": "A reply is still running in this conversation. Stop it or wait for it to finish.",
+                "task_id": live_id,
+            },
+            status_code=409,
+        )
+
+    _live = shared.chat_task_store.active_task_for(context_id)
+    if _live and shared.chat_task_store.is_cancelled(_live):
+        await shared.chat_task_store.wait_for_task_end(_live, _STOP_UNWIND_GRACE_S)
+        _live = shared.chat_task_store.active_task_for(context_id)
+    if _live:
+        return _turn_busy(_live)
+    if req.queued_id:
+        from chat_queue import QueueError, get_queue
+        try:
+            taken = await asyncio.to_thread(get_queue().take, context_id, req.queued_id)
+        except QueueError as exc:
+            return JSONResponse({"error": exc.code, "detail": exc.message}, status_code=exc.status)
+        if not taken:
+            return JSONResponse(
+                {"error": "queue_item_gone", "detail": "That queued message was already sent or removed."},
+                status_code=409,
+            )
+        # The take awaited, so a typed send or another window may have registered a turn in the meantime.
+        # Put the message back where it was and refuse; nothing else may start a second live turn.
+        _live = shared.chat_task_store.active_task_for(context_id)
+        if _live:
+            try:
+                await asyncio.to_thread(get_queue().restore, context_id, taken)
+            except QueueError:
+                _log.warning("[chat] queued message %s could not be put back", req.queued_id)
+                return JSONResponse(
+                    {"error": "queue_restore_failed",
+                     "detail": "Your queued message could not be queued back. Please send it again."},
+                    status_code=503,
+                )
+            return _turn_busy(_live)
     task_id = str(_uuid.uuid4())
     shared.chat_task_store.create_task(task_id, context_id)
 
@@ -2683,27 +2895,51 @@ async def chat(req: ChatRequest):
                   # reset to the second-tier value on every chunk received.
                   _idle_task: _asyncio.Task | None = None
                   _idle_triggered = False
+                  _idle_wake = _asyncio.Event()  # set when a tool starts/ends so the watchdog re-evaluates at once
                   _idle_timeout_s = _FIRST_TOKEN_TIMEOUT_S
                   _idle_phase = "first token"  # tracked independently of timeout value to avoid Bug 4
-                  _last_tool_error: list[str] = []  # last tool error seen in stream, for stalled message context
                   _visible_text_emitted = False
                   _tool_activity_emitted = False
                   async def _idle_watchdog():
-                      nonlocal _idle_triggered
-                      from agent_loop import is_awaiting_human
-                      await _asyncio.sleep(_idle_timeout_s)
-                      # Waiting on the user's allow/deny is not the model going silent:
-                      # hold off, then give the turn a fresh budget once they answer.
-                      while is_awaiting_human(context_id):
-                          while is_awaiting_human(context_id):
-                              await _asyncio.sleep(_WATCHDOG_POLL_S)
-                          await _asyncio.sleep(_idle_timeout_s)
-                      _idle_triggered = True
+                      nonlocal _idle_timeout_s, _idle_phase, _idle_triggered
+                      from agent_loop import is_awaiting_human, is_tool_in_flight, tool_in_flight_max_seconds
+                      # Count only silence while the turn is genuinely idle. Waiting on
+                      # the user's allow/deny, or on a tool that is still running, is not
+                      # the model going silent — pause the clock and give a fresh budget
+                      # once it resolves (and never let a tool suspend it forever: the
+                      # tool is bounded by its own timeout, e.g. browser_timeout).
+                      _tool_wait = 0.0
+                      while True:
+                          _idle_wake.clear()
+                          if is_tool_in_flight(context_id):
+                              _idle_phase = "tool"
+                              _tool_wait += _TOOL_CAP_POLL
+                              _cap = tool_in_flight_max_seconds(context_id) or _TOOL_IN_FLIGHT_MAX_S
+                              if _tool_wait >= _cap:
+                                  _idle_triggered = True
+                                  return
+                              try:
+                                  await _asyncio.wait_for(_idle_wake.wait(), timeout=_TOOL_CAP_POLL)
+                                  _tool_wait = 0.0
+                              except _asyncio.TimeoutError:
+                                  pass
+                              continue
+                          _tool_wait = 0.0
+                          if is_awaiting_human(context_id):
+                              await _idle_wake.wait()
+                              continue
+                          try:
+                              await _asyncio.wait_for(_idle_wake.wait(), timeout=_idle_timeout_s)
+                              continue  # a tool/confirm resolved — restart the budget
+                          except _asyncio.TimeoutError:
+                              _idle_triggered = True
+                              return
                   _got_real_llm_output = False  # any LLM-originated chunk (token/thinking/tool_call)
                   def _reset_idle_timer(is_first_token: bool = False):
-                      nonlocal _idle_task, _idle_timeout_s, _idle_phase
+                      nonlocal _idle_task, _idle_timeout_s, _idle_phase, _idle_triggered
                       if _idle_task is not None and not _idle_task.done():
                           _idle_task.cancel()
+                      _idle_triggered = False  # a real chunk beat the fired watchdog — never break on a stale flag
                       if is_first_token:
                           _idle_timeout_s = _FIRST_TOKEN_TIMEOUT_S
                           _idle_phase = "first token"
@@ -2712,8 +2948,34 @@ async def chat(req: ChatRequest):
                           _idle_phase = "mid-stream"
                       _idle_task = _asyncio.create_task(_idle_watchdog())
                   _reset_idle_timer(is_first_token=True)
+                  # Let a tool starting/finishing wake the watchdog immediately so it can
+                  # pause during the tool and restart its budget the moment the tool ends.
+                  from agent_loop import register_tool_in_flight_wake
+                  register_tool_in_flight_wake(context_id, _idle_wake.set)
                   _stream_gen = stream()
+                  # Pull chunks from the generator in a dedicated producer task and
+                  # hand them over a queue. The consumer waits on the queue with a
+                  # timeout, so a stalled turn can be interrupted WITHOUT cancelling
+                  # the generator mid-step (cancelling __anext__ would unwind the
+                  # agent loop's try/finally and end the turn).
+                  _chunk_q: _asyncio.Queue = _asyncio.Queue()
+                  _PROD_END = object()  # producer finished the generator cleanly
+                  _PROD_ERR = object()  # producer raised; real exception in _prod_err[0]
+                  _prod_err: list = []
+                  async def _pump():
+                      try:
+                          async for _c in _stream_gen:
+                              await _chunk_q.put(_c)
+                      except _asyncio.CancelledError:
+                          raise
+                      except BaseException as _pe:  # noqa: BLE001 — surface on the consumer side
+                          _prod_err.append(_pe)
+                          await _chunk_q.put(_PROD_ERR)
+                          return
+                      await _chunk_q.put(_PROD_END)
+                  _pump_task = None
                   try:
+                    _pump_task = _asyncio.create_task(_pump())
                     try:
                         while True:
                             # Check if the idle watchdog fired — if so, the
@@ -2724,15 +2986,55 @@ async def chat(req: ChatRequest):
                             # as context when available (e.g. missing_required_params).
                             if _idle_triggered:
                                 _which = _idle_phase
-                                _stall_detail = _last_tool_error[0] if _last_tool_error else f"{_which} timeout"
-                                if len(_stall_detail) > 160:
-                                    _stall_detail = _stall_detail[:160] + "…"
-                                shared.chat_task_store.append_chunk(task_id, f"data: {json.dumps({'stalled': True, 'message': f'Gator stopped after going silent ({_stall_detail}). Click Continue to pick up where it left off.'})}\n\n")
+                                if _which == "tool":
+                                    # The tool itself overran its own timeout: name it,
+                                    # so this is never confused with a silent model.
+                                    from agent_loop import tool_in_flight_name
+                                    _tname = tool_in_flight_name(context_id) or "the tool"
+                                    _msg = (f"Gator stopped waiting on {_tname} — it didn't return within its time limit. "
+                                            "Click Continue to pick up where it left off.")
+                                elif _which == "first token":
+                                    _msg = ("Gator stopped — the model didn't start responding in time. "
+                                            "Click Continue to pick up where it left off.")
+                                else:
+                                    # Mid-stream silence: the model stopped emitting. Do NOT
+                                    # quote a prior tool error here — a tool that hung is its
+                                    # own phase ("tool") above; silence after a tool returned is
+                                    # the model, not the tool.
+                                    _msg = ("Gator stopped — the model went quiet mid-response. "
+                                            "Click Continue to pick up where it left off.")
+                                shared.chat_task_store.mark_error(task_id)
+                                shared.chat_task_store.append_chunk(task_id, f"data: {json.dumps({'stalled': True, 'message': _msg})}\n\n")
+                                # Deliver [DONE] here rather than relying on the finally:
+                                # when the turn is stalled the generator is stuck inside
+                                # the tool, so the finally's aclose() sets the
+                                # done-emitted flag from inside stream()'s own finally
+                                # while its yield[DONE] lands nowhere (the pump is already
+                                # cancelled) — the client would then never get [DONE] and
+                                # the prompt bar stays blocked. Appending it explicitly,
+                                # and marking the flag, guarantees exactly one [DONE].
+                                if not _done_emitted_flag[0]:
+                                    shared.chat_task_store.append_chunk(task_id, "data: [DONE]\n\n")
+                                    _done_emitted_flag[0] = True
                                 break
+                            # Poll for the next chunk on a short interval: the idle
+                            # watchdog is the SOLE timeout authority. This wait only
+                            # exists to notice _idle_triggered within a poll interval.
+                            # It must NOT reset the idle timer — doing so would restart
+                            # the watchdog's budget on every poll, so a genuinely stuck
+                            # tool/model would never be declared stalled. An empty-queue
+                            # poll that we loop on consumes no chunk, so none is lost.
                             try:
-                                chunk = await _stream_gen.__anext__()
-                            except StopAsyncIteration:
+                                chunk = await _asyncio.wait_for(_chunk_q.get(), timeout=_WATCHDOG_POLL_S)
+                            except _asyncio.TimeoutError:
+                                continue
+                            if chunk is _PROD_END:
                                 break
+                            if chunk is _PROD_ERR:
+                                _pe = _prod_err[0] if _prod_err else RuntimeError("stream producer failed")
+                                if isinstance(_pe, (StopAsyncIteration, GeneratorExit)):
+                                    break
+                                raise _pe
                             if shared.chat_task_store.is_cancelled(task_id):
                                 break
                             # Reset the idle timer on every chunk — the task
@@ -2787,14 +3089,6 @@ async def chat(req: ChatRequest):
                             )
                             if _is_tool_result:
                                 _got_real_llm_output = False
-                                # Track last tool error for stalled message context
-                                try:
-                                    _tr = json.loads(chunk[6:])
-                                    _tr_inner = _tr.get("tool_result", {})
-                                    if _tr_inner.get("status") == "error" and isinstance(_tr_inner.get("summary"), str):
-                                        _last_tool_error[:] = [_tr_inner["summary"]]
-                                except Exception:
-                                    pass
                             _reset_idle_timer(is_first_token=not _got_real_llm_output)
                             if (
                                 chunk.startswith("data: [DONE]")
@@ -2843,6 +3137,7 @@ async def chat(req: ChatRequest):
                         )
                         print(f"[stream] unhandled error in background task: {_exc}", flush=True)
                         _tb.print_exc()
+                        shared.chat_task_store.mark_error(task_id)
                         shared.chat_task_store.append_chunk(task_id, f"data: {json.dumps({'text': 'An unexpected error occurred. Please try again.'})}\n\n")
                         # Turn telemetry: log the unhandled error
                         try:
@@ -2864,7 +3159,19 @@ async def chat(req: ChatRequest):
                         if not _done_emitted_flag[0]:
                             shared.chat_task_store.append_chunk(task_id, "data: [DONE]\n\n")
                   finally:
+                    # Before mark_done, so a client that reacts to the end of the turn already sees the pause.
+                    if shared.chat_task_store.had_error(task_id):
+                        await _pause_queue(context_id, "error")
                     shared.chat_task_store.mark_done(task_id)
+                    # Stop the chunk producer: on the happy path it has already put
+                    # the end sentinel and exited; otherwise cancel it so it can't
+                    # keep pulling the generator after the turn ended.
+                    if _pump_task is not None and not _pump_task.done():
+                        _pump_task.cancel()
+                        # gather(return_exceptions=True) swallows the producer's own
+                        # CancelledError but still lets a cancellation of THIS turn
+                        # propagate (swallowing that would defeat the cancel).
+                        await _asyncio.gather(_pump_task, return_exceptions=True)
                     # Emit in finally (not at the end of stream()) so a hung,
                     # errored, or cancelled request still notifies other tabs.
                     # Otherwise the cross-tab alert and the in-progress tab
@@ -2913,6 +3220,8 @@ async def chat(req: ChatRequest):
             _logging.getLogger(__name__).exception(
                 "[run_and_buffer] unhandled error: %s", _outer_exc
             )
+            shared.chat_task_store.mark_error(task_id)
+            await _pause_queue(context_id, "error")
             shared.chat_task_store.append_chunk(task_id, f"data: {json.dumps({'text': 'An unexpected error occurred. Please try again.'})}\n\n")
             if not shared.chat_task_store.is_done(task_id):
                 shared.chat_task_store.mark_done(task_id)

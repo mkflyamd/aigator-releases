@@ -32,8 +32,7 @@ def test_echo_and_repaint_output_does_not_count_as_working():
     assert "_ocNoteEcho(sess);" in TERM[on_open : on_open + 120]
     on_data = helpers.index("sess.term.onData((data) => {")
     assert "_ocNoteEcho(sess);" in helpers[on_data : helpers.index("type: 'input'", on_data)]
-    resize = helpers.index("type: 'resize'")
-    assert "_ocNoteEcho(sess);" in helpers[resize - 120 : resize]
+    assert "if (_ocSendSize(sess)) _ocNoteEcho(sess);" in helpers
 
 
 def test_handoff_dialog_takes_a_stored_session():
@@ -49,6 +48,8 @@ def test_left_panel_has_three_icon_tabs():
     for label in ("Files", "Changes", "History"):
         assert f'aria-label="{label}"' in CODE
         assert f'title="{label}"' in CODE
+    order = [CODE.index(f'id="ca-viewtab-{name}"') for name in ("history", "scm", "explorer")]
+    assert order == sorted(order)
     assert ">Source Control</button>" not in CODE
     assert ">Explorer</button>" not in CODE
 
@@ -61,7 +62,7 @@ def test_history_pane_markup_is_in_the_left_panel():
 def test_switching_views_covers_history_and_survives_a_pane_rebuild():
     assert "agentHistory.show()" in CODE
     assert "agentHistory.refresh()" in CODE
-    assert "if (_caLeftView !== 'scm') _caSetLeftView(_caLeftView);" in CODE
+    assert "if (_caLeftView !== 'history') _caSetLeftView(_caLeftView);" in CODE
 
 
 def test_history_script_loads_after_handoff_and_before_the_terminal_module():
@@ -215,13 +216,27 @@ def test_history_list_has_a_valid_list_structure_and_named_rows():
     assert "section.setAttribute('aria-labelledby', label.id);" in HISTORY
     row = HISTORY.split("function buildRow(")[1].split("function ")[0]
     assert "item.setAttribute('role', 'listitem');" in row
-    assert "head.setAttribute('role', 'group');" in row
+    assert "head.setAttribute('role', 'button');" in row
     assert "'aria-label'," in row
 
 
+def test_row_button_semantics_only_when_a_primary_action_exists():
+    row = HISTORY.split("function buildRow(")[1].split("function ")[0]
+    gated = row.split("if (primary) {")[1].split("\n    }\n")[0]
+    for part in ("head.tabIndex = 0;", "head.setAttribute('role', 'button');", "'aria-label',"):
+        assert part in gated
+        assert part not in row.replace(gated, "")
+
+
+def test_current_terminal_is_conveyed_by_aria_current_not_the_row_label():
+    assert "current terminal" not in HISTORY
+    assert "head.setAttribute('aria-current', 'true')" in HISTORY
+    assert "head.removeAttribute('aria-current')" in HISTORY
+
+
 def test_left_view_tabs_expose_which_pane_is_active():
-    assert 'id="ca-viewtab-scm" aria-pressed="true"' in CODE
-    for name in ("explorer", "history"):
+    assert 'id="ca-viewtab-history" aria-pressed="true"' in CODE
+    for name in ("scm", "explorer"):
         assert f'id="ca-viewtab-{name}" aria-pressed="false"' in CODE
     assert "tab?.setAttribute('aria-pressed', String(name === view));" in CODE
 
@@ -244,8 +259,21 @@ def test_terminal_tabs_use_the_history_state_dot():
 
 
 def test_tab_label_shows_its_full_name_on_hover():
-    assert "label.title = sess.label;" in TERM
+    assert "tabTooltip(sess.label" in TERM
     assert "labelEl.title = sess.label;" in TERM
+
+def test_refresh_interval_counts_from_when_the_scan_finishes():
+    # A scan can take longer than FETCH_MS; stamping only at request start made the next one fire at once.
+    finally_block = re.search(r"\} finally \{\s*ui\.busy = false;(.*?)\}", HISTORY, re.S)
+    assert finally_block and "ui.fetchedAt = Date.now();" in finally_block.group(1)
+
+
+def test_row_vendor_icon_does_not_inherit_the_tab_strip_margin():
+    # .gtp-tab-icon carries margin-right for the tab strip; inside the 28px
+    # tile that margin makes flex centring treat the icon as wider than it is
+    # and pushes the artwork left of centre.
+    rule = CSS.split(".ah-lead .gtp-tab-icon {")[1].split("}")[0]
+    assert re.search(r"margin:\s*0\s*;", rule)
 
 
 def test_every_tick_polls_the_agent_reported_state_for_live_agent_tabs():
@@ -255,3 +283,58 @@ def test_every_tick_polls_the_agent_reported_state_for_live_agent_tabs():
     assert "'/api/agent-state?'" in poll
     assert "t.agent !== 'terminal'" in poll
     assert "t._hookState = " in poll
+
+
+def test_a_session_open_elsewhere_is_taken_over_never_duplicated():
+    assert "allow_duplicate" not in TERM and "allowDuplicate" not in TERM
+    assert "allowDuplicate" not in HISTORY and "Open anyway" not in HISTORY
+    assert "/api/generic-agent/takeover" in HISTORY
+    assert "Close and open here" in HISTORY
+    assert "failure.where" in TERM
+
+
+def test_takeover_request_carries_the_process_the_user_confirmed():
+    start = HISTORY.index("async function takeover(row, target, started)")
+    body = HISTORY[start : HISTORY.index("async function resume", start)]
+    assert "pid: target.pid" in body and "created: target.created" in body
+
+
+def test_takeover_dialog_is_destructive_so_it_starts_on_cancel():
+    start = HISTORY.index("function confirmTakeover(row, where, started)")
+    body = HISTORY[start : HISTORY.index("async function takeover", start)]
+    assert "{ cancelFirst: true, html: true }" in body  # takeoverBody is already HTML-escaped
+    assert "() => takeover(row, target, started)" in body
+
+
+def test_a_process_gator_will_not_close_shows_manual_instructions_instead_of_a_dialog():
+    start = HISTORY.index("function confirmTakeover(row, where, started)")
+    body = HISTORY[start : HISTORY.index("async function takeover", start)]
+    assert body.index("if (!canTakeOver(target))") < body.index("_showConfirmModal(")
+    assert "notify(row, manualCloseText(target))" in body
+
+
+def test_whole_row_activates_primary_action_and_marks_active_terminal():
+    bind = HISTORY.split("function bindList()")[1].split("\n  }\n")[0]
+    assert "e.target.closest('button, a, input')" in bind
+    assert "e.key !== 'Enter' && e.key !== ' '" in bind
+    assert "activateRow(" in bind
+    assert "primaryAction(row, rowViewing(row))" in HISTORY
+    assert "'aria-current'" in HISTORY
+    assert "rowActive(r)," in HISTORY
+    css = _history_css()
+    assert ".ah-item.ah-active::before" in css
+
+
+def test_busy_rows_expose_aria_busy_and_respect_reduced_motion():
+    row = HISTORY.split("function buildRow(")[1].split("function ")[0]
+    assert "item.setAttribute('aria-busy', 'true');" in row
+    assert "isRowBusy(r)," in HISTORY.split("const sig = JSON.stringify(")[1]
+    reduced_blocks = CSS.split("@media (prefers-reduced-motion: reduce)")[1:]
+    assert any(".ah-item.ah-busy .ah-main" in blk for blk in reduced_blocks)
+
+
+def test_terminal_reports_first_paint_and_reuses_an_existing_session():
+    assert "onFirstPaint: () => setRowBusy(row, false)," in HISTORY
+    assert "_genAgentFirePaint(sess);" in TERM.split("function _genAgentRevealSession(")[1]
+    assert "_genAgentFirePaint(sess);" in TERM.split("function _genAgentDetachSession(")[1]
+    assert "const existing = current.sessions[data.pty_session_id];" in TERM
