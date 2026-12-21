@@ -1,6 +1,5 @@
-// The destructive confirmation (e.g. "Close and open here") must be keyboard- and
-// screen-reader-safe: Cancel is the default focus, Escape cancels, Tab stays inside the
-// dialog, focus returns to the control that opened it, and the dialog is labelled.
+// The shared confirm modal is a real dialog: named, described, closed by Escape, keeps Tab inside, and
+// hands focus back to the control that opened it.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -9,164 +8,295 @@ const vm = require('vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'static', 'app.js'), 'utf8');
 
-function extract(name) {
-  const m = source.match(new RegExp('function ' + name + '\\([^)]*\\)\\s*\\{[\\s\\S]*?\\n\\}'));
-  assert(m, name + ' not found in app.js');
-  return m[0];
+// Extract one top-level function by brace matching so callers can load the confirm modal and the
+// overlays it can be replaced by (alert/prompt) together.
+function functionSource(name) {
+  const start = source.indexOf(`function ${name}(`);
+  assert(start > 0, `${name} found in app.js`);
+  let depth = 0;
+  for (let i = source.indexOf('{', start); i < source.length; i++) {
+    if (source[i] === '{') depth++;
+    if (source[i] === '}' && --depth === 0) return source.slice(start, i + 1);
+  }
+  throw new Error(`${name} not closed`);
 }
 
-function fakeEl(name, doc) {
-  return {
-    name,
-    listeners: {},
-    addEventListener(type, fn) {
-      this.listeners[type] = fn;
-    },
-    focus() {
-      doc.activeElement = this;
-    },
-    contains(el) {
-      return el === this || this.children.includes(el);
-    },
-    children: [],
-  };
+class El {
+  constructor(tag, doc) {
+    this.tag = tag;
+    this.doc = doc;
+    this.children = [];
+    this.attrs = {};
+    this.listeners = {};
+    this.className = '';
+    this.id = '';
+    this.parent = null;
+    this.innerHTML = '';
+    this.textContent = '';
+    this.isConnected = false;
+    this.style = { cssText: '' };
+  }
+  appendChild(c) {
+    c.parent = this;
+    this.children.push(c);
+    return c;
+  }
+  append(...cs) {
+    cs.forEach((c) => this.appendChild(c));
+  }
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+  }
+  addEventListener(name, fn) {
+    (this.listeners[name] ||= []).push(fn);
+  }
+  remove() {
+    if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this);
+    this.parent = null;
+  }
+  contains(el) {
+    for (let n = el; n; n = n.parent) if (n === this) return true;
+    return false;
+  }
+  focus() {
+    this.doc.activeElement = this;
+  }
+  select() {}
+  click() {
+    (this.listeners.click || []).forEach((fn) => fn({ target: this }));
+  }
+  all(out = []) {
+    this.children.forEach((c) => {
+      out.push(c);
+      c.all(out);
+    });
+    return out;
+  }
+  querySelectorAll() {
+    return this.all().filter((c) => c.tag === 'button' && !c.disabled);
+  }
 }
 
-function setup({ invokerInDom = true } = {}) {
-  const doc = { activeElement: null, body: { appended: [] } };
-  const invoker = fakeEl('invoker', doc);
-  doc.activeElement = invoker;
-  const overlay = fakeEl('overlay', doc);
-  const box = fakeEl('box', doc);
-  const cancel = fakeEl('cancel', doc);
-  const ok = fakeEl('ok', doc);
-  box.children = [cancel, ok];
-  overlay.children = [box, cancel, ok];
-  overlay.removed = false;
-  overlay.remove = () => {
-    overlay.removed = true;
+function setup() {
+  const doc = { activeElement: null, listeners: [] };
+  doc.body = new El('body', doc);
+  doc.createElement = (t) => new El(t, doc);
+  doc.getElementById = (id) => doc.body.all().find((e) => e.id === id) || null;
+  doc.addEventListener = (name, fn, capture) => doc.listeners.push({ name, fn, capture });
+  doc.removeEventListener = (name, fn) => {
+    doc.listeners = doc.listeners.filter((l) => !(l.name === name && l.fn === fn));
   };
-  overlay.querySelector = (sel) =>
-    ({ '.confirm-modal-box': box, '.confirm-modal-cancel': cancel, '.confirm-modal-ok': ok })[sel];
-  box.querySelectorAll = () => [cancel, ok];
-  doc.getElementById = () => null;
-  doc.createElement = () => overlay;
-  doc.body.appendChild = (el) => doc.body.appended.push(el);
-  doc.contains = (el) => (el === invoker ? invokerInDom : false);
-  const ctx = { document: doc };
+  const press = (key, extra = {}) => {
+    const event = {
+      key,
+      shiftKey: false,
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+      stopPropagation() {},
+      ...extra,
+    };
+    // A real keydown fires on the focused element first (it bubbles up to document). The prompt
+    // and alert attach Escape handlers on their own controls, so dispatch there too.
+    const target = doc.activeElement;
+    if (target && target.listeners && target.listeners.keydown)
+      target.listeners.keydown.forEach((fn) => fn(event));
+    // Document listeners are kept in registration order, so a stale capture handler added by an
+    // earlier overlay runs before a later one, exactly as in the browser.
+    doc.listeners.filter((l) => l.name === 'keydown').forEach((l) => l.fn(event));
+    return event;
+  };
+  const opener = new El('button', doc);
+  opener.isConnected = true;
+  doc.body.appendChild(opener);
+  opener.focus();
+  const ctx = { document: doc, console, window: {}, setTimeout: (fn) => fn && fn() };
   vm.createContext(ctx);
-  vm.runInContext(extract('_confirmModalKeydown') + extract('_showConfirmModal'), ctx);
-  return { ctx, doc, invoker, overlay, box, cancel, ok };
+  vm.runInContext(functionSource('_dismissOverlay'), ctx);
+  vm.runInContext(functionSource('_showConfirmModal'), ctx);
+  vm.runInContext(functionSource('_showAlert'), ctx);
+  vm.runInContext(functionSource('_showPromptModal'), ctx);
+  const confirmed = [];
+  const open = (opts) =>
+    ctx._showConfirmModal(
+      'Open elsewhere',
+      'Already open.',
+      'Take over',
+      () => confirmed.push(1),
+      opts,
+    );
+  const alert = (msg) => ctx._showAlert(msg, 'error');
+  const prompt = () => ctx._showPromptModal('Rename', 'New name', '', '', () => {});
+  return { doc, press, opener, open, alert, prompt, confirmed };
 }
 
-function key(k, extra = {}) {
-  return {
-    key: k,
-    prevented: false,
-    preventDefault() {
-      this.prevented = true;
-    },
-    ...extra,
-  };
-}
+const buttonNamed = (doc, name) => doc.body.all().find((e) => e.className.includes(name));
 
-// destructive dialogs start on Cancel; others keep the old default
+// Dialog semantics, name, description, and focus on the safe-to-confirm button.
 {
-  const a = setup();
-  a.ctx._showConfirmModal('t', 'b', 'Go', () => {}, { cancelFirst: true });
-  assert.strictEqual(a.doc.activeElement, a.cancel, 'Cancel has focus');
-  const b = setup();
-  b.ctx._showConfirmModal('t', 'b', 'Go', () => {});
-  assert.strictEqual(b.doc.activeElement, b.ok, 'other callers keep focusing the confirm button');
+  const { doc, open } = setup();
+  open();
+  const dialog = doc.body.all().find((e) => e.attrs.role === 'dialog');
+  assert(dialog, 'the box is a dialog');
+  assert.strictEqual(dialog.attrs['aria-modal'], 'true');
+  const named = doc.getElementById(dialog.attrs['aria-labelledby']);
+  const described = doc.getElementById(dialog.attrs['aria-describedby']);
+  // Titles and bodies are set as plain text (no innerHTML) unless the caller opts into HTML.
+  assert(named && named.textContent === 'Open elsewhere', 'title names the dialog');
+  assert(described && described.textContent === 'Already open.', 'body describes the dialog');
+  assert.strictEqual(doc.activeElement, buttonNamed(doc, 'confirm-modal-ok'));
+  assert.strictEqual(buttonNamed(doc, 'confirm-modal-ok').type, 'button');
 }
 
-// Escape cancels without confirming and returns focus to the invoking control
+// A destructive caller can start on Cancel instead of the confirm button.
 {
-  const s = setup();
-  let confirmed = false;
-  s.ctx._showConfirmModal('t', 'b', 'Go', () => (confirmed = true), { cancelFirst: true });
-  const e = key('Escape');
-  s.overlay.listeners.keydown(e);
-  assert(e.prevented);
-  assert(s.overlay.removed, 'dialog closed');
-  assert.strictEqual(confirmed, false, 'Escape never confirms');
-  assert.strictEqual(s.doc.activeElement, s.invoker, 'focus restored to the invoker');
+  const { doc, open } = setup();
+  open({ cancelFirst: true });
+  assert.strictEqual(doc.activeElement, buttonNamed(doc, 'confirm-modal-cancel'));
 }
 
-// Cancel button and backdrop also restore focus and never confirm
+// Escape closes without confirming and returns focus to the opener, and the key handler is gone.
 {
-  const s = setup();
-  let confirmed = false;
-  s.ctx._showConfirmModal('t', 'b', 'Go', () => (confirmed = true), { cancelFirst: true });
-  s.cancel.listeners.click();
-  assert(s.overlay.removed && !confirmed);
-  assert.strictEqual(s.doc.activeElement, s.invoker);
-  const t = setup();
-  t.ctx._showConfirmModal('t', 'b', 'Go', () => {}, { cancelFirst: true });
-  t.overlay.listeners.click({ target: t.overlay });
-  assert(t.overlay.removed);
-  assert.strictEqual(t.doc.activeElement, t.invoker);
+  const { doc, press, open, opener, confirmed } = setup();
+  open();
+  const event = press('Escape');
+  assert(event.defaultPrevented);
+  assert.strictEqual(doc.getElementById('confirm-modal-overlay'), null);
+  assert.strictEqual(confirmed.length, 0);
+  assert.strictEqual(doc.activeElement, opener, 'focus returns to the opener');
+  assert.strictEqual(doc.listeners.length, 0, 'no stale key handler');
 }
 
-// confirming closes first, then runs the action
+// Tab and Shift+Tab wrap inside the dialog; focus that escaped is pulled back in.
 {
-  const s = setup();
-  let sawRemoved = null;
-  s.ctx._showConfirmModal('t', 'b', 'Go', () => (sawRemoved = s.overlay.removed), {
-    cancelFirst: true,
-  });
-  s.ok.listeners.click();
-  assert.strictEqual(sawRemoved, true);
+  const { doc, press, open } = setup();
+  open();
+  const cancel = buttonNamed(doc, 'confirm-modal-cancel');
+  const ok = buttonNamed(doc, 'confirm-modal-ok');
+  let e = press('Tab');
+  assert(
+    e.defaultPrevented && doc.activeElement === cancel,
+    'Tab from the last control wraps to the first',
+  );
+  e = press('Tab', { shiftKey: true });
+  assert(
+    e.defaultPrevented && doc.activeElement === ok,
+    'Shift+Tab from the first control wraps to the last',
+  );
+  e = press('Tab');
+  assert(e.defaultPrevented && doc.activeElement === cancel);
+  e = press('Tab');
+  assert(!e.defaultPrevented, 'Tab between the two controls is left to the browser');
+  doc.activeElement = doc.body;
+  e = press('Tab');
+  assert(
+    e.defaultPrevented && doc.activeElement === cancel,
+    'focus outside the dialog is pulled back in',
+  );
 }
 
-// no focus restore when the invoking control left the page (a re-render replaced it)
+// Cancel and Confirm both hand focus back; only Confirm runs the action; backdrop closes.
 {
-  const s = setup({ invokerInDom: false });
-  s.ctx._showConfirmModal('t', 'b', 'Go', () => {}, { cancelFirst: true });
-  s.overlay.listeners.keydown(key('Escape'));
-  assert.notStrictEqual(s.doc.activeElement, s.invoker);
+  const { doc, open, opener, confirmed } = setup();
+  open();
+  buttonNamed(doc, 'confirm-modal-cancel').click();
+  assert.strictEqual(confirmed.length, 0);
+  assert.strictEqual(doc.activeElement, opener);
+  open();
+  buttonNamed(doc, 'confirm-modal-ok').click();
+  assert.strictEqual(confirmed.length, 1);
+  assert.strictEqual(doc.activeElement, opener);
+  assert.strictEqual(doc.listeners.length, 0);
+  open();
+  doc
+    .getElementById('confirm-modal-overlay')
+    .listeners.click[0]({ target: doc.getElementById('confirm-modal-overlay') });
+  assert.strictEqual(doc.getElementById('confirm-modal-overlay'), null);
+  assert.strictEqual(doc.activeElement, opener);
 }
 
-// Tab and Shift+Tab wrap inside the dialog
+// Opening a second modal replaces the first without leaving its key handler behind.
 {
-  const s = setup();
-  s.ctx._showConfirmModal('t', 'b', 'Go', () => {}, { cancelFirst: true });
-  s.ok.focus();
-  const fwd = key('Tab');
-  s.overlay.listeners.keydown(fwd);
-  assert(fwd.prevented);
-  assert.strictEqual(s.doc.activeElement, s.cancel, 'Tab on the last control wraps to the first');
-  const back = key('Tab', { shiftKey: true });
-  s.overlay.listeners.keydown(back);
-  assert(back.prevented);
-  assert.strictEqual(s.doc.activeElement, s.ok, 'Shift+Tab on the first control wraps to the last');
-  const mid = key('Tab');
-  s.ok.focus();
-  s.cancel.focus();
-  s.overlay.listeners.keydown(mid);
-  assert(!mid.prevented, 'Tab between the two controls is left to the browser');
+  const { doc, press, open, opener } = setup();
+  open();
+  open();
+  assert.strictEqual(doc.body.all().filter((e) => e.id === 'confirm-modal-overlay').length, 1);
+  assert.strictEqual(doc.listeners.length, 1, 'one live key handler');
+  press('Escape');
+  assert.strictEqual(doc.listeners.length, 0);
+  assert.strictEqual(doc.activeElement, opener);
 }
 
-// focus that escaped the dialog is pulled back in
+// A confirm replaced by an alert must not leave the confirm's capture key handler behind. The
+// confirm's handler calls preventDefault + stopPropagation on Escape before the alert's own
+// handler runs, so a stale one would make the first Escape close nothing and leave the alert
+// open. After the fix the alert closes on the first Escape and no document handler remains.
 {
-  const s = setup();
-  s.ctx._showConfirmModal('t', 'b', 'Go', () => {}, { cancelFirst: true });
-  s.invoker.focus();
-  const e = key('Tab');
-  s.overlay.listeners.keydown(e);
-  assert(e.prevented);
-  assert.strictEqual(s.doc.activeElement, s.cancel);
+  const { doc, press, open, alert } = setup();
+  open();
+  alert('Network error');
+  press('Escape');
+  assert.strictEqual(
+    doc.getElementById('confirm-modal-overlay'),
+    null,
+    'one Escape closes the alert',
+  );
+  assert.strictEqual(
+    doc.listeners.length,
+    0,
+    'no stale confirm key handler after the alert closes',
+  );
 }
 
-// the dialog is labelled for assistive technology
+// Same with a prompt: confirm → prompt, Escape closes the prompt on the first press and leaves no
+// document keydown handler behind. (The prompt's own Escape listener lives on the input element,
+// not the document.)
 {
-  const fn = extract('_showConfirmModal');
-  assert(fn.includes('role="alertdialog"'));
-  assert(fn.includes('aria-modal="true"'));
-  assert(fn.includes('aria-labelledby="confirm-modal-title"'));
-  assert(fn.includes('id="confirm-modal-title"'));
-  assert(fn.includes('aria-describedby="confirm-modal-body"'));
-  assert(fn.includes('id="confirm-modal-body"'));
+  const { doc, press, open, prompt } = setup();
+  open();
+  prompt();
+  press('Escape');
+  assert.strictEqual(
+    doc.getElementById('confirm-modal-overlay'),
+    null,
+    'one Escape closes the prompt',
+  );
+  assert.strictEqual(
+    doc.listeners.length,
+    0,
+    'no stale confirm key handler after the prompt closes',
+  );
 }
 
-console.log('confirm_modal_a11y ok');
+// Tab while the alert owns the modal is left to the browser (no confirm handler preventDefaults it).
+{
+  const { doc, press, open, alert } = setup();
+  open();
+  alert('Heads up');
+  const e = press('Tab');
+  assert(!e.defaultPrevented, 'the replaced confirm no longer swallows Tab');
+}
+
+// The body is plain text unless the caller passes html:true, so a caller that pre-escapes its body
+// must pass it: otherwise R&D shows as R&amp;D.
+{
+  const third = fs.readFileSync(
+    path.join(__dirname, '..', 'web', 'static', 'third-pane.js'),
+    'utf8',
+  );
+  for (const [name, text] of [
+    ['app.js', source],
+    ['third-pane.js', third],
+  ]) {
+    const at = text.indexOf("'Remove global pin'");
+    const call = text.slice(at, text.indexOf('return;', at));
+    assert(call.includes('escapeHtml'), `${name} global-pin confirm still escapes its label`);
+    assert(
+      call.includes('html: true'),
+      `${name} global-pin confirm renders its escaped body as html`,
+    );
+  }
+}
+
+console.log('confirm_modal_a11y: all assertions passed');

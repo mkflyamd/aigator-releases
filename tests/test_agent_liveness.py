@@ -18,11 +18,18 @@ def own_created() -> float:
     return psutil.Process(os.getpid()).create_time()
 
 
-def write_entry(pid, session_id, name="work", **extra):
+DOMAINS = {"win32": "win32:HOST", "linux": "linux:Ubuntu", "darwin": "darwin:HOST"}
+
+
+def on(monkeypatch, platform):
+    monkeypatch.setattr(live.sys, "platform", platform)
+
+
+def write_entry(pid, session_id, name="work", domain="win32:HOST", **extra):
     root = Path.home() / ".claude" / "sessions"
     root.mkdir(parents=True, exist_ok=True)
     entry = {"pid": pid, "sessionId": session_id, "name": name, "startedAt": 1_700_000_000_000,
-             "pidDomain": "win32:HOST", **extra}
+             "pidDomain": domain, **extra}
     (root / f"{pid}.json").write_text(json.dumps(entry), encoding="utf-8")
 
 
@@ -35,41 +42,96 @@ def _clean_registry():
     yield
 
 
-def test_claude_probe_reports_a_live_process_with_matching_start_time():
+def test_claude_probe_reports_a_live_process_with_matching_start_time(monkeypatch):
+    on(monkeypatch, "win32")
     write_entry(os.getpid(), "s-1", procStart=filetime(own_created()))
     [p] = live.live_processes("claude", "s-1")
     assert p["pid"] == os.getpid() and p["session_id"] == "s-1" and p["name"] == "work"
     assert p["started_at"] == 1_700_000_000 and p["source"] == "claude-registry"
 
 
-def test_claude_probe_rejects_a_reused_pid():
+def test_claude_probe_rejects_a_reused_pid(monkeypatch):
+    on(monkeypatch, "win32")
     write_entry(os.getpid(), "s-1", procStart=filetime(own_created() - 3600))
     assert live.live_processes("claude", "s-1") == []
 
 
-def test_claude_probe_rejects_a_dead_pid():
+def test_claude_probe_rejects_a_dead_pid(monkeypatch):
+    on(monkeypatch, "win32")
     dead = subprocess.Popen([sys.executable, "-c", "pass"])
     dead.wait()
     write_entry(dead.pid, "s-1", procStart=filetime(own_created()))
     assert live.live_processes("claude", "s-1") == []
 
 
-def test_claude_probe_without_proc_start_falls_back_to_started_at():
+def test_claude_probe_without_proc_start_falls_back_to_started_at(monkeypatch):
+    on(monkeypatch, "win32")
     write_entry(os.getpid(), "s-1", startedAt=int((own_created() + 5) * 1000))
     assert len(live.live_processes("claude", "s-1")) == 1
     write_entry(os.getpid(), "s-1", startedAt=int((own_created() - 3600) * 1000))
     assert live.live_processes("claude", "s-1") == []
 
 
-def test_claude_probe_filters_by_session_and_lists_all_without_one():
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_non_windows_proc_start_is_not_read_as_a_filetime(monkeypatch, platform):
+    on(monkeypatch, platform)
+    domain = DOMAINS[platform]
+    # A clock-tick count or a date string is not a FILETIME: it must neither match nor reject a live process.
+    for foreign_clock in ("2991634", "Mon Nov 30 09:15:00 2026"):
+        write_entry(os.getpid(), "s-1", domain=domain, procStart=foreign_clock,
+                    startedAt=int((own_created() + 5) * 1000))
+        assert len(live.live_processes("claude", "s-1")) == 1
+    write_entry(os.getpid(), "s-1", domain=domain, procStart="2991634",
+                startedAt=int((own_created() - 3600) * 1000))
+    assert live.live_processes("claude", "s-1") == []
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux", "darwin"])
+def test_entries_from_a_foreign_pid_domain_are_skipped_on_every_platform(monkeypatch, platform):
+    on(monkeypatch, platform)
+    for other, domain in DOMAINS.items():
+        if other == platform:
+            continue
+        write_entry(os.getpid(), "s-1", domain=domain, procStart=filetime(own_created()))
+        assert live.live_processes("claude", "s-1") == [], f"{domain} read as a {platform} pid"
+    write_entry(os.getpid(), "s-1", domain=DOMAINS[platform], procStart=filetime(own_created()),
+                startedAt=int((own_created() + 5) * 1000))
+    assert len(live.live_processes("claude", "s-1")) == 1
+
+
+def test_wsl_session_seen_from_windows_is_not_matched_by_its_linux_pid(monkeypatch):
+    on(monkeypatch, "win32")
+    write_entry(os.getpid(), "s-1", domain="linux:Ubuntu-22.04", procStart="2991634")
+    assert live.live_processes("claude", "s-1") == []
+
+
+def test_wsl_entry_is_live_inside_wsl_where_its_pid_is_real(monkeypatch):
+    on(monkeypatch, "linux")
+    write_entry(os.getpid(), "s-1", domain="linux:Ubuntu-22.04", procStart="2991634",
+                startedAt=int((own_created() + 5) * 1000))
+    assert len(live.live_processes("claude", "s-1")) == 1
+
+
+def test_an_entry_without_a_domain_is_checked_by_started_at(monkeypatch):
+    on(monkeypatch, "linux")
+    root = Path.home() / ".claude" / "sessions"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "old.json").write_text(json.dumps({
+        "pid": os.getpid(), "sessionId": "s-1", "procStart": "2991634",
+        "startedAt": int((own_created() + 5) * 1000)}), encoding="utf-8")
+    assert len(live.live_processes("claude", "s-1")) == 1
+
+
+def test_claude_probe_filters_by_session_and_lists_all_without_one(monkeypatch):
+    on(monkeypatch, "win32")
     write_entry(os.getpid(), "s-1", procStart=filetime(own_created()))
     assert live.live_processes("claude", "other") == []
     assert [p["session_id"] for p in live.live_processes("claude")] == ["s-1"]
 
 
 def test_claude_probe_skips_wsl_entries_and_unreadable_files(monkeypatch):
-    monkeypatch.setattr(live.sys, "platform", "win32")
-    write_entry(os.getpid(), "s-1", procStart=filetime(own_created()), pidDomain="linux:Ubuntu")
+    on(monkeypatch, "win32")
+    write_entry(os.getpid(), "s-1", procStart=filetime(own_created()), domain="linux:Ubuntu")
     (Path.home() / ".claude" / "sessions" / "junk.json").write_text("{not json", encoding="utf-8")
     assert live.live_processes("claude") == []
 
@@ -167,8 +229,17 @@ def spawn_tree():
     return child, int(child.stdout.readline())
 
 
+def write_native_entry(pid, session_id, created, **extra):
+    """A registry entry in the way this OS's agent writes it: a FILETIME on Windows, startedAt elsewhere."""
+    if sys.platform == "win32":
+        write_entry(pid, session_id, procStart=filetime(created), **extra)
+    else:
+        domain = DOMAINS.get(sys.platform, sys.platform + ":HOST")
+        write_entry(pid, session_id, domain=domain, startedAt=int(created * 1000), **extra)
+
+
 def register(child, session_id="s-1", **extra):
-    write_entry(child.pid, session_id, procStart=filetime(psutil.Process(child.pid).create_time()), **extra)
+    write_native_entry(child.pid, session_id, psutil.Process(child.pid).create_time(), **extra)
 
 
 def reap(child):
@@ -219,7 +290,7 @@ def test_takeover_never_ends_a_process_a_gator_terminal_owns(closable):
 def test_takeover_never_ends_a_process_whose_pid_was_reused(closable):
     child, _ = spawn_tree()
     try:
-        write_entry(child.pid, "s-1", procStart=filetime(created_of(child) - 3600))
+        write_native_entry(child.pid, "s-1", created_of(child) - 3600)
         with pytest.raises(live.TakeoverError) as exc:
             end(child)
         assert exc.value.code == "process_changed"
@@ -291,6 +362,69 @@ def test_takeover_rechecks_pid_and_creation_time_before_signalling(closable, mon
         reap(child)
 
 
+def _reassign_registry(child, how):
+    root = Path.home() / ".claude" / "sessions"
+    if how == "removed":
+        (root / f"{child.pid}.json").unlink()
+    elif how == "other_session":
+        register(child, session_id="other")
+    elif how == "other_pid":
+        write_native_entry(os.getpid(), "s-1", own_created())
+        (root / f"{child.pid}.json").unlink()
+    elif how == "pid_reused":
+        write_native_entry(child.pid, "s-1", created_of(child) - 3600)
+    elif how == "unreadable":
+        (root / f"{child.pid}.json").write_text("{", encoding="utf-8")
+
+
+@pytest.mark.parametrize("how", ["removed", "other_session", "other_pid", "pid_reused", "unreadable"])
+def test_takeover_ends_nothing_when_the_registry_changes_but_the_same_process_stays_alive(closable, monkeypatch, how):
+    child, grandchild = spawn_tree()
+    try:
+        register(child)
+        real = live._confirmed_process
+        calls = []
+
+        def registry_changes_after_enumeration(pid, created):
+            calls.append(pid)
+            proc = real(pid, created)
+            if len(calls) == 2:
+                _reassign_registry(child, how)
+            return proc
+
+        monkeypatch.setattr(live, "_confirmed_process", registry_changes_after_enumeration)
+        signalled = []
+        monkeypatch.setattr(live, "_end", lambda proc, hard: signalled.append(proc.pid))
+        with pytest.raises(live.TakeoverError) as exc:
+            end(child)
+        assert exc.value.code == "process_changed"
+        assert len(calls) == 2
+        assert signalled == []
+        assert psutil.Process(child.pid).create_time() == created_of(child)
+        assert child.poll() is None and psutil.pid_exists(grandchild)
+    finally:
+        reap(child)
+
+
+def test_takeover_still_ends_the_process_when_the_registry_is_unchanged_at_the_last_check(closable, monkeypatch):
+    child, grandchild = spawn_tree()
+    try:
+        register(child)
+        reads = []
+        real = live.live_processes
+
+        def counting(agent, session_id=None):
+            reads.append(session_id)
+            return real(agent, session_id)
+
+        monkeypatch.setattr(live, "live_processes", counting)
+        assert end(child) == [child.pid]
+        assert reads == ["s-1", "s-1"]
+        assert child.poll() is not None and not psutil.pid_exists(grandchild)
+    finally:
+        reap(child)
+
+
 def test_takeover_refuses_an_unknown_application():
     child, _ = spawn_tree()
     try:
@@ -332,7 +466,7 @@ def fake_proc(monkeypatch, name, cmdline=(), parents=("explorer",)):
     "name, cmdline, parents, ok",
     [
         ("claude.exe", [], ["WindowsTerminal.exe"], True),
-        ("node.exe", ["node", "C:/x/claude-code/cli.js"], ["pwsh.exe"], True),
+        ("node.exe", ["node", "C:/x/@anthropic-ai/claude-code/cli.js"], ["pwsh.exe"], True),
         ("node.exe", ["node", "server.js"], ["pwsh.exe"], False),
         ("python.exe", ["python", "claude.py"], ["pwsh.exe"], False),
         ("claude.exe", [], ["explorer.exe"], False),
@@ -343,6 +477,64 @@ def test_closable_allows_only_known_agent_processes_under_a_known_app(monkeypatc
     allowed, reason = live.closable("claude", 123)
     assert allowed is ok
     assert (reason is None) is ok
+
+
+@pytest.mark.parametrize(
+    "name, cmdline",
+    [
+        ("node", ["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"]),
+        ("node", ["/usr/local/bin/node", "/home/u/.nvm/versions/node/v22/lib/node_modules/@anthropic-ai/claude-code/cli.js"]),
+        ("node.exe", ["C:\\Program Files\\nodejs\\node.exe", "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js"]),
+        ("node", ["node", "--no-warnings", "--max-old-space-size=4096", "/opt/lib/node_modules/@anthropic-ai/claude-code/cli.js", "--resume", "s-1"]),
+        ("node", ["node", "--require", "/tmp/hook.js", "/opt/lib/node_modules/@anthropic-ai/claude-code/cli.mjs"]),
+        ("node", ["node", "/usr/local/bin/claude"]),
+        ("node", ["node", "/usr/local/bin/claude.js", "--resume", "s-1"]),
+        ("node.exe", ["node.exe", "C:\\Users\\u\\bin\\claude.cjs"]),
+        ("bun", ["bun", "/home/u/.bun/install/global/node_modules/@anthropic-ai/claude-code/cli.js"]),
+        ("bun.exe", ["bun.exe", "run", "C:\\Users\\u\\.bun\\install\\global\\node_modules\\@anthropic-ai\\claude-code\\cli.js"]),
+        ("bun", ["bun", "run", "/usr/local/bin/claude"]),
+        ("claude", []),
+    ],
+)
+def test_closable_recognises_supported_claude_code_layouts(monkeypatch, name, cmdline):
+    fake_proc(monkeypatch, name, cmdline, ["pwsh.exe"])
+    assert live.closable("claude", 123) == (True, None)
+
+
+@pytest.mark.parametrize(
+    "name, cmdline",
+    [
+        ("node", ["node", "server.js", "claude"]),
+        ("node", ["node", "server.js", "--name=claude"]),
+        ("node", ["node", "server.js", "--agent", "claude"]),
+        ("node", ["node", "/home/me/claude-notes/server.js"]),
+        ("node", ["node", "/opt/claude/server.js"]),
+        ("node", ["node", "C:\\Users\\claude\\app\\index.js"]),
+        ("node", ["node", "./claudette.js"]),
+        ("node", ["node", "/home/me/claude-code/cli.js"]),
+        ("node", ["node", "/home/me/@anthropic-ai/claude-code-helper/cli.js"]),
+        ("node", ["node", "/home/me/@anthropic-ai/claude-code/other.js"]),
+        ("node", ["node", "/home/me/@anthropic-ai/claude-code/test/cli.js"]),
+        ("node", ["node", "/home/me/@anthropic-ai/claude-code"]),
+        ("node", ["node", "-e", "require('/x/@anthropic-ai/claude-code/cli.js')"]),
+        ("node", ["node", "--eval", "claude"]),
+        ("node", ["node", "--require", "/usr/local/bin/claude", "server.js"]),
+        ("node", ["node"]),
+        ("bun", ["bun", "run", "dev", "claude"]),
+        ("bun", ["bun", "run", "server.ts", "--claude"]),
+        ("bun", ["bun", "/srv/claude-dashboard/index.ts"]),
+    ],
+)
+def test_closable_refuses_runtimes_that_only_mention_claude(monkeypatch, name, cmdline):
+    fake_proc(monkeypatch, name, cmdline, ["pwsh.exe"])
+    allowed, reason = live.closable("claude", 123)
+    assert allowed is False
+    assert "does not recognise" in reason
+
+
+def test_closable_refuses_a_runtime_for_an_agent_without_known_scripts(monkeypatch):
+    fake_proc(monkeypatch, "node", ["node", "/usr/local/bin/claude"], ["pwsh.exe"])
+    assert live.closable("codex", 123)[0] is False
 
 
 def test_closable_refuses_agents_without_a_registry(monkeypatch):

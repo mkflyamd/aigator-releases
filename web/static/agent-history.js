@@ -84,6 +84,10 @@
     return (terminals || []).some((t) => liveState(t, nowMs) === 'needs_you');
   }
 
+  function attentionCount(terminals, nowMs) {
+    return (terminals || []).filter((t) => liveState(t, nowMs) === 'needs_you').length;
+  }
+
   function groupOf(state, lastActive, nowMs) {
     return state === 'needs_you' || state === 'working' ? state : dayGroup(lastActive, nowMs);
   }
@@ -183,7 +187,51 @@
     return TRANSCRIPT_AGENTS.includes(row.agent) ? ['resume', 'handoff'] : ['resume'];
   }
 
-  function filterGroups(rows, query) {
+  // What clicking the row itself does: the same as its first action chip. A live row whose
+  // terminal is already on screen has nothing to do (its Go to terminal chip is disabled).
+  function primaryAction(row, viewing) {
+    const first = rowActions(row)[0];
+    return first === 'go' && viewing ? null : first;
+  }
+
+  // The row is the terminal whose tab is the active one in the strip.
+  function isActiveTerminal(row, activeId) {
+    return !!row.ptySessionId && !!activeId && row.ptySessionId === activeId;
+  }
+
+  // A row keeps this identity when a new live session gets its transcript and its key changes.
+  function rowIdentity(r) {
+    return r.ptySessionId || r.key;
+  }
+
+  // When each Working and Needs you row entered that state. Those two groups sort on it,
+  // oldest first, because it never changes while the row stays put. Last activity changes
+  // on every burst of output and made rows jump away from the pointer. A row seen for the
+  // first time is stamped from its own last activity, not the render time, so rows that
+  // appear together on first load still sort by when they really started.
+  function stampSince(since, rows, nowMs) {
+    const seen = new Set();
+    rows.forEach((r) => {
+      if (r.group !== 'working' && r.group !== 'needs_you') return;
+      const id = rowIdentity(r);
+      seen.add(id);
+      const entry = since.get(id);
+      if (!entry) since.set(id, { state: r.state, at: Math.min(r.lastActive * 1000, nowMs) });
+      else if (entry.state !== r.state) since.set(id, { state: r.state, at: nowMs });
+    });
+    since.forEach((_, id) => {
+      if (!seen.has(id)) since.delete(id);
+    });
+  }
+
+  function rowOrder(groupKey, since) {
+    if (!since || (groupKey !== 'working' && groupKey !== 'needs_you'))
+      return (a, b) => b.lastActive - a.lastActive;
+    const at = (r) => (since.get(rowIdentity(r)) || { at: 0 }).at;
+    return (a, b) => at(a) - at(b) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  }
+
+  function filterGroups(rows, query, since) {
     const words = String(query || '')
       .toLowerCase()
       .split(/\s+/)
@@ -195,10 +243,28 @@
     return GROUPS.map((g) => ({
       key: g.key,
       title: g.title,
-      rows: rows
-        .filter((r) => r.group === g.key && hit(r))
-        .sort((a, b) => b.lastActive - a.lastActive),
+      rows: rows.filter((r) => r.group === g.key && hit(r)).sort(rowOrder(g.key, since)),
     })).filter((g) => g.rows.length);
+  }
+
+  // The identities in each group, to remember what the user last saw.
+  function layoutOf(groups) {
+    return groups.map((g) => ({ key: g.key, title: g.title, ids: g.rows.map(rowIdentity) }));
+  }
+
+  // While the user is aiming at a row, every row stays where they last saw it. Rows keep
+  // their place but show their latest data, so a status pill still updates; rows that are
+  // new to the list wait until the pointer or focus leaves.
+  function holdLayout(groups, layout) {
+    const byId = new Map();
+    groups.forEach((g) => g.rows.forEach((r) => byId.set(rowIdentity(r), r)));
+    return layout
+      .map((g) => ({
+        key: g.key,
+        title: g.title,
+        rows: g.ids.map((id) => byId.get(id)).filter(Boolean),
+      }))
+      .filter((g) => g.rows.length);
   }
 
   // Where the preview card goes: just right of the panel, level with the row, never off
@@ -223,6 +289,8 @@
   const HOVER_MS = 300;
   const GRACE_MS = 150;
   const PREVIEW_DEBOUNCE_MS = 200;
+  const BUSY_MAX_MS = 35000;
+  const FLASH_MS = 3000;
 
   const ui = {
     sessions: [],
@@ -237,7 +305,11 @@
     query: '',
     previews: {},
     notice: {},
+    starting: {},
+    takeoverBusy: false,
     rows: new Map(),
+    since: new Map(),
+    layout: null,
     sig: '',
   };
 
@@ -304,6 +376,12 @@
     const text = attention ? 'History (a session needs you)' : 'History';
     btn.title = text;
     btn.setAttribute('aria-label', text);
+    const count = attentionCount(agents, Date.now());
+    const badge = document.getElementById('ca-topbar-attn');
+    if (badge) {
+      badge.hidden = count === 0;
+      badge.textContent = count + ' need' + (count === 1 ? 's' : '') + ' you';
+    }
   }
 
   function applyTabState(tabEl, term, nowMs) {
@@ -387,6 +465,7 @@
       ui.error = true;
     } finally {
       ui.busy = false;
+      ui.fetchedAt = Date.now();
     }
     ui.loaded = true;
     render();
@@ -408,11 +487,15 @@
     }
   }
 
-  function goToTerminal(row) {
+  async function goToTerminal(row) {
     const { tabId } = context();
     if (tabId === null || typeof _genAgentActivateSession !== 'function') return;
     closeFileView();
     _genAgentActivateSession(tabId, row.ptySessionId);
+    const sess = liveSessions().find((t) => t.ptySessionId === row.ptySessionId);
+    if (!sess || !sess._dead || !sess._resumeId || sess._restarting) return;
+    if (typeof _genAgentRestartSession !== 'function') return;
+    if (await _genAgentRestartSession(tabId, row.ptySessionId)) load();
   }
 
   function escapeHtml(text) {
@@ -455,32 +538,95 @@
     );
   }
 
-  function confirmTakeover(row, where) {
+  function isRowBusy(row) {
+    return ui.starting[row.key] !== undefined;
+  }
+
+  // Busy covers the spawn POST and the seconds until the terminal first paints.
+  function setRowBusy(row, on) {
+    const key = row.key;
+    clearTimeout(ui.starting[key]);
+    if (on) ui.starting[key] = setTimeout(() => setRowBusy({ key }, false), BUSY_MAX_MS);
+    else delete ui.starting[key];
+    render();
+  }
+
+  // The persistent polite live region (#ah-status) that says why an action was refused or failed;
+  // aria-busy on a row alone never announces that. The trailing space makes a repeat of the
+  // same sentence count as a change, so it is announced again.
+  function announce(text) {
+    const status = document.getElementById('ah-status');
+    if (!status) return;
+    ui.announced = !ui.announced;
+    status.textContent = text ? text + (ui.announced ? '' : ' ') : '';
+  }
+
+  function notify(row, text) {
+    ui.notice[row.key] = text;
+    announce(text);
+  }
+
+  function flash(row, text) {
+    notify(row, text);
+    render();
+    setTimeout(() => {
+      if (ui.notice[row.key] !== text) return;
+      delete ui.notice[row.key];
+      announce('');
+      render();
+    }, FLASH_MS);
+  }
+
+  // The tab and project a click started from. A takeover or resume that outlives a navigation must
+  // not act on whatever is selected by then.
+  function sameContext(started) {
+    const now = context();
+    return (
+      now.tabId === started.tabId &&
+      !!now.project &&
+      now.project.name === started.project.name &&
+      now.project.repo_path === started.project.repo_path
+    );
+  }
+
+  function confirmTakeover(row, where, started) {
     const target = where || row.elsewhereIn;
     if (!canTakeOver(target)) {
-      ui.notice[row.key] = manualCloseText(target);
+      notify(row, manualCloseText(target));
       render();
       return;
     }
     if (typeof _showConfirmModal !== 'function') return;
+    if (document.getElementById('confirm-modal-overlay')) {
+      flash(row, 'Answer the open prompt first.');
+      return;
+    }
     _showConfirmModal(
       'Session open elsewhere',
       takeoverBody(target),
       'Close and open here',
-      () => takeover(row, target),
-      { cancelFirst: true },
+      () => takeover(row, target, started),
+      { cancelFirst: true, html: true },
     );
   }
 
-  async function takeover(row, target) {
-    const { project } = context();
-    if (!project) return;
-    const headers =
-      typeof _caHeadersAsync === 'function'
-        ? await _caHeadersAsync()
-        : { 'Content-Type': 'application/json' };
+  async function takeover(row, target, started) {
+    const initiated = started || context();
+    const { project } = initiated;
+    if (!project || ui.takeoverBusy) return;
+    if (!sameContext(initiated)) {
+      notify(row, 'You switched projects, so nothing was closed. Open it again from here.');
+      render();
+      return;
+    }
+    ui.takeoverBusy = true;
+    setRowBusy(row, true);
     let message = 'Could not close the session where it is open.';
     try {
+      const headers =
+        typeof _caHeadersAsync === 'function'
+          ? await _caHeadersAsync()
+          : { 'Content-Type': 'application/json' };
       const resp = await fetcher()('/api/generic-agent/takeover', {
         method: 'POST',
         headers,
@@ -493,47 +639,72 @@
         }),
       });
       if (resp.ok) {
-        resume(row, true);
+        ui.takeoverBusy = false;
+        if (!sameContext(initiated)) {
+          // The old owner is closed. Starting the session here would re-point the new tab or
+          // project at the old one, so leave it closed and say so.
+          notify(row, 'Closed where it was open. Open it again from its project to continue.');
+          setRowBusy(row, false);
+          return;
+        }
+        resume(row, true, initiated);
         return;
       }
       const d = await resp.json();
       if (d && d.detail)
         message = typeof d.detail === 'object' ? d.detail.message || message : d.detail;
     } catch (_) {}
-    ui.notice[row.key] = message;
-    render();
+    ui.takeoverBusy = false;
+    notify(row, message);
+    setRowBusy(row, false);
   }
 
-  async function resume(row, tookOver) {
-    const { tabId, project } = context();
+  async function resume(row, tookOver, started) {
+    const initiated = started || context();
+    const { tabId, project } = initiated;
     if (!project || typeof _genAgentStart !== 'function') return;
-    if (typeof _genAgentStartInFlight === 'function' && _genAgentStartInFlight(tabId)) return;
-    if (row.liveElsewhere && !tookOver) {
-      confirmTakeover(row);
+    if (started && !sameContext(started)) return;
+    if (!tookOver && isRowBusy(row)) {
+      flash(row, 'Already opening this session.');
       return;
     }
+    if (
+      !tookOver &&
+      ((typeof _genAgentStartInFlight === 'function' && _genAgentStartInFlight(tabId)) ||
+        ui.takeoverBusy)
+    ) {
+      flash(row, 'Another session is still opening.');
+      return;
+    }
+    if (row.liveElsewhere && !tookOver) {
+      confirmTakeover(row, undefined, initiated);
+      return;
+    }
+    setRowBusy(row, true);
     let asked = false;
     const before = terminalState(tabId);
-    const count = before ? before.order.length : 0;
     closeFileView();
-    await _genAgentStart(tabId, row.agent, project.name, project.repo_path, {
+    const id = await _genAgentStart(tabId, row.agent, project.name, project.repo_path, {
       forceNew: true,
       resumeId: row.id,
       onSessionLive: (err) => {
         asked = true;
-        confirmTakeover(row, err && err.where);
+        confirmTakeover(row, err && err.where, initiated);
       },
+      onFirstPaint: () => setRowBusy(row, false),
       keepStateAgent: !!(before && before.agent),
     });
-    if (asked) return;
-    const after = terminalState(tabId);
-    if (after && after.order.length > count) {
+    if (asked) {
+      setRowBusy(row, false);
+      return;
+    }
+    if (id) {
       delete ui.notice[row.key];
       load();
       return;
     }
-    ui.notice[row.key] = 'Could not resume this session.';
-    render();
+    notify(row, 'Could not resume this session.');
+    setRowBusy(row, false);
     load();
   }
 
@@ -806,13 +977,31 @@
     const list = document.getElementById('ca-hist-list');
     if (!list || list.dataset.bound) return;
     list.dataset.bound = '1';
+    // The whole row is the primary action. Chips are buttons that stop their own clicks;
+    // the guard here also keeps any other control inside the item from triggering it.
+    list.addEventListener('click', (e) => {
+      if (e.target.closest('button, a, input')) return;
+      const key = rowKey(e.target);
+      if (key) activateRow(ui.rows.get(key));
+    });
+    list.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      if (!e.target.classList || !e.target.classList.contains('ah-row')) return;
+      e.preventDefault();
+      activateRow(ui.rows.get(rowKey(e.target)));
+    });
     list.addEventListener('mouseover', (e) => pointAt(rowKey(e.target)));
-    list.addEventListener('mouseleave', () => pointAt(null));
+    list.addEventListener('mouseleave', () => {
+      pointAt(null);
+      releaseHold(list);
+    });
     list.addEventListener('focusin', (e) => {
       if (!fly.rendering) focusRow(rowKey(e.target));
     });
     list.addEventListener('focusout', (e) => {
-      if (fly.rendering || rowKey(e.relatedTarget) === rowKey(e.target)) return;
+      if (fly.rendering) return;
+      if (!list.contains(e.relatedTarget)) releaseHold(list);
+      if (rowKey(e.relatedTarget) === rowKey(e.target)) return;
       blurRow(rowKey(e.target));
     });
     list.addEventListener('scroll', () => {
@@ -850,6 +1039,37 @@
     return isViewing(liveSessions().find((t) => t.ptySessionId === row.ptySessionId));
   }
 
+  function rowActive(row) {
+    const st = terminalState(context().tabId);
+    if (!st || !isActiveTerminal(row, st.activeId)) return false;
+    return liveSessions().some((t) => t.ptySessionId === row.ptySessionId);
+  }
+
+  function setRowActive(item, active) {
+    item.classList.toggle('ah-active', active);
+    const head = item.querySelector('.ah-row');
+    if (!head) return;
+    if (active) head.setAttribute('aria-current', 'true');
+    else head.removeAttribute('aria-current');
+  }
+
+  // Mirror the tab strip's active tab onto the rows without rebuilding the list.
+  function syncActive() {
+    const list = document.getElementById('ca-hist-list');
+    if (!list) return;
+    list.querySelectorAll('.ah-item').forEach((item) => {
+      const row = ui.rows.get(item.dataset.key);
+      setRowActive(item, !!row && rowActive(row));
+    });
+  }
+
+  function activateRow(row) {
+    if (!row) return;
+    const action = primaryAction(row, rowViewing(row));
+    if (action === 'go') goToTerminal(row);
+    else if (action === 'resume') resume(row);
+  }
+
   function actionButton(row, action) {
     const spec = {
       go: [terminalIcon, 'Go to terminal', goToTerminal],
@@ -881,15 +1101,27 @@
     const item = el('div', 'ah-item ah-state-' + row.state);
     item.dataset.key = row.key;
     item.setAttribute('role', 'listitem');
+    if (isRowBusy(row)) {
+      item.classList.add('ah-busy');
+      item.setAttribute('aria-busy', 'true');
+    }
     const head = el('div', 'ah-row');
-    head.tabIndex = 0;
     const pill = statePill(row);
     const text = metaLine(row, now, agentName);
-    head.setAttribute('role', 'group');
-    head.setAttribute(
-      'aria-label',
-      [row.title, pill && pill.textContent, text].filter(Boolean).join(', '),
-    );
+    const primary = primaryAction(row, rowViewing(row));
+    if (primary) {
+      head.tabIndex = 0;
+      head.setAttribute('role', 'button');
+      head.setAttribute(
+        'aria-label',
+        [row.title, pill && pill.textContent, text].filter(Boolean).join(', '),
+      );
+      head.classList.add('ah-row-clickable');
+    }
+    if (rowActive(row)) {
+      item.classList.add('ah-active');
+      head.setAttribute('aria-current', 'true');
+    }
     const lead = el('span', 'ah-lead');
     if (typeof _genAgentTabIcon === 'function') lead.appendChild(_genAgentTabIcon(row.agent));
     if (row.state === 'needs_you' || row.state === 'working') {
@@ -959,6 +1191,21 @@
     }
   }
 
+  // True while the user may be aiming at a row: the pointer is over the list or keyboard focus
+  // is in it. A row left focused by a mouse click does not count, or the list would stay
+  // frozen after the pointer left.
+  function listHeld(list) {
+    return list.matches(':hover') || !!list.querySelector(':focus-visible');
+  }
+
+  // Apply the changes held back while the user was aiming at a row. The pointer or focus is
+  // leaving, so no row is under it any more. Waits one beat for :hover to clear.
+  function releaseHold(list) {
+    setTimeout(() => {
+      if (!listHeld(list)) render();
+    }, 0);
+  }
+
   function render() {
     const list = document.getElementById('ca-hist-list');
     if (!list) return;
@@ -973,7 +1220,15 @@
     ) {
       _genAgentRenderTabs(context().tabId);
     }
-    const groups = filterGroups(rows, ui.query);
+    stampSince(ui.since, rows, now);
+    const free = filterGroups(rows, ui.query, ui.since);
+    const scope = ui.query + '|' + (context().project ? context().project.name : '');
+    let groups = free;
+    if (ui.layout && ui.layout.scope === scope && ui.loaded && listHeld(list)) {
+      groups = holdLayout(free, ui.layout.groups);
+    } else {
+      ui.layout = { scope, groups: layoutOf(free) };
+    }
     ui.rows = new Map(rows.map((r) => [r.key, r]));
     const sig = JSON.stringify([
       ui.error,
@@ -990,6 +1245,8 @@
           r.ptySessionId,
           metaLine(r, now, agentName),
           rowViewing(r),
+          rowActive(r),
+          isRowBusy(r),
           ui.notice[r.key] || '',
         ]),
       ]),
@@ -1047,6 +1304,7 @@
     bindSearch();
     bindList();
     ui.notice = {};
+    announce('');
     ui.wslPolls = 0;
     render();
     load();
@@ -1054,6 +1312,7 @@
 
   function refresh() {
     ui.notice = {};
+    announce('');
     ui.wslPolls = 0;
     load();
   }
@@ -1106,6 +1365,7 @@
     relTime,
     liveState,
     needsYou,
+    attentionCount,
     buildRows,
     elsewhereText,
     takeoverBody,
@@ -1114,7 +1374,13 @@
     shortAge,
     metaLine,
     rowActions,
+    primaryAction,
+    isActiveTerminal,
+    syncActive,
     filterGroups,
+    stampSince,
+    layoutOf,
+    holdLayout,
     flyoutPlacement,
     show,
     refresh,
@@ -1122,6 +1388,10 @@
     applyTabState,
     isViewing,
     liveSessions,
+    goToTerminal,
+    resume,
+    takeover,
+    isRowBusy,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.agentHistory = api;

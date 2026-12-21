@@ -14,6 +14,7 @@ import agent_handoff
 import agent_liveness
 import agent_sessions
 import agent_state
+import agent_suspend
 import generic_agent
 from skills.code_agent import projects as code_projects
 
@@ -36,7 +37,11 @@ def _live_terminals(pty: list[str]) -> list[dict]:
         session_id = generic_agent.linked_session_id(pty_id)
         created_at = agent_handoff._session_started_at(pty_id)
         if session_id is None and created_at is None:
-            continue
+            # A suspended tab has no PTY, but it still owns its stored session.
+            suspended = agent_suspend.suspended_record(pty_id)
+            if not suspended or suspended.get("agent") != agent:
+                continue
+            session_id = suspended.get("session_id")
         live.append({"agent": agent, "pty_session_id": pty_id, "session_id": session_id, "created_at": created_at})
     return live
 
@@ -70,8 +75,10 @@ def _join_live_processes(records: list[dict], redact) -> list[dict]:
         owner = agent_liveness.owning_pty(proc["pid"], owners)
         if owner:
             rec["pty_session_id"] = owner
-        elif "pty_session_id" not in rec:
-            rec["live_elsewhere"] = True
+        # Emit the flag on every live record (not only the true case) so /api/agent-sessions
+        # responses are key-consistent: a client can read live_elsewhere without a has-key check.
+        rec["live_elsewhere"] = "pty_session_id" not in rec
+        if rec["live_elsewhere"]:
             rec["live_elsewhere_in"] = agent_liveness.describe(rec["agent"], proc, owners_known)
         out.append(rec)
     return out
@@ -79,6 +86,7 @@ def _join_live_processes(records: list[dict], redact) -> list[dict]:
 
 def _list_sessions(repo_path: str, pty: list[str]) -> dict:
     agents = tuple(a for a in agent_sessions.AGENTS if generic_agent.is_installed(a))
+    agent_sessions.ensure_fresh(repo_path)
     records = agent_sessions.scan_project(repo_path, agents=agents)
     wsl, pending = agent_sessions.wsl_sessions(repo_path)
     records = sorted([*records, *wsl], key=lambda r: r["last_active_at"], reverse=True)

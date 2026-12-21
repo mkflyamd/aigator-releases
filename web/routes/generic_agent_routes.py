@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -24,6 +25,7 @@ import agent_mcp
 import agent_sessions
 import agent_state
 import agent_suspend
+import claude_model_picker
 import generic_agent
 from security import verify_csrf
 
@@ -48,6 +50,10 @@ class GenericAgentTerminalRequest(BaseModel):
     agent: str
     project_id: str
     repo_path: str
+    # The folder the terminal lives in. For a worktree it differs from the
+    # project's repo_path; ownership is matched on it so a Start reconnects to
+    # the agent in THIS folder, not one running in another worktree.
+    cwd: str = ""
     force_new: bool = False  # "+" opens another independent process, never reattach
     cols: int = 0  # initial terminal dimensions — sent by the frontend so the
     rows: int = 0  # PTY spawns at the right size before the TUI app paints
@@ -111,6 +117,7 @@ async def close_generic_agent_terminal(req: GenericAgentTerminalCloseRequest):
     except OSError:
         logger.warning("could not clear the suspended record for %s", req.pty_session_id, exc_info=True)
     generic_agent.unpin_session(req.pty_session_id)
+    generic_agent.forget_session_cwd(req.pty_session_id)
     if generic_agent.get_active_session(req.project_id, req.agent) == req.pty_session_id:
         generic_agent.clear_active_session(req.project_id, req.agent)
     return {"ok": True}
@@ -162,6 +169,7 @@ async def prepare_agent_handoff(req: HandoffPrepareRequest):
 @router.get("/api/generic-agent/installed")
 async def installed_generic_agents():
     agents = generic_agent.launchable_agents()
+    await asyncio.to_thread(generic_agent.redetect_wsl_agents)
     found = await asyncio.to_thread(lambda: [generic_agent.is_installed(a) for a in agents])
     installed = dict(zip(agents, found))
     routed = await asyncio.to_thread(
@@ -273,7 +281,24 @@ async def _open_terminal(
         for live_id in generic_agent.ptys_for_session(req.agent, resume["id"]):
             entry = await asyncio.to_thread(get_pty_session, live_id)
             if entry and not entry.done:
-                return {"pty_session_id": live_id, "created": False}
+                live_cwd = generic_agent._pty_cwd.get(live_id) or generic_agent.normalize_cwd(
+                    req.cwd or req.repo_path
+                )
+                return {"pty_session_id": live_id, "created": False, "cwd": live_cwd}
+        # ptys_for_session only sees the in-memory link table, which a backend
+        # restart empties while the agent keeps running in the PTY host (its
+        # session carries the same stored session_id label). Ask the host before
+        # spawning, so Resume reattaches instead of starting a second process on
+        # one transcript.
+        host_id = await asyncio.to_thread(
+            find_host_session, {"agent": req.agent, "session_id": resume["id"]}
+        )
+        if host_id:
+            entry = await asyncio.to_thread(get_pty_session, host_id)
+            if entry and not entry.done:
+                generic_agent.relink_session(req.agent, host_id, resume["id"])
+                generic_agent.set_active_session(req.project_id, req.agent, host_id)
+                return {"pty_session_id": host_id, "created": False}
         elsewhere = await asyncio.to_thread(agent_liveness.live_processes, req.agent, resume["id"])
         if elsewhere:
             # A restart empties the in-memory pins, but the process is still a child of the
@@ -317,25 +342,43 @@ async def _open_terminal(
     if woken_by:
         owner["woken_by"] = woken_by
         owner["woken_preview"] = woken_preview
+        owner["woken_at"] = str(int(time.time() * 1000))
+    # The folder this Start targets. A worktree-selected terminal passes its
+    # path; without it, fall back to the project folder so older callers still
+    # match their own agent.
+    want_cwd = generic_agent.normalize_cwd(req.cwd or req.repo_path)
     if not force_new:
         existing = generic_agent.get_active_session(req.project_id, req.agent)
         from_host = False
+        recorded_cwd = generic_agent._pty_cwd.get(existing) if existing else None
+        if recorded_cwd and recorded_cwd != want_cwd:
+            # The remembered session for this project+agent lives in a different
+            # folder (another worktree). It is not what this Start asked for, so
+            # ignore it and look for one that matches, rather than reattach it.
+            # A session with no recorded cwd (a legacy/untracked one) is trusted.
+            existing = None
         if not existing:
-            # Nothing in memory: either this project never had a terminal, or the
-            # backend restarted while the agent kept running in the PTY host.
-            # Ask the host, so reopening the project reconnects to that agent
-            # instead of starting a second one next to it.
-            existing = await asyncio.to_thread(find_host_session, owner)
+            # Nothing in memory for this folder: either it never had a terminal,
+            # or the backend restarted while the agent kept running in the PTY
+            # host. Ask the host — matching the cwd label too — so reopening a
+            # project reconnects to the agent in this folder, not one beside it.
+            existing = await asyncio.to_thread(find_host_session, {**owner, "cwd": want_cwd})
             from_host = bool(existing)
         if existing:
             entry = await asyncio.to_thread(get_pty_session, existing)
             if entry and not entry.done:
                 generic_agent.set_active_session(req.project_id, req.agent, existing)
                 if from_host:
-                    stored = (await asyncio.to_thread(host_session_labels, existing)).get("session_id")
+                    labels = await asyncio.to_thread(host_session_labels, existing)
+                    stored = labels.get("session_id")
                     if stored:
                         generic_agent.relink_session(req.agent, existing, stored)
-                return {"pty_session_id": existing, "created": False}
+                    # An adopted session's cwd lives only in the host labels;
+                    # record it so the live-folder check sees this terminal.
+                    if labels.get("cwd"):
+                        generic_agent.remember_session_cwd(existing, labels["cwd"])
+                authoritative = generic_agent._pty_cwd.get(existing) or want_cwd
+                return {"pty_session_id": existing, "created": False, "cwd": authoritative}
             if from_host and entry is None:
                 # The agent is (or just was) running but we could not attach.
                 # Do not start a duplicate or kill it; the next try can succeed.
@@ -348,19 +391,27 @@ async def _open_terminal(
                 )
             # Stale record (process exited, or the in-memory session dict was
             # cleared by a restart) - drop it and fall through to a fresh spawn.
-            # close_pty_session is idempotent even if the process already
-            # exited on its own (matches _spawn_attach_pty's cleanup pattern).
-            await asyncio.to_thread(close_pty_session, existing)
+            # Only a session this backend holds is closed: when attaching to the
+            # host failed (entry is None) close_pty_session would send the host
+            # a close and kill an agent that may still be running.
+            if entry is not None:
+                await asyncio.to_thread(close_pty_session, existing)
             generic_agent.clear_active_session(req.project_id, req.agent)
+            generic_agent.forget_session_cwd(existing)
 
     env = None
+    saved_model = None
     if generic_agent.is_bare_terminal(req.agent):
         command = None  # deliberate - _spawn_pty's bare-shell path, not an error
     elif generic_agent.is_opencode_bare(req.agent):
+        # On Resume the positional repo arg is where opencode opens, so it must be
+        # the session's own directory (a stored worktree), not req.repo_path — the
+        # main checkout — while the PTY is spawned in resume["cwd"] below.
+        opencode_repo = resume["cwd"] if resume is not None else req.repo_path
         command = (
-            generic_agent.build_opencode_bare_command(req.repo_path, resume["id"])
+            generic_agent.build_opencode_bare_command(opencode_repo, resume["id"])
             if resume is not None
-            else generic_agent.build_opencode_bare_command(req.repo_path)
+            else generic_agent.build_opencode_bare_command(opencode_repo)
         )
         if not command:
             raise HTTPException(
@@ -402,6 +453,7 @@ async def _open_terminal(
                 resume["id"],
                 resume["source"],
                 extra,
+                resume.get("title", ""),
             )
             if not command:
                 if resume["source"] == "windows" and not generic_agent.find_agent_binary(req.agent):
@@ -423,6 +475,20 @@ async def _open_terminal(
                     "and restart AI Gator."
                 ),
             )
+        if req.agent == "claude":
+            # Claude reads settings at start, so refresh its /model list now.
+            claude_model_picker.sync_model_picker()
+            # Pass the model saved by /model as argv --model. The env pin in
+            # settings/env would otherwise win, so a restarted tab would come
+            # back on a different model than the user picked.
+            saved_model = claude_model_picker.saved_model()
+            if saved_model:
+                command = generic_agent.build_command(
+                    req.agent,
+                    req.repo_path,
+                    binding[0] if binding else (),
+                    saved_model,
+                ) or command
         # No gateway config for the profile -> launch on the user's own setup.
         env = generic_agent.with_wsl_env(command, binding[1] if binding else None)
 
@@ -446,12 +512,16 @@ async def _open_terminal(
     # Spawning talks to the PTY host over a socket and may start it, so it
     # runs off the event loop.
     size = {"cols": req.cols, "rows": req.rows} if req.cols > 0 and req.rows > 0 else {}
+    spawn_cwd = req.cwd or req.repo_path
+    if resume is not None and resume["source"] == "windows" and Path(resume["cwd"]).is_dir():
+        spawn_cwd = resume["cwd"]  # a worktree session resumes in its own worktree
+    # The cwd is part of ownership: stored on the terminal so a later Start with a
+    # different worktree selected does not reattach this one, and on the host meta
+    # so a restarted backend can match it via find_host_session.
+    owner = {**owner, "cwd": generic_agent.normalize_cwd(spawn_cwd)}
     stored_session = generic_agent.linked_session_id(pty_session_id)
     if stored_session:
         owner = {**owner, "session_id": stored_session}
-    spawn_cwd = req.repo_path
-    if resume is not None and resume["source"] == "windows" and Path(resume["cwd"]).is_dir():
-        spawn_cwd = resume["cwd"]  # a worktree session resumes in its own worktree
     await asyncio.to_thread(
         create_pty_session,
         pty_session_id,
@@ -462,7 +532,22 @@ async def _open_terminal(
         **size,
     )
     generic_agent.set_active_session(req.project_id, req.agent, pty_session_id)
-    result = {"pty_session_id": pty_session_id, "created": True}
+    generic_agent.remember_session_cwd(pty_session_id, spawn_cwd)
+    # Same normalized folder the reattach path reports, so a client can compare
+    # the cwd of a fresh spawn and a reused terminal directly.
+    result = {"pty_session_id": pty_session_id, "created": True, "cwd": owner["cwd"]}
+    if req.agent == "claude":
+        # Say which model this session came up on and why. Send raw ids and let
+        # the terminal pane format its own note — the note belongs beside the
+        # process it describes, not in Gator chat.
+        if saved_model:
+            result["saved_model"] = saved_model
+        else:
+            # Nothing saved in /model yet, so the env pin decided. (With a saved
+            # choice, --model outranks the pin, so the pin is not the reason.)
+            pinned = claude_model_picker.pinned_model()
+            if pinned:
+                result["pinned_model"] = pinned
     if handoff is not None:
         agent_handoff.log_event(
             "launched",
