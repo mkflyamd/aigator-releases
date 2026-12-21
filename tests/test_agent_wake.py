@@ -1,6 +1,8 @@
 """Waking a suspended agent session to hand it one message from another agent."""
 
+import asyncio
 import json
+import threading
 import time
 import uuid
 from types import SimpleNamespace
@@ -534,8 +536,8 @@ async def test_the_audit_file_keeps_only_the_latest_lines(world, monkeypatch):
 def real_resume(monkeypatch):
     calls = {}
 
-    async def resume_suspended(req, pty, woken_by, woken_preview="", labels=None):
-        calls.update(req=req, pty=pty, by=woken_by, preview=woken_preview, labels=labels)
+    async def resume_suspended(req, pty, woken_by, woken_preview="", labels=None, guard=None, permission_mode=None):
+        calls.update(req=req, pty=pty, by=woken_by, preview=woken_preview, labels=labels, mode=permission_mode)
         if calls.get("raise"):
             raise calls["raise"]
         return {"pty_session_id": pty, "created": True}
@@ -576,6 +578,18 @@ async def test_a_peer_wake_of_a_remote_lane_resumes_it_with_its_labels_so_it_sta
 async def test_a_plain_terminal_resumes_without_labels(real_resume):
     await agent_wake._resume(entry_for(pty_id()), "a peer", "hello")
     assert real_resume["labels"] is None
+
+
+async def test_the_wake_resumes_in_the_mode_the_session_was_suspended_in(real_resume):
+    entry = entry_for(pty_id())
+    entry["record"]["mode"] = "auto"
+    await agent_wake._resume(entry, "Turn issues", "hello")
+    assert real_resume["mode"] == "auto"
+
+
+async def test_an_old_record_without_a_mode_is_resumed_without_one(real_resume):
+    await agent_wake._resume(entry_for(pty_id()), "Turn issues", "hello")
+    assert real_resume["mode"] is None
 
 
 async def test_a_missing_transcript_is_a_failure_not_a_new_session(real_resume, monkeypatch):
@@ -730,6 +744,114 @@ async def test_enter_is_not_sent_when_the_agent_turned_to_a_permission_prompt(mo
     assert "\r" not in writes
 
 
+async def test_a_stop_between_the_paste_and_the_enter_sends_no_enter_and_is_audited(tmp_path, monkeypatch, writes):
+    monkeypatch.setattr(agent_suspend, "STATE_FILE", tmp_path / "suspended-agents.json")
+    pid = pty_id()
+    monkeypatch.setattr(agent_wake, "PASTE_TO_ENTER_SECONDS", 5)
+    monkeypatch.setattr(agent_state, "read_states", lambda ids: {pid: {"state": "idle", "at": 1.0}})
+    typing = asyncio.ensure_future(agent_wake._type_message(pid, "hello"))
+    while not writes and not typing.done():
+        await asyncio.sleep(0.01)
+    assert writes, typing.exception()
+    typing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await typing
+    assert writes == ["\x1b[200~hello\x1b[201~"]
+    line = agent_wake.recent_audit(1)[0]
+    assert line["outcome"] == "canceled" and line["message_bytes"] == len("hello")
+    assert "hello" not in str(line)
+
+
+async def test_a_stop_during_the_first_write_is_audited_as_typed(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent_suspend, "STATE_FILE", tmp_path / "suspended-agents.json")
+    pid = pty_id()
+    monkeypatch.setattr(agent_state, "read_states", lambda ids: {pid: {"state": "idle", "at": 1.0}})
+    started = threading.Event()
+    release = threading.Event()
+    sent = []
+
+    def slow_write(pid_, data):
+        sent.append(data)
+        started.set()
+        release.wait(5)
+        return True
+
+    monkeypatch.setattr(terminal, "write_pty_session", slow_write)
+    typing = asyncio.ensure_future(agent_wake._type_message(pid, "hello"))
+    while not started.is_set():
+        await asyncio.sleep(0.01)
+    typing.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await typing
+    assert sent == ["\x1b[200~hello\x1b[201~"]
+    line = agent_wake.recent_audit(1)[0]
+    assert line["outcome"] == "canceled" and line["message_bytes"] == len("hello")
+    assert "hello" not in str(line)
+
+
+async def test_a_stop_during_a_first_write_that_fails_is_audited_as_not_typed(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent_suspend, "STATE_FILE", tmp_path / "suspended-agents.json")
+    pid = pty_id()
+    monkeypatch.setattr(agent_state, "read_states", lambda ids: {pid: {"state": "idle", "at": 1.0}})
+    started = threading.Event()
+    release = threading.Event()
+
+    def failing_write(pid_, data):
+        started.set()
+        release.wait(5)
+        return False
+
+    monkeypatch.setattr(terminal, "write_pty_session", failing_write)
+    typing = asyncio.ensure_future(agent_wake._type_message(pid, "hello"))
+    while not started.is_set():
+        await asyncio.sleep(0.01)
+    typing.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await typing
+    line = agent_wake.recent_audit(1)[0]
+    assert line["outcome"] == "canceled" and line["message_bytes"] == len("hello")
+    assert "nothing was typed" in line["reason"]
+    assert "still in the agent's input" not in line["reason"]
+
+
+async def test_a_stop_during_the_enter_write_still_submits_and_is_not_reported_as_canceled(monkeypatch):
+    pid = pty_id()
+    monkeypatch.setattr(agent_wake, "PASTE_TO_ENTER_SECONDS", 0)
+    monkeypatch.setattr(agent_state, "read_states", lambda ids: {pid: {"state": "idle", "at": 1.0}})
+    release = threading.Event()
+    sent = []
+
+    def slow_write(pid_, data):
+        sent.append(data)
+        if data == "\r":
+            release.wait(5)
+        return True
+
+    monkeypatch.setattr(terminal, "write_pty_session", slow_write)
+    typing = asyncio.ensure_future(agent_wake._type_message(pid, "hello"))
+    while "\r" not in sent:
+        await asyncio.sleep(0.01)
+    typing.cancel()
+    await asyncio.sleep(0.01)
+    typing.cancel()
+    release.set()
+    await typing
+    assert sent == ["\x1b[200~hello\x1b[201~", "\r"]
+
+
+async def test_a_stop_during_a_step_that_must_finish_still_gets_its_result():
+    async def audit_write():
+        await asyncio.sleep(0.05)
+        return "recorded"
+
+    step = asyncio.ensure_future(agent_wake._finish_once_started(audit_write()))
+    await asyncio.sleep(0.01)
+    step.cancel()
+    assert await step == "recorded"
+
+
 async def test_a_terminal_that_refuses_the_write_is_a_failure(monkeypatch):
     monkeypatch.setattr(terminal, "write_pty_session", lambda pid, data: False)
     with pytest.raises(agent_wake.WakeRefused):
@@ -871,6 +993,36 @@ def test_a_remote_session_is_marked_so_it_is_never_taken_for_a_peer(world):
     other = go_live(world)
     assert agent_wake.find_by_pty(mine)["remote_pinned"] is True
     assert agent_wake.find_by_pty(other)["remote_pinned"] is False
+
+
+async def test_a_switch_turned_off_while_waiting_for_the_agent_stops_the_message(world, policy_file, monkeypatch):
+    from relay import settings
+
+    go_live(world)
+
+    async def wait_then_switch_off(pid, timeout):
+        settings.set_user_messaging(False)
+
+    monkeypatch.setattr(agent_wake, "_wait_ready", wait_then_switch_off)
+    with pytest.raises(agent_wake.WakeRefused) as exc:
+        await send()
+    assert exc.value.code == "switched_off"
+    assert world["typed"] == []
+
+
+async def test_an_agent_blocked_while_waiting_for_it_is_not_messaged(world, policy_file, monkeypatch):
+    from relay import settings
+
+    live = go_live(world)
+
+    async def wait_then_block(pid, timeout):
+        settings.set_opted_out(f"pty:{live}", True)
+
+    monkeypatch.setattr(agent_wake, "_wait_ready", wait_then_block)
+    with pytest.raises(agent_wake.WakeRefused) as exc:
+        await send()
+    assert exc.value.code == "opted_out"
+    assert world["typed"] == []
 
 
 # --- the relay's terminal adapter ----------------------------------------------
