@@ -261,6 +261,7 @@ def _suspended_entry(pty_id: str, record: dict) -> dict:
     return {
         "state": "suspended",
         "pty_id": pty_id,
+        "remote_pinned": bool(record.get("labels")),
         "agent": record.get("agent", ""),
         "project_id": record.get("project_id"),
         "session_id": record.get("session_id", ""),
