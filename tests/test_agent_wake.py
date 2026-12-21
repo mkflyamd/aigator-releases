@@ -1034,6 +1034,9 @@ def test_only_what_a_person_types_counts_as_user_input(monkeypatch):
         def isalive(self):
             return not self.stop.is_set()
 
+        def wait_readable(self, timeout):
+            return self.stop.wait(timeout)
+
         def read(self, n):
             self.stop.wait(5)
             return ""
