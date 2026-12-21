@@ -28,6 +28,7 @@ accepted below for the other agents).
 """
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import shutil
@@ -35,9 +36,11 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 
+import agent_capabilities
 import agent_state
 
 # name -> argv. Extend here to add a new agent; no other file needs to know
@@ -107,9 +110,10 @@ EXTRA_AGENT_LABELS: dict[str, str] = {agent: label for agent, (label, _, _) in E
 # already spawns, just scoped to a specific repo instead of Gator's own cwd.
 TERMINAL_AGENT = "terminal"
 
-# Bare-process OpenCode (see module docstring). Not in SUPPORTED_AGENTS since it
-# needs Gator's gateway config injected via env - build_opencode_bare_command/
-# _env below handle both. The binary is PATH-resolved like claude/codex/crush.
+# Bare-process OpenCode test (see module docstring). Not in SUPPORTED_AGENTS
+# since its binary is bundled (found via instance_manager.find_bundled_
+# opencode), not PATH-resolved, and it needs Gator's gateway config injected
+# via env — build_opencode_bare_command/_env below handle both.
 OPENCODE_BARE_AGENT = "opencode-bare"
 
 
@@ -143,26 +147,22 @@ def is_gateway_routed(agent: str) -> bool:
 
 
 def handoff_targets() -> list[dict]:
-    """Every agent a session can be continued in: the core agents (listed even
-    when missing, so the dialog can say so) then the other catalog agents that
-    are installed."""
-    targets = []
-    for a in [*CORE_AGENT_LABELS, *EXTRA_AGENTS]:
-        installed = is_installed(a)
-        if installed or a in CORE_AGENT_LABELS:
-            targets.append(
-                {
-                    "agent": a,
-                    "label": agent_label(a),
-                    "gateway_routed": is_gateway_routed(a),
-                    "installed": installed,
-                }
-            )
-    return targets
+    """Every agent a session can be continued in: the core agents, listed even
+    when missing so the dialog can say so. The other catalog agents are launchable
+    terminals but not handoff targets."""
+    return [
+        {
+            "agent": a,
+            "label": agent_label(a),
+            "gateway_routed": is_gateway_routed(a),
+            "installed": is_installed(a),
+        }
+        for a in CORE_AGENT_LABELS
+    ]
 
 
 def is_handoff_target(agent: str) -> bool:
-    return agent in CORE_AGENT_LABELS or agent in EXTRA_AGENTS
+    return agent in CORE_AGENT_LABELS
 
 
 def is_supported(agent: str) -> bool:
@@ -211,6 +211,8 @@ def find_agent_binary(agent: str) -> str | None:
     """Resolve the agent's binary on PATH. None if not installed - the route
     layer turns this into a clear "not installed" error rather than a
     confusing PTY that dies instantly."""
+    if agent == OPENCODE_BARE_AGENT:
+        return _which("opencode")
     argv = SUPPORTED_AGENTS.get(agent)
     if not argv:
         return None
@@ -227,8 +229,65 @@ def find_agent_binary(agent: str) -> str | None:
 # SUPPORTED_AGENTS at all.
 _WSL_TTL_SECONDS = 60
 _WSL_PROBE_TIMEOUT = 20
+# Asking a running distro keeps it running: a distro with nothing to do stops
+# after about a minute, so a probe every minute would hold it up for good.
+_WSL_REPROBE_SECONDS = 1800
+_WSL_STATE = Path.home() / ".gator" / "wsl-agents.json"
+_wsl_state_lock = threading.Lock()
 _wsl_cache: tuple[float, tuple[str | None, dict[str, str]]] = (0.0, (None, {}))
 _wsl_first_probe = threading.Lock()
+
+
+def _wsl_state_all() -> dict:
+    try:
+        data = json.loads(_WSL_STATE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _wsl_state(distro: str) -> dict:
+    """What the last probe of this distro found, kept on disk so a stopped
+    distro never has to be started just to be asked again."""
+    entry = _wsl_state_all().get(distro)
+    return entry if isinstance(entry, dict) else {}
+
+
+def _wsl_state_save(distro: str, **fields) -> None:
+    with _wsl_state_lock:
+        data = _wsl_state_all()
+        data[distro] = {**_wsl_state(distro), **fields}
+        tmp = _WSL_STATE.with_name(_WSL_STATE.name + ".tmp")
+        try:
+            _WSL_STATE.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(data), encoding="utf-8")
+            os.replace(tmp, _WSL_STATE)
+        except OSError:
+            pass
+
+
+def _wsl_state_usable(saved: dict, key: str, distro: str, max_age: float) -> bool:
+    """Whether the saved copy of `key` can stand in for asking the distro: it is
+    recent, or the distro is stopped and asking would start it."""
+    if key not in saved:
+        return False
+    return time.time() - saved.get(key + "_at", 0) < max_age or not wsl_distro_running(distro)
+
+
+def wsl_distro_running(distro: str) -> bool:
+    """Whether the distro is up right now. Listing running distros asks the WSL
+    service and does not start anything."""
+    try:
+        proc = subprocess.run(
+            ["wsl.exe", "--list", "--running", "-q"],
+            capture_output=True,
+            timeout=_WSL_PROBE_TIMEOUT,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    names = proc.stdout.decode("utf-16-le", "replace").lstrip("\ufeff").split()
+    return distro.casefold() in {n.casefold() for n in names}
 
 
 def _wsl_capable(agent: str) -> bool:
@@ -266,7 +325,7 @@ def _wsl_default_distro() -> str | None:
     return None
 
 
-def _wsl_probe() -> tuple[str | None, dict[str, str]]:
+def _wsl_probe(max_age: float = _WSL_REPROBE_SECONDS) -> tuple[str | None, dict[str, str]]:
     """(distro, {agent id: executable name}) for catalog agents found inside the
     default WSL distro. Hits under /mnt are the Windows PATH leaking in, which the
     Windows lookup already covers."""
@@ -275,6 +334,13 @@ def _wsl_probe() -> tuple[str | None, dict[str, str]]:
     distro = _wsl_default_distro()
     if not distro:
         return None, {}
+    saved = _wsl_state(distro)
+    if _wsl_state_usable(saved, "found", distro, max_age):
+        return distro, saved["found"]
+    if time.time() - saved.get("probe_failed_at", 0) < max_age:
+        # The last ask failed, and failures age out on the same clock as results: asking
+        # again would start a stopped distro once a minute instead of once per re-probe.
+        return distro, saved.get("found", {})
     names: dict[str, str] = {}
     for agent in SUPPORTED_AGENTS:
         if _wsl_capable(agent):
@@ -282,18 +348,24 @@ def _wsl_probe() -> tuple[str | None, dict[str, str]]:
                 names[name] = agent
     script = 'for n in %s; do p=$(command -v "$n") && echo "$n=$p"; done; exit 0' % " ".join(shlex.quote(n) for n in names)
     # A cold distro can return nothing on the first call, so try twice.
-    out = ""
+    out = None
     for _ in range(2):
         # The script goes in on stdin: wsl.exe runs its argv through a shell that
         # would expand the loop's $variables before bash sees them.
-        out = _wsl_run(["-d", distro, "--", "bash", "-l"], script) or ""
-        if "=" in out:
+        out = _wsl_run(["-d", distro, "--", "bash", "-l"], script)
+        if out and "=" in out:
             break
     found: dict[str, str] = {}
-    for line in out.splitlines():
+    for line in (out or "").splitlines():
         name, _, path = line.strip().partition("=")
         if name in names and path.startswith("/") and not path.startswith("/mnt/"):
             found.setdefault(names[name], name)
+    if out is None:
+        # Remember only that the ask failed. Saving found={} here would mark a stopped
+        # distro as probed for good, so its agents would never be seen after an install.
+        _wsl_state_save(distro, probe_failed_at=time.time())
+        return distro, saved.get("found", {})
+    _wsl_state_save(distro, found=found, found_at=time.time(), probe_failed_at=0)
     return distro, found
 
 
@@ -336,6 +408,15 @@ def wsl_agents() -> tuple[str | None, dict[str, str]]:
     return value
 
 
+def redetect_wsl_agents() -> None:
+    """Look again for a WSL agent the user may just have installed. Only a distro
+    that is already running is asked, so this never starts one."""
+    global _wsl_cache
+    distro, _found = wsl_agents()
+    if distro and wsl_distro_running(distro):
+        _wsl_cache = (time.monotonic(), _wsl_probe(max_age=_WSL_TTL_SECONDS))
+
+
 _codex_cfg_cache: tuple[float, str] = (0.0, "")
 
 
@@ -348,10 +429,18 @@ def _read_codex_config() -> str:
             return ""
     distro, found = wsl_agents()
     if distro and "codex" in found:
-        return _wsl_run(
+        saved = _wsl_state(distro)
+        if _wsl_state_usable(saved, "codex_config", distro, _WSL_REPROBE_SECONDS):
+            return saved["codex_config"]
+        if not wsl_distro_running(distro):
+            return ""
+        text = _wsl_run(
             ["-d", distro, "--", "bash"],
             'cat "${CODEX_HOME:-$HOME/.codex}/config.toml" 2>/dev/null; exit 0',
-        ) or ""
+        )
+        if text is not None:
+            _wsl_state_save(distro, codex_config=text, codex_config_at=time.time())
+        return text or ""
     return ""
 
 
@@ -403,12 +492,19 @@ def codex_config_routes_to_gateway(profile: dict) -> bool:
     return urlparse(provider.get("base_url") or "").hostname in gateway_hosts
 
 
-def _wsl_command(agent: str, repo_path: str, resume_args: tuple[str, ...] = ()) -> list[str] | None:
+def _wsl_command(
+    agent: str,
+    repo_path: str,
+    extra_args: tuple[str, ...] = (),
+    model: str | None = None,
+) -> list[str] | None:
     distro, found = wsl_agents()
     name = found.get(agent)
     if not distro or not name:
         return None
-    argv = [name, *SUPPORTED_AGENTS[agent][1:], *resume_args]
+    argv = [name, *SUPPORTED_AGENTS[agent][1:], *extra_args]
+    if model and agent == "claude":
+        argv += ["--model", model]
     cmd = ["wsl.exe", "-d", distro]
     if repo_path:
         cmd += ["--cd", repo_path]
@@ -417,12 +513,17 @@ def _wsl_command(agent: str, repo_path: str, resume_args: tuple[str, ...] = ()) 
 
 def is_installed(agent: str) -> bool:
     """Whether this agent can be spawned right now. The Windows PATH is checked
-    per call so an agent installed mid-session shows up without a restart; WSL is
-    probed in the background at most once a minute because it can boot the distro."""
+    per call so an agent installed mid-session shows up without a restart; WSL comes
+    from the saved probe, because asking a distro starts it and keeps it up."""
     if agent == TERMINAL_AGENT:
         return True
     if agent == OPENCODE_BARE_AGENT:
-        return build_opencode_bare_command("") is not None
+        try:
+            return build_opencode_bare_command("") is not None
+        except Exception:
+            # A probe failure means "not installable right now", never a crash
+            # that hides every other agent from the list and handoff targets.
+            return False
     if find_agent_binary(agent) is not None:
         return True
     return _wsl_capable(agent) and agent in wsl_agents()[1]
@@ -433,17 +534,33 @@ def launchable_agents() -> list[str]:
     return [*core, OPENCODE_BARE_AGENT, TERMINAL_AGENT, *EXTRA_AGENTS]
 
 
-def build_command(agent: str, repo_path: str = "", extra_args: tuple[str, ...] = ()) -> list[str] | None:
+def build_command(
+    agent: str,
+    repo_path: str = "",
+    extra_args: tuple[str, ...] = (),
+    model: str | None = None,
+) -> list[str] | None:
     """Full argv to spawn for this agent, with the resolved absolute binary
     path in place of the bare name (matches OpenCode's own build_opencode_
-    command pattern of never relying on child-process PATH resolution)."""
+    command pattern of never relying on child-process PATH resolution).
+
+    `model` (optional) is passed as argv `--model`, which outranks an
+    ANTHROPIC_MODEL pin in the user's settings/env — so a restarted Claude tab
+    comes back on the model the user chose in /model."""
     argv = SUPPORTED_AGENTS.get(agent)
     if not argv:
         return None
     resolved = find_agent_binary(agent)
     if not resolved:
-        return _wsl_command(agent, repo_path) if _wsl_capable(agent) else None
-    return [resolved, *argv[1:], *extra_args]
+        return (
+            _wsl_command(agent, repo_path, extra_args, model)
+            if _wsl_capable(agent)
+            else None
+        )
+    cmd = [resolved, *argv[1:], *extra_args]
+    if model and agent == "claude":
+        cmd += ["--model", model]
+    return cmd
 
 
 _RESUME_VERBS = {
@@ -458,28 +575,55 @@ def can_resume(agent: str) -> bool:
     return agent in _RESUME_VERBS
 
 
+_RESUME_NAME_MAX = 200
+
+
+def _is_batch_shim(path: str) -> bool:
+    return os.path.splitext(path)[1].lower() in (".cmd", ".bat")
+
+
+def _resume_name(title: str) -> str:
+    """The session title as a safe `-n` value: control and invisible characters
+    removed, trimmed, capped. Empty when nothing usable is left."""
+    kept = "".join(
+        " " if ch.isspace() else ch
+        for ch in (title or "")
+        if ch.isspace() or unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp")
+    )
+    return kept.strip()[:_RESUME_NAME_MAX].strip()
+
+
 def build_resume_command(
     agent: str,
     repo_path: str,
     session_id: str,
     source: str = "windows",
     extra_args: tuple[str, ...] = (),
+    title: str = "",
 ) -> list[str] | None:
     """argv that reopens a stored session in the agent's own resume mode, in the
     place the session lives. A WSL session resumes inside its distro with the
-    Linux path, never a UNC path."""
+    Linux path, never a UNC path. Claude keeps the session's stored title as its
+    name; without `-n` it derives a new one from the directory."""
     verb = _RESUME_VERBS.get(agent)
     if not verb:
         return None
+    name = _resume_name(title) if agent == "claude" else ""
     if source == "windows":
         resolved = find_agent_binary(agent)
         if not resolved:
             return None
-        return [resolved, *SUPPORTED_AGENTS[agent][1:], *extra_args, *verb, session_id]
+        # A title is untrusted transcript text. An npm .cmd/.bat shim runs through cmd.exe, where
+        # quotes plus & break argument isolation, so a shim never receives it.
+        if _is_batch_shim(resolved):
+            name = ""
+        tail = (session_id, "-n", name) if name else (session_id,)
+        return [resolved, *SUPPORTED_AGENTS[agent][1:], *extra_args, *verb, *tail]
+    tail = (session_id, "-n", name) if name else (session_id,)
     distro, _found = wsl_agents()
     if not distro or source != f"wsl:{distro}":
         return None
-    return _wsl_command(agent, repo_path, (*verb, session_id))
+    return _wsl_command(agent, repo_path, (*extra_args, *verb, *tail))
 
 
 # (project_id, agent) -> pty_session_id of that project+agent's current
@@ -498,6 +642,20 @@ def build_resume_command(
 # project - each agent has its own independent process per project.
 _active_sessions: dict[tuple[str, str], str] = {}
 
+# pty_session_id -> the folder (normalized) that terminal runs in. The Code tab
+# can open several terminals for one project — each a different worktree — so
+# ownership must carry the cwd, not just (project_id, agent): without it a cold
+# Start for the project matches an agent running in a DIFFERENT worktree and
+# reattaches the wrong one. Kept apart from _active_sessions so the (project,
+# agent) lookup stays keyed that way; this answers "where does this PTY live?".
+_pty_cwd: dict[str, str] = {}
+
+
+def normalize_cwd(path: str | None) -> str:
+    """One canonical form for a folder, so a path recorded at spawn and the same
+    path sent by the UI compare equal across OS case/separator differences."""
+    return os.path.normcase(os.path.realpath(path)) if path else ""
+
 
 def get_active_session(project_id: str, agent: str) -> str | None:
     return _active_sessions.get((project_id, agent))
@@ -509,6 +667,24 @@ def set_active_session(project_id: str, agent: str, pty_session_id: str) -> None
 
 def clear_active_session(project_id: str, agent: str) -> None:
     _active_sessions.pop((project_id, agent), None)
+
+
+def remember_session_cwd(pty_session_id: str, cwd: str | None) -> None:
+    if cwd:
+        _pty_cwd[pty_session_id] = normalize_cwd(cwd)
+
+
+def forget_session_cwd(pty_session_id: str) -> None:
+    _pty_cwd.pop(pty_session_id, None)
+
+
+def is_folder_in_use(path: str | None) -> bool:
+    """True if any live agent terminal still runs in `path`. Used to refuse
+    removing a worktree out from under a running process."""
+    wanted = normalize_cwd(path)
+    if not wanted:
+        return False
+    return any(cwd == wanted for cwd in _pty_cwd.values())
 
 
 def new_session_id() -> str:
@@ -578,8 +754,14 @@ def build_opencode_bare_command(repo_path: str, session_id: str | None = None) -
     `serve`, no `attach`. None if opencode can't be found (mirrors
     build_command's contract for the route layer's "not installed" error).
 
-    Resolved on PATH via shutil.which("opencode"), same as claude/codex/crush -
-    install with `npm install -g opencode-ai`. AI Gator does not bundle or pin it.
+    Resolution order:
+      1. PATH via shutil.which("opencode") — same model as crush/codex/claude.
+         This is what makes it work in the PACKAGED app: find_bundled_opencode()
+         computes a path relative to __file__, which in a PyInstaller onefile
+         build lands in the %TEMP%\\_MEI… extraction dir and never resolves. PATH
+         has no such problem, so a user-installed `opencode` just works.
+      2. Bundled binary via find_bundled_opencode() — the dev fallback, where the
+         repo ships node\\opencode.cmd next to web/ (WakeGator provisions it).
 
     A lost/restarted PTY just starts a fresh OpenCode session, same tradeoff
     _active_sessions already documents for every other agent here; only a
@@ -587,11 +769,28 @@ def build_opencode_bare_command(repo_path: str, session_id: str | None = None) -
     """
     import shutil
 
-    resolved = _which("opencode")
-    if not resolved:
-        return None
     resume = [*_RESUME_VERBS[OPENCODE_BARE_AGENT], session_id] if session_id else []
-    return [_wrap_windows_cmd(resolved), *resume, repo_path]
+
+    resolved = _which("opencode")
+    if resolved:
+        # The relay plugin and its token only reach a private server; the shared background
+        # service does not inherit this terminal's environment.
+        standalone = ["--standalone"] if agent_capabilities.relayable(OPENCODE_BARE_AGENT) else []
+        return [_wrap_windows_cmd(resolved), *standalone, *resume, repo_path]
+
+    from skills.opencode_agent.binary import find_bundled_opencode
+
+    # find_bundled_opencode self-heals the shim's target and can raise when the
+    # bundled binary is missing and unrepairable. That is "opencode is not
+    # usable here", which this function reports as None — not a crash that takes
+    # down is_installed's agent list and the handoff targets with it.
+    try:
+        bundled = find_bundled_opencode()
+    except RuntimeError:
+        return None
+    if bundled:
+        return [str(bundled), *resume, repo_path]
+    return None
 
 
 def _wrap_windows_cmd(path: str) -> str:
@@ -710,6 +909,11 @@ def build_opencode_bare_env() -> dict[str, str]:
         "model": default_model,
         "provider": provider,
     }
+    if agent_capabilities.relayable(OPENCODE_BARE_AGENT):
+        import agent_mcp
+
+        config["plugins"] = [agent_state.opencode_plugin_dir()]
+        config["mcp"] = {"servers": {agent_mcp.SERVER_NAME: agent_mcp.opencode_mcp_server()}}
     return {
         "OPENCODE_CONFIG_CONTENT": json.dumps(config, ensure_ascii=False),
         "GATOR_OPENCODE_KEY": profile["api_key"],
@@ -812,7 +1016,9 @@ def _build_crushrc(profile: dict, models: list[str]) -> str:
         f"model small {small_ref}",
     ]
     if agent_state.crush_supports_hooks(find_agent_binary("crush")):
-        lines += ["", *agent_state.crush_hook_lines()]
+        import agent_mcp
+
+        lines += ["", *agent_state.crush_hook_lines(), agent_mcp.crush_mcp_line()]
     return "\n".join(lines)
 
 
