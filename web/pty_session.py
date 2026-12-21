@@ -30,7 +30,8 @@ _UNFINISHED_ESCAPE = re.compile(
 _HOLD_MAX = 4096  # an unfinished sequence longer than this is not held back
 _HOLD_FLUSH_SECONDS = 0.05  # a held-back tail (a lone ESC) is released after this long
 _POLL_SECONDS = 0.05  # how often an idle reader checks for output, so a resize is never stuck behind it
-_DRAIN_SECONDS = 1.0  # longest a resize waits for output already written to reach the buffer
+# Used only when the PTY cannot count its unread output (ConPTY); it stops a drain that keeps finding output.
+_DRAIN_BUDGET_BYTES = 256 * 1024
 
 
 def _complete_prefix_length(text: str) -> int:
@@ -82,6 +83,7 @@ class PtySession:
         # Characters taken from the PTY, stored or still in hand; a resize is recorded after all of them.
         self._pulled = start_offset
         self._reading = False
+        self._resizing = False
         # Output read but not yet stored because it ends inside an escape sequence.
         self._held = ""
         self._held_gen = 0
@@ -114,18 +116,21 @@ class PtySession:
                         self._caught_up.notify_all()
                     continue
                 with self._lock:
+                    self._caught_up.wait_for(lambda: not self._resizing)
                     self._reading = True
                 try:
                     data = self.pty.read(4096)
+                    with self._lock:
+                        self._pulled += len(data)
+                    if not data:
+                        break
+                    self._append(data)
                 except (EOFError, OSError):
                     break
-                with self._lock:
-                    self._pulled += len(data)
-                    self._reading = False
-                    self._caught_up.notify_all()
-                if not data:
-                    break
-                self._append(data)
+                finally:
+                    with self._lock:
+                        self._reading = False
+                        self._caught_up.notify_all()
         except Exception:
             logger.exception("pty reader failed")
         finally:
@@ -285,8 +290,7 @@ class PtySession:
             self.pty.resize(cols, rows)
             return
         with self._resize_lock:
-            with self._lock:
-                self._wait_for_drain_locked()
+            self._drain_pending()
             self.pty.resize(cols, rows, self._size_applied)
 
     def _size_applied(self, cols: int, rows: int) -> None:
@@ -295,15 +299,49 @@ class PtySession:
         if recorded:
             self._notify()
 
-    def _wait_for_drain_locked(self) -> None:
-        # Output already written to the PTY is read before the size changes; the wait is
-        # bounded so a process that never stops printing cannot stall a resize.
-        deadline = time.monotonic() + _DRAIN_SECONDS
-        while not self.done and (self._reading or self.pty.wait_readable(0)):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+    def _drain_pending(self) -> None:
+        # Output already in the PTY was drawn at the old size. The reader is held off while exactly
+        # that much is read and stored, so the size recorded next lands after all of it.
+        with self._lock:
+            self._resizing = True
+            self._caught_up.wait_for(lambda: not self._reading or self.done)
+        try:
+            pending = self.pty.pending()
+            if pending is not None:
+                remaining = pending
+                while remaining > 0:
+                    taken = self._take_drained(remaining)
+                    if not taken:
+                        break
+                    remaining -= taken
+                if remaining:
+                    logger.debug("pty output drain ended %d bytes short of the resize", remaining)
                 return
-            self._caught_up.wait(remaining)
+            budget = _DRAIN_BUDGET_BYTES
+            while budget > 0 and self.pty.wait_readable(0):
+                taken = self._take_drained(budget)
+                if not taken:
+                    break
+                budget -= taken
+            if budget <= 0:
+                logger.debug("pty output drain stopped at its byte budget while output kept coming")
+        finally:
+            with self._lock:
+                self._resizing = False
+                self._caught_up.notify_all()
+
+    def _take_drained(self, limit: int) -> int:
+        try:
+            chunk = self.pty.read_bytes(min(4096, limit))
+        except (EOFError, OSError):
+            return 0
+        if not chunk:
+            return 0
+        text = chunk.decode("utf-8", errors="replace")
+        with self._lock:
+            self._pulled += len(text)
+        self._append(text)
+        return len(chunk)
 
     def isalive(self) -> bool:
         return self.pty.isalive()

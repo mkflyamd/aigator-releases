@@ -597,7 +597,9 @@ async def agent_terminal_ws(ws: WebSocket, session_id: str, seq: int = 0):
             elif mtype == "resize" and entry.size_owner in (None, ws):
                 entry.size_owner = ws
                 try:
-                    entry.resize(int(msg.get("cols", 80)), int(msg.get("rows", 24)))
+                    await asyncio.to_thread(
+                        entry.resize, int(msg.get("cols", 80)), int(msg.get("rows", 24))
+                    )
                 except Exception:
                     pass
     except WebSocketDisconnect:
@@ -681,7 +683,7 @@ async def terminal_ws(ws: WebSocket):
                 cols = int(msg.get("cols", 80))
                 rows = int(msg.get("rows", 24))
                 try:
-                    pty.resize(cols, rows)
+                    await asyncio.to_thread(pty.resize, cols, rows)
                 except Exception:
                     pass
     except WebSocketDisconnect:

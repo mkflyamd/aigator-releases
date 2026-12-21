@@ -28,23 +28,40 @@ class _FakePty:
         self.size = None
 
     def feed(self, data):
-        self._q.put(data)
+        self._q.put(data.encode())
 
     def end(self):
         self._alive = False
         self._q.put(None)
 
-    def read(self, n=4096):
-        data = self._q.get()
-        if data is None:
+    def pending(self):
+        with self._q.mutex:
+            return sum(len(c) for c in self._q.queue if c is not None)
+
+    def read_bytes(self, n=4096):
+        chunk = self._q.get()
+        if chunk is None:
             raise EOFError
-        return data
+        if len(chunk) > n:
+            with self._q.mutex:
+                self._q.queue.appendleft(chunk[n:])
+            chunk = chunk[:n]
+        return chunk
+
+    def read(self, n=4096):
+        return self.read_bytes(n).decode("utf-8", errors="replace")
 
     def write(self, data):
         self.written.append(data)
 
-    def resize(self, cols, rows):
+    def wait_readable(self, timeout):
+        with self._q.not_empty:
+            return self._q.not_empty.wait_for(lambda: len(self._q.queue) > 0, timeout)
+
+    def resize(self, cols, rows, applied=None):
         self.size = (cols, rows)
+        if applied:
+            applied(cols, rows)
 
     def isalive(self):
         return self._alive

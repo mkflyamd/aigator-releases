@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from pty_session import PtySession, _complete_prefix_length
+from pty_session import _DRAIN_BUDGET_BYTES, PtySession, _complete_prefix_length
 from routes import terminal
 from skills.code_agent import projects
 
@@ -23,22 +23,33 @@ class _FakePty:
         self.size = None
 
     def feed(self, data):
-        self._q.put(data)
+        self._q.put(data.encode())
 
     def end(self):
         self._alive = False
         self._q.put(None)
+
+    def pending(self):
+        with self._q.mutex:
+            return sum(len(c) for c in self._q.queue if c is not None)
 
     def wait_readable(self, timeout):
         with self._q.not_empty:
             self._q.not_empty.wait_for(lambda: bool(self._q.queue), timeout)
             return bool(self._q.queue)
 
-    def read(self, n=4096):
-        data = self._q.get()
-        if data is None:
+    def read_bytes(self, n=4096):
+        chunk = self._q.get()
+        if chunk is None:
             raise EOFError
-        return data
+        if len(chunk) > n:
+            with self._q.mutex:
+                self._q.queue.appendleft(chunk[n:])
+            chunk = chunk[:n]
+        return chunk
+
+    def read(self, n=4096):
+        return self.read_bytes(n).decode("utf-8", errors="replace")
 
     def write(self, data):
         self.written.append(data)
@@ -665,26 +676,88 @@ def test_a_resize_that_lands_while_output_is_in_hand_is_recorded_after_that_outp
     session._append = append_after_resize
     pty.feed("OLD")
     assert in_hand.wait(3.0)
+    threading.Timer(0.1, resized.set).start()
     session.resize(100, 30)
-    resized.set()
     assert _wait(lambda: session.read_from(0)[1] == 3)
     assert session.size_at(0) == (120, 40)
     assert session.size_at(3) == (100, 30)
     pty.end()
 
 
-class _OutputLandsDuringResize(_FakePty):
-    """The process prints just before the PTY changes size, so the output is drawn at the old size."""
+class _ReaderAsleep(_FakePty):
+    """Output waits in the PTY: the reader never wakes for it, so only a resize can read it."""
 
-    session = None
+    def wait_readable(self, timeout):
+        time.sleep(timeout)
+        return False
 
-    def resize(self, cols, rows, applied=None):
-        self.feed("OLD")
-        _wait(lambda: self.session._end == 3)
-        super().resize(cols, rows, applied)
+
+class _UncountedPty(_ReaderAsleep):
+    """A PTY that cannot count its unread output, as ConPTY cannot."""
+
+    def pending(self):
+        return None
+
+    def wait_readable(self, timeout):
+        if timeout == 0:
+            with self._q.mutex:
+                return bool(self._q.queue)
+        return super().wait_readable(timeout)
+
+
+class _EndlessPty(_FakePty):
+    """Output the child never stops printing: a drain of it must stop by its byte budget."""
+
+    def __init__(self):
+        super().__init__()
+        self.drained = 0
+
+    def pending(self):
+        return None
+
+    def wait_readable(self, timeout):
+        return True
+
+    def read(self, n=4096):
+        time.sleep(0.001)
+        return "x"
+
+    def read_bytes(self, n=4096):
+        self.drained += n
+        return b"y" * n
 
 
 def test_output_the_pty_drew_before_a_resize_keeps_the_old_size():
+    pty = _ReaderAsleep()
+    session = PtySession(pty, initial_size=(120, 40))
+    pty.feed("OLD")
+    session.resize(100, 30)
+    assert _wait(lambda: session.read_from(0)[1] == 3)
+    assert session.size_at(0) == (120, 40)
+    assert session.size_at(3) == (100, 30)
+    pty.end()
+
+
+def test_output_pending_in_a_pty_that_cannot_count_it_keeps_the_old_size():
+    pty = _UncountedPty()
+    session = PtySession(pty, initial_size=(120, 40))
+    pty.feed("OLD")
+    session.resize(100, 30)
+    assert _wait(lambda: session.read_from(0)[1] == 3)
+    assert session.size_at(0) == (120, 40)
+    assert session.size_at(3) == (100, 30)
+    pty.end()
+
+
+def test_a_drain_of_a_pty_that_cannot_count_stops_at_its_byte_budget():
+    pty = _EndlessPty()
+    session = PtySession(pty, initial_size=(120, 40))
+    session.resize(100, 30)
+    assert pty.drained == _DRAIN_BUDGET_BYTES
+    pty.end()
+
+
+def test_output_written_just_before_the_size_changes_keeps_the_old_size():
     pty = _OutputLandsDuringResize()
     session = PtySession(pty, initial_size=(120, 40))
     pty.session = session
@@ -693,6 +766,17 @@ def test_output_the_pty_drew_before_a_resize_keeps_the_old_size():
     assert session.size_at(0) == (120, 40)
     assert session.size_at(3) == (100, 30)
     pty.end()
+
+
+class _OutputLandsDuringResize(_FakePty):
+    """The process prints while the PTY is changing size: that output is drawn at the old size."""
+
+    session = None
+
+    def resize(self, cols, rows, applied=None):
+        self.feed("OLD")
+        _wait(lambda: self.session._end == 3)
+        super().resize(cols, rows, applied)
 
 
 def test_output_still_pending_in_the_pty_when_a_resize_starts_keeps_the_old_size():

@@ -108,6 +108,13 @@ class _WinPtyAdapter:
         # pywinpty.read returns str (decoded utf-8 with replacement)
         return self._p.read(n)
 
+    def read_bytes(self, n: int = 4096) -> bytes:
+        return self._p.read(n).encode("utf-8")
+
+    def pending(self) -> None:
+        # pywinpty's native PTY exposes no count of unread output (_winpty.pyi).
+        return None
+
     def wait_readable(self, timeout: float) -> bool:
         return bool(select.select([self._p.fileno()], [], [], timeout)[0])
 
@@ -170,8 +177,14 @@ class _PosixPty:
         self.pid = self._proc.pid
 
     def read(self, n: int = 4096) -> str:
-        data = os.read(self._master, n)
-        return data.decode("utf-8", errors="replace")
+        return self.read_bytes(n).decode("utf-8", errors="replace")
+
+    def read_bytes(self, n: int = 4096) -> bytes:
+        return os.read(self._master, n)
+
+    def pending(self) -> int:
+        buf = self._fcntl.ioctl(self._master, self._termios.FIONREAD, b"\0\0\0\0")
+        return self._struct.unpack("i", buf)[0]
 
     def wait_readable(self, timeout: float) -> bool:
         return bool(select.select([self._master], [], [], timeout)[0])

@@ -168,7 +168,7 @@ class PtyHost:
                         logger.exception("pty write failed")
                 elif op == "resize" and attached is not None:
                     try:
-                        attached.resize(int(msg["cols"]), int(msg["rows"]))
+                        await asyncio.to_thread(attached.resize, int(msg["cols"]), int(msg["rows"]))
                     except Exception:
                         logger.exception("pty resize failed")
                 elif op == "attach":
