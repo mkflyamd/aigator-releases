@@ -1,0 +1,1066 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>AI Gator MCP setup stepper - proposal</title>
+    <style>
+      :root {
+        --bg: #0a0f1a;
+        --surface: #111827;
+        --surface1: #0e1520;
+        --surface2: #1a2332;
+        --surface3: #1f2d40;
+        --border: #1e3a52;
+        --border2: #2a4a6b;
+        --accent: #4ade80;
+        --accent2: #22c55e;
+        --text: #dbeafe;
+        --text-dim: #6b8db5;
+        --text-sub: #4a6a8a;
+        --danger: #ef4444;
+        --warn: #f59e0b;
+        --success: #22c55e;
+        --on-accent: #04210f;
+        --page: #05080f;
+        --mono: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+        --radius: 12px;
+        --radius-sm: 8px;
+      }
+      [data-theme='light'] {
+        --bg: #f0f4f8;
+        --surface: #fff;
+        --surface1: #f8fafc;
+        --surface2: #e8eef5;
+        --surface3: #dde5ef;
+        --border: #cbd5e1;
+        --border2: #94a3b8;
+        --accent: #16a34a;
+        --accent2: #15803d;
+        --text: #0f172a;
+        --text-dim: #475569;
+        --text-sub: #64748b;
+        --danger: #dc2626;
+        --warn: #d97706;
+        --success: #16a34a;
+        --on-accent: #fff;
+        --page: #dfe6ee;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+      }
+      body {
+        background: var(--page);
+        color: var(--text);
+        font:
+          14px/1.5 Inter,
+          'Segoe UI Variable Text',
+          'Segoe UI',
+          system-ui,
+          sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        cursor: pointer;
+      }
+      :focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      code {
+        font-family: var(--mono);
+        font-size: 12px;
+        background: var(--surface2);
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        padding: 0 5px;
+      }
+
+      .bar {
+        position: sticky;
+        top: 0;
+        z-index: 40;
+        display: flex;
+        gap: 14px 20px;
+        align-items: center;
+        flex-wrap: wrap;
+        padding: 10px 24px;
+        background: var(--page);
+        border-bottom: 1px solid var(--border);
+        font-size: 12px;
+        color: var(--text-dim);
+      }
+      .bar b {
+        color: var(--text);
+        font-size: 13px;
+      }
+      .seg {
+        display: inline-flex;
+        flex-wrap: wrap;
+        background: var(--surface2);
+        border: 1px solid var(--border);
+        border-radius: 9px;
+        padding: 2px;
+        gap: 2px;
+      }
+      .seg button {
+        border: 0;
+        background: none;
+        padding: 5px 11px;
+        border-radius: 7px;
+        font-size: 12px;
+        color: var(--text-dim);
+      }
+      .seg button[aria-pressed='true'] {
+        background: var(--surface);
+        color: var(--text);
+      }
+      main.mk {
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 26px 24px 120px;
+      }
+      h1.mk {
+        font-size: 22px;
+        margin: 0 0 6px;
+      }
+      h2.mk {
+        font-size: 12px;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--text-dim);
+        margin: 44px 0 6px;
+      }
+      .mk-lead {
+        color: var(--text-dim);
+        max-width: 84ch;
+        margin: 0 0 14px;
+      }
+      ul.t {
+        margin: 6px 0 0;
+        padding-left: 18px;
+        color: var(--text-dim);
+        font-size: 13px;
+        max-width: 90ch;
+      }
+      ul.t li {
+        margin: 5px 0;
+      }
+      ul.t b {
+        color: var(--text);
+      }
+
+      /* ── shell: app left, Gator chat right, dock far right ── */
+      .shell {
+        display: flex;
+        height: 560px;
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        overflow: hidden;
+        background: var(--bg);
+        position: relative;
+        margin: 0 auto;
+        max-width: 1040px;
+      }
+      .sh-app {
+        flex: 1;
+        min-width: 0;
+        background: var(--page);
+        border-right: 1px solid var(--border);
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .sh-bar {
+        height: 26px;
+        border-radius: 6px;
+        background: var(--surface2);
+        width: 62%;
+      }
+      .sh-ln {
+        height: 10px;
+        border-radius: 4px;
+        background: var(--surface2);
+        opacity: 0.7;
+      }
+      .sh-ln.s {
+        width: 44%;
+      }
+      .sh-ln.m {
+        width: 78%;
+      }
+      .sh-chat {
+        width: 300px;
+        flex: none;
+        background: var(--bg);
+        border-left: 1px solid var(--border);
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .sh-msg {
+        border-radius: 10px;
+        background: var(--surface2);
+        height: 34px;
+      }
+      .sh-msg.me {
+        background: color-mix(in srgb, var(--accent) 12%, transparent);
+        align-self: flex-end;
+        width: 70%;
+      }
+      .sh-dock {
+        width: 56px;
+        flex: none;
+        background: var(--surface);
+        border-left: 1px solid var(--border);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+        padding: 12px 0;
+      }
+      .sh-dot {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        background: var(--surface2);
+        border: 1px solid var(--border);
+      }
+      .sh-dot.on {
+        border-color: var(--accent);
+        background: color-mix(in srgb, var(--accent) 14%, transparent);
+      }
+      .sh-veil {
+        position: absolute;
+        inset: 0;
+        background: rgba(2, 6, 16, 0.62);
+        backdrop-filter: blur(4px) saturate(140%);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+      }
+      [data-theme='light'] .sh-veil {
+        background: rgba(15, 23, 42, 0.28);
+      }
+
+      /* ── modal, mirrors .mcp-modal in style.css ── */
+      .mcp-modal {
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        width: min(520px, 92vw);
+        max-height: 100%;
+        overflow: auto;
+        box-shadow: 0 30px 60px rgba(0, 0, 0, 0.55);
+        display: flex;
+        flex-direction: column;
+        position: relative;
+      }
+      .mcp-modal.narrow {
+        width: min(400px, 92vw);
+      }
+      .mcp-modal-header {
+        display: grid;
+        grid-template-columns: 1fr auto 1fr;
+        align-items: center;
+        padding: 12px 14px;
+        border-bottom: 1px solid var(--border);
+        font-weight: 600;
+        font-size: 0.92rem;
+      }
+      .mcp-modal-title {
+        grid-column: 2;
+        text-align: center;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 300px;
+      }
+      .mcp-modal-back {
+        grid-column: 1;
+        justify-self: start;
+        background: transparent;
+        border: 0;
+        font-size: 1rem;
+        line-height: 1;
+        color: var(--text-dim);
+        padding: 4px 8px;
+        border-radius: 4px;
+      }
+      .mcp-modal-back:hover {
+        color: var(--text);
+        background: var(--surface2);
+      }
+      .mcp-modal-back[hidden] {
+        visibility: hidden;
+      }
+      .mcp-modal-close {
+        grid-column: 3;
+        justify-self: end;
+        background: transparent;
+        border: 0;
+        font-size: 1rem;
+        color: var(--text-dim);
+        padding: 4px 8px;
+        border-radius: 4px;
+      }
+      .mcp-modal-close:hover {
+        color: var(--text);
+        background: var(--surface2);
+      }
+      .mcp-scope {
+        font-size: 0.76rem;
+        color: var(--text-dim);
+        padding: 8px 18px 0;
+      }
+
+      /* stepper strip */
+      .mcp-steps {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 18px 0;
+        flex-wrap: wrap;
+      }
+      .mcp-dots {
+        display: flex;
+        align-items: center;
+        gap: 0;
+      }
+      .mcp-step-dot {
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        border: 1px solid var(--border2);
+        display: grid;
+        place-items: center;
+        font-size: 0.6rem;
+        font-weight: 600;
+        color: var(--text-sub);
+        flex: none;
+      }
+      .mcp-step-dot.done {
+        border-color: var(--accent);
+        color: var(--accent);
+        background: color-mix(in srgb, var(--accent) 10%, transparent);
+      }
+      .mcp-step-dot.cur {
+        border-color: var(--accent);
+        background: color-mix(in srgb, var(--accent) 18%, transparent);
+        color: var(--accent);
+        font-weight: 700;
+      }
+      .mcp-step-dot.off {
+        border-color: var(--danger);
+        color: var(--danger);
+      }
+      .mcp-step-ln {
+        width: 16px;
+        height: 1px;
+        background: var(--border2);
+        flex: none;
+      }
+      .mcp-stepcap {
+        margin-left: auto;
+        font-size: 0.74rem;
+        color: var(--text-dim);
+        white-space: nowrap;
+      }
+
+      .mcp-modal-body {
+        padding: 12px 18px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        overflow-y: auto;
+      }
+      .mcp-step-title {
+        font-size: 0.95rem;
+        font-weight: 600;
+        margin: 2px 0 0;
+      }
+      .mcp-step-text {
+        font-size: 0.82rem;
+        color: var(--text-dim);
+        line-height: 1.5;
+        margin: 0;
+      }
+      .mcp-kv {
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        overflow: hidden;
+        margin: 4px 0;
+      }
+      .mcp-kv-row {
+        display: flex;
+        gap: 12px;
+        padding: 7px 10px;
+        font-size: 0.8rem;
+      }
+      .mcp-kv-row + .mcp-kv-row {
+        border-top: 1px solid var(--border);
+      }
+      .mcp-kv-k {
+        color: var(--text-dim);
+        width: 86px;
+        flex: none;
+      }
+      .mcp-kv-v {
+        color: var(--text);
+      }
+      .mcp-fld {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .mcp-fld > label {
+        font-size: 0.78rem;
+        font-weight: 600;
+      }
+      .mcp-fld .hint {
+        font-size: 0.74rem;
+        color: var(--text-sub);
+      }
+      .mcp-in {
+        height: 32px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--surface2);
+        padding: 0 10px;
+        font-size: 0.82rem;
+        width: 100%;
+      }
+      .mcp-in.mono {
+        font-family: var(--mono);
+        font-size: 0.78rem;
+      }
+      .mcp-in::placeholder {
+        color: var(--text-sub);
+      }
+
+      .mcp-prog {
+        height: 6px;
+        border-radius: 99px;
+        background: var(--surface2);
+        overflow: hidden;
+        margin: 6px 0 2px;
+      }
+      .mcp-prog i {
+        display: block;
+        height: 100%;
+        background: var(--accent);
+        border-radius: 99px;
+        transition: width 0.3s;
+      }
+      .mcp-stage {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 0.78rem;
+        color: var(--text-dim);
+      }
+      .mcp-stage .pill {
+        margin-left: auto;
+      }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 0.7rem;
+        font-weight: 600;
+        padding: 2px 8px 2px 6px;
+        border-radius: 99px;
+        white-space: nowrap;
+        background: color-mix(in srgb, currentColor 12%, transparent);
+      }
+      .pill:before {
+        content: '';
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: currentColor;
+      }
+      .p-ok {
+        color: var(--success);
+      }
+      .p-warn {
+        color: var(--warn);
+      }
+      .p-err {
+        color: var(--danger);
+      }
+      .p-idle {
+        color: var(--text-dim);
+      }
+      .p-idle.chk:before {
+        animation: pulse 1.1s ease-in-out infinite;
+      }
+      @keyframes pulse {
+        50% {
+          opacity: 0.25;
+        }
+      }
+
+      .mcp-cannot {
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--surface1);
+        padding: 10px 12px;
+        display: flex;
+        gap: 10px;
+        align-items: flex-start;
+      }
+      .mcp-cannot .tx {
+        flex: 1;
+        min-width: 0;
+        font-size: 0.8rem;
+        color: var(--text-dim);
+      }
+      .mcp-cannot .tx b {
+        display: block;
+        color: var(--text);
+        font-size: 0.84rem;
+        margin-bottom: 2px;
+      }
+      .mcp-linked {
+        background: none;
+        border: 0;
+        padding: 0;
+        color: var(--text-dim);
+        font-size: 0.76rem;
+        text-decoration: underline;
+        text-underline-offset: 2px;
+      }
+      .mcp-linked:hover {
+        color: var(--text);
+      }
+      .mcp-resume {
+        font-size: 0.74rem;
+        color: var(--text-sub);
+        white-space: nowrap;
+      }
+
+      .mcp-done {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 4px 0 2px;
+      }
+      .mcp-done .tick {
+        width: 36px;
+        height: 36px;
+        border-radius: 50%;
+        border: 1px solid var(--accent);
+        background: color-mix(in srgb, var(--accent) 14%, transparent);
+        display: grid;
+        place-items: center;
+        color: var(--accent);
+        flex: none;
+      }
+      .mcp-done b {
+        display: block;
+        font-size: 0.92rem;
+      }
+      .mcp-done span {
+        font-size: 0.78rem;
+        color: var(--text-dim);
+      }
+
+      .mcp-modal-footer {
+        padding: 11px 18px;
+        border-top: 1px solid var(--border);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        background: rgba(10, 15, 26, 0.4);
+      }
+      [data-theme='light'] .mcp-modal-footer {
+        background: var(--surface1);
+      }
+      .mcp-modal-footer .grow {
+        flex: 1;
+      }
+      .btn-primary {
+        background: var(--accent);
+        color: var(--on-accent);
+        border: 0;
+        border-radius: var(--radius-sm);
+        font-size: 0.8rem;
+        font-weight: 600;
+        padding: 0.45rem 0.9rem;
+      }
+      .btn-primary:hover {
+        background: var(--accent2);
+      }
+      .btn-primary:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+      .btn-ghost {
+        background: var(--surface2);
+        color: var(--text-dim);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        font-size: 0.8rem;
+        font-weight: 500;
+        padding: 0.45rem 0.9rem;
+      }
+      .btn-ghost:hover {
+        border-color: var(--accent);
+        color: var(--text);
+      }
+
+      /* settings row snapshot */
+      .srow-set {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 4px 16px 12px;
+      }
+      .srow-set .div {
+        font-size: 0.78rem;
+        font-weight: 600;
+        color: var(--text-sub);
+        letter-spacing: 0.07em;
+        text-transform: uppercase;
+        padding: 14px 0 6px;
+      }
+      .srow-set .row {
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
+        padding: 10px 0;
+        flex-wrap: wrap;
+      }
+      .srow-set .info {
+        flex: 1 1 120px;
+        min-width: 0;
+      }
+      .srow-set .lab {
+        font-size: 0.92rem;
+        font-weight: 600;
+      }
+      .srow-set .sub {
+        font-size: 0.8rem;
+        color: var(--text-sub);
+        margin-top: 2px;
+      }
+      .srow-set .acts {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      .p-warn2 {
+        color: var(--warn);
+      }
+      /* comparison + galleries */
+      .today {
+        max-width: 520px;
+        margin: 0 auto;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 14px 16px;
+        font-size: 0.82rem;
+        color: var(--text-dim);
+      }
+      .today .hdr {
+        font-weight: 600;
+        color: var(--text);
+        font-size: 0.9rem;
+        margin-bottom: 10px;
+      }
+      .today ul {
+        margin: 8px 0 0;
+        padding-left: 18px;
+        font-size: 0.78rem;
+        line-height: 1.5;
+      }
+      .gal {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+        gap: 16px;
+        align-items: start;
+      }
+      .gal .cell > .lbl {
+        font-size: 11.5px;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--text-dim);
+        font-weight: 650;
+        margin-bottom: 8px;
+      }
+      .gal .cell {
+        background: var(--page);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 14px;
+      }
+      .gal .mcp-modal {
+        width: 100%;
+        max-height: none;
+        box-shadow: none;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          transition: none !important;
+          animation: none !important;
+        }
+      }
+      * {
+        scrollbar-width: thin;
+        scrollbar-color: var(--border2) transparent;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="bar">
+      <b>MCP setup</b>
+      <span
+        >Theme
+        <span class="seg" data-k="theme"
+          ><button data-v="dark">Dark</button><button data-v="light">Light</button></span
+        ></span
+      >
+      <span
+        >Entry
+        <span class="seg" data-k="entry"
+          ><button data-v="settings">Settings</button
+          ><button data-v="skill">Skill install</button></span
+        ></span
+      >
+      <span>Step <span class="seg" data-k="step" id="stepseg"></span></span>
+      <span
+        >Width
+        <span class="seg" data-k="w"
+          ><button data-v="normal">Normal</button><button data-v="narrow">Narrow</button></span
+        ></span
+      >
+    </div>
+    <main class="mk">
+      <h1 class="mk">MCP setup: one stepper that finishes the job</h1>
+      <p class="mk-lead">
+        Both entry points hand off to the same component. Each step is one user action, and steps a
+        server does not need are skipped. The dialog sits over the app with Gator chat on the right
+        and the dock at the far right. Click through with the bar above.
+      </p>
+      <div id="frame"></div>
+
+      <h2 class="mk">Steps and states</h2>
+      <p class="mk-lead">
+        Every step, then the three ways a step can fail to finish here, and the same stepper started
+        from a skill install with several servers.
+      </p>
+      <div class="gal" id="gal"></div>
+
+      <h2 class="mk">Today</h2>
+      <p class="mk-lead">
+        What the user gets now: a line in the preview that points at Settings, and a row they have
+        to find later.
+      </p>
+      <div style="max-width: 640px; margin: 0 auto">
+        <div class="today">
+          <div class="hdr">From a skill preview, today</div>
+          After install, complete MCP setup under <b>Settings → Connections</b>.
+          <ul>
+            <li>The install finishes. The connection is registered, disabled.</li>
+            <li>The user has to find the connection row and press Complete setup or Access.</li>
+            <li>If setup fails there, the row shows a generic error and the same trip repeats.</li>
+          </ul>
+        </div>
+      </div>
+
+      <h2 class="mk">Decisions</h2>
+      <ul class="t">
+        <li>
+          <b>One component, two callers.</b> Settings → Connections and the skill install both open
+          this stepper. Only the title and the scope line change; the steps, the footer and the
+          failure copy are the same.
+        </li>
+        <li>
+          <b>Steps come from the server, not a fixed list.</b> Review access, Allow on this
+          computer, Secrets, Prepare packages, Connected. A step is shown only if that server needs
+          it: no native consent for an approved uv server, no secrets for a server without
+          placeholders, and Prepare only when packages install.
+        </li>
+        <li>
+          <b>The strip says where you are, quietly.</b> One number per step, the ones done in
+          accent, the current one filled, and a caption at the right: "Step 2 of 4". The step name
+          is the heading in the body, so it is not repeated in the strip. No percent, no timer.
+        </li>
+        <li>
+          <b>One primary per step,</b> named for the action: Review access → Continue, Allow →
+          Allow, Secrets → Continue, Prepare → Prepare, Connected → Done. Back is the arrow in the
+          header; Cancel is a ghost in the footer.
+        </li>
+        <li>
+          <b>Prepare shows real progress and can be left.</b> A stage name with a bar ("Downloading
+          packages", "Verifying", "Starting the server"), a quiet "Close, keep preparing" in the
+          footer, and a note that Gator tells you when it is ready. The dialog polls the backend
+          job, so closing is safe. While preparing, the Settings row reads Preparing in amber,
+          driven by the same job state, never Off.
+        </li>
+        <li>
+          <b>A step that cannot finish ends Off, with the reason and one action.</b> Policy block:
+          ask an admin. No desktop app: open Gator on this computer. Sandbox unavailable: use the
+          host browser. The chip reads Off, never a generic error, and the connection is not left
+          half-configured.
+        </li>
+        <li>
+          <b>Skill install names the thing.</b> The title is the skill or plugin, and when it brings
+          more than one server, a scope line says "Server 2 of 3 · Snowflake" so the user knows how
+          many are left. A quiet "Skip this server" moves on; the skipped one is left Off and listed
+          in Settings, so it never silently looks connected.
+        </li>
+        <li>
+          <b>Plain words.</b> "Allow on this computer", "Prepare packages", "Off". No "OAuth",
+          "stdio", "uv" in the user path.
+        </li>
+      </ul>
+      <h2 class="mk">Open for the spec</h2>
+      <ul class="t">
+        <li>
+          Settled for the build: Prepare continues after close through the backend job and the
+          dialog polls it; secrets are asked before Prepare; the Settings row reads Preparing while
+          it runs; Continue on intermediate steps, Done at the end.
+        </li>
+        <li>
+          What "Review access" lists for an http server with no files: likely just the host it talks
+          to, and "No files" is omitted rather than shown empty.
+        </li>
+        <li>
+          The "ready" notice when a prepare finishes after the dialog closed is a toast for now, not
+          a new chat message.
+        </li>
+        <li>
+          Exact wording of the three failure reasons comes from the backend's plain reason, so the
+          mock's stand-ins are placeholders.
+        </li>
+        <li>
+          The stepper renders the backend's setup list; if an older backend sends none, the existing
+          review dialog is shown instead.
+        </li>
+      </ul>
+    </main>
+
+    <script>
+      const $ = (s) => document.querySelector(s);
+      const I = {
+        back: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
+        tick: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+      };
+      const q = new URLSearchParams(location.search);
+      const S = {
+        theme: q.get('theme') || 'dark',
+        entry: q.get('entry') || 'settings',
+        step: q.get('step') || 'access',
+        w: q.get('w') || 'normal',
+      };
+      const STEPS = [
+        ['access', 'Review access', 'Continue'],
+        ['consent', 'Allow on this computer', 'Allow'],
+        ['secrets', 'Secrets', 'Continue'],
+        ['prepare', 'Prepare packages', 'Prepare'],
+        ['done', 'Connected', 'Done'],
+      ];
+
+      function dots(cur, off) {
+        return `<div class="mcp-dots">${STEPS.map((s, i) => {
+          const n = i + 1;
+          const cls = i < cur ? 'done' : i === cur ? 'cur' : '';
+          const isOff = off && i === cur;
+          return (
+            (i ? '<span class="mcp-step-ln"></span>' : '') +
+            `<span class="mcp-step-dot ${isOff ? 'off' : cls}">${n}</span>`
+          );
+        }).join('')}</div>`;
+      }
+
+      function body(step, fail) {
+        if (step === 'access')
+          return `
+  <h3 class="mcp-step-title">Review access</h3>
+  <p class="mcp-step-text">This server can reach the following while it runs. Nothing else on this computer.</p>
+  <div class="mcp-kv">
+    <div class="mcp-kv-row"><span class="mcp-kv-k">Files</span><span class="mcp-kv-v">The files you choose, read only</span></div>
+    <div class="mcp-kv-row"><span class="mcp-kv-k">Internet</span><span class="mcp-kv-v">One data warehouse host</span></div>
+  </div>`;
+        if (step === 'consent')
+          return `
+  <h3 class="mcp-step-title">Allow on this computer</h3>
+  <p class="mcp-step-text">Gator asks your computer to allow this server to run. You'll see one system prompt. Allow it there to continue.</p>
+  ${fail ? `<div class="mcp-cannot"><span class="pill p-err">Off</span><span class="tx"><b>This needs the Gator desktop app</b>You're in the browser. Open Gator on this computer and try again, or use a hosted server that runs in the cloud.</span></div>` : ''}`;
+        if (step === 'secrets')
+          return `
+  <h3 class="mcp-step-title">Secrets</h3>
+  <p class="mcp-step-text">Fill in the values this server needs. They're stored on this computer and sent only to the server.</p>
+  <div class="mcp-fld"><label>Account</label><input class="mcp-in mono" placeholder="{SNOWFLAKE_ACCOUNT}" value="${fail ? '' : ''}"></div>
+  <div class="mcp-fld"><label>User</label><input class="mcp-in mono" placeholder="{SNOWFLAKE_USER}"></div>`;
+        if (step === 'prepare')
+          return `
+  <h3 class="mcp-step-title">Prepare packages</h3>
+  <p class="mcp-step-text">Installing what this server needs. This takes about a minute and only happens once.</p>
+  <div class="mcp-prog" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${fail ? 0 : 62}"><i style="width:${fail ? 0 : 62}%"></i></div>
+  <div class="mcp-stage"><span>${fail ? 'Waiting' : 'Downloading packages'}</span><span class="pill ${fail ? 'p-err' : 'p-idle chk'}">${fail ? 'Stopped' : 'Working'}</span></div>
+  ${fail ? `<div class="mcp-cannot"><span class="pill p-err">Off</span><span class="tx"><b>Your computer's policy blocked the install</b>An administrator has to allow packages from this source. Send them this request, or connect a hosted version of this server.</span></div>` : ''}`;
+        return `<div class="mcp-done"><span class="tick">${I.tick}</span><span><b>Connected</b><span>3 tools are ready in chat</span></span></div>
+  <p class="mcp-step-text">Type <code>@</code> in chat to use them. You can change access any time in Settings → Connections.</p>`;
+      }
+
+      function footer(step, fail) {
+        const skip = S.entry === 'skill' && step !== 'done';
+        if (step === 'access')
+          return `<button class="btn-ghost">Cancel</button>${skip ? '<button class="btn-ghost">Skip this server</button>' : ''}<span class="grow"></span><button class="btn-primary">Continue</button>`;
+        if (step === 'consent')
+          return fail
+            ? `<button class="btn-ghost">Close</button><span class="grow"></span><button class="btn-primary">Open Gator on this computer</button>`
+            : `<button class="btn-ghost">Cancel</button><span class="grow"></span><button class="btn-primary">Allow</button>`;
+        if (step === 'secrets')
+          return `<button class="btn-ghost">Cancel</button>${skip ? '<button class="btn-ghost">Skip this server</button>' : ''}<span class="grow"></span><button class="btn-primary">Continue</button>`;
+        if (step === 'prepare')
+          return fail
+            ? `<button class="btn-ghost">Close</button><span class="grow"></span><button class="btn-ghost">Open connection settings</button>`
+            : `<button class="btn-ghost">Close, keep preparing</button><span class="grow"></span><span class="mcp-resume">Gator tells you when it's ready</span><button class="btn-primary" disabled>Preparing…</button>`;
+        return `<span class="grow"></span><button class="btn-primary">Done</button>`;
+      }
+
+      const STEPNAME = {
+        access: 'Review access',
+        consent: 'Allow on this computer',
+        secrets: 'Secrets', // pragma: allowlist secret
+        prepare: 'Prepare packages',
+        done: 'Connected',
+      };
+      const idx = (st) =>
+        Math.max(
+          0,
+          STEPS.findIndex((s) => s[0] === st),
+        );
+      const FAILSTEPS = { consent: 'noapp', prepare: 'policy' };
+
+      function modalHtml() {
+        const step = S.step,
+          i = idx(step),
+          fail = !!FAILSTEPS[step];
+        const title = S.entry === 'skill' ? 'Finance pack' : 'Connect a server';
+        const scope = S.entry === 'skill' ? 'Server 2 of 3 · Snowflake' : '';
+        return `<div class="mcp-modal ${S.w === 'narrow' ? 'narrow' : ''}">
+  <div class="mcp-modal-header">
+    <button class="mcp-modal-back" ${i === 0 ? 'hidden' : ''} aria-label="Back">${I.back}</button>
+    <span class="mcp-modal-title">${title}</span>
+    <button class="mcp-modal-close" aria-label="Close">✕</button>
+  </div>
+  ${scope ? `<div class="mcp-scope">${scope}</div>` : ''}
+  <div class="mcp-steps">${dots(i, fail)}<span class="mcp-stepcap">Step ${i + 1} of ${STEPS.length}</span></div>
+  <div class="mcp-modal-body">${body(step, fail)}</div>
+  <div class="mcp-modal-footer">${footer(step, fail)}</div>
+ </div>`;
+      }
+      function shellHtml() {
+        return `<div class="shell">
+  <div class="sh-app"><div class="sh-bar"></div><div class="sh-ln m"></div><div class="sh-ln"></div><div class="sh-ln s"></div><div class="sh-ln m"></div><div class="sh-ln"></div></div>
+  <div class="sh-chat"><div class="sh-msg me"></div><div class="sh-msg"></div><div class="sh-msg me"></div></div>
+  <div class="sh-dock"><span class="sh-dot on"></span><span class="sh-dot"></span><span class="sh-dot"></span><span class="sh-dot"></span></div>
+  <div class="sh-veil">${modalHtml()}</div>
+ </div>`;
+      }
+      function rowCell(label, state) {
+        const chip =
+          state === 'prep'
+            ? '<span class="pill p-warn2">Preparing</span>'
+            : '<span class="pill p-idle">Off</span>';
+        const sub = state === 'prep' ? 'Setting up, about a minute left' : 'Skipped during setup';
+        const act =
+          state === 'prep'
+            ? '<button class="btn-ghost">Details</button>'
+            : '<button class="btn-primary">Complete setup</button>';
+        return `<div class="cell"><div class="lbl">${label}</div><div class="srow-set"><div class="div">Connections</div><div class="row"><div class="info"><div class="lab">Snowflake</div><div class="sub">${sub}</div></div><div class="acts">${chip}${act}</div></div></div></div>`;
+      }
+      function cell(label, entry, step, w) {
+        const saved = { ...S };
+        S.entry = entry;
+        S.step = step;
+        S.w = w || 'normal';
+        const h = `<div class="cell"><div class="lbl">${label}</div>${modalHtml()}</div>`;
+        Object.assign(S, saved);
+        return h;
+      }
+      function render() {
+        document.documentElement.dataset.theme = S.theme;
+        $('#frame').innerHTML = shellHtml();
+        $('#stepseg').innerHTML = STEPS.map(
+          (s) =>
+            `<button data-v="${s[0]}">${s[1] === 'Allow on this computer' ? 'Allow' : s[1] === 'Prepare packages' ? 'Prepare' : s[1] === 'Review access' ? 'Access' : s[1]}</button>`,
+        ).join('');
+        document.querySelectorAll('.seg[data-k]').forEach((sg) => {
+          const k = sg.dataset.k;
+          sg.querySelectorAll('button').forEach((b) =>
+            b.setAttribute('aria-pressed', String(S[k]) === b.dataset.v),
+          );
+        });
+        history.replaceState(
+          null,
+          '',
+          '?' + new URLSearchParams({ theme: S.theme, entry: S.entry, step: S.step, w: S.w }),
+        );
+      }
+      $('#gal').innerHTML = [
+        cell('Settings entry · Review access', 'settings', 'access'),
+        cell('Settings entry · Allow with no desktop app', 'settings', 'consent'),
+        cell('Settings entry · Secrets', 'settings', 'secrets'),
+        cell('Settings entry · Prepare, running', 'settings', 'prepare'),
+        cell('Settings entry · Prepare, blocked by policy', 'settings', 'prepare'),
+        cell('Settings entry · Connected', 'settings', 'done'),
+        cell('Skill install · server 2 of 3', 'skill', 'access'),
+        cell('Skill install, narrow', 'skill', 'secrets', 'narrow'),
+        rowCell('Settings row while preparing', 'prep'),
+        rowCell('Settings row for a skipped server', 'skip'),
+      ].join('');
+
+      document.addEventListener('click', (e) => {
+        const sb = e.target.closest('.seg[data-k] button');
+        if (sb) {
+          S[sb.parentElement.dataset.k] = sb.dataset.v;
+          render();
+          return;
+        }
+        const g = e.target.closest('.mcp-modal-footer button, .mcp-modal-back, .mcp-modal-close');
+        if (g && !g.closest('.cell') && !g.disabled) {
+          const i = idx(S.step);
+          if (
+            g.classList.contains('mcp-modal-back') ||
+            g.textContent === 'Cancel' ||
+            g.textContent === 'Close'
+          ) {
+            S.step = S.step === 'prepare' ? 'access' : STEPS[i][0];
+            render();
+            return;
+          }
+          if (g.textContent === 'Done') {
+            render();
+            return;
+          }
+          S.step = STEPS[Math.min(STEPS.length - 1, i + 1)][0];
+          render();
+        }
+      });
+      render();
+    </script>
+  </body>
+</html>
