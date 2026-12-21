@@ -6,6 +6,7 @@ import pytest
 
 import generic_agent
 from remote import commands
+from remote.channel import InboundMessage
 from remote.service import ADOPTED, RemoteError, RemoteService
 from remote.session_host import HostError, LocalPtyHost
 from routes import terminal
@@ -374,6 +375,13 @@ async def test_a_peer_reply_never_triggers_a_command(pw):
     await pw.feed(pw.msg(500, reply))
     assert pw.host.killed == [] and pw.host.n == 0
     assert pw.channel.posted == []
+
+
+async def test_a_quote_reply_cannot_run_a_command_in_the_agents_prompt(pw):
+    await baselined(pw)
+    pw.runner._peer_messages["900"] = "mergebrain-0000-aaaa-bbbb"
+    await pw.feed(InboundMessage(id="901", text="/clear", created_at=pw.clock.now, reply_to="900"))
+    assert [s[:2] for s in pw.gateway.sent] == [("MergeBrain", commands.NEUTRAL_SLASH + "/clear")]
 
 
 async def test_an_agents_own_earlier_turn_is_never_posted(pw):
