@@ -16,14 +16,28 @@ def test_missing_file_gives_defaults(policy_file):
     assert pol.load_policy() == pol.Policy("enabled", "ask", "ask", False)
 
 
+def test_managed_policy_without_host_shell_denies_host_commands(policy_file):
+    policy_file.write_text('{"network": "deny"}')
+    assert pol.load_policy().host_shell == "deny"
+
+
+def test_managed_policy_can_allow_host_commands(policy_file):
+    policy_file.write_text('{"host_shell": "allow"}')
+    assert pol.load_policy().host_shell == "allow"
+
+
+def test_no_policy_file_allows_host_commands(policy_file):
+    assert pol.load_policy().host_shell == "allow"
+
+
 def test_valid_file_is_parsed(policy_file):
     policy_file.write_text('{"code_runner": "disabled", "network": "deny", "filesystem": "strict", "require_sandbox": true}')
-    assert pol.load_policy() == pol.Policy("disabled", "deny", "strict", True)
+    assert pol.load_policy() == pol.Policy("disabled", "deny", "strict", True, host_shell="deny")
 
 
 def test_partial_file_keeps_defaults_for_missing_keys(policy_file):
     policy_file.write_text('{"network": "deny"}')
-    assert pol.load_policy() == pol.Policy("enabled", "deny", "ask", False)
+    assert pol.load_policy() == pol.Policy("enabled", "deny", "ask", False, host_shell="deny")
 
 
 @pytest.mark.parametrize("text", [
@@ -33,7 +47,7 @@ def test_partial_file_keeps_defaults_for_missing_keys(policy_file):
 def test_invalid_file_fails_closed(policy_file, text):
     policy_file.write_text(text)
     assert pol.load_policy() == pol.FAIL_CLOSED_POLICY
-    assert pol.FAIL_CLOSED_POLICY == pol.Policy("enabled", "deny", "strict", True, "deny", ("Native", "Verified"), True, block_bundle_stdio_mcp=True)
+    assert pol.FAIL_CLOSED_POLICY == pol.Policy("enabled", "deny", "strict", True, "deny", ("Native", "Verified"), True, block_bundle_stdio_mcp=True, host_shell="deny", persistent_permissions="deny", host_mcp_user_consent=False, agent_messaging="deny", self_chat_autosend="deny")
 
 
 @pytest.mark.parametrize("text", [
@@ -99,7 +113,7 @@ def test_cache_follows_mtime(policy_file):
     policy_file.write_text('{"network": "ask", "filesystem": "strict"}')
     st = policy_file.stat()
     os.utime(policy_file, ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000))
-    assert pol.load_policy() == pol.Policy("enabled", "ask", "strict", False)
+    assert pol.load_policy() == pol.Policy("enabled", "ask", "strict", False, host_shell="deny")
 
 
 def test_policy_paths_per_platform(monkeypatch):
@@ -112,10 +126,24 @@ def test_policy_paths_per_platform(monkeypatch):
 def test_as_dict():
     assert pol.Policy().as_dict() == {
         "code_runner": "enabled", "network": "ask", "filesystem": "ask", "require_sandbox": False,
-        "saved_permissions": "allow", "marketplace_allowed_tiers": ("Native", "Verified", "Community", "Mine"),
+        "saved_permissions": "allow", "host_shell": "allow", "persistent_permissions": "allow",
+        "marketplace_allowed_tiers": ("Native", "Verified", "Community", "Mine"),
         "require_pinned_installs": False, "approved_digests": None, "blocked_data_flows": (),
         "block_bundle_stdio_mcp": False,
+        "host_mcp_user_consent": True, "host_mcp_exceptions": (),
+        "agent_messaging": "allow", "self_chat_autosend": "allow",
     }
+
+
+@pytest.mark.parametrize("key", ["agent_messaging", "self_chat_autosend"])
+def test_relay_switches(key):
+    from sandbox.policy import parse_policy, DEFAULT_POLICY, FAIL_CLOSED_POLICY
+    assert getattr(DEFAULT_POLICY, key) == "allow"
+    assert getattr(parse_policy('{"%s": "deny"}' % key), key) == "deny"
+    assert getattr(FAIL_CLOSED_POLICY, key) == "deny"
+    for bad in ('"maybe"', "true", "1", "null"):
+        with pytest.raises(ValueError):
+            parse_policy('{"%s": %s}' % (key, bad))
 
 
 def test_block_bundle_stdio_mcp_field():
@@ -136,6 +164,15 @@ def test_saved_permissions_field():
     assert DEFAULT_POLICY.as_dict()["saved_permissions"] == "allow"
     with pytest.raises(ValueError):
         parse_policy('{"saved_permissions": "maybe"}')
+
+
+def test_persistent_permissions_field():
+    from sandbox.policy import parse_policy, DEFAULT_POLICY, FAIL_CLOSED_POLICY
+    assert DEFAULT_POLICY.persistent_permissions == "allow"
+    assert parse_policy('{"persistent_permissions": "deny"}').persistent_permissions == "deny"
+    assert FAIL_CLOSED_POLICY.persistent_permissions == "deny"
+    with pytest.raises(ValueError):
+        parse_policy('{"persistent_permissions": "maybe"}')
 
 
 def test_blocked_data_flows_parse_and_validate():

@@ -18,8 +18,6 @@ POST /api/auth/device/start
 POST /api/auth/teams/capture
 POST /api/auth/token
 POST /api/browser/cancel
-POST /api/browser/confirm/{confirm_id}
-POST /api/browser/confirm/{confirm_id}/cancel
 POST /api/browser/pause
 POST /api/browser/resume
 POST /api/chat
@@ -35,15 +33,8 @@ POST /api/config/jira
 POST /api/config/jira/extra-sites
 POST /api/config/llm/profiles
 POST /api/config/llm/profiles/{profile_id}/activate
-POST /api/config/mcp
 POST /api/config/mcp/analyze
-POST /api/config/mcp/oauth/forget
-POST /api/config/mcp/oauth/start
 POST /api/config/mcp/presets/resolve
-POST /api/config/mcp/presets/spawn
-POST /api/config/mcp/presets/spawn/stop
-POST /api/config/mcp/{connection_id}/complete-secrets
-POST /api/config/mcp/{connection_id}/health
 POST /api/config/model
 POST /api/config/persona
 POST /api/config/reload-llm
@@ -59,8 +50,6 @@ POST /api/extensions/setup/commit
 POST /api/extensions/setup/normalize
 POST /api/extensions/setup/start
 POST /api/extensions/setup/test
-POST /api/failover/confirm/{consent_id}
-POST /api/failover/confirm/{consent_id}/cancel
 POST /api/file-picker
 POST /api/file-upload-temp
 POST /api/github/tool
