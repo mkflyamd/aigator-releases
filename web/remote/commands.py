@@ -839,6 +839,27 @@ def peer_refused(name: str, reason: str, permanent: bool = False) -> str:
     return system_reply(f"Did not send to {peer_label(name)}. {reason}", options)
 
 
+PEER_HOLD_SECONDS = 30 * 60
+
+
+def peer_queued(name: str) -> str:
+    return system_reply(f"Queued for {peer_label(name)}. I will send it when it finishes its turn.", [])
+
+
+def peer_already_queued(name: str) -> str:
+    return system_reply(
+        f"Did not send to {peer_label(name)}. A message to them is already waiting for its turn to end.",
+        ["Send it again once that one has gone or been dropped."],
+    )
+
+
+def peer_hold_expired(name: str) -> str:
+    return system_reply(
+        f"Did not send to {peer_label(name)}, it was still busy after {PEER_HOLD_SECONDS // 60} minutes.",
+        ["Send your message again to retry."],
+    )
+
+
 def peer_limit(name: str, limit: int, wait_seconds: float) -> str:
     return system_reply(
         f"That is {limit} messages to {peer_label(name)} in the last hour, the most allowed. Not sent.",

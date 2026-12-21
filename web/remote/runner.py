@@ -21,7 +21,7 @@ from remote.bystanders import TerminalWatch
 from remote.channel import AutosendOff, Channel, ChannelRefused, InboundMessage, PostUncertain
 from remote import master as master_window
 from remote.guard import Guard, limit
-from remote.peers import Peer, PeerDirectory, PeerRefused, addressable, resolve as resolve_peer, spaceless_matches
+from remote.peers import Delivery, Peer, PeerDirectory, PeerRefused, addressable, resolve as resolve_peer, spaceless_matches
 from remote.master import Master
 from remote.service import (
     ADOPTED,
@@ -65,8 +65,24 @@ ASKED_SECONDS = 2 * 60.0
 NOT_MESSAGEABLE = frozenset(("opted_out", "unsafe_mode", "unknown_mode", "switched_off", "admin_denied"))
 # Refusals that a moment can mend; every other code stays until someone changes the other agent's setup.
 TRANSIENT_REFUSALS = frozenset(("not_ready", "busy", "failed"))
+# What an agent is doing when a queued message keeps waiting for it; anything else is refused at once.
+QUEUE_STATES = frozenset(("working", "typing"))
+QUEUE_RETRY_SECONDS = 5.0
 _TAGS = ("gator", AGENT_LABEL.lower())
 _RESERVED_NAMES = frozenset((*commands.RESERVED, "all", *_TAGS))
+
+
+@dataclass
+class _PeerWait:
+    """A message to an agent that was busy when it was sent. `attempting` keeps one delivery in flight."""
+
+    session_id: str
+    peer: Peer
+    text: str
+    project: Project | None
+    started: float
+    next_try: float
+    attempting: bool = False
 
 
 @dataclass
@@ -193,6 +209,7 @@ class RemoteRunner:
         self._answered: dict[str, float] = {}
         self._turns: dict[str, _Turn] = {}
         self._holds: dict[str, tuple[str, float]] = {}
+        self._queued: dict[str, _PeerWait] = {}
         self._enabled = False
         self._stop_failure_logged: float | None = None
         self._autosend_noticed = False
@@ -1072,9 +1089,15 @@ class RemoteRunner:
                 raise Refusal(commands.peer_wake_failed(peer.display, peer.spaceless)) from exc
             if asleep and exc.code == "not_ready":
                 raise Refusal(commands.peer_starting(peer.display)) from exc
+            if exc.state == "working":
+                await self._queue(peer, text, project)
+                return
             raise Refusal(
                 commands.peer_refused(peer.name, exc.reason, permanent=exc.code not in TRANSIENT_REFUSALS)
             ) from exc
+        await self._delivered(peer, delivery, project)
+
+    async def _delivered(self, peer: Peer, delivery: Delivery, project: Project | None) -> None:
         project = project or self._project_of(peer)
         if project is not None:
             try:
@@ -1082,6 +1105,50 @@ class RemoteRunner:
             except RemoteError:
                 _log.warning("could not watch %s for its reply; the message was delivered", peer.name)
         await self._post(commands.peer_sent(peer.name, delivery.woke))
+
+    async def _queue(self, peer: Peer, text: str, project: Project | None) -> None:
+        if peer.session_id in self._queued:
+            raise Refusal(commands.peer_already_queued(peer.name))
+        now = self._clock()
+        self._queued[peer.session_id] = _PeerWait(peer.session_id, peer, text, project, started=now, next_try=now + QUEUE_RETRY_SECONDS)
+        await self._post(commands.peer_queued(peer.name))
+
+    async def _tend_queued(self) -> None:
+        """Retries each queued message while its agent is still busy, and gives up after PEER_HOLD_SECONDS.
+        A retry runs in the background so the polling loop never waits on an agent's turn."""
+        now = self._clock()
+        for queued in list(self._queued.values()):
+            if queued.attempting:
+                continue
+            if now - queued.started >= commands.PEER_HOLD_SECONDS:
+                del self._queued[queued.session_id]
+                await self._audit_refusal(queued.peer.name, "busy_expired", "It stayed busy until the wait ran out.", queued.text)
+                await self._post(commands.peer_hold_expired(queued.peer.name))
+            elif now >= queued.next_try:
+                queued.attempting = True
+                queued.next_try = now + QUEUE_RETRY_SECONDS
+                self._spawn(self._retry_queued(queued))
+
+    async def _retry_queued(self, queued: _PeerWait) -> None:
+        try:
+            wait = self._peers.limiter.wait_seconds(queued.peer.session_id)
+            if wait:
+                self._queued.pop(queued.session_id, None)
+                await self._audit_refusal(queued.peer.name, "peer_limit", "The hourly limit for that agent was reached.", queued.text)
+                await self._post(commands.peer_limit(queued.peer.name, self._peers.limiter.limit, wait))
+                return
+            try:
+                delivery = await self._peers.deliver(queued.peer, queued.text, f"{self._channel.name.title()} chat")
+            except PeerRefused as exc:
+                if exc.state in QUEUE_STATES:
+                    return
+                self._queued.pop(queued.session_id, None)
+                await self._post(commands.peer_refused(queued.peer.name, exc.reason, permanent=exc.code not in TRANSIENT_REFUSALS))
+                return
+            self._queued.pop(queued.session_id, None)
+            await self._delivered(queued.peer, delivery, queued.project)
+        finally:
+            queued.attempting = False
 
     async def _resume_chosen(self, word: str | None) -> None:
         """`@gator/resume name`: brings a session of the away list back, typing nothing into it."""
@@ -2040,9 +2107,11 @@ class RemoteRunner:
             await self._say_ended()
             await self._scan_terminals()
             await self._notify_waiting()
+            await self._tend_queued()
         else:
             self._app = {}
             self._restart_said = False
+            self._queued.clear()
             self._drop_target()
 
     @property

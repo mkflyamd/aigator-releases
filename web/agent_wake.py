@@ -453,7 +453,7 @@ async def _wait_ready(pty_id: str, timeout: float) -> None:
         "working": "The agent is busy with a turn.",
         "typing": "The user is typing in that terminal.",
     }.get(last, "The agent did not become ready in time.")
-    raise (UserTyping if last == "typing" else WakeRefused)("not_ready", reason)
+    raise (UserTyping if last == "typing" else WakeRefused)("not_ready", reason, state=last)
 
 
 async def _finish_once_started(step):

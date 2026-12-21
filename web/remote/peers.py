@@ -29,12 +29,13 @@ UNTITLED = "Untitled"
 
 
 class PeerRefused(Exception):
-    """Nothing was typed. `reason` is safe to show the user."""
+    """Nothing was typed. `reason` is safe to show the user; `state` is what the agent was doing, when it was not ready."""
 
-    def __init__(self, reason: str, code: str = "refused"):
+    def __init__(self, reason: str, code: str = "refused", state: str = ""):
         super().__init__(reason)
         self.reason = reason
         self.code = code
+        self.state = state
 
 
 @dataclass(frozen=True)
@@ -150,7 +151,7 @@ class WakeGateway:
             )
         except agent_wake.WakeRefused as exc:
             await asyncio.to_thread(agent_wake.audit_refusal, sender, peer.name, exc.code, exc.reason, text)
-            raise PeerRefused(exc.reason, exc.code) from exc
+            raise PeerRefused(exc.reason, exc.code, exc.extra.get("state", "")) from exc
         return Delivery(bool(result.get("woke")), typed_into[-1])
 
     async def _check_permission_mode(self, pty_id: str) -> None:

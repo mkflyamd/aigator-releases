@@ -1,0 +1,124 @@
+"""A chat message to an agent that is mid-turn waits for it to finish, instead of being refused."""
+
+import pytest
+
+import agent_wake
+from remote import commands
+from remote.peers import Peer, PeerRefused, WakeGateway
+from remote.runner import QUEUE_RETRY_SECONDS
+from tests.test_remote_peers import PeerWorld, entry
+from tests.test_remote_runner import baselined, settled
+
+BUSY = "The agent is busy with a turn."
+ASKING = "The agent is waiting for the user to answer a permission prompt."
+
+
+@pytest.fixture
+def pw(tmp_path):
+    return PeerWorld(tmp_path, entry("MergeBrain"), entry("Design Head", state="suspended"))
+
+
+def busy(pw, state="working", reason=BUSY):
+    pw.gateway.refuse, pw.gateway.refuse_code, pw.gateway.refuse_state = reason, "not_ready", state
+
+
+def idle(pw):
+    pw.gateway.refuse = None
+
+
+async def tick(pw, seconds=QUEUE_RETRY_SECONDS):
+    pw.clock.now += seconds
+    await pw.runner.tick()
+    await settled(pw.runner)
+
+
+async def test_a_busy_agent_gets_a_queued_notice_and_the_message_once_it_is_idle(pw):
+    await baselined(pw)
+    busy(pw)
+    await pw.say("@gator MergeBrain please rebase")
+    assert pw.gateway.sent == []
+    assert pw.channel.posted[-1] == commands.peer_queued("MergeBrain")
+
+    idle(pw)
+    await tick(pw)
+    assert pw.gateway.sent == [("MergeBrain", "please rebase", "Teams chat")]
+    assert pw.channel.posted[-1] == commands.peer_sent("MergeBrain", False)
+
+    await tick(pw)
+    assert len(pw.gateway.sent) == 1
+
+
+async def test_a_retry_still_in_flight_is_not_started_again(pw):
+    await baselined(pw)
+    busy(pw)
+    await pw.say("@gator MergeBrain please rebase")
+    idle(pw)
+    pw.clock.now += QUEUE_RETRY_SECONDS
+    await pw.runner.tick()
+    await pw.runner.tick()
+    await settled(pw.runner)
+    assert [s[1] for s in pw.gateway.sent] == ["please rebase"]
+
+
+async def test_an_agent_waiting_on_a_permission_prompt_is_refused_not_queued(pw):
+    await baselined(pw)
+    busy(pw, state="asking", reason=ASKING)
+    await pw.say("@gator MergeBrain please rebase")
+    assert pw.channel.posted[-1] == commands.peer_refused("MergeBrain", ASKING)
+    assert pw.runner._queued == {}
+
+
+async def test_a_prompt_that_appears_while_queued_refuses_and_drops_the_message(pw):
+    await baselined(pw)
+    busy(pw)
+    await pw.say("@gator MergeBrain please rebase")
+    busy(pw, state="asking", reason=ASKING)
+    await tick(pw)
+    assert pw.channel.posted[-1] == commands.peer_refused("MergeBrain", ASKING)
+    assert pw.runner._queued == {}
+    assert pw.gateway.sent == []
+
+
+async def test_a_message_still_busy_after_thirty_minutes_is_dropped_with_a_notice(pw):
+    await baselined(pw)
+    busy(pw)
+    await pw.say("@gator MergeBrain please rebase")
+    for _ in range(commands.PEER_HOLD_SECONDS // int(QUEUE_RETRY_SECONDS)):
+        await tick(pw)
+    assert pw.gateway.sent == []
+    assert pw.channel.posted[-1] == commands.peer_hold_expired("MergeBrain")
+    assert pw.runner._queued == {}
+
+
+async def test_a_second_message_to_a_queued_agent_is_refused_and_the_first_still_goes(pw):
+    await baselined(pw)
+    busy(pw)
+    await pw.say("@gator MergeBrain please rebase")
+    await pw.say("@gator MergeBrain and also this")
+    assert pw.channel.posted[-1] == commands.peer_already_queued("MergeBrain")
+
+    idle(pw)
+    await tick(pw)
+    assert [s[1] for s in pw.gateway.sent] == ["please rebase"]
+
+
+async def test_retries_do_not_extend_an_open_chat_window(pw):
+    await baselined(pw)
+    await pw.say("@gator hi")
+    busy(pw)
+    await pw.say("@gator MergeBrain please rebase")
+    until = pw.state.window(pw.channel.name)[1]
+    for _ in range(10):
+        await tick(pw)
+    assert pw.state.window(pw.channel.name)[1] == until
+
+
+async def test_the_wake_gateway_passes_on_what_the_agent_was_doing(monkeypatch):
+    async def refuse(*args, **kwargs):
+        raise agent_wake.WakeRefused("not_ready", BUSY, state="working")
+
+    monkeypatch.setattr(agent_wake, "deliver_entry", refuse)
+    monkeypatch.setattr(agent_wake, "audit_refusal", lambda *args: None)
+    with pytest.raises(PeerRefused) as raised:
+        await WakeGateway().deliver(Peer(entry("MergeBrain")), "hi", "Teams chat")
+    assert (raised.value.code, raised.value.state) == ("not_ready", "working")
