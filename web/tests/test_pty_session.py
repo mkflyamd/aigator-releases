@@ -1,8 +1,10 @@
 import json
 import queue
+import threading
 import time
 from pathlib import Path
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -621,6 +623,46 @@ def test_output_keeps_flowing_while_a_resize_is_in_progress():
     assert _wait(lambda: session.read_from(0)[1] == 4)
     session.resize(100, 30)
     assert pty.stored
+    pty.end()
+
+
+class _FailsOnResize(_FakePty):
+    def resize(self, cols, rows):
+        raise OSError("resize refused")
+
+
+def test_a_resize_the_pty_refuses_leaves_no_size_behind():
+    pty = _FailsOnResize()
+    session = PtySession(pty, initial_size=(120, 40))
+    pty.feed("aaaa")
+    assert _wait(lambda: session.read_from(0)[1] == 4)
+    with pytest.raises(OSError):
+        session.resize(100, 30)
+    assert session.size_at(4) == (120, 40)
+    assert [s[1:] for s in session.sizes_after(0)] == [(0, 120, 40)]
+    pty.end()
+
+
+def test_a_resize_that_lands_while_output_is_in_hand_is_recorded_after_that_output():
+    pty = _FakePty()
+    session = PtySession(pty, initial_size=(120, 40))
+    in_hand = threading.Event()
+    resized = threading.Event()
+    original_append = session._append
+
+    def append_after_resize(data):
+        in_hand.set()
+        resized.wait(3.0)
+        original_append(data)
+
+    session._append = append_after_resize
+    pty.feed("OLD")
+    assert in_hand.wait(3.0)
+    session.resize(100, 30)
+    resized.set()
+    assert _wait(lambda: session.read_from(0)[1] == 3)
+    assert session.size_at(0) == (120, 40)
+    assert session.size_at(3) == (100, 30)
     pty.end()
 
 

@@ -77,6 +77,8 @@ class PtySession:
         self._chunks: list[str] = []
         self._starts: list[int] = []
         self._end = start_offset
+        # Characters taken from the PTY, stored or still in hand; a resize is recorded after all of them.
+        self._pulled = start_offset
         # Output read but not yet stored because it ends inside an escape sequence.
         self._held = ""
         self._held_gen = 0
@@ -110,6 +112,7 @@ class PtySession:
                     break
                 if not data:
                     break
+                self._pulled += len(data)
                 self._append(data)
         except Exception:
             logger.exception("pty reader failed")
@@ -271,10 +274,18 @@ class PtySession:
             return
         with self._resize_lock:
             with self._lock:
-                recorded = self._record_size_locked(self._end, cols, rows)
+                recorded = self._record_size_locked(self._pulled, cols, rows)
                 if recorded:
+                    n = self._size_n
                     self._caught_up.notify_all()
-            self.pty.resize(cols, rows)
+            try:
+                self.pty.resize(cols, rows)
+            except Exception:
+                if recorded:
+                    with self._lock:
+                        if self._sizes and self._sizes[-1][0] == n:
+                            self._sizes.pop()
+                raise
         if recorded:
             self._notify()
 
