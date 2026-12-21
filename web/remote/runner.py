@@ -479,7 +479,7 @@ class RemoteRunner:
             typed = commands.parse(message.text, quoted=True)
             if typed is not None and typed.kind != "send":
                 return None
-            text = typed.text if typed else message.text.strip()
+            text = typed.text if typed else commands._cap_bytes(commands.parse_open(message.text, quoted=True).text)
             return commands.Command("peer_reply", name=peer, text=text) if text else None
         if self._state.find_prompt_message(self._channel.name, message.reply_to, self._clock()) is None:
             return None
