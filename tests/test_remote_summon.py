@@ -136,6 +136,16 @@ async def test_hi_numbers_the_agents_so_a_number_in_the_greeting_picks_one(pw):
     assert last(pw) == commands.summon_now_talking("MergeBrain")
 
 
+async def test_hi_with_nobody_left_running_drops_an_older_pick_list(pw):
+    await baselined(pw)
+    await pw.say("@gator/summon")
+    pw.gateway.listed.clear()
+    await pw.say("@gator/hi")
+    await pw.say("2")
+    assert commands.summon_now_talking("MergeBrain") not in pw.channel.posted
+    assert pw.gateway.sent == []
+
+
 async def test_a_name_picks_without_a_list_being_asked_for_first(pw):
     await baselined(pw)
     await pw.say("@gator/summon")
