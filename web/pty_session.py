@@ -317,6 +317,7 @@ class PtySession:
                 if remaining:
                     logger.debug("pty output drain ended %d bytes short of the resize", remaining)
                 return
+            # pywinpty cannot count unread output, so the drain reads what is readable now, bounded by the budget.
             budget = _DRAIN_BUDGET_BYTES
             while budget > 0 and self.pty.wait_readable(0):
                 taken = self._take_drained(budget)
