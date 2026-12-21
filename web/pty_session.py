@@ -38,6 +38,9 @@ class PtySession:
         self.ws_hidden: set = set()
         # The viewer whose window size the PTY follows: the last one to attach or type.
         self.size_owner = None
+        # When a person last typed into this terminal (0 = never). Input Gator injects itself
+        # does not count, so a message is never pasted over what the user is typing.
+        self.last_user_input = 0.0
         self.ws_disconnected_at = time.time()
         self._max_chunks = max_chunks
         # Positions are absolute character offsets, not chunk indexes, so a
@@ -127,6 +130,11 @@ class PtySession:
     def unsubscribe(self, event: asyncio.Event) -> None:
         with self._lock:
             self._subs = [s for s in self._subs if s[1] is not event]
+
+    @property
+    def pid(self) -> int | None:
+        """The PTY's child process, when the underlying PTY lives in this process."""
+        return getattr(self.pty, "pid", None)
 
     def write(self, data: str) -> None:
         self.pty.write(data)

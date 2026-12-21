@@ -98,6 +98,10 @@ def _adopt_pty_session(session_id: str) -> PtySession | None:
             logger.exception("could not adopt PTY session %s from the host", session_id)
             return None
         entry = PtySession(remote, start_offset=remote.start_offset)
+        # The wrapper was just built, but the session began when the host spawned it.
+        created_at = status.get("created_at")
+        if isinstance(created_at, (int, float)):
+            entry.created_at = created_at
         # The host replays its retained output into the new buffer on a reader
         # thread. A client resuming at its last seq must not see a short stream
         # end and mistake it for a different stream, so wait for the replay. If
@@ -179,6 +183,37 @@ def find_host_session(owner: dict[str, str]) -> str | None:
     return mine[-1] if mine else None
 
 
+def pty_pid_map(strict: bool = False) -> dict[int, str]:
+    """Child pid -> PTY id for every live PTY, including ones the PTY host still
+    holds that this backend has not adopted yet (after a restart). Blocking.
+    When the host cannot be listed, return what this process knows, or raise
+    HostError if strict."""
+    owners = {}
+    for sid, entry in list(_pty_sessions.items()):
+        if entry.pid and not entry.done:
+            owners[entry.pid] = sid
+    if pty_client.host_enabled():
+        info = pty_client.find_host(pty_client.instance_key())
+        if info is not None:
+            try:
+                sessions = pty_client.host_request(info, {"op": "list"}).get("sessions", [])
+            except pty_client.HostError as exc:
+                if strict:
+                    raise
+                logger.warning("pty_pid_map: PTY host list failed, owners incomplete: %s", exc)
+                return owners
+            for s in sessions:
+                if strict and "pid" not in s:
+                    raise pty_client.HostError("PTY host did not report session pids")
+                if s.get("pid") and not s.get("done"):
+                    owners.setdefault(s["pid"], s["id"])
+        elif pty_client.host_alive_but_unreachable(pty_client.instance_key()):
+            if strict:
+                raise pty_client.HostError("PTY host is running but did not answer")
+            logger.warning("pty_pid_map: PTY host did not answer, owners incomplete")
+    return owners
+
+
 def _create_remote_pty_session(
     session_id, cols, rows, command, env, cwd, meta=None
 ) -> PtySession | None:
@@ -254,11 +289,21 @@ def create_pty_session(
 
 def live_pty_labels() -> dict[str, dict]:
     """id -> labels for every live PTY: those the PTY host holds (including ones
-    this backend has not adopted since a restart) and in-process ones. Blocking."""
+    this backend has not adopted since a restart) and in-process ones. Blocking.
+    An agent that learns its session id after launch has it filled in once a hook recorded it."""
+    import agent_capabilities
+    import agent_mcp
+
     found = {s["id"]: s.get("meta") or {} for s in _list_host_sessions() if not s.get("done")}
     for session_id, entry in list(_pty_sessions.items()):
         if not entry.done and session_id not in found:
             found[session_id] = entry.meta or {}
+    launched = dict(found)
+    for pty_id, meta in launched.items():
+        if not meta.get("session_id") and agent_capabilities.session_from_hook(meta.get("agent")):
+            recorded = agent_mcp.recorded_session(pty_id, meta.get("agent"), launched)
+            if recorded:
+                found[pty_id] = {**meta, "session_id": recorded}
     return found
 
 
@@ -491,6 +536,8 @@ async def agent_terminal_ws(ws: WebSocket, session_id: str, seq: int = 0):
                     {
                         "type": "woken",
                         "data": f"woken by {woken_by}",
+                        "by": woken_by,
+                        "at": entry.meta.get("woken_at", ""),
                         "preview": entry.meta.get("woken_preview", ""),
                     }
                 )
@@ -512,6 +559,7 @@ async def agent_terminal_ws(ws: WebSocket, session_id: str, seq: int = 0):
                 data = msg.get("data", "")
                 if data:
                     entry.size_owner = ws
+                    entry.last_user_input = time.time()
                     try:
                         entry.write(data)
                     except Exception:
