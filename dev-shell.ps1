@@ -75,6 +75,20 @@ if ($existing.Count -gt 0) {
 # is instantly distinguishable from the stable app (prod never sets it).
 $env:GATOR_URL = "http://localhost:$Port"
 $env:GATOR_DEV = "1"
+
+# Give this attached shell the backend's shell/consent keys. The backend on $Port was started by a dev launcher that
+# set them from the same per-user store; without them here the shell cannot register the host-consent channel, and an
+# MCP server that cannot run in the sandbox can never be approved in dev.
+$venvPython = Join-Path $projectDir ".venv\Scripts\python.exe"
+if (Test-Path $venvPython) {
+    $keyPair = & $venvPython (Join-Path $projectDir "tools\channel_keys.py") 2>$null
+    if ($keyPair -and $keyPair -match ";") {
+        $shellKey, $consentKey = $keyPair.Split(";")
+        $env:AIGATOR_SHELL_KEY = $shellKey
+        $env:AIGATOR_CONSENT_KEY = $consentKey
+    }
+}
+
 Start-Process -FilePath $electron `
     -ArgumentList $shellDir, "--remote-debugging-port=$DebugPort" `
     -WorkingDirectory $shellDir
