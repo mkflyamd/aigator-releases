@@ -65,20 +65,26 @@ function fakeElement(tag) {
   return el;
 }
 
-function render(fields, existing = []) {
+function render(fields, existing = [], chat = {}) {
   const created = [];
   const replaced = [];
   const sandbox = {
+    Event: class {
+      constructor(type) {
+        this.type = type;
+      }
+    },
     document: {
       createElement: (tag) => {
         const el = fakeElement(tag);
         created.push(el);
         return el;
       },
+      getElementById: (id) => chat[id] || null,
     },
     _replaceSelectWithDropdown: (select) => replaced.push(select),
   };
-  const start = source.indexOf('function _repairHint');
+  const start = source.indexOf('function _makeTellGatorButton');
   const end = source.indexOf(
     '\nfunction ',
     source.indexOf('function _renderJiraRepairFields') + 10,
@@ -291,4 +297,46 @@ test('every envelope, even one with no messages, takes the envelope branch with 
   );
   assert(branch.includes('_renderFinishInJira('));
   assert(!branch.includes('tellGatorMsg'));
+});
+
+test('the box offers Have Gator look it up, asking by field name with the choices Jira accepts', () => {
+  const sent = [];
+  const chatInput = fakeElement('div');
+  chatInput.dispatchEvent = (ev) => sent.push(['input', ev.type, chatInput.textContent]);
+  const chatForm = fakeElement('form');
+  chatForm.dispatchEvent = (ev) => sent.push(['form', ev.type, chatInput.textContent]);
+  const { box } = render(
+    [
+      { id: 'customfield_1', name: 'Fix Version/s', type: 'array', allowed: [{ id: '1', name: '2026.1' }] },
+      { id: 'customfield_2', name: 'Start date', type: 'date', allowed: [] },
+    ],
+    [],
+    { 'chat-input': chatInput, 'chat-form': chatForm },
+  );
+  const lookup = box.children[box.children.length - 1];
+  assert.strictEqual(lookup.className, 'gcc-repair-lookup btn-secondary');
+  assert.strictEqual(lookup.textContent, 'Have Gator look it up →');
+  lookup.listeners.click();
+  const text =
+    'Jira needs a value for Fix Version/s (Jira accepts: 2026.1); Start date. ' +
+    'Please look up the right value, then redraft this ticket with it.';
+  assert.deepStrictEqual(sent, [
+    ['input', 'input', text],
+    ['form', 'submit', text],
+  ]);
+});
+
+test('a long choice list is trimmed in the request', () => {
+  const allowed = Array.from({ length: 15 }, (_, i) => ({ id: String(i), name: 'v' + i }));
+  const chatInput = fakeElement('div');
+  chatInput.dispatchEvent = () => {};
+  const chatForm = fakeElement('form');
+  chatForm.dispatchEvent = () => {};
+  const { box } = render([{ id: 'c', name: 'Version', type: 'array', allowed }], [], {
+    'chat-input': chatInput,
+    'chat-form': chatForm,
+  });
+  box.children[box.children.length - 1].listeners.click();
+  assert(chatInput.textContent.includes('v11, and 3 more)'));
+  assert(!chatInput.textContent.includes('v12'));
 });

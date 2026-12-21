@@ -11031,10 +11031,10 @@ function _approveFailureMessage(status, rawDetail) {
 }
 
 // When Jira's complaint cannot become an input, the user can still finish in Jira with the text copied.
-function _makeTellGatorButton(message) {
+function _makeTellGatorButton(message, label = 'Tell Gator →') {
   const btn = document.createElement('button');
   btn.className = 'gcc-tell-gator-btn btn-secondary';
-  btn.textContent = 'Tell Gator →';
+  btn.textContent = label;
   btn.addEventListener('click', () => {
     const chatInput = document.getElementById('chat-input');
     const chatForm = document.getElementById('chat-form');
@@ -11094,6 +11094,22 @@ function _repairHint(field) {
   if (new RegExp('^' + name + ' is required\\.?$', 'i').test(message)) return '';
   if (/^required by this jira project\.?$/i.test(message)) return '';
   return message;
+}
+
+// What the user would type to have Gator find the value Jira wants; names only, choices trimmed.
+function _repairLookupRequest(fields) {
+  const parts = fields.map((f) => {
+    const name = f.name || f.id;
+    const choices = (Array.isArray(f.allowed) ? f.allowed : []).map((a) => a.name);
+    if (!choices.length) return name;
+    const more = choices.length > 12 ? ', and ' + (choices.length - 12) + ' more' : '';
+    return name + ' (Jira accepts: ' + choices.slice(0, 12).join(', ') + more + ')';
+  });
+  return (
+    'Jira needs a value for ' +
+    parts.join('; ') +
+    '. Please look up the right value, then redraft this ticket with it.'
+  );
 }
 
 let _jiraRepairSeq = 0;
@@ -11169,6 +11185,9 @@ function _renderJiraRepairFields(card, approveBtn, fields) {
     }
     box.appendChild(row);
   });
+  const lookup = _makeTellGatorButton(_repairLookupRequest(fields), 'Have Gator look it up →');
+  lookup.className = 'gcc-repair-lookup btn-secondary';
+  box.appendChild(lookup);
   approveBtn.parentNode.before(box);
   selects.forEach((select) => _replaceSelectWithDropdown(select));
   box.querySelectorAll('[data-repair-id]').forEach((el) => {

@@ -41,6 +41,18 @@ def _japi(target, method: str, path: str, body: dict | None = None) -> dict:
         return jira_api(method, path, body)
 
 
+def _user_finder(target):
+    """Resolves a name, email or account id to the value a Jira user field takes on this site."""
+    from .field_shaping import make_user_finder
+
+    def search(query: str) -> list:
+        param = "query" if target.is_cloud else "username"
+        found = _japi(target, "GET", f"user/search?{param}={urllib.parse.quote(query)}")
+        return found if isinstance(found, list) else []
+
+    return make_user_finder(search, target.is_cloud)
+
+
 def _burl(target) -> str:
     """Browse base URL for the resolved target."""
     base = getattr(target, "base_url", "")
@@ -491,7 +503,11 @@ TOOL_DEFS = [
                 },
                 "extra_fields": {
                     "type": "string",
-                    "description": 'JSON object of extra custom fields e.g. \'{"duedate":"2026-05-01"}\'',
+                    "description": (
+                        "JSON object of extra fields. Use the field's name or id and the value as the user said it, "
+                        "e.g. '{\"Due date\":\"Dec 31\",\"Fix Version/s\":\"2026.1\"}'. Names and values are resolved "
+                        "against Jira's create screen; an error lists the accepted choices."
+                    ),
                 },
             },
             "required": ["project", "summary", "issue_type"],
@@ -1216,19 +1232,14 @@ def _tool_jira_update_issue(
                             f"Not guessing field ids. Retry, or call jira_get('issue/{issue_key}/editmeta') to diagnose."
                         )
                     }
-                from .field_shaping import FieldShapeError, make_user_finder, shape_extra_fields
-
-                def _search_users(query: str) -> list:
-                    param = "query" if target.is_cloud else "username"
-                    found = _japi(target, "GET", f"user/search?{param}={urllib.parse.quote(query)}")
-                    return found if isinstance(found, list) else []
+                from .field_shaping import FieldShapeError, shape_extra_fields
 
                 try:
                     shaped, field_names, field_display = shape_extra_fields(
                         extra, editmeta, issue_key,
                         is_cloud=target.is_cloud,
                         to_rich_text=_build_adf_doc,
-                        find_user=make_user_finder(_search_users, target.is_cloud),
+                        find_user=_user_finder(target),
                     )
                 except FieldShapeError as exc:
                     result = {"error": str(exc)}
@@ -1688,6 +1699,31 @@ def _tool_jira_open_create_form(
         except Exception:
             pass
 
+    # Field names the user said ("Fix Version", "Due date") become the ids and shapes the create screen takes.
+    field_names: dict = {}
+    field_display: dict = {}
+    if isinstance(parsed_extra, dict) and parsed_extra and target.adapter != "atlassian-mcp":
+        from .field_shaping import FieldShapeError, fetch_create_fields, shape_create_fields
+        try:
+            create_meta = (
+                fetch_create_fields(lambda path: _japi(target, "GET", path), project, issue_type)
+                if issue_type else {}
+            )
+        except Exception:
+            create_meta = {}
+        try:
+            parsed_extra, field_names, field_display = shape_create_fields(
+                parsed_extra, create_meta, f"a new {issue_type or 'issue'} in {project}",
+                is_cloud=target.is_cloud, to_rich_text=_build_adf_doc, find_user=_user_finder(target),
+            )
+        except FieldShapeError as exc:
+            result = {"error": str(exc)}
+            if exc.available:
+                result["available"] = exc.available[:25]
+            return result
+        except Exception as exc:
+            return {"error": f"Could not prepare extra_fields for the new {project} issue: {exc}"}
+
     # Resolve parent summary for display on the draft card
     parent_summary = ""
     if parent_key and target.adapter == "builtin-rest":
@@ -1800,6 +1836,9 @@ def _tool_jira_open_create_form(
             "assignee_account_id": assignee_account_id,
             "assignee_display": assignee_display,
             "jira_site": target.public_dict(),
+            "fields": parsed_extra if isinstance(parsed_extra, dict) else {},
+            "field_names": field_names,
+            "field_display": field_display,
         },
         "_user_message": (
             "The draft card is ready above â€” review the fields and click **Create issue** to submit, "

@@ -339,39 +339,12 @@ def _field_detail(fdata: dict, fid: str) -> dict:
 
 def _create_field_details(target, project: str, issue_type: str) -> dict[str, dict]:
     """Field id -> {name, type, allowed} from create-meta for one issue type, or {} when the
-    site cannot say. Tries the classic expand form, then the paginated per-issue-type form that
-    Jira Cloud and Data Center 9 moved to."""
+    site cannot say."""
     from skills.jira.api import jira_api_for_target
+    from skills.jira.field_shaping import fetch_create_fields
 
-    details: dict[str, dict] = {}
-    try:
-        data = jira_api_for_target(
-            target, "GET", f"issue/createmeta?projectKeys={quote(project)}&expand=projects.issuetypes.fields"
-        )
-        for proj in data.get("projects", []):
-            for itype in proj.get("issuetypes", []):
-                if str(itype.get("name", "")).casefold() != issue_type.casefold():
-                    continue
-                for fid, fdata in (itype.get("fields") or {}).items():
-                    details[fid] = _field_detail(fdata, fid)
-    except Exception as exc:
-        _log.info("classic create-meta lookup failed: %s", exc)
-    if details:
-        return details
-    types = jira_api_for_target(target, "GET", f"issue/createmeta/{quote(project)}/issuetypes")
-    listed = types.get("values") or types.get("issueTypes") or []
-    type_id = next((t.get("id") for t in listed if str(t.get("name", "")).casefold() == issue_type.casefold()), None)
-    if not type_id:
-        return {}
-    data = jira_api_for_target(target, "GET", f"issue/createmeta/{quote(project)}/issuetypes/{quote(str(type_id))}")
-    fields = data.get("values") or data.get("fields") or []
-    if isinstance(fields, dict):
-        return {fid: _field_detail(fdata, fid) for fid, fdata in fields.items()}
-    for fdata in fields:
-        fid = fdata.get("fieldId") or fdata.get("key")
-        if fid:
-            details[fid] = _field_detail(fdata, fid)
-    return details
+    raw = fetch_create_fields(lambda path: jira_api_for_target(target, "GET", path), project, issue_type)
+    return {fid: _field_detail(fdata, fid) for fid, fdata in raw.items()}
 
 
 def _find_created_issue(target, p: dict, since: float) -> dict | None:

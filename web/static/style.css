@@ -7803,6 +7803,10 @@ textarea.gcc-field-edit {
   color: var(--text-sub, #999);
   font-size: 0.75rem;
 }
+.gcc-repair-lookup {
+  align-self: flex-start;
+  font-size: 0.82rem;
+}
 .gcc-repair .mcp-dropdown-trigger {
   font-size: 0.82rem;
   line-height: 1.5;
