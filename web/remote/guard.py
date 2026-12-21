@@ -67,10 +67,6 @@ class Guard:
             self._events.append(now)
             return True
 
-    @property
-    def armed_max_seconds(self) -> float:
-        return limit(self._armed_max)
-
     def wait_seconds(self) -> float:
         """How long until the command rate window has room again."""
         now = self._clock()
