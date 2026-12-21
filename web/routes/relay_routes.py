@@ -27,6 +27,10 @@ class RelaySettingsRequest(BaseModel):
     enabled: bool
 
 
+class SelfChatAutosendRequest(BaseModel):
+    enabled: bool
+
+
 class RelayLinkRequest(BaseModel):
     a: str
     b: str
@@ -60,6 +64,8 @@ async def relay_state():
         "admin_allows": settings.admin_allows_messaging(),
         "enabled": settings.user_allows_messaging(),
         "settings_readable": settings.readable(),
+        "self_chat_admin_allows": settings.admin_allows_self_chat_autosend(),
+        "self_chat_autosend": settings.user_allows_self_chat_autosend(),
         "agents": agents,
         "links": get_relay().links(),
     }
@@ -72,6 +78,15 @@ def set_relay_settings(body: RelaySettingsRequest):
     except OSError:
         raise HTTPException(status_code=503, detail=UNSAVED)
     return {"enabled": settings.user_allows_messaging()}
+
+
+@router.post("/api/relay/self-chat-autosend", dependencies=[Depends(verify_csrf)])
+def set_self_chat_autosend(body: SelfChatAutosendRequest):
+    try:
+        settings.set_user_self_chat_autosend(body.enabled)
+    except OSError:
+        raise HTTPException(status_code=503, detail=UNSAVED)
+    return {"enabled": settings.user_allows_self_chat_autosend()}
 
 
 @router.post("/api/relay/links", dependencies=[Depends(verify_csrf)])
