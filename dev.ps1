@@ -281,6 +281,14 @@ $autoRestartMax = 5
 $autoRestartWindowMin = 10
 $restartStamps = @()
 
+# The attached dev shell must have the same shell/consent channel as the shipped app, or an MCP server that cannot
+# run in the sandbox can never be approved in dev. Same per-user keys the tray uses; empty when the store is
+# unavailable, in which case the server starts exactly as before.
+$shellKey = ""; $consentKey = ""
+$keyPair = & $python (Join-Path $projectDir "tools\channel_keys.py") 2>$null
+if ($keyPair -and $keyPair -match ";") { $shellKey, $consentKey = $keyPair.Split(";") }
+$keyLines = if ($shellKey) { "set AIGATOR_SHELL_KEY=$shellKey`r`nset AIGATOR_CONSENT_KEY=$consentKey`r`n" } else { "" }
+
 try {
     while ($true) {
         if (Test-Path $pipePath) { Remove-Item $pipePath -Force -ErrorAction SilentlyContinue }; if (Test-Path "$pipePath.out") { Remove-Item "$pipePath.out" -Force -ErrorAction SilentlyContinue }; if (Test-Path "$pipePath.err") { Remove-Item "$pipePath.err" -Force -ErrorAction SilentlyContinue }
@@ -307,6 +315,7 @@ try {
 @echo off
 chcp 65001 > nul
 set PYTHONIOENCODING=utf-8
+$keyLines
 cd /d "$projectDir"
 "$python" -u -m uvicorn web.app:app --port $port --reload --reload-dir web --reload-include "*.py" --reload-exclude "*.log" --reload-exclude "*.tmp" --reload-exclude "*__pycache__*" --reload-exclude "*.pyc" --reload-exclude "*node_modules*" --reload-exclude "*.pytest_cache*" --reload-exclude "*outputs*" --reload-exclude "*work*" --timeout-graceful-shutdown 0 > "$pipePath" 2>&1
 "@
