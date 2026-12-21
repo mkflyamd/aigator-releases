@@ -843,19 +843,22 @@ PEER_HOLD_SECONDS = 30 * 60
 
 
 def peer_queued(name: str) -> str:
-    return system_reply(f"Queued for {peer_label(name)}. I will send it when it finishes its turn.", [])
+    return system_reply(
+        f"Queued for {peer_label(name)}, which is busy. I will send it when its turn ends, for up to {PEER_HOLD_SECONDS // 60} minutes.",
+        [],
+    )
 
 
 def peer_already_queued(name: str) -> str:
     return system_reply(
         f"Did not send to {peer_label(name)}. A message to them is already waiting for its turn to end.",
-        ["Send it again once that one has gone or been dropped."],
+        [f"Wait for it to go, or for {PEER_HOLD_SECONDS // 60} minutes to pass."],
     )
 
 
 def peer_hold_expired(name: str) -> str:
     return system_reply(
-        f"Did not send to {peer_label(name)}, it was still busy after {PEER_HOLD_SECONDS // 60} minutes.",
+        f"Did not send to {peer_label(name)}. It was still busy after {PEER_HOLD_SECONDS // 60} minutes.",
         ["Send your message again to retry."],
     )
 
