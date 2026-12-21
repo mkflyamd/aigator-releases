@@ -342,9 +342,12 @@ def clock_time(epoch: float) -> str:
     return datetime.fromtimestamp(epoch).strftime("%H:%M")
 
 
+def _word(word: str, ticks: bool) -> str:
+    return f"`@gator/{word}`" if ticks else f"@gator/{word}"
+
+
 def _command_item(spec: Spec, ticks: bool = True, chat_open: bool = False) -> str:
-    word = f"`@gator/{spec.word}`" if ticks else f"@gator/{spec.word}"
-    return f"{word} to {spec.purpose_open if chat_open and spec.purpose_open else spec.purpose}."
+    return f"{_word(spec.word, ticks)} to {spec.purpose_open if chat_open and spec.purpose_open else spec.purpose}."
 
 
 def _command_items(ticks: bool = True, chat_open: bool = False) -> list[str]:
@@ -352,14 +355,20 @@ def _command_items(ticks: bool = True, chat_open: bool = False) -> list[str]:
     return [_command_item(spec, ticks, chat_open) for spec in SPECS]
 
 
-GREETING_COMMANDS = ("summon", "status", "stop", "bye", "help")
+GREETING_LINES = (
+    ("summon", "pick someone else"),
+    ("status", "see what each session is doing"),
+    ("stop", "stop one session"),
+    ("bye", "close this chat"),
+    ("help", "see every command"),
+)
 
 
 def greeting(ticks: bool = True, rows: Sequence[PeerRow] = (), more: int = 0) -> str:
-    lines = "\n".join(f"{BULLET} {_command_item(_BY_WORD[word], ticks)}" for word in GREETING_COMMANDS)
+    also = "\n".join(f"{BULLET} {_word(word, ticks)} to {purpose}." for word, purpose in GREETING_LINES)
     return _tidy(
-        f"{app_prefix()} On watch. Type a request, no @gator needed.\n\n{pick_text(rows, more)}\n\n{lines}\n\n"
-        f"It closes after {in_words(WINDOW_SECONDS)} of quiet."
+        f"{app_prefix()} On watch. Type a request, no @gator needed.\n\n{pick_text(rows, more)}\n\n"
+        f"Also:\n{also}\n\nIt closes after {in_words(WINDOW_SECONDS)} of quiet."
     )
 
 
@@ -408,7 +417,17 @@ def _back(back: bool) -> str:
 
 def chat_closed_quiet(back: bool = False) -> str:
     return system_reply(
-        f"Chat closed after {in_words(WINDOW_SECONDS)} of quiet.{_back(back)}", ["`@gator/hi` to open it again."]
+        f"Chat closed after {in_words(WINDOW_SECONDS)} of quiet. Start messages with @gator until you reopen it."
+        f"{_back(back)}",
+        ["`@gator/hi` to open it again."],
+    )
+
+
+def chat_closed_hint(ticks: bool = True) -> str:
+    request = "`@gator <request>`" if ticks else "@gator <request>"
+    return system_reply(
+        "This chat is closed, so I did not run that.",
+        [f"{_word('hi', ticks)} to open it and pick an agent.", f"{request} to run it once in your Claude session."],
     )
 
 
@@ -617,21 +636,17 @@ def summon_empty() -> str:
 
 
 def pick_text(rows: Sequence[PeerRow], more: int = 0) -> str:
-    """The numbers a reply can pick: Gator is 1, then the agents Remote can reach."""
+    """Gator is 1, then the agents Remote can reach. With nobody else running, one line says so instead."""
     if not rows:
         return f"No other agents are running. You are talking to {settings.agent_name()}."
     lines = [f"1. {gator_row()}", *_numbered(rows)]
     if more:
         lines.append(f"+ {more} more. @gator/summonall to see them.")
-    return "\n".join(lines) + f"\n\n{SUMMON_FOOTER}"
+    return "Who do you want to talk to?\n" + "\n".join(lines) + f"\n\n{SUMMON_FOOTER}"
 
 
 def summon_list(rows: Sequence[PeerRow], more: int = 0) -> str:
-    """Gator is 1; the agents Remote can reach follow. Numbers work for PICK_SECONDS."""
-    lines = [f"1. {gator_row()}", *_numbered(rows)]
-    if more:
-        lines.append(f"+ {more} more. @gator/summonall to see them.")
-    return system_reply("Who do you want to talk to?\n" + "\n".join(lines) + f"\n\n{SUMMON_FOOTER}", [])
+    return system_reply(pick_text(rows, more), [])
 
 
 def summon_all(live: Sequence[PeerRow], asleep: Sequence[PeerRow], older: int = 0) -> str:

@@ -243,6 +243,7 @@ class RemoteRunner:
         self._window = ChatWindow(channel.name, state, clock)
         self._already_open = False
         self._attachment_noticed = False
+        self._hint_armed = False
         self._summarized: set[tuple[str, str]] = set()
         self._unsent: dict[tuple[str, str], float] = {}
         self._unrecorded: set[tuple[str, str]] = set()
@@ -625,6 +626,8 @@ class RemoteRunner:
             self._sent_at = 0.0
         if command.kind in OPENS_WINDOW and self._opens_window and not self._window.open(message.created_at):
             self._attachment_noticed = False
+        if self._window.is_open():
+            self._hint_armed = True
         return False
 
     def _reply_command(self, message: InboundMessage) -> commands.Command | None:
@@ -652,14 +655,14 @@ class RemoteRunner:
         timestamp, that arrived before the window opened, or that the older `/code` relay owns, is not
         ours. A long message or one with an attachment is not sent to the agent: the self-chat is
         often a notepad, so pasted mail or logs must not become prompts."""
-        if not self._window.is_open() or message.created_at <= 0 or message.created_at < self._window.opened_at():
+        if message.created_at <= 0 or not self._addressed_to_gator(message):
+            return None
+        if not self._window.is_open():
+            await self._closed_hint()
+            return None
+        if message.created_at < self._window.opened_at():
             return None
         text = message.text.strip()
-        if not text or LEGACY_CODE_RE.match(message.text):
-            return None
-        mention = commands.LEADING_MENTION_RE.match(text)
-        if mention and mention.group(1).lower() != "gator" and self._service.resolve(mention.group(1)) is None:
-            return None
         if message.attachments:
             if not self._attachment_noticed and await self._note_not_sent(message, commands.attachment_not_sent):
                 self._attachment_noticed = True
@@ -668,6 +671,20 @@ class RemoteRunner:
             await self._note_not_sent(message, commands.too_long)
             return None
         return commands.parse_open(text, quoted=bool(message.reply_to))
+
+    def _addressed_to_gator(self, message: InboundMessage) -> bool:
+        """Plain text that is Gator's to read: not empty, not the older `/code` relay, not for another agent."""
+        text = message.text.strip()
+        if not text or LEGACY_CODE_RE.match(message.text):
+            return False
+        mention = commands.LEADING_MENTION_RE.match(text)
+        return not (mention and mention.group(1).lower() != "gator" and self._service.resolve(mention.group(1)) is None)
+
+    async def _closed_hint(self) -> None:
+        """The first plain message after the chat closes gets one line on how to reopen it; then nothing until it opens."""
+        if self._hint_armed and self._enabled and self._guard.armed:
+            self._hint_armed = False
+            await self._post(commands.chat_closed_hint(self._ticks()))
 
     async def _note_not_armed(self, message: InboundMessage) -> None:
         """A command that arrives while the switch is on but no window is open gets one plain line,

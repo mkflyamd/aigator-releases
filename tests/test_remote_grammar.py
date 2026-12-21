@@ -352,7 +352,7 @@ def test_the_greeting_is_the_same_in_teams_and_slack_apart_from_backticks():
     teams = commands.greeting(False)
     assert teams.startswith(
         "[\U0001F40A Gator] On watch. Type a request, no @gator needed.\n\n"
-        "No other agents are running. You are talking to Gator.\n\n• @gator/summon to "
+        "No other agents are running. You are talking to Gator.\n\nAlso:\n• @gator/summon to "
     )
     assert teams.endswith("\n\nIt closes after 30 minutes of quiet.")
     assert commands.greeting(True) == re.sub(r"(@gator/[\w-]+)", r"`\1`", teams)
@@ -365,7 +365,7 @@ def _invocation(word):
 
 def test_every_command_the_parser_accepts_is_in_the_hi_reply_and_back():
     listed = set(re.findall(r"• @gator/([\w-]+) to ", commands.greeting(False)))
-    assert listed == set(commands.GREETING_COMMANDS)
+    assert listed == {word for word, _ in commands.GREETING_LINES}
     for spec in commands.SPECS:
         for word in (spec.word, *spec.aliases):
             assert parse(_invocation(word)).kind != "unknown", word
@@ -375,7 +375,7 @@ def test_every_command_the_parser_accepts_is_in_the_hi_reply_and_back():
 
 def test_the_hi_reply_is_one_command_per_line_and_short_enough_for_a_phone():
     lines = [line for line in commands.greeting(False).splitlines() if line.startswith("• ")]
-    assert len(lines) == len(commands.GREETING_COMMANDS) and all(len(line) <= 70 for line in lines)
+    assert len(lines) == len(commands.GREETING_LINES) and all(len(line) <= 70 for line in lines)
     assert len(commands.greeting(False)) < 800
 
 
@@ -385,7 +385,7 @@ def test_no_command_has_a_space_in_its_word():
 
 async def test_the_hi_reply_posted_to_the_chat_lists_the_everyday_commands(w):
     await opened(w)
-    assert set(re.findall(r"• @gator/([\w-]+) to ", w.channel.posted[-1])) == set(commands.GREETING_COMMANDS)
+    assert set(re.findall(r"• @gator/([\w-]+) to ", w.channel.posted[-1])) == {word for word, _ in commands.GREETING_LINES}
 
 
 def test_teams_copy_has_no_backticks_for_the_new_commands():

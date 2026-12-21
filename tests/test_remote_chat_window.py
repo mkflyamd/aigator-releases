@@ -86,7 +86,7 @@ async def test_the_greeting_has_the_tips_and_help_repeats_them_under_a_fresh_pre
     greeting, helped = w.channel.posted
     assert greeting.startswith(
         f"[{commands.CROC} Gator] On watch. Type a request, no @gator needed.\n\n"
-        "No other agents are running. You are talking to Gator.\n\n• @gator/summon to "
+        "No other agents are running. You are talking to Gator.\n\nAlso:\n• @gator/summon to "
     )
     assert greeting.endswith("It closes after 30 minutes of quiet.")
     assert helped.startswith("[\U0001F40A Gator] Here is what you can type.\n\nEvery day:\n• @gator/list ")
@@ -284,7 +284,7 @@ async def test_a_message_after_the_quiet_period_is_ignored_and_the_closed_notice
     await say(w, "run the tests")
     await say(w, "run it again")
     assert w.host.delivered == []
-    assert w.channel.posted == [commands.greeting(False), commands.chat_closed_quiet()]
+    assert w.channel.posted == [commands.greeting(False), commands.chat_closed_quiet(), commands.chat_closed_hint(False)]
     assert window_of(w) is None
 
 
@@ -620,7 +620,9 @@ def test_wordplay_lives_only_in_the_greeting_and_bye_lines():
 def test_the_deck_texts_match_the_copy():
     deck = _deck()
     reopen = "Next:\n• `@gator/hi` to open it again."
-    assert deck["closed"] == f"[{commands.CROC} Gator] Chat closed after 30 minutes of quiet.\n\n{reopen}"
+    assert deck["closed"] == (
+        f"[{commands.CROC} Gator] Chat closed after 30 minutes of quiet. Start messages with @gator until you reopen it.\n\n{reopen}"
+    )
     assert deck["bye"] == f"[{commands.CROC} Gator] Chat closed. Gator out.\n\n{reopen}"
     assert deck["already_open"] == (
         "[\U0001F40A Gator] This chat is already open.\n\nNo other agents are running. You are talking to Gator.\n\n"
@@ -885,7 +887,7 @@ async def test_on_each_channel_untagged_text_is_ignored_before_hi_and_after_bye(
     after = chat.say(4, "run the tests", clock.now)
     await _history(runner, chat, after, bye, hi, before)
     assert host.delivered == []
-    assert len(chat.posts()) == 2
+    assert len(chat.posts()) == 3
 
 
 async def test_on_each_channel_with_the_gate_off_the_window_works_and_nothing_is_posted(tmp_path, chat, autosend_gate):
@@ -969,7 +971,7 @@ def test_the_adapters_send_a_multi_line_croc_message_intact(tmp_path, chat):
         assert lines[-1] == QUIET_NOTE
     else:
         assert sent[1]["text"] == text
-        assert text.count("\n") == sent[1]["text"].count("\n") == len(commands.GREETING_COMMANDS) + 5
+        assert text.count("\n") == sent[1]["text"].count("\n") == len(commands.GREETING_LINES) + 6
 
 
 def test_tp_teams_send_survives_an_emoji_under_a_cp1252_console(monkeypatch):
