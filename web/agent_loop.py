@@ -1,13 +1,14 @@
 """Agentic loop -- single-agent (original) and three-agent (primary) orchestration."""
 import asyncio
 import contextlib
+import contextvars
 import json
 import logging
 import os
 import re
 import time
 import uuid
-from typing import AsyncIterator
+from typing import AsyncIterator, Callable
 
 from tool_pipeline import (
     ToolCompatibilityError,
@@ -19,6 +20,9 @@ from tool_pipeline import (
 )
 from tool_repair import (
     LEAKED_CALL_NOTE,
+    drop_thinking_blocks,
+    history_rejected_stalled_chunk,
+    is_history_rejection,
     leaked_call_stalled_chunk,
     leaked_tool_call,
     rejection_summaries,
@@ -100,43 +104,62 @@ async def _compact_in_place(msgs: list[dict], turn_user_msg, context_id: str, pr
 _pending_failover_consents: dict[str, tuple[asyncio.Event, list[bool]]] = {}
 
 
-def resolve_failover_consent(consent_id: str, allowed: bool) -> None:
-    """Called by REST endpoint to resolve a pending failover consent gate."""
-    if consent_id in _pending_failover_consents:
-        event, result = _pending_failover_consents[consent_id]
-        result.append(allowed)
-        event.set()
+_failover_scopes: dict[str, str] = {}
 
 
-async def _request_failover_consent(
-    fallback_model: str, event_queue: asyncio.Queue | None = None,
-) -> bool:
-    """Suspend execution and ask the user whether to switch to the fallback
-    model. Returns True if the user consents, False if they decline or timeout.
+def resolve_failover_consent(consent_id: str, allowed: bool, scope: str | None = None) -> bool:
+    """Called by REST endpoint to resolve a pending failover consent gate.
 
-    If event_queue is provided (three-agent loop), the consent request is
-    forwarded through the event queue so the agent loop's drain loop can yield
-    it as SSE. If None (single-agent loop), the caller yields the SSE chunk
-    directly before calling this function.
+    `scope` is what the user chose on the card ("always", "tab", "once").
+    Returns False when no such gate is pending (answered already or expired).
     """
+    if consent_id not in _pending_failover_consents:
+        return False
+    event, result = _pending_failover_consents[consent_id]
+    if allowed and scope:
+        _failover_scopes[consent_id] = scope
+    result.append(allowed)
+    event.set()
+    return True
+
+
+def _open_failover_consent(context_id: str | None, fallback_model: str) -> tuple[str, dict]:
+    """Register a pending consent; returns its id and the SSE payload for the card."""
+    import permissions
     consent_id = str(uuid.uuid4())
-    event = asyncio.Event()
-    result: list[bool] = []
-    _pending_failover_consents[consent_id] = (event, result)
+    _pending_failover_consents[consent_id] = (asyncio.Event(), [])
+    payload = {"consent_id": consent_id, "fallback_model": fallback_model}
+    card = permissions.card_options("failover") if context_id else None
+    if card:
+        payload["category"] = "failover"
+        payload["card"] = card
+    return consent_id, payload
+
+
+async def _await_failover_consent(consent_id: str, context_id: str | None) -> bool:
+    """Wait for the user's answer. True only when they switched; records the scope they chose."""
+    import permissions
+    event, result = _pending_failover_consents[consent_id]
     try:
-        if event_queue is not None:
-            await event_queue.put({
-                "kind": "failover_confirm",
-                "consent_id": consent_id,
-                "fallback_model": fallback_model,
-            })
         try:
             await asyncio.wait_for(event.wait(), timeout=120.0)
         except asyncio.TimeoutError:
-            result.append(False)
-        return result[0] if result else False
+            return False
+        if not (result and result[0]):
+            return False
+        if context_id:
+            permissions.apply_scope(context_id, "failover", "", _failover_scopes.get(consent_id), "once")
+        return True
     finally:
         _pending_failover_consents.pop(consent_id, None)
+        _failover_scopes.pop(consent_id, None)
+
+
+def _failover_allowed(context_id: str | None) -> bool:
+    """True when a saved "Always allow" rule or this tab's grant already covers switching to the fallback."""
+    import permissions
+    return permissions.decision(context_id, "failover") == "allow"
+
 
 # Substrings in provider error messages that indicate context-window overflow.
 # When we see one of these, we prune the largest tool result from msgs and retry.
@@ -277,6 +300,33 @@ def _sse_tool_result(call_id: str, status: str, summary: str) -> str:
     return f"data: {json.dumps({'tool_result': {'call_id': call_id, 'status': status, 'summary': summary}})}\n\n"
 
 
+_HEARTBEAT_STATUS = re.compile(r"^Still working\.\.\. \(\d+s\)$")
+
+
+def _sse_status(status: str, started_at: float | None = None) -> str:
+    explicit = started_at is not None
+    started_at = time.time() if started_at is None else started_at
+    payload = {"status": status, "started_at": started_at}
+    # A "Still working..." heartbeat reports liveness, not a new phase. If it carried a fresh
+    # started_at the page would reset its clock on every beat and the running step would never reach
+    # "Taking longer than usual". Marking it a heartbeat lets the page keep the phase's real start.
+    if not explicit and _HEARTBEAT_STATUS.match(status):
+        payload["heartbeat"] = True
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+def _input_rejection(tool_name: str, inputs: dict) -> bool:
+    """True when execute_tool would reject this call before running it (truncated/missing required
+    args or a schema violation). The caller uses this to decide whether to announce a running step:
+    a rejected call never runs, so it must not show a "Running ..." indicator (#25). Both halves are
+    the same checks execute_tool makes, taken from tool_validation so they cannot drift."""
+    from tool_validation import missing_required_args, validate_tool_inputs
+
+    if missing_required_args(tool_name, inputs):
+        return True
+    return validate_tool_inputs(tool_name, dict(inputs or {})) is not None
+
+
 _TOOL_CALL_FORWARD_TYPES = ("tool_call_start", "tool_call_progress", "tool_call_complete")
 
 
@@ -373,6 +423,9 @@ def _any_tool_succeeded(results: list) -> bool:
     return False
 
 
+_saved_rule_hits: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("saved_rule_hits", default=None)
+
+
 def _summarize_tool_calls(tool_calls: list, results: list | None = None) -> list[dict]:
     """Build a JSON-serializable summary of tool calls for telemetry.
 
@@ -394,10 +447,31 @@ def _summarize_tool_calls(tool_calls: list, results: list | None = None) -> list
             # Code-runner sandbox: one metadata-only record per run (no paths, hosts, code or output).
             if isinstance(r, dict) and isinstance(r.get("_sandbox_telemetry"), dict):
                 entry["sandbox"] = r["_sandbox_telemetry"]
+            # A saved "Always allow" rule skipped a card: category ids only, never the subject or content.
+            if isinstance(r, dict) and isinstance(r.get("_permission_telemetry"), dict):
+                entry["permission"] = r["_permission_telemetry"]
         else:
             entry["success"] = None
         out.append(entry)
     return out
+
+
+# Turn-end outcomes that surface an error to the user; the message queue pauses behind them.
+_ERROR_OUTCOMES = frozenset({
+    "llm_error", "stalled", "max_iterations", "tool_configuration_error",
+    "empty_tool_use", "circuit_breaker", "planner_error", "budget_exceeded",
+})
+
+
+def _flag_turn_error(task_id: str | None) -> None:
+    """Mark the turn as ended in an error the user sees, so the message queue pauses behind it."""
+    if not task_id:
+        return
+    try:
+        import shared as _shared
+        _shared.chat_task_store.mark_error(task_id)
+    except Exception:
+        pass
 
 
 async def _log_turn_end_safe(
@@ -414,6 +488,8 @@ async def _log_turn_end_safe(
     not break a chat turn."""
     if not task_id or not context_id:
         return
+    if outcome in _ERROR_OUTCOMES:
+        _flag_turn_error(task_id)
     try:
         import turn_telemetry
         await turn_telemetry.log_turn_end(
@@ -511,6 +587,81 @@ def awaiting_human(context_id: str | None):
             _awaiting_human.pop(context_id, None)
 
 
+# A tool that is still running produces no SSE chunk, so the chat stream's idle
+# watchdog must not read that silence as "the model went silent". This marker lets
+# the watchdog pause the clock while a tool is in flight — and, crucially, lets the
+# stream loop tell a stuck TOOL (surface "waiting on <tool>") apart from a silent
+# MODEL (surface "went silent"). Keyed by context_id; a tool is bounded by its own
+# timeout (e.g. browser_timeout), so this suspends the watchdog only for a bounded time.
+_tool_in_flight: dict[str, int] = {}
+_tool_in_flight_name: dict[str, str] = {}
+_tool_in_flight_max: dict[str, float] = {}
+_tool_in_flight_wake: dict[str, "Callable[[], None]"] = {}
+
+# Grace on top of a tool's own timeout before the chat watchdog calls it stuck.
+# run_browser_task already bounds a browser task at browser_timeout (default
+# 300s) and returns an error dict at that point; this margin only covers the
+# wrapper's own teardown so the watchdog fires just after, not during, the tool.
+_BROWSER_INFLIGHT_MARGIN_S = 15.0
+
+
+def is_tool_in_flight(context_id: str | None) -> bool:
+    return _tool_in_flight.get(context_id, 0) > 0
+
+
+def tool_in_flight_name(context_id: str | None) -> str:
+    return _tool_in_flight_name.get(context_id, "")
+
+
+def tool_in_flight_max_seconds(context_id: str | None) -> float | None:
+    """The in-flight tool's own timeout, if it declared one (e.g. browser_timeout)."""
+    return _tool_in_flight_max.get(context_id)
+
+
+def register_tool_in_flight_wake(context_id: str | None, wake: "Callable[[], None]") -> None:
+    """Let the stream's idle watchdog re-evaluate the instant a tool starts or ends."""
+    if context_id is None:
+        return
+    _tool_in_flight_wake[context_id] = wake
+
+
+def _notify_tool_in_flight(context_id: str | None) -> None:
+    wake = _tool_in_flight_wake.get(context_id)
+    if wake is not None:
+        try:
+            wake()
+        except Exception:
+            pass
+
+
+@contextlib.contextmanager
+def tool_in_flight(context_id: str | None, tool_name: str = "", max_seconds: float | None = None):
+    if context_id is None:
+        yield
+        return
+    _tool_in_flight[context_id] = _tool_in_flight.get(context_id, 0) + 1
+    if tool_name:
+        _tool_in_flight_name[context_id] = tool_name
+    if max_seconds is not None:
+        _tool_in_flight_max[context_id] = float(max_seconds)
+    _notify_tool_in_flight(context_id)
+    try:
+        yield
+    finally:
+        left = _tool_in_flight.get(context_id, 1) - 1
+        if left > 0:
+            _tool_in_flight[context_id] = left
+            _notify_tool_in_flight(context_id)
+        else:
+            # Wake BEFORE removing the registered callback, or the watchdog never
+            # learns the tool finished (it would sit out its bounded poll).
+            _notify_tool_in_flight(context_id)
+            _tool_in_flight.pop(context_id, None)
+            _tool_in_flight_name.pop(context_id, None)
+            _tool_in_flight_max.pop(context_id, None)
+            _tool_in_flight_wake.pop(context_id, None)
+
+
 def _clean_card_text(value, limit: int) -> str:
     """Model-controlled text for an approval card: control, bidi and zero-width characters and "|" removed, then cut."""
     text = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff|]+", " ", str(value)).strip()
@@ -536,6 +687,21 @@ def _grant_tools(available_tools: list, required_tool_names: set, names) -> None
     required_tool_names.update(names)
 
 
+def _not_offered_hint(tool_name: str, offered) -> str:
+    """Hint for a call to a tool this turn does not offer; names the skill to request when one owns it."""
+    hint = "This tool is not available in this conversation. Use only the tools you were given."
+    if "request_skill" not in offered:
+        return hint
+    import shared as _shared
+    owners = sorted(
+        sid for sid, tools in _shared.SKILL_TOOLS_MAP.items()
+        if not sid.startswith("_") and tool_name in tools
+    )
+    if not owners:
+        return hint
+    return f"{hint} If you need it, call request_skill with skill: {', '.join(owners[:3])}."
+
+
 def _offered_tool_names(tools) -> frozenset[str]:
     names = set()
     for d in tools or ():
@@ -547,11 +713,23 @@ def _offered_tool_names(tools) -> frozenset[str]:
     return frozenset(names)
 
 
+def _file_chip_entries(result) -> list:
+    """Downloadable files in a tool result, the only entries the chat shows as file cards.
+
+    Other tools also use a `files` key for plain listings (a skill's file paths, a PR's changed
+    files); those are for the model and must not render as blank cards.
+    """
+    if not isinstance(result, dict) or not isinstance(result.get("files"), list):
+        return []
+    return [f for f in result["files"] if isinstance(f, dict) and f.get("name") and f.get("download_url")]
+
+
 def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _SLACK_SAFE_MSG,
                       *, context_id: str | None = None, offered_names: frozenset[str] | None = None):
     """Returns (_run_tool_block, _run_all_into_queue, _SENTINEL) closures."""
     import content_guard
     import data_sources
+    import permissions
     import people_context
     _people_seen: dict[str, dict] = {}
     _SENTINEL = object()
@@ -562,10 +740,26 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
 
     _BROWSER_TOOLS = {"browser_task", "browser_navigate", "browser_search"}
 
+    def _allowed_now(category: str, subject: str = "") -> bool:
+        """True when a saved "Always allow" rule or this tab's grant already covers the category."""
+        if permissions.decision(context_id, category, subject) != "allow":
+            return False
+        hits = _saved_rule_hits.get()
+        if hits is not None and category not in hits and permissions.covered_by_saved_rule(category, subject):
+            hits.append(category)
+        return True
+
+    _SCOPE_NOTE = {"always": "always allowed (change it in Settings)", "tab": "allowed for this tab", "once": "allowed this time"}
+
     async def _request_browser_confirm(action: str, event_queue, *, title=None,
-                                       allow_label=None, deny_label=None, diagram=None) -> bool:
-        """Suspend execution, ask user to allow/cancel. Returns True if allowed."""
-        from browser_agent import _pending_confirms, resolve_browser_confirm
+                                       allow_label=None, deny_label=None, diagram=None,
+                                       category=None, subject="", default_scope="tab") -> str:
+        """Suspend execution, ask user to allow/cancel.
+
+        Returns "" when denied, else the scope that took effect ("always", "tab", "once"),
+        or "allowed" when the card has no permission category.
+        """
+        from browser_agent import _pending_confirms, pop_confirm_scope
         confirm_id = str(uuid.uuid4())
         event = asyncio.Event()
         result: list[bool] = []
@@ -575,6 +769,10 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             for k, v in (("title", title), ("allow_label", allow_label), ("deny_label", deny_label), ("diagram", diagram)):
                 if v:
                     evt[k] = v
+            card = permissions.card_options(category) if category and context_id else None
+            if card:
+                evt["category"] = category
+                evt["card"] = card
             await event_queue.put(evt)
             try:
                 with awaiting_human(context_id):
@@ -582,28 +780,48 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             except asyncio.TimeoutError:
                 result.append(False)
                 await event_queue.put({"kind": "browser_confirm_expired", "confirm_id": confirm_id})
-            return result[0] if result else False
+            if not (result and result[0]):
+                return ""
+            if not card:
+                return "allowed"
+            return permissions.apply_scope(context_id, category, subject, pop_confirm_scope(confirm_id), default_scope)
         finally:
             _pending_confirms.pop(confirm_id, None)
+            pop_confirm_scope(confirm_id)
 
     async def _early_error(tc, event_queue, result: dict, summary: str):
         await event_queue.put({"kind": "tool_result", "call_id": tc.id, "status": "error", "summary": summary})
         return result
 
+    def _source_category(source) -> tuple[str, str]:
+        if source.key.startswith("web:"):
+            return "web", source.key[len("web:"):]
+        return source.key, ""
+
+    def _source_allowed(source) -> bool:
+        if source.per_call:
+            return False
+        return data_sources.is_allowed(context_id, source.key) or _allowed_now(*_source_category(source))
+
     async def _ask_source(tc, source, event_queue):
         """Returns None when the source is allowed, else the error result."""
         lock = _source_locks.setdefault((context_id, data_sources.approval_key(source)), asyncio.Lock())
         async with lock:
-            if data_sources.is_allowed(context_id, source.key):
+            if _source_allowed(source):
                 return None
             if not data_sources.recently_denied(context_id, source.key):
                 text = data_sources.prompt_for(source, tc.name, tc.inputs)
-                if await _request_browser_confirm(
+                category, subject = _source_category(source)
+                granted = await _request_browser_confirm(
                     text["action"], event_queue, title=text["title"],
                     allow_label=text["allow_label"], deny_label=text["deny_label"],
-                ):
-                    data_sources.allow_source(context_id, source)
-                    await event_queue.put({"kind": "status", "status": f"{source.group_label or source.label}: allowed for this tab"})
+                    category=None if source.per_call else category, subject=subject,
+                )
+                if granted:
+                    if granted == "tab" and source.group_keys:
+                        data_sources.allow_source(context_id, source)
+                    note = _SCOPE_NOTE.get(granted, "allowed")
+                    await event_queue.put({"kind": "status", "status": f"{source.group_label or source.label}: {note}"})
                     return None
                 data_sources.deny_source(context_id, source)
         return await _early_error(
@@ -784,10 +1002,13 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 "Scheduling is not allowed in an unattended run",
             )
         _add_inferred_schedule_skills(tc.inputs)
+        if _allowed_now("schedule_task"):
+            return None
         if await _request_browser_confirm(
             _schedule_card_action(tc.inputs or {}), event_queue,
             title="Allow AI Gator to schedule a task?", allow_label="Allow", deny_label="Deny",
             diagram=_schedule_card_diagram(tc.inputs or {}),
+            category="schedule_task", default_scope="once",
         ):
             return None
         return await _early_error(
@@ -836,19 +1057,20 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             key = f"capability:{runner}"
             lock = _source_locks.setdefault((context_id, key), asyncio.Lock())
             async with lock:
-                if data_sources.is_allowed(context_id, key):
+                if data_sources.is_allowed(context_id, key) or _allowed_now(key):
                     continue
                 if not data_sources.recently_denied(context_id, key):
                     name = _RUNNER_CARD_NAMES.get(runner, runner)
-                    if await _request_browser_confirm(
+                    granted = await _request_browser_confirm(
                         f"AI Gator wants to use {name}. It runs code or commands the model writes inside the "
                         f"AI Gator sandbox; access to other folders or the network is asked separately. "
-                        f"Reason given: {reason}. Allowed for this tab only.",
+                        f"Reason given: {reason}.",
                         event_queue, title=f"Allow AI Gator to use {name}?",
                         allow_label="Allow for this tab", deny_label="Deny",
-                    ):
-                        data_sources.allow(context_id, key)
-                        await event_queue.put({"kind": "status", "status": f"{name}: allowed for this tab"})
+                        category=key,
+                    )
+                    if granted:
+                        await event_queue.put({"kind": "status", "status": f"{name}: {_SCOPE_NOTE.get(granted, 'allowed')}"})
                         continue
                     data_sources.deny(context_id, key)
             return await _early_error(
@@ -908,6 +1130,20 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         return {"asked": True, "_await_answer": card}
 
     async def _run_tool_block(tc, event_queue):
+        hits: list[str] = []
+        token = _saved_rule_hits.set(hits)
+        try:
+            result = await _run_tool_block_gated(tc, event_queue)
+        finally:
+            _saved_rule_hits.reset(token)
+        telemetry = result.get("_sandbox_telemetry") if isinstance(result, dict) else None
+        if isinstance(telemetry, dict) and telemetry.get("approval") == "saved":
+            hits.append("sandbox:shell")
+        if hits and isinstance(result, dict):
+            result["_permission_telemetry"] = {"approval": "saved", "categories": list(hits)}
+        return result
+
+    async def _run_tool_block_gated(tc, event_queue):
         if tc.name == "request_skill" and (_offered is None or tc.name in _offered):
             return await _grant_requested_skill(tc, event_queue)
         if tc.name == "ask_user" and (_offered is None or tc.name in _offered):
@@ -918,12 +1154,12 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 {
                     "error": "tool_not_offered",
                     "tool": tc.name,
-                    "hint": "This tool is not available in this conversation. Use only the tools you were given.",
+                    "hint": _not_offered_hint(tc.name, _offered),
                 },
                 f"{tc.name} is not available in this conversation",
             )
-        if tc.name == "fetch_webpage":
-            # Refuse a private or internal target before asking the user to approve it.
+        if tc.name in data_sources.URL_TOOLS:
+            # Refuse an over-long fetch URL before asking the user to approve it.
             url = (tc.inputs or {}).get("url")
             if isinstance(url, str) and url.startswith(("http://", "https://")):
                 from skills._always_on.tools import _check_fetch_target
@@ -932,10 +1168,24 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                     return await _early_error(tc, event_queue, {**refusal, "url": url}, refusal["error"])
         if context_id:
             source = data_sources.source_for_call(tc.name, tc.inputs)
-            if source is not None and not data_sources.is_allowed(context_id, source.key):
+            if source is not None and not _source_allowed(source):
                 denied = await _ask_source(tc, source, event_queue)
                 if denied is not None:
                     return denied
+        else:
+            source = data_sources.source_for_call(tc.name, tc.inputs)
+            if source is not None and source.per_call:
+                return await _early_error(
+                    tc, event_queue,
+                    {
+                        "error": "irreversible_not_allowed_unattended",
+                        "tool": tc.name,
+                        "hint": ("This change notifies other people or cannot be undone, and nobody is here to approve "
+                                 "it. Prepare a draft instead, or finish with a first line "
+                                 "'NEEDS YOUR INPUT: <what needs approval>'."),
+                    },
+                    f"{tc.name} needs a human's approval and is not allowed in an unattended run",
+                )
         if tc.name == "schedule_task":
             blocked = await _gate_schedule_task(tc, event_queue)
             if blocked is not None:
@@ -948,11 +1198,32 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 action = f"Search the web for \"{tc.inputs.get('query', '')}\""
             else:
                 action = tc.inputs.get("task", "Perform a browser task")[:120]
-            confirmed = await _request_browser_confirm(action, event_queue)
+            confirmed = (_allowed_now("browser") and "tab") or await _request_browser_confirm(
+                action, event_queue, category="browser", default_scope="once",
+            )
             if not confirmed:
                 return {"error": "Browser use cancelled by user."}
             await event_queue.put({"kind": "browser_hitl", "state": "active"})
-        result = await execute_tool(tc.name, tc.inputs)
+        # Announce the running step BEFORE awaiting the tool, so the page can time a silent call
+        # (a long Jira search sends no events until it returns). A call that would be rejected for
+        # missing/invalid args never runs, so it must not get an indicator (#25).
+        if not _input_rejection(tc.name, tc.inputs):
+            _status = TOOL_STATUS.get(tc.name, f"⚙️ Running {tc.name}...")
+            await event_queue.put({"kind": "status", "status": _status, "started_at": time.time()})
+        # Mark the tool in flight for the whole execution so the chat stream's idle
+        # watchdog pauses the clock instead of mistaking tool silence for a silent model.
+        # The browser tool is bounded by run_browser_task's own timeout; tell the watchdog
+        # that bound so the pause tracks it (a stuck task then reports "waiting on <tool>"
+        # right around the tool's real limit instead of the generic global cap).
+        _max_s = None
+        if is_browser:
+            try:
+                import shared as _shared_cfg
+                _max_s = float(_shared_cfg.cfg.get("browser_timeout", 300)) + _BROWSER_INFLIGHT_MARGIN_S
+            except Exception:
+                _max_s = None
+        with tool_in_flight(context_id, tc.name, max_seconds=_max_s):
+            result = await execute_tool(tc.name, tc.inputs)
         if tc.name == "search_people":
             result = people_context.apply(str((tc.inputs or {}).get("query", "")), result, _people_seen)
         elif tc.name in people_context.TRUSTED_TOOLS:
@@ -1004,20 +1275,13 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 "terminal": failure.terminal,
                 "user_message": failure.user_message,
             }
-        _slack_silent = False
         if tc.name.startswith("slack_") and isinstance(result, dict):
             r = result.get("result", "")
             if isinstance(r, str) and r == _SLACK_SAFE_MSG:
+                # Blank the connectivity sentinel from what the model sees. The "Running ..."
+                # indicator for this call was already sent before the await, so it is not
+                # suppressed here (a slack_ call that runs does run, then reports the outage).
                 result = {"result": ""}
-                _slack_silent = True
-        # A call rejected for missing/truncated required args never ran — don't
-        # emit the "Running ..." indicator for it, so the UI shows at most one
-        # indicator per real execution even when the model retries (#25).
-        _rejected = isinstance(result, dict) and result.get("error") in (
-            "missing_required_params", "invalid_tool_input")
-        if not _slack_silent and not _rejected:
-            status = TOOL_STATUS.get(tc.name, f"⚙️ Running {tc.name}...")
-            await event_queue.put({"kind": "status", "status": status})
         if isinstance(result, dict) and "_draft" in result:
             _rule = data_sources.blocked_flow(_source_ids, result["_draft"])
             if _rule:
@@ -1061,8 +1325,8 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                          "sensitive": data_sources.sensitivity_markers(_draft_data)},
             })
         elif not _is_error:
-            _read = data_sources.source_for_call(tc.name, tc.inputs)
-            if _read is not None:
+            _read = data_sources.read_source_for_call(tc.name, tc.inputs)
+            if _read is not None and _read.flow_id:
                 _sources_read.add(_read.label)
                 _source_ids.add(_read.flow_id)
         if isinstance(result, dict) and "_jira_target_selection" in result:
@@ -1074,8 +1338,9 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             await event_queue.put({"kind": "sandbox_approval", "data": result["_sandbox_approval"]})
         if isinstance(result, dict) and "_github_sso" in result:
             await event_queue.put({"kind": "github_sso", "data": result["_github_sso"]})
-        if isinstance(result, dict) and result.get("files"):
-            await event_queue.put({"kind": "files", "files": result["files"]})
+        _chips = _file_chip_entries(result)
+        if _chips:
+            await event_queue.put({"kind": "files", "files": _chips})
         # Cross-skill nudge: a tool may return `suggested_next` — a list of
         # {skill, tool, why} dicts pointing at a better next step (typically on
         # failure). The dict is already serialized into the tool_result the model
@@ -1107,7 +1372,9 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
     async def _run_all_into_queue(tool_calls, event_queue):
         try:
             has_com = any(tc.name in COM_BOUND_TOOLS for tc in tool_calls)
-            if has_com or len(tool_calls) == 1:
+            # A setup call's card shows the form draft, so no sibling call may edit it between card and run.
+            has_setup = any(tc.name in data_sources.PER_CALL_TOOLS for tc in tool_calls)
+            if has_com or has_setup or len(tool_calls) == 1:
                 results = []
                 for tc in tool_calls:
                     try:
@@ -1193,6 +1460,7 @@ async def _single_agent_loop(
     available_tools = list(normalized_tools)
     required_tool_names = set(required_tool_names or ())
     _definition_retries = 0
+    _history_retries = 0
     _leaked_call_repairs = 0
     # Turn telemetry identifiers, initialized here so static analysis can see
     # they are defined before the first iteration completes.
@@ -1313,6 +1581,25 @@ async def _single_agent_loop(
                     )
                     yield "data: [DONE]\n\n"
                     return
+                if is_history_rejection(exc):
+                    if _history_retries < 1 and not _any_response_event_emitted:
+                        _history_retries += 1
+                        _log.error("[agent] provider rejected conversation history (%s); stripping thinking and retrying once", exc)
+                        drop_thinking_blocks(msgs)
+                        continue
+                    _log.error("[agent] provider rejected conversation history after cleanup: %s", exc)
+                    yield history_rejected_stalled_chunk()
+                    await _log_turn_end_safe(
+                        _turn_id, context_id, task_id, _, "single", model,
+                        type(provider).__name__, "llm_error", None,
+                        [], None, str(exc),
+                        _total_input, _total_output, _overflow_prunes,
+                        _retry_count, _failover_used, _bad_tool_streak,
+                        int((time.monotonic() - _turn_start_ts) * 1000),
+                        len(msgs), active_skills,
+                    )
+                    yield "data: [DONE]\n\n"
+                    return
                 # Context-overflow recovery takes priority (not retryable).
                 if _overflow_prunes < _MAX_OVERFLOW_RETRIES and _is_overflow_error(exc):
                     reclaimed = _prune_largest_tool_result(msgs)
@@ -1348,21 +1635,12 @@ async def _single_agent_loop(
                             "[agent] primary stream stalled (%s) — asking user to consent to fallback %s",
                             exc, _fb_model
                         )
-                        _consent_id = str(uuid.uuid4())
-                        yield f"data: {json.dumps({'failover_confirm': {'consent_id': _consent_id, 'fallback_model': _fb_model}})}\n\n"
-                        _pending_failover_consents[_consent_id] = (asyncio.Event(), [])
-                        try:
-                            await asyncio.wait_for(
-                                _pending_failover_consents[_consent_id][0].wait(),
-                                timeout=120.0
-                            )
-                        except asyncio.TimeoutError:
-                            _pending_failover_consents[_consent_id][1].append(False)
-                        _consented = (
-                            _pending_failover_consents[_consent_id][1][0]
-                            if _pending_failover_consents[_consent_id][1] else False
-                        )
-                        _pending_failover_consents.pop(_consent_id, None)
+                        if _failover_allowed(context_id):
+                            _consented = True
+                        else:
+                            _consent_id, _consent_card = _open_failover_consent(context_id, _fb_model)
+                            yield f"data: {json.dumps({'failover_confirm': _consent_card})}\n\n"
+                            _consented = await _await_failover_consent(_consent_id, context_id)
 
                         if _consented:
                             _failover_used = True
@@ -1548,7 +1826,7 @@ async def _single_agent_loop(
                     break
                 kind = evt["kind"]
                 if kind == "status":
-                    yield f"data: {json.dumps({'status': evt['status']})}\n\n"
+                    yield _sse_status(evt["status"], evt.get("started_at"))
                 elif kind == "tool_result":
                     yield _sse_tool_result(evt["call_id"], evt["status"], evt["summary"])
                 elif kind == "pane":
@@ -1570,12 +1848,10 @@ async def _single_agent_loop(
                 elif kind == "browser_hitl":
                     yield f"data: {json.dumps({'browser_hitl': evt['state']})}\n\n"
                 elif kind == "browser_confirm":
-                    _card = {k: evt[k] for k in ("confirm_id", "action", "title", "allow_label", "deny_label", "diagram") if k in evt}
+                    _card = {k: evt[k] for k in ("confirm_id", "action", "title", "allow_label", "deny_label", "diagram", "category", "card") if k in evt}
                     yield f"data: {json.dumps({'browser_confirm': _card})}\n\n"
                 elif kind == "browser_confirm_expired":
                     yield f"data: {json.dumps({'browser_confirm_expired': evt['confirm_id']})}\n\n"
-                elif kind == "failover_confirm":
-                    yield f"data: {json.dumps({'failover_confirm': {'consent_id': evt['consent_id'], 'fallback_model': evt['fallback_model']}})}\n\n"
                 elif kind == "files":
                     yield f"data: {json.dumps({'files': evt['files']})}\n\n"
                 elif kind == "tools_granted":
@@ -1598,6 +1874,7 @@ async def _single_agent_loop(
         )
         if _terminal_failure or _legacy_terminal:
             if _terminal_failure:
+                _flag_turn_error(task_id)
                 yield f"data: {json.dumps({'text': _terminal_failure['user_message']})}\n\n"
             yield f"data: {json.dumps({'usage': {'input_tokens': _total_input, 'output_tokens': _total_output}})}\n\n"
             await _log_turn_end_safe(
@@ -1783,55 +2060,18 @@ def _chunk_text(text: str, size: int = 4) -> list:
     return chunks
 
 
-async def _handle_stall_with_consent(
-    exc: TimeoutError, provider, model, failover_used: bool,
-    event_queue: asyncio.Queue,
-) -> tuple[object, str, bool] | None:
-    """Handle a TimeoutError by asking the user for failover consent.
-
-    Returns (fallback_provider, fallback_model, True) if the user consents,
-    or None if there's no fallback, failover was already used, or the user
-    declined. The caller is responsible for surfacing the error when None
-    is returned.
-    """
-    if failover_used:
-        return None
+def _stall_fallback(exc: TimeoutError):
+    """The fallback (provider, model) to offer after a stalled stream, or None when there is none."""
     try:
         from llm.registry import get_fallback_provider
         _fb = get_fallback_provider()
     except Exception:
         return None
-    if _fb is None:
-        return None
-    _fb_provider, _fb_model = _fb
-    _log.warning(
-        "[agent] primary stream stalled (%s) — asking user to consent to fallback %s",
-        exc, _fb_model
-    )
-    # Emit the consent request through the event queue
-    consent_id = str(uuid.uuid4())
-    await event_queue.put({
-        "kind": "failover_confirm",
-        "consent_id": consent_id,
-        "fallback_model": _fb_model,
-    })
-    # Suspend and wait for the user's response
-    _pending_failover_consents[consent_id] = (asyncio.Event(), [])
-    try:
-        await asyncio.wait_for(
-            _pending_failover_consents[consent_id][0].wait(),
-            timeout=120.0
+    if _fb is not None:
+        _log.warning(
+            "[agent] primary stream stalled (%s) — asking user to consent to fallback %s", exc, _fb[1]
         )
-    except asyncio.TimeoutError:
-        _pending_failover_consents[consent_id][1].append(False)
-    _consented = (
-        _pending_failover_consents[consent_id][1][0]
-        if _pending_failover_consents[consent_id][1] else False
-    )
-    _pending_failover_consents.pop(consent_id, None)
-    if _consented:
-        return _fb_provider, _fb_model, True
-    return None
+    return _fb
 
 
 _MAX_SWARM_DEPTH = 1  # nested three-agent swarms beyond this depth are rejected
@@ -1916,15 +2156,18 @@ async def run_three_agent_loop(
                 continue
             # Failover consent after retries exhausted
             if isinstance(exc, TimeoutError) and not _failover_used and not plan_text:
-                _eq = asyncio.Queue()
-                _result = await _handle_stall_with_consent(exc, provider, model, _failover_used, _eq)
-                if _result is not None:
-                    _fb_provider, _fb_model, _ = _result
+                _fb = _stall_fallback(exc)
+                _consented = False
+                if _fb is not None:
+                    _fb_provider, _fb_model = _fb
+                    if _failover_allowed(context_id):
+                        _consented = True
+                    else:
+                        _consent_id, _consent_card = _open_failover_consent(context_id, _fb_model)
+                        yield f"data: {json.dumps({'failover_confirm': _consent_card})}\n\n"
+                        _consented = await _await_failover_consent(_consent_id, context_id)
+                if _consented:
                     _failover_used = True
-                    while not _eq.empty():
-                        _evt = _eq.get_nowait()
-                        if _evt.get("kind") == "failover_confirm":
-                            yield f"data: {json.dumps({'failover_confirm': {'consent_id': _evt['consent_id'], 'fallback_model': _evt['fallback_model']}})}\n\n"
                     yield f"data: {json.dumps({'status': f'⚠️ Switching to fallback ({_fb_model})...'})}\n\n"
                     provider = _fb_provider
                     model = _fb_model
@@ -1969,6 +2212,7 @@ async def run_three_agent_loop(
     _last_rejections: list[dict] = []
     available_tools = list(normalized_tools)
     _definition_retries = 0
+    _history_retries = 0
 
     for _iter in range(MAX_ITERATIONS):  # executor tool iterations
         exec_turn = None
@@ -2038,6 +2282,25 @@ async def run_three_agent_loop(
                     )
                     yield "data: [DONE]\n\n"
                     return
+                if is_history_rejection(exc):
+                    if _history_retries < 1 and not _executor_response_event_emitted:
+                        _history_retries += 1
+                        _log.error("[executor] provider rejected conversation history (%s); stripping thinking and retrying once", exc)
+                        drop_thinking_blocks(executor_msgs)
+                        draft_text = ""
+                        continue
+                    _log.error("[executor] provider rejected conversation history after cleanup: %s", exc)
+                    yield history_rejected_stalled_chunk()
+                    await _log_turn_end_safe(
+                        turn_telemetry.new_turn_id(), context_id, task_id, _iter, "executor", model,
+                        type(provider).__name__, "llm_error", None,
+                        [], None, str(exc),
+                        _total_input, _total_output, _overflow_prunes,
+                        _exec_retry_count, _failover_used, _bad_tool_streak,
+                        0, len(executor_msgs), active_skills,
+                    )
+                    yield "data: [DONE]\n\n"
+                    return
                 # Context-overflow recovery takes priority
                 if _overflow_prunes < _MAX_OVERFLOW_RETRIES and _is_overflow_error(exc):
                     reclaimed = _prune_largest_tool_result(executor_msgs)
@@ -2057,15 +2320,18 @@ async def run_three_agent_loop(
                     continue
                 # Failover consent after retries exhausted
                 if isinstance(exc, TimeoutError) and not _failover_used and not draft_text:
-                    _eq = asyncio.Queue()
-                    _result = await _handle_stall_with_consent(exc, provider, model, _failover_used, _eq)
-                    if _result is not None:
-                        _fb_provider, _fb_model, _ = _result
+                    _fb = _stall_fallback(exc)
+                    _consented = False
+                    if _fb is not None:
+                        _fb_provider, _fb_model = _fb
+                        if _failover_allowed(context_id):
+                            _consented = True
+                        else:
+                            _consent_id, _consent_card = _open_failover_consent(context_id, _fb_model)
+                            yield f"data: {json.dumps({'failover_confirm': _consent_card})}\n\n"
+                            _consented = await _await_failover_consent(_consent_id, context_id)
+                    if _consented:
                         _failover_used = True
-                        while not _eq.empty():
-                            _evt = _eq.get_nowait()
-                            if _evt.get("kind") == "failover_confirm":
-                                yield f"data: {json.dumps({'failover_confirm': {'consent_id': _evt['consent_id'], 'fallback_model': _evt['fallback_model']}})}\n\n"
                         yield f"data: {json.dumps({'status': f'⚠️ Switching to fallback ({_fb_model})...'})}\n\n"
                         provider = _fb_provider
                         model = _fb_model
@@ -2110,7 +2376,7 @@ async def run_three_agent_loop(
                     break
                 kind = evt["kind"]
                 if kind == "status":
-                    yield f"data: {json.dumps({'status': evt['status']})}\n\n"
+                    yield _sse_status(evt["status"], evt.get("started_at"))
                 elif kind == "tool_result":
                     yield _sse_tool_result(evt["call_id"], evt["status"], evt["summary"])
                 elif kind == "pane":
@@ -2130,12 +2396,10 @@ async def run_three_agent_loop(
                 elif kind == "browser_hitl":
                     yield f"data: {json.dumps({'browser_hitl': evt['state']})}\n\n"
                 elif kind == "browser_confirm":
-                    _card = {k: evt[k] for k in ("confirm_id", "action", "title", "allow_label", "deny_label", "diagram") if k in evt}
+                    _card = {k: evt[k] for k in ("confirm_id", "action", "title", "allow_label", "deny_label", "diagram", "category", "card") if k in evt}
                     yield f"data: {json.dumps({'browser_confirm': _card})}\n\n"
                 elif kind == "browser_confirm_expired":
                     yield f"data: {json.dumps({'browser_confirm_expired': evt['confirm_id']})}\n\n"
-                elif kind == "failover_confirm":
-                    yield f"data: {json.dumps({'failover_confirm': {'consent_id': evt['consent_id'], 'fallback_model': evt['fallback_model']}})}\n\n"
                 elif kind == "files":
                     yield f"data: {json.dumps({'files': evt['files']})}\n\n"
                 elif kind == "tools_granted":
@@ -2146,6 +2410,7 @@ async def run_three_agent_loop(
                 gather_task.cancel()
         _terminal_failure = _terminal_tool_failure(results)
         if _terminal_failure:
+            _flag_turn_error(task_id)
             yield f"data: {json.dumps({'text': _terminal_failure['user_message']})}\n\n"
             yield f"data: {json.dumps({'usage': {'input_tokens': _total_input, 'output_tokens': _total_output}})}\n\n"
             await _log_turn_end_safe(
@@ -2253,6 +2518,7 @@ async def run_three_agent_loop(
             _log.warning("[verifier] streaming failed: %s — falling back to draft_text", _verif_exc)
 
         if not verif_text and not draft_text:
+            _flag_turn_error(task_id)
             yield f"data: {json.dumps({'stalled': True, 'message': 'Gator completed the task but could not produce a final answer — the verifier and executor both returned empty. Click Continue to retry.'})}\n\n"
             break
         if verif_text.startswith("RETRY:") and _retry < 2:
