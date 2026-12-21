@@ -27,6 +27,9 @@ _log = logging.getLogger(__name__)
 _SUPERVISOR_INTERVAL = 60.0  # seconds between health checks
 _thread: threading.Thread | None = None
 _stop_event = threading.Event()
+# Specs whose start was refused for host consent ("needs your approval"). They are not faults to warn about every
+# tick: the user has not approved them yet. Each is warned about once and stays here until a tick starts it.
+_consent_waiting: set[str] = set()
 
 
 def _port_open(host: str, port: int, timeout: float = 1.0) -> bool:
@@ -59,20 +62,36 @@ def _is_server_alive(spec: dict) -> bool:
     return _port_open("127.0.0.1", port, timeout=2.0)
 
 
+def _spec_key(spec: dict) -> str:
+    return f"{spec.get('command', '')}:{' '.join(str(a) for a in spec.get('args', []))}"
+
+
 def _respawn(spec: dict) -> bool:
-    """Respawn a server from its persisted spawn spec. Returns True on success."""
+    """Respawn a server from its persisted spawn spec. Returns True on success.
+
+    A refusal for host consent is not a fault: the user has not approved this server yet, so it waits rather than
+    warning every tick. The first refusal is reported once; later ticks stay quiet until the user approves, at which
+    point the start succeeds and the spec leaves `_consent_waiting`."""
     from routes.mcp_routes import _spawn_server_process
     command = spec.get("command", "")
     args = spec.get("args", [])
     env = spec.get("env", {})
     url = spec.get("url", "")
+    key = _spec_key(spec)
     if not command or not args:
         _log.warning("[supervisor] skipping respawn — missing command/args in spec: %r", spec)
         return False
     result = _spawn_server_process(command, args, env, url, wait_for_port=False)
     if result.get("ok"):
+        _consent_waiting.discard(key)
         _log.info("[supervisor] respawned %s %s (pid=%s)", command, ' '.join(args), result.get("pid"))
         return True
+    if result.get("needs_host_consent"):
+        if key not in _consent_waiting:
+            _consent_waiting.add(key)
+            _log.info("[supervisor] %s waits for the user's approval to run on this computer: %s",
+                      command, result.get("error"))
+        return False
     _log.warning("[supervisor] respawn failed for %s %s: %s", command, ' '.join(args), result.get("error"))
     return False
 
