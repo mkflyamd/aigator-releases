@@ -20,9 +20,9 @@ from remote.commands import peer_label
 READY_SECONDS = 15.0
 CACHE_SECONDS = 15.0
 WINDOW_SECONDS = 3600.0
-SAFE_MODES = frozenset(("default", "plan"))
+SAFE_MODES = frozenset(("default", "plan", "auto"))
 SCREEN_TAIL_CHARS = 4000
-_SKIPS_PROMPTS = re.compile(r"bypass permissions on|accept edits on|auto-accept|auto mode on", re.IGNORECASE)
+_SKIPS_PROMPTS = re.compile(r"bypass permissions on|accept edits on|auto-accept", re.IGNORECASE)
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
 _SHORT_CHARS = 8
 UNTITLED = "Untitled"
@@ -136,6 +136,9 @@ class WakeGateway:
             await self._check_permission_mode(pty_id)
 
         try:
+            if peer.state == "suspended":
+                # Waking a session only to refuse it would leave it running for nobody.
+                _judge_mode(peer.entry.get("mode"))
             result = await agent_wake.deliver_entry(
                 sender,
                 peer.entry,
@@ -155,16 +158,24 @@ class WakeGateway:
         be a way past the approval prompts. A mode that cannot be read is treated as unsafe."""
         import agent_wake
 
-        mode = await asyncio.to_thread(_read_mode, pty_id)
-        if mode is None:
-            raise agent_wake.WakeRefused(
-                "unknown_mode",
-                "It has not reported its permission mode, so I cannot tell whether it asks before acting.",
-            )
-        if mode not in SAFE_MODES or await asyncio.to_thread(_screen_skips_prompts, pty_id):
-            raise agent_wake.WakeRefused(
-                "unsafe_mode", "It is set to run without asking for permission, so I will not message it."
-            )
+        _judge_mode(await asyncio.to_thread(_read_mode, pty_id))
+        if await asyncio.to_thread(_screen_skips_prompts, pty_id):
+            raise agent_wake.WakeRefused("unsafe_mode", _UNSAFE_REASON)
+
+
+_UNSAFE_REASON = "It is set to run without asking for permission, so I will not message it."
+
+
+def _judge_mode(mode: str | None) -> None:
+    import agent_wake
+
+    if mode is None:
+        raise agent_wake.WakeRefused(
+            "unknown_mode",
+            "It has not reported its permission mode, so I cannot tell whether it asks before acting.",
+        )
+    if mode not in SAFE_MODES:
+        raise agent_wake.WakeRefused("unsafe_mode", _UNSAFE_REASON)
 
 
 def _read_mode(pty_id: str) -> str | None:

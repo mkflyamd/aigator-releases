@@ -32,17 +32,18 @@ class Endpoint:
     id: str
     name: str = ""
     project_id: str | None = None
+    session_id: str = ""
 
     @property
     def kind(self) -> str:
         return self.id.partition(":")[0]
 
     def as_dict(self) -> dict:
-        return {"id": self.id, "name": self.name, "project_id": self.project_id}
+        return {"id": self.id, "name": self.name, "project_id": self.project_id, "session_id": self.session_id}
 
 
-def pty_endpoint(pty_id: str, name: str = "", project_id: str | None = None) -> Endpoint:
-    return Endpoint(f"pty:{pty_id}", name, project_id)
+def pty_endpoint(pty_id: str, name: str = "", project_id: str | None = None, session_id: str = "") -> Endpoint:
+    return Endpoint(f"pty:{pty_id}", name, project_id, session_id)
 
 
 def chat_endpoint(tab: str, name: str = "", project_id: str | None = None) -> Endpoint:
@@ -72,6 +73,8 @@ class Task:
     reason: str = ""
     delivery: str = ""
     extra: dict = field(default_factory=dict)
+    resolved: str = ""
+    named: str = ""
 
     def as_a2a(self) -> dict:
         """The task as an A2A Task. The relay's own fields live under one namespaced metadata key."""
