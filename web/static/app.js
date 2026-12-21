@@ -124,6 +124,7 @@ const GATOR_ACTIONS = new Set([
   '_caAddLocalProject',
   '_caAddGitHubProject',
   '_caShowSessionDropdown',
+  '_caShowBranchMenu',
 ]);
 
 function openExternal(url) {
@@ -669,6 +670,7 @@ const SKILL_REGISTRY = [
     label: 'Browse Web',
     icon: ICON('browser'),
     chipAlias: 'browse',
+    _browserPane: true,
     category: 'Productivity',
     chipClass: 'chip-browser',
     connected: true,
@@ -837,6 +839,7 @@ _GOOGLE_SERVICES.forEach((svc) => {
     chipClass: 'chip-skill',
     railHidden: true,
     _userCreated: true,
+    description: s.description || '',
     actions: [],
   });
 });
@@ -1029,6 +1032,7 @@ const DEFAULT_DOCK_FAVS = [
   'jira',
   'slack',
   'code_agent',
+  'browser',
 ];
 const DOCK_ICON_MAP = { email: 'outlook' };
 const _dockIconFile = (id) => DOCK_ICON_MAP[id] || id;
@@ -1128,6 +1132,9 @@ function renderDock() {
     const badge = document.createElement('span');
     badge.className = 'dock-badge hidden';
     badge.id = 'dock-badge-' + skill.id;
+    badge.setAttribute('aria-hidden', 'true');
+    btn.dataset.railLabel = skill.label;
+    btn.setAttribute('aria-label', skill.label);
     btn.appendChild(badge);
 
     if (skill.connected) {
@@ -1318,6 +1325,9 @@ function renderLauncher() {
       const badge = document.createElement('span');
       badge.className = 'launcher-app-badge hidden';
       badge.id = 'launcher-badge-' + skill.id;
+      badge.setAttribute('aria-hidden', 'true');
+      app.dataset.railLabel = skill.label;
+      app.setAttribute('aria-label', skill.label);
       app.appendChild(badge);
 
       app.addEventListener('click', () => selectSkill(skill.id));
@@ -1439,6 +1449,27 @@ function _formatBytes(bytes) {
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
+function _dropEarlierFileCard(row, name) {
+  let replaced = false;
+  row.querySelectorAll('.ofc-wrapper').forEach((w) => {
+    if (w.dataset.fileName === name) {
+      w.remove();
+      replaced = true;
+    }
+  });
+  return replaced;
+}
+
+function _phaseLine(text, startedAtMs, nowMs) {
+  if (!startedAtMs) return { text, level: 'info' };
+  const seconds = Math.max(0, Math.floor((nowMs - startedAtMs) / 1000));
+  if (seconds < 10) return { text, level: 'info' };
+  const minutes = Math.floor(seconds / 60);
+  const clock = minutes ? `${minutes}m ${seconds % 60}s` : `${seconds}s`;
+  if (seconds < 120) return { text: `${text} · ${clock}`, level: 'info' };
+  return { text: `${text} · ${clock} · Taking longer than usual`, level: 'warn' };
+}
+
 /* ── File chip remove wiring ─────────────────────────── */
 // The chip lives inside #chat-input, a contenteditable host. A bare `click`
 // listener on a child button is swallowed there because the preceding
@@ -1547,7 +1578,14 @@ const _TP_SKILL_IDS = new Set([
   'slack',
   'confluence',
   'code_agent',
+  'browser',
 ]); // defined before third-pane.js loads
+
+// Skills that open as a native shell web pane: user-added apps, Google Workspace services,
+// and the built-in Browser.
+function _isShellWebPaneSkill(skill) {
+  return !!(skill && (skill._customApp || skill._googleService || skill._browserPane));
+}
 // Google Workspace service skills — open as native shell panes.
 _GOOGLE_SERVICES.forEach((svc) => {
   _TP_SKILL_IDS.add(svc.id);
@@ -1601,6 +1639,7 @@ function _setPromptDisabled(disabled) {
 function selectSkill(id) {
   const skill = SKILL_MAP[id];
   if (!skill) return;
+  window.gatorShell?.paneTraceClick?.(id);
 
   // Coming-soon skills show inline panel instead of acting
   if (_COMING_SOON_SKILLS[id]) {
@@ -1695,7 +1734,8 @@ function _addSkillChip(skillId) {
     ? `<span class="skill-alpha-badge">${skill.labelBadge}</span>`
     : '';
   const iconHtml = skill.icon ? `<span class="chip-skill-icon">${skill.icon}</span>` : '';
-  chip.innerHTML = `${iconHtml}${alias}${alphaBadge ? ' ' + alphaBadge : ''} <button class="chip-remove" aria-label="Remove ${skill.label} context">\u2715</button>`;
+  chip.innerHTML = `${iconHtml}${alias}${alphaBadge ? ' ' + alphaBadge : ''} <button class="chip-remove">\u2715</button>`;
+  chip.querySelector('.chip-remove').setAttribute('aria-label', `Remove ${skill.label} context`);
   chip.querySelector('.chip-remove').addEventListener('click', (e) => {
     e.stopPropagation();
     removeChip(skillId);
@@ -1743,14 +1783,98 @@ function _ensureAddSkillBtn() {
   }
 }
 
+// Declared this early because _updatePlaceholder runs during startup, before the tab system below is set up.
+let _tabs = [];
+let _activeTabId = '';
+const _chatTaskIds = new Map(); // tabId -> task_id for the active chat request
+const _pendingTabCards = new Map(); // tabId -> Map(cardId -> {draw, expired}); drawn again each time the tab is shown
+const _pendingSandboxCards = new Map(); // tabId -> Map(requestId -> card data); drawn again each time the tab is shown
+const _runsByTab = new Map(); // tabId -> Map(runId -> { stop, followed }): host commands preparing or running in that tab
+const _runsWatch = new Map(); // tabId -> timer that polls the tab's run records while a command nobody follows runs
+// Every word the composer shows while a reply or a command runs, or a card waits for an answer.
+const _COMPOSER_TEXT = {
+  placeholderQueue: 'Enter to queue',
+  sendMessage: 'Send message',
+  queueMessage: 'Queue message',
+  stopReply: 'Stop reply',
+  stopCommand: 'Stop command',
+  queueReply: 'Queue this message. It sends when the reply finishes.',
+  queueCommand: 'Queue this message. It sends when the command finishes.',
+  queueCard: 'Queue this message. It sends after you answer the card.',
+  statusReply: 'Next message sends when this reply finishes',
+  statusCommand: 'Next message sends when this command finishes',
+  statusCard: 'Waiting for your answer on the card',
+  pausedReply: 'Paused: you stopped the reply',
+  pausedCommand: 'Paused: you stopped the command',
+  pausedError: 'Paused: the reply hit an error',
+  pausedRestored: 'Paused: restored after restart',
+};
+
+// Busy means a reply is live or a host command is preparing or running. A card waiting for an answer is not busy:
+// nothing is running, but the queue still holds because a queued message is never the answer to a card.
+function _commandRunning(tabId) {
+  return (_runsByTab.get(tabId)?.size || 0) > 0;
+}
+function _tabBusy(tabId) {
+  return _chatTaskIds.has(tabId) || _commandRunning(tabId);
+}
+// A card the user still has to answer. The card whose command is already running is not one.
+function _queueCardHold(tabId) {
+  const runs = _runsByTab.get(tabId);
+  for (const requestId of _pendingSandboxCards.get(tabId)?.keys() || []) {
+    if (!runs?.has(requestId)) return true;
+  }
+  for (const entry of _pendingTabCards.get(tabId)?.values() || []) {
+    if (entry.survivesTurn && !entry.expired) return true;
+  }
+  return false;
+}
+// The button is Send, Stop (reply), Stop command, or Queue (with its own outline Stop beside it). A card waiting for
+// an answer never offers Stop, and a Stop never cancels the other kind of work.
+function _composerButtonMode(streaming, canQueue, commandRunning = false, cardOpen = false) {
+  if (cardOpen) return canQueue ? 'queue' : 'send';
+  if (streaming) return canQueue ? 'queue' : 'stop';
+  if (commandRunning) return canQueue ? 'queue' : 'stop-command';
+  return 'send';
+}
+function _composerView(streaming, canQueue, commandRunning, cardOpen) {
+  const T = _COMPOSER_TEXT;
+  const mode = _composerButtonMode(streaming, canQueue, commandRunning, cardOpen);
+  const stopsCommand = commandRunning && !streaming && !cardOpen;
+  const title = {
+    send: '',
+    stop: T.stopReply,
+    'stop-command': T.stopCommand,
+    queue: cardOpen ? T.queueCard : stopsCommand ? T.queueCommand : T.queueReply,
+  }[mode];
+  return {
+    mode,
+    aria: {
+      send: T.sendMessage,
+      stop: T.stopReply,
+      'stop-command': T.stopCommand,
+      queue: T.queueMessage,
+    }[mode],
+    title,
+    placeholder: streaming || commandRunning || cardOpen ? T.placeholderQueue : '',
+    stopHidden: mode !== 'queue' || cardOpen,
+    stopLabel: stopsCommand ? T.stopCommand : T.stopReply,
+  };
+}
+
 /* ── Dynamic placeholder ──────────────────────────────── */
 const _DOC_SKILL_IDS = new Set(['docx', 'excel', 'ppt']);
 
 function _updatePlaceholder() {
   const inp = document.getElementById('chat-input');
   if (!inp || inp.contentEditable === 'false') return;
-  // Guide div handles all education — placeholder is empty
-  inp.dataset.placeholder = '';
+  // Guide div handles all education — placeholder is empty, except while a reply or command runs or a card waits: Enter queues.
+  inp.dataset.placeholder = _composerView(
+    !!document.getElementById('send-btn')?.classList.contains('is-streaming'),
+    false,
+    _commandRunning(_activeTabId),
+    _queueCardHold(_activeTabId),
+  ).placeholder;
 }
 
 function _setRailActive(id) {
@@ -1763,26 +1887,93 @@ function _setRailActive(id) {
 }
 
 /* ── Dock / Launcher unread badge ─────────────────────── */
+function _railBadgeName(label, count) {
+  return count > 0 ? label + ', ' + count + ' unread' : label;
+}
+
+function _setRailBadge(badge, count) {
+  if (count > 0) {
+    badge.textContent = count > 99 ? '99+' : String(count);
+    badge.classList.remove('hidden');
+  } else {
+    badge.textContent = '';
+    badge.classList.add('hidden');
+  }
+  const owner = badge.parentElement;
+  if (owner) owner.setAttribute('aria-label', _railBadgeName(owner.dataset.railLabel || '', count));
+}
+
 function updateRailBadge(skillId, count) {
   const dockBadge = document.getElementById('dock-badge-' + skillId);
-  if (dockBadge) {
-    if (count > 0) {
-      dockBadge.textContent = count > 99 ? '99+' : String(count);
-      dockBadge.classList.remove('hidden');
-    } else {
-      dockBadge.textContent = '';
-      dockBadge.classList.add('hidden');
-    }
-  }
+  if (dockBadge) _setRailBadge(dockBadge, count);
   const launcherBadge = document.getElementById('launcher-badge-' + skillId);
-  if (launcherBadge) {
-    if (count > 0) {
-      launcherBadge.textContent = count > 99 ? '99+' : String(count);
-      launcherBadge.classList.remove('hidden');
-    } else {
-      launcherBadge.textContent = '';
-      launcherBadge.classList.add('hidden');
-    }
+  if (launcherBadge) _setRailBadge(launcherBadge, count);
+  window._railBadgeCounts = window._railBadgeCounts || {};
+  const previous = window._railBadgeCounts[skillId];
+  window._railBadgeCounts[skillId] = count;
+  const owner = (dockBadge || launcherBadge || {}).parentElement;
+  const live = document.getElementById('rail-badge-live');
+  if (live && owner && previous !== undefined && previous !== count) {
+    const label = owner.dataset.railLabel || skillId;
+    live.textContent = count > 0 ? _railBadgeName(label, count) : label + ', no unread';
+  }
+}
+
+/* Teams rail badge: every writer goes through publishTeamsBadge so they cannot disagree.
+   The shell reports native Teams' own count (updateNativeBadge); the chat list is the fallback. */
+function teamsBadgeCount(chats) {
+  return (chats || []).filter((c) => c.badge_unread && c._unread !== false).length;
+}
+
+function publishTeamsBadge(chats) {
+  window._teamsBadgeChats = chats || [];
+  const native = window._nativeBadge && window._nativeBadge.teams;
+  updateRailBadge('teams', typeof native === 'number' ? native : teamsBadgeCount(chats));
+}
+
+function publishEmailBadge(graphTotal) {
+  window._emailBadgeGraph = graphTotal;
+  const native = window._nativeBadge && window._nativeBadge.email;
+  updateRailBadge('email', typeof native === 'number' ? native : graphTotal);
+}
+function updateNativeBadge(id, count) {
+  // A non-number count means the native app has no opinion (Slack signed out, Outlook not
+  // running). For a shell-reported id that is not "keep the last number": the previous count is
+  // stale, so drop it and let the fallback (or zero) show.
+  if (typeof count !== 'number') {
+    clearNativeBadge(id);
+    return;
+  }
+  window._nativeBadge = window._nativeBadge || {};
+  window._nativeBadgeAt = window._nativeBadgeAt || {};
+  window._nativeBadge[id] = count;
+  window._nativeBadgeAt[id] = Date.now();
+  if (!window._nativeBadgeSweep)
+    window._nativeBadgeSweep = setInterval(() => expireStaleNativeBadges(Date.now()), 15000);
+  if (id === 'teams') publishTeamsBadge(window._teamsBadgeChats);
+  else if (id === 'email') publishEmailBadge(window._emailBadgeGraph);
+  else updateRailBadge(id, count);
+}
+
+/* The shell's view is gone or unreadable: drop its native count so the fallback (or zero) shows. */
+function clearNativeBadge(id) {
+  if (window._nativeBadge) delete window._nativeBadge[id];
+  if (window._nativeBadgeAt) delete window._nativeBadgeAt[id];
+  if (id === 'teams') publishTeamsBadge(window._teamsBadgeChats);
+  else if (id === 'email') {
+    if (typeof window._emailBadgeGraph === 'number') publishEmailBadge(window._emailBadgeGraph);
+  } else updateRailBadge(id, 0);
+}
+
+/* The shell reports every 15s. Three missed reports mean polling stopped, so the last native
+   count is no longer true. The desktop Outlook count is polled over HTTP and has the same
+   failure mode (a route that keeps failing never republishes), so it expires the same way. */
+function expireStaleNativeBadges(now) {
+  const shellReported = ['slack', 'teams', 'email'];
+  const values = window._nativeBadge || {};
+  const at = window._nativeBadgeAt || {};
+  for (const id of shellReported) {
+    if (typeof values[id] === 'number' && now - (at[id] || 0) > 45000) clearNativeBadge(id);
   }
 }
 
@@ -1810,6 +2001,115 @@ function _wireMentionRowFocus(item) {
   });
 }
 
+const _PICKER_ACRONYMS = new Set([
+  'mcp',
+  'ai',
+  'api',
+  'sso',
+  'pdf',
+  'sql',
+  'ui',
+  'ux',
+  'csv',
+  'url',
+]);
+
+// A readable name from an id or file name: "snowflake-mcp-2.1.2.zip" -> "Snowflake MCP".
+function _readableSkillName(raw) {
+  return String(raw || '')
+    .replace(/\.(zip|skill|md)$/i, '')
+    .replace(/[-_ ]v?\d+(\.\d+)+$/i, '')
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((w) =>
+      _PICKER_ACRONYMS.has(w.toLowerCase())
+        ? w.toUpperCase()
+        : w.charAt(0).toUpperCase() + w.slice(1),
+    )
+    .join(' ');
+}
+
+// What a picker row shows: the name after "/" and the readable text on the right. A bundled skill
+// ("plugin__skill") shows its own name with the plugin on the right; a label that is really a file
+// name or an internal id is replaced by a readable name.
+function _pickerRowText(s) {
+  const sep = s.id.indexOf('__');
+  if (sep > 0) {
+    return { alias: s.id.slice(sep + 2), right: _readableSkillName(s.id.slice(0, sep)) };
+  }
+  const label = s.label || '';
+  if (s._mcpInjected) {
+    // Same capitalise-the-id rule as the Settings page; "server" tells it apart from a skill of the same name.
+    const name = /^[a-z0-9][a-z0-9_.-]*$/.test(label) ? _readableSkillName(label) : label;
+    return { alias: s.chipAlias || s.id, right: /server$/i.test(name) ? name : name + ' server' };
+  }
+  const rough = !label || label === s.id || /\.(zip|skill|md)$/i.test(label);
+  return { alias: s.chipAlias || s.id, right: rough ? _readableSkillName(label || s.id) : label };
+}
+
+function _pickerGroupOf(s) {
+  if (s._mcpInjected) return 'mcp';
+  return s._userCreated ? 'skills' : 'apps';
+}
+
+// Split filtered skills into the picker's labelled groups, in order; a group with no matches is
+// dropped. Browsing (no query) lists the user's own skills first, then installed ones A-Z; a query
+// keeps the relevance order.
+function _groupPickerSkills(matches, hasQuery) {
+  const defs = [
+    { key: 'skills', title: 'Skills' },
+    { key: 'mcp', title: 'MCP servers' },
+    { key: 'apps', title: 'Apps' },
+  ];
+  return defs
+    .map((d) => {
+      let items = matches.filter((s) => _pickerGroupOf(s) === d.key);
+      if (d.key === 'skills' && !hasQuery) {
+        const rank = (s) => (s.category === 'Mine' ? 0 : 1);
+        items = items.slice().sort((a, b) => {
+          const key = (s) => (s.chipAlias || s.id).toLowerCase();
+          return rank(a) - rank(b) || key(a).localeCompare(key(b));
+        });
+      }
+      return { key: d.key, title: d.title, items };
+    })
+    .filter((g) => g.items.length);
+}
+
+function _addPickerGroup(dd, title) {
+  const group = document.createElement('div');
+  group.className = 'skill-mention-group';
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', title);
+  const lbl = document.createElement('div');
+  lbl.className = 'skill-mention-section';
+  lbl.setAttribute('aria-hidden', 'true');
+  lbl.textContent = title;
+  group.appendChild(lbl);
+  dd.appendChild(group);
+  return group;
+}
+
+// Fills a "/" menu row's main zone: icon, then the name and badge on one line
+// with an optional one-line description under them. The description is
+// user-installed SKILL.md text, so it is only ever set via textContent.
+function _fillMentionMain(mainZone, iconHtml, nameHtml, badgeHtml, description) {
+  mainZone.innerHTML = `<span class="skill-mention-icon">${iconHtml}</span>`;
+  const text = document.createElement('span');
+  text.className = 'skill-mention-text';
+  const line = document.createElement('span');
+  line.className = 'skill-mention-line';
+  line.innerHTML = `<span class="skill-mention-name">${nameHtml}</span><span class="skill-mention-badge">${badgeHtml}</span>`;
+  text.appendChild(line);
+  if (description) {
+    const desc = document.createElement('span');
+    desc.className = 'skill-mention-desc';
+    desc.textContent = description;
+    text.appendChild(desc);
+  }
+  mainZone.appendChild(text);
+}
+
 function _openSkillPickerDropdown(query) {
   // If dropdown is already open with the same query, don't rebuild (preserves expanded state)
   if (_mentionDropdown && _slashCurrentQuery === query) return;
@@ -1832,7 +2132,12 @@ function _openSkillPickerDropdown(query) {
     return;
   }
 
-  if (skillMatches.length) _addSectionLabel(_mentionDropdown, 'SKILLS');
+  const pickerGroups = _groupPickerSkills(skillMatches, !!q);
+  const groupEls = {};
+  pickerGroups.forEach((g) => {
+    groupEls[g.key] = _addPickerGroup(_mentionDropdown, g.title);
+  });
+  const orderedSkills = pickerGroups.flatMap((g) => g.items);
 
   const hasImages = _aigatorImages.length > 0;
 
@@ -1855,8 +2160,8 @@ function _openSkillPickerDropdown(query) {
   // them in the fallback flat section below.
   const _nestedCommandNames = new Set();
 
-  skillMatches.forEach((s) => {
-    const alias = s.chipAlias || s.id;
+  orderedSkills.forEach((s) => {
+    const rowText = _pickerRowText(s);
     const badgeHtml = s.labelBadge ? ` <span class="skill-alpha-badge">${s.labelBadge}</span>` : '';
     const actions = (s.actions || []).filter(
       (a) => !(s.id === 'gator' && a.group === 'export' && !hasImages),
@@ -1884,7 +2189,14 @@ function _openSkillPickerDropdown(query) {
 
     const mainZone = document.createElement('span');
     mainZone.className = 'skill-mention-main';
-    mainZone.innerHTML = `<span class="skill-mention-icon">${s.icon}</span><span class="skill-mention-name">/${alias}</span><span class="skill-mention-badge">${s.label}${badgeHtml}</span>`;
+    _fillMentionMain(
+      mainZone,
+      s.icon,
+      `/${escapeHtml(rowText.alias)}`,
+      `${escapeHtml(rowText.right)}${badgeHtml}`,
+      s.description,
+    );
+    if (s.description) item.title = s.description;
     mainZone.addEventListener('mousedown', (e) => {
       e.preventDefault();
       _commitSkillChipOnly(s, '/');
@@ -1969,7 +2281,7 @@ function _openSkillPickerDropdown(query) {
 
     _wireMentionRowFocus(item);
 
-    _mentionDropdown.appendChild(wrapper);
+    groupEls[_pickerGroupOf(s)].appendChild(wrapper);
   });
 
   // Fallback flat COMMANDS section — only for commands whose plugin skill
@@ -1978,7 +2290,7 @@ function _openSkillPickerDropdown(query) {
   // corresponding skill row).  Commands already nested above are excluded.
   const orphanedCommands = commandMatches.filter((c) => !_nestedCommandNames.has(c.name));
   if (orphanedCommands.length) {
-    _addSectionLabel(_mentionDropdown, 'COMMANDS');
+    const commandsGroup = _addPickerGroup(_mentionDropdown, 'Commands');
     orphanedCommands.forEach((cmd) => {
       const item = document.createElement('div');
       item.className = 'skill-mention-item';
@@ -1988,7 +2300,8 @@ function _openSkillPickerDropdown(query) {
       const mainZone = document.createElement('span');
       mainZone.className = 'skill-mention-main';
       const subtitle = cmd.description || (cmd.plugin_id ? `from ${cmd.plugin_id}` : '');
-      mainZone.innerHTML = `<span class="skill-mention-icon">/</span><span class="skill-mention-name">/${escapeHtml(cmd.name)}</span><span class="skill-mention-badge">${escapeHtml(subtitle)}</span>`;
+      _fillMentionMain(mainZone, '/', `/${escapeHtml(cmd.name)}`, '', subtitle);
+      if (subtitle) item.title = subtitle;
       mainZone.addEventListener('mousedown', (e) => {
         e.preventDefault();
         _commitCommandOnly(cmd);
@@ -1997,7 +2310,7 @@ function _openSkillPickerDropdown(query) {
 
       _wireMentionRowFocus(item);
 
-      _mentionDropdown.appendChild(item);
+      commandsGroup.appendChild(item);
     });
   }
 
@@ -2664,7 +2977,7 @@ async function openPinDropdown(query) {
 }
 
 // Build a canonical pin-ref chip element (icon + label, no X button).
-// Single source of truth for chip markup so every insertion path — the Shift+{
+// Single source of truth for chip markup so every insertion path — the Shift+?
 // dropdown AND the Electron shell's Slack/Teams pin forwarder — produces an
 // identical-looking chip. pin: { source, id, label }.
 function buildPinChipEl(pin) {
@@ -2675,7 +2988,7 @@ function buildPinChipEl(pin) {
   chip.dataset.pinId = pin.id;
   chip.title = `${pin.source}: ${pin.label}`;
   const iconHtml = _pinSourceIcon(pin.source, 14);
-  if (iconHtml.startsWith('<img')) {
+  if (iconHtml.startsWith('<img') || iconHtml.startsWith('<svg')) {
     chip.innerHTML = `${iconHtml} ${escapeHtml(pin.label)}`;
   } else {
     chip.textContent = `${iconHtml} ${pin.label}`;
@@ -2684,7 +2997,7 @@ function buildPinChipEl(pin) {
 }
 
 // Insert a pin chip at the current caret in the chat composer, exactly as the
-// Shift+{ dropdown does (no trailing line/space, no X button). Called by the
+// Shift+? dropdown does (no trailing line/space, no X button). Called by the
 // Electron shell's pin forwarder via executeJavaScript so shell-pinned chips
 // match dropdown-pinned chips. Returns 'ok' | 'no input'.
 window.insertPinChipAtCaret = function (pin) {
@@ -2715,7 +3028,7 @@ window.insertPinChipAtCaret = function (pin) {
 
 function commitPinMention(pin) {
   closePinDropdown();
-  _replaceAtHashInInput('{', () => buildPinChipEl(pin));
+  _replaceAtHashInInput('?', () => buildPinChipEl(pin));
 }
 
 /* ── @ mention dropdown ──────────────────────────────── */
@@ -4124,6 +4437,30 @@ function _saveTabDisplayHtml(tabId, html, trimToCount) {
   }
 }
 
+// Takes back the newest saved display entry (a queued send the server did not take).
+function _unsaveTabDisplayHtml(tabId) {
+  if (!tabId) return;
+  const key = 'tab-disp-' + tabId;
+  try {
+    const store = JSON.parse(localStorage.getItem(key) || '[]');
+    store.pop();
+    localStorage.setItem(key, JSON.stringify(store));
+  } catch (e) {
+    console.warn('could not take back the saved display entry for tab', tabId, e);
+  }
+}
+
+// A queued send the server did not take leaves its message in the queue, so the transcript must not keep a copy of
+// it: the retry adds its own.
+function _discardUnsentQueuedSend(tabId, sent) {
+  sent.userMsg?.remove();
+  sent.assistantMsg?.remove();
+  const at = sent.history.lastIndexOf(sent.entry);
+  if (at >= 0) sent.history.splice(at, 1);
+  _saveTabHistory(tabId, sent.history);
+  _unsaveTabDisplayHtml(tabId);
+}
+
 function _loadTabDisplayHtml(tabId) {
   try {
     return JSON.parse(localStorage.getItem('tab-disp-' + tabId) || '[]');
@@ -4219,12 +4556,62 @@ function _renderDraftItems(tabId, items, scroll) {
   });
 }
 
+function _markTabNeedsAttention(tabId, message) {
+  _tabsWithUpdates.add(tabId);
+  document.querySelector?.(`.tab-item[data-tab-id="${tabId}"]`)?.classList.add('tab-has-update');
+  _showConnectivityToast(message, 'info');
+}
+
+// An approval card belongs to the tab whose turn asked. Another tab only gets a cue; the card is
+// drawn when that tab is shown, because a tab's chat is rebuilt from history on every switch.
+function _routeCardToTab(tabId, cardId, draw, { survivesTurn = false } = {}) {
+  if (!tabId || !cardId) return;
+  if (!_pendingTabCards.has(tabId)) _pendingTabCards.set(tabId, new Map());
+  _pendingTabCards.get(tabId).set(cardId, { draw, expired: false, survivesTurn });
+  if (tabId === _activeTabId) {
+    draw();
+    return;
+  }
+  _markTabNeedsAttention(tabId, 'AI Gator needs your approval in another tab.');
+}
+
+function _resolveTabCard(tabId, cardId) {
+  _pendingTabCards.get(tabId)?.delete(cardId);
+}
+
+function _expireTabCard(tabId, cardId) {
+  const entry = _pendingTabCards.get(tabId)?.get(cardId);
+  if (entry) entry.expired = true;
+}
+
+function _renderTabCards(tabId) {
+  _pendingTabCards.get(tabId)?.forEach((entry, cardId) => {
+    entry.draw();
+    if (entry.expired) _expireConfirmCardById(cardId);
+  });
+}
+
+// The turn is over: a card still waiting can no longer be answered. Expired ones stay to be shown once.
+// Cards that re-send the request when answered (survivesTurn) stay until answered or a new turn starts.
+function _dropStaleTabCards(tabId) {
+  _pendingTabCards.get(tabId)?.forEach((entry, cardId) => {
+    if (!entry.expired && !entry.survivesTurn) _resolveTabCard(tabId, cardId);
+  });
+}
+
+// A new turn started in the tab: a card that outlived its own turn can no longer be answered usefully.
+function _dropSurvivingTabCards(tabId) {
+  _pendingTabCards.get(tabId)?.forEach((entry, cardId) => {
+    if (entry.survivesTurn) _resolveTabCard(tabId, cardId);
+  });
+}
+
 function _renderTabDrafts(tabId) {
   _renderDraftItems(tabId, _loadTabDrafts(tabId), true);
 }
 
 function _renderTabSandboxCards(tabId) {
-  _pendingSandboxCards.get(tabId)?.forEach((data) => _showSandboxApproval(data, tabId));
+  _pendingSandboxCards.get(tabId)?.forEach((data) => _showSandboxApproval(data, tabId, true));
 }
 
 function _routeDraftToTab(tabId, draft, data) {
@@ -4370,13 +4757,19 @@ function _restoreChipsForTab(tabId) {
   _renderPinChip(tabId);
 }
 
-let _tabs = [];
-let _activeTabId = '';
 const _inflightRequests = new Map();
-const _chatTaskIds = new Map(); // tabId -> task_id for the active chat request
 const _locallyFinishedTasks = new Set(); // task ids already cleaned up here; their chat_done is late
 const _tabsWithUpdates = new Set(); // tabIds with completed responses the user hasn't seen
-const _pendingSandboxCards = new Map(); // tabId -> Map(requestId -> card data); drawn again each time the tab is shown
+const _hostRunsInFlight = new Map(); // requestId -> the Run request still going, so a redrawn card shows Stop
+const _hostShell = {
+  state: 'off',
+  running: [],
+  stopping: new Set(),
+  menu: false,
+  sig: '',
+  timer: null,
+  tick: null,
+};
 const _tabsWorking = new Set(); // tabIds with an in-flight request (animated working line)
 let _revealActiveTabOnRender = false; // true = unconditionally scroll active tab into view on next render
 let _preserveScrollOnRender = false; // true = closing a tab; keep scroll position, only nudge if needed
@@ -4509,7 +4902,13 @@ function _deriveTitle(hist) {
   const first = hist.find((m) => m.role === 'user');
   if (!first) return 'New Chat';
   const text = typeof first.content === 'string' ? first.content : '';
-  return text.replace(/@\w+/g, '').trim().slice(0, 25) || 'New Chat';
+  return _stripPinTokens(text.replace(/@\w+/g, '')).slice(0, 25) || 'New Chat';
+}
+
+function _stripPinTokens(t) {
+  return String(t)
+    .replace(/\[Pin:[^\]]*(\]|$)/g, '')
+    .trim();
 }
 
 function _showChatOrOnboarding() {
@@ -4616,8 +5015,11 @@ function switchTab(tabId) {
   // Save current (history + chips snapshot)
   _saveActiveTabHistory();
   // Swap
+  _queueRearmStop(_leavingTabId); // the tab being left stops retrying; coming back starts afresh
   _activeTabId = tabId;
   setTimeout(() => _flushSandboxFollowUp(tabId), 0);
+  _renderQueue();
+  _queueRefresh(tabId);
   history = _loadTabHistory(tabId);
   _restoreChipsForTab(tabId);
   _saveTabs();
@@ -4713,6 +5115,7 @@ function switchTab(tabId) {
   }
   _renderDraftItems(tabId, _tabDrafts.rest, false);
   _renderTabSandboxCards(tabId);
+  _renderTabCards(tabId);
   const inflight = _inflightRequests.get(tabId);
   if (inflight?.msgDiv && msgs && !msgs.contains(inflight.msgDiv)) {
     inflight.msgDiv.classList.add('typing');
@@ -4740,6 +5143,9 @@ function switchTab(tabId) {
     sendBtn.disabled = false;
     setStatus('idle');
   }
+  // The button, hint and queue line depend on this tab's commands and cards too, not only on its reply.
+  _syncComposerButton();
+  _runsSeed(tabId);
 
   // Clear any tab update indicator when switching to that tab
   _tabsWithUpdates.delete(tabId);
@@ -4840,6 +5246,10 @@ function closeTab(tabId) {
     _inflightRequests.delete(tabId);
     _pendingSandboxFollowUps.delete(tabId);
     _pendingSandboxCards.delete(tabId);
+    _pendingTabCards.delete(tabId);
+    _runsByTab.delete(tabId);
+    _runsWatchStop(tabId);
+    _queuePurgeTab(tabId);
     // Clear pin context and stored state
     fetch(`/api/context/pins?context_id=${tabId}`, { method: 'DELETE' }).catch((err) =>
       console.warn('Tab cleanup fetch failed:', err),
@@ -4938,6 +5348,57 @@ function _tabScrollTargetLeft(scrollRect, scrollLeft, clientWidth, elRect, pad) 
     return Math.max(0, elLeft - pad);
   }
   return scrollLeft;
+}
+
+// Overflow arrows for a horizontal tab scroller: shown only while there is
+// more to scroll to, and each click steps the strip. Shared by the chat tab
+// bar and the code-agent terminal tabs. Returns the refresh function so the
+// caller can re-run it after a re-render or resize; onOverflow(bool) lets the
+// chat bar drive its overflow-list button off the same measurement.
+function _wireTabScrollArrows(scroll, arrowL, arrowR, onOverflow) {
+  const updateArrows = () => {
+    const canLeft = scroll.scrollLeft > 1;
+    const canRight = scroll.scrollLeft < scroll.scrollWidth - scroll.clientWidth - 1;
+    arrowL.classList.toggle('visible', canLeft);
+    arrowR.classList.toggle('visible', canRight);
+    if (onOverflow) onOverflow(scroll.scrollWidth > scroll.clientWidth + 1);
+  };
+  arrowL.addEventListener('click', () => {
+    scroll.scrollBy({ left: -120, behavior: 'smooth' });
+  });
+  arrowR.addEventListener('click', () => {
+    scroll.scrollBy({ left: 120, behavior: 'smooth' });
+  });
+  scroll.addEventListener('scroll', updateArrows);
+  return updateArrows;
+}
+
+// Whether `el` is hidden (or sits under a sticky arrow) in `scroll`, and the
+// scrollLeft that reveals it with room to spare.
+function _tabRevealInfo(scroll, el) {
+  const scrollRect = scroll.getBoundingClientRect();
+  const elRect = el.getBoundingClientRect();
+  // Sticky scroll arrows (22px each) overlay tab content at the edges.
+  // A tab whose close button sits under an arrow is NOT fully visible.
+  const ARROW_W = 22;
+  const leftArrowOn = scroll.scrollLeft > 1;
+  const rightArrowOn = scroll.scrollLeft < scroll.scrollWidth - scroll.clientWidth - 1;
+  const effLeft = scrollRect.left + (leftArrowOn ? ARROW_W : 0);
+  const effRight = scrollRect.right - (rightArrowOn ? ARROW_W : 0);
+  // Visibility: tab must be entirely within the effective (arrow-adjusted) viewport.
+  const outOfView = elRect.left < effLeft - 1 || elRect.right > effRight + 1;
+  // rightPad accounts for the right arrow overlay so the target scroll
+  // position leaves room for the close button to be fully visible.
+  const rightPad = (rightArrowOn ? ARROW_W : 0) + 8;
+  const leftPad = (leftArrowOn ? ARROW_W : 0) + 8;
+  const target = _tabScrollTargetLeft(
+    scrollRect,
+    scroll.scrollLeft,
+    scroll.clientWidth - rightPad,
+    elRect,
+    leftPad,
+  );
+  return { outOfView, target };
 }
 
 function _renderTabBar() {
@@ -5177,21 +5638,9 @@ function _renderTabBar() {
   }
 
   // ── Scroll / overflow visibility ─────────────────────────────────────────
-  const updateArrows = () => {
-    const canLeft = scroll.scrollLeft > 1;
-    const canRight = scroll.scrollLeft < scroll.scrollWidth - scroll.clientWidth - 1;
-    const canOverflow = scroll.scrollWidth > scroll.clientWidth + 1;
-    arrowL.classList.toggle('visible', canLeft);
-    arrowR.classList.toggle('visible', canRight);
-    overflowBtn.classList.toggle('visible', canOverflow);
-  };
-  arrowL.addEventListener('click', () => {
-    scroll.scrollBy({ left: -120, behavior: 'smooth' });
-  });
-  arrowR.addEventListener('click', () => {
-    scroll.scrollBy({ left: 120, behavior: 'smooth' });
-  });
-  scroll.addEventListener('scroll', updateArrows);
+  const updateArrows = _wireTabScrollArrows(scroll, arrowL, arrowR, (canOverflow) =>
+    overflowBtn.classList.toggle('visible', canOverflow),
+  );
   // Restore previous scroll position.
   // Only scroll to reveal the active tab when it is genuinely out of view —
   // avoids jarring jumps when the user deletes a tab or re-renders for other reasons.
@@ -5201,28 +5650,7 @@ function _renderTabBar() {
   requestAnimationFrame(() => {
     const activeEl = scroll.querySelector('.tab-item.active');
     if (activeEl) {
-      const scrollRect = scroll.getBoundingClientRect();
-      const elRect = activeEl.getBoundingClientRect();
-      // Sticky scroll arrows (22px each) overlay tab content at the edges.
-      // A tab whose close button sits under an arrow is NOT fully visible.
-      const ARROW_W = 22;
-      const leftArrowOn = scroll.scrollLeft > 1;
-      const rightArrowOn = scroll.scrollLeft < scroll.scrollWidth - scroll.clientWidth - 1;
-      const effLeft = scrollRect.left + (leftArrowOn ? ARROW_W : 0);
-      const effRight = scrollRect.right - (rightArrowOn ? ARROW_W : 0);
-      // Visibility: tab must be entirely within the effective (arrow-adjusted) viewport.
-      const activeTabOutOfView = elRect.left < effLeft - 1 || elRect.right > effRight + 1;
-      // rightPad accounts for the right arrow overlay so the target scroll
-      // position leaves room for the close button to be fully visible.
-      const rightPad = (rightArrowOn ? ARROW_W : 0) + 8;
-      const leftPad = (leftArrowOn ? ARROW_W : 0) + 8;
-      const target = _tabScrollTargetLeft(
-        scrollRect,
-        scroll.scrollLeft,
-        scroll.clientWidth - rightPad,
-        elRect,
-        leftPad,
-      );
+      const { outOfView: activeTabOutOfView, target } = _tabRevealInfo(scroll, activeEl);
       if (_forcedScrollLeft !== null) {
         // Closing a tab: restore the exact pre-close scroll position.
         scroll.scrollLeft = _forcedScrollLeft;
@@ -5477,6 +5905,14 @@ function _togglePinPopover() {
   _showPinPopover();
 }
 
+function _groupPinsByScope(pins) {
+  const list = Array.isArray(pins) ? pins : [];
+  return {
+    globals: list.filter((p) => p.scope === 'global'),
+    locals: list.filter((p) => p.scope !== 'global'),
+  };
+}
+
 async function _showPinPopover() {
   const main = document.querySelector('.main');
   if (!main) return;
@@ -5484,7 +5920,7 @@ async function _showPinPopover() {
   backdrop.className = 'pin-popover-backdrop';
   const popover = document.createElement('div');
   popover.className = 'pin-popover';
-  popover.innerHTML = `<div class="pin-popover-header"><span class="pin-popover-title">\uD83D\uDC0A Gator's Context</span><span class="pin-popover-count"></span><button class="pin-popover-close">&times;</button></div><div class="pin-popover-hint"><span class="guide-key">Shift+{</span> in the prompt to reference a pinned item</div><div class="pin-popover-list"></div>`;
+  popover.innerHTML = `<div class="pin-popover-header"><span class="pin-popover-title">\uD83D\uDC0A Gator's Context</span><span class="pin-popover-count"></span><button class="pin-popover-close">&times;</button></div><div class="pin-popover-hint"><span class="guide-key">Shift+?</span> in the prompt to reference a pinned item</div><div class="pin-popover-list"></div>`;
   document.body.appendChild(backdrop);
   main.appendChild(popover);
   const onEsc = (e) => {
@@ -5501,6 +5937,9 @@ async function _showPinPopover() {
   document.addEventListener('keydown', onEsc);
 
   const contextId = _activeTabId || 'default';
+  const tabName =
+    _stripPinTokens(_tabs.find((t) => t.id === contextId)?.title || '').slice(0, 30) || 'this tab';
+  let scopeNote = '';
   let pins;
   if (_cachedPinsContextId === contextId && Array.isArray(_cachedPins)) {
     pins = _cachedPins;
@@ -5521,25 +5960,21 @@ async function _showPinPopover() {
   }
 
   try {
-    const _pinIcon = (id) =>
-      `<img src="/static/icons/${id}.svg" class="skill-icon-img" alt="${id}" style="width:20px;height:20px;">`;
     const _sourceConfig = {
-      email: { icon: _pinIcon('outlook'), label: 'Email' },
-      teams: { icon: _pinIcon('teams'), label: 'Teams' },
-      onedrive: { icon: _pinIcon('onedrive'), label: 'OneDrive' },
-      onenote: {
-        icon: '<img src="/static/icons/onenote.png" class="skill-icon-img" alt="onenote" style="width:20px;height:20px;">',
-        label: 'OneNote',
-      },
-      confluence: { icon: _pinIcon('confluence'), label: 'Confluence' },
-      jira: { icon: _pinIcon('jira'), label: 'Jira' },
-      slack: { icon: _pinIcon('slack'), label: 'Slack' },
-      calendar: { icon: _pinIcon('calendar'), label: 'Calendar' },
-      github: { icon: _pinIcon('github'), label: 'GitHub' },
+      email: { img: 'outlook.svg', label: 'Email' },
+      teams: { img: 'teams.svg', label: 'Teams' },
+      onedrive: { img: 'onedrive.svg', label: 'OneDrive' },
+      onenote: { img: 'onenote.png', label: 'OneNote' },
+      confluence: { img: 'confluence.svg', label: 'Confluence' },
+      jira: { img: 'jira.svg', label: 'Jira' },
+      slack: { img: 'slack.svg', label: 'Slack' },
+      calendar: { img: 'calendar.svg', label: 'Calendar' },
+      github: { img: 'github.svg', label: 'GitHub' },
+      webpin: { label: 'Web view' },
     };
 
-    pins.forEach((p) => {
-      const cfg = _sourceConfig[p.source] || { icon: '\uD83D\uDCCC', label: p.source };
+    const addCard = (p) => {
+      const cfg = _sourceConfig[p.source] || { label: p.source };
       const meta =
         p.source === 'onedrive'
           ? p.meta?.file_path || ''
@@ -5551,21 +5986,44 @@ async function _showPinPopover() {
                 ? p.meta?.type || 'chat'
                 : p.source === 'calendar'
                   ? _calendarPinMeta(p.meta)
-                  : '';
+                  : p.source === 'webpin'
+                    ? p.meta?.app_name || ''
+                    : '';
       const card = document.createElement('div');
       card.className = 'pin-card';
+      card.dataset.pinKey = p.source + '::' + p.id;
       card.innerHTML = `
-      <div class="pin-card-icon">${cfg.icon}</div>
+      <div class="pin-card-icon"></div>
       <div class="pin-card-body">
-        <div class="pin-card-label" title="${escapeHtml(p.label)}">${escapeHtml(p.label)}</div>
-        <div class="pin-card-meta" title="${escapeHtml(cfg.label)}${meta ? ' \u00B7 ' + escapeHtml(meta) : ''}">${escapeHtml(cfg.label)}${meta ? ' \u00B7 ' + escapeHtml(meta) : ''}</div>
+        <div class="pin-card-label"></div>
+        <div class="pin-card-meta"></div>
       </div>
       <div class="pin-card-actions">
         <button class="pin-card-btn pin-card-open" title="Open">&#8599;</button>
         <button class="pin-card-btn pin-card-ask" title="Insert into chat">\u2726</button>
+        <button class="pin-card-btn pin-card-scope">\uD83C\uDF10</button>
         <button class="pin-card-btn pin-card-remove" title="Unpin">&times;</button>
       </div>`;
+      const iconEl = card.querySelector('.pin-card-icon');
+      if (cfg.img) {
+        const img = document.createElement('img');
+        img.src = `/static/icons/${cfg.img}`;
+        img.className = 'skill-icon-img';
+        img.alt = cfg.img.split('.')[0];
+        img.style.cssText = 'width:20px;height:20px;';
+        iconEl.appendChild(img);
+      } else {
+        iconEl.textContent = '\uD83D\uDCCC';
+      }
+      card.querySelector('.pin-card-label').textContent = p.label;
+      card.querySelector('.pin-card-meta').textContent = meta
+        ? `${cfg.label} \u00B7 ${meta}`
+        : cfg.label;
+      const scopeBtn = card.querySelector('.pin-card-scope');
+      scopeBtn.classList.toggle('is-global', p.scope === 'global');
+      scopeBtn.setAttribute('aria-pressed', String(p.scope === 'global'));
       // ↗ Open item in its native pane (or browser for external sources)
+      if (p.source === 'webpin' && window.WebPins) window.WebPins.decorateCard(card, p);
       card.querySelector('.pin-card-open').addEventListener('click', () => {
         cleanup();
         const webUrl = p.meta?.web_url || p.meta?.url;
@@ -5747,7 +6205,7 @@ async function _showPinPopover() {
         }
       });
       // ✦ Insert pin reference into chat input — uses the canonical helper so
-      // the chip is identical to Shift+{ and shell-pinned chips (icon+label,
+      // the chip is identical to Shift+? and shell-pinned chips (icon+label,
       // no X, no trailing line/space).
       card.querySelector('.pin-card-ask').addEventListener('click', () => {
         if (typeof window.insertPinChipAtCaret === 'function') {
@@ -5755,17 +6213,105 @@ async function _showPinPopover() {
         }
         cleanup();
       });
+      // Titles go through the DOM: escapeHtml leaves quotes intact, so they cannot sit in an attribute
+      card.querySelector('.pin-card-label').title = p.label;
+      card.querySelector('.pin-card-meta').title = cfg.label + (meta ? ' \u00B7 ' + meta : '');
+      // Globe: global pins show in every tab; turning it off keeps the pin on this tab only
+      const scopeLabel =
+        p.scope === 'global'
+          ? 'Make tab-only (keeps it on \u201C' + tabName + '\u201D)'
+          : 'Make global';
+      card.querySelector('.pin-card-scope').title = scopeLabel;
+      card.querySelector('.pin-card-scope').setAttribute('aria-label', scopeLabel + ': ' + p.label);
+      card.querySelector('.pin-card-remove').setAttribute('aria-label', 'Unpin ' + p.label);
+      // A failed change stays on the card, announced to screen readers, and the pin keeps its scope
+      const showCardError = (message) => {
+        let err = card.querySelector('.pin-card-error');
+        if (!err) {
+          err = document.createElement('div');
+          err.className = 'pin-card-error';
+          err.setAttribute('role', 'alert');
+          card.querySelector('.pin-card-body').appendChild(err);
+        }
+        err.textContent = message;
+      };
+      card.querySelector('.pin-card-scope').addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        const toGlobal = p.scope !== 'global';
+        let moved = false;
+        try {
+          const res = await fetch('/api/context/pin/scope', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              source: p.source,
+              id: p.id,
+              scope: toGlobal ? 'global' : 'tab',
+              context_id: contextId,
+            }),
+          });
+          moved = res.ok && !!(await res.json().catch(() => ({}))).moved;
+        } catch {
+          moved = false;
+        }
+        if (!moved) {
+          btn.disabled = false;
+          btn.focus();
+          showCardError('Could not change this pin. It was left as it was. Try again.');
+          return;
+        }
+        _cachedPins = _cachedPins.map((pin) => {
+          if (!(pin.source === p.source && String(pin.id) === String(p.id))) return pin;
+          const next = { ...pin };
+          if (toGlobal) next.scope = 'global';
+          else delete next.scope;
+          return next;
+        });
+        scopeNote = toGlobal ? '' : 'Now only on \u201C' + tabName + '\u201D';
+        renderPins();
+        const sameCard = [...list.querySelectorAll('.pin-card')].find(
+          (c) => c.dataset.pinKey === p.source + '::' + p.id,
+        );
+        if (sameCard) sameCard.querySelector('.pin-card-scope').focus();
+      });
       // × Unpin
       card.querySelector('.pin-card-remove').addEventListener('click', async () => {
         const removeBtn = card.querySelector('.pin-card-remove');
+        const confirmed = removeBtn.dataset.confirmed === '1';
+        delete removeBtn.dataset.confirmed;
+        if (p.scope === 'global' && !confirmed) {
+          _showConfirmModal(
+            'Remove global pin',
+            `Remove "${escapeHtml(p.label)}" from all tabs?`,
+            'Remove',
+            () => {
+              removeBtn.dataset.confirmed = '1';
+              removeBtn.click();
+            },
+            { html: true }, // body carries the escapeHtml'd label
+          );
+          return;
+        }
         removeBtn.disabled = true;
-        const res = await fetch(
-          `/api/context/pin/${p.source}/${encodeURIComponent(p.id)}?context_id=${contextId}`,
-          { method: 'DELETE' },
-        );
-        const result = res.ok ? await res.json().catch(() => ({})) : {};
-        if (!res.ok || !result.unpinned) {
+        let res = null;
+        try {
+          res = await fetch(
+            `/api/context/pin/${p.source}/${encodeURIComponent(p.id)}?context_id=${contextId}${p.scope === 'global' ? '&scope=global' : ''}`,
+            { method: 'DELETE' },
+          );
+        } catch {
+          res = null;
+        }
+        const result = res && res.ok ? await res.json().catch(() => ({})) : {};
+        if (!res || !res.ok || !result.unpinned) {
           removeBtn.disabled = false;
+          removeBtn.focus();
+          showCardError(
+            res && res.status === 409
+              ? 'This pin is no longer global. Reopen the pins to see its current state.'
+              : 'Could not unpin this item. It is still pinned. Try again.',
+          );
           return;
         }
         _cachedPins = _cachedPins.filter(
@@ -5777,36 +6323,69 @@ async function _showPinPopover() {
         card.style.opacity = '0';
         card.style.transform = 'scale(.95) translateX(-10px)';
         setTimeout(() => {
-          card.remove();
-          // Update badge locally from the already-correct _cachedPins — no network fetch needed
-          const orb = document.getElementById('pin-orb');
-          const badge = document.getElementById('pin-orb-badge');
-          const count = Array.isArray(_cachedPins) ? _cachedPins.length : 0;
-          if (badge) {
-            badge.textContent = count;
-            badge.classList.toggle('hidden', count === 0);
-          }
-          if (orb) {
-            orb.classList.toggle('has-pins', count > 0);
-          }
-          if (countEl)
-            countEl.textContent = list.children.length
-              ? `${list.children.length} item${list.children.length !== 1 ? 's' : ''}`
-              : '';
-          if (!list.children.length) {
-            const empty = document.createElement('div');
-            empty.className = 'pin-popover-empty';
-            const icon = document.createElement('div');
-            icon.style.cssText = 'font-size:1.4rem;margin-bottom:.4rem';
-            icon.textContent = '\uD83D\uDC0A';
-            empty.appendChild(icon);
-            empty.appendChild(document.createTextNode('All clear! No items pinned.'));
-            list.replaceChildren(empty);
-          }
+          syncBadge();
+          renderPins();
         }, 200);
       });
       list.appendChild(card);
-    });
+    };
+
+    // Badge from the already-correct _cachedPins -- no network fetch needed
+    const syncBadge = () => {
+      const orb = document.getElementById('pin-orb');
+      const badge = document.getElementById('pin-orb-badge');
+      const count = Array.isArray(_cachedPins) ? _cachedPins.length : 0;
+      if (badge) {
+        badge.textContent = count;
+        badge.classList.toggle('hidden', count === 0);
+      }
+      if (orb) orb.classList.toggle('has-pins', count > 0);
+    };
+
+    // Rebuilds the list from the cache. The initial empty state returns earlier, so an
+    // empty list here means the user just removed the last pin.
+    const renderPins = () => {
+      const current =
+        _cachedPinsContextId === contextId && Array.isArray(_cachedPins) ? _cachedPins : [];
+      list.replaceChildren();
+      if (countEl)
+        countEl.textContent = current.length
+          ? `${current.length} item${current.length !== 1 ? 's' : ''}`
+          : '';
+      if (!current.length) {
+        const empty = document.createElement('div');
+        empty.className = 'pin-popover-empty';
+        const icon = document.createElement('div');
+        icon.style.cssText = 'font-size:1.4rem;margin-bottom:.4rem';
+        icon.textContent = '\uD83D\uDC0A';
+        empty.appendChild(icon);
+        empty.appendChild(document.createTextNode('All clear! No items pinned.'));
+        list.replaceChildren(empty);
+        return;
+      }
+      if (scopeNote) {
+        const note = document.createElement('div');
+        note.className = 'pin-scope-note';
+        note.setAttribute('role', 'status');
+        note.textContent = scopeNote;
+        list.appendChild(note);
+        scopeNote = '';
+      }
+      const { globals, locals } = _groupPinsByScope(current);
+      const addGroup = (title, items) => {
+        if (globals.length && items.length) {
+          const header = document.createElement('div');
+          header.className = 'pin-group-title';
+          header.textContent = title;
+          list.appendChild(header);
+        }
+        items.forEach(addCard);
+      };
+      addGroup('Global', globals);
+      addGroup('This tab \u00B7 ' + tabName, locals);
+    };
+
+    renderPins();
   } catch {
     list.innerHTML = '<div class="pin-popover-empty">Could not load pins</div>';
   }
@@ -5819,7 +6398,7 @@ const settingsBackdrop = document.getElementById('settings-backdrop');
 const drawerClose = document.getElementById('drawer-close');
 
 function openDrawer() {
-  if (typeof window._refreshSavedPermissions === 'function') window._refreshSavedPermissions();
+  if (typeof window._refreshPermissionSettings === 'function') window._refreshPermissionSettings();
   // Shell mode: if a native WebContentsView is tiled beside Gator, hide it so
   // Settings gets the full window. Restore on close. Use tpState.type
   // SYNCHRONOUSLY (not getActiveApp().then()) — the async version raced with
@@ -5831,8 +6410,7 @@ function openDrawer() {
       // code_agent pane both go through hideCustomApp — covers all current and
       // future custom-pane types in one branch.
       const skill = typeof SKILL_MAP !== 'undefined' ? SKILL_MAP[t] : null;
-      const isCustomPane =
-        (skill && (skill._customApp || skill._googleService)) || t === 'code_agent';
+      const isCustomPane = _isShellWebPaneSkill(skill) || t === 'code_agent';
       if (isCustomPane && window.gatorShell.hideCustomApp) {
         window._settingsSavedApp = t;
         window.gatorShell.hideCustomApp(t);
@@ -5900,6 +6478,7 @@ function openDrawer() {
   if (typeof _refreshUsageBar === 'function') _refreshUsageBar();
 }
 window._showConnectivityToast = _showConnectivityToast;
+window._injectDraftApprovalCard = _injectDraftApprovalCard;
 function _showConnectivityToast(message, type = 'success') {
   // Error toasts muted — too noisy for users switching tabs (re-enable when UX is refined)
   if (type === 'error') return;
@@ -6126,7 +6705,7 @@ function _showSystemCard(opts) {
 }
 
 function _showMcpAuthErrorCard(connectionId, connectionName) {
-  const chatLog = document.querySelector('#chat-messages, .chat-log, .cc-messages');
+  const chatLog = document.getElementById('messages');
   if (!chatLog) return;
 
   const card = document.createElement('div');
@@ -6176,7 +6755,99 @@ function _showMcpAuthErrorCard(connectionId, connectionName) {
   card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
+function _showMcpHostConsentCard(connectionId, connectionName) {
+  const chatLog = document.getElementById('messages');
+  if (!chatLog) return;
+
+  const card = document.createElement('div');
+  card.className = 'system-card system-card-failed';
+
+  const iconEl = document.createElement('span');
+  iconEl.className = 'system-card-icon';
+  iconEl.textContent = '🖥️';
+
+  const body = document.createElement('div');
+  body.className = 'system-card-body';
+  const titleEl = document.createElement('div');
+  titleEl.className = 'system-card-title';
+  titleEl.textContent = connectionName + ' needs to run on this computer';
+  const sub = document.createElement('div');
+  sub.className = 'system-card-sub';
+  sub.textContent =
+    'The sandbox cannot open your browser to sign in. Allow it to run outside the sandbox.';
+  body.append(titleEl, sub);
+
+  const actions = document.createElement('div');
+  actions.className = 'system-card-actions';
+
+  const allowBtn = document.createElement('button');
+  allowBtn.className = 'system-card-btn';
+  allowBtn.textContent = 'Allow on this computer…';
+  allowBtn.addEventListener('click', async () => {
+    if (!(window.gatorShell && typeof window.gatorShell.requestHostConsent === 'function')) {
+      sub.textContent = 'Open AI Gator from the desktop app to allow its local server to start.';
+      return;
+    }
+    allowBtn.disabled = true;
+    allowBtn.textContent = 'Waiting for the dialog…';
+    try {
+      const consent = await window.gatorShell.requestHostConsent(connectionId);
+      if (consent && consent.ok) {
+        card.remove();
+        // Refresh the connection list so the row updates from needs_host to connected.
+        if (typeof _loadMcpConnections === 'function') _loadMcpConnections();
+        // Re-submit the last user message so the model retries with consent now stored.
+        // Pattern matches the Jira site picker (line ~10690): finding the last user prompt
+        // re-runs the same request that triggered this consent card, with the server now allowed.
+        var tabHistory =
+          typeof _loadTabHistory === 'function' && typeof _activeTabId === 'string'
+            ? _loadTabHistory(_activeTabId)
+            : null;
+        var lastUser = Array.isArray(tabHistory)
+          ? Array.from(tabHistory)
+              .reverse()
+              .find(function (e) {
+                return e && e.role === 'user';
+              })
+          : null;
+        var retryText = lastUser && typeof lastUser.content === 'string' ? lastUser.content : '';
+        if (retryText && _activeTabId) {
+          var inp = document.getElementById('chat-input');
+          var frm = document.getElementById('chat-form');
+          if (inp && frm) {
+            inp.textContent = retryText;
+            frm.requestSubmit();
+          }
+        }
+        return;
+      }
+      allowBtn.disabled = false;
+      allowBtn.textContent = 'Allow on this computer…';
+      if (consent && consent.cancelled) {
+        sub.textContent = 'You did not allow it. Click again when ready.';
+      } else {
+        sub.textContent = (consent && consent.error) || 'Could not reach the AI Gator app.';
+      }
+    } catch (_) {
+      allowBtn.disabled = false;
+      allowBtn.textContent = 'Allow on this computer…';
+      sub.textContent = 'Could not reach the AI Gator app.';
+    }
+  });
+
+  const dismissBtn = document.createElement('button');
+  dismissBtn.className = 'system-card-btn';
+  dismissBtn.textContent = 'Dismiss';
+  dismissBtn.addEventListener('click', () => card.remove());
+
+  actions.append(allowBtn, dismissBtn);
+  card.append(iconEl, body, actions);
+  chatLog.appendChild(card);
+  card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
 function closeDrawer() {
+  _stopMcpPoll(); // no MCP list is visible now; cancel any pending reload
   settingsDrawer.classList.remove('is-open');
   // Wait for transition to finish before hiding
   setTimeout(() => {
@@ -6202,12 +6873,11 @@ function closeDrawer() {
     ];
     // Only restore if the current pane is still a native app type (or null =
     // no pane opened while settings was up).
-    if (currentType === null || nativeTypes.indexOf(currentType) !== -1) {
+    if (currentType === null || currentType === app || nativeTypes.indexOf(currentType) !== -1) {
       // Custom apps (Google Workspace, custom web apps) and code_agent restore
       // through showCustomApp — covers all current and future custom-pane types.
       const skill = typeof SKILL_MAP !== 'undefined' ? SKILL_MAP[app] : null;
-      const isCustomPane =
-        (skill && (skill._customApp || skill._googleService)) || app === 'code_agent';
+      const isCustomPane = _isShellWebPaneSkill(skill) || app === 'code_agent';
       if (isCustomPane && window.gatorShell.showCustomApp) {
         window.gatorShell.showCustomApp(app);
       } else if (app === 'slack' && window.gatorShell.showSlack) window.gatorShell.showSlack();
@@ -6224,6 +6894,9 @@ function closeDrawer() {
     window._settingsSavedApp = null;
   }
 }
+// Exposed so flows that finish inside the drawer (e.g. Share when the draft card
+// lands in the chat) can dismiss it and reveal what they produced.
+window.closeDrawer = closeDrawer;
 settingsTrigger.addEventListener('click', openDrawer);
 drawerClose.addEventListener('click', closeDrawer);
 settingsBackdrop.addEventListener('click', closeDrawer);
@@ -6238,7 +6911,8 @@ function initSettingsTabs() {
     tabs.forEach((t) => t.classList.toggle('active', t.dataset.tab === tabName));
     panels.forEach((p) => p.classList.toggle('hidden', p.id !== 'spanel-' + tabName));
     localStorage.setItem(STORAGE_KEY, tabName);
-    if (typeof window._refreshSavedPermissions === 'function') window._refreshSavedPermissions();
+    if (tabName === 'permissions' && typeof window._refreshPermissionSettings === 'function')
+      window._refreshPermissionSettings();
     // When the Skills tab is activated, lazily mount the marketplace pane into
     // its panel. Subsequent activations are no-ops (mount() is idempotent).
     if (tabName === 'skills') {
@@ -6539,14 +7213,14 @@ function openAbout() {
   aboutModal.classList.remove('hidden');
   requestAnimationFrame(() => aboutModal.classList.add('is-open'));
   const versionEl = document.getElementById('about-version');
-  if (versionEl && !versionEl.textContent) {
-    fetch('/health')
-      .then((r) => r.json())
-      .then((d) => {
-        versionEl.textContent = 'v' + (d.version || '');
-      })
-      .catch(() => {});
-  }
+  const usageNoteEl = document.getElementById('about-usage-note');
+  fetch('/health')
+    .then((r) => r.json())
+    .then((d) => {
+      if (versionEl && !versionEl.textContent) versionEl.textContent = 'v' + (d.version || '');
+      if (usageNoteEl) usageNoteEl.classList.toggle('hidden', !d.usage_reporting);
+    })
+    .catch(() => {});
 }
 function closeAbout() {
   aboutModal.classList.remove('is-open');
@@ -7264,6 +7938,7 @@ function _replaceSelectWithDropdown(selectEl) {
     selectEl.dispatchEvent(new Event('change', { bubbles: true }));
   });
   selectEl.style.display = 'none';
+  selectEl._destroyDropdown = drop.destroy;
   selectEl.parentNode.insertBefore(drop.el, selectEl);
   // Keep dropdown in sync when value is set programmatically (e.g. _llmFillForm)
   Object.defineProperty(selectEl, 'value', {
@@ -8656,17 +9331,70 @@ function _shouldStopFromClick(e, btn, rect, streaming) {
     e.clientY <= rect.bottom
   );
 }
-document.addEventListener(
-  'click',
-  (e) => {
-    if (!_activeStops.size) return;
-    const streaming = sendBtn.classList.contains('is-streaming');
-    if (!_shouldStopFromClick(e, sendBtn, sendBtn.getBoundingClientRect(), streaming)) return;
+// What the composer holds that the queue cannot keep, or '' when it can be queued. Mirrors the server (empty text
+// without an image, a leading "/") and the client's own refusals (Jira attachments, pin references, @mentions).
+function _queueRefusal(typedText, finalText, images, box) {
+  if (typedText.trim().startsWith('/')) return 'slash';
+  if (
+    images.some((i) => i.jiraAttachment) ||
+    box.querySelector('.pin-ref-chip') ||
+    box.querySelector('.chip-person')
+  ) {
+    return 'unsupported';
+  }
+  if (!finalText.trim() && images.length === 0) return 'empty';
+  return '';
+}
+// True when Enter would queue what is in the composer, so it decides Queue versus Stop.
+function _composerCanQueue() {
+  const box = document.getElementById('chat-input');
+  if (!box) return false;
+  const typed = _getInputText().trim();
+  return _queueRefusal(typed, buildFinalMessage(typed), _aigatorImages, box) === '';
+}
+// The Enter key and the Queue pill both submit the composer as typed.
+function _requestTypedSubmit() {
+  _enterSubmit = true;
+  try {
+    form.requestSubmit();
+  } finally {
+    _enterSubmit = false;
+  }
+}
+// An open @, / or pin dropdown would make the queue refuse the message, so the Queue pill closes it first.
+function _closeComposerDropdowns() {
+  closeMentionDropdown();
+  closePinDropdown();
+  closeChannelDropdown();
+}
+function _onComposerButtonClick(e) {
+  const stopBtn = document.getElementById('composer-stop-btn');
+  const onStopBtn = !!stopBtn && !stopBtn.hidden && stopBtn.contains(e.target);
+  const streaming = sendBtn.classList.contains('is-streaming');
+  const cardOpen = _queueCardHold(_activeTabId);
+  const commandRunning = _commandRunning(_activeTabId);
+  const mode = _composerButtonMode(streaming, _composerCanQueue(), commandRunning, cardOpen);
+  const onSendBtn = (active) =>
+    _shouldStopFromClick(e, sendBtn, sendBtn.getBoundingClientRect(), active);
+  if (!onStopBtn && mode === 'queue' && onSendBtn(true)) {
     e.preventDefault();
-    [..._activeStops].forEach((stop) => stop());
-  },
-  true,
-);
+    _closeComposerDropdowns();
+    _requestTypedSubmit();
+    return;
+  }
+  // A command with no reply running: the Stop here is the command's own stop, never the reply's.
+  if (commandRunning && !streaming && !cardOpen) {
+    if (!onStopBtn && !(mode === 'stop-command' && onSendBtn(true))) return;
+    e.preventDefault();
+    _stopCommands(_activeTabId);
+    return;
+  }
+  if (!_activeStops.size) return;
+  if (!onStopBtn && !onSendBtn(mode === 'stop')) return;
+  e.preventDefault();
+  [..._activeStops].forEach((stop) => stop());
+}
+document.addEventListener('click', _onComposerButtonClick, true);
 
 const _COMPACTION_ICON_SVG =
   '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><line x1="10" y1="12" x2="14" y2="12"/></svg>';
@@ -8694,8 +9422,81 @@ function _buildCompactionMarker(turnCount, summaryText) {
 
 _initTabSystem();
 
+// The Copy link button is a fixed-position overlay (out of the text flow, so it never moves
+// the text around it) placed above the last line of the link, right-aligned to it.
+let _activeChatLinkCopy = null;
+
+function _placeChatLinkCopy(link, btn) {
+  if (_activeChatLinkCopy && _activeChatLinkCopy !== btn) _activeChatLinkCopy.remove();
+  _activeChatLinkCopy = btn;
+  btn.style.display = '';
+  const rects = link.getClientRects();
+  const last = rects[rects.length - 1];
+  if (!last) return;
+  const bounds = messages.getBoundingClientRect();
+  if (last.bottom < bounds.top || last.top > bounds.bottom) {
+    btn.style.display = 'none'; // link scrolled out of view: keep the button off other text
+    return;
+  }
+  const overlap = 2; // overlap the link so the pointer never crosses a gap
+  const margin = 4;
+  let top = last.top - btn.offsetHeight + overlap;
+  if (top < bounds.top) top = last.bottom - overlap;
+  const maxLeft = bounds.right - btn.offsetWidth - margin;
+  const left = Math.min(Math.max(last.right - btn.offsetWidth, bounds.left + margin), maxLeft);
+  btn.style.top = top + 'px';
+  btn.style.left = left + 'px';
+}
+
+function _showChatLinkCopy(e) {
+  const link = e.target.closest('.prose a[href]');
+  if (!link) return;
+
+  let copyBtn = link.nextElementSibling;
+  if (!copyBtn?.classList.contains('chat-link-copy')) {
+    copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'chat-link-copy';
+    copyBtn.dataset.href = link.href;
+    copyBtn.title = 'Copy link';
+    copyBtn.setAttribute('aria-label', 'Copy link');
+    copyBtn.textContent = 'Copy link';
+    link.after(copyBtn);
+  }
+  _placeChatLinkCopy(link, copyBtn);
+}
+
+// Hovering another link must not delete the copy button the keyboard user is standing on.
+messages.addEventListener('mouseover', (e) => {
+  if (_activeChatLinkCopy && document.activeElement === _activeChatLinkCopy) return;
+  _showChatLinkCopy(e);
+});
+messages.addEventListener('focusin', _showChatLinkCopy);
+messages.addEventListener(
+  'scroll',
+  () => {
+    const link = _activeChatLinkCopy?.previousElementSibling;
+    if (link) _placeChatLinkCopy(link, _activeChatLinkCopy);
+  },
+  { capture: true, passive: true },
+);
+
 // Delegated handler: open local file paths in default OS app
 messages.addEventListener('click', (e) => {
+  const copyLinkBtn = e.target.closest('.chat-link-copy');
+  if (copyLinkBtn) {
+    navigator.clipboard
+      .writeText(copyLinkBtn.dataset.href || '')
+      .then(() => {
+        copyLinkBtn.textContent = 'Copied!';
+        setTimeout(() => {
+          copyLinkBtn.textContent = 'Copy link';
+        }, 1500);
+      })
+      .catch(() => {});
+    return;
+  }
+
   const btn = e.target.closest('.file-path-btn');
   if (!btn) return;
   const path = btn.dataset.path;
@@ -9075,7 +9876,7 @@ function _replaceAtHashInInput(trigger, chipFactory) {
         ? /^#[\w-]*/
         : trigger === '/'
           ? /^\/[\w-]*/
-          : /^\{[^}\n]*/;
+          : /^\?\S*/;
   const afterQuery = text.slice(idx).replace(triggerRegex, '');
   const chip = chipFactory();
   const parent = node.parentNode;
@@ -9255,21 +10056,8 @@ form.addEventListener('copy', (e) => {
   _writeShareableCopy(e, _serializeShareableSelection(), _serializeShareableSelectionHtml());
 });
 
-// Enter = submit (Shift+Enter = newline)
+// Enter submits through _requestTypedSubmit in the keydown handler below (Shift+Enter = newline)
 input.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey) {
-    // Don't submit if a dropdown is open (Enter selects from dropdown)
-    if (
-      document.querySelector('.skill-mention-dropdown') ||
-      document.querySelector('.channel-dropdown') ||
-      document.querySelector('.slash-dropdown')
-    )
-      return;
-    e.preventDefault();
-    document
-      .getElementById('chat-form')
-      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-  }
   // Backspace on empty input removes the last skill chip
   if (e.key === 'Backspace' && _getInputText().trim() === '' && !_getInlineChips().length) {
     if (_activeChips.length) {
@@ -9291,7 +10079,37 @@ function _updateSendSlot() {
   if (!slot) return;
   const hasText = (input.textContent || '').trim().length > 0;
   slot.classList.toggle('has-text', hasText);
+  _syncComposerButton();
 }
+
+function _syncComposerButton() {
+  const slot = document.getElementById('chat-send-slot');
+  const btn = document.getElementById('send-btn');
+  if (!slot || !btn) return;
+  const view = _composerView(
+    btn.classList.contains('is-streaming'),
+    _composerCanQueue(),
+    _commandRunning(_activeTabId),
+    _queueCardHold(_activeTabId),
+  );
+  slot.dataset.mode = view.mode;
+  btn.setAttribute('aria-label', view.aria);
+  if (view.title) btn.title = view.title;
+  else btn.removeAttribute('title');
+  const stop = document.getElementById('composer-stop-btn');
+  if (stop) {
+    stop.hidden = view.stopHidden;
+    stop.title = view.stopLabel;
+    stop.setAttribute('aria-label', view.stopLabel);
+  }
+  _updatePlaceholder();
+}
+new MutationObserver(_syncComposerButton).observe(sendBtn, {
+  attributes: true,
+  attributeFilter: ['class'],
+});
+// Chips are added and removed without an input event; the button follows them.
+new MutationObserver(_syncComposerButton).observe(input, { childList: true, subtree: true });
 
 input.addEventListener('input', () => {
   _updateSendSlot();
@@ -9326,13 +10144,13 @@ input.addEventListener('input', () => {
   }
   _closeSlashDropdown();
 
-  // { trigger: open pin reference dropdown
-  const braceIdx = val.lastIndexOf('{');
-  if (braceIdx !== -1) {
-    const beforeBrace = val[braceIdx - 1];
-    if (_isTriggerBoundary(beforeBrace)) {
-      const afterBrace = val.slice(braceIdx + 1);
-      const query = (afterBrace.match(/^[^}\n]*/) || [''])[0];
+  // ? trigger: open pin reference dropdown (at start or after a space; a space
+  // after the ? ends it, so a sentence like "ok ? yes" never captures Enter)
+  const questionIdx = val.lastIndexOf('?');
+  if (questionIdx !== -1) {
+    const beforeQuestion = val[questionIdx - 1];
+    const query = val.slice(questionIdx + 1);
+    if (_isTriggerBoundary(beforeQuestion) && !/\s/.test(query)) {
       closeMentionDropdown();
       closeChannelDropdown();
       openPinDropdown(query);
@@ -9489,6 +10307,8 @@ input.addEventListener('keydown', (e) => {
     });
     return;
   }
+  // Enter with nothing highlighted is a plain send (e.g. a message ending in " ?")
+  if (_pinDropdown && e.key === 'Enter' && _pinFocusIdx < 0) closePinDropdown();
   // Pin dropdown navigation
   if (_pinDropdown) {
     const items = _pinDropdown.querySelectorAll('.skill-mention-item');
@@ -9520,7 +10340,7 @@ input.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
-    form.requestSubmit();
+    _requestTypedSubmit();
   }
 });
 
@@ -10126,8 +10946,17 @@ function _showApprovalWarning(approveBtn, result) {
     );
   }
   if (partial) {
+    if (result.issue_key) {
+      lines.push(
+        'Created ' + result.issue_key + (result.issue_url ? ' — ' + result.issue_url : '') + '.',
+      );
+    }
+    const unverified =
+      Array.isArray(result.warnings) && result.warnings.length ? result.warnings.join('\n') : '';
     lines.push(
-      result.warning || 'Applied, but Jira did not confirm every change. Check the issue.',
+      result.warning ||
+        unverified ||
+        'Applied, but Jira did not confirm every change. Check the issue.',
     );
   }
   approveBtn.textContent = partial ? 'Applied with a warning' : 'Applied via Atlassian MCP';
@@ -10137,6 +10966,183 @@ function _showApprovalWarning(approveBtn, result) {
   note.textContent = lines.join('\n');
   approveBtn.parentNode.insertBefore(note, approveBtn.nextSibling);
   return true;
+}
+
+function _createdIssueLabel(result) {
+  return result && result.issue_key ? 'Created ' + result.issue_key + ' ✓' : '';
+}
+
+function _approveFailureMessage(status, rawDetail) {
+  if (status === 403) return 'Session expired — please reload the page (Ctrl+R) and try again.';
+  if (status === 401) return 'Not signed in — open Settings → Apps to re-authenticate.';
+  if (status === 503 || status === 502) {
+    return 'Gator backend is not responding. Wait a moment and retry.';
+  }
+  if (status === 500) {
+    // Only Jira's own error text is passed through; other 500s may carry server internals.
+    return typeof rawDetail === 'string' && rawDetail.startsWith('Jira ')
+      ? rawDetail
+      : 'Something went wrong on the server. Try again or ask Gator to re-draft.';
+  }
+  return rawDetail || 'HTTP ' + status;
+}
+
+// When Jira's complaint cannot become an input, the user can still finish in Jira with the text copied.
+function _makeTellGatorButton(message) {
+  const btn = document.createElement('button');
+  btn.className = 'gcc-tell-gator-btn btn-secondary';
+  btn.textContent = 'Tell Gator →';
+  btn.addEventListener('click', () => {
+    const chatInput = document.getElementById('chat-input');
+    const chatForm = document.getElementById('chat-form');
+    if (chatInput && chatForm) {
+      chatInput.textContent = message;
+      chatInput.dispatchEvent(new Event('input', { bubbles: true }));
+      chatForm.dispatchEvent(new Event('submit', { bubbles: true }));
+    }
+  });
+  return btn;
+}
+
+function _renderFinishInJira(card, anchor, finishUrl, copyText) {
+  card.querySelectorAll('.gcc-finish-jira').forEach((el) => el.remove());
+  if (typeof finishUrl !== 'string' || !finishUrl.startsWith('https://')) return;
+  const box = document.createElement('div');
+  box.className = 'gcc-finish-jira';
+  const link = document.createElement('a');
+  link.className = 'btn-secondary';
+  link.href = finishUrl;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.textContent = 'Copy and finish in Jira ↗';
+  const status = document.createElement('span');
+  status.className = 'gcc-finish-status';
+  status.setAttribute('role', 'status');
+  link.addEventListener('click', () => {
+    Promise.resolve()
+      .then(() => navigator.clipboard.writeText(copyText))
+      .then(() => 'Copied summary and description.')
+      .catch(() => "Couldn't copy. Select the text on the card instead.")
+      .then((text) => {
+        status.textContent = text;
+        setTimeout(() => (status.textContent = ''), 3000);
+      });
+  });
+  box.appendChild(link);
+  box.appendChild(status);
+  anchor.after(box);
+}
+
+function _repairFieldsFromDetail(message) {
+  try {
+    const parsed = JSON.parse(message);
+    const fields = parsed && Array.isArray(parsed.fields) ? parsed.fields : [];
+    return fields.filter((f) => f && typeof f.id === 'string' && f.id);
+  } catch (_) {
+    return [];
+  }
+}
+
+// Jira says "<name> is required." for every field it lists, so only a message that adds something is shown.
+function _repairHint(field) {
+  const message = String(field.message || '').trim();
+  if (!message || message.includes('customfield_')) return '';
+  const name = String(field.name || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp('^' + name + ' is required\\.?$', 'i').test(message)) return '';
+  if (/^required by this jira project\.?$/i.test(message)) return '';
+  return message;
+}
+
+let _jiraRepairSeq = 0;
+
+// A dropdown's menu lives on document.body, so it has to be torn down with its box.
+function _removeJiraRepairBox(card) {
+  card.querySelectorAll('[data-repair-id]').forEach((el) => el._destroyDropdown?.());
+  card.querySelector('.gcc-repair')?.remove();
+}
+
+// One input per field Jira rejected, above the row holding the Create button. Values typed earlier survive a rebuild.
+function _renderJiraRepairFields(card, approveBtn, fields) {
+  const kept = {};
+  card.querySelectorAll('[data-repair-id]').forEach((el) => (kept[el.dataset.repairId] = el.value));
+  _removeJiraRepairBox(card);
+  const box = document.createElement('div');
+  box.className = 'gcc-repair';
+  const msg = document.createElement('div');
+  msg.className = 'gcc-repair-msg';
+  msg.setAttribute('role', 'alert');
+  msg.textContent = 'Jira needs more information to create this ticket.';
+  box.appendChild(msg);
+  const selects = [];
+  const seq = ++_jiraRepairSeq;
+  fields.forEach((f, i) => {
+    const row = document.createElement('div');
+    row.className = 'gcc-repair-field';
+    const controlId = 'gcc-repair-' + seq + '-' + i;
+    const label = document.createElement('label');
+    label.className = 'gcc-field-key';
+    label.htmlFor = controlId;
+    label.id = controlId + '-label';
+    label.textContent = f.name || f.id;
+    row.appendChild(label);
+    const allowed = Array.isArray(f.allowed) ? f.allowed : [];
+    let input;
+    if (allowed.length) {
+      input = document.createElement('select');
+      const blank = document.createElement('option');
+      blank.value = '';
+      blank.textContent = 'Choose…';
+      input.appendChild(blank);
+      allowed.forEach((a) => {
+        const opt = document.createElement('option');
+        opt.value = a.id;
+        opt.textContent = a.name;
+        input.appendChild(opt);
+      });
+      selects.push(input);
+    } else {
+      input = document.createElement('input');
+      input.type = f.type === 'date' ? 'date' : f.type === 'number' ? 'number' : 'text';
+      input.className = 'gcc-field-edit';
+      input.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' && !approveBtn.disabled) {
+          ev.preventDefault();
+          approveBtn.click();
+        }
+      });
+    }
+    input.id = controlId;
+    input.dataset.repairId = f.id;
+    input.setAttribute('aria-required', 'true');
+    row.appendChild(input);
+    const hintText = _repairHint(f);
+    if (hintText) {
+      const hint = document.createElement('div');
+      hint.className = 'gcc-repair-hint';
+      hint.id = controlId + '-hint';
+      hint.textContent = hintText;
+      input.setAttribute('aria-describedby', hint.id);
+      row.appendChild(hint);
+    }
+    box.appendChild(row);
+  });
+  approveBtn.parentNode.before(box);
+  selects.forEach((select) => _replaceSelectWithDropdown(select));
+  box.querySelectorAll('[data-repair-id]').forEach((el) => {
+    if (kept[el.dataset.repairId]) el.value = kept[el.dataset.repairId];
+  });
+  box.querySelectorAll('.mcp-dropdown-trigger').forEach((trigger) => {
+    const sel = trigger.closest('.gcc-repair-field')?.querySelector('[data-repair-id]');
+    if (sel) trigger.setAttribute('aria-labelledby', sel.id + '-label');
+  });
+  const empty =
+    Array.from(box.querySelectorAll('[data-repair-id]')).find((el) => !el.value) ||
+    box.querySelector('[data-repair-id]');
+  const target =
+    empty && empty.tagName === 'SELECT'
+      ? empty.parentNode.querySelector('.mcp-dropdown-trigger')
+      : empty;
+  target?.focus({ preventScroll: false });
 }
 
 function _showJiraTargetSelection(data, ownerTabId) {
@@ -10222,9 +11228,12 @@ function _sandboxFollowUpText(decision, requestId, tool = 'run_python') {
     return `\u{1F512} Denied · I denied sandbox access request ${requestId}. Do not retry it; carry on without that access, or tell me what you need.`;
   }
   const again =
-    tool === 'run_shell'
-      ? 'Run the same run_shell call again with exactly the same command, cwd, extra_read_paths, extra_write_paths and network_hosts.'
-      : 'Run the same run_python call again with exactly the same extra_read_paths, extra_write_paths and network_hosts.';
+    {
+      run_shell:
+        'Run the same run_shell call again with exactly the same command, cwd, extra_read_paths, extra_write_paths and network_hosts.',
+      file_upload: 'Run the same file_upload call again with exactly the same arguments.',
+    }[tool] ||
+    'Run the same run_python call again with exactly the same extra_read_paths, extra_write_paths and network_hosts.';
   return `✅ Approved · I approved sandbox access request ${requestId}. ${again}`;
 }
 
@@ -10268,11 +11277,669 @@ async function _sendSandboxFollowUp(tabId, text) {
   _updatePlaceholder();
 }
 
+// A turn that just finished (or was just stopped) can still be unwinding when the next send arrives, and the
+// server refuses overlapping turns with 409 turn_in_progress. Follow-ups, "Ask again" and Continue send right at
+// that moment, so retry briefly before showing an error.
+async function _postChatRetryingBusyTurn(body, isStopped) {
+  const maxRetries = 6;
+  const retryMs = 400;
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (res.status !== 409 || attempt >= maxRetries || isStopped()) return res;
+    const busy = await res
+      .clone()
+      .json()
+      .catch(() => null);
+    if (busy?.error !== 'turn_in_progress') return res;
+    await new Promise((resolve) => setTimeout(resolve, retryMs));
+  }
+}
+
 function _flushSandboxFollowUp(tabId) {
   const text = _pendingSandboxFollowUps.get(tabId);
-  if (!text || tabId !== _activeTabId || _chatTaskIds.has(tabId)) return;
+  if (!text) {
+    _queueDrain(tabId);
+    return;
+  }
+  if (tabId !== _activeTabId || _chatTaskIds.has(tabId)) return;
   _pendingSandboxFollowUps.delete(tabId);
   _sendSandboxFollowUp(tabId, text).catch((e) => console.warn('[sandbox] follow-up not sent:', e));
+}
+
+// ── Message queue ────────────────────────────────────────────────────────────
+// Enter while a reply is running queues the message on the server (per tab, so a reload or a second
+// window agrees). The end of the turn sends the next one; Stop or an error pauses the queue.
+// Queue text comes from the user: textContent only.
+const _queueByTab = new Map(); // tabId -> { items, paused, reason, max }
+const _queueBusy = new Set(); // tabs with a queued send in flight
+const _queueBusyTimers = new Map(); // tabId -> timer that gives up on a send that never settled
+const _queueRearms = new Map(); // tabId -> { timer, tries } for the "ask again shortly" retries
+const _doSendLive = new Set(); // tabs whose submit handler has not yet run its tail: it drains the queue itself when it ends
+const _queueDirty = new Set(); // tabs asked to drain while a drain was already looking at the server
+const _queueIdleSince = new Map(); // tabId -> when a queued message first sat unsent with nothing running
+const _QUEUE_REARM_MS = [500, 500, 500, 1000, 1000, 1000, 2000, 2000];
+const _QUEUE_FAILSAFE_MS = 3000;
+let _queueRenderTimer = 0;
+const _queueComposing = new Set(); // tabs whose composer text is being queued right now
+let _queuedSendId = null; // read first thing by the submit handler for the one submit the queue starts
+let _enterSubmit = false; // set by the composer's Enter key so the submit handler can tell typing from a programmatic send
+
+async function _queueCall(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    ...(body
+      ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+      : {}),
+  });
+  let data = {};
+  try {
+    data = await res.json();
+  } catch {}
+  if (!res.ok) {
+    throw new Error(
+      typeof data.detail === 'string' ? data.detail : `The queue is unavailable (${res.status}).`,
+    );
+  }
+  return data;
+}
+
+function _queueSet(tabId, snap) {
+  _queueByTab.set(tabId, snap);
+  if (tabId === _activeTabId) _renderQueue();
+}
+
+async function _queueRefresh(tabId) {
+  if (!tabId) return;
+  try {
+    _queueSet(tabId, await _queueCall('GET', `/api/queue?context_id=${encodeURIComponent(tabId)}`));
+  } catch (e) {
+    console.warn('[queue] refresh failed:', e);
+  }
+}
+
+// Runs as a queue edit/remove/resume/clear; the server answers with the new snapshot.
+async function _queueAct(tabId, method, path, body) {
+  try {
+    _queueSet(tabId, await _queueCall(method, path, body));
+    return true;
+  } catch (e) {
+    _showConnectivityToast(e.message, 'warn');
+    _queueRefresh(tabId);
+    return false;
+  }
+}
+
+function _queueRefusalMessage(status, code) {
+  if (status !== 409) return '';
+  if (code === 'queue_paused') {
+    return 'The queue is paused, so this message was not sent. Resume the queue to send it.';
+  }
+  if (code === 'queue_item_gone') {
+    return 'This queued message was already sent or removed.';
+  }
+  return '';
+}
+
+function _queueBusyStart(tabId) {
+  _queueBusy.add(tabId);
+  clearTimeout(_queueBusyTimers.get(tabId));
+  _queueBusyTimers.set(
+    tabId,
+    setTimeout(() => {
+      _queueBusyTimers.delete(tabId);
+      _queueBusy.delete(tabId);
+      _renderQueue();
+    }, 20000),
+  );
+}
+
+function _queueBusyEnd(tabId) {
+  _queueBusy.delete(tabId);
+  clearTimeout(_queueBusyTimers.get(tabId));
+  _queueBusyTimers.delete(tabId);
+}
+
+function _queueRearmStop(tabId) {
+  clearTimeout(_queueRearms.get(tabId)?.timer);
+  _queueRearms.delete(tabId);
+}
+
+// The server said "not yet" (the reply is still finishing) or the send did not go through. Ask again
+// shortly, a few times, while the queue still has messages that nothing is holding back.
+function _queueRearm(tabId) {
+  const snap = _queueByTab.get(tabId);
+  if (!snap || !snap.items.length || snap.paused || _queueCardHold(tabId) || _commandRunning(tabId))
+    return;
+  const state = _queueRearms.get(tabId) || { timer: 0, tries: 0 };
+  _queueRearms.set(tabId, state);
+  if (state.timer) return;
+  if (state.tries >= _QUEUE_REARM_MS.length) {
+    _renderQueue(); // out of retries: the status line turns to "Didn't send automatically"
+    return;
+  }
+  state.timer = setTimeout(() => {
+    state.timer = 0;
+    _queueDrain(tabId);
+  }, _QUEUE_REARM_MS[state.tries++]);
+}
+
+function _queueSendSettled(tabId) {
+  _queueBusyEnd(tabId);
+  _queueDirty.delete(tabId);
+  _queueRefresh(tabId);
+}
+
+// The answer to a queued send's POST (status 0: it never got one). It leaves the message queued when the request threw
+// or the server said a turn is still running; ask again, counting against the same retries however many attempts that
+// takes. Any other answer ends the round: an accepted send or a spent message starts the next one afresh.
+// Returns true when the message is still queued.
+function _queuePostSettled(tabId, status, errCode) {
+  _queueSendSettled(tabId);
+  const unsent = status === 0 || (status === 409 && errCode === 'turn_in_progress');
+  if (unsent) _queueRearm(tabId);
+  else if (status !== 409) _queueRearmStop(tabId);
+  return unsent;
+}
+
+// What the status line under the composer says, or null when nothing is queued.
+function _queueStatus(tabId, now) {
+  const snap = _queueByTab.get(tabId);
+  if (!snap || !snap.items.length) {
+    _queueIdleSince.delete(tabId);
+    return null;
+  }
+  let status;
+  if (snap.paused) {
+    status = {
+      kind: 'paused',
+      tone: snap.reason === 'error' ? 'danger' : 'warn',
+      text:
+        snap.reason === 'error'
+          ? _COMPOSER_TEXT.pausedError
+          : snap.reason === 'restored'
+            ? _COMPOSER_TEXT.pausedRestored
+            : snap.reason === 'command_stopped'
+              ? _COMPOSER_TEXT.pausedCommand
+              : _COMPOSER_TEXT.pausedReply,
+    };
+  } else if (_queueCardHold(tabId)) {
+    status = { kind: 'hold', tone: 'warn', text: _COMPOSER_TEXT.statusCard };
+  } else if (_chatTaskIds.has(tabId)) {
+    status = { kind: 'running', tone: 'neutral', text: _COMPOSER_TEXT.statusReply };
+  } else if (_commandRunning(tabId)) {
+    status = { kind: 'running', tone: 'neutral', text: _COMPOSER_TEXT.statusCommand };
+  } else if (_queueBusy.has(tabId)) {
+    status = { kind: 'starting', tone: 'accent', text: 'Sending next message' };
+  } else if (_queueRearms.get(tabId)?.timer) {
+    status = { kind: 'starting', tone: 'accent', text: 'Retrying the next message' };
+  } else if ((_queueRearms.get(tabId)?.tries || 0) >= _QUEUE_REARM_MS.length) {
+    status = { kind: 'failsafe', tone: 'danger', text: "Didn't send automatically" };
+  }
+  if (status) {
+    _queueIdleSince.delete(tabId);
+    return status;
+  }
+  if (!_queueIdleSince.has(tabId)) _queueIdleSince.set(tabId, now);
+  const waited = now - _queueIdleSince.get(tabId);
+  if (waited >= _QUEUE_FAILSAFE_MS) {
+    return { kind: 'failsafe', tone: 'danger', text: "Didn't send automatically" };
+  }
+  return {
+    kind: 'starting',
+    tone: 'accent',
+    text: 'Sending next message',
+    recheckMs: _QUEUE_FAILSAFE_MS - waited,
+  };
+}
+
+async function _queueComposerMessage() {
+  const tabId = _activeTabId;
+  const input = document.getElementById('chat-input');
+  if (!tabId || !input) return;
+  if (_slashDropdown || _mentionDropdown || _pinDropdown || _channelDropdown) return;
+  if (input.querySelector('[data-media-uploading]')) {
+    _showConnectivityToast('Wait for the upload to finish', 'warn');
+    return;
+  }
+  const typedText = _getInputText().trim();
+  const finalText = buildFinalMessage(typedText);
+  const images = [..._aigatorImages];
+  const refusal = _queueRefusal(typedText, finalText, images, input);
+  if (refusal === 'slash') {
+    _showConnectivityToast(
+      'Slash commands cannot be queued. Send it when the reply finishes.',
+      'warn',
+    );
+    return;
+  }
+  if (images.some((i) => !i.base64)) {
+    _showConnectivityToast('Wait for the attachment to finish loading', 'warn');
+    return;
+  }
+  // The queue keeps the text and the image bytes. A Jira attachment, a pin reference or an @mention (its resolved
+  // contact is filled in only when the composer is submitted) would be dropped silently, so refuse. The model and the skill pin are read from the tab when the message is sent, not when it is queued.
+  if (refusal === 'unsupported') {
+    _showConnectivityToast(
+      'Jira attachments, pinned references and @mentions cannot be queued. Send it once the reply has finished and the queue is empty (resume or clear a paused queue first).',
+      'warn',
+    );
+    return;
+  }
+  if (refusal === 'empty') return;
+  // The composer is cleared only once the server accepts the message, so a second Enter in that window must not queue it again.
+  if (_queueComposing.has(tabId)) return;
+  _queueComposing.add(tabId);
+  const id = crypto.randomUUID();
+  const payload = {
+    text: finalText,
+    images: images.map((i) => ({
+      mediaType: i.mediaType,
+      base64: i.base64,
+      name: i.name || '',
+      savedPath: i.savedPath || '',
+    })),
+  };
+  let snap;
+  try {
+    snap = await _queueCall('POST', '/api/queue', { context_id: tabId, id, payload });
+  } catch (e) {
+    _showConnectivityToast(e.message, 'warn');
+    return;
+  } finally {
+    _queueComposing.delete(tabId);
+  }
+  if (window._pushPromptHistory) window._pushPromptHistory(typedText);
+  if (_activeTabId === tabId) {
+    input.textContent = '';
+    window._resolvedPeople = [];
+    input.style.height = 'auto';
+    delete input.dataset.userResized;
+    if (images.length) {
+      _aigatorImages = [];
+      _renderAigatorPreviews();
+    }
+    _updateSendSlot();
+    _updatePlaceholder();
+  }
+  _queueSet(tabId, snap);
+  _queueRearmStop(tabId);
+  // The reply may have ended while the request was in flight; nothing else would send this one.
+  if (!_tabBusy(tabId)) _queueDrain(tabId);
+}
+
+async function _queueDrain(tabId) {
+  if (!tabId || tabId !== _activeTabId || _tabBusy(tabId)) return;
+  if (_queueBusy.has(tabId)) {
+    _queueDirty.add(tabId);
+    return;
+  }
+  if (_pendingSandboxFollowUps.has(tabId) || _queueCardHold(tabId)) return;
+  _queueBusyStart(tabId);
+  _renderQueue();
+  let started = false;
+  let askAgain = false;
+  try {
+    const { item, live } = await _queueCall(
+      'GET',
+      `/api/queue/head?context_id=${encodeURIComponent(tabId)}`,
+    );
+    if (!item || tabId !== _activeTabId || _tabBusy(tabId)) {
+      _queueRefresh(tabId);
+      askAgain = !!live && !_chatTaskIds.has(tabId);
+      return;
+    }
+    await _submitQueuedItem(item);
+    started = true;
+  } catch (e) {
+    console.warn('[queue] next message not sent:', e);
+    askAgain = true;
+  } finally {
+    if (!started) _queueBusyEnd(tabId);
+    const dirty = _queueDirty.delete(tabId);
+    if (!started && dirty) setTimeout(() => _queueDrain(tabId), 0);
+    else if (askAgain) _queueRearm(tabId);
+    _renderQueue();
+  }
+}
+
+// The queued message goes through the ordinary submit path, with the composer borrowed for a tick.
+async function _submitQueuedItem(item) {
+  const input = document.getElementById('chat-input');
+  const form = document.getElementById('chat-form');
+  if (!input || !form) return;
+  closeMentionDropdown();
+  _closeSlashDropdown();
+  closePinDropdown();
+  closeChannelDropdown();
+  const draft = Array.from(input.childNodes);
+  const images = _aigatorImages;
+  const people = window._resolvedPeople;
+  input.replaceChildren();
+  input.textContent = item.payload.text || '';
+  _aigatorImages = (item.payload.images || []).map((i) => ({ ...i }));
+  window._resolvedPeople = [];
+  _queuedSendId = item.id;
+  try {
+    form.requestSubmit();
+  } finally {
+    _queuedSendId = null;
+  }
+  // The handler snapshots the composer, then clears it a microtask later; restore the draft after that.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  input.replaceChildren(...draft);
+  _aigatorImages = images;
+  window._resolvedPeople = people;
+  _renderAigatorPreviews();
+  _updateSendSlot();
+  _updatePlaceholder();
+}
+
+// "Send now": stop the running reply, release the pause that stopping causes, send the first queued message.
+async function _queueSendNow(tabId) {
+  const snap = _queueByTab.get(tabId);
+  if (!snap?.items.length || tabId !== _activeTabId) return;
+  const taskId = _chatTaskIds.get(tabId);
+  if (taskId) {
+    // One cancel, awaited so its pause lands before the resume. The stop handler cancels whatever task id is
+    // still registered for the tab, so unregister it first or the turn is cancelled (and the queue paused) twice.
+    await fetch(`/api/chat/${taskId}/cancel`, { method: 'POST' }).catch(() => {});
+    _locallyFinishedTasks.add(taskId);
+    _chatTaskIds.delete(tabId);
+    _inflightRequests.delete(tabId);
+    [..._activeStops].forEach((stop) => stop());
+  }
+  if (await _queueAct(tabId, 'POST', '/api/queue/resume', { context_id: tabId })) {
+    _queueRearmStop(tabId);
+    _queueDrain(tabId);
+  }
+}
+
+function _queueButton(label, title, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'queue-btn';
+  b.textContent = label;
+  b.title = title;
+  b.addEventListener('click', onClick);
+  return b;
+}
+
+function _queueChip(tabId, item, isNext) {
+  const chip = document.createElement('div');
+  chip.className = 'queue-chip';
+  chip.dataset.queueId = item.id;
+  const text = document.createElement('span');
+  text.className = 'queue-chip-text';
+  text.textContent = item.text || '(attachment)';
+  text.title = item.text;
+  chip.appendChild(text);
+  const snap = _queueByTab.get(tabId);
+  if (item.attachments) {
+    const n = document.createElement('span');
+    n.className = 'queue-chip-badge';
+    n.textContent = `${item.attachments} attached`;
+    chip.appendChild(n);
+  }
+  const edit = _queueButton('Edit', 'Edit this message', () => {
+    const field = document.createElement('input');
+    field.type = 'text';
+    field.className = 'queue-chip-edit';
+    field.value = item.text;
+    let finished = false;
+    const done = (save) => {
+      if (finished) return;
+      finished = true;
+      const next = field.value.trim();
+      if (save && next && next !== item.text) {
+        _queueAct(tabId, 'PUT', `/api/queue/${encodeURIComponent(item.id)}`, {
+          context_id: tabId,
+          text: next,
+        });
+      } else {
+        _renderQueue();
+      }
+    };
+    field.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        done(true);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        done(false);
+      }
+    });
+    field.addEventListener('blur', () => done(true));
+    text.replaceWith(field);
+    field.focus();
+  });
+  const remove = _queueButton('Remove', 'Remove this message', () =>
+    _queueAct(
+      tabId,
+      'DELETE',
+      `/api/queue/${encodeURIComponent(item.id)}?context_id=${encodeURIComponent(tabId)}`,
+    ),
+  );
+  chip.append(edit, remove);
+  if (isNext && !_commandRunning(tabId)) {
+    chip.appendChild(
+      _queueButton('Send now', 'Stop the reply and send this message', () => _queueSendNow(tabId)),
+    );
+  }
+  return chip;
+}
+
+function _renderQueue() {
+  const row = document.getElementById('chat-queue-row');
+  if (!row) return;
+  const tabId = _activeTabId;
+  const snap = _queueByTab.get(tabId);
+  row.replaceChildren();
+  if (!snap || !snap.items.length) {
+    row.hidden = true;
+    return;
+  }
+  row.hidden = false;
+  const status = _queueStatus(tabId, Date.now());
+  if (status) {
+    const bar = document.createElement('div');
+    bar.className = 'queue-paused queue-status';
+    bar.dataset.queueStatus = status.kind;
+    const why = document.createElement('span');
+    why.className = 'queue-status-text';
+    const dot = document.createElement('span');
+    dot.className = `queue-status-dot is-${status.tone}`;
+    dot.setAttribute('aria-hidden', 'true');
+    why.append(dot, status.text);
+    bar.appendChild(why);
+    const clear = _queueButton('Clear', 'Remove every queued message', () =>
+      _queueAct(tabId, 'POST', '/api/queue/clear', { context_id: tabId }),
+    );
+    if (status.kind === 'paused') {
+      bar.appendChild(
+        _queueButton('Resume', 'Send the queued messages one at a time', async () => {
+          if (await _queueAct(tabId, 'POST', '/api/queue/resume', { context_id: tabId })) {
+            _queueRearmStop(tabId);
+            _queueDrain(tabId);
+          }
+        }),
+      );
+      bar.appendChild(clear);
+    } else if (status.kind === 'failsafe') {
+      bar.appendChild(
+        _queueButton('Send now', 'Send the next queued message', () => {
+          _queueRearmStop(tabId);
+          _queueDrain(tabId);
+        }),
+      );
+      bar.appendChild(clear);
+    }
+    row.appendChild(bar);
+    clearTimeout(_queueRenderTimer);
+    if (status.recheckMs) _queueRenderTimer = setTimeout(_renderQueue, status.recheckMs + 20);
+  }
+  snap.items.forEach((item, i) => row.appendChild(_queueChip(tabId, item, i === 0)));
+}
+
+// Returning to the window sends what was queued while nothing could drain it (the reply ended unseen).
+function _queueReturn(tabId) {
+  Promise.all([_queueRefresh(tabId), _runsSeed(tabId)]).then(() => _queueDrain(tabId));
+}
+
+// ── Host commands in the tab ─────────────────────────────────────────────────
+// The tab's preparing or running commands. A card that follows its own run registers it with its stop; after a reload
+// no card follows, so the run list from the server seeds them and a poll ends them. Turn Stop never touches these.
+function _runStart(tabId, runId, stop, followed) {
+  if (!tabId || !runId) return;
+  if (!_runsByTab.has(tabId)) _runsByTab.set(tabId, new Map());
+  _runsByTab.get(tabId).set(runId, { stop, followed: !!followed });
+  if (followed) {
+    if (![..._runsByTab.get(tabId).values()].some((r) => !r.followed)) _runsWatchStop(tabId);
+  } else {
+    _runsWatchArm(tabId);
+  }
+  _syncComposerButton();
+  _renderQueue();
+}
+
+// Returns true when the run was registered. The caller decides what comes next (a follow-up to the agent or a drain).
+function _runEnd(tabId, runId) {
+  const runs = _runsByTab.get(tabId);
+  if (!runs || !runs.delete(runId)) return false;
+  if (!runs.size) _runsByTab.delete(tabId);
+  if (![...runs.values()].some((r) => !r.followed)) _runsWatchStop(tabId);
+  _syncComposerButton();
+  _renderQueue();
+  return true;
+}
+
+function _runsWatchStop(tabId) {
+  clearTimeout(_runsWatch.get(tabId));
+  _runsWatch.delete(tabId);
+}
+
+function _runsWatchArm(tabId) {
+  if (_runsWatch.has(tabId)) return;
+  _runsWatch.set(
+    tabId,
+    setTimeout(() => {
+      _runsWatch.delete(tabId);
+      return _runsSeed(tabId);
+    }, 1000),
+  );
+}
+
+function _stopCommands(tabId) {
+  [...(_runsByTab.get(tabId)?.values() || [])].forEach((run) => run.stop());
+}
+
+// Brings the tab's run set in line with the server: adds commands running that nothing here knows about, ends the
+// ones nobody follows that are over (and drains the queue then), and keeps polling while any are left.
+async function _runsSeed(tabId) {
+  if (!tabId) return;
+  const res = await fetch(`/api/runs?context_id=${encodeURIComponent(tabId)}`).catch(() => null);
+  const listed = res && res.ok ? await res.json().catch(() => null) : null;
+  if (!Array.isArray(listed?.runs)) {
+    if ([...(_runsByTab.get(tabId)?.values() || [])].some((r) => !r.followed)) _runsWatchArm(tabId);
+    return;
+  }
+  const live = new Map(
+    listed.runs
+      .filter((r) => r.state === 'preparing' || r.state === 'running')
+      .map((r) => [r.id, r]),
+  );
+  let ended = false;
+  for (const [runId, run] of [...(_runsByTab.get(tabId) || [])]) {
+    if (!run.followed && !live.has(runId)) ended = _runEnd(tabId, runId) || ended;
+  }
+  for (const [runId, record] of live) {
+    if (!_runsByTab.get(tabId)?.has(runId)) {
+      _runStart(tabId, runId, () => _stopRunDirect(tabId, runId), false);
+      if (record.path === 'host') _runCardRestore(tabId, runId);
+    }
+  }
+  if ([...(_runsByTab.get(tabId)?.values() || [])].some((r) => !r.followed)) _runsWatchArm(tabId);
+  if (ended) {
+    _queueRefresh(tabId);
+    await _queueDrain(tabId);
+  }
+}
+
+// After a reload no card is on the page for a command that is still running. Draw it again from the server's copy:
+// the card rejoins the run, shows Running..., and sends the follow-up when the command ends.
+async function _runCardRestore(tabId, runId) {
+  if (tabId !== _activeTabId || _pendingSandboxCards.get(tabId)?.has(runId)) return;
+  const res = await fetch(
+    `/api/host-shell/${encodeURIComponent(runId)}?context_id=${encodeURIComponent(tabId)}`,
+  ).catch(() => null);
+  const body = res && res.ok ? await res.json().catch(() => null) : null;
+  if (body?.card && tabId === _activeTabId && _runsByTab.get(tabId)?.has(runId)) {
+    _showSandboxApproval(body.card, tabId, true);
+  }
+}
+
+// Stop for a command no card in this page follows (after a reload): the same cancel the card sends.
+async function _stopRunDirect(tabId, runId) {
+  try {
+    await _hostShellPost(runId, 'cancel', tabId);
+  } catch (err) {
+    _showConnectivityToast(`Could not stop the command: ${err.message}`, 'warn');
+    return;
+  }
+  _queueRefresh(tabId);
+}
+
+async function _hostShellPost(requestId, action, contextId) {
+  const post = () =>
+    fetch(`/api/host-shell/${encodeURIComponent(requestId)}/${action}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': window.__CSRF_TOKEN__ || '',
+      },
+      body: JSON.stringify({ context_id: contextId }),
+    });
+  let res = await post();
+  if (res.status === 403) {
+    const fresh = await fetch('/api/csrf')
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+    if (fresh?.csrf_token) window.__CSRF_TOKEN__ = fresh.csrf_token;
+    res = await post();
+  }
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}));
+    const failure = new Error(detail?.detail || `HTTP ${res.status}`);
+    failure.status = res.status;
+    throw failure;
+  }
+  return res.json();
+}
+
+// A typed message waits in the queue while a reply or a command runs, while a card waits for an answer, and behind
+// messages already queued. A send nobody typed (a card's follow-up) and the queue's own send go straight through.
+function _submitShouldQueue(tabId, typedSubmit, queuedSendId) {
+  if (_chatTaskIds.has(tabId)) return true;
+  if (!typedSubmit || queuedSendId) return false;
+  return !!_queueByTab.get(tabId)?.items.length || _commandRunning(tabId) || _queueCardHold(tabId);
+}
+window.addEventListener('focus', () => _queueReturn(_activeTabId));
+
+// A closed tab's queued messages are dropped with it.
+function _queuePurgeTab(tabId) {
+  _queueByTab.delete(tabId);
+  _queueBusyEnd(tabId);
+  _queueRearmStop(tabId);
+  _queueDirty.delete(tabId);
+  _queueIdleSince.delete(tabId);
+  _queueCall('POST', '/api/queue/clear', { context_id: tabId }).catch((e) =>
+    console.warn('[queue] purge on tab close failed:', e),
+  );
 }
 
 // ── ask_user card ────────────────────────────────────────────────────────────
@@ -11772,7 +13439,805 @@ function _showGithubSsoCard(data, ownerTabId) {
   _pinConfirmCardInView(card);
 }
 
-function _showSandboxApproval(data, ownerTabId) {
+// Card for run_on_host: the user reads the exact command, then clicks Run (it runs on their
+// computer, outside the sandbox) or Cancel. The model can only create the request.
+function _hostEl(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+function _hostDot(kind) {
+  return _hostEl('i', kind ? `host-dot ${kind}` : 'host-dot');
+}
+
+function _hostSay(text) {
+  const live = document.getElementById('host-chip-sr');
+  if (live) live.textContent = text;
+}
+
+async function _hostShellCall(method, url, body) {
+  const send = () =>
+    fetch(url, {
+      method,
+      headers: {
+        'X-CSRF-Token': window.__CSRF_TOKEN__ || '',
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  let res = await send();
+  if (res.status === 403) {
+    const fresh = await fetch('/api/csrf')
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+    if (fresh?.csrf_token) window.__CSRF_TOKEN__ = fresh.csrf_token;
+    res = await send();
+  }
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}));
+    const failure = new Error(detail?.detail || `HTTP ${res.status}`);
+    failure.status = res.status;
+    throw failure;
+  }
+  return res.json();
+}
+
+function _hostShellApply(status) {
+  if (!status || typeof status.state !== 'string') return;
+  const wasStopping = _hostShell.stopping.size > 0;
+  _hostShell.state = status.state;
+  _hostShell.running = Array.isArray(status.running) ? status.running : [];
+  const live = new Set(_hostShell.running.map((c) => c.request_id));
+  _hostShell.stopping.forEach((id) => {
+    if (!live.has(id)) _hostShell.stopping.delete(id);
+  });
+  if (wasStopping && _hostShell.stopping.size === 0) _hostSay('Stopped');
+  _hostShellRender();
+}
+
+function _hostShellSchedule() {
+  clearTimeout(_hostShell.timer);
+  const busy = _hostShell.running.length > 0 || _hostShell.state === 'on';
+  _hostShell.timer = setTimeout(_hostShellRefresh, busy ? 2000 : 10000);
+}
+
+async function _hostShellRefresh() {
+  try {
+    const res = await fetch('/api/host-shell/status');
+    if (res.ok) _hostShellApply(await res.json());
+  } catch (e) {
+    console.warn('[host-shell] status not read:', e);
+  }
+  _hostShellSchedule();
+}
+
+function _hostElapsed(startedAt) {
+  const secs = startedAt ? Math.max(0, Math.floor(Date.now() / 1000 - Number(startedAt))) : 0;
+  return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+}
+
+function _hostShellTick() {
+  document.querySelectorAll('.host-tm').forEach((el) => {
+    el.textContent = _hostElapsed(el.dataset.start);
+  });
+}
+
+function _hostShellRender() {
+  _hostShellRenderChip();
+  _hostShellRenderSettings();
+}
+
+function _hostShellRenderSettings() {
+  const sw = document.getElementById('host-shell-switch');
+  const st = document.getElementById('host-shell-status');
+  if (!sw || !st) return;
+  const adminOff = _hostShell.state === 'admin_off';
+  const on = _hostShell.state === 'on';
+  sw.setAttribute('aria-checked', String(on));
+  sw.disabled = adminOff;
+  const word = adminOff ? 'Turned off by your administrator' : on ? 'On' : 'Off';
+  st.replaceChildren(_hostDot(adminOff ? 'warn' : on ? 'ok' : ''), _hostEl('b', '', word));
+}
+
+function _hostShellRenderChip() {
+  const slot = document.getElementById('host-chip-slot');
+  if (!slot) return;
+  const { state, running, stopping } = _hostShell;
+  const n = running.length;
+  if (state === 'admin_off' || (state !== 'on' && n === 0)) {
+    _hostShell.menu = false;
+    _hostShell.sig = '';
+    slot.replaceChildren();
+    clearInterval(_hostShell.tick);
+    _hostShell.tick = null;
+    return;
+  }
+  const isStopping = (c) => stopping.has(c.request_id) || c.stopping === true;
+  const sig = JSON.stringify([
+    state,
+    _hostShell.menu,
+    running.map((c) => [c.request_id, c.command, isStopping(c)]),
+  ]);
+  if (sig === _hostShell.sig) return;
+  _hostShell.sig = sig;
+  const active = document.activeElement;
+  const refocus = active && slot.contains(active) ? [active.dataset.chip, active.dataset.id] : null;
+  const stoppingAll = n > 0 && running.every(isStopping);
+
+  const chip = _hostEl('div', n === 0 ? 'host-chip solo' : 'host-chip');
+  const main = _hostEl('button', 'host-chip-main');
+  main.type = 'button';
+  main.dataset.chip = 'menu';
+  main.setAttribute('aria-haspopup', 'true');
+  main.setAttribute('aria-expanded', String(_hostShell.menu));
+  if (n === 0) {
+    main.setAttribute('aria-label', 'Commands on. Open commands menu');
+    main.append(_hostDot('ok'), _hostEl('span', 'lb', 'Commands on'), _hostEl('span', 'ct', 'On'));
+  } else {
+    main.setAttribute('aria-label', `${n} running. Open commands menu`);
+    const beacon = _hostEl('span', 'host-bc');
+    beacon.setAttribute('aria-hidden', 'true');
+    beacon.append(_hostEl('i'), _hostEl('i'), _hostEl('i'));
+    const label = _hostEl('span', 'lb');
+    label.appendChild(_hostEl('b', '', `${n} running`));
+    main.append(beacon, label, _hostEl('span', 'ct', String(n)));
+  }
+  chip.appendChild(main);
+  if (n > 0) {
+    const stop = _hostEl('button', 'host-chip-stop');
+    stop.type = 'button';
+    stop.dataset.chip = 'stop';
+    stop.disabled = stoppingAll;
+    stop.setAttribute('aria-label', n === 1 ? 'Stop command' : `Stop all ${n} commands`);
+    stop.title = n === 1 ? 'Stop command' : 'Stop all';
+    const square = _hostEl('i', 'host-square');
+    square.setAttribute('aria-hidden', 'true');
+    stop.append(
+      square,
+      _hostEl('span', 'lb', stoppingAll ? 'Stopping...' : n === 1 ? 'Stop' : 'Stop all'),
+    );
+    chip.appendChild(stop);
+  }
+  const parts = [chip];
+
+  if (_hostShell.menu) {
+    const pop = _hostEl('div', 'host-pop');
+    pop.setAttribute('role', 'group');
+    pop.setAttribute('aria-label', 'Running commands');
+    pop.appendChild(_hostEl('div', 'host-pop-head', n ? 'Running commands' : 'Commands'));
+    if (!n) pop.appendChild(_hostEl('div', 'host-pop-row host-pop-none', 'Nothing is running.'));
+    running.forEach((c) => {
+      const row = _hostEl('div', 'host-pop-row');
+      const code = _hostEl('code', '', c.command);
+      code.title = c.command;
+      const time = _hostEl('span', 'host-tm', _hostElapsed(c.started_at));
+      time.dataset.start = String(c.started_at || '');
+      const stop = _hostEl(
+        'button',
+        'btn-secondary host-sm',
+        isStopping(c) ? 'Stopping...' : 'Stop',
+      );
+      stop.type = 'button';
+      stop.dataset.chip = 'stop1';
+      stop.dataset.id = c.request_id;
+      stop.disabled = isStopping(c);
+      stop.setAttribute('aria-label', `Stop command: ${c.command}`);
+      row.append(code, time, stop);
+      pop.appendChild(row);
+    });
+    const sw = _hostEl('div', 'host-pop-switch');
+    const text = _hostEl('div', 'host-pop-text');
+    const title = _hostEl('b', '', 'Run commands on this computer');
+    title.id = 'host-pop-switch-title';
+    text.append(title, document.createTextNode('Each command still needs your OK in the chat.'));
+    if (n) {
+      text.appendChild(
+        _hostEl(
+          'span',
+          'host-pop-warn',
+          `Turning off also stops ${n === 1 ? '1 running command' : `${n} running commands`}.`,
+        ),
+      );
+    }
+    const toggle = _hostEl('button', 'host-switch');
+    toggle.type = 'button';
+    toggle.dataset.chip = 'sw';
+    toggle.setAttribute('role', 'switch');
+    toggle.setAttribute('aria-checked', String(state === 'on'));
+    toggle.setAttribute('aria-labelledby', 'host-pop-switch-title');
+    sw.append(text, toggle);
+    pop.appendChild(sw);
+    parts.push(pop);
+    if (!_hostShell.tick) _hostShell.tick = setInterval(_hostShellTick, 1000);
+  } else {
+    clearInterval(_hostShell.tick);
+    _hostShell.tick = null;
+  }
+  slot.replaceChildren(...parts);
+  if (refocus) {
+    const same = Array.from(slot.querySelectorAll('[data-chip]')).find(
+      (el) => el.dataset.chip === refocus[0] && el.dataset.id === refocus[1],
+    );
+    if (same && !same.disabled) same.focus();
+  }
+}
+
+async function _hostShellStop(ids, all) {
+  ids.forEach((id) => _hostShell.stopping.add(id));
+  _hostShell.sig = '';
+  _hostShellRender();
+  _hostSay(ids.length > 1 ? `Stopping ${ids.length} commands` : 'Stopping command');
+  try {
+    if (all) {
+      _hostShellApply(await _hostShellCall('POST', '/api/host-shell/stop-all'));
+    } else {
+      const cmd = _hostShell.running.find((c) => c.request_id === ids[0]);
+      await _hostShellCall('POST', `/api/host-shell/${encodeURIComponent(ids[0])}/cancel`, {
+        context_id: cmd?.context_id,
+      });
+    }
+  } catch (e) {
+    ids.forEach((id) => _hostShell.stopping.delete(id));
+    _hostShell.sig = '';
+    _hostShellRender();
+    _showConnectivityToast(`Could not stop the command: ${e.message}`, 'warn');
+  }
+  _hostShellRefresh();
+}
+
+async function _hostShellSetEnabled(enabled) {
+  try {
+    if (!enabled) _hostShell.running.forEach((c) => _hostShell.stopping.add(c.request_id));
+    const out = await _hostShellCall('PUT', '/api/host-shell/enabled', { enabled });
+    _hostShell.sig = '';
+    _hostShellApply(out);
+    _hostSay(enabled ? 'Running commands is on' : 'Running commands is off');
+    _hostShellRefresh();
+    return true;
+  } catch (e) {
+    _hostShell.stopping.clear();
+    _hostShell.sig = '';
+    _hostShellRender();
+    _showConnectivityToast('Could not change running commands. Try again.', 'warn');
+    return false;
+  }
+}
+
+function _initHostShell() {
+  const slot = document.getElementById('host-chip-slot');
+  slot?.addEventListener('click', (e) => {
+    const btn = e.target.closest ? e.target.closest('[data-chip]') : null;
+    if (!btn || btn.disabled) return;
+    const kind = btn.dataset.chip;
+    if (kind === 'menu') {
+      _hostShell.menu = !_hostShell.menu;
+      _hostShell.sig = '';
+      _hostShellRender();
+    } else if (kind === 'stop') {
+      _hostShellStop(
+        _hostShell.running.map((c) => c.request_id),
+        true,
+      );
+    } else if (kind === 'stop1') {
+      _hostShellStop([btn.dataset.id], false);
+    } else if (kind === 'sw') {
+      _hostShellSetEnabled(_hostShell.state !== 'on');
+    }
+  });
+  const toggle = document.getElementById('host-shell-switch');
+  toggle?.addEventListener('click', async () => {
+    if (toggle.disabled) return;
+    toggle.disabled = true;
+    await _hostShellSetEnabled(_hostShell.state !== 'on');
+    toggle.disabled = _hostShell.state === 'admin_off';
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !_hostShell.menu) return;
+    _hostShell.menu = false;
+    _hostShell.sig = '';
+    _hostShellRender();
+    slot?.querySelector('[data-chip="menu"]')?.focus();
+  });
+  _hostShellRefresh();
+}
+
+function _renderHostEnableCard(data, requestId, cardTab, tabId) {
+  const card = _hostEl('div', 'message assistant');
+  card.dataset.sandboxRequest = requestId;
+  const bubble = _hostEl('div', 'bubble card-bubble');
+  const holder = _hostEl('div', 'host-enable');
+  const live = _hostEl('p', 'visually-hidden');
+  live.setAttribute('role', 'status');
+  bubble.append(holder, live);
+  card.appendChild(bubble);
+  const contextId = typeof data.context_id === 'string' ? data.context_id : tabId;
+
+  const line = (kind, lead, rest) => {
+    const row = _hostEl('div', 'host-enable-line');
+    row.tabIndex = -1;
+    const text = _hostEl('span');
+    text.append(_hostEl('b', '', lead), document.createTextNode(` ${rest}`));
+    row.append(_hostDot(kind), text);
+    return row;
+  };
+  const draw = (state) => {
+    if (state === 'on') {
+      const row = line('ok', 'On.', 'Running commands is on. You can turn it off in Settings.');
+      holder.replaceChildren(row);
+      return row;
+    }
+    if (state === 'declined') {
+      const row = line(
+        '',
+        'Not turned on.',
+        'The command was not run. You can turn it on in Settings.',
+      );
+      holder.replaceChildren(row);
+      return row;
+    }
+    const box = _hostEl('div', 'gator-compose-card gator-draft-card');
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-label', 'Turn on running commands');
+    const header = _hostEl('div', 'gcc-header');
+    const status = _hostEl('span', 'host-st');
+    status.append(_hostDot('warn'), _hostEl('b', '', state === 'blocked' ? 'Blocked' : 'Off'));
+    header.append(_hostEl('div', 'gcc-title', 'Run on your PC'), status);
+    const body = _hostEl('div', 'gcc-body');
+    if (state === 'blocked') {
+      body.append(
+        _hostEl('div', 'host-enable-title', 'Running commands is turned off'),
+        _hostEl(
+          'p',
+          'host-enable-text',
+          'Gator wanted to run a command on this computer to finish your request. Your administrator has turned off running commands on this computer, so it was not run.',
+        ),
+      );
+      box.append(header, body);
+      holder.replaceChildren(box);
+      return null;
+    }
+    const list = _hostEl('ul', 'host-enable-list');
+    const first = _hostEl('li');
+    first.append(
+      document.createTextNode('Commands run '),
+      _hostEl('b', '', 'outside the sandbox'),
+      document.createTextNode(', '),
+      _hostEl('b', '', 'with your own access'),
+      document.createTextNode(' to your files, programs and network.'),
+    );
+    list.append(
+      first,
+      _hostEl(
+        'li',
+        '',
+        'You see each command and approve it before it runs. Gator never runs one without your OK.',
+      ),
+      _hostEl('li', '', 'You can turn this off any time in Settings.'),
+    );
+    body.append(
+      _hostEl('div', 'host-enable-title', 'Turn on running commands?'),
+      _hostEl(
+        'p',
+        'host-enable-text',
+        'Gator wants to run a command on this computer to finish your request. Running commands is off.',
+      ),
+      list,
+    );
+    if (state === 'error') {
+      const err = _hostEl('p', 'host-enable-err', 'Couldn’t turn this on. Try again.');
+      err.setAttribute('role', 'alert');
+      body.appendChild(err);
+    }
+    const actions = _hostEl('div', 'gcc-actions');
+    const turnOn = _hostEl(
+      'button',
+      'gcc-approve-btn',
+      state === 'busy' ? 'Turning on...' : 'Turn on',
+    );
+    const notNow = _hostEl('button', 'btn-secondary host-quiet', 'Not now');
+    turnOn.disabled = state === 'busy';
+    notNow.disabled = state === 'busy';
+    turnOn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      enable();
+    });
+    notNow.addEventListener('click', (e) => {
+      e.stopPropagation();
+      decline();
+    });
+    actions.append(turnOn, notNow);
+    box.append(header, body, actions);
+    holder.replaceChildren(box);
+    return null;
+  };
+  const enable = async () => {
+    draw('busy');
+    try {
+      _hostShellApply(await _hostShellCall('PUT', '/api/host-shell/enabled', { enabled: true }));
+    } catch (e) {
+      if (e.status === 403 && /administrator/i.test(e.message)) {
+        draw('blocked');
+        live.textContent = 'Running commands is turned off by your administrator';
+        return;
+      }
+      draw('error');
+      live.textContent = 'Could not turn on running commands';
+      return;
+    }
+    delete data.enable_required;
+    const row = draw('on');
+    live.textContent = 'Running commands is on';
+    row.focus();
+    delete card.dataset.sandboxRequest;
+    _renderHostCommandCard(data, requestId, cardTab, tabId);
+  };
+  let declining = false;
+  const decline = async () => {
+    if (declining) return;
+    declining = true;
+    try {
+      await _hostShellCall('POST', `/api/host-shell/${encodeURIComponent(requestId)}/cancel`, {
+        context_id: contextId,
+      });
+    } catch (e) {
+      console.warn('[host-shell] decline not recorded:', e);
+    }
+    _pendingSandboxCards.get(cardTab)?.delete(requestId);
+    draw('declined').focus();
+    live.textContent = 'Running commands not turned on';
+    _sendSandboxFollowUp(
+      tabId,
+      `I did not turn on running commands, so I did not run command request ${requestId}. Do not retry it; carry on without it, or ask me what I want.`,
+    ).catch((err) => console.warn('[host-shell] follow-up not sent:', err));
+  };
+  draw('ask');
+  document.getElementById('messages')?.appendChild(card);
+  card.scrollIntoView({ behavior: 'smooth', block: 'end' });
+}
+
+function _renderHostCommandCard(data, requestId, cardTab, tabId, reload) {
+  if (data.enable_required === true && _hostShell.state !== 'on') {
+    _renderHostEnableCard(data, requestId, cardTab, tabId);
+    return;
+  }
+  const card = document.createElement('div');
+  card.className = 'message assistant';
+  card.dataset.sandboxRequest = requestId;
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble card-bubble';
+  const box = document.createElement('div');
+  box.className = 'gator-compose-card gator-draft-card';
+
+  const header = document.createElement('div');
+  header.className = 'gcc-header';
+  const title = document.createElement('div');
+  title.className = 'gcc-title';
+  title.textContent = 'AI Gator wants you to run a command';
+  header.appendChild(title);
+
+  const body = document.createElement('div');
+  body.className = 'gcc-body';
+  const addRow = (label, value, asPre, wrap) => {
+    if (typeof value !== 'string' || !value) return;
+    const row = document.createElement('div');
+    row.className = 'gcc-field-row gcc-field-row--block';
+    const key = document.createElement('span');
+    key.className = 'gcc-field-key';
+    key.textContent = label;
+    const val = document.createElement(asPre ? 'pre' : 'span');
+    val.className = wrap ? 'gcc-field-val gcc-field-val--wrap' : 'gcc-field-val';
+    val.textContent = value;
+    row.append(key, val);
+    body.appendChild(row);
+  };
+  const lineCount = typeof data.command === 'string' ? data.command.split(/\r?\n/).length : 0;
+  addRow('Why', data.reason, false);
+  addRow('Command', data.command, true, true);
+  if (lineCount > 1) {
+    const lines = document.createElement('div');
+    lines.className = 'gcc-refine';
+    lines.textContent = `This command has ${lineCount} lines. Read all of them before you click Run.`;
+    body.appendChild(lines);
+  }
+  addRow('Folder', data.cwd, false);
+  addRow('Shell', data.shell, false);
+  if (Array.isArray(data.risks) && data.risks.length) {
+    const warn = document.createElement('div');
+    warn.className = 'gcc-refine';
+    warn.textContent = `Check carefully: ${data.risks.join('; ')}.`;
+    body.appendChild(warn);
+  }
+  if (data.cwd_is_ai_workspace) {
+    const work = document.createElement('div');
+    work.className = 'gcc-refine';
+    work.textContent =
+      "This is AI Gator's own working folder, or inside it. Files there were written by the AI, so a script here runs code the AI wrote.";
+    body.appendChild(work);
+  }
+  const removed = Number(data.env_removed) || 0;
+  if (removed > 0) {
+    const env = document.createElement('div');
+    env.className = 'gcc-refine';
+    env.textContent = `${removed} environment variable${removed === 1 ? '' : 's'} removed (tokens, keys and passwords stay out of the command).`;
+    body.appendChild(env);
+  }
+  const note = document.createElement('div');
+  note.className = 'gcc-refine';
+  note.textContent =
+    'Runs as you on this computer, outside the sandbox, with your own tools, sign-in and network.';
+  body.appendChild(note);
+  const output = document.createElement('pre');
+  output.className = 'gcc-field-val gcc-field-val--wrap';
+  output.hidden = true;
+  body.appendChild(output);
+
+  const actions = document.createElement('div');
+  actions.className = 'gcc-actions';
+  const run = document.createElement('button');
+  run.className = 'gcc-approve-btn';
+  run.textContent = 'Run';
+  const cancel = document.createElement('button');
+  cancel.className = 'btn-secondary';
+  cancel.textContent = 'Cancel';
+  actions.append(run, cancel);
+
+  const footer = document.createElement('div');
+  footer.className = 'gcc-footer';
+  const footNote = document.createElement('span');
+  footNote.className = 'gcc-refine';
+  footNote.textContent = 'Unanswered requests expire after 10 minutes.';
+  footNote.setAttribute('role', 'status');
+  const countdown = document.createElement('span');
+  countdown.className = 'gcc-refine';
+  countdown.setAttribute('aria-hidden', 'true');
+  footer.append(footNote, countdown);
+
+  box.append(header, body, actions, footer);
+  bubble.appendChild(box);
+  card.appendChild(bubble);
+
+  const contextId = typeof data.context_id === 'string' ? data.context_id : tabId;
+  const send = (action) => _hostShellPost(requestId, action, contextId);
+  let running = false;
+  let busy = false;
+  let settled = false;
+  const deadline = Number(data.expires_at) > 0 ? data.expires_at * 1000 : Date.now() + 600000;
+  let clock = null;
+  const stopClock = () => {
+    if (clock !== null) clearInterval(clock);
+    clock = null;
+    countdown.textContent = '';
+  };
+  const expire = () => {
+    if (settled) return;
+    settled = true;
+    stopClock();
+    actions.remove();
+    _pendingSandboxCards.get(cardTab)?.delete(requestId);
+    footNote.textContent = 'Timed out before you answered. Nothing was run.';
+    const again = document.createElement('button');
+    again.className = 'btn-secondary';
+    again.textContent = 'Ask again';
+    again.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (again.disabled) return;
+      again.disabled = true;
+      _sendSandboxFollowUp(tabId, 'Please propose that command again.').catch((err) => {
+        again.disabled = false;
+        console.warn('[host-shell] follow-up not sent:', err);
+      });
+    });
+    footer.appendChild(again);
+  };
+  clock = setInterval(() => {
+    if (settled || busy) return;
+    const left = Math.ceil((deadline - Date.now()) / 1000);
+    if (left <= 0) {
+      expire();
+      return;
+    }
+    countdown.textContent =
+      left <= 60 ? `Expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : '';
+  }, 1000);
+  const activeStates = ['awaiting_approval', 'preparing', 'running'];
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const waitForRun = async () => {
+    let misses = 0;
+    for (;;) {
+      const res = await fetch(
+        `/api/host-shell/${encodeURIComponent(requestId)}?context_id=${encodeURIComponent(contextId)}`,
+      ).catch(() => null);
+      if (res && (res.status === 404 || res.status === 410)) return { gone: true };
+      const body = res && res.ok ? await res.json().catch(() => null) : null;
+      if (body && body.run && !activeStates.includes(body.run.state)) return body;
+      misses = body ? 0 : misses + 1;
+      if (misses >= 30) return { lost: true };
+      await pause(700);
+    }
+  };
+  const describeRun = (state, record, result) => {
+    if (state === 'finished')
+      return result.exit_code === 0
+        ? '✓ Finished · exit code 0'
+        : `Failed · exit code ${result.exit_code}`;
+    if (state === 'timed_out') return 'Timed out · the command was stopped at its time limit.';
+    if (state === 'cancelled') return 'You stopped this command.';
+    if (state === 'policy_blocked')
+      return 'Blocked · your administrator has turned off running commands on this computer.';
+    if (state === 'interrupted') return 'AI Gator restarted while this command was running.';
+    if (state === 'failed_to_start')
+      return record?.reason === 'concurrency_cap'
+        ? 'Could not start · too many commands are already running in this tab.'
+        : 'Could not start the command.';
+    return `Ended · ${state}`;
+  };
+  // The composer's Stop command and this card's own Stop button do the same thing.
+  const stopRun = () => {
+    if (cancel.disabled) return;
+    cancel.disabled = true;
+    footNote.textContent = 'Stopping...';
+    send('cancel')
+      .then(() => _queueRefresh(tabId))
+      .catch((err) => {
+        cancel.disabled = false;
+        _showConnectivityToast(`Could not stop the command: ${err.message}`, 'warn');
+      });
+  };
+  const settleRun = (body, tellAgent) => {
+    if (body.gone) {
+      expire();
+      if (_runEnd(tabId, requestId)) _queueDrain(tabId);
+      return;
+    }
+    settled = true;
+    stopClock();
+    actions.remove();
+    _pendingSandboxCards.get(cardTab)?.delete(requestId);
+    if (body.lost) {
+      footNote.textContent =
+        'Lost contact with AI Gator. The command may still be running. Reload to see where it ended.';
+      if (_runEnd(tabId, requestId)) _queueDrain(tabId);
+      return;
+    }
+    const registered = _runEnd(tabId, requestId);
+    const result = body.result || {};
+    const text = [result.stdout, result.stderr, result.error].filter(Boolean).join('\n');
+    output.textContent = text || '(no output)';
+    output.hidden = false;
+    footNote.textContent = describeRun(body.run?.state, body.run, result);
+    // The agent reads the output first; the follow-up turn's end drains the queue. With no follow-up, drain now.
+    if (tellAgent)
+      _sendSandboxFollowUp(
+        tabId,
+        `I ran command request ${requestId}. Call host_command_result with that request_id to read the output.`,
+      ).catch((e) => console.warn('[host-shell] follow-up not sent:', e));
+    else if (registered) _queueDrain(tabId);
+  };
+  const showRunning = () => {
+    running = true;
+    busy = true;
+    run.disabled = true;
+    cancel.textContent = 'Stop';
+    footNote.textContent = 'Running...';
+  };
+  // Settles this card from a decision's request. A card redrawn mid-run follows the same Run request,
+  // so only the first card to see it end tells the agent or the user.
+  const follow = async (action, call) => {
+    try {
+      const out = await call;
+      const first = action !== 'run' || _hostRunsInFlight.delete(requestId);
+      if (action === 'run') {
+        settleRun(out, first);
+        return;
+      }
+      if (out?.status === 'expired') {
+        expire();
+        return;
+      }
+      settled = true;
+      stopClock();
+      actions.remove();
+      _pendingSandboxCards.get(cardTab)?.delete(requestId);
+      if (out?.status && out.status !== 'denied') {
+        footNote.textContent = 'This command had already finished.';
+        return;
+      }
+      footNote.textContent = 'You cancelled this. Nothing was run.';
+      _sendSandboxFollowUp(
+        tabId,
+        `Cancelled. I did not run command request ${requestId}. Do not retry it; carry on without it, or ask me what I want.`,
+      ).catch((e) => console.warn('[host-shell] follow-up not sent:', e));
+    } catch (err) {
+      const first = action !== 'run' || _hostRunsInFlight.delete(requestId);
+      busy = false;
+      running = false;
+      if (err.status === 404 || err.status === 410) {
+        expire();
+        return;
+      }
+      run.disabled = false;
+      cancel.disabled = false;
+      cancel.textContent = 'Cancel';
+      footNote.textContent =
+        err.status && err.status < 500
+          ? 'Unanswered requests expire after 10 minutes.'
+          : "Couldn't reach AI Gator. Try again.";
+      if (first) _showConnectivityToast(`Could not record your decision: ${err.message}`, 'warn');
+    }
+  };
+  const decide = async (action) => {
+    if (run.disabled || settled) return;
+    busy = true;
+    run.disabled = true;
+    if (action === 'run') {
+      showRunning();
+    } else {
+      cancel.disabled = true;
+    }
+    const call =
+      action === 'run'
+        ? send('run').then(() => {
+            _runStart(tabId, requestId, stopRun, true);
+            return waitForRun();
+          })
+        : send(action);
+    if (action === 'run') _hostRunsInFlight.set(requestId, call);
+    await follow(action, call);
+  };
+  run.addEventListener('click', (e) => {
+    e.stopPropagation();
+    decide('run');
+  });
+  cancel.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!running) {
+      decide('cancel');
+      return;
+    }
+    stopRun();
+  });
+  document.getElementById('messages')?.appendChild(card);
+  card.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  const inFlight = _hostRunsInFlight.get(requestId);
+  if (inFlight) {
+    showRunning();
+    follow('run', inFlight);
+  } else if (reload) {
+    // The page was reloaded: this card is drawn fresh, but its command may already be running or over.
+    // Nothing else is following the run, so this card only shows where it stands and does not tell the agent.
+    (async () => {
+      const res = await fetch(`/api/runs?context_id=${encodeURIComponent(contextId)}`).catch(
+        () => null,
+      );
+      const listed = res && res.ok ? await res.json().catch(() => null) : null;
+      const record = Array.isArray(listed?.runs)
+        ? listed.runs.find((r) => r.id === requestId)
+        : null;
+      if (!record || record.state === 'awaiting_approval' || settled) return;
+      if (record.state === 'expired') {
+        expire();
+        return;
+      }
+      if (record.state === 'denied') {
+        settled = true;
+        stopClock();
+        actions.remove();
+        _pendingSandboxCards.get(cardTab)?.delete(requestId);
+        footNote.textContent = 'You cancelled this. Nothing was run.';
+        return;
+      }
+      if (activeStates.includes(record.state)) {
+        showRunning();
+        _runStart(tabId, requestId, stopRun, true);
+      }
+      settleRun(await waitForRun(), false);
+    })().catch((err) => console.warn('[host-shell] could not rejoin the run:', err));
+  }
+}
+
+function _showSandboxApproval(data, ownerTabId, reload) {
   const requestId = data && typeof data.request_id === 'string' ? data.request_id : '';
   if (!requestId) return;
   // The card belongs to the tab that asked. Keep it for that tab and draw it when the tab is shown,
@@ -11781,17 +14246,23 @@ function _showSandboxApproval(data, ownerTabId) {
   if (!_pendingSandboxCards.has(cardTab)) _pendingSandboxCards.set(cardTab, new Map());
   _pendingSandboxCards.get(cardTab).set(requestId, data);
   if (ownerTabId && ownerTabId !== _activeTabId) {
-    _tabsWithUpdates.add(ownerTabId);
-    document
-      .querySelector?.(`.tab-item[data-tab-id="${ownerTabId}"]`)
-      ?.classList.add('tab-has-update');
-    _showConnectivityToast('AI Gator needs your approval in another tab.', 'info');
+    _markTabNeedsAttention(ownerTabId, 'AI Gator needs your approval in another tab.');
     return;
   }
   const seen = Array.from(document.querySelectorAll('[data-sandbox-request]')).some(
     (el) => el.dataset.sandboxRequest === requestId,
   );
   if (seen) return;
+  if (data.tool === 'run_on_host') {
+    _renderHostCommandCard(
+      data,
+      requestId,
+      cardTab,
+      ownerTabId || _activeTabId || 'default',
+      reload,
+    );
+    return;
+  }
   const card = document.createElement('div');
   card.className = 'message assistant';
   card.dataset.sandboxRequest = requestId;
@@ -11800,17 +14271,33 @@ function _showSandboxApproval(data, ownerTabId) {
   const box = document.createElement('div');
   box.className = 'gator-compose-card gator-draft-card';
   const isShell = data.tool === 'run_shell';
-  const tool = isShell ? 'run_shell' : 'run_python';
+  const tool = ['run_shell', 'file_upload'].includes(data.tool) ? data.tool : 'run_python';
 
   const header = document.createElement('div');
   header.className = 'gcc-header';
   const title = document.createElement('div');
   title.className = 'gcc-title';
-  title.textContent = isShell ? 'AI Gator wants to run a command' : 'Code wants extra access';
+  const titles = {
+    run_shell: 'AI Gator wants to run a command',
+    file_upload: 'AI Gator wants to read a file to upload it',
+  };
+  title.textContent = titles[tool] || 'Code wants extra access';
   header.appendChild(title);
 
   const body = document.createElement('div');
   body.className = 'gcc-body';
+  if (tool === 'file_upload' && typeof data.destination === 'string' && data.destination) {
+    const row = document.createElement('div');
+    row.className = 'gcc-field-row gcc-field-row--block';
+    const key = document.createElement('span');
+    key.className = 'gcc-field-key';
+    key.textContent = 'Upload to';
+    const folder = document.createElement('div');
+    folder.className = 'gcc-field-val';
+    folder.textContent = data.destination;
+    row.append(key, folder);
+    body.appendChild(row);
+  }
   if (isShell && typeof data.command === 'string' && data.command) {
     const row = document.createElement('div');
     row.className = 'gcc-field-row gcc-field-row--block';
@@ -11865,32 +14352,29 @@ function _showSandboxApproval(data, ownerTabId) {
 
   const actions = document.createElement('div');
   actions.className = 'gcc-actions';
-  const approve = document.createElement('button');
-  approve.className = 'gcc-approve-btn';
-  approve.textContent = 'Allow for this tab';
-  let always = null;
-  if (isShell && data.saveable === true) {
-    always = document.createElement('button');
-    always.className = 'btn-secondary';
-    always.textContent = 'Always allow this';
-  }
-  let once = null;
-  if (!isShell) {
-    once = document.createElement('button');
-    once.className = 'btn-secondary';
-    once.textContent = 'Allow once';
-  }
+  const scopeSpecs = _scopeButtonSpecs(data.card);
+  if (!scopeSpecs.length)
+    scopeSpecs.push({ scope: 'tab', label: _scopeLabel('tab'), primary: true });
+  const onceOnly = scopeSpecs.length === 1 && scopeSpecs[0].scope === 'once';
+  const scopeButtons = scopeSpecs.map((spec) => {
+    const btn = document.createElement('button');
+    btn.className = spec.primary ? 'gcc-approve-btn' : 'btn-secondary';
+    btn.textContent = spec.label;
+    btn.dataset.scope = spec.scope;
+    return btn;
+  });
   const deny = document.createElement('button');
   deny.className = 'btn-secondary';
   deny.textContent = 'Deny';
-  actions.append(approve, ...(always ? [always] : []), ...(once ? [once] : []), deny);
+  actions.append(...scopeButtons, deny);
 
   const footer = document.createElement('div');
   footer.className = 'gcc-footer';
   const footNote = document.createElement('span');
   footNote.className = 'gcc-refine';
-  footNote.textContent =
-    'Allowed until you close this tab. Unanswered requests expire after 10 minutes.';
+  footNote.textContent = onceOnly
+    ? 'Unanswered requests expire after 10 minutes.'
+    : 'Allowed until you close this tab. Unanswered requests expire after 10 minutes.';
   footer.appendChild(footNote);
 
   box.append(header, body, actions, footer);
@@ -11900,12 +14384,15 @@ function _showSandboxApproval(data, ownerTabId) {
   const tabId = ownerTabId || _activeTabId || 'default';
   // The server stored the request under its own context id; send exactly that.
   const contextId = typeof data.context_id === 'string' ? data.context_id : tabId;
-  const decide = async (decision, scope = 'task') => {
-    if (approve.disabled) return;
-    approve.disabled = true;
-    if (always) always.disabled = true;
-    if (once) once.disabled = true;
-    deny.disabled = true;
+  const setBusy = (busy) => {
+    scopeButtons.forEach((btn) => {
+      btn.disabled = busy;
+    });
+    deny.disabled = busy;
+  };
+  const decide = async (decision, scope = 'tab') => {
+    if (deny.disabled) return;
+    setBusy(true);
     const post = () =>
       fetch(`/api/sandbox/requests/${encodeURIComponent(requestId)}/${decision}`, {
         method: 'POST',
@@ -11929,7 +14416,9 @@ function _showSandboxApproval(data, ownerTabId) {
       }
       if (!res.ok) {
         const detail = await res.json().catch(() => ({}));
-        throw new Error(detail?.detail || `HTTP ${res.status}`);
+        throw Object.assign(new Error(detail?.detail || `HTTP ${res.status}`), {
+          status: res.status,
+        });
       }
       let outcome = 'Denied.';
       if (decision === 'approve') {
@@ -11945,39 +14434,38 @@ function _showSandboxApproval(data, ownerTabId) {
       footNote.textContent = outcome;
       actions.remove();
       _pendingSandboxCards.get(cardTab)?.delete(requestId);
+      _renderQueue();
       _sendSandboxFollowUp(tabId, _sandboxFollowUpText(decision, requestId, tool)).catch((e) =>
         console.warn('[sandbox] follow-up not sent:', e),
       );
     } catch (err) {
-      approve.disabled = false;
-      if (always) always.disabled = false;
-      if (once) once.disabled = false;
-      deny.disabled = false;
+      setBusy(false);
       // 'warn', not 'error': _showConnectivityToast mutes error toasts.
       _showConnectivityToast(`Could not record your decision: ${err.message}`, 'warn');
+      // The server no longer knows this request (it expired or was answered elsewhere): nothing is left to decide,
+      // so the card must not keep the queue waiting.
+      if (err.status === 404 || err.status === 410) {
+        _pendingSandboxCards.get(cardTab)?.delete(requestId);
+        _renderQueue();
+        _queueDrain(cardTab);
+      }
     }
   };
-  approve.addEventListener('click', (e) => {
-    e.stopPropagation();
-    decide('approve', 'task');
-  });
-  if (always)
-    always.addEventListener('click', (e) => {
+  scopeButtons.forEach((btn) =>
+    btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      decide('approve', 'always');
-    });
-  if (once)
-    once.addEventListener('click', (e) => {
-      e.stopPropagation();
-      decide('approve', 'once');
-    });
+      decide('approve', btn.dataset.scope);
+    }),
+  );
   deny.addEventListener('click', (e) => {
     e.stopPropagation();
     decide('deny');
   });
   document.getElementById('messages')?.appendChild(card);
   card.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  _focusApprovalButton(approve);
+  _focusApprovalButton(
+    scopeButtons.find((b) => b.className === 'gcc-approve-btn') || scopeButtons[0],
+  );
 }
 
 // Navigate the relevant native app after a draft is approved and inject
@@ -11985,26 +14473,23 @@ function _showSandboxApproval(data, ownerTabId) {
 function _gatorNavAfterApproval(nav, card) {
   const app = nav.app;
   const gs = window.gatorShell;
+  // openThirdPane closes any classic pane (e.g. the coding agent) before it tiles the native
+  // app, and syncs the dock spin; a direct gatorShell.show*() would leave both open.
   if (app === 'outlook') {
-    if (gs.showOutlook) gs.showOutlook();
+    openThirdPane('email');
   } else if (app === 'slack') {
-    if (gs.showSlack) gs.showSlack();
+    openThirdPane('slack');
     if (nav.channel_id && gs.navigateSlackPin) {
       const target = nav.thread_ts ? `${nav.channel_id}:${nav.thread_ts}` : nav.channel_id;
       gs.navigateSlackPin(target);
     }
   } else if (app === 'teams') {
-    if (gs.showTeams) gs.showTeams();
+    openThirdPane('teams');
     if (nav.chat_id && gs.navigateTeamsPin) gs.navigateTeamsPin(nav.chat_id);
   } else if (app === 'jira' && nav.url) {
-    if (gs.showJira) gs.showJira();
-    if (gs.navigateJiraPin) gs.navigateJiraPin(nav.url);
+    openThirdPane('jira');
+    if (gs.navigateJiraPin && _jiraNativeEnabled()) gs.navigateJiraPin(nav.url);
   }
-  // Post-approval navigation opens native apps directly instead of going
-  // through openThirdPane(), which normally invokes this hook. Reuse the
-  // same pane-open UI synchronization so the split-view restore button is
-  // visible for both automatic navigation and a later "View in …" click.
-  window._gatorSpinOnPaneOpen?.(app);
   // Inject 'View in [App] \u2197' link into card footer
   const footer = card && card.querySelector('.gcc-footer');
   if (!footer) return;
@@ -12846,6 +15331,13 @@ function _injectDraftApprovalCard(
       action: 'Send to ' + (data.to || ''),
       sendLabel: 'Send',
       openLabel: 'Open draft in Outlook',
+      ...(data.locked
+        ? {
+            customBody: `<div class="gcc-locked-body">${_draftEditorSeedHtml(data, data.body)}</div>`,
+            viewAvailable: false,
+            footerNote: 'This is the exact message. It sends only when you press Send.',
+          }
+        : {}),
     },
     'slack-post': {
       paneLabel: '@slack',
@@ -13046,9 +15538,24 @@ function _injectDraftApprovalCard(
   card.dataset.draftType = type;
   card.dataset.ownerTabId = ownerTabId || '';
   const replyRecipients =
-    (type === 'email-reply' || type === 'email-send') && Array.isArray(data.to_people)
+    (type === 'email-reply' || type === 'email-send') &&
+    !data.locked &&
+    Array.isArray(data.to_people)
       ? _buildReplyRecipientRows(data)
       : null;
+  // Draft-kind tag, email drafts only: makes Reply / Reply all / Forward / New
+  // obvious at a glance, so a reply never reads as a brand-new email. Always
+  // shown (never use absence for "new" — an empty-recipient reply would lie).
+  const kindTag =
+    config.service === 'email'
+      ? type === 'email-forward'
+        ? 'Forward'
+        : type === 'email-send'
+          ? 'New email'
+          : data.action === 'replyAll'
+            ? 'Reply all'
+            : 'Reply'
+      : '';
   card.innerHTML = `
     <div class="bubble card-bubble">
       <div class="gator-compose-card gator-draft-card">
@@ -13063,6 +15570,7 @@ function _injectDraftApprovalCard(
             <span class="gcc-pane-icon">${config.paneIcon}</span>
           </div>
           <div class="gcc-title">${config.title || 'Draft ready for approval'}</div>
+          ${kindTag ? `<span class="gcc-kind">${kindTag}</span>` : ''}
         </div>
         <div class="gcc-body">
           ${flowLine}
@@ -13078,7 +15586,7 @@ function _injectDraftApprovalCard(
               ${data.cc ? `<div class="gcc-meta-row"><span class="gcc-meta-key">CC</span><span class="gcc-meta-val">${escapeHtml(data.cc)}</span></div>` : ''}`
               }
               ${
-                type === 'email-send'
+                type === 'email-send' && !data.locked
                   ? '<div class="gcc-meta-row"><span class="gcc-meta-key">Subject</span><span class="gcc-meta-val"><input type="text" class="gcc-subject-input" maxlength="255" aria-label="Subject"></span></div>'
                   : data.subject
                     ? `<div class="gcc-meta-row"><span class="gcc-meta-key">Subject</span><span class="gcc-meta-val"><strong>${escapeHtml(data.subject)}</strong></span></div>`
@@ -13276,6 +15784,14 @@ function _injectDraftApprovalCard(
       jiraEditFields.forEach((el) => {
         if (el.value !== el.dataset.orig) editedFields[el.dataset.jiraEdit] = el.value;
       });
+      approveBtn.classList.remove('gcc-failed');
+      card.querySelector('.gcc-repair-msg')?.replaceChildren();
+      card.querySelector('.gcc-draft-error')?.replaceChildren();
+      const repairValues = {};
+      card.querySelectorAll('[data-repair-id]').forEach((el) => {
+        if (el.value.trim()) repairValues[el.dataset.repairId] = el.value;
+        el.disabled = true;
+      });
       // Send the edited content, not the original draft.
       const richEditor = !!editArea?.classList.contains('gcc-rich-editor');
       const editedText =
@@ -13285,6 +15801,7 @@ function _injectDraftApprovalCard(
         ...(richEditor ? { edited_html: editArea.innerHTML } : {}),
         ...(editedText !== null ? { edited_message: editedText } : {}),
         ...(Object.keys(editedFields).length ? { edited_fields: editedFields } : {}),
+        ...(Object.keys(repairValues).length ? { field_values: repairValues } : {}),
         ...headerEdits(),
       });
       let res = await fetch('/api/drafts/' + draftId + '/approve', {
@@ -13315,28 +15832,50 @@ function _injectDraftApprovalCard(
           _removeTabDraft(ownerTabId, draftId);
           card.remove();
           _showConnectivityToast(
-            'This draft expired or is no longer available. Ask Gator to re-draft it.',
+            data.locked
+              ? 'This share email expired. Share the skill again to draft a new one.'
+              : 'This draft expired or is no longer available. Ask Gator to re-draft it.',
             'info',
           );
         }
         const rawDetail =
           typeof err.detail === 'object' ? JSON.stringify(err.detail) : err.detail || '';
-        const friendlyMsg =
-          res.status === 403
-            ? 'Session expired — please reload the page (Ctrl+R) and try again.'
-            : res.status === 401
-              ? 'Not signed in — open Settings → Apps to re-authenticate.'
-              : res.status === 503 || res.status === 502
-                ? 'Gator backend is not responding. Wait a moment and retry.'
-                : res.status === 500
-                  ? 'Something went wrong on the server. Try again or ask Gator to re-draft.'
-                  : rawDetail || 'HTTP ' + res.status;
-        throw new Error(friendlyMsg);
+        throw new Error(_approveFailureMessage(res.status, rawDetail));
       }
       const _json = await res.json().catch(() => ({}));
       approveBtn.textContent =
-        config.doneLabel || (_applyWording ? 'Applied \u2713' : 'Sent \u2713');
+        _createdIssueLabel(_json) ||
+        config.doneLabel ||
+        (_applyWording ? 'Applied \u2713' : 'Sent \u2713');
       approveBtn.classList.add('gcc-approved');
+      approveBtn.classList.remove('gcc-failed');
+      if (config.service === 'jira' && _json.issue_key) {
+        const fieldsEl = card.querySelector('.gcc-fields');
+        if (fieldsEl) {
+          const label = ['Created ' + _json.issue_key];
+          if (data.issue_type) label.push('(' + data.issue_type + ')');
+          if (data.project) label.push('in ' + data.project);
+          const summary = label.join(' ');
+          const issueUrl = _json.issue_url || (_json.navigate_to && _json.navigate_to.url) || '';
+          const summaryRow = document.createElement('div');
+          summaryRow.className = 'gcc-created-summary';
+          summaryRow.textContent = summary + (issueUrl ? '. ' : '.');
+          if (issueUrl) {
+            const viewLink = document.createElement('a');
+            viewLink.href = issueUrl;
+            viewLink.target = '_blank';
+            viewLink.rel = 'noopener noreferrer';
+            viewLink.className = 'gcc-view-link';
+            viewLink.textContent = 'View in Jira →';
+            summaryRow.appendChild(viewLink);
+          }
+          fieldsEl.replaceWith(summaryRow);
+        }
+      }
+      _removeJiraRepairBox(card);
+      card
+        .querySelectorAll('.gcc-draft-error, .gcc-tell-gator-btn, .gcc-finish-jira')
+        .forEach((el) => el.remove());
       _removeTabDraft(ownerTabId, draftId);
       if (editLink) editLink.style.display = 'none';
       // Post-approval navigation: switch to the relevant native app and
@@ -13351,28 +15890,52 @@ function _injectDraftApprovalCard(
         closeThirdPane();
       }
     } catch (e) {
-      approveBtn.textContent = 'Failed \u2014 retry?';
+      const repairFields = e && e.message ? _repairFieldsFromDetail(e.message) : [];
+      approveBtn.textContent = repairFields.length ? 'Add and create' : 'Failed \u2014 retry?';
       approveBtn.disabled = false;
       lockHeader(false);
       if (openCalendarBtn) openCalendarBtn.disabled = false;
-      approveBtn.classList.add('gcc-failed');
+      if (!repairFields.length) approveBtn.classList.add('gcc-failed');
       if (e && e.message) {
-        const errDiv =
-          card.querySelector('.gcc-draft-error') ||
-          (() => {
-            const d = document.createElement('div');
-            d.className = 'gcc-draft-error';
-            d.style.cssText =
-              'color:var(--color-error,#c0392b);font-size:0.82em;margin-top:6px;white-space:pre-wrap;';
-            approveBtn.parentNode.insertBefore(d, approveBtn.nextSibling);
-            return d;
-          })();
+        // A field repair is a question, not a failure, so it gets no red error line.
+        const errDiv = repairFields.length
+          ? null
+          : card.querySelector('.gcc-draft-error') ||
+            (() => {
+              const d = document.createElement('div');
+              d.className = 'gcc-draft-error';
+              d.setAttribute('role', 'alert');
+              approveBtn.parentNode.insertBefore(d, approveBtn.nextSibling);
+              return d;
+            })();
         // Parse structured field errors from 422 responses (e.g. missing required Jira fields)
         let displayMsg = e.message;
         let tellGatorMsg = null;
+        card.querySelectorAll('[data-repair-id]').forEach((el) => (el.disabled = false));
         try {
           const parsed = JSON.parse(e.message);
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          if (repairFields.length) {
+            card
+              .querySelectorAll('.gcc-draft-error, .gcc-tell-gator-btn, .gcc-finish-jira')
+              .forEach((el) => el.remove());
+            _renderJiraRepairFields(card, approveBtn, repairFields);
+          } else if (parsed && Array.isArray(parsed.fields) && Array.isArray(parsed.messages)) {
+            // Jira named nothing we can ask for: show its words and offer to finish in Jira.
+            _removeJiraRepairBox(card);
+            const lines = parsed.messages.length
+              ? parsed.messages
+              : ['Jira could not create this ticket.'];
+            displayMsg = lines.join('\n');
+            const summaryEl = jiraEditFields.find((el) => el.dataset.jiraEdit === 'summary');
+            const descEl = jiraEditFields.find((el) => el.dataset.jiraEdit === 'description');
+            const copyText = [
+              summaryEl ? summaryEl.value : data.summary,
+              descEl ? descEl.value : data.description,
+            ]
+              .filter(Boolean)
+              .join('\n\n');
+            _renderFinishInJira(card, errDiv, parsed.finish_url, copyText);
+          } else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             const lines = Object.entries(parsed).map(([f, m]) => `• ${f}: ${m}`);
             displayMsg = 'Required fields missing:\n' + lines.join('\n');
             tellGatorMsg = `The draft failed because these required fields are missing: ${lines.join(', ')}. Please ask me for the values and re-draft.`;
@@ -13381,22 +15944,12 @@ function _injectDraftApprovalCard(
             tellGatorMsg = `The draft failed: ${parsed.join(', ')}. Please re-draft with the correct values.`;
           }
         } catch (_) {}
-        errDiv.textContent = displayMsg;
-        if (tellGatorMsg && !card.querySelector('.gcc-tell-gator-btn')) {
-          const tellBtn = document.createElement('button');
-          tellBtn.className = 'gcc-tell-gator-btn btn-secondary';
+        if (errDiv) errDiv.textContent = displayMsg;
+        if (tellGatorMsg) {
+          card.querySelectorAll('.gcc-tell-gator-btn').forEach((el) => el.remove());
+          const tellBtn = _makeTellGatorButton(tellGatorMsg);
           tellBtn.style.cssText = 'margin-top:6px;font-size:0.82em;';
-          tellBtn.textContent = 'Tell Gator \u2192';
-          tellBtn.addEventListener('click', () => {
-            const chatInput = document.getElementById('chat-input');
-            const chatForm = document.getElementById('chat-form');
-            if (chatInput && chatForm) {
-              chatInput.textContent = tellGatorMsg;
-              chatInput.dispatchEvent(new Event('input', { bubbles: true }));
-              chatForm.dispatchEvent(new Event('submit', { bubbles: true }));
-            }
-          });
-          errDiv.after(tellBtn);
+          (errDiv || approveBtn.parentNode).after(tellBtn);
         }
       }
     }
@@ -13466,18 +16019,17 @@ function _injectDraftApprovalCard(
         } else if (config.service === 'teams') {
           if (!data.chat_id || !window.gatorShell?.navigateTeamsPin)
             throw new Error('No Teams conversation');
-          if (window.gatorShell.showTeams) window.gatorShell.showTeams();
-          await window.gatorShell.navigateTeamsPin(data.chat_id);
+          await _openNativePinPane('teams', data.chat_id);
           editLink.textContent = 'Viewing Teams \u2197';
         } else if (config.service === 'slack') {
           if (!data.channel_id || !window.gatorShell?.navigateSlackPin)
             throw new Error('No Slack conversation');
-          if (window.gatorShell.showSlack) window.gatorShell.showSlack();
-          await window.gatorShell.navigateSlackPin(data.channel_id);
+          await _openNativePinPane('slack', data.channel_id);
           editLink.textContent = 'Viewing Slack \u2197';
         }
       } catch (err) {
         editLink.textContent = config.openLabel || 'Open in ' + config.paneLabel;
+        console.warn('Approval card: could not open ' + config.service + ' pane', err);
         if (config.service === 'email' && err && err.message) {
           _showConnectivityToast("Couldn't open in Outlook: " + err.message, 'warn');
         }
@@ -13488,6 +16040,16 @@ function _injectDraftApprovalCard(
 
   document.getElementById('messages').appendChild(card);
   if (scroll) card.scrollIntoView({ behavior: 'smooth', block: 'end' });
+}
+
+// Open Teams/Slack via openThirdPane so any classic pane is closed first; a direct
+// gatorShell.show*() would leave it open beside the native tile.
+async function _openNativePinPane(service, id) {
+  const shell = window.gatorShell;
+  if (typeof openThirdPane === 'function') openThirdPane(service);
+  else if (service === 'teams' && shell.showTeams) shell.showTeams();
+  else if (service === 'slack' && shell.showSlack) shell.showSlack();
+  await (service === 'teams' ? shell.navigateTeamsPin(id) : shell.navigateSlackPin(id));
 }
 
 function addMessage(role, html) {
@@ -13663,15 +16225,32 @@ function _fuzzyFilterCommands(commands, query) {
   return scored.map((x) => x.command);
 }
 
-// Hosts whose https images may render inline in chat. Any other image URL stays a
-// plain link so model output can't beacon data out through an image request.
-const INLINE_IMAGE_HOSTS = ['mcp-platform.amd.com'];
+// Hosts whose https images may render inline in chat: the hosts the server says the user's
+// connected MCP servers allow (inline_image_hosts() in web/routes/inline_images.py, delivered in
+// the page bootstrap and by GET /api/config/mcp). Any other image URL stays a plain link so model
+// output can't beacon data out through an image request.
+const INLINE_IMAGE_HOSTS = new Set();
+
+window.setInlineImageHosts = function (hosts) {
+  INLINE_IMAGE_HOSTS.clear();
+  (Array.isArray(hosts) ? hosts : []).forEach((host) => {
+    if (typeof host === 'string' && host) INLINE_IMAGE_HOSTS.add(host.toLowerCase());
+  });
+};
+window.setInlineImageHosts(window.__INLINE_IMAGE_HOSTS__);
 
 function _isInlineImageUrl(href) {
   if (href.startsWith('/api/files/')) return !href.includes('..');
   try {
     const u = new URL(href.replace(/&amp;/g, '&'));
-    return u.protocol === 'https:' && INLINE_IMAGE_HOSTS.includes(u.hostname);
+    // Same URL limits as is_inline_image_url() on the server: https, default port, no credentials.
+    return (
+      u.protocol === 'https:' &&
+      INLINE_IMAGE_HOSTS.has(u.hostname) &&
+      u.port === '' &&
+      !u.username &&
+      !u.password
+    );
   } catch (_) {
     return false;
   }
@@ -15007,6 +17586,7 @@ function _renderAigatorPreviews() {
   previews.innerHTML = '';
   previews.classList.toggle('hidden', _aigatorImages.length === 0);
   attachBtn?.classList.toggle('has-files', _aigatorImages.length > 0);
+  _syncComposerButton();
 
   _aigatorImages.forEach((img, i) => {
     const wrap = document.createElement('div');
@@ -15051,11 +17631,20 @@ function _aigatorClearImagesUI() {
 /* ── Chat Form Submit ────────────────────────────────── */
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
+  // Taken before any early return so a submit the queue started cannot leak its id to the next one.
+  let queuedSendId = _queuedSendId;
+  _queuedSendId = null;
+  const typedSubmit = _enterSubmit || e.submitter === sendBtn;
   // Guard against double-submit — per-tab, not global. A stream running in
   // another tab must not block sending from this idle tab. The per-tab map
   // _chatTaskIds is the same source of truth switchTab uses to color the
   // send button, so the gate and the button can never disagree.
-  if (_chatTaskIds.has(_activeTabId)) return;
+  // A message typed while a reply runs waits in the queue instead of being dropped. One typed while older
+  // messages are still queued (paused, held for a card, or about to send) lines up behind them, never ahead.
+  if (_submitShouldQueue(_activeTabId, typedSubmit, queuedSendId)) {
+    await _queueComposerMessage();
+    return;
+  }
   // No auto-dismiss — onboarding panel stays open alongside chat
   // Don't submit while a dropdown is open — the user is navigating, not sending
   if (_slashDropdown || _mentionDropdown || _pinDropdown || _channelDropdown) {
@@ -15309,7 +17898,7 @@ form.addEventListener('submit', async (e) => {
     if (_activeSkillId === 'gator') _showQuickActions(SKILL_MAP['gator']);
   }
 
-  addMessage('user', displayHtml);
+  const userBubble = addMessage('user', displayHtml);
 
   // Build message payload: vision blocks + text when images present
   // An image-only prompt (no typed text) must NOT include an empty text block —
@@ -15347,10 +17936,11 @@ form.addEventListener('submit', async (e) => {
     .filter((i) => i.savedPath)
     .map((i) => `[attached image: ${i.name || 'image'}, saved at ${i.savedPath}]`)
     .join('\n');
-  requestHistory.push({
+  const historyEntry = {
     role: 'user',
     content: _imageNote ? `${finalText}\n\n${_imageNote}` : finalText,
-  });
+  };
+  requestHistory.push(historyEntry);
   _saveTabHistory(requestTabId, requestHistory);
   // Trim display store to match surviving user turns in the history window
   const _survivingUserTurns = requestHistory
@@ -15358,6 +17948,7 @@ form.addEventListener('submit', async (e) => {
     .filter((m) => m.role === 'user').length;
   _saveTabDisplayHtml(requestTabId, displayHtml, _survivingUserTurns);
   input.textContent = '';
+  if (window.WebPins && window.WebPins.clearSuggestions) window.WebPins.clearSuggestions();
   // A provider choice belongs to one composed draft, not the whole app or
   // tab. The next message can intentionally choose another transport.
   _messagingScope = '';
@@ -15376,6 +17967,14 @@ form.addEventListener('submit', async (e) => {
   const prose = addMessage('assistant', '');
   const msgDiv = prose.closest('.message');
   msgDiv.classList.add('typing');
+  let _queuedUnsent = false;
+  const _discardQueuedAttempt = () =>
+    _discardUnsentQueuedSend(requestTabId, {
+      userMsg: userBubble.closest('.message'),
+      assistantMsg: msgDiv,
+      entry: historyEntry,
+      history: requestHistory,
+    });
 
   let full = '';
   let _rawStreamText = '';
@@ -15392,6 +17991,7 @@ form.addEventListener('submit', async (e) => {
   let _totalInputTokens = 0;
   let _totalOutputTokens = 0;
   let statusLines = [];
+  let statusStartedAt = null;
   let toastLines = [];
   let autoSkills = [];
   let toolCallCards = [];
@@ -15450,6 +18050,7 @@ form.addEventListener('submit', async (e) => {
     }
   };
   _activeStops.add(_onStop);
+  _doSendLive.add(requestTabId);
 
   // Escape also stops generation while streaming
   const _onEscStop = (e) => {
@@ -15473,6 +18074,8 @@ form.addEventListener('submit', async (e) => {
   // When called with overridePayload (from permission approve), skips input
   // parsing and posts the saved payload directly so post-stream work runs normally.
   const doSend = async (overridePayload) => {
+    _queuedUnsent = false;
+    _doSendLive.add(requestTabId);
     _userScrolledUp = false;
     _gatorWidgetRevealHold = false;
     _browserHITLShown = false;
@@ -15496,7 +18099,9 @@ form.addEventListener('submit', async (e) => {
     _totalOutputTokens = 0;
     _userCollapsedThinking = false;
     _permissionCardShown = false;
+    _dropSurvivingTabCards(requestTabId);
     statusLines = [];
+    statusStartedAt = null;
     toastLines = [];
     autoSkills = [];
     toolCallCards = [];
@@ -15509,7 +18114,14 @@ form.addEventListener('submit', async (e) => {
 
     const renderStatusHtml = () => {
       if (!statusLines.length && !toastLines.length) return '';
-      const lines = [...statusLines.map((text) => ({ text, level: 'info' })), ...toastLines];
+      const lines = [
+        ...statusLines.map((text, i) =>
+          i === statusLines.length - 1 && _streamLive()
+            ? { ..._phaseLine(text, statusStartedAt, Date.now()), phase: text }
+            : { text, level: 'info' },
+        ),
+        ...toastLines,
+      ];
       return `<div class="status-steps">${lines
         .map((line) => {
           const lvl = line.level || 'info';
@@ -15517,7 +18129,8 @@ form.addEventListener('submit', async (e) => {
           if (lvl === 'warn') cls.push('status-line-warn');
           else if (lvl === 'error') cls.push('status-line-error');
           else if (lvl === 'success') cls.push('status-line-success');
-          return `<div class="${cls.join(' ')}">${escapeHtml(line.text)}</div>`;
+          const phase = line.phase ? ' data-phase="1"' : '';
+          return `<div class="${cls.join(' ')}"${phase}>${escapeHtml(line.text)}</div>`;
         })
         .join('')}</div>`;
     };
@@ -15753,6 +18366,7 @@ form.addEventListener('submit', async (e) => {
 
     // Show initial status + dots immediately (before first SSE event)
     statusLines.push('Gator is on it...');
+    statusStartedAt = Date.now();
     // Always create the typing-dots placeholder in the DOM — toggle visibility
     // instead of add/remove so scrollHeight never changes (fixes flicker).
     const _dotsPlaceholder = document.createElement('div');
@@ -15793,6 +18407,15 @@ form.addEventListener('submit', async (e) => {
       // Re-append if _renderProse() wiped it (happens on every SSE event)
       if (!_dotsPlaceholder.parentElement) prose.appendChild(_dotsPlaceholder);
       _dotsPlaceholder.style.visibility = wantDots ? 'visible' : 'hidden';
+      // Keep the running phase's clock moving between events, touching only that line's text.
+      const _phaseEl = statusLines.length ? prose.querySelector('.status-line[data-phase]') : null;
+      if (_phaseEl) {
+        const _line = _phaseLine(statusLines[statusLines.length - 1], statusStartedAt, Date.now());
+        if (_phaseEl.textContent !== _line.text) {
+          _phaseEl.textContent = _line.text;
+          _phaseEl.classList.toggle('status-line-warn', _line.level === 'warn');
+        }
+      }
       // Do NOT set scrollTop here — the SSE token handler drives auto-scroll
       // on real content changes. Setting it here caused the flicker (dots
       // add/remove changed scrollHeight, then this scrolled to the new bottom,
@@ -15834,19 +18457,32 @@ form.addEventListener('submit', async (e) => {
             model: window._currentModel || '',
             ...(_wSuffix ? { system_prompt_suffix: _wSuffix } : {}),
             ..._sendPinFields,
+            ...(queuedSendId ? { queued_id: queuedSendId } : {}),
           };
-      _permissionResendPayload = _postBody;
-      const _postPromise = fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(_postBody),
-      });
+      // A re-send after an approval must not carry the id: the server removed the queued message when it answered with a turn or a permission card.
+      const { queued_id: _spentQueuedId, ...resendBody } = _postBody;
+      _permissionResendPayload = resendBody;
+      const _postPromise = _postChatRetryingBusyTurn(_postBody, () => _userStopped);
       // Stop pressed while the POST is still pending must not wait for the server: release the
       // UI now and cancel the task if the POST ever returns one.
       const _stoppedDuringPost = new Promise((release) => {
         _abortCtrl._stopPost = () => release(null);
       });
-      const postRes = await Promise.race([_postPromise, _stoppedDuringPost]);
+      let postRes;
+      try {
+        postRes = await Promise.race([_postPromise, _stoppedDuringPost]);
+      } catch (postErr) {
+        // The request never got an answer, so the message is still queued: ask the queue again, and keep this
+        // attempt out of the transcript.
+        if (queuedSendId) {
+          _queuePostSettled(requestTabId, 0);
+          _queuedUnsent = true;
+          _discardQueuedAttempt();
+        }
+        throw postErr;
+      }
+      if (queuedSendId && !postRes) _queueSendSettled(requestTabId);
+      if (queuedSendId && postRes?.ok) _queuePostSettled(requestTabId, postRes.status);
       if (!postRes) {
         _postPromise
           .then((r) => (r.ok ? r.json() : null))
@@ -15861,16 +18497,43 @@ form.addEventListener('submit', async (e) => {
 
       if (!postRes.ok) {
         let detail = '';
+        let errCode = '';
         try {
           const j = await postRes.json();
           detail = j.detail || j.error || '';
+          errCode = j.error || '';
         } catch {
           detail = await postRes.text().catch(() => '');
         }
         const hint = detail
           ? `<div class="err-detail">${escapeHtml(String(detail).slice(0, 200))}</div>`
           : '';
-        const errHtml = `<div class="err-bubble"><span class="err-icon">&#x26A0;&#xFE0F;</span><span>Something went wrong (${postRes.status}). You can retry or rephrase your message.</span>${hint}<button class="retry-btn">&#x21BA; Retry</button></div>`;
+        if (queuedSendId) {
+          // A refused send (409) leaves the message queued, so a retry keeps its id; any other answer spent it.
+          const pausedQueue = postRes.status === 409 && errCode === 'queue_paused';
+          if (_queuePostSettled(requestTabId, postRes.status, errCode) || pausedQueue) {
+            _queuedUnsent = true;
+            _discardQueuedAttempt();
+            // The message stays queued, so Resume sends it with its own bubble: say why now without leaving one here.
+            if (pausedQueue)
+              _showConnectivityToast(_queueRefusalMessage(postRes.status, errCode), 'warn');
+            _streamOver = true;
+            if (_activeTabId === requestTabId) {
+              _isStreaming = false;
+              _resetBtn();
+              setStatus('ready');
+            } else {
+              _detachStop();
+            }
+            _doSendLive.delete(requestTabId);
+            return;
+          }
+          if (postRes.status !== 409) queuedSendId = null;
+        }
+        const queueRefusal = _queueRefusalMessage(postRes.status, errCode);
+        const errHtml = queueRefusal
+          ? `<div class="err-bubble"><span class="err-icon">&#x26A0;&#xFE0F;</span><span>${escapeHtml(queueRefusal)}</span></div>`
+          : `<div class="err-bubble"><span class="err-icon">&#x26A0;&#xFE0F;</span><span>Something went wrong (${postRes.status}). You can retry or rephrase your message.</span>${hint}<button class="retry-btn">&#x21BA; Retry</button></div>`;
         prose.textContent = '';
         prose.insertAdjacentHTML('afterbegin', errHtml);
         prose.querySelector('.retry-btn')?.addEventListener('click', doSend);
@@ -15883,6 +18546,7 @@ form.addEventListener('submit', async (e) => {
         } else {
           _detachStop();
         }
+        _doSendLive.delete(requestTabId);
         return;
       }
 
@@ -16016,11 +18680,18 @@ form.addEventListener('submit', async (e) => {
               }
               _scheduleRender();
             } else if (msg.browser_confirm) {
-              _showBrowserConfirmCard(msgDiv, msg.browser_confirm);
+              const _confirm = msg.browser_confirm;
+              _routeCardToTab(requestTabId, _confirm.confirm_id, () =>
+                _showBrowserConfirmCard(msgDiv, _confirm, requestTabId),
+              );
             } else if (msg.browser_confirm_expired) {
+              _expireTabCard(requestTabId, msg.browser_confirm_expired);
               _expireConfirmCardById(msg.browser_confirm_expired);
             } else if (msg.failover_confirm) {
-              _showFailoverConfirmCard(msgDiv, msg.failover_confirm);
+              const _failover = msg.failover_confirm;
+              _routeCardToTab(requestTabId, `failover:${_failover.consent_id}`, () =>
+                _showFailoverConfirmCard(msgDiv, _failover, requestTabId),
+              );
             } else if (msg.browser_hitl) {
               if (msg.browser_hitl === 'active') {
                 // Remove confirm card if it wasn't dismissed (edge case)
@@ -16064,14 +18735,20 @@ form.addEventListener('submit', async (e) => {
               }
               _scheduleRender();
             } else if (msg.status) {
-              statusLines.push(msg.status);
-              _scheduleRender();
-              // Only update tool strip when user is on the submitting tab
-              if (_activeTabId === _tabKey) {
-                for (const skill of SKILL_REGISTRY) {
-                  if (skill.id !== 'gator' && msg.status.toLowerCase().includes(skill.id)) {
-                    _updateActiveTools(skill.id, true);
-                    break;
+              // A "Still working..." heartbeat is liveness, not a new step. Do not append it (it
+              // would become the timed line and bury the running step) and do not touch the clock,
+              // so a silent long tool keeps timing and reaches "Taking longer than usual".
+              if (!msg.heartbeat) {
+                statusLines.push(msg.status);
+                statusStartedAt = msg.started_at ? msg.started_at * 1000 : Date.now();
+                _scheduleRender();
+                // Only update tool strip when user is on the submitting tab
+                if (_activeTabId === _tabKey) {
+                  for (const skill of SKILL_REGISTRY) {
+                    if (skill.id !== 'gator' && msg.status.toLowerCase().includes(skill.id)) {
+                      _updateActiveTools(skill.id, true);
+                      break;
+                    }
                   }
                 }
               }
@@ -16143,8 +18820,10 @@ form.addEventListener('submit', async (e) => {
                 fileChipsDiv.className = 'output-files-row';
               }
               msg.files.forEach((f) => {
+                const wasRewritten = _dropEarlierFileCard(fileChipsDiv, f.name);
                 const wrapper = document.createElement('div');
                 wrapper.className = 'ofc-wrapper';
+                wrapper.dataset.fileName = f.name;
 
                 // ── Card ──
                 const card = document.createElement('div');
@@ -16173,7 +18852,9 @@ form.addEventListener('submit', async (e) => {
 
                 const mimeLabel = _friendlyMimeLabel(f.mime_type || '', f.name || '');
                 const sizeLabel = _formatBytes(f.size_bytes);
-                const metaText = [mimeLabel, sizeLabel].filter(Boolean).join(' \u00B7 ');
+                const metaText = [mimeLabel, sizeLabel, wasRewritten ? 'updated just now' : '']
+                  .filter(Boolean)
+                  .join(' \u00B7 ');
                 const metaEl = document.createElement('span');
                 metaEl.className = 'ofc-meta';
                 metaEl.textContent = metaText;
@@ -16340,35 +19021,74 @@ form.addEventListener('submit', async (e) => {
               _continueRetryNote = typeof msg.retry_note === 'string' ? msg.retry_note : '';
             } else if (msg.type === 'permission_required') {
               _permissionCardShown = true;
-              _renderPermissionCard(
-                msgDiv,
-                msg,
-                prose,
-                async () => {
-                  // The server records the grant for this tab; the client cannot grant itself.
-                  const grant = await fetch('/api/chat/approve-deps', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ approval_id: msg.approval_id }),
-                  }).catch(() => null);
-                  if (!grant || !grant.ok) {
+              const _permCardId = `permission:${msg.approval_id}`;
+              // The card outlives the turn that asked: answering it re-sends the request. It is drawn
+              // again into the tab's chat each time that tab is shown, because the chat is rebuilt
+              // from history on every switch.
+              const _drawPermissionCard = () => {
+                let host = msgDiv;
+                let hostProse = prose;
+                if (!(msgDiv.isConnected && prose.isConnected)) {
+                  host = document.createElement('div');
+                  host.className = 'message assistant';
+                  const hostBubble = document.createElement('div');
+                  hostBubble.className = 'bubble';
+                  hostProse = document.createElement('div');
+                  hostProse.className = 'prose';
+                  hostBubble.appendChild(hostProse);
+                  host.appendChild(hostBubble);
+                  document.getElementById('messages')?.appendChild(host);
+                }
+                _renderPermissionCard(
+                  host,
+                  msg,
+                  hostProse,
+                  async (scope) => {
+                    _resolveTabCard(requestTabId, _permCardId);
+                    _renderQueue();
+                    // The server records the grant for this tab; the client cannot grant itself.
+                    const grant = await fetch('/api/chat/approve-deps', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ approval_id: msg.approval_id, scope }),
+                    }).catch(() => null);
+                    if (!grant || !grant.ok) {
+                      const retryPayload = _permissionResendPayload;
+                      _permissionResendPayload = null;
+                      hostProse.textContent =
+                        'That permission request expired before it could be approved. ';
+                      if (retryPayload) {
+                        const again = document.createElement('button');
+                        again.className = 'permission-allow-btn';
+                        again.textContent = 'Ask again';
+                        again.addEventListener('click', () => {
+                          again.disabled = true;
+                          doSend(retryPayload);
+                        });
+                        hostProse.appendChild(again);
+                      }
+                      _queueDrain(requestTabId);
+                      return;
+                    }
+                    // Re-submit using the saved payload — call doSend fresh so post-stream
+                    // work (history, action bar, suggested actions) runs normally
+                    if (!_permissionResendPayload) return;
+                    const resendPayload = _permissionResendPayload;
                     _permissionResendPayload = null;
-                    prose.textContent =
-                      'That permission request expired before it could be approved. Send your message again.';
-                    return;
-                  }
-                  // Re-submit using the saved payload — call doSend fresh so post-stream
-                  // work (history, action bar, suggested actions) runs normally
-                  if (!_permissionResendPayload) return;
-                  const resendPayload = _permissionResendPayload;
-                  _permissionResendPayload = null;
-                  await doSend(resendPayload);
-                },
-                () => {
-                  // Deny: card already replaced with hard-stop message, nothing else to do
-                  _permissionResendPayload = null;
-                },
-              );
+                    await doSend(resendPayload);
+                  },
+                  () => {
+                    // Deny: card already replaced with hard-stop message, nothing else to do
+                    _resolveTabCard(requestTabId, _permCardId);
+                    _permissionResendPayload = null;
+                    _renderQueue();
+                    _queueDrain(requestTabId);
+                  },
+                );
+              };
+              _routeCardToTab(requestTabId, _permCardId, _drawPermissionCard, {
+                survivesTurn: true,
+              });
             }
             if (_activeTabId === _tabKey && !_userScrolledUp)
               messages.scrollTop = messages.scrollHeight;
@@ -16600,6 +19320,7 @@ form.addEventListener('submit', async (e) => {
     }
     msgDiv.classList.remove('typing');
     _setTabWorking(requestTabId, false);
+    _dropStaleTabCards(requestTabId);
     if (_activeTabId === requestTabId) {
       _resetBtn();
       setStatus('ready');
@@ -16608,7 +19329,11 @@ form.addEventListener('submit', async (e) => {
     }
     // The turn is fully finished for this tab: now a queued sandbox follow-up
     // can be sent without racing this turn's cleanup.
+    _doSendLive.delete(requestTabId);
+    // A send the server refused is asked again on the queue's own schedule, never straight away.
+    if (_queuedUnsent) return;
     if (!_userStopped) setTimeout(() => _flushSandboxFollowUp(requestTabId), 0);
+    else setTimeout(() => _queueRefresh(requestTabId), 600);
   };
 
   await doSend();
@@ -16879,37 +19604,110 @@ _initScrollOverride();
 
 // Default to Gator Chat on load
 selectSkill('gator');
+_queueReturn(_activeTabId);
 
 // ── Confirm modal (replaces browser confirm()) ─────────
-function _showConfirmModal(title, body, confirmLabel, onConfirm) {
+// Every overlay registers a document keydown listener that traps focus and handles Escape. Replace
+// or close an overlay only through its _dismiss hook, never overlay.remove(): a bare remove leaves
+// the listener registered, so after a confirm is replaced by an alert/prompt its Tab still swallows
+// focus and its Escape still fires, and a stale document listener lingers even after the alert closes.
+function _dismissOverlay(existing) {
+  if (!existing) return;
+  if (typeof existing._dismiss === 'function') existing._dismiss();
+  else existing.remove();
+}
+
+// opts.cancelFirst: start on Cancel instead of the confirm button (destructive actions).
+function _showConfirmModal(title, body, confirmLabel, onConfirm, opts) {
   const existing = document.getElementById('confirm-modal-overlay');
-  if (existing) existing.remove();
+  _dismissOverlay(existing);
+  // Titles and bodies are plain text by default. A caller that needs inline markup passes
+  // html:true and is responsible for escaping the dynamic parts itself (e.g. tp-code-agent.js).
+  const asHtml = !!(opts && opts.html);
+  const fill = (el, text) => {
+    if (asHtml) el.innerHTML = text;
+    else el.textContent = text;
+  };
+  const returnFocus = document.activeElement;
 
   const overlay = document.createElement('div');
   overlay.id = 'confirm-modal-overlay';
   overlay.className = 'confirm-modal-overlay';
-  overlay.innerHTML = `
-    <div class="confirm-modal-box">
-      <div class="confirm-modal-title">${title}</div>
-      <div class="confirm-modal-body">${body}</div>
-      <div class="confirm-modal-actions">
-        <button class="btn-ghost confirm-modal-cancel">Cancel</button>
-        <button class="btn-primary confirm-modal-ok">${confirmLabel}</button>
-      </div>
-    </div>`;
+  const box = document.createElement('div');
+  box.className = 'confirm-modal-box';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', 'true');
+  box.setAttribute('aria-labelledby', 'confirm-modal-title');
+  box.setAttribute('aria-describedby', 'confirm-modal-body');
+  const titleEl = document.createElement('div');
+  titleEl.id = 'confirm-modal-title';
+  titleEl.className = 'confirm-modal-title';
+  fill(titleEl, title);
+  const bodyEl = document.createElement('div');
+  bodyEl.id = 'confirm-modal-body';
+  bodyEl.className = 'confirm-modal-body';
+  fill(bodyEl, body);
+  const actions = document.createElement('div');
+  actions.className = 'confirm-modal-actions';
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'btn-ghost confirm-modal-cancel';
+  cancelBtn.textContent = 'Cancel';
+  const okBtn = document.createElement('button');
+  okBtn.type = 'button';
+  okBtn.className = 'btn-primary confirm-modal-ok';
+  okBtn.textContent = confirmLabel;
+  actions.append(cancelBtn, okBtn);
+  box.append(titleEl, bodyEl, actions);
+  overlay.appendChild(box);
   document.body.appendChild(overlay);
 
-  const close = () => overlay.remove();
-  overlay.querySelector('.confirm-modal-cancel').addEventListener('click', close);
-  overlay.querySelector('.confirm-modal-ok').addEventListener('click', () => {
+  let closed = false;
+  const onKey = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    const stops = box.querySelectorAll(
+      'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    );
+    if (!stops.length) return;
+    const first = stops[0];
+    const last = stops[stops.length - 1];
+    const here = document.activeElement;
+    if (!box.contains(here)) {
+      e.preventDefault();
+      first.focus();
+    } else if (e.shiftKey && here === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && here === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener('keydown', onKey, true);
+    overlay.remove();
+    if (returnFocus && typeof returnFocus.focus === 'function' && returnFocus.isConnected !== false)
+      returnFocus.focus();
+  };
+  overlay._dismiss = close;
+  document.addEventListener('keydown', onKey, true);
+  cancelBtn.addEventListener('click', close);
+  okBtn.addEventListener('click', () => {
     close();
     onConfirm();
   });
   overlay.addEventListener('click', (e) => {
     if (e.target === overlay) close();
   });
-  // Focus the confirm button
-  overlay.querySelector('.confirm-modal-ok').focus();
+  (opts && opts.cancelFirst ? cancelBtn : okBtn).focus();
 }
 
 // Prompt modal — styled replacement for browser prompt().
@@ -16917,7 +19715,7 @@ function _showConfirmModal(title, body, confirmLabel, onConfirm) {
 // Cancel (button, ESC, backdrop) does NOT invoke onSubmit.
 function _showPromptModal(title, label, defaultValue, placeholder, onSubmit) {
   const existing = document.getElementById('confirm-modal-overlay');
-  if (existing) existing.remove();
+  if (existing) _dismissOverlay(existing);
 
   const overlay = document.createElement('div');
   overlay.id = 'confirm-modal-overlay';
@@ -16991,7 +19789,7 @@ function _showAlert(msg, type) {
   const color =
     type === 'error' ? 'var(--danger)' : type === 'success' ? 'var(--success)' : 'var(--accent)';
   const existing = document.getElementById('confirm-modal-overlay');
-  if (existing) existing.remove();
+  if (existing) _dismissOverlay(existing);
   const overlay = document.createElement('div');
   overlay.id = 'confirm-modal-overlay';
   overlay.className = 'confirm-modal-overlay';
@@ -17329,165 +20127,121 @@ fetch('/api/teams/chats')
   document.getElementById('settings-trigger')?.addEventListener('click', _rcLoad);
   _rcLoad();
 
-  // ── Browser Display toggle (persisted to server config) ──
-  const _bdSub = document.getElementById('browser-display-sub');
-  const _bdBtns = document.querySelectorAll('.browser-display-opt');
-  let _browserDisplay = 'pane';
+  // ── Browser use ──────────────────────────────────────────────────────────
+  // One question: which browser. Chrome and Edge always run in Gator's own
+  // isolated profile (a separate window, so the user's everyday browser is
+  // never touched); Playwright brings its own. There is deliberately no
+  // "personal profile" option — Chrome 136+ won't open a debugging port on the
+  // normal profile, and we won't copy real browser data to force it.
+  const _beOpts = document.querySelectorAll('.browser-engine-opt');
+  const _beSub = document.getElementById('browser-engine-sub');
 
-  function _syncBrowserDisplayUI() {
-    _bdBtns.forEach((b) => {
-      const active = b.dataset.val === _browserDisplay;
-      b.style.background = active ? 'var(--accent)' : '';
-      b.style.color = active ? '#000' : '';
-      b.style.fontWeight = active ? '600' : '';
-    });
-    if (_bdSub)
-      _bdSub.textContent = _browserDisplay === 'pane' ? "Gator's Browser" : 'External window';
+  let _beEngine = 'chrome'; // chrome | edge | pw
+  let _beInstalled = { chrome: true, edge: true };
+  let _beDefaultNonPw = 'chrome';
+  let _bpPatchTimer = null;
+  let _bpPendingPatch = {};
+
+  function _patchCfg(obj) {
+    _bpPendingPatch = { ..._bpPendingPatch, ...obj };
+    clearTimeout(_bpPatchTimer);
+    _bpPatchTimer = setTimeout(_persistPendingBrowserConfig, 250);
   }
 
-  // Load current value from server config
-  fetch('/api/config')
-    .then((r) => r.json())
-    .then((cfg) => {
-      _browserDisplay = cfg.browser_display || 'external';
-      _syncBrowserDisplayUI();
-    })
-    .catch(() => {});
+  function _persistPendingBrowserConfig() {
+    clearTimeout(_bpPatchTimer);
+    if (!Object.keys(_bpPendingPatch).length) return;
+    const patch = _bpPendingPatch;
+    _bpPendingPatch = {};
+    fetch('/api/config', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }).catch(() => {});
+  }
 
-  _bdBtns.forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      _browserDisplay = btn.dataset.val;
-      _syncBrowserDisplayUI();
-      await fetch('/api/config', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ browser_display: _browserDisplay }),
-      });
+  window.addEventListener('beforeunload', _persistPendingBrowserConfig);
+
+  function _renderBrowserUI() {
+    _beOpts.forEach((b) => {
+      b.classList.toggle('active', b.dataset.val === _beEngine);
+      const available = b.dataset.val === 'pw' || _beInstalled[b.dataset.val] !== false;
+      b.disabled = !available;
+      if (!available) b.title = b.dataset.val.toUpperCase() + ' is not installed';
+      else if (b.dataset.val === 'pw') {
+        b.title = 'Playwright downloads its own browser (~150 MB) on first use';
+      } else b.removeAttribute('title');
     });
-  });
-
-  // ── Browser Engine toggle (native Chrome/Edge vs Playwright Chromium) ──
-  const _beEngineOpts = document.querySelectorAll('.browser-engine-opt');
-  const _bePreferOpts = document.querySelectorAll('.browser-prefer-opt');
-  const _bePreferRow = document.getElementById('browser-prefer-row');
-  const _beEngineSub = document.getElementById('browser-engine-sub');
-  let _browserNative = false;
-  let _browserPrefer = 'auto';
-  let _browserProfile = '';
-  let _playwrightInstalled = null; // null = unknown, true/false once checked
-
-  function _syncBrowserEngineUI() {
-    _beEngineOpts.forEach((b) =>
-      b.classList.toggle('active', b.dataset.val === String(_browserNative)),
-    );
-    _bePreferOpts.forEach((b) => b.classList.toggle('active', b.dataset.val === _browserPrefer));
-    const _advDetails = document.getElementById('browser-advanced-details');
-    if (_advDetails) _advDetails.style.display = _browserNative ? '' : 'none';
-    if (_bePreferRow) _bePreferRow.style.display = _browserNative ? 'flex' : 'none';
-    const _bpProfileRow = document.getElementById('browser-profile-row');
-    if (_bpProfileRow) _bpProfileRow.style.display = _browserNative ? 'flex' : 'none';
-    const _bpProfileNameRow = document.getElementById('browser-profile-name-row');
-    if (_bpProfileNameRow)
-      _bpProfileNameRow.style.display =
-        _browserNative && _browserProfile === 'personal' ? 'flex' : 'none';
-    document
-      .querySelectorAll('.browser-profile-opt')
-      .forEach((b) => b.classList.toggle('active', b.dataset.val === _browserProfile));
-    if (_beEngineSub) {
-      if (!_browserNative) {
-        if (_playwrightInstalled === true) {
-          _beEngineSub.textContent = 'Playwright Chromium · installed';
-        } else if (_playwrightInstalled === false) {
-          _beEngineSub.textContent =
-            'Playwright Chromium · not installed (run: playwright install chromium)';
-        } else {
-          _beEngineSub.textContent = 'Playwright Chromium';
-        }
-      } else {
-        const engineName =
-          _browserPrefer === 'edge'
-            ? 'Edge'
-            : _browserPrefer === 'chrome'
-              ? 'Chrome'
-              : 'Chrome / Edge';
-        const profileName =
-          _browserProfile === 'personal'
-            ? 'your logins'
-            : _browserProfile === 'gator'
-              ? 'isolated'
-              : 'choose profile';
-        _beEngineSub.textContent = engineName + ' (' + profileName + ')';
-      }
+    if (_beSub) {
+      _beSub.textContent =
+        _beEngine === 'pw'
+          ? 'Playwright · its own clean browser'
+          : _beEngine === 'edge'
+            ? 'Edge · Gator window'
+            : 'Chrome · Gator window';
     }
   }
 
+  function _persistEngine(val) {
+    if (val === 'pw') {
+      _patchCfg({ browser_native: false });
+    } else {
+      _patchCfg({ browser_native: true, browser_prefer: val });
+    }
+  }
+
+  function _selectEngine(val) {
+    _beEngine = val;
+    _persistEngine(val);
+    _renderBrowserUI();
+  }
+
+  _beOpts.forEach((btn) => {
+    btn.addEventListener('click', () => _selectEngine(btn.dataset.val));
+  });
+
+  // Initial load: saved engine, unless it was personal-profile mode. That mode
+  // no longer exists, so an old "personal" setting falls back to Gator's
+  // isolated profile in the same browser and is written back once.
   fetch('/api/config')
     .then((r) => r.json())
-    .then((cfg) => {
-      _browserNative = cfg.browser_native !== false;
-      _browserPrefer = cfg.browser_prefer || 'auto';
-      _browserProfile = cfg.browser_profile || 'gator';
-      const _profileNameInput = document.getElementById('browser-profile-name-input');
-      if (_profileNameInput) _profileNameInput.value = cfg.browser_profile_name || 'Default';
-      _syncBrowserEngineUI();
+    .then((loadedCfg) => {
+      const cfg = { ...loadedCfg, ..._bpPendingPatch };
+      if (cfg.browser_native === false) {
+        _beEngine = 'pw';
+      } else if (cfg.browser_prefer === 'edge') {
+        _beEngine = 'edge';
+      } else if (cfg.browser_prefer === 'chrome') {
+        _beEngine = 'chrome';
+      } else {
+        _beEngine = null; // auto-detected below
+      }
+      const wasPersonal = cfg.browser_profile === 'personal';
+      return fetch('/api/browser/default-engine')
+        .then((r) => (r.ok ? r.json() : { engine: 'chrome' }))
+        .catch(() => ({ engine: 'chrome' }))
+        .then((d) => ({ d, wasPersonal }));
     })
-    .catch(() => {});
-
-  fetch('/api/browser/playwright-status')
-    .then((r) => r.json())
-    .then((s) => {
-      _playwrightInstalled = !!s.installed;
-      _syncBrowserEngineUI();
+    .then(({ d, wasPersonal }) => {
+      _beInstalled = d && d.installed ? d.installed : { chrome: true, edge: true };
+      _beDefaultNonPw = d && d.engine === 'edge' ? 'edge' : 'chrome';
+      if (!_beEngine || _beInstalled[_beEngine] === false) {
+        _beEngine = _beInstalled[_beDefaultNonPw] !== false ? _beDefaultNonPw : 'pw';
+      }
+      _renderBrowserUI();
+      if (wasPersonal) {
+        _patchCfg({
+          browser_native: _beEngine !== 'pw',
+          browser_prefer: _beEngine === 'pw' ? undefined : _beEngine,
+          browser_profile: 'gator',
+          browser_profile_name: 'Default',
+        });
+      }
     })
-    .catch(() => {});
-
-  _beEngineOpts.forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      _browserNative = btn.dataset.val === 'true';
-      _syncBrowserEngineUI();
-      await fetch('/api/config', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ browser_native: _browserNative }),
-      });
+    .catch(() => {
+      _beEngine = 'chrome';
+      _renderBrowserUI();
     });
-  });
-
-  _bePreferOpts.forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      _browserPrefer = btn.dataset.val;
-      _syncBrowserEngineUI();
-      await fetch('/api/config', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ browser_prefer: _browserPrefer }),
-      });
-    });
-  });
-
-  document.querySelectorAll('.browser-profile-opt').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      _browserProfile = btn.dataset.val;
-      _syncBrowserEngineUI();
-      await fetch('/api/config', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ browser_profile: _browserProfile }),
-      });
-    });
-  });
-
-  // Profile name save (personal mode — bypasses Chrome profile picker)
-  document.getElementById('browser-profile-name-save')?.addEventListener('click', async () => {
-    const input = document.getElementById('browser-profile-name-input');
-    const name = (input?.value || 'Default').trim();
-    await fetch('/api/config', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ browser_profile_name: name }),
-    });
-    if (input) input.value = name;
-  });
 
   // Track last-known state to detect NEW notifications
   let _lastTeamsUnread = new Map(); // chatId → {topic, sender, time}
@@ -17607,8 +20361,7 @@ fetch('/api/teams/chats')
         const chats = data.chats || [];
 
         // Update badge
-        const unread = chats.filter((c) => (c.unread_count || 0) > 0).length;
-        if (typeof updateRailBadge === 'function') updateRailBadge('teams', unread);
+        if (typeof publishTeamsBadge === 'function') publishTeamsBadge(chats);
 
         if (!_notifReady) {
           // First poll — seed state, don't notify
@@ -17644,6 +20397,23 @@ fetch('/api/teams/chats')
     60000,
   );
 
+  // Desktop Outlook's own Inbox count (null when Outlook is not running -> rail falls back to Graph).
+  const _pollNativeEmail = _pollOnce(async () => {
+    // A failed read (route down, timeout, Outlook closed) must not pin a stale native number.
+    // Fall back to the Graph total for this tick; the next good read republishes Outlook's count.
+    let count = null;
+    try {
+      const res = await fetch('/api/email/native-unread', { signal: AbortSignal.timeout(10000) });
+      if (res.ok) {
+        const data = await res.json();
+        if (typeof data.count === 'number') count = data.count;
+      }
+    } catch {}
+    if (typeof updateNativeBadge === 'function') updateNativeBadge('email', count);
+  });
+  _pollNativeEmail();
+  setInterval(_pollNativeEmail, 30000);
+
   // ── Email notification polling (every 90s, global) ──
   setInterval(
     _pollOnce(async () => {
@@ -17657,7 +20427,7 @@ fetch('/api/teams/chats')
         const totalUnread = data.total_unread || 0;
 
         // Update badge
-        if (typeof updateRailBadge === 'function') updateRailBadge('email', totalUnread);
+        if (typeof publishEmailBadge === 'function') publishEmailBadge(totalUnread);
 
         if (!_notifReady) return; // Wait for Teams poll to seed first
 
@@ -17756,6 +20526,12 @@ function _initNotificationStream() {
         _handlePaneSignal(msg.pane, msg.paneData || {});
         return;
       }
+      if (msg.type === 'webpin-recapture') {
+        // Ownership (_tabs.some) is checked inside onRecaptureRequest.
+        if (window.WebPins && window.WebPins.onRecaptureRequest)
+          window.WebPins.onRecaptureRequest(msg);
+        return;
+      }
       if (msg.type === 'draft_signal' && msg.draft) {
         // Notification SSE is global. Route only to the tab that owns the
         // request; never inject into whichever tab happens to be visible.
@@ -17838,10 +20614,21 @@ function _initNotificationStream() {
             'info',
           );
         }
+        // The server is idle now: the one moment a queued message can safely follow. Drain itself
+        // refuses while a reply is running here or a send is already in flight.
+        // The submit handler's own tail does that once it has run; draining first would start the next turn under it.
+        if (msg.context_id) {
+          _queueRearmStop(msg.context_id);
+          if (!_doSendLive.has(msg.context_id)) _queueDrain(msg.context_id);
+        }
         return;
       }
       if (msg.type === 'mcp_auth_error' && msg.connection_id) {
         _showMcpAuthErrorCard(msg.connection_id, msg.name || msg.connection_id);
+        return;
+      }
+      if (msg.type === 'mcp_needs_host' && msg.connection_id) {
+        _showMcpHostConsentCard(msg.connection_id, msg.name || msg.connection_id);
         return;
       }
       if (msg.type === 'slack_reconnect_needed') {
@@ -17852,7 +20639,7 @@ function _initNotificationStream() {
           const banner = document.createElement('div');
           banner.id = '_slack_reconnect_banner';
           banner.style.cssText =
-            'display:flex;align-items:center;gap:8px;padding:8px 12px;margin:4px 0;background:var(--bg-elevated,#1e1e2e);border:1px solid var(--border,#333);border-radius:8px;font-size:0.85em;color:var(--text-muted,#aaa)';
+            'display:flex;align-items:center;gap:8px;padding:8px 12px;margin:4px 0;background:var(--bg-elevated,#1e1e2e);border:1px solid var(--border,#333);border-radius:8px;font-size:0.85em;color:var(--text-dim,#aaa)';
           banner.innerHTML =
             '<span style="color:#f59e0b">⚠️</span><span>Slack workspace access was restricted. Reconnecting may fix it if a scope was missing.</span>';
           const btn = document.createElement('button');
@@ -17875,8 +20662,7 @@ function _initNotificationStream() {
               .catch(() => {});
           };
           banner.appendChild(btn);
-          const chatLog =
-            document.getElementById('chat-log') || document.querySelector('.chat-messages');
+          const chatLog = document.getElementById('messages');
           if (chatLog) chatLog.appendChild(banner);
         }
         return;
@@ -18139,7 +20925,7 @@ const GatorChat = {
     if (GATOR_NATIVE_PANE_TYPES.indexOf(t) !== -1) return true;
     // Custom web apps and Google Workspace services are also native shell panes
     const skill = typeof SKILL_MAP !== 'undefined' ? SKILL_MAP[t] : null;
-    return !!(skill && (skill._customApp || skill._googleService));
+    return _isShellWebPaneSkill(skill);
   },
 
   _paneOpen() {
@@ -18676,6 +21462,30 @@ document.addEventListener('DOMContentLoaded', () => {
   // Future: auto-open pane on page load if browser is active
 });
 
+/* ── Permission scope buttons ────────────────────────── */
+
+function _scopeLabel(scope) {
+  if (scope === 'always') return 'Always allow';
+  if (scope === 'tab') return 'Allow in this tab';
+  return 'Allow once';
+}
+
+// The server sends which scopes a card may offer and which one leads; Deny is added by the caller, last.
+function _scopeButtonSpecs(opts) {
+  const order = ['always', 'tab', 'once'];
+  const scopes =
+    opts && Array.isArray(opts.scopes) ? order.filter((s) => opts.scopes.includes(s)) : [];
+  if (!scopes.length) return [];
+  const lead = scopes.includes(opts.primary) ? opts.primary : scopes[0];
+  return scopes.map((scope) => ({ scope, label: _scopeLabel(scope), primary: scope === lead }));
+}
+
+function _scopeDoneNote(scope) {
+  if (scope === 'always') return 'always allowed (change it in Settings)';
+  if (scope === 'tab') return 'allowed in this tab';
+  return 'allowed this time';
+}
+
 /* ── Skill Permission Gate ───────────────────────────── */
 
 function _renderPermissionCard(msgDiv, msg, prose, onApprove, onDeny) {
@@ -18719,18 +21529,30 @@ function _renderPermissionCard(msgDiv, msg, prose, onApprove, onDeny) {
   const actions = document.createElement('div');
   actions.className = 'permission-card-actions';
 
-  const allowBtn = document.createElement('button');
-  allowBtn.className = 'permission-allow-btn';
-  allowBtn.textContent = 'Allow for this conversation';
-  allowBtn.addEventListener('click', () => {
-    allowBtn.disabled = true;
+  const _approve = (scope) => {
+    actions.querySelectorAll('button').forEach((b) => {
+      b.disabled = true;
+    });
     const depNames = msg.deps.map((d) => d.label || d.id).join(', ');
     while (card.firstChild) card.removeChild(card.firstChild);
     const approved = document.createElement('div');
     approved.className = 'permission-card-approved';
-    approved.textContent = '✓ ' + depNames + ' approved for this conversation';
+    approved.textContent = '✓ ' + depNames + ' ' + _scopeDoneNote(scope || 'tab');
     card.appendChild(approved);
-    onApprove();
+    onApprove(scope);
+  };
+  const scopeSpecs = _scopeButtonSpecs(msg.card);
+  const allowBtns = (
+    scopeSpecs.length ? scopeSpecs : [{ scope: 'tab', label: 'Allow in this tab', primary: true }]
+  ).map((spec) => {
+    const btn = document.createElement('button');
+    btn.className = spec.primary
+      ? 'permission-allow-btn'
+      : 'permission-allow-btn permission-secondary-btn';
+    btn.textContent = spec.label;
+    btn.dataset.scope = spec.scope;
+    btn.addEventListener('click', () => _approve(spec.scope));
+    return btn;
   });
 
   const denyBtn = document.createElement('button');
@@ -18752,7 +21574,7 @@ function _renderPermissionCard(msgDiv, msg, prose, onApprove, onDeny) {
     onDeny();
   });
 
-  actions.appendChild(allowBtn);
+  allowBtns.forEach((b) => actions.appendChild(b));
   actions.appendChild(denyBtn);
   card.appendChild(actions);
 
@@ -18818,6 +21640,7 @@ function _pinConfirmCardInView(card) {
 
 function _expireConfirmCard(card) {
   if (!card) return;
+  _resolveTabCard(card.dataset.ownerTab, card.dataset.confirmId);
   const askAgain = card._askAgain;
   const title = card.querySelector('[data-confirm-title]')?.textContent || '';
   card.replaceChildren();
@@ -18912,7 +21735,8 @@ async function _renderConfirmDiagram(box, diagram) {
 
 function _showBrowserConfirmCard(
   msgDiv,
-  { confirm_id, action, title, allow_label, deny_label, diagram },
+  { confirm_id, action, title, allow_label, deny_label, diagram, card: scopeOpts },
+  ownerTabId,
 ) {
   const text = _confirmCardText({ title, allow_label, deny_label });
   // Source cards keep their own id so two pending cards (two sources) do not replace each other.
@@ -18920,14 +21744,17 @@ function _showBrowserConfirmCard(
     // Remove any stale browser confirm card
     const existing = document.getElementById('browser-confirm-card');
     if (existing) existing.remove();
+  } else if (document.getElementById(`source-confirm-${confirm_id}`)) {
+    return;
   }
 
   const card = document.createElement('div');
-  card.className = 'system-card';
+  card.className = 'system-card confirm-card';
   card.id = text.isSource ? `source-confirm-${confirm_id}` : 'browser-confirm-card';
   card.dataset.confirmId = confirm_id;
+  const _tabId = ownerTabId || _activeTabId;
+  card.dataset.ownerTab = _tabId;
   // Re-sends this tab's last request so the gate is raised again with a live card.
-  const _tabId = _activeTabId;
   const _lastUserText = _lastUserRequestText(_tabId);
   if (_lastUserText) {
     card._askAgain = () => {
@@ -18940,25 +21767,22 @@ function _showBrowserConfirmCard(
   }
 
   const body = document.createElement('div');
-  body.style.cssText =
-    'display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 10px; width: 100%;';
+  body.className = 'confirm-card-body';
 
   const icon = document.createElement('span');
   icon.textContent = text.icon;
-  icon.style.cssText = 'font-size: 1.1rem; flex-shrink: 0; margin-top: 2px;';
+  icon.className = 'confirm-card-icon';
 
   const textWrap = document.createElement('div');
-  textWrap.style.cssText = 'flex: 1 1 0; min-width: 0;';
+  textWrap.className = 'confirm-card-text';
 
   const titleEl = document.createElement('div');
-  titleEl.style.cssText =
-    'font-size: 0.85rem; font-weight: 600; color: var(--text); margin-bottom: 2px;';
+  titleEl.className = 'confirm-card-title';
   titleEl.textContent = text.title;
   titleEl.dataset.confirmTitle = '1';
 
   const detail = document.createElement('div');
-  detail.style.cssText =
-    'font-size: 0.78rem; color: var(--text-muted); word-break: break-word; white-space: pre-line;';
+  detail.className = 'confirm-card-detail';
   detail.textContent = action;
 
   textWrap.append(titleEl, detail);
@@ -18971,38 +21795,61 @@ function _showBrowserConfirmCard(
   }
 
   const btnWrap = document.createElement('div');
-  btnWrap.style.cssText =
-    'display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 100%; justify-content: flex-end; align-items: center;';
+  btnWrap.className = 'confirm-card-actions';
+
+  const scopeSpecs = _scopeButtonSpecs(scopeOpts);
 
   const cancelBtn = document.createElement('button');
-  cancelBtn.textContent = text.denyLabel;
-  cancelBtn.style.cssText =
-    'font-size: 0.75rem; padding: 4px 12px; border-radius: 6px; background: var(--surface3); color: var(--text); border: none; cursor: pointer; font-weight: 600;';
+  cancelBtn.textContent = scopeSpecs.length ? deny_label || 'Deny' : text.denyLabel;
+  cancelBtn.className = scopeSpecs.length
+    ? 'confirm-card-btn confirm-card-btn-ghost'
+    : 'confirm-card-btn';
 
-  const allowBtn = document.createElement('button');
-  allowBtn.textContent = text.allowLabel;
-  allowBtn.style.cssText =
-    'font-size: 0.75rem; padding: 4px 12px; border-radius: 6px; background: var(--accent); color: #000; border: none; cursor: pointer; font-weight: 600;';
+  const allowBtns = scopeSpecs.map((spec) => {
+    const btn = document.createElement('button');
+    btn.textContent = spec.label;
+    btn.dataset.scope = spec.scope;
+    btn.className = spec.primary ? 'confirm-card-btn confirm-card-btn-primary' : 'confirm-card-btn';
+    btn.addEventListener('click', () => _answer(`/api/browser/confirm/${confirm_id}`, spec.scope));
+    return btn;
+  });
+  if (!allowBtns.length) {
+    const allowBtn = document.createElement('button');
+    allowBtn.textContent = text.allowLabel;
+    allowBtn.className = 'confirm-card-btn confirm-card-btn-primary';
+    allowBtn.addEventListener('click', () => _answer(`/api/browser/confirm/${confirm_id}`));
+    allowBtns.push(allowBtn);
+  }
 
-  const _answer = async (url) => {
-    cancelBtn.disabled = true;
-    allowBtn.disabled = true;
+  const _answer = async (url, scope) => {
+    btnWrap.querySelectorAll('button').forEach((b) => {
+      b.disabled = true;
+    });
     let expired = false;
     try {
-      const resp = await fetch(url, { method: 'POST' });
+      const init = { method: 'POST' };
+      if (scope) {
+        init.headers = { 'Content-Type': 'application/json' };
+        init.body = JSON.stringify({ scope });
+      }
+      const resp = await fetch(url, init);
       const data = await resp.json().catch(() => null);
       expired = _confirmReplyExpired(resp, data);
     } catch (_) {
       expired = true;
     }
     if (expired) _expireConfirmCard(card);
-    else card.remove();
+    else {
+      _resolveTabCard(_tabId, confirm_id);
+      card.remove();
+    }
   };
 
   cancelBtn.addEventListener('click', () => _answer(`/api/browser/confirm/${confirm_id}/cancel`));
-  allowBtn.addEventListener('click', () => _answer(`/api/browser/confirm/${confirm_id}`));
 
-  btnWrap.append(cancelBtn, allowBtn);
+  // With scope buttons the order is fixed: Always allow, Allow in this tab, Deny.
+  if (scopeSpecs.length) btnWrap.append(...allowBtns, cancelBtn);
+  else btnWrap.append(cancelBtn, ...allowBtns);
   body.append(icon, textWrap, btnWrap);
   card.appendChild(body);
   // Append after msgDiv (not inside it) so card stretches full width
@@ -19013,12 +21860,18 @@ function _showBrowserConfirmCard(
     msgDiv.appendChild(card);
   }
   _pinConfirmCardInView(card);
+  const allowBtn =
+    allowBtns.find((b) => b.classList.contains('confirm-card-btn-primary')) || allowBtns[0];
   _focusApprovalButton(allowBtn);
 }
 
 /* ── Failover Consent Gate ───────────────────────────── */
 
-function _showFailoverConfirmCard(msgDiv, { consent_id, fallback_model }) {
+function _showFailoverConfirmCard(
+  msgDiv,
+  { consent_id, fallback_model, card: scopeOpts },
+  ownerTabId,
+) {
   const existing = document.getElementById('failover-confirm-card');
   if (existing) existing.remove();
 
@@ -19052,17 +21905,48 @@ function _showFailoverConfirmCard(msgDiv, { consent_id, fallback_model }) {
   btnWrap.style.cssText =
     'display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 100%; justify-content: flex-end; align-items: center;';
 
-  const cancelBtn = document.createElement('button');
-  cancelBtn.textContent = 'Cancel';
-  cancelBtn.style.cssText =
-    'font-size: 0.75rem; padding: 4px 12px; border-radius: 6px; background: var(--surface3); color: var(--text); border: none; cursor: pointer; font-weight: 600;';
+  const _btnBase =
+    'font-size: 0.75rem; padding: 4px 12px; border-radius: 6px; cursor: pointer; font-weight: 600;';
+  const _btnPrimary = _btnBase + ' background: var(--accent); color: #000; border: none;';
+  const _btnSecondary =
+    _btnBase + ' background: var(--surface3); color: var(--text); border: none;';
+  const _btnGhost =
+    _btnBase +
+    ' background: transparent; color: var(--text-muted); border: 1px solid var(--border, #374151);';
 
-  const allowBtn = document.createElement('button');
-  allowBtn.textContent = 'Switch';
-  allowBtn.style.cssText =
-    'font-size: 0.75rem; padding: 4px 12px; border-radius: 6px; background: var(--accent); color: #000; border: none; cursor: pointer; font-weight: 600;';
+  const scopeSpecs = _scopeButtonSpecs(scopeOpts);
+
+  const cancelBtn = document.createElement('button');
+  cancelBtn.textContent = scopeSpecs.length ? 'Deny' : 'Cancel';
+  cancelBtn.style.cssText = scopeSpecs.length ? _btnGhost : _btnSecondary;
+
+  const _allow = (scope) => async () => {
+    _dismiss();
+    const init = { method: 'POST' };
+    if (scope) {
+      init.headers = { 'Content-Type': 'application/json' };
+      init.body = JSON.stringify({ scope });
+    }
+    await fetch(`/api/failover/confirm/${consent_id}`, init);
+  };
+  const allowBtns = scopeSpecs.map((spec) => {
+    const btn = document.createElement('button');
+    btn.textContent = spec.label;
+    btn.dataset.scope = spec.scope;
+    btn.style.cssText = spec.primary ? _btnPrimary : _btnSecondary;
+    btn.addEventListener('click', _allow(spec.scope));
+    return btn;
+  });
+  if (!allowBtns.length) {
+    const allowBtn = document.createElement('button');
+    allowBtn.textContent = 'Switch';
+    allowBtn.style.cssText = _btnPrimary;
+    allowBtn.addEventListener('click', _allow());
+    allowBtns.push(allowBtn);
+  }
 
   const _dismiss = () => {
+    _resolveTabCard(ownerTabId || _activeTabId, `failover:${consent_id}`);
     card.remove();
   };
 
@@ -19071,12 +21955,8 @@ function _showFailoverConfirmCard(msgDiv, { consent_id, fallback_model }) {
     await fetch(`/api/failover/confirm/${consent_id}/cancel`, { method: 'POST' });
   });
 
-  allowBtn.addEventListener('click', async () => {
-    _dismiss();
-    await fetch(`/api/failover/confirm/${consent_id}`, { method: 'POST' });
-  });
-
-  btnWrap.append(cancelBtn, allowBtn);
+  if (scopeSpecs.length) btnWrap.append(...allowBtns, cancelBtn);
+  else btnWrap.append(cancelBtn, ...allowBtns);
   body.append(icon, textWrap, btnWrap);
   card.appendChild(body);
   const container = document.getElementById('messages');
@@ -19554,41 +22434,107 @@ if (mcpAddBtn) {
   });
 }
 
-// Delete a connection — uses DOM methods, not innerHTML
-function _deleteMcpConnection(id, name, pluginId) {
-  // For plugin-owned connections, clarify this only removes the MCP server
-  // record, not the whole plugin (skills and commands remain installed).
-  const isPluginOwned = !!pluginId;
-  const confirmMsg = isPluginOwned
-    ? `Remove the MCP connection for the "${pluginId}" plugin? The plugin's skills will remain installed. To remove the full plugin, use Settings \u2192 Skills & Plugins \u2192 Installed.`
-    : `Remove "${name}"? The /${name.toLowerCase()} skill chip will disappear.`;
+// Remove a connection. The caller has already asked the user (the Edit dialog's inline confirm); this does the
+// removal and resolves true once the server is gone, so the dialog knows whether to close.
+async function _removeMcpConnection(id, name) {
+  let removed = false;
+  try {
+    const res = await fetch(`/api/config/mcp/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    // A 404 means it is already gone, which is what the user asked for.
+    removed = res.ok || res.status === 404;
+    if (!removed) _showAlert('Failed to remove connection — please try again.', 'error');
+  } catch (e) {
+    console.error('MCP delete failed', e);
+    _showAlert('Failed to remove connection — please try again.', 'error');
+  }
+  if (removed) {
+    // Remove from skill registry so the chip disappears immediately.
+    // Try both the connection id (plugin-owned: "plugin:slack:slack") and
+    // the display name as a skill id (native: "slack") so the chip is
+    // reliably removed in both cases.
+    [id, String(name || id).toLowerCase()].forEach((candidate) => {
+      const idx = SKILL_REGISTRY.findIndex((s) => s.id === candidate);
+      if (idx !== -1) SKILL_REGISTRY.splice(idx, 1);
+      delete SKILL_MAP[candidate];
+    });
+  }
+  // Whatever happened, show what is actually saved rather than a row that no longer matches the server.
+  try {
+    await _loadMcpConnections();
+  } catch (e) {
+    console.error('MCP list reload failed', e);
+  }
+  return removed;
+}
+window.removeMcpConnection = _removeMcpConnection;
 
-  _showConfirmModal('Remove Connection', confirmMsg, 'Remove', async () => {
-    try {
-      const res = await fetch(`/api/config/mcp/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      if (!res.ok) {
-        _showAlert('Failed to remove connection \u2014 please try again.', 'error');
-        return;
-      }
-      // Remove from skill registry so the chip disappears immediately.
-      // Try both the connection id (plugin-owned: "plugin:slack:slack") and
-      // the display name as a skill id (native: "slack") so the chip is
-      // reliably removed in both cases.
-      [id, name.toLowerCase()].forEach((candidate) => {
-        const idx = SKILL_REGISTRY.findIndex((s) => s.id === candidate);
-        if (idx !== -1) SKILL_REGISTRY.splice(idx, 1);
-        delete SKILL_MAP[candidate];
-      });
-      await _loadMcpConnections();
-    } catch (e) {
-      console.error('MCP delete failed', e);
-    }
-  });
+// One headline for a failure, matching mcp_service._headline: the first non-blank line. The stored error ends with the
+// server's own stderr (banners, promotions, log lines); that is evidence for a log, not a row's text. Exposed so the
+// async-loaded mcp_add_modal.js uses the same cut instead of keeping the full error or split('\n')[0].
+function _mcpErrorHeadline(error) {
+  const lines = String(error == null ? '' : error).split('\n');
+  for (const line of lines) {
+    if (line.trim()) return line.trim();
+  }
+  return '';
+}
+window._mcpErrorHeadline = _mcpErrorHeadline;
+
+// The row dot is the backend launch state, so it is right on first paint and agrees with the row's text and button.
+// null means there is no launch state (an http server or an older backend): only then does the health ping decide.
+function _mcpDotClass(c) {
+  const state = c.launch ? c.launch.state : '';
+  if (state === 'connected') return Number(c.tool_count || 0) > 0 ? 'st-ok' : 'st-warn';
+  if (state === 'failed' || state === 'blocked') return 'st-err';
+  if (state === 'disabled') return 'st-dim'; // the user switched it off; not an error
+  if (state === 'needs_host' || state === 'needs_review') return 'st-dim'; // waiting on the user, nothing is running
+  if (state === 'connecting' || state === 'needs_prepare') return 'st-warn'; // amber is for Preparing
+  return null;
+}
+
+// A server without a display name is shown by its id, readable: "linear" -> "Linear", "open-computer-use" ->
+// "Open computer use", "snowflake-mcp" -> "Snowflake MCP". A name someone chose ("Adobe Express add-on") is kept as is.
+function _mcpDisplayName(c) {
+  const raw = String((c && (c.name || c.id)) || '');
+  if (!/^[a-z0-9][a-z0-9_.-]*$/.test(raw)) return raw;
+  const words = raw.replace(/[-_]+/g, ' ').replace(/\bmcp\b/g, 'MCP');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+window._mcpDisplayName = _mcpDisplayName;
+
+// The word next to the dot for a row that is not healthy; a healthy row carries none.
+function _mcpStatusChip(state) {
+  if (state === 'needs_review' || state === 'needs_host')
+    return { text: 'Needs Allow', cls: 'p-idle' };
+  if (state === 'needs_prepare' || state === 'connecting')
+    return { text: 'Preparing', cls: 'p-warn' };
+  if (state === 'failed') return { text: 'Failed', cls: 'p-err' };
+  if (state === 'blocked') return { text: 'Blocked', cls: 'p-err' };
+  if (state === 'disabled') return { text: 'Off', cls: 'p-idle' };
+  return null;
 }
 
 // Render the connections list using DOM methods (no innerHTML with user data)
 function _renderMcpConnections(connections) {
   while (mcpList.firstChild) mcpList.removeChild(mcpList.firstChild);
+
+  if (!connections.length) {
+    const empty = document.createElement('div');
+    empty.className = 'mcp-empty';
+    const msg = document.createElement('p');
+    msg.textContent = 'No servers yet.';
+    const connect = document.createElement('button');
+    connect.className = 'btn-primary mcp-connect-btn';
+    connect.textContent = 'Connect a server';
+    connect.addEventListener('click', () => {
+      const header = document.getElementById('mcp-add-btn');
+      if (header) header.click();
+    });
+    empty.appendChild(msg);
+    empty.appendChild(connect);
+    mcpList.appendChild(empty);
+    return;
+  }
 
   for (const c of connections) {
     // Row container
@@ -19606,7 +22552,7 @@ function _renderMcpConnections(connections) {
 
     const label = document.createElement('div');
     label.className = 'srow-label';
-    label.textContent = c.name;
+    label.textContent = _mcpDisplayName(c);
 
     const sub = document.createElement('div');
     sub.className = 'srow-sub';
@@ -19614,7 +22560,13 @@ function _renderMcpConnections(connections) {
     const compatibility = c.tool_compatibility || null;
     const usableCount = compatibility ? compatibility.usable : c.tool_count;
     const discoveredCount = compatibility ? compatibility.discovered : c.tool_count;
-    sub.textContent = `${connLabel} \u00b7 ${usableCount}/${discoveredCount} tools usable`;
+    // Never a meaningless "0/0 tools": before its tools are listed, the row says so and the launch line above it
+    // carries the actual next step.
+    const toolsText =
+      Number(discoveredCount || 0) > 0
+        ? `${usableCount}/${discoveredCount} tools usable`
+        : 'tools not listed yet';
+    sub.textContent = `${connLabel} \u00b7 ${toolsText}`;
 
     info.appendChild(label);
     info.appendChild(sub);
@@ -19645,14 +22597,21 @@ function _renderMcpConnections(connections) {
     const actions = document.createElement('div');
     actions.className = 'srow-actions';
 
+    const chip = _mcpStatusChip(c.launch ? c.launch.state : '');
+    if (chip) {
+      const chipEl = document.createElement('span');
+      chipEl.className = 'mcp-status-chip ' + chip.cls;
+      chipEl.textContent = chip.text;
+      actions.appendChild(chipEl);
+    }
+
     // Pending-secret completion (Increment 4b) — a plugin-registered
     // connection left disabled with unresolved secrets otherwise has no UI
     // path to ever become usable (Increment 3's open TODO). Shown before
     // Edit/Remove since it's the primary action for a pending row.
     if (c.enabled === false && (c.missing_secrets || []).length) {
       const completeBtn = document.createElement('button');
-      completeBtn.className = 'btn-ghost';
-      completeBtn.style.cssText = 'font-size:.78rem';
+      completeBtn.className = 'btn-ghost btn-sm';
       completeBtn.textContent = 'Complete setup';
       completeBtn.addEventListener('click', () => {
         if (typeof window.openMcpCompleteSecretsModal !== 'function') return; // pragma: allowlist secret
@@ -19661,23 +22620,86 @@ function _renderMcpConnections(connections) {
       actions.appendChild(completeBtn);
     }
 
+    if (c.transport === 'stdio') {
+      // The row's one next step comes from the backend's launch state (mcp_service.decide), never from
+      // `sandbox_approved` or the server's name. Every state below is exhaustive by construction: the states are
+      // the model's own, and a state this page does not know is shown without a button rather than guessed at.
+      const launch = c.launch || null;
+      const state = launch ? launch.state : '';
+      const note = (text, color) => {
+        const row = document.createElement('div');
+        row.className = 'srow-sub';
+        if (color) row.style.cssText = 'color:' + color;
+        row.textContent = text;
+        info.appendChild(row);
+      };
+      const act = (label, fn) => {
+        const btn = document.createElement('button');
+        btn.className = 'btn-ghost btn-sm';
+        btn.textContent = label;
+        btn.addEventListener('click', fn);
+        actions.appendChild(btn);
+      };
+      const openReview = () => {
+        if (typeof window.openMcpSandboxReviewModal !== 'function') return;
+        window.openMcpSandboxReviewModal(c, { onSuccess: () => _watchMcpConnections() });
+      };
+      if (state === 'blocked') {
+        note(
+          launch.reason || 'Your administrator’s policy does not allow this server to start.',
+          '#b3261e',
+        );
+      } else if (state === 'needs_host') {
+        note(
+          launch.reason ||
+            'This server cannot run in the sandbox, so it needs your approval to run here.',
+        );
+        if (launch.host_consent_available) {
+          act('Permissions', openReview); // the review dialog carries the one native approval button
+        } else {
+          // This settings page is already inside the desktop app, so telling the user to open it would be a loop. What is
+          // missing is the per-launch channel: the backend was started without its consent key, so no dialog can be
+          // signed. A relaunch from the app (tray / installed build) supplies it.
+          note(
+            'This AI Gator was started without its consent channel. Relaunch it from the desktop app to approve this server.',
+          );
+        }
+      } else if (state === 'needs_review') {
+        // The chip says Needs Allow; there is no reason line to add.
+        act('Permissions', openReview);
+      } else if (state === 'needs_prepare') {
+        note(
+          launch.reason || 'This server’s packages need to be prepared before it can start.',
+          '#b26a00',
+        );
+        // Only offer Permissions when the user can still change their mind about the grants. While
+        // a prepare job is actively building, any Approve would start a second one.
+        if (!(launch.preparing === true)) act('Permissions', openReview);
+      } else if (state === 'connecting') {
+        // The chip says Preparing; there is no reason line to add.
+      } else if (state === 'failed') {
+        if (launch.reason) note(launch.reason, '#b3261e');
+        act('Permissions', openReview);
+      } else if (state === 'disabled') {
+        // The user switched this server off. Nothing failed and there is no step to take, so the chip says Off and
+        // the row offers no launch action — Permissions would open a dialog whose only answer is "it is off".
+      } else if (state === 'connected') {
+        act('Permissions', openReview);
+      } else {
+        act('Permissions', openReview); // an older backend without a launch state; the dialog explains what is needed
+      }
+    }
+
     const editBtn = document.createElement('button');
-    editBtn.className = 'btn-ghost';
-    editBtn.style.cssText = 'font-size:.78rem';
+    editBtn.className = 'btn-ghost btn-sm';
     editBtn.textContent = 'Edit';
     editBtn.addEventListener('click', () => {
       if (typeof window.openMcpEditModal !== 'function') return;
-      window.openMcpEditModal(c, { onSuccess: () => _loadMcpConnections() });
+      window.openMcpEditModal(c, { onSuccess: () => _watchMcpConnections() });
     });
 
-    const delBtn = document.createElement('button');
-    delBtn.className = 'btn-ghost';
-    delBtn.style.cssText = 'font-size:.78rem';
-    delBtn.textContent = 'Remove';
-    delBtn.addEventListener('click', () => _deleteMcpConnection(c.id, c.name, c.plugin_id));
-
+    // Edit is always last so the column lines up; Remove lives inside Edit.
     actions.appendChild(editBtn);
-    actions.appendChild(delBtn);
     row.appendChild(dot);
     row.appendChild(info);
     row.appendChild(actions);
@@ -19697,9 +22719,24 @@ function _renderMcpConnections(connections) {
     // setup" button is correctly gated on non-empty missing_secrets so it
     // won't show either). Mirrors the same condition the "Complete setup"
     // button above is gated on.
+    //
+    // The launch state paints the dot right on first paint and stays the
+    // authority for shape (off/blocked/needs_*/failed are never pinged — a
+    // server the user switched off, or one waiting on the user, must not be
+    // spawned just to colour its dot). But a *connected* row must still be
+    // pinged: the list is a snapshot, and a server that died after it was
+    // fetched would otherwise keep a green dot. So only a connected launch
+    // state falls through to the health ping.
+    const launchDot = _mcpDotClass(c);
+    const launchState = c.launch ? c.launch.state : '';
     if (c.enabled === false && (c.missing_secrets || []).length) {
       dot.title = 'Pending setup';
+    } else if (launchDot && launchState !== 'connected') {
+      dot.className = 'section-status ' + launchDot;
+      const entry = SKILL_MAP[c.id];
+      if (entry) entry.connected = launchDot === 'st-ok';
     } else {
+      if (launchDot) dot.className = 'section-status ' + launchDot;
       _checkMcpHealth(c.id, dot);
     }
   }
@@ -19723,10 +22760,57 @@ async function _checkMcpHealth(id, dotEl) {
 }
 
 // Load and render connections — called on Settings open + after add/delete
+// A newer load supersedes an older one still in flight, and a failed load drops the inline
+// image hosts, so a stale answer can never keep a host trusted.
+let _mcpLoadGeneration = 0;
+
+// A start runs in the background, so a list loaded right after Allow/Approve shows the old row until the user reloads.
+// Keep reloading while any row is connecting or its packages are being prepared, and for a few loads after the user's
+// own action (the row has not yet flipped to "connecting" when the first reload lands). Bounded (15 min, longer than a
+// package install) so a stuck row cannot poll forever.
+const _MCP_POLL_MS = 2000;
+const _MCP_POLL_MAX = 450;
+let _mcpPollTimer = null;
+let _mcpPollGrace = 0;
+let _mcpPollCount = 0;
+function _scheduleMcpPoll(connections) {
+  clearTimeout(_mcpPollTimer);
+  _mcpPollTimer = null;
+  const busy = connections.some(
+    (c) =>
+      c.connect_status === 'connecting' ||
+      (c.launch && (c.launch.state === 'connecting' || c.launch.preparing === true)),
+  );
+  if (!busy && _mcpPollGrace <= 0) {
+    _mcpPollCount = 0;
+    return;
+  }
+  if (!busy) _mcpPollGrace -= 1;
+  if (++_mcpPollCount > _MCP_POLL_MAX) return;
+  _mcpPollTimer = setTimeout(_loadMcpConnections, _MCP_POLL_MS);
+}
+function _watchMcpConnections() {
+  _mcpPollGrace = 3;
+  _mcpPollCount = 0;
+  return _loadMcpConnections();
+}
+
+// Settings closing cancels a poll nobody can see. Without this, a row still connecting keeps the list re-fetching
+// every 2s in the background for up to five minutes after the drawer is gone.
+function _stopMcpPoll() {
+  clearTimeout(_mcpPollTimer);
+  _mcpPollTimer = null;
+  _mcpPollGrace = 0;
+  _mcpPollCount = 0;
+}
+
 async function _loadMcpConnections() {
+  const generation = ++_mcpLoadGeneration;
   try {
     const res = await fetch('/api/config/mcp');
+    if (generation !== _mcpLoadGeneration) return;
     if (!res.ok) {
+      window.setInlineImageHosts([]);
       while (mcpList.firstChild) mcpList.removeChild(mcpList.firstChild);
       const errDiv = document.createElement('div');
       errDiv.className = 'srow-sub';
@@ -19736,19 +22820,24 @@ async function _loadMcpConnections() {
       return;
     }
     const data = await res.json();
+    if (generation !== _mcpLoadGeneration) return;
     const connections = data.connections || [];
     // The page-load bootstrap is only a snapshot. Connections added through
     // specialized flows (notably Atlassian MCP OAuth) used to refresh the
     // Settings list but not SKILL_REGISTRY, so the backend could auto-select
     // the MCP while the / picker required Ctrl+R to see it. Reconcile every
     // enabled, tool-bearing connection into the live slash-skill registry.
-    connections.forEach((connection) => {
-      if (connection.enabled !== false && Number(connection.tool_count || 0) > 0) {
-        window.registerMcpSkill(connection.id, connection.name || connection.id);
-      }
-    });
+    const active = connections.filter(
+      (connection) => connection.enabled !== false && Number(connection.tool_count || 0) > 0,
+    );
+    active.forEach((connection) =>
+      window.registerMcpSkill(connection.id, connection.name || connection.id),
+    );
+    window.setInlineImageHosts(data.inline_image_hosts);
     _renderMcpConnections(connections);
+    _scheduleMcpPoll(connections);
   } catch (e) {
+    if (generation === _mcpLoadGeneration) window.setInlineImageHosts([]);
     console.error('Failed to load MCP connections', e);
   }
 }
@@ -19976,7 +23065,7 @@ _loadMcpConnections();
   }
 
   // ── Content fade: dim guide hints once the user has typed, NOT on focus.
-  // The hints (/, @, Shift+{, open file) are discovery affordances — most useful
+  // The hints (/, @, Shift+?, open file) are discovery affordances — most useful
   // when the box is focused-but-empty (about to type). Keep them readable then;
   // recede only after there's content so they don't compete with what's typed.
   if (chatInput && guideBar) {
@@ -20196,6 +23285,13 @@ async function _loadCustomApps() {
     const res = await fetch('/api/config/custom-apps');
     const data = await res.json();
     list.innerHTML = '';
+    if (!(data.apps || []).length) {
+      const empty = document.createElement('div');
+      empty.className = 'custom-apps-empty';
+      empty.textContent =
+        'No web apps yet. Open any site, then click the star in the address bar to add it.';
+      list.appendChild(empty);
+    }
     (data.apps || []).forEach((app) => {
       const row = document.createElement('div');
       row.className = 'custom-app-row';
@@ -20264,9 +23360,33 @@ async function _addCustomApp() {
 }
 
 async function _removeCustomApp(appId, appName) {
-  if (!confirm(`Remove "${appName}"?`)) return;
+  let pins = null;
   try {
-    await fetch(`/api/config/custom-apps/${encodeURIComponent(appId)}`, { method: 'DELETE' });
+    const r = await fetch(`/api/web-pins/count?app_id=${encodeURIComponent(appId)}`);
+    if (r.ok) pins = (await r.json()).count;
+  } catch {}
+  const what =
+    pins === 0
+      ? 'Its settings and saved sign-in'
+      : Number.isInteger(pins) && pins > 0
+        ? `Its ${pins} ${pins === 1 ? 'pin' : 'pins'}, settings and saved sign-in`
+        : 'Its pins, settings and saved sign-in';
+  if (!confirm(`Remove "${appName}"? ${what} will be deleted.`)) return;
+  try {
+    if (window.gatorShell && window.gatorShell.customAppClearData) {
+      const cleared = await window.gatorShell.customAppClearData(appId);
+      if (cleared && cleared.ok === false) {
+        throw new Error('its saved sign-in could not be cleared, so the app was kept. Try again.');
+      }
+    }
+    const res = await fetch(`/api/config/custom-apps/${encodeURIComponent(appId)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) throw new Error('server returned ' + res.status);
+    if (typeof tpState !== 'undefined' && tpState.type === appId) closeThirdPane();
+    if (window.gatorShell && window.gatorShell.customAppTeardown) {
+      await window.gatorShell.customAppTeardown(appId);
+    }
     _loadCustomApps();
     // Remove from skill registry
     const idx = SKILL_REGISTRY.findIndex((s) => s.id === appId);
@@ -20332,10 +23452,36 @@ function _initOnReady() {
     .catch(() => {});
   const addBtn = document.getElementById('custom-app-add-btn');
   if (addBtn) addBtn.addEventListener('click', _addCustomApp);
+  _initSearchEngineSetting();
   _initGoogleWorkspaceSettings();
   _initClearCredentialsSettings();
   _initSandboxSettings();
-  _initSavedPermissions();
+  _initHostShell();
+  _initPermissionSettings();
+}
+
+async function _initSearchEngineSetting() {
+  const row = document.getElementById('search-engine-row');
+  const select = document.getElementById('search-engine-select');
+  const shell = window.gatorShell;
+  if (!row || !select || !shell || !shell.getSearchEngine) return;
+  try {
+    const { engine, engines } = await shell.getSearchEngine();
+    select.replaceChildren(
+      ...engines.map((e) => {
+        const opt = document.createElement('option');
+        opt.value = e.id;
+        opt.textContent = e.name;
+        return opt;
+      }),
+    );
+    select.value = engine;
+    select.addEventListener('change', async () => {
+      const ok = await shell.setSearchEngine(select.value);
+      if (!ok) select.value = (await shell.getSearchEngine()).engine;
+    });
+    row.classList.remove('hidden');
+  } catch {}
 }
 
 function _initClearCredentialsSettings() {
@@ -20450,14 +23596,23 @@ function _initSandboxSettings() {
   });
 }
 
-function _initSavedPermissions() {
-  const row = document.getElementById('saved-permissions-row');
-  const list = document.getElementById('saved-permissions-list');
-  const clear = document.getElementById('saved-permissions-clear');
-  if (!row || !list || !clear) return;
-  const call = async (method, url) => {
+function _initPermissionSettings() {
+  const row = document.getElementById('permissions-row');
+  const list = document.getElementById('permissions-list');
+  const rulesList = document.getElementById('permissions-rules-list');
+  const clear = document.getElementById('permissions-clear');
+  const adminNote = document.getElementById('permissions-admin-note');
+  if (!row || !list || !rulesList || !clear) return;
+  const call = async (method, url, body) => {
     const send = () =>
-      fetch(url, { method, headers: { 'X-CSRF-Token': window.__CSRF_TOKEN__ || '' } });
+      fetch(url, {
+        method,
+        headers: {
+          'X-CSRF-Token': window.__CSRF_TOKEN__ || '',
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      });
     let res = await send();
     if (res.status === 403) {
       const fresh = await fetch('/api/csrf')
@@ -20469,55 +23624,100 @@ function _initSavedPermissions() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   };
-  const render = (entries) => {
-    list.replaceChildren();
-    clear.hidden = entries.length === 0;
-    if (!entries.length) {
-      const empty = document.createElement('div');
-      empty.className = 'srow-sub';
-      empty.textContent =
-        'Nothing saved yet. Choose "Always allow this" on a command approval to save one here.';
-      list.appendChild(empty);
-      return;
+  const note = (text) => {
+    const el = document.createElement('div');
+    el.className = 'srow-sub';
+    el.textContent = text;
+    return el;
+  };
+  const modeRow = (category, persistentAllowed) => {
+    const item = document.createElement('div');
+    item.className = 'permission-mode-item';
+    const text = document.createElement('div');
+    text.className = 'permission-mode-text';
+    const label = document.createElement('span');
+    label.className = 'permission-mode-label';
+    const name = String(category.label);
+    label.textContent = name.charAt(0).toUpperCase() + name.slice(1);
+    text.appendChild(label);
+    if (category.description) {
+      const desc = document.createElement('span');
+      desc.className = 'permission-mode-desc';
+      desc.textContent = String(category.description);
+      text.appendChild(desc);
     }
-    entries.forEach((entry) => {
+    const group = document.createElement('div');
+    group.className = 'seg-group seg-sm';
+    [
+      ['ask', 'Ask'],
+      ['always', 'Always allow'],
+    ].forEach(([mode, text]) => {
+      const btn = document.createElement('button');
+      btn.className = 'seg-btn' + (category.mode === mode ? ' active' : '');
+      btn.textContent = text;
+      btn.disabled = mode === 'always' && !persistentAllowed;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (category.mode === mode) return;
+        act('POST', '/api/permissions/mode', { category: category.id, mode });
+      });
+      group.appendChild(btn);
+    });
+    item.append(text, group);
+    return item;
+  };
+  const render = (data) => {
+    const categories = Array.isArray(data.categories) ? data.categories : [];
+    const rules = Array.isArray(data.rules) ? data.rules : [];
+    const persistentAllowed = data.persistent_allowed !== false;
+    if (adminNote) adminNote.hidden = persistentAllowed;
+    list.replaceChildren();
+    categories
+      .filter((c) => c.mode === 'ask' || c.mode === 'always')
+      .forEach((c) => list.appendChild(modeRow(c, persistentAllowed)));
+    rulesList.replaceChildren();
+    const subjectRules = rules.filter((r) => r.subject);
+    if (subjectRules.length) {
+      const head = document.createElement('div');
+      head.className = 'spanel-divider';
+      head.textContent = 'Remembered for specific items';
+      rulesList.appendChild(head);
+    }
+    subjectRules.forEach((rule) => {
       const item = document.createElement('div');
       item.className = 'srow-sub saved-permission-item';
       const text = document.createElement('span');
-      text.textContent = String(entry.description);
+      text.textContent = `${rule.label}: ${rule.subject}`;
       const remove = document.createElement('button');
       remove.className = 'btn-secondary';
       remove.textContent = 'Remove';
       remove.addEventListener('click', (e) => {
         e.stopPropagation();
-        act('DELETE', `/api/sandbox/saved-permissions/${encodeURIComponent(entry.id)}`);
+        act('DELETE', `/api/permissions/rules/${encodeURIComponent(rule.id)}`);
       });
       item.append(text, remove);
-      list.appendChild(item);
+      rulesList.appendChild(item);
     });
+    clear.disabled = rules.length === 0;
   };
   const refresh = () =>
-    call('GET', '/api/sandbox/saved-permissions')
-      .then((d) => render(Array.isArray(d.entries) ? d.entries : []))
+    call('GET', '/api/permissions')
+      .then(render)
       .catch(() => {
-        list.replaceChildren();
-        clear.hidden = true;
-        const failed = document.createElement('div');
-        failed.className = 'srow-sub';
-        failed.textContent = 'Could not load saved permissions.';
-        list.appendChild(failed);
+        list.replaceChildren(note('Could not load permissions.'));
+        rulesList.replaceChildren();
+        clear.disabled = true;
       });
-  const act = (method, url) =>
-    call(method, url)
-      .catch(() => _showConnectivityToast('Could not change saved permissions.', 'warn'))
+  const act = (method, url, body) =>
+    call(method, url, body)
+      .catch(() => _showConnectivityToast('Could not change permissions.', 'warn'))
       .then(refresh);
   clear.addEventListener('click', (e) => {
     e.stopPropagation();
-    if (!confirm('Remove all saved command permissions? AI Gator will ask again next time.'))
-      return;
-    act('DELETE', '/api/sandbox/saved-permissions');
+    if (!confirm('Remove every Always allow setting? AI Gator will ask again next time.')) return;
+    act('DELETE', '/api/permissions/rules');
   });
-  window._refreshSavedPermissions = refresh;
+  window._refreshPermissionSettings = refresh;
   refresh();
 }
 
@@ -20555,14 +23755,72 @@ if (document.readyState === 'loading') {
 // GitHub/Jira/Confluence: /api/config already returns these in plaintext, so
 // the secret field gets the real value (masked visually by type="password",
 // revealable via the Show/hide eye button), not an empty field.
+// Same shape as the Jira site rows: the first row is the default account.
+function addGoogleAccountRow(value = '', signedIn = null) {
+  const list = document.querySelector('#google-ws-accounts .site-list');
+  if (!list) return null;
+  const isDefault = list.children.length === 0;
+  const row = document.createElement('div');
+  row.className = 'site-row';
+  const input = document.createElement('input');
+  input.type = 'email';
+  input.className = 'key-field';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.placeholder = isDefault ? 'Your Google email (e.g. you@gmail.com)' : 'Another Google email';
+  input.value = value;
+  row.appendChild(input);
+  if (signedIn !== null) {
+    const status = document.createElement('span');
+    status.className = 'site-row-tag';
+    status.textContent = signedIn ? 'Signed in' : 'Not signed in';
+    row.appendChild(status);
+  }
+  if (isDefault) {
+    const tag = document.createElement('span');
+    tag.className = 'site-row-tag';
+    tag.textContent = 'Default';
+    row.appendChild(tag);
+  } else {
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'site-remove';
+    remove.title = 'Remove account';
+    remove.setAttribute('aria-label', 'Remove account');
+    remove.textContent = '×';
+    remove.addEventListener('click', () => row.remove());
+    row.appendChild(remove);
+  }
+  list.appendChild(row);
+  return input;
+}
+
+function setGoogleAccounts(accounts) {
+  const list = document.querySelector('#google-ws-accounts .site-list');
+  if (!list) return;
+  list.replaceChildren();
+  const rows = accounts && accounts.length ? accounts : [{ email: '', signed_in: null }];
+  rows.forEach((a) => addGoogleAccountRow(a.email, a.signed_in));
+}
+
+function googleAccountValues() {
+  const list = document.querySelector('#google-ws-accounts .site-list');
+  if (!list) return [];
+  return Array.from(list.querySelectorAll('input'))
+    .map((i) => i.value.trim())
+    .filter(Boolean);
+}
+
 async function _refreshGoogleWsCredentials() {
   try {
-    const [presetRes, cfgRes] = await Promise.all([
+    const [presetRes, cfgRes, statusRes] = await Promise.all([
       fetch('/api/config/mcp/presets/google'),
       fetch('/api/config'),
+      fetch('/api/config/google/status'),
     ]);
     const preset = await presetRes.json();
     const cfg = await cfgRes.json();
+    if (statusRes.ok) setGoogleAccounts((await statusRes.json()).accounts || []);
     const redirectEl = document.getElementById('google-ws-redirect-uri');
     if (redirectEl && preset.redirect_uri) redirectEl.textContent = preset.redirect_uri;
     const cidInput = document.getElementById('google-ws-client-id-input');
@@ -20588,7 +23846,6 @@ async function _saveGoogleWsCredentials() {
   const csecInput = document.getElementById('google-ws-client-secret-input');
   const saveBtn = document.getElementById('google-ws-cred-save-btn');
   const msg = document.getElementById('google-ws-cred-msg');
-  const connectBtn = document.getElementById('google-ws-connect-btn');
   const clientId = cidInput.value.trim();
   const clientSecret = csecInput.value.trim();
   if (!clientId || !clientSecret) {
@@ -20603,7 +23860,11 @@ async function _saveGoogleWsCredentials() {
     const res = await fetch('/api/config/google', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ client_id: clientId, client_secret: clientSecret }),
+      body: JSON.stringify({
+        client_id: clientId,
+        client_secret: clientSecret,
+        accounts: googleAccountValues(),
+      }),
     });
     const d = await res.json();
     if (!res.ok) {
@@ -20613,26 +23874,60 @@ async function _saveGoogleWsCredentials() {
       return;
     }
     saveBtn.textContent = 'Update';
-    // Not connected yet — a saved credential is useless on its own, so finish
-    // the job and connect right away instead of making the user find and
-    // click a second "Connect" button above. Only skip this when a
-    // connection already exists (rotating the secret shouldn't silently
-    // tear down and reconnect a working session).
-    const alreadyConnected = connectBtn && connectBtn.classList.contains('hidden');
-    if (alreadyConnected) {
-      msg.textContent = '✓ Credentials updated';
-      msg.style.color = 'var(--success)';
-    } else {
-      msg.textContent = '✓ Saved — connecting…';
-      msg.style.color = 'var(--success)';
-      await _connectGoogleWorkspace();
-      if (msg.textContent.indexOf('Failed') === -1) msg.textContent = '';
+    // Always reconnect: the running server only reads the client secret and
+    // default account at launch, so a changed value must restart it.
+    msg.style.color = 'var(--text-sub)';
+    saveBtn.textContent = 'Updating…';
+    const stopProgress = _showGoogleWsProgress(msg);
+    let connected = false;
+    try {
+      connected = await _connectGoogleWorkspace();
+    } finally {
+      stopProgress();
+      saveBtn.textContent = 'Update';
     }
+    if (connected) {
+      msg.textContent = '';
+    } else {
+      const detailText = document.getElementById('google-ws-detail')?.textContent || '';
+      const why = detailText.replace(/^Failed:\s*/, '');
+      msg.textContent =
+        '✓ Saved — but reconnecting to Google Workspace failed' +
+        (why ? ': ' + why : '') +
+        '. Use Connect to try again.';
+      msg.style.color = 'var(--warning)';
+    }
+    _refreshGoogleWsCredentials();
   } catch (err) {
     msg.textContent = '✗ ' + err.message;
     msg.style.color = 'var(--danger)';
   }
   saveBtn.disabled = false;
+}
+
+// Shows the stage the connect is on (the same text the status row carries) beside a swimming gator, plus a first-run
+// hint after 15s, so Update never leaves a static screen while the server starts. Returns a stop function.
+function _showGoogleWsProgress(msg) {
+  const started = Date.now();
+  const icon = document.createElement('span');
+  icon.className = 'gator-chomp';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.textContent = '🐊';
+  const label = document.createElement('span');
+  label.setAttribute('role', 'status');
+  const paint = () => {
+    const stage = document.getElementById('google-ws-detail')?.textContent || '';
+    const slow = Date.now() - started > 15000 ? ' The first start can take a minute.' : '';
+    label.textContent = ' Saved. ' + (stage || 'Connecting…') + slow;
+  };
+  msg.textContent = '';
+  msg.append(icon, label);
+  paint();
+  const timer = setInterval(paint, 500);
+  return () => {
+    clearInterval(timer);
+    msg.textContent = '';
+  };
 }
 
 // A local Workspace MCP server can need a few seconds to accept its first
@@ -20688,8 +23983,8 @@ async function _refreshGoogleWsStatus(resetRetries = true) {
       // but it may also have been caught during local-server startup; recheck
       // briefly so the dot recovers without requiring Ctrl+R.
       dot.className = 'section-status st-err';
-      detail.textContent =
-        'Server unreachable' + (data.connect_error ? ' · ' + data.connect_error : '');
+      const why = _mcpErrorHeadline(data.connect_error);
+      detail.textContent = 'Server unreachable' + (why ? ' · ' + why : '');
       connectBtn?.classList.add('hidden');
       disconnectBtn?.classList.remove('hidden');
       _retryGoogleWsStatus();
@@ -20722,7 +24017,8 @@ async function _pollGoogleWsStatus() {
       }
       if (data.connect_status === 'failed' || data.connect_error) {
         if (detail)
-          detail.textContent = 'Failed: ' + (data.connect_error || 'connection attempt timed out');
+          detail.textContent =
+            'Failed: ' + (_mcpErrorHeadline(data.connect_error) || 'connection attempt timed out');
         if (dot) dot.className = 'section-status st-err';
         if (connectBtn) {
           connectBtn.disabled = false;
@@ -20763,9 +24059,10 @@ async function _connectGoogleWorkspace() {
   const disconnectBtn = document.getElementById('google-ws-disconnect-btn');
   const detail = document.getElementById('google-ws-detail');
   const dot = document.getElementById('google-ws-dot');
-  if (!connectBtn || !detail || !dot) return;
+  if (!connectBtn || !detail || !dot) return false;
   connectBtn.disabled = true;
   connectBtn.textContent = 'Connecting…';
+  let connected = false;
   detail.textContent = 'Loading preset…';
 
   try {
@@ -20795,20 +24092,64 @@ async function _connectGoogleWorkspace() {
     // For HTTP presets with a command, spawn the server first
     if (resolved.transport === 'http' && resolved.command) {
       detail.textContent = 'Starting server (this may take a moment)…';
-      const spawnResp = await fetch('/api/config/mcp/presets/spawn', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: server.name,
-          transport: server.transport,
-          command: server.command,
-          args: server.args,
-          url: server.url || '',
-          env_mapping: server.env_mapping || {},
-          env_defaults: server.env_defaults || {},
-        }),
-      });
-      const spawnData = await spawnResp.json();
+      const spawnOnce = () =>
+        fetch('/api/config/mcp/presets/spawn', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: server.name,
+            transport: server.transport,
+            command: server.command,
+            args: server.args,
+            url: server.url || '',
+            env_mapping: server.env_mapping || {},
+            env_defaults: server.env_defaults || {},
+          }),
+        }).then(async (r) => ({ status: r.status, data: await r.json() }));
+      let spawnData;
+      try {
+        spawnData = (await spawnOnce()).data;
+      } catch (e) {
+        throw new Error('Failed to start server');
+      }
+      // A preset listener cannot run in the sandbox, so the backend starts it only behind the native-dialog consent.
+      // Ask for that consent here (the shell draws a dialog a page cannot) and spawn again once it is stored — the
+      // same step the Settings row offers, so both routes to Google Workspace end on the same approval.
+      const launch = spawnData && spawnData.launch;
+      if (!spawnData.ok && launch && launch.state === 'needs_host') {
+        if (launch.host_consent_available !== true) {
+          // Not launch.reason: that describes the server ("it runs a local server on a port"), not the one thing that
+          // fixes this — the app was started without the channel that signs an approval, so it must be relaunched.
+          throw new Error(
+            'AI Gator was started without its consent channel. Relaunch it from the desktop app and try again.',
+          );
+        }
+        if (!(window.gatorShell && typeof window.gatorShell.requestHostConsent === 'function')) {
+          throw new Error('Open AI Gator from the desktop app to allow its local server to start.');
+        }
+        detail.textContent = 'Waiting for your approval…';
+        const consent = await window.gatorShell.requestHostConsent(spawnData.connection_id);
+        if (consent && consent.cancelled)
+          throw new Error('You did not allow it, so it was not started.');
+        if (!consent || !consent.ok)
+          throw new Error((consent && consent.error) || 'Could not allow the server.');
+        detail.textContent = 'Starting server (this may take a moment)…';
+        spawnData = (await spawnOnce()).data;
+        if (!spawnData.ok && spawnData.launch && spawnData.launch.state === 'blocked') {
+          throw new Error(
+            spawnData.launch.reason ||
+              spawnData.error ||
+              'Administrator policy blocked this server.',
+          );
+        }
+        if (!spawnData.ok && spawnData.launch && spawnData.launch.state === 'needs_host') {
+          throw new Error(
+            spawnData.error ||
+              spawnData.launch.reason ||
+              'Host approval did not enable this server.',
+          );
+        }
+      }
       if (!spawnData.ok) throw new Error(spawnData.error || 'Failed to start server');
       // The spawn endpoint now waits for the port to be ready before
       // returning (up to 30s for uvx package fetch on first run), so no
@@ -20859,12 +24200,14 @@ async function _connectGoogleWorkspace() {
     detail.textContent = 'Connected · ' + saveData.name;
     connectBtn.classList.add('hidden');
     disconnectBtn?.classList.remove('hidden');
+    connected = true;
   } catch (err) {
     detail.textContent = 'Failed: ' + err.message;
     dot.className = 'section-status st-err';
   }
   connectBtn.disabled = false;
   connectBtn.textContent = 'Connect';
+  return connected;
 }
 
 async function _disconnectGoogleWorkspace() {
@@ -20917,6 +24260,10 @@ function _initGoogleWorkspaceSettings() {
   _refreshGoogleWsCredentials();
   const credSaveBtn = document.getElementById('google-ws-cred-save-btn');
   if (credSaveBtn) credSaveBtn.addEventListener('click', () => _saveGoogleWsCredentials());
+  document.getElementById('google-ws-add-account')?.addEventListener('click', () => {
+    const input = addGoogleAccountRow();
+    if (input) input.focus();
+  });
   if (connectBtn) {
     connectBtn.addEventListener('click', (e) => {
       e.stopPropagation();
