@@ -19,6 +19,7 @@
         --border: #1e3a52;
         --border2: #2a4a6b;
         --accent: #4ade80;
+        --on-accent: #04210f;
         --text: #dbeafe;
         --text-dim: #6b8db5;
         --text-sub: #4a6a8a;
@@ -36,6 +37,7 @@
         --border: #cbd5e1;
         --border2: #94a3b8;
         --accent: #16a34a;
+        --on-accent: #ffffff;
         --text: #0f172a;
         --text-dim: #475569;
         --text-sub: #64748b;
@@ -53,7 +55,7 @@
         height: 100%;
         width: 100%;
         overflow: hidden;
-        background: var(--bg);
+        background: transparent;
         color: var(--text);
         font-family:
           -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
@@ -79,7 +81,8 @@
       .tb-btn,
       .tb-overflow,
       .tb-url,
-      .tb-app,
+      .tb-star,
+      .tb-bubble,
       .tb-menu,
       .tb-collapse-btn {
         -webkit-app-region: no-drag;
@@ -187,6 +190,9 @@
       .tb-url.is-loading {
         color: var(--text-sub);
       }
+      .tb-url.is-error {
+        border-color: var(--danger, #e5484d);
+      }
       .tb-url-text {
         flex: 1;
         min-width: 0;
@@ -231,45 +237,123 @@
       .tb-url-path {
         color: var(--text-dim);
       }
-      .tb-app-cta {
-        cursor: pointer;
-        color: #d9a441; /* amber/gold CTA tone */
-        border-color: rgba(217, 164, 65, 0.35);
-        background: rgba(217, 164, 65, 0.1);
-      }
-      .tb-app-cta:hover {
-        background: rgba(217, 164, 65, 0.18);
-        border-color: rgba(217, 164, 65, 0.5);
-      }
-      .tb-app-cta .tb-app-dot {
-        background: #d9a441;
-      }
-
-      /* App pill — lives INSIDE the address bar, right-aligned. Replaces the
-     old standalone .tb-app block. */
-      .tb-app {
-        flex-shrink: 0;
-        font-size: 10px;
-        font-weight: 600;
-        color: var(--accent);
-        padding: 0 6px;
+      .tb-star {
+        width: 20px;
         height: 20px;
-        margin-right: 2px;
+        flex-shrink: 0;
+        background: none;
+        border: none;
+        border-radius: 4px;
+        cursor: pointer;
         display: flex;
         align-items: center;
-        gap: 3px;
-        background: rgba(var(--accent-rgb), 0.08);
-        border: 1px solid rgba(var(--accent-rgb), 0.2);
-        border-radius: 4px;
-        text-transform: capitalize;
-        letter-spacing: 0.01em;
+        justify-content: center;
+        color: var(--text-sub);
+        transition: var(--transition);
       }
-      .tb-app-dot {
-        width: 5px;
-        height: 5px;
-        border-radius: 50%;
+      .tb-star[hidden] {
+        display: none;
+      }
+      .tb-star:hover {
+        color: var(--text);
+        background: var(--hover-bg);
+      }
+      .tb-star:focus-visible {
+        outline: 1px solid var(--accent);
+        outline-offset: 1px;
+      }
+      .tb-star .tb-star-path {
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.8;
+        stroke-linejoin: round;
+      }
+      .tb-star.is-filled {
+        color: var(--accent);
+      }
+      .tb-star.is-filled .tb-star-path {
+        fill: currentColor;
+      }
+
+      .tb-bubble {
+        position: absolute;
+        top: calc(var(--tb-h) + 4px);
+        right: 8px;
+        width: 260px;
+        padding: 12px;
+        background: var(--surface);
+        border: 1px solid var(--border2);
+        border-radius: 8px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+        z-index: 60;
+      }
+      .tb-bubble[hidden] {
+        display: none;
+      }
+      .tb-bubble-label {
+        display: block;
+        margin-bottom: 4px;
+        color: var(--text-dim);
+        font-size: 11px;
+      }
+      .tb-bubble-name {
+        width: 100%;
+        height: 28px;
+        padding: 0 8px;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        color: var(--text);
+        font: inherit;
+        font-size: 12px;
+        user-select: text;
+      }
+      .tb-bubble-name:focus {
+        outline: none;
+        border-color: var(--accent);
+      }
+      .tb-bubble-note {
+        margin: 8px 0 12px;
+        color: var(--text-dim);
+        font-size: 11px;
+        line-height: 1.4;
+      }
+      .tb-bubble-actions {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .tb-bubble-remove,
+      .tb-bubble-done {
+        height: 26px;
+        padding: 0 12px;
+        border-radius: 6px;
+        font: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: var(--transition);
+      }
+      .tb-bubble-remove {
+        background: none;
+        border: 1px solid transparent;
+        color: #ef4444;
+      }
+      .tb-bubble-remove:hover {
+        background: rgba(239, 68, 68, 0.12);
+      }
+      .tb-bubble-done {
         background: var(--accent);
-        flex-shrink: 0;
+        border: 1px solid var(--accent);
+        color: #0a0f1a;
+      }
+      .tb-bubble-done:hover {
+        filter: brightness(1.08);
+      }
+      .tb-bubble-remove:focus-visible,
+      .tb-bubble-done:focus-visible {
+        outline: 1px solid var(--accent);
+        outline-offset: 2px;
       }
 
       .tb-collapse-btn {
@@ -363,6 +447,102 @@
         color: #fff;
       }
 
+      /* Local-network permission bar: sits under the 40px bar and pushes the page down. */
+      .tb-perm {
+        container-type: inline-size;
+      }
+      .tb-perm[hidden] {
+        display: none;
+      }
+      .pbar {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 8px 12px;
+        background: var(--surface2);
+        border-bottom: 1px solid var(--border2);
+        font-size: 13px;
+      }
+      .pbar > svg {
+        width: 18px;
+        height: 18px;
+        flex: none;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 2;
+        stroke-linejoin: round;
+        color: var(--text-dim);
+      }
+      .pbar .pmsg {
+        flex: 1;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .pbar .pmsg b {
+        font-weight: 700;
+      }
+      .pbar .pmsg span {
+        color: var(--text-dim);
+      }
+      .pbar .pact {
+        display: flex;
+        gap: 8px;
+        flex: none;
+      }
+      .pbar .pbtn {
+        height: 30px;
+        padding: 0 12px;
+        border-radius: 9px;
+        border: 1px solid var(--border2);
+        background: transparent;
+        color: var(--text);
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .pbar .pbtn:hover {
+        background: var(--hover-bg);
+      }
+      .pbar .pbtn.is-primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--on-accent);
+      }
+      .pbar .pbtn.is-primary:hover {
+        filter: brightness(1.07);
+      }
+      .pbar:focus {
+        outline: none;
+      }
+      .pbar:focus-visible,
+      .pbar .pbtn:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: -2px;
+      }
+      @container (max-width: 520px) {
+        .pbar {
+          display: grid;
+          grid-template-columns: 18px minmax(0, 1fr);
+          align-items: start;
+          row-gap: 8px;
+          column-gap: 10px;
+          padding: 10px 12px;
+        }
+        .pbar .pact {
+          grid-column: 1 / -1;
+          justify-content: flex-end;
+        }
+      }
+      @container (max-width: 300px) {
+        .pbar .pact {
+          flex-direction: column;
+        }
+        .pbar .pact .pbtn {
+          width: 100%;
+        }
+      }
+
       .tb-menu {
         position: absolute;
         top: var(--tb-h);
@@ -409,6 +589,141 @@
         font-size: 10px;
         color: var(--text-sub);
         margin-left: auto;
+      }
+
+      /* Web pane pins: shown only while a custom app is the active pane. */
+      .tb-pin-group {
+        display: none;
+        align-items: center;
+        gap: 2px;
+        margin-left: 4px;
+        -webkit-app-region: no-drag;
+      }
+      .tb.is-pinnable .tb-pin-group {
+        display: flex;
+      }
+      .tb-pin-emoji {
+        font-size: 14px;
+        line-height: 1;
+      }
+      .tb-btn.is-active {
+        color: var(--accent);
+        background: rgba(var(--accent-rgb), 0.14);
+      }
+      .tb-pin-live {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+      }
+      .tb-pinbar {
+        display: none;
+        flex: 1 1 auto;
+        min-width: 120px;
+        align-items: center;
+        gap: 8px;
+        height: 28px;
+        padding: 0 4px 0 10px;
+        border: 1px solid rgba(var(--accent-rgb), 0.5);
+        border-radius: 6px;
+        background: rgba(var(--accent-rgb), 0.12);
+        color: var(--text);
+        font-size: 11px;
+        white-space: nowrap;
+        overflow: hidden;
+        -webkit-app-region: no-drag;
+      }
+      .tb.is-pinning .tb-url {
+        display: none;
+      }
+      .tb.is-pinning .tb-pinbar {
+        display: flex;
+      }
+      .tb-pinbar-label {
+        flex: 0 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        color: var(--accent);
+      }
+      .tb-pinbar:not(.has-kind) .tb-pinbar-label,
+      .tb-pinbar-kind {
+        margin-right: auto;
+      }
+      .tb-pinbar-kind {
+        display: none;
+        flex: 0 0 auto;
+        margin-left: -3px;
+        color: var(--text-dim);
+      }
+      .tb-pinbar.has-kind .tb-pinbar-kind {
+        display: block;
+      }
+      .tb-pinbar-kind::before {
+        content: '\00b7\00a0';
+      }
+      [data-theme='light'] .tb-pinbar-label {
+        color: #15803d;
+      }
+      .tb-pinbar > svg,
+      .tb-pinbar kbd,
+      .tb-pinbar .tb-btn {
+        flex: 0 0 auto;
+      }
+      .tb-pinbar.has-label .tb-pinbar-prompt,
+      .tb-pinbar.has-label .tb-pinbar-prompt-short,
+      .tb-pinbar.has-label .tb-pinbar-hint {
+        display: none;
+      }
+      .tb-pinbar-prompt-short {
+        display: none;
+        flex: 0 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .tb-pinbar-prompt,
+      .tb-pinbar-hint {
+        flex: 0 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      @media (max-width: 520px) {
+        .tb-pinbar-hint {
+          display: none;
+        }
+      }
+      @media (max-width: 480px) {
+        .tb-pinbar.has-kind .tb-pinbar-kind {
+          display: none;
+        }
+        .tb-pinbar.has-kind .tb-pinbar-label {
+          margin-right: auto;
+        }
+      }
+      @media (max-width: 400px) {
+        .tb-pinbar kbd,
+        .tb-pinbar-prompt {
+          display: none;
+        }
+        .tb-pinbar:not(.has-label) .tb-pinbar-prompt-short {
+          display: block;
+        }
+        .tb-pinbar {
+          min-width: 142px;
+        }
+      }
+      .tb-pinbar kbd {
+        padding: 1px 5px;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        background: var(--surface);
+        color: var(--text-dim);
+        font: inherit;
+        font-size: 10px;
       }
 
       /* Hidden state — toolbar view is set invisible from main process, but keep
@@ -485,19 +800,22 @@
           spellcheck="false"
         />
         <span class="tb-url-text" id="tb-url-text" style="display: none">—</span>
-        <div class="tb-app" id="tb-app" style="display: none">
-          <span class="tb-app-dot"></span>
-          <span id="tb-app-name">—</span>
-        </div>
-        <div
-          class="tb-app tb-app-cta"
-          id="tb-app-cta"
-          style="display: none"
-          title="Save as custom app"
+        <button
+          class="tb-star"
+          id="tb-star"
+          type="button"
+          aria-label="Add this site to your web apps"
+          aria-pressed="false"
+          title="Add this site to your web apps"
+          hidden
         >
-          <span class="tb-app-dot"></span>
-          <span id="tb-app-cta-text">Save as app</span>
-        </div>
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+            <path
+              class="tb-star-path"
+              d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.8 6.8 19.6l1-5.8-4.3-4.1 5.9-.9z"
+            />
+          </svg>
+        </button>
         <button class="tb-overflow" id="tb-overflow" title="More actions">
           <svg
             viewBox="0 0 24 24"
@@ -514,6 +832,79 @@
         </button>
       </div>
 
+      <div class="tb-pin-live" id="tb-pin-live" role="status" aria-live="polite"></div>
+      <div class="tb-pinbar" id="tb-pinbar" role="status">
+        <svg
+          viewBox="0 0 24 24"
+          width="13"
+          height="13"
+          fill="none"
+          stroke="var(--accent)"
+          stroke-width="2.5"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <circle cx="12" cy="12" r="8" />
+          <line x1="12" y1="2" x2="12" y2="6" />
+          <line x1="12" y1="18" x2="12" y2="22" />
+          <line x1="2" y1="12" x2="6" y2="12" />
+          <line x1="18" y1="12" x2="22" y2="12" />
+        </svg>
+        <span class="tb-pinbar-prompt">Click or press Tab to choose what to pin</span
+        ><span class="tb-pinbar-prompt-short">Click to pin</span>
+        <span class="tb-pinbar-label" id="tb-pinbar-label" aria-live="off"></span
+        ><span class="tb-pinbar-kind" id="tb-pinbar-kind" aria-live="off"></span> <kbd>Esc</kbd
+        ><span class="tb-pinbar-hint" style="color: var(--text-dim)">to cancel</span>
+        <button
+          class="tb-btn"
+          id="tb-pinbar-cancel"
+          title="Cancel pinning"
+          aria-label="Cancel pinning"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.5"
+            stroke-linecap="round"
+          >
+            <line x1="6" y1="6" x2="18" y2="18" />
+            <line x1="18" y1="6" x2="6" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="tb-pin-group" id="tb-pin-group">
+        <button
+          class="tb-btn"
+          id="tb-pin"
+          title="Pin an element to Gator"
+          aria-label="Pin an element to Gator"
+        >
+          <span class="tb-pin-emoji" aria-hidden="true">&#x1F4CC;</span>
+        </button>
+        <button
+          class="tb-btn"
+          id="tb-pin-view"
+          title="Pin this view to Gator"
+          aria-label="Pin this view to Gator"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path
+              d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"
+            />
+            <circle cx="12" cy="12" r="2.5" />
+          </svg>
+        </button>
+      </div>
+
       <button class="tb-btn tb-collapse-btn" id="tb-collapse" title="Collapse Gator">
         <span class="material-symbols-outlined">left_panel_open</span>
       </button>
@@ -521,6 +912,47 @@
       <!-- Right drag spacer: fills remaining space so the user can grab the
          right side to move the window. -->
       <div class="tb-drag-spacer-right"></div>
+    </div>
+
+    <div
+      class="tb-bubble"
+      id="tb-bubble"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Web app"
+      hidden
+    >
+      <label class="tb-bubble-label" for="tb-bubble-name">Name</label>
+      <input
+        class="tb-bubble-name"
+        id="tb-bubble-name"
+        type="text"
+        maxlength="40"
+        spellcheck="false"
+      />
+      <div class="tb-bubble-note" id="tb-bubble-note">
+        Removing deletes any pins, settings and saved sign-in.
+      </div>
+      <div class="tb-bubble-actions">
+        <button type="button" class="tb-bubble-remove" id="tb-bubble-remove">Remove</button>
+        <button type="button" class="tb-bubble-done" id="tb-bubble-done">Done</button>
+      </div>
+    </div>
+
+    <div class="tb-perm" id="tb-perm" hidden>
+      <div class="pbar" id="tb-pbar" role="group" tabindex="-1" aria-labelledby="tb-pbar-msg">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6z" />
+        </svg>
+        <p class="pmsg" id="tb-pbar-msg">
+          <b id="tb-pbar-host"></b> wants to connect to devices on your local network.
+          <span>Some company sign-in checks need this.</span>
+        </p>
+        <div class="pact">
+          <button type="button" class="pbtn" id="tb-pbar-no">Not now</button>
+          <button type="button" class="pbtn is-primary" id="tb-pbar-yes">Allow this time</button>
+        </div>
+      </div>
     </div>
 
     <div class="tb-menu" id="tb-menu">
@@ -605,9 +1037,12 @@
         const elUrl = document.getElementById('tb-url');
         const elUrlInput = document.getElementById('tb-url-input');
         const elUrlText = document.getElementById('tb-url-text');
-        const elApp = document.getElementById('tb-app');
-        const elAppName = document.getElementById('tb-app-name');
-        const elAppCta = document.getElementById('tb-app-cta');
+        const elStar = document.getElementById('tb-star');
+        const elBubble = document.getElementById('tb-bubble');
+        const elBubbleName = document.getElementById('tb-bubble-name');
+        const elBubbleNote = document.getElementById('tb-bubble-note');
+        const elBubbleRemove = document.getElementById('tb-bubble-remove');
+        const elBubbleDone = document.getElementById('tb-bubble-done');
         const elOverflow = document.getElementById('tb-overflow');
         const elMenu = document.getElementById('tb-menu');
         const elCollapse = document.getElementById('tb-collapse');
@@ -616,8 +1051,13 @@
         let currentApp = null;
         let isLoading = false;
         let spinTimer = null;
-        let knownUrls = {};
+        let star = { state: 'hidden', appId: null, name: '' };
         let userEditing = false;
+        // Text the user just submitted; stays in the field until the page's real URL arrives.
+        let submittedText = null;
+        let submittedFrom = '';
+        let submitTimer = null;
+        let errorTimer = null;
 
         // True when the user has an active text selection inside the URL field.
         function urlTextSelected() {
@@ -645,62 +1085,33 @@
           spinTimer = setTimeout(() => setSpinning(false), 1200);
         }
 
-        // Check whether a URL matches any known app's home URL (base origin).
-        function _urlIsKnownApp(url) {
-          if (!url) return false;
-          try {
-            const test = new URL(url);
-            for (const [appId, homeUrl] of Object.entries(knownUrls)) {
-              try {
-                const home = new URL(homeUrl);
-                if (test.hostname === home.hostname) return true;
-              } catch {}
-            }
-          } catch {}
-          return false;
-        }
-
-        function _renderCtaPill() {
-          if (!currentUrl || currentApp || _urlIsKnownApp(currentUrl)) {
-            elAppCta.style.display = 'none';
-          } else {
-            elAppCta.style.display = '';
-          }
-        }
-
         function renderUrl(url) {
           // Navigation/state events arrive while a user is typing.  The old
           // code updated the input and restored readonly on every event,
           // making the address bar appear read-only in practice.  Preserve
           // the edit buffer until Enter or Escape/blur completes the edit.
-          if (userEditing) return;
           currentUrl = url || '';
+          // The 500ms state poll keeps re-sending the old URL until the new page commits.
+          if (submittedText !== null && currentUrl === submittedFrom) return;
+          submittedText = null;
+          if (userEditing) return;
           if (urlTextSelected()) return;
           if (!currentUrl) {
             elUrlInput.value = '—';
             elUrlInput.setAttribute('readonly', 'readonly');
             elUrl.title = '';
-            _renderCtaPill();
             return;
           }
           elUrlInput.value = currentUrl;
           elUrlInput.setAttribute('readonly', 'readonly');
           elUrl.title = currentUrl;
-          _renderCtaPill();
         }
 
         function renderApp(app) {
           currentApp = app;
-          if (app) {
-            const label = app === 'email' ? 'outlook' : app;
-            elAppName.textContent = label;
-            elApp.style.display = '';
-            elReload.title = 'Reload ' + label;
-          } else {
-            elApp.style.display = 'none';
-            elReload.title = 'Refresh Gator data';
-          }
-          _renderCtaPill();
+          elReload.title = app
+            ? 'Reload ' + (app === 'email' ? 'outlook' : app)
+            : 'Refresh Gator data';
         }
 
         function renderNavState(state) {
@@ -731,8 +1142,21 @@
         elUrlInput.addEventListener('blur', () => {
           userEditing = false;
           elUrlInput.setAttribute('readonly', 'readonly');
-          renderUrl(currentUrl);
+          if (submittedText === null) renderUrl(currentUrl);
         });
+
+        function showNavigationError(message) {
+          submittedText = null;
+          renderUrl(currentUrl);
+          setSpinning(false);
+          elUrl.classList.add('is-error');
+          elUrl.title = message || 'Could not open that address';
+          clearTimeout(errorTimer);
+          errorTimer = setTimeout(() => {
+            elUrl.classList.remove('is-error');
+            elUrl.title = currentUrl;
+          }, 4000);
+        }
 
         elUrlInput.addEventListener('keydown', (e) => {
           if (e.key === 'Enter') {
@@ -742,14 +1166,26 @@
               elUrlInput.blur();
               return;
             }
-            let navUrl = typed;
-            if (!/^https?:\/\//i.test(navUrl)) navUrl = 'https://' + navUrl;
-            elUrlInput.setAttribute('readonly', 'readonly');
-            userEditing = false;
+            elUrl.classList.remove('is-error');
+            submittedText = typed;
+            submittedFrom = currentUrl;
+            clearTimeout(submitTimer);
+            submitTimer = setTimeout(() => {
+              submittedText = null;
+              renderUrl(currentUrl);
+            }, 10000);
             pulseSpin();
-            ipcRenderer.send('toolbar:navigate', navUrl);
-          } else if (e.key === 'Escape') {
+            // main decides between an address and a web search, and hands focus to the page.
+            ipcRenderer.send('toolbar:navigate', typed);
             elUrlInput.blur();
+          } else if (e.key === 'Escape') {
+            // First Escape restores the current address, a second one leaves the field.
+            if (elUrlInput.value !== currentUrl) {
+              elUrlInput.value = currentUrl;
+              elUrlInput.select();
+            } else {
+              elUrlInput.blur();
+            }
           }
         });
 
@@ -760,12 +1196,162 @@
           }
         });
 
-        // CTA pill: save as custom app. Sends URL to the shell which forwards to
-        // the Gator renderer to open the custom-app creation flow.
-        elAppCta.addEventListener('click', (e) => {
+        ipcRenderer.on('toolbar:focus-url', () => {
+          if (currentUrl) elUrlInput.focus();
+        });
+        ipcRenderer.on('toolbar:navigation-error', (info) => {
+          showNavigationError(info && info.message);
+        });
+
+        // ── Favorite star + edit bubble ──────────────────────────────────────
+        const BUBBLE_EXPANDED_H = 170;
+        const MENU_EXPANDED_H = 150;
+
+        function renderStar(next) {
+          if (star.appId !== next.appId) closeBubble();
+          star = next;
+          const filled = star.state === 'filled';
+          elStar.hidden = star.state === 'hidden';
+          elStar.classList.toggle('is-filled', filled);
+          elStar.setAttribute('aria-pressed', filled ? 'true' : 'false');
+          const label = filled
+            ? 'Saved in your web apps · click to remove · right-click to rename'
+            : 'Add this site to your web apps';
+          elStar.setAttribute('aria-label', label);
+          elStar.title = label;
+          if (star.state === 'hidden') closeBubble();
+        }
+
+        function bubbleOpen() {
+          return !elBubble.hidden;
+        }
+
+        // Tab stays inside the open bubble: from the last control it wraps to the first, and back.
+        function trapTarget(controls, active, shift) {
+          if (!controls.length) return null;
+          const i = controls.indexOf(active);
+          if (i === -1) return controls[0];
+          if (shift && i === 0) return controls[controls.length - 1];
+          if (!shift && i === controls.length - 1) return controls[0];
+          return null;
+        }
+
+        let bubbleReturnFocus = null;
+
+        function openBubble(knownNote) {
+          closeMenu();
+          const active = document.activeElement;
+          bubbleReturnFocus = active && active !== document.body ? active : elStar;
+          elBubbleName.value = star.name || '';
+          elBubbleNote.textContent =
+            knownNote || 'Removing deletes any pins, settings and saved sign-in.';
+          elBubble.hidden = false;
+          ipcRenderer.send('toolbar:set-expanded', BUBBLE_EXPANDED_H);
+          elBubbleName.focus();
+          elBubbleName.select();
+          if (knownNote) return;
+          const forApp = star.appId;
+          ipcRenderer
+            .invoke('toolbar:star-removal-note', forApp)
+            .then((info) => {
+              if (bubbleOpen() && star.appId === forApp && info && typeof info.note === 'string') {
+                elBubbleNote.textContent = info.note;
+              }
+            })
+            .catch(() => {});
+        }
+
+        // A star with no pins behind it removes straight away (Undo toast); with pins, the
+        // bubble names what will be deleted first. An unknown count is treated as "has pins".
+        async function onFilledStarClick() {
+          const appId = star.appId;
+          if (!appId) return;
+          if (bubbleOpen()) {
+            finishBubble();
+            return;
+          }
+          let info = null;
+          try {
+            info = await ipcRenderer.invoke('toolbar:star-removal-note', appId);
+          } catch {}
+          if (star.appId !== appId || star.state !== 'filled') return;
+          if (info && info.count === 0) {
+            closeBubble();
+            ipcRenderer.send('toolbar:star-remove', appId);
+          } else if (!bubbleOpen()) {
+            openBubble(info && info.note);
+          }
+        }
+
+        ipcRenderer.on('toolbar:open-bubble', (appId) => {
+          if (star.state === 'filled' && star.appId === appId && !bubbleOpen()) openBubble();
+        });
+
+        function closeBubble() {
+          if (!bubbleOpen()) return;
+          const hadFocus = elBubble.contains(document.activeElement);
+          elBubble.hidden = true;
+          ipcRenderer.send('toolbar:set-expanded', 0);
+          const back = bubbleReturnFocus;
+          bubbleReturnFocus = null;
+          if (!hadFocus) return;
+          if (back && back.isConnected && !back.hidden && back !== elBubbleName) back.focus();
+          else if (!elStar.hidden) elStar.focus();
+        }
+
+        function finishBubble() {
+          const name = elBubbleName.value.trim();
+          if (star.appId && name && name !== star.name) {
+            ipcRenderer.send('toolbar:star-rename', star.appId, name);
+          }
+          closeBubble();
+        }
+
+        elStar.addEventListener('click', (e) => {
           e.stopPropagation();
-          if (!currentUrl) return;
-          ipcRenderer.send('toolbar:save-custom-app', currentUrl);
+          if (star.state === 'filled') {
+            onFilledStarClick();
+          } else if (star.state === 'empty') {
+            ipcRenderer.send('toolbar:star-add');
+          }
+        });
+        elStar.addEventListener('contextmenu', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (star.state !== 'filled') return;
+          if (bubbleOpen()) finishBubble();
+          else openBubble();
+        });
+        elBubble.addEventListener('click', (e) => e.stopPropagation());
+        elBubble.addEventListener('keydown', (e) => {
+          if (e.key !== 'Tab') return;
+          const target = trapTarget(
+            [elBubbleName, elBubbleRemove, elBubbleDone],
+            document.activeElement,
+            e.shiftKey,
+          );
+          if (target) {
+            e.preventDefault();
+            target.focus();
+          }
+        });
+        elBubbleName.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            finishBubble();
+          }
+        });
+        elBubbleDone.addEventListener('click', finishBubble);
+        elBubbleRemove.addEventListener('click', () => {
+          const appId = star.appId;
+          closeBubble();
+          if (appId) ipcRenderer.send('toolbar:star-remove', appId);
+        });
+        document.addEventListener('click', () => {
+          if (bubbleOpen()) finishBubble();
+        });
+        window.addEventListener('blur', () => {
+          if (bubbleOpen()) finishBubble();
         });
 
         // ── Button handlers ──────────────────────────────────────────────────
@@ -787,12 +1373,24 @@
 
         // ── Overflow menu ─────────────────────────────────────────────────────
         function closeMenu() {
+          if (!elMenu.classList.contains('is-open')) return;
           elMenu.classList.remove('is-open');
+          ipcRenderer.send('toolbar:set-expanded', 0);
+        }
+
+        function toggleMenu() {
+          if (elMenu.classList.contains('is-open')) {
+            closeMenu();
+            return;
+          }
+          closeBubble();
+          elMenu.classList.add('is-open');
+          ipcRenderer.send('toolbar:set-expanded', MENU_EXPANDED_H);
         }
 
         elOverflow.addEventListener('click', (e) => {
           e.stopPropagation();
-          elMenu.classList.toggle('is-open');
+          toggleMenu();
         });
         document.addEventListener('click', closeMenu);
         document.addEventListener('contextmenu', (e) => {
@@ -800,7 +1398,7 @@
           // not on the buttons themselves (let them handle their own context).
           if (e.target.closest('.tb-btn') || e.target.closest('.tb-overflow')) return;
           e.preventDefault();
-          elMenu.classList.toggle('is-open');
+          toggleMenu();
         });
 
         document.getElementById('tb-menu-reload').addEventListener('click', () => {
@@ -833,10 +1431,100 @@
           ipcRenderer.send('toolbar:hard-reload');
         });
 
+        // ── Web pane pins ─────────────────────────────────────────────────────
+        const elBar = document.getElementById('tb');
+        const elPin = document.getElementById('tb-pin');
+        const elPinLabel = document.getElementById('tb-pinbar-label');
+        const elPinKind = document.getElementById('tb-pinbar-kind');
+        const elPinBar = document.getElementById('tb-pinbar');
+        elPin.addEventListener('click', () => ipcRenderer.send('toolbar:web-pin-start'));
+        document
+          .getElementById('tb-pin-view')
+          .addEventListener('click', () => ipcRenderer.send('toolbar:web-pin-view'));
+        document
+          .getElementById('tb-pinbar-cancel')
+          .addEventListener('click', () => ipcRenderer.send('toolbar:web-pin-cancel'));
+        const PIN_KEYS = new Set(['Tab', 'ArrowUp', 'ArrowDown', 'Enter']);
+        const elPinLive = document.getElementById('tb-pin-live');
+        let pinLiveTimer = null;
+        // Clear first so the same sentence twice in a row is announced again.
+        function announcePin(text) {
+          elPinLive.textContent = '';
+          clearTimeout(pinLiveTimer);
+          pinLiveTimer = setTimeout(() => {
+            elPinLive.textContent = text;
+          }, 60);
+        }
+        function renderPin(state) {
+          if (typeof state.pinnable === 'boolean')
+            elBar.classList.toggle('is-pinnable', state.pinnable);
+          if (typeof state.pinAnnounce === 'string' && state.pinAnnounce)
+            announcePin(state.pinAnnounce);
+          if (typeof state.pinMode === 'boolean') {
+            const wasPinning = elBar.classList.contains('is-pinning');
+            elBar.classList.toggle('is-pinning', state.pinMode);
+            elPin.classList.toggle('is-active', state.pinMode);
+            // The banner (and its Cancel button) hides when picking ends; keep keyboard focus on the Pin button.
+            if (wasPinning && !state.pinMode && document.hasFocus()) elPin.focus();
+          }
+          if (typeof state.pinLabel === 'string') {
+            elPinLabel.textContent = state.pinLabel;
+            elPinBar.classList.toggle('has-label', state.pinLabel.length > 0);
+            const kind = state.pinLabel && typeof state.pinKind === 'string' ? state.pinKind : '';
+            elPinKind.textContent = kind;
+            elPinBar.classList.toggle('has-kind', kind.length > 0);
+          }
+        }
+
+        // ── Local-network permission bar (Browser pane) ───────────────────────
+        const elPerm = document.getElementById('tb-perm');
+        const elPbar = document.getElementById('tb-pbar');
+        const elPbarHost = document.getElementById('tb-pbar-host');
+        let permHost = '';
+        let permToken = '';
+        function permOpen() {
+          return !elPerm.hidden;
+        }
+        function answerPerm(allow) {
+          ipcRenderer.send('toolbar:permission-answer', {
+            token: permToken,
+            allow: allow === true,
+          });
+        }
+        function renderPerm(state) {
+          const host = typeof state.permHost === 'string' ? state.permHost : '';
+          const token = host && typeof state.permToken === 'string' ? state.permToken : '';
+          if (host !== permHost || token !== permToken) {
+            permHost = host;
+            permToken = token;
+            elPerm.hidden = !host;
+            if (host) {
+              elPbarHost.textContent = host;
+              if (state.permTake) elPbar.focus();
+              else
+                announcePin(
+                  'Permission request from ' +
+                    host +
+                    ': wants to connect to devices on your local network.',
+                );
+            }
+          }
+          if (typeof state.permAnnounce === 'string' && state.permAnnounce)
+            announcePin(state.permAnnounce);
+        }
+        document.getElementById('tb-pbar-yes').addEventListener('click', () => answerPerm(true));
+        document.getElementById('tb-pbar-no').addEventListener('click', () => answerPerm(false));
+        new ResizeObserver(() => {
+          if (permOpen()) ipcRenderer.send('toolbar:permission-height', elPerm.offsetHeight);
+        }).observe(elPerm);
+
         // ── Keyboard shortcuts ────────────────────────────────────────────────
         document.addEventListener('keydown', (e) => {
           const meta = e.ctrlKey || e.metaKey;
-          if (meta && e.key.toLowerCase() === 'r') {
+          if (e.key === 'Escape' && permOpen()) {
+            e.preventDefault();
+            answerPerm(false);
+          } else if (meta && e.key.toLowerCase() === 'r') {
             e.preventDefault();
             pulseSpin();
             ipcRenderer.send(e.shiftKey ? 'toolbar:hard-reload' : 'toolbar:reload');
@@ -848,8 +1536,25 @@
             e.preventDefault();
             pulseSpin();
             ipcRenderer.send('toolbar:forward');
+          } else if (e.key === 'Escape' && bubbleOpen()) {
+            closeBubble();
           } else if (e.key === 'Escape' && elMenu.classList.contains('is-open')) {
             closeMenu();
+          } else if (e.key === 'Escape' && elBar.classList.contains('is-pinning')) {
+            ipcRenderer.send('toolbar:web-pin-cancel');
+          } else if (
+            elBar.classList.contains('is-pinning') &&
+            PIN_KEYS.has(e.key) &&
+            !(e.key === 'Enter' && e.target && e.target.id === 'tb-pinbar-cancel')
+          ) {
+            e.preventDefault();
+            ipcRenderer.send('toolbar:web-pin-key', {
+              key: e.key,
+              shift: e.shiftKey,
+              control: e.ctrlKey,
+              alt: e.altKey,
+              meta: e.metaKey,
+            });
           }
         });
 
@@ -858,8 +1563,11 @@
         // callback receives only the state payload.
         ipcRenderer.on('toolbar:state', (state) => {
           if (!state) return;
+          renderPin(state);
+          renderPerm(state);
           if (typeof state.url === 'string') renderUrl(state.url);
           if (typeof state.app === 'string' || state.app === null) renderApp(state.app);
+          if (state.star) renderStar(state.star);
           if (state.nav) renderNavState(state.nav);
           if (typeof state.loading === 'boolean') setLoading(state.loading);
           if (typeof state.visible === 'boolean') {
@@ -867,10 +1575,6 @@
           }
           if (typeof state.maximized === 'boolean') renderMaximize(state.maximized);
           if (typeof state.gatorSqueezed === 'boolean') renderCollapse(state.gatorSqueezed);
-          if (state.appHomeUrls) {
-            knownUrls = state.appHomeUrls;
-            _renderCtaPill();
-          }
         });
 
         // ── Window controls (Windows/Linux only) ──────────────────────────────
