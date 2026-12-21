@@ -29,6 +29,13 @@ class Spec:
     takes_name: bool = False
     at_only_name: bool = False  # the name is taken only as `@gator/word name`, never as `@gator word name`
     purpose_open: str = ""  # what the line says while the chat is already open
+    group: str = ""  # the heading it sits under in `help`; "" keeps it out of that list
+
+
+EVERY_DAY = "Every day"
+HELD = "Held messages"
+LESS_OFTEN = "Less often"
+HELP_GROUPS = (EVERY_DAY, HELD, LESS_OFTEN)
 
 
 # The one table of commands. The parser, the reserved names and the lists in the `hi` and `help` replies all read it.
@@ -39,19 +46,19 @@ SPECS = (
         aliases=("hello", "hey", "start"),
         purpose_open="keep this chat open, no @gator needed",
     ),
-    Spec("list", "see what is running"),
-    Spec("summon", "pick which agent you talk to"),
-    Spec("summonall", "see every agent, asleep ones too"),
-    Spec("status", "see what each session is doing", takes_name=True),
-    Spec("stop", "stop one session", takes_name=True),
-    Spec("stopall", "stop everything and turn Remote control off"),
-    Spec("cancel", "drop a message that is waiting", takes_name=True, at_only_name=True),
-    Spec("resume", "bring a session on your away list back", takes_name=True, at_only_name=True),
-    Spec("send-anyway", "send a held message after the draft", takes_name=True, at_only_name=True),
-    Spec("esc", "cancel a prompt a session is waiting on", aliases=("escape",), takes_name=True),
-    Spec("say", "send text that looks like a command"),
+    Spec("list", "see what is running", group=EVERY_DAY),
+    Spec("summon", "pick which agent you talk to", group=EVERY_DAY),
+    Spec("summonall", "see every agent, asleep ones too", group=LESS_OFTEN),
+    Spec("status", "see what each session is doing", takes_name=True, group=EVERY_DAY),
+    Spec("stop", "stop one session", takes_name=True, group=EVERY_DAY),
+    Spec("stopall", "stop everything and turn Remote control off", group=LESS_OFTEN),
+    Spec("cancel", "drop a message that is waiting", takes_name=True, at_only_name=True, group=HELD),
+    Spec("resume", "bring a session on your away list back", takes_name=True, at_only_name=True, group=LESS_OFTEN),
+    Spec("send-anyway", "send a held message after the draft", takes_name=True, at_only_name=True, group=HELD),
+    Spec("esc", "cancel a prompt a session is waiting on", aliases=("escape",), takes_name=True, group=HELD),
+    Spec("say", "send text that looks like a command", group=LESS_OFTEN),
     Spec("help", "see this list"),
-    Spec("bye", "close this chat"),
+    Spec("bye", "close this chat", group=EVERY_DAY),
 )
 _BY_WORD = {w: spec for spec in SPECS for w in (spec.word, *spec.aliases)}
 GREETING_WORDS = ("hi", *SPECS[0].aliases)
@@ -335,13 +342,14 @@ def clock_time(epoch: float) -> str:
     return datetime.fromtimestamp(epoch).strftime("%H:%M")
 
 
+def _command_item(spec: Spec, ticks: bool = True, chat_open: bool = False) -> str:
+    word = f"`@gator/{spec.word}`" if ticks else f"@gator/{spec.word}"
+    return f"{word} to {spec.purpose_open if chat_open and spec.purpose_open else spec.purpose}."
+
+
 def _command_items(ticks: bool = True, chat_open: bool = False) -> list[str]:
     """One line per command in the table. `hi` says to open the chat only while it is closed."""
-    return [
-        f"{f'`@gator/{s.word}`' if ticks else f'@gator/{s.word}'} to "
-        f"{s.purpose_open if chat_open and s.purpose_open else s.purpose}."
-        for s in SPECS
-    ]
+    return [_command_item(spec, ticks, chat_open) for spec in SPECS]
 
 
 def command_lines(ticks: bool = True, chat_open: bool = False) -> list[str]:
@@ -365,14 +373,23 @@ def attachment_not_sent() -> str:
     return system_reply(ATTACHMENT_BODY, [ATTACHMENT_OPTION])
 
 
+def _help_groups(ticks: bool) -> str:
+    blocks = []
+    for group in HELP_GROUPS:
+        lines = [f"{BULLET} {_command_item(spec, ticks)}" for spec in SPECS if spec.group == group]
+        blocks.append("\n".join([f"{group}:", *lines]))
+    return "\n\n".join(blocks)
+
+
 def help_text(chat_open: bool = True, ticks: bool = True) -> str:
-    items = _command_items(ticks, chat_open)
+    groups = _help_groups(ticks)
     if chat_open:
-        return system_reply("Here is what you can type.", items)
+        return _tidy(f"{app_prefix()} Here is what you can type.\n\n{groups}")
     request = "`@gator <request>`" if ticks else "@gator <request>"
-    return system_reply(
-        "This chat is closed, so start each message with @gator.",
-        [items[0], f"{request} runs it in your Claude session.", *items[1:]],
+    return _tidy(
+        f"{app_prefix()} This chat is closed, so start each message with @gator.\n\n"
+        f"{BULLET} {_command_item(SPECS[0], ticks)}\n"
+        f"{BULLET} {request} runs it in your Claude session.\n\n{groups}"
     )
 
 

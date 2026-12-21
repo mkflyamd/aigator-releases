@@ -86,16 +86,18 @@ async def test_the_greeting_has_the_tips_and_help_repeats_them_under_a_fresh_pre
     greeting, helped = w.channel.posted
     assert greeting.startswith(f"[{commands.CROC} Gator] On watch. Type a request, no @gator needed.\n\n• @gator/hi to ")
     assert greeting.endswith("It closes after 30 minutes of quiet.")
-    assert helped.startswith("[\U0001F40A Gator] Here is what you can type.\n\nNext:\n")
+    assert helped.startswith("[\U0001F40A Gator] Here is what you can type.\n\nEvery day:\n• @gator/list ")
     assert "On watch" not in helped and helped.count(commands.CROC) == 1
-    assert helped.endswith("• @gator/bye to close this chat.")
+    assert helped.endswith("• @gator/say to send text that looks like a command.")
 
 
 async def test_help_with_the_chat_closed_tells_the_user_to_tag_every_message(w):
     await baselined(w)
     await say(w, "@gator help")
     helped = w.channel.posted[-1]
-    assert helped.startswith("[\U0001F40A Gator] This chat is closed, so start each message with @gator.\n\nNext:\n")
+    assert helped.startswith("[\U0001F40A Gator] This chat is closed, so start each message with @gator.\n\n• @gator/hi ")
+    assert "Next:" not in helped and "Every day:\n" in helped and "Held messages:\n" in helped
+    assert "Less often:\n" in helped
     assert "• @gator/hi to open this chat, then skip @gator." in helped
     assert "• @gator/stopall to stop everything and turn Remote control off." in helped
     assert "30 minutes" not in helped
@@ -586,13 +588,12 @@ def test_every_message_ends_with_a_next_block_of_one_to_three_options(key):
     if key in NO_NEXT_KEYS:
         assert "Next:" not in _deck()[key]
         return
-    options, rest = _next_block(_deck()[key])
     if key in TIPS_KEYS:
-        assert len(options) == len(commands.SPECS) + (0 if key == "help_open" else 1)
-        assert rest == []
-    else:
-        assert 1 <= len(options) <= 3
-        assert rest == []
+        assert "Next:" not in _deck()[key] and "Held messages:\n" in _deck()[key]
+        return
+    options, rest = _next_block(_deck()[key])
+    assert 1 <= len(options) <= 3
+    assert rest == []
 
 
 @pytest.mark.parametrize("key", list(_deck()))
@@ -742,7 +743,11 @@ async def test_everything_a_whole_session_posts_carries_the_prefix_and_a_next_bl
     assert agent_replies == [commands.agent_result("Claude", "remote-1", "Waiting for your answer.", "Which one?", True, project="Budget")[0]]
     no_next = [p for p in w.channel.posted if "\n\nNext:\n" not in p]
     assert all(
-        p.startswith(_AGENT) or p.startswith(_BASE + "] 1 session") or p.startswith(_BASE + "] On watch.")
+        p.startswith(_AGENT)
+        or p.startswith(_BASE + "] 1 session")
+        or p.startswith(_BASE + "] On watch.")
+        or p.startswith(_BASE + "] Here is what you can type.")
+        or p.startswith(_BASE + "] This chat is closed, so start each message with @gator.")
         for p in no_next
     )
 
