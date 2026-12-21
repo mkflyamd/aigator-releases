@@ -497,6 +497,11 @@ class RemoteRunner:
         """The id of the posted message, or "" when nothing was posted or the channel gave no id."""
         return await self._try_post(text) or ""
 
+    def _keep_open(self) -> None:
+        """An agent's own update keeps an open window open. A closed window is not revived, so a closed notice never does."""
+        if self._window.is_open():
+            self._window.extend()
+
     async def _post_all(self, parts: list[str], peer_session_id: str = "") -> None:
         """One reply. A reply in several parts goes out from a task of its own, paced and one reply at a time, so
         the polling loop never waits on the channel. `peer_session_id` is the agent that wrote it: a quote-reply
@@ -1979,6 +1984,7 @@ class RemoteRunner:
         message_id = await self._try_post(text)
         if message_id is None:
             return False
+        self._keep_open()
         # Posted but the channel gave no id: remember it as sent so it is never posted twice; no reply can route to it.
         route_id = message_id or f"{UNROUTED_PREFIX}{prompt.id}"
         try:
@@ -2168,6 +2174,7 @@ class RemoteRunner:
             if self.live:
                 await self._notify_waiting()
         elif event.kind == "completed":
+            self._keep_open()
             waiting = commands.asks_a_question(event.text)
             session.waiting = waiting
             ref = self._peer_ref(session)

@@ -324,6 +324,31 @@ async def test_a_stale_untagged_message_is_skipped_with_the_notice_and_does_not_
     assert window_of(w) is None
 
 
+async def test_a_waiting_prompt_keeps_the_window_open(w):
+    await opened(w)
+    await say(w, "run the tests")
+    w.clock.now += 5 * MINUTE
+    w.host.states["pty-1"] = {"state": "asking", "at": w.clock.now}
+    w.host.last["pty-1"] = "Which one?"
+    await w.runner.tick()
+    w.clock.now += PROMPT_GRACE_SECONDS
+    await w.runner.tick()
+    assert any("Which one?" in p for p in w.channel.posted)
+    assert window_of(w)[1] == pytest.approx(w.clock.now + WINDOW)
+
+
+async def test_a_keepalive_never_revives_an_expired_window(w):
+    await opened(w)
+    until = window_of(w)[1]
+    w.clock.now += WINDOW + 1
+    w.runner._keep_open()
+    assert window_of(w)[1] == until
+    await w.runner.tick()
+    assert window_of(w) is None
+    await say(w, "run the tests")
+    assert w.host.delivered == []
+
+
 # ---------------------------------------------------------------- bye, stop, stop all, switches
 
 

@@ -390,6 +390,18 @@ async def test_a_peer_reply_never_triggers_a_command(pw):
     assert pw.channel.posted == []
 
 
+async def test_another_agents_answer_keeps_the_chat_window_open(pw):
+    await baselined(pw)
+    await pw.say("@gator/hi")
+    await sent(pw)
+    pw.clock.now += 5 * 60
+    answer(pw, "idle", "Rebased onto main.")
+    await pw.runner.tick()
+    assert pw.channel.posted and pw.channel.posted[0].startswith(f"[{commands.CROC} MergeBrain · Budget] Rebased")
+    pw.clock.now += 29 * 60
+    assert pw.runner._window.is_open()
+
+
 async def test_a_quote_reply_cannot_run_a_command_in_the_agents_prompt(pw):
     await baselined(pw)
     pw.runner._peer_messages["900"] = "mergebrain-0000-aaaa-bbbb"
