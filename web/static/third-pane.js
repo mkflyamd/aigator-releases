@@ -94,12 +94,13 @@ const _nativeSlack = {
     return this.mode;
   },
 
-  activate() {
+  activate(switchTo) {
     if (!this.isNative()) return;
     if (this._inShell()) {
       // Shell mode: tell the shell to show the Slack tile (tiled WebContentsView).
       // The shell handles layout — Gator shrinks, Slack fills the right tile.
-      window.gatorShell.showSlack();
+      if (switchTo) window.gatorShell.switchPane(switchTo, _nextPaneSwitchSeq());
+      else window.gatorShell.showSlack();
       this._startContextListener();
       this._mountDragHandle();
       return;
@@ -113,10 +114,12 @@ const _nativeSlack = {
     this._startContextPolling();
   },
 
-  deactivate() {
+  // skipHide: the caller is about to switchPane, and main's hide handler would
+  // cancel that switch. Everything else still tears down.
+  deactivate(skipHide) {
     if (!this.isNative()) return;
     if (this._inShell()) {
-      window.gatorShell.hideSlack();
+      if (!skipHide) window.gatorShell.hideSlack();
       this._unmountDragHandle();
       this._removeChip();
       this._currentCtx = null;
@@ -1628,18 +1631,34 @@ async function _pinItem(source, id, label, meta = {}) {
   if (typeof _refreshPinOrb === 'function') _refreshPinOrb();
 }
 
-// Unpin an item: optimistic cache update → API call → rollback on failure
-async function _unpinItem(source, id) {
+// Unpin an item: optimistic cache update → API call → rollback on failure.
+// Global pins show in every tab, so removing one asks first and deletes with scope=global.
+async function _unpinItem(source, id, confirmedGlobal = false) {
   const key = `${source}::${id}`;
+  const cid = typeof _activeTabId !== 'undefined' ? _activeTabId : 'default';
+  if (!confirmedGlobal && typeof _cachedPins !== 'undefined' && _cachedPinsContextId === cid) {
+    const pin = _cachedPins.find((p) => p.source === source && String(p.id) === String(id));
+    if (pin && pin.scope === 'global') {
+      _showConfirmModal(
+        'Remove global pin',
+        'Remove "' + escapeHtml(pin.label || '') + '" from all tabs?',
+        'Remove',
+        () => _unpinItem(source, id, true),
+        { html: true }, // body carries the escapeHtml'd label
+      );
+      return;
+    }
+  }
   _pinnedItemsCache.delete(key);
   _syncAllPinUI();
-  const cid = typeof _activeTabId !== 'undefined' ? _activeTabId : 'default';
   try {
     const res = await fetch(
-      `/api/context/pin/${source}/${encodeURIComponent(id)}?context_id=${cid}`,
+      `/api/context/pin/${source}/${encodeURIComponent(id)}?context_id=${cid}${confirmedGlobal ? '&scope=global' : ''}`,
       { method: 'DELETE' },
     );
     if (!res.ok) throw new Error();
+    const result = await res.json().catch(() => ({}));
+    if (result.unpinned === false) throw new Error();
   } catch {
     _pinnedItemsCache.add(key); // rollback
     _syncAllPinUI();
@@ -2323,6 +2342,17 @@ let _tpOpenMark = null;
 // matter which internal `return` the impl takes (native Teams/Slack/Outlook
 // early-returns or the classic-pane path).
 function openThirdPane(type) {
+  // The Browser pane shares the row with every third pane and native tile, so it
+  // is closed through its own handler (which also cancels its running task)
+  // before anything else opens beside it.
+  const browserPane = document.getElementById('browser-pane');
+  if (
+    browserPane &&
+    !browserPane.classList.contains('hidden') &&
+    typeof _closeBrowserPane === 'function'
+  ) {
+    _closeBrowserPane();
+  }
   const r = _openThirdPaneImpl(type);
   if (typeof window.GatorChat !== 'undefined') {
     // Defer to next tick so the pane's DOM/classes settle first.
@@ -2373,7 +2403,7 @@ function _hideAllNativePanes(exceptType) {
   // Custom apps — hide via showCustomApp's hide counterpart
   if (typeof SKILL_MAP !== 'undefined') {
     for (const [id, skill] of Object.entries(SKILL_MAP)) {
-      if ((skill._customApp || skill._googleService) && id !== exceptType) {
+      if (_isShellWebPaneSkill(skill) && id !== exceptType) {
         if (window.gatorShell.hideCustomApp) {
           try {
             window.gatorShell.hideCustomApp(id);
@@ -2384,8 +2414,66 @@ function _hideAllNativePanes(exceptType) {
   }
 }
 
+// Internal revert switch: only restores the renderer's per-type hide/show calls; main-side theme
+// background, split cache, toolbar raise and gate invalidation stay on.
+const USE_SWITCH_PANE = true;
+let _paneSwitchSeq = 0;
+
+// Monotonic across reloads and Gator windows: seeded from the clock so a restarted renderer
+// never falls below the shell's last accepted seq.
+function _nextPaneSwitchSeq() {
+  _paneSwitchSeq = Math.max(_paneSwitchSeq + 1, Date.now());
+  return _paneSwitchSeq;
+}
+
+// Shell app id this skill type opens natively, or null for classic panes / browser mode.
+function _nativeShellAppId(type) {
+  const shell = window.gatorShell;
+  if (!shell || !shell.isShell || typeof shell.switchPane !== 'function') return null;
+  switch (type) {
+    case 'teams':
+      return 'teams';
+    case 'slack':
+      return _nativeSlack._inShell() ? 'slack' : null;
+    case 'email':
+      return _outlookNativeEnabled() ? 'outlook' : null;
+    case 'onenote':
+      return _onenoteNativeEnabled() ? 'onenote' : null;
+    case 'onedrive':
+      return _onedriveNativeEnabled() ? 'onedrive' : null;
+    case 'jira':
+      return _jiraNativeEnabled() ? 'jira' : null;
+    case 'confluence':
+      return _confluenceNativeEnabled() ? 'confluence' : null;
+    case 'github':
+      return _githubNativeEnabled() ? 'github' : null;
+    default:
+      return typeof SKILL_MAP !== 'undefined' && _isShellWebPaneSkill(SKILL_MAP[type])
+        ? type
+        : null;
+  }
+}
+
+// Native->classic: keep the native view up until the classic pane has had a frame to lay out, so the
+// Gator view's resize does not expose blank frames. Skipped if the user has moved on meanwhile.
+function _deferNativeHide(type, fn) {
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      if (tpState.type === type) fn();
+    }),
+  );
+}
+
+function _switchNativePane(appId) {
+  return window.gatorShell.switchPane(appId, _nextPaneSwitchSeq());
+}
+
 function _openThirdPaneImpl(type) {
   const _prevType = tpState.type;
+  // One decision per open: non-null means a single pane:switch replaces every
+  // hide + show below. Main's hide handlers invalidate the switch gate, so no
+  // gatorShell.hide* may run before the switch when this is set.
+  const _switchTo = USE_SWITCH_PANE ? _nativeShellAppId(type) : null;
   _tpOpenMark = {
     type,
     t0: typeof performance !== 'undefined' ? performance.now() : 0,
@@ -2405,14 +2493,15 @@ function _openThirdPaneImpl(type) {
       typeof _nativeSlack !== 'undefined' &&
       _nativeSlack.isNative()
     ) {
-      _nativeSlack.deactivate();
+      _nativeSlack.deactivate(true);
+      if (!_switchTo) _deferNativeHide(type, () => window.gatorShell.hideSlack());
     }
     if (
       tpState.type === 'teams' &&
       typeof window.gatorShell !== 'undefined' &&
       window.gatorShell.isShell
     ) {
-      window.gatorShell.hideTeams();
+      if (!_switchTo) _deferNativeHide(type, () => window.gatorShell.hideTeams());
       _shellDrag.unmount();
     }
     if (
@@ -2421,7 +2510,7 @@ function _openThirdPaneImpl(type) {
       window.gatorShell.isShell &&
       _outlookNativeEnabled()
     ) {
-      window.gatorShell.hideOutlook();
+      if (!_switchTo) _deferNativeHide(type, () => window.gatorShell.hideOutlook());
       _shellDrag.unmount();
     }
     if (
@@ -2430,7 +2519,7 @@ function _openThirdPaneImpl(type) {
       window.gatorShell.isShell &&
       _onedriveNativeEnabled()
     ) {
-      window.gatorShell.hideOneDrive();
+      if (!_switchTo) _deferNativeHide(type, () => window.gatorShell.hideOneDrive());
       _shellDrag.unmount();
     }
     if (
@@ -2439,7 +2528,7 @@ function _openThirdPaneImpl(type) {
       window.gatorShell.isShell &&
       _onenoteNativeEnabled()
     ) {
-      window.gatorShell.hideOneNote();
+      if (!_switchTo) _deferNativeHide(type, () => window.gatorShell.hideOneNote());
       _shellDrag.unmount();
     }
     if (
@@ -2448,7 +2537,7 @@ function _openThirdPaneImpl(type) {
       window.gatorShell.isShell &&
       _confluenceNativeEnabled()
     ) {
-      window.gatorShell.hideConfluence();
+      if (!_switchTo) _deferNativeHide(type, () => window.gatorShell.hideConfluence());
       _shellDrag.unmount();
     }
     if (
@@ -2457,7 +2546,7 @@ function _openThirdPaneImpl(type) {
       window.gatorShell.isShell &&
       _jiraNativeEnabled()
     ) {
-      window.gatorShell.hideJira();
+      if (!_switchTo) _deferNativeHide(type, () => window.gatorShell.hideJira());
       _shellDrag.unmount();
     }
     if (
@@ -2466,21 +2555,17 @@ function _openThirdPaneImpl(type) {
       window.gatorShell.isShell &&
       _githubNativeEnabled()
     ) {
-      window.gatorShell.hideGitHub();
+      if (!_switchTo) _deferNativeHide(type, () => window.gatorShell.hideGitHub());
       _shellDrag.unmount();
     }
     // Custom apps & Google services — hide the previous native pane if switching away
-    if (
-      typeof SKILL_MAP !== 'undefined' &&
-      SKILL_MAP[tpState.type] &&
-      (SKILL_MAP[tpState.type]._customApp || SKILL_MAP[tpState.type]._googleService)
-    ) {
+    if (typeof SKILL_MAP !== 'undefined' && _isShellWebPaneSkill(SKILL_MAP[tpState.type])) {
       if (
         typeof window.gatorShell !== 'undefined' &&
         window.gatorShell.isShell &&
         window.gatorShell.hideCustomApp
       ) {
-        window.gatorShell.hideCustomApp(tpState.type);
+        if (!_switchTo) _deferNativeHide(type, () => window.gatorShell.hideCustomApp(_prevType));
         _shellDrag.unmount();
       }
     }
@@ -2491,12 +2576,14 @@ function _openThirdPaneImpl(type) {
   // etc.), hide ALL native apps — not just the one in tpState.type. The spin
   // logo or a prior state change may have left a native app visible in the shell
   // even though tpState.type doesn't match, causing two panes to stack.
-  if (typeof window.gatorShell !== 'undefined' && window.gatorShell.isShell) {
+  if (!_switchTo && typeof window.gatorShell !== 'undefined' && window.gatorShell.isShell) {
     const nativeTypes = ['slack', 'teams', 'email'];
     if (nativeTypes.indexOf(type) === -1) {
-      if (window.gatorShell.hideSlack) window.gatorShell.hideSlack();
-      if (window.gatorShell.hideTeams) window.gatorShell.hideTeams();
-      if (window.gatorShell.hideOutlook) window.gatorShell.hideOutlook();
+      _deferNativeHide(type, () => {
+        if (window.gatorShell.hideSlack) window.gatorShell.hideSlack();
+        if (window.gatorShell.hideTeams) window.gatorShell.hideTeams();
+        if (window.gatorShell.hideOutlook) window.gatorShell.hideOutlook();
+      });
     }
   }
   tpState.type = type;
@@ -2678,10 +2765,11 @@ function _openThirdPaneImpl(type) {
         }
         _stopThreadPolling();
         _stopChatListPolling();
-        if (_prevType === 'slack') window.gatorShell.hideSlack();
+        if (!_switchTo && _prevType === 'slack') window.gatorShell.hideSlack();
       }
       // No width restore — the shell's extTileWidth persists across app switches.
-      window.gatorShell.showTeams();
+      if (_switchTo) _switchNativePane(_switchTo);
+      else window.gatorShell.showTeams();
       _shellDrag.mount();
       _dividerBtns.show();
       return;
@@ -2706,9 +2794,12 @@ function _openThirdPaneImpl(type) {
         _stopChatListPolling();
       }
       // No width restore — the shell's extTileWidth persists across app switches.
-      if (window.gatorShell.hideSlack) window.gatorShell.hideSlack();
-      if (window.gatorShell.hideTeams) window.gatorShell.hideTeams();
-      window.gatorShell.showOutlook();
+      if (!_switchTo) {
+        if (window.gatorShell.hideSlack) window.gatorShell.hideSlack();
+        if (window.gatorShell.hideTeams) window.gatorShell.hideTeams();
+      }
+      if (_switchTo) _switchNativePane(_switchTo);
+      else window.gatorShell.showOutlook();
       _shellDrag.mount();
       _dividerBtns.show();
       return;
@@ -2734,11 +2825,14 @@ function _openThirdPaneImpl(type) {
         _stopChatListPolling();
       }
       // Hide other native panes so they don't linger behind OneNote.
-      if (window.gatorShell.hideSlack) window.gatorShell.hideSlack();
-      if (window.gatorShell.hideTeams) window.gatorShell.hideTeams();
-      if (window.gatorShell.hideOutlook) window.gatorShell.hideOutlook();
-      if (window.gatorShell.hideOneDrive) window.gatorShell.hideOneDrive();
-      window.gatorShell.showOneNote();
+      if (!_switchTo) {
+        if (window.gatorShell.hideSlack) window.gatorShell.hideSlack();
+        if (window.gatorShell.hideTeams) window.gatorShell.hideTeams();
+        if (window.gatorShell.hideOutlook) window.gatorShell.hideOutlook();
+        if (window.gatorShell.hideOneDrive) window.gatorShell.hideOneDrive();
+      }
+      if (_switchTo) _switchNativePane(_switchTo);
+      else window.gatorShell.showOneNote();
       _shellDrag.mount();
       _dividerBtns.show();
       return;
@@ -2766,11 +2860,14 @@ function _openThirdPaneImpl(type) {
         _stopChatListPolling();
       }
       // Hide other native panes so they don't linger behind OneDrive.
-      if (window.gatorShell.hideSlack) window.gatorShell.hideSlack();
-      if (window.gatorShell.hideTeams) window.gatorShell.hideTeams();
-      if (window.gatorShell.hideOutlook) window.gatorShell.hideOutlook();
-      if (window.gatorShell.hideOneNote) window.gatorShell.hideOneNote();
-      window.gatorShell.showOneDrive();
+      if (!_switchTo) {
+        if (window.gatorShell.hideSlack) window.gatorShell.hideSlack();
+        if (window.gatorShell.hideTeams) window.gatorShell.hideTeams();
+        if (window.gatorShell.hideOutlook) window.gatorShell.hideOutlook();
+        if (window.gatorShell.hideOneNote) window.gatorShell.hideOneNote();
+      }
+      if (_switchTo) _switchNativePane(_switchTo);
+      else window.gatorShell.showOneDrive();
       _shellDrag.mount();
       _dividerBtns.show();
       return;
@@ -2798,13 +2895,18 @@ function _openThirdPaneImpl(type) {
         _stopThreadPolling();
         _stopChatListPolling();
       }
-      if (window.gatorShell.hideSlack) window.gatorShell.hideSlack();
-      if (window.gatorShell.hideTeams) window.gatorShell.hideTeams();
-      if (window.gatorShell.hideOutlook) window.gatorShell.hideOutlook();
-      if (window.gatorShell.hideOneDrive) window.gatorShell.hideOneDrive();
-      if (window.gatorShell.hideOneNote) window.gatorShell.hideOneNote();
-      if (window.gatorShell.hideConfluence) window.gatorShell.hideConfluence();
-      _redirectIfNotShown('jira', window.gatorShell.showJira());
+      if (!_switchTo) {
+        if (window.gatorShell.hideSlack) window.gatorShell.hideSlack();
+        if (window.gatorShell.hideTeams) window.gatorShell.hideTeams();
+        if (window.gatorShell.hideOutlook) window.gatorShell.hideOutlook();
+        if (window.gatorShell.hideOneDrive) window.gatorShell.hideOneDrive();
+        if (window.gatorShell.hideOneNote) window.gatorShell.hideOneNote();
+        if (window.gatorShell.hideConfluence) window.gatorShell.hideConfluence();
+      }
+      _redirectIfNotShown(
+        'jira',
+        _switchTo ? _switchNativePane(_switchTo) : window.gatorShell.showJira(),
+      );
       _shellDrag.mount();
       _dividerBtns.show();
       return;
@@ -2820,7 +2922,8 @@ function _openThirdPaneImpl(type) {
       _githubNativeEnabled()
     ) {
       // prettier-ignore
-      window.gatorShell.showGitHub().then((shown) => {
+      (_switchTo ? _switchNativePane(_switchTo) : window.gatorShell.showGitHub()).then((shown) => {
+          if (shown === 'superseded') return;
           if (!shown) {
             _redirectToSetup('github');
             return;
@@ -2832,13 +2935,15 @@ function _openThirdPaneImpl(type) {
           }
           _stopThreadPolling();
           _stopChatListPolling();
-          if (window.gatorShell.hideSlack) window.gatorShell.hideSlack();
-          if (window.gatorShell.hideTeams) window.gatorShell.hideTeams();
-          if (window.gatorShell.hideOutlook) window.gatorShell.hideOutlook();
-          if (window.gatorShell.hideOneDrive) window.gatorShell.hideOneDrive();
-          if (window.gatorShell.hideOneNote) window.gatorShell.hideOneNote();
-          if (window.gatorShell.hideConfluence) window.gatorShell.hideConfluence();
-          if (window.gatorShell.hideJira) window.gatorShell.hideJira();
+          if (!_switchTo) {
+            if (window.gatorShell.hideSlack) window.gatorShell.hideSlack();
+            if (window.gatorShell.hideTeams) window.gatorShell.hideTeams();
+            if (window.gatorShell.hideOutlook) window.gatorShell.hideOutlook();
+            if (window.gatorShell.hideOneDrive) window.gatorShell.hideOneDrive();
+            if (window.gatorShell.hideOneNote) window.gatorShell.hideOneNote();
+            if (window.gatorShell.hideConfluence) window.gatorShell.hideConfluence();
+            if (window.gatorShell.hideJira) window.gatorShell.hideJira();
+          }
           _shellDrag.mount();
           _dividerBtns.show();
         }, () => {
@@ -2865,9 +2970,9 @@ function _openThirdPaneImpl(type) {
       // branch hiding Slack). Unconditional so it works even when re-opening
       // Slack while Teams is the active external view but _prevType is stale
       // (e.g. triggered from the pin orb). Harmless no-op if Teams isn't shown.
-      if (window.gatorShell.hideTeams) window.gatorShell.hideTeams();
+      if (!_switchTo && window.gatorShell.hideTeams) window.gatorShell.hideTeams();
       // No width restore — the shell's extTileWidth persists across app switches.
-      _nativeSlack.activate();
+      _nativeSlack.activate(_switchTo);
       _dividerBtns.show();
       return; // skip the rest of openThirdPane — no third pane in shell mode
     }
@@ -2901,13 +3006,18 @@ function _openThirdPaneImpl(type) {
         _stopThreadPolling();
         _stopChatListPolling();
       }
-      if (window.gatorShell.hideSlack) window.gatorShell.hideSlack();
-      if (window.gatorShell.hideTeams) window.gatorShell.hideTeams();
-      if (window.gatorShell.hideOutlook) window.gatorShell.hideOutlook();
-      if (window.gatorShell.hideOneDrive) window.gatorShell.hideOneDrive();
-      if (window.gatorShell.hideOneNote) window.gatorShell.hideOneNote();
-      if (window.gatorShell.hideJira) window.gatorShell.hideJira();
-      _redirectIfNotShown('confluence', window.gatorShell.showConfluence());
+      if (!_switchTo) {
+        if (window.gatorShell.hideSlack) window.gatorShell.hideSlack();
+        if (window.gatorShell.hideTeams) window.gatorShell.hideTeams();
+        if (window.gatorShell.hideOutlook) window.gatorShell.hideOutlook();
+        if (window.gatorShell.hideOneDrive) window.gatorShell.hideOneDrive();
+        if (window.gatorShell.hideOneNote) window.gatorShell.hideOneNote();
+        if (window.gatorShell.hideJira) window.gatorShell.hideJira();
+      }
+      _redirectIfNotShown(
+        'confluence',
+        _switchTo ? _switchNativePane(_switchTo) : window.gatorShell.showConfluence(),
+      );
       _shellDrag.mount();
       _dividerBtns.show();
       return;
@@ -2915,8 +3025,8 @@ function _openThirdPaneImpl(type) {
     title.innerHTML = _tpIcon('confluence') + 'Confluence';
   } else if (type === 'code_agent') {
     title.innerHTML = '&lt;/&gt; Code';
-  } else if (SKILL_MAP[type] && (SKILL_MAP[type]._customApp || SKILL_MAP[type]._googleService)) {
-    // Custom web apps & Google Workspace services — same shell-mode pattern as
+  } else if (_isShellWebPaneSkill(SKILL_MAP[type])) {
+    // Custom web apps, Google Workspace services and the Browser — same shell-mode pattern as
     // Teams/Outlook/Slack. Show the native pane, mount drag spacer, show
     // expand/collapse button.
     if (typeof window.gatorShell !== 'undefined' && window.gatorShell.isShell) {
@@ -2930,8 +3040,9 @@ function _openThirdPaneImpl(type) {
         _stopChatListPolling();
       }
       // Hide all native panes (hardcoded + custom) so they don't linger.
-      _hideAllNativePanes(type);
-      window.gatorShell.showCustomApp(type);
+      if (!_switchTo) _hideAllNativePanes(type);
+      if (_switchTo) _switchNativePane(_switchTo);
+      else window.gatorShell.showCustomApp(type);
       _shellDrag.mount();
       _dividerBtns.show();
       return;
@@ -3278,7 +3389,7 @@ function closeThirdPane() {
   if (typeof SKILL_MAP !== 'undefined' && tpState.type && SKILL_MAP[tpState.type]) {
     const s = SKILL_MAP[tpState.type];
     if (
-      (s._customApp || s._googleService) &&
+      _isShellWebPaneSkill(s) &&
       typeof window.gatorShell !== 'undefined' &&
       window.gatorShell.isShell &&
       window.gatorShell.hideCustomApp
@@ -4544,8 +4655,8 @@ function renderTeamsList(chats, isSearchResults = false) {
     addBtn.style.display = '';
   }
 
-  // Update rail badge
-  if (typeof updateRailBadge === 'function') updateRailBadge('teams', totalUnread);
+  // Update rail badge — search results are a subset of chats and must not change it
+  if (!isSearchResults && typeof publishTeamsBadge === 'function') publishTeamsBadge(chats);
 
   // ── Keyboard navigation (shared helper) ──────────────────
   _wireListKeyboard(scroll, (el) => {
@@ -4887,7 +4998,7 @@ function renderEmailList(
               typeof updateRailBadge === 'function' &&
               (tpState.filter === 'all' || tpState.filter === 'unread')
             ) {
-              updateRailBadge('email', tpState._totalUnread);
+              publishEmailBadge(tpState._totalUnread);
             }
           })
           .catch(() => {});
@@ -4965,7 +5076,7 @@ function renderEmailList(
     typeof updateRailBadge === 'function' &&
     (tpState.filter === 'all' || tpState.filter === 'unread')
   ) {
-    updateRailBadge('email', totalUnread);
+    publishEmailBadge(totalUnread);
   }
 }
 
@@ -5454,8 +5565,7 @@ function _startChatListPolling() {
           hasMore: tpState._hasMore,
           skypeCursor: tpState._skypeCursor,
         });
-        const unread = newChats.filter((c) => (c.unread_count || 0) > 0).length;
-        if (typeof updateRailBadge === 'function') updateRailBadge('teams', unread);
+        if (typeof publishTeamsBadge === 'function') publishTeamsBadge(newChats);
         // Don't clobber active search results with the browse list — the poller
         // updates tpState.list + badges silently while a search is showing (#118).
         // Only re-render when the list actually changed (avoids flicker on every poll).
@@ -5736,8 +5846,7 @@ function _markListItemRead(id) {
     const chat = tpState.list.find((c) => c.id === id);
     if (chat) {
       chat._unread = false;
-      const totalUnread = tpState.list.filter((c) => c._unread).length;
-      if (typeof updateRailBadge === 'function') updateRailBadge('teams', totalUnread);
+      if (typeof publishTeamsBadge === 'function') publishTeamsBadge(tpState.list);
     }
   } else if (tpState.type === 'email') {
     const email = tpState.list.find((m) => m.id === id);
@@ -5748,7 +5857,7 @@ function _markListItemRead(id) {
         typeof updateRailBadge === 'function' &&
         (tpState.filter === 'all' || tpState.filter === 'unread')
       ) {
-        updateRailBadge('email', tpState._totalUnread);
+        publishEmailBadge(tpState._totalUnread);
       }
     }
   }
@@ -14917,13 +15026,12 @@ tpState.type = null;
     // Populate badges from stale cache immediately
     const staleTeams = _getStaleCache('teams');
     if (staleTeams) {
-      const unread = (staleTeams.data || []).filter((c) => (c.unread_count || 0) > 0).length;
-      if (typeof updateRailBadge === 'function') updateRailBadge('teams', unread);
+      if (typeof publishTeamsBadge === 'function') publishTeamsBadge(staleTeams.data || []);
     }
     const staleEmail = _getStaleCache('email');
     if (staleEmail) {
       const unread = staleEmail.extra?.totalUnread || 0;
-      if (typeof updateRailBadge === 'function') updateRailBadge('email', unread);
+      if (typeof publishEmailBadge === 'function') publishEmailBadge(unread);
     }
 
     // Single combined fetch — runs Teams + Email in parallel server-side threads
@@ -14950,8 +15058,7 @@ tpState.type = null;
           hasMore: !!teamsData.has_more,
           skypeCursor: teamsData.skype_cursor || '',
         });
-        const unread = chats.filter((c) => (c.unread_count || 0) > 0).length;
-        if (typeof updateRailBadge === 'function') updateRailBadge('teams', unread);
+        if (typeof publishTeamsBadge === 'function') publishTeamsBadge(chats);
         window._teamsChatsCache = chats;
         // Cache server-prefetched threads (top 3, fetched in parallel server-side)
         const prefetchedThreads = prefetchData.threads || {};
@@ -14982,7 +15089,7 @@ tpState.type = null;
         });
         const totalUnread = emailData.total_unread || 0;
         _setListCache('email', messages, { totalUnread });
-        if (typeof updateRailBadge === 'function') updateRailBadge('email', totalUnread);
+        if (typeof updateRailBadge === 'function') publishEmailBadge(totalUnread);
         // Cache server-prefetched email details (top 3, fetched in parallel server-side)
         const prefetchedEmails = prefetchData.emails || {};
         for (const [emailId, emailDetail] of Object.entries(prefetchedEmails)) {

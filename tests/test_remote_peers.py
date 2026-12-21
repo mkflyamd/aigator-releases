@@ -287,14 +287,46 @@ async def test_a_refusal_from_the_wake_path_is_audited_and_surfaced(monkeypatch)
     assert audited and audited[0][2] == "typing"
 
 
-@pytest.mark.parametrize("mode", ["default", "plan"])
+async def test_a_suspended_session_with_a_saved_safe_mode_is_woken(monkeypatch):
+    woken = []
+
+    async def deliver_entry(sender, e, message, **kw):
+        woken.append(e)
+        await kw["before_type"]("p-woken")
+        return {"woke": True}
+
+    monkeypatch.setattr(agent_wake, "deliver_entry", deliver_entry)
+    monkeypatch.setattr(peers_mod, "_read_mode", lambda pty: "auto")
+    monkeypatch.setattr(peers_mod, "_screen_skips_prompts", lambda pty: False)
+    peer = Peer({**entry("Mine", state="suspended"), "mode": "auto"})
+    assert await WakeGateway().deliver(peer, "hi", "Teams chat") == Delivery(True, "p-woken")
+    assert woken == [peer.entry]
+
+
+@pytest.mark.parametrize(
+    "mode, code",
+    [(None, "unknown_mode"), ("bypassPermissions", "unsafe_mode"), ("acceptEdits", "unsafe_mode"), ("dontAsk", "unsafe_mode")],
+)
+async def test_a_suspended_session_that_cannot_be_trusted_is_refused_before_it_is_woken(monkeypatch, audits, mode, code):
+    async def deliver_entry(*a, **kw):
+        raise AssertionError("the session must not be woken")
+
+    monkeypatch.setattr(agent_wake, "deliver_entry", deliver_entry)
+    peer = Peer({**entry("Mine", state="suspended"), "mode": mode})
+    with pytest.raises(PeerRefused) as raised:
+        await WakeGateway().deliver(peer, "hi", "Teams chat")
+    assert raised.value.code == code
+    assert audits and audits[0][2] == code
+
+
+@pytest.mark.parametrize("mode", ["default", "plan", "auto"])
 async def test_a_session_that_asks_before_acting_may_be_typed_into(monkeypatch, mode):
     monkeypatch.setattr(peers_mod, "_read_mode", lambda pty: mode)
     monkeypatch.setattr(peers_mod, "_screen_skips_prompts", lambda pty: False)
     await WakeGateway()._check_permission_mode("p1")
 
 
-@pytest.mark.parametrize("mode", ["bypassPermissions", "acceptEdits", "auto", "dontAsk", None])
+@pytest.mark.parametrize("mode", ["bypassPermissions", "acceptEdits", "dontAsk", None])
 async def test_any_other_or_unknown_mode_is_refused(monkeypatch, mode):
     monkeypatch.setattr(peers_mod, "_read_mode", lambda pty: mode)
     monkeypatch.setattr(peers_mod, "_screen_skips_prompts", lambda pty: False)
@@ -316,6 +348,7 @@ async def test_a_footer_showing_bypass_wins_over_a_stale_default_mode(monkeypatc
         ("\x1b[1m>> bypass permissions on\x1b[0m (shift+tab to cycle)", True),
         (">> accept edits on", True),
         ("auto-accept edits", True),
+        (">> auto mode on", False),
         ("? for shortcuts", False),
     ],
 )

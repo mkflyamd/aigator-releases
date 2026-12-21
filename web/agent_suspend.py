@@ -23,6 +23,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import agent_capabilities
 import agent_state
 import generic_agent
 
@@ -111,7 +112,7 @@ def _write_targets(records: dict[str, dict]) -> None:
             "suspended_since": datetime.fromtimestamp(r["at"], timezone.utc).isoformat(timespec="seconds"),
         }
         for r in records.values()
-        if r.get("agent") == "claude" and r.get("session_id") and not r.get("failed")
+        if agent_capabilities.relayable(r.get("agent")) and r.get("session_id") and not r.get("failed")
     ]
     _write_atomic(targets_file(), json.dumps(targets, indent=2))
 
@@ -233,6 +234,9 @@ def _suspend_claimed(pty_id: str, meta: dict, idle_at: float, now: float) -> boo
     # own channel) brings it back pinned and tracked, never as a plain terminal.
     if meta.get("remote_pinned"):
         record["labels"] = {k: v for k, v in meta.items() if k.startswith("remote_") and k != "remote_pinned"}
+    mode = agent_state.read_mode(pty_id)
+    if mode:
+        record["mode"] = mode
     _remember(pty_id, record, now)
     if not terminal.close_pty_session(pty_id):
         logger.warning("could not suspend terminal %s", pty_id)
