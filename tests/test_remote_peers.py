@@ -386,6 +386,11 @@ async def test_a_tagged_name_sends_the_text_to_that_agent_only(pw):
     assert pw.channel.posted == [commands.peer_sent("MergeBrain", False)]
 
 
+async def test_an_agent_is_watched_under_its_own_project(pw):
+    assert pw.runner._project_of(Peer(entry("Mine", project="budget"))).name == "Budget"
+    assert pw.runner._project_of(Peer(entry("Elsewhere", project="other"))).name == "other"
+
+
 async def test_a_woken_agent_is_said_to_be_woken(pw):
     await baselined(pw)
     pw.gateway.woke = True
