@@ -7,6 +7,7 @@ only subscribes and reads from a sequence number; it never touches the PTY.
 
 import asyncio
 import bisect
+import codecs
 import logging
 import re
 import threading
@@ -290,8 +291,16 @@ class PtySession:
             self.pty.resize(cols, rows)
             return
         with self._resize_lock:
-            self._drain_pending()
-            self.pty.resize(cols, rows, self._size_applied)
+            with self._lock:
+                self._resizing = True
+                self._caught_up.wait_for(lambda: not self._reading or self.done)
+            try:
+                self._drain_pending()
+                self.pty.resize(cols, rows, self._size_applied)
+            finally:
+                with self._lock:
+                    self._resizing = False
+                    self._caught_up.notify_all()
 
     def _size_applied(self, cols: int, rows: int) -> None:
         with self._lock:
@@ -300,49 +309,53 @@ class PtySession:
             self._notify()
 
     def _drain_pending(self) -> None:
-        # Output already in the PTY was drawn at the old size. The reader is held off while exactly
-        # that much is read and stored, so the size recorded next lands after all of it.
-        with self._lock:
-            self._resizing = True
-            self._caught_up.wait_for(lambda: not self._reading or self.done)
-        try:
-            pending = self.pty.pending()
-            if pending is not None:
-                remaining = pending
-                while remaining > 0:
-                    taken = self._take_drained(remaining)
-                    if not taken:
-                        break
-                    remaining -= taken
-                if remaining:
-                    logger.debug("pty output drain ended %d bytes short of the resize", remaining)
-                return
-            # pywinpty cannot count unread output, so the drain reads what is readable now, bounded by the budget.
-            budget = _DRAIN_BUDGET_BYTES
-            while budget > 0 and self.pty.wait_readable(0):
-                taken = self._take_drained(budget)
+        # Output already in the PTY was drawn at the old size. The reader is held off from the drain
+        # until the new size is recorded, so that output is stored first and nothing read later is
+        # tagged with a size it was not drawn at.
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self._drain_output(decoder)
+        tail = decoder.decode(b"", final=True)
+        if tail:
+            self._store_drained(tail)
+
+    def _drain_output(self, decoder) -> None:
+        pending = self.pty.pending()
+        if pending is not None:
+            remaining = pending
+            while remaining > 0:
+                taken = self._take_drained(remaining, decoder)
                 if not taken:
                     break
-                budget -= taken
-            if budget <= 0:
-                logger.debug("pty output drain stopped at its byte budget while output kept coming")
-        finally:
-            with self._lock:
-                self._resizing = False
-                self._caught_up.notify_all()
+                remaining -= taken
+            if remaining:
+                logger.debug("pty output drain ended %d bytes short of the resize", remaining)
+            return
+        # pywinpty cannot count unread output, so the drain reads what is readable now, bounded by the budget.
+        budget = _DRAIN_BUDGET_BYTES
+        while budget > 0 and self.pty.wait_readable(0):
+            taken = self._take_drained(budget, decoder)
+            if not taken:
+                break
+            budget -= taken
+        if budget <= 0:
+            logger.debug("pty output drain stopped at its byte budget while output kept coming")
 
-    def _take_drained(self, limit: int) -> int:
+    def _take_drained(self, limit: int, decoder) -> int:
         try:
             chunk = self.pty.read_bytes(min(4096, limit))
         except (EOFError, OSError):
             return 0
         if not chunk:
             return 0
-        text = chunk.decode("utf-8", errors="replace")
+        text = decoder.decode(chunk)
+        if text:
+            self._store_drained(text)
+        return len(chunk)
+
+    def _store_drained(self, text: str) -> None:
         with self._lock:
             self._pulled += len(text)
         self._append(text)
-        return len(chunk)
 
     def isalive(self) -> bool:
         return self.pty.isalive()

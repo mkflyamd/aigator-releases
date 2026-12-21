@@ -599,18 +599,17 @@ def test_resizes_are_recorded_at_the_offset_where_they_happened():
     pty.end()
 
 
-class _RedrawsOnResize(_FakePty):
-    """A child that prints at the new size as soon as it is resized."""
+class _PrintsWhileResizing(_FakePty):
+    """A child that prints while the PTY changes size, with time for a reader to take it before the size is recorded."""
 
     def resize(self, cols, rows, applied=None):
-        super().resize(cols, rows, applied)
         self.feed("NEW")
-        _wait(self._q.empty)
-        time.sleep(0.05)
+        time.sleep(0.2)
+        super().resize(cols, rows, applied)
 
 
-def test_output_drawn_at_a_new_size_is_never_stored_before_that_size_is_recorded():
-    pty = _RedrawsOnResize()
+def test_output_read_while_the_pty_is_resizing_is_stored_after_the_new_size():
+    pty = _PrintsWhileResizing()
     session = PtySession(pty, initial_size=(120, 40))
     pty.feed("aaaa")
     assert _wait(lambda: session.read_from(0)[1] == 4)
@@ -618,29 +617,7 @@ def test_output_drawn_at_a_new_size_is_never_stored_before_that_size_is_recorded
     assert _wait(lambda: session.read_from(0)[1] == 7)
     assert session.size_at(3) == (120, 40)
     assert session.size_at(4) == (100, 30)
-    pty.end()
-
-
-class _WaitsForOutputOnResize(_FakePty):
-    """A PTY whose resize cannot return until the reader has stored what the child printed."""
-
-    session = None
-    stored = False
-
-    def resize(self, cols, rows, applied=None):
-        super().resize(cols, rows, applied)
-        self.feed("DRAIN")
-        self.stored = _wait(lambda: self.session._end == 9)
-
-
-def test_output_keeps_flowing_while_a_resize_is_in_progress():
-    pty = _WaitsForOutputOnResize()
-    session = PtySession(pty, initial_size=(120, 40))
-    pty.session = session
-    pty.feed("aaaa")
-    assert _wait(lambda: session.read_from(0)[1] == 4)
-    session.resize(100, 30)
-    assert pty.stored
+    assert session.size_at(6) == (100, 30)
     pty.end()
 
 
@@ -757,26 +734,20 @@ def test_a_drain_of_a_pty_that_cannot_count_stops_at_its_byte_budget():
     pty.end()
 
 
-def test_output_written_just_before_the_size_changes_keeps_the_old_size():
-    pty = _OutputLandsDuringResize()
+class _OneByteAtATime(_ReaderAsleep):
+    def read_bytes(self, n=4096):
+        return super().read_bytes(1)
+
+
+def test_a_character_split_across_drain_reads_is_not_corrupted():
+    pty = _OneByteAtATime()
     session = PtySession(pty, initial_size=(120, 40))
-    pty.session = session
+    pty.feed("aé€")
     session.resize(100, 30)
     assert _wait(lambda: session.read_from(0)[1] == 3)
-    assert session.size_at(0) == (120, 40)
+    assert session.read_from(0)[0] == "aé€"
     assert session.size_at(3) == (100, 30)
     pty.end()
-
-
-class _OutputLandsDuringResize(_FakePty):
-    """The process prints while the PTY is changing size: that output is drawn at the old size."""
-
-    session = None
-
-    def resize(self, cols, rows, applied=None):
-        self.feed("OLD")
-        _wait(lambda: self.session._end == 3)
-        super().resize(cols, rows, applied)
 
 
 def test_output_still_pending_in_the_pty_when_a_resize_starts_keeps_the_old_size():
