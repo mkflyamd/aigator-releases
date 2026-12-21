@@ -31,12 +31,13 @@ KEY_PAUSE_SECONDS = 0.2
 PERMISSION, PERMISSION_APP, QUESTION, DRAFT, APP_ONLY = "permission", "permission_app", "question", "draft", "app"
 
 # Tools whose dialog was seen live to make option 1 a plain Yes, so one Enter is exactly "allow once".
-# A tool not listed here (ExitPlanMode's option 1 switches to auto-accept; MCP dialogs were not seen) is app-only.
-ENTER_ALLOW_TOOLS = frozenset({"Bash", "Edit", "Write"})
+# A tool not listed here (ExitPlanMode's option 1 switches to auto-accept; WebSearch and MCP dialogs were not seen) is app-only.
+ENTER_ALLOW_TOOLS = frozenset({"Bash", "Edit", "Write", "WebFetch"})
 
 _PATH_KEYS = ("file_path", "path", "notebook_path")
 _DRAFT_WORDS = {"send", "post", "reply", "draft", "forward", "compose", "publish"}
 _NUMBER_RE = re.compile(r"^\s*(\d{1,2})\s*[.)]?\s*$")
+_SEVERAL_RE = re.compile(r"^\s*\d{1,2}(?:[\s,]+\d{1,2})*\s*[.)]?\s*$")
 _SPLIT_RE = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z])(?=[A-Z])")
 
 ALLOW, DENY = "allow", "deny"
@@ -73,6 +74,7 @@ class Prompt:
     question: str = ""
     choices: tuple[Choice, ...] = ()
     why_app: str = ""
+    multi: bool = False
 
     @property
     def answerable(self) -> bool:
@@ -126,11 +128,11 @@ def _shown_path(raw: str, cwd: str) -> str:
     return path
 
 
-def _question(tool_input: dict, redact: Callable[[str], str]) -> tuple[str, tuple[Choice, ...], str]:
-    """(question, choices, why_app). `why_app` is set when the menu cannot be answered by one number."""
+def _question(tool_input: dict, redact: Callable[[str], str]) -> tuple[str, tuple[Choice, ...], str, bool]:
+    """(question, choices, why_app, multi). `why_app` is set when the menu cannot be answered by number."""
     questions = tool_input.get("questions")
     if not isinstance(questions, list) or not questions or not isinstance(questions[0], dict):
-        return "", (), "it could not be read"
+        return "", (), "it could not be read", False
     first = questions[0]
     text, _ = _plain(first.get("question"), QUESTION_MAX_CHARS, redact)
     options = first.get("options")
@@ -142,13 +144,12 @@ def _question(tool_input: dict, redact: Callable[[str], str]) -> tuple[str, tupl
         description, _ = _plain(option.get("description"), DESCRIPTION_MAX_CHARS, redact)
         if label:
             choices.append(Choice(label, description if description.lower() != label.lower() else ""))
+    multi = first.get("multiSelect") is True
     if len(questions) > 1:
-        return text, tuple(choices), "it has several questions"
-    if first.get("multiSelect") is True:
-        return text, tuple(choices), "it takes several answers"
+        return text, tuple(choices), "it has several questions", multi
     if not choices or len(choices) > CHOICES_MAX:
-        return text, tuple(choices), "its options could not be read"
-    return text, tuple(choices), ""
+        return text, tuple(choices), "its options could not be read", multi
+    return text, tuple(choices), "", multi
 
 
 def parse(payload: dict, at: float, redact: Callable[[str], str] = str) -> Prompt | None:
@@ -162,9 +163,9 @@ def parse(payload: dict, at: float, redact: Callable[[str], str] = str) -> Promp
     pid = hashlib.sha256(digest).hexdigest()[:12]
     shown_tool, _ = _plain(tool, TOOL_MAX_CHARS, redact)
     if tool == "AskUserQuestion":
-        text, choices, why = _question(tool_input, redact)
+        text, choices, why, multi = _question(tool_input, redact)
         kind = APP_ONLY if why else QUESTION
-        return Prompt(pid, kind, tool=shown_tool, at=at, question=text, choices=choices, why_app=why)
+        return Prompt(pid, kind, tool=shown_tool, at=at, question=text, choices=choices, why_app=why, multi=multi)
     if _is_draft_tool(tool):
         return Prompt(pid, DRAFT, tool=shown_tool, at=at)
     cwd = str(payload.get("cwd") or "")
@@ -213,13 +214,15 @@ def resolve(prompt: Prompt, text: str, free_text: bool = False) -> Answer | Refu
     reply = agent_wake.clean(text)
     if prompt.kind == PERMISSION:
         word = reply.lower().rstrip(".!")
-        if word == ALLOW and not prompt.cut:
+        if word in (ALLOW, "1") and not prompt.cut:
             return Answer((ENTER,), ALLOWED)
-        if word == DENY:
+        if word in (DENY, "2"):
             return Answer((ESCAPE,), DENIED, ends_turn=True)
-        return Refused("this session is waiting on a permission.")
+        return Refused("this session is waiting on a permission. Reply `1` to allow once or `2` to deny.")
     if prompt.kind != QUESTION:
         return Refused("this one has to be answered in AI Gator.")
+    if prompt.multi:
+        return _several(prompt, reply)
     match = _NUMBER_RE.match(reply)
     if match:
         number = int(match.group(1))
@@ -321,6 +324,27 @@ def _pick(prompt: Prompt, number: int) -> Answer:
     return Answer((*(DOWN,) * (number - 1), ENTER), f"Got it: {prompt.choices[number - 1].label}.")
 
 
+def _several_keys(count: int, picks: list[int]) -> tuple[str, ...]:
+    """Live-checked on a multi-select list: Enter ticks the row under the cursor, and Submit is two rows below the
+    last choice. Submit opens a review, and a second Enter confirms it."""
+    keys: list[str] = []
+    cursor = 1
+    for number in picks:
+        keys += [DOWN] * (number - cursor) + [ENTER]
+        cursor = number
+    return (*keys, *(DOWN,) * (count + 2 - cursor), ENTER, ENTER)
+
+
+def _several(prompt: Prompt, reply: str) -> Answer | Refused:
+    if _SEVERAL_RE.match(reply) is None:
+        return Refused(f"pick {_digits(len(prompt.choices))}, like `1 3`, or answer it in AI Gator.")
+    picks = sorted({int(n) for n in re.findall(r"\d+", reply)})
+    if picks[0] < 1 or picks[-1] > len(prompt.choices):
+        return Refused(f"pick {_digits(len(prompt.choices))}, like `1 3`, or answer it in AI Gator.")
+    labels = ", ".join(prompt.choices[number - 1].label for number in picks)
+    return Answer(_several_keys(len(prompt.choices), picks), f"Got it: {labels}.")
+
+
 def _facts(prompt: Prompt) -> list[str]:
     lines = [f"Tool: {prompt.tool}"]
     if prompt.command:
@@ -333,12 +357,14 @@ def _facts(prompt: Prompt) -> list[str]:
 def _options(prompt: Prompt, typing: bool = True) -> list[str]:
     if prompt.kind == PERMISSION:
         if prompt.cut:
-            return [f"`{DENY}` to deny.", OPEN_APP_COMMAND]
-        return [f"`{ALLOW}` to allow once.", f"`{DENY}` to deny."]
+            return ["`2` to deny.", OPEN_APP_COMMAND]
+        return ["`1` to allow once.", "`2` to deny."]
     if prompt.kind == QUESTION:
         out = []
         for number, choice in enumerate(prompt.choices, 1):
             out.append(f"`{number}` {choice.label}" + (f": {choice.description}" if choice.description else ""))
+        if prompt.multi:
+            return [*out, "Reply with the numbers, like `1 3`, to pick several.", ESC_OPTION]
         return [*out, TYPE_OPTION] if typing else [*out, ESC_OPTION]
     if prompt.kind == PERMISSION_APP:
         return [OPEN_APP_PERMISSION, ESC_OPTION]

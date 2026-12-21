@@ -43,7 +43,7 @@ async def test_a_permission_is_posted_with_the_agent_name_the_command_and_number
     assert w.channel.posted == [
         "[\U0001F40A Claude · remote-1 · Budget] Needs you: permission.\n"
         "Tool: Bash\nCommand: echo hi > out.txt\n\n"
-        "Next:\n• `allow` to allow once.\n• `deny` to deny."
+        "Next:\n• `1` to allow once.\n• `2` to deny."
     ]
     await w.runner.tick()
     assert len(w.channel.posted) == 1
@@ -157,8 +157,11 @@ async def test_a_reply_that_is_not_an_answer_to_a_permission_says_what_is_asked_
     await say(w, "sure, go ahead and do it")
     assert w.host.typed == [] and w.host.delivered == [("pty-1", "run the tests")]
     out = w.channel.posted[-1]
-    assert out.startswith("[\U0001F40A Claude · remote-1 · Budget] Not sent: this session is waiting on a permission.\nTool: Bash\n")
-    assert out.endswith("Next:\n• `allow` to allow once.\n• `deny` to deny.")
+    assert out.startswith(
+        "[\U0001F40A Claude · remote-1 · Budget] Not sent: this session is waiting on a permission. "
+        "Reply `1` to allow once or `2` to deny.\nTool: Bash\n"
+    )
+    assert out.endswith("Next:\n• `1` to allow once.\n• `2` to deny.")
     assert len(routed(w)) == 1
     await say(w, "allow")
     assert w.host.typed == [("pty-1", (prompts.ENTER,))]
@@ -431,9 +434,10 @@ async def test_a_reply_before_the_tick_has_seen_the_prompt_shows_it_and_types_no
     w.channel.posted.clear()
     await say(w, "is it done yet")
     assert w.channel.posted == [
-        "[\U0001F40A Claude · remote-1 · Budget] Not sent: this session is waiting on a permission.\n"
+        "[\U0001F40A Claude · remote-1 · Budget] Not sent: this session is waiting on a permission. "
+        "Reply `1` to allow once or `2` to deny.\n"
         "Tool: Bash\nCommand: echo hi > out.txt\n\n"
-        "Next:\n• `allow` to allow once.\n• `deny` to deny."
+        "Next:\n• `1` to allow once.\n• `2` to deny."
     ]
     assert w.host.delivered == [("pty-1", "run the tests")] and w.host.typed == []
 

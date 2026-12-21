@@ -66,7 +66,7 @@ def test_a_bash_permission_shows_the_tool_and_command_and_offers_allow_once_and_
     assert prompts.waiting_message("budget", "Budget", prompt) == (
         "[\U0001F40A Claude · budget · Budget] Needs you: permission.\n"
         "Tool: Bash\nCommand: echo hi > out.txt\n\n"
-        "Next:\n• `allow` to allow once.\n• `deny` to deny."
+        "Next:\n• `1` to allow once.\n• `2` to deny."
     )
 
 
@@ -96,10 +96,12 @@ def test_a_long_command_is_cut_with_an_ellipsis_and_only_deny_is_offered():
     prompt = parsed({"tool_name": "Bash", "tool_input": {"command": "echo " + "x" * 400}})
     message = prompts.waiting_message("a", "p", prompt)
     assert prompt.cut and prompt.command.endswith("…") and len(prompt.command) <= prompts.COMMAND_MAX_CHARS + 1
-    assert "• `deny` to deny." in message and "`allow`" not in message
+    assert "• `2` to deny." in message and "`1`" not in message
     assert prompts.OPEN_APP_COMMAND in message
     assert isinstance(prompts.resolve(prompt, "allow"), prompts.Refused)
+    assert isinstance(prompts.resolve(prompt, "1"), prompts.Refused)
     assert prompts.resolve(prompt, "deny").keys == (prompts.ESCAPE,)
+    assert prompts.resolve(prompt, "2").keys == (prompts.ESCAPE,)
 
 
 def test_a_command_of_exactly_the_cap_is_not_cut():
@@ -155,7 +157,7 @@ def test_enter_allows_only_the_tools_whose_dialog_was_seen_to_make_option_one_a_
         {"tool_name": "mcp__x__sendmail", "tool_input": {}},
         {"tool_name": "mcp__x__respond", "tool_input": {}},
         {"tool_name": "PowerShell", "tool_input": {"command": "Get-Date"}},
-        {"tool_name": "WebFetch", "tool_input": {"url": "https://example.com"}},
+        {"tool_name": "WebSearch", "tool_input": {"query": "anything"}},
         {"tool_name": "Read", "tool_input": {"file_path": "C:/elsewhere/secret.txt"}},
         {"tool_name": "NotebookEdit", "tool_input": {"notebook_path": "a.ipynb"}},
         {"tool_name": "SomethingNew", "tool_input": {}},
@@ -168,16 +170,28 @@ def test_any_other_tool_is_app_only_so_a_chat_allow_cannot_pick_an_unseen_option
     assert isinstance(prompts.resolve(prompt, "deny"), prompts.Refused)
     assert isinstance(prompts.resolve(prompt, "1"), prompts.Refused)
     message = prompts.waiting_message("a", "p", prompt)
-    assert "`allow`" not in message and "`deny`" not in message
+    assert "`allow`" not in message and "`deny`" not in message and "to allow once" not in message
 
 
 def test_an_app_only_permission_still_shows_what_it_is_and_points_to_the_app():
+    prompt = parsed({"tool_name": "WebSearch", "tool_input": {"query": "anything"}})
+    assert prompts.waiting_message("a", "p", prompt) == (
+        "[\U0001F40A Claude · a · p] Needs you: permission.\n"
+        "Tool: WebSearch\n\n"
+        "Next:\n• Open AI Gator to review and answer this permission.\n• `@gator/esc` to cancel it. The session keeps running."
+    )
+
+
+def test_a_fetch_can_be_allowed_once_or_denied_from_chat():
     prompt = parsed({"tool_name": "WebFetch", "tool_input": {"url": "https://example.com/docs"}})
+    assert prompt.kind == prompts.PERMISSION and prompt.answerable
     assert prompts.waiting_message("a", "p", prompt) == (
         "[\U0001F40A Claude · a · p] Needs you: permission.\n"
         "Tool: WebFetch\nURL: https://example.com/docs\n\n"
-        "Next:\n• Open AI Gator to review and answer this permission.\n• `@gator/esc` to cancel it. The session keeps running."
+        "Next:\n• `1` to allow once.\n• `2` to deny."
     )
+    assert prompts.resolve(prompt, "1") == prompts.Answer((prompts.ENTER,), "Allowed once.")
+    assert prompts.resolve(prompt, "2") == prompts.Answer((prompts.ESCAPE,), "Denied.", ends_turn=True)
 
 
 @pytest.mark.parametrize("payload", [{"tool_name": "Bash", "tool_input": {}}, {"tool_name": "Edit", "tool_input": {}}])
@@ -206,12 +220,31 @@ def test_an_unchanged_command_is_not_cut_even_with_surrounding_whitespace():
 
 
 
-def test_a_multi_select_question_is_refused_to_the_app():
-    prompt = parsed(ask(question(multi=True)))
-    assert prompt.kind == prompts.APP_ONLY
-    message = prompts.waiting_message("a", "p", prompt)
-    assert "it takes several answers" in message and prompts.OPEN_APP_QUESTION in message
-    assert isinstance(prompts.resolve(prompt, "1"), prompts.Refused)
+def test_a_multi_select_question_is_answered_with_several_numbers():
+    prompt = parsed(ask(question(labels=("A", "B", "C"), multi=True)))
+    assert prompt.kind == prompts.QUESTION and prompt.multi and prompt.answerable
+    assert prompts.waiting_message("a", "p", prompt) == (
+        "[\U0001F40A Claude · a · p] Needs you: a question.\n"
+        "Which?\n\n"
+        "Next:\n• `1` A\n• `2` B\n• `3` C\n"
+        "• Reply with the numbers, like `1 3`, to pick several.\n"
+        "• `@gator/esc` to cancel it. The session keeps running."
+    )
+
+
+def test_the_picks_of_a_multi_select_toggle_each_row_then_submit():
+    prompt = parsed(ask(question(labels=("A", "B", "C"), multi=True)))
+    E, D = prompts.ENTER, prompts.DOWN
+    assert prompts.resolve(prompt, "1 3") == prompts.Answer((E, D, D, E, D, D, E, E), "Got it: A, C.")
+    assert prompts.resolve(prompt, "3, 1") == prompts.resolve(prompt, "1 3")
+    assert prompts.resolve(prompt, "1 1 3") == prompts.resolve(prompt, "1 3")
+    assert prompts.resolve(prompt, "2") == prompts.Answer((D, E, D, D, D, E, E), "Got it: B.")
+
+
+@pytest.mark.parametrize("reply", ["", "0 1", "1 4", "red", "1 and 3", "1 2 3 4", "-1"])
+def test_a_multi_select_reply_that_is_not_numbers_in_range_is_refused(reply):
+    prompt = parsed(ask(question(labels=("A", "B", "C"), multi=True)))
+    assert isinstance(prompts.resolve(prompt, reply), prompts.Refused)
 
 
 def test_a_multi_question_menu_is_refused_to_the_app():
@@ -303,7 +336,23 @@ def test_allow_is_enter_and_deny_is_escape_and_ends_the_turn():
     assert prompts.resolve(prompt, "deny") == prompts.Answer((prompts.ESCAPE,), "Denied.", ends_turn=True)
 
 
-@pytest.mark.parametrize("reply", ["2", "yes", "ok go ahead", "allow it and always", ""])
+def test_one_allows_once_and_two_denies_like_the_words():
+    prompt = parsed(BASH_PERMISSION)
+    assert prompts.resolve(prompt, "1") == prompts.resolve(prompt, "allow")
+    assert prompts.resolve(prompt, "2") == prompts.resolve(prompt, "deny")
+
+
+@pytest.mark.parametrize("tool_input", [{"command": "echo hi"}, {"url": "https://example.com/docs"}])
+def test_no_reply_can_reach_the_always_allow_row_of_a_permission(tool_input):
+    tool = "Bash" if "command" in tool_input else "WebFetch"
+    prompt = parsed({"tool_name": tool, "tool_input": tool_input})
+    for reply in ("1", "2", "3", "allow", "deny", "1 2", "always", "yes, and don't ask again"):
+        out = prompts.resolve(prompt, reply)
+        keys = out.keys if isinstance(out, prompts.Answer) else ()
+        assert keys in ((), (prompts.ENTER,), (prompts.ESCAPE,))
+
+
+@pytest.mark.parametrize("reply", ["3", "yes", "ok go ahead", "allow it and always", "1 2", ""])
 def test_anything_else_at_a_permission_is_refused_not_typed(reply):
     assert isinstance(prompts.resolve(parsed(BASH_PERMISSION), reply), prompts.Refused)
 
@@ -312,7 +361,7 @@ def test_a_refused_message_names_what_is_being_asked_and_offers_the_options():
     prompt = parsed(BASH_PERMISSION)
     out = prompts.waiting_message("budget", "Budget", prompt, refused="this session is waiting on a permission.")
     assert out.startswith("[\U0001F40A Claude · budget · Budget] Not sent: this session is waiting on a permission.\nTool: Bash\n")
-    assert out.endswith("Next:\n• `allow` to allow once.\n• `deny` to deny.")
+    assert out.endswith("Next:\n• `1` to allow once.\n• `2` to deny.")
 
 
 def test_every_message_carries_the_session_name_and_the_shared_prefix():
