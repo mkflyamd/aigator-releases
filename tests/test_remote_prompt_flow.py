@@ -314,7 +314,7 @@ async def test_help_while_the_chat_is_open_does_not_reprint_the_greeting(w):
     await opened(w)
     await say(w, "@gator/help")
     out = w.channel.posted[-1]
-    assert out.startswith("[\U0001F40A Gator] Here is what you can type.\n\nNext:\n")
+    assert out.startswith("[\U0001F40A Gator] Here is what you can type.\n\nEvery day:\n")
     assert "Gator on watch" not in out and out.count(commands.CROC) == 1
     assert "Everything you type here goes to the agent." not in out
     assert "30 minutes" not in out
