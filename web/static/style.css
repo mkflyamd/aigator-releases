@@ -7803,6 +7803,13 @@ textarea.gcc-field-edit {
   color: var(--text-sub, #999);
   font-size: 0.75rem;
 }
+.gcc-people {
+  position: relative;
+}
+.gcc-people-none {
+  cursor: default;
+  color: var(--text-sub, #999);
+}
 .gcc-repair-lookup {
   align-self: flex-start;
   font-size: 0.82rem;

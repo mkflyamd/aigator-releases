@@ -29,6 +29,15 @@ function fakeElement(tag) {
     style: {},
     value: '',
     textContent: '',
+    classes: new Set(),
+    classList: {
+      add: (c) => el.classes.add(c),
+      remove: (c) => el.classes.delete(c),
+      contains: (c) => el.classes.has(c),
+    },
+    replaceChildren() {
+      this.children = [];
+    },
     appendChild(child) {
       this.children.push(child);
       return child;
@@ -65,7 +74,7 @@ function fakeElement(tag) {
   return el;
 }
 
-function render(fields, existing = [], chat = {}) {
+function render(fields, existing = [], chat = {}, extra = {}) {
   const created = [];
   const replaced = [];
   const sandbox = {
@@ -83,6 +92,7 @@ function render(fields, existing = [], chat = {}) {
       getElementById: (id) => chat[id] || null,
     },
     _replaceSelectWithDropdown: (select) => replaced.push(select),
+    ...extra,
   };
   const start = source.indexOf('function _makeTellGatorButton');
   const end = source.indexOf(
@@ -93,6 +103,7 @@ function render(fields, existing = [], chat = {}) {
   vm.runInContext(source.slice(start, end) + '\nthis.fn = _renderJiraRepairFields;', sandbox);
   const box = { before: null };
   const card = {
+    dataset: { ownerTabId: (extra || {}).cardTab || '' },
     querySelectorAll: () => existing,
     querySelector: () => null,
   };
@@ -339,4 +350,60 @@ test('a long choice list is trimmed in the request', () => {
   box.children[box.children.length - 1].listeners.click();
   assert(chatInput.textContent.includes('v11, and 3 more)'));
   assert(!chatInput.textContent.includes('v12'));
+});
+
+test('a person field gets a search box and a hidden id input, and picking a person fills the id', async () => {
+  const calls = [];
+  const { created } = render(
+    [{ id: 'customfield_10105', name: 'Reviewer', type: 'user', allowed: [] }],
+    [],
+    {},
+    {
+      _activeTabId: 'other',
+      cardTab: 'tab1',
+      setTimeout: (fn) => fn(),
+      clearTimeout: () => {},
+      fetch: async (url) => {
+        calls.push(url);
+        return {
+          json: async () => ({
+            users: [{ display_name: 'Wasim Bachani', email: 'w@x.com', mention_id: 'acc-1' }],
+          }),
+        };
+      },
+    },
+  );
+  const hidden = created.find((e) => e.dataset.repairId === 'customfield_10105');
+  assert.strictEqual(hidden.type, 'hidden');
+  const search = hidden._search;
+  const label = created.find((e) => e.tagName === 'label');
+  assert.strictEqual(label.htmlFor, search.id);
+  assert.strictEqual(search.attrs['aria-required'], 'true');
+  assert.strictEqual(search.focused, true);
+  search.value = 'wasim';
+  await search.listeners.input();
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(calls[0], '/api/jira/user-search?q=wasim&context_id=tab1');
+  const list = created.find((e) => e.className === 'jira-user-dropdown hidden');
+  assert.strictEqual(list.children[0].textContent, 'Wasim Bachani (w@x.com)');
+  list.children[0].listeners.mousedown({ preventDefault() {} });
+  assert.strictEqual(hidden.value, 'acc-1');
+  assert.strictEqual(search.value, 'Wasim Bachani');
+  search.value = 'was';
+  await search.listeners.input();
+  assert.strictEqual(hidden.value, '');
+});
+
+test('a person list field with choices keeps the dropdown, not the picker', () => {
+  const { created, replaced } = render([
+    {
+      id: 'u',
+      name: 'Owners',
+      type: 'array',
+      items: 'user',
+      allowed: [{ id: 'a', name: 'Ann' }],
+    },
+  ]);
+  assert.strictEqual(replaced.length, 1);
+  assert(!created.some((e) => e.type === 'hidden'));
 });

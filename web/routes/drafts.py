@@ -264,7 +264,7 @@ def _apply_jira_edits(draft: dict, body: dict | None) -> None:
 _REPAIR_EXCLUDED_FIELDS = {"project", "issuetype", "summary", "description"}
 _REPAIR_MAX_FIELDS = 20
 # Types _coerce_repair_value builds a value for without a list of choices ("" = create-meta unknown).
-_REPAIR_INPUT_TYPES = {"", "string", "date", "number", "array"}
+_REPAIR_INPUT_TYPES = {"", "string", "date", "number", "array", "user"}
 _REPAIR_MAX_VALUE_LEN = 255
 
 
@@ -333,6 +333,7 @@ def _field_detail(fdata: dict, fid: str) -> dict:
     return {
         "name": str(fdata.get("name") or fid),
         "type": str((fdata.get("schema") or {}).get("type") or ""),
+        "items": str((fdata.get("schema") or {}).get("items") or ""),
         "allowed": allowed,
     }
 
@@ -344,7 +345,8 @@ def _create_field_details(target, project: str, issue_type: str) -> dict[str, di
     from skills.jira.field_shaping import fetch_create_fields
 
     raw = fetch_create_fields(lambda path: jira_api_for_target(target, "GET", path), project, issue_type)
-    return {fid: _field_detail(fdata, fid) for fid, fdata in raw.items()}
+    user_key = "accountId" if target.is_cloud else "name"
+    return {fid: {**_field_detail(fdata, fid), "user_key": user_key} for fid, fdata in raw.items()}
 
 
 def _find_created_issue(target, p: dict, since: float) -> dict | None:
@@ -405,6 +407,8 @@ def _rejected_fields(rest_errors: dict, mcp_missing: list, details: dict[str, di
             return
         merged[fid] = {"id": fid, "name": info.get("name") or label or fid, "message": message,
                        "type": info.get("type", ""), "allowed": info.get("allowed", [])}
+        if "user" in (info.get("type"), info.get("items")):
+            merged[fid].update(items=info.get("items", ""), user_key=info.get("user_key", ""))
 
     for key, message in rest_errors.items():
         _add_rejected(str(key), "", str(message))
@@ -445,6 +449,9 @@ def _coerce_repair_value(field: dict, raw) -> object:
             options = ", ".join(a["name"] for a in allowed)
             raise HTTPException(status_code=400, detail=f"{name} must be one of: {options}.")
         return [{"id": m["id"]} for m in parts] if ftype == "array" else {"id": parts[0]["id"]}
+    if ftype == "user" or (ftype == "array" and field.get("items") == "user"):
+        who = {field.get("user_key") or "accountId": text}
+        return [who] if ftype == "array" else who
     if ftype == "date":
         try:
             datetime.date.fromisoformat(text)

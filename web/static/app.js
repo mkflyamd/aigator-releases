@@ -11114,6 +11114,102 @@ function _repairLookupRequest(fields) {
 
 let _jiraRepairSeq = 0;
 
+function _isPeopleField(f) {
+  const noChoices = !(Array.isArray(f.allowed) && f.allowed.length);
+  return noChoices && (f.type === 'user' || (f.type === 'array' && f.items === 'user'));
+}
+
+// The visible box searches Jira for a person; the hidden input holds the id the card sends.
+function _buildPeoplePicker(controlId, tabId) {
+  const wrap = document.createElement('div');
+  wrap.className = 'gcc-people';
+  const search = document.createElement('input');
+  search.type = 'text';
+  search.className = 'gcc-field-edit';
+  search.id = controlId;
+  search.placeholder = 'Search by name or email';
+  search.autocomplete = 'off';
+  search.setAttribute('role', 'combobox');
+  search.setAttribute('aria-autocomplete', 'list');
+  search.setAttribute('aria-expanded', 'false');
+  const hidden = document.createElement('input');
+  hidden.type = 'hidden';
+  hidden._search = search;
+  const list = document.createElement('div');
+  list.className = 'jira-user-dropdown hidden';
+  list.setAttribute('role', 'listbox');
+  const close = () => {
+    list.classList.add('hidden');
+    search.setAttribute('aria-expanded', 'false');
+  };
+  const pick = (user) => {
+    latest += 1;
+    clearTimeout(timer);
+    hidden.value = user.mention_id || user.account_id || user.username || '';
+    hidden.dataset.label = user.display_name || hidden.value;
+    search.value = hidden.dataset.label;
+    close();
+  };
+  let timer = null;
+  let latest = 0;
+  search.addEventListener('input', () => {
+    hidden.value = '';
+    hidden.dataset.label = '';
+    clearTimeout(timer);
+    const q = search.value.trim();
+    const mine = ++latest;
+    list._users = [];
+    if (q.length < 2) return close();
+    timer = setTimeout(async () => {
+      let users = [];
+      try {
+        const ctx = encodeURIComponent(tabId || _activeTabId || 'default');
+        const r = await fetch('/api/jira/user-search?q=' + encodeURIComponent(q) + '&context_id=' + ctx);
+        const data = await r.json();
+        users = Array.isArray(data.users) ? data.users : [];
+      } catch (_) {}
+      if (mine !== latest) return;
+      list.replaceChildren();
+      if (!users.length) {
+        const none = document.createElement('div');
+        none.className = 'jira-user-option gcc-people-none';
+        none.textContent = 'No one found';
+        list.appendChild(none);
+      }
+      users.forEach((u) => {
+        const opt = document.createElement('div');
+        opt.className = 'jira-user-option';
+        opt.setAttribute('role', 'option');
+        opt.textContent = (u.display_name || '') + (u.email ? ' (' + u.email + ')' : '');
+        opt.addEventListener('mousedown', (ev) => {
+          ev.preventDefault();
+          pick(u);
+        });
+        list.appendChild(opt);
+      });
+      list._users = users;
+      list.classList.remove('hidden');
+      search.setAttribute('aria-expanded', 'true');
+    }, 300);
+  });
+  search.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') close();
+    if (ev.key === 'Enter' && !list.classList.contains('hidden') && list._users?.length) {
+      ev.preventDefault();
+      pick(list._users[0]);
+    }
+  });
+  search.addEventListener('blur', () => {
+    latest += 1;
+    clearTimeout(timer);
+    setTimeout(close, 200);
+  });
+  wrap.appendChild(search);
+  wrap.appendChild(list);
+  wrap.appendChild(hidden);
+  return { wrap, search, hidden };
+}
+
 // A dropdown's menu lives on document.body, so it has to be torn down with its box.
 function _removeJiraRepairBox(card) {
   card.querySelectorAll('[data-repair-id]').forEach((el) => el._destroyDropdown?.());
@@ -11123,7 +11219,11 @@ function _removeJiraRepairBox(card) {
 // One input per field Jira rejected, above the row holding the Create button. Values typed earlier survive a rebuild.
 function _renderJiraRepairFields(card, approveBtn, fields) {
   const kept = {};
-  card.querySelectorAll('[data-repair-id]').forEach((el) => (kept[el.dataset.repairId] = el.value));
+  const keptLabels = {};
+  card.querySelectorAll('[data-repair-id]').forEach((el) => {
+    kept[el.dataset.repairId] = el.value;
+    if (el.dataset.label) keptLabels[el.dataset.repairId] = el.dataset.label;
+  });
   _removeJiraRepairBox(card);
   const box = document.createElement('div');
   box.className = 'gcc-repair';
@@ -11146,6 +11246,7 @@ function _renderJiraRepairFields(card, approveBtn, fields) {
     row.appendChild(label);
     const allowed = Array.isArray(f.allowed) ? f.allowed : [];
     let input;
+    let people = null;
     if (allowed.length) {
       input = document.createElement('select');
       const blank = document.createElement('option');
@@ -11159,6 +11260,9 @@ function _renderJiraRepairFields(card, approveBtn, fields) {
         input.appendChild(opt);
       });
       selects.push(input);
+    } else if (_isPeopleField(f)) {
+      people = _buildPeoplePicker(controlId, card.dataset.ownerTabId);
+      input = people.hidden;
     } else {
       input = document.createElement('input');
       input.type = f.type === 'date' ? 'date' : f.type === 'number' ? 'number' : 'text';
@@ -11170,17 +11274,18 @@ function _renderJiraRepairFields(card, approveBtn, fields) {
         }
       });
     }
-    input.id = controlId;
     input.dataset.repairId = f.id;
-    input.setAttribute('aria-required', 'true');
-    row.appendChild(input);
+    const control = people ? people.search : input;
+    control.id = controlId;
+    control.setAttribute('aria-required', 'true');
+    row.appendChild(people ? people.wrap : input);
     const hintText = _repairHint(f);
     if (hintText) {
       const hint = document.createElement('div');
       hint.className = 'gcc-repair-hint';
       hint.id = controlId + '-hint';
       hint.textContent = hintText;
-      input.setAttribute('aria-describedby', hint.id);
+      control.setAttribute('aria-describedby', hint.id);
       row.appendChild(hint);
     }
     box.appendChild(row);
@@ -11192,6 +11297,10 @@ function _renderJiraRepairFields(card, approveBtn, fields) {
   selects.forEach((select) => _replaceSelectWithDropdown(select));
   box.querySelectorAll('[data-repair-id]').forEach((el) => {
     if (kept[el.dataset.repairId]) el.value = kept[el.dataset.repairId];
+    if (el._search && keptLabels[el.dataset.repairId]) {
+      el.dataset.label = keptLabels[el.dataset.repairId];
+      el._search.value = el.dataset.label;
+    }
   });
   box.querySelectorAll('.mcp-dropdown-trigger').forEach((trigger) => {
     const sel = trigger.closest('.gcc-repair-field')?.querySelector('[data-repair-id]');
@@ -11200,10 +11309,13 @@ function _renderJiraRepairFields(card, approveBtn, fields) {
   const empty =
     Array.from(box.querySelectorAll('[data-repair-id]')).find((el) => !el.value) ||
     box.querySelector('[data-repair-id]');
-  const target =
-    empty && empty.tagName === 'SELECT'
-      ? empty.parentNode.querySelector('.mcp-dropdown-trigger')
-      : empty;
+  const target = !empty
+    ? null
+    : empty._search
+      ? empty._search
+      : empty.tagName === 'SELECT'
+        ? empty.parentNode.querySelector('.mcp-dropdown-trigger')
+        : empty;
   target?.focus({ preventScroll: false });
 }
 

@@ -651,13 +651,13 @@ def test_a_retry_that_times_out_but_created_the_issue_still_sets_the_refused_fie
 
 def test_a_field_type_the_form_cannot_build_is_never_an_input():
     meta = {"projects": [{"key": "ARQ", "issuetypes": [{"name": "Request", "fields": {
-        "reporter": {"name": "Reporter", "required": True, "schema": {"type": "user"}}}}]}]}
-    r = _approve(_draft(), _rest({"reporter": "Reporter is required."}, [], meta=meta, always=True))
+        "customfield_10300": {"name": "Approver group", "required": True, "schema": {"type": "group"}}}}]}]}
+    r = _approve(_draft(), _rest({"customfield_10300": "Approver group is required."}, [], meta=meta, always=True))
     assert r.status_code == 422
     detail = r.json()["detail"]
     assert detail["fields"] == [] and detail["blocked"] is True
     assert detail["messages"] == [
-        "Jira needs a Reporter that Gator can't set yet. Jira says: \"Reporter is required.\""]
+        "Jira needs an Approver group that Gator can't set yet. Jira says: \"Approver group is required.\""]
     assert detail["finish_url"].startswith(SITE)
 
 
@@ -674,3 +674,33 @@ def test_a_screen_refusal_is_a_blocked_card_that_names_the_field_in_words():
     assert detail["blocked"] is True and detail["fields"] == []
     assert detail["messages"] and "customfield_10042" not in detail["messages"][0]
     assert detail["messages"][0].startswith("Jira needs a custom field that Gator can't set yet.")
+
+
+REVIEWER = "customfield_10105"
+OWNERS = "customfield_10106"
+PEOPLE_META = {"projects": [{"key": "ARQ", "issuetypes": [{"name": "Request", "fields": {
+    REVIEWER: {"name": "Reviewer", "schema": {"type": "user"}},
+    OWNERS: {"name": "Owners", "schema": {"type": "array", "items": "user"}},
+}}]}]}
+
+
+def test_a_person_field_is_offered_and_the_picked_account_id_is_sent():
+    errors = {REVIEWER: "Reviewer is required.", OWNERS: "Owners is required."}
+    posted = []
+    draft_id = _draft()
+    rest = _rest(errors, posted, meta=PEOPLE_META)
+    r = _approve(draft_id, rest)
+    assert r.status_code == 422
+    by_id = {f["id"]: f for f in r.json()["detail"]["fields"]}
+    assert by_id[REVIEWER]["type"] == "user" and by_id[REVIEWER]["user_key"] == "accountId"
+    assert by_id[OWNERS]["items"] == "user"
+    r = _approve(draft_id, rest, body={"field_values": {REVIEWER: "acc-1", OWNERS: "acc-2"}})
+    assert r.status_code == 200, r.text
+    assert posted[-1][REVIEWER] == {"accountId": "acc-1"}
+    assert posted[-1][OWNERS] == [{"accountId": "acc-2"}]
+
+
+def test_on_server_a_person_is_sent_by_username():
+    from routes.drafts import _coerce_repair_value
+    field = {"name": "Reviewer", "type": "user", "allowed": [], "user_key": "name"}
+    assert _coerce_repair_value(field, "wbachani") == {"name": "wbachani"}
