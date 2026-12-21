@@ -84,7 +84,10 @@ async def test_the_greeting_has_the_tips_and_help_repeats_them_under_a_fresh_pre
     await say(w, "@gator hi")
     await say(w, "@gator help")
     greeting, helped = w.channel.posted
-    assert greeting.startswith(f"[{commands.CROC} Gator] On watch. Type a request, no @gator needed.\n\n• @gator/hi to ")
+    assert greeting.startswith(
+        f"[{commands.CROC} Gator] On watch. Type a request, no @gator needed.\n\n"
+        "No other agents are running. You are talking to Gator.\n\n• @gator/summon to "
+    )
     assert greeting.endswith("It closes after 30 minutes of quiet.")
     assert helped.startswith("[\U0001F40A Gator] Here is what you can type.\n\nEvery day:\n• @gator/list ")
     assert "On watch" not in helped and helped.count(commands.CROC) == 1
@@ -108,7 +111,9 @@ async def test_hi_while_the_chat_is_open_says_so_and_extends_the_window(w):
     w.clock.now += 20 * MINUTE
     await say(w, "@gator hi")
     assert w.channel.posted == [commands.greeting(False), commands.already_open()]
-    assert w.channel.posted[-1].startswith("[\U0001F40A Gator] This chat is already open.\n\nNext:\n")
+    assert w.channel.posted[-1].startswith(
+        "[\U0001F40A Gator] This chat is already open.\n\nNo other agents are running. You are talking to Gator.\n\nNext:\n"
+    )
     w.clock.now += 20 * MINUTE
     await say(w, "run the tests")
     assert w.host.delivered == [("pty-1", "run the tests")]
@@ -618,7 +623,8 @@ def test_the_deck_texts_match_the_copy():
     assert deck["closed"] == f"[{commands.CROC} Gator] Chat closed after 30 minutes of quiet.\n\n{reopen}"
     assert deck["bye"] == f"[{commands.CROC} Gator] Chat closed. Gator out.\n\n{reopen}"
     assert deck["already_open"] == (
-        "[\U0001F40A Gator] This chat is already open.\n\nNext:\n• Type a request to run it.\n• `@gator/help` to see all options."
+        "[\U0001F40A Gator] This chat is already open.\n\nNo other agents are running. You are talking to Gator.\n\n"
+        "Next:\n• Type a request to run it.\n• `@gator/help` to see all options."
     )
     assert deck["stale_one"] == (
         "[\U0001F40A Gator] Not sent: a message you sent while AI Gator was off, because it was more than 15 minutes old.\n\n"
@@ -963,7 +969,7 @@ def test_the_adapters_send_a_multi_line_croc_message_intact(tmp_path, chat):
         assert lines[-1] == QUIET_NOTE
     else:
         assert sent[1]["text"] == text
-        assert text.count("\n") == sent[1]["text"].count("\n") == len(commands.SPECS) + 3
+        assert text.count("\n") == sent[1]["text"].count("\n") == len(commands.GREETING_COMMANDS) + 5
 
 
 def test_tp_teams_send_survives_an_emoji_under_a_cp1252_console(monkeypatch):

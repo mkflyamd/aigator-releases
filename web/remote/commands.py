@@ -352,15 +352,13 @@ def _command_items(ticks: bool = True, chat_open: bool = False) -> list[str]:
     return [_command_item(spec, ticks, chat_open) for spec in SPECS]
 
 
-def command_lines(ticks: bool = True, chat_open: bool = False) -> list[str]:
-    """Every command in the table, one per line with its purpose: what the `hi` and `help` replies teach."""
-    return [f"{BULLET} {item}" for item in _command_items(ticks, chat_open)]
+GREETING_COMMANDS = ("summon", "status", "stop", "bye", "help")
 
 
-def greeting(ticks: bool = True) -> str:
-    lines = "\n".join(command_lines(ticks, chat_open=True))
+def greeting(ticks: bool = True, rows: Sequence[PeerRow] = (), more: int = 0) -> str:
+    lines = "\n".join(f"{BULLET} {_command_item(_BY_WORD[word], ticks)}" for word in GREETING_COMMANDS)
     return _tidy(
-        f"{app_prefix()} On watch. Type a request, no @gator needed.\n\n{lines}\n\n"
+        f"{app_prefix()} On watch. Type a request, no @gator needed.\n\n{pick_text(rows, more)}\n\n{lines}\n\n"
         f"It closes after {in_words(WINDOW_SECONDS)} of quiet."
     )
 
@@ -393,8 +391,11 @@ def help_text(chat_open: bool = True, ticks: bool = True) -> str:
     )
 
 
-def already_open() -> str:
-    return system_reply("This chat is already open.", ["Type a request to run it.", "`@gator/help` to see all options."])
+def already_open(rows: Sequence[PeerRow] = (), more: int = 0) -> str:
+    return system_reply(
+        f"This chat is already open.\n\n{pick_text(rows, more)}",
+        ["Type a request to run it.", "`@gator/help` to see all options."],
+    )
 
 
 def back_with_gator() -> str:
@@ -613,6 +614,16 @@ def summon_empty() -> str:
     return system_reply(
         f"No other agents are running. You are talking to {settings.agent_name()}. Send @gator/hi for commands.", []
     )
+
+
+def pick_text(rows: Sequence[PeerRow], more: int = 0) -> str:
+    """The numbers a reply can pick: Gator is 1, then the agents Remote can reach."""
+    if not rows:
+        return f"No other agents are running. You are talking to {settings.agent_name()}."
+    lines = [f"1. {gator_row()}", *_numbered(rows)]
+    if more:
+        lines.append(f"+ {more} more. @gator/summonall to see them.")
+    return "\n".join(lines) + f"\n\n{SUMMON_FOOTER}"
 
 
 def summon_list(rows: Sequence[PeerRow], more: int = 0) -> str:

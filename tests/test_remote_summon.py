@@ -126,6 +126,16 @@ async def test_a_number_picks_a_live_agent_and_plain_text_goes_to_it(pw):
     assert pw.host.n == 0
 
 
+async def test_hi_numbers_the_agents_so_a_number_in_the_greeting_picks_one(pw):
+    await baselined(pw)
+    await pw.say("@gator/hi")
+    text = last(pw)
+    assert "1. Gator · live\n2. MergeBrain · live\n3. Design Head · asleep" in text
+    assert "Reply with a number, or a name without spaces." in text
+    await pw.say("2")
+    assert last(pw) == commands.summon_now_talking("MergeBrain")
+
+
 async def test_a_name_picks_without_a_list_being_asked_for_first(pw):
     await baselined(pw)
     await pw.say("@gator/summon")

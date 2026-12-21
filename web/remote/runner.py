@@ -772,7 +772,7 @@ class RemoteRunner:
         if kind == "help":
             await self._post(commands.help_text(self._window.is_open(), self._ticks()))
         elif kind == "open":
-            await self._post(commands.already_open() if self._already_open else commands.greeting(self._ticks()))
+            await self._open_chat()
         elif kind == "bye":
             self._window.close()
             await self._post(commands.chat_closed_bye(back=self._drop_target()))
@@ -934,6 +934,19 @@ class RemoteRunner:
             max(0, len(peers) - commands.PEERS_SHOWN),
             reach,
         )
+
+    async def _open_chat(self) -> None:
+        """The greeting, or the reply to `hi` while the chat is open. Both number the agents a reply can pick."""
+        peers = self._ordered(await self._peer_list(refresh=True))
+        shown = peers[: commands.PEERS_SHOWN]
+        if shown:
+            self._menu = _Menu(self._clock(), {1: None, **{n: p for n, p in enumerate(shown, 2)}})
+        rows = [self._row(p) for p in shown]
+        more = len(peers) - len(shown)
+        if self._already_open:
+            await self._post(commands.already_open(rows, more))
+        else:
+            await self._post(commands.greeting(self._ticks(), rows, more))
 
     async def _summon(self, *, all_peers: bool) -> None:
         """A numbered list of who can be talked to. Gator is 1; a number or a name picks for PICK_SECONDS."""
