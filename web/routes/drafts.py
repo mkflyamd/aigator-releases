@@ -1039,6 +1039,7 @@ async def approve_draft(draft_id: str, body: dict = None):
             target = await _run_sync(_jira_get_target, p, body)
             is_cloud = target.is_cloud
 
+            p.pop("blocked_sentences", None)
             deferred: dict = {}
 
             def _create_fields(for_target) -> dict:
