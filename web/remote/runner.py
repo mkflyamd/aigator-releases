@@ -686,7 +686,7 @@ class RemoteRunner:
             raise Refusal(
                 commands.peer_refused(peer.name, exc.reason, permanent=exc.code not in TRANSIENT_REFUSALS)
             ) from exc
-        project = project or self._service.default_project()
+        project = project or self._project_of(peer)
         if project is not None:
             try:
                 self._service.adopt(delivery.pty_id, project, peer.name, peer.session_id)
@@ -700,6 +700,14 @@ class RemoteRunner:
             (s.short, s.project.name, _state_word(s), now - self._since(s), prompts.answer_word(s.prompt))
             for s in sessions
         ]
+
+    def _project_of(self, peer: Peer) -> Project | None:
+        """The peer's own project, so its reply is labelled with where it works, not with the default."""
+        default = self._service.default_project()
+        project_id = peer.entry.get("project_id")
+        if default is None or not project_id or project_id == default.id:
+            return default
+        return Project(id=project_id, name=project_id, repo_path="")
 
     def _describe(self, sessions: list[Session]) -> str:
         return commands.session_list(self._session_rows(sessions))
