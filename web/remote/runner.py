@@ -20,7 +20,7 @@ from remote.guard import Guard, limit
 from remote.peers import Peer, PeerDirectory, PeerRefused, addressable, resolve as resolve_peer
 from remote.master import Master
 from remote.service import ADOPTED, Aborted, Asleep, Event, Refusal, RemoteError, RemoteService, Session
-from remote.session_host import current_branch
+from remote.session_host import Project, current_branch
 from remote.state import State
 from remote.window import ChatWindow
 from teams_remote_control import _COMMAND_RE as LEGACY_CODE_RE
@@ -368,13 +368,21 @@ class RemoteRunner:
             delivery = await self._peers.deliver(peer, text, f"{self._channel.name.title()} chat")
         except PeerRefused as exc:
             raise Refusal(commands.peer_refused(peer.name, exc.reason)) from exc
-        project = self._service.default_project()
+        project = self._project_of(peer)
         if project is not None:
             try:
                 self._service.adopt(delivery.pty_id, project, peer.name, peer.session_id)
             except RemoteError:
                 _log.warning("could not watch %s for its reply; the message was delivered", peer.name)
         await self._post(commands.peer_sent(peer.name, delivery.woke))
+
+    def _project_of(self, peer: Peer) -> Project | None:
+        """The peer's own project, so its reply is labelled with where it works, not with the default."""
+        default = self._service.default_project()
+        project_id = peer.entry.get("project_id")
+        if default is None or not project_id or project_id == default.id:
+            return default
+        return Project(id=project_id, name=project_id, repo_path="")
 
     def _describe(self, sessions: list[Session]) -> str:
         return commands.session_list([(s.short, s.project.name, _state_word(s)) for s in sessions])
