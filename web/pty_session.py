@@ -29,6 +29,8 @@ _UNFINISHED_ESCAPE = re.compile(
 )
 _HOLD_MAX = 4096  # an unfinished sequence longer than this is not held back
 _HOLD_FLUSH_SECONDS = 0.05  # a held-back tail (a lone ESC) is released after this long
+_POLL_SECONDS = 0.05  # how often an idle reader checks for output, so a resize is never stuck behind it
+_DRAIN_SECONDS = 1.0  # longest a resize waits for output already written to reach the buffer
 
 
 def _complete_prefix_length(text: str) -> int:
@@ -79,6 +81,7 @@ class PtySession:
         self._end = start_offset
         # Characters taken from the PTY, stored or still in hand; a resize is recorded after all of them.
         self._pulled = start_offset
+        self._reading = False
         # Output read but not yet stored because it ends inside an escape sequence.
         self._held = ""
         self._held_gen = 0
@@ -106,13 +109,22 @@ class PtySession:
     def _read_loop(self) -> None:
         try:
             while self.pty.isalive():
+                if not self.pty.wait_readable(_POLL_SECONDS):
+                    with self._lock:
+                        self._caught_up.notify_all()
+                    continue
+                with self._lock:
+                    self._reading = True
                 try:
                     data = self.pty.read(4096)
                 except (EOFError, OSError):
                     break
+                with self._lock:
+                    self._pulled += len(data)
+                    self._reading = False
+                    self._caught_up.notify_all()
                 if not data:
                     break
-                self._pulled += len(data)
                 self._append(data)
         except Exception:
             logger.exception("pty reader failed")
@@ -274,20 +286,24 @@ class PtySession:
             return
         with self._resize_lock:
             with self._lock:
-                recorded = self._record_size_locked(self._pulled, cols, rows)
-                if recorded:
-                    n = self._size_n
-                    self._caught_up.notify_all()
-            try:
-                self.pty.resize(cols, rows)
-            except Exception:
-                if recorded:
-                    with self._lock:
-                        if self._sizes and self._sizes[-1][0] == n:
-                            self._sizes.pop()
-                raise
+                self._wait_for_drain_locked()
+            self.pty.resize(cols, rows, self._size_applied)
+
+    def _size_applied(self, cols: int, rows: int) -> None:
+        with self._lock:
+            recorded = self._record_size_locked(self._pulled, cols, rows)
         if recorded:
             self._notify()
+
+    def _wait_for_drain_locked(self) -> None:
+        # Output already written to the PTY is read before the size changes; the wait is
+        # bounded so a process that never stops printing cannot stall a resize.
+        deadline = time.monotonic() + _DRAIN_SECONDS
+        while not self.done and (self._reading or self.pty.wait_readable(0)):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            self._caught_up.wait(remaining)
 
     def isalive(self) -> bool:
         return self.pty.isalive()

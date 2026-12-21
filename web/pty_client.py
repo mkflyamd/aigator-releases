@@ -199,6 +199,10 @@ class RemotePty:
         """listener(offset, cols, rows) is called, from read(), for each size the host reports."""
         self._size_listener = listener
 
+    def wait_readable(self, timeout: float) -> bool:
+        # The host sends sizes in-band with output, so a mirror never needs to poll.
+        return True
+
     def read(self, n: int = 4096) -> str:
         while True:
             try:

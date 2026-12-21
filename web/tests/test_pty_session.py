@@ -29,6 +29,11 @@ class _FakePty:
         self._alive = False
         self._q.put(None)
 
+    def wait_readable(self, timeout):
+        with self._q.not_empty:
+            self._q.not_empty.wait_for(lambda: bool(self._q.queue), timeout)
+            return bool(self._q.queue)
+
     def read(self, n=4096):
         data = self._q.get()
         if data is None:
@@ -38,8 +43,10 @@ class _FakePty:
     def write(self, data):
         self.written.append(data)
 
-    def resize(self, cols, rows):
+    def resize(self, cols, rows, applied=None):
         self.size = (cols, rows)
+        if applied:
+            applied(cols, rows)
 
     def isalive(self):
         return self._alive
@@ -584,8 +591,8 @@ def test_resizes_are_recorded_at_the_offset_where_they_happened():
 class _RedrawsOnResize(_FakePty):
     """A child that prints at the new size as soon as it is resized."""
 
-    def resize(self, cols, rows):
-        super().resize(cols, rows)
+    def resize(self, cols, rows, applied=None):
+        super().resize(cols, rows, applied)
         self.feed("NEW")
         _wait(self._q.empty)
         time.sleep(0.05)
@@ -609,8 +616,8 @@ class _WaitsForOutputOnResize(_FakePty):
     session = None
     stored = False
 
-    def resize(self, cols, rows):
-        super().resize(cols, rows)
+    def resize(self, cols, rows, applied=None):
+        super().resize(cols, rows, applied)
         self.feed("DRAIN")
         self.stored = _wait(lambda: self.session._end == 9)
 
@@ -627,7 +634,7 @@ def test_output_keeps_flowing_while_a_resize_is_in_progress():
 
 
 class _FailsOnResize(_FakePty):
-    def resize(self, cols, rows):
+    def resize(self, cols, rows, applied=None):
         raise OSError("resize refused")
 
 
@@ -663,6 +670,54 @@ def test_a_resize_that_lands_while_output_is_in_hand_is_recorded_after_that_outp
     assert _wait(lambda: session.read_from(0)[1] == 3)
     assert session.size_at(0) == (120, 40)
     assert session.size_at(3) == (100, 30)
+    pty.end()
+
+
+class _OutputLandsDuringResize(_FakePty):
+    """The process prints just before the PTY changes size, so the output is drawn at the old size."""
+
+    session = None
+
+    def resize(self, cols, rows, applied=None):
+        self.feed("OLD")
+        _wait(lambda: self.session._end == 3)
+        super().resize(cols, rows, applied)
+
+
+def test_output_the_pty_drew_before_a_resize_keeps_the_old_size():
+    pty = _OutputLandsDuringResize()
+    session = PtySession(pty, initial_size=(120, 40))
+    pty.session = session
+    session.resize(100, 30)
+    assert _wait(lambda: session.read_from(0)[1] == 3)
+    assert session.size_at(0) == (120, 40)
+    assert session.size_at(3) == (100, 30)
+    pty.end()
+
+
+def test_output_still_pending_in_the_pty_when_a_resize_starts_keeps_the_old_size():
+    pty = _FakePty()
+    session = PtySession(pty, initial_size=(120, 40))
+    in_hand = threading.Event()
+    release = threading.Event()
+    original_append = session._append
+
+    def append_held_once(data):
+        in_hand.set()
+        release.wait(3.0)
+        session._append = original_append
+        original_append(data)
+
+    session._append = append_held_once
+    pty.feed("A")
+    assert in_hand.wait(3.0)
+    pty.feed("OLD")
+    threading.Timer(0.1, release.set).start()
+    session.resize(100, 30)
+    assert _wait(lambda: session.read_from(0)[1] == 4)
+    assert session.size_at(0) == (120, 40)
+    assert session.size_at(1) == (120, 40)
+    assert session.size_at(4) == (100, 30)
     pty.end()
 
 

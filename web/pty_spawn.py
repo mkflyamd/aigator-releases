@@ -4,6 +4,7 @@ Kept free of FastAPI so the separate PTY host process can import it.
 """
 
 import os
+import select
 import sys
 
 
@@ -107,11 +108,16 @@ class _WinPtyAdapter:
         # pywinpty.read returns str (decoded utf-8 with replacement)
         return self._p.read(n)
 
+    def wait_readable(self, timeout: float) -> bool:
+        return bool(select.select([self._p.fileno()], [], [], timeout)[0])
+
     def write(self, data: str) -> None:
         self._p.write(data)
 
-    def resize(self, cols: int, rows: int) -> None:
+    def resize(self, cols: int, rows: int, applied=None) -> None:
         self._p.setwinsize(rows, cols)
+        if applied:
+            applied(cols, rows)
 
     def isalive(self) -> bool:
         return self._p.isalive()
@@ -167,15 +173,20 @@ class _PosixPty:
         data = os.read(self._master, n)
         return data.decode("utf-8", errors="replace")
 
+    def wait_readable(self, timeout: float) -> bool:
+        return bool(select.select([self._master], [], [], timeout)[0])
+
     def write(self, data: str) -> None:
         os.write(self._master, data.encode("utf-8"))
 
-    def resize(self, cols: int, rows: int) -> None:
+    def resize(self, cols: int, rows: int, applied=None) -> None:
         self._fcntl.ioctl(
             self._master,
             self._termios.TIOCSWINSZ,
             self._struct.pack("HHHH", rows, cols, 0, 0),
         )
+        if applied:
+            applied(cols, rows)
 
     def isalive(self) -> bool:
         return self._proc.poll() is None
