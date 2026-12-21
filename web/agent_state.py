@@ -20,6 +20,12 @@ HOOKS_DIR = Path.home() / ".gator" / "agent-hooks"
 WORDS = ("working", "asking", "idle")
 STATE_MAX_AGE_SECONDS = 86400
 CRUSH_HOOKS_MIN = (0, 99)
+# Modes a woken session is resumed in, as the value Claude's --permission-mode flag takes. Its
+# ask-first mode is `default` in hook output but `manual` on the command line. A mode with no entry
+# here is never passed as a flag.
+RESUME_MODE_FLAGS = {"default": "manual", "plan": "plan", "auto": "auto"}
+OPENCODE_PLUGIN_MIN_MAJOR = 2
+OPENCODE_DIR = Path.home() / ".gator" / "opencode" / "relay-plugin"
 
 _PTY_FILE = '"$GATOR_AGENT_STATE_DIR/$GATOR_PTY_ID"'
 _MODE_FILE = '"$GATOR_AGENT_STATE_DIR/$GATOR_PTY_ID.mode"'
@@ -102,6 +108,7 @@ def with_claude_hooks(agent: str, command: list[str] | None) -> list[str] | None
 
 
 _CRUSH_EVENTS = (
+    ("SessionStart", "idle"),
     ("TurnStart", "working"),
     ("PermissionRequest", "asking"),
     ("PermissionResult", "working"),
@@ -110,14 +117,37 @@ _CRUSH_EVENTS = (
     ("StopFailure", "idle"),
 )
 
+_SESSION_FILE = '"$GATOR_AGENT_STATE_DIR/$GATOR_PTY_ID.session"'
+_SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def _crush_write_cmd(word: str) -> str:
+    """Crush does not take a session id at launch, so each hook leaves the one it runs in beside the state."""
+    keep = f'{{ [ -z "$CRUSH_SESSION_ID" ] || printf %s "$CRUSH_SESSION_ID" > {_SESSION_FILE}; }}'
+    return f"{_GUARD}{keep} && printf {word} > {_PTY_FILE}"
+
 
 def crush_hook_lines() -> list[str]:
-    lines = [
-        f'hook add {event} --name "gator-{event.lower()}" --command \'{_write_cmd(word)}\''
+    # A resumed Crush does not fire SessionStart, so loading the config is what marks it ready.
+    lines = [f'if [ -n "$GATOR_PTY_ID" ]; then printf idle > {_PTY_FILE}; fi']
+    lines += [
+        f'hook add {event} --name "gator-{event.lower()}" --command \'{_crush_write_cmd(word)}\''
         for event, word in _CRUSH_EVENTS
     ]
     lines.append(f'hook add SessionEnd --name "gator-sessionend" --command \'{_REMOVE_CMD}\'')
     return lines
+
+
+def read_session(pty_id: str, taken: frozenset[str] | set[str] = frozenset()) -> str | None:
+    """The session id a Crush hook recorded for this terminal, if one has run. An id in `taken`
+    (held by another terminal) is refused: the agent writes this file, so it must not be able to
+    claim a peer's session."""
+    try:
+        uuid.UUID(pty_id)
+        found = (STATE_DIR / f"{pty_id}.session").read_text(encoding="utf-8").strip()
+    except (ValueError, OSError):
+        return None
+    return found if _SESSION_ID.fullmatch(found) and found not in taken else None
 
 
 _crush_hooks_cache: dict[str, bool] = {}
@@ -139,6 +169,92 @@ def crush_supports_hooks(exe: str | None) -> bool:
         match = re.search(r"(\d+)\.(\d+)", _run_version(exe))
         _crush_hooks_cache[exe] = bool(match) and (int(match[1]), int(match[2])) >= CRUSH_HOOKS_MIN
     return _crush_hooks_cache[exe]
+
+
+_opencode_plugin_cache: dict[str, bool] = {}
+
+
+def opencode_supports_plugin(exe: str | None) -> bool:
+    """OpenCode 2.x loads directory plugins and emits the session events the relay plugin reads."""
+    if not exe:
+        return False
+    if exe not in _opencode_plugin_cache:
+        match = re.search(r"(\d+)\.(\d+)", _run_version(exe))
+        _opencode_plugin_cache[exe] = bool(match) and int(match[1]) >= OPENCODE_PLUGIN_MIN_MAJOR
+    return _opencode_plugin_cache[exe]
+
+
+def hooks_supported(agent: str, exe: str | None) -> bool:
+    """Whether this build of the agent can report its state and session; unknown builds fail closed."""
+    if agent == "opencode-bare":
+        return opencode_supports_plugin(exe)
+    return crush_supports_hooks(exe)
+
+
+_OPENCODE_PLUGIN = """\
+import { rmSync, writeFileSync } from "node:fs"
+
+const dir = process.env.GATOR_AGENT_STATE_DIR
+const pty = process.env.GATOR_PTY_ID
+const file = dir && pty ? `${dir}/${pty}` : ""
+
+const write = (path, text) => {
+  try {
+    writeFileSync(path, text)
+  } catch {}
+}
+
+export default {
+  id: "gator-relay",
+  setup(ctx) {
+    if (!file) return
+    const running = new Set()
+    write(file, "idle")
+    const controller = new AbortController()
+    void (async () => {
+      try {
+        for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+          const id = event.data && event.data.sessionID
+          switch (event.type) {
+            case "session.execution.started":
+              if (id && running.size === 0) write(`${file}.session`, id)
+              if (id) running.add(id)
+              write(file, "working")
+              break
+            case "session.execution.succeeded":
+            case "session.execution.failed":
+            case "session.execution.interrupted":
+              running.delete(id)
+              if (running.size === 0) write(file, "idle")
+              break
+            case "permission.asked":
+              write(file, "asking")
+              break
+            case "permission.replied":
+              if (running.size > 0) write(file, "working")
+              break
+          }
+        }
+      } catch {}
+    })()
+    return () => {
+      controller.abort()
+      try {
+        rmSync(file, { force: true })
+      } catch {}
+    }
+  },
+}
+"""
+
+
+def opencode_plugin_dir() -> str:
+    """Write the plugin OpenCode loads to report its state and session, and return its directory."""
+    OPENCODE_DIR.mkdir(parents=True, exist_ok=True)
+    plugin = OPENCODE_DIR / "index.js"
+    if not plugin.exists() or plugin.read_text(encoding="utf-8") != _OPENCODE_PLUGIN:
+        plugin.write_text(_OPENCODE_PLUGIN, encoding="utf-8")
+    return OPENCODE_DIR.as_posix()
 
 
 def read_states(pty_ids: list[str]) -> dict[str, dict]:
@@ -205,12 +321,23 @@ def read_mode(pty_id: str) -> str | None:
     return mode if re.fullmatch(r"[A-Za-z]{1,40}", mode) else None
 
 
+def record_launch_mode(pty_id: str, mode: str) -> None:
+    """Note the mode a terminal was launched in, unless the agent has already reported one."""
+    if read_mode(pty_id) is not None:
+        return
+    try:
+        (STATE_DIR / f"{pty_id}.mode").write_text(mode, encoding="utf-8")
+    except OSError:
+        pass
+
+
 def clear(pty_id: str) -> None:
     """Drop a terminal's reported state, so a reused id does not inherit its last word."""
     try:
         uuid.UUID(pty_id)
         (STATE_DIR / pty_id).unlink(missing_ok=True)
         (STATE_DIR / f"{pty_id}.mode").unlink(missing_ok=True)
+        (STATE_DIR / f"{pty_id}.session").unlink(missing_ok=True)
     except (ValueError, OSError):
         pass
     clear_prompt(pty_id)

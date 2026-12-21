@@ -20,6 +20,9 @@ from security import verify_csrf
 router = APIRouter()
 
 
+UNSAVED = "Agent messaging settings could not be read or saved, so nothing was changed."
+
+
 class RelaySettingsRequest(BaseModel):
     enabled: bool
 
@@ -40,7 +43,7 @@ class RelayOptOutRequest(BaseModel):
 
 
 def _endpoint(entry: dict) -> Endpoint:
-    return pty_endpoint(entry["pty_id"], entry["title"] or entry["session_id"][:8], entry["project_id"])
+    return pty_endpoint(entry["pty_id"], entry["title"], entry["project_id"], entry.get("session_id", ""))
 
 
 @router.get("/api/relay", dependencies=[Depends(verify_csrf)])
@@ -49,10 +52,18 @@ async def relay_state():
     agents = []
     for entry in entries:
         endpoint = _endpoint(entry)
-        agents.append({**endpoint.as_dict(), "state": entry["state"], "opted_out": settings.opted_out(endpoint.id)})
+        agents.append(
+            {
+                **endpoint.as_dict(),
+                "agent": entry["agent"],
+                "state": entry["state"],
+                "opted_out": settings.opted_out(endpoint.id),
+            }
+        )
     return {
         "admin_allows": settings.admin_allows_messaging(),
         "enabled": settings.user_allows_messaging(),
+        "settings_readable": settings.readable(),
         "self_chat_admin_allows": settings.admin_allows_self_chat_autosend(),
         "self_chat_autosend": settings.user_allows_self_chat_autosend(),
         "agents": agents,
@@ -62,13 +73,19 @@ async def relay_state():
 
 @router.post("/api/relay/settings", dependencies=[Depends(verify_csrf)])
 def set_relay_settings(body: RelaySettingsRequest):
-    settings.set_user_messaging(body.enabled)
+    try:
+        settings.set_user_messaging(body.enabled)
+    except OSError:
+        raise HTTPException(status_code=503, detail=UNSAVED)
     return {"enabled": settings.user_allows_messaging()}
 
 
 @router.post("/api/relay/self-chat-autosend", dependencies=[Depends(verify_csrf)])
 def set_self_chat_autosend(body: SelfChatAutosendRequest):
-    settings.set_user_self_chat_autosend(body.enabled)
+    try:
+        settings.set_user_self_chat_autosend(body.enabled)
+    except OSError:
+        raise HTTPException(status_code=503, detail=UNSAVED)
     return {"enabled": settings.user_allows_self_chat_autosend()}
 
 
@@ -84,8 +101,11 @@ async def create_relay_link(body: RelayLinkRequest):
         ends.append(_endpoint(entry))
     if ends[0].id == ends[1].id:
         raise HTTPException(status_code=400, detail="A link needs two different agents.")
-    link = get_relay().create_link(ends[0], ends[1], body.hours * 3600)
-    return next(item for item in get_relay().links() if item["id"] == link.id)
+    link = await asyncio.to_thread(get_relay().create_link, ends[0], ends[1], body.hours * 3600)
+    created = next((item for item in get_relay().links() if item["id"] == link.id), None)
+    if created is None:
+        raise HTTPException(status_code=409, detail="The link ended before it could be shown.")
+    return created
 
 
 @router.delete("/api/relay/links/{link_id}", dependencies=[Depends(verify_csrf)])
@@ -114,7 +134,10 @@ def stop_all_relay():
 def set_relay_opt_out(body: RelayOptOutRequest):
     if not body.endpoint_id.startswith("pty:"):
         raise HTTPException(status_code=400, detail="Unknown agent.")
-    settings.set_opted_out(body.endpoint_id, body.opted_out)
+    try:
+        settings.set_opted_out(body.endpoint_id, body.opted_out)
+    except OSError:
+        raise HTTPException(status_code=503, detail=UNSAVED)
     return {"endpoint_id": body.endpoint_id, "opted_out": settings.opted_out(body.endpoint_id)}
 
 

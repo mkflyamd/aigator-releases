@@ -106,16 +106,18 @@ npm --prefix shell run dist -- --win --x64 --publish never   # or --mac/--linux
 
 `npm run dist` auto-runs `packaging/sync_version.py` (syncs `version.txt` → `shell/package.json`). Output: `dist/installers/`. Packages are unsigned locally. Publishing a GitHub release triggers `.github/workflows/release-desktop.yml` (Win x64, macOS x64/arm64, Linux x64).
 
+A local `npm run dist` needs `uv run python tools/generate_third_party_notices.py` run first (it writes `dist/THIRD_PARTY_NOTICES.txt`), or `extraResources` fails.
+
 ## OpenCode integration
 
-OpenCode runs as a bare PTY process (`opencode-bare` in `web/generic_agent.py`), resolved on PATH like claude/codex/crush and routed through the gateway via injected config. AI Gator does not bundle or pin it; users install it with `npm install -g opencode-ai`.
+`web/skills/opencode_agent/instance_manager.py` owns one `opencode serve` subprocess per project (ports 8100–8200, idle-reaped after 30 min). Per-project spawn locks prevent duplicate servers. The explore subagent is hardcoded to `gator-gateway/gpt-4.1` regardless of the project's main model. This Gator instance's identity = its uvicorn `--port` (derived from argv, not an env var).
 
 ## Microsoft Graph API rules
 
 - **Never use `$filter` on the `id` property** — Graph does not support it. Always fetch a resource by ID using its direct path (e.g. `/me/messages/{id}`), not a filter query.
 - **Percent-encode IDs used as path segments** — Graph immutable IDs contain `/`, `+`, `=` which must be encoded (use `safe=""` in `urllib.parse.quote`) so Graph receives them as a single opaque segment, not split path components.
-- **Distinguish ID types before fetching** — Graph immutable IDs are ~170 chars. Short IDs (~40 chars) are OWA/EWS format and will fail direct Graph path lookups. If a stored ID is short/wrong-format, the bug is upstream in whatever stored it, not in the fetch code.
-- **Fallback order for unknown ID types**: direct path first → conversationId filter second (`$filter=conversationId eq '...'` IS supported) → surface a clear error. Do not silently swallow 400s and retry the same broken approach.
+- **Distinguish ID types before fetching** — Graph immutable IDs are ~170 chars. Short IDs (~40 chars) are OWA/EWS format and will fail direct Graph path lookups. Resolve them with `translateExchangeIds` (see the fallback order below) before fetching, and store the resolved restId so a later approve or handoff does not re-fail.
+- **Fallback order for unknown ID types**: direct path first → `translateExchangeIds` second (restImmutableEntryId → restId) → conversationId filter third (`$filter=conversationId eq '...'` IS supported) → surface a clear error. This lives in one place: `resolve_graph_message_id` in `web/skills/_m365/helpers.py`. On a send path, do not fall back to a conversationId — replying to whichever message is newest in the thread addresses a recipient the approval card never showed; pass `allow_conversation=False` to refuse it. Do not silently swallow 400s and retry the same broken approach.
 - **`GraphClient.get()` leaves `/` unencoded** — it uses `safe="/:..."` so a `/` inside an ID is NOT encoded and splits the path. Always pre-encode IDs with `urllib.parse.quote(id, safe="")` before interpolating into any Graph path, including GETs.
 - **`GraphClient.post()` / `patch()` / `delete()` do no encoding at all** — never interpolate a raw Graph ID into these paths. Pre-encode with `urllib.parse.quote(id, safe="")` every time.
 - **Non-Graph integrations (Slack, Jira, Confluence, GitHub) are safe** — their IDs are alphanumeric and never need encoding. These rules apply only to Microsoft Graph.
