@@ -307,6 +307,20 @@ def test_main_combines_uv_and_npm_results(monkeypatch, uv_rc, npm_vulns, expecte
     assert audit.main() == expected
 
 
+def test_uv_audit_ignores_waived_advisory_only_until_fixed():
+    review_by = audit.UV_ACCEPTED_ADVISORIES["GHSA-rr9w-vmjp-9cg9"]["review_by"]
+    assert audit.uv_audit_command(review_by) == [
+        "uv", "audit", "--locked", "--ignore-until-fixed", "GHSA-rr9w-vmjp-9cg9",
+    ]
+
+
+def test_uv_audit_waiver_expires_after_review_by():
+    review_by = audit.UV_ACCEPTED_ADVISORIES["GHSA-rr9w-vmjp-9cg9"]["review_by"]
+    assert audit.uv_audit_command(date.fromordinal(review_by.toordinal() + 1)) == [
+        "uv", "audit", "--locked",
+    ]
+
+
 class FixedDate(date):
     @classmethod
     def today(cls):
