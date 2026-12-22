@@ -518,8 +518,9 @@ async def _field_repair_error(p: dict, direct_target, rest_errors: dict, mcp_mis
         p["blocked_sentences"] = blocked
         return None
     named = {f["id"] for f in fields}
+    # Jira sets the reporter to the signed-in user when the draft names none.
     unsent = [{"id": fid, "name": info["name"]} for fid, info in details.items()
-              if info.get("required") and fid not in sent and fid not in named]
+              if info.get("required") and fid not in sent and fid not in named and fid != "reporter"]
     # Silent when the card cannot type it: Jira may fill it by default, and Jira's own refusal still blocks.
     fields += _rejected_fields({}, unsent, details, None, None)
     if not fields:
@@ -1143,6 +1144,7 @@ async def approve_draft(draft_id: str, body: dict = None):
             is_cloud = target.is_cloud
 
             p.pop("blocked_sentences", None)
+            p.pop("deferred_ids", None)
             deferred: dict = {}
 
             def _create_fields(for_target) -> dict:

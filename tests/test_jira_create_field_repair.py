@@ -629,6 +629,14 @@ def test_a_required_field_the_card_cannot_type_neither_blocks_nor_lists_itself()
     assert [f["id"] for f in detail["fields"]] == [START] and detail["blocked"] is False
 
 
+def test_a_required_reporter_is_not_listed_because_jira_defaults_it_to_the_signed_in_user():
+    meta = {"projects": [{"key": "ARQ", "issuetypes": [{"name": "Request", "fields": {
+        START: {"name": "Start date", "required": True, "schema": {"type": "date"}},
+        "reporter": {"name": "Reporter", "required": True, "schema": {"type": "user"}}}}]}]}
+    r = _approve(_draft(), _rest({START: "Start date is required."}, [], meta=meta))
+    assert [f["id"] for f in r.json()["detail"]["fields"]] == [START]
+
+
 def test_a_create_that_fails_outright_still_carries_the_finish_link():
     def rest(target, verb, path, body=None):
         if verb == "GET" and "createmeta" in path:
