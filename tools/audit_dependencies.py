@@ -30,6 +30,19 @@ ACCEPTED_ADVISORIES: dict[str, dict] = {
 }
 
 
+# Python advisories are passed to `uv audit --ignore-until-fixed`, so each entry
+# stops waiving as soon as a fix exists, and also once review_by has passed.
+UV_ACCEPTED_ADVISORIES: dict[str, dict] = {
+    "GHSA-rr9w-vmjp-9cg9": {
+        "package": "pillow",
+        "reason": "pillow <= 13.0.0 ImageMath division crash has no fixed release; the app never calls ImageMath",
+        "owner": "mkflyamd",
+        "review_by": date(2027, 1, 20),
+        "tracking": "https://github.com/mkflyamd/aigator-releases/issues/285",
+    },
+}
+
+
 class AuditError(Exception):
     pass
 
@@ -271,8 +284,18 @@ def check_npm(today: date | None = None) -> int:
     return 1 if result.blocking else 0
 
 
+def uv_audit_command(today: date) -> list[str]:
+    command = ["uv", "audit", "--locked"]
+    for advisory_id, waiver in UV_ACCEPTED_ADVISORIES.items():
+        if today <= waiver["review_by"]:
+            command += ["--ignore-until-fixed", advisory_id]
+        else:
+            print(f"WARNING: uv waiver for {advisory_id} expired on {waiver['review_by'].isoformat()}; treating as blocking.")
+    return command
+
+
 def main() -> int:
-    if run(["uv", "audit", "--locked"]):
+    if run(uv_audit_command(date.today())):
         return 1
     return check_npm()
 
