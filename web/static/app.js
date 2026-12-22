@@ -10748,9 +10748,12 @@ function _wireJiraMarkdownField(el) {
   el.addEventListener('focus', () => {
     toolbar.hidden = false;
   });
-  el.addEventListener('blur', (event) => {
-    if (!toolbar.contains(event.relatedTarget)) toolbar.hidden = true;
-  });
+  const hideUnlessFocused = (event) => {
+    const next = event.relatedTarget;
+    if (next !== el && !toolbar.contains(next)) toolbar.hidden = true;
+  };
+  el.addEventListener('blur', hideUnlessFocused);
+  toolbar.addEventListener('focusout', hideUnlessFocused);
   el.addEventListener('keydown', (event) => {
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
     const name = { b: 'bold', i: 'italic' }[event.key.toLowerCase()];
