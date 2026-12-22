@@ -8251,6 +8251,7 @@ textarea.gcc-field-edit {
 .jira-dd-results,
 .jira-csel-results,
 .jira-csel-list,
+.mcp-dropdown-menu,
 .tc-compose-wrap {
   scrollbar-width: thin;
   scrollbar-color: var(--border2) transparent;
@@ -8280,6 +8281,7 @@ textarea.gcc-field-edit {
 .jira-dd-results::-webkit-scrollbar,
 .jira-csel-results::-webkit-scrollbar,
 .jira-csel-list::-webkit-scrollbar,
+.mcp-dropdown-menu::-webkit-scrollbar,
 .tc-compose-wrap::-webkit-scrollbar {
   width: 4px;
   height: 4px;
@@ -8310,6 +8312,7 @@ textarea.gcc-field-edit {
 .jira-dd-results::-webkit-scrollbar-track,
 .jira-csel-results::-webkit-scrollbar-track,
 .jira-csel-list::-webkit-scrollbar-track,
+.mcp-dropdown-menu::-webkit-scrollbar-track,
 .tc-compose-wrap::-webkit-scrollbar-track {
   background: transparent;
 }
@@ -8339,6 +8342,7 @@ textarea.gcc-field-edit {
 .jira-dd-results::-webkit-scrollbar-thumb,
 .jira-csel-results::-webkit-scrollbar-thumb,
 .jira-csel-list::-webkit-scrollbar-thumb,
+.mcp-dropdown-menu::-webkit-scrollbar-thumb,
 .tc-compose-wrap::-webkit-scrollbar-thumb {
   background: var(--border2);
   border-radius: 4px;

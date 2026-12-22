@@ -32,6 +32,14 @@ CREATE_META = {"projects": [{"key": "ARQ", "issuetypes": [
 ]}]}
 
 
+OPTIONAL_TEAM_META = {"projects": [{"key": "ARQ", "issuetypes": [{"name": "Request", "fields": {
+    START: {"name": "Start date", "required": False, "schema": {"type": "date"}},
+    TEAM: {"name": "Team", "required": False, "schema": {"type": "option"},
+           "allowedValues": [{"id": "11", "value": "Red"}, {"id": "12", "value": "Blue"}]},
+    "summary": {"name": "Summary", "required": True, "schema": {"type": "string"}},
+}}]}]}
+
+
 def _csrf():
     from security import get_csrf_token
     return get_csrf_token("testserver")
@@ -104,7 +112,7 @@ def test_without_create_meta_the_field_is_still_offered_as_plain_text():
 
 
 def test_summary_and_description_errors_are_not_repair_fields():
-    r = _approve(_draft(), _rest({"summary": "Summary is too long."}, [], always=True))
+    r = _approve(_draft(), _rest({"summary": "Summary is too long."}, [], meta=OPTIONAL_TEAM_META, always=True))
     assert r.status_code == 422
     detail = r.json()["detail"]
     assert detail["fields"] == [] and detail["messages"] == ["Summary is too long."]
@@ -187,7 +195,7 @@ def test_a_second_rejection_rebuilds_the_list_from_what_jira_now_names():
 
 def _rest_messages(messages, posted):
     """Create is rejected with a bare `errorMessages` list (a workflow validator) until START is sent."""
-    base = _rest({}, posted)
+    base = _rest({}, posted, meta=OPTIONAL_TEAM_META)
 
     def _call(target, verb, path, body=None):
         if verb == "POST" and path == "issue" and START not in body["fields"]:
@@ -347,8 +355,8 @@ def test_the_longest_field_name_wins_when_one_name_contains_another():
 def test_atlassian_mcp_missing_fields_are_merged_with_the_direct_rejection():
     mcp_result = {"data": {"error": "MISSING_REQUIRED_FIELDS", "message": "Missing required fields: Start date.",
                            "fields": [{"name": "Start date", "id": START}]}}
-    r = _approve(_draft(), _rest({START: "Start date is required."}, []), mcp_targets=[_mcp()],
-                 mcp=lambda *a, **k: mcp_result)
+    r = _approve(_draft(), _rest({START: "Start date is required."}, [], meta=OPTIONAL_TEAM_META),
+                 mcp_targets=[_mcp()], mcp=lambda *a, **k: mcp_result)
     assert r.status_code == 422
     fields = r.json()["detail"]["fields"]
     assert [f["id"] for f in fields] == [START]
@@ -602,6 +610,40 @@ def test_a_repair_card_also_carries_the_finish_in_jira_link():
     assert detail["fields"] and detail["finish_url"].startswith(f"{SITE}/secure/CreateIssue!default.jspa")
 
 
+def test_every_required_field_the_draft_lacks_is_listed_even_when_jira_names_one():
+    r = _approve(_draft(), _rest({START: "Start date is required."}, []))
+    assert [f["id"] for f in r.json()["detail"]["fields"]] == [START, TEAM]
+
+
+def test_a_required_field_the_draft_already_sends_is_not_listed():
+    r = _approve(_draft(extra_fields={TEAM: {"id": "11"}}), _rest({START: "Start date is required."}, []))
+    assert [f["id"] for f in r.json()["detail"]["fields"]] == [START]
+
+
+def test_a_required_field_the_card_cannot_type_neither_blocks_nor_lists_itself():
+    meta = {"projects": [{"key": "ARQ", "issuetypes": [{"name": "Request", "fields": {
+        START: {"name": "Start date", "required": False, "schema": {"type": "date"}},
+        "customfield_10300": {"name": "Approver group", "required": True, "schema": {"type": "group"}}}}]}]}
+    r = _approve(_draft(), _rest({START: "Start date is required."}, [], meta=meta))
+    detail = r.json()["detail"]
+    assert [f["id"] for f in detail["fields"]] == [START] and detail["blocked"] is False
+
+
+def test_a_create_that_fails_outright_still_carries_the_finish_link():
+    def rest(target, verb, path, body=None):
+        if verb == "GET" and "createmeta" in path:
+            return CREATE_META
+        if verb == "POST" and path == "issue":
+            raise RuntimeError('HTTP 403: {"errorMessages":["No permission"]}')
+        return {}
+
+    r = _approve(_draft(), rest)
+    assert r.status_code == 500
+    detail = r.json()["detail"]
+    assert detail["message"] == 'Jira issue creation failed: HTTP 403: {"errorMessages":["No permission"]}'
+    assert detail["finish_url"] == f"{SITE}/secure/CreateIssue!default.jspa"
+
+
 def test_security_and_parent_are_never_deferred():
     for fid, extra in (("security", {"extra_fields": {"security": {"id": "10"}}}),
                        ("parent", {"parent_key": "ARQ-1"})):
@@ -733,19 +775,50 @@ def test_server_keeps_the_plain_create_page_and_never_sends_description_or_label
     assert url == "https://jira.corp/secure/CreateIssue!default.jspa?pid=10042&issuetype=10007&summary=Borrow%20nodes"
 
 
-def test_finish_link_sends_the_description_as_jira_wiki_markup(monkeypatch):
+def test_finish_link_sends_the_description_as_readable_plain_text(monkeypatch):
     import asyncio
     from urllib.parse import parse_qs, urlsplit
     from routes import drafts
     monkeypatch.setattr(drafts, "_project_and_type_ids", lambda *_: ("21576", "10593"))
     cloud = JiraTarget(id="builtin:https://amd.atlassian.net", base_url="https://amd.atlassian.net",
                        adapter="builtin-rest", is_cloud=True)
-    desc = "# GPU Request\n**Purpose:** train\n- item one\n1. first\nsee [docs](https://x.example/a) and `nodes`"
+    desc = ("# GPU Request\n**Purpose:** train\n- item one\n1. first\n"
+            "see [docs](https://x.example/a) and `nodes`\n```\nfoo **bar**\n```")
     p = {"project": "ARQ", "issue_type": "Task", "summary": "GPU", "description": desc}
     url = asyncio.run(drafts._prefilled_finish_url(p, cloud, cloud))
     assert parse_qs(urlsplit(url).query)["description"] == [
-        "h1. GPU Request\n*Purpose:* train\n* item one\n# first\nsee [docs|https://x.example/a] and {{nodes}}"]
-    assert "%0A" in url and "%23" not in url.split("description=")[0]
+        "GPU Request\nPurpose: train\n- item one\n1. first\nsee docs (https://x.example/a) and nodes\nfoo **bar**"]
+
+
+def test_priority_id_comes_from_the_projects_create_screen(monkeypatch):
+    from routes import drafts
+    from skills.jira import field_shaping
+    monkeypatch.setattr(field_shaping, "fetch_create_fields", lambda *_: {
+        "priority": {"allowedValues": [{"id": "10001", "name": "P1 (Critical)"}, {"id": "10004", "name": "P4 (No Impact/Notify)"}]}})
+    assert drafts._priority_id(None, "DCGPU", "Request", "p4 (no impact/notify)") == "10004"
+    assert drafts._priority_id(None, "DCGPU", "Request", "High") == ""
+
+
+def test_finish_link_prefills_priority_assignee_and_the_draft_extra_fields(monkeypatch):
+    import asyncio
+    from urllib.parse import parse_qsl, urlsplit
+    from routes import drafts
+    monkeypatch.setattr(drafts, "_project_and_type_ids", lambda *_: ("21576", "10593"))
+    monkeypatch.setattr(drafts, "_priority_id", lambda *_: "2")
+    cloud = JiraTarget(id="builtin:https://amd.atlassian.net", base_url="https://amd.atlassian.net",
+                       adapter="builtin-rest", is_cloud=True)
+    p = {"project": "ARQ", "issue_type": "Task", "summary": "GPU", "priority": "High",
+         "assignee_account_id": "712020:abc", "parent_key": "ARQ-1",
+         "extra_fields": {"duedate": "2026-12-31", "fixVersions": [{"id": "9001"}],
+                          "customfield_10050": {"id": "10100"}, "customfield_10060": "text",
+                          "components": [{"id": "7"}], "labels": ["gpu"]}}
+    url = asyncio.run(drafts._prefilled_finish_url(p, cloud, cloud))
+    assert parse_qsl(urlsplit(url).query) == [
+        ("pid", "21576"), ("issuetype", "10593"), ("summary", "GPU"),
+        ("priority", "2"), ("assignee", "712020:abc"), ("duedate", "2026-12-31"),
+        ("fixVersions", "9001"), ("customfield_10050", "10100"), ("customfield_10060", "text"),
+        ("components", "7"), ("labels", "gpu"),
+    ]
 
 
 def test_adf_preview_returns_the_same_adf_the_create_path_sends():

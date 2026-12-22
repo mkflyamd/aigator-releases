@@ -335,6 +335,7 @@ def _field_detail(fdata: dict, fid: str) -> dict:
         "type": str((fdata.get("schema") or {}).get("type") or ""),
         "items": str((fdata.get("schema") or {}).get("items") or ""),
         "allowed": allowed,
+        "required": fdata.get("required") is True,
     }
 
 
@@ -494,9 +495,15 @@ def _apply_jira_field_values(draft: dict, body: dict | None) -> None:
     p["extra_fields"] = {**(extra if isinstance(extra, dict) else {}), **coerced}
 
 
+def _sent_field_ids(fields: dict, p: dict) -> set[str]:
+    return set(fields) | set(p.get("deferred_ids") or [])
+
+
 async def _field_repair_error(p: dict, direct_target, rest_errors: dict, mcp_missing: list,
-                              messages: list | None = None, target=None) -> HTTPException | None:
-    """A 422 listing the fields Jira named, or None when it named none we can offer."""
+                              messages: list | None = None, target=None,
+                              sent: set[str] = frozenset()) -> HTTPException | None:
+    """A 422 listing the fields Jira named, or None when it named none we can offer. Every required
+    field of the create screen that the draft does not send is listed too, when the card can type it."""
     details: dict[str, dict] = {}
     if direct_target is not None:
         try:
@@ -510,12 +517,23 @@ async def _field_repair_error(p: dict, direct_target, rest_errors: dict, mcp_mis
         # One field the card cannot fill means no partial form can succeed: say so, finish in Jira.
         p["blocked_sentences"] = blocked
         return None
+    named = {f["id"] for f in fields}
+    unsent = [{"id": fid, "name": info["name"]} for fid, info in details.items()
+              if info.get("required") and fid not in sent and fid not in named]
+    # Silent when the card cannot type it: Jira may fill it by default, and Jira's own refusal still blocks.
+    fields += _rejected_fields({}, unsent, details, None, None)
     if not fields:
         return None
     p["rejected_fields"] = fields
     finish_url = await _prefilled_finish_url(p, target, direct_target) if target is not None else None
     return HTTPException(status_code=422, detail={
         "fields": fields, "messages": [], "finish_url": finish_url, "blocked": False})
+
+
+async def _create_failure(p: dict, target, direct_target, message: str) -> HTTPException:
+    """A create that failed without Jira naming a field: the message, and the same finish link."""
+    return HTTPException(status_code=500, detail={
+        "message": message, "finish_url": await _prefilled_finish_url(p, target, direct_target)})
 
 
 _REJECTION_FALLBACK = "Jira could not create this ticket."
@@ -566,60 +584,88 @@ def _project_and_type_ids(direct_target, project: str, issue_type: str) -> tuple
     return (project_id if project_id.isdigit() else "", type_id if type_id.isdigit() else "")
 
 
-_FINISH_URL_MAX = 1900
+_FINISH_URL_MAX = 1800
 
 
 def _query_url(url: str, params: list[tuple[str, str]]) -> str:
     return url + "?" + "&".join(f"{k}={quote(v, safe='')}" for k, v in params)
 
 
-_WIKI_BULLET_RE = re.compile(r"^(\s*)-\s+")
-_WIKI_NUMBERED_RE = re.compile(r"^(\s*)\d+\.\s+")
-_WIKI_CODE_RE = re.compile(r"`([^`]+)`")
-_WIKI_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
-_WIKI_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
-_WIKI_ITALIC_RE = re.compile(r"(?<![\w*])\*(?!\s)([^*]+?)(?<!\s)\*(?![\w*])")
+_MD_HEADING_RE = re.compile(r"^\s*#{1,6}\s+")
+_MD_CODE_RE = re.compile(r"`([^`]+)`")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
+_MD_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
+_MD_ITALIC_RE = re.compile(r"(?<![\w*])\*(?!\s)([^*]+?)(?<!\s)\*(?![\w*])")
 
 
-def _wiki_markup(text: str) -> str:
+def _plain_text(text: str) -> str:
+    """Markdown as readable plain text: the create page shows a URL-prefilled description as typed text,
+    so markup would show through as raw symbols. Fenced code keeps its lines as written."""
     out: list[str] = []
     in_code = False
     for line in text.replace("\r\n", "\n").split("\n"):
         if line.strip().startswith("```"):
             in_code = not in_code
-            out.append("{code}")
             continue
         if in_code:
             out.append(line)
             continue
-        heading = re.match(r"^(#{1,6})\s+(.*)$", line)
-        if heading:
-            line = f"h{len(heading.group(1))}. {heading.group(2)}"
-        else:
-            line = _WIKI_BULLET_RE.sub(r"\1* ", line, count=1)
-            line = _WIKI_NUMBERED_RE.sub(r"\1# ", line, count=1)
-        line = _WIKI_CODE_RE.sub(r"{{\1}}", line)
-        line = _WIKI_LINK_RE.sub(r"[\1|\2]", line)
-        line = _WIKI_BOLD_RE.sub(lambda m: "\x00" + m.group(1) + "\x00", line)
-        line = _WIKI_ITALIC_RE.sub(r"_\1_", line)
-        out.append(line.replace("\x00", "*"))
+        line = _MD_HEADING_RE.sub("", line, count=1)
+        line = _MD_LINK_RE.sub(r"\1 (\2)", line)
+        line = _MD_CODE_RE.sub(r"\1", line)
+        line = _MD_BOLD_RE.sub(r"\1", line)
+        out.append(_MD_ITALIC_RE.sub(r"\1", line))
     return "\n".join(out)
 
 
-def _cloud_extra_params(p: dict) -> list[tuple[str, str]]:
+def _priority_id(direct_target, project: str, issue_type: str, name: str) -> str:
+    """The id of the priority this project's create screen offers under that name, or "" if none."""
+    from skills.jira.api import jira_api_for_target
+    from skills.jira.field_shaping import fetch_create_fields
+
+    meta = fetch_create_fields(lambda path: jira_api_for_target(direct_target, "GET", path), project, issue_type)
+    allowed = (meta.get("priority") or {}).get("allowedValues") or []
+    found = next((str(a.get("id") or "") for a in allowed if isinstance(a, dict)
+                  and str(a.get("name", "")).casefold() == name.casefold()), "")
+    return found if found.isdigit() else ""
+
+
+def _prefill_pairs(key: str, value) -> list[tuple[str, str]]:
+    """One parameter per value: text, numbers and dates as they are; options and users by id."""
+    pairs: list[tuple[str, str]] = []
+    for item in value if isinstance(value, list) else [value]:
+        if isinstance(item, dict):
+            text = str(item.get("id") or item.get("accountId") or "")
+        elif isinstance(item, (str, int, float)) and not isinstance(item, bool):
+            text = str(item).strip()
+        else:
+            text = ""
+        if text:
+            pairs.append((key, text))
+    return pairs
+
+
+def _cloud_extra_params(p: dict, priority_id: str = "") -> list[tuple[str, str]]:
     extra = p.get("extra_fields") if isinstance(p.get("extra_fields"), dict) else {}
     out: list[tuple[str, str]] = []
-    if isinstance(extra.get("labels"), list):
-        out += [("labels", label) for label in extra["labels"] if isinstance(label, str) and label.strip()]
-    if isinstance(extra.get("components"), list):
-        out += [("components", str(c["id"])) for c in extra["components"]
-                if isinstance(c, dict) and str(c.get("id", "")).isdigit()]
+    if priority_id:
+        out.append(("priority", priority_id))
+    if p.get("assignee_account_id"):
+        out.append(("assignee", str(p["assignee_account_id"])))
+    for key, value in extra.items():
+        if key == "labels" and isinstance(value, list):
+            out += [("labels", label) for label in value if isinstance(label, str) and label.strip()]
+        elif key == "components" and isinstance(value, list):
+            out += [("components", str(c["id"])) for c in value
+                    if isinstance(c, dict) and str(c.get("id", "")).isdigit()]
+        else:
+            out += _prefill_pairs(key, value)
     return out
 
 
 async def _prefilled_finish_url(p: dict, target, direct_target=None) -> str | None:
     """The finish link with the draft filled in. Cloud gets Jira's create-details form, which takes
-    the summary, description, labels and components; any lookup that fails leaves the plain link."""
+    the summary, description and the draft's other fields; any lookup that fails leaves it out."""
     plain = _finish_in_jira_url(target)  # host from the draft's target; ids from its REST target
     if plain is None:
         return None
@@ -643,9 +689,17 @@ async def _prefilled_finish_url(p: dict, target, direct_target=None) -> str | No
     if not target.is_cloud:
         return _query_url(plain, params)
     details = _finish_in_jira_url(target, "CreateIssueDetails!init.jspa")
-    extras = _cloud_extra_params(p)
+    priority_id = ""
+    if direct_target is not None and p.get("priority") and p.get("project") and p.get("issue_type"):
+        try:
+            priority_id = await asyncio.wait_for(
+                _run_sync(_priority_id, direct_target, str(p["project"]), str(p["issue_type"]), str(p["priority"])),
+                _FINISH_LOOKUP_SECONDS)
+        except Exception as exc:
+            _log.info("priority lookup for the finish link failed: %s", exc)
+    extras = _cloud_extra_params(p, priority_id)
     if p.get("description"):
-        full = _query_url(details, params + [("description", _wiki_markup(str(p["description"])))] + extras)
+        full = _query_url(details, params + [("description", _plain_text(str(p["description"])))] + extras)
         if len(full) <= _FINISH_URL_MAX:
             return full
     return _query_url(details, params + extras)
@@ -1243,7 +1297,8 @@ async def approve_draft(draft_id: str, body: dict = None):
                         messages = jira_err.get("errorMessages") or []
                         repair = await _field_repair_error(
                             p, direct_target, field_errors if isinstance(field_errors, dict) else {}, [],
-                            messages if isinstance(messages, list) else [], target)
+                            messages if isinstance(messages, list) else [], target,
+                            sent=_sent_field_ids(fields, p))
                         if repair is not None:
                             raise repair from exc
                         if isinstance(field_errors, dict) and field_errors:
@@ -1257,14 +1312,16 @@ async def approve_draft(draft_id: str, body: dict = None):
                                target.adapter, target.base_url, p.get("project"), msg)
                     created_obj = await _recover_created()
                     if created_obj is None:
-                        raise HTTPException(status_code=500, detail=f"Jira issue creation failed: {msg}") from exc
+                        raise await _create_failure(p, target, direct_target,
+                                                    f"Jira issue creation failed: {msg}") from exc
                     recovered = True
                 except Exception as exc:
                     _log.exception("jira-create approve failed (adapter=%s site=%s project=%s): %s",
                                    target.adapter, target.base_url, p.get("project"), exc)
                     created_obj = await _recover_created()
                     if created_obj is None:
-                        raise HTTPException(status_code=500, detail=f"Jira issue creation failed: {exc}") from exc
+                        raise await _create_failure(p, target, direct_target,
+                                                    f"Jira issue creation failed: {exc}") from exc
                     recovered = True
 
             issue_key = str(created_obj.get("key") or created_obj.get("issueKey") or "")
@@ -1283,7 +1340,8 @@ async def approve_draft(draft_id: str, body: dict = None):
                 if missing or isinstance(rest_errors, dict) or rest_messages:
                     repair = await _field_repair_error(
                         p, direct_target, rest_errors if isinstance(rest_errors, dict) else {}, missing,
-                        rest_messages if isinstance(rest_messages, list) else [], target)
+                        rest_messages if isinstance(rest_messages, list) else [], target,
+                        sent=_sent_field_ids(fields, p))
                     if repair is not None:
                         raise repair
                 reason = created_obj.get("message") if isinstance(created_obj, dict) else None
