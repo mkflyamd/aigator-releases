@@ -18,7 +18,16 @@ EXPIRY_WARNING_DAYS = 14
 # Each entry waives exactly one GHSA for exactly one package, at exactly the
 # reviewed severity, only while every installed copy is a dev dependency, until
 # review_by. Remove the entry once a patched release is available upstream.
-ACCEPTED_ADVISORIES: dict[str, dict] = {}
+ACCEPTED_ADVISORIES: dict[str, dict] = {
+    "GHSA-rwwr-mcmf-whxp": {
+        "package": "plist",
+        "severity": "high",
+        "reason": "plist 3.1.0 is a dev-only build dependency of electron-builder and is never shipped",
+        "owner": "mkflyamd",
+        "review_by": date(2027, 1, 20),
+        "tracking": "https://github.com/mkflyamd/aigator-releases/issues/279",
+    },
+}
 
 
 class AuditError(Exception):
