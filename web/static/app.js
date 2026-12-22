@@ -10578,6 +10578,14 @@ function _adfToPlainText(node) {
 }
 
 const _JIRA_MARKDOWN_FIELDS = new Set(['description', 'comment', 'body']);
+const _JIRA_FMT_ACTIONS = [
+  { name: 'bold', label: 'B', title: 'Bold (Ctrl+B)', wrap: ['**', '**', 'bold'] },
+  { name: 'italic', label: 'I', title: 'Italic (Ctrl+I)', wrap: ['_', '_', 'italic'] },
+  { name: 'heading', label: 'H', title: 'Heading', line: '# ' },
+  { name: 'bullets', label: '•', title: 'Bullet list', line: '- ' },
+  { name: 'link', label: 'Link', title: 'Link', link: true },
+  { name: 'code', label: '<>', title: 'Code', wrap: ['`', '`', 'code'] },
+];
 const _JIRA_EDITABLE_NOTE = 'Edit the fields above or just tell me here for changes.';
 
 function _renderJiraFieldValue(key, value) {
@@ -10590,10 +10598,9 @@ function _renderJiraFieldValue(key, value) {
   } else {
     text = String(value ?? '');
   }
-  if (isMarkdownField && typeof marked !== 'undefined') {
-    const raw = marked.parse(text);
+  if (isMarkdownField) {
     const tmp = document.createElement('div');
-    tmp.innerHTML = raw;
+    tmp.innerHTML = renderMarkdown(text);
     tmp
       .querySelectorAll('script,iframe,object,embed,form,input,button,style,link')
       .forEach((el) => el.remove());
@@ -10618,6 +10625,156 @@ function _renderJiraFieldValue(key, value) {
     html: escapeHtml(text.slice(0, 300)) + (text.length > 300 ? '\u2026' : ''),
     block: false,
   };
+}
+
+// Renders the ADF that the create path sends, so the card's Preview shows what Jira will receive.
+function _adfToHtml(node) {
+  if (!node || typeof node !== 'object') return '';
+  const kids = () => (node.content || []).map(_adfToHtml).join('');
+  const marked = (text, marks) =>
+    (marks || []).reduce((html, mark) => {
+      if (mark.type === 'strong') return `<strong>${html}</strong>`;
+      if (mark.type === 'em') return `<em>${html}</em>`;
+      if (mark.type === 'code') return `<code>${html}</code>`;
+      const href = mark.attrs?.href || '';
+      if (mark.type === 'link' && /^https?:\/\//i.test(href)) {
+        return `<a href="${escapeHtml(href).replace(/"/g, '&quot;')}" target="_blank" rel="noopener noreferrer">${html}</a>`;
+      }
+      return html;
+    }, escapeHtml(text));
+  switch (node.type) {
+    case 'doc':
+      return kids();
+    case 'paragraph':
+      return `<p>${kids() || '<br>'}</p>`;
+    case 'heading': {
+      const level = Math.min(6, Math.max(1, Number(node.attrs?.level) || 1));
+      return `<h${level}>${kids()}</h${level}>`;
+    }
+    case 'bulletList':
+      return `<ul>${kids()}</ul>`;
+    case 'orderedList':
+      return `<ol>${kids()}</ol>`;
+    case 'listItem':
+      return `<li>${kids()}</li>`;
+    case 'blockquote':
+      return `<blockquote>${kids()}</blockquote>`;
+    case 'codeBlock':
+      return `<pre><code>${kids()}</code></pre>`;
+    case 'table':
+      return `<table>${kids()}</table>`;
+    case 'tableRow':
+      return `<tr>${kids()}</tr>`;
+    case 'tableHeader':
+      return `<th>${kids()}</th>`;
+    case 'tableCell':
+      return `<td>${kids()}</td>`;
+    case 'mention':
+      return `<span class="gcc-mention">${escapeHtml(node.attrs?.text || '')}</span>`;
+    case 'text':
+      return marked(node.text || '', node.marks);
+    default:
+      return kids();
+  }
+}
+
+function _jiraApplyFormat(el, action) {
+  const { value, selectionStart: start, selectionEnd: end } = el;
+  let from = start;
+  let to = end;
+  let insert;
+  let selectFrom;
+  let selectTo;
+  if (action.line) {
+    from = start === 0 ? 0 : value.lastIndexOf('\n', start - 1) + 1;
+    const lineEnd = value.indexOf('\n', end);
+    to = lineEnd === -1 ? value.length : lineEnd;
+    insert = value.slice(from, to).split('\n').map((line) => action.line + line).join('\n');
+    selectFrom = from;
+    selectTo = from + insert.length;
+  } else if (action.link) {
+    const text = value.slice(start, end) || 'link text';
+    insert = `[${text}](https://)`;
+    selectFrom = start + text.length + 3;
+    selectTo = selectFrom + 'https://'.length;
+  } else {
+    const [open, close, placeholder] = action.wrap;
+    const text = value.slice(start, end) || placeholder;
+    insert = open + text + close;
+    selectFrom = start + open.length;
+    selectTo = selectFrom + text.length;
+  }
+  el.focus();
+  el.setRangeText(insert, from, to, 'preserve');
+  el.setSelectionRange(selectFrom, selectTo);
+  el.dispatchEvent(new Event('input'));
+}
+
+async function _jiraMarkdownPreviewHtml(text) {
+  const res = await fetch('/api/jira/adf-preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+  });
+  if (!res.ok) throw new Error(`adf preview failed: ${res.status}`);
+  return _adfToHtml((await res.json()).adf);
+}
+
+function _wireJiraMarkdownField(el) {
+  const toolbar = document.createElement('div');
+  toolbar.className = 'gcc-field-fmt';
+  toolbar.setAttribute('role', 'toolbar');
+  toolbar.setAttribute('aria-label', 'Formatting');
+  toolbar.hidden = true;
+  _JIRA_FMT_ACTIONS.forEach((action) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'gcc-field-fmt-btn';
+    btn.textContent = action.label;
+    btn.title = action.title;
+    btn.setAttribute('aria-label', action.title);
+    btn.addEventListener('mousedown', (event) => event.preventDefault());
+    btn.addEventListener('click', () => _jiraApplyFormat(el, action));
+    toolbar.appendChild(btn);
+  });
+  const label = document.createElement('div');
+  label.className = 'gcc-field-preview-label';
+  label.textContent = 'Preview';
+  const preview = document.createElement('div');
+  preview.className = 'gcc-field-markdown gcc-field-preview';
+  el.before(toolbar);
+  el.after(label, preview);
+
+  el.addEventListener('focus', () => {
+    toolbar.hidden = false;
+  });
+  el.addEventListener('blur', (event) => {
+    if (!toolbar.contains(event.relatedTarget)) toolbar.hidden = true;
+  });
+  el.addEventListener('keydown', (event) => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+    const name = { b: 'bold', i: 'italic' }[event.key.toLowerCase()];
+    if (!name) return;
+    event.preventDefault();
+    _jiraApplyFormat(el, _JIRA_FMT_ACTIONS.find((action) => action.name === name));
+  });
+
+  let timer = null;
+  let latest = 0;
+  const paint = async () => {
+    const seq = ++latest;
+    try {
+      const html = await _jiraMarkdownPreviewHtml(el.value);
+      if (seq === latest) preview.innerHTML = html;
+    } catch (_) {
+      if (seq === latest) preview.textContent = 'Preview unavailable.';
+    }
+  };
+  el.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(paint, 200);
+  });
+  paint();
 }
 
 // Plain-text seed for an editable Jira field (descriptions may arrive as ADF).
@@ -11047,7 +11204,20 @@ function _makeTellGatorButton(message, label = 'Tell Gator →') {
   return btn;
 }
 
-function _renderFinishInJira(card, anchor, finishUrl, copyText, primary) {
+// The text is read on click, so edits made to the card after the rejection are what gets copied.
+function _jiraDraftCopyText(card, data) {
+  const field = (name) => card.querySelector(`[data-jira-edit="${name}"]`);
+  const summary = field('summary');
+  const description = field('description');
+  return [
+    summary ? summary.value : data.summary,
+    description ? description.value : data.description,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+function _renderFinishInJira(card, anchor, finishUrl, draftText, primary) {
   card.querySelectorAll('.gcc-finish-jira').forEach((el) => el.remove());
   if (typeof finishUrl !== 'string' || !finishUrl.startsWith('https://')) return;
   const box = document.createElement('div');
@@ -11063,7 +11233,7 @@ function _renderFinishInJira(card, anchor, finishUrl, copyText, primary) {
   status.setAttribute('role', 'status');
   link.addEventListener('click', () => {
     Promise.resolve()
-      .then(() => navigator.clipboard.writeText(copyText))
+      .then(() => navigator.clipboard.writeText(draftText()))
       .then(() => 'Copied summary and description.')
       .catch(() => "Couldn't copy. Select the text on the card instead.")
       .then((text) => {
@@ -15858,6 +16028,12 @@ function _injectDraftApprovalCard(
   jiraEditFields.forEach((el) => {
     el.dataset.orig = el.value;
   });
+  if (config.service === 'jira') {
+    jiraEditFields.forEach((el) => {
+      if (el.tagName !== 'TEXTAREA' || !_JIRA_MARKDOWN_FIELDS.has(el.dataset.jiraEdit)) return;
+      _wireJiraMarkdownField(el);
+    });
+  }
 
   const openCalendarBtn = card.querySelector('.gcc-open-outlook-btn');
   const _applyWording =
@@ -16088,20 +16264,13 @@ function _injectDraftApprovalCard(
         card.querySelectorAll('[data-repair-id]').forEach((el) => (el.disabled = false));
         try {
           const parsed = JSON.parse(e.message);
-          const summaryEl = jiraEditFields.find((el) => el.dataset.jiraEdit === 'summary');
-          const descEl = jiraEditFields.find((el) => el.dataset.jiraEdit === 'description');
-          const copyText = [
-            summaryEl ? summaryEl.value : data.summary,
-            descEl ? descEl.value : data.description,
-          ]
-            .filter(Boolean)
-            .join('\n\n');
+          const draftText = () => _jiraDraftCopyText(card, data);
           if (repairFields.length) {
             card
               .querySelectorAll('.gcc-draft-error, .gcc-tell-gator-btn, .gcc-finish-jira')
               .forEach((el) => el.remove());
             _renderJiraRepairFields(card, approveBtn, repairFields);
-            _renderFinishInJira(card, approveBtn, parsed.finish_url, copyText);
+            _renderFinishInJira(card, approveBtn, parsed.finish_url, draftText);
           } else if (parsed && Array.isArray(parsed.fields) && Array.isArray(parsed.messages)) {
             // Jira named nothing we can ask for: show its words and offer to finish in Jira.
             _removeJiraRepairBox(card);
@@ -16120,7 +16289,7 @@ function _injectDraftApprovalCard(
               approveBtn.classList.remove('gcc-failed');
               approveBtn.style.display = 'none';
             }
-            _renderFinishInJira(card, errDiv, parsed.finish_url, copyText, blocked);
+            _renderFinishInJira(card, errDiv, parsed.finish_url, draftText, blocked);
           } else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             const lines = Object.entries(parsed).map(([f, m]) => `• ${f}: ${m}`);
             displayMsg = 'Required fields missing:\n' + lines.join('\n');

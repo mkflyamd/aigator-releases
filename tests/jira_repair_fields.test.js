@@ -250,7 +250,7 @@ function finishRow(url, { clipFails = false } = {}) {
     setTimeout: (fn, ms) => timers.push([fn, ms]),
   };
   const card = { querySelectorAll: () => [{ remove: () => removed.push(true) }] };
-  load('_renderFinishInJira', sandbox)(card, anchor, url, 'Title\n\nBody');
+  load('_renderFinishInJira', sandbox)(card, anchor, url, () => 'Title\n\nBody');
   return { anchor, removed, written, timers };
 }
 
@@ -289,6 +289,15 @@ test('clicking the link copies the text, says so, and clears the note later', as
   assert.strictEqual(timers[0][1], 3000);
   timers[0][0]();
   assert.strictEqual(status.textContent, '');
+});
+
+test('the copy reads the card as it is at click time, not as it was when Jira refused', () => {
+  const fields = { summary: { value: 'Edited title' }, description: { value: 'New **body**' } };
+  const card = { querySelector: (sel) => fields[/data-jira-edit="(\w+)"/.exec(sel)[1]] || null };
+  const copy = load('_jiraDraftCopyText', {});
+  assert.strictEqual(copy(card, { summary: 'Old', description: 'Old body' }), 'Edited title\n\nNew **body**');
+  const noFields = { querySelector: () => null };
+  assert.strictEqual(copy(noFields, { summary: 'S', description: '' }), 'S');
 });
 
 test('a clipboard that refuses says so in the status note', async () => {
@@ -406,4 +415,88 @@ test('a person list field with choices keeps the dropdown, not the picker', () =
   ]);
   assert.strictEqual(replaced.length, 1);
   assert(!created.some((e) => e.type === 'hidden'));
+});
+
+test('the Jira Preview renders ADF from the create path and escapes everything else', () => {
+  const escapeHtml = load('escapeHtml');
+  const adfToHtml = load('_adfToHtml', { escapeHtml });
+  const doc = {
+    type: 'doc',
+    content: [
+      { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Plan' }] },
+      {
+        type: 'paragraph',
+        content: [
+          { type: 'text', text: '<b>x</b> ', marks: [{ type: 'strong' }] },
+          { type: 'text', text: 'docs', marks: [{ type: 'link', attrs: { href: 'https://x.example/a' } }] },
+          { type: 'mention', attrs: { id: 'abc', text: '@Ana' } },
+        ],
+      },
+      { type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [] }] }] },
+      { type: 'codeBlock', content: [{ type: 'text', text: 'a < b' }] },
+      {
+        type: 'paragraph',
+        content: [{ type: 'text', text: 'j', marks: [{ type: 'link', attrs: { href: 'javascript:alert(1)' } }] }],
+      },
+    ],
+  };
+  const html = adfToHtml(doc);
+  assert.ok(html.startsWith('<h2>Plan</h2><p><strong>&lt;b&gt;x&lt;/b&gt; </strong>'));
+  assert.ok(html.includes('<a href="https://x.example/a" target="_blank" rel="noopener noreferrer">docs</a>'));
+  assert.ok(html.includes('<span class="gcc-mention">@Ana</span>'));
+  assert.ok(html.includes('<ul><li><p><br></p></li></ul>'));
+  assert.ok(html.includes('<pre><code>a &lt; b</code></pre>'));
+  assert.ok(!html.includes('javascript:'));
+  assert.ok(!html.includes('<b>'));
+});
+
+test('Ctrl+B style formatting wraps the selection, and lines get a prefix', () => {
+  const sandbox = {
+    escapeHtml: load('escapeHtml'),
+    Event: class {
+      constructor(type) {
+        this.type = type;
+      }
+    },
+  };
+  const applyFormat = load('_jiraApplyFormat', sandbox);
+  const field = (value, start, end) => {
+    const el = {
+      value,
+      selectionStart: start,
+      selectionEnd: end,
+      events: [],
+      focus() {},
+      setRangeText(text, from, to) {
+        this.value = this.value.slice(0, from) + text + this.value.slice(to);
+      },
+      setSelectionRange(a, b) {
+        this.selectionStart = a;
+        this.selectionEnd = b;
+      },
+      dispatchEvent(ev) {
+        this.events.push(ev.type);
+      },
+    };
+    return el;
+  };
+  const bold = { name: 'bold', wrap: ['**', '**', 'bold'] };
+  const heading = { name: 'heading', line: '# ' };
+  const link = { name: 'link', link: true };
+
+  let el = field('say hi', 4, 6);
+  applyFormat(el, bold);
+  assert.equal(el.value, 'say **hi**');
+  assert.deepEqual([el.selectionStart, el.selectionEnd], [6, 8]);
+  assert.deepEqual(el.events, ['input']);
+
+  el = field('one\ntwo', 0, 7);
+  applyFormat(el, heading);
+  assert.equal(el.value, '# one\n# two');
+
+  el = field('', 0, 0);
+  applyFormat(el, link);
+  assert.equal(el.value, '[link text](https://)');
+  assert.deepEqual([el.selectionStart, el.selectionEnd], [12, 20]);
+  assert.equal(el.value.slice(el.selectionStart, el.selectionEnd), 'https://');
 });

@@ -544,11 +544,11 @@ async def _rejection_error(p: dict, target, values, direct_target=None) -> HTTPE
     })
 
 
-def _finish_in_jira_url(target) -> str | None:
+def _finish_in_jira_url(target, page: str = "CreateIssue!default.jspa") -> str | None:
     """Jira's own create page on the draft's site, for when the card cannot ask for what Jira
     wants. Built from the stored target, never from anything Jira replied."""
     base = str(getattr(target, "base_url", "") or "").rstrip("/")
-    return f"{base}/secure/CreateIssue!default.jspa" if base.startswith("https://") else None
+    return f"{base}/secure/{page}" if base.startswith("https://") else None
 
 
 _FINISH_LOOKUP_SECONDS = 5
@@ -566,13 +566,64 @@ def _project_and_type_ids(direct_target, project: str, issue_type: str) -> tuple
     return (project_id if project_id.isdigit() else "", type_id if type_id.isdigit() else "")
 
 
+_FINISH_URL_MAX = 1900
+
+
+def _query_url(url: str, params: list[tuple[str, str]]) -> str:
+    return url + "?" + "&".join(f"{k}={quote(v, safe='')}" for k, v in params)
+
+
+_WIKI_BULLET_RE = re.compile(r"^(\s*)-\s+")
+_WIKI_NUMBERED_RE = re.compile(r"^(\s*)\d+\.\s+")
+_WIKI_CODE_RE = re.compile(r"`([^`]+)`")
+_WIKI_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
+_WIKI_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
+_WIKI_ITALIC_RE = re.compile(r"(?<![\w*])\*(?!\s)([^*]+?)(?<!\s)\*(?![\w*])")
+
+
+def _wiki_markup(text: str) -> str:
+    out: list[str] = []
+    in_code = False
+    for line in text.replace("\r\n", "\n").split("\n"):
+        if line.strip().startswith("```"):
+            in_code = not in_code
+            out.append("{code}")
+            continue
+        if in_code:
+            out.append(line)
+            continue
+        heading = re.match(r"^(#{1,6})\s+(.*)$", line)
+        if heading:
+            line = f"h{len(heading.group(1))}. {heading.group(2)}"
+        else:
+            line = _WIKI_BULLET_RE.sub(r"\1* ", line, count=1)
+            line = _WIKI_NUMBERED_RE.sub(r"\1# ", line, count=1)
+        line = _WIKI_CODE_RE.sub(r"{{\1}}", line)
+        line = _WIKI_LINK_RE.sub(r"[\1|\2]", line)
+        line = _WIKI_BOLD_RE.sub(lambda m: "\x00" + m.group(1) + "\x00", line)
+        line = _WIKI_ITALIC_RE.sub(r"_\1_", line)
+        out.append(line.replace("\x00", "*"))
+    return "\n".join(out)
+
+
+def _cloud_extra_params(p: dict) -> list[tuple[str, str]]:
+    extra = p.get("extra_fields") if isinstance(p.get("extra_fields"), dict) else {}
+    out: list[tuple[str, str]] = []
+    if isinstance(extra.get("labels"), list):
+        out += [("labels", label) for label in extra["labels"] if isinstance(label, str) and label.strip()]
+    if isinstance(extra.get("components"), list):
+        out += [("components", str(c["id"])) for c in extra["components"]
+                if isinstance(c, dict) and str(c.get("id", "")).isdigit()]
+    return out
+
+
 async def _prefilled_finish_url(p: dict, target, direct_target=None) -> str | None:
-    """The finish link with the draft's project, issue type and summary filled in. Any lookup
-    that fails leaves the plain link, so a rejected create never gets worse."""
-    url = _finish_in_jira_url(target)  # host from the draft's target; ids from its REST target
-    if url is None:
+    """The finish link with the draft filled in. Cloud gets Jira's create-details form, which takes
+    the summary, description, labels and components; any lookup that fails leaves the plain link."""
+    plain = _finish_in_jira_url(target)  # host from the draft's target; ids from its REST target
+    if plain is None:
         return None
-    params: dict[str, str] = {}
+    params: list[tuple[str, str]] = []
     if direct_target is not None and p.get("project") and p.get("issue_type"):
         try:
             project_id, type_id = await asyncio.wait_for(
@@ -582,14 +633,32 @@ async def _prefilled_finish_url(p: dict, target, direct_target=None) -> str | No
             _log.info("project lookup for the finish link failed: %s", exc)
         else:
             if project_id:
-                params["pid"] = project_id
+                params.append(("pid", project_id))
                 if type_id:
-                    params["issuetype"] = type_id
-    if params and p.get("summary"):
-        params["summary"] = " ".join(str(p["summary"]).split())
+                    params.append(("issuetype", type_id))
     if not params:
-        return url
-    return url + "?" + "&".join(f"{k}={quote(v, safe='')}" for k, v in params.items())
+        return plain
+    if p.get("summary"):
+        params.append(("summary", " ".join(str(p["summary"]).split())))
+    if not target.is_cloud:
+        return _query_url(plain, params)
+    details = _finish_in_jira_url(target, "CreateIssueDetails!init.jspa")
+    extras = _cloud_extra_params(p)
+    if p.get("description"):
+        full = _query_url(details, params + [("description", _wiki_markup(str(p["description"])))] + extras)
+        if len(full) <= _FINISH_URL_MAX:
+            return full
+    return _query_url(details, params + extras)
+
+
+@router.post("/api/jira/adf-preview", dependencies=[Depends(verify_csrf)])
+async def jira_adf_preview(body: dict):
+    from skills.jira.adf import markdown_to_adf
+
+    text = body.get("text")
+    if not isinstance(text, str) or len(text) > 32768:
+        raise HTTPException(status_code=400, detail="text must be a string of at most 32768 characters")
+    return {"adf": markdown_to_adf(text)}
 
 
 _CALENDAR_EDIT_MAX_LEN = {"subject": 255, "body": 32768}

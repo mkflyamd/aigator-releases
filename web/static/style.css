@@ -7711,6 +7711,73 @@ textarea.gcc-field-edit {
 .gcc-field-markdown p {
   margin: 0 0 4px;
 }
+.gcc-field-preview-label {
+  margin-top: 6px;
+  font-size: 0.72rem;
+  color: var(--text-sub, #999);
+}
+.gcc-field-preview {
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--border, #2a3a4a);
+  border-radius: 6px;
+}
+.gcc-field-preview table {
+  border-collapse: collapse;
+}
+.gcc-field-preview th,
+.gcc-field-preview td {
+  border: 1px solid var(--border, #2a3a4a);
+  padding: 2px 6px;
+}
+.gcc-field-preview ul,
+.gcc-field-preview ol {
+  margin: 0 0 4px;
+  padding-left: 1.2em;
+}
+.gcc-field-preview pre {
+  margin: 0 0 4px;
+  padding: 4px 6px;
+  overflow-x: auto;
+  background: var(--surface2);
+  border-radius: 4px;
+}
+.gcc-field-preview blockquote {
+  margin: 0 0 4px;
+  padding-left: 8px;
+  border-left: 3px solid var(--border);
+}
+.gcc-field-preview .gcc-mention {
+  color: var(--accent);
+}
+.gcc-field-fmt {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 380px;
+  margin-bottom: 4px;
+}
+.gcc-field-fmt[hidden] {
+  display: none;
+}
+.gcc-field-fmt-btn {
+  padding: 0.25rem 0.5rem;
+  font: inherit;
+  font-size: 0.78rem;
+  line-height: 1;
+  color: var(--text);
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.gcc-field-fmt-btn:hover {
+  background: var(--surface3);
+}
+.gcc-field-fmt-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 .gcc-tell-gator-btn {
   font-size: 0.82em;
   margin-top: 6px;
@@ -21289,7 +21356,9 @@ select.mcp-edit-input {
   background: var(--surface2, #1a2332);
   border: 1px solid var(--accent, #4ade80);
   border-radius: var(--radius-sm, 6px);
-  overflow: hidden;
+  max-height: 240px;
+  overflow-x: hidden;
+  overflow-y: auto;
   z-index: 9600;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
 }

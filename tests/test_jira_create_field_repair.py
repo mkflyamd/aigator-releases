@@ -291,18 +291,18 @@ def _finish_url(project, draft=None, targets=None, **extra):
 
 def test_the_finish_link_opens_the_create_page_with_the_project_type_and_summary_filled_in():
     url, calls = _finish_url(PROJECT)
-    assert url == f"{SITE}/secure/CreateIssue!default.jspa?pid=10042&issuetype=10007&summary=Borrow%20nodes"
+    assert url == f"{SITE}/secure/CreateIssueDetails!init.jspa?pid=10042&issuetype=10007&summary=Borrow%20nodes&description=d"
     assert calls == ["project/ARQ"]
 
 
 def test_the_summary_is_encoded_and_kept_to_one_line():
     url, _ = _finish_url(PROJECT, summary="Fix & ship #1" + chr(10) + "  now=100%")
-    assert url.endswith("&summary=Fix%20%26%20ship%20%231%20now%3D100%25")
+    assert "&summary=Fix%20%26%20ship%20%231%20now%3D100%25&description=d" in url
 
 
 def test_an_issue_type_jira_does_not_list_still_fills_the_project_and_summary():
     url, _ = _finish_url(PROJECT, issue_type="Epic")
-    assert url == f"{SITE}/secure/CreateIssue!default.jspa?pid=10042&summary=Borrow%20nodes"
+    assert url == f"{SITE}/secure/CreateIssueDetails!init.jspa?pid=10042&summary=Borrow%20nodes&description=d"
 
 
 def test_a_failed_project_lookup_leaves_the_plain_link():
@@ -322,12 +322,12 @@ def test_a_slow_project_lookup_gives_up_and_leaves_the_plain_link(monkeypatch):
 
 def test_a_non_digit_type_id_is_dropped_but_the_project_id_stays():
     url, _ = _finish_url({"id": "10042", "issueTypes": [{"id": "a&b", "name": "Request"}]})
-    assert url == f"{SITE}/secure/CreateIssue!default.jspa?pid=10042&summary=Borrow%20nodes"
+    assert url == f"{SITE}/secure/CreateIssueDetails!init.jspa?pid=10042&summary=Borrow%20nodes&description=d"
 
 
 def test_a_stray_entry_in_the_type_list_does_not_lose_the_project_id():
     url, _ = _finish_url({"id": "10042", "issueTypes": ["x", None, {"id": "10007", "name": "Request"}]})
-    assert url == f"{SITE}/secure/CreateIssue!default.jspa?pid=10042&issuetype=10007&summary=Borrow%20nodes"
+    assert url == f"{SITE}/secure/CreateIssueDetails!init.jspa?pid=10042&issuetype=10007&summary=Borrow%20nodes&description=d"
 
 
 def test_an_mcp_target_looks_nothing_up_and_gets_the_plain_link():
@@ -704,3 +704,58 @@ def test_on_server_a_person_is_sent_by_username():
     from routes.drafts import _coerce_repair_value
     field = {"name": "Reviewer", "type": "user", "allowed": [], "user_key": "name"}
     assert _coerce_repair_value(field, "wbachani") == {"name": "wbachani"}
+
+
+def test_cloud_finish_link_carries_labels_and_components_from_the_draft():
+    url, _ = _finish_url(PROJECT, extra_fields={"labels": ["gpu", "silo-ai"], "components": [{"id": "43242"}]})
+    assert url.endswith("&description=d&labels=gpu&labels=silo-ai&components=43242")
+
+
+def test_a_non_numeric_component_id_is_left_off_the_link():
+    url, _ = _finish_url(PROJECT, extra_fields={"components": [{"id": "x&y"}, {"name": "Silo"}]})
+    assert "components" not in url
+
+
+def test_an_overlong_description_is_left_off_but_labels_still_prefill():
+    url, _ = _finish_url(PROJECT, description="x" * 2500, extra_fields={"labels": ["gpu"]})
+    assert "description" not in url and url.endswith("&labels=gpu")
+
+
+def test_server_keeps_the_plain_create_page_and_never_sends_description_or_labels(monkeypatch):
+    import asyncio
+    from routes import drafts
+    monkeypatch.setattr(drafts, "_project_and_type_ids", lambda *_: ("10042", "10007"))
+    server = JiraTarget(id="builtin:https://jira.corp", base_url="https://jira.corp", adapter="builtin-rest",
+                        is_cloud=False)
+    p = {"project": "ARQ", "issue_type": "Request", "summary": "Borrow nodes", "description": "d",
+         "extra_fields": {"labels": ["gpu"]}}
+    url = asyncio.run(drafts._prefilled_finish_url(p, server, server))
+    assert url == "https://jira.corp/secure/CreateIssue!default.jspa?pid=10042&issuetype=10007&summary=Borrow%20nodes"
+
+
+def test_finish_link_sends_the_description_as_jira_wiki_markup(monkeypatch):
+    import asyncio
+    from urllib.parse import parse_qs, urlsplit
+    from routes import drafts
+    monkeypatch.setattr(drafts, "_project_and_type_ids", lambda *_: ("21576", "10593"))
+    cloud = JiraTarget(id="builtin:https://amd.atlassian.net", base_url="https://amd.atlassian.net",
+                       adapter="builtin-rest", is_cloud=True)
+    desc = "# GPU Request\n**Purpose:** train\n- item one\n1. first\nsee [docs](https://x.example/a) and `nodes`"
+    p = {"project": "ARQ", "issue_type": "Task", "summary": "GPU", "description": desc}
+    url = asyncio.run(drafts._prefilled_finish_url(p, cloud, cloud))
+    assert parse_qs(urlsplit(url).query)["description"] == [
+        "h1. GPU Request\n*Purpose:* train\n* item one\n# first\nsee [docs|https://x.example/a] and {{nodes}}"]
+    assert "%0A" in url and "%23" not in url.split("description=")[0]
+
+
+def test_adf_preview_returns_the_same_adf_the_create_path_sends():
+    import asyncio
+    import pytest
+    from fastapi import HTTPException
+    from routes import drafts
+    from skills.jira.adf import markdown_to_adf
+    text = "# Plan\n**Bold** and [docs](https://x.example/a)\n- one"
+    assert asyncio.run(drafts.jira_adf_preview({"text": text})) == {"adf": markdown_to_adf(text)}
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(drafts.jira_adf_preview({"text": 5}))
+    assert refused.value.status_code == 400
