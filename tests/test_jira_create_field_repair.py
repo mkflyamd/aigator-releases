@@ -637,6 +637,11 @@ def test_a_required_reporter_is_not_listed_because_jira_defaults_it_to_the_signe
     assert [f["id"] for f in r.json()["detail"]["fields"]] == [START]
 
 
+def test_fields_deferred_by_an_earlier_attempt_do_not_hide_a_required_field_on_the_next():
+    r = _approve(_draft(deferred_ids=[TEAM]), _rest({START: "Start date is required."}, []))
+    assert [f["id"] for f in r.json()["detail"]["fields"]] == [START, TEAM]
+
+
 def test_a_create_that_fails_outright_still_carries_the_finish_link():
     def rest(target, verb, path, body=None):
         if verb == "GET" and "createmeta" in path:
