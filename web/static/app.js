@@ -11162,7 +11162,8 @@ function _showApprovalWarning(approveBtn, result) {
         'Applied, but Jira did not confirm every change. Check the issue.',
     );
   }
-  approveBtn.textContent = partial ? 'Applied with a warning' : 'Applied via Atlassian MCP';
+  if (!partial) approveBtn.textContent = 'Applied via Atlassian MCP';
+  else if (!result.issue_key) approveBtn.textContent = 'Applied with a warning';
   const note = document.createElement('div');
   note.className = 'gcc-draft-warning';
   note.style.cssText = 'font-size:0.82em;margin-top:6px;white-space:pre-wrap;';
@@ -16210,6 +16211,11 @@ function _injectDraftApprovalCard(
       approveBtn.classList.add('gcc-approved');
       approveBtn.classList.remove('gcc-failed');
       if (config.service === 'jira' && _json.issue_key) {
+        const titleEl = card.querySelector('.gcc-title');
+        if (titleEl) {
+          titleEl.textContent =
+            'Created ' + _json.issue_key + (_json.ok === 'partial' ? ' with a warning' : '');
+        }
         const fieldsEl = card.querySelector('.gcc-fields');
         if (fieldsEl) {
           const label = ['Created ' + _json.issue_key];

@@ -65,10 +65,10 @@ def _inline(text: str, marks: "list | None" = None) -> list:
     return nodes
 
 
-def _paragraph(line: str, blank_text: bool = False) -> dict:
+def _paragraph(line: str) -> dict:
     nodes = _inline(line)
     if not nodes:
-        return {"type": "paragraph", "content": [{"type": "text", "text": ""}] if blank_text else []}
+        return {"type": "paragraph"}
     return {"type": "paragraph", "content": nodes}
 
 
@@ -145,6 +145,6 @@ def markdown_to_adf(text: str) -> dict:
                     i += 1
                 content.append({"type": "blockquote", "content": quoted})
             else:
-                content.append(_paragraph(line, blank_text=True))
+                content.append(_paragraph(line))
                 i += 1
     return {"version": 1, "type": "doc", "content": content}

@@ -1374,9 +1374,10 @@ async def approve_draft(draft_id: str, body: dict = None):
                 raise HTTPException(status_code=502, detail=f"Jira issue verification read failed: {exc}") from exc
             cf = read_back.get("fields", {}) if isinstance(read_back, dict) else {}
             confirmed, rejected = compare_jira_fields(fields, cf)
+            field_labels = {"description": "Description", "summary": "Summary"}
             warnings = late_warnings + [
-                f"{f} was not verified as requested: {ev['requested']!r}."
-                for f, ev in rejected.items()
+                f"Jira did not confirm {field_labels.get(f, f)} matches the draft. Check the issue."
+                for f in rejected
             ]
             if recovered:
                 warnings.insert(0, "An earlier attempt had already created this ticket, so it was not created again.")
