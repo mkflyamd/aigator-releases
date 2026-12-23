@@ -209,6 +209,26 @@ def test_the_record_keeps_the_session_title_so_a_peer_can_be_named(world):
     assert agent_suspend.suspended_record(a)["title"] == "Design head"
 
 
+def test_the_record_keeps_the_permission_mode_the_agent_last_reported(world, monkeypatch):
+    a = pty_id()
+    monkeypatch.setattr(agent_suspend.agent_state, "read_mode", lambda pid: "auto" if pid == a else None)
+    world["live"][a] = labels(session="claude-sess-9")
+    world["states"][a] = idle_for(IDLE * 4)
+    agent_suspend.sweep(NOW)
+    agent_suspend.sweep(NOW + IDLE)
+    assert agent_suspend.suspended_record(a)["mode"] == "auto"
+
+
+def test_the_record_has_no_mode_when_the_agent_never_reported_one(world, monkeypatch):
+    a = pty_id()
+    monkeypatch.setattr(agent_suspend.agent_state, "read_mode", lambda pid: None)
+    world["live"][a] = labels(session="claude-sess-9")
+    world["states"][a] = idle_for(IDLE * 4)
+    agent_suspend.sweep(NOW)
+    agent_suspend.sweep(NOW + IDLE)
+    assert "mode" not in agent_suspend.suspended_record(a)
+
+
 def test_suspended_claude_agents_are_listed_for_other_agents_to_find(world):
     a, b = pty_id(), pty_id()
     world["live"][a] = labels(session="claude-sess-9")
