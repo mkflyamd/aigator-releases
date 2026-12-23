@@ -23,9 +23,10 @@ PROMPT_SCREEN = (
 
 
 class FakePty:
-    def __init__(self, text="", last_user_input=0.0, done=False):
+    def __init__(self, text="", last_user_input=0.0, done=False, dirty=False):
         self.text = text
         self.last_user_input = last_user_input
+        self.dirty = dirty
         self.done = done
 
     def read_from(self, since):
@@ -66,7 +67,9 @@ def calls(monkeypatch):
         if pty_id in ptys and ptys[pty_id].done:
             raise agent_wake.WakeRefused("exited", "The agent exited before it was ready.")
 
-    async def type_message(pty_id, text):
+    async def type_message(pty_id, text, may_paste=None):
+        if may_paste is not None:
+            may_paste()
         c.typed.append((pty_id, text))
 
     async def resume(req, pty_id, woken_by, woken_preview="", labels=None, guard=None):
@@ -110,17 +113,16 @@ async def test_a_message_is_typed_into_a_session_nobody_is_using(calls):
     assert agent_wake.claim("vendor-1")
 
 
-async def test_a_message_is_never_typed_while_someone_has_the_session_open_in_gator(calls):
+async def test_a_session_open_in_gator_with_no_keystrokes_still_gets_the_message(calls):
     calls.viewer = True
-    with pytest.raises(HostError, match="using"):
-        await LocalPtyHost().deliver("pty-1", "hello")
-    assert calls.typed == []
+    await LocalPtyHost().deliver("pty-1", "hello")
+    assert calls.typed == [("pty-1", "hello")]
     assert agent_wake.claim("vendor-1")
 
 
 async def test_a_message_is_never_typed_right_after_local_keystrokes(calls):
     calls.ptys["pty-1"].last_user_input = time.time() - 2
-    with pytest.raises(HostError, match="using"):
+    with pytest.raises(session_host.InUse):
         await LocalPtyHost().deliver("pty-1", "hello")
     assert calls.typed == []
 
@@ -156,7 +158,7 @@ async def test_a_cancel_between_the_paste_and_the_enter_waits_for_the_enter(call
     steps = []
     pasted = asyncio.Event()
 
-    async def paste_then_enter(pty_id, text):
+    async def paste_then_enter(pty_id, text, may_paste=None):
         steps.append("paste")
         pasted.set()
         await asyncio.sleep(0.05)
@@ -498,11 +500,14 @@ def test_the_resume_question_is_only_looked_for_at_the_end_of_the_screen(calls):
     assert LocalPtyHost._resume_prompt_showing("pty-1") is False
 
 
-async def test_someone_opening_the_session_while_the_message_waits_to_be_typed_stops_it(calls, monkeypatch):
+async def test_a_keystroke_while_the_message_waits_to_be_typed_stops_it(calls, monkeypatch):
     monkeypatch.setattr(session_host, "TYPE_SETTLE_SECONDS", 0.01)
-    answers = iter([False, True])
-    monkeypatch.setattr(terminal, "has_viewer", lambda sid, seconds=0: next(answers, True))
-    with pytest.raises(HostError, match="using"):
+
+    async def typing_starts(pty_id, timeout):
+        calls.ptys["pty-1"].last_user_input = time.time()
+
+    monkeypatch.setattr(agent_wake, "_wait_ready", typing_starts)
+    with pytest.raises(session_host.InUse):
         await LocalPtyHost().deliver("pty-1", "hello")
     assert calls.typed == []
     assert agent_wake.claim("vendor-1")

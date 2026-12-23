@@ -19,7 +19,7 @@ from typing import Awaitable, Callable
 
 from remote import commands, prompts
 from remote.guard import limit
-from remote.session_host import Declined, HostError, NoTypedAnswer, OpenElsewhere, Project, RestoredSession, SessionHost, StalePrompt
+from remote.session_host import DraftHeld as HostDraftHeld, Declined, HostError, InUse as HostInUse, NoTypedAnswer, NotSubmitted as HostNotSubmitted, OpenElsewhere, Project, RestoredSession, SessionHost, StalePrompt
 from remote.state import State
 
 _log = logging.getLogger(__name__)
@@ -57,6 +57,18 @@ class Elsewhere(RemoteError):
 class Aborted(RemoteError):
     """A wake that was called off (the lane was stopped, or Remote control turned off): nothing
     went wrong, so nothing is reported."""
+
+
+class InUse(RemoteError):
+    """A person is typing in the session, so nothing was typed: the message waits for them to pause."""
+
+
+class DraftHeld(RemoteError):
+    """The user is away and left a half-written message in the session, so nothing was typed."""
+
+
+class NotSubmitted(RemoteError):
+    """The message was typed, but the user typed too before Enter, so it was not sent."""
 
 
 class PromptRefused(RemoteError):
@@ -393,27 +405,38 @@ class RemoteService:
         self._persist(session)
         return session
 
-    async def send(self, session_id: str, text: str, proceed: Callable[[], bool] | None = None) -> None:
+    async def send(
+        self, session_id: str, text: str, proceed: Callable[[], bool] | None = None, *, force: bool = False
+    ) -> None:
         """Types `text` into a running session. A failure is looked at again: the idle sweep may
         have suspended the process in the meantime, and then the message needs a wake, not an error.
-        `proceed` is asked at the moment of typing: a no raises Aborted and nothing is typed."""
+        `proceed` is asked at the moment of typing: a no raises Aborted and nothing is typed. A person typing raises
+        InUse, and an away user's half-written draft raises DraftHeld unless `force`; nothing is typed then either."""
         session = self.get(session_id)
         try:
-            await self._deliver(session, text, proceed)
-        except (Refusal, Aborted):
+            await self._deliver(session, text, proceed, force)
+        except (Refusal, Aborted, InUse, DraftHeld, NotSubmitted):
             raise
         except RemoteError:
             if await self.needs_wake(session):
                 raise Asleep(f"{session.short} is asleep.") from None
             raise
 
-    async def _deliver(self, session: Session, text: str, proceed: Callable[[], bool] | None = None) -> None:
+    async def _deliver(
+        self, session: Session, text: str, proceed: Callable[[], bool] | None = None, force: bool = False
+    ) -> None:
         if session.kind != STARTED:
             raise Refusal("Messages to another agent go through its name, not through Remote control.")
         try:
-            await self._host.deliver(session.pty_id, text, proceed=proceed)
+            await self._host.deliver(session.pty_id, text, proceed=proceed, **({"force": True} if force else {}))
         except Declined as exc:
             raise Aborted(session.short) from exc
+        except HostInUse as exc:
+            raise InUse(str(exc)) from exc
+        except HostDraftHeld as exc:
+            raise DraftHeld(str(exc)) from exc
+        except HostNotSubmitted as exc:
+            raise NotSubmitted(str(exc)) from exc
         except HostError as exc:
             raise RemoteError(str(exc), exc.permanent) from exc
         session.last_activity = session.awaiting_since = self._clock()
