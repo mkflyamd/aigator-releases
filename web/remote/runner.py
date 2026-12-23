@@ -1,0 +1,609 @@
+"""Turns channel messages into service calls and service events into channel replies.
+
+Loop guards: Gator's own posts are ignored by the crocodile marker and by recorded post ids.
+Each batch advances the stored last-processed id before anything runs, so a crash or restart
+never runs a message twice."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import logging
+import time
+from dataclasses import dataclass
+from typing import Callable
+
+from remote import commands
+from remote.channel import AutosendOff, Channel, InboundMessage
+from remote import master as master_window
+from remote.guard import Guard, limit
+from remote.peers import Peer, PeerDirectory, PeerRefused, addressable, resolve as resolve_peer
+from remote.master import Master
+from remote.service import Aborted, Asleep, Event, Refusal, RemoteError, RemoteService, Session
+from remote.session_host import current_branch
+from remote.state import State
+from remote.window import ChatWindow
+from teams_remote_control import _COMMAND_RE as LEGACY_CODE_RE
+
+_log = logging.getLogger(__name__)
+
+STALE_SECONDS = 15 * 60.0
+AGENT_LABEL = "Claude"
+WAITING_HEADLINE = "Waiting for your answer."
+_TAGS = ("gator", AGENT_LABEL.lower())
+_RESERVED_NAMES = frozenset((*commands.RESERVED, "all", *_TAGS))
+
+
+@dataclass
+class _Turn:
+    """One request being worked on. `acked` means the user has been told it is taking a while."""
+
+    started: float
+    last_note: float
+    acked: bool = False
+
+
+def _state_word(session: Session) -> str:
+    if session.state in (commands.SLEEPING, commands.FAILED):
+        return session.state
+    if session.waiting:
+        return commands.WAITING
+    return commands.WORKING if session.awaiting_since is not None else commands.IDLE
+
+
+class RemoteRunner:
+    def __init__(
+        self,
+        channel: Channel,
+        service: RemoteService,
+        guard: Guard,
+        state: State,
+        clock: Callable[[], float] = time.time,
+        stale_seconds: float | Callable[[], float] = STALE_SECONDS,
+        master: Master | None = None,
+        first_prompt_hint: str = "",
+        branch_of: Callable[[str], str | None] = current_branch,
+        peers: PeerDirectory | None = None,
+    ):
+        self._channel = channel
+        self._service = service
+        self._guard = guard
+        self._state = state
+        self._clock = clock
+        self._stale = stale_seconds
+        self._master = master or Master(state, clock)
+        self._hint = first_prompt_hint
+        self._branch_of = branch_of
+        self._peers = peers
+        self._turns: dict[str, _Turn] = {}
+        self._enabled = False
+        self._stop_failure_logged: float | None = None
+        self._autosend_noticed = False
+        self._window = ChatWindow(channel.name, state, clock)
+        self._already_open = False
+        self._not_sent_noticed: set[str] = set()
+        self._wakes: set[asyncio.Task] = set()
+        self._not_armed_noticed: object = None
+        service.subscribe(self._on_event)
+
+    def sync_enabled(self, enabled: bool) -> None:
+        """The channel joins the shared window while its switch is on. `stop all` is stored, so it
+        holds across a backend restart until the switch is turned off and on again."""
+        channel = self._channel.name
+        if enabled and not self._enabled:
+            self._autosend_noticed = False
+        elif not enabled:
+            if self._state.disarmed(channel):
+                self._state.set_disarmed(channel, False)
+            self._window.close()
+        self._enabled = enabled
+        self._sync_guard()
+
+    def _sync_guard(self) -> None:
+        if self._enabled and self._master.active() and not self._state.disarmed(self._channel.name):
+            self._guard.arm()
+        else:
+            self._guard.disarm()
+            self._service.abort_wakes()
+
+    @property
+    def live(self) -> bool:
+        """Armed now: the switch is on, the window is open, and `stop all` has not been sent."""
+        return self._enabled and self._guard.armed and self._master.active()
+
+    @property
+    def window_open(self) -> bool:
+        return self._master.active()
+
+    async def restore(self) -> None:
+        await self._service.restore()
+
+    async def shutdown(self) -> None:
+        """Ends the background wakes before the backend goes down."""
+        self._service.abort_wakes()
+        tasks = list(self._wakes)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def announce_online(self) -> None:
+        """Its text is about opening a chat, so it is not said into one that is already open."""
+        if not self._window.is_open():
+            await self._post(commands.online())
+
+    async def _post(self, text: str) -> None:
+        try:
+            await asyncio.to_thread(self._channel.post, text)
+        except AutosendOff:
+            if not self._autosend_noticed:
+                self._autosend_noticed = True
+                _log.info("Remote control is not replying on %s: auto-send is off", self._channel.name)
+        except Exception as exc:
+            _log.warning("Remote control could not post a reply: %s", exc)
+
+    async def poll(self) -> None:
+        await self.process(await asyncio.to_thread(self._channel.poll))
+
+    async def process(self, messages: list[InboundMessage]) -> None:
+        """`messages` is newest first, as the channel returns it."""
+        channel = self._channel.name
+        last = self._state.last_id(channel)
+        if last is None:
+            self._state.set_last_id(channel, messages[0].id if messages else "")
+            return
+        if not messages:
+            return
+        ids = [m.id for m in messages]
+        fresh = messages[: ids.index(last)] if last in ids else messages
+        self._state.set_last_id(channel, messages[0].id)
+        skipped = 0
+        for message in reversed(fresh):
+            if self._is_own(message):
+                continue
+            await self._close_if_expired()
+            command = commands.parse(message.text) or await self._untagged(message)
+            if command is None:
+                continue
+            if not self.live:
+                await self._note_not_armed(message)
+                continue
+            if message.created_at > 0 and self._clock() - message.created_at > limit(self._stale):
+                skipped += 1
+                continue
+            if command.kind == "open":
+                self._already_open = self._window.open(message.created_at)
+                if not self._already_open:
+                    self._not_sent_noticed.clear()
+            elif command.kind not in ("stop_all", "bye"):
+                self._window.extend()
+            await self._run(command)
+        if skipped:
+            await self._post(commands.stale_skipped(skipped, limit(self._stale)))
+
+    async def _untagged(self, message: InboundMessage) -> commands.Command | None:
+        """An ordinary message inside the open window, routed like `@gator <text>`. Anything with no
+        timestamp, that arrived before the window opened, or that the older `/code` relay owns, is not
+        ours. A long message or one with an attachment is not sent to the agent: the self-chat is
+        often a notepad, so pasted mail or logs must not become prompts."""
+        if not self._window.is_open() or message.created_at <= 0 or message.created_at < self._window.opened_at():
+            return None
+        text = message.text.strip()
+        if not text or LEGACY_CODE_RE.match(message.text):
+            return None
+        mention = commands.LEADING_MENTION_RE.match(text)
+        if mention and mention.group(1).lower() not in _TAGS and self._service.resolve(mention.group(1)) is None:
+            return None
+        if message.attachments:
+            await self._note_not_sent(message, "attachment", commands.attachment_not_sent)
+            return None
+        if len(text) > commands.UNTAGGED_MAX_CHARS:
+            await self._note_not_sent(message, "too long", commands.too_long)
+            return None
+        command = commands.parse(f"@gator {text}")
+        return dataclasses.replace(command, tagged=False) if command else None
+
+    async def _note_not_armed(self, message: InboundMessage) -> None:
+        """A command that arrives while the switch is on but no window is open gets one plain line,
+        and nothing runs: "timed out" when a window ran out, "not turned on" when none was opened
+        (an upgrade, or after Disarm). Said once per window."""
+        if not self._enabled or self._unhandled_deadline() is not None:
+            return
+        record = self._master.record()
+        key = record["deadline"] if record else "never"
+        if self._not_armed_noticed == key:
+            return
+        if message.created_at > 0 and self._clock() - message.created_at > limit(self._stale):
+            return
+        self._not_armed_noticed = key
+        await self._post(commands.not_armed() if record is None else commands.timed_out_reply(master_window.ARM_SECONDS))
+
+    async def _note_not_sent(self, message: InboundMessage, reason: str, reply: Callable[[], str]) -> None:
+        """One plain line per reason per window, however many messages are held back."""
+        if reason in self._not_sent_noticed or not self.live:
+            return
+        if self._clock() - message.created_at > limit(self._stale):
+            return
+        self._not_sent_noticed.add(reason)
+        await self._post(reply())
+
+    async def _close_if_expired(self) -> None:
+        if self._window.expired():
+            self._window.close()
+            await self._post(commands.chat_closed_quiet())
+
+    def _is_own(self, message: InboundMessage) -> bool:
+        return commands.is_own_message(message.text) or self._state.is_own_post(
+            self._channel.name, message.id
+        )
+
+    async def _run(self, command: commands.Command) -> None:
+        stops = command.kind in ("stop", "stop_all")
+        if not stops and not self._guard.allow_command():
+            if self._guard.slow_down_due():
+                await self._post(commands.slow_down(self._guard.wait_seconds()))
+            return
+        try:
+            await self._dispatch(command)
+        except Refusal as exc:
+            await self._post(str(exc))
+        except RemoteError as exc:
+            await self._post(commands.error_reply(str(exc)))
+        except Exception:
+            _log.warning("Remote command %s failed", command.kind, exc_info=True)
+            await self._post(commands.command_failed())
+
+    async def _dispatch(self, command: commands.Command) -> None:
+        kind = command.kind
+        if kind == "help":
+            await self._post(commands.help_text(self._window.is_open()))
+        elif kind == "open":
+            await self._post(commands.already_open() if self._already_open else commands.greeting())
+        elif kind == "bye":
+            self._window.close()
+            await self._post(commands.chat_closed_bye())
+        elif kind == "list":
+            await self._post(await self._list_text())
+        elif kind == "status":
+            await self._post(self._status(command.name))
+        elif kind == "stop":
+            await self._service.stop(self._pick(command.name, required=True)[0].id)
+        elif kind == "stop_all":
+            await self._stop_all()
+        else:
+            await self._send(command.text, command.tagged)
+
+    async def _stop_all(self) -> None:
+        stopped, failed = await self._service.stop_all()
+        if failed:
+            await self._post(
+                commands.stop_all_failed(
+                    ", ".join(s.short for s in failed), ", ".join(s.short for s in stopped)
+                )
+            )
+            return
+        self._guard.stop_all()
+        self._state.set_disarmed(self._channel.name, True)
+        self._window.close()
+        await self._post(commands.stopped(len(stopped)) if stopped else commands.no_sessions())
+
+    def _pick(self, name: str | None, required: bool = False) -> list[Session]:
+        if name:
+            session = self._service.resolve(name)
+            if session is None:
+                raise Refusal(commands.session_not_found(name))
+            return [session]
+        sessions = self._service.list()
+        if required and len(sessions) != 1:
+            if not sessions:
+                raise Refusal(commands.no_sessions())
+            raise Refusal(commands.which_to_stop([s.short for s in sessions]))
+        return sessions
+
+    def _reserved(self) -> frozenset[str]:
+        return _RESERVED_NAMES | {s.short for s in self._service.list()}
+
+    async def _peer_list(self, *, refresh: bool = False) -> list[Peer]:
+        """The other agents in the default project that can be messaged. A listing that fails is no
+        reason to refuse a command that is not about them."""
+        if self._peers is None:
+            return []
+        try:
+            project = self._service.default_project()
+            if project is None:
+                return []
+            exclude = {s.pty_id for s in self._service.list()}
+            return await self._peers.peers(project.id, exclude, refresh=refresh)
+        except Exception as exc:
+            _log.warning("Remote control could not list the other agents: %s", exc)
+            return []
+
+    async def _list_text(self) -> str:
+        peers = await self._peer_list(refresh=True)
+        reserved = self._reserved()
+        names = [p.name.casefold() for p in peers]
+        rows, reach = [], ""
+        for peer in peers[: commands.PEERS_SHOWN]:
+            by_name = addressable(peer, reserved) and names.count(peer.name.casefold()) == 1
+            token = peer.name if by_name else peer.short
+            reach = reach or token
+            shown = commands.peer_label(peer.name) if by_name else f"{commands.peer_label(peer.name)} ({peer.short})"
+            rows.append((shown, peer.state))
+        return commands.session_list(
+            [(s.short, s.project.name, _state_word(s)) for s in self._service.list()],
+            rows,
+            max(0, len(peers) - commands.PEERS_SHOWN),
+            reach,
+        )
+
+    async def _try_peer(self, text: str, colon_only: bool = False) -> bool:
+        """Sends `text` to the other agent its first words name. False when they name none."""
+        peers = await self._peer_list()
+        found = resolve_peer(peers, text, self._reserved(), colon_only) if peers else None
+        if found is None:
+            return False
+        if found.peer is None:
+            first = found.candidates[0]
+            await self._audit_refusal(first.name, "ambiguous_name", "Several agents share that name.", text)
+            raise Refusal(commands.peer_ambiguous(first.name, [(p.short, p.state) for p in found.candidates]))
+        await self._message_peer(found.peer, found.text)
+        return True
+
+    async def _audit_refusal(self, peer_name: str, code: str, reason: str, text: str) -> None:
+        import agent_wake
+
+        sender = {"name": f"{self._channel.name.title()} chat"}
+        try:
+            await asyncio.to_thread(agent_wake.audit_refusal, sender, peer_name, code, reason, text)
+        except Exception:
+            _log.warning("could not audit a refused message to %s", peer_name, exc_info=True)
+
+    async def _message_peer(self, peer: Peer, text: str) -> None:
+        if not text:
+            raise Refusal(commands.mention_needs_text(commands.peer_label(peer.name)))
+        wait = self._peers.limiter.wait_seconds(peer.session_id)
+        if wait:
+            await self._audit_refusal(peer.name, "peer_limit", "The hourly limit for that agent was reached.", text)
+            raise Refusal(commands.peer_limit(peer.name, self._peers.limiter.limit, wait))
+        try:
+            woke = await self._peers.deliver(peer, text, f"{self._channel.name.title()} chat")
+        except PeerRefused as exc:
+            raise Refusal(commands.peer_refused(peer.name, exc.reason)) from exc
+        await self._post(commands.peer_sent(peer.name, woke))
+
+    def _describe(self, sessions: list[Session]) -> str:
+        return commands.session_list([(s.short, s.project.name, _state_word(s)) for s in sessions])
+
+    def _status(self, name: str | None) -> str:
+        sessions = self._pick(name)
+        if len(sessions) != 1:
+            return self._describe(sessions)
+        s = sessions[0]
+        since = s.awaiting_since if s.awaiting_since is not None else s.last_activity
+        return commands.session_status(
+            s.short, _state_word(s), since, s.last_activity, project=s.project.name, several=self._several(s)
+        )
+
+    async def _send(self, text: str, tagged: bool = True) -> None:
+        """A message to a session. `@name text`, `name text` and `name: text` pick one; otherwise the
+        waiting session if exactly one waits, else the only running one, else a new session in the
+        default project. Another agent in the project is reached by its name, and only when the message
+        carries the `@gator` tag: an open chat window never routes to one."""
+        mention = commands.LEADING_MENTION_RE.match(text)
+        if mention:
+            name, rest = mention.group(1), (mention.group(2) or "").strip()
+            session = self._service.resolve(name)
+            if session is not None:
+                if not rest:
+                    raise Refusal(commands.mention_needs_text(session.short))
+                await self._deliver(session, rest)
+                return
+            if name.lower() not in _TAGS:
+                if tagged and await self._try_peer(text):
+                    return
+                recent = sorted(self._service.list(), key=lambda s: s.last_activity, reverse=True)
+                raise Refusal(commands.unknown_mention(name, [s.short for s in recent]))
+            if not rest:
+                await self._post(commands.help_text(self._window.is_open()))
+                return
+            text = rest
+        first, _, rest = text.partition(" ")
+        named = self._service.resolve(first.rstrip(":"))
+        if named is not None and rest.strip():
+            await self._deliver(named, rest.strip())
+            return
+        sessions = self._service.list()
+        waiting = [s for s in sessions if s.waiting]
+        # A waiting session is being answered: the answer may start with a peer's name, so only
+        # `name: text` reaches the peer then.
+        if tagged and await self._try_peer(text, colon_only=bool(waiting)):
+            return
+        if len(waiting) == 1:
+            await self._deliver(waiting[0], text)
+        elif len(sessions) == 1:
+            await self._deliver(sessions[0], text)
+        elif sessions:
+            raise Refusal(commands.which_session([s.short for s in sessions]))
+        else:
+            project = self._service.default_project()
+            if project is None:
+                raise Refusal(commands.no_default_project())
+            prompt = f"{text}\n\n{self._hint}" if self._hint else text
+            self._begin(await self._service.start(project, prompt))
+
+    async def _deliver(self, session: Session, text: str) -> None:
+        if await self._service.needs_wake(session):
+            await self._start_wake(session, text)
+            return
+        try:
+            await self._service.send(session.id, text)
+        except Asleep:
+            await self._start_wake(session, text)
+            return
+        except Refusal:
+            raise
+        except RemoteError as exc:
+            raise Refusal(self._lane_copy(commands.send_failed, session, str(exc))) from exc
+        self._begin(session)
+
+    async def _start_wake(self, session: Session, text: str) -> None:
+        """Answers at once and wakes in the background: a wake takes seconds, and the polling loop
+        must keep running. begin_wake refuses a second wake of the same lane and one too soon after
+        a failure, so a burst of messages cannot start more than one."""
+        self._service.begin_wake(session)
+        await self._post(self._lane_copy(commands.waking, session))
+        task = asyncio.create_task(self._wake(session, text))
+        self._service.attach_wake(session, task)
+        self._wakes.add(task)
+        task.add_done_callback(self._wakes.discard)
+
+    async def _wake(self, session: Session, text: str) -> None:
+        try:
+            await self._service.wake(session, text, proceed=lambda: self._guard.armed)
+        except Aborted:
+            return
+        except RemoteError as exc:
+            if session.stopping:
+                return
+            await self._post(self._lane_copy(commands.wake_failed, session, str(exc), permanent=exc.permanent))
+        except Exception:
+            _log.warning("Remote wake of %s failed", session.short, exc_info=True)
+            if session.stopping:
+                return
+            await self._post(self._lane_copy(commands.wake_failed, session))
+        else:
+            self._begin(session)
+
+    def _begin(self, session: Session) -> None:
+        now = self._clock()
+        self._turns[session.id] = _Turn(started=now, last_note=now)
+
+    async def _on_event(self, event: Event) -> None:
+        session = event.session
+        turn = self._turns.pop(session.id, None)
+        if not self.live:
+            return
+        short = session.short
+        several = self._several(session)
+        project = session.project.name
+        if event.kind in ("completed", "input-required"):
+            waiting = event.kind == "input-required" or commands.asks_a_question(event.text)
+            session.waiting = waiting
+            if waiting:
+                headline = WAITING_HEADLINE
+            elif turn is None:
+                headline = "Done."
+            elif not turn.acked:
+                headline = ""
+            else:
+                headline = commands.done_headline(self._clock() - turn.started)
+            await self._post(
+                commands.agent_result(AGENT_LABEL, short, headline, event.text, waiting, several, project=project)
+            )
+        elif event.kind == "failed":
+            await self._post(commands.agent_exited(short, project=project, several=several))
+        elif event.kind == "canceled":
+            await self._post(commands.agent_stopped(short, project=project, several=several))
+        elif event.kind == "lost":
+            await self._post(commands.lane_lost(short, project=project, several=several))
+        elif event.kind == "replaced":
+            await self._post(commands.lane_replaced(short, project=project, several=several))
+        elif event.kind == "duplicate":
+            await self._post(commands.duplicate_lane(short, project=project, several=several))
+        else:
+            await self._post(commands.working_ack(short, event.kind, project=project, several=several))
+
+    def _lane_copy(self, build, session: Session, *args, **kwargs) -> str:
+        return build(session.short, *args, project=session.project.name, several=self._several(session), **kwargs)
+
+    def _several(self, session: Session) -> bool:
+        return self._service.several(session)
+
+    async def _report_progress(self) -> None:
+        """A turn that outlives ACK_DELAY_SECONDS gets one 'Working on it', then 'Still working' every
+        PROGRESS_SECONDS. A turn that finishes first never gets either, so a quick answer is one message."""
+        now = self._clock()
+        live = {s.id: s for s in self._service.list()}
+        for session_id, turn in list(self._turns.items()):
+            session = live.get(session_id)
+            if session is None:
+                self._turns.pop(session_id, None)
+            elif not turn.acked and now - turn.started >= commands.ACK_DELAY_SECONDS:
+                turn.acked, turn.last_note = True, now
+                branch = await asyncio.to_thread(self._branch_of, session.project.repo_path)
+                await self._post(
+                    commands.working(session.short, branch, len(live) > 1, project=session.project.name)
+                )
+            elif turn.acked and now - turn.last_note >= commands.PROGRESS_SECONDS:
+                turn.last_note = now
+                await self._post(
+                    commands.progress(
+                        session.short, now - turn.started, project=session.project.name, several=len(live) > 1
+                    )
+                )
+
+    async def tick(self) -> None:
+        self._sync_guard()
+        if self._master.active():
+            self._not_armed_noticed = None
+        if self._master.expired():
+            await self._expire()
+        elif self.live:
+            await self._warn_if_due()
+        if self.live:
+            await self._close_if_expired()
+            await self._report_progress()
+        await self._service.tick()
+
+    @property
+    def deadline_pending(self) -> bool:
+        """The window has closed and this channel's sessions have not been stopped for it yet."""
+        return self._unhandled_deadline() is not None
+
+    def _unhandled_deadline(self) -> float | None:
+        record = self._master.record()
+        if record is None or not self._master.expired():
+            return None
+        if self._state.channel_value(self._channel.name, "expiry_handled") == record["deadline"]:
+            return None
+        return record["deadline"]
+
+    async def _stop_at_deadline(self) -> bool:
+        """Stops every session the way `stop all` does. A session that will not stop is retried on
+        the next tick, so the caller only goes on once none are left. True when the stop
+        finished for a window that is still closed."""
+        deadline = self._unhandled_deadline()
+        if deadline is None:
+            return False
+        stopped, failed = await self._service.stop_all()
+        if failed:
+            if self._stop_failure_logged != deadline:
+                self._stop_failure_logged = deadline
+                _log.warning("Remote control expired but %s would not stop; retrying", ", ".join(s.short for s in failed))
+            return False
+        self._state.set_channel_value(self._channel.name, "expiry_handled", deadline)
+        if self._master.active():
+            return False
+        self._guard.stop_all()
+        self._window.close()
+        return True
+
+    async def stop_after_deadline(self) -> None:
+        """A channel whose switch is off still stops its sessions at the deadline, and says nothing."""
+        await self._stop_at_deadline()
+
+    async def _expire(self) -> None:
+        if await self._stop_at_deadline():
+            await self._post(commands.timed_out(master_window.ARM_SECONDS))
+
+    async def _warn_if_due(self) -> None:
+        record = self._master.record()
+        if record is None:
+            return
+        deadline = record["deadline"]
+        channel = self._channel.name
+        if self._master.remaining() > master_window.WARN_SECONDS:
+            return
+        if self._state.channel_value(channel, "warned") == deadline:
+            return
+        self._state.set_channel_value(channel, "warned", deadline)
+        await self._post(commands.turns_off_soon(master_window.WARN_SECONDS))

@@ -46,6 +46,26 @@ def _isolated_secure_store(tmp_path, monkeypatch):
     yield
 
 
+@pytest.fixture
+def autosend_gate(monkeypatch):
+    """The self-chat auto-send gate, set on purpose. Starts on; a test turns it off with
+    `autosend_gate["on"] = False`."""
+    from relay import settings
+
+    gate = {"on": True}
+    monkeypatch.setattr(settings, "self_chat_autosend_allowed", lambda: gate["on"])
+    return gate
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_remote_state(tmp_path, monkeypatch):
+    """The remote-control window is stored in ~/.gator; tests must never write there."""
+    from remote import state
+
+    monkeypatch.setattr(state, "_shared", state.State(tmp_path / "remote-state.json"))
+    yield
+
+
 @pytest.fixture(autouse=True)
 def _jira_browse_url_default(monkeypatch):
     """Make jira_browse_url() independent of the host's JIRA_BASE_URL.

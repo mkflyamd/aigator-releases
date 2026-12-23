@@ -18,7 +18,29 @@ EXPIRY_WARNING_DAYS = 14
 # Each entry waives exactly one GHSA for exactly one package, at exactly the
 # reviewed severity, only while every installed copy is a dev dependency, until
 # review_by. Remove the entry once a patched release is available upstream.
-ACCEPTED_ADVISORIES: dict[str, dict] = {}
+ACCEPTED_ADVISORIES: dict[str, dict] = {
+    "GHSA-rwwr-mcmf-whxp": {
+        "package": "plist",
+        "severity": "high",
+        "reason": "plist 3.1.0 is a dev-only build dependency of electron-builder and is never shipped",
+        "owner": "mkflyamd",
+        "review_by": date(2027, 1, 20),
+        "tracking": "https://github.com/mkflyamd/aigator-releases/issues/279",
+    },
+}
+
+
+# Python advisories are passed to `uv audit --ignore-until-fixed`, so each entry
+# stops waiving as soon as a fix exists, and also once review_by has passed.
+UV_ACCEPTED_ADVISORIES: dict[str, dict] = {
+    "GHSA-rr9w-vmjp-9cg9": {
+        "package": "pillow",
+        "reason": "pillow <= 13.0.0 ImageMath division crash has no fixed release; the app never calls ImageMath",
+        "owner": "mkflyamd",
+        "review_by": date(2027, 1, 20),
+        "tracking": "https://github.com/mkflyamd/aigator-releases/issues/285",
+    },
+}
 
 
 class AuditError(Exception):
@@ -262,8 +284,18 @@ def check_npm(today: date | None = None) -> int:
     return 1 if result.blocking else 0
 
 
+def uv_audit_command(today: date) -> list[str]:
+    command = ["uv", "audit", "--locked"]
+    for advisory_id, waiver in UV_ACCEPTED_ADVISORIES.items():
+        if today <= waiver["review_by"]:
+            command += ["--ignore-until-fixed", advisory_id]
+        else:
+            print(f"WARNING: uv waiver for {advisory_id} expired on {waiver['review_by'].isoformat()}; treating as blocking.")
+    return command
+
+
 def main() -> int:
-    if run(["uv", "audit", "--locked"]):
+    if run(uv_audit_command(date.today())):
         return 1
     return check_npm()
 
