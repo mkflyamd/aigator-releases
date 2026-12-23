@@ -10689,7 +10689,11 @@ function _jiraApplyFormat(el, action) {
     from = start === 0 ? 0 : value.lastIndexOf('\n', start - 1) + 1;
     const lineEnd = value.indexOf('\n', end);
     to = lineEnd === -1 ? value.length : lineEnd;
-    insert = value.slice(from, to).split('\n').map((line) => action.line + line).join('\n');
+    insert = value
+      .slice(from, to)
+      .split('\n')
+      .map((line) => action.line + line)
+      .join('\n');
     selectFrom = from;
     selectTo = from + insert.length;
   } else if (action.link) {
@@ -10759,7 +10763,10 @@ function _wireJiraMarkdownField(el) {
     const name = { b: 'bold', i: 'italic' }[event.key.toLowerCase()];
     if (!name) return;
     event.preventDefault();
-    _jiraApplyFormat(el, _JIRA_FMT_ACTIONS.find((action) => action.name === name));
+    _jiraApplyFormat(
+      el,
+      _JIRA_FMT_ACTIONS.find((action) => action.name === name),
+    );
   });
 
   let timer = null;
@@ -11338,7 +11345,9 @@ function _buildPeoplePicker(controlId, tabId) {
       let users = [];
       try {
         const ctx = encodeURIComponent(tabId || _activeTabId || 'default');
-        const r = await fetch('/api/jira/user-search?q=' + encodeURIComponent(q) + '&context_id=' + ctx);
+        const r = await fetch(
+          '/api/jira/user-search?q=' + encodeURIComponent(q) + '&context_id=' + ctx,
+        );
         const data = await r.json();
         users = Array.isArray(data.users) ? data.users : [];
       } catch (_) {}
@@ -16193,12 +16202,15 @@ function _injectDraftApprovalCard(
             'info',
           );
         }
-        const note = err.detail && typeof err.detail === 'object' && typeof err.detail.message === 'string'
-          ? err.detail
-          : null;
+        const note =
+          err.detail && typeof err.detail === 'object' && typeof err.detail.message === 'string'
+            ? err.detail
+            : null;
         const rawDetail = note
           ? note.message
-          : typeof err.detail === 'object' ? JSON.stringify(err.detail) : err.detail || '';
+          : typeof err.detail === 'object'
+            ? JSON.stringify(err.detail)
+            : err.detail || '';
         const failure = new Error(_approveFailureMessage(res.status, rawDetail));
         if (note && typeof note.finish_url === 'string') failure.finishUrl = note.finish_url;
         throw failure;
@@ -16323,7 +16335,13 @@ function _injectDraftApprovalCard(
           tellBtn.style.cssText = 'margin-top:6px;font-size:0.82em;';
           (errDiv || approveBtn.parentNode).after(tellBtn);
         }
-        _renderFinishInJira(card, repairFields.length ? approveBtn : errDiv, finishUrl, draftText, blocked);
+        _renderFinishInJira(
+          card,
+          repairFields.length ? approveBtn : errDiv,
+          finishUrl,
+          draftText,
+          blocked,
+        );
       }
     }
   });
