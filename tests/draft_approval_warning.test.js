@@ -83,7 +83,11 @@ test('a partial create names the ticket and lists each unverified field', () => 
       'duedate was not verified as requested.',
     ],
   });
-  assert.strictEqual(approveBtn.textContent, 'Applied ✓', 'the created-issue label set by the caller stays');
+  assert.strictEqual(
+    approveBtn.textContent,
+    'Applied ✓',
+    'the created-issue label set by the caller stays',
+  );
   const text = inserted[0].node.textContent;
   assert.match(text, /Created ARQ-1853/);
   assert.match(text, /https:\/\/amd\.atlassian\.net\/browse\/ARQ-1853/);
@@ -111,7 +115,10 @@ test('a created Jira card is titled with the key, and says so when a field was n
   const i = source.indexOf("if (config.service === 'jira' && _json.issue_key)");
   assert(i > 0, 'handler sets the created title');
   const block = source.slice(i, source.indexOf('const fieldsEl', i));
-  assert.match(block, /'Created ' \+ _json\.issue_key \+ \(_json\.ok === 'partial' \? ' with a warning' : ''\)/);
+  assert.match(
+    block,
+    /'Created ' \+ _json\.issue_key \+ \(_json\.ok === 'partial' \? ' with a warning' : ''\)/,
+  );
 });
 
 test('the approve click handler consults the helper before navigating away', () => {

@@ -295,7 +295,10 @@ test('the copy reads the card as it is at click time, not as it was when Jira re
   const fields = { summary: { value: 'Edited title' }, description: { value: 'New **body**' } };
   const card = { querySelector: (sel) => fields[/data-jira-edit="(\w+)"/.exec(sel)[1]] || null };
   const copy = load('_jiraDraftCopyText', {});
-  assert.strictEqual(copy(card, { summary: 'Old', description: 'Old body' }), 'Edited title\n\nNew **body**');
+  assert.strictEqual(
+    copy(card, { summary: 'Old', description: 'Old body' }),
+    'Edited title\n\nNew **body**',
+  );
   const noFields = { querySelector: () => null };
   assert.strictEqual(copy(noFields, { summary: 'S', description: '' }), 'S');
 });
@@ -316,7 +319,11 @@ test('every envelope, even one with no messages, takes the envelope branch with 
     source.indexOf("typeof parsed === 'object' && !Array.isArray(parsed)"),
   );
   assert(!branch.includes('tellGatorMsg'));
-  assert(source.includes('_renderFinishInJira(card, repairFields.length ? approveBtn : errDiv, finishUrl, draftText, blocked)'));
+  assert(
+    /_renderFinishInJira\(\s*card,\s*repairFields\.length \? approveBtn : errDiv,\s*finishUrl,\s*draftText,\s*blocked,?\s*\)/.test(
+      source,
+    ),
+  );
 });
 
 // Hidden with the "Have Gator look it up" button in app.js; restore together.
@@ -429,21 +436,38 @@ test('the Jira Preview renders ADF from the create path and escapes everything e
         type: 'paragraph',
         content: [
           { type: 'text', text: '<b>x</b> ', marks: [{ type: 'strong' }] },
-          { type: 'text', text: 'docs', marks: [{ type: 'link', attrs: { href: 'https://x.example/a' } }] },
+          {
+            type: 'text',
+            text: 'docs',
+            marks: [{ type: 'link', attrs: { href: 'https://x.example/a' } }],
+          },
           { type: 'mention', attrs: { id: 'abc', text: '@Ana' } },
         ],
       },
-      { type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [] }] }] },
+      {
+        type: 'bulletList',
+        content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [] }] }],
+      },
       { type: 'codeBlock', content: [{ type: 'text', text: 'a < b' }] },
       {
         type: 'paragraph',
-        content: [{ type: 'text', text: 'j', marks: [{ type: 'link', attrs: { href: 'javascript:alert(1)' } }] }],
+        content: [
+          {
+            type: 'text',
+            text: 'j',
+            marks: [{ type: 'link', attrs: { href: 'javascript:alert(1)' } }],
+          },
+        ],
       },
     ],
   };
   const html = adfToHtml(doc);
   assert.ok(html.startsWith('<h2>Plan</h2><p><strong>&lt;b&gt;x&lt;/b&gt; </strong>'));
-  assert.ok(html.includes('<a href="https://x.example/a" target="_blank" rel="noopener noreferrer">docs</a>'));
+  assert.ok(
+    html.includes(
+      '<a href="https://x.example/a" target="_blank" rel="noopener noreferrer">docs</a>',
+    ),
+  );
   assert.ok(html.includes('<span class="gcc-mention">@Ana</span>'));
   assert.ok(html.includes('<ul><li><p><br></p></li></ul>'));
   assert.ok(html.includes('<pre><code>a &lt; b</code></pre>'));
