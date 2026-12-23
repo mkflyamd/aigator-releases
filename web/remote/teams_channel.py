@@ -7,13 +7,15 @@ import logging
 import re
 from datetime import datetime, timezone
 
-from remote.channel import ChannelRefused, InboundMessage, require_autosend, teams_html
+from remote.channel import ChannelRefused, InboundMessage, PostUncertain, require_autosend, teams_html
 from remote.commands import is_own_message
 from remote.state import State
 
 _log = logging.getLogger(__name__)
 
 SELF_CHAT_ID = "48:notes"
+_SERVER_ANSWERED = "Skype API:"  # the detail Teams gives when the server answered with an error
+_TIMED_OUT = 408
 _FRACTION = re.compile(r"(\.\d{6})\d+")
 _QUOTE = re.compile(
     r"<blockquote\b[^>]*itemtype=[\"']http://schema\.skype\.com/Reply[\"'][^>]*>.*?</blockquote>",
@@ -30,6 +32,14 @@ def fetch_messages(chat_id: str) -> list[dict]:
     skype_token, messaging_service = skype.get_auth()
     raw, _ = skype.read_messages(chat_id, skype_token, messaging_service, limit=10)
     return _normalize_skype_messages(raw, _get_my_mri(), _get_my_name())
+
+
+def _not_posted(exc: Exception) -> bool:
+    """True only for a client error the Teams server answered: it refused the message. A 5xx or a timeout can
+    come after the server stored it, so those are never taken as "not posted"."""
+    status = getattr(exc, "status_code", None)
+    answered = str(getattr(exc, "detail", "")).startswith(_SERVER_ANSWERED)
+    return answered and isinstance(status, int) and 400 <= status < 500 and status != _TIMED_OUT
 
 
 def send_message(chat_id: str, content: str) -> str:
@@ -92,6 +102,9 @@ class TeamsSelfChat:
             if raw.get("message_type") == "message"
         ]
 
+    def poll_replies(self) -> list[InboundMessage]:
+        return []
+
     def post(self, text: str, reply_to: str | None = None) -> str:
         if not self.is_own_self_chat():
             _log.warning("Remote control refused to post: %s is not the own self-chat", self._chat_id)
@@ -103,7 +116,9 @@ class TeamsSelfChat:
         try:
             message_id = send_message(self._chat_id, content)
         except Exception as exc:
-            raise ChannelRefused(str(exc)) from exc
+            if _not_posted(exc):
+                raise ChannelRefused(str(exc)) from exc
+            raise PostUncertain(str(exc)) from exc
         if message_id:
             self._state.record_post(self.name, message_id)
         return message_id

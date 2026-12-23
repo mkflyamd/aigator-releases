@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 from remote import commands
@@ -6,7 +8,7 @@ from remote.guard import Guard
 from remote.master import Master
 from remote.runner import RemoteRunner
 from remote.service import PROMPT_GRACE_SECONDS, RemoteService
-from remote.session_host import HostError, HostSession, Project, StalePrompt
+from remote.session_host import OPEN_ELSEWHERE_MESSAGE, Declined, HostError, HostSession, OpenElsewhere, Project, StalePrompt
 from remote.state import State
 
 
@@ -39,6 +41,7 @@ class FakeHost:
         self.woke_with = []
         self.unreachable = False
         self.suspend_on_deliver = False
+        self.elsewhere = {}
 
     async def spawn(self, project, labels=None):
         self.spawn_labels.append(labels)
@@ -52,7 +55,9 @@ class FakeHost:
             raise HostError("The terminal host did not answer.")
         return list(self.restorable)
 
-    async def deliver(self, pty_id, text):
+    async def deliver(self, pty_id, text, proceed=None):
+        if proceed is not None and not proceed():
+            raise Declined("Remote control turned off before the message was typed.")
         if self.exit_on_deliver:
             raise ProcessExit()
         if self.crash_on_deliver:
@@ -80,11 +85,18 @@ class FakeHost:
     async def saved(self, project, vendor_session_id):
         return vendor_session_id in self.saved_ids
 
+    async def open_elsewhere(self, pty_id, project, vendor_session_id):
+        if self.unreachable:
+            raise HostError("The terminal host did not answer.")
+        return self.elsewhere.get(pty_id)
+
     async def wake(self, pty_id, project, labels, vendor_session_id=None, cancelled=lambda: False):
         self.woken.append((pty_id, project.id, labels))
         self.woke_with.append((vendor_session_id, cancelled))
         if self.wake_gate is not None:
             await self.wake_gate.wait()
+        if pty_id in self.elsewhere:
+            raise OpenElsewhere(OPEN_ELSEWHERE_MESSAGE)
         if self.wake_error is not None:
             raise self.wake_error
         self.sleeping_ids.discard(pty_id)
@@ -99,6 +111,9 @@ class FakeHost:
 
     async def last_message(self, pty_id):
         return self.last.get(pty_id, "")
+
+    async def last_step(self, pty_id):
+        return getattr(self, "steps", {}).get(pty_id, "")
 
     async def output(self, pty_id, since):
         return ("", since)
@@ -146,6 +161,13 @@ OTHER = Project(id="other", name="Other", repo_path="C:/repo/other")
 THIRD = Project(id="third", name="Third", repo_path="C:/repo/third")
 
 
+async def settled(runner):
+    """Waits for every background task the runner started (queued sends, reply parts, wakes), so a test reads
+    what was typed or posted only after the drains have run."""
+    while runner._wakes:
+        await asyncio.gather(*list(runner._wakes), return_exceptions=True)
+
+
 class World:
     def __init__(self, tmp_path):
         self.tmp = tmp_path
@@ -155,6 +177,7 @@ class World:
         Master(self.state, self.clock).arm()
         self.hint = ""
         self.branch = "main"
+        self.terminals = None
         self.build()
 
     def build(self):
@@ -170,6 +193,7 @@ class World:
             stale_seconds=900,
             first_prompt_hint=self.hint,
             branch_of=lambda path: self.branch,
+            terminals=self.terminals,
         )
         self.runner.sync_enabled(True)
 
@@ -182,6 +206,9 @@ class World:
 
     async def feed(self, *msgs):
         await self.runner.process(list(reversed(msgs)))  # the channel returns newest first
+
+    async def settle(self):
+        await settled(self.runner)
 
 
 @pytest.fixture
@@ -265,7 +292,7 @@ async def test_messages_sent_while_offline_run_once_when_fresh_and_are_skipped_w
         w.msg(103, "@gator fresh", age=14 * 60),
     )
     assert w.host.delivered == [("pty-1", "fresh")]
-    notice = [p for p in w.channel.posted if "Skipped" in p]
+    notice = [p for p in w.channel.posted if "Not sent" in p]
     assert notice == [commands.stale_skipped(2, 900)]
 
 
@@ -273,8 +300,9 @@ async def test_more_than_20_commands_in_10_minutes_are_rate_limited(w):
     await baselined(w)
     for i in range(21):
         await w.feed(w.msg(101 + i, f"@gator msg {i}"))
+    await w.settle()
     assert len(w.host.delivered) == 20
-    assert sum("Slow down" in p for p in w.channel.posted) == 1
+    assert sum("Not sent: too many" in p for p in w.channel.posted) == 21 - 20
 
 
 async def test_stop_all_still_works_after_the_rate_limit_is_hit(w):
@@ -383,6 +411,7 @@ async def test_named_send_goes_to_that_session(w):
     await w.feed(w.msg(101, "@gator first"))
     await w.service.start(OTHER, "second")
     await w.feed(w.msg(102, "@gator other hello there"))
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-2", "hello there")
 
 
@@ -471,17 +500,19 @@ async def test_working_leaves_the_branch_out_when_there_is_none(w):
     assert "Branch" not in w.channel.posted[0]
 
 
-async def test_still_working_is_posted_at_most_every_two_minutes(w):
+async def test_still_working_is_posted_every_five_minutes_and_names_the_last_step(w):
     await baselined(w)
     await w.feed(w.msg(101, "@gator go"))
-    for step in (20, 100, 100, 100, 30):
+    w.host.steps = {"pty-1": "running tests"}
+    for step in (20, 150, 150, 150, 150):
         w.clock.now += step
         await w.runner.tick()
     assert w.channel.posted == [
         commands.working("budget", "main", False, project="Budget"),
-        commands.progress("budget", 220, project="Budget"),
-        commands.progress("budget", 350, project="Budget"),
+        commands.progress("budget", 320, "running tests", project="Budget"),
+        commands.progress("budget", 620, "running tests", project="Budget"),
     ]
+    assert "Last step: running tests." in w.channel.posted[1]
 
 
 async def test_done_between_fifteen_seconds_and_a_minute_is_plain_done(w):
@@ -539,6 +570,7 @@ async def test_the_first_prompt_of_a_new_session_carries_the_brevity_hint_and_la
     await baselined(w)
     await w.feed(w.msg(101, "@gator go"))
     await w.feed(w.msg(102, "@gator again"))
+    await w.settle()
     assert w.host.delivered == [("pty-1", f"go\n\n{commands.BREVITY_HINT}"), ("pty-1", "again")]
 
 
@@ -547,6 +579,7 @@ async def test_a_leading_name_that_is_a_session_routes_to_it(w):
     await w.feed(w.msg(101, "@gator go"))
     await w.feed(w.msg(102, "@budget run the tests"))
     await w.feed(w.msg(103, "@gator @Budget: and lint"))
+    await w.settle()
     assert w.host.delivered == [("pty-1", "go"), ("pty-1", "and lint")]
 
 
@@ -562,6 +595,7 @@ async def test_a_leading_gator_or_agent_name_is_just_the_request(w):
     await baselined(w)
     await w.feed(w.msg(101, "@gator @gator go"))
     await w.feed(w.msg(102, "@gator @claude again"))
+    await w.settle()
     assert w.host.delivered == [("pty-1", "go"), ("pty-1", "again")]
 
 
@@ -604,7 +638,7 @@ async def test_a_question_from_the_agent_is_forwarded(w):
     await w.runner.tick()
     assert w.channel.posted[-1] == commands.agent_result(
         "Claude", "budget", "Waiting for your answer.", "Delete the folder?", waiting=True, project="Budget"
-    )
+    )[0]
 
 
 async def test_an_agent_that_exits_is_reported(w):
@@ -621,7 +655,7 @@ async def test_a_finished_turn_with_no_text_is_never_a_bare_done(w):
     w.host.states["pty-1"] = {"state": "idle", "at": w.clock.now + 5}
     w.host.last["pty-1"] = ""
     await w.runner.tick()
-    assert w.channel.posted[-1] == commands.agent_result("Claude", "budget", "Done.", "", project="Budget")
+    assert w.channel.posted[-1] == commands.agent_result("Claude", "budget", "Done.", "", project="Budget")[0]
     assert "No text came back." in w.channel.posted[-1]
 
 
@@ -639,6 +673,7 @@ async def test_bare_text_goes_to_the_only_running_session_even_in_another_projec
     await baselined(w)
     await w.service.start(OTHER, "elsewhere")
     await w.feed(w.msg(101, "@gator say ok"))
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-1", "say ok")
     assert [s.project.id for s in w.service.list()] == ["other"]
 
@@ -655,6 +690,7 @@ async def test_bare_text_goes_to_the_one_waiting_session_among_several(w):
     await w.service.start(OTHER, "b")
     w.service.list()[1].waiting = True
     await w.feed(w.msg(101, "@gator say ok"))
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-2", "say ok")
 
 
@@ -685,6 +721,7 @@ async def test_a_name_with_a_colon_picks_the_session(w):
     await w.service.start(OTHER, "b")
     await w.service.start(BUDGET, "a")
     await w.feed(w.msg(101, "@gator other: say ok"))
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-1", "say ok")
 
 
@@ -692,6 +729,7 @@ async def test_a_named_send_reaches_a_session_in_another_project(w):
     await baselined(w)
     await w.service.start(OTHER, "b")
     await w.feed(w.msg(101, "@gator other say ok"))
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-1", "say ok")
 
 
