@@ -58,6 +58,15 @@ def autosend_gate(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _hermetic_remote_state(tmp_path, monkeypatch):
+    """The remote-control window is stored in ~/.gator; tests must never write there."""
+    from remote import state
+
+    monkeypatch.setattr(state, "_shared", state.State(tmp_path / "remote-state.json"))
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _jira_browse_url_default(monkeypatch):
     """Make jira_browse_url() independent of the host's JIRA_BASE_URL.
 
