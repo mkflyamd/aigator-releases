@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -225,19 +226,33 @@ async def resume_suspended(
     pty_id: str,
     woken_by: str,
     woken_preview: str = "",
+    labels: dict[str, str] | None = None,
+    guard: Callable[[], Awaitable[None]] | None = None,
     permission_mode: str | None = None,
 ) -> dict:
     """Resume a suspended session under its old terminal id, so a tab still holding
     that id reattaches. Returns the terminal, or the live one when the session is
-    already running. `permission_mode` is the mode it had when it was suspended."""
+    already running (`created` is False then). `labels` makes the terminal a pinned
+    remote-control one again, with the labels it was started with. `guard` runs once the
+    resume lock is held, so what it checks cannot change before the spawn; it refuses by
+    raising. `permission_mode` is the mode it had when it was suspended."""
     async with _resume_lock:
+        if guard is not None:
+            await guard()
         return await _open_terminal(
-            req, reuse_pty_id=pty_id, woken_by=woken_by, woken_preview=woken_preview, permission_mode=permission_mode
+            req,
+            reuse_pty_id=pty_id,
+            woken_by=woken_by,
+            woken_preview=woken_preview,
+            pinned=labels is not None,
+            extra_labels=labels,
+            permission_mode=permission_mode,
         )
 
 
 async def open_pinned_terminal(req: GenericAgentTerminalRequest, labels: dict[str, str] | None = None) -> dict:
-    """A new terminal for remote control: labelled so the idle-suspend sweep never takes it.
+    """A new terminal for remote control: a Code tab closing never ends it, and it is never the
+    project's tracked session, so a local cold open does not reattach to it.
     `labels` are kept by the PTY host beside the session, so a restarted backend can find it."""
     return await _open_terminal(req, pinned=True, extra_labels=labels)
 
@@ -547,7 +562,8 @@ async def _open_terminal(
     )
     if permission_mode and "--permission-mode" in (command or []):
         await asyncio.to_thread(agent_state.record_launch_mode, pty_session_id, permission_mode)
-    generic_agent.set_active_session(req.project_id, req.agent, pty_session_id)
+    if not pinned:
+        generic_agent.set_active_session(req.project_id, req.agent, pty_session_id)
     generic_agent.remember_session_cwd(pty_session_id, spawn_cwd)
     # Same normalized folder the reattach path reports, so a client can compare
     # the cwd of a fresh spawn and a reused terminal directly.
@@ -561,9 +577,9 @@ async def _open_terminal(
         else:
             # Nothing saved in /model yet, so the env pin decided. (With a saved
             # choice, --model outranks the pin, so the pin is not the reason.)
-            pinned = claude_model_picker.pinned_model()
-            if pinned:
-                result["pinned_model"] = pinned
+            env_pinned = claude_model_picker.pinned_model()
+            if env_pinned:
+                result["pinned_model"] = env_pinned
     if handoff is not None:
         agent_handoff.log_event(
             "launched",

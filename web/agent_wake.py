@@ -250,6 +250,7 @@ def _suspended_entry(pty_id: str, record: dict) -> dict:
     return {
         "state": "suspended",
         "pty_id": pty_id,
+        "remote_pinned": bool(record.get("labels")),
         "agent": record.get("agent", ""),
         "project_id": record.get("project_id"),
         "session_id": record.get("session_id", ""),
@@ -344,11 +345,13 @@ async def _resume(entry: dict, sender_name: str, preview: str) -> str:
         resume_id=entry["session_id"],
     )
     try:
+        labels = record.get("labels")
         result = await generic_agent_routes.resume_suspended(
             req,
             entry["pty_id"],
             clean(sender_name)[:NAME_MAX_CHARS],
             preview[:PREVIEW_CHARS],
+            labels if isinstance(labels, dict) else None,
             permission_mode=record.get("mode"),
         )
     except HTTPException as exc:
