@@ -84,6 +84,7 @@ from routes.runs_routes import router as runs_router
 from routes.permissions_routes import router as permissions_router
 from routes.sandbox_routes import router as sandbox_router
 from routes.relay_routes import router as relay_router
+from routes.remote_control import router as remote_control_router
 from routes.auth import router as auth_router
 from routes.health import router as health_router
 from routes.chat import router as chat_router
@@ -869,6 +870,9 @@ async def lifespan(app):
     from teams_remote_control import teams_remote_control_loop
     _teams_remote_control_task = asyncio.create_task(teams_remote_control_loop())
 
+    from remote.loop import remote_control_loop
+    _remote_control_task = asyncio.create_task(remote_control_loop())
+
     # Remove AppContainer ACEs left by a crashed sandboxed run (Windows; no-op elsewhere), end MCP servers a dead backend
     # left running and delete the sandbox folders of connections that no longer exist.
     asyncio.create_task(asyncio.to_thread(sweep_sandbox_leftovers))
@@ -897,8 +901,9 @@ async def lifespan(app):
     _logging_retention_task.cancel()
     _catalog_sync_task.cancel()
     _teams_remote_control_task.cancel()
+    _remote_control_task.cancel()
     _agent_suspend_task.cancel()
-    for _t in (_update_check_task, _usage_report_task, _cleanup_task, _logging_retention_task, _catalog_sync_task, _teams_remote_control_task, _agent_suspend_task):
+    for _t in (_update_check_task, _usage_report_task, _cleanup_task, _logging_retention_task, _catalog_sync_task, _teams_remote_control_task, _remote_control_task, _agent_suspend_task):
         try:
             await _t
         except asyncio.CancelledError:
@@ -965,6 +970,7 @@ app.include_router(host_shell_router)
 app.include_router(runs_router)
 app.include_router(permissions_router)
 app.include_router(relay_router)
+app.include_router(remote_control_router)
 app.include_router(health_router)
 app.include_router(chat_router)
 app.include_router(tasks_router)
