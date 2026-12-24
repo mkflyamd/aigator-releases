@@ -24,7 +24,10 @@ async function renderApps(sources: SidebarSource[], pinned = [] as typeof ISSUES
 describe('app logos', () => {
   it('uses the artwork the desktop app ships, unchanged, for well-known apps', () => {
     const shipped = new Set(
-      readdirSync(ICONS).map((file) => readFileSync(join(ICONS, file)).toString('base64')),
+      // Files only: the desktop app also keeps folders of icons there.
+      readdirSync(ICONS, { withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => readFileSync(join(ICONS, entry.name)).toString('base64')),
     );
     expect(Object.keys(builtinLogos).sort()).toEqual([
       'confluence',
