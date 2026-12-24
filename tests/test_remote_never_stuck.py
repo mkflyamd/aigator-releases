@@ -12,7 +12,7 @@ from tests.test_remote_prompts import ASK_USER_QUESTION, BASH_PERMISSION
 from tests.test_remote_runner import World
 
 DRAFT = {"tool_name": "mcp__outlook__send_email", "tool_input": {"to": "a@example.com"}}
-PREFIX = "[\U0001F40A Gator - budget - Budget]"
+PREFIX = "[\U0001F40A Gator - remote-1 - Budget]"
 
 
 @pytest.fixture
@@ -33,17 +33,17 @@ def test_a_transient_refusal_says_to_send_again_and_a_permanent_one_does_not():
 
 
 def test_a_permanent_send_failure_offers_stop_and_a_new_session():
-    out = commands.send_failed("budget", "It cannot be woken.", permanent=True)
-    assert "`@gator@stop budget`, then send a message to start a new session." in out
+    out = commands.send_failed("remote-1", "It cannot be woken.", permanent=True)
+    assert "`@gator@stop remote-1`, then send a message to start a new session." in out
 
 
 def test_waking_tells_the_user_not_to_resend():
-    assert "Your message goes in when it is up, so no need to resend." in commands.waking("budget")
+    assert "Your message goes in when it is up, so no need to resend." in commands.waking("remote-1")
 
 
 def test_esc_is_a_command_with_an_optional_name():
     assert commands.parse("@gator esc").kind == "interrupt"
-    assert commands.parse("@gator escape budget").name == "budget"
+    assert commands.parse("@gator escape remote-1").name == "remote-1"
 
 
 async def test_esc_cancels_the_waiting_prompt_and_keeps_the_session(w):
@@ -61,7 +61,7 @@ async def test_a_named_esc_reaches_only_that_session(w):
     await two_sessions(w)
     await show(w, "pty-1", DRAFT)
     await show(w, "pty-2", DRAFT)
-    await say(w, "@gator@esc other")
+    await say(w, "@gator@esc remote-2")
     assert w.host.typed == [("pty-2", (prompts.ESCAPE,))]
 
 
@@ -71,7 +71,7 @@ async def test_esc_with_several_waiting_asks_which_and_types_nothing(w):
     await show(w, "pty-2", DRAFT)
     await say(w, "@gator@esc")
     assert w.host.typed == []
-    assert w.channel.posted[-1] == commands.which_to_cancel(["budget", "other"])
+    assert w.channel.posted[-1] == commands.which_to_cancel(["remote-1", "remote-2"])
 
 
 async def test_esc_with_nothing_waiting_says_so(w):

@@ -6,6 +6,7 @@ import pytest
 
 import generic_agent
 from remote import commands
+from remote.channel import InboundMessage
 from remote.service import ADOPTED, RemoteError, RemoteService
 from remote.session_host import HostError, LocalPtyHost
 from routes import terminal
@@ -200,6 +201,12 @@ class Lanes:
     def lanes(self, channel):
         return {}
 
+    def channel_value(self, channel, key):
+        return None
+
+    def set_channel_value(self, channel, key, value):
+        pass
+
 
 @pytest.fixture
 def laned():
@@ -370,6 +377,13 @@ async def test_a_peer_reply_never_triggers_a_command(pw):
     assert pw.channel.posted == []
 
 
+async def test_a_quote_reply_cannot_run_a_command_in_the_agents_prompt(pw):
+    await baselined(pw)
+    pw.runner._peer_messages["900"] = "mergebrain-0000-aaaa-bbbb"
+    await pw.feed(InboundMessage(id="901", text="/clear", created_at=pw.clock.now, reply_to="900"))
+    assert [s[:2] for s in pw.gateway.sent] == [("MergeBrain", commands.NEUTRAL_SLASH + "/clear")]
+
+
 async def test_an_agents_own_earlier_turn_is_never_posted(pw):
     await sent(pw)
     answer(pw, "idle", "something it did before", offset=-10)
@@ -384,7 +398,7 @@ async def test_a_question_shows_the_agents_name_and_how_to_answer(pw):
     reply = pw.channel.posted[0]
     assert reply.startswith(f"[{commands.CROC} MergeBrain - Budget]")
     assert commands.WAITING_HEADLINE in reply
-    assert "`@gator MergeBrain main`" in reply
+    assert "`@gator@MergeBrain main`" in reply
 
 
 async def test_a_long_answer_is_posted_in_parts_and_none_is_cut(pw):
@@ -466,13 +480,14 @@ async def test_the_answer_hint_names_an_agent_that_resolves(tmp_path, title):
     w.host.last[e["pty_id"]] = "Which one?\n1. yes\n2. no"
     await w.runner.tick()
     reply = w.channel.posted[0]
-    hint = reply.split("`@gator ")[1].split(" yes`")[0]
+    hint = reply.split("`@gator@")[1].split(" yes`")[0]
+    assert hint == "".join(e["title"].split())
     w.gateway.sent.clear()
-    await w.say(f"@gator {hint} yes")
+    await w.say(f"@gator@{hint} yes")
     assert [t for _, t, _ in w.gateway.sent] == ["yes"]
 
 
-async def test_the_hint_uses_the_id_when_the_name_starts_with_a_command_word(tmp_path):
+async def test_the_hint_is_the_name_without_spaces_even_when_it_starts_with_a_command_word(tmp_path):
     w, e = peer_world(tmp_path, "stop the line")
     await baselined(w)
     await w.say(f"@gator {e['session_id'][:8]} hi")
@@ -480,7 +495,7 @@ async def test_the_hint_uses_the_id_when_the_name_starts_with_a_command_word(tmp
     w.host.states[e["pty_id"]] = {"state": "idle", "at": w.clock.now + 1}
     w.host.last[e["pty_id"]] = "Which one?\n1. yes\n2. no"
     await w.runner.tick()
-    assert f"`@gator {e['session_id'][:8]} yes`" in w.channel.posted[0]
+    assert "`@gator@stoptheline yes`" in w.channel.posted[0]
 
 
 # ---------------------------------------------------------------- another agent's permission prompt

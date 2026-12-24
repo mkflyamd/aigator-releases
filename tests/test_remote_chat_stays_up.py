@@ -76,11 +76,11 @@ async def test_a_message_to_another_session_is_held_back_even_when_a_prompt_else
     for _ in range(25):
         w.guard.allow_command()
     w.channel.posted.clear()
-    await say(w, "@other 1")
+    await say(w, "@remote-2 1")
     assert w.host.typed == []
     assert w.channel.posted[0].startswith("[🐊 Gator] Not sent:")
     w.channel.posted.clear()
-    await say(w, "@budget 1")
+    await say(w, "@remote-1 1")
     assert w.host.typed == [("pty-1", (prompts.ENTER,))]
     assert not any("Not sent" in p for p in w.channel.posted)
 

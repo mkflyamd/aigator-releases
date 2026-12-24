@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-import re
 import time
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
@@ -31,6 +30,7 @@ LIVE, SLEEPING, FAILED = "live", "sleeping", "failed"
 STARTED = "started"
 ADOPTED = "adopted"
 ADOPTED_MISSES = 2
+COUNTER_KEY = "remote_counter"
 
 
 class RemoteError(Exception):
@@ -124,10 +124,6 @@ class Event:
 Subscriber = Callable[[Event], Awaitable[None] | None]
 
 
-def _slug(name: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "session"
-
-
 class RemoteService:
     def __init__(
         self,
@@ -146,6 +142,7 @@ class RemoteService:
         self._idle = idle_seconds
         self._sessions: dict[str, Session] = {}
         self._subscribers: list[Subscriber] = []
+        self._counters: dict[str, int] = {}
 
     def subscribe(self, callback: Subscriber) -> None:
         self._subscribers.append(callback)
@@ -206,14 +203,17 @@ class RemoteService:
         return session
 
     def _short_for(self, project: Project) -> str:
-        base = _slug(project.name)
+        """`remote-1`, `remote-2`: a count per project that only goes up and skips names in use."""
         taken = {s.short for s in self._sessions.values()}
-        if base not in taken:
-            return base
-        n = 2
-        while f"{base}-{n}" in taken:
+        counters = self._store.channel_value(self._channel, COUNTER_KEY) if self._store is not None else None
+        counters = counters if isinstance(counters, dict) else {}
+        n = max(self._counters.get(project.id, 0), int(counters.get(project.id) or 0)) + 1
+        while f"remote-{n}" in taken:
             n += 1
-        return f"{base}-{n}"
+        self._counters[project.id] = n
+        if self._store is not None:
+            self._store.set_channel_value(self._channel, COUNTER_KEY, {**counters, project.id: n})
+        return f"remote-{n}"
 
     def several(self, session: Session) -> bool:
         """True while more than one session is live, counting one that has just left the table."""

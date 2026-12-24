@@ -134,7 +134,7 @@ async def test_start_registers_an_opaque_id_and_keeps_the_vendor_id(svc, host):
     s = await svc.start(BUDGET, "hello")
     assert s.id == "pty:pty-1"
     assert s.vendor_session_id == "vendor-1"
-    assert s.short == "budget"
+    assert s.short == "remote-1"
     assert host.delivered == [("pty-1", "hello")]
 
 
@@ -149,8 +149,8 @@ async def test_a_project_has_one_lane_and_a_second_start_is_refused(svc, host):
 async def test_two_projects_whose_names_collide_get_numbered_short_names(svc):
     await svc.start(BUDGET, "a")
     clash = await svc.start(Project(id="p9", name="budget", repo_path="C:/repo/b2"), "b")
-    assert clash.short == "budget-2"
-    assert svc.resolve("budget-2") is clash
+    assert clash.short == "remote-2"
+    assert svc.resolve("remote-2") is clash
 
 
 async def test_send_to_unknown_session_is_refused(svc):
@@ -237,7 +237,7 @@ async def test_stop_all_stops_every_session(svc, host):
     stopped, failed = await svc.stop_all()
     assert sorted(host.killed) == ["pty-1", "pty-2"]
     assert svc.list() == []
-    assert sorted(s.short for s in stopped) == ["budget", "other"]
+    assert sorted(s.short for s in stopped) == ["remote-1", "remote-2"]
     assert failed == []
 
 
@@ -246,9 +246,9 @@ async def test_stop_all_reports_the_sessions_it_could_not_stop(svc, host):
     await svc.start(OTHER, "b")
     host.fail_kill = {"pty-2"}
     stopped, failed = await svc.stop_all()
-    assert [s.short for s in stopped] == ["budget"]
-    assert [s.short for s in failed] == ["other"]
-    assert [s.short for s in svc.list()] == ["other"]
+    assert [s.short for s in stopped] == ["remote-1"]
+    assert [s.short for s in failed] == ["remote-2"]
+    assert [s.short for s in svc.list()] == ["remote-2"]
 
 
 async def test_a_failed_first_delivery_leaves_no_session_and_kills_the_pty(svc, host):

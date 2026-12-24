@@ -76,9 +76,14 @@ def test_the_fixed_vocabulary(message, expected):
     assert parse(message) == expected
 
 
-@pytest.mark.parametrize("message", ["@gator@stop all", "@gator@list please", "@gator@nope", "@gator@compact", "@gator@@hi", "@gator@hi there", "@gator stop all"])
+@pytest.mark.parametrize("message", ["@gator@stop all", "@gator@list please", "@gator@@hi", "@gator@hi there", "@gator stop all"])
 def test_an_unknown_or_two_word_command_is_never_text_for_the_agent(message):
     assert parse(message) == Command("unknown")
+
+
+@pytest.mark.parametrize("word", ["nope", "compact", "remote-2"])
+def test_an_at_word_that_is_no_command_names_an_agent(word):
+    assert parse(f"@gator@{word}") == Command("shortcut", name=word, text="")
 
 
 def test_the_slash_form_is_gone():
@@ -143,7 +148,7 @@ def test_a_quoted_bare_word_is_text(message):
 
 
 def test_a_quoted_unknown_word_is_taught_back():
-    assert parse("@gator@compact", quoted=True).kind == "unknown"
+    assert parse("@gator@compact", quoted=True).kind == "shortcut"
 
 
 def test_a_quote_reply_in_the_open_chat_is_never_a_command():
@@ -173,7 +178,7 @@ def test_say_with_nothing_to_say_is_help():
 
 @pytest.mark.parametrize("word", ["compact", "clear", "exit", "init", "nope"])
 def test_an_unknown_at_word_is_never_forwarded(word):
-    assert parse(f"@gator@{word}").kind == "unknown"
+    assert parse(f"@gator@{word}").kind == "shortcut"
 
 
 @pytest.mark.parametrize("word", ["/compact", "/clear", "/exit", "/init"])
@@ -211,12 +216,10 @@ async def test_an_unknown_at_word_never_reaches_the_agent_and_is_taught_back(w):
     assert w.service.list() == []
     assert len(w.channel.posted) == 1
     text = w.channel.posted[0]
-    assert "Not a Gator command." in text
-    assert all(f"@gator@{word} to " in text for word in _PRIMARY_WORDS)
-    assert "`" not in text
+    assert "No agent matches 'compact'." in text and "Not a Gator command." not in text
 
 
-@pytest.mark.parametrize("message", ["@gator@nope", "@gator@@hi", "@gator@stop all", "@gator stop all"])
+@pytest.mark.parametrize("message", ["@gator@@hi", "@gator@stop all", "@gator stop all"])
 async def test_an_unknown_command_in_the_open_chat_never_reaches_the_agent(w, message):
     await opened(w)
     w.channel.posted.clear()
@@ -312,7 +315,7 @@ async def test_stop_with_one_session_stops_it(w):
 
 async def test_stop_with_a_name_stops_that_one(w):
     await several(w, 2)
-    await say(w, "@gator@stop other")
+    await say(w, "@gator@stop remote-2")
     assert w.host.killed == ["pty-2"]
 
 

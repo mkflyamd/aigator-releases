@@ -249,7 +249,7 @@ async def test_ordinary_notes_are_ignored(w):
 
 async def test_a_message_with_the_gator_prefix_never_triggers_a_command(w):
     await baselined(w)
-    await w.feed(w.msg(101, "[\U0001F40A Gator - budget] @gator@stopall"))
+    await w.feed(w.msg(101, "[\U0001F40A Gator - remote-1] @gator@stopall"))
     await w.feed(w.msg(102, "  [\U0001F40A Gator] @gator do it"))
     assert w.host.delivered == []
     assert w.channel.posted == []
@@ -370,7 +370,7 @@ async def test_a_failed_stop_is_reported_by_name_and_keeps_remote_control_armed(
     w.host.fail_kill = {"pty-2"}
     await w.feed(w.msg(101, "@gator@stopall"))
     reply = w.channel.posted[-1]
-    assert "other" in reply and "still running" in reply
+    assert "remote-2" in reply and "still running" in reply
     assert "Stopped every" not in reply
     assert w.guard.armed is True
     w.restart()
@@ -410,7 +410,7 @@ async def test_named_send_goes_to_that_session(w):
     await baselined(w)
     await w.feed(w.msg(101, "@gator first"))
     await w.service.start(OTHER, "second")
-    await w.feed(w.msg(102, "@gator other hello there"))
+    await w.feed(w.msg(102, "@gator remote-2 hello there"))
     await w.settle()
     assert w.host.delivered[-1] == ("pty-2", "hello there")
 
@@ -421,7 +421,7 @@ async def test_default_with_several_live_sessions_is_refused_with_the_list(w):
     await w.service.start(OTHER, "b")
     await w.feed(w.msg(101, "@gator which one?"))
     assert len(w.host.delivered) == 2
-    assert "other" in w.channel.posted[-1]
+    assert "remote-2" in w.channel.posted[-1]
     assert w.channel.posted[-1].startswith("[🐊 Gator]")
 
 
@@ -437,9 +437,9 @@ async def test_list_shows_the_count_name_project_and_state_in_words(w):
     await w.feed(w.msg(101, "@gator first"))
     await w.feed(w.msg(102, "@gator list"))
     line = w.channel.posted[-1]
-    assert line == commands.session_list([("budget", "Budget", commands.WORKING, 0.0, "")])
-    assert line.startswith("[\U0001F40A Gator] 1 session running:\nWorking:\n1. budget \u00b7 ")
-    assert "Next:" not in line and "Budget" not in line
+    assert line == commands.session_list([("remote-1", "Budget", commands.WORKING, 0.0, "")])
+    assert line.startswith("[\U0001F40A Gator] 1 session running:\nWorking:\n1. remote-1 \u00b7 ")
+    assert "Next:" not in line
 
 
 async def test_status_of_an_unknown_name_is_refused(w):
@@ -451,7 +451,7 @@ async def test_status_of_an_unknown_name_is_refused(w):
 async def test_stop_by_name(w):
     await baselined(w)
     await w.feed(w.msg(101, "@gator first"))
-    await w.feed(w.msg(102, "@gator stop budget"))
+    await w.feed(w.msg(102, "@gator stop remote-1"))
     assert w.host.killed == ["pty-1"]
     assert w.guard.armed is True
 
@@ -487,7 +487,7 @@ async def test_a_slow_turn_gets_one_working_message_with_the_branch(w):
     w.clock.now += 2
     await w.runner.tick()
     await w.runner.tick()
-    assert w.channel.posted == [commands.working("budget", "main", False, project="Budget")]
+    assert w.channel.posted == [commands.working("remote-1", "main", False, project="Budget")]
     assert "Branch: main" in w.channel.posted[0]
 
 
@@ -508,9 +508,9 @@ async def test_still_working_is_posted_every_five_minutes_and_names_the_last_ste
         w.clock.now += step
         await w.runner.tick()
     assert w.channel.posted == [
-        commands.working("budget", "main", False, project="Budget"),
-        commands.progress("budget", 320, "running tests", project="Budget"),
-        commands.progress("budget", 620, "running tests", project="Budget"),
+        commands.working("remote-1", "main", False, project="Budget"),
+        commands.progress("remote-1", 320, "running tests", project="Budget"),
+        commands.progress("remote-1", 620, "running tests", project="Budget"),
     ]
     assert "Last step: running tests." in w.channel.posted[1]
 
@@ -577,8 +577,8 @@ async def test_the_first_prompt_of_a_new_session_carries_the_brevity_hint_and_la
 async def test_a_leading_name_that_is_a_session_routes_to_it(w):
     await baselined(w)
     await w.feed(w.msg(101, "@gator go"))
-    await w.feed(w.msg(102, "@budget run the tests"))
-    await w.feed(w.msg(103, "@gator @Budget: and lint"))
+    await w.feed(w.msg(102, "@remote-1 run the tests"))
+    await w.feed(w.msg(103, "@gator @remote-1: and lint"))
     await w.settle()
     assert w.host.delivered == [("pty-1", "go"), ("pty-1", "and lint")]
 
@@ -588,7 +588,7 @@ async def test_a_leading_name_that_is_not_a_session_gets_one_reply_and_is_not_se
     await w.feed(w.msg(101, "@gator go"))
     await w.feed(w.msg(102, "@gator @ghost hello there"))
     assert w.host.delivered == [("pty-1", "go")]
-    assert w.channel.posted == [commands.unknown_mention("ghost", ["budget"])]
+    assert w.channel.posted == [commands.unknown_mention("ghost", ["remote-1"])]
 
 
 async def test_a_leading_gator_or_agent_name_is_just_the_request(w):
@@ -637,7 +637,7 @@ async def test_a_question_from_the_agent_is_forwarded(w):
     w.clock.now += PROMPT_GRACE_SECONDS
     await w.runner.tick()
     assert w.channel.posted[-1] == commands.agent_result(
-        "Claude", "budget", "Waiting for your answer.", "Delete the folder?", waiting=True, project="Budget"
+        "Claude", "remote-1", "Waiting for your answer.", "Delete the folder?", waiting=True, project="Budget"
     )[0]
 
 
@@ -646,7 +646,7 @@ async def test_an_agent_that_exits_is_reported(w):
     await w.feed(w.msg(101, "@gator go"))
     w.host.alive_ids.clear()
     await w.runner.tick()
-    assert w.channel.posted[-1] == commands.agent_exited("budget", project="Budget")
+    assert w.channel.posted[-1] == commands.agent_exited("remote-1", project="Budget")
 
 
 async def test_a_finished_turn_with_no_text_is_never_a_bare_done(w):
@@ -655,7 +655,7 @@ async def test_a_finished_turn_with_no_text_is_never_a_bare_done(w):
     w.host.states["pty-1"] = {"state": "idle", "at": w.clock.now + 5}
     w.host.last["pty-1"] = ""
     await w.runner.tick()
-    assert w.channel.posted[-1] == commands.agent_result("Claude", "budget", "Done.", "", project="Budget")[0]
+    assert w.channel.posted[-1] == commands.agent_result("Claude", "remote-1", "Done.", "", project="Budget")[0]
     assert "No text came back." in w.channel.posted[-1]
 
 
@@ -701,8 +701,8 @@ async def test_bare_text_with_several_running_and_none_waiting_asks_which_sessio
     await w.service.start(THIRD, "c")
     await w.feed(w.msg(101, "@gator say ok"))
     assert w.host.delivered == [("pty-1", "a"), ("pty-2", "b"), ("pty-3", "c")]
-    assert w.channel.posted[-1] == commands.which_session(["budget", "other", "third"])
-    assert "`budget: your message`" in w.channel.posted[-1]
+    assert w.channel.posted[-1] == commands.which_session(["remote-1", "remote-2", "third"])
+    assert "`remote-1: your message`" in w.channel.posted[-1]
 
 
 async def test_bare_text_with_several_waiting_asks_which_session(w):
@@ -720,7 +720,7 @@ async def test_a_name_with_a_colon_picks_the_session(w):
     await baselined(w)
     await w.service.start(OTHER, "b")
     await w.service.start(BUDGET, "a")
-    await w.feed(w.msg(101, "@gator other: say ok"))
+    await w.feed(w.msg(101, "@gator remote-1: say ok"))
     await w.settle()
     assert w.host.delivered[-1] == ("pty-1", "say ok")
 
@@ -728,7 +728,7 @@ async def test_a_name_with_a_colon_picks_the_session(w):
 async def test_a_named_send_reaches_a_session_in_another_project(w):
     await baselined(w)
     await w.service.start(OTHER, "b")
-    await w.feed(w.msg(101, "@gator other say ok"))
+    await w.feed(w.msg(101, "@gator remote-1 say ok"))
     await w.settle()
     assert w.host.delivered[-1] == ("pty-1", "say ok")
 

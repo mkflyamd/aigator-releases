@@ -27,8 +27,8 @@ def test_status_phrases_read_as_the_status_command(text):
 
 
 def test_a_status_phrase_can_name_a_session():
-    assert commands.parse("@gator status budget?") == commands.Command("status", name="budget")
-    assert commands.parse("@gator what is the status budget") == commands.Command("status", name="budget")
+    assert commands.parse("@gator status remote-1?") == commands.Command("status", name="remote-1")
+    assert commands.parse("@gator what is the status remote-1") == commands.Command("status", name="remote-1")
 
 
 @pytest.mark.parametrize("text", ["what's the list?", "what is the list", "list?"])
@@ -106,7 +106,7 @@ async def test_a_message_to_a_waking_session_is_queued_and_sent_once_it_is_awake
     await w.feed(w.msg(102, "@gator second task"))
     await w.feed(w.msg(103, "@gator third task"))
     await w.feed(w.msg(104, "@gator fourth task"))
-    assert w.channel.posted.count(commands.still_waking("budget", project="Budget")) == 2
+    assert w.channel.posted.count(commands.still_waking("remote-1", project="Budget")) == 2
     assert w.host.delivered == [("pty-1", "first task")]
     gate.set()
     await woken(w)
@@ -124,7 +124,7 @@ async def test_a_queued_message_is_dropped_when_the_wake_fails(w):
     gate.set()
     await woken(w)
     assert session.queued == []
-    assert w.channel.posted[-1] == commands.queued_not_sent("budget", 1, project="Budget")
+    assert w.channel.posted[-1] == commands.queued_not_sent("remote-1", 1, project="Budget")
 
 
 async def test_a_failed_wake_counts_every_queued_message_it_did_not_send(w):
@@ -135,7 +135,7 @@ async def test_a_failed_wake_counts_every_queued_message_it_did_not_send(w):
     w.host.wake_error = Exception("boom")
     gate.set()
     await woken(w)
-    assert w.channel.posted[-1] == commands.queued_not_sent("budget", 3, project="Budget")
+    assert w.channel.posted[-1] == commands.queued_not_sent("remote-1", 3, project="Budget")
     assert "3 queued messages not sent." in w.channel.posted[-1]
 
 
@@ -145,7 +145,7 @@ async def test_the_wake_queue_is_capped_and_says_so(w):
     for n in range(102, 102 + commands.WAKE_QUEUE_MAX + 2):
         await w.feed(w.msg(n, f"@gator task {n}"))
     assert len(session.queued) == commands.WAKE_QUEUE_MAX
-    assert w.channel.posted[-1] == commands.wake_queue_full("budget", project="Budget")
+    assert w.channel.posted[-1] == commands.wake_queue_full("remote-1", project="Budget")
     gate.set()
     await woken(w)
     await asyncio.gather(*list(w.runner._wakes))
