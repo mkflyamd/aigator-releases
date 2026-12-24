@@ -67,6 +67,32 @@ TOOL = {
     },
 }
 
+NOTIFY_TOOL_NAME = "notify_chat"
+NOTIFY_WHEN = (
+    "when the user asked to be kept posted, or when you are blocked, need a decision the user is waiting on, or "
+    "have finished, and the turn was not opened by a message sent from chat (a message from another agent, a "
+    "scheduled job, background work), because nothing relays that reply to the chat"
+)
+NOTIFY_NEVER = (
+    "Do not use it for the answer to a message sent from chat: that answer is posted for you. Never use it for "
+    "routine progress."
+)
+INSTRUCTIONS += f" Use {NOTIFY_TOOL_NAME} to put one short update in the user's own chat {NOTIFY_WHEN}. {NOTIFY_NEVER}"
+NOTIFY_TOOL = {
+    "name": NOTIFY_TOOL_NAME,
+    "description": (
+        "Send one short update to the user's own chat (Teams or Slack) when Remote control is on. It always goes to "
+        f"the user, never to anyone else. Use it {NOTIFY_WHEN}. {NOTIFY_NEVER} It is limited to a few a terminal an "
+        "hour, and nothing is queued when Remote control is off."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {"message": {"type": "string", "description": "Plain text, at most 1500 characters."}},
+        "required": ["message"],
+        "additionalProperties": False,
+    },
+}
+
 _lock = threading.Lock()
 
 
@@ -272,6 +298,13 @@ async def _call_tool(caller: dict, arguments: dict) -> dict:
     return _text_result(json.dumps(refused), True)
 
 
+async def _notify_chat(caller: dict, arguments: dict) -> dict:
+    from remote import loop as remote_loop
+
+    result = await remote_loop.notify(await _sender(caller), arguments.get("message"))
+    return _text_result(json.dumps(result.body()), not result.ok)
+
+
 def _rpc_error(request_id, code: int, message: str) -> dict:
     return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
 
@@ -291,11 +324,14 @@ async def _dispatch(caller: dict, body: dict) -> dict | None:
     elif method == "ping":
         result = {}
     elif method == "tools/list":
-        result = {"tools": [TOOL]}
+        result = {"tools": [TOOL, NOTIFY_TOOL]}
     elif method == "tools/call":
-        if params.get("name") != TOOL_NAME:
+        if params.get("name") == NOTIFY_TOOL_NAME:
+            result = await _notify_chat(caller, params.get("arguments") or {})
+        elif params.get("name") != TOOL_NAME:
             return _rpc_error(request_id, -32602, "Unknown tool.")
-        result = await _call_tool(caller, params.get("arguments") or {})
+        else:
+            result = await _call_tool(caller, params.get("arguments") or {})
     else:
         return _rpc_error(request_id, -32601, "Method not found.")
     return {"jsonrpc": "2.0", "id": request_id, "result": result}

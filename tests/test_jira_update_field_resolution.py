@@ -212,7 +212,7 @@ class TestUsers:
     def test_account_id_skips_the_search(self):
         search = MagicMock(side_effect=AssertionError("search must not run for an account id"))
         found = make_user_finder(search, True)("5b10ac8d82e05b22cc7d4ef5")
-        assert found["field_value"] == {"accountId": "5b10ac8d82e05b22cc7d4ef5"}
+        assert found["field_value"] == {"accountId": "5b10ac8d82e05b22cc7d4ef5"}  # pragma: allowlist secret
 
 
 def test_shape_value_none_passes_through():

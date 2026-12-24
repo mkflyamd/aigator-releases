@@ -115,8 +115,9 @@ def _last_value(objs: list[dict], typ: str, field: str) -> str:
     return ""
 
 
-def _claude_message(o: dict):
-    """(role, one-line text) for a real user or assistant turn, else None."""
+def _claude_message(o: dict, flat: bool = True):
+    """(role, one-line text) for a real user or assistant turn, else None. flat=False keeps
+    the line breaks of an assistant turn."""
     if o.get("type") not in ("user", "assistant") or o.get("isMeta"):
         return None
     msg = o.get("message")
@@ -132,11 +133,14 @@ def _claude_message(o: dict):
     else:
         return None
     text = "\n".join(parts)
-    text = real_user_text(text) if o["type"] == "user" else " ".join(text.split())
+    if o["type"] == "user":
+        text = real_user_text(text)
+    else:
+        text = " ".join(text.split()) if flat else text.strip()
     return (o["type"], text) if text else None
 
 
-def _codex_message(o: dict):
+def _codex_message(o: dict, flat: bool = True):
     if o.get("type") != "response_item":
         return None
     p = o.get("payload")
@@ -154,7 +158,7 @@ def _codex_message(o: dict):
             return None
         text = real_user_text(text)
     else:
-        text = " ".join(text.split())
+        text = " ".join(text.split()) if flat else text.strip()
     return (p["role"], text) if text else None
 
 
@@ -822,6 +826,57 @@ _PUBLIC_KEYS = (
 
 def public(rec: dict) -> dict:
     return {k: rec[k] for k in _PUBLIC_KEYS if k in rec}
+
+
+def last_assistant_text(rec: dict) -> str:
+    """The agent's latest reply with its line breaks. "" when there is none yet, including when the
+    newest user message has no answer after it, so an earlier turn's reply is never returned."""
+    path = Path(rec["path"])
+    extract = _claude_message if rec["agent"] == "claude" else _codex_message
+    pairs = [m for m in (extract(o, flat=False) for o in _read_tail(path, path.stat().st_size)) if m]
+    if not pairs:
+        return ""
+    role, text = pairs[-1]
+    return text if role == "assistant" else ""
+
+
+_STEP_VERBS = {"Read": "reading", "Edit": "editing", "Write": "writing", "MultiEdit": "editing", "NotebookEdit": "editing"}
+_STEP_FIELDS = ("description", "command", "file_path", "path")
+STEP_MAX = 60
+_STEP_REDACT_MAX = 300
+
+
+def _step_line(block: dict) -> str:
+    """The whole line a tool call stands for, capped only so redaction stays cheap. The agent's own prose and the
+    url, query and pattern of a call are not used: they say more than a progress line should."""
+    if block.get("type") != "tool_use":
+        return ""
+    name, args = str(block.get("name") or ""), block.get("input") or {}
+    detail = next((str(args[k]) for k in _STEP_FIELDS if isinstance(args.get(k), str) and args[k].strip()), "")
+    if name in _STEP_VERBS and detail:
+        detail = f"{_STEP_VERBS[name]} {Path(detail).name}"
+    elif name == "Bash" and detail:
+        detail = detail.splitlines()[0]
+        detail = detail if args.get("description") else f"running {detail}"
+    return (detail or name)[:_STEP_REDACT_MAX].rstrip()
+
+
+def last_step(rec: dict) -> str:
+    """One short line on what the agent last did since the newest request: its latest tool call or note.
+    "" when it has done nothing yet, or the agent keeps no such transcript."""
+    if rec["agent"] != "claude":
+        return ""
+    red = ah.Redactor(ah._configured_api_keys())
+    path = Path(rec["path"])
+    for o in reversed(_read_tail(path, path.stat().st_size)):
+        message = _claude_message(o)
+        if message and message[0] == "user":
+            return ""
+        blocks = (o.get("message") or {}).get("content") if o.get("type") == "assistant" else None
+        for block in reversed(blocks if isinstance(blocks, list) else []):
+            if isinstance(block, dict) and (step := _step_line(block)):
+                return red(step)[:STEP_MAX].rstrip()
+    return ""
 
 
 def _store_messages(rec: dict) -> list[tuple[str, str]]:

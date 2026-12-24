@@ -8,9 +8,17 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+import pty_session
 from pty_session import _DRAIN_BUDGET_BYTES, PtySession, _complete_prefix_length
 from routes import terminal
 from skills.code_agent import projects
+
+
+@pytest.fixture(autouse=True)
+def _no_timer_release(monkeypatch):
+    # A real 50 ms release timer races a slow CI runner: it can flush a held-back
+    # tail between two feeds and change what the test sees.
+    monkeypatch.setattr(pty_session, "_HOLD_FLUSH_SECONDS", 30.0)
 
 
 class _FakePty:
@@ -522,13 +530,23 @@ def test_a_window_that_starts_mid_stream_never_starts_inside_a_sequence():
     pty.end()
 
 
-def test_a_held_back_tail_is_released_after_a_short_wait():
+def test_a_held_back_tail_stays_held_until_released():
     pty = _FakePty()
     session = PtySession(pty)
     pty.feed("abc" + ESC)
     assert _wait(lambda: session.read_from(0)[0] == "abc")
-    assert session.read_from(0)[0] == "abc"
-    assert _wait(lambda: session.read_from(0)[0] == "abc" + ESC, timeout=2.0)
+    assert session._held == ESC
+    session._flush_held(session._held_gen)
+    assert session.read_from(0)[0] == "abc" + ESC
+    pty.end()
+
+
+def test_a_held_back_tail_is_released_by_the_timer(monkeypatch):
+    monkeypatch.setattr(pty_session, "_HOLD_FLUSH_SECONDS", 0.05)
+    pty = _FakePty()
+    session = PtySession(pty)
+    pty.feed("abc" + ESC)
+    assert _wait(lambda: session.read_from(0)[0] == "abc" + ESC, timeout=5.0)
     pty.end()
 
 
