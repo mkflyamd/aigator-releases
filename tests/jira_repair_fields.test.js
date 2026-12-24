@@ -307,7 +307,12 @@ test('the box offers Have Gator look it up, asking by field name with the choice
   chatForm.dispatchEvent = (ev) => sent.push(['form', ev.type, chatInput.textContent]);
   const { box } = render(
     [
-      { id: 'customfield_1', name: 'Fix Version/s', type: 'array', allowed: [{ id: '1', name: '2026.1' }] },
+      {
+        id: 'customfield_1',
+        name: 'Fix Version/s',
+        type: 'array',
+        allowed: [{ id: '1', name: '2026.1' }],
+      },
       { id: 'customfield_2', name: 'Start date', type: 'date', allowed: [] },
     ],
     [],
