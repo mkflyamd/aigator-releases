@@ -12,7 +12,7 @@ from tests.test_remote_prompts import ASK_USER_QUESTION, BASH_PERMISSION
 from tests.test_remote_runner import World
 
 DRAFT = {"tool_name": "mcp__outlook__send_email", "tool_input": {"to": "a@example.com"}}
-PREFIX = "[\U0001F40A Gator - remote-1 - Budget]"
+PREFIX = "[\U0001F40A Claude · remote-1 · Budget]"
 
 
 @pytest.fixture

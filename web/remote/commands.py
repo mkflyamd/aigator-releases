@@ -68,6 +68,8 @@ ATTACHMENT_BODY = "Attachments are not sent from this chat."
 ATTACHMENT_OPTION = "Describe what you need in text, and send that."
 SETTINGS_SECTION = "Remote control"
 CROC = "\U0001F40A"
+AGENT_LABEL = "Claude"
+SEP = " · "
 MARKER = f"[{CROC}"
 MARKER_SHORTCODE = "[:crocodile:"
 LEGACY_PREFIX = "[Gator"
@@ -272,11 +274,11 @@ def system_reply(body: str, options: list[str], *, after: str = "") -> str:
 
 
 def agent_prefix(session: str, project: str | None = None, several: bool = False) -> str:
-    """`[🐊 Gator - {project}]`, or `[🐊 Gator - {session} - {project}]` while several sessions are live.
-    The project slot is always there: it is what tells an agent reply from the app voice."""
-    project = project or session
-    tag = f"{session} - {project}" if several else project
-    return f"[{CROC} {settings.agent_name()} - {tag}]"
+    """`[🐊 Claude · {project}]`, or `[🐊 Claude · {session} · {project}]` while several sessions are live.
+    The agent is named first, so a reply never reads as the app voice (`[🐊 Gator]`)."""
+    project = peer_label(project or session)
+    tag = f"{session}{SEP}{project}" if several else project
+    return f"[{CROC} {AGENT_LABEL}{SEP}{tag}]"
 
 
 def agent_reply(
@@ -696,9 +698,9 @@ def session_list(
 
 def peer_label(name: str) -> str:
     """A session name from outside this chat: one line, no brackets, capped. It is shown inside the
-    `[name - project]` prefix, so it must not be able to end that prefix early or fake another one."""
+    `[name · project]` prefix, so it must not be able to end that prefix early or fake another one."""
     one_line = " ".join(name.replace("[", "(").replace("]", ")").split())
-    return one_line.replace(" - ", " / ")[:NAME_MAX_CHARS]
+    return one_line.replace(" - ", " / ").replace(SEP, " / ")[:NAME_MAX_CHARS]
 
 
 def peer_sent(name: str, woke: bool) -> str:
@@ -706,16 +708,24 @@ def peer_sent(name: str, woke: bool) -> str:
     return system_reply(body, ["Its reply comes back here when it finishes."])
 
 
+def _folded(text: str) -> str:
+    """For comparing names: compatibility forms folded, invisible format characters (zero-width spaces and
+    joiners) dropped, case ignored."""
+    return "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf").casefold()
+
+
 def peer_prefix(name: str, project: str) -> str:
-    """`[🐊 {peer} - {project}]`: an agent that is not Remote's own, labelled with its name and project.
+    """`[🐊 {peer} · {project}]`: an agent that is not Remote's own, labelled with its name and project.
     It starts with the crocodile marker, so the loop guard ignores it. A peer that carries Gator's own
-    name, alone or followed by more words, is told apart so it cannot pass for Remote's agent."""
+    name or Remote's agent label, alone or followed by more words, is told apart so it cannot pass for
+    Remote's agent."""
     label = peer_label(name)
-    own = settings.agent_name().casefold()
-    folded = label.casefold()
-    if folded.startswith(own) and not folded[len(own) :][:1].isalnum():
-        label = f"{label} (other agent)"
-    return f"[{CROC} {label} - {peer_label(project)}]"
+    folded = _folded(label)
+    for own in (_folded(settings.agent_name()), _folded(AGENT_LABEL)):
+        if folded.startswith(own) and not folded[len(own) :][:1].isalnum():
+            label = f"{label} (agent)"
+            break
+    return f"[{CROC} {label}{SEP}{peer_label(project)}]"
 
 
 def peer_exited(name: str, project: str) -> str:
@@ -730,7 +740,7 @@ def peer_result(name: str, project: str, text: str, waiting: bool = False, ref: 
     through the same redaction as Remote's own replies. `ref` is what the person types after `@gator@` to reach it:
     the name without spaces when None, and "" when no name can be typed, so the hint is to quote-reply."""
     return agent_result(
-        "Claude",
+        AGENT_LABEL,
         name,
         WAITING_HEADLINE if waiting else "",
         text,

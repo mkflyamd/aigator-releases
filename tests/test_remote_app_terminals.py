@@ -53,7 +53,7 @@ def w(tmp_path):
 
 
 PERMISSION = (
-    "[🐊 Gator - Budget] Needs you: permission, waiting 2 min.\n"
+    "[🐊 Claude · Budget] Needs you: permission, waiting 2 min.\n"
     "Tool: Bash\nCommand: echo hi > out.txt\n\n"
     "Next:\n• `allow` to allow once.\n• `deny` to deny."
 )
@@ -97,7 +97,7 @@ async def test_what_cannot_be_answered_in_chat_is_posted_and_says_to_open_the_ap
     w.channel.posted.clear()
     await waiting_terminal(w, payload=payload)
     [message] = w.channel.posted
-    assert message.startswith("[🐊 Gator - Budget] Needs you:") and "Open AI Gator" in message
+    assert message.startswith("[🐊 Claude · Budget] Needs you:") and "Open AI Gator" in message
     [record] = routed(w)
     await quote_reply(w, record["message_id"], "allow")
     assert w.host.typed == []
@@ -152,7 +152,7 @@ async def test_a_quote_reply_allow_is_typed_into_that_terminal_only(w):
     w.channel.posted.clear()
     await quote_reply(w, records["app:term-2"]["message_id"], "allow")
     assert w.host.typed == [("term-2", (prompts.ENTER,))]
-    assert w.channel.posted[0].startswith("[🐊 Gator - ") and prompts.ALLOWED in w.channel.posted[0]
+    assert w.channel.posted[0].startswith("[🐊 Claude · ") and prompts.ALLOWED in w.channel.posted[0]
 
 
 async def test_an_unquoted_allow_answers_the_one_terminal_that_is_waiting(w):
@@ -201,7 +201,7 @@ async def test_a_reply_written_before_the_terminal_prompt_was_first_seen_is_not_
     w.channel.posted.clear()
     await say(w, "allow", age=200)
     assert w.host.typed == []
-    assert w.channel.posted[-1].startswith("[🐊 Gator - Budget] Not sent: that was for an earlier question.")
+    assert w.channel.posted[-1].startswith("[🐊 Claude · Budget] Not sent: that was for an earlier question.")
 
 
 async def test_a_quote_reply_to_an_earlier_prompt_of_the_terminal_is_not_typed_into_the_current_one(w):
@@ -214,7 +214,7 @@ async def test_a_quote_reply_to_an_earlier_prompt_of_the_terminal_is_not_typed_i
     w.channel.posted.clear()
     await quote_reply(w, record["message_id"], "allow")
     assert w.host.typed == []
-    assert w.channel.posted[-1].startswith("[🐊 Gator - Budget]") and "already answered" in w.channel.posted[-1]
+    assert w.channel.posted[-1].startswith("[🐊 Claude · Budget]") and "already answered" in w.channel.posted[-1]
 
 
 async def test_nothing_is_typed_when_the_terminal_moved_on_after_the_prompt_was_read(w):
@@ -265,7 +265,7 @@ async def test_an_answered_app_terminal_frees_its_place_for_the_next(w):
     del w.terminals.seen[0]
     await w.runner.tick()
     assert len(routed(w)) == 3
-    assert [t for t in w.channel.posted if t.startswith("[🐊 Gator - ") and "Needs you:" in t]
+    assert [t for t in w.channel.posted if t.startswith("[🐊 Claude · ") and "Needs you:" in t]
 
 
 @pytest.fixture

@@ -49,7 +49,7 @@ from teams_remote_control import _COMMAND_RE as LEGACY_CODE_RE
 _log = logging.getLogger(__name__)
 
 STALE_SECONDS = 15 * 60.0
-AGENT_LABEL = "Claude"
+AGENT_LABEL = commands.AGENT_LABEL
 WAITING_HEADLINE = commands.WAITING_HEADLINE
 PROMPT_ROUTE_SECONDS = 12 * 3600.0
 RETRY_POST_SECONDS = 60.0
@@ -755,13 +755,13 @@ class RemoteRunner:
     async def _list_text(self) -> str:
         peers = self._ordered(await self._peer_list(refresh=True))
         reserved = self._reserved()
-        names = [p.name.casefold() for p in peers]
+        handles = [p.spaceless.casefold() for p in peers]
         shown = peers[: commands.PEERS_SHOWN]
         reach = next(
             (
                 p.spaceless
                 for p in shown
-                if addressable(p, reserved) and p.spaceless.casefold() not in reserved and names.count(p.name.casefold()) == 1
+                if addressable(p, reserved) and p.spaceless.casefold() not in reserved and handles.count(p.spaceless.casefold()) == 1
             ),
             "",
         )
