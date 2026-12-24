@@ -18,14 +18,15 @@ LABELS = {"remote_channel": "teams", "remote_short": "demo", "remote_created": "
 RECORD = {"agent": "claude", "project_id": "demo", "session_id": "vendor-1", "title": "t", "at": 1.0}
 PROMPT_SCREEN = (
     "\x1b[1mThis session is 3 days old and 142.5k tokens.\x1b[0m\r\n"
-    "> 1. Resume from summary (recommended)\r\n  2. Resume full session as-is\r\n  3. Don't ask me again\r\n"
+    "❯ 1. Resume from summary (recommended)\r\n  2. Resume full session as-is\r\n  3. Don't ask me again\r\n"
 )
 
 
 class FakePty:
-    def __init__(self, text="", last_user_input=0.0, done=False):
+    def __init__(self, text="", last_user_input=0.0, done=False, dirty=False):
         self.text = text
         self.last_user_input = last_user_input
+        self.dirty = dirty
         self.done = done
 
     def read_from(self, since):
@@ -66,7 +67,9 @@ def calls(monkeypatch):
         if pty_id in ptys and ptys[pty_id].done:
             raise agent_wake.WakeRefused("exited", "The agent exited before it was ready.")
 
-    async def type_message(pty_id, text):
+    async def type_message(pty_id, text, may_paste=None):
+        if may_paste is not None:
+            may_paste()
         c.typed.append((pty_id, text))
 
     async def resume(req, pty_id, woken_by, woken_preview="", labels=None, guard=None):
@@ -110,17 +113,16 @@ async def test_a_message_is_typed_into_a_session_nobody_is_using(calls):
     assert agent_wake.claim("vendor-1")
 
 
-async def test_a_message_is_never_typed_while_someone_has_the_session_open_in_gator(calls):
+async def test_a_session_open_in_gator_with_no_keystrokes_still_gets_the_message(calls):
     calls.viewer = True
-    with pytest.raises(HostError, match="using"):
-        await LocalPtyHost().deliver("pty-1", "hello")
-    assert calls.typed == []
+    await LocalPtyHost().deliver("pty-1", "hello")
+    assert calls.typed == [("pty-1", "hello")]
     assert agent_wake.claim("vendor-1")
 
 
 async def test_a_message_is_never_typed_right_after_local_keystrokes(calls):
     calls.ptys["pty-1"].last_user_input = time.time() - 2
-    with pytest.raises(HostError, match="using"):
+    with pytest.raises(session_host.InUse):
         await LocalPtyHost().deliver("pty-1", "hello")
     assert calls.typed == []
 
@@ -129,6 +131,47 @@ async def test_a_message_is_typed_once_local_keystrokes_are_old_enough(calls):
     calls.ptys["pty-1"].last_user_input = time.time() - agent_wake.USER_TYPING_SECONDS - 5
     await LocalPtyHost().deliver("pty-1", "hello")
     assert calls.typed == [("pty-1", "hello")]
+
+
+async def test_a_message_is_not_typed_when_proceed_says_no_after_the_wait(calls):
+    with pytest.raises(session_host.Declined):
+        await LocalPtyHost().deliver("pty-1", "hello", proceed=lambda: False)
+    assert calls.typed == []
+    assert agent_wake.claim("vendor-1")
+
+
+async def test_proceed_is_asked_after_the_wait_for_the_session_not_before(calls, monkeypatch):
+    state = {"on": True}
+
+    async def turned_off_while_waiting(pty_id, timeout):
+        state["on"] = False
+
+    monkeypatch.setattr(agent_wake, "_wait_ready", turned_off_while_waiting)
+    with pytest.raises(session_host.Declined):
+        await LocalPtyHost().deliver("pty-1", "hello", proceed=lambda: state["on"])
+    assert calls.typed == []
+
+
+async def test_a_cancel_between_the_paste_and_the_enter_waits_for_the_enter(calls, monkeypatch):
+    import asyncio
+
+    steps = []
+    pasted = asyncio.Event()
+
+    async def paste_then_enter(pty_id, text, may_paste=None):
+        steps.append("paste")
+        pasted.set()
+        await asyncio.sleep(0.05)
+        steps.append("enter")
+
+    monkeypatch.setattr(agent_wake, "_type_message", paste_then_enter)
+    task = asyncio.create_task(LocalPtyHost().deliver("pty-1", "hello"))
+    await pasted.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert steps == ["paste", "enter"]
+    assert agent_wake.claim("vendor-1")
 
 
 async def test_a_message_waits_its_turn_when_the_session_is_being_woken_or_suspended(calls):
@@ -190,7 +233,7 @@ async def test_a_session_live_in_another_terminal_is_never_resumed_a_second_time
     calls.live_labels = {"pty-7": {"agent": "claude", "session_id": "vendor-1"}}
     with pytest.raises(HostError, match="open in another terminal") as err:
         await wake(calls, "pty-1", PROJECT, LABELS)
-    assert not err.value.permanent
+    assert err.value.permanent
     assert calls.resumed == []
     assert agent_wake.claim("vendor-1")
 
@@ -201,6 +244,56 @@ async def test_a_session_linked_to_a_running_local_terminal_is_never_resumed_a_s
     with pytest.raises(HostError, match="open in another terminal"):
         await wake(calls, "pty-1", PROJECT, LABELS)
     assert calls.resumed == []
+
+
+async def test_the_wake_guard_raises_the_open_elsewhere_type_so_the_runner_can_route(calls):
+    calls.live_labels = {"pty-7": {"agent": "claude", "session_id": "vendor-1"}}
+    with pytest.raises(session_host.OpenElsewhere):
+        await wake(calls, "pty-1", PROJECT, LABELS)
+
+
+async def test_the_holder_of_the_saved_session_is_named_before_any_wake(calls):
+    calls.live_labels = {"pty-7": {"agent": "claude", "session_id": "vendor-1"}}
+    assert await LocalPtyHost().open_elsewhere("pty-1", PROJECT, "vendor-1") == "pty-7"
+    assert calls.resumed == []
+
+
+async def test_a_local_terminal_linked_to_the_saved_session_is_named_as_its_holder(calls):
+    calls.ptys["pty-7"] = FakePty()
+    calls.other_ptys = ["pty-7"]
+    assert await LocalPtyHost().open_elsewhere("pty-1", PROJECT, "vendor-1") == "pty-7"
+
+
+async def test_a_session_nobody_else_holds_has_no_holder(calls):
+    assert await LocalPtyHost().open_elsewhere("pty-1", PROJECT, "vendor-1") is None
+    calls.ptys["pty-7"] = FakePty(done=True)
+    calls.other_ptys = ["pty-7"]
+    assert await LocalPtyHost().open_elsewhere("pty-1", PROJECT, "vendor-1") is None
+
+
+async def test_the_lane_is_never_its_own_holder(calls):
+    calls.live_labels = {"pty-1": {"agent": "claude", "session_id": "vendor-1"}}
+    assert await LocalPtyHost().open_elsewhere("pty-1", PROJECT, "vendor-1") is None
+
+
+async def test_a_lane_with_no_saved_session_has_no_holder(calls):
+    calls.record = None
+    assert await LocalPtyHost().open_elsewhere("pty-1", PROJECT, None) is None
+
+
+async def test_the_lane_id_is_used_when_the_suspend_record_is_gone(calls):
+    calls.record = None
+    calls.live_labels = {"pty-7": {"agent": "claude", "session_id": "vendor-9"}}
+    assert await LocalPtyHost().open_elsewhere("pty-1", PROJECT, "vendor-9") == "pty-7"
+
+
+async def test_a_terminal_host_that_does_not_answer_is_an_error_never_nobody(calls, monkeypatch):
+    def down(strict=False):
+        raise pty_client.HostError("down")
+
+    monkeypatch.setattr(terminal, "live_pty_labels", down)
+    with pytest.raises(HostError, match="did not answer"):
+        await LocalPtyHost().open_elsewhere("pty-1", PROJECT, "vendor-1")
 
 
 async def test_a_finished_local_terminal_does_not_block_the_wake(calls):
@@ -288,16 +381,18 @@ async def test_stopping_a_sleeping_lane_closes_no_process_and_drops_what_was_sav
     assert calls.unpinned == ["pty-1"]
 
 
-async def test_stopping_a_live_lane_closes_it_and_drops_its_record(calls):
-    await LocalPtyHost().kill("pty-1")
+async def test_stopping_a_live_lane_closes_it_and_drops_its_record(calls, monkeypatch):
+    monkeypatch.setattr(terminal, "session_owner", lambda sid: {"remote_pinned": "1", "remote_channel": "teams"})
+    await LocalPtyHost("teams").kill("pty-1")
     assert calls.closed == ["pty-1"]
     assert calls.forgotten == ["pty-1"]
 
 
 async def test_a_live_lane_that_will_not_close_is_reported_and_keeps_its_record(calls, monkeypatch):
     monkeypatch.setattr(terminal, "close_pty_session", lambda sid: False)
+    monkeypatch.setattr(terminal, "session_owner", lambda sid: {"remote_pinned": "1", "remote_channel": "teams"})
     with pytest.raises(HostError, match="could not be closed"):
-        await LocalPtyHost().kill("pty-1")
+        await LocalPtyHost("teams").kill("pty-1")
     assert calls.forgotten == []
 
 
@@ -392,16 +487,27 @@ def test_the_dialogs_numbered_choices_are_the_resume_question(calls, screen):
     assert LocalPtyHost._resume_prompt_showing("pty-1") is True
 
 
+def test_a_blockquote_copy_of_the_dialog_is_not_the_resume_question(calls):
+    quoted = "> 1. Resume from summary (recommended)\r\n> 2. Resume full session as-is\r\n"
+    calls.ptys["pty-1"].text = "earlier output\r\n" + quoted
+    assert LocalPtyHost._resume_prompt_showing("pty-1") is False
+    calls.ptys["pty-1"].text = "earlier output\r\n>   1. Resume from summary (recommended)\r\n  2. Resume full session as-is\r\n"
+    assert LocalPtyHost._resume_prompt_showing("pty-1") is False
+
+
 def test_the_resume_question_is_only_looked_for_at_the_end_of_the_screen(calls):
     calls.ptys["pty-1"].text = PROMPT_SCREEN + "x" * session_host.PROMPT_TAIL_CHARS
     assert LocalPtyHost._resume_prompt_showing("pty-1") is False
 
 
-async def test_someone_opening_the_session_while_the_message_waits_to_be_typed_stops_it(calls, monkeypatch):
+async def test_a_keystroke_while_the_message_waits_to_be_typed_stops_it(calls, monkeypatch):
     monkeypatch.setattr(session_host, "TYPE_SETTLE_SECONDS", 0.01)
-    answers = iter([False, True])
-    monkeypatch.setattr(terminal, "has_viewer", lambda sid, seconds=0: next(answers, True))
-    with pytest.raises(HostError, match="using"):
+
+    async def typing_starts(pty_id, timeout):
+        calls.ptys["pty-1"].last_user_input = time.time()
+
+    monkeypatch.setattr(agent_wake, "_wait_ready", typing_starts)
+    with pytest.raises(session_host.InUse):
         await LocalPtyHost().deliver("pty-1", "hello")
     assert calls.typed == []
     assert agent_wake.claim("vendor-1")

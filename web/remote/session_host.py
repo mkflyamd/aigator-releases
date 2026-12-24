@@ -8,15 +8,20 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from typing import Callable, Protocol
+from typing import TYPE_CHECKING, Callable, Protocol
 
 import pty_client
+
+if TYPE_CHECKING:
+    from remote.prompts import Prompt
 
 _log = logging.getLogger(__name__)
 
 AGENT = "claude"
 _TRANSCRIPT_TRIES = 4
+_STEP_RECORDS: dict[tuple[str, str, str], dict] = {}
 _TRANSCRIPT_WAIT = 0.5
+SCREEN_TAIL_CHARS = 12000
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
 WOKEN_BY = "Remote control"
 PROMPT_CHECK_SECONDS = 3.0
@@ -25,12 +30,11 @@ TYPE_SETTLE_SECONDS = 0.5
 # Claude Code asks this before resuming a large old session. Only the dialog's own shape counts: its
 # two numbered choices on consecutive lines, each at the start of a line (a selection marker or a
 # box edge may precede it). The same words in prose, or in a quoted transcript, do not match.
-_CHOICE = r"^[ \t│|]*(?:[>❯›]\s*)?\d\.\s+"
+_CHOICE = r"^[ \t│|]*(?:[❯›]\s*)?\d\.\s+"
 RESUME_PROMPT = re.compile(
     _CHOICE + r"Resume from summary[^\n]*\n(?:[ \t│|]*\r?\n)*" + _CHOICE + r"Resume full session as-is",
     re.MULTILINE,
 )
-IN_USE_MESSAGE = "Someone is using that session in AI Gator right now, so nothing was sent. Send it again when they are done."
 OPEN_ELSEWHERE_MESSAGE = (
     "That session is open in another terminal on this computer, so it was not woken. "
     "Close it there, or keep using it there."
@@ -44,6 +48,19 @@ RESUME_PROMPT_MESSAGE = (
 )
 
 
+async def _finish_even_if_cancelled(coro) -> None:
+    """The paste and the Enter that follows are one step: a cancel between them would leave the text half typed
+    in the session's input."""
+    task = asyncio.ensure_future(coro)
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.wait({task})
+        if not task.cancelled():
+            task.exception()
+        raise
+
+
 class HostError(Exception):
     """The host could not do what was asked; the message is for the user. `permanent` means
     trying again cannot help (the saved session or its project is gone)."""
@@ -51,6 +68,49 @@ class HostError(Exception):
     def __init__(self, message: str, permanent: bool = False):
         super().__init__(message)
         self.permanent = permanent
+
+
+class StalePrompt(HostError):
+    """The prompt being answered is gone or has changed, so nothing was typed."""
+
+
+def read_prompt(pty_id: str, redact=None) -> Prompt | None:
+    """What the agent in this terminal is asking, from the hook file it wrote, redacted and capped. None when
+    it wrote none. Everything that shows or answers a prompt reads it here, so the ids always agree."""
+    import agent_handoff
+    import agent_state
+    from remote import prompts
+
+    found = agent_state.read_prompt(pty_id)
+    if not found:
+        return None
+    redact = redact or agent_handoff.Redactor(agent_handoff._configured_api_keys())
+    parsed = prompts.parse(found["payload"], found["at"], redact) if found["payload"] is not None else None
+    return parsed or prompts.unreadable(found["at"])
+
+
+class Declined(HostError):
+    """The caller's `proceed` said no just before the text would have been typed."""
+
+
+class InUse(HostError):
+    """A person is typing in the session, so nothing was typed; the message waits for them to pause."""
+
+
+class DraftHeld(HostError):
+    """The user is away and left a half-written message in the session's input; nothing was typed."""
+
+
+class NotSubmitted(HostError):
+    """The message was typed, but the user typed too before Enter, so it was not sent."""
+
+
+class NoTypedAnswer(HostError):
+    """The question is still showing but its screen has no row that takes typed words, so nothing was typed."""
+
+
+class OpenElsewhere(HostError):
+    """The lane's saved session is running in another terminal, so it is never woken a second time."""
 
 
 @dataclass(frozen=True)
@@ -96,10 +156,13 @@ class RestoredSession:
 class SessionHost(Protocol):
     async def spawn(self, project: Project, labels: dict[str, str] | None = None) -> HostSession: ...
     async def restore(self, channel: str) -> list[RestoredSession]: ...
-    async def deliver(self, pty_id: str, text: str) -> None: ...
+    async def deliver(
+        self, pty_id: str, text: str, proceed: Callable[[], bool] | None = None, *, force: bool = False
+    ) -> None: ...
     async def alive(self, pty_id: str) -> bool: ...
     async def sleeping(self, pty_id: str) -> bool: ...
     async def saved(self, project: Project, vendor_session_id: str | None) -> bool: ...
+    async def open_elsewhere(self, pty_id: str, project: Project, vendor_session_id: str | None) -> str | None: ...
     async def wake(
         self,
         pty_id: str,
@@ -111,12 +174,18 @@ class SessionHost(Protocol):
     async def kill(self, pty_id: str) -> None: ...
     async def state(self, pty_id: str) -> dict | None: ...
     async def last_message(self, pty_id: str) -> str: ...
+    async def last_step(self, pty_id: str) -> str: ...
     async def output(self, pty_id: str, since: int) -> tuple[str, int]: ...
+    async def prompt(self, pty_id: str) -> Prompt | None: ...
+    async def answer(self, pty_id: str, prompt_id: str, keys: tuple[str, ...], ends_turn: bool = False) -> None: ...
 
 
 class LocalPtyHost:
     """Headless Claude Code sessions in this machine's PTY registry, pinned so neither the
     Code tab closing nor the idle-suspend sweep ends them."""
+
+    def __init__(self, channel: str | None = None):
+        self._channel = channel
 
     async def spawn(self, project: Project, labels: dict[str, str] | None = None) -> HostSession:
         import generic_agent
@@ -176,22 +245,43 @@ class LocalPtyHost:
             )
         return found
 
-    async def deliver(self, pty_id: str, text: str) -> None:
+    async def deliver(
+        self, pty_id: str, text: str, proceed: Callable[[], bool] | None = None, *, force: bool = False
+    ) -> None:
         """Types one message into a running session. The session's wake/suspend slot is held for
-        the delivery, so the idle sweep cannot suspend it in the middle of the paste."""
+        the delivery, so the idle sweep cannot suspend it in the middle of the paste. `proceed` is asked at the
+        moment of typing, after the wait for the session to take input, and a "no" types nothing. A person who is
+        typing (InUse) or an away user's half-written draft (DraftHeld, unless `force`) stops it before anything
+        is typed."""
         import agent_wake
+        from remote.commands import NEUTRAL_SLASH, NEUTRAL_STARTS
         from routes import terminal
 
         session_id = ((await asyncio.to_thread(terminal.session_owner, pty_id)) or {}).get("session_id")
         if session_id and not agent_wake.claim(session_id):
             raise HostError("That session is being woken or suspended right now. Send it again in a moment.")
         try:
-            await asyncio.to_thread(self._refuse_if_in_use, pty_id)
-            await agent_wake._wait_ready(pty_id, agent_wake.LIVE_READY_SECONDS)
-            # The wait can be long: someone may have opened the terminal meanwhile.
+            await asyncio.to_thread(self._check_intrusion, pty_id, force)
+            try:
+                await agent_wake._wait_ready(pty_id, agent_wake.LIVE_READY_SECONDS)
+            except agent_wake.UserTyping as exc:
+                raise InUse(exc.reason) from exc
             await asyncio.sleep(TYPE_SETTLE_SECONDS)
-            await asyncio.to_thread(self._refuse_if_in_use, pty_id)
-            await agent_wake._type_message(pty_id, agent_wake.clean(text))
+
+            def may_paste() -> float:
+                # The person check comes first: `proceed` marks the message as being typed, which a refusal here
+                # must never leave behind.
+                stamp = self._check_intrusion(pty_id, force)
+                if proceed is not None and not proceed():
+                    raise Declined("Remote control turned off before the message was typed.")
+                return stamp
+
+            typed = agent_wake.clean(text, keep_joiner=True)
+            if typed.lstrip(" \t\r\n\u200d").startswith(NEUTRAL_STARTS):
+                typed = NEUTRAL_SLASH + typed
+            await _finish_even_if_cancelled(agent_wake._type_message(pty_id, typed, may_paste))
+        except agent_wake.NotSubmitted as exc:
+            raise NotSubmitted(exc.reason) from exc
         except agent_wake.WakeRefused as exc:
             raise HostError(exc.reason) from exc
         finally:
@@ -199,15 +289,28 @@ class LocalPtyHost:
                 agent_wake.release(session_id)
 
     @staticmethod
-    def _refuse_if_in_use(pty_id: str) -> None:
-        """A message is never typed over someone who is using the session in AI Gator."""
+    def _check_intrusion(pty_id: str, force: bool = False) -> float:
+        """Blocking. Never types over a person: a keystroke within USER_TYPING_SECONDS waits for them to pause. A
+        half-written draft waits too, and is held for the user's word once they are away or have not touched the
+        draft for QUEUE_NOTICE_SECONDS (`force` sends it after the draft). Returns the keystroke stamp it checked, so
+        the check before Enter compares against the same value."""
         import agent_wake
+        from remote import presence
+        from remote.commands import QUEUE_NOTICE_SECONDS
         from routes import terminal
 
         entry = terminal.get_pty_session(pty_id)
-        typing = entry is not None and time.time() - getattr(entry, "last_user_input", 0.0) < agent_wake.USER_TYPING_SECONDS
-        if typing or terminal.has_viewer(pty_id, agent_wake.USER_TYPING_SECONDS):
-            raise HostError(IN_USE_MESSAGE)
+        if entry is None:
+            return 0.0
+        stamp = getattr(entry, "last_user_input", 0.0)
+        quiet = time.time() - stamp
+        if quiet < agent_wake.USER_TYPING_SECONDS:
+            raise InUse("The user is typing in that session.")
+        if getattr(entry, "dirty", False) and not force:
+            if presence.is_away() or quiet >= QUEUE_NOTICE_SECONDS:
+                raise DraftHeld("A half-written message is waiting in that session.")
+            raise InUse("The user has a half-written message in that session.")
+        return stamp
 
     async def alive(self, pty_id: str) -> bool:
         """Asks the terminal host and never guesses: a host that does not answer raises HostError,
@@ -243,6 +346,20 @@ class LocalPtyHost:
             _log.warning("could not look up the stored session %s", vendor_session_id, exc_info=True)
             return False
         return found is not None
+
+    async def open_elsewhere(self, pty_id: str, project: Project, vendor_session_id: str | None) -> str | None:
+        """The terminal other than this lane's that is running the lane's saved session, or None. A host
+        that does not answer raises HostError: "could not ask" is never taken for "nobody has it"."""
+        import agent_suspend
+
+        record = await asyncio.to_thread(agent_suspend.suspended_record, pty_id) or {}
+        session_id = record.get("session_id") or vendor_session_id
+        if not session_id:
+            return None
+        try:
+            return await asyncio.to_thread(self._open_elsewhere, pty_id, record.get("agent") or project.agent, session_id)
+        except pty_client.HostError as exc:
+            raise HostError(HOST_UNREACHABLE_MESSAGE) from exc
 
     async def wake(
         self,
@@ -309,7 +426,7 @@ class LocalPtyHost:
             except pty_client.HostError as exc:
                 raise HostError(HOST_UNREACHABLE_MESSAGE) from exc
             if elsewhere:
-                raise HostError(OPEN_ELSEWHERE_MESSAGE)
+                raise OpenElsewhere(OPEN_ELSEWHERE_MESSAGE, True)
             if cancelled():
                 raise HostError(WAKE_CANCELLED_MESSAGE)
 
@@ -327,7 +444,7 @@ class LocalPtyHost:
             await asyncio.to_thread(self._close_again, pty_id)
             raise HostError("The session could not be woken.") from exc
         if result["pty_session_id"] != pty_id:
-            raise HostError(OPEN_ELSEWHERE_MESSAGE)
+            raise OpenElsewhere(OPEN_ELSEWHERE_MESSAGE, True)
         try:
             await self._wait_awake(pty_id, cancelled)
         except BaseException:
@@ -338,21 +455,21 @@ class LocalPtyHost:
         await asyncio.to_thread(agent_suspend.forget, pty_id)
 
     @staticmethod
-    def _open_elsewhere(pty_id: str, agent: str, session_id: str) -> bool:
-        """True when a terminal other than this lane's holds the session: the user resumed it in
-        the Code tab. Two processes must never share one stored session. Raises pty_client.HostError
+    def _open_elsewhere(pty_id: str, agent: str, session_id: str) -> str | None:
+        """The terminal other than this lane's that holds the session: the user resumed it in the
+        Code tab. Two processes must never share one stored session. Raises pty_client.HostError
         when the terminal host cannot be asked."""
         import generic_agent
         from routes import terminal
 
         for live_id, meta in terminal.live_pty_labels(strict=True).items():
             if live_id != pty_id and meta.get("agent") == agent and meta.get("session_id") == session_id:
-                return True
+                return live_id
         for other in generic_agent.ptys_for_session(agent, session_id):
             entry = terminal.get_pty_session(other)
             if other != pty_id and entry is not None and not entry.done:
-                return True
-        return False
+                return other
+        return None
 
     async def _wait_awake(self, pty_id: str, cancelled: Callable[[], bool] = lambda: False) -> None:
         """Waits for the resumed session to take input. A large old session makes Claude ask how to
@@ -405,6 +522,10 @@ class LocalPtyHost:
 
         # A sleeping lane has no process to close: stopping it only drops what was saved.
         if await self.alive(pty_id):
+            # Another agent's terminal is never Remote control's to close, whatever id it is handed.
+            meta = await asyncio.to_thread(terminal.session_owner, pty_id) or {}
+            if self._channel is None or meta.get("remote_pinned") != "1" or meta.get("remote_channel") != self._channel:
+                raise HostError("That session was not started by Remote control, so it was left running.")
             if not await asyncio.to_thread(terminal.close_pty_session, pty_id):
                 raise HostError("The terminal could not be closed.")
         generic_agent.unpin_session(pty_id)
@@ -447,6 +568,34 @@ class LocalPtyHost:
             return ""
         return agent_handoff.Redactor(agent_handoff._configured_api_keys())(text)
 
+    async def last_step(self, pty_id: str) -> str:
+        return await asyncio.to_thread(self._last_step, pty_id)
+
+    @staticmethod
+    def _last_step(pty_id: str) -> str:
+        import agent_sessions
+        from routes import terminal
+        from skills.code_agent.projects import get_project
+
+        meta = terminal.session_owner(pty_id) or {}
+        repo = (get_project(meta.get("project_id") or "") or {}).get("repo_path")
+        if not repo or not meta.get("session_id"):
+            return ""
+        key = (repo, meta.get("agent") or AGENT, meta["session_id"])
+        try:
+            rec = _STEP_RECORDS.get(key)
+            if rec is None:
+                rec = agent_sessions.find_session(*key)
+                if rec:
+                    if len(_STEP_RECORDS) >= 64:
+                        _STEP_RECORDS.clear()
+                    _STEP_RECORDS[key] = rec
+            return agent_sessions.last_step(rec) if rec else ""
+        except Exception:
+            _STEP_RECORDS.pop(key, None)
+            _log.warning("could not read the last step of %s", pty_id, exc_info=True)
+            return ""
+
     async def output(self, pty_id: str, since: int) -> tuple[str, int]:
         from routes import terminal
 
@@ -455,3 +604,49 @@ class LocalPtyHost:
             raise HostError("That session is no longer running.")
         text, end = entry.read_from(since)
         return _ANSI.sub("", text), end
+
+    async def prompt(self, pty_id: str) -> Prompt | None:
+        return await asyncio.to_thread(self._prompt, pty_id)
+
+    @staticmethod
+    def _prompt(pty_id: str) -> Prompt | None:
+        return read_prompt(pty_id)
+
+    async def answer(self, pty_id: str, prompt_id: str, keys: tuple[str, ...], ends_turn: bool = False) -> None:
+        """Types `keys` only while the agent is still showing the prompt `prompt_id`. No hook fires when the
+        prompt is answered at the terminal, so the prompt file and the asking state outlive it; the terminal
+        itself is checked: no keys typed there since the prompt appeared, and (for a permission) its dialog
+        still the last thing on screen. A turn that the keys end fires no hook, so idle is reported here."""
+        import agent_state
+        from remote import prompts
+        from routes import terminal
+
+        shown = await self.prompt(pty_id)
+        state = await self.state(pty_id)
+        if shown is None or shown.id != prompt_id or not state or state["state"] != "asking":
+            raise StalePrompt("That prompt is no longer showing.")
+        entry = await asyncio.to_thread(terminal.get_pty_session, pty_id)
+        if entry is None:
+            raise HostError("That session is no longer running.")
+        if entry.last_user_input > shown.at:
+            raise StalePrompt("It was answered at the terminal.")
+        typed = shown.kind == prompts.QUESTION and prompts.types_text(keys)
+        if shown.kind == prompts.PERMISSION or keys == (prompts.ESCAPE,) or typed:
+            _, end = entry.read_from(10**12)
+            tail, _ = entry.read_from(max(0, end - SCREEN_TAIL_CHARS))
+            tail = _ANSI.sub("", tail)
+            if shown.kind == prompts.PERMISSION:
+                if not prompts.permission_dialog_showing(tail, shown):
+                    raise StalePrompt("The terminal is no longer showing that permission.")
+            elif not prompts.escape_footer_showing(tail):
+                raise StalePrompt("The terminal is no longer showing that question.")
+            elif typed and not prompts.other_row_showing(tail, shown.question, len(shown.choices)):
+                raise NoTypedAnswer("The terminal's question has no row for typed words.")
+        for index, key in enumerate(keys):
+            if index:
+                await asyncio.sleep(prompts.KEY_PAUSE_SECONDS)
+            if not await asyncio.to_thread(terminal.write_pty_session, pty_id, key):
+                raise HostError("The answer could not be typed into the terminal.")
+        await asyncio.to_thread(agent_state.clear_prompt, pty_id)
+        if ends_turn:
+            await asyncio.to_thread(agent_state.set_state, pty_id, "idle")

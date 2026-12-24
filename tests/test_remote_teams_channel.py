@@ -1,7 +1,8 @@
 import pytest
+from fastapi import HTTPException
 
 from remote import teams_channel
-from remote.channel import ChannelRefused
+from remote.channel import ChannelRefused, PostUncertain
 from remote.state import State
 from remote.teams_channel import TeamsSelfChat
 
@@ -39,7 +40,7 @@ def test_post_to_any_other_chat_is_refused_and_logged(tmp_path, sent, caplog):
 
 def test_post_that_could_form_a_command_is_refused(tmp_path, sent):
     chat = TeamsSelfChat(state=State(tmp_path / "s.json"))
-    for text in ("@gator stop all", "hello", "  @GATOR x", "[todo] x"):
+    for text in ("@gator/stopall", "hello", "  @GATOR x", "[todo] x"):
         with pytest.raises(ChannelRefused):
             chat.post(text)
     assert sent == []
@@ -82,6 +83,30 @@ def test_a_failed_send_posts_nothing_and_raises_refused(tmp_path, monkeypatch, a
         chat.post("[\U0001F40A Gator] hi")
 
 
+@pytest.mark.parametrize(
+    "error, uncertain",
+    [
+        (HTTPException(status_code=429, detail="Skype API: too many requests"), False),
+        (HTTPException(status_code=403, detail="Skype API: forbidden"), False),
+        (HTTPException(status_code=500, detail="Skype API: internal error"), True),
+        (HTTPException(status_code=504, detail="Skype API: gateway timeout"), True),
+        (HTTPException(status_code=408, detail="Skype API: request timeout"), True),
+        (HTTPException(status_code=403, detail="no prefix"), True),
+        (HTTPException(status_code=500, detail="The read operation timed out"), True),
+        (TimeoutError("timed out"), True),
+    ],
+)
+def test_only_a_send_the_server_never_answered_may_be_in_the_chat(tmp_path, monkeypatch, autosend_gate, error, uncertain):
+    def fail(chat_id, html):
+        raise error
+
+    monkeypatch.setattr(teams_channel, "send_message", fail)
+    chat = TeamsSelfChat(state=State(tmp_path / "s.json"))
+    with pytest.raises(ChannelRefused) as caught:
+        chat.post("[🐊 Gator] hi")
+    assert isinstance(caught.value, PostUncertain) is uncertain
+
+
 def test_poll_returns_inbound_messages_newest_first(monkeypatch):
     raw = [
         {"id": "2", "message_type": "message", "body": "@gator two", "body_html": "", "created_at": "2026-11-26T10:00:05.000Z"},
@@ -111,3 +136,35 @@ def test_a_quote_in_a_link_cannot_add_an_attribute(tmp_path, sent):
     chat = TeamsSelfChat(state=State(tmp_path / "s.json"))
     chat.post('[\U0001F40A Gator - x] [a](https://a.com/"onmouseover="alert(1))')
     assert "<a " not in sent[0][1]
+
+
+QUOTE_REPLY_HTML = (
+    '<blockquote itemscope="" itemtype="http://schema.skype.com/Reply" itemid="1764237600123">'
+    '<strong itemprop="mri" itemid="8:orgid:00000000-0000-0000-0000-000000000000">Test User</strong>'
+    '<span itemprop="time" itemid="1764237600123"></span>'
+    '<p itemprop="preview">[Gator - budget - Budget] Needs you: permission. Tool: Bash Command: echo hi</p>'
+    "</blockquote><p>@gator allow</p>"
+)
+
+
+def _poll_one(monkeypatch, html, body=""):
+    raw = [{"id": "5", "message_type": "message", "body": body, "body_html": html, "created_at": "2026-11-26T10:00:00Z"}]
+    monkeypatch.setattr(teams_channel, "fetch_messages", lambda chat_id: raw)
+    return TeamsSelfChat().poll()[0]
+
+
+def test_a_quote_reply_keeps_only_the_typed_text_and_exposes_the_quoted_message_id(monkeypatch):
+    msg = _poll_one(monkeypatch, QUOTE_REPLY_HTML, body="Test User [Gator - budget] Needs you @gator allow")
+    assert msg.text == "@gator allow"
+    assert msg.reply_to == "1764237600123"
+
+
+def test_a_plain_message_has_no_reply_to(monkeypatch):
+    msg = _poll_one(monkeypatch, "<p>@gator allow</p>")
+    assert msg.text == "@gator allow" and msg.reply_to is None
+
+
+def test_a_quote_with_nothing_typed_is_empty_not_the_quoted_text(monkeypatch):
+    html = QUOTE_REPLY_HTML.split("</blockquote>")[0] + "</blockquote>"
+    msg = _poll_one(monkeypatch, html, body="Test User [Gator - budget] Needs you @gator allow")
+    assert msg.text == "" and msg.reply_to == "1764237600123"

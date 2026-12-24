@@ -1,15 +1,17 @@
 
+import time
+
 import pytest
 
 from remote import commands, slack_channel
-from remote.channel import ChannelRefused, InboundMessage
+from remote.channel import ChannelRefused, InboundMessage, PostUncertain
 from remote.guard import Guard
 from remote.master import Master
 from remote.runner import RemoteRunner
 from remote.service import RemoteService
 from remote.slack_channel import SlackSelfDM
 from remote.state import State
-from tests.test_remote_runner import BUDGET, Clock, FakeChannel, FakeHost
+from tests.test_remote_runner import BUDGET, Clock, FakeChannel, FakeHost, settled
 
 ME = "U111"
 SELF_DM = "D111"
@@ -23,6 +25,7 @@ class FakeSlack:
         self.channels = {SELF_DM: {"is_im": True, "user": ME}, OTHER_DM: {"is_im": True, "user": "U222"}}
         self.fail_post = None
         self.next_ts = 1
+        self.threads = {}
 
     def __call__(self, endpoint, params=None, method="GET"):
         self.calls.append((endpoint, dict(params or {}), method))
@@ -33,6 +36,9 @@ class FakeSlack:
             return {"ok": True, "channel": info} if info else {"ok": False, "error": "channel_not_found"}
         if endpoint == "conversations.history":
             return {"ok": True, "messages": self.history}
+        if endpoint == "conversations.replies":
+            parent = {"ts": params["ts"], "user": ME, "text": "[Gator] prompt"}
+            return {"ok": True, "messages": [parent, *self.threads.get(params["ts"], [])]}
         if endpoint == "chat.postMessage":
             if self.fail_post:
                 return {"ok": False, "error": self.fail_post}
@@ -60,6 +66,18 @@ def test_post_to_the_own_self_dm_sends_and_records_the_ts(tmp_path, slack):
     assert ts == "1700000000.000001"
     assert slack.posts() == [("chat.postMessage", {"channel": SELF_DM, "text": "[\U0001F40A Gator] Online"}, "POST")]
     assert state.is_own_post("slack", "1700000000.000001")
+
+
+@pytest.mark.parametrize(
+    "error, uncertain",
+    [("ratelimited", False), ("not_authed", False), ("The read operation timed out", True), ("<urlopen error x>", True)],
+)
+def test_only_a_post_slack_never_answered_may_be_in_the_chat(tmp_path, slack, error, uncertain):
+    slack.fail_post = error
+    channel = SlackSelfDM(state=State(tmp_path / "s.json"))
+    with pytest.raises(ChannelRefused) as caught:
+        channel.post("[🐊 Gator] hello")
+    assert isinstance(caught.value, PostUncertain) is uncertain
 
 
 def test_post_to_any_other_dm_is_refused_and_logged(tmp_path, slack, caplog):
@@ -136,7 +154,7 @@ def test_the_ownership_check_is_cached_after_it_passes(tmp_path, slack):
 
 def test_post_that_could_form_a_command_is_refused(tmp_path, slack):
     channel = SlackSelfDM(state=State(tmp_path / "s.json"))
-    for text in ("@gator stop all", "hello", "  @GATOR x", "[todo] x"):
+    for text in ("@gator/stopall", "hello", "  @GATOR x", "[todo] x"):
         with pytest.raises(ChannelRefused):
             channel.post(text)
     assert slack.posts() == []
@@ -218,6 +236,9 @@ class SlackWorld:
         self.slack.history = list(newest_first)
         await self.runner.poll()
 
+    async def settle(self):
+        await settled(self.runner)
+
 
 async def test_slack_command_runs_and_the_reply_is_posted_to_the_self_dm(tmp_path, slack):
     w = SlackWorld(tmp_path, slack)
@@ -230,7 +251,7 @@ async def test_slack_command_runs_and_the_reply_is_posted_to_the_self_dm(tmp_pat
     await w.runner.tick()
     (post,) = slack.posts()
     assert post[1]["channel"] == SELF_DM
-    assert post[1]["text"] == "[\U0001F40A Gator - Budget] Two files are open."
+    assert post[1]["text"] == "[\U0001F40A Claude · Budget] Two files are open."
 
 
 async def test_gator_own_posts_are_never_read_back_as_commands(tmp_path, slack):
@@ -252,7 +273,7 @@ async def test_a_recorded_own_ts_is_ignored_even_if_its_text_looks_like_a_comman
     w = SlackWorld(tmp_path, slack)
     await w.deliver()
     w.state.record_post("slack", w.ts(seq=99))
-    await w.deliver(w.say(w.ts(seq=99), "@gator stop all"))
+    await w.deliver(w.say(w.ts(seq=99), "@gator/stopall"))
     assert w.host.killed == []
     assert w.host.delivered == []
 
@@ -265,6 +286,7 @@ async def test_ts_ordering_uses_history_position_not_number_comparison(tmp_path,
     third = w.say(f"{now + 1}.000100", "@gator three")
     await w.deliver(first)
     await w.deliver(third, second, first)
+    await w.settle()
     assert [t for _, t in w.host.delivered] == ["two", "three"]
     await w.deliver(third, second, first)
     assert len(w.host.delivered) == 2
@@ -296,8 +318,8 @@ async def test_list_and_stop_all_work_over_slack(tmp_path, slack):
     await w.deliver(a)
     b = w.say(w.ts(seq=2), "@gator list")
     await w.deliver(b, a)
-    assert "1. budget \u00b7 Budget \u00b7 working" in slack.posts()[-1][1]["text"]
-    c = w.say(w.ts(seq=3), "@gator stop all")
+    assert "1. remote-1 \u00b7 " in slack.posts()[-1][1]["text"]
+    c = w.say(w.ts(seq=3), "@gator/stopall")
     await w.deliver(c, b, a)
     assert w.host.killed == ["pty-1"]
     assert slack.posts()[-1][1]["text"] == commands.stopped(1)
@@ -336,7 +358,7 @@ async def test_stop_all_on_slack_leaves_teams_armed_and_its_sessions_running(tmp
     assert len(slack_service.list()) == 1
 
     slack.history = [
-        {"ts": f"{now}.000002", "user": ME, "text": "@gator stop all"},
+        {"ts": f"{now}.000002", "user": ME, "text": "@gator/stopall"},
         {"ts": f"{now}.000001", "user": ME, "text": "@gator say ok"},
     ]
     await slack_runner.poll()
@@ -357,3 +379,84 @@ def test_channel_state_is_kept_per_channel(tmp_path):
     assert state.last_id("slack") == "1700000000.000200"
     assert state.is_own_post("slack", "1700000001.000100")
     assert not state.is_own_post("teams", "1700000001.000100")
+
+
+def reply(ts, text, user=ME, **extra):
+    return {"ts": ts, "user": user, "text": text, **extra}
+
+
+def test_thread_replies_under_an_open_prompt_message_come_back_once_with_the_parent_as_reply_to(tmp_path, slack):
+    state = State(tmp_path / "s.json")
+    channel = SlackSelfDM(state=state)
+    state.record_prompt_message("slack", "1700000000.000001", "pty:1", "p1", time.time() + 3600, time.time())
+    slack.threads["1700000000.000001"] = [
+        reply("1700000001.000001", "allow"),
+        reply("1700000002.000001", "deny"),
+    ]
+    got = channel.poll_replies()
+    assert [(m.id, m.text, m.reply_to) for m in got] == [
+        ("1700000002.000001", "deny", "1700000000.000001"),
+        ("1700000001.000001", "allow", "1700000000.000001"),
+    ]
+    assert channel.poll_replies() == []
+    slack.threads["1700000000.000001"].append(reply("1700000003.000001", "2"))
+    assert [m.text for m in channel.poll_replies()] == ["2"]
+
+
+def test_thread_replies_from_someone_else_or_a_bot_are_not_read(tmp_path, slack):
+    state = State(tmp_path / "s.json")
+    channel = SlackSelfDM(state=state)
+    state.record_prompt_message("slack", "1700000000.000001", "pty:1", "p1", time.time() + 3600, time.time())
+    slack.threads["1700000000.000001"] = [
+        reply("1700000001.000001", "allow", user="U222"),
+        reply("1700000002.000001", "allow", bot_id="B1"),
+        reply("1700000003.000001", "allow", subtype="channel_join"),
+    ]
+    assert channel.poll_replies() == []
+
+
+def test_no_replies_are_asked_for_when_no_prompt_message_is_open_or_it_has_expired(tmp_path, slack):
+    state = State(tmp_path / "s.json")
+    channel = SlackSelfDM(state=state)
+    assert channel.poll_replies() == []
+    state.record_prompt_message("slack", "1700000000.000001", "pty:1", "p1", time.time() - 1, time.time() - 10)
+    assert channel.poll_replies() == []
+    assert [c for c in slack.calls if c[0] == "conversations.replies"] == []
+
+
+def test_a_reply_under_a_prompt_that_closed_a_minute_ago_is_still_read_so_it_can_be_told_it_was_answered(tmp_path, slack):
+    state = State(tmp_path / "s.json")
+    channel = SlackSelfDM(state=state)
+    state.record_prompt_message("slack", "1700000000.000001", "pty:1", "p1", time.time() + 3600, time.time())
+    state.clear_prompt_messages("slack", "pty:1")
+    slack.threads["1700000000.000001"] = [reply("1700000001.000001", "allow")]
+    [got] = channel.poll_replies()
+    assert got.reply_to == "1700000000.000001"
+    assert channel.poll_replies() == []
+
+
+def test_a_prompt_closed_long_ago_is_no_longer_polled(tmp_path, slack):
+    state = State(tmp_path / "s.json")
+    channel = SlackSelfDM(state=state)
+    state.record_prompt_message("slack", "1700000000.000001", "pty:1", "p1", time.time() + 3600, time.time())
+    state.clear_prompt_messages("slack", "pty:1")
+    assert channel.poll_replies() == []
+    stored = state._load()["slack"]["prompt_closed"]
+    stored[0]["closed_at"] = time.time() - 3600
+    state._save(state._load() | {"slack": {**state._load()["slack"], "prompt_closed": stored}})
+    slack.calls.clear()
+    assert channel.poll_replies() == []
+    assert [c for c in slack.calls if c[0] == "conversations.replies"] == []
+
+
+def test_a_prompt_posted_without_an_id_is_not_asked_for_replies(tmp_path, slack, caplog):
+    from remote.state import UNROUTED_PREFIX
+
+    state = State(tmp_path / "s.json")
+    channel = SlackSelfDM(state=state)
+    state.record_prompt_message("slack", f"{UNROUTED_PREFIX}p1", "pty:1", "p1", time.time() + 3600, time.time())
+    slack.calls.clear()
+    with caplog.at_level("WARNING"):
+        assert channel.poll_replies() == []
+    assert not [c for c in slack.calls if c[0] == "conversations.replies"]
+    assert caplog.records == []
