@@ -86,10 +86,11 @@ const el = () => ({
   querySelector() { return el(); }, remove() {},
 });
 global.window = { addEventListener() {}, gatorShell: {} };
+const docLs = {};      // document-level listeners the page registered, by event name
 const toasts = [];     // elements the page appended to <body> (setToast), oldest first
 global.document = {
   getElementById(id) { return stubs[id] || (stubs[id] = el()); },
-  addEventListener() {}, querySelector() { return null; },
+  addEventListener(n, f) { (docLs[n] = docLs[n] || []).push(f); }, removeEventListener() {}, querySelector() { return null; },
   createElement() {
     return { setAttribute() {}, remove() {}, set textContent(v) {
       this.innerHTML = String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -103,7 +104,9 @@ global.performance = { now: () => 0 };
 global.fetch = () => new Promise(() => {});
 const body = input.script.replace(/\}\)\(\);\s*$/,
   'window.__t = { S: S, emitGraph: emitGraph, hydrate: hydrate, moveStep: moveStep, ' +
-  'dragTarget: dragTarget, zoomBy: zoomBy, isReady: isReady, undo: undo, redo: redo, render: render, iconFor: iconFor, attr: attr, ' +
+  'onDragMove: onDragMove, onDragUp: onDragUp, onDragCancel: onDragCancel, hotEdgeAt: hotEdgeAt, enterFree: enterFree, ' +
+  'tidy: tidy, nudge: nudge, duplicate: duplicate, addNote: addNote, removeNote: removeNote, edgeGeom: edgeGeom, nodePos: nodePos, ' +
+  'resolveFree: resolveFree, zoomBy: zoomBy, isReady: isReady, undo: undo, redo: redo, render: render, iconFor: iconFor, attr: attr, ' +
   'openPicker: openPicker, closePicker: closePicker, addAt: addAt, pickerList: pickerList, ' +
   'loadPalette: loadPalette, stepName: stepName, palState: function () { return palState; }, ' +
   'triggerData: triggerData, onInspClick: onInspClick, onInspInput: onInspInput, onInspKey: onInspKey, ' +
@@ -161,17 +164,14 @@ out.legacyWeekdaysEmit = t.emitGraph().nodes[0].data;
 pre({ type: 'cron', day_of_week: 'mon-fri', hour: 8, minute: 0 });
 out.monFriCustom = { kind: t.S.cronKind, dow: t.S.cronDow, data: t.emitGraph().nodes[0].data };
 
-// 5. reorder + drop-slot math (5 steps, 700px canvas -> z=.7308, ty=65)
-t.hydrate({
+// 5. reorder (5 steps, vertical, 700px canvas)
+const five = () => t.hydrate({
   nodes: [{ id: 'n1', type: 'trigger', data: { type: 'interval', minutes: 60 } }].concat(
     ['a', 'b', 'c', 'd', 'e'].map((id, i) => ({ id: 'n' + (i + 2), type: 'skill', data: { id: id, instruction: id } }))),
   edges: [1, 2, 3, 4, 5].map(i => ({ source: 'n' + i, target: 'n' + (i + 1) })),
 });
+five();
 const ids = () => t.S.steps.map(s => s.id).join('');
-const z = Math.max(.62, Math.min(1, (700 - 130) / (7 * 60 + 6 * 60))), ty = 65;
-const clientYOfSlot = (slot) => ty + (slot * 120 + 30) * z;      // slot 0 = trigger, 1..5 = steps, 6 = output
-out.slots = [0, 1, 2, 3, 4, 5, 6].map(s => t.dragTarget(clientYOfSlot(s)));
-out.slotNoise = [t.dragTarget(clientYOfSlot(3) - 20), t.dragTarget(clientYOfSlot(3) + 20)];
 t.render();
 out.chainHtml = { edges: count(html(), 'class="rf-edge"'), adds: count(html(), 'data-add='), nodes: count(html(), 'class="rf-node'),
                   minimap: html().includes('rf-minimap'), outNode: html().includes('Report in Gator chat'),
@@ -181,12 +181,65 @@ t.moveStep(u[0], 3); out.afterMove = ids();
 t.undo(); out.afterUndo = ids();
 t.redo(); out.afterRedo = ids();
 t.moveStep(u[0], 99); out.afterBadMove = ids();      // out of range: ignored
-t.S.drag = { uid: u[2], moved: true, to: 1, from: 2 };
-t.render();
-out.dragHtml = { hot: html().includes('class="rf-edge hot"'), hotMarker: html().includes('url(#ah)'),
-                 moveHere: html().includes('Move here'), lift: html().includes('rf-node sel lift'),
-                 nodes: count(html(), 'class="rf-node') };
-t.S.drag = null;
+
+// 5b. pointer drags, through the page's real pointerdown handler. Distances are in world units.
+const hit = (map) => ({ closest: (s) => map[s] || null });
+const nodeEl = (k) => ({ getAttribute: (a) => (a === 'data-n' ? k : null) });
+const noteEl = (id) => { const n = { getAttribute: (a) => (a === 'data-note' ? id : null), closest() { return n; } }; return n; };
+const onNode = (k) => hit({ '.rf-node': nodeEl(k) });
+const onNote = (id) => hit({ '.note .nh': noteEl(id), '.note': noteEl(id) });
+const onBg = hit({});
+const drag = (target, dxw, dyw, end, screenPx) => {
+  const z = screenPx ? 1 : t.layout().z;       // a pan travels in screen pixels, a node or note in world units
+  stubs['canvas'].ls.pointerdown({ button: 0, clientX: 500, clientY: 300, target: target });
+  t.onDragMove({ clientX: 500 + dxw * z, clientY: 300 + dyw * z });
+  const mid = { drag: t.S.drag ? { kind: t.S.drag.kind, hot: t.S.drag.hot } : null, html: html() };
+  if (end === 'cancel') t.onDragCancel(); else t.onDragUp();
+  return mid;
+};
+const apart = (g) => {       // no two chain nodes within the 20px clearance
+  const n = g.nodes.filter(x => x.type !== 'note');
+  return n.every((a, i) => n.every((b, j) => i === j || a.position.x >= b.position.x + 300 || b.position.x >= a.position.x + 300 ||
+                                                       a.position.y >= b.position.y + 80 || b.position.y >= a.position.y + 80));
+};
+five(); let u5 = t.S.steps.map(s => s.uid); t.S.sel = u5[2];
+const dA = drag(onNode(u5[2]), 0, -180);              // step c's centre onto the a -> b arrow
+out.dragHtml = { hot: dA.html.includes('class="rf-edge hot"'), hotMarker: dA.html.includes('url(#ah)'),
+                 moveHere: dA.html.includes('Move here'), lift: dA.html.includes('rf-node sel lift'),
+                 nodes: count(dA.html, 'class="rf-node') };
+out.dragReorder = { kind: dA.drag.kind, hot: dA.drag.hot, order: ids(), free: t.S.free, pos: Object.keys(t.S.pos).length,
+                    hist: t.S.hist.length, placement: (t.emitGraph().placement || null), sel: t.S.sel === u5[2] };
+t.undo(); out.dragReorderUndo = { order: ids(), free: t.S.free };
+five(); u5 = t.S.steps.map(s => s.uid);
+const dB = drag(onNode(u5[2]), 0, 20);                // a nudge along its own arrows: moves, never re-orders
+const gB = t.emitGraph();
+out.dragMove = { hot: dB.drag.hot, order: ids(), free: t.S.free, pos: t.S.pos[u5[2]], d: t.S.pos[u5[3]], hist: t.S.hist.length,
+                 placement: gB.placement || null, outPos: gB.outputPosition, badges: count(html(), 'class="bd"'),
+                 badgeText: [1, 2, 3, 4, 5].every(n => html().includes('title="Run order">' + n + '</span>')),
+                 positions: gB.nodes.map(n => [n.position.x, n.position.y]) };
+t.undo(); out.dragMoveUndo = { free: t.S.free, pos: Object.keys(t.S.pos).length, placement: (t.emitGraph().placement || null) };
+five(); u5 = t.S.steps.map(s => s.uid);
+drag(onNode(u5[2]), 0, -180, 'cancel');
+out.dragCancel = { order: ids(), free: t.S.free, hist: t.S.hist.length, drag: t.S.drag };
+const before = JSON.stringify(t.emitGraph());
+drag(onBg, 30, 40, 'up', true);                       // empty canvas pans: no history, no free mode, same saved graph
+out.panArranged = { x: t.S.panX, y: t.S.panY, hist: t.S.hist.length, free: t.S.free, same: JSON.stringify(t.emitGraph()) === before };
+drag(onNode(u5[2]), 0, 20); const v0 = Object.assign({}, t.S.view); drag(onBg, 30, 40, 'up', true);
+out.panFree = { dx: t.S.view.x - v0.x, dy: t.S.view.y - v0.y, z: t.S.view.z === v0.z, hist: t.S.hist.length };
+five(); u5 = t.S.steps.map(s => s.uid);
+const dG = drag(onNode(u5[2]), 100, 120);             // onto step d, clear of every arrow: lands on the nearest free cell
+const gG = t.emitGraph();
+out.dragOverlap = { hot: dG.drag.hot, pos: t.S.pos[u5[2]], apart: apart(gG), moved: t.S.pos[u5[2]].x !== 100 || t.S.pos[u5[2]].y !== 480 };
+five(); u5 = t.S.steps.map(s => s.uid); t.S.lock = true;
+stubs['canvas'].ls.pointerdown({ button: 0, clientX: 0, clientY: 0, target: onNode(u5[2]) });
+out.lockedNode = t.S.drag; t.S.drag = null;
+stubs['canvas'].ls.pointerdown({ button: 0, clientX: 0, clientY: 0, target: onBg });
+out.lockedPan = t.S.drag && t.S.drag.kind; t.onDragCancel(); t.S.lock = false;
+five(); t.S.sel = null;
+const keyDown = (k, extra) => {
+  const ev = Object.assign({ key: k, prevented: false, preventDefault() { this.prevented = true; } }, extra || {});
+  (docLs.keydown || []).forEach(f => f(ev)); return ev;
+};
 
 // 6. ghost / empty state renders trigger + output, no fake step; text is escaped
 t.hydrate({ nodes: [], edges: [] });
@@ -367,15 +420,88 @@ t.hydrate(Object.assign(chainOf(6), { layout: 'horizontal' })); t.render();
 const Lh = t.layout();
 out.dirFit = { z: Lh.z, left: Lh.tx, right: Lh.tx + (8 * 280 + 7 * 80) * Lh.z, minimap: html().includes('rf-minimap'),
                mm: (html().match(/rf-minimap[\s\S]*?<\/div><\/div>/) || [''])[0] };
-// horizontal drop slots follow the pointer's x; y is ignored
-const cxOfSlot = (s) => Lh.tx + (s * 360 + 140) * Lh.z;     // slot 0 = trigger, 1..6 = steps, 7 = output
-out.dirSlots = [0, 1, 2, 3, 6, 7].map(s => t.dragTarget(9999, cxOfSlot(s)));
-t.S.drag = { uid: t.S.steps[2].uid, moved: true, to: 1, from: 2 }; t.render();
-out.dirDrag = { hotEdge: html().includes('class="rf-edge hot"'), moveHere: html().includes('Move here'),
-                lift: html().includes('rf-node sel lift') };
-t.S.drag = null;
+// horizontal: step 3 (slot 3, x=1080) dragged onto the arrow between steps 1 and 2 (x 640..720) re-orders
+const hu = t.S.steps.map(s => s.uid); t.S.sel = hu[2];
+const hd = drag(onNode(hu[2]), -540, 0);
+out.dirDrag = { hotEdge: hd.html.includes('class="rf-edge hot"'), moveHere: hd.html.includes('Move here'),
+                lift: hd.html.includes('rf-node sel lift'), hot: hd.drag.hot, order: t.S.steps.map(s => s.id).join(',') };
 t.hydrate({ nodes: [], edges: [], layout: 'horizontal' }); t.render();
 out.dirEmpty = html().includes('Add your first step') && html().includes('translate(-50%,-100%)');
+
+// 8. sticky notes, Duplicate, arrow nudge, Tidy, save / load of a hand-arranged layout
+five(); u5 = t.S.steps.map(s => s.uid); t.render();
+out.tidyOffArranged =html().includes('data-act="tidy" title="Tidy up" aria-label="Tidy up" disabled');
+t.addNote();
+const nid = t.S.notes[0].uid;
+out.note = { count: t.S.notes.length, sel: t.S.sel === nid, pos: [t.S.notes[0].x, t.S.notes[0].y], hist: t.S.hist.length,
+             emitted: t.emitGraph().nodes.filter(n => n.type === 'note').length, field: html().includes('data-nt="' + nid + '"'),
+             free: t.S.free, placement: (t.emitGraph().placement || null) };
+const typeIn = (v) => stubs['canvas'].ls.input({ target: { getAttribute: (a) => (a === 'data-nt' ? nid : null), value: v, id: '' } });
+typeIn('h'); typeIn('hi <img src=x onerror=1>');
+out.noteType = { text: t.S.notes[0].text, hist: t.S.hist.length };      // one undo step for the whole typing run
+t.render(); out.noteEscaped = !html().includes('<img src=x') && html().includes('&lt;img');
+stubs['canvas'].ls.focusout();
+t.undo(); out.noteTypeUndo = t.S.notes[0].text; t.redo();
+drag(onNote(nid), 40, 20);
+out.noteDrag = { pos: [t.S.notes[0].x, t.S.notes[0].y], free: t.S.free, hist: t.S.hist.length };
+t.undo(); out.noteDragUndo = [t.S.notes[0].x, t.S.notes[0].y]; t.redo();
+t.S.sel = nid; keyDown('d', { ctrlKey: true });
+out.noteDup = { count: t.S.notes.length, text: t.S.notes[1].text, at: [t.S.notes[1].x - t.S.notes[0].x, t.S.notes[1].y - t.S.notes[0].y], sel: t.S.sel === t.S.notes[1].uid };
+keyDown('Delete');
+out.noteDelete = { count: t.S.notes.length, kept: t.S.notes[0].uid === nid };
+t.act('delnote', nid); out.noteDeleteBtn = t.S.notes.length;
+t.S.notes = []; t.S.hist = []; t.S.redo = []; t.S.sel = null;
+
+t.S.sel = u5[1]; const evDup = keyDown('D', { ctrlKey: true });
+out.stepDup = { order: ids(), id: t.S.steps[2].id, ins: t.S.steps[2].ins, sel: t.S.sel === t.S.steps[2].uid, prevented: evDup.prevented };
+keyDown('Backspace'); out.stepDupDelete = ids();
+
+t.S.sel = u5[2];
+const e1 = keyDown('ArrowRight');
+out.nudge1 = { pos: t.S.pos[u5[2]], free: t.S.free, prevented: e1.prevented, other: t.S.pos[u5[3]] };
+keyDown('ArrowLeft'); keyDown('ArrowLeft');
+out.nudge2 = t.S.pos[u5[2]];
+const e3 = keyDown('ArrowDown', { shiftKey: true });                         // 100px down would sit on step d: refused
+out.nudgeBlocked = { pos: t.S.pos[u5[2]], prevented: e3.prevented };
+const hist0 = t.S.hist.length;
+keyDown('ArrowRight', { ctrlKey: true }); keyDown('ArrowRight', { altKey: true });
+t.S.lock = true; keyDown('ArrowRight'); t.S.lock = false;
+t.S.pk = { at: 0 }; keyDown('ArrowRight'); t.S.pk = null;
+out.nudgeIgnored = { pos: t.S.pos[u5[2]], hist: t.S.hist.length === hist0 };
+t.S.sel = null; const e4 = keyDown('ArrowRight'); out.nudgeNoSel = e4.prevented;
+out.badgesFree = count(html(), 'class="bd"');
+
+t.S.notes.push({ uid: 'noteX', x: 100, y: 100, w: 200, h: 120, text: 'in the way' });
+t.S.notes.push({ uid: 'noteY', x: 500, y: 100, w: 200, h: 120, text: 'clear' });
+t.render(); out.tidyOn = !html().includes('data-act="tidy" title="Tidy up" aria-label="Tidy up" disabled');
+const nToasts = toasts.length;
+t.act('tidy');
+out.tidy = { free: t.S.free, pos: Object.keys(t.S.pos).length, view: t.S.view, x: t.S.notes[0].x, other: t.S.notes[1].x, toast: toasts.length > nToasts,
+             placement: (t.emitGraph().placement || null), badges: count(html(), 'class="bd"'), c: t.nodePos(u5[2], 3) };
+t.undo(); out.tidyUndo = { free: t.S.free, x: t.S.notes[0].x, c: t.S.pos[u5[2]] };
+
+const gFree = t.emitGraph();
+t.hydrate(gFree);
+out.roundTrip = { same: JSON.stringify(t.emitGraph()) === JSON.stringify(gFree), free: t.S.free, notes: t.S.notes.length,
+                  text: t.S.notes[0].text, order: ids(), c: t.S.pos[t.S.steps[2].uid], out: t.S.pos.out,
+                  placement: gFree.placement, outputPosition: gFree.outputPosition,
+                  noteNodes: gFree.nodes.filter(n => n.type === 'note').map(n => [n.id, n.position.x, n.position.y, n.data.w, n.data.h]) };
+const broken = JSON.parse(JSON.stringify(gFree)); broken.nodes[2].position = { x: null, y: 'a' };
+t.hydrate(broken); out.brokenPos = { free: t.S.free, pos: Object.keys(t.S.pos).length, order: ids() };
+const noOut = JSON.parse(JSON.stringify(gFree)); delete noOut.outputPosition;
+t.hydrate(noOut); out.noOutPos = { free: t.S.free };
+const oldG = JSON.parse(JSON.stringify(gFree)); delete oldG.placement;
+t.hydrate(oldG); out.noPlacement = { free: t.S.free, pos: Object.keys(t.S.pos).length, noKey: !('placement' in t.emitGraph()) };
+t.hydrate(input.GRAPH); out.legacyPlacement = t.S.free;
+t.hydrate({ nodes: gFree.nodes.concat([
+  { id: 'nb', type: 'note', position: { x: 'a', y: 1 }, data: { text: 'bad' } },
+  { id: 'nc', type: 'note', position: { x: 41, y: 63 }, data: { text: 'big', w: 99999, h: 5 } }]), edges: gFree.edges });
+out.noteClamp = { n: t.S.notes.length, last: t.S.notes[t.S.notes.length - 1] };
+t.hydrate(gFree); t.act('dir');
+out.dirFree = { dir: t.S.dir, free: t.S.free, pos: Object.keys(t.S.pos).length, layout: t.emitGraph().layout, placement: (t.emitGraph().placement || null) };
+t.undo(); out.dirFreeUndo = { dir: t.S.dir, free: t.S.free, c: t.S.pos[t.S.steps[2].uid] };
+t.hydrate(chainOf(6)); t.S.dir = 'h'; t.addNote(); t.render();
+out.miniNote = ((html().match(/rf-minimap[\s\S]*?<\/div><\/div>/) || [''])[0]).includes('class="nt');
 t.hydrate(chainOf(1));
 // one-shot run_date round-trips verbatim until the Date/Time fields are edited
 const onceOut = (rd) => { t.hydrate(g1({ type: 'date', run_date: rd })); return t.triggerData().run_date; };
@@ -420,7 +546,7 @@ out.holderReady.skillStep = t.isReady();                  // a skill step needs 
   t.loadPalette(); await new Promise(r => setTimeout(r, 0));
   out.pkOk = { state: t.palState(), sugg: picks(t.pickerList()), more: t.pickerList().includes('Show all 17 steps') };
   t.S.all = true;
-  const all = picks(t.pickerList());
+  const all = picks(t.pickerList()).filter(x => x !== '__note');
   out.pkAll = { n: all.length, rest: all.slice(6), unique: new Set(all).size === all.length };
   out.pkEvil = { noRaw: !t.pickerList().includes('<b>"L"') && !t.pickerList().includes('data-pick="x"y"'),
                  escLabel: t.pickerList().includes('&lt;b&gt;"L"&lt;/b&gt;'), attrId: t.pickerList().includes('data-pick="x&quot;y"') };
@@ -597,10 +723,13 @@ def test_weekdays_use_mon_fri_not_crontab_numbers(harness):
     assert "cron · 0 9 * * mon-fri" in harness["inspWeekdays"]           # "Saved as" derives from triggerData
 
 
-def test_drop_slot_math_and_history(harness):
-    # pointer over chain slot j (0 = trigger, 6 = output) targets step index j-1, clamped
-    assert harness["slots"] == [0, 0, 1, 2, 3, 4, 4]
-    assert harness["slotNoise"] == [2, 2]
+def test_arrow_drop_reorders_and_history(harness):
+    r = harness["dragReorder"]
+    assert r["kind"] == "node" and r["hot"] == 1        # c's centre sits on the a -> b arrow: insert at step index 1
+    assert r["order"] == "acbde"
+    assert r["free"] is False and r["pos"] == 0         # the arranged layout stays arranged
+    assert r["hist"] == 1 and r["placement"] is None and r["sel"]
+    assert harness["dragReorderUndo"] == {"order": "abcde", "free": False}
     assert harness["afterMove"] == "bcdae"
     assert harness["afterUndo"] == "abcde"
     assert harness["afterRedo"] == "bcdae"
@@ -657,7 +786,7 @@ def test_picker_fetch_lifecycle_and_rows(harness):
     assert harness["pkErr500"] == "err"                        # non-ok response is a failure too
     ok = harness["pkOk"]
     assert ok["state"] == "ok" and ok["more"] is True
-    assert ok["sugg"] == ["email", "teams", "browser", "jira", "calendar", "slack"]
+    assert ok["sugg"] == ["__note", "email", "teams", "browser", "jira", "calendar", "slack"]   # a note row leads; it is not a step
     a = harness["pkAll"]
     assert a["n"] == 17 and a["unique"] is True                # six suggested + the other eleven
     assert a["rest"] and "email" not in a["rest"]
@@ -887,10 +1016,100 @@ def test_horizontal_fit_drag_and_empty_hint(harness):
     assert 0.3 <= f["z"] <= 1.5
     assert f["left"] >= 0 and f["right"] <= 900        # 8 chain nodes fit the 900px canvas at the zoom floor
     assert f["minimap"]
-    assert harness["dirSlots"] == [0, 0, 1, 2, 5, 5]    # pointer x picks the chain slot (slot j -> step j-1, clamped); y is ignored
     d = harness["dirDrag"]
     assert d["hotEdge"] and d["moveHere"] and d["lift"]
+    assert d["hot"] == 1 and d["order"] == "s0,s2,s1,s3,s4,s5"   # dropped on the arrow between steps 1 and 2
     assert harness["dirEmpty"]
+
+
+def test_dragging_a_node_places_it_freely_without_changing_order(harness):
+    m = harness["dragMove"]
+    assert m["hot"] == -1 and m["order"] == "abcde"     # along its own arrows: a move, never a re-order
+    assert m["free"] is True and m["hist"] == 1         # the whole drag is one undo step
+    assert m["pos"] == {"x": 0, "y": 380} and m["d"] == {"x": 0, "y": 480}   # snapped to the grid; the rest stay pinned
+    assert m["placement"] == "free" and m["outPos"] == {"x": 0, "y": 720}
+    assert m["positions"] == [[0, 0], [0, 120], [0, 240], [0, 380], [0, 480], [0, 600]]
+    assert m["badges"] == 5 and m["badgeText"]          # run-order badge on every step once hand-arranged
+    assert harness["dragMoveUndo"] == {"free": False, "pos": 0, "placement": None}
+
+
+def test_cancelled_drag_and_pan_leave_no_history(harness):
+    c = harness["dragCancel"]
+    assert c["order"] == "abcde" and c["free"] is False and c["hist"] == 0 and c["drag"] is None
+    p = harness["panArranged"]
+    assert p["x"] == pytest.approx(30) and p["y"] == pytest.approx(40)
+    assert p["hist"] == 0 and p["free"] is False and p["same"]     # the saved graph does not change
+    f = harness["panFree"]
+    assert f["dx"] == pytest.approx(30) and f["dy"] == pytest.approx(40) and f["z"] and f["hist"] == 1
+    assert harness["lockedNode"] is None and harness["lockedPan"] == "pan"   # a locked canvas still pans
+
+
+def test_dropped_node_never_overlaps_another(harness):
+    o = harness["dragOverlap"]
+    assert o["hot"] == -1 and o["moved"] and o["apart"]
+
+
+def test_sticky_notes_add_type_drag_duplicate_delete(harness):
+    n = harness["note"]
+    assert n["count"] == 1 and n["sel"] and n["pos"] == [340, 0] and n["hist"] == 1
+    assert n["emitted"] == 1 and n["field"]
+    assert n["free"] is False and n["placement"] is None     # a note alone does not make the layout hand-arranged
+    assert harness["tidyOffArranged"]
+    t = harness["noteType"]
+    assert t["text"].startswith("hi ") and t["hist"] == 2    # one undo step for a typing run
+    assert harness["noteEscaped"]
+    assert harness["noteTypeUndo"] == ""
+    d = harness["noteDrag"]
+    assert d["pos"] == [380, 20] and d["free"] is False and d["hist"] == 3
+    assert harness["noteDragUndo"] == [340, 0]
+    u = harness["noteDup"]
+    assert u["count"] == 2 and u["text"].startswith("hi ") and u["at"] == [40, 40] and u["sel"]
+    assert harness["noteDelete"] == {"count": 1, "kept": True}
+    assert harness["noteDeleteBtn"] == 0
+
+
+def test_duplicate_step_and_arrow_key_nudge(harness):
+    s = harness["stepDup"]
+    assert s["order"] == "abbcde" and s["id"] == "b" and s["ins"] == "b" and s["sel"] and s["prevented"]
+    assert harness["stepDupDelete"] == "abcde"
+    n = harness["nudge1"]
+    assert n["pos"] == {"x": 20, "y": 360} and n["free"] is True and n["prevented"] and n["other"] == {"x": 0, "y": 480}
+    assert harness["nudge2"] == {"x": -20, "y": 360}
+    assert harness["nudgeBlocked"] == {"pos": {"x": -20, "y": 360}, "prevented": True}   # would sit on the next step
+    assert harness["nudgeIgnored"] == {"pos": {"x": -20, "y": 360}, "hist": True}        # modifiers, locked, picker open
+    assert harness["nudgeNoSel"] is False
+    assert harness["badgesFree"] == 5
+
+
+def test_tidy_returns_to_the_arranged_layout_and_undo_restores_it(harness):
+    assert harness["tidyOn"]
+    t = harness["tidy"]
+    assert t["free"] is False and t["pos"] == 0 and t["view"] is None and t["toast"]
+    assert t["x"] == 340 and t["other"] == 500            # only the note in the way steps aside
+    assert t["placement"] is None and t["badges"] == 0 and t["c"] == {"x": 0, "y": 360}
+    assert harness["tidyUndo"] == {"free": True, "x": 100, "c": {"x": -20, "y": 360}}
+
+
+def test_hand_arranged_layout_round_trips_and_old_graphs_fall_back(harness):
+    r = harness["roundTrip"]
+    assert r["same"] and r["free"] is True and r["notes"] == 2 and r["text"] == "in the way" and r["order"] == "abcde"
+    assert r["c"] == {"x": -20, "y": 360} and r["out"] == {"x": 0, "y": 720}
+    assert r["placement"] == "free" and r["outputPosition"] == {"x": 0, "y": 720}
+    assert r["noteNodes"] == [["note1", 100, 100, 200, 120], ["note2", 500, 100, 200, 120]]
+    assert harness["brokenPos"] == {"free": False, "pos": 0, "order": "abcde"}   # one bad position: slots, never a half layout
+    assert harness["noOutPos"] == {"free": False}
+    assert harness["noPlacement"] == {"free": False, "pos": 0, "noKey": True}   # positions without the marker are ignored
+    assert harness["legacyPlacement"] is False
+    c = harness["noteClamp"]
+    assert c["n"] == 3                                    # the note with an unusable position is dropped
+    assert (c["last"]["x"], c["last"]["y"], c["last"]["w"], c["last"]["h"]) == (40, 60, 600, 60)
+
+
+def test_direction_toggle_while_arranged_tidies_and_undoes(harness):
+    d = harness["dirFree"]
+    assert d == {"dir": "h", "free": False, "pos": 0, "layout": "horizontal", "placement": None}
+    assert harness["dirFreeUndo"] == {"dir": "v", "free": True, "c": {"x": -20, "y": 360}}
+    assert harness["miniNote"]                            # notes show on the minimap
 
 
 def test_once_run_date_round_trips_verbatim_unless_edited(harness):
