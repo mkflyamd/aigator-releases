@@ -107,6 +107,7 @@ const body = input.script.replace(/\}\)\(\);\s*$/,
   'openPicker: openPicker, closePicker: closePicker, addAt: addAt, pickerList: pickerList, ' +
   'loadPalette: loadPalette, stepName: stepName, palState: function () { return palState; }, ' +
   'triggerData: triggerData, onInspClick: onInspClick, onInspInput: onInspInput, onInspKey: onInspKey, ' +
+  'act: act, layout: layout, ' +
   'editJobId: function () { return editJobId; } };})();');
 (0, eval)(body);
 const t = global.window.__t;
@@ -333,6 +334,49 @@ for (let i = 0; i < 40; i++) t.zoomBy(1 / 1.2);
 const zMin = t.S.zoomAdj;
 for (let i = 0; i < 40; i++) t.zoomBy(1.2);
 out.zoom = { min: zMin, max: t.S.zoomAdj };
+// layout direction (Design Head ruling 2026-12-24): vertical stays the default; horizontal steps x by W+80 on one row
+const chainOf = (n) => ({
+  nodes: [{ id: 'n1', type: 'trigger', data: { type: 'interval', minutes: 60 } }].concat(
+    Array.from({ length: n }, (_, i) => ({ id: 'n' + (i + 2), type: 'skill', data: { id: 's' + i, instruction: 'i' + i } }))),
+  edges: Array.from({ length: n }, (_, i) => ({ id: 'e' + i, source: 'n' + (i + 1), target: 'n' + (i + 2) })),
+});
+t.hydrate(chainOf(2)); t.render();
+const vHtml = html();
+out.dirV = { dir: t.S.dir, noKey: !('layout' in t.emitGraph()), vertEdge: vHtml.includes('d="M140,60 L140,120"'),
+             title: vHtml.includes('title="Horizontal layout"'), aria: vHtml.includes('aria-label="Horizontal layout"'),
+             sep: vHtml.includes('class="seph"') };
+t.S.zoomAdj = 1.2; t.S.sel = t.S.steps[0].uid;
+t.act('dir'); t.render();
+const hHtml = html();
+const hg = t.emitGraph();
+out.dirH = {
+  dir: t.S.dir, fitReset: t.S.zoomAdj === null, layout: hg.layout,
+  pos: hg.nodes.map(n => [n.position.x, n.position.y]),
+  edge: hHtml.includes('d="M280,30 L360,30"') && hHtml.includes('d="M640,30 L720,30"'),
+  lefts: [0, 360, 720].every(x => x === 0 ? hHtml.includes('top:0px"') : hHtml.includes('left:' + x + 'px')),
+  noVert: !hHtml.includes('d="M140,60'),
+  title: hHtml.includes('title="Vertical layout"') && hHtml.includes('aria-label="Vertical layout"'),
+  ntbTop: hHtml.includes('class="ntb top"'), moveLeft: hHtml.includes('title="Move left"') && hHtml.includes('title="Move right"'),
+  noMoveUp: !hHtml.includes('title="Move up"'),
+};
+t.hydrate(hg); out.dirRound = t.S.dir; t.render();
+out.dirRoundEmit = t.emitGraph().layout;
+t.hydrate(chainOf(2)); out.dirReset = t.S.dir;          // no saved value loads vertical (synthesized / pre-existing graphs)
+// 6 steps = 8 chain nodes: fit view must keep the whole row on a 900px canvas, inside the [.3, 1.5] clamp
+t.hydrate(Object.assign(chainOf(6), { layout: 'horizontal' })); t.render();
+const Lh = t.layout();
+out.dirFit = { z: Lh.z, left: Lh.tx, right: Lh.tx + (8 * 280 + 7 * 80) * Lh.z, minimap: html().includes('rf-minimap'),
+               mm: (html().match(/rf-minimap[\s\S]*?<\/div><\/div>/) || [''])[0] };
+// horizontal drop slots follow the pointer's x; y is ignored
+const cxOfSlot = (s) => Lh.tx + (s * 360 + 140) * Lh.z;     // slot 0 = trigger, 1..6 = steps, 7 = output
+out.dirSlots = [0, 1, 2, 3, 6, 7].map(s => t.dragTarget(9999, cxOfSlot(s)));
+t.S.drag = { uid: t.S.steps[2].uid, moved: true, to: 1, from: 2 }; t.render();
+out.dirDrag = { hotEdge: html().includes('class="rf-edge hot"'), moveHere: html().includes('Move here'),
+                lift: html().includes('rf-node sel lift') };
+t.S.drag = null;
+t.hydrate({ nodes: [], edges: [], layout: 'horizontal' }); t.render();
+out.dirEmpty = html().includes('Add your first step') && html().includes('translate(-50%,-100%)');
+t.hydrate(chainOf(1));
 // one-shot run_date round-trips verbatim until the Date/Time fields are edited
 const onceOut = (rd) => { t.hydrate(g1({ type: 'date', run_date: rd })); return t.triggerData().run_date; };
 out.runDate = { dateOnly: onceOut('2026-12-13'), offset: onceOut('2026-12-20T17:00:00-05:00'),
@@ -819,6 +863,34 @@ def test_chat_cron_without_hour_stays_hourly(harness, minute):
 def test_zoom_range_matches_the_signed_off_mock(harness):
     assert harness["zoom"]["min"] == pytest.approx(0.3)
     assert harness["zoom"]["max"] == pytest.approx(1.5)
+
+
+def test_layout_direction_defaults_vertical_and_vertical_graphs_are_unchanged(harness):
+    v = harness["dirV"]
+    assert v["dir"] == "v" and v["noKey"]              # old saves stay byte-identical: no layout key when vertical
+    assert v["vertEdge"] and v["title"] and v["aria"] and v["sep"]   # toggle names the direction a click switches to
+
+
+def test_horizontal_layout_geometry_and_saved_value(harness):
+    h = harness["dirH"]
+    assert h["dir"] == "h" and h["fitReset"]            # switching re-fits so nothing lands off-screen
+    assert h["layout"] == "horizontal"
+    assert h["pos"] == [[0, 0], [360, 0], [720, 0]]     # x step = W(280) + 80, every node on one row
+    assert h["edge"] and h["lefts"] and h["noVert"]
+    assert h["title"] and h["ntbTop"] and h["moveLeft"] and h["noMoveUp"]
+    assert harness["dirRound"] == "h" and harness["dirRoundEmit"] == "horizontal"
+    assert harness["dirReset"] == "v"                   # a graph with no saved value loads vertical
+
+
+def test_horizontal_fit_drag_and_empty_hint(harness):
+    f = harness["dirFit"]
+    assert 0.3 <= f["z"] <= 1.5
+    assert f["left"] >= 0 and f["right"] <= 900        # 8 chain nodes fit the 900px canvas at the zoom floor
+    assert f["minimap"]
+    assert harness["dirSlots"] == [0, 0, 1, 2, 5, 5]    # pointer x picks the chain slot (slot j -> step j-1, clamped); y is ignored
+    d = harness["dirDrag"]
+    assert d["hotEdge"] and d["moveHere"] and d["lift"]
+    assert harness["dirEmpty"]
 
 
 def test_once_run_date_round_trips_verbatim_unless_edited(harness):

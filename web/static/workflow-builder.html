@@ -150,12 +150,14 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
 .rf-btn.add{color:var(--text)}
 .rf-btn:focus-visible,.eb:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .sepv{width:1px;height:16px;background:var(--border);margin:0 2px}
+.seph{height:1px;width:16px;background:var(--border);margin:2px auto}
 .rf-controls{display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);box-shadow:var(--shadow);padding:2px;gap:1px}
 .rf-minimap{width:156px;height:108px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);box-shadow:var(--shadow);position:relative;overflow:hidden}
 .rf-minimap i{position:absolute;border-radius:2px;background:var(--surface3);border:1px solid var(--border2)}
 .rf-minimap i.sel{background:rgba(var(--accent-rgb),.35);border-color:var(--accent)}
 .rf-minimap u{position:absolute;border:1.5px solid var(--text-dim);background:rgba(var(--accent-rgb),.06);border-radius:2px}
 .ntb{position:absolute;z-index:15;display:flex;gap:1px;background:var(--surface);border:1px solid var(--border2);border-radius:var(--radius-sm);box-shadow:var(--shadow);padding:2px;transform:translate(0,-50%)}
+.ntb.top{transform:translate(-50%,-100%)}
 .ntb .rf-btn.del:hover{color:var(--danger)}
 
 /* Add-step picker (mock lines 119-134) */
@@ -219,6 +221,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     pk: null,              // null | {at: insert index, from: 'edge' | null}
     qry: '', all: false, dd: false, ddi: 0,   // dd: model dropdown open; ddi: keyboard-highlighted option
     lock: false, zoomAdj: null, drag: null,
+    dir: 'v',              // chain direction: 'v' (default, vertical) | 'h' (horizontal); saved as graph.layout
     hist: [], redo: [], dirty: false,
     nextRun: ''            // next-run text the last save returned (summary hint)
   };
@@ -314,6 +317,9 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   var I = {
     plus: '<path d="M12 5v14M5 12h14"/>', minus: '<path d="M5 12h14"/>', x: '<path d="M6 6l12 12M18 6 6 18"/>',
     up: '<path d="M12 19V5M6 11l6-6 6 6"/>', down: '<path d="M12 5v14M6 13l6 6 6-6"/>',
+    left: '<path d="M19 12H5M11 6l-6 6 6 6"/>', right: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+    dirv: '<rect x="8" y="3" width="8" height="5" rx="1"/><rect x="8" y="16" width="8" height="5" rx="1"/><path d="M12 8v8"/>',
+    dirh: '<rect x="3" y="8" width="5" height="8" rx="1"/><rect x="16" y="8" width="5" height="8" rx="1"/><path d="M8 12h8"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12h10l1-12M9 7V4h6v3"/>',
     undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
     redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>',
@@ -362,7 +368,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   // (React Flow flags the mock uses: nodesConnectable=false, deletable=false on
   // trigger/output, snapToGrid [20,20] -- node size and gaps are multiples of 20;
   // every edge is the built-in kind with markerEnd type arrowclosed, see the marker defs.)
-  var W = 280, H = 60, GAP = 60;
+  var W = 280, H = 60, GAP = 60, HGAP = 80;   // HGAP: horizontal gap (the "+" on a 60px arrow crushes the line)
   var uidSeq = 0;
   var canvasEl = document.getElementById('canvas');
   function chain() {
@@ -371,11 +377,20 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     seq.push({ k: 'out' });
     return seq;
   }
+  function isH() { return S.dir === 'h'; }
+  function slotPos(i) { return isH() ? { x: i * (W + HGAP), y: 0 } : { x: 0, y: i * (H + GAP) }; }
+  function chainLen(n) { return isH() ? n * W + (n - 1) * HGAP : n * H + (n - 1) * GAP; }   // along the flow axis
   function layout() {
-    var seq = chain(), total = seq.length * H + (seq.length - 1) * GAP;
-    var ch = canvasEl.clientHeight || 600, cw = canvasEl.clientWidth || 900;
-    var z = S.zoomAdj != null ? S.zoomAdj : Math.max(.62, Math.min(1, (ch - 130) / total));
-    return { z: z, tx: (cw - W * z) / 2, ty: Math.max(40, (ch - total * z) / 2), total: total, ch: ch };
+    var seq = chain(), total = chainLen(seq.length);
+    var ch = canvasEl.clientHeight || 600, cw = canvasEl.clientWidth || 900, z, tx, ty;
+    if (isH()) {
+      z = S.zoomAdj != null ? S.zoomAdj : Math.max(.3, Math.min(1, (cw - 120) / total));   // floor = the zoom clamp
+      tx = Math.max(40, (cw - total * z) / 2); ty = (ch - H * z) / 2;
+    } else {
+      z = S.zoomAdj != null ? S.zoomAdj : Math.max(.62, Math.min(1, (ch - 130) / total));
+      tx = (cw - W * z) / 2; ty = Math.max(40, (ch - total * z) / 2);
+    }
+    return { z: z, tx: tx, ty: ty, total: total, ch: ch, cw: cw };
   }
   function stepIndex(uid) {
     for (var i = 0; i < S.steps.length; i++) if (S.steps[i].uid === uid) return i;
@@ -462,9 +477,14 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   }
   function pickerHTML(L, z, tx, ty) {
     var cw = canvasEl.clientWidth || 900, px = 12, py = 52;
-    if (S.pk.from === 'edge') {      // beside the edge it was opened from, clamped inside the canvas
-      px = Math.max(8, Math.min(cw - 336, tx + (W + 30) * z));
-      py = Math.max(8, Math.min(L.ch - 452, ty + (S.pk.at * (H + GAP) + H + GAP / 2) * z - 40));
+    if (S.pk.from === 'edge') {      // beside (vertical) or under (horizontal) the edge it was opened from, clamped inside the canvas
+      if (isH()) {
+        px = Math.max(8, Math.min(cw - 336, tx + (S.pk.at * (W + HGAP) + W + HGAP / 2) * z - 160));
+        py = Math.max(8, Math.min(L.ch - 452, ty + (H + 30) * z));
+      } else {
+        px = Math.max(8, Math.min(cw - 336, tx + (W + 30) * z));
+        py = Math.max(8, Math.min(L.ch - 452, ty + (S.pk.at * (H + GAP) + H + GAP / 2) * z - 40));
+      }
     }
     return '<div class="pk" style="left:' + px + 'px;top:' + py + 'px"><input id="pkq" placeholder="Search steps" value="' +
       attr(S.qry) + '" autocomplete="off" aria-label="Search steps"><div class="pk-list" id="pkl">' + pickerList() +
@@ -513,63 +533,75 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     var seq = chain().filter(function (e) { return e.k !== dragUid; });
     var nodes = '', edges = '', ebs = '';
     seq.forEach(function (e, i) {
-      var y = i * (H + GAP);
+      var p = slotPos(i), y = p.y, dx = p.x;
       if (e.k === 'trig') {
         var ghost = S.preset === null;
-        nodes += nodeHTML({ k: 'trig', y: y, tile: ic('clock'), tp: 'When', ghost: ghost, ph: ghost, sel: S.sel === 'trig', src: true,
+        nodes += nodeHTML({ k: 'trig', y: y, dx: dx, tile: ic('clock'), tp: 'When', ghost: ghost, ph: ghost, sel: S.sel === 'trig', src: true,
           lb: ghost ? 'When should this run?' : preLabel(S.preset), mt: ghost ? 'Choose a schedule' : (S.tz || 'Default timezone') });
       } else if (e.k === 'out') {
-        nodes += nodeHTML({ k: 'out', y: y, tile: ic('send'), tp: 'Output', lb: 'Report in Gator chat',
+        nodes += nodeHTML({ k: 'out', y: y, dx: dx, tile: ic('send'), tp: 'Output', lb: 'Report in Gator chat',
           mt: S.mem ? 'Remembers across runs' : 'Nothing is sent to anyone', tgt: true, sel: S.sel === 'out' });
       } else {
         var m = stepMeta(e.s);
-        nodes += nodeHTML({ k: e.k, y: y, tile: iconFor(e.s.id), tp: 'Step ' + i, lb: m.lb, mt: m.mt, ph: m.ph,
+        nodes += nodeHTML({ k: e.k, y: y, dx: dx, tile: iconFor(e.s.id), tp: 'Step ' + i, lb: m.lb, mt: m.mt, ph: m.ph,
           sel: S.sel === e.k, tgt: true, src: true, step: true });
       }
     });
     var hotEdge = dragging ? S.drag.to : -1;
     for (var i = 0; i < seq.length - 1; i++) {
-      var y1 = i * (H + GAP) + H, y2 = (i + 1) * (H + GAP), x = W / 2, my = (y1 + y2) / 2;
+      var a = slotPos(i), b = slotPos(i + 1), d, x, my;
+      if (isH()) {   // right edge, centre height -> left edge, centre height
+        var xa = a.x + W, xb = b.x; d = 'M' + xa + ',' + H / 2 + ' L' + xb + ',' + H / 2; x = (xa + xb) / 2; my = H / 2;
+      } else {
+        var y1 = a.y + H, y2 = b.y; d = 'M' + W / 2 + ',' + y1 + ' L' + W / 2 + ',' + y2; x = W / 2; my = (y1 + y2) / 2;
+      }
       var hot = i === hotEdge;
-      edges += '<path class="rf-edge' + (hot ? ' hot' : '') + '" d="M' + x + ',' + y1 + ' L' + x + ',' + y2 +
-        '" marker-end="url(#' + (hot ? 'ah' : 'ad') + ')"/>';
+      edges += '<path class="rf-edge' + (hot ? ' hot' : '') + '" d="' + d + '" marker-end="url(#' + (hot ? 'ah' : 'ad') + ')"/>';
       if (hot) ebs += '<span class="eb move" style="left:' + x + 'px;top:' + my + 'px">Move here</span>';
       else ebs += '<button class="eb' + (S.pk && S.pk.at === i ? ' on' : '') + '" data-add="' + i +
         '" title="Add a step here" aria-label="Add a step here" style="left:' + x + 'px;top:' + my + 'px">' + ic('plus') + '</button>';
     }
-    if (dragging) {
+    if (dragging) {   // lifted copy sits beside the chain (vertical) or under the first arrow (horizontal)
       var ds = S.steps[stepIndex(dragUid)], dm = stepMeta(ds);
-      nodes += nodeHTML({ k: 'drag', y: H + GAP / 2 - H / 2, dx: W + 56, tile: iconFor(ds.id), tp: 'Moving', lb: dm.lb, mt: dm.mt,
-        ph: dm.ph, lift: true, sel: true, tgt: true, src: true });
+      nodes += nodeHTML({ k: 'drag', y: isH() ? H + 40 : H + GAP / 2 - H / 2, dx: isH() ? W / 2 + HGAP / 2 : W + 56,
+        tile: iconFor(ds.id), tp: 'Moving', lb: dm.lb, mt: dm.mt, ph: dm.ph, lift: true, sel: true, tgt: true, src: true });
     }
     var hint = '';
     if (!S.steps.length && S.preset === null && !S.pk) {
-      hint = '<div class="hint" style="left:' + (W / 2 + 22) + 'px;top:' + (H + GAP / 2 - 9) + 'px">' +
-        ic('plus', 'width:12px;height:12px') + ' Add your first step</div>';
+      hint = isH()
+        ? '<div class="hint" style="left:' + (W + HGAP / 2) + 'px;top:-12px;transform:translate(-50%,-100%)">'
+        : '<div class="hint" style="left:' + (W / 2 + 22) + 'px;top:' + (H + GAP / 2 - 9) + 'px">';
+      hint += ic('plus', 'width:12px;height:12px') + ' Add your first step</div>';
     }
     var defs = '<defs>' + ['ad', 'ah'].map(function (id) {
       return '<marker id="' + id + '" markerWidth="12.5" markerHeight="12.5" viewBox="-10 -10 20 20" markerUnits="strokeWidth" orient="auto-start-reverse" refX="0" refY="0"><polyline style="stroke:var(--' + (id === 'ah' ? 'accent' : 'border2') + ');fill:var(--' + (id === 'ah' ? 'accent' : 'border2') + ');stroke-width:1" stroke-linecap="round" stroke-linejoin="round" points="-5,-4 0,0 -5,4 -5,-4"/></marker>';
     }).join('') + '</defs>';
-    // NodeToolbar: right of the selected step only (trigger/output are not deletable)
+    // NodeToolbar: right of the selected step (vertical) or above it (horizontal); trigger/output are not deletable
     var ntb = '', si = stepIndex(S.sel);
     if (si >= 0 && !dragging) {
-      var ty0 = (si + 1) * (H + GAP);
-      ntb = '<div class="ntb" style="left:' + (tx + (W + 12) * z) + 'px;top:' + (ty + (ty0 + H / 2) * z) + 'px">' +
-        '<button class="rf-btn sq" data-act="up" title="Move up"' + (si === 0 ? ' disabled' : '') + '>' + ic('up') + '</button>' +
-        '<button class="rf-btn sq" data-act="down" title="Move down"' + (si === S.steps.length - 1 ? ' disabled' : '') + '>' + ic('down') + '</button>' +
+      var np = slotPos(si + 1), h = isH();
+      var ntbPos = h ? 'left:' + (tx + (np.x + W / 2) * z) + 'px;top:' + (ty + np.y * z - 10) + 'px'
+                     : 'left:' + (tx + (W + 12) * z) + 'px;top:' + (ty + (np.y + H / 2) * z) + 'px';
+      ntb = '<div class="ntb' + (h ? ' top' : '') + '" style="' + ntbPos + '">' +
+        '<button class="rf-btn sq" data-act="up" title="' + (h ? 'Move left' : 'Move up') + '"' + (si === 0 ? ' disabled' : '') + '>' + ic(h ? 'left' : 'up') + '</button>' +
+        '<button class="rf-btn sq" data-act="down" title="' + (h ? 'Move right' : 'Move down') + '"' + (si === S.steps.length - 1 ? ' disabled' : '') + '>' + ic(h ? 'right' : 'down') + '</button>' +
         '<span class="sepv" style="margin-top:6px"></span><button class="rf-btn sq del" data-act="del" title="Remove step">' + ic('trash') + '</button></div>';
     }
-    // MiniMap only once the chain is longer than 6 nodes
+    // MiniMap only once the chain is longer than 6 nodes; it draws whichever bounds the direction gives
     var mm = '';
     if (chain().length > 6) {
-      var s = Math.min(132 / W, 88 / L.total), ox = (156 - W * s) / 2, oy = (108 - L.total * s) / 2;
-      var v0 = Math.max(-ty / z, -20), v1 = Math.min((L.ch - ty) / z, L.total + 20);
+      var ew = isH() ? L.total : W, eh = isH() ? H : L.total;
+      var s = Math.min(132 / ew, 88 / eh), ox = (156 - ew * s) / 2, oy = (108 - eh * s) / 2;
+      var a0 = Math.max(-(isH() ? tx : ty) / z, -20), a1 = Math.min(((isH() ? L.cw : L.ch) - (isH() ? tx : ty)) / z, L.total + 20);
+      var vw = isH() ? { l: ox + a0 * s, t: oy - 4, w: (a1 - a0) * s, h: eh * s + 8 }
+                     : { l: ox - 4, t: oy + a0 * s, w: ew * s + 8, h: (a1 - a0) * s };
       mm = '<div class="rf-panel br"><div class="rf-minimap">' + seq.map(function (e, i) {
-        return '<i class="' + (S.sel === e.k ? 'sel' : '') + '" style="left:' + ox + 'px;top:' + (oy + i * (H + GAP) * s) +
+        var mp = slotPos(i);
+        return '<i class="' + (S.sel === e.k ? 'sel' : '') + '" style="left:' + (ox + mp.x * s) + 'px;top:' + (oy + mp.y * s) +
           'px;width:' + W * s + 'px;height:' + H * s + 'px"></i>';
-      }).join('') + '<u style="left:' + (ox - 4) + 'px;top:' + (oy + v0 * s) + 'px;width:' + (W * s + 8) + 'px;height:' +
-        ((v1 - v0) * s) + 'px"></u></div></div>';
+      }).join('') + '<u style="left:' + vw.l + 'px;top:' + vw.t + 'px;width:' + vw.w + 'px;height:' + vw.h + 'px"></u></div></div>';
     }
+    var dirName = isH() ? 'Vertical layout' : 'Horizontal layout';   // names the direction a click switches to
     canvasEl.className = S.lock ? 'locked' : '';
     canvasEl.style.backgroundSize = (20 * z) + 'px ' + (20 * z) + 'px';
     canvasEl.style.backgroundPosition = tx + 'px ' + ty + 'px';
@@ -583,7 +615,9 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
       '<button class="rf-btn sq" data-act="zin" title="Zoom in">' + ic('plus') + '</button>' +
       '<button class="rf-btn sq" data-act="zout" title="Zoom out">' + ic('minus') + '</button>' +
       '<button class="rf-btn sq" data-act="fit" title="Fit view">' + ic('fit') + '</button>' +
-      '<button class="rf-btn sq" data-act="lock" title="' + (S.lock ? 'Unlock' : 'Lock') + ' canvas">' + ic(S.lock ? 'lock' : 'unlock') + '</button></div></div>' +
+      '<button class="rf-btn sq" data-act="lock" title="' + (S.lock ? 'Unlock' : 'Lock') + ' canvas">' + ic(S.lock ? 'lock' : 'unlock') + '</button>' +
+      '<span class="seph"></span>' +
+      '<button class="rf-btn sq" data-act="dir" title="' + dirName + '" aria-label="' + dirName + '">' + ic(isH() ? 'dirh' : 'dirv') + '</button></div></div>' +
       mm + (S.pk ? pickerHTML(L, z, tx, ty) : '');
     if (S.pk) {
       var pq = document.getElementById('pkq'), ia = document.getElementById('insp'), fa = document.activeElement;
@@ -895,6 +929,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     else if (a === 'zin') zoomBy(1.2);
     else if (a === 'zout') zoomBy(1 / 1.2);
     else if (a === 'fit') { S.zoomAdj = null; render(); }
+    else if (a === 'dir') { S.dir = isH() ? 'v' : 'h'; S.zoomAdj = null; S.dirty = true; S.pk = null; render(); }
     else if (a === 'lock') { S.lock = !S.lock; render(); }
   }
   var clickGuard = false;   // the click that ends a reorder drag must not re-select / deselect
@@ -954,10 +989,10 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   }, { passive: false });
 
   // Reorder drag: pointer picks the chain slot it is over; release re-orders S.steps.
-  function dragTarget(clientY) {
-    var r = canvasEl.getBoundingClientRect(), L = layout();
-    var wy = (clientY - r.top - L.ty) / L.z;
-    var at = Math.round((wy - H / 2) / (H + GAP));      // chain slot under the pointer: 0 = trigger, 1..n = steps
+  function dragTarget(clientY, clientX) {
+    var r = canvasEl.getBoundingClientRect(), L = layout(), at;
+    if (isH()) at = Math.round(((clientX - r.left - L.tx) / L.z - W / 2) / (W + HGAP));
+    else at = Math.round(((clientY - r.top - L.ty) / L.z - H / 2) / (H + GAP));   // chain slot under the pointer: 0 = trigger, 1..n = steps
     return Math.max(0, Math.min(S.steps.length - 1, at - 1));
   }
   function onDragMove(e) {
@@ -966,7 +1001,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
       if (Math.abs(e.clientX - d.x0) < 4 && Math.abs(e.clientY - d.y0) < 4) return;
       d.moved = true;
     }
-    var to = dragTarget(e.clientY);
+    var to = dragTarget(e.clientY, e.clientX);
     d.to = to;
     render();
   }
@@ -1035,16 +1070,15 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   }
   function emitGraph() {
     var nodes = [], edges = [], prev = 'n1';
-    nodes.push({ id: 'n1', type: 'trigger', position: { x: 0, y: 0 }, data: triggerData() });
+    nodes.push({ id: 'n1', type: 'trigger', position: slotPos(0), data: triggerData() });
     S.steps.forEach(function (s, i) {
       var id = 's' + (i + 2);
-      nodes.push({ id: id, type: 'skill', position: { x: 0, y: (i + 1) * (H + GAP) },
+      nodes.push({ id: id, type: 'skill', position: slotPos(i + 1),
                    data: { id: s.id, instruction: s.ins } });
       edges.push({ id: 'e' + i, source: prev, target: id }); prev = id;
     });
     if (S.mem) {
-      nodes.push({ id: 'm1', type: 'memory',
-                   position: { x: 0, y: (S.steps.length + 1) * (H + GAP) },
+      nodes.push({ id: 'm1', type: 'memory', position: slotPos(S.steps.length + 1),
                    data: { enabled: true } });
       edges.push({ id: 'e' + S.steps.length, source: prev, target: 'm1' });
     }
@@ -1052,7 +1086,9 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     // would append a format line to the compiled prompt and break lossless
     // re-save of previously saved workflows (the compiler picks its default
     // output format on its own anyway).
-    return { nodes: nodes, edges: edges };
+    var g = { nodes: nodes, edges: edges };
+    if (isH()) g.layout = 'horizontal';     // vertical is the default: keep older saves byte-identical
+    return g;
   }
   function detectPreset(d) {
     if (d.type === 'interval') {
@@ -1108,6 +1144,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     Object.keys(byId).forEach(function (id) {          // orphans: keep, don't drop
       if (!reached[id]) order.push(byId[id]);
     });
+    S.dir = graph.layout === 'horizontal' ? 'h' : 'v';   // no saved value (older / synthesized graphs) = vertical
     S.steps = []; S.mem = false; S.preset = null; S.endDate = '';
     S.nextRun = ''; S.dd = false; factsData = null; factsLoading = false;
     S.sel = null; S.hist = []; S.redo = []; S.zoomAdj = null; S.pk = null;

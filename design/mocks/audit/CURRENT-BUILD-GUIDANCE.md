@@ -292,3 +292,37 @@ visuals change beyond what is logged here, re-ping Design Head with the delta.
 - Light theme needs `color-scheme: light` on the root (native time/date inputs render
   dark otherwise); probed computed `colorScheme: light` on `<html>` and on `#f-time`
   (with the trigger inspector open) in this pass. Date and other inputs were not probed.
+
+### Canvas feedback round — 2026-12-24 (live user feedback on PR #270)
+
+User feedback: nodes are always vertical; nodes can't be moved; gaps versus n8n.
+Root cause: the v4 canvas derives edges and positions from step order (`layout()`,
+`emitGraph()`); positions were never stored or honoured, and the layout had no direction.
+
+**A. Layout direction — Design Head ruling (built).**
+- One square `.rf-btn.sq` (28px) at the end of the bottom-left control group, split off by
+  a thin separator. No text, no new surface. The icon shows the current direction; the
+  title and `aria-label` name the direction a click switches to ("Horizontal layout" while
+  vertical, "Vertical layout" while horizontal). Plain `.rf-btn` hover and focus-visible.
+- Default VERTICAL (the signed-off look is unchanged). The direction is saved as
+  `graph.layout = "horizontal"`; vertical saves no key, so older saves stay byte-identical.
+  A graph with no saved value loads vertical. The compiler ignores the key.
+- Switching re-runs the layout and fits the view.
+- Horizontal geometry: W=280, H=60 unchanged; x step = W + 80 = 360 (a multiple of 20), all
+  nodes on one row; arrows leave the right edge at centre height and enter the left edge
+  (straight line); the "+" and the "Move here" pill sit on the arrow midpoint; the node
+  toolbar sits centred above the selected node with Move left / Move right (rotated
+  icons); the picker opens under the arrow. Minimap unchanged (draws the new bounds).
+- Fit view in horizontal mode floors at the zoom clamp (.3) instead of .62 so an 8-node
+  row fits a 900px canvas; vertical keeps its .62 floor.
+- Deviation to confirm with Design Head: the "Add your first step" hint sits ABOVE the
+  node row (12px over the top edge, centred on the first arrow's midpoint), not 12px
+  above the arrow line, because the 80px gap is narrower than the hint text and the hint
+  would overlap both neighbouring nodes.
+
+**Held — not built until the user answers (relayed by MergeBrain).** Design Head's
+consolidated ruling (aigator-design commit 6c2f50fe) also specifies free placement with
+grid snap and saved per-node positions, order badges, Tidy up, sticky notes, Duplicate
+(Ctrl+D); disable and per-step test results only if the runner supports them; manual
+wiring, branching/merge and copy/paste are next-release. Principle: position is visual
+only, order is data. These need the user's decision on free placement first.
