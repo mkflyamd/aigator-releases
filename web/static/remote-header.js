@@ -17,6 +17,10 @@
     '.',
   ];
   const OFF_COPY = 'Message Gator from Teams and Slack. It turns itself off after 12 hours.';
+  const FIRST_RUN_KEY = 'gator.remote-pill.sheet-seen';
+  const FIRST_RUN_COPY =
+    'Gator replies only in your own Teams and Slack chat. Everything else it would send stays a draft until you approve it.';
+  const SETTINGS_LINK = 'Open Settings > Remote';
   const LIVE = ['on', 'warn_1h', 'warn_15m', 'connection_failed'];
   const TIPS = {
     off: 'Remote control off',
@@ -50,6 +54,73 @@
     return hours ? hours + ' h ' + (total % 60) + ' min' : total + ' min';
   }
 
+  // Replies can be blocked while a window is still running; the switch must still be able to turn it off.
+  const REPLY_BLOCKS = {
+    replies_off: {
+      headline: 'On, replies off',
+      note: 'Replies in your own chat are off, so Gator cannot answer you.',
+      tip: 'Replies are off.',
+      link: 'Turn on in Settings > Remote',
+    },
+    replies_blocked_admin: {
+      headline: 'On, blocked by admin',
+      note: 'Your admin has turned off replies from chat.',
+      tip: 'Your admin has turned off replies from chat.',
+      link: null,
+    },
+  };
+
+  function windowOpen(status) {
+    return status.armed_at != null || (status.channels || []).some((c) => c.armed);
+  }
+
+  // What the popover says while Remote control is off. `blocked` means the switch cannot be turned on.
+  // A block on arming wins over the way the last window ended, but keeps its "Ended after 12 h" line.
+  function setupFor(state, reason, blockedBy) {
+    const own = setupOwn(state, reason);
+    if (!blockedBy || own.blocked || state === 'expiring') return own;
+    return { ...setupOwn(blockedBy, null), reason: own.reason };
+  }
+
+  function setupOwn(state, reason) {
+    switch (state) {
+      case 'not_set_up':
+        return {
+          blocked: true,
+          reason: null,
+          body: 'Connect Teams or Slack to use Remote control.',
+          action: { kind: 'button', label: SETTINGS_LINK },
+        };
+      case 'replies_off':
+        return {
+          blocked: true,
+          reason: null,
+          body: 'Replies to your own chat are off, so Gator could not answer you.',
+          action: { kind: 'link', label: 'Turn on in Settings > Remote' },
+        };
+      case 'replies_blocked_admin':
+        return {
+          blocked: true,
+          reason: null,
+          body: 'Your admin has turned off replies from chat.',
+          action: null,
+        };
+      case 'expired':
+        return { blocked: false, reason: 'Ended after 12 h', body: OFF_COPY, action: null };
+      case 'stopped_from_chat':
+        return { blocked: false, reason: 'Stopped from chat', body: OFF_COPY, action: null };
+      case 'off':
+        return { blocked: false, reason: null, body: OFF_COPY, action: null };
+      default:
+        return {
+          blocked: false,
+          reason: reason || null,
+          body: reason ? null : OFF_COPY,
+          action: null,
+        };
+    }
+  }
+
   function waited(seconds) {
     return Math.max(1, Math.round(seconds / 60)) + ' min';
   }
@@ -57,7 +128,9 @@
   // `elapsed` is how many seconds passed since the status was fetched.
   function viewModel(status, elapsed) {
     if (!status) return null;
-    const live = LIVE.includes(status.state);
+    const replies =
+      REPLY_BLOCKS[status.state] && windowOpen(status) ? REPLY_BLOCKS[status.state] : null;
+    const live = LIVE.includes(status.state) || !!replies;
     const held = status.held || [];
     const failed = status.failed || [];
     const needs = status.needs_you || [];
@@ -81,17 +154,21 @@
       key,
       live,
       eye: key === 'off' ? 'off' : key === 'on' ? 'on' : 'warn',
-      dot: key === 'off' ? '' : key === 'on' ? 'ok' : 'warn',
+      dot: key === 'off' ? '' : key === 'on' && !replies ? 'ok' : 'warn',
       tip:
-        key === 'off'
+        (key === 'off'
           ? TIPS.off
           : key === 'on' || key === 'low'
             ? 'Remote control on, ' + left + ' left'
-            : TIPS[key],
-      headline: HEADLINES[key],
+            : TIPS[key]) +
+        (replies ? (key === 'on' || key === 'low' ? '. ' : ' ') + replies.tip : ''),
+      replies,
+      headline: replies && key === 'on' ? ['wait', replies.headline] : HEADLINES[key],
       left: left + ' left',
       pct: Math.min(100, Math.max(0, Math.round((remaining / WINDOW_SECONDS) * 100))),
       reason: status.reason || null,
+      state: status.state,
+      setup: live ? null : setupFor(status.state, status.reason, status.blocked_by),
       held: held[0] || null,
       failed: failed[0] || null,
       needs: needs[0] || null,
@@ -165,6 +242,7 @@
     let banner = null;
     let message = null;
     let busy = false;
+    let firstRun = false;
     const dismissed = new Set();
 
     const nowSeconds = () => env.now() / 1000;
@@ -209,25 +287,34 @@
       render();
     }
 
-    async function act(method, url, body) {
-      if (busy) return;
+    async function act(method, url, body, lead) {
+      if (busy) return false;
       busy = true;
       message = null;
       try {
         const { ok, data } = await call(method, url, body);
         if (ok) take(data);
         else
-          message =
-            data && typeof data.detail === 'string' ? data.detail : 'That did not work. Try again.';
+          message = {
+            lead,
+            text:
+              data && typeof data.detail === 'string'
+                ? data.detail
+                : 'That did not work. Try again.',
+          };
       } catch (_) {
-        message = 'That did not work. Try again.';
+        message = { lead, text: 'That did not work. Try again.' };
       }
       busy = false;
       if (!message) await refresh();
       render();
+      return !message;
     }
 
-    const toggle = (vm) => act('POST', vm.live ? '/api/remote/disarm' : '/api/remote/arm');
+    const toggle = (vm) =>
+      vm.live
+        ? act('POST', '/api/remote/disarm')
+        : act('POST', '/api/remote/arm', undefined, 'Could not turn on');
     const restart = () => act('POST', '/api/remote/restart');
     const resolveHeld = (action, vm) =>
       act('POST', '/api/remote/held/' + action, { session_id: vm.held.session_id });
@@ -270,19 +357,45 @@
       const pop = el('div', 'rc-pop');
       pop.setAttribute('role', 'dialog');
       pop.setAttribute('aria-label', 'Remote control');
-      if (vm.key !== 'off' && vm.key !== 'on') pop.dataset.t = 'warn';
+      if ((vm.key !== 'off' && vm.key !== 'on') || vm.replies) pop.dataset.t = 'warn';
+      if (vm.replies && vm.key === 'on') pop.dataset.bar = 'ok';
+      if (firstRun && (vm.live || vm.setup.blocked)) firstRun = false;
       const head = el('div', 'rc-ph');
       const sw = el('button', 'rc-switch');
       sw.type = 'button';
       sw.setAttribute('role', 'switch');
       sw.setAttribute('aria-checked', String(vm.live));
       sw.setAttribute('aria-label', 'Remote control');
-      sw.addEventListener('click', () => toggle(vm));
+      if (vm.setup && vm.setup.blocked) sw.setAttribute('aria-disabled', 'true');
+      sw.addEventListener('click', () => {
+        if (vm.setup && vm.setup.blocked) return;
+        if (!vm.live && !firstRunSeen()) {
+          firstRun = true;
+          paintPopover();
+          const go = popover && popover.querySelector('.rc-first .pri');
+          if (go) go.focus();
+          return;
+        }
+        toggle(vm);
+      });
       head.append(eyeIcon(vm.eye), el('b', '', 'Remote control'), sw);
       pop.append(head);
-      if (message) pop.append(el('p', 'rc-note w', message));
+      if (message) {
+        if (message.lead) pop.append(el('p', 'rc-note w', message.lead));
+        pop.append(messageText(message.text));
+      }
       if (!vm.live) {
-        pop.append(el('p', 'rc-note' + (vm.reason ? ' w' : ''), vm.reason || OFF_COPY));
+        const setup = vm.setup;
+        if (firstRun) {
+          pop.append(firstRunPanel(vm));
+        } else {
+          if (setup.reason) pop.append(el('p', 'rc-note w', setup.reason));
+          if (setup.body) pop.append(el('p', 'rc-note', setup.body));
+          if (setup.action && setup.action.kind === 'button')
+            pop.append(actions(button(setup.action.label, 'rc-btn-sm', openSettings)));
+          if (setup.action && setup.action.kind === 'link')
+            pop.append(button(setup.action.label, 'rc-link', openSettings));
+        }
       } else {
         const state = el('div', 'rc-ps');
         const word = el('span', 'rc-pst');
@@ -295,6 +408,10 @@
         fill.style.width = vm.pct + '%';
         bar.append(fill);
         pop.append(state, bar);
+        if (vm.replies) {
+          pop.append(el('p', 'rc-note w', vm.replies.note));
+          if (vm.replies.link) pop.append(button(vm.replies.link, 'rc-link', openSettings));
+        }
         if (vm.key === 'low') {
           pop.append(
             el(
@@ -376,6 +493,66 @@
       return pop;
     }
 
+    function messageText(text) {
+      const p = el('p', message.lead ? 'rc-note' : 'rc-note w');
+      const at = text.match(/Settings(?: > Remote)?/);
+      if (!at) {
+        p.append(text);
+        return p;
+      }
+      p.append(
+        text.slice(0, at.index),
+        button(at[0], 'rc-link', openSettings),
+        text.slice(at.index + at[0].length),
+      );
+      return p;
+    }
+
+    function firstRunSeen() {
+      try {
+        return !!(env.storage && env.storage.getItem(FIRST_RUN_KEY));
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function firstRunPanel(vm) {
+      const panel = el('div', 'rc-first');
+      panel.append(
+        el('b', '', 'Before you turn this on'),
+        el('p', 'rc-note', FIRST_RUN_COPY),
+        actions(
+          button('Turn on', 'rc-btn-sm pri', () => {
+            firstRun = false;
+            toggle(vm).then((ok) => {
+              if (!ok) return;
+              try {
+                if (env.storage) env.storage.setItem(FIRST_RUN_KEY, '1');
+              } catch (_) {
+                /* the panel just shows again next time */
+              }
+            });
+          }),
+          button('Not now', 'rc-btn-sm', dismissFirstRun),
+        ),
+      );
+      return panel;
+    }
+
+    function dismissFirstRun() {
+      firstRun = false;
+      paintPopover();
+      const sw = popover && popover.querySelector('.rc-switch');
+      if (sw) sw.focus();
+    }
+
+    function openSettings() {
+      closePopover(false);
+      if (env.openSettings) env.openSettings('remote');
+      const tab = doc.querySelector('.smodal-tab[data-tab="remote"]');
+      if (tab) tab.focus();
+    }
+
     function actions(...nodes) {
       const row = el('div', 'rc-pa');
       row.append(...nodes);
@@ -414,6 +591,7 @@
       if (!vm) return;
       closePopover(false);
       message = null;
+      firstRun = false;
       anchor = b;
       popover = buildPopover(vm);
       doc.body.append(popover);
@@ -426,6 +604,7 @@
     function closePopover(restoreFocus) {
       if (!popover) return;
       const was = anchor;
+      firstRun = false;
       popover.remove();
       popover = null;
       anchor = null;
@@ -476,12 +655,15 @@
       else paintPopover();
       pruneDismissed(dismissed, vm);
       paintBanner(vm);
+      const tabEye = doc.querySelector('.smodal-tab[data-tab="remote"] .gator-eye');
+      if (tabEye) tabEye.setAttribute('data-state', vm ? vm.eye : 'off');
     }
 
     doc.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && popover) {
         e.stopPropagation();
-        closePopover(true);
+        if (firstRun) dismissFirstRun();
+        else closePopover(true);
       }
     });
     doc.addEventListener('mousedown', (e) => {
@@ -521,6 +703,14 @@
         innerWidth: () => root.innerWidth,
         onResize: (fn) => root.addEventListener('resize', fn),
         every: (fn, ms) => setInterval(() => !document.hidden && fn(), ms),
+        storage: (() => {
+          try {
+            return root.localStorage;
+          } catch (_) {
+            return null;
+          }
+        })(),
+        openSettings: (tab) => root.openSettingsPanel && root.openSettingsPanel(tab),
         setBannerHeight: (px) =>
           document.documentElement.style.setProperty('--rc-banner-h', px + 'px'),
       });
