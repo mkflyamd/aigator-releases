@@ -327,7 +327,7 @@ TOOL_DEFS = [
                 },
                 "extra_fields": {
                     "type": "string",
-                    "description": 'JSON object of additional fields to set, e.g. \'{"customfield_10020":{"id":"10036"},"customfield_10030":"some value"}\'. Use jira_get_project_meta to discover field keys.',
+                    "description": "JSON object of additional fields to set. Use the field name the user used, or its id, and the value as the user said it, e.g. {\"Due date\":\"Dec 31 2026\",\"Priority\":\"P1\",\"Additional comments\":\"text\",\"Reviewer\":\"Wasim Bachani\"}. Names are resolved against the issue's editmeta and values are converted to the shape Jira needs (dates, choices, numbers, people, rich text). If a name or value does not match, the error lists what Jira accepts: pick from that list.",
                 },
             },
             "required": ["issue_key"],
@@ -1104,6 +1104,7 @@ def _tool_jira_update_issue(
     except JiraTargetResolutionError as exc:
         return _target_resolution_result(exc, _context_id)
     fields: dict = {}
+    editmeta: dict | None = None
     if issue_type:
         if target.adapter == "atlassian-mcp":
             # Atlassian MCP does not expose editmeta; skip the guard and let Atlassian MCP validate server-side.
@@ -1193,13 +1194,50 @@ def _tool_jira_update_issue(
                 comp_list.append({"name": c})
         fields["components"] = comp_list
     # Merge any extra/custom fields
+    field_names: dict = {}
+    field_display: dict = {}
     if extra_fields:
         try:
             extra = json.loads(extra_fields)
-            if isinstance(extra, dict):
-                fields.update(extra)
         except json.JSONDecodeError:
             return {"error": f"extra_fields is not valid JSON: {extra_fields[:100]}"}
+        if isinstance(extra, dict) and extra:
+            if target.adapter == "atlassian-mcp":
+                # No editmeta through Atlassian MCP: send as given and let Atlassian validate server-side.
+                fields.update(extra)
+            else:
+                try:
+                    if editmeta is None:
+                        editmeta = _japi(target, "GET", f"issue/{issue_key}/editmeta")
+                except Exception as exc:
+                    return {
+                        "error": (
+                            f"Could not read the editable fields of {issue_key} to resolve {list(extra)}: {exc}. "
+                            f"Not guessing field ids. Retry, or call jira_get('issue/{issue_key}/editmeta') to diagnose."
+                        )
+                    }
+                from .field_shaping import FieldShapeError, make_user_finder, shape_extra_fields
+
+                def _search_users(query: str) -> list:
+                    param = "query" if target.is_cloud else "username"
+                    found = _japi(target, "GET", f"user/search?{param}={urllib.parse.quote(query)}")
+                    return found if isinstance(found, list) else []
+
+                try:
+                    shaped, field_names, field_display = shape_extra_fields(
+                        extra, editmeta, issue_key,
+                        is_cloud=target.is_cloud,
+                        to_rich_text=_build_adf_doc,
+                        find_user=make_user_finder(_search_users, target.is_cloud),
+                    )
+                except FieldShapeError as exc:
+                    result = {"error": str(exc)}
+                    if exc.available:
+                        result["available"] = exc.available[:25]
+                    return result
+                except Exception as exc:
+                    return {"error": f"Could not prepare extra_fields for {issue_key}: {exc}"}
+                fields.update(shaped)
     if not fields:
         return {
             "error": "No fields to update â€” at least one of: summary, description, priority, assignee, reporter, parent_key, labels, components, issue_type, or extra_fields must be provided.",
@@ -1220,11 +1258,13 @@ def _tool_jira_update_issue(
     draft_id = create_draft(
         "jira-update",
         {"issue_key": issue_key, "fields": fields, "jira_target": target.to_dict(), "context_id": _context_id},
-        {"issue_key": issue_key, "fields": fields, "site": target.public_dict()},
+        {"issue_key": issue_key, "fields": fields, "site": target.public_dict(),
+         "field_names": field_names, "field_display": field_display},
     )
     return {
         "_draft": "jira-update",
-        "data": {"draft_id": draft_id, "issue_key": issue_key, "fields": fields, "jira_site": target.public_dict()},
+        "data": {"draft_id": draft_id, "issue_key": issue_key, "fields": fields, "jira_site": target.public_dict(),
+                 "field_names": field_names, "field_display": field_display},
         "_user_message": "Jira update is ready for review. Approve it to apply and verify the selected site.",
     }
 
