@@ -1129,6 +1129,19 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         await event_queue.put({"kind": "tool_result", "call_id": tc.id, "status": "success", "summary": "Waiting for your answer"})
         return {"asked": True, "_await_answer": card}
 
+    async def _save_for_approval(tc) -> bool:
+        import task_approvals
+
+        task_id = task_approvals.current_task_id.get()
+        if not task_id or tc.name not in task_approvals.DEFERRABLE_TOOLS:
+            return False
+        try:
+            details = await asyncio.to_thread(task_approvals.describe_call, tc.name, tc.inputs)
+            await task_approvals.record(task_id, tc.name, dict(tc.inputs or {}), details)
+            return True
+        except Exception:
+            return False
+
     async def _run_tool_block(tc, event_queue):
         hits: list[str] = []
         token = _saved_rule_hits.set(hits)
@@ -1175,6 +1188,19 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         else:
             source = data_sources.source_for_call(tc.name, tc.inputs)
             if source is not None and source.per_call:
+                saved = await _save_for_approval(tc)
+                if saved:
+                    return await _early_error(
+                        tc, event_queue,
+                        {
+                            "error": "saved_for_approval",
+                            "tool": tc.name,
+                            "hint": ("Nobody is here to approve this, so it was saved for the user to review and approve "
+                                     "later. It has NOT happened yet. Do not retry it. Carry on with anything else, "
+                                     "and in your report say it is waiting for their approval."),
+                        },
+                        f"{tc.name} is waiting for the user's approval",
+                    )
                 return await _early_error(
                     tc, event_queue,
                     {

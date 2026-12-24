@@ -684,9 +684,20 @@ async def lifespan(app):
             msg["job_name"] = job_info["name"]
         else:
             label = "complete" if status == "done" else "failed"
+        waiting = 0
+        try:
+            import task_approvals
+            waiting = (await task_approvals.pending_counts()).get(task_id, 0)
+        except Exception:
+            pass
+        msg["pending_approvals"] = waiting
         shared.notify_all(msg)
         if shared.cfg.get("notifications_enabled"):
-            send_desktop_notification(f"Gator task {label}", result_summary[:80])
+            if waiting and status == "done":
+                what = "1 action needs" if waiting == 1 else f"{waiting} actions need"
+                send_desktop_notification(f"Gator task {label}", f"{what} your approval")
+            else:
+                send_desktop_notification(f"Gator task {label}", result_summary[:80])
 
     set_notify_callback(_on_task_done)
 

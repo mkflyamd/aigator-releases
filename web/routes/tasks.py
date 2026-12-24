@@ -69,7 +69,16 @@ async def tasks_summary():
 
 @router.get("/api/tasks")
 async def get_tasks_endpoint():
-    return await list_tasks()
+    tasks = await list_tasks()
+    try:
+        import task_approvals
+
+        counts = await task_approvals.pending_counts()
+    except Exception:
+        counts = {}
+    for task in tasks:
+        task["pending_approvals"] = counts.get(task["task_id"], 0)
+    return tasks
 
 
 @router.delete("/api/tasks/completed", dependencies=[Depends(verify_csrf)])
@@ -111,7 +120,41 @@ async def get_task_status(task_id: str):
         task["drafts"] = await task_drafts.list_for_task(task_id)
     except Exception:
         task["drafts"] = []
+    try:
+        import task_approvals
+
+        task["approvals"] = await task_approvals.list_for_task(task_id)
+    except Exception:
+        task["approvals"] = []
     return task
+
+
+@router.post("/api/approvals/{approval_id}/approve", dependencies=[Depends(verify_csrf)])
+async def approve_saved_action(approval_id: str):
+    """Run an action a background run saved for approval. The user's click is the approval."""
+    import task_approvals
+
+    row = await task_approvals.claim(approval_id)
+    if row is None:
+        raise HTTPException(409, "This approval is no longer open. It may have been handled or expired.")
+    try:
+        from app import execute_tool
+
+        result = await execute_tool(row["tool"], row["inputs"], task_id=row["task_id"])
+    except Exception as exc:
+        result = {"error": str(exc)}
+    outcome = task_approvals.outcome_of(result)
+    await task_approvals.finish(approval_id, outcome["outcome"], outcome)
+    return {"approval_id": approval_id, "status": outcome["outcome"], "result": outcome}
+
+
+@router.post("/api/approvals/{approval_id}/skip", dependencies=[Depends(verify_csrf)])
+async def skip_saved_action(approval_id: str):
+    import task_approvals
+
+    if not await task_approvals.skip(approval_id):
+        raise HTTPException(409, "This approval is no longer open.")
+    return {"approval_id": approval_id, "status": task_approvals.SKIPPED}
 
 
 @router.post("/api/tasks/{task_id}/cancel")

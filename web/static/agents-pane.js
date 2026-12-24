@@ -72,6 +72,7 @@ function closeAgentsPane() {
     document.removeEventListener('mousedown', _apOutsideClickHandler);
     _apOutsideClickHandler = null;
   }
+  setTimeout(_apRefreshBadge, 320);
 }
 
 /* ── Data fetching ───────────────────────────────────── */
@@ -178,10 +179,9 @@ async function _apRefresh() {
     const statusTasks = tasks
       .filter((t) => ['running', 'pending', 'done', 'failed'].includes(t.status))
       .slice(0, 15);
-    statusTasks.sort((a, b) => {
-      const order = { running: 0, pending: 1, done: 2, failed: 2 };
-      return (order[a.status] ?? 3) - (order[b.status] ?? 3);
-    });
+    const rank = (t) =>
+      _apNeedsApproval(t) ? -1 : ({ running: 0, pending: 1, done: 2, failed: 2 }[t.status] ?? 3);
+    statusTasks.sort((a, b) => rank(a) - rank(b));
 
     // If a job detail is open, refresh it — but not while the schedule editor is expanded
     if (_apSelectedJobId) {
@@ -205,11 +205,9 @@ async function _apRefresh() {
     // Badge: running bg procs + completed tasks (when pane closed)
     const _paneOpen = document.getElementById('agents-pane')?.classList.contains('is-open');
     const _runningBg = bgProcs.filter((p) => p.running).length;
-    _updateAgentsBadge(
-      _paneOpen
-        ? 0
-        : _runningBg + tasks.filter((t) => t.status === 'done' || t.status === 'failed').length,
-    );
+    const _badge = _apBadgeCounts(tasks, _runningBg);
+    _updateAgentsBadge(_paneOpen ? 0 : _badge.count, _paneOpen ? 0 : _badge.approvals);
+    _apRenderAttentionChips(_apApprovalTotal(tasks));
   } catch (e) {
     console.warn('[agents-pane] refresh failed:', e);
   }
@@ -340,6 +338,13 @@ function _renderStatus(tasks) {
       done: 'Completed',
       failed: 'Failed',
     };
+    const needsApproval = _apNeedsApproval(task);
+    const waiting = task.pending_approvals || 0;
+    if (needsApproval) {
+      card.classList.add('ap-card-attention');
+      statusIcons.done = '';
+      statusLabels.done = 'Needs your approval';
+    }
     title.textContent =
       (statusIcons[task.status] || '') + _truncate(task.prompt || task.task_id, 50);
     card.appendChild(title);
@@ -352,9 +357,14 @@ function _renderStatus(tasks) {
     statusSpan.style.fontWeight = '600';
     if (task.status === 'running') statusSpan.style.color = 'var(--accent)';
     if (task.status === 'failed') statusSpan.style.color = 'var(--error, #f87171)';
+    if (needsApproval) statusSpan.className = 'ap-attn-label';
     meta.appendChild(statusSpan);
 
-    if (task.status === 'done' || task.status === 'failed') {
+    if (needsApproval) {
+      const waitingSpan = document.createElement('span');
+      waitingSpan.textContent = waiting === 1 ? '1 action waiting' : waiting + ' actions waiting';
+      meta.appendChild(waitingSpan);
+    } else if (task.status === 'done' || task.status === 'failed') {
       const tokensSpan = document.createElement('span');
       tokensSpan.textContent = _fmtTokens(task) + ' tokens';
       meta.appendChild(tokensSpan);
@@ -385,10 +395,13 @@ function _renderStatus(tasks) {
       // Split button: [View in this chat | ⇅]
       const splitBtn = document.createElement('div');
       splitBtn.className = 'ap-split-btn';
+      const hereLabel = needsApproval ? 'Review and approve' : 'View in this chat';
+      const newTabLabel = needsApproval ? 'Review in new tab' : 'View in new tab';
+      if (needsApproval) splitBtn.classList.add('is-attention');
 
       const mainBtn = document.createElement('button');
       mainBtn.className = 'ap-split-btn-main';
-      mainBtn.textContent = 'View in this chat';
+      mainBtn.textContent = hereLabel;
 
       const destBtn = document.createElement('button');
       destBtn.className = 'ap-split-btn-dest';
@@ -398,7 +411,7 @@ function _renderStatus(tasks) {
       destBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         _viewInNewTab = !_viewInNewTab;
-        mainBtn.textContent = _viewInNewTab ? 'View in new tab' : 'View in this chat';
+        mainBtn.textContent = _viewInNewTab ? newTabLabel : hereLabel;
         destBtn.classList.toggle('is-new-tab', _viewInNewTab);
       });
 
@@ -413,6 +426,7 @@ function _renderStatus(tasks) {
           // draft-card fix).
           await _openTaskResult(task.task_id, _viewInNewTab, {
             tabTitle: _truncate(task.prompt || 'Task Result', 40),
+            focusApprovals: needsApproval,
           });
           closeAgentsPane();
         } catch (err) {
@@ -1302,14 +1316,85 @@ async function _apCancel(taskId) {
 
 /* ── Badge ───────────────────────────────────────────── */
 
-function _updateAgentsBadge(count) {
+// An action waiting for the user's approval outranks every other signal: an amber "!" beats the
+// red count of finished tasks, which beats nothing.
+function _updateAgentsBadge(count, approvals = 0) {
   const badge = document.getElementById('dock-agents-badge');
   if (!badge) return;
-  if (count > 0) {
+  badge.classList.toggle('is-attention', approvals > 0);
+  if (approvals > 0) {
+    badge.textContent = '!';
+    const label = approvals === 1 ? '1 action needs' : approvals + ' actions need';
+    badge.title = label + ' your approval';
+    badge.setAttribute('aria-label', badge.title);
+    badge.classList.remove('hidden');
+  } else if (count > 0) {
     badge.textContent = String(count);
+    badge.title = count === 1 ? '1 task finished' : count + ' tasks finished';
+    badge.setAttribute('aria-label', badge.title);
     badge.classList.remove('hidden');
   } else {
     badge.classList.add('hidden');
+  }
+}
+
+function _apNeedsApproval(task) {
+  return task.status === 'done' && (task.pending_approvals || 0) > 0;
+}
+
+function _apApprovalTotal(tasks) {
+  return tasks.reduce((sum, t) => sum + (_apNeedsApproval(t) ? t.pending_approvals : 0), 0);
+}
+
+function _apBadgeCounts(tasks, runningBg = 0) {
+  return {
+    count: runningBg + tasks.filter((t) => t.status === 'done' || t.status === 'failed').length,
+    approvals: _apApprovalTotal(tasks),
+  };
+}
+
+// Recompute the dock badge from the server. The badge stays hidden while the pane is open,
+// because the list itself is the notification.
+function _apRefreshBadge() {
+  return fetch('/api/tasks?limit=30')
+    .then((r) => (r.ok ? r.json() : []))
+    .then((tasks) => {
+      const paneOpen = document.getElementById('agents-pane')?.classList.contains('is-open');
+      const badge = _apBadgeCounts(tasks);
+      _updateAgentsBadge(paneOpen ? 0 : badge.count, paneOpen ? 0 : badge.approvals);
+      _apRenderAttentionChips(_apApprovalTotal(tasks));
+    })
+    .catch(() => {});
+}
+
+function _apRenderAttentionChips(total) {
+  const text = total === 1 ? '1 to approve' : total + ' to approve';
+  const title = document.querySelector('#agents-pane .ap-title');
+  let chip = document.getElementById('ap-attn-chip');
+  if (total > 0 && title) {
+    if (!chip) {
+      chip = document.createElement('span');
+      chip.id = 'ap-attn-chip';
+      chip.className = 'ap-attn-chip';
+      chip.setAttribute('role', 'status');
+      title.insertBefore(chip, document.getElementById('ap-new-btn'));
+    }
+    chip.textContent = text;
+  } else if (chip) {
+    chip.remove();
+  }
+  const sectionCount = document.getElementById('ap-status-count');
+  let sectionChip = document.getElementById('ap-status-attn');
+  if (total > 0 && sectionCount) {
+    if (!sectionChip) {
+      sectionChip = document.createElement('span');
+      sectionChip.id = 'ap-status-attn';
+      sectionChip.className = 'ap-attn-chip ap-attn-chip-sm';
+      sectionCount.after(sectionChip);
+    }
+    sectionChip.textContent = text;
+  } else if (sectionChip) {
+    sectionChip.remove();
   }
 }
 
@@ -1786,15 +1871,6 @@ document.addEventListener('DOMContentLoaded', () => {
     if (saved) apPane.style.width = saved + 'px';
   }
 
-  // Initial badge count — only completed tasks (results to review)
-  fetch('/api/tasks?limit=10')
-    .then((r) => (r.ok ? r.json() : []))
-    .then((tasks) => {
-      // Badge only when pane is closed — pane list IS the notification when open
-      const _paneOpen = document.getElementById('agents-pane')?.classList.contains('is-open');
-      _updateAgentsBadge(
-        _paneOpen ? 0 : tasks.filter((t) => t.status === 'done' || t.status === 'failed').length,
-      );
-    })
-    .catch(() => {});
+  // Initial badge: actions waiting for approval first, then finished tasks to review
+  _apRefreshBadge();
 });
