@@ -7,10 +7,16 @@ the field's type. Everything here is driven by the issue's own editmeta, never b
 from __future__ import annotations
 
 import datetime
+import logging
 import re
+import urllib.parse
 from typing import Any, Callable
 
+_log = logging.getLogger(__name__)
 _MAX_LISTED = 25
+_CUSTOM_FIELD_ID = re.compile(r"^customfield_\d+$")
+_SYSTEM_FIELD_IDS = {"assignee", "reporter", "priority", "labels", "components", "fixVersions", "versions", "duedate",
+                     "environment", "parent", "description", "summary", "security", "timetracking"}
 _CLOUD_ACCOUNT_ID = re.compile(r"^(?:[0-9a-f]{24}|\d+:[0-9a-f-]{36})$", re.IGNORECASE)
 _DATE_FORMATS = ("%Y-%m-%d", "%Y/%m/%d", "%d %b %Y", "%d %B %Y", "%b %d %Y", "%B %d %Y", "%b %d, %Y", "%B %d, %Y")
 _RICH_SYSTEM_FIELDS = {"description", "environment"}
@@ -35,7 +41,7 @@ def _label(item: Any) -> str:
     return str(item)
 
 
-def resolve_field(key: str, fields_meta: dict, issue_key: str) -> str:
+def resolve_field(key: str, fields_meta: dict, issue_key: str, *, creating: bool = False) -> str:
     """The editmeta id for a field named by id or by its human name; raises when it is not editable."""
     if key in fields_meta:
         return key
@@ -48,6 +54,9 @@ def resolve_field(key: str, fields_meta: dict, issue_key: str) -> str:
             f"More than one editable field on {issue_key} is named '{key}' ({', '.join(hits)}). "
             "Pass the field id instead.", hits)
     names = sorted({str(m.get("name") or fid) for fid, m in fields_meta.items()})
+    if creating:
+        raise FieldShapeError(f"'{key}' is not a field Jira takes when creating {issue_key}. Fields: {_listed(names)}. "
+                              "A field id (customfield_NNNNN) is sent as given.", names)
     raise FieldShapeError(
         f"'{key}' is not an editable field on {issue_key}: Jira's editmeta for this issue does not list it. "
         f"Editable fields: {_listed(names)}.", names)
@@ -241,4 +250,77 @@ def shape_extra_fields(
         fields[fid], shown[fid] = shape_value(
             field_meta, value, is_cloud=is_cloud, to_rich_text=to_rich_text, find_user=find_user)
         names[fid] = str(field_meta.get("name") or fid)
+    return fields, names, shown
+
+
+def fetch_create_fields(get: Callable[[str], Any], project: str, issue_type: str) -> dict[str, dict]:
+    """Field id -> create-meta entry (name, schema, allowedValues) for one issue type, or {} when the
+    site cannot say. Tries the classic expand form, then the paginated per-issue-type form that
+    Jira Cloud and Data Center 9 moved to."""
+    quote = urllib.parse.quote
+    wanted = issue_type.casefold()
+    found: dict[str, dict] = {}
+    try:
+        data = get(f"issue/createmeta?projectKeys={quote(project)}&expand=projects.issuetypes.fields")
+        for proj in data.get("projects", []):
+            for itype in proj.get("issuetypes", []):
+                if str(itype.get("name", "")).casefold() == wanted:
+                    found.update(itype.get("fields") or {})
+    except Exception as exc:
+        _log.info("classic create-meta lookup failed: %s", exc)
+    if found:
+        return found
+    types = get(f"issue/createmeta/{quote(project)}/issuetypes")
+    listed = types.get("values") or types.get("issueTypes") or []
+    type_id = next((t.get("id") for t in listed if str(t.get("name", "")).casefold() == wanted), None)
+    if not type_id:
+        return {}
+    start = 0
+    for _ in range(10):
+        page = f"?startAt={start}" if start else ""
+        data = get(f"issue/createmeta/{quote(project)}/issuetypes/{quote(str(type_id))}{page}")
+        fields = data.get("values") or data.get("fields") or []
+        if isinstance(fields, dict):
+            return dict(fields)
+        for fdata in fields:
+            fid = fdata.get("fieldId") or fdata.get("key")
+            if fid:
+                found[fid] = fdata
+        if data.get("isLast", True) or not fields:
+            break
+        start += len(fields)
+    return found
+
+
+def shape_create_fields(
+    extra: dict,
+    meta: dict[str, dict],
+    where: str,
+    *,
+    is_cloud: bool,
+    to_rich_text: Callable[[str], dict],
+    find_user: Callable[[str], dict],
+) -> tuple[dict, dict, dict]:
+    """(fields to send keyed by id, id -> field name, id -> text for the card) for a new issue.
+
+    A key the create screen does not list is sent as given when it is already a field id: Jira
+    then says whether the screen takes it, and the approve step sets screen-refused fields after
+    creating. A name Jira does not list is an error, never a guess."""
+    fields: dict = {}
+    names: dict = {}
+    shown: dict = {}
+    for key, value in extra.items():
+        key = str(key)
+        try:
+            fid = resolve_field(key, meta, where, creating=True) if meta else None
+            if fid is None:
+                raise FieldShapeError(f"Jira returned no field list for {where}, so '{key}' cannot be resolved.")
+        except FieldShapeError:
+            if not (_CUSTOM_FIELD_ID.match(key) or key in _SYSTEM_FIELD_IDS):
+                raise
+            fields[key], shown[key] = value, "" if value is None else str(value)
+            continue
+        fields[fid], shown[fid] = shape_value(
+            meta[fid], value, is_cloud=is_cloud, to_rich_text=to_rich_text, find_user=find_user)
+        names[fid] = str(meta[fid].get("name") or fid)
     return fields, names, shown
