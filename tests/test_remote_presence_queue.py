@@ -119,7 +119,7 @@ async def test_a_keystroke_under_20_seconds_ago_queues_the_message_and_types_not
     await pump()
     assert w.host.delivered == []
     assert w.channel.posted == [copy(commands.queued)]
-    assert "@gator /cancel to drop it." in w.channel.posted[0]
+    assert "@gator@cancel to drop it." in w.channel.posted[0]
     assert "Sent" not in " ".join(w.channel.posted)
 
 
@@ -189,7 +189,7 @@ async def test_a_queue_holds_five_and_the_sixth_is_refused_with_the_count(w):
     assert len(w.runner._outbox["pty-1"] if "pty-1" in w.runner._outbox else next(iter(w.runner._outbox.values()))) == 5
     assert w.channel.posted[-1] == copy(commands.queue_full, 5)
     assert "Not queued. 5 messages are already waiting for you to pause." in w.channel.posted[-1]
-    assert "@gator /cancel to drop them, or send it from AI Gator." in w.channel.posted[-1]
+    assert "@gator@cancel to drop them, or send it from AI Gator." in w.channel.posted[-1]
 
 
 async def test_the_queue_is_typed_in_order_once_the_user_pauses(w):
@@ -210,7 +210,7 @@ async def test_cancel_drops_the_queued_message_and_the_drain_never_sends_it(w):
     await say(w, "next")
     await pump()
     w.channel.posted.clear()
-    await say(w, "@gator /cancel")
+    await say(w, "@gator@cancel")
     assert w.channel.posted == [commands.dropped(1)]
     assert "Dropped. That message was not sent." in w.channel.posted[0]
     assert w.runner._outbox == {} and w.runner._drains == {} and w.runner._waiting == {}
@@ -222,7 +222,7 @@ async def test_cancel_drops_the_queued_message_and_the_drain_never_sends_it(w):
 
 async def test_cancel_with_nothing_waiting_says_so(w):
     await idle_session(w)
-    await say(w, "@gator /cancel")
+    await say(w, "@gator@cancel")
     assert w.channel.posted == [commands.nothing_waiting()]
 
 
@@ -233,7 +233,7 @@ async def test_cancel_announces_how_many_were_dropped(w):
     await say(w, "two")
     await pump()
     w.channel.posted.clear()
-    await say(w, "@gator /cancel")
+    await say(w, "@gator@cancel")
     assert w.channel.posted == [commands.dropped(2)]
     assert "2 messages were not sent" in w.channel.posted[0]
 
@@ -247,7 +247,7 @@ async def test_a_message_being_typed_is_past_cancelling_and_goes_in_exactly_once
     w.clock.now += 21
     await asyncio.wait_for(desk.passed.wait(), 1)
     w.channel.posted.clear()
-    await say(w, "@gator /cancel")
+    await say(w, "@gator@cancel")
     assert w.channel.posted == [commands.nothing_waiting()]
     desk.paste_gate.set()
     await w.settle()
@@ -336,7 +336,7 @@ async def test_stop_drops_the_queue_and_says_how_many(w):
     await say(w, "two")
     await pump()
     w.channel.posted.clear()
-    await say(w, "@gator /stop")
+    await say(w, "@gator@stop")
     await pump()
     await w.settle()
     await w.runner.tick()
@@ -414,7 +414,7 @@ async def test_away_with_a_draft_holds_and_asks(w):
     assert w.channel.posted == [copy(commands.held)]
     text = w.channel.posted[0]
     assert HELD in text
-    assert "1. Send it after the draft: @gator /send-anyway\n2. Drop it: @gator /cancel\nReply 1 or 2." in text
+    assert "1. Send it after the draft: @gator@send-anyway\n2. Drop it: @gator@cancel\nReply 1 or 2." in text
     assert w.runner._asked[0] == "hold" and w.runner._asked[1] in w.runner._outbox
 
 
@@ -434,7 +434,7 @@ async def test_send_anyway_types_it_after_the_draft_and_says_so(w):
     await say(w, "next")
     await pump()
     w.channel.posted.clear()
-    await say(w, "@gator /send-anyway")
+    await say(w, "@gator@send-anyway")
     await pump()
     await w.settle()
     assert w.host.delivered == [("pty-1", "next")]
@@ -476,7 +476,7 @@ async def test_cancel_drops_a_held_message_too(w):
     await say(w, "next")
     await pump()
     w.channel.posted.clear()
-    await say(w, "@gator /cancel")
+    await say(w, "@gator@cancel")
     assert w.channel.posted == [commands.dropped(1, held=True)]
     assert w.host.delivered == []
 
@@ -493,7 +493,7 @@ async def test_a_bare_number_after_the_hold_is_gone_is_an_ordinary_message(w):
     desk.dirty = desk.away = True
     await say(w, "next")
     await pump()
-    await say(w, "@gator /cancel")
+    await say(w, "@gator@cancel")
     desk.dirty = False
     w.channel.posted.clear()
     await say(w, "2")
@@ -554,7 +554,7 @@ async def test_later_messages_join_the_hold_up_to_five(w):
     await say(w, "m5")
     assert w.channel.posted[-1] == copy(commands.queue_full, 5)
     w.channel.posted.clear()
-    await say(w, "@gator /cancel")
+    await say(w, "@gator@cancel")
     assert w.channel.posted == [commands.dropped(5, held=True)]
 
 
@@ -564,7 +564,7 @@ async def test_send_anyway_releases_only_what_is_held_now_and_each_is_rechecked_
     await say(w, "one")
     await pump()
     await say(w, "two")
-    await say(w, "@gator /send-anyway")
+    await say(w, "@gator@send-anyway")
     assert next(iter(w.runner._waiting.values())).forced == 2
     desk.typing_until = w.clock.now + 20
     await pump()
@@ -578,7 +578,7 @@ async def test_send_anyway_releases_only_what_is_held_now_and_each_is_rechecked_
 
 async def test_send_anyway_with_nothing_held_says_so(w):
     await idle_session(w)
-    await say(w, "@gator /send-anyway")
+    await say(w, "@gator@send-anyway")
     assert w.channel.posted == [commands.nothing_waiting()]
 
 
@@ -653,9 +653,9 @@ async def test_a_draft_untouched_for_five_minutes_while_present_is_held_and_offe
     await eventually(lambda: w.channel.posted == [copy(commands.queued)])
     w.clock.now += commands.QUEUE_NOTICE_SECONDS + 1
     await eventually(lambda: copy(commands.held) in w.channel.posted)
-    assert "@gator /send-anyway" in w.channel.posted[-1]
+    assert "@gator@send-anyway" in w.channel.posted[-1]
     assert w.host.delivered == []
-    await say(w, "@gator /send-anyway")
+    await say(w, "@gator@send-anyway")
     await pump()
     await w.settle()
     assert w.host.delivered == [("pty-1", "next")]
@@ -697,14 +697,14 @@ async def test_the_two_questions_reply_names_the_typed_forms(w):
     await say(w, "1")
     assert w.channel.posted == [commands.two_questions()]
     assert (
-        "Two questions are open. Use `@gator /send-anyway` or `@gator /cancel`, or quote-reply the one you mean."
+        "Two questions are open. Use `@gator@send-anyway` or `@gator@cancel`, or quote-reply the one you mean."
         in w.channel.posted[0]
     )
 
 
 async def test_a_typed_send_anyway_still_works_while_a_prompt_is_showing(w):
     desk = await hold_with_a_prompt_open(w)
-    await say(w, "@gator /send-anyway")
+    await say(w, "@gator@send-anyway")
     await pump()
     await w.settle()
     assert w.host.delivered == [("pty-1", "next")] and desk.forced == [True]
@@ -723,7 +723,7 @@ async def test_the_hold_copy_drops_the_digits_while_a_prompt_is_showing(w):
     await say(w, "budget: next")
     text = copy(commands.held, digits=False, several=True)
     await eventually(lambda: posted(w, text) == 1)
-    assert "@gator /send-anyway" in text and "@gator /cancel" in text
+    assert "@gator@send-anyway" in text and "@gator@cancel" in text
     assert "Reply" not in text and "1." not in text and "2." not in text
 
 
@@ -735,9 +735,9 @@ def test_the_copy_keeps_the_typed_forms_and_drops_the_digits():
         commands.which_waiting("cancel", ["budget", "other"], digits=False),
         commands.which_to_stop(["budget", "other"], digits=False),
     ):
-        assert "Reply" not in text and not re.search(r"(?m)^\d\.", text) and "@gator /" in text
-    assert "@gator /send-anyway" in copy(commands.held_joined, 2, digits=False)
-    assert "@gator /cancel budget" in commands.which_waiting("cancel", ["budget", "other"], digits=False)
+        assert "Reply" not in text and not re.search(r"(?m)^\d\.", text) and "@gator@" in text
+    assert "@gator@send-anyway" in copy(commands.held_joined, 2, digits=False)
+    assert "@gator@cancel budget" in commands.which_waiting("cancel", ["budget", "other"], digits=False)
     assert "Reply 1 or 2." in commands.which_waiting("cancel", ["budget", "other"])
 
 
@@ -764,7 +764,7 @@ async def test_a_command_ends_the_question_so_a_later_1_is_text(w):
     desk.dirty = desk.away = True
     await say(w, "next")
     await pump()
-    await say(w, "@gator /list")
+    await say(w, "@gator@list")
     assert w.runner._asked is None
     await say(w, "1")
     await pump()
@@ -796,15 +796,15 @@ async def two_held_sessions(w):
 
 async def test_with_two_held_sessions_a_typed_send_anyway_asks_which(w):
     desk, other = await two_held_sessions(w)
-    await say(w, "@gator /send-anyway")
+    await say(w, "@gator@send-anyway")
     assert w.channel.posted == [commands.which_waiting("send-anyway", ["budget", other.short])]
-    assert "1. @gator /send-anyway budget" in w.channel.posted[0]
+    assert "1. @gator@send-anyway budget" in w.channel.posted[0]
     assert desk.forced == []
 
 
 async def test_with_two_held_sessions_1_acts_on_one_only(w):
     desk, other = await two_held_sessions(w)
-    await say(w, "@gator /send-anyway")
+    await say(w, "@gator@send-anyway")
     await say(w, "1")
     await eventually(lambda: w.host.delivered)
     assert w.host.delivered == [("pty-1", "one")]
@@ -825,7 +825,7 @@ async def test_with_two_held_sessions_a_bare_1_on_the_hold_question_acts_on_the_
 
 async def test_cancel_with_a_name_drops_only_that_session(w):
     desk, other = await two_held_sessions(w)
-    await say(w, f"@gator /cancel {other.short}")
+    await say(w, f"@gator@cancel {other.short}")
     assert w.channel.posted == [commands.dropped(1, held=True)]
     assert other.id not in w.runner._outbox
     assert any(box for box in w.runner._outbox.values())
@@ -833,7 +833,7 @@ async def test_cancel_with_a_name_drops_only_that_session(w):
 
 async def test_cancel_with_two_waiting_asks_which(w):
     desk, other = await two_held_sessions(w)
-    await say(w, "@gator /cancel")
+    await say(w, "@gator@cancel")
     assert w.channel.posted == [commands.which_waiting("cancel", ["budget", other.short])]
     await say(w, "2")
     assert w.channel.posted[-1] == commands.dropped(1, held=True)
@@ -847,7 +847,7 @@ async def test_cancel_during_the_in_use_retry_never_leaves_the_message_queued(w)
     await pump()
     assert w.runner._typing == set()
     w.channel.posted.clear()
-    await say(w, "@gator /cancel")
+    await say(w, "@gator@cancel")
     assert w.channel.posted == [commands.dropped(1)]
     assert w.runner._outbox == {} and w.runner._drains == {}
     desk.typing_until = 0.0

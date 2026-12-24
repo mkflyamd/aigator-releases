@@ -145,7 +145,7 @@ async def test_stop_all_still_stops_with_the_gate_off_and_says_nothing(tmp_path,
     await _deliver(runner, chat, chat.say(1, "@gator say ok", clock.now))
     posted = len(chat.posts())
     autosend_gate["on"] = False
-    await _deliver(runner, chat, chat.say(2, "@gator stop all", clock.now), chat.say(1, "@gator say ok", clock.now))
+    await _deliver(runner, chat, chat.say(2, "@gator@stopall", clock.now), chat.say(1, "@gator say ok", clock.now))
     assert host.killed == ["pty-1"]
     assert len(chat.posts()) == posted
 
