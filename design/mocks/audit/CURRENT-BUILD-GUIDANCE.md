@@ -320,9 +320,16 @@ Root cause: the v4 canvas derives edges and positions from step order (`layout()
   above the arrow line, because the 80px gap is narrower than the hint text and the hint
   would overlap both neighbouring nodes.
 
-**Held — not built until the user answers (relayed by MergeBrain).** Design Head's
-consolidated ruling (aigator-design commit 6c2f50fe) also specifies free placement with
-grid snap and saved per-node positions, order badges, Tidy up, sticky notes, Duplicate
-(Ctrl+D); disable and per-step test results only if the runner supports them; manual
-wiring, branching/merge and copy/paste are next-release. Principle: position is visual
-only, order is data. These need the user's decision on free placement first.
+**Built 2026-12-24 (local, 315ad64d, not pushed) — Design Head ruling 6c2f50fe items 1-6.**
+User chose option (c): ship this release as the MVP. Free placement, order badges, Tidy,
+sticky notes, Duplicate (Ctrl+D) and arrow-key nudge are in; wiring/If/Parallel/Merge
+(ruling 38db9dc1) is a separate PR stacked on #270, waiting on MergeBrain's OK.
+- Position is visual only. Saved as graph.placement='free' + outputPosition + per-node
+  position; step order stays the only data. The compiler ignores positions and notes.
+- Ports are fixed by direction (bottom-to-top vertical, right-to-left horizontal), as in
+  38db9dc1. Aligned forward edges stay straight lines; others are cubic beziers.
+- Drag snaps to the 20px grid; a drop never overlaps another node (nearest free cell).
+  Dropping on an arrow reorders (Move here); Tidy returns to the arranged slots with Undo.
+- Empty canvas pans, even when locked. Arrow keys nudge 20px. One undo entry per drag and
+  per typing run in a note.
+- Disable step and per-step test results are NOT built (runner support not verified); next release.
