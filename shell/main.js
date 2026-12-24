@@ -4497,7 +4497,6 @@ function _layoutNow() {
     }
   }
 
-
   if (!gatorVisible && activeView) {
     // App-full: active external app takes most of the window. Gator squeezed to dock width.
     const gatorSliver = STICKY_RIGHT_RAIL ? DOCK_W : 1;

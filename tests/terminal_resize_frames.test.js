@@ -38,6 +38,8 @@ const helperCtx = {
   WebSocket: { OPEN: 1 },
   Date,
   AbortSignal: {},
+  setTimeout: () => 0,
+  clearTimeout() {},
   _ocNoteEchoCalls: 0,
 };
 vm.createContext(helperCtx);
@@ -150,7 +152,7 @@ vm.runInContext(read('tp-term-helpers.js'), helperCtx);
   };
   let open = true;
   vm.createContext(ctx);
-  vm.runInContext(`let sentSize = null; ${src}`, ctx);
+  vm.runInContext(`let sentSize = null; let replayPane = null; ${src}`, ctx);
   ctx.refit();
   ctx.refit();
   assert.deepStrictEqual(sent, [{ type: 'resize', cols: 100, rows: 30 }]);
