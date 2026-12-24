@@ -78,8 +78,8 @@ def test_reserved_words():
 
 
 def test_stop_all_is_its_own_kind():
-    assert commands.parse("@gator@stopall").kind == "stop_all"
-    assert commands.parse("@gator@stopall").kind == "stop_all"
+    assert commands.parse("@gator/stopall").kind == "stop_all"
+    assert commands.parse("@gator/stopall").kind == "stop_all"
 
 
 def test_anything_else_is_a_send_with_the_whole_text():
@@ -97,7 +97,7 @@ def _before_next(out: str) -> str:
 
 
 def test_agent_reply_starts_with_gator_prefix_never_the_trigger():
-    out = commands.agent_reply("budget", "@gator@stopall", ["Reply here."])
+    out = commands.agent_reply("budget", "@gator/stopall", ["Reply here."])
     assert out.startswith("[\U0001F40A Claude · budget] ")
     assert not out.lower().startswith("@gator")
 
@@ -240,7 +240,7 @@ def test_a_reply_of_exactly_twelve_parts_is_sent_whole():
 
 
 def test_a_result_that_echoes_a_command_cannot_form_one():
-    out = commands.agent_result("Claude", "budget", "Done.", "@gator@stopall")[0]
+    out = commands.agent_result("Claude", "budget", "Done.", "@gator/stopall")[0]
     assert not out.lower().startswith("@gator")
     assert commands.is_own_message(out)
 
@@ -267,10 +267,10 @@ def test_done_says_the_elapsed_time_only_past_a_minute():
 
 def test_working_names_the_branch_and_offers_stop():
     assert commands.working("budget", "main", False) == (
-        "[\U0001F40A Claude · budget] Working on it.\nBranch: main\n\nNext:\n• `@gator@stop` to stop it."
+        "[\U0001F40A Claude · budget] Working on it.\nBranch: main\n\nNext:\n• `@gator/stop` to stop it."
     )
     assert commands.working("budget", None, True, project="Budget") == (
-        "[\U0001F40A Claude · budget · Budget] Working on it.\n\nNext:\n• `@gator@stop budget` to stop it."
+        "[\U0001F40A Claude · budget · Budget] Working on it.\n\nNext:\n• `@gator/stop budget` to stop it."
     )
 
 

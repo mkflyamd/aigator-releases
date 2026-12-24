@@ -56,7 +56,7 @@ async def test_a_message_to_a_working_session_gets_a_status_reply_and_is_still_s
     [reply] = w.channel.posted
     assert "Working for 4 min. Last step: running tests." in reply
     assert "Your message is queued, so no need to resend." in reply
-    assert "Next:\n• `@gator@stop` to stop it." in reply
+    assert "Next:\n• `@gator/stop` to stop it." in reply
 
 
 async def test_the_busy_reply_leaves_out_the_step_when_there_is_none(w):
@@ -95,9 +95,9 @@ async def test_status_names_the_last_step_of_a_working_session(w):
     await say(w, "run the tests")
     w.host.steps = {"pty-1": "editing runner.py"}
     w.clock.now += 4 * MINUTE
-    await say(w, "@gator@status")
+    await say(w, "@gator/status")
     assert "Working for 4 min. Last step: editing runner.py." in w.channel.posted[-1]
-    assert "Next:\n• `@gator@stop` to stop it." in w.channel.posted[-1]
+    assert "Next:\n• `@gator/stop` to stop it." in w.channel.posted[-1]
 
 
 async def test_a_message_to_a_waking_session_is_queued_and_sent_once_it_is_awake(w):

@@ -154,7 +154,7 @@ def test_the_ownership_check_is_cached_after_it_passes(tmp_path, slack):
 
 def test_post_that_could_form_a_command_is_refused(tmp_path, slack):
     channel = SlackSelfDM(state=State(tmp_path / "s.json"))
-    for text in ("@gator@stopall", "hello", "  @GATOR x", "[todo] x"):
+    for text in ("@gator/stopall", "hello", "  @GATOR x", "[todo] x"):
         with pytest.raises(ChannelRefused):
             channel.post(text)
     assert slack.posts() == []
@@ -273,7 +273,7 @@ async def test_a_recorded_own_ts_is_ignored_even_if_its_text_looks_like_a_comman
     w = SlackWorld(tmp_path, slack)
     await w.deliver()
     w.state.record_post("slack", w.ts(seq=99))
-    await w.deliver(w.say(w.ts(seq=99), "@gator@stopall"))
+    await w.deliver(w.say(w.ts(seq=99), "@gator/stopall"))
     assert w.host.killed == []
     assert w.host.delivered == []
 
@@ -319,7 +319,7 @@ async def test_list_and_stop_all_work_over_slack(tmp_path, slack):
     b = w.say(w.ts(seq=2), "@gator list")
     await w.deliver(b, a)
     assert "1. remote-1 \u00b7 " in slack.posts()[-1][1]["text"]
-    c = w.say(w.ts(seq=3), "@gator@stopall")
+    c = w.say(w.ts(seq=3), "@gator/stopall")
     await w.deliver(c, b, a)
     assert w.host.killed == ["pty-1"]
     assert slack.posts()[-1][1]["text"] == commands.stopped(1)
@@ -358,7 +358,7 @@ async def test_stop_all_on_slack_leaves_teams_armed_and_its_sessions_running(tmp
     assert len(slack_service.list()) == 1
 
     slack.history = [
-        {"ts": f"{now}.000002", "user": ME, "text": "@gator@stopall"},
+        {"ts": f"{now}.000002", "user": ME, "text": "@gator/stopall"},
         {"ts": f"{now}.000001", "user": ME, "text": "@gator say ok"},
     ]
     await slack_runner.poll()
