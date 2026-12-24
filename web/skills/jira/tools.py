@@ -206,7 +206,7 @@ TOOL_DEFS = [
                 },
                 "description": {
                     "type": "string",
-                    "description": "Detailed description",
+                    "description": "Detailed description. Write Markdown for structure (**bold**, *italic*, `code`, [text](url), # headings, - bullets, 1. numbers, > quotes, | tables |); on Jira Cloud it becomes real formatting. To tag a person, call jira_search_user for their accountId and write @accountId|Display Name followed by a comma or a lowercase word.",
                 },
                 "priority": {
                     "type": "string",
@@ -246,7 +246,7 @@ TOOL_DEFS = [
                 },
                 "comment": {
                     "type": "string",
-                    "description": "Comment text. To @mention someone on Cloud, use @accountId|Display Name (e.g. @712020:abc-def|Eraj Zaidi). Get accountId and display_name from jira_search_user first. Do NOT use [~accountid:...] wiki markup — use the @accountId format only.",
+                    "description": "Comment text. To @mention someone on Cloud, use @accountId|Display Name (e.g. @712020:abc-def|Eraj Zaidi). Get accountId and display_name from jira_search_user first. Do NOT use [~accountid:...] wiki markup — use the @accountId format only. Write a comma or a lowercase word right after the display name. Markdown (**bold**, bullets, 1. numbers, | tables |, [text](url), `code`) becomes real formatting on Cloud.",
                 },
             },
             "required": ["issue_key", "comment"],
@@ -332,7 +332,7 @@ TOOL_DEFS = [
                     "type": "string",
                     "description": "Comma-separated labels. Prefix with + to append (e.g. '+bug,+urgent'), - to remove (e.g. '-wontfix'), or plain to replace all.",
                 },
-                "description": {"type": "string", "description": "New description"},
+                "description": {"type": "string", "description": "New description. Write Markdown for structure (**bold**, *italic*, `code`, [text](url), # headings, - bullets, 1. numbers, > quotes, | tables |); on Jira Cloud it becomes real formatting. To tag a person, call jira_search_user for their accountId and write @accountId|Display Name followed by a comma or a lowercase word."},
                 "components": {
                     "type": "string",
                     "description": "Comma-separated component names or IDs e.g. 'Backend,Frontend' or '10248,10249'",
@@ -487,7 +487,7 @@ TOOL_DEFS = [
                     "type": "string",
                     "description": "Issue type from jira_get_project_meta e.g. 'Task', 'Bug', 'Story'",
                 },
-                "description": {"type": "string", "description": "Ticket description"},
+                "description": {"type": "string", "description": "Ticket description. Write Markdown for structure (**bold**, *italic*, `code`, [text](url), # headings, - bullets, 1. numbers, > quotes, | tables |); on Jira Cloud it becomes real formatting. To tag a person, call jira_search_user for their accountId and write @accountId|Display Name followed by a comma or a lowercase word."},
                 "priority": {"type": "string", "description": "Priority e.g. High, Medium, Low"},
                 "parent_key": {
                     "type": "string",
@@ -1022,46 +1022,15 @@ def _tool_jira_search_user(query: str) -> dict:
 
 
 def _build_adf_comment(text: str) -> dict:
-    """Convert plain text with @accountId or [~accountid:...] tokens to ADF.
+    """Convert Markdown and @accountId mentions to ADF (see skills.jira.adf).
 
-    Accepts two mention formats so the LLM can use either:
-      @712020:abc-123-def|Eraj Zaidi   (preferred — display name after pipe)
-      @712020:abc-123-def              (accountId only — falls back to ID as text)
-      [~accountid:712020:abc-123-def]  (wiki markup — also accepted)
-    Both are converted to ADF mention nodes so Jira sends real notifications.
-    Multi-line text is preserved as separate paragraph nodes.
+    Mentions: @712020:abc-def|Eraj Zaidi (name optional) or [~accountid:712020:abc-def].
+    Markdown: **bold**, *italic*, `code`, [text](url), headings, bullet and numbered
+    lists, > quotes, ``` code blocks and | tables |. Plain lines stay one paragraph each.
     """
-    _MENTION_RE = re.compile(
-        r"@([A-Za-z0-9:\-_.]+)(?:\|([^@\[\]\n]+?))?"  # @accountId or @accountId|Display Name
-        r"|\[~accountid:([A-Za-z0-9:\-_.]+)\]",  # [~accountid:...] wiki markup
-        re.IGNORECASE,
-    )
+    from .adf import markdown_to_adf
 
-    def _para(line: str) -> dict:
-        inline_nodes = []
-        pos = 0
-        for m in _MENTION_RE.finditer(line):
-            if m.start() > pos:
-                inline_nodes.append({"type": "text", "text": line[pos : m.start()]})
-            account_id = m.group(1) or m.group(3)
-            display_name = (m.group(2) or "").strip() if m.group(2) else ""
-            mention_text = f"@{display_name}" if display_name else f"@{account_id}"
-            inline_nodes.append(
-                {
-                    "type": "mention",
-                    "attrs": {"id": account_id, "text": mention_text},
-                }
-            )
-            pos = m.end()
-        if pos < len(line):
-            inline_nodes.append({"type": "text", "text": line[pos:]})
-        return {
-            "type": "paragraph",
-            "content": inline_nodes or [{"type": "text", "text": ""}],
-        }
-
-    paragraphs = [_para(line) for line in text.split("\n")]
-    return {"version": 1, "type": "doc", "content": paragraphs}
+    return markdown_to_adf(text)
 
 
 # Jira Cloud (API v3) requires rich-text fields like `description` to be ADF
