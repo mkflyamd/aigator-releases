@@ -20,6 +20,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 import pty_client
 from pty_session import PtySession
 from pty_spawn import spawn_pty
+from remote import keystrokes
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -119,38 +120,49 @@ def _adopt_pty_session(session_id: str) -> PtySession | None:
         return entry
 
 
-def _list_host_sessions() -> list[dict]:
+def _list_host_sessions(strict: bool = False) -> list[dict]:
+    """Sessions the host holds. A host that is off, or that never ran, holds none. A
+    host that does not answer yields none too, unless `strict`, which raises
+    pty_client.HostError so a caller can tell "no sessions" from "could not ask"."""
     if not pty_client.host_enabled():
         return []
-    info = pty_client.find_host(pty_client.instance_key())
+    key = pty_client.instance_key()
+    info = pty_client.find_host(key)
     if info is None:
+        if strict and pty_client.host_alive_but_unreachable(key):
+            raise pty_client.HostError("the PTY host did not answer")
         return []
     try:
         return pty_client.host_request(info, {"op": "list"}).get("sessions", [])
     except pty_client.HostError:
         logger.warning("could not ask the PTY host for sessions", exc_info=True)
+        if strict:
+            raise
         return []
 
 
-def host_session_labels(session_id: str) -> dict:
+def host_sessions() -> list[dict]:
+    """Every session the PTY host holds. Raises pty_client.HostError when the host does not
+    answer. Blocking."""
+    return _list_host_sessions(strict=True)
+
+
+def host_session_labels(session_id: str, strict: bool = False) -> dict:
     """The labels the host holds for one session (empty if unknown). Blocking."""
-    for s in _list_host_sessions():
+    for s in _list_host_sessions(strict):
         if s["id"] == session_id:
             return s.get("meta") or {}
     return {}
 
 
-def session_owner(session_id: str) -> dict[str, str] | None:
+def session_owner(session_id: str, strict: bool = False) -> dict[str, str] | None:
     """The project and agent labels a session was created with, or None when they
     are unknown. A session this backend created carries them; one adopted from the
-    PTY host after a restart is looked up there. Blocking (loopback socket)."""
+    PTY host after a restart is looked up there. With `strict`, a host that does
+    not answer raises HostError instead of reading as "no labels".
+    Blocking (loopback socket)."""
     meta = getattr(_pty_sessions.get(session_id), "meta", None)
-    if meta:
-        return meta
-    for s in _list_host_sessions():
-        if s.get("id") == session_id:
-            return s.get("meta") or None
-    return None
+    return meta or host_session_labels(session_id, strict) or None
 
 
 def find_host_session(owner: dict[str, str]) -> str | None:
@@ -272,14 +284,16 @@ def create_pty_session(
     return entry
 
 
-def live_pty_labels() -> dict[str, dict]:
+def live_pty_labels(strict: bool = False) -> dict[str, dict]:
     """id -> labels for every live PTY: those the PTY host holds (including ones
-    this backend has not adopted since a restart) and in-process ones. Blocking.
-    An agent that learns its session id after launch has it filled in once a hook recorded it."""
+    this backend has not adopted since a restart) and in-process ones. With `strict`,
+    a host that does not answer raises pty_client.HostError instead of reading as "none".
+    An agent that learns its session id after launch has it filled in once a hook recorded it.
+    Blocking."""
     import agent_capabilities
     import agent_mcp
 
-    found = {s["id"]: s.get("meta") or {} for s in _list_host_sessions() if not s.get("done")}
+    found = {s["id"]: s.get("meta") or {} for s in _list_host_sessions(strict) if not s.get("done")}
     for session_id, entry in list(_pty_sessions.items()):
         if not entry.done and session_id not in found:
             found[session_id] = entry.meta or {}
@@ -329,6 +343,22 @@ def is_pty_alive(session_id: str) -> bool:
     'terminal actually on-screen' signal."""
     entry = get_pty_session(session_id)
     if not entry or entry.done:
+        return False
+    try:
+        return bool(entry.isalive())
+    except Exception:
+        return False
+
+
+def pty_alive_strict(session_id: str) -> bool:
+    """is_pty_alive that never guesses: the PTY host is asked, and one that does not answer
+    raises pty_client.HostError instead of reading as "not running". An in-process PTY (no host
+    behind it) is judged locally. Blocking."""
+    for s in _list_host_sessions(strict=True):
+        if s["id"] == session_id:
+            return not s.get("done")
+    entry = _pty_sessions.get(session_id)
+    if entry is None or isinstance(entry.pty, pty_client.RemotePty) or entry.done:
         return False
     try:
         return bool(entry.isalive())
@@ -582,7 +612,7 @@ async def agent_terminal_ws(ws: WebSocket, session_id: str, seq: int = 0):
                 data = msg.get("data", "")
                 if data:
                     entry.size_owner = ws
-                    entry.last_user_input = time.time()
+                    keystrokes.stamp(entry, data, answering=lambda: keystrokes.answering_a_prompt(session_id))
                     try:
                         entry.write(data)
                     except Exception:

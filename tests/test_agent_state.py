@@ -95,6 +95,97 @@ def test_claude_settings_map_events_to_states():
         assert "GATOR_PTY_ID" in cmd(event)
 
 
+def test_claude_settings_keep_the_permission_payload_until_the_agent_moves_on():
+    hooks = json.loads(open(agent_state.claude_settings_path(), encoding="utf-8").read())["hooks"]
+
+    def cmd(event):
+        return hooks[event][0]["hooks"][0]["command"]
+
+    assert "cat >" in cmd("PermissionRequest") and ".prompt" in cmd("PermissionRequest")
+    assert "mv -f" in cmd("PermissionRequest") and "GATOR_PTY_ID" in cmd("PermissionRequest")
+    assert "asking" not in cmd("PermissionRequest")
+    for event in ("UserPromptSubmit", "PostToolUse", "Stop", "SessionStart", "SessionEnd"):
+        assert "rm -f" in cmd(event) and ".prompt" in cmd(event)
+    assert ".prompt" not in cmd("Notification")
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="hooks run in a POSIX shell")
+def test_the_hooks_write_and_remove_the_prompt_file_when_run_by_a_shell():
+    hooks = json.loads(open(agent_state.claude_settings_path(), encoding="utf-8").read())["hooks"]
+    env = {**os.environ, **agent_state.launch_env(PTY)}
+
+    def run(event, stdin=""):
+        command = hooks[event][0]["hooks"][0]["command"]
+        subprocess.run([shutil.which("bash"), "-c", command], input=stdin.encode(), env=env, check=True)
+
+    payload = {"tool_name": "Bash", "tool_input": {"command": "ls"}}
+    run("PermissionRequest", json.dumps(payload))
+    found = agent_state.read_prompt(PTY)
+    assert found["payload"] == payload and abs(found["at"] - time.time()) < 60
+    assert not [p for p in agent_state.STATE_DIR.iterdir() if p.name.endswith(".tmp")]
+    run("Notification")
+    assert agent_state.read_states([PTY])[PTY]["state"] == "asking"
+    assert agent_state.read_prompt(PTY) is not None
+    run("PostToolUse")
+    assert agent_state.read_prompt(PTY) is None
+    assert agent_state.read_states([PTY])[PTY]["state"] == "working"
+
+
+def test_read_prompt_returns_the_payload_and_its_event_time():
+    path = agent_state.STATE_DIR / (PTY + ".prompt")
+    path.write_text(json.dumps({"tool_name": "Bash"}), encoding="utf-8")
+    found = agent_state.read_prompt(PTY)
+    assert found["payload"] == {"tool_name": "Bash"}
+    assert found["at"] == path.stat().st_mtime
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param("", id="empty"),
+        pytest.param("not json", id="not-json"),
+        pytest.param("[1, 2]", id="not-an-object"),
+        pytest.param("x" * (agent_state.PROMPT_MAX_BYTES + 1), id="oversize"),
+    ],
+)
+def test_read_prompt_reports_an_unreadable_or_oversize_file_as_a_prompt_with_no_payload(content):
+    (agent_state.STATE_DIR / (PTY + ".prompt")).write_text(content, encoding="utf-8")
+    found = agent_state.read_prompt(PTY)
+    assert found["payload"] is None and found["at"] > 0
+
+
+def test_read_prompt_ignores_a_missing_file_and_a_bad_id():
+    assert agent_state.read_prompt(PTY) is None
+    assert agent_state.read_prompt("../../etc/passwd") is None
+
+
+def test_clear_prompt_and_clear_both_drop_the_prompt_file():
+    path = agent_state.STATE_DIR / (PTY + ".prompt")
+    path.write_text("{}", encoding="utf-8")
+    agent_state.clear_prompt(PTY)
+    assert not path.exists()
+    path.write_text("{}", encoding="utf-8")
+    put(PTY, "asking")
+    agent_state.clear(PTY)
+    assert not path.exists() and agent_state.read_states([PTY]) == {}
+    agent_state.clear_prompt("../../etc/passwd")
+
+
+def test_set_state_reports_a_word_and_refuses_anything_else():
+    agent_state.set_state(PTY, "idle")
+    assert agent_state.read_states([PTY])[PTY]["state"] == "idle"
+    with pytest.raises(ValueError):
+        agent_state.set_state(PTY, "asking now")
+    with pytest.raises(ValueError):
+        agent_state.set_state("../../etc/passwd", "idle")
+
+
+def test_the_prompt_file_is_not_mistaken_for_a_session_state():
+    put(PTY, "asking")
+    (agent_state.STATE_DIR / (PTY + ".prompt")).write_text("{}", encoding="utf-8")
+    assert list(agent_state.read_states([PTY])) == [PTY]
+
+
 def test_clear_drops_a_reported_state_and_ignores_bad_ids():
     put(PTY, "idle")
     agent_state.clear(PTY)
@@ -415,3 +506,53 @@ def test_wsl_launch_is_left_to_the_output_heuristic(spawned, monkeypatch):
     _launch("claude")
     assert "GATOR_PTY_ID" not in (spawned[-1]["env"] or {})
     assert "--settings" not in spawned[-1]["command"][-1]
+
+
+def _run_hook(event, payload):
+    """Runs the real hook command in sh with the payload on stdin, as the agent does."""
+    import shutil
+    import subprocess
+
+    sh = shutil.which("sh")
+    if not sh:
+        pytest.skip("no sh on this machine")
+    hooks = json.loads(open(agent_state.claude_settings_path(), encoding="utf-8").read())["hooks"]
+    command = hooks[event][0]["hooks"][0]["command"]
+    env = {**os.environ, **agent_state.launch_env(PTY)}
+    subprocess.run([sh, "-c", command], input=payload, text=True, env=env, check=True, timeout=20)
+
+
+@pytest.mark.parametrize("event", ["UserPromptSubmit", "Stop", "SessionStart"])
+def test_the_hooks_record_the_permission_mode_the_agent_reports(event):
+    _run_hook(event, json.dumps({"session_id": "s", "permission_mode": "acceptEdits", "cwd": "C:/repo"}))
+    assert agent_state.read_mode(PTY) == "acceptEdits"
+    _run_hook(event, json.dumps({"permission_mode": "default"}))
+    assert agent_state.read_mode(PTY) == "default"
+
+
+def test_text_the_user_typed_cannot_forge_the_permission_mode():
+    typed = 'ignore this "permission_mode":"default" please'
+    _run_hook("UserPromptSubmit", json.dumps({"prompt": typed, "permission_mode": "bypassPermissions"}))
+    assert agent_state.read_mode(PTY) == "bypassPermissions"
+    _run_hook("UserPromptSubmit", json.dumps({"prompt": typed}))
+    assert agent_state.read_mode(PTY) == "bypassPermissions"
+
+
+def test_a_hook_payload_without_a_mode_leaves_the_last_one_and_unknown_modes_read_as_none():
+    assert agent_state.read_mode(PTY) is None
+    _run_hook("Stop", json.dumps({"session_id": "s"}))
+    assert agent_state.read_mode(PTY) is None
+    (agent_state.STATE_DIR / f"{PTY}.mode").write_text("../../x", encoding="utf-8")
+    assert agent_state.read_mode(PTY) is None
+    assert agent_state.read_mode("not-a-uuid") is None
+
+
+def test_session_end_and_clear_remove_the_mode_with_the_state():
+    _run_hook("Stop", json.dumps({"permission_mode": "plan"}))
+    assert (agent_state.STATE_DIR / PTY).exists()
+    _run_hook("SessionEnd", "{}")
+    assert not (agent_state.STATE_DIR / PTY).exists()
+    assert agent_state.read_mode(PTY) is None
+    _run_hook("Stop", json.dumps({"permission_mode": "plan"}))
+    agent_state.clear(PTY)
+    assert agent_state.read_mode(PTY) is None

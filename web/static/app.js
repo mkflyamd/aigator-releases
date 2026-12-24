@@ -20328,36 +20328,196 @@ fetch('/api/teams/chats')
       }).catch(() => {});
     });
 
-  // ── Teams remote control toggle (persisted to server config) ──
-  const _trcToggle = document.getElementById('teams-remote-control-toggle');
-  const _trcDot = document.getElementById('teams-remote-control-dot');
-  const _trcSub = document.getElementById('teams-remote-control-sub');
-  let _trcEnabled = false;
+  // ── Remote control settings (persisted to server config) ──
+  const _rcSwitches = [
+    {
+      key: 'teams_remote_control_enabled',
+      toggle: 'teams-remote-control-toggle',
+      dot: 'teams-remote-control-dot',
+      sub: 'teams-remote-control-sub',
+    },
+    {
+      key: 'slack_remote_control_enabled',
+      toggle: 'slack-remote-control-toggle',
+      dot: 'slack-remote-control-dot',
+      sub: 'slack-remote-control-sub',
+    },
+  ];
+  const _rcNumbers = [
+    { key: 'remote_session_idle_hours', input: 'remote-session-idle-hours', fallback: 8 },
+    { key: 'remote_stale_minutes', input: 'remote-stale-minutes', fallback: 15 },
+    { key: 'remote_peer_messages_per_hour', input: 'remote-peer-messages-per-hour', fallback: 30 },
+  ];
+  const _rcError = document.getElementById('remote-settings-error');
+  let _rcProjectDrop = null;
 
-  function _syncTrcUI() {
-    if (_trcToggle) _trcToggle.checked = _trcEnabled;
-    if (_trcDot) _trcDot.className = 'section-status ' + (_trcEnabled ? 'st-ok' : 'st-dim');
-    if (_trcSub) _trcSub.textContent = _trcEnabled ? 'On' : 'Off';
+  function _rcShowError(message) {
+    if (!_rcError) return;
+    _rcError.textContent = message || '';
+    _rcError.style.display = message ? '' : 'none';
   }
 
-  fetch('/api/config')
-    .then((r) => r.json())
-    .then((cfg) => {
-      _trcEnabled = !!cfg.teams_remote_control_enabled;
-      _syncTrcUI();
-    })
-    .catch(() => {});
-
-  if (_trcToggle)
-    _trcToggle.addEventListener('change', async () => {
-      _trcEnabled = _trcToggle.checked;
-      _syncTrcUI();
-      await fetch('/api/config', {
+  async function _rcSave(patch) {
+    try {
+      const r = await fetch('/api/config', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ teams_remote_control_enabled: _trcEnabled }),
-      }).catch(() => {});
+        body: JSON.stringify(patch),
+      });
+      if (r.ok) {
+        _rcShowError('');
+        return true;
+      }
+      let detail = 'Could not save this setting.';
+      try {
+        detail = (await r.json()).detail || detail;
+      } catch (_) {}
+      _rcShowError(detail);
+    } catch (_) {
+      _rcShowError('Could not reach Gator to save this setting.');
+    }
+    return false;
+  }
+
+  function _rcSyncSwitch(sw, on) {
+    const toggle = document.getElementById(sw.toggle);
+    const dot = document.getElementById(sw.dot);
+    const sub = document.getElementById(sw.sub);
+    if (toggle) toggle.checked = on;
+    if (dot) dot.className = 'section-status ' + (on ? 'st-ok' : 'st-dim');
+    if (sub) sub.textContent = on ? 'On' : 'Off';
+  }
+
+  function _rcBuildProjectDropdown(names, chosen) {
+    const slot = document.getElementById('remote-default-project-slot');
+    const sub = document.getElementById('remote-default-project-sub');
+    if (!slot || !window.buildDropdown) return;
+    if (_rcProjectDrop) _rcProjectDrop.destroy();
+    slot.textContent = '';
+    const options = [{ value: '', label: 'Active project' }];
+    names.forEach((n) => options.push({ value: n, label: n }));
+    if (chosen && !names.includes(chosen)) {
+      options.push({ value: chosen, label: chosen + ' (missing)' });
+    }
+    if (sub) sub.textContent = chosen || 'Active project';
+    _rcProjectDrop = window.buildDropdown(options, chosen || '', async (value) => {
+      if (await _rcSave({ remote_default_project: value })) {
+        if (sub) sub.textContent = value || 'Active project';
+      } else {
+        _rcLoad();
+      }
     });
+    slot.appendChild(_rcProjectDrop.el);
+  }
+
+  const _rcAutosendOff = 'Replies to your own Teams and Slack chat are off until you turn this on.';
+
+  async function _rcRelayCall(method, url, body) {
+    const send = () =>
+      fetch(url, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': window.__CSRF_TOKEN__ || '',
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    let r = await send();
+    if (r.status === 403) {
+      const fresh = await fetch('/api/csrf')
+        .then((c) => (c.ok ? c.json() : null))
+        .catch(() => null);
+      if (fresh?.csrf_token) window.__CSRF_TOKEN__ = fresh.csrf_token;
+      r = await send();
+    }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }
+
+  function _rcSyncAutosend(found) {
+    const toggle = document.getElementById('rc-autosend-toggle');
+    const dot = document.getElementById('rc-autosend-dot');
+    const sub = document.getElementById('rc-autosend-sub');
+    const on = !!(found && found.admin && found.on);
+    if (toggle) {
+      toggle.checked = on;
+      toggle.disabled = !found || !found.admin;
+    }
+    if (dot) dot.className = 'section-status ' + (on ? 'st-ok' : 'st-dim');
+    if (!sub) return;
+    if (!found) sub.textContent = 'Could not load this setting.';
+    else if (!found.admin) sub.textContent = 'Your administrator has turned this off.';
+    else sub.textContent = on ? 'Gator replies in your own Teams and Slack chat.' : _rcAutosendOff;
+  }
+
+  async function _rcLoadAutosend() {
+    try {
+      const state = await _rcRelayCall('GET', '/api/relay');
+      _rcSyncAutosend({ admin: !!state.self_chat_admin_allows, on: !!state.self_chat_autosend });
+    } catch (_) {
+      _rcSyncAutosend(null);
+    }
+  }
+
+  async function _rcLoad() {
+    _rcLoadAutosend();
+    try {
+      const [cfg, projects] = await Promise.all([
+        fetch('/api/config').then((r) => r.json()),
+        fetch('/api/code_agent/projects')
+          .then((r) => (r.ok ? r.json() : { projects: [] }))
+          .catch(() => ({ projects: [] })),
+      ]);
+      _rcSwitches.forEach((sw) => _rcSyncSwitch(sw, !!cfg[sw.key]));
+      _rcNumbers.forEach((n) => {
+        const input = document.getElementById(n.input);
+        if (input) input.value = cfg[n.key] ?? n.fallback;
+      });
+      _rcBuildProjectDropdown(
+        (projects.projects || []).map((p) => p.name),
+        cfg.remote_default_project || '',
+      );
+    } catch (_) {}
+  }
+
+  _rcSwitches.forEach((sw) => {
+    const toggle = document.getElementById(sw.toggle);
+    if (!toggle) return;
+    toggle.addEventListener('change', async () => {
+      const on = toggle.checked;
+      _rcSyncSwitch(sw, on);
+      if (!(await _rcSave({ [sw.key]: on }))) _rcSyncSwitch(sw, !on);
+    });
+  });
+
+  document.getElementById('rc-autosend-toggle')?.addEventListener('change', async (e) => {
+    const on = e.target.checked;
+    try {
+      await _rcRelayCall('POST', '/api/relay/self-chat-autosend', { enabled: on });
+      _rcShowError('');
+      window.dispatchEvent(
+        new CustomEvent('gator:self-chat-autosend', { detail: { source: 'remote' } }),
+      );
+    } catch (_) {
+      _rcShowError('Could not save this setting.');
+    }
+    _rcLoadAutosend();
+  });
+  window.addEventListener('gator:self-chat-autosend', (e) => {
+    if (e.detail?.source !== 'remote') _rcLoadAutosend();
+  });
+
+  _rcNumbers.forEach((n) => {
+    const input = document.getElementById(n.input);
+    if (!input) return;
+    input.addEventListener('change', async () => {
+      const value = input.value.trim() === '' ? NaN : Number(input.value);
+      if (!(await _rcSave({ [n.key]: value }))) _rcLoad();
+    });
+  });
+
+  document.getElementById('settings-trigger')?.addEventListener('click', _rcLoad);
+  _rcLoad();
 
   // ── Browser use ──────────────────────────────────────────────────────────
   // One question: which browser. Chrome and Edge always run in Gator's own
