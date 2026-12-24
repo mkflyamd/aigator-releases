@@ -12,6 +12,13 @@ import type { AIGatorDockProps, DockView, SidebarSource } from './types.js';
 /** Space between the dock and the name label, in px. */
 const TIP_GAP = 8;
 
+/**
+ * How much the CSS `zoom` of the elements around it scales `element`. `getBoundingClientRect` gives
+ * pixels of the window, while a style and `scrollTop` count in the element's own, zoomed ones.
+ */
+const zoomOf = (element: Element) =>
+  (element as Element & { currentCSSZoom?: number }).currentCSSZoom || 1;
+
 /** True where the name label can go in the top layer (the Popover API). */
 const hasTopLayer = () =>
   typeof HTMLElement !== 'undefined' && typeof HTMLElement.prototype.showPopover === 'function';
@@ -142,8 +149,11 @@ function Dock({
     if (!apps || !entry) return;
     const view = apps.getBoundingClientRect();
     const box = entry.getBoundingClientRect();
-    if (box.top < view.top + EDGE) apps.scrollTop -= view.top + EDGE - box.top;
-    else if (box.bottom > view.bottom - EDGE) apps.scrollTop += box.bottom - view.bottom + EDGE;
+    const zoom = zoomOf(apps);
+    const above = (view.top - box.top) / zoom + EDGE;
+    const below = (box.bottom - view.bottom) / zoom + EDGE;
+    if (above > 0) apps.scrollTop -= above;
+    else if (below > 0) apps.scrollTop += below;
   }, [apps, activeSource, sources.list.length]);
 
   // One name label for the whole dock, for the entry under the pointer or the one with keyboard
@@ -174,9 +184,10 @@ function Dock({
     const edge = dock.getBoundingClientRect();
     // In the top layer the label is placed in the viewport, otherwise inside the frame.
     const origin = topLayer ? { left: 0, top: 0 } : frame.getBoundingClientRect();
-    const beside = dock.classList.contains('left') ? edge.right + TIP_GAP : edge.left - TIP_GAP;
-    const x = beside - origin.left;
-    const y = middle - origin.top;
+    const zoom = zoomOf(dock);
+    const left = dock.classList.contains('left');
+    const x = ((left ? edge.right : edge.left) - origin.left) / zoom + (left ? TIP_GAP : -TIP_GAP);
+    const y = (middle - origin.top) / zoom;
     setTip((prev) =>
       prev && prev.text === text && prev.x === x && prev.y === y ? prev : { text, x, y },
     );

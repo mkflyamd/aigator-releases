@@ -1,6 +1,6 @@
 {
   "name": "aigator-sidebar",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "description": "AI Gator context sidebar (connected apps, browse/search, pinned items) as an embeddable React component.",
   "homepage": "https://github.com/mkflyamd/aigator-releases/tree/main/sidebar",

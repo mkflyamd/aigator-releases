@@ -2,6 +2,11 @@
 
 Changes to the `aigator-sidebar` package. The AI Gator desktop app has its own releases.
 
+## 0.4.1 (unreleased)
+
+- Dock: in a page that scales the dock with CSS `zoom`, the name label is beside its entry again. It was placed too far to one side, and too high or too low. The active entry is also scrolled into view by the right distance there.
+- No new props and no new CSS variables.
+
 ## 0.4.0 (unreleased)
 
 - Dock: `footer` prop, content of the host's own as the last thing inside the capsule, under the apps and a divider. It is outside the scrolling list, so it stays in view with more apps than fit. Like `headerActions` it is shown through a slot and stays in the page's DOM, where the page's styles and handlers apply to it. It is not an entry: the arrow keys pass it by and it is a tab stop of its own after the dock's.

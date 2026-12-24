@@ -332,6 +332,23 @@ describe('a dock with more apps than fit', () => {
     expect(tip()).toBeNull();
   });
 
+  it.each([0.8, 1.2])('places the label beside its entry in a page zoomed to %s', async (zoom) => {
+    const user = userEvent.setup();
+    const view = await renderMany();
+    const { root, entry, tip } = view;
+    laidOut(view);
+    // In the window's pixels the dock begins 40px into its frame.
+    const dock = root.querySelector<HTMLElement>('.dock')!;
+    Object.defineProperty(dock, 'currentCSSZoom', { value: zoom });
+    placed(dock, 100, 300, 940);
+    placed(entry('App 3'), 200, 40);
+
+    await user.hover(entry('App 3'));
+    // The browser scales these by the zoom again, which gives 40px and the 8px gap, and 120px.
+    expect(parseFloat(tip()!.style.left)).toBeCloseTo(40 / zoom - 8);
+    expect(parseFloat(tip()!.style.top)).toBeCloseTo(120 / zoom);
+  });
+
   it('keeps the label level with its entry while the apps scroll, and drops it once the entry is out of view', async () => {
     const user = userEvent.setup();
     const view = await renderMany();
