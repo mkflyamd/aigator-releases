@@ -1875,6 +1875,7 @@ function _genAgentConnect(sess) {
       // Always write - mode-setting sequences still have to reach the terminal.
       // Only a chunk that paints something counts as the session having started,
       // so a PTY that emits its preamble and dies can't disarm the watchdog.
+      if (sess._trimArmed) _ocTrimSoon(sess);
       if (!sess._hasOutput && hasVisibleOutput) {
         sess._hasOutput = true;
         clearTimeout(sess._noOutputTimer);
@@ -1898,6 +1899,10 @@ function _genAgentConnect(sess) {
         resize(cols);
         sess._sentSize = { cols, rows };
       }
+    } else if (msg.type === 'replay_size') {
+      _ocReplaySize(sess, msg.cols, msg.rows);
+    } else if (msg.type === 'replay_end') {
+      _ocReplayEnd(sess);
     } else if (msg.type === 'notready') {
       // Transient: PTY not spawned yet, or reaped while we held its id. Do NOT
       // set _dead — onclose then runs the normal backoff reconnect. After a few

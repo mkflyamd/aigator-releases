@@ -129,6 +129,7 @@ const _OC_MIN_FIT_HEIGHT = 60;
 
 function _ocFit(sess) {
   if (!sess || !sess.fitAddon || !sess.term || sess._parked) return;
+  if (sess._replayingSizes && sess._replayWs === sess.ws) return;
   const el = sess.container;
   if (!el || !el.offsetParent || el.clientWidth < 40 || el.clientHeight < _OC_MIN_FIT_HEIGHT) {
     return;
@@ -158,7 +159,65 @@ function _ocFit(sess) {
   // before the session has produced visible output; after that, let the PTY's
   // resize notification drive the application's normal redraw.
   if (!sess._hasOutput) sess.term.reset();
-  if (_ocSendSize(sess)) _ocNoteEcho(sess);
+  // A frame that never reached the agent gets no repaint, so there is no ghost to trim.
+  if (_ocSendSize(sess)) {
+    _ocNoteEcho(sess);
+    if (sess._hasOutput) {
+      sess._trimArmed = true;
+      _ocTrimSoon(sess);
+    }
+  }
+}
+
+// The agent repaints its whole screen on a real resize and xterm's reflow wraps the old one
+// differently, so a screenful of ghost lands in scrollback. Once the repaint has gone quiet, drop
+// the scrollback in xterm only (nothing goes to the PTY; History keeps the full session). Skipped
+// while the user has scrolled up or the alternate buffer is showing.
+const _OC_TRIM_QUIET_MS = 300;
+
+function _ocTrimSoon(sess) {
+  clearTimeout(sess._trimTimer);
+  sess._trimTimer = setTimeout(() => {
+    const term = sess.term;
+    if (!sess._trimArmed || !term || sess._closing) return;
+    sess._trimArmed = false;
+    term.write('', () => {
+      const buf = term.buffer.active;
+      if (buf.type !== 'normal' || buf.viewportY !== buf.baseY) return;
+      term.write('\x1b[3J');
+    });
+  }, _OC_TRIM_QUIET_MS);
+}
+
+// A reconnect replays the buffered output together with the sizes the agent drew it at, so it lays
+// out as drawn. xterm queues writes but resizes at once, so each resize waits behind the output
+// written before it. The pane's own size comes back when the replay ends; nothing goes to the PTY.
+function _ocReplaySize(sess, cols, rows) {
+  const term = sess.term;
+  if (!term || !Number.isInteger(cols) || !Number.isInteger(rows) || cols < 2 || rows < 1) return;
+  if (!sess._replayingSizes || sess._replayWs !== sess.ws) {
+    sess._replayingSizes = true;
+    sess._replayWs = sess.ws;
+    sess._replayPane = { cols: term.cols, rows: term.rows };
+  }
+  term.write('', () => term.resize(cols, rows));
+}
+
+function _ocReplayEnd(sess) {
+  const term = sess.term;
+  if (!term || !sess._replayingSizes) return;
+  term.write('', () => {
+    sess._replayingSizes = false;
+    let size = null;
+    try {
+      size = sess.fitAddon && sess.fitAddon.proposeDimensions();
+    } catch (_) {
+      /* not visible yet */
+    }
+    if (!size || !(size.cols > 0) || !(size.rows > 0)) size = sess._replayPane;
+    if (size.cols !== term.cols || size.rows !== term.rows) term.resize(size.cols, size.rows);
+    _ocSendSize(sess);
+  });
 }
 
 function _ocGuardSize(sess) {
