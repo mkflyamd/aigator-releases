@@ -30,7 +30,7 @@ Adding a skill needs **zero changes to `app.py`** — drop `web/skills/<name>/` 
 - **uv** (not pip). Python 3.12–3.13, Node 22+. `uv sync --locked` creates `.venv/` from `uv.lock`.
 - After changing `pyproject.toml`: `uv lock`, review `uv.lock`, commit both. CI rejects stale lockfiles.
 - `npm install --prefix shell` for the Electron shell.
-- No enforced linter/formatter (`.ruff_cache/` exists but no config — ignore it). Follow existing conventions.
+- Linting and formatting are enforced by pre-commit (`.pre-commit-config.yaml`: ruff-check, prettier, bandit, shellcheck, detect-secrets, zizmor) and by `quality.yml` in CI. See "Tests" below for how to run it.
 - `opencode.json` is gitignored (regenerated per-run by `run-opencode.ps1`); `version.txt` is the version source of truth.
 
 ## Dev commands
@@ -57,7 +57,7 @@ uv run uvicorn web.app:app --host 127.0.0.1 --port 8003 --reload
 GATOR_URL=http://127.0.0.1:8003 GATOR_DEV=1 npm --prefix shell start -- --remote-debugging-port=9222
 ```
 
-**Port conventions** (don't violate): `8000` = primary/stable, `8001` = **watchdog — reserved, never use**, `8002` = workbench, `8003+` = dev instances. A dev server left on `:8000` collides with the packaged app's OpenCode-server ownership — run dev on a non-8000 port.
+**Port conventions** (don't violate): `8000` = primary/stable, `8001` = **watchdog — reserved, never use**, `8002` = workbench, `8003+` = dev instances. A dev server left on `:8000` collides with the packaged app, and an unpackaged shell with no `GATOR_URL` attaches to `:8002` (`shell/main.js`) — run dev on a non-8000 port.
 
 Reload behavior: `web/*.py` → uvicorn hot-reloads; `web/static/` → Ctrl+R in the shell; `shell/` → restart Electron.
 
@@ -110,14 +110,14 @@ A local `npm run dist` needs `uv run python tools/generate_third_party_notices.p
 
 ## OpenCode integration
 
-`web/skills/opencode_agent/instance_manager.py` owns one `opencode serve` subprocess per project (ports 8100–8200, idle-reaped after 30 min). Per-project spawn locks prevent duplicate servers. The explore subagent is hardcoded to `gator-gateway/gpt-4.1` regardless of the project's main model. This Gator instance's identity = its uvicorn `--port` (derived from argv, not an env var).
+OpenCode runs like the other terminal agents: `web/generic_agent.py` spawns it as `OPENCODE_BARE_AGENT`, one foreground process. `web/skills/opencode_agent/binary.py` only finds the bundled binary; the old `instance_manager.py` and its `opencode serve` lifecycle are gone. This Gator instance's identity = its uvicorn `--port` (derived from argv, not an env var; `instance_key()` in `web/pty_client.py`).
 
 ## Microsoft Graph API rules
 
 - **Never use `$filter` on the `id` property** — Graph does not support it. Always fetch a resource by ID using its direct path (e.g. `/me/messages/{id}`), not a filter query.
 - **Percent-encode IDs used as path segments** — Graph immutable IDs contain `/`, `+`, `=` which must be encoded (use `safe=""` in `urllib.parse.quote`) so Graph receives them as a single opaque segment, not split path components.
 - **Distinguish ID types before fetching** — Graph immutable IDs are ~170 chars. Short IDs (~40 chars) are OWA/EWS format and will fail direct Graph path lookups. Resolve them with `translateExchangeIds` (see the fallback order below) before fetching, and store the resolved restId so a later approve or handoff does not re-fail.
-- **Fallback order for unknown ID types**: direct path first → `translateExchangeIds` second (restImmutableEntryId → restId) → conversationId filter third (`$filter=conversationId eq '...'` IS supported) → surface a clear error. This lives in one place: `resolve_graph_message_id` in `web/skills/_m365/helpers.py`. On a send path, do not fall back to a conversationId — replying to whichever message is newest in the thread addresses a recipient the approval card never showed; pass `allow_conversation=False` to refuse it. Do not silently swallow 400s and retry the same broken approach.
+- **Fallback order for unknown ID types**: direct path first → `translateExchangeIds` second (restImmutableEntryId → restId) → conversationId filter third (`$filter=conversationId eq '...'` IS supported) → surface a clear error. This lives in one place: `resolve_graph_message_id` in `web/skills/_m365/helpers.py`. On a send path, do not fall back to a conversationId — replying to whichever message is newest in the thread addresses a recipient the approval card never showed; call `resolve_graph_message_id_strict` with `allow_conversation=False` to refuse it. Do not silently swallow 400s and retry the same broken approach.
 - **`GraphClient.get()` leaves `/` unencoded** — it uses `safe="/:..."` so a `/` inside an ID is NOT encoded and splits the path. Always pre-encode IDs with `urllib.parse.quote(id, safe="")` before interpolating into any Graph path, including GETs.
 - **`GraphClient.post()` / `patch()` / `delete()` do no encoding at all** — never interpolate a raw Graph ID into these paths. Pre-encode with `urllib.parse.quote(id, safe="")` every time.
 - **Non-Graph integrations (Slack, Jira, Confluence, GitHub) are safe** — their IDs are alphanumeric and never need encoding. These rules apply only to Microsoft Graph.
