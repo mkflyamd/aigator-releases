@@ -10578,6 +10578,14 @@ function _adfToPlainText(node) {
 }
 
 const _JIRA_MARKDOWN_FIELDS = new Set(['description', 'comment', 'body']);
+const _JIRA_FMT_ACTIONS = [
+  { name: 'bold', label: 'B', title: 'Bold (Ctrl+B)', wrap: ['**', '**', 'bold'] },
+  { name: 'italic', label: 'I', title: 'Italic (Ctrl+I)', wrap: ['_', '_', 'italic'] },
+  { name: 'heading', label: 'H', title: 'Heading', line: '# ' },
+  { name: 'bullets', label: '•', title: 'Bullet list', line: '- ' },
+  { name: 'link', label: 'Link', title: 'Link', link: true },
+  { name: 'code', label: '<>', title: 'Code', wrap: ['`', '`', 'code'] },
+];
 const _JIRA_EDITABLE_NOTE = 'Edit the fields above or just tell me here for changes.';
 
 function _renderJiraFieldValue(key, value) {
@@ -10590,10 +10598,9 @@ function _renderJiraFieldValue(key, value) {
   } else {
     text = String(value ?? '');
   }
-  if (isMarkdownField && typeof marked !== 'undefined') {
-    const raw = marked.parse(text);
+  if (isMarkdownField) {
     const tmp = document.createElement('div');
-    tmp.innerHTML = raw;
+    tmp.innerHTML = renderMarkdown(text);
     tmp
       .querySelectorAll('script,iframe,object,embed,form,input,button,style,link')
       .forEach((el) => el.remove());
@@ -10618,6 +10625,166 @@ function _renderJiraFieldValue(key, value) {
     html: escapeHtml(text.slice(0, 300)) + (text.length > 300 ? '\u2026' : ''),
     block: false,
   };
+}
+
+// Renders the ADF that the create path sends, so the card's Preview shows what Jira will receive.
+function _adfToHtml(node) {
+  if (!node || typeof node !== 'object') return '';
+  const kids = () => (node.content || []).map(_adfToHtml).join('');
+  const marked = (text, marks) =>
+    (marks || []).reduce((html, mark) => {
+      if (mark.type === 'strong') return `<strong>${html}</strong>`;
+      if (mark.type === 'em') return `<em>${html}</em>`;
+      if (mark.type === 'code') return `<code>${html}</code>`;
+      const href = mark.attrs?.href || '';
+      if (mark.type === 'link' && /^https?:\/\//i.test(href)) {
+        return `<a href="${escapeHtml(href).replace(/"/g, '&quot;')}" target="_blank" rel="noopener noreferrer">${html}</a>`;
+      }
+      return html;
+    }, escapeHtml(text));
+  switch (node.type) {
+    case 'doc':
+      return kids();
+    case 'paragraph':
+      return `<p>${kids() || '<br>'}</p>`;
+    case 'heading': {
+      const level = Math.min(6, Math.max(1, Number(node.attrs?.level) || 1));
+      return `<h${level}>${kids()}</h${level}>`;
+    }
+    case 'bulletList':
+      return `<ul>${kids()}</ul>`;
+    case 'orderedList':
+      return `<ol>${kids()}</ol>`;
+    case 'listItem':
+      return `<li>${kids()}</li>`;
+    case 'blockquote':
+      return `<blockquote>${kids()}</blockquote>`;
+    case 'codeBlock':
+      return `<pre><code>${kids()}</code></pre>`;
+    case 'table':
+      return `<table>${kids()}</table>`;
+    case 'tableRow':
+      return `<tr>${kids()}</tr>`;
+    case 'tableHeader':
+      return `<th>${kids()}</th>`;
+    case 'tableCell':
+      return `<td>${kids()}</td>`;
+    case 'mention':
+      return `<span class="gcc-mention">${escapeHtml(node.attrs?.text || '')}</span>`;
+    case 'text':
+      return marked(node.text || '', node.marks);
+    default:
+      return kids();
+  }
+}
+
+function _jiraApplyFormat(el, action) {
+  const { value, selectionStart: start, selectionEnd: end } = el;
+  let from = start;
+  let to = end;
+  let insert;
+  let selectFrom;
+  let selectTo;
+  if (action.line) {
+    from = start === 0 ? 0 : value.lastIndexOf('\n', start - 1) + 1;
+    const lineEnd = value.indexOf('\n', end);
+    to = lineEnd === -1 ? value.length : lineEnd;
+    insert = value
+      .slice(from, to)
+      .split('\n')
+      .map((line) => action.line + line)
+      .join('\n');
+    selectFrom = from;
+    selectTo = from + insert.length;
+  } else if (action.link) {
+    const text = value.slice(start, end) || 'link text';
+    insert = `[${text}](https://)`;
+    selectFrom = start + text.length + 3;
+    selectTo = selectFrom + 'https://'.length;
+  } else {
+    const [open, close, placeholder] = action.wrap;
+    const text = value.slice(start, end) || placeholder;
+    insert = open + text + close;
+    selectFrom = start + open.length;
+    selectTo = selectFrom + text.length;
+  }
+  el.focus();
+  el.setRangeText(insert, from, to, 'preserve');
+  el.setSelectionRange(selectFrom, selectTo);
+  el.dispatchEvent(new Event('input'));
+}
+
+async function _jiraMarkdownPreviewHtml(text) {
+  const res = await fetch('/api/jira/adf-preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+  });
+  if (!res.ok) throw new Error(`adf preview failed: ${res.status}`);
+  return _adfToHtml((await res.json()).adf);
+}
+
+function _wireJiraMarkdownField(el) {
+  const toolbar = document.createElement('div');
+  toolbar.className = 'gcc-field-fmt';
+  toolbar.setAttribute('role', 'toolbar');
+  toolbar.setAttribute('aria-label', 'Formatting');
+  toolbar.hidden = true;
+  _JIRA_FMT_ACTIONS.forEach((action) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'gcc-field-fmt-btn';
+    btn.textContent = action.label;
+    btn.title = action.title;
+    btn.setAttribute('aria-label', action.title);
+    btn.addEventListener('mousedown', (event) => event.preventDefault());
+    btn.addEventListener('click', () => _jiraApplyFormat(el, action));
+    toolbar.appendChild(btn);
+  });
+  const label = document.createElement('div');
+  label.className = 'gcc-field-preview-label';
+  label.textContent = 'Preview';
+  const preview = document.createElement('div');
+  preview.className = 'gcc-field-markdown gcc-field-preview';
+  el.before(toolbar);
+  el.after(label, preview);
+
+  el.addEventListener('focus', () => {
+    toolbar.hidden = false;
+  });
+  const hideUnlessFocused = (event) => {
+    const next = event.relatedTarget;
+    if (next !== el && !toolbar.contains(next)) toolbar.hidden = true;
+  };
+  el.addEventListener('blur', hideUnlessFocused);
+  toolbar.addEventListener('focusout', hideUnlessFocused);
+  el.addEventListener('keydown', (event) => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+    const name = { b: 'bold', i: 'italic' }[event.key.toLowerCase()];
+    if (!name) return;
+    event.preventDefault();
+    _jiraApplyFormat(
+      el,
+      _JIRA_FMT_ACTIONS.find((action) => action.name === name),
+    );
+  });
+
+  let timer = null;
+  let latest = 0;
+  const paint = async () => {
+    const seq = ++latest;
+    try {
+      const html = await _jiraMarkdownPreviewHtml(el.value);
+      if (seq === latest) preview.innerHTML = html;
+    } catch (_) {
+      if (seq === latest) preview.textContent = 'Preview unavailable.';
+    }
+  };
+  el.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(paint, 200);
+  });
+  paint();
 }
 
 // Plain-text seed for an editable Jira field (descriptions may arrive as ADF).
@@ -11002,7 +11169,8 @@ function _showApprovalWarning(approveBtn, result) {
         'Applied, but Jira did not confirm every change. Check the issue.',
     );
   }
-  approveBtn.textContent = partial ? 'Applied with a warning' : 'Applied via Atlassian MCP';
+  if (!partial) approveBtn.textContent = 'Applied via Atlassian MCP';
+  else if (!result.issue_key) approveBtn.textContent = 'Applied with a warning';
   const note = document.createElement('div');
   note.className = 'gcc-draft-warning';
   note.style.cssText = 'font-size:0.82em;margin-top:6px;white-space:pre-wrap;';
@@ -11047,7 +11215,20 @@ function _makeTellGatorButton(message, label = 'Tell Gator →') {
   return btn;
 }
 
-function _renderFinishInJira(card, anchor, finishUrl, copyText, primary) {
+// The text is read on click, so edits made to the card after the rejection are what gets copied.
+function _jiraDraftCopyText(card, data) {
+  const field = (name) => card.querySelector(`[data-jira-edit="${name}"]`);
+  const summary = field('summary');
+  const description = field('description');
+  return [
+    summary ? summary.value : data.summary,
+    description ? description.value : data.description,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+function _renderFinishInJira(card, anchor, finishUrl, draftText, primary) {
   card.querySelectorAll('.gcc-finish-jira').forEach((el) => el.remove());
   if (typeof finishUrl !== 'string' || !finishUrl.startsWith('https://')) return;
   const box = document.createElement('div');
@@ -11063,7 +11244,7 @@ function _renderFinishInJira(card, anchor, finishUrl, copyText, primary) {
   status.setAttribute('role', 'status');
   link.addEventListener('click', () => {
     Promise.resolve()
-      .then(() => navigator.clipboard.writeText(copyText))
+      .then(() => navigator.clipboard.writeText(draftText()))
       .then(() => 'Copied summary and description.')
       .catch(() => "Couldn't copy. Select the text on the card instead.")
       .then((text) => {
@@ -11096,23 +11277,121 @@ function _repairHint(field) {
   return message;
 }
 
-// What the user would type to have Gator find the value Jira wants; names only, choices trimmed.
-function _repairLookupRequest(fields) {
-  const parts = fields.map((f) => {
-    const name = f.name || f.id;
-    const choices = (Array.isArray(f.allowed) ? f.allowed : []).map((a) => a.name);
-    if (!choices.length) return name;
-    const more = choices.length > 12 ? ', and ' + (choices.length - 12) + ' more' : '';
-    return name + ' (Jira accepts: ' + choices.slice(0, 12).join(', ') + more + ')';
-  });
-  return (
-    'Jira needs a value for ' +
-    parts.join('; ') +
-    '. Please look up the right value, then redraft this ticket with it.'
-  );
-}
+// Hidden with the lookup button above.
+// function _repairLookupRequest(fields) {
+//   const parts = fields.map((f) => {
+//     const name = f.name || f.id;
+//     const choices = (Array.isArray(f.allowed) ? f.allowed : []).map((a) => a.name);
+//     if (!choices.length) return name;
+//     const more = choices.length > 12 ? ', and ' + (choices.length - 12) + ' more' : '';
+//     return name + ' (Jira accepts: ' + choices.slice(0, 12).join(', ') + more + ')';
+//   });
+//   return (
+//     'Jira needs a value for ' +
+//     parts.join('; ') +
+//     '. Please look up the right value, then redraft this ticket with it.'
+//   );
+// }
 
 let _jiraRepairSeq = 0;
+
+function _isPeopleField(f) {
+  const noChoices = !(Array.isArray(f.allowed) && f.allowed.length);
+  return noChoices && (f.type === 'user' || (f.type === 'array' && f.items === 'user'));
+}
+
+// The visible box searches Jira for a person; the hidden input holds the id the card sends.
+function _buildPeoplePicker(controlId, tabId) {
+  const wrap = document.createElement('div');
+  wrap.className = 'gcc-people';
+  const search = document.createElement('input');
+  search.type = 'text';
+  search.className = 'gcc-field-edit';
+  search.id = controlId;
+  search.placeholder = 'Search by name or email';
+  search.autocomplete = 'off';
+  search.setAttribute('role', 'combobox');
+  search.setAttribute('aria-autocomplete', 'list');
+  search.setAttribute('aria-expanded', 'false');
+  const hidden = document.createElement('input');
+  hidden.type = 'hidden';
+  hidden._search = search;
+  const list = document.createElement('div');
+  list.className = 'jira-user-dropdown hidden';
+  list.setAttribute('role', 'listbox');
+  const close = () => {
+    list.classList.add('hidden');
+    search.setAttribute('aria-expanded', 'false');
+  };
+  const pick = (user) => {
+    latest += 1;
+    clearTimeout(timer);
+    hidden.value = user.mention_id || user.account_id || user.username || '';
+    hidden.dataset.label = user.display_name || hidden.value;
+    search.value = hidden.dataset.label;
+    close();
+  };
+  let timer = null;
+  let latest = 0;
+  search.addEventListener('input', () => {
+    hidden.value = '';
+    hidden.dataset.label = '';
+    clearTimeout(timer);
+    const q = search.value.trim();
+    const mine = ++latest;
+    list._users = [];
+    if (q.length < 2) return close();
+    timer = setTimeout(async () => {
+      let users = [];
+      try {
+        const ctx = encodeURIComponent(tabId || _activeTabId || 'default');
+        const r = await fetch(
+          '/api/jira/user-search?q=' + encodeURIComponent(q) + '&context_id=' + ctx,
+        );
+        const data = await r.json();
+        users = Array.isArray(data.users) ? data.users : [];
+      } catch (_) {}
+      if (mine !== latest) return;
+      list.replaceChildren();
+      if (!users.length) {
+        const none = document.createElement('div');
+        none.className = 'jira-user-option gcc-people-none';
+        none.textContent = 'No one found';
+        list.appendChild(none);
+      }
+      users.forEach((u) => {
+        const opt = document.createElement('div');
+        opt.className = 'jira-user-option';
+        opt.setAttribute('role', 'option');
+        opt.textContent = (u.display_name || '') + (u.email ? ' (' + u.email + ')' : '');
+        opt.addEventListener('mousedown', (ev) => {
+          ev.preventDefault();
+          pick(u);
+        });
+        list.appendChild(opt);
+      });
+      list._users = users;
+      list.classList.remove('hidden');
+      search.setAttribute('aria-expanded', 'true');
+    }, 300);
+  });
+  search.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') close();
+    if (ev.key === 'Enter' && !list.classList.contains('hidden') && list._users?.length) {
+      ev.preventDefault();
+      pick(list._users[0]);
+    }
+  });
+  search.addEventListener('blur', () => {
+    latest += 1;
+    clearTimeout(timer);
+    setTimeout(close, 200);
+  });
+  wrap.appendChild(search);
+  wrap.appendChild(list);
+  wrap.appendChild(hidden);
+  return { wrap, search, hidden };
+}
 
 // A dropdown's menu lives on document.body, so it has to be torn down with its box.
 function _removeJiraRepairBox(card) {
@@ -11123,7 +11402,11 @@ function _removeJiraRepairBox(card) {
 // One input per field Jira rejected, above the row holding the Create button. Values typed earlier survive a rebuild.
 function _renderJiraRepairFields(card, approveBtn, fields) {
   const kept = {};
-  card.querySelectorAll('[data-repair-id]').forEach((el) => (kept[el.dataset.repairId] = el.value));
+  const keptLabels = {};
+  card.querySelectorAll('[data-repair-id]').forEach((el) => {
+    kept[el.dataset.repairId] = el.value;
+    if (el.dataset.label) keptLabels[el.dataset.repairId] = el.dataset.label;
+  });
   _removeJiraRepairBox(card);
   const box = document.createElement('div');
   box.className = 'gcc-repair';
@@ -11146,6 +11429,7 @@ function _renderJiraRepairFields(card, approveBtn, fields) {
     row.appendChild(label);
     const allowed = Array.isArray(f.allowed) ? f.allowed : [];
     let input;
+    let people = null;
     if (allowed.length) {
       input = document.createElement('select');
       const blank = document.createElement('option');
@@ -11159,6 +11443,9 @@ function _renderJiraRepairFields(card, approveBtn, fields) {
         input.appendChild(opt);
       });
       selects.push(input);
+    } else if (_isPeopleField(f)) {
+      people = _buildPeoplePicker(controlId, card.dataset.ownerTabId);
+      input = people.hidden;
     } else {
       input = document.createElement('input');
       input.type = f.type === 'date' ? 'date' : f.type === 'number' ? 'number' : 'text';
@@ -11170,28 +11457,34 @@ function _renderJiraRepairFields(card, approveBtn, fields) {
         }
       });
     }
-    input.id = controlId;
     input.dataset.repairId = f.id;
-    input.setAttribute('aria-required', 'true');
-    row.appendChild(input);
+    const control = people ? people.search : input;
+    control.id = controlId;
+    control.setAttribute('aria-required', 'true');
+    row.appendChild(people ? people.wrap : input);
     const hintText = _repairHint(f);
     if (hintText) {
       const hint = document.createElement('div');
       hint.className = 'gcc-repair-hint';
       hint.id = controlId + '-hint';
       hint.textContent = hintText;
-      input.setAttribute('aria-describedby', hint.id);
+      control.setAttribute('aria-describedby', hint.id);
       row.appendChild(hint);
     }
     box.appendChild(row);
   });
-  const lookup = _makeTellGatorButton(_repairLookupRequest(fields), 'Have Gator look it up →');
-  lookup.className = 'gcc-repair-lookup btn-secondary';
-  box.appendChild(lookup);
+  // Hidden for now; restore with the helper _repairLookupRequest and its tests.
+  // const lookup = _makeTellGatorButton(_repairLookupRequest(fields), 'Have Gator look it up →');
+  // lookup.className = 'gcc-repair-lookup btn-secondary';
+  // box.appendChild(lookup);
   approveBtn.parentNode.before(box);
   selects.forEach((select) => _replaceSelectWithDropdown(select));
   box.querySelectorAll('[data-repair-id]').forEach((el) => {
     if (kept[el.dataset.repairId]) el.value = kept[el.dataset.repairId];
+    if (el._search && keptLabels[el.dataset.repairId]) {
+      el.dataset.label = keptLabels[el.dataset.repairId];
+      el._search.value = el.dataset.label;
+    }
   });
   box.querySelectorAll('.mcp-dropdown-trigger').forEach((trigger) => {
     const sel = trigger.closest('.gcc-repair-field')?.querySelector('[data-repair-id]');
@@ -11200,10 +11493,13 @@ function _renderJiraRepairFields(card, approveBtn, fields) {
   const empty =
     Array.from(box.querySelectorAll('[data-repair-id]')).find((el) => !el.value) ||
     box.querySelector('[data-repair-id]');
-  const target =
-    empty && empty.tagName === 'SELECT'
-      ? empty.parentNode.querySelector('.mcp-dropdown-trigger')
-      : empty;
+  const target = !empty
+    ? null
+    : empty._search
+      ? empty._search
+      : empty.tagName === 'SELECT'
+        ? empty.parentNode.querySelector('.mcp-dropdown-trigger')
+        : empty;
   target?.focus({ preventScroll: false });
 }
 
@@ -15746,6 +16042,12 @@ function _injectDraftApprovalCard(
   jiraEditFields.forEach((el) => {
     el.dataset.orig = el.value;
   });
+  if (config.service === 'jira') {
+    jiraEditFields.forEach((el) => {
+      if (el.tagName !== 'TEXTAREA' || !_JIRA_MARKDOWN_FIELDS.has(el.dataset.jiraEdit)) return;
+      _wireJiraMarkdownField(el);
+    });
+  }
 
   const openCalendarBtn = card.querySelector('.gcc-open-outlook-btn');
   const _applyWording =
@@ -15900,9 +16202,18 @@ function _injectDraftApprovalCard(
             'info',
           );
         }
-        const rawDetail =
-          typeof err.detail === 'object' ? JSON.stringify(err.detail) : err.detail || '';
-        throw new Error(_approveFailureMessage(res.status, rawDetail));
+        const note =
+          err.detail && typeof err.detail === 'object' && typeof err.detail.message === 'string'
+            ? err.detail
+            : null;
+        const rawDetail = note
+          ? note.message
+          : typeof err.detail === 'object'
+            ? JSON.stringify(err.detail)
+            : err.detail || '';
+        const failure = new Error(_approveFailureMessage(res.status, rawDetail));
+        if (note && typeof note.finish_url === 'string') failure.finishUrl = note.finish_url;
+        throw failure;
       }
       const _json = await res.json().catch(() => ({}));
       approveBtn.textContent =
@@ -15912,6 +16223,11 @@ function _injectDraftApprovalCard(
       approveBtn.classList.add('gcc-approved');
       approveBtn.classList.remove('gcc-failed');
       if (config.service === 'jira' && _json.issue_key) {
+        const titleEl = card.querySelector('.gcc-title');
+        if (titleEl) {
+          titleEl.textContent =
+            'Created ' + _json.issue_key + (_json.ok === 'partial' ? ' with a warning' : '');
+        }
         const fieldsEl = card.querySelector('.gcc-fields');
         if (fieldsEl) {
           const label = ['Created ' + _json.issue_key];
@@ -15973,23 +16289,18 @@ function _injectDraftApprovalCard(
         // Parse structured field errors from 422 responses (e.g. missing required Jira fields)
         let displayMsg = e.message;
         let tellGatorMsg = null;
+        let finishUrl = e.finishUrl;
+        let blocked = false;
+        const draftText = () => _jiraDraftCopyText(card, data);
         card.querySelectorAll('[data-repair-id]').forEach((el) => (el.disabled = false));
         try {
           const parsed = JSON.parse(e.message);
-          const summaryEl = jiraEditFields.find((el) => el.dataset.jiraEdit === 'summary');
-          const descEl = jiraEditFields.find((el) => el.dataset.jiraEdit === 'description');
-          const copyText = [
-            summaryEl ? summaryEl.value : data.summary,
-            descEl ? descEl.value : data.description,
-          ]
-            .filter(Boolean)
-            .join('\n\n');
+          if (parsed && typeof parsed.finish_url === 'string') finishUrl = parsed.finish_url;
           if (repairFields.length) {
             card
               .querySelectorAll('.gcc-draft-error, .gcc-tell-gator-btn, .gcc-finish-jira')
               .forEach((el) => el.remove());
             _renderJiraRepairFields(card, approveBtn, repairFields);
-            _renderFinishInJira(card, approveBtn, parsed.finish_url, copyText);
           } else if (parsed && Array.isArray(parsed.fields) && Array.isArray(parsed.messages)) {
             // Jira named nothing we can ask for: show its words and offer to finish in Jira.
             _removeJiraRepairBox(card);
@@ -15999,16 +16310,15 @@ function _injectDraftApprovalCard(
             displayMsg = lines.join('\n');
             // No form could succeed, so there is no Create button; finishing in Jira is the one action.
             // Without a usable link the button stays, so the card never dead-ends.
-            const blocked =
+            blocked =
               parsed.blocked === true &&
-              typeof parsed.finish_url === 'string' &&
-              parsed.finish_url.startsWith('https://');
+              typeof finishUrl === 'string' &&
+              finishUrl.startsWith('https://');
             if (blocked) {
               errDiv.classList.add('gcc-draft-note');
               approveBtn.classList.remove('gcc-failed');
               approveBtn.style.display = 'none';
             }
-            _renderFinishInJira(card, errDiv, parsed.finish_url, copyText, blocked);
           } else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             const lines = Object.entries(parsed).map(([f, m]) => `• ${f}: ${m}`);
             displayMsg = 'Required fields missing:\n' + lines.join('\n');
@@ -16025,6 +16335,13 @@ function _injectDraftApprovalCard(
           tellBtn.style.cssText = 'margin-top:6px;font-size:0.82em;';
           (errDiv || approveBtn.parentNode).after(tellBtn);
         }
+        _renderFinishInJira(
+          card,
+          repairFields.length ? approveBtn : errDiv,
+          finishUrl,
+          draftText,
+          blocked,
+        );
       }
     }
   });

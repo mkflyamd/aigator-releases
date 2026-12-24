@@ -5,6 +5,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "web"))
 
+from skills.jira.mutations import compare_jira_fields
 from skills.jira.tools import _build_adf_comment, _build_adf_doc
 
 
@@ -137,3 +138,15 @@ class TestHardening:
         table = _first("| a |\n|---|\n| 1 | 2 | 3 |")
         assert len(table["content"][0]["content"]) == 3
         assert _first("2020. The year")["type"] == "paragraph"
+
+
+def test_blank_line_is_the_empty_paragraph_jira_stores():
+    built = _build_adf_doc("a\n\nb")
+    assert built["content"][1] == {"type": "paragraph"}
+    stored = {"type": "doc", "version": 1, "content": [
+        {"type": "paragraph", "content": [{"type": "text", "text": "a"}]},
+        {"type": "paragraph"},
+        {"type": "paragraph", "content": [{"type": "text", "text": "b"}]},
+    ]}
+    confirmed, rejected = compare_jira_fields({"description": built}, {"description": stored})
+    assert "description" in confirmed and not rejected
