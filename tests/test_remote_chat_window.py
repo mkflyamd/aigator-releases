@@ -14,7 +14,7 @@ from remote.channel import InboundMessage
 from remote.guard import Guard
 from remote.master import Master
 from remote.runner import RemoteRunner
-from remote.service import RemoteService
+from remote.service import PROMPT_GRACE_SECONDS, RemoteService
 from remote.state import State
 from tests.test_remote_autosend_gate import SlackWorldFake, TeamsWorld
 from tests.test_remote_runner import BUDGET, OTHER, Clock, FakeChannel, FakeHost, World, baselined
@@ -36,7 +36,7 @@ async def say(w, text, age=0.0):
 
 async def opened(w):
     await baselined(w)
-    await say(w, "@gator hi")
+    await say(w, "@gator/hi")
     return w
 
 
@@ -50,7 +50,7 @@ def window_of(w):
 async def test_hi_opens_the_window_and_replies_with_the_tips_without_starting_a_session(w):
     await baselined(w)
     await say(w, "@gator hi")
-    assert w.channel.posted == [commands.greeting()]
+    assert w.channel.posted == [commands.greeting(False)]
     assert w.host.delivered == []
     assert w.service.list() == []
     assert window_of(w) is not None
@@ -60,7 +60,7 @@ async def test_hi_opens_the_window_and_replies_with_the_tips_without_starting_a_
 async def test_greeting_words_are_reserved_and_never_reach_the_agent(w, text):
     await baselined(w)
     await say(w, text)
-    assert w.channel.posted == [commands.greeting()]
+    assert w.channel.posted == [commands.greeting(False)]
     assert w.host.delivered == []
 
 
@@ -84,23 +84,20 @@ async def test_the_greeting_has_the_tips_and_help_repeats_them_under_a_fresh_pre
     await say(w, "@gator hi")
     await say(w, "@gator help")
     greeting, helped = w.channel.posted
-    note = commands.EVERYTHING_GOES_TO_AGENT
-    assert greeting.startswith(
-        f"[{commands.CROC} Gator] Gator on watch. This chat is open, so you can skip `@gator`.\n{note}\n\nNext:\n"
-    )
-    assert helped.startswith(f"[\U0001F40A Gator] This chat is open, so you can skip `@gator`.\n{note}\n\nNext:\n")
-    assert "Gator on watch" not in helped and helped.count(commands.CROC) == 1
-    assert greeting.split("\n\nNext:\n", 1)[1] == helped.split("\n\nNext:\n", 1)[1]
-    assert helped.endswith("It also closes after 30 minutes of quiet.")
+    assert greeting.startswith(f"[{commands.CROC} Gator] On watch. Type a request, no @gator needed.\n\n• @gator/hi to ")
+    assert greeting.endswith("It closes after 30 minutes of quiet.")
+    assert helped.startswith("[\U0001F40A Gator] Here is what you can type.\n\nNext:\n")
+    assert "On watch" not in helped and helped.count(commands.CROC) == 1
+    assert helped.endswith("• @gator/bye to close this chat.")
 
 
 async def test_help_with_the_chat_closed_tells_the_user_to_tag_every_message(w):
     await baselined(w)
     await say(w, "@gator help")
     helped = w.channel.posted[-1]
-    assert helped.startswith("[\U0001F40A Gator] This chat is closed, so start each message with `@gator`.\n\nNext:\n")
-    assert "• `@gator hi` to open this chat, then skip `@gator`." in helped
-    assert "• `@gator stop all` to stop everything and turn Remote control off." in helped
+    assert helped.startswith("[\U0001F40A Gator] This chat is closed, so start each message with @gator.\n\nNext:\n")
+    assert "• @gator/hi to open this chat, then skip @gator." in helped
+    assert "• @gator/stopall to stop everything and turn Remote control off." in helped
     assert "30 minutes" not in helped
 
 
@@ -108,7 +105,7 @@ async def test_hi_while_the_chat_is_open_says_so_and_extends_the_window(w):
     await opened(w)
     w.clock.now += 20 * MINUTE
     await say(w, "@gator hi")
-    assert w.channel.posted == [commands.greeting(), commands.already_open()]
+    assert w.channel.posted == [commands.greeting(False), commands.already_open()]
     assert w.channel.posted[-1].startswith("[\U0001F40A Gator] This chat is already open.\n\nNext:\n")
     w.clock.now += 20 * MINUTE
     await say(w, "run the tests")
@@ -122,20 +119,21 @@ async def test_an_untagged_message_runs_inside_the_window(w):
     await opened(w)
     await say(w, "run the tests")
     assert w.host.delivered == [("pty-1", "run the tests")]
-    assert w.channel.posted == [commands.greeting()]
+    assert w.channel.posted == [commands.greeting(False)]
 
 
 async def test_an_untagged_mention_of_another_name_is_not_for_gator_and_gets_no_reply(w):
     await opened(w)
     await say(w, "@remote control I can't see the options")
     assert w.host.delivered == []
-    assert w.channel.posted == [commands.greeting()]
+    assert w.channel.posted == [commands.greeting(False)]
 
 
 async def test_an_untagged_mention_of_a_session_still_routes_to_it(w):
     await opened(w)
     await w.service.start(OTHER, "b")
-    await say(w, "@other say ok")
+    await say(w, "@remote-1 say ok")
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-1", "say ok")
 
 
@@ -149,18 +147,19 @@ async def test_an_untagged_message_is_ignored_when_no_window_is_open(w):
 async def test_untagged_messages_route_like_tagged_ones(w):
     await opened(w)
     await w.service.start(OTHER, "b")
-    await say(w, "other say ok")
+    await say(w, "remote-1 say ok")
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-1", "say ok")
-    await say(w, "list")
+    await say(w, "@gator/list")
     assert w.channel.posted[-1].startswith("[\U0001F40A Gator] 1 session running:")
-    await say(w, "stop other")
+    await say(w, "@gator/stop remote-1")
     assert w.host.killed == ["pty-1"]
 
 
 async def test_an_untagged_stop_all_works_and_closes_the_window(w):
     await opened(w)
     await say(w, "run the tests")
-    await say(w, "stop all")
+    await say(w, "@gator/stopall")
     assert w.host.killed == ["pty-1"]
     assert w.channel.posted[-1] == commands.stopped(1)
     assert window_of(w) is None
@@ -169,14 +168,14 @@ async def test_an_untagged_stop_all_works_and_closes_the_window(w):
 async def test_blank_untagged_messages_are_ignored(w):
     await opened(w)
     await say(w, "   ")
-    assert w.channel.posted == [commands.greeting()]
+    assert w.channel.posted == [commands.greeting(False)]
 
 
-async def test_an_untagged_greeting_word_says_the_chat_is_already_open(w):
+async def test_a_bare_greeting_word_in_the_open_chat_is_text_for_the_agent(w):
     await opened(w)
     await say(w, "hi")
-    assert w.channel.posted == [commands.greeting(), commands.already_open()]
-    assert w.host.delivered == []
+    assert w.channel.posted == [commands.greeting(False)]
+    assert w.host.delivered == [("pty-1", "hi")]
 
 
 # ---------------------------------------------------------------- never read back what Gator wrote
@@ -185,9 +184,9 @@ async def test_an_untagged_greeting_word_says_the_chat_is_already_open(w):
 async def test_untagged_text_with_the_gator_prefix_never_runs(w):
     await opened(w)
     await say(w, "[\U0001F40A Gator] run the tests")
-    await say(w, "  [\U0001F40A Gator - budget] Done.\nrun the tests")
+    await say(w, "  [\U0001F40A Claude · remote-1] Done.\nrun the tests")
     assert w.host.delivered == []
-    assert w.channel.posted == [commands.greeting()]
+    assert w.channel.posted == [commands.greeting(False)]
 
 
 async def test_a_message_whose_id_gator_recorded_never_runs_even_untagged(w):
@@ -236,7 +235,7 @@ async def test_a_code_message_is_left_to_the_older_relay(w):
     await say(w, "/code do x")
     await say(w, "  /code   do x")
     assert w.host.delivered == []
-    assert w.channel.posted == [commands.greeting()]
+    assert w.channel.posted == [commands.greeting(False)]
     await say(w, "do x")
     assert w.host.delivered == [("pty-1", "do x")]
 
@@ -259,6 +258,7 @@ async def test_the_window_slides_from_the_last_message(w):
     await say(w, "second")
     w.clock.now += 29 * MINUTE
     await say(w, "third")
+    await w.settle()
     assert [t for _, t in w.host.delivered] == ["first", "second", "third"]
 
 
@@ -277,7 +277,7 @@ async def test_a_message_after_the_quiet_period_is_ignored_and_the_closed_notice
     await say(w, "run the tests")
     await say(w, "run it again")
     assert w.host.delivered == []
-    assert w.channel.posted == [commands.greeting(), commands.chat_closed_quiet()]
+    assert w.channel.posted == [commands.greeting(False), commands.chat_closed_quiet()]
     assert window_of(w) is None
 
 
@@ -293,7 +293,7 @@ async def test_tick_closes_a_quiet_window_with_one_notice(w):
     w.clock.now += WINDOW
     await w.runner.tick()
     await w.runner.tick()
-    assert w.channel.posted == [commands.greeting(), commands.chat_closed_quiet()]
+    assert w.channel.posted == [commands.greeting(False), commands.chat_closed_quiet()]
     assert window_of(w) is None
 
 
@@ -329,9 +329,12 @@ async def test_bye_closes_the_window_and_says_so(w):
     assert w.host.delivered == []
 
 
-async def test_an_untagged_bye_closes_the_window_too(w):
+async def test_a_bare_bye_in_the_open_chat_is_text_and_the_tagged_bye_closes_it(w):
     await opened(w)
     await say(w, "bye")
+    assert w.host.delivered == [("pty-1", "bye")]
+    assert window_of(w) is not None
+    await say(w, "@gator/bye")
     assert w.channel.posted[-1] == commands.chat_closed_bye()
     assert window_of(w) is None
 
@@ -339,7 +342,7 @@ async def test_an_untagged_bye_closes_the_window_too(w):
 async def test_stop_stops_a_session_but_keeps_the_chat_open(w):
     await opened(w)
     await say(w, "run the tests")
-    await say(w, "stop")
+    await say(w, "@gator/stop")
     assert w.host.killed == ["pty-1"]
     assert window_of(w) is not None
     await say(w, "run more")
@@ -356,7 +359,7 @@ async def test_the_12_hour_deadline_closes_the_window_and_posts_only_the_timeout
     await opened(w)
     w.clock.now += 12 * 3600 + 1
     await w.runner.tick()
-    assert w.channel.posted == [commands.greeting(), commands.timed_out(12 * 3600)]
+    assert w.channel.posted == [commands.greeting(False), commands.timed_out(12 * 3600)]
     assert window_of(w) is None
 
 
@@ -422,16 +425,21 @@ async def test_the_window_is_stored_per_channel(tmp_path):
 # ---------------------------------------------------------------- the rate limit notice
 
 
-async def test_the_slow_down_notice_says_how_long_to_wait_in_words(w):
+async def test_a_flood_gets_one_notice_then_one_with_the_count_of_the_rest(w):
     await opened(w)
     for _ in range(19):
-        await say(w, "list")
-    assert not any("Slow down" in p for p in w.channel.posted)
+        await say(w, "@gator/list")
+    assert not any("Not sent" in p for p in w.channel.posted)
     for _ in range(5):
-        await say(w, "list")
-    slow = [p for p in w.channel.posted if "Slow down" in p]
+        await say(w, "@gator/list")
+    slow = [p for p in w.channel.posted if "Not sent" in p]
     assert slow == [commands.slow_down(600)]
     assert "• Wait 10 minutes, then send it again." in slow[0]
+    w.clock.now += 30
+    await w.runner.tick()
+    slow = [p for p in w.channel.posted if "Not sent" in p]
+    assert slow[1:] == [commands.slow_down(570, 4)]
+    assert "4 messages, because too many came at once" in slow[1]
 
 
 def test_guard_wait_seconds_counts_down_from_the_oldest_command():
@@ -485,7 +493,7 @@ async def test_an_echoed_session_name_is_capped_and_flattened(w):
 def test_not_found_text_strips_newlines_and_caps_the_name():
     out = commands.session_not_found("ab\ncd\r\n" + "x" * 100)
     assert out.split("\n")[0] == f"[\U0001F40A Gator] No session named ab cd {'x' * 34}."
-    assert out.endswith("Next:\n• `list` to see what is running.")
+    assert out.endswith("Next:\n• `@gator/list` to see what is running.")
 
 
 # ---------------------------------------------------------------- the copy deck
@@ -495,18 +503,18 @@ AGENT_KEYS = {
     "waiting_choices", "waiting_open", "agent_stopped", "agent_exited",
     "status_sleeping", "status_failed", "waking", "wake_failed", "lane_lost",
 }
-TIPS_KEYS = {"greeting", "help_open", "help_closed"}
-NO_NEXT_KEYS = {"done", "waiting_open", "progress"}
-QUIET_NOTE = "It also closes after 30 minutes of quiet."
+TIPS_KEYS = {"help_open", "help_closed"}
+NO_NEXT_KEYS = {"done", "done_long", "waiting_open", "progress", "list_idle", "greeting"}
+QUIET_NOTE = "It closes after 30 minutes of quiet."
 
 
 def _deck():
-    rows = [("budget", "Budget", commands.WORKING), ("other", "Other", commands.WAITING)]
+    rows = [("budget", "Budget", commands.WORKING, 60.0, ""), ("other", "Other Repo", commands.WAITING, 120.0, "allow")]
     question = "Which folder?\n1. Use the repo root\n2. Use web/"
     return {
-        "greeting": commands.greeting(),
-        "help_open": commands.help_text(True),
-        "help_closed": commands.help_text(False),
+        "greeting": commands.greeting(False),
+        "help_open": commands.help_text(True, False),
+        "help_closed": commands.help_text(False, False),
         "already_open": commands.already_open(),
         "too_long": commands.too_long(),
         "attachment": commands.attachment_not_sent(),
@@ -517,7 +525,7 @@ def _deck():
         "stale_one": commands.stale_skipped(1, 900),
         "stale_many": commands.stale_skipped(3, 900),
         "list": commands.session_list(rows),
-        "list_idle": commands.session_list([("budget", "Budget", commands.IDLE)]),
+        "list_idle": commands.session_list([("budget", "Budget", commands.IDLE, 60.0, "")]),
         "list_empty": commands.session_list([]),
         "not_found": commands.session_not_found("nope"),
         "stopped_one": commands.stopped(1),
@@ -528,17 +536,19 @@ def _deck():
         "error": commands.error_reply("No default project is set. Choose one in Settings, then resend."),
         "which_session": commands.which_session(["budget", "other"]),
         "which_to_stop": commands.which_to_stop(["budget", "other"]),
-        "status": commands.session_status("budget", commands.WORKING, 1000.0, 2000.0),
+        "status": commands.session_status(
+            "budget", commands.WORKING, 1000.0, 2000.0, now=1240.0, last_step="running tests"
+        ),
         "working": commands.working("budget", "main", False),
         "progress": commands.progress("budget", 130),
-        "done": commands.agent_result("Claude", "budget", "Done.", "Two files are open."),
-        "done_empty": commands.agent_result("Claude", "budget", "Done.", ""),
-        "done_long": commands.agent_result("Claude", "budget", "Done.", "Outcome. " + "word " * 2000),
-        "waiting_choices": commands.agent_result("Claude", "budget", "Waiting for your answer.", question, True),
-        "waiting_open": commands.agent_result("Claude", "budget", "Waiting for your answer.", "Which?", True),
+        "done": commands.agent_result("Claude", "budget", "Done.", "Two files are open.")[0],
+        "done_empty": commands.agent_result("Claude", "budget", "Done.", "")[0],
+        "done_long": commands.agent_result("Claude", "budget", "Done.", "Outcome. " + "word " * 2000)[0],
+        "waiting_choices": commands.agent_result("Claude", "budget", "Waiting for your answer.", question, True)[0],
+        "waiting_open": commands.agent_result("Claude", "budget", "Waiting for your answer.", "Which?", True)[0],
         "agent_stopped": commands.agent_stopped("budget"),
         "agent_exited": commands.agent_exited("budget"),
-        "list_sleeping": commands.session_list([("budget", "Budget", commands.SLEEPING)]),
+        "list_sleeping": commands.session_list([("budget", "Budget", commands.SLEEPING, 0.0, "")]),
         "status_sleeping": commands.session_status("budget", commands.SLEEPING, 1000.0, 2000.0),
         "status_failed": commands.session_status("budget", commands.FAILED, 1000.0, 2000.0),
         "waking": commands.waking("budget"),
@@ -564,10 +574,9 @@ def _next_block(text):
 def test_every_message_opens_with_the_croc_marker_and_only_agent_replies_carry_a_project_slot(key):
     text = _deck()[key]
     assert commands.is_own_message(text)
-    assert text.startswith(commands.MARKER + " Gator")
     assert text.count(commands.CROC) == 1
     if key in AGENT_KEYS:
-        assert text.startswith(f"[{commands.CROC} Gator - ")
+        assert text.startswith(f"[{commands.CROC} Claude · ")
     else:
         assert text.startswith(f"[{commands.CROC} Gator] ")
 
@@ -579,8 +588,8 @@ def test_every_message_ends_with_a_next_block_of_one_to_three_options(key):
         return
     options, rest = _next_block(_deck()[key])
     if key in TIPS_KEYS:
-        assert len(options) == 5
-        assert rest == (["", QUIET_NOTE] if key != "help_closed" else [])
+        assert len(options) == len(commands.SPECS) + (0 if key == "help_open" else 1)
+        assert rest == []
     else:
         assert 1 <= len(options) <= 3
         assert rest == []
@@ -596,7 +605,7 @@ def test_the_deck_has_no_exclamation_marks_bold_or_other_emoji(key):
 
 def test_wordplay_lives_only_in_the_greeting_and_bye_lines():
     deck = _deck()
-    assert [k for k, v in deck.items() if "Gator on watch." in v] == ["greeting"]
+    assert [k for k, v in deck.items() if "On watch." in v] == ["greeting"]
     assert [k for k, v in deck.items() if "Gator out." in v] == ["bye"]
     for text in deck.values():
         assert not re.search(r"\b(teeth|snap|bite|swamp)\b|see you later", text, re.IGNORECASE)
@@ -604,60 +613,57 @@ def test_wordplay_lives_only_in_the_greeting_and_bye_lines():
 
 def test_the_deck_texts_match_the_copy():
     deck = _deck()
-    reopen = "Next:\n• `@gator hi` to open it again."
+    reopen = "Next:\n• `@gator/hi` to open it again."
     assert deck["closed"] == f"[{commands.CROC} Gator] Chat closed after 30 minutes of quiet.\n\n{reopen}"
     assert deck["bye"] == f"[{commands.CROC} Gator] Chat closed. Gator out.\n\n{reopen}"
     assert deck["already_open"] == (
-        "[\U0001F40A Gator] This chat is already open.\n\nNext:\n• Type a request to run it.\n• `help` to see all options."
+        "[\U0001F40A Gator] This chat is already open.\n\nNext:\n• Type a request to run it.\n• `@gator/help` to see all options."
     )
     assert deck["stale_one"] == (
-        "[\U0001F40A Gator] Skipped a message you sent while AI Gator was off, because it was more than 15 minutes old.\n\n"
+        "[\U0001F40A Gator] Not sent: a message you sent while AI Gator was off, because it was more than 15 minutes old.\n\n"
         "Next:\n• Send it again if you still need it."
     )
-    assert deck["stale_many"].startswith("[\U0001F40A Gator] Skipped 3 messages you sent while AI Gator was off")
+    assert deck["stale_many"].startswith("[\U0001F40A Gator] Not sent: 3 messages you sent while AI Gator was off")
     assert deck["slow_down"] == (
-        "[\U0001F40A Gator] Slow down, that was too many messages at once.\n\nNext:\n• Wait 10 minutes, then send it again."
+        "[\U0001F40A Gator] Not sent: too many messages at once.\n\nNext:\n• Wait 10 minutes, then send it again."
     )
     assert deck["timeout"] == (
         "[\U0001F40A Gator] Remote control turned itself off after 24 hours.\n\n"
         "Next:\n• Open AI Gator, then Settings, then Remote control, and switch it on."
     )
     assert deck["list"] == (
-        "[\U0001F40A Gator] 2 sessions running:\n1. budget · Budget · working\n2. other · Other · waiting for you\n\n"
-        "Next:\n• `other: your answer` to answer the one that is waiting.\n"
-        "• `status budget` for details.\n• `stop all` to stop everything and turn Remote control off."
+        "[\U0001F40A Gator] 2 sessions running:\nNeeds you:\n1. other · Other Repo · waiting 2 min\n"
+        "Working:\n2. budget · 1 min\n\nNext:\n• `other: allow` to allow once."
     )
-    assert "• `budget: your request` to talk to a session." in deck["list_idle"]
+    assert deck["list_idle"] == "[\U0001F40A Gator] 1 session running:\nIdle:\n1. budget · 1 min"
     assert deck["no_sessions"] == (
         "[\U0001F40A Gator] No remote sessions are running.\n\nNext:\n• Send a request and it starts a new session."
     )
-    assert deck["not_found"] == "[\U0001F40A Gator] No session named nope.\n\nNext:\n• `list` to see what is running."
+    assert deck["not_found"] == "[\U0001F40A Gator] No session named nope.\n\nNext:\n• `@gator/list` to see what is running."
     assert deck["which_session"] == (
-        "[\U0001F40A Gator] Which session?\n\nNext:\n• `budget: your message`\n• `other: your message`\n• `list` to see them all."
+        "[\U0001F40A Gator] Which session?\n\nNext:\n• `budget: your message`\n• `other: your message`\n• `@gator/list` to see them all."
     )
     assert deck["stopped_one"].startswith("[\U0001F40A Gator] Stopped 1 session. Remote control is off.\n\n")
     assert deck["stopped_many"].startswith("[\U0001F40A Gator] Stopped 3 sessions. Remote control is off.\n\n")
     assert deck["status"] == (
-        f"[\U0001F40A Gator - budget] Working since {commands.clock_time(1000.0)}.\n"
-        f"Last activity {commands.clock_time(2000.0)}.\n\n"
-        "Next:\n• Reply here to talk to it.\n• `stop budget` to stop it."
+        "[\U0001F40A Claude · budget] Working for 4 min. Last step: running tests.\n\nNext:\n• `@gator/stop` to stop it."
     )
     assert deck["working"] == (
-        "[\U0001F40A Gator - budget] Working on it.\nBranch: main\n\nNext:\n• `stop` to stop it."
+        "[\U0001F40A Claude · budget] Working on it.\nBranch: main\n\nNext:\n• `@gator/stop` to stop it."
     )
-    assert deck["progress"] == "[\U0001F40A Gator - budget] Still working, 2 min."
+    assert deck["progress"] == "[\U0001F40A Claude · budget] Still working, 2 min."
     assert deck["agent_stopped"] == (
-        "[\U0001F40A Gator - budget] Stopped.\n\n"
-        "Next:\n• Send a message to start it again.\n• `list` to see what is running."
+        "[\U0001F40A Claude · budget] Stopped.\n\n"
+        "Next:\n• Send a message to start it again.\n• `@gator/list` to see what is running."
     )
     assert deck["agent_exited"] == (
-        "[\U0001F40A Gator - budget] The agent process exited.\n\nNext:\n• Send a message to start a new session."
+        "[\U0001F40A Claude · budget] The agent process exited.\n\nNext:\n• Send a message to start a new session."
     )
     assert deck["waiting_choices"].endswith(
         "Next:\n• `Use the repo root`\n• `Use web/`"
     )
-    assert deck["waiting_open"] == "[\U0001F40A Gator - budget] Waiting for your answer.\nWhich?"
-    assert deck["done"] == "[\U0001F40A Gator - budget] Done.\nTwo files are open."
+    assert deck["waiting_open"] == "[\U0001F40A Claude · budget] Waiting for your answer.\nWhich?"
+    assert deck["done"] == "[\U0001F40A Claude · budget] Done.\nTwo files are open."
 
 
 def test_the_prefix_literal_has_one_home():
@@ -708,23 +714,37 @@ def test_the_timeout_notice_names_the_real_settings_section():
     assert commands.stopped(3).splitlines()[0] == "[\U0001F40A Gator] Stopped 3 sessions. Remote control is off."
 
 
+_BASE = commands.app_prefix()[:-1]
+_AGENT = f"[{commands.CROC} Claude · "
+
+
 async def test_everything_a_whole_session_posts_carries_the_prefix_and_a_next_block(w):
     await opened(w)
     await say(w, "run the tests")
-    await say(w, "list")
-    await say(w, "status")
-    await say(w, "status nope")
-    await say(w, "help")
+    await say(w, "@gator/list")
+    await say(w, "@gator/status")
+    await say(w, "@gator/status nope")
+    await say(w, "@gator/help")
     await say(w, "too old", age=2000)
     w.host.states["pty-1"] = {"state": "asking", "at": w.clock.now + 5}
     w.host.last["pty-1"] = "Which one?"
     await w.runner.tick()
-    await say(w, "bye")
+    w.clock.now += PROMPT_GRACE_SECONDS
+    await w.runner.tick()
+    await say(w, "@gator/bye")
     assert len(w.channel.posted) >= 7
-    assert all(commands.is_own_message(p) for p in w.channel.posted)
-    agent_replies = [p for p in w.channel.posted if p.startswith(f"[{commands.CROC} Gator - ") and "Next:" not in p]
-    assert agent_replies == [commands.agent_result("Claude", "budget", "Waiting for your answer.", "Which one?", True, project="Budget")]
-    assert all("\n\nNext:\n" in p for p in w.channel.posted if p not in agent_replies)
+    assert all(p.startswith(commands.MARKER) for p in w.channel.posted)
+    agent_replies = [
+        p
+        for p in w.channel.posted
+        if p.startswith(_AGENT) and "Next:" not in p and "Working since" not in p
+    ]
+    assert agent_replies == [commands.agent_result("Claude", "remote-1", "Waiting for your answer.", "Which one?", True, project="Budget")[0]]
+    no_next = [p for p in w.channel.posted if "\n\nNext:\n" not in p]
+    assert all(
+        p.startswith(_AGENT) or p.startswith(_BASE + "] 1 session") or p.startswith(_BASE + "] On watch.")
+        for p in no_next
+    )
 
 
 async def test_a_session_that_asked_a_question_is_listed_as_waiting_for_you(w):
@@ -733,42 +753,45 @@ async def test_a_session_that_asked_a_question_is_listed_as_waiting_for_you(w):
     w.host.states["pty-1"] = {"state": "asking", "at": w.clock.now + 5}
     w.host.last["pty-1"] = "Which one?"
     await w.runner.tick()
-    await say(w, "list")
-    assert "1. budget · Budget · waiting for you" in w.channel.posted[-1]
-    assert "• `budget: your answer` to answer the one that is waiting." in w.channel.posted[-1]
+    w.clock.now += PROMPT_GRACE_SECONDS
+    await w.runner.tick()
+    await say(w, "@gator/list")
+    assert "Needs you:\n1. remote-1 · Budget · waiting " in w.channel.posted[-1]
+    assert "• `remote-1: your answer` to answer the longest-waiting one." in w.channel.posted[-1]
+    w.host.states["pty-1"]["state"] = "working"
     await say(w, "the first one")
-    await say(w, "list")
-    assert "1. budget · Budget · working" in w.channel.posted[-1]
-    assert "• `budget: your request` to talk to a session." in w.channel.posted[-1]
+    await w.settle()
+    await say(w, "@gator/list")
+    assert "Working:\n1. remote-1 · " in w.channel.posted[-1]
+    assert "Next:" not in w.channel.posted[-1]
 
 
 async def test_status_of_one_session_says_its_state_since_when_and_last_activity(w):
     await opened(w)
     await say(w, "run the tests")
-    await say(w, "status budget")
+    await say(w, "@gator/status remote-1")
     out = w.channel.posted[-1]
-    assert out.startswith("[\U0001F40A Gator - Budget] Working since ")
-    assert "\nLast activity " in out
-    assert "• `stop budget` to stop it." in out
+    assert out.startswith("[\U0001F40A Claude · Budget] Working for ")
+    assert "Next:\n• `@gator/stop` to stop it." in out and "Last activity" not in out
 
 
 async def test_status_with_no_name_and_one_session_describes_that_session(w):
     await opened(w)
     await say(w, "run the tests")
-    await say(w, "status")
-    assert w.channel.posted[-1].startswith("[\U0001F40A Gator - Budget] Working since ")
+    await say(w, "@gator/status")
+    assert w.channel.posted[-1].startswith("[\U0001F40A Claude · Budget] Working for ")
 
 
 async def test_the_deck_wording_for_a_stop_that_needs_a_name_and_for_an_exit(w):
     await opened(w)
     await w.service.start(BUDGET, "a")
     await w.service.start(OTHER, "b")
-    await say(w, "stop")
-    assert w.channel.posted[-1] == commands.which_to_stop(["budget", "other"])
+    await say(w, "@gator/stop")
+    assert w.channel.posted[-1] == commands.which_to_stop(["remote-1", "remote-2"])
     w.host.alive_ids.clear()
     await w.runner.tick()
-    assert commands.agent_exited("budget", project="Budget", several=True) in w.channel.posted
-    assert commands.agent_exited("other", project="Other") in w.channel.posted
+    assert commands.agent_exited("remote-1", project="Budget", several=True) in w.channel.posted
+    assert commands.agent_exited("remote-2", project="Other") in w.channel.posted
 
 
 async def test_stop_all_failing_says_so_and_keeps_remote_control_on(w):
@@ -776,8 +799,8 @@ async def test_stop_all_failing_says_so_and_keeps_remote_control_on(w):
     await say(w, "run the tests")
 
     w.host.fail_kill = {"pty-1"}
-    await say(w, "stop all")
-    assert w.channel.posted[-1].startswith("[\U0001F40A Gator] Could not stop budget")
+    await say(w, "@gator/stopall")
+    assert w.channel.posted[-1].startswith("[\U0001F40A Gator] Could not stop remote-1")
     assert "Remote control stays on." in w.channel.posted[-1]
     assert w.guard.armed is True
 
@@ -790,7 +813,7 @@ async def test_the_loop_guard_ignores_every_deck_message_read_back_untagged(w, k
     await opened(w)
     await say(w, _deck()[key])
     assert w.host.delivered == []
-    assert w.channel.posted == [commands.greeting()]
+    assert w.channel.posted == [commands.greeting(False)]
 
 
 async def test_the_loop_guard_ignores_the_greeting_and_a_recorded_id_catches_a_stripped_prefix(w):
@@ -833,7 +856,7 @@ async def test_on_each_channel_hi_posts_the_tips_and_untagged_text_then_runs(tmp
     hi = chat.say(1, "@gator hi", clock.now)
     await _history(runner, chat, hi)
     assert len(chat.posts()) == 1
-    assert "Gator on watch." in str(chat.posts()[0])
+    assert "On watch." in str(chat.posts()[0])
     assert host.delivered == []
     await _history(runner, chat, chat.say(2, "run the tests", clock.now), hi)
     assert host.delivered == [("pty-1", "run the tests")]
@@ -846,7 +869,7 @@ async def test_on_each_channel_untagged_text_is_ignored_before_hi_and_after_bye(
     await _history(runner, chat, before)
     hi = chat.say(2, "@gator hi", clock.now)
     await _history(runner, chat, hi, before)
-    bye = chat.say(3, "bye", clock.now)
+    bye = chat.say(3, "@gator/bye", clock.now)
     await _history(runner, chat, bye, hi, before)
     after = chat.say(4, "run the tests", clock.now)
     await _history(runner, chat, after, bye, hi, before)
@@ -864,6 +887,9 @@ async def test_on_each_channel_with_the_gate_off_the_window_works_and_nothing_is
     run = chat.say(2, "run the tests", clock.now)
     await _history(runner, chat, run, hi)
     assert host.delivered == [("pty-1", "run the tests")]
+    host.states["pty-1"] = {"state": "idle", "at": clock.now + 1}
+    host.last["pty-1"] = "Done."
+    await runner.tick()
     clock.now += WINDOW + 1
     await runner.tick()
     assert state.window(chat.name) is None
@@ -887,9 +913,9 @@ async def test_on_each_channel_tips_bye_and_replies_are_suppressed_with_the_gate
     await _history(runner, chat)
     hi = chat.say(1, "@gator hi", clock.now)
     await _history(runner, chat, hi)
-    help_ = chat.say(2, "help", clock.now)
+    help_ = chat.say(2, "@gator/help", clock.now)
     await _history(runner, chat, help_, hi)
-    bye = chat.say(3, "bye", clock.now)
+    bye = chat.say(3, "@gator/bye", clock.now)
     await _history(runner, chat, bye, help_, hi)
     assert state.window(chat.name) is None
     assert chat.posts() == []
@@ -918,7 +944,7 @@ async def test_on_each_channel_the_loop_guard_ignores_every_deck_message(tmp_pat
 
 
 def test_the_adapters_send_a_multi_line_croc_message_intact(tmp_path, chat):
-    text = commands.greeting()
+    text = commands.greeting(False)
     chat.adapter(State(tmp_path / "s.json")).post(text)
     sent = chat.posts()[0]
     if chat.name == "teams":
@@ -927,14 +953,12 @@ def test_the_adapters_send_a_multi_line_croc_message_intact(tmp_path, chat):
         paragraphs = re.findall(r"<div>(.*?)</div>", content)
         assert "".join(f"<div>{p}</div>" for p in paragraphs) == content
         lines = [line for p in paragraphs for line in p.split("<br>")]
-        assert lines[0] == (
-            f"[{commands.CROC} Gator] Gator on watch. This chat is open, so you can skip <code>@gator</code>."
-        )
-        assert "• <code>stop all</code> to stop everything and turn Remote control off." in lines
+        assert lines[0] == f"[{commands.CROC} Gator] On watch. Type a request, no @gator needed."
+        assert "• @gator/bye to close this chat." in lines
         assert lines[-1] == QUIET_NOTE
     else:
         assert sent[1]["text"] == text
-        assert text.count("\n") == sent[1]["text"].count("\n") == 10
+        assert text.count("\n") == sent[1]["text"].count("\n") == len(commands.SPECS) + 3
 
 
 def test_tp_teams_send_survives_an_emoji_under_a_cp1252_console(monkeypatch):
@@ -1018,11 +1042,10 @@ def _inbound(w, text, **fields):
 
 def test_the_cap_and_the_greeting_line_are_named_constants():
     assert commands.UNTAGGED_MAX_CHARS == 1500
-    assert commands.EVERYTHING_GOES_TO_AGENT in commands.greeting()
-    assert commands.EVERYTHING_GOES_TO_AGENT in commands.help_text(True)
+    assert "no @gator needed" in commands.greeting(False)
     assert commands.too_long() == (
-        "[\U0001F40A Gator] That message is too long to run from this chat, so it was not sent.\n\n"
-        "Next:\n• Start it with `@gator` to send it anyway.\n• Or shorten it and send it again."
+        "[\U0001F40A Gator] Not sent: over 1500 characters.\n\n"
+        "Next:\n• Add `@gator` to send up to 4096.\n• Or shorten it and send it again."
     )
     assert commands.attachment_not_sent() == (
         "[\U0001F40A Gator] Attachments are not sent from this chat.\n\nNext:\n• Describe what you need in text, and send that."
@@ -1034,7 +1057,7 @@ async def test_an_oversize_untagged_message_is_not_sent_and_gets_one_plain_line(
     await say(w, LONG)
     assert len(LONG.strip()) > CAP
     assert w.host.delivered == []
-    assert w.channel.posted == [commands.greeting(), commands.too_long()]
+    assert w.channel.posted == [commands.greeting(False), commands.too_long()]
 
 
 async def test_a_message_of_exactly_the_cap_is_still_sent(w):
@@ -1061,7 +1084,7 @@ async def test_an_untagged_message_with_an_attachment_is_not_sent_and_gets_the_p
     await opened(w)
     await w.feed(_inbound(w, "see the attached file", attachments=True))
     assert w.host.delivered == []
-    assert w.channel.posted == [commands.greeting(), commands.attachment_not_sent()]
+    assert w.channel.posted == [commands.greeting(False), commands.attachment_not_sent()]
 
 
 async def test_a_tagged_message_with_an_attachment_is_sent_as_text(w):
@@ -1074,21 +1097,21 @@ async def test_an_attachment_with_no_text_is_ignored_quietly(w):
     await opened(w)
     await w.feed(_inbound(w, "", attachments=True))
     assert w.host.delivered == []
-    assert w.channel.posted == [commands.greeting()]
+    assert w.channel.posted == [commands.greeting(False)]
 
 
-async def test_the_plain_line_is_posted_once_per_window_not_once_per_message(w):
+async def test_too_long_is_said_every_time_and_the_attachment_line_once_per_window(w):
     await opened(w)
     for _ in range(4):
         await say(w, LONG)
     await w.feed(_inbound(w, "pasted", attachments=True))
     await w.feed(_inbound(w, "pasted again", attachments=True))
-    assert w.channel.posted == [commands.greeting(), commands.too_long(), commands.attachment_not_sent()]
-    await say(w, "bye")
+    assert w.channel.posted == [commands.greeting(False)] + [commands.too_long()] * 4 + [commands.attachment_not_sent()]
+    await say(w, "@gator/bye")
     await say(w, "@gator hi")
     await say(w, LONG)
     await say(w, LONG)
-    assert w.channel.posted.count(commands.too_long()) == 2
+    assert w.channel.posted.count(commands.too_long()) == 6
     assert w.channel.posted.count(commands.attachment_not_sent()) == 1
     assert w.host.delivered == []
 
@@ -1105,7 +1128,7 @@ async def test_a_held_back_message_does_not_slide_the_window(w):
 
 async def test_the_plain_line_is_not_posted_once_remote_control_is_stopped(w):
     await opened(w)
-    await say(w, "stop all")
+    await say(w, "@gator/stopall")
     posted = len(w.channel.posted)
     await say(w, LONG)
     assert len(w.channel.posted) == posted
@@ -1142,7 +1165,7 @@ async def test_on_each_channel_an_oversize_untagged_message_is_held_back_but_the
     await _history(runner, chat, big, hi)
     assert host.delivered == []
     assert len(chat.posts()) == 2
-    assert "too long to run from this chat" in str(chat.posts()[1])
+    assert "Not sent: over 1500 characters" in str(chat.posts()[1])
     tagged = chat.say(3, f"@gator {LONG}", clock.now)
     await _history(runner, chat, tagged, big, hi)
     assert host.delivered == [("pty-1", LONG.strip())]

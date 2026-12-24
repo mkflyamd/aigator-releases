@@ -49,6 +49,7 @@ def compute(state: State, clock: Callable[[], float] = time.time, config: dict |
     record = master.record()
     enabled = _enabled_channels(config)
     window = master.active()
+    blocked = blocker(config)
     channels = [
         {
             "name": name,
@@ -63,7 +64,6 @@ def compute(state: State, clock: Callable[[], float] = time.time, config: dict |
         name = "expiring" if pending else "expired"
     elif window:
         remaining = master.remaining()
-        blocked = blocker(config)
         if blocked in ("replies_blocked_admin", "replies_off"):
             name = blocked
         elif not any(c["armed"] for c in channels):
@@ -75,10 +75,18 @@ def compute(state: State, clock: Callable[[], float] = time.time, config: dict |
         else:
             name = "on"
     else:
-        name = blocker(config) or "off"
+        name = blocked or "off"
+    text = reason(name)
+    if name in ("on", "warn_1h", "warn_15m"):
+        for channel in channels:
+            down = state.channel_value(channel["name"], "connection") if channel["armed"] else None
+            if down:
+                name, text = "connection_failed", f"Cannot reach {channel['name'].title()}: {down['reason']}"
+                break
     return {
         "state": name,
-        "reason": reason(name),
+        "reason": text,
+        "blocked_by": blocked,
         "channels": channels,
         "armed_at": record["armed_at"] if window else None,
         "expires_at": record["deadline"] if record is not None else None,

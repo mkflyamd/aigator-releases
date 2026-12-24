@@ -15,6 +15,8 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Protocol
 
+from remote.commands import peer_label
+
 READY_SECONDS = 15.0
 CACHE_SECONDS = 15.0
 WINDOW_SECONDS = 3600.0
@@ -23,6 +25,7 @@ SCREEN_TAIL_CHARS = 4000
 _SKIPS_PROMPTS = re.compile(r"bypass permissions on|accept edits on|auto-accept", re.IGNORECASE)
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
 _SHORT_CHARS = 8
+UNTITLED = "Untitled"
 
 
 class PeerRefused(Exception):
@@ -51,12 +54,47 @@ class Peer:
         return self.entry["state"]
 
     @property
+    def title(self) -> str:
+        return " ".join((self.entry.get("title") or "").split())
+
+    @property
+    def remote_short(self) -> str:
+        return " ".join((self.entry.get("remote_short") or "").split())
+
+    @property
     def name(self) -> str:
-        return " ".join((self.entry.get("title") or "").split()) or self.session_id
+        """A lane another chat started is known by its `remote-N` name; its prompt is only a snippet."""
+        return self.remote_short or self.title or self.session_id
+
+    @property
+    def snippet(self) -> str:
+        return self.title if self.remote_short else ""
+
+    @property
+    def display(self) -> str:
+        return self.name if self.name != self.session_id else UNTITLED
+
+    @property
+    def spaceless(self) -> str:
+        """The handle typed after `@gator/`: spaces gone, and no `/` since that would end the word."""
+        return "".join(self.name.split()).replace("/", "-")
 
     @property
     def short(self) -> str:
         return self.session_id[:_SHORT_CHARS]
+
+    @property
+    def at(self) -> float | None:
+        value = self.entry.get("at")
+        return float(value) if isinstance(value, (int, float)) else None
+
+
+@dataclass(frozen=True)
+class Delivery:
+    """`pty_id` is the terminal the text was typed into: a woken session has a new one."""
+
+    woke: bool
+    pty_id: str
 
 
 @dataclass(frozen=True)
@@ -70,7 +108,7 @@ class Resolved:
 
 class PeerGateway(Protocol):
     def entries(self) -> list[dict]: ...
-    async def deliver(self, peer: Peer, text: str, sender_name: str) -> bool: ...
+    async def deliver(self, peer: Peer, text: str, sender_name: str) -> Delivery: ...
 
 
 class WakeGateway:
@@ -86,11 +124,17 @@ class WakeGateway:
             if not e.get("remote_pinned") and not relay_settings.opted_out(f"pty:{e['pty_id']}")
         ]
 
-    async def deliver(self, peer: Peer, text: str, sender_name: str) -> bool:
-        """True when the session had to be woken. Raises PeerRefused."""
+    async def deliver(self, peer: Peer, text: str, sender_name: str) -> Delivery:
+        """Raises PeerRefused when nothing was typed."""
         import agent_wake
 
         sender = {"name": sender_name}
+        typed_into: list[str] = []
+
+        async def before_type(pty_id: str) -> None:
+            typed_into.append(pty_id)
+            await self._check_permission_mode(pty_id)
+
         try:
             if peer.state == "suspended":
                 # Waking a session only to refuse it would leave it running for nobody.
@@ -101,13 +145,13 @@ class WakeGateway:
                 text,
                 spend_slot=False,
                 origin="user",
-                before_type=self._check_permission_mode,
+                before_type=before_type,
                 live_wait=READY_SECONDS,
             )
         except agent_wake.WakeRefused as exc:
             await asyncio.to_thread(agent_wake.audit_refusal, sender, peer.name, exc.code, exc.reason, text)
             raise PeerRefused(exc.reason, exc.code) from exc
-        return bool(result.get("woke"))
+        return Delivery(bool(result.get("woke")), typed_into[-1])
 
     async def _check_permission_mode(self, pty_id: str) -> None:
         """Only a session that asks before it acts is typed into: a person's chat message must not
@@ -153,6 +197,12 @@ def _screen_skips_prompts(pty_id: str) -> bool:
     return bool(_SKIPS_PROMPTS.search(_ANSI.sub("", text)))
 
 
+def spaceless_matches(peers: list[Peer], word: str) -> list[Peer]:
+    """Every peer whose name, spaces removed, is exactly `word` (case aside)."""
+    word = word.casefold()
+    return [p for p in peers if p.name != p.session_id and p.spaceless.casefold() == word]
+
+
 def addressable(peer: Peer, reserved: frozenset[str]) -> bool:
     """A session whose name starts with a command word or a Remote session's name cannot be picked by
     name without being mistaken for that, so it is reached by its id."""
@@ -174,6 +224,8 @@ def resolve(peers: list[Peer], text: str, reserved: frozenset[str], colon_only: 
         names = [peer.session_id, peer.short]
         if addressable(peer, reserved):
             names.append(peer.name)
+            if peer_label(peer.name) != peer.name:
+                names.append(peer_label(peer.name))
         for name in names:
             n = len(name)
             if n < best or text[:n].casefold() != name.casefold():
@@ -225,6 +277,16 @@ class PeerLimiter:
         return self._limit()
 
 
+def _newer(candidate: dict, seen: dict) -> bool:
+    """A session that slept more than once has several records, only the latest with a title: a live one wins,
+    else the most recently suspended."""
+    def rank(e: dict) -> tuple[bool, float]:
+        at = e.get("at")
+        return e["state"] == "live", at if isinstance(at, (int, float)) else 0.0
+
+    return rank(candidate) > rank(seen)
+
+
 class PeerDirectory:
     def __init__(
         self,
@@ -242,18 +304,28 @@ class PeerDirectory:
     async def peers(self, project_id: str, exclude_pty: set[str], *, refresh: bool = False) -> list[Peer]:
         """Live ones first, then suspended, each by name. The listing reads session titles from disk,
         so it is reused for a few seconds unless a fresh one is asked for."""
+        entries = await self._entries(refresh)
+        found: dict[str, Peer] = {}
+        for e in entries:
+            if e.get("project_id") != project_id or e["pty_id"] in exclude_pty:
+                continue
+            seen = found.get(e["session_id"])
+            if seen is None or _newer(e, seen.entry):
+                found[e["session_id"]] = Peer(e)
+        return sorted(found.values(), key=lambda p: (p.state != "live", p.name.casefold(), p.session_id))
+
+    async def by_pty(self, pty_id: str) -> Peer | None:
+        """The reachable agent running in this terminal, from a fresh listing, whatever its project."""
+        return next((Peer(e) for e in await self._entries(True) if e["pty_id"] == pty_id), None)
+
+    async def _entries(self, refresh: bool) -> list[dict]:
         now = self._clock()
         if refresh or self._cached is None or now - self._cached[0] >= self._cache_seconds:
             self._cached = (now, await asyncio.to_thread(self._gateway.entries))
-        peers = [
-            Peer(e)
-            for e in self._cached[1]
-            if e.get("project_id") == project_id and e["pty_id"] not in exclude_pty
-        ]
-        return sorted(peers, key=lambda p: (p.state != "live", p.name.casefold(), p.session_id))
+        return self._cached[1]
 
-    async def deliver(self, peer: Peer, text: str, sender_name: str) -> bool:
-        woke = await self._gateway.deliver(peer, text, sender_name)
+    async def deliver(self, peer: Peer, text: str, sender_name: str) -> Delivery:
+        delivery = await self._gateway.deliver(peer, text, sender_name)
         self.limiter.record(peer.session_id)
         self._cached = None
-        return woke
+        return delivery

@@ -5,7 +5,7 @@ import pytest
 
 import agent_wake
 from remote import commands, peers as peers_mod
-from remote.peers import Peer, PeerDirectory, PeerLimiter, PeerRefused, WakeGateway, addressable, resolve
+from remote.peers import Delivery, Peer, PeerDirectory, PeerLimiter, PeerRefused, WakeGateway, addressable, resolve
 from remote.runner import RemoteRunner
 from remote.service import RemoteService
 from tests.test_remote_runner import BUDGET, World, baselined
@@ -103,6 +103,13 @@ def test_a_name_is_one_line():
     assert Peer(entry("Merge\n  Brain")).name == "Merge Brain"
 
 
+def test_the_handle_typed_after_the_tag_has_no_spaces_and_no_slash():
+    peer = Peer(entry("fix/graph blocking"))
+    assert peer.spaceless == "fix-graphblocking"
+    assert peers_mod.spaceless_matches([peer], "Fix-GraphBlocking") == [peer]
+    assert commands.parse("@gator/" + peer.spaceless + " hi") == commands.Command("shortcut", name="fix-graphblocking", text="hi")
+
+
 # ---------------------------------------------------------------- the limit
 
 class Clock:
@@ -143,6 +150,7 @@ class FakeGateway:
         self.calls = 0
         self.sent = []
         self.refuse = None
+        self.refuse_code = "unsafe_mode"
         self.woke = False
 
     def entries(self):
@@ -151,9 +159,9 @@ class FakeGateway:
 
     async def deliver(self, peer, text, sender_name):
         if self.refuse:
-            raise PeerRefused(self.refuse, "unsafe_mode")
+            raise PeerRefused(self.refuse, self.refuse_code)
         self.sent.append((peer.name, text, sender_name))
-        return self.woke
+        return Delivery(self.woke, peer.pty_id)
 
 
 async def test_the_directory_keeps_to_the_project_and_leaves_out_remote_sessions():
@@ -173,6 +181,28 @@ async def test_live_peers_come_before_suspended_ones_each_by_name():
     )
     found = await PeerDirectory(gateway, lambda: 30, Clock()).peers("budget", set())
     assert [p.name for p in found] == ["Beta", "Zed", "Alpha"]
+
+
+async def test_a_session_that_slept_twice_is_listed_by_its_latest_record():
+    old = {**entry("", session_id="sid-1", state="suspended", pty="old"), "at": 100.0}
+    new = {**entry("Design Head", session_id="sid-1", state="suspended", pty="new"), "at": 200.0}
+    for order in ((old, new), (new, old)):
+        found = await PeerDirectory(FakeGateway(*order), lambda: 30, Clock()).peers("budget", set())
+        assert [(p.name, p.pty_id) for p in found] == [("Design Head", "new-sid-")]
+
+
+async def test_a_record_with_a_non_numeric_time_does_not_blank_the_listing():
+    bad = {**entry("Old", session_id="sid-3", state="suspended", pty="bad"), "at": "yesterday"}
+    good = {**entry("Design Head", session_id="sid-3", state="suspended", pty="good"), "at": 50.0}
+    found = await PeerDirectory(FakeGateway(bad, good), lambda: 30, Clock()).peers("budget", set())
+    assert [p.name for p in found] == ["Design Head"]
+
+
+async def test_a_live_record_beats_a_newer_suspended_one_for_the_same_session():
+    live = entry("Opus", session_id="sid-2", state="live", pty="live")
+    asleep = {**entry("Opus", session_id="sid-2", state="suspended", pty="zzz"), "at": 999.0}
+    found = await PeerDirectory(FakeGateway(asleep, live), lambda: 30, Clock()).peers("budget", set())
+    assert [p.state for p in found] == ["live"]
 
 
 async def test_the_listing_is_reused_until_it_is_old_or_a_fresh_one_is_asked_for():
@@ -221,16 +251,33 @@ async def test_the_gateway_delivers_as_a_person_without_spending_an_agent_slot(m
 
     async def deliver_entry(sender, e, message, **kw):
         seen.update(sender=sender, entry=e, message=message, **kw)
+        await kw["before_type"]("p-woken")
         return {"woke": True}
 
     monkeypatch.setattr(agent_wake, "deliver_entry", deliver_entry)
-    gateway = WakeGateway()
-    assert await gateway.deliver(Peer(entry("Mine")), "hi", "Teams chat") is True
+    monkeypatch.setattr(peers_mod, "_read_mode", lambda pty: "default")
+    monkeypatch.setattr(peers_mod, "_screen_skips_prompts", lambda pty: False)
+    assert await WakeGateway().deliver(Peer(entry("Mine")), "hi", "Teams chat") == Delivery(True, "p-woken")
     assert seen["sender"] == {"name": "Teams chat"}
     assert seen["spend_slot"] is False
     assert seen["origin"] == "user"
     assert seen["live_wait"] == peers_mod.READY_SECONDS
-    assert seen["before_type"] == gateway._check_permission_mode
+
+
+async def test_the_permission_check_runs_on_the_terminal_that_is_typed_into(monkeypatch):
+    checked = []
+
+    async def deliver_entry(sender, e, message, **kw):
+        await kw["before_type"]("p-woken")
+        return {"woke": True}
+
+    monkeypatch.setattr(agent_wake, "deliver_entry", deliver_entry)
+    monkeypatch.setattr(peers_mod, "_read_mode", lambda pty: checked.append(pty) or "bypassPermissions")
+    monkeypatch.setattr(peers_mod, "_screen_skips_prompts", lambda pty: False)
+    monkeypatch.setattr(agent_wake, "audit_refusal", lambda *a: None)
+    with pytest.raises(PeerRefused):
+        await WakeGateway().deliver(Peer(entry("Mine")), "hi", "Teams chat")
+    assert checked == ["p-woken"]
 
 
 async def test_a_refusal_from_the_wake_path_is_audited_and_surfaced(monkeypatch):
@@ -252,11 +299,14 @@ async def test_a_suspended_session_with_a_saved_safe_mode_is_woken(monkeypatch):
 
     async def deliver_entry(sender, e, message, **kw):
         woken.append(e)
+        await kw["before_type"]("p-woken")
         return {"woke": True}
 
     monkeypatch.setattr(agent_wake, "deliver_entry", deliver_entry)
+    monkeypatch.setattr(peers_mod, "_read_mode", lambda pty: "auto")
+    monkeypatch.setattr(peers_mod, "_screen_skips_prompts", lambda pty: False)
     peer = Peer({**entry("Mine", state="suspended"), "mode": "auto"})
-    assert await WakeGateway().deliver(peer, "hi", "Teams chat") is True
+    assert await WakeGateway().deliver(peer, "hi", "Teams chat") == Delivery(True, "p-woken")
     assert woken == [peer.entry]
 
 
@@ -358,6 +408,11 @@ async def test_a_tagged_name_sends_the_text_to_that_agent_only(pw):
     assert pw.channel.posted == [commands.peer_sent("MergeBrain", False)]
 
 
+async def test_an_agent_is_watched_under_its_own_project(pw):
+    assert pw.runner._project_of(Peer(entry("Mine", project="budget"))).name == "Budget"
+    assert pw.runner._project_of(Peer(entry("Elsewhere", project="other"))).name == "other"
+
+
 async def test_a_woken_agent_is_said_to_be_woken(pw):
     await baselined(pw)
     pw.gateway.woke = True
@@ -395,12 +450,13 @@ async def test_a_name_that_matches_nobody_goes_on_as_a_request(pw):
 
 
 async def test_a_remote_session_wins_over_an_agent_with_the_same_name(tmp_path):
-    w = PeerWorld(tmp_path, entry("budget", session_id="cafe0000-1"))
+    w = PeerWorld(tmp_path, entry("remote-1", session_id="cafe0000-1"))
     await baselined(w)
     await w.say("@gator start it")
     assert w.host.n == 1
-    await w.say("@gator budget status please")
+    await w.say("@gator remote-1 status please")
     assert w.gateway.sent == []
+    await w.settle()
     assert w.host.delivered[-1][1] == "status please"
 
 
@@ -419,7 +475,7 @@ async def test_a_refusal_is_said_and_does_not_count(pw):
     await baselined(pw)
     pw.gateway.refuse = "It is set to run without asking for permission, so I will not message it."
     await pw.say("@gator MergeBrain hi")
-    assert pw.channel.posted == [commands.peer_refused("MergeBrain", pw.gateway.refuse)]
+    assert pw.channel.posted == [commands.peer_refused("MergeBrain", pw.gateway.refuse, True)]
     pw.gateway.refuse = None
     await pw.say("@gator MergeBrain hi")
     assert len(pw.gateway.sent) == 1
@@ -444,7 +500,15 @@ async def test_list_shows_the_other_agents_with_how_to_reach_them(pw):
     reply = pw.channel.posted[-1]
     assert "Other agents in this project:" in reply
     assert "- Design Head" in reply and "- MergeBrain" in reply
-    assert "`@gator MergeBrain your message`" in reply
+    assert "`@gator/MergeBrain your message`" in reply
+
+
+async def test_list_offers_no_handle_that_two_agents_share(tmp_path):
+    w = PeerWorld(tmp_path, entry("a/b", session_id="id010000-x"), entry("a-b", session_id="id020000-x"), entry("Solo", session_id="id030000-x"))
+    await baselined(w)
+    await w.say("@gator list")
+    reply = w.channel.posted[-1]
+    assert "`@gator/Solo your message`" in reply and "`@gator/a-b your message`" not in reply
 
 
 async def test_list_caps_the_agents_and_counts_the_rest(tmp_path):
@@ -453,15 +517,15 @@ async def test_list_caps_the_agents_and_counts_the_rest(tmp_path):
     await w.say("@gator list")
     reply = w.channel.posted[-1]
     assert reply.count("\n- Agent") == commands.PEERS_SHOWN
-    assert "- 3 more." in reply
+    assert "- 6 more. @gator/summonall to see them." in reply
 
 
 async def test_list_gives_the_id_for_a_name_that_cannot_be_typed(tmp_path):
     w = PeerWorld(tmp_path, entry("stop the line", session_id="cafe0000-1"))
     await baselined(w)
     await w.say("@gator list")
-    assert "- stop the line (cafe0000)" in w.channel.posted[-1]
-    assert "`@gator cafe0000 your message`" in w.channel.posted[-1]
+    assert "- stop the line · live" in w.channel.posted[-1]
+    assert "cafe0000" not in w.channel.posted[-1]
 
 
 async def test_list_without_agents_is_unchanged(tmp_path):
@@ -484,11 +548,11 @@ async def test_a_failing_directory_does_not_break_other_commands(tmp_path):
 
 
 def test_the_list_text_is_unchanged_when_there_are_only_remote_sessions():
-    assert "Other agents" not in commands.session_list([("budget", "Budget", commands.IDLE)])
+    assert "Other agents" not in commands.session_list([("budget", "Budget", commands.IDLE, 0.0, "")])
 
 
 def test_the_list_text_with_only_agents_says_no_remote_sessions_are_running():
-    text = commands.session_list([], [("MergeBrain", "live")], 0, "MergeBrain")
+    text = commands.session_list([], [commands.PeerRow("MergeBrain")], 0, "MergeBrain")
     assert "No remote sessions are running." in text
     assert "Send a request and it starts a new session." in text
 
@@ -500,6 +564,7 @@ async def test_an_answer_that_starts_with_an_agents_name_goes_to_the_waiting_ses
     pw.host.delivered.clear()
     await pw.say("@gator MergeBrain is done")
     assert pw.gateway.sent == []
+    await pw.settle()
     assert pw.host.delivered == [("pty-1", "MergeBrain is done")]
 
 

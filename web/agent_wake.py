@@ -48,6 +48,7 @@ BRACKETED_PASTE_ON = "\x1b[?2004h"
 
 _ESCAPES = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
 _CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+_CONTROL_KEEPING_JOINER = re.compile("[\x00-\x1f\x7f-\x9f\u200b\u200c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
 
 _lock = threading.Lock()
 _audit_lock = threading.Lock()
@@ -69,14 +70,23 @@ class WakeRefused(Exception):
         return {"status": self.code, "reason": self.reason, **self.extra}
 
 
+class UserTyping(WakeRefused):
+    """A person typed in the terminal while the delivery waited for it to be ready."""
+
+
+class NotSubmitted(WakeRefused):
+    """The message was typed, but a person typed too before Enter, so Enter was not pressed."""
+
+
 def audit_file() -> Path:
     return agent_suspend.STATE_FILE.parent / "wake" / "audit.jsonl"
 
 
-def clean(text: str) -> str:
-    """One line of plain text: no escape sequences, control characters or line breaks."""
+def clean(text: str, *, keep_joiner: bool = False) -> str:
+    """One line of plain text: no escape sequences, control characters or line breaks. `keep_joiner` leaves the
+    zero-width joiner, which glues emoji sequences (a family, a flag with a skin tone) into one glyph."""
     text = _ESCAPES.sub("", str(text))
-    return " ".join(_CONTROL.sub(" ", text).split())
+    return " ".join((_CONTROL_KEEPING_JOINER if keep_joiner else _CONTROL).sub(" ", text).split())
 
 
 USER_TAG = "[via remote chat from the user]"
@@ -155,6 +165,33 @@ def audit_refusal(sender: dict | None, target, code: str, reason: str, message, 
     )
 
 
+def audit_notify(
+    sender: dict,
+    outcome: str,
+    channels: dict,
+    reason: str,
+    redacted_text: str,
+    now: float | None = None,
+) -> None:
+    """One audit line for a call to `notify_chat`. `redacted_text` has been through the redaction already: the raw
+    text is never kept. A repeated refusal from one terminal is one line with a count; a post is always its own
+    line. Blocking."""
+    now = time.time() if now is None else now
+    line = {
+        "at": _stamp(now),
+        "sender": clean(sender.get("name", ""))[:NAME_MAX_CHARS],
+        "terminal": clean(sender.get("pty_id", ""))[:NAME_MAX_CHARS],
+        "target": "chat",
+        "outcome": outcome,
+        "channels": channels,
+        "message": clean(redacted_text)[:PREVIEW_CHARS],
+    }
+    if reason:
+        line["reason"] = reason
+    repeats = () if outcome in ("posted", "uncertain") else ("sender", "terminal", "outcome", "channels")
+    _write_audit(line, repeats)
+
+
 def _stamp(now: float) -> str:
     return datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="seconds")
 
@@ -170,12 +207,25 @@ def _unauthorized_due(now: float) -> bool:
         return True
 
 
-def _write_audit(line: dict) -> None:
+def _write_audit(line: dict, same: tuple[str, ...] = ()) -> None:
+    """`same` names the fields that make a line a repeat of the one before it: then that line only gets a
+    count and a new time, so a loop of one refusal cannot push the real lines out of the trimmed file."""
     path = audit_file()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with _audit_lock:
             lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+            if same and lines:
+                try:
+                    last = json.loads(lines[-1])
+                except ValueError:
+                    last = None
+                if isinstance(last, dict) and all(last.get(k) == line.get(k) for k in same):
+                    last["count"] = int(last.get("count", 1)) + 1
+                    last["at"] = line["at"]
+                    lines[-1] = json.dumps(last)
+                    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                    return
             lines = [*lines[-(AUDIT_KEEP - 1) :], json.dumps(line)]
             agent_suspend._write_atomic(path, "\n".join(lines) + "\n")
     except OSError:
@@ -247,6 +297,7 @@ def find_targets(target: str, project_id: str | None, allow_cross_project: bool 
 
 
 def _suspended_entry(pty_id: str, record: dict) -> dict:
+    labels = record.get("labels")
     return {
         "state": "suspended",
         "pty_id": pty_id,
@@ -255,6 +306,8 @@ def _suspended_entry(pty_id: str, record: dict) -> dict:
         "project_id": record.get("project_id"),
         "session_id": record.get("session_id", ""),
         "title": record.get("title") or "",
+        "at": record.get("at"),
+        "remote_short": (labels.get("remote_short") or "") if isinstance(labels, dict) else "",
         "mode": record.get("mode"),
     }
 
@@ -399,7 +452,7 @@ async def _wait_ready(pty_id: str, timeout: float) -> None:
         "working": "The agent is busy with a turn.",
         "typing": "The user is typing in that terminal.",
     }.get(last, "The agent did not become ready in time.")
-    raise WakeRefused("not_ready", reason)
+    raise (UserTyping if last == "typing" else WakeRefused)("not_ready", reason)
 
 
 async def _finish_once_started(step):
@@ -413,12 +466,22 @@ async def _finish_once_started(step):
             continue
 
 
-async def _type_message(pty_id: str, text: str) -> None:
+async def _type_message(pty_id: str, text: str, may_paste: Callable[[], float | None] | None = None) -> None:
+    """Pastes `text` and presses Enter. `may_paste` runs on the writer thread right before the paste, with no
+    await between its check and the write; it raises to stop the delivery with nothing typed and returns the
+    keystroke stamp it checked, the baseline for the check before Enter. Enter is skipped when a person typed
+    since."""
     from routes import terminal
 
-    write = asyncio.ensure_future(
-        asyncio.to_thread(terminal.write_pty_session, pty_id, f"\x1b[200~{text}\x1b[201~")
-    )
+    entry = terminal.get_pty_session(pty_id)
+    seen: list[float] = []
+
+    def paste() -> bool:
+        stamp = may_paste() if may_paste is not None else None
+        seen.append(stamp if stamp is not None else getattr(entry, "last_user_input", 0.0))
+        return terminal.write_pty_session(pty_id, f"[200~{text}[201~")
+
+    write = asyncio.ensure_future(asyncio.to_thread(paste))
     try:
         typed = await asyncio.shield(write)
         if typed:
@@ -426,6 +489,8 @@ async def _type_message(pty_id: str, text: str) -> None:
     except asyncio.CancelledError:
         # The write's result is only known once the thread finishes, so wait for it before saying what happened.
         typed = await _finish_once_started(write)
+        if typed:
+            _left_in_the_box(entry)
         reason = (
             "Stopped after the text was typed and before it was submitted; the text is still in the agent's input."
             if typed
@@ -438,10 +503,22 @@ async def _type_message(pty_id: str, text: str) -> None:
     state = agent_state.read_states([pty_id]).get(pty_id)
     # Enter is only safe on an idle prompt; at a permission prompt it would answer it.
     if not state or state["state"] != "idle":
+        _left_in_the_box(entry)
         raise WakeRefused("failed", "The agent changed state before the message was sent; it was typed but not submitted.")
+    if getattr(entry, "last_user_input", 0.0) != seen[0]:
+        raise NotSubmitted("failed", "A person typed as the message went in, so it was typed but not submitted.")
     sent = await _finish_once_started(asyncio.to_thread(terminal.write_pty_session, pty_id, "\r"))
     if not sent:
+        _left_in_the_box(entry)
         raise WakeRefused("failed", "The message could not be submitted.")
+    if entry is not None:
+        entry.dirty = False
+
+
+def _left_in_the_box(entry) -> None:
+    """Our text sits in the input unsent, so it is a draft the next message must not run into."""
+    if entry is not None:
+        entry.dirty = True
 
 
 async def wake_and_deliver(

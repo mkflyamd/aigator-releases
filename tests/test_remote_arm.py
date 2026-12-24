@@ -257,6 +257,23 @@ def test_the_status_says_why_it_cannot_start(tmp_path, rc_config, monkeypatch):
     assert status.compute(state)["state"] == "not_set_up"
 
 
+def test_the_status_names_what_blocks_arming_even_when_another_state_wins(tmp_path, rc_config, monkeypatch):
+    clock = Clock()
+    state = State(tmp_path / "s.json")
+    assert status.compute(state, clock)["blocked_by"] is None
+    status.arm(state, clock)
+    monkeypatch.setattr(status.relay_settings, "user_allows_self_chat_autosend", lambda: False)
+    running = status.compute(state, clock)
+    assert running["state"] == "replies_off" and running["blocked_by"] == "replies_off"
+    assert running["armed_at"] is not None and running["channels"][0]["armed"] is True
+    monkeypatch.setattr(status.relay_settings, "admin_allows_self_chat_autosend", lambda: False)
+    assert status.compute(state, clock)["blocked_by"] == "replies_blocked_admin"
+    clock.now += 12 * HOUR + 1
+    state.set_channel_value("teams", "expiry_handled", Master(state, clock).record()["deadline"])
+    ended = status.compute(state, clock)
+    assert ended["state"] == "expired" and ended["blocked_by"] == "replies_blocked_admin"
+
+
 def test_stop_all_from_chat_shows_as_stopped(tmp_path, rc_config):
     state = State(tmp_path / "s.json")
     status.arm(state)
@@ -281,7 +298,7 @@ def test_the_arm_and_disarm_routes_return_the_status(client):
     assert c.get("/api/remote/status").json()["state"] == "off"
     armed = c.post("/api/remote/arm")
     assert armed.status_code == 200 and armed.json()["state"] == "on"
-    assert set(armed.json()) == {"state", "reason", "channels", "armed_at", "expires_at", "now"}
+    assert set(armed.json()) == {"state", "reason", "blocked_by", "channels", "armed_at", "expires_at", "now"}
     off = c.post("/api/remote/disarm").json()
     assert off["state"] == "off" and off["expires_at"] is None
 
@@ -310,7 +327,7 @@ def test_restart_gives_a_running_window_a_fresh_12_hours(client):
     restarted = c.post("/api/remote/restart")
     body = restarted.json()
     assert restarted.status_code == 200 and body["state"] == "on"
-    assert set(body) == {"state", "reason", "channels", "armed_at", "expires_at", "now"}
+    assert set(body) == {"state", "reason", "blocked_by", "channels", "armed_at", "expires_at", "now"}
     assert body["armed_at"] >= now
     assert body["expires_at"] - body["armed_at"] == ARM_SECONDS
 
@@ -373,4 +390,4 @@ def test_a_switch_on_with_no_window_says_how_to_turn_remote_control_on(tmp_path,
     snap = status.compute(state, Clock())
     assert snap["state"] == "off"
     assert snap["reason"] == "Remote control is not turned on. Arm it in Settings."
-    assert set(snap) == {"state", "reason", "channels", "armed_at", "expires_at", "now"}
+    assert set(snap) == {"state", "reason", "blocked_by", "channels", "armed_at", "expires_at", "now"}
