@@ -159,7 +159,34 @@ function _ocFit(sess) {
   // before the session has produced visible output; after that, let the PTY's
   // resize notification drive the application's normal redraw.
   if (!sess._hasOutput) sess.term.reset();
-  if (_ocSendSize(sess)) _ocNoteEcho(sess);
+  // A frame that never reached the agent gets no repaint, so there is no ghost to trim.
+  if (_ocSendSize(sess)) {
+    _ocNoteEcho(sess);
+    if (sess._hasOutput) {
+      sess._trimArmed = true;
+      _ocTrimSoon(sess);
+    }
+  }
+}
+
+// The agent repaints its whole screen on a real resize and xterm's reflow wraps the old one
+// differently, so a screenful of ghost lands in scrollback. Once the repaint has gone quiet, drop
+// the scrollback in xterm only (nothing goes to the PTY; History keeps the full session). Skipped
+// while the user has scrolled up or the alternate buffer is showing.
+const _OC_TRIM_QUIET_MS = 300;
+
+function _ocTrimSoon(sess) {
+  clearTimeout(sess._trimTimer);
+  sess._trimTimer = setTimeout(() => {
+    const term = sess.term;
+    if (!sess._trimArmed || !term || sess._closing) return;
+    sess._trimArmed = false;
+    term.write('', () => {
+      const buf = term.buffer.active;
+      if (buf.type !== 'normal' || buf.viewportY !== buf.baseY) return;
+      term.write('\x1b[3J');
+    });
+  }, _OC_TRIM_QUIET_MS);
 }
 
 // A reconnect replays the buffered output together with the sizes the agent drew it at, so it lays
