@@ -7723,6 +7723,39 @@ textarea.gcc-field-edit {
   white-space: pre-wrap;
 }
 
+.gcc-draft-error.gcc-draft-note {
+  color: var(--text-sub, inherit);
+}
+
+.gcc-finish-jira .btn-primary {
+  font-family: inherit;
+  font-size: inherit;
+  padding: 4px 12px;
+  text-decoration: none;
+}
+
+.gcc-left-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin-top: 8px;
+  padding-left: 8px;
+  border-left: 2px solid var(--warn);
+  font-size: 0.82em;
+}
+
+.gcc-left-row strong {
+  color: var(--warn);
+}
+
+.gcc-left-row .btn-secondary {
+  font-family: inherit;
+  font-size: inherit;
+  padding: 3px 10px;
+  text-decoration: none;
+}
+
 .gcc-finish-jira {
   display: flex;
   flex-wrap: wrap;

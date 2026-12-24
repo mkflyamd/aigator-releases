@@ -10933,10 +10933,46 @@ function _buildJiraFieldRows(data, editable = {}) {
     .join('');
 }
 
+// A created ticket with fields Jira's screen would not take: the green button stays, one calm row says what is left.
+function _showOneThingLeft(approveBtn, result) {
+  const left = result.not_set.map((n) => String(n));
+  const row = document.createElement('div');
+  row.className = 'gcc-left-row';
+  row.setAttribute('role', 'status');
+  const title = document.createElement('strong');
+  title.textContent = left.length === 1 ? 'One thing left' : 'A few things left';
+  const text = document.createElement('span');
+  text.textContent =
+    left.join(', ') + (left.length === 1 ? " wasn't" : " weren't") + ' set. Set it in Jira.';
+  row.appendChild(title);
+  row.appendChild(text);
+  if (typeof result.issue_url === 'string' && result.issue_url.startsWith('https://')) {
+    const link = document.createElement('a');
+    link.className = 'btn-secondary';
+    link.href = result.issue_url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = 'Open ' + result.issue_key + ' in Jira ↗';
+    row.appendChild(link);
+  }
+  approveBtn.parentNode.insertBefore(row, approveBtn.nextSibling);
+}
+
 function _showApprovalWarning(approveBtn, result) {
   const partial = !!result && result.ok === 'partial';
   const fallback = !!result && !!result.fallback ? result.fallback : null;
   if (!partial && !fallback) return false;
+  if (
+    partial &&
+    !fallback &&
+    result.issue_key &&
+    Array.isArray(result.not_set) &&
+    result.not_set.length &&
+    !(Array.isArray(result.warnings) && result.warnings.length > result.not_set.length)
+  ) {
+    _showOneThingLeft(approveBtn, result);
+    return true;
+  }
   const lines = [];
   if (fallback) {
     lines.push(
@@ -11004,13 +11040,13 @@ function _makeTellGatorButton(message) {
   return btn;
 }
 
-function _renderFinishInJira(card, anchor, finishUrl, copyText) {
+function _renderFinishInJira(card, anchor, finishUrl, copyText, primary) {
   card.querySelectorAll('.gcc-finish-jira').forEach((el) => el.remove());
   if (typeof finishUrl !== 'string' || !finishUrl.startsWith('https://')) return;
   const box = document.createElement('div');
   box.className = 'gcc-finish-jira';
   const link = document.createElement('a');
-  link.className = 'btn-secondary';
+  link.className = primary ? 'btn-primary' : 'btn-secondary';
   link.href = finishUrl;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
@@ -15914,11 +15950,20 @@ function _injectDraftApprovalCard(
         card.querySelectorAll('[data-repair-id]').forEach((el) => (el.disabled = false));
         try {
           const parsed = JSON.parse(e.message);
+          const summaryEl = jiraEditFields.find((el) => el.dataset.jiraEdit === 'summary');
+          const descEl = jiraEditFields.find((el) => el.dataset.jiraEdit === 'description');
+          const copyText = [
+            summaryEl ? summaryEl.value : data.summary,
+            descEl ? descEl.value : data.description,
+          ]
+            .filter(Boolean)
+            .join('\n\n');
           if (repairFields.length) {
             card
               .querySelectorAll('.gcc-draft-error, .gcc-tell-gator-btn, .gcc-finish-jira')
               .forEach((el) => el.remove());
             _renderJiraRepairFields(card, approveBtn, repairFields);
+            _renderFinishInJira(card, approveBtn, parsed.finish_url, copyText);
           } else if (parsed && Array.isArray(parsed.fields) && Array.isArray(parsed.messages)) {
             // Jira named nothing we can ask for: show its words and offer to finish in Jira.
             _removeJiraRepairBox(card);
@@ -15926,15 +15971,18 @@ function _injectDraftApprovalCard(
               ? parsed.messages
               : ['Jira could not create this ticket.'];
             displayMsg = lines.join('\n');
-            const summaryEl = jiraEditFields.find((el) => el.dataset.jiraEdit === 'summary');
-            const descEl = jiraEditFields.find((el) => el.dataset.jiraEdit === 'description');
-            const copyText = [
-              summaryEl ? summaryEl.value : data.summary,
-              descEl ? descEl.value : data.description,
-            ]
-              .filter(Boolean)
-              .join('\n\n');
-            _renderFinishInJira(card, errDiv, parsed.finish_url, copyText);
+            // No form could succeed, so there is no Create button; finishing in Jira is the one action.
+            // Without a usable link the button stays, so the card never dead-ends.
+            const blocked =
+              parsed.blocked === true &&
+              typeof parsed.finish_url === 'string' &&
+              parsed.finish_url.startsWith('https://');
+            if (blocked) {
+              errDiv.classList.add('gcc-draft-note');
+              approveBtn.classList.remove('gcc-failed');
+              approveBtn.style.display = 'none';
+            }
+            _renderFinishInJira(card, errDiv, parsed.finish_url, copyText, blocked);
           } else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             const lines = Object.entries(parsed).map(([f, m]) => `• ${f}: ${m}`);
             displayMsg = 'Required fields missing:\n' + lines.join('\n');

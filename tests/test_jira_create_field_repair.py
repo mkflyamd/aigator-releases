@@ -223,7 +223,7 @@ def test_every_rejection_carries_the_same_envelope():
     r = _approve(_draft(), _rest({"priority": "The priority selected is invalid."}, [], always=True))
     assert r.status_code == 422
     detail = r.json()["detail"]
-    assert set(detail) == {"fields", "messages", "finish_url"}
+    assert set(detail) == {"fields", "messages", "finish_url", "blocked"}
     assert detail["messages"] == [] and detail["fields"]
 
 
@@ -488,3 +488,189 @@ def test_a_multi_select_keeps_every_choice():
     r = _approve(draft_id, rest, body={"field_values": {"customfield_2": "Red, blue"}})
     assert r.status_code == 200, r.text
     assert posted[-1]["customfield_2"] == [{"id": "1"}, {"id": "2"}]
+
+
+SCREEN = "Field '{}' cannot be set. It is not on the appropriate screen, or unknown."
+
+
+def _screen_rest(restricted, posted, puts, put_fails=(), extra_errors=None, key_fields=None):
+    """Direct REST where the create screen refuses ``restricted``; ``extra_errors`` are other
+    rejections the create still raises once those fields are gone."""
+    def _call(target, verb, path, body=None):
+        if verb == "GET" and "createmeta" in path:
+            return CREATE_META
+        if verb == "POST" and path == "issue":
+            posted.append(dict(body["fields"]))
+            errors = {f: SCREEN.format(f) for f in restricted if f in body["fields"]}
+            errors.update({k: v for k, v in (extra_errors or {}).items() if k not in body["fields"]})
+            if errors:
+                raise RuntimeError("HTTP 400: " + json.dumps({"errorMessages": [], "errors": errors}))
+            return {"key": "ARQ-9"}
+        if verb == "PUT":
+            if path.endswith("/assignee"):
+                fid, value = "assignee", body
+            else:
+                (fid,) = body["fields"]
+                value = body["fields"]
+            if fid in put_fails:
+                raise RuntimeError("HTTP 400: " + json.dumps({"errors": {fid: "Field is read only."}}))
+            puts.append((path, {fid: value} if fid == "assignee" else value))
+            return {}
+        return {"key": "ARQ-9", "fields": key_fields or {"summary": "Borrow nodes"}}
+    return _call
+
+
+def test_a_field_the_create_screen_refuses_is_set_after_the_issue_exists():
+    posted, puts = [], []
+    seen = {"summary": "Borrow nodes", "assignee": {"accountId": "acc-1"}}
+    rest = _screen_rest({"assignee"}, posted, puts, key_fields=seen)
+    r = _approve(_draft(assignee_account_id="acc-1"), rest)
+    assert r.status_code == 200, r.text
+    assert "assignee" in posted[0] and "assignee" not in posted[1]
+    assert puts == [("issue/ARQ-9/assignee", {"assignee": {"accountId": "acc-1"}})]
+    assert r.json()["issue_key"] == "ARQ-9"
+    assert not [w for w in r.json()["warnings"] if "assignee" in w]
+
+
+def test_every_refused_field_is_set_on_its_own():
+    posted, puts = [], []
+    rest = _screen_rest({"assignee", "priority"}, posted, puts)
+    r = _approve(_draft(assignee_account_id="acc-1", priority="P1"), rest)
+    assert r.status_code == 200, r.text
+    assert sorted(list(f)[0] for _, f in puts) == ["assignee", "priority"]
+    assert "priority" not in posted[-1] and "assignee" not in posted[-1]
+
+
+def test_a_follow_up_that_fails_keeps_the_issue_and_says_what_to_finish():
+    posted, puts = [], []
+    rest = _screen_rest({"assignee"}, posted, puts, put_fails={"assignee"})
+    r = _approve(_draft(assignee_account_id="acc-1"), rest)
+    assert r.status_code == 200, r.text
+    text = json.dumps(r.json())
+    assert "ARQ-9 was created, but assignee could not be set. Field is read only. Set it in Jira." in text
+    assert '"ok": "partial"' in text or '"ok":"partial"' in text
+
+
+def test_a_screen_refused_field_is_never_offered_as_a_repair_input():
+    posted, puts = [], []
+    rest = _screen_rest({"assignee"}, posted, puts, extra_errors={TEAM: "Team is required."})
+    r = _approve(_draft(assignee_account_id="acc-1"), rest)
+    assert r.status_code == 422
+    assert [f["id"] for f in r.json()["detail"]["fields"]] == [TEAM]
+    assert puts == []
+
+
+def test_the_deferred_field_is_still_set_when_the_repaired_create_succeeds():
+    posted, puts = [], []
+    draft_id = _draft(assignee_account_id="acc-1")
+    rest = _screen_rest({"assignee"}, posted, puts, extra_errors={TEAM: "Team is required."})
+    assert _approve(draft_id, rest).status_code == 422
+    r = _approve(draft_id, rest, body={"field_values": {TEAM: "blue"}})
+    assert r.status_code == 200, r.text
+    assert puts == [("issue/ARQ-9/assignee", {"assignee": {"accountId": "acc-1"}})]
+
+
+def test_a_summary_that_cannot_be_set_is_not_deferred():
+    posted, puts = [], []
+    rest = _screen_rest({"summary"}, posted, puts)
+    r = _approve(_draft(), rest)
+    assert r.status_code == 422
+    assert puts == [] and len(posted) == 1
+
+
+def test_a_required_value_message_is_not_mistaken_for_a_screen_refusal():
+    posted, puts = [], []
+    r = _approve(_draft(assignee_account_id="acc-1"),
+                 _rest({"assignee": "Assignee is required."}, posted, always=True))
+    assert r.status_code == 422
+    assert len(posted) == 1 and puts == []
+
+
+def test_a_refused_field_goes_back_into_the_create_when_dropping_it_does_not_help():
+    posted, puts = [], []
+    rest = _screen_rest({"assignee"}, posted, puts, extra_errors={TEAM: "Team is required."})
+    draft_id = _draft(assignee_account_id="acc-1")
+    assert _approve(draft_id, rest).status_code == 422
+    assert "assignee" in posted[0] and "assignee" not in posted[1]
+    assert _drafts._pending_drafts[draft_id]["params"]["assignee_account_id"] == "acc-1"
+
+
+def test_a_repair_card_also_carries_the_finish_in_jira_link():
+    r = _approve(_draft(), _rest({START: "Start date is required."}, []))
+    assert r.status_code == 422
+    detail = r.json()["detail"]
+    assert detail["fields"] and detail["finish_url"].startswith(f"{SITE}/secure/CreateIssue!default.jspa")
+
+
+def test_security_and_parent_are_never_deferred():
+    for fid, extra in (("security", {"extra_fields": {"security": {"id": "10"}}}),
+                       ("parent", {"parent_key": "ARQ-1"})):
+        posted, puts = [], []
+        r = _approve(_draft(**extra), _screen_rest({fid}, posted, puts))
+        assert r.status_code == 422, fid
+        assert len(posted) == 1 and puts == [], fid
+
+
+def test_a_failed_follow_up_after_a_clean_retry_is_two_posts_and_a_warning():
+    posted, puts = [], []
+
+    def rest(target, verb, path, body=None):
+        if verb == "PUT":
+            raise RuntimeError("HTTP 500: boom")
+        return _screen_rest({"assignee"}, posted, puts)(target, verb, path, body)
+
+    r = _approve(_draft(assignee_account_id="acc-1"), rest)
+    assert r.status_code == 200, r.text
+    assert len(posted) == 2
+    assert any("ARQ-9 was created, but assignee could not be set" in w for w in r.json()["warnings"])
+    assert r.json()["not_set"] == ["Assignee"]
+
+
+def test_a_retry_that_times_out_but_created_the_issue_still_sets_the_refused_field():
+    posted, puts, held = [], [], []
+    calls = {"post": 0}
+
+    def rest(target, verb, path, body=None):
+        if verb == "POST" and path == "issue":
+            calls["post"] += 1
+            posted.append(dict(body["fields"]))
+            if calls["post"] == 1:
+                raise RuntimeError("HTTP 400: " + json.dumps({"errors": {"assignee": SCREEN.format("assignee")}}))
+            raise RuntimeError("timed out")
+        if verb == "POST" and "search" in path:
+            return {"issues": [{"key": "ARQ-9", "fields": {"summary": "Borrow nodes", "created": _now_iso(5)}}]}
+        if verb == "PUT":
+            puts.append((path, body))
+            return {}
+        return {"key": "ARQ-9", "fields": {"summary": "Borrow nodes"}}
+
+    r = _approve(_draft(assignee_account_id="acc-1"), rest)
+    assert r.status_code == 200, r.text
+    assert puts == [("issue/ARQ-9/assignee", {"accountId": "acc-1"})]
+
+
+def test_a_field_type_the_form_cannot_build_is_never_an_input():
+    meta = {"projects": [{"key": "ARQ", "issuetypes": [{"name": "Request", "fields": {
+        "reporter": {"name": "Reporter", "required": True, "schema": {"type": "user"}}}}]}]}
+    r = _approve(_draft(), _rest({"reporter": "Reporter is required."}, [], meta=meta, always=True))
+    assert r.status_code == 422
+    detail = r.json()["detail"]
+    assert detail["fields"] == [] and detail["blocked"] is True
+    assert detail["messages"] == [
+        "Jira needs a Reporter that Gator can't set yet. Jira says: \"Reporter is required.\""]
+    assert detail["finish_url"].startswith(SITE)
+
+
+def test_a_screen_refusal_is_never_an_input_even_when_it_cannot_be_deferred():
+    r = _approve(_draft(), _rest({"summary": SCREEN.format("summary"), "labels": SCREEN.format("labels")}, [], always=True))
+    assert r.status_code == 422
+    assert r.json()["detail"]["fields"] == []
+
+
+def test_a_screen_refusal_is_a_blocked_card_that_names_the_field_in_words():
+    r = _approve(_draft(), _rest({"customfield_10042": SCREEN.format("customfield_10042")}, [], always=True))
+    assert r.status_code == 422
+    detail = r.json()["detail"]
+    assert detail["blocked"] is True and detail["fields"] == []
+    assert detail["messages"] and "customfield_10042" not in detail["messages"][0]
+    assert detail["messages"][0].startswith("Jira needs a custom field that Gator can't set yet.")
