@@ -154,12 +154,12 @@
           : key === 'on' && !replies
             ? 'Gator on watch' + (awake ? ' · Awake' : '')
             : key === 'on' || key === 'low'
-            ? 'Remote control: ' +
-              (key === 'on' && !replies ? 'On' : 'Needs attention') +
-              ', ' +
-              left +
-              ' left'
-            : TIPS[key]) +
+              ? 'Remote control: ' +
+                (key === 'on' && !replies ? 'On' : 'Needs attention') +
+                ', ' +
+                left +
+                ' left'
+              : TIPS[key]) +
         (replies ? (key === 'on' || key === 'low' ? '. ' : ' ') + replies.tip : ''),
       replies,
       headline: replies && key === 'on' ? ['wait', replies.headline] : HEADLINES[key],

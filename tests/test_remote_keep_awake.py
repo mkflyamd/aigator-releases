@@ -44,6 +44,7 @@ def test_it_holds_only_the_system_awake_and_releases_on_the_same_thread():
 
 
 def test_it_renews_the_hold_while_wanted_and_keeps_one_thread_across_turns():
+    before = threading.active_count()
     fake = FakeExecutionState()
     awake = KeepAwake(fake, every=0.01)
     awake.want(True)
@@ -55,7 +56,7 @@ def test_it_renews_the_hold_while_wanted_and_keeps_one_thread_across_turns():
     awake.want(False)
     assert wait_for(lambda: not awake.held)
     assert len(fake.threads) == 1
-    assert threading.active_count() < 50
+    assert threading.active_count() <= before + 1
 
 
 def test_a_refused_hold_is_not_reported_as_held():
