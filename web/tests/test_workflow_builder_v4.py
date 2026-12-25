@@ -13,6 +13,9 @@ SRC = (Path(__file__).resolve().parent.parent / "static"
        / "workflow-builder.html").read_text(encoding="utf-8")
 
 
+VALIDATION_CASES = Path(__file__).resolve().parent / "fixtures" / "workflow_validation_cases.json"
+
+
 def _inline_scripts():
     return re.findall(r'<script nonce="__CSP_NONCE__">(.*?)</script>', SRC, re.S)
 
@@ -51,7 +54,7 @@ def test_titlebar_shell():
 
 def test_no_banned_patterns():
     for banned in ('<select', '-webkit-app-region', 'window.prompt',
-                   'motlab', 'wf-port', 'startConnect', '🐊', '🧠', '⏰'):
+                   'motlab', 'startConnect', '🐊', '🧠', '⏰'):
         assert banned not in SRC, banned
 
 
@@ -67,9 +70,9 @@ def test_canvas_engine_wiring():
         assert needle in SRC, needle
 
 
-def test_chain_derived_edges_no_free_connect():
+def test_old_free_connect_helpers_stay_gone():
     js = "\n".join(_inline_scripts())
-    for banned in ('onConnectMove', 'startConnect', 'wf-temp', 'drag left dot'):
+    for banned in ('onConnectMove', 'startConnect', 'wf-temp', 'drag left dot', 'rf-handle'):
         assert banned not in js, banned
 
 
@@ -110,7 +113,9 @@ const body = input.script.replace(/\}\)\(\);\s*$/,
   'openPicker: openPicker, closePicker: closePicker, addAt: addAt, pickerList: pickerList, ' +
   'loadPalette: loadPalette, stepName: stepName, palState: function () { return palState; }, ' +
   'triggerData: triggerData, onInspClick: onInspClick, onInspInput: onInspInput, onInspKey: onInspKey, ' +
-  'act: act, layout: layout, ' +
+  'act: act, layout: layout, validateGraph: validateGraph, healthIssues: healthIssues, connect: connect, removeEdge: removeEdge, ' +
+  'edgeList: edgeList, arranged: arranged, runOrder: runOrder, idMap: idMap, runRows: runRows, stepHTML: stepHTML, ' +
+  'setFlow: function (v) { FLOW_ON = v; }, ' +
   'editJobId: function () { return editJobId; } };})();');
 (0, eval)(body);
 const t = global.window.__t;
@@ -641,6 +646,132 @@ out.holderReady.skillStep = t.isReady();                  // a skill step needs 
   const notReady = await clickSchedule(ok);
   out.saveNotReady = { n: notReady.calls.length, disabled: stubs['btn-schedule'].disabled };
 
+  // ── branching graphs: the JS validator against the shared fixture, then the page model ──
+  const norm = (l) => JSON.stringify(l.map(x => [x.code, x.node_id, x.message]));
+  out.fixtureMismatch = input.CASES.map(c => {
+    const got = t.validateGraph(c.graph, c.flow_enabled);
+    return norm(got) === norm(c.expected) ? null : { name: c.name, got: norm(got), expected: norm(c.expected) };
+  }).filter(Boolean);
+  out.fixtureCount = input.CASES.length;
+
+  const FL = (extra) => Object.assign({ nodes: [
+    { id: 'n1', type: 'trigger', position: { x: 0, y: 0 }, data: { type: 'interval', minutes: 60 } },
+    { id: 's2', type: 'skill', position: { x: 0, y: 120 }, data: { id: 'email', instruction: 'List three fruits, one per line' } },
+    { id: 's3', type: 'if', position: { x: 0, y: 240 }, data: { question: 'Did the list include a citrus fruit?' } },
+    { id: 's4', type: 'skill', position: { x: -200, y: 360 }, data: { id: 'email', instruction: 'Write the single word CITRUS' } },
+    { id: 's5', type: 'skill', position: { x: 200, y: 360 }, data: { id: 'email', instruction: 'Write the single word OTHER' } },
+    { id: 's6', type: 'merge', position: { x: 0, y: 480 }, data: { mode: 'all' } },
+    { id: 'out1', type: 'output', position: { x: 0, y: 600 }, data: {} }],
+    edges: [['n1', 's2'], ['s2', 's3'], ['s3', 's4', 'yes'], ['s3', 's5', 'no'], ['s4', 's6'], ['s5', 's6'], ['s6', 'out1']]
+      .map((e, i) => ({ id: 'e' + i, source: e[0], target: e[1], sourceHandle: e[2] || 'out', targetHandle: 'in' })),
+    version: 2, min_reader: 2 }, extra || {});
+  t.setFlow(true);
+  t.hydrate(FL());
+  const types = () => t.S.steps.map(s => s.type || 'skill').join(',');
+  out.flowLoad = { edges: t.S.edges.length, types: types(), ro: t.S.ro, health: t.healthIssues().length, ready: t.isReady(),
+                   free: t.S.free, runOrder: Object.values(t.runOrder()).join(',') };
+  const flowEmit = t.emitGraph();
+  out.flowEmit = { ids: flowEmit.nodes.map(n => n.id + ':' + n.type).join(' '),
+                   handles: flowEmit.edges.map(e => e.source + '>' + e.target + ':' + e.sourceHandle + '/' + e.targetHandle).join(' '),
+                   valid: t.validateGraph(flowEmit, true), q: flowEmit.nodes[2].data.question, mode: flowEmit.nodes[5].data };
+  t.hydrate(flowEmit);
+  out.flowStable = JSON.stringify(t.emitGraph()) === JSON.stringify(flowEmit);
+  t.render();
+  out.flowHtml = { port: count(html(), 'wf-port'), yesNo: html().includes('data-port="out" data-k="' + t.S.steps[1].uid + '" data-h="yes"') && html().includes('data-h="no"'),
+                   edgeHit: count(html(), 'rf-edge-hit') };
+  // a missing No branch is named on the If and blocks Save and Test
+  const noNo = FL(); noNo.edges = noNo.edges.filter(e => !(e.source === 's3' && e.target === 's5'));
+  t.hydrate(noNo);
+  const hl = t.healthIssues();
+  out.flowHealth = { list: hl.map(x => [x.code, x.text]), ifKey: hl[0] && hl[0].key === t.S.steps[1].uid, ready: t.isReady() };
+  t.S.sel = t.S.steps[1].uid;
+  out.flowInsp = t.stepHTML().includes('If needs both branches') && t.stepHTML().includes('maxlength="500"');
+  t.connect(t.S.steps[1].uid, 'no', t.S.steps[3].uid);
+  out.flowFixed = { health: t.healthIssues().length, edges: t.S.edges.length, hist: t.S.hist.length > 0 };
+  t.undo(); out.flowUndo = t.S.edges.length;
+  // refusals: loop, second entry, second exit, trigger target, output source; nothing changes
+  t.hydrate(FL());
+  const U = t.S.steps.map(s => s.uid);                 // s2 s3 s4 s5 s6
+  const refuse = (s, h, d) => { toasts.length = 0; const n0 = t.S.edges.length; t.connect(s, h, d); return [t.S.edges.length === n0, toasts.length ? toasts[toasts.length - 1].innerHTML : '']; };
+  out.refusals = {
+    loop: refuse(U[3], 'out', U[0]),                     // s5 -> s2 would loop
+    secondExit: refuse(U[0], 'out', U[2]),               // s2 already leads to the If
+    secondBranch: refuse(U[1], 'yes', U[3]),             // the Yes branch already leads to s4
+    trigger: refuse(U[0], 'out', 'trig'),
+    output: refuse('out', 'out', U[0]),
+  };
+  t.removeEdge('e:' + U[2] + '|out|' + U[4]);                     // free s4, then point it at s5, which the If already feeds
+  out.refusals.secondEntry = refuse(U[2], 'out', U[3]);
+  t.hydrate(FL());
+  U.splice(0, U.length, ...t.S.steps.map(s => s.uid));
+  // deleting a plain step bridges its neighbours; deleting an If drops its edges and bridges nothing
+  t.removeEdge('e:' + U[1] + '|yes|' + U[2]);
+  out.edgeRemoved = t.S.edges.length;
+  t.hydrate(FL()); t.S.sel = t.S.steps[0].uid; t.act('del');
+  out.bridged = t.S.edges.some(e => e.s === 'trig' && e.t === t.S.steps[0].uid) && t.S.steps.length === 4;
+  t.hydrate(FL()); t.S.sel = t.S.steps[1].uid; t.act('del');
+  out.ifDeleted = { steps: t.S.steps.length, anyToIf: t.S.edges.some(e => e.s === t.S.steps[0].uid && e.t === t.S.steps[1].uid),
+                    edges: t.S.edges.length };
+  // Parallel -> Merge
+  t.hydrate({ nodes: [
+    { id: 'n1', type: 'trigger', data: { type: 'interval', minutes: 60 } },
+    { id: 's2', type: 'parallel', data: {} },
+    { id: 's3', type: 'skill', data: { id: 'email', instruction: 'Write A' } },
+    { id: 's4', type: 'skill', data: { id: 'email', instruction: 'Write B' } },
+    { id: 's5', type: 'merge', data: { mode: 'all' } },
+    { id: 'out1', type: 'output', data: {} }],
+    edges: [['n1', 's2'], ['s2', 's3'], ['s2', 's4'], ['s3', 's5'], ['s4', 's5'], ['s5', 'out1']].map((e, i) => ({ id: 'e' + i, source: e[0], target: e[1] })),
+    version: 2, min_reader: 2 });
+  out.par = { types: types(), health: t.healthIssues().length, ready: t.isReady(), order: Object.values(t.runOrder()).join(',') };
+  // flow off: the validator names the flow nodes and a saved branching graph loads view-only
+  t.setFlow(false);
+  t.hydrate(FL(), true);
+  out.ro = { ro: t.S.ro, msg: t.S.roMsg, health: t.healthIssues().length, ready: t.isReady() };
+  const roBefore = JSON.stringify(t.S.edges);
+  t.connect(t.S.steps[0].uid, 'out', t.S.steps[3].uid); t.removeEdge(t.S.edges.length ? t.S.edges[0].s : '');
+  out.roLocked = JSON.stringify(t.S.edges) === roBefore;
+  t.hydrate(FL({ min_reader: 3 }), true);
+  out.roNewer = t.S.roMsg;
+  t.setFlow(true);
+  // an unknown node type is kept and re-saved as it was
+  const odd = FL(); odd.nodes[3] = { id: 's4', type: 'wait', position: { x: 0, y: 0 }, data: { secs: 5 } };
+  t.hydrate(odd);
+  out.unsupported = { type: t.S.steps[2].type, health: t.healthIssues().map(x => x.text), emit: t.emitGraph().nodes[3] };
+  // run rows map back onto canvas keys; an If answer reads as yes/no
+  t.hydrate(FL());
+  const rr = t.runRows([{ node_id: 's2', status: 'done', result: 'x' }, { node_id: 's3', status: 'done', result: 'Answer: Yes' },
+    { node_id: 's4', status: 'running' }, { node_id: 's5', status: 'skipped' }, { node_id: 's6', status: 'failed', error: 'boom' },
+    { node_id: 'zz', status: 'done' }]);
+  out.runRows = { if: rr[t.S.steps[1].uid], skipped: rr[t.S.steps[3].uid].state, failed: rr[t.S.steps[4].uid],
+                  running: rr[t.S.steps[2].uid].state, n: Object.keys(rr).length };
+  t.S.run = { taskId: 't', status: 'running', nodes: rr, active: false };
+  t.render();
+  out.runPills = { yes: html().includes('>Yes<'), skipped: html().includes('>Skipped<'), failed: html().includes('>Failed<'), done: html().includes('>Done<') };
+  // layered Tidy: Yes and No sit side by side below the If, the Merge below both
+  t.S.run = null;
+  const lay = t.arranged();
+  const U2 = t.S.steps.map(s => s.uid);
+  out.flowTidy = { yesNoSameRow: lay[U2[2]].y === lay[U2[3]].y && lay[U2[2]].x !== lay[U2[3]].x, mergeBelow: lay[U2[4]].y > lay[U2[2]].y,
+               ifBelow: lay[U2[1]].y > lay[U2[0]].y };
+
+  // Test button: run-now with the CSRF token, then poll the run; an edit drops the pills
+  const runCalls = [];
+  global.fetch = (url, opts) => {
+    runCalls.push(url + ' ' + ((opts && opts.method) || 'GET') + ' ' + ((opts && opts.headers && opts.headers['X-CSRF-Token']) || ''));
+    if (/run-now$/.test(url)) return Promise.resolve({ ok: true, json: () => Promise.resolve({ task_id: 'tk1' }) });
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({ task_id: 'tk1', status: 'running',
+      nodes: [{ node_id: 's2', status: 'running' }] }) });
+  };
+  t.setFlow(true); t.hydrate(FL()); t.render();
+  const gateOn = t.isReady();
+  stubs['btn-test'].onclick();
+  const startedActive = !!(t.S.run && t.S.run.active);
+  await tick(); await tick(); await tick();
+  out.testRun = { gateOn: gateOn, startedActive: startedActive, calls: runCalls.slice(), active: !!(t.S.run && t.S.run.active),
+                  node: t.S.run && t.S.run.nodes[t.S.steps[0].uid], status: t.S.run && t.S.run.status, btn: stubs['btn-test'].disabled };
+  t.S.dirty = false; t.S.sel = t.S.steps[0].uid; t.act('del');
+  out.testRunCleared = t.S.run === null;
+
   process.stdout.write(JSON.stringify(out), () => process.exit(0));   // toast timers must not hold the process
 })();
 """
@@ -658,6 +789,7 @@ def _run_harness(tmp_path_factory, search):
     (d / "runner.js").write_text(_RUNNER, encoding="utf-8")
     (d / "input.json").write_text(json.dumps(
         {"script": _inline_scripts()[-1], "GRAPH": GRAPH, "GRAPH_V4": GRAPH_V4,
+         "CASES": json.loads(VALIDATION_CASES.read_text(encoding="utf-8")),
          "search": search}), encoding="utf-8")
     r = subprocess.run([node, str(d / "runner.js"), str(d / "input.json")],
                        capture_output=True, text=True, encoding="utf-8", timeout=60)
@@ -1146,3 +1278,88 @@ def test_inspector_ports_old_page_data_helpers():
     assert "X-CSRF-Token" in SRC and "'/api/workflow/save'" in SRC
     assert "textContent = f" in SRC                        # facts are model-authored: textContent only
     assert 'id="inspfacts"' in SRC
+
+
+def test_js_validator_matches_the_shared_fixture(harness):
+    assert harness["fixtureMismatch"] == []
+    assert harness["fixtureCount"] >= 30
+
+
+def test_branching_graph_loads_validates_and_round_trips(harness):
+    assert harness["flowLoad"] == {"edges": 7, "types": "skill,if,skill,skill,merge", "ro": False, "health": 0,
+                                   "ready": True, "free": False, "runOrder": "1,2,3,4,5"}
+    emit = harness["flowEmit"]
+    assert emit["ids"] == "n1:trigger s2:skill s3:if s4:skill s5:skill s6:merge out1:output"
+    assert emit["handles"] == ("n1>s2:out/in s2>s3:out/in s3>s4:yes/in s3>s5:no/in "
+                               "s4>s6:out/in s5>s6:out/in s6>out1:out/in")
+    assert emit["valid"] == [] and emit["mode"] == {"mode": "all"}
+    assert emit["q"] == "Did the list include a citrus fruit?"
+    assert harness["flowStable"] is True
+
+
+def test_branching_canvas_draws_ports_and_edges(harness):
+    assert harness["flowHtml"]["port"] > 0 and harness["flowHtml"]["yesNo"] is True
+    assert harness["flowHtml"]["edgeHit"] == 7
+
+
+def test_health_names_the_unfinished_if_and_blocks_save_and_test(harness):
+    assert harness["flowHealth"]["list"] == [["if_missing_branch", "If needs both branches"],
+                                             ["not_connected", "Not connected"]]
+    assert harness["flowHealth"]["ifKey"] is True and harness["flowHealth"]["ready"] is False
+    assert harness["flowInsp"] is True
+    assert harness["flowFixed"] == {"health": 0, "edges": 7, "hist": True}
+    assert harness["flowUndo"] == 6
+
+
+def test_wiring_refuses_loops_second_entry_second_exit_and_bad_ends(harness):
+    r = harness["refusals"]
+    assert r["loop"] == [True, "That would loop back to an earlier step."]
+    assert r["secondEntry"] == [True, "A step can follow one step. Add a Merge step to join paths."]
+    assert r["secondExit"] == [True, "A step can lead to one next step. Add a Parallel step to split."]
+    assert r["secondBranch"] == [True, "A branch can lead to one next step. Add a Parallel step to split."]
+    assert r["trigger"] == [True, "The trigger has nothing before it."]
+    assert r["output"] == [True, "Output is the last step."]
+
+
+def test_delete_bridges_plain_steps_but_not_flow_steps(harness):
+    assert harness["edgeRemoved"] == 6
+    assert harness["bridged"] is True
+    assert harness["ifDeleted"] == {"steps": 4, "anyToIf": False, "edges": 4}
+
+
+def test_parallel_then_merge_is_ready_and_ordered(harness):
+    assert harness["par"] == {"types": "parallel,skill,skill,merge", "health": 0, "ready": True, "order": "1,2,3,4"}
+
+
+def test_flow_graph_is_view_only_when_flow_is_off_or_format_is_newer(harness):
+    assert harness["ro"] == {"ro": True, "msg": "If, Parallel and Merge are not available yet. View only.",
+                             "health": 0, "ready": False}
+    assert harness["roLocked"] is True
+    assert harness["roNewer"] == "Made in a newer version of AI Gator. View only."
+
+
+def test_unknown_node_type_is_kept_flagged_and_re_saved_untouched(harness):
+    u = harness["unsupported"]
+    assert u["type"] == "unsupported" and "Unsupported step" in u["health"]
+    assert u["emit"]["type"] == "wait" and u["emit"]["data"] == {"secs": 5}
+
+
+def test_run_rows_map_onto_canvas_nodes_and_pills(harness):
+    rr = harness["runRows"]
+    assert rr["if"] == {"state": "done", "detail": "yes"} and rr["n"] == 5
+    assert rr["skipped"] == "skipped" and rr["running"] == "running"
+    assert rr["failed"] == {"state": "failed", "detail": "boom"}
+    assert harness["runPills"] == {"yes": True, "skipped": True, "failed": True, "done": True}
+
+
+def test_test_button_runs_the_saved_workflow_and_follows_it(harness_edit):
+    t = harness_edit["testRun"]
+    assert t["gateOn"] is True and t["startedActive"] is True and t["active"] is True
+    assert re.fullmatch(r"/api/scheduler/jobs/j\d+/run-now POST aigator-fake-api-key", t["calls"][0])
+    assert t["calls"][1:] == ["/api/workflow/run/tk1 GET "]
+    assert t["node"] == {"state": "running", "detail": None} and t["status"] == "running"
+    assert harness_edit["testRunCleared"] is True
+
+
+def test_tidy_lays_branches_side_by_side(harness):
+    assert harness["flowTidy"] == {"yesNoSameRow": True, "mergeBelow": True, "ifBelow": True}

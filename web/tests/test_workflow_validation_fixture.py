@@ -1,0 +1,17 @@
+"""The shared validation cases: the Python validator and the builder page's JS port must both reproduce them."""
+import json
+from pathlib import Path
+
+import pytest
+
+from workflow_compiler import validate_graph
+
+CASES = json.loads((Path(__file__).resolve().parent / "fixtures" / "workflow_validation_cases.json")
+                   .read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
+def test_validate_graph_matches_fixture(case):
+    got = validate_graph(case["graph"], flow_enabled=case["flow_enabled"])
+    assert [(i["code"], i["node_id"], i["message"]) for i in got] == \
+           [(i["code"], i["node_id"], i["message"]) for i in case["expected"]]

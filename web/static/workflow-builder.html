@@ -139,12 +139,34 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
 .nt .lb{font-size:.8rem;font-weight:600;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .nt .mt{font-size:.68rem;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .nt .mt.ph{font-style:italic}
-/* handle anchors only: edges are derived, so there is no visible port */
-.rf-handle{position:absolute;left:50%;width:1px;height:1px;opacity:0;pointer-events:none}
-.rf-handle.t{top:0}.rf-handle.b{bottom:0}
+/* ports: always visible, 8px (12px on hover); an edge is drawn from an output port to an input port */
+.wf-port{position:absolute;width:8px;height:8px;margin:-4px 0 0 -4px;padding:0;border-radius:50%;background:var(--surface);border:1.5px solid var(--text-sub);z-index:3;cursor:crosshair}
+.wf-port::before{content:'';position:absolute;inset:-7px;border-radius:50%}
+.wf-port:hover,.wf-port.wire{width:12px;height:12px;margin:-6px 0 0 -6px;border-color:var(--accent);background:var(--accent)}
+.wf-port.on{background:var(--text-sub)}
+.wf-port.on:hover,.wf-port.on.wire{background:var(--accent)}
+#canvas.locked .wf-port,#canvas.ro .wf-port{display:none}
+.pl{position:absolute;font-size:9px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--text-sub);pointer-events:none;white-space:nowrap}
+.rf-edge-hit{fill:none;stroke:transparent;stroke-width:14;pointer-events:stroke;cursor:pointer}
+#canvas.locked .rf-edge-hit,#canvas.ro .rf-edge-hit{pointer-events:none}
+.rf-edge.sel{stroke:var(--accent);stroke-width:2}
+.rf-edge.wire{stroke:var(--accent);stroke-width:2;stroke-dasharray:5 4}
+.rf-node.drop{outline:2px dashed var(--accent);outline-offset:3px}
+.rf-node.bad{border-style:dashed}
+.hp{position:absolute;right:10px;top:-9px;max-width:220px;height:18px;padding:0 8px;border-radius:99px;background:var(--surface);border:1px solid var(--warn);color:var(--warn);font-size:10px;font-weight:600;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+.rs{position:absolute;right:10px;bottom:-9px;height:18px;padding:0 8px;border-radius:99px;background:var(--surface);border:1px solid var(--border2);color:var(--text-dim);font-size:10px;font-weight:600;line-height:16px;pointer-events:none}
+.rs.running{border-color:var(--accent);color:var(--accent)}
+.rs.done{border-color:var(--success);color:var(--success)}
+.rs.failed{border-color:var(--danger);color:var(--danger)}
+.rs.blocked{border-color:var(--warn);color:var(--warn)}
+.rf-node.run-running{border-color:var(--accent)}
+.rf-node.run-failed{border-color:var(--danger)}
+.rf-node.run-skipped{opacity:.55}
+.ro-banner{position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:12;background:var(--surface);border:1px solid var(--warn);border-radius:var(--radius-sm);box-shadow:var(--shadow);padding:6px 14px;font-size:.76rem;color:var(--text);max-width:520px;text-align:center}
 .eb{position:absolute;width:22px;height:22px;margin:-11px 0 0 -11px;border-radius:50%;background:var(--surface);border:1px solid var(--border2);color:var(--text-dim);display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0}
 .eb:hover,.eb.on{border-color:var(--accent);color:var(--accent)}
 .eb svg.i{width:12px;height:12px}
+.eb.del:hover{border-color:var(--danger);color:var(--danger)}
 .eb.move{width:auto;height:22px;border-radius:99px;padding:0 10px;font-size:.66rem;color:var(--accent);border-color:var(--accent);white-space:nowrap;margin:0;transform:translate(-50%,-50%);cursor:default}
 .hint{position:absolute;font-size:.74rem;color:var(--accent);white-space:nowrap;pointer-events:none;display:flex;align-items:center;gap:6px}
 .rf-panel{position:absolute;z-index:10}
@@ -207,6 +229,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   <input class="name" id="wfname" placeholder="Name this workflow" aria-label="Workflow name">
   <span class="tb-spacer"></span>
   <span class="status" id="tb-status"><i></i><span></span></span>
+  <button class="btn" id="btn-test" disabled>Test</button>
   <button class="btn" id="btn-cancel">Cancel</button>
   <button class="btn p" id="btn-schedule">Schedule</button>
 </div>
@@ -238,6 +261,10 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     panX: 0, panY: 0,      // arranged (slot) layout: view offset in screen px, added to the fitted position
     view: null,            // hand-arranged layout: {z, x, y} camera, fitted lazily; nodes moving never moves the camera
     hist: [], redo: [], dirty: false,
+    edges: null,           // null = a straight chain (edges derived from S.steps order); else [{s, sh, t}]: node keys + source handle out|yes|no
+    ro: false, roMsg: '',  // opened view-only (made by a newer version, or If/Parallel/Merge while they are switched off)
+    run: null,             // last test run: {taskId, status, nodes: {key: {state, detail}}}
+    wire: null,            // connection being dragged: {k, sh, x, y, over, moved}
     nextRun: ''            // next-run text the last save returned (summary hint)
   };
   var editJobId = new URLSearchParams(location.search).get('job_id');
@@ -251,24 +278,42 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   var PAL = [];                 // [{id, label, description}], API order (A-Z by label)
   var palState = 'loading';     // 'loading' | 'ok' | 'err'
   var SUGG = ['email', 'teams', 'browser', 'jira', 'calendar', 'slack'];
+  var FLOW_ON = false;          // the palette response says If / Parallel / Merge are switched on
+  var FLOW_ROWS = [
+    { id: '__if', t: 'if', label: 'If', icon: 'if', description: 'Ask a Yes/No question and take one of two paths.' },
+    { id: '__parallel', t: 'parallel', label: 'Parallel', icon: 'par', description: 'Run several steps at the same time.' },
+    { id: '__merge', t: 'merge', label: 'Merge', icon: 'merge', description: 'Wait for every path, then carry on.' }
+  ];
+  var QUESTION_MAX = 500;
 
   function defaultName() {
     return 'Workflow ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   }
   // An id-less prompt-holder step carries the whole prompt: the compiler drops it when its text is empty.
-  function holderEmpty() { return S.steps.some(function (s) { return !s.id && !(s.ins || '').trim(); }); }
-  function isReady() { return !!S.preset && S.steps.length > 0 && !holderEmpty(); }
+  function holderEmpty() { return S.steps.some(function (s) { return !s.type && !s.id && !(s.ins || '').trim(); }); }
+  function isReady() { return !!S.preset && S.steps.length > 0 && !holderEmpty() && !S.ro && !healthIssues().length; }
   function renderStatus() {
-    var st = !S.preset ? ['warn', 'Needs a schedule']
+    var hl = healthIssues();
+    var st = S.ro ? ['warn', 'View only']
+           : !S.preset ? ['warn', 'Needs a schedule']
            : !S.steps.length ? ['warn', 'Add a step']
            : holderEmpty() ? ['warn', 'Add instructions to the empty step']
+           : hl.length ? ['warn', hl[0].text]
            : ['ok', 'Ready to schedule'];
     var el = document.getElementById('tb-status');
     el.className = 'status ' + st[0];
-    el.lastChild.textContent = st[1];
+    el.lastChild.textContent = running() ? 'Running…' : st[1];
     var b = document.getElementById('btn-schedule');
     b.disabled = !isReady();
     if (!isReady()) b.title = st[1]; else b.removeAttribute('title');
+    var tb = document.getElementById('btn-test');
+    if (tb) {
+      var can = !!editJobId && !S.dirty && isReady() && !running();
+      tb.disabled = !can;
+      if (can) tb.title = 'Run this workflow once now';
+      else tb.title = !isReady() ? st[1] : !editJobId ? 'Schedule this workflow first, then Test runs it once now.'
+        : S.dirty ? 'Save your changes first, then Test runs it once now.' : 'Running…';
+    }
   }
   var toastTimer = null;
   function setToast(text, cls) {
@@ -348,7 +393,12 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
     tidy: '<rect x="4" y="4" width="7" height="5" rx="1"/><rect x="13" y="4" width="7" height="5" rx="1"/><rect x="4" y="15" width="16" height="5" rx="1"/>',
     note: '<path d="M5 4h14v11l-5 5H5z"/><path d="M14 20v-5h5"/>',
-    gear: '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>'
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>',
+    'if': '<path d="M12 3v6M12 9l-6 6M12 9l6 6"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/>',
+    par: '<path d="M12 3v5M12 8 6 14M12 8l6 6M6 14v5M18 14v5"/>',
+    merge: '<path d="M6 4v4l6 6M18 4v4l-6 6M12 14v6"/>',
+    warn: '<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.01"/>',
+    unlink: '<path d="M9 15 6.5 17.5a3 3 0 0 1-4-4L5 11M15 9l2.5-2.5a3 3 0 0 1 4 4L19 13M9 9l6 6"/>'
   };
   var ic = function (n, s) {
     return '<svg class="i" viewBox="0 0 24 24"' + (s ? ' style="' + s + '"' : '') + '>' + I[n] + '</svg>';
@@ -399,7 +449,131 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   function slotPos(i) { return isH() ? { x: i * (W + HGAP), y: 0 } : { x: 0, y: i * (H + GAP) }; }
   function chainLen(n) { return isH() ? n * W + (n - 1) * HGAP : n * H + (n - 1) * GAP; }   // along the flow axis
   var GRID = 20, CLR = 20;   // snap grid; clearance kept between dropped nodes
-  function nodePos(k, i) { return S.free && S.pos[k] ? S.pos[k] : slotPos(i); }
+  function nodePos(k, i) {
+    if (S.free && S.pos[k]) return S.pos[k];
+    if (S.edges) { var a = arranged()[k]; if (a) return a; }
+    return slotPos(i);
+  }
+  function posOf(k) {
+    var seq = chain();
+    for (var i = 0; i < seq.length; i++) if (seq[i].k === k) return nodePos(k, i);
+    return null;
+  }
+  // ── Connections. S.edges is null while the workflow is a straight chain (the edges are then the chain itself);
+  // the first connect / disconnect / flow step turns them into an explicit list. ──
+  function typeOf(k) {
+    if (k === 'trig') return 'trigger';
+    if (k === 'out') return 'output';
+    var i = stepIndex(k);
+    return i < 0 ? '' : (S.steps[i].type || 'skill');
+  }
+  function edgeKey(e) { return 'e:' + e.s + '|' + e.sh + '|' + e.t; }
+  function edgeList() {
+    if (S.edges) return S.edges;
+    var seq = chain(), r = [];
+    for (var i = 0; i < seq.length - 1; i++) r.push({ s: seq[i].k, sh: 'out', t: seq[i + 1].k });
+    return r;
+  }
+  function materialize() { if (!S.edges) S.edges = edgeList(); }
+  function normalize() {         // a graph that is a plain chain again goes back to being one (steps re-ordered along the path)
+    if (!S.edges || S.ro || S.steps.some(function (s) { return s.type; })) return;
+    if (!S.edges.length && !S.steps.length) { S.edges = null; return; }
+    var next = {}, n = S.edges.length;
+    for (var i = 0; i < n; i++) {
+      var e = S.edges[i];
+      if (e.sh !== 'out' || next[e.s]) return;
+      next[e.s] = e.t;
+    }
+    if (n !== S.steps.length + 1) return;
+    var by = {}, seen = {}, order = [], k = 'trig';
+    S.steps.forEach(function (s) { by[s.uid] = s; });
+    for (var g = 0; g <= S.steps.length; g++) {
+      k = next[k];
+      if (!k) return;
+      if (k === 'out') break;
+      if (!by[k] || seen[k]) return;
+      seen[k] = true; order.push(by[k]);
+    }
+    if (k !== 'out' || order.length !== S.steps.length) return;
+    S.steps = order; S.edges = null;
+  }
+  function reaches(from, to) {
+    var el = edgeList(), seen = {}, q = [from];
+    while (q.length) {
+      var k = q.pop();
+      if (k === to) return true;
+      if (seen[k]) continue;
+      seen[k] = true;
+      el.forEach(function (e) { if (e.s === k) q.push(e.t); });
+    }
+    return false;
+  }
+  // Layered layout for a graph: a node sits one layer after its deepest source (Output always last), siblings side by side
+  // 60px apart across the flow, Yes before No. Cached on direction + step list + edges.
+  var arrCache = { key: '', pos: null };
+  function arranged() {
+    var key = S.dir + '|' + S.steps.map(function (s) { return s.uid; }).join() + '|' +
+      S.edges.map(function (e) { return e.s + '.' + e.sh + '.' + e.t; }).join();
+    if (arrCache.key === key && arrCache.pos) return arrCache.pos;
+    var keys = chain().map(function (e) { return e.k; }), n = keys.length, layer = {}, idx = {}, h = isH(), pos = {};
+    keys.forEach(function (k, i) { layer[k] = 0; idx[k] = i; });
+    for (var it = 0; it <= n; it++) {
+      var moved = false;
+      S.edges.forEach(function (e) {
+        if (e.s === 'out' || e.t === 'out' || !(e.s in layer) || !(e.t in layer)) return;
+        if (layer[e.t] < layer[e.s] + 1) { layer[e.t] = layer[e.s] + 1; moved = true; }
+      });
+      if (!moved) break;
+    }
+    var last = 0;
+    keys.forEach(function (k) { if (k !== 'out') last = Math.max(last, layer[k]); });
+    layer.out = last + 1;
+    var rows = [], rank = {};
+    keys.forEach(function (k) { (rows[layer[k]] = rows[layer[k]] || []).push(k); });
+    rows.forEach(function (row, l) {
+      if (!row) return;
+      var sc = {};
+      row.forEach(function (k) {
+        var b = 1e6;
+        S.edges.forEach(function (e) {
+          if (e.t === k && rank[e.s] != null) b = Math.min(b, rank[e.s] * 2 + (e.sh === 'no' ? 1 : 0));
+        });
+        sc[k] = b;
+      });
+      row.sort(function (a, b) { return sc[a] - sc[b] || idx[a] - idx[b]; });
+      var minor = h ? H + GAP : W + GAP, major = h ? W + HGAP : H + GAP, off = snapG(-(row.length - 1) * minor / 2) || 0;
+      row.forEach(function (k, i) {
+        rank[k] = i;
+        var m = off + i * minor, a = l * major;
+        pos[k] = h ? { x: a, y: m } : { x: m, y: a };
+      });
+    });
+    arrCache = { key: key, pos: pos };
+    return pos;
+  }
+  function runOrder() {          // topological run order of the steps, ties by position (top then left; left then top when horizontal)
+    var seq = chain(), el = edgeList(), indeg = {}, done = {}, order = {}, n = 0;
+    seq.forEach(function (e) { indeg[e.k] = 0; });
+    el.forEach(function (e) { if (e.t in indeg) indeg[e.t]++; });
+    var pos = {};
+    seq.forEach(function (e, i) { pos[e.k] = nodePos(e.k, i); });
+    var before = function (a, b) {
+      var p = pos[a], q = pos[b];
+      return isH() ? (p.x - q.x || p.y - q.y) : (p.y - q.y || p.x - q.x);
+    };
+    var ready = seq.map(function (e) { return e.k; }).filter(function (k) { return indeg[k] === 0; });
+    var left = seq.map(function (e) { return e.k; });
+    while (left.length) {
+      if (!ready.length) { ready = [left.slice().sort(before)[0]]; }   // a loop (invalid): keep numbering anyway
+      ready.sort(before);
+      var k = ready.shift();
+      if (done[k]) continue;
+      done[k] = true; left.splice(left.indexOf(k), 1);
+      if (k !== 'trig' && k !== 'out') order[k] = ++n;
+      el.forEach(function (e) { if (e.s === k && !done[e.t] && --indeg[e.t] === 0) ready.push(e.t); });
+    }
+    return order;
+  }
   function bounds() {          // world box around every node and note
     var x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
     var grow = function (p, w, h) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x + w); y1 = Math.max(y1, p.y + h); };
@@ -418,6 +592,10 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
           y: B.h * z > ch - 80 ? 40 - B.y * z : (ch - B.h * z) / 2 - B.y * z };
       }
       return { z: S.view.z, tx: S.view.x, ty: S.view.y, total: total, ch: ch, cw: cw, B: B };
+    } else if (S.edges) {      // a graph: fitted to its layered box, anchored left when it is wider than the canvas
+      z = S.zoomAdj != null ? S.zoomAdj : Math.max(.6, Math.min(1, (cw - 120) / B.w, (ch - 130) / B.h));
+      tx = B.w * z > cw - 80 ? 40 - B.x * z : (cw - B.w * z) / 2 - B.x * z;
+      ty = B.h * z > ch - 80 ? 40 - B.y * z : (ch - B.h * z) / 2 - B.y * z;
     } else if (isH()) {
       z = S.zoomAdj != null ? S.zoomAdj : Math.max(.6, Math.min(1, (cw - 120) / total));   // auto-fit floor; a longer chain anchors at the left (tx 40) and pans
       tx = Math.max(40, (cw - total * z) / 2); ty = (ch - H * z) / 2;
@@ -434,18 +612,21 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   function selectedUid() { return stepIndex(S.sel) >= 0 ? S.sel : null; }
 
   // ── History (mock lines 276-279) over steps + preset + memory ──
-  function snap() { return JSON.stringify({ steps: S.steps, preset: S.preset, mem: S.mem, free: S.free, pos: S.pos, notes: S.notes, dir: S.dir }); }
+  function snap() { return JSON.stringify({ steps: S.steps, preset: S.preset, mem: S.mem, free: S.free, pos: S.pos, notes: S.notes, dir: S.dir, edges: S.edges }); }
   function restore(json) {
     var o = JSON.parse(json);
-    S.steps = o.steps; S.preset = o.preset; S.mem = o.mem;
+    S.steps = o.steps; S.preset = o.preset; S.mem = o.mem; S.edges = o.edges || null;
     S.free = !!o.free; S.pos = o.pos || {}; S.notes = o.notes || []; S.dir = o.dir || S.dir;
-    if (S.sel !== 'trig' && S.sel !== 'out' && stepIndex(S.sel) < 0 && noteIndex(S.sel) < 0) S.sel = null;
+    if (S.sel !== 'trig' && S.sel !== 'out' && stepIndex(S.sel) < 0 && noteIndex(S.sel) < 0 && !/^e:/.test(S.sel || '')) S.sel = null;
+    if (/^e:/.test(S.sel || '') && !edgeList().some(function (e) { return edgeKey(e) === S.sel; })) S.sel = null;
   }
   function commit(fn) {
+    if (S.ro) return;
     S.hist.push(snap()); S.redo = [];
     fn();
+    normalize();
     if (S.free) { ensurePos(); revealSel(); }
-    S.dirty = true;
+    S.dirty = true; S.run = null;
     render();
   }
   function revealSel() {         // the camera is fixed while hand-arranging: bring a node or note that landed off screen into view
@@ -472,10 +653,12 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   }
   // Edge between two node boxes (top-left corners). Ports are fixed by direction: bottom -> top (vertical),
   // right -> left (horizontal). Aligned forward edges stay straight lines; anything else is a bezier.
-  function edgeGeom(a, b) {
-    var h = isH(), sx, sy, tx, ty;
-    if (h) { sx = a.x + W; sy = a.y + H / 2; tx = b.x; ty = b.y + H / 2; }
-    else { sx = a.x + W / 2; sy = a.y + H; tx = b.x + W / 2; ty = b.y; }
+  // An If has two output ports, Yes and No, at 1/3 and 2/3 of its output side.
+  function portOff(sh) { return sh === 'yes' ? 1 : sh === 'no' ? 2 : 0; }
+  function edgeGeom(a, b, sh) {
+    var h = isH(), sx, sy, tx, ty, f = portOff(sh);
+    if (h) { sx = a.x + W; sy = f ? a.y + Math.round(f * H / 3) : a.y + H / 2; tx = b.x; ty = b.y + H / 2; }
+    else { sx = f ? a.x + Math.round(f * W / 3) : a.x + W / 2; sy = a.y + H; tx = b.x + W / 2; ty = b.y; }
     var r = { sx: sx, sy: sy, tx: tx, ty: ty, x: (sx + tx) / 2, y: (sy + ty) / 2 };
     if (h ? (sy === ty && tx > sx) : (sx === tx && ty > sy)) { r.d = 'M' + sx + ',' + sy + ' L' + tx + ',' + ty; return r; }
     var k = Math.max(40, Math.abs(h ? tx - sx : ty - sy) / 2);
@@ -491,6 +674,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   // Arrow under a dragged step (world point = its centre): the chain without that step, edge i sits
   // between its i-th and (i+1)-th nodes, so dropping there inserts at step index i. -1 = none / no change.
   function hotEdgeAt(k, cx, cy) {
+    if (S.edges) return -1;        // a graph is re-wired with ports, not by dropping a step on an arrow
     var seq = chain().filter(function (e) { return e.k !== k; }), from = stepIndex(k), best = -1, bd = 40;
     for (var i = 0; i < seq.length - 1; i++) {
       var g = edgeGeom(nodePos(seq[i].k, i), nodePos(seq[i + 1].k, i + 1)), d = segDist(cx, cy, g.sx, g.sy, g.tx, g.ty);
@@ -516,12 +700,26 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   function enterFree() {         // pin every node where it sits now; the camera stays exactly where it is
     if (S.free) return;
     var L = layout();
-    chain().forEach(function (e, i) { S.pos[e.k] = slotPos(i); });
+    var pins = {};
+    chain().forEach(function (e, i) { var p = nodePos(e.k, i); pins[e.k] = { x: p.x, y: p.y }; });
+    S.pos = pins;
     S.free = true; S.view = { z: L.z, x: L.tx, y: L.ty };
   }
   function tidy() {              // back to the arranged layout in the current direction; notes step out of the way
     if (!S.free) return;
     S.free = false; S.pos = {}; S.view = null; S.zoomAdj = null; S.panX = 0; S.panY = 0;
+    if (S.edges) {               // a graph: notes clear the layered box (nodes only)
+      var x1 = -1e9, y1 = -1e9, ap = arranged();
+      Object.keys(ap).forEach(function (k) { x1 = Math.max(x1, ap[k].x + W); y1 = Math.max(y1, ap[k].y + H); });
+      var hh = isH(), bx0 = 1e9, by0 = 1e9;
+      Object.keys(ap).forEach(function (k) { bx0 = Math.min(bx0, ap[k].x); by0 = Math.min(by0, ap[k].y); });
+      S.notes.forEach(function (o) {
+        if (o.x < x1 + CLR && o.x + o.w > bx0 - CLR && o.y < y1 + CLR && o.y + o.h > by0 - CLR) {
+          if (hh) o.y = snapG(y1 + 60); else o.x = snapG(x1 + 60);
+        }
+      });
+      return;
+    }
     var len = chainLen(chain().length), h = isH();
     S.notes.forEach(function (o) {
       var across = h ? o.y < H + CLR && o.y + o.h > -CLR : o.x < W + CLR && o.x + o.w > -CLR;
@@ -551,11 +749,22 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   function removeStep(uid) {
     var i = stepIndex(uid);
     if (i < 0) return;
-    commit(function () { S.steps.splice(i, 1); S.sel = null; });
+    commit(function () {
+      if (S.edges) {              // a plain step hands its neighbours to each other; If / Parallel / Merge just lose their edges
+        var ins = S.edges.filter(function (e) { return e.t === uid; }), outs = S.edges.filter(function (e) { return e.s === uid; });
+        var plain = !S.steps[i].type;
+        S.edges = S.edges.filter(function (e) { return e.s !== uid && e.t !== uid; });
+        if (plain && ins.length === 1 && outs.length === 1) {
+          var br = { s: ins[0].s, sh: ins[0].sh, t: outs[0].t };
+          if (!S.edges.some(function (e) { return edgeKey(e) === edgeKey(br); })) S.edges.push(br);
+        }
+      }
+      S.steps.splice(i, 1); S.sel = null;
+    });
   }
   function moveStep(uid, to) {
     var i = stepIndex(uid);
-    if (i < 0 || to < 0 || to >= S.steps.length || to === i) return;
+    if (S.edges || i < 0 || to < 0 || to >= S.steps.length || to === i) return;
     commit(function () { var s = S.steps.splice(i, 1)[0]; S.steps.splice(to, 0, s); S.sel = uid; });
   }
   // ── Add-step picker: popover over the canvas, anchored at an insert index ──
@@ -570,11 +779,24 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     S.pk = null; S.qry = ''; S.all = false;
     render();
   }
+  var FLOW_TYPE = { __if: 'if', __parallel: 'parallel', __merge: 'merge' };
   function addAt(id, at) {
-    var uid = 'u' + (++uidSeq);
-    at = Math.max(0, Math.min(S.steps.length, at));
+    var uid = 'u' + (++uidSeq), ft = FLOW_TYPE[id];
+    if (ft && !FLOW_ON) return;
     commit(function () {
-      S.steps.splice(at, 0, { uid: uid, id: id, ins: '', holder: false });
+      if (ft) materialize();
+      if (!S.edges) {
+        at = Math.max(0, Math.min(S.steps.length, at));
+        S.steps.splice(at, 0, { uid: uid, id: id, ins: '', holder: false });
+      } else {                    // a graph: the new step joins the end of the list and is spliced into the arrow it was added on
+        var item = { uid: uid, id: ft ? '' : id, ins: '', holder: false };
+        if (ft) { item.type = ft; if (ft === 'if') item.q = ''; }
+        S.steps.push(item);
+        var e = at >= 0 ? S.edges[at] : null;
+        if (e) {
+          S.edges.splice(at, 1, { s: e.s, sh: e.sh, t: uid }, { s: uid, sh: ft === 'if' ? 'yes' : 'out', t: e.t });
+        }
+      }
       S.sel = uid; if (!S.free) S.zoomAdj = null;
       S.pk = null; S.qry = ''; S.all = false;
     });
@@ -595,7 +817,13 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     var uid = selectedUid(), ni = noteIndex(S.sel);
     if (uid) {
       var i = stepIndex(uid), s = S.steps[i], nu = 'u' + (++uidSeq);
-      commit(function () { S.steps.splice(i + 1, 0, { uid: nu, id: s.id, ins: s.ins, holder: s.holder }); S.sel = nu; });
+      if (s.type === 'unsupported') return;
+      commit(function () {
+        var c = { uid: nu, id: s.id, ins: s.ins, holder: s.holder };
+        if (s.type) c.type = s.type;
+        if (s.q !== undefined) c.q = s.q;
+        S.steps.splice(i + 1, 0, c); S.sel = nu;      // in a graph the copy is not connected to anything
+      });
     } else if (ni >= 0) {
       var n = S.notes[ni], nn = 'note' + (++uidSeq);
       commit(function () { S.notes.push({ uid: nn, x: n.x + GRID * 2, y: n.y + GRID * 2, w: n.w, h: n.h, text: n.text }); S.sel = nn; });
@@ -614,15 +842,21 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     return true;
   }
   function pickRow(c) {
-    return '<button class="pk-row" data-pick="' + attr(c.id) + '"><span class="tile">' + iconFor(c.id) +
+    return '<button class="pk-row" data-pick="' + attr(c.id) + '"><span class="tile">' + (c.icon ? ic(c.icon) : iconFor(c.id)) +
       '</span><span class="t"><span class="nm">' + esc(c.label) + '</span><span class="ds" title="' + attr(c.description) + '">' +
       esc(c.description) + '</span></span></button>';
   }
   function pickerList() {        // a sticky note is not a step: it sits above the steps and needs no palette
     var qq = S.qry.trim().toLowerCase();
-    if (qq && 'note sticky'.indexOf(qq) < 0 && qq.indexOf('note') < 0) return pickerSteps();
+    if (qq && 'note sticky'.indexOf(qq) < 0 && qq.indexOf('note') < 0) return pickerFlow() + pickerSteps();
     return '<div class="sec">On the canvas</div><button class="pk-row" data-pick="__note"><span class="tile">' + ic('note') +
-      '</span><span class="t"><span class="nm">Note</span><span class="ds">A sticky note for you. It is never run.</span></span></button>' + pickerSteps();
+      '</span><span class="t"><span class="nm">Note</span><span class="ds">A sticky note for you. It is never run.</span></span></button>' + pickerFlow() + pickerSteps();
+  }
+  function pickerFlow() {        // If / Parallel / Merge: only while they are switched on
+    if (!FLOW_ON) return '';
+    var qq = S.qry.trim().toLowerCase();
+    var rows = FLOW_ROWS.filter(function (c) { return !qq || (c.label + ' ' + c.description).toLowerCase().indexOf(qq) >= 0; });
+    return rows.length ? '<div class="sec">Flow</div>' + rows.map(pickRow).join('') : '';
   }
   function pickerSteps() {
     if (palState === 'loading') return '<div class="pk-empty">Loading skills…</div>';
@@ -633,7 +867,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     var qq = S.qry.trim().toLowerCase();
     if (qq) {
       var r = PAL.filter(function (c) { return (c.label + ' ' + c.description).toLowerCase().indexOf(qq) >= 0; });
-      return r.length ? r.map(pickRow).join('') : '<div class="pk-empty">No step matches "' + esc(S.qry) + '".</div>';
+      return r.length ? r.map(pickRow).join('') : pickerFlow() ? '' : '<div class="pk-empty">No step matches "' + esc(S.qry) + '".</div>';
     }
     var h = '<div class="sec">Suggested</div>' +
       SUGG.map(palRow).filter(Boolean).map(pickRow).join('');
@@ -646,9 +880,9 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   }
   function pickerHTML(L, z, tx, ty) {
     var cw = canvasEl.clientWidth || 900, px = 12, py = 52;
-    if (S.pk.from === 'edge') {      // beside (vertical) or under (horizontal) the edge it was opened from, clamped inside the canvas
-      var c = chain(), at = Math.min(S.pk.at, c.length - 2);
-      var g = edgeGeom(nodePos(c[at].k, at), nodePos(c[at + 1].k, at + 1));
+    if (S.pk.from === 'edge' && edgeList()[Math.max(0, Math.min(S.pk.at, edgeList().length - 1))]) {      // beside (vertical) or under (horizontal) the edge it was opened from, clamped inside the canvas
+      var el = edgeList(), at = Math.max(0, Math.min(S.pk.at, el.length - 1)), pe = el[at];
+      var g = edgeGeom(posOf(pe.s), posOf(pe.t), pe.sh);
       if (isH()) {
         px = Math.max(8, Math.min(cw - 336, tx + g.x * z - 160));
         py = Math.max(8, Math.min(L.ch - 452, ty + (g.y + H / 2 + 30) * z));
@@ -674,6 +908,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
         return r.json();
       })
       .then(function (d) {
+        FLOW_ON = !!d && d.flow_enabled === true;
         PAL = (d && Array.isArray(d.skills) ? d.skills : []).filter(function (s) { return s && s.id; })
           .map(function (s) { return { id: String(s.id), label: String(s.label || s.id), description: String(s.description || '') }; });
         palState = 'ok';
@@ -683,56 +918,120 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   }
 
   // ── Render ──
+  // Ports sit on the node's outer edge: input top / left, outputs bottom / right (an If has Yes and No at 1/3 and 2/3).
+  function portHTML(k, kind, h, on) {
+    var f = portOff(h), x, y, lab = '';
+    if (isH()) { x = kind === 'in' ? -1 : W - 1; y = (f ? Math.round(f * H / 3) : H / 2) - 1; }
+    else { x = (f ? Math.round(f * W / 3) : W / 2) - 1; y = kind === 'in' ? -1 : H - 1; }
+    if (f) {
+      lab = '<span class="pl" style="left:' + (isH() ? W + 8 : x + 8) + 'px;top:' + (isH() ? y - 14 : H + 2) + 'px">' + (h === 'yes' ? 'Yes' : 'No') + '</span>';
+    }
+    return '<span class="wf-port' + (on ? ' on' : '') + '" data-port="' + kind + '" data-k="' + attr(k) + '" data-h="' + h + '" style="left:' + x + 'px;top:' + y + 'px" title="' +
+      (kind === 'in' ? 'Drop a connection here' : h === 'yes' ? 'Yes: drag to the step that runs on Yes' : h === 'no' ? 'No: drag to the step that runs on No' : 'Drag to the next step') + '"></span>' + lab;
+  }
   function nodeHTML(o) {
-    return '<div class="rf-node' + (o.sel ? ' sel' : '') + (o.ghost ? ' ghost' : '') + (o.lift ? ' lift' : '') +
-      '" data-n="' + esc(o.k) + '"' + (o.step ? ' data-step="' + esc(o.k) + '"' : '') +
+    var ports = '';
+    if (o.tgt) ports += portHTML(o.k, 'in', 'in', !!o.tgtOn);
+    (o.srcs || []).forEach(function (h) { ports += portHTML(o.k, 'out', h, !!(o.srcOn && o.srcOn[h])); });
+    return '<div class="rf-node' + (o.sel ? ' sel' : '') + (o.ghost ? ' ghost' : '') + (o.lift ? ' lift' : '') + (o.bad ? ' bad' : '') + (o.cls ? ' ' + o.cls : '') +
+      '" data-n="' + esc(o.k) + '"' + (o.step ? ' data-step="' + esc(o.k) + '"' : '') + (o.title ? ' title="' + attr(o.title) + '"' : '') +
       ' style="top:' + o.y + 'px' + (o.dx ? ';left:' + o.dx + 'px' : '') + '" tabindex="0">' +
-      (o.tgt ? '<span class="rf-handle t"></span>' : '') + (o.bd ? '<span class="bd" title="Run order">' + o.bd + '</span>' : '') +
+      ports + (o.bd ? '<span class="bd" title="Run order">' + o.bd + '</span>' : '') +
+      (o.hp ? '<span class="hp" title="' + attr(o.hp) + '">' + esc(o.hp) + '</span>' : '') +
+      (o.rs ? '<span class="rs ' + o.rs.state + '">' + esc(o.rs.text) + '</span>' : '') +
       '<div class="tile">' + o.tile + '</div>' +
       '<div class="nt"><div class="tp">' + esc(o.tp) + '</div><div class="lb">' + esc(o.lb) + '</div>' +
-      '<div class="mt' + (o.ph ? ' ph' : '') + '">' + esc(o.mt) + '</div></div>' +
-      (o.src ? '<span class="rf-handle b"></span>' : '') + '</div>';
+      '<div class="mt' + (o.ph ? ' ph' : '') + '">' + esc(o.mt) + '</div></div></div>';
   }
+  var Q_PLACEHOLDER = 'Ask Gator a Yes/No question';
   function stepMeta(s) {
+    if (s.type === 'if') return { lb: s.q || Q_PLACEHOLDER, mt: 'Takes the Yes or the No path', ph: !s.q };
+    if (s.type === 'parallel') return { lb: 'Run every path at once', mt: 'Splits into several paths', ph: false };
+    if (s.type === 'merge') return { lb: 'Waits for every path', mt: 'Joins the paths into one', ph: false };
+    if (s.type === 'unsupported') return { lb: 'Unsupported step', mt: 'Kept as saved. It cannot run here.', ph: false };
     var nm = stepName(s.id);
     return s.ins ? { lb: nm, mt: s.ins, ph: false } : { lb: nm, mt: 'What should ' + nm + ' do?', ph: true };
+  }
+  function stepTile(s) {
+    return s.type === 'if' ? ic('if') : s.type === 'parallel' ? ic('par') : s.type === 'merge' ? ic('merge') : s.type === 'unsupported' ? ic('warn') : iconFor(s.id);
+  }
+  var RUN_TXT = { running: 'Running', done: 'Done', failed: 'Failed', blocked: 'Blocked', skipped: 'Skipped' };
+  function runPill(k, s) {       // live state of the last Test run on a node
+    var r = S.run && S.run.nodes && S.run.nodes[k];
+    if (!r) return null;
+    var txt = RUN_TXT[r.state] || r.state;
+    if (r.state === 'done' && s && s.type === 'if' && (r.detail === 'yes' || r.detail === 'no')) txt = r.detail === 'yes' ? 'Yes' : 'No';
+    return { state: r.state, text: txt, err: r.state === 'failed' ? r.detail : '' };
   }
   function render() { renderCanvas(); paintInspector(); }
   function renderCanvas() {
     var L = layout(), z = L.z, tx = L.tx, ty = L.ty;
     var dragging = !!(S.drag && S.drag.moved && S.drag.kind === 'node');
     var dragK = dragging ? S.drag.k : null;
-    var dragStep = dragging && stepIndex(dragK) >= 0;       // a lifted step leaves the chain; trigger / output stay in it
+    var graph = !!S.edges;
+    var dragStep = dragging && !graph && stepIndex(dragK) >= 0;       // a lifted step leaves the chain; trigger / output stay in it
     var seq = chain().filter(function (e) { return !(dragStep && e.k === dragK); });
     var nodes = '', edges = '', ebs = '', notes = '';
+    var el = edgeList(), ord = graph ? runOrder() : null, hmap = {}, inOn = {}, outOn = {};
+    healthIssues().forEach(function (x) { if (x.key && !hmap[x.key]) hmap[x.key] = x.text; });
+    el.forEach(function (e) { inOn[e.t] = true; (outOn[e.s] = outOn[e.s] || {})[e.sh] = true; });
+    var ext = function (o, k, s) {         // health pill, order badge and live run state shared by every node kind
+      var rp = runPill(k, s);
+      if (hmap[k] && !S.run) { o.hp = hmap[k]; o.bad = true; }
+      if (rp) { o.rs = rp; o.cls = 'run-' + rp.state; if (rp.err) o.title = rp.err; }
+      o.tgtOn = !!inOn[k]; o.srcOn = outOn[k];
+      if (S.wire && S.wire.moved && S.wire.over === k) o.cls = (o.cls ? o.cls + ' ' : '') + 'drop';
+      return o;
+    };
     seq.forEach(function (e, i) {
       var p = nodePos(e.k, i), y = p.y, dx = p.x, lift = dragging && e.k === dragK;
       if (e.k === 'trig') {
         var ghost = S.preset === null;
-        nodes += nodeHTML({ k: 'trig', y: y, dx: dx, tile: ic('clock'), tp: 'When', ghost: ghost, ph: ghost, sel: S.sel === 'trig', src: true, lift: lift,
-          lb: ghost ? 'When should this run?' : preLabel(S.preset), mt: ghost ? 'Choose a schedule' : (S.tz || 'Default timezone') });
+        nodes += nodeHTML(ext({ k: 'trig', y: y, dx: dx, tile: ic('clock'), tp: 'When', ghost: ghost, ph: ghost, sel: S.sel === 'trig', srcs: ['out'], lift: lift,
+          lb: ghost ? 'When should this run?' : preLabel(S.preset), mt: ghost ? 'Choose a schedule' : (S.tz || 'Default timezone') }, 'trig'));
       } else if (e.k === 'out') {
-        nodes += nodeHTML({ k: 'out', y: y, dx: dx, tile: ic('send'), tp: 'Output', lb: 'Report in Gator chat', lift: lift,
-          mt: S.mem ? 'Remembers across runs' : 'Nothing is sent to anyone', tgt: true, sel: S.sel === 'out' });
+        nodes += nodeHTML(ext({ k: 'out', y: y, dx: dx, tile: ic('send'), tp: 'Output', lb: 'Report in Gator chat', lift: lift,
+          mt: S.mem ? 'Remembers across runs' : 'Nothing is sent to anyone', tgt: true, sel: S.sel === 'out' }, 'out'));
       } else {
-        var m = stepMeta(e.s);
-        nodes += nodeHTML({ k: e.k, y: y, dx: dx, tile: iconFor(e.s.id), tp: 'Step ' + i, lb: m.lb, mt: m.mt, ph: m.ph,
-          sel: S.sel === e.k, tgt: true, src: true, step: true, bd: S.free ? i : 0 });
+        var m = stepMeta(e.s), ty2 = e.s.type, n = graph ? ord[e.k] : i;
+        nodes += nodeHTML(ext({ k: e.k, y: y, dx: dx, tile: stepTile(e.s), tp: ty2 === 'if' ? 'If' : ty2 === 'parallel' ? 'Parallel' : ty2 === 'merge' ? 'Merge' : ty2 === 'unsupported' ? 'Unsupported step' : 'Step ' + n,
+          lb: m.lb, mt: m.mt, ph: m.ph, sel: S.sel === e.k, tgt: ty2 !== 'unsupported', srcs: ty2 === 'unsupported' ? [] : ty2 === 'if' ? ['yes', 'no'] : ['out'],
+          step: true, bd: (graph || S.free) && ty2 !== 'unsupported' ? n : 0 }, e.k, e.s));
       }
     });
     var hotEdge = dragStep ? S.drag.hot : -1;
-    for (var i = 0; i < seq.length - 1; i++) {
-      var g = edgeGeom(nodePos(seq[i].k, i), nodePos(seq[i + 1].k, i + 1));
-      var hot = i === hotEdge;
-      edges += '<path class="rf-edge' + (hot ? ' hot' : '') + '" d="' + g.d + '" marker-end="url(#' + (hot ? 'ah' : 'ad') + ')"/>';
-      if (hot) ebs += '<span class="eb move" style="left:' + g.x + 'px;top:' + g.y + 'px">Move here</span>';
-      else ebs += '<button class="eb' + (S.pk && S.pk.at === i ? ' on' : '') + '" data-add="' + i +
-        '" title="Add a step here" aria-label="Add a step here" style="left:' + g.x + 'px;top:' + g.y + 'px">' + ic('plus') + '</button>';
+    if (graph || !dragStep) {            // every arrow: a visible line, a wider invisible one to click, and a "+" to add a step on it
+      el.forEach(function (ed, i) {
+        var a = posOf(ed.s), b = posOf(ed.t);
+        if (!a || !b) return;
+        var g = edgeGeom(a, b, ed.sh), ek = edgeKey(ed), esel = S.sel === ek;
+        edges += '<path class="rf-edge' + (esel ? ' sel' : '') + '" d="' + g.d + '" marker-end="url(#' + (esel ? 'ah' : 'ad') + ')"/>' +
+          '<path class="rf-edge-hit" data-ek="' + attr(ek) + '" d="' + g.d + '"/>';
+        ebs += '<button class="eb' + (S.pk && S.pk.at === i ? ' on' : '') + '" data-add="' + i +
+          '" title="Add a step here" aria-label="Add a step here" style="left:' + g.x + 'px;top:' + g.y + 'px">' + ic('plus') + '</button>';
+        if (esel && !S.ro) {
+          ebs += '<button class="eb del" data-act="deledge" data-ek="' + attr(ek) + '" title="Remove this connection" aria-label="Remove this connection" style="left:' +
+            (g.x + (isH() ? 0 : 26)) + 'px;top:' + (g.y + (isH() ? 26 : 0)) + 'px">' + ic('unlink') + '</button>';
+        }
+      });
+    } else {                              // a step is lifted: the rest of the chain closes the gap and the arrow under it lights up
+      for (var i = 0; i < seq.length - 1; i++) {
+        var g2 = edgeGeom(nodePos(seq[i].k, i), nodePos(seq[i + 1].k, i + 1));
+        var hot = i === hotEdge;
+        edges += '<path class="rf-edge' + (hot ? ' hot' : '') + '" d="' + g2.d + '" marker-end="url(#' + (hot ? 'ah' : 'ad') + ')"/>';
+        if (hot) ebs += '<span class="eb move" style="left:' + g2.x + 'px;top:' + g2.y + 'px">Move here</span>';
+        else ebs += '<button class="eb' + (S.pk && S.pk.at === i ? ' on' : '') + '" data-add="' + i +
+          '" title="Add a step here" aria-label="Add a step here" style="left:' + g2.x + 'px;top:' + g2.y + 'px">' + ic('plus') + '</button>';
+      }
+    }
+    if (S.wire && S.wire.moved) {         // the connection being drawn: from the port to the pointer
+      var wp = posOf(S.wire.k), wg = edgeGeom(wp, wp, S.wire.sh);
+      edges += '<path class="rf-edge wire" d="M' + wg.sx + ',' + wg.sy + ' L' + S.wire.x + ',' + S.wire.y + '"/>';
     }
     if (dragStep) {   // the lifted step follows the pointer; the rest of the chain closes the gap
       var ds = S.steps[stepIndex(dragK)], dm = stepMeta(ds), dp = S.pos[dragK];
       nodes += nodeHTML({ k: 'drag', y: dp.y, dx: dp.x,
-        tile: iconFor(ds.id), tp: 'Moving', lb: dm.lb, mt: dm.mt, ph: dm.ph, lift: true, sel: true, tgt: true, src: true });
+        tile: stepTile(ds), tp: 'Moving', lb: dm.lb, mt: dm.mt, ph: dm.ph, lift: true, sel: true });
     }
     S.notes.forEach(function (n) {
       notes += '<div class="note' + (S.sel === n.uid ? ' sel' : '') + '" data-note="' + attr(n.uid) + '" style="left:' + n.x + 'px;top:' + n.y +
@@ -753,15 +1052,15 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     }).join('') + '</defs>';
     // NodeToolbar: right of the selected step (vertical) or above it (horizontal); trigger/output are not deletable
     var ntb = '', si = stepIndex(S.sel);
-    if (si >= 0 && !dragging) {
-      var np = nodePos(S.sel, si + 1), h = isH();
+    if (si >= 0 && !dragging && !S.ro) {
+      var np = nodePos(S.sel, si + 1), h = isH(), unsup = S.steps[si].type === 'unsupported';
       var ntbPos = h ? 'left:' + (tx + (np.x + W / 2) * z) + 'px;top:' + (ty + np.y * z - 10) + 'px'
                      : 'left:' + (tx + (np.x + W + 12) * z) + 'px;top:' + (ty + (np.y + H / 2) * z) + 'px';
       ntb = '<div class="ntb' + (h ? ' top' : '') + '" style="' + ntbPos + '">' +
-        '<button class="rf-btn sq" data-act="up" title="' + (h ? 'Move left' : 'Move up') + '"' + (si === 0 ? ' disabled' : '') + '>' + ic(h ? 'left' : 'up') + '</button>' +
-        '<button class="rf-btn sq" data-act="down" title="' + (h ? 'Move right' : 'Move down') + '"' + (si === S.steps.length - 1 ? ' disabled' : '') + '>' + ic(h ? 'right' : 'down') + '</button>' +
-        '<button class="rf-btn sq" data-act="dup" title="Duplicate (Ctrl+D)" aria-label="Duplicate step">' + ic('copy') + '</button>' +
-        '<span class="sepv" style="margin-top:6px"></span><button class="rf-btn sq del" data-act="del" title="Remove step">' + ic('trash') + '</button></div>';
+        (graph ? '' : '<button class="rf-btn sq" data-act="up" title="' + (h ? 'Move left' : 'Move up') + '"' + (si === 0 ? ' disabled' : '') + '>' + ic(h ? 'left' : 'up') + '</button>' +
+        '<button class="rf-btn sq" data-act="down" title="' + (h ? 'Move right' : 'Move down') + '"' + (si === S.steps.length - 1 ? ' disabled' : '') + '>' + ic(h ? 'right' : 'down') + '</button>') +
+        (unsup ? '' : '<button class="rf-btn sq" data-act="dup" title="Duplicate (Ctrl+D)" aria-label="Duplicate step">' + ic('copy') + '</button><span class="sepv" style="margin-top:6px"></span>') +
+        '<button class="rf-btn sq del" data-act="del" title="Remove step">' + ic('trash') + '</button></div>';
     }
     // MiniMap only once the chain is longer than 6 nodes; it draws the world box and the part of it the canvas shows
     var mm = '';
@@ -780,15 +1079,15 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
         'px;height:' + Math.max(0, vy1 - vy0) * s + 'px"></u></div></div>';
     }
     var dirName = isH() ? 'Vertical layout' : 'Horizontal layout';   // names the direction a click switches to
-    canvasEl.className = S.lock ? 'locked' : '';
+    canvasEl.className = [S.lock ? 'locked' : '', S.ro ? 'ro' : ''].filter(Boolean).join(' ');
     canvasEl.style.backgroundSize = (20 * z) + 'px ' + (20 * z) + 'px';
     canvasEl.style.backgroundPosition = tx + 'px ' + ty + 'px';
     canvasEl.innerHTML =
       '<div id="world" style="transform:translate(' + tx + 'px,' + ty + 'px) scale(' + z + ')">' + notes + '<svg class="rf-edges">' + defs + edges + '</svg>' + nodes + ebs + hint + '</div>' +
-      ntb +
-      '<div class="rf-panel tl"><div class="pill-bar"><button class="rf-btn add" id="addb">' + ic('plus') + ' Add step</button><span class="sepv"></span>' +
+      ntb + (S.ro ? '<div class="ro-banner">' + esc(S.roMsg) + '</div>' : '') +
+      (S.ro ? '' : '<div class="rf-panel tl"><div class="pill-bar"><button class="rf-btn add" id="addb">' + ic('plus') + ' Add step</button><span class="sepv"></span>' +
       '<button class="rf-btn sq" data-act="undo" title="Undo"' + (S.hist.length ? '' : ' disabled') + '>' + ic('undo') + '</button>' +
-      '<button class="rf-btn sq" data-act="redo" title="Redo"' + (S.redo.length ? '' : ' disabled') + '>' + ic('redo') + '</button></div></div>' +
+      '<button class="rf-btn sq" data-act="redo" title="Redo"' + (S.redo.length ? '' : ' disabled') + '>' + ic('redo') + '</button></div></div>') +
       '<div class="rf-panel bl"><div class="rf-controls">' +
       '<button class="rf-btn sq" data-act="zin" title="Zoom in">' + ic('plus') + '</button>' +
       '<button class="rf-btn sq" data-act="zout" title="Zoom out">' + ic('minus') + '</button>' +
@@ -926,16 +1225,33 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     h += '<div class="h">Saved as</div><p class="mono" id="inssaved">' + esc(savedAs()) + '</p>';
     return h;
   }
+  var FLOW_NAME = { 'if': 'If', parallel: 'Parallel', merge: 'Merge', unsupported: 'Unsupported step' };
+  var FLOW_ABOUT = {
+    parallel: 'Starts every connected path at the same time. Each path runs on its own until a Merge joins them.',
+    merge: 'Waits for every connected path to finish, then passes their results on as one.',
+    unsupported: 'Made by a different version of AI Gator. It is kept exactly as saved and cannot run here.'
+  };
   function stepHTML() {
-    var i = stepIndex(S.sel), s = S.steps[i], nm = stepName(s.id), r = s.id ? palRow(s.id) : null;
+    var i = stepIndex(S.sel), s = S.steps[i], num = S.edges ? (runOrder()[s.uid] || i + 1) : i + 1;
+    var bad = healthFor(s.uid), badH = bad ? '<p class="p hl-bad">' + esc(bad) + '</p>' : '';
+    var del = S.ro ? '' : '<div style="margin-top:22px"><button class="btn danger" data-act="del">Remove step</button></div>';
+    if (s.type) {
+      var h = inspHead(stepTile(s), 'Step ' + num, FLOW_NAME[s.type] || s.type, true);
+      if (s.type === 'if') {
+        h += '<div class="h">Question</div><textarea class="field" id="insq" data-f="q" data-uid="' + attr(s.uid) + '" maxlength="' + QUESTION_MAX +
+          '"' + (S.ro ? ' readonly' : '') + ' placeholder="' + attr(Q_PLACEHOLDER) + '">' + esc(s.q || '') + '</textarea>' +
+          '<div class="h">About this step</div><p class="p">Gator reads the results so far and answers Yes or No. The run follows the Yes or the No connection. The other path is skipped.</p>';
+      } else h += '<div class="h">About this step</div><p class="p">' + esc(FLOW_ABOUT[s.type] || '') + '</p>';
+      return h + badH + del;
+    }
+    var nm = stepName(s.id), r = s.id ? palRow(s.id) : null;
     var desc = r && r.description ? r.description.replace(/\s+$/, '') : (s.id ? '' : 'Runs the instruction as a plain prompt');
     if (desc && !/[.!?]$/.test(desc)) desc += '.';
-    return inspHead(iconFor(s.id), 'Step ' + (i + 1), nm, true) +
+    return inspHead(iconFor(s.id), 'Step ' + num, nm, true) +
       '<div class="h">Instruction</div><textarea class="field" id="insi" data-f="ins" data-uid="' + attr(s.uid) +
-      '" placeholder="' + attr('What should ' + nm + ' do? For example: summarize unread from leadership') + '">' + esc(s.ins) + '</textarea>' +
+      '"' + (S.ro ? ' readonly' : '') + ' placeholder="' + attr('What should ' + nm + ' do? For example: summarize unread from leadership') + '">' + esc(s.ins) + '</textarea>' +
       '<div class="h">About this step</div><p class="p">' + esc((desc ? desc + ' ' : '') +
-      'Runs as part of the schedule, in the order shown on the canvas.') + '</p>' +
-      '<div style="margin-top:22px"><button class="btn danger" data-act="del">Remove step</button></div>';
+      (S.edges ? 'Runs when the step before it finishes.' : 'Runs as part of the schedule, in the order shown on the canvas.')) + '</p>' + badH + del;
   }
   function ddOpts() {                            // '' = Active model (clears the pin)
     var st = _modelStatus;
@@ -1052,11 +1368,13 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     var t = e.target, f = t && t.getAttribute && t.getAttribute('data-f');
     if (!f) return;
     var v = t.value;
-    if (f === 'ins') {
+    if (S.ro) return;
+    if (f === 'ins' || f === 'q') {
       var i = stepIndex(t.getAttribute('data-uid'));
       if (i < 0) return;
       if (!insSnapped) { S.hist.push(snap()); S.redo = []; insSnapped = true; }   // one undo step per typing session
-      S.steps[i].ins = v;
+      if (f === 'q') S.steps[i].q = Array.from(v).slice(0, QUESTION_MAX).join(''); else S.steps[i].ins = v;
+      S.run = null;
     } else if (f === 'tz') S.tz = v;
     else if (f === 'time') { S.runTime = v; S.runDateRaw = ''; }
     else if (f === 'date') { S.runDate = v; S.runDateRaw = ''; }
@@ -1067,7 +1385,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     else return;
     S.dirty = true;
     renderCanvas();                              // the aside is NOT repainted: the field keeps focus
-    if (f !== 'ins') {
+    if (f !== 'ins' && f !== 'q') {
       var sv = document.getElementById('inssaved');
       if (sv) sv.textContent = savedAs();
     }
@@ -1111,6 +1429,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     else if (a === 'redo') redo();
     else if (a === 'del' && uid) removeStep(uid);
     else if (a === 'delnote') removeNote(arg);
+    else if (a === 'deledge') removeEdge(arg);
     else if (a === 'dup') duplicate();
     else if (a === 'up' && uid) moveStep(uid, i - 1);
     else if (a === 'down' && uid) moveStep(uid, i + 1);
@@ -1140,9 +1459,12 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
       if (e.target.closest('#pkretry')) return loadPalette();
       if (e.target.closest('.pk')) return;
     }
-    var a = e.target.closest('[data-act]'); if (a) return act(a.getAttribute('data-act'), a.getAttribute('data-uid'));
+    var a = e.target.closest('[data-act]'); if (a) return act(a.getAttribute('data-act'), a.getAttribute('data-uid') || a.getAttribute('data-ek'));
     var ad = e.target.closest('[data-add]'); if (ad) return openPicker(+ad.getAttribute('data-add'), true);
-    if (e.target.closest('#addb')) return openPicker(S.steps.length, false);
+    if (e.target.closest('#addb')) return openPicker(S.edges ? -1 : S.steps.length, false);
+    if (e.target.closest('.wf-port')) return;
+    var eh = e.target.closest('.rf-edge-hit');
+    if (eh) { S.sel = eh.getAttribute('data-ek'); S.pk = null; return render(); }
     var nn = e.target.closest('.note');
     if (nn) {                                     // selecting a note repaints the canvas: keep the caret where the click put it
       var nu = nn.getAttribute('data-note'), ta = e.target.closest('textarea'), ss = ta ? ta.selectionStart : 0, se = ta ? ta.selectionEnd : 0;
@@ -1266,15 +1588,82 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   }
   function onDragUp() { endDrag(true); }
   function onDragCancel() { endDrag(false); }
+  // Wiring: drag from an output port to a node; the connection is made where the pointer is released.
+  function worldPt(e) {
+    var L = layout(), r = canvasEl.getBoundingClientRect ? canvasEl.getBoundingClientRect() : { left: 0, top: 0 };
+    return { x: (e.clientX - r.left - L.tx) / L.z, y: (e.clientY - r.top - L.ty) / L.z };
+  }
+  function nodeAt(p, not) {      // the node under a world point, with 12px of grace around it
+    var hit = null;
+    chain().forEach(function (e, i) {
+      if (e.k === not || hit) return;
+      var q = nodePos(e.k, i);
+      if (p.x >= q.x - 12 && p.x <= q.x + W + 12 && p.y >= q.y - 12 && p.y <= q.y + H + 12) hit = e.k;
+    });
+    return hit;
+  }
+  function onWireMove(e) {
+    var w = S.wire; if (!w) return;
+    if (!w.moved && Math.abs(e.clientX - w.x0) < 4 && Math.abs(e.clientY - w.y0) < 4) return;
+    var p = worldPt(e);
+    w.moved = true; w.x = p.x; w.y = p.y; w.over = nodeAt(p, w.k);
+    render();
+  }
+  function endWire(e, commitIt) {
+    document.removeEventListener('pointermove', onWireMove);
+    document.removeEventListener('pointerup', onWireUp);
+    document.removeEventListener('pointercancel', onWireCancel);
+    var w = S.wire; S.wire = null;
+    if (!w || !w.moved) return;
+    clickGuard = true; setTimeout(function () { clickGuard = false; }, 0);
+    var to = commitIt && e ? nodeAt(worldPt(e), w.k) : null;
+    if (to) connect(w.k, w.sh, to); else render();
+  }
+  function onWireUp(e) { endWire(e, true); }
+  function onWireCancel() { endWire(null, false); }
+  function connect(src, sh, dst) {
+    if (S.ro || src === dst) return;
+    var st = typeOf(src), dt = typeOf(dst), el = edgeList(), msg = '';
+    var dup = el.some(function (e) { return e.s === src && e.sh === sh && e.t === dst; });
+    if (dt === 'trigger') msg = 'The trigger has nothing before it.';
+    else if (st === 'output') msg = 'Output is the last step.';
+    else if (dt === 'unsupported') msg = 'This step type is not supported.';
+    else if (dup) return;
+    else if (reaches(dst, src)) msg = 'That would loop back to an earlier step.';
+    else if (st !== 'parallel' && el.some(function (e) { return e.s === src && e.sh === sh; })) {
+      msg = sh === 'out' ? 'A step can lead to one next step. Add a Parallel step to split.' : 'A branch can lead to one next step. Add a Parallel step to split.';
+    } else if (dt !== 'merge' && dt !== 'output' && el.some(function (e) { return e.t === dst; })) {
+      msg = 'A step can follow one step. Add a Merge step to join paths.';
+    }
+    if (msg) { setToast(msg, 'warn'); return render(); }
+    commit(function () { materialize(); S.edges.push({ s: src, sh: sh, t: dst }); S.sel = null; });
+  }
+  function removeEdge(key) {
+    if (S.ro || !edgeList().some(function (e) { return edgeKey(e) === key; })) return;
+    commit(function () {
+      materialize();
+      S.edges = S.edges.filter(function (e) { return edgeKey(e) !== key; });
+      if (S.sel === key) S.sel = null;
+    });
+  }
   canvasEl.addEventListener('pointerdown', function (e) {
     if (e.button !== 0 || e.target.closest('.ntb, .rf-panel, .eb, .pk')) return;
+    var pt = e.target.closest('.wf-port');
+    if (pt) {                                     // an output port starts a connection; an input port does nothing
+      if (S.ro || S.lock || pt.getAttribute('data-port') !== 'out') return;
+      S.wire = { k: pt.getAttribute('data-k'), sh: pt.getAttribute('data-h'), x0: e.clientX, y0: e.clientY, x: 0, y: 0, over: null, moved: false };
+      document.addEventListener('pointermove', onWireMove);
+      document.addEventListener('pointerup', onWireUp);
+      document.addEventListener('pointercancel', onWireCancel);
+      return;
+    }
     var nd = e.target.closest('.rf-node'), nh = e.target.closest('.note .nh');
     var d = { x0: e.clientX, y0: e.clientY, moved: false, hot: -1, z: layout().z };
     if (nd && nd.getAttribute('data-n') !== 'drag') {
-      if (S.lock) return;
+      if (S.lock || S.ro) return;
       d.kind = 'node'; d.k = nd.getAttribute('data-n');
     } else if (nh && !e.target.closest('.nx')) {
-      if (S.lock) return;
+      if (S.lock || S.ro) return;
       d.kind = 'note'; d.k = nh.closest('.note').getAttribute('data-note');
       var ni = noteIndex(d.k); if (ni < 0) return;
       d.start = { x: S.notes[ni].x, y: S.notes[ni].y };
@@ -1307,6 +1696,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     var uid = selectedUid();
     if (uid) { e.preventDefault(); removeStep(uid); }
     else if (noteIndex(S.sel) >= 0) { e.preventDefault(); removeNote(S.sel); }
+    else if (/^e:/.test(S.sel || '')) { e.preventDefault(); removeEdge(S.sel); }
   });
   window.addEventListener('resize', function () { render(); });
 
@@ -1343,7 +1733,227 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     if (S.endDate) d.end_date = S.endDate;              // time-boxed jobs stay time-boxed (compiler reads trigger.end_date)
     return d;
   }
+  // ── Validation: a port of validate_graph in web/workflow_compiler.py. Both are run against
+  // web/tests/fixtures/workflow_validation_cases.json, so they cannot drift apart. ──
+  var V_FLOW = { 'if': 1, parallel: 1, merge: 1 };
+  var V_KNOWN = { trigger: 1, skill: 1, step: 1, memory: 1, output: 1, note: 1, 'if': 1, parallel: 1, merge: 1 };
+  var V_SIDE = { note: 1, memory: 1 };
+  var V_MAX_NODES = 40, V_MAX_READER = 2;
+  function validateGraph(graph, flowEnabled) {
+    var issue = function (code, msg, id) { return { code: code, node_id: id == null ? null : id, message: msg }; };
+    if (!graph || typeof graph !== 'object' || Array.isArray(graph)) return [issue('malformed', 'The workflow could not be read.')];
+    var mr = parseInt(graph.min_reader || 1, 10);
+    if ((isNaN(mr) ? 1 : mr) > V_MAX_READER) return [issue('newer_format', 'Made in a newer version of AI Gator.')];
+    var nodesRaw = graph.nodes, edgesRaw = graph.edges === undefined ? [] : graph.edges;
+    if (!Array.isArray(nodesRaw) || !nodesRaw.length || !Array.isArray(edgesRaw)) return [issue('malformed', 'The workflow has no steps.')];
+    var by = Object.create(null), ids = [], i, j;
+    for (i = 0; i < nodesRaw.length; i++) {
+      var n = nodesRaw[i];
+      if (!n || typeof n !== 'object' || Array.isArray(n) || typeof n.id !== 'string' || !n.id || n.id in by) {
+        return [issue('malformed', 'A step in the workflow could not be read.')];
+      }
+      by[n.id] = n; ids.push(n.id);
+    }
+    for (i = 0; i < edgesRaw.length; i++) {
+      var e0 = edgesRaw[i];
+      if (!e0 || typeof e0 !== 'object' || Array.isArray(e0) || !(e0.source in by) || !(e0.target in by)) {
+        return [issue('malformed', 'A connection in the workflow could not be read.')];
+      }
+    }
+    var issues = [], seen = {};
+    var add = function (code, msg, id) {
+      var k = code + '\u0000' + (id == null ? '\u0001' : id);
+      if (!seen[k]) { seen[k] = 1; issues.push(issue(code, msg, id)); }
+    };
+    var ntype = function (id) { return by[id].type || ''; };
+    var runIds = ids.filter(function (id) { return !V_SIDE[ntype(id)]; }), runSet = Object.create(null);
+    runIds.forEach(function (id) { runSet[id] = 1; });
+    if (runIds.length > V_MAX_NODES) add('too_many_nodes', 'A workflow can have up to ' + V_MAX_NODES + ' steps.');
+    runIds.forEach(function (id) {
+      var t = ntype(id), data = by[id].data && typeof by[id].data === 'object' && !Array.isArray(by[id].data) ? by[id].data : {};
+      if (!V_KNOWN[t]) add('unsupported_step', 'This step type is not supported.', id);
+      if (V_FLOW[t] && !flowEnabled) add('flow_disabled', 'If, Parallel and Merge are not available yet.', id);
+      if (t === 'if') {
+        var q = typeof data.question === 'string' ? data.question.trim() : '';
+        if (!q) add('empty_question', 'Ask a question for this If step.', id);
+        else if (Array.from(q).length > QUESTION_MAX) add('question_too_long', 'The question can be up to ' + QUESTION_MAX + ' characters.', id);
+      }
+      if (t === 'merge' && data.mode != null && data.mode !== 'all') add('unsupported_step', 'This Merge mode is not supported.', id);
+    });
+    var triggers = runIds.filter(function (id) { return ntype(id) === 'trigger'; });
+    if (!triggers.length) add('no_trigger', 'The workflow needs a trigger.');
+    else if (triggers.length > 1) add('multiple_triggers', 'A workflow has one trigger.', triggers[1]);
+
+    var edges = edgesRaw.map(function (e) { return { source: e.source, target: e.target, sourceHandle: e.sourceHandle, targetHandle: e.targetHandle }; });
+    ids.filter(function (id) { return V_SIDE[ntype(id)]; }).forEach(function (mid) {      // notes and memory are contracted out
+      var ins = edges.filter(function (e) { return e.target === mid; }), outs = edges.filter(function (e) { return e.source === mid; });
+      edges = edges.filter(function (e) { return e.target !== mid && e.source !== mid; });
+      ins.forEach(function (a) {
+        outs.forEach(function (o) {
+          if (a.source !== o.target) edges.push({ source: a.source, target: o.target, sourceHandle: a.sourceHandle, targetHandle: o.targetHandle });
+        });
+      });
+    });
+    var incoming = Object.create(null), outgoing = Object.create(null);
+    runIds.forEach(function (id) { incoming[id] = []; outgoing[id] = []; });
+    edges.forEach(function (e) {
+      if (!runSet[e.source] || !runSet[e.target]) return;
+      var src = e.source, dst = e.target, st = ntype(src);
+      var sh = e.sourceHandle || (st === 'if' ? '' : 'out'), th = e.targetHandle || 'in';
+      if (st === 'output') add('second_exit', 'Output is the last step.', src);
+      else if (st === 'if' ? !(sh === 'yes' || sh === 'no') : sh !== 'out') add('unsupported_step', 'This connection is not supported.', src);
+      if (th !== 'in') add('unsupported_step', 'This connection is not supported.', dst);
+      incoming[dst].push({ source: src, handle: sh });
+      outgoing[src].push({ target: dst, handle: sh });
+    });
+    runIds.forEach(function (id) {
+      var t = ntype(id), ins = incoming[id], outs = outgoing[id];
+      if (t === 'trigger') { if (ins.length) add('second_entry', 'The trigger has nothing before it.', id); }
+      else if (t !== 'merge' && t !== 'output' && ins.length > 1) add('second_entry', 'A step can follow one step. Add a Merge step to join paths.', id);
+      if (t === 'if') {
+        ['yes', 'no'].forEach(function (h) {
+          var c = outs.filter(function (o) { return o.handle === h; }).length;
+          if (c === 0) add('if_missing_branch', 'Connect both Yes and No.', id);
+          else if (c > 1) add('second_exit', 'A branch can lead to one next step. Add a Parallel step to split.', id);
+        });
+      } else if (t !== 'parallel' && t !== 'output' && outs.length > 1) add('second_exit', 'A step can lead to one next step. Add a Parallel step to split.', id);
+    });
+    var indeg = Object.create(null), queue = [], peeled = 0;
+    runIds.forEach(function (id) { indeg[id] = incoming[id].length; });
+    runIds.forEach(function (id) { if (indeg[id] === 0) queue.push(id); });
+    while (queue.length) {
+      var cur = queue.pop(); peeled++;
+      outgoing[cur].forEach(function (o) { if (--indeg[o.target] === 0) queue.push(o.target); });
+    }
+    if (peeled < runIds.length) {
+      for (j = 0; j < runIds.length; j++) if (indeg[runIds[j]] > 0) { add('loop', 'That would loop back to an earlier step.', runIds[j]); break; }
+    }
+    if (triggers.length === 1) {
+      var reached = Object.create(null), stack = [triggers[0]];
+      reached[triggers[0]] = 1;
+      while (stack.length) outgoing[stack.pop()].forEach(function (o) { if (!reached[o.target]) { reached[o.target] = 1; stack.push(o.target); } });
+      runIds.forEach(function (id) { if (!reached[id]) add('not_connected', 'Not connected.', id); });
+    }
+    var outputs = runIds.filter(function (id) { return ntype(id) === 'output'; });
+    if (outputs.length) {
+      var back = Object.create(null), st2 = outputs.slice();
+      outputs.forEach(function (id) { back[id] = 1; });
+      while (st2.length) incoming[st2.pop()].forEach(function (a) { if (!back[a.source]) { back[a.source] = 1; st2.push(a.source); } });
+      runIds.forEach(function (id) { if (!back[id] && ntype(id) !== 'trigger') add('no_exit', 'Does not lead anywhere.', id); });
+    } else {
+      runIds.forEach(function (id) { if ((ntype(id) === 'if' || ntype(id) === 'parallel') && !outgoing[id].length) add('no_exit', 'Does not lead anywhere.', id); });
+    }
+    return issues;
+  }
+  var HEALTH_TXT = { not_connected: 'Not connected', no_exit: 'Does not lead anywhere', unsupported_step: 'Unsupported step', if_missing_branch: 'If needs both branches' };
+  var healthMemo = { key: null, list: [] };
+  function idMap() {             // node key -> the id it is saved under
+    var m = { trig: 'n1', out: 'out1' };
+    S.steps.forEach(function (s, i) { m[s.uid] = 's' + (i + 2); });
+    return m;
+  }
+  function healthIssues() {      // what stops a graph from being saved or run: [{code, key, text}], none for a straight chain
+    if (!S.edges || S.ro) return [];
+    var key = JSON.stringify([FLOW_ON, S.edges, S.steps.map(function (s) { return [s.uid, s.type || '', s.type === 'if' ? s.q : '']; })]);
+    if (healthMemo.key === key) return healthMemo.list;
+    var inv = {}, ids = idMap();
+    Object.keys(ids).forEach(function (k) { inv[ids[k]] = k; });
+    var list = validateGraph(emitGraph(), FLOW_ON).map(function (x) {
+      return { code: x.code, key: x.node_id ? inv[x.node_id] || null : null, text: HEALTH_TXT[x.code] || x.message };
+    });
+    healthMemo = { key: key, list: list };
+    return list;
+  }
+  function healthFor(k) {
+    var hit = healthIssues().filter(function (x) { return x.key === k; })[0];
+    return hit ? hit.text : '';
+  }
+
+  // ── Test: run the saved workflow once now and follow it node by node ──
+  function running() { return !!(S.run && S.run.active); }
+  function runRows(rows) {
+    var inv = {}, m = idMap(), nodes = {};
+    Object.keys(m).forEach(function (k) { inv[m[k]] = k; });
+    (rows || []).forEach(function (r) {
+      var k = inv[r.node_id];
+      if (!k) return;
+      var d = null;
+      if (r.status === 'done') { var a = /^Answer:\s*(yes|no)/i.exec(r.result || ''); d = a ? a[1].toLowerCase() : null; }
+      else if (r.status === 'failed' || r.status === 'blocked') d = r.error || null;
+      nodes[k] = { state: r.status, detail: d };
+    });
+    return nodes;
+  }
+  function runHeaders() {
+    var h = { 'Content-Type': 'application/json' };
+    if (window.__CSRF_TOKEN__) h['X-CSRF-Token'] = window.__CSRF_TOKEN__;
+    return h;
+  }
+  function startTest() {
+    if (!editJobId || running() || S.dirty || !isReady()) return;
+    var run = { taskId: null, status: 'pending', nodes: {}, active: true, polls: 0 };
+    S.run = run; S.sel = null; S.pk = null;
+    setToast('Starting a test run…');
+    render();
+    fetch('/api/scheduler/jobs/' + encodeURIComponent(editJobId) + '/run-now', { method: 'POST', headers: runHeaders() })
+      .then(function (r) { return r.json().then(function (d) { if (!r.ok || !d || !d.task_id) throw new Error('start'); return d; }); })
+      .then(function (d) { run.taskId = d.task_id; pollRun(run); })
+      .catch(function () {
+        if (S.run === run) S.run = null;
+        setToast('Could not start the test run.', 'err');
+        render();
+      });
+  }
+  function pollRun(run) {
+    if (S.run !== run || !run.active) return;
+    fetch('/api/workflow/run/' + encodeURIComponent(run.taskId))
+      .then(function (r) { if (!r.ok) throw new Error('poll'); return r.json(); })
+      .then(function (d) {
+        if (S.run !== run) return;
+        run.nodes = runRows(d.nodes); run.status = d.status;
+        var over = d.status === 'done' || d.status === 'failed' || d.status === 'cancelled';
+        if (over || ++run.polls > 1300) {
+          run.active = false;
+          setToast(d.status === 'done' ? 'Test run finished.' : d.status === 'failed' ? 'Test run failed. See the step marked Failed.' :
+            d.status === 'cancelled' ? 'Test run was cancelled.' : 'Stopped waiting for the test run.', d.status === 'done' ? 'ok' : 'err');
+        } else setToast('Test run in progress…');
+        render();
+        if (run.active) setTimeout(function () { pollRun(run); }, 1500);
+      })
+      .catch(function () {
+        if (S.run !== run) return;
+        run.active = false;
+        setToast('Lost track of the test run.', 'err');
+        render();
+      });
+  }
+  document.getElementById('btn-test').onclick = startTest;
+
+  function emitFlowGraph() {     // a branching workflow: every node and connection is explicit
+    var ids = idMap(), nodes = [], edges = [];
+    nodes.push({ id: 'n1', type: 'trigger', position: nodePos('trig', 0), data: triggerData() });
+    S.steps.forEach(function (s, i) {
+      var id = ids[s.uid], pos = nodePos(s.uid, i + 1), t = s.type || 'skill';
+      if (t === 'unsupported') nodes.push({ id: id, type: (s.raw && s.raw.type) || 'unsupported', position: pos, data: (s.raw && s.raw.data) || {} });
+      else nodes.push({ id: id, type: t, position: pos,
+        data: t === 'skill' ? { id: s.id, instruction: s.ins } : t === 'if' ? { question: s.q || '' } : t === 'merge' ? { mode: 'all' } : {} });
+    });
+    var op = nodePos('out', S.steps.length + 1);
+    nodes.push({ id: 'out1', type: 'output', position: op, data: {} });
+    if (S.mem) nodes.push({ id: 'm1', type: 'memory', position: op, data: { enabled: true } });
+    S.notes.forEach(function (n, i) {
+      nodes.push({ id: 'note' + (i + 1), type: 'note', position: { x: n.x, y: n.y }, data: { text: n.text, w: n.w, h: n.h } });
+    });
+    S.edges.forEach(function (e, i) {
+      edges.push({ id: 'e' + i, source: ids[e.s], target: ids[e.t], sourceHandle: e.sh, targetHandle: 'in' });
+    });
+    var g = { nodes: nodes, edges: edges };
+    if (isH()) g.layout = 'horizontal';
+    if (S.free) { g.placement = 'free'; g.outputPosition = op; }
+    return g;
+  }
   function emitGraph() {
+    if (S.edges) return emitFlowGraph();
     var nodes = [], edges = [], prev = 'n1';
     nodes.push({ id: 'n1', type: 'trigger', position: nodePos('trig', 0), data: triggerData() });
     S.steps.forEach(function (s, i) {
@@ -1402,7 +2012,98 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     var rd = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}))?/.exec(str(d.run_date));
     if (rd) { S.runDate = rd[1]; S.runTime = rd[2] || ''; }
   }
-  function hydrate(graph) {
+  function resetForLoad(graph) {
+    S.dir = graph.layout === 'horizontal' ? 'h' : 'v';   // no saved value (older / synthesized graphs) = vertical
+    S.steps = []; S.mem = false; S.preset = null; S.endDate = '';
+    S.nextRun = ''; S.dd = false; factsData = null; factsLoading = false;
+    S.sel = null; S.hist = []; S.redo = []; S.zoomAdj = null; S.pk = null;
+    S.free = false; S.pos = {}; S.view = null; S.panX = 0; S.panY = 0; S.notes = [];
+    S.edges = null; S.ro = false; S.roMsg = ''; S.run = null; S.wire = null;
+  }
+  function loadTrigger(n) {
+    var d = n.data || {};
+    S._hydrateLabel = d.label || '';
+    S.name = d.label || '';
+    S.model = d.model || '';
+    S.tz = d.timezone || '';
+    S.endDate = d.end_date || '';
+    S.preset = detectPreset(d);
+    applyPresetToFields(d);   // raw field values for 'custom' / 'once'
+  }
+  var PLAIN_TYPES = { trigger: 1, skill: 1, step: 1, memory: 1, note: 1, output: 1 };
+  function needsFlow(graph, ro) {      // a graph that is more than a straight chain loads as a graph
+    if (ro) return true;
+    return (graph.nodes || []).some(function (n) { return n && !PLAIN_TYPES[n.type]; }) ||
+      (graph.edges || []).some(function (e) {
+        return e && ((e.sourceHandle && e.sourceHandle !== 'out') || (e.targetHandle && e.targetHandle !== 'in'));
+      });
+  }
+  function hydrateFlow(graph, ro) {
+    resetForLoad(graph);
+    var validPos = function (p) { return p && typeof p.x === 'number' && typeof p.y === 'number' && isFinite(p.x) && isFinite(p.y); };
+    var asPos = function (p) { return { x: snapG(Math.max(-5000, Math.min(5000, p.x))), y: snapG(Math.max(-5000, Math.min(5000, p.y))) }; };
+    var key = {}, saved = {}, okPos = graph.placement === 'free', seenTrig = false, seenOut = false, edges = [], seen = {};
+    (graph.nodes || []).forEach(function (n) {
+      if (!n || typeof n.id !== 'string') return;
+      var t = n.type, d = n.data && typeof n.data === 'object' ? n.data : {}, k = null;
+      if (t === 'note') {
+        if (validPos(n.position)) {
+          var p = asPos(n.position);
+          S.notes.push({ uid: 'note' + (++uidSeq), x: p.x, y: p.y,
+                         w: Math.max(120, Math.min(600, Number(d.w) || 200)), h: Math.max(60, Math.min(600, Number(d.h) || 120)),
+                         text: typeof d.text === 'string' ? d.text.slice(0, 2000) : '' });
+        }
+        return;
+      }
+      if (t === 'memory') { S.mem = d.enabled !== false; if (validPos(n.position)) saved.memOut = asPos(n.position); return; }
+      if (t === 'trigger' && !seenTrig) { seenTrig = true; k = 'trig'; loadTrigger(n); }
+      else if (t === 'output' && !seenOut) { seenOut = true; k = 'out'; }
+      else {
+        var st;
+        if (t === 'skill' || t === 'step') st = { id: d.id || '', ins: d.instruction || '', holder: !d.id };
+        else if (t === 'if') st = { type: 'if', q: typeof d.question === 'string' ? d.question : '' };
+        else if (t === 'parallel') st = { type: 'parallel' };
+        else if (t === 'merge' && (d.mode == null || d.mode === 'all')) st = { type: 'merge' };
+        else st = { type: 'unsupported', raw: { type: t, data: d } };
+        st.uid = 'u' + (++uidSeq);
+        S.steps.push(st);
+        k = st.uid;
+      }
+      key[n.id] = k;
+      if (validPos(n.position)) saved[k] = asPos(n.position); else okPos = false;
+    });
+    if (!seenTrig) { okPos = false; }
+    var flowTypes = {};
+    S.steps.forEach(function (s) { flowTypes[s.uid] = s.type || 'skill'; });
+    (graph.edges || []).forEach(function (e) {
+      if (!e) return;
+      var s = key[e.source], t = key[e.target];
+      if (!s || !t) return;                                    // notes and memory are not wired
+      var sh = e.sourceHandle;
+      if (flowTypes[s] === 'if') { if (sh !== 'yes' && sh !== 'no') sh = 'no'; } else sh = 'out';
+      var ek = edgeKey({ s: s, sh: sh, t: t });
+      if (seen[ek]) return;
+      seen[ek] = 1;
+      edges.push({ s: s, sh: sh, t: t });
+    });
+    S.edges = edges;
+    var outP = validPos(graph.outputPosition) ? asPos(graph.outputPosition) : saved.memOut || saved.out;
+    if (okPos && seenTrig && outP) {
+      S.free = true;
+      S.pos.trig = saved.trig; S.pos.out = outP;
+      S.steps.forEach(function (s) { S.pos[s.uid] = saved[s.uid]; });
+    }
+    if (ro) {
+      S.ro = true;
+      S.roMsg = parseInt(graph.min_reader || 1, 10) > 2
+        ? 'Made in a newer version of AI Gator. View only.'
+        : 'If, Parallel and Merge are not available yet. View only.';
+    }
+    S.dirty = false;
+    document.getElementById('wfname').value = S.name;
+  }
+  function hydrate(graph, ro) {
+    if (needsFlow(graph, ro)) return hydrateFlow(graph, ro);
     var byId = {}, noteNodes = [];
     (graph.nodes || []).forEach(function (n) {
       if (n && n.type === 'note') noteNodes.push(n); else if (n) byId[n.id] = n;
@@ -1425,11 +2126,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     Object.keys(byId).forEach(function (id) {          // orphans: keep, don't drop
       if (!reached[id]) order.push(byId[id]);
     });
-    S.dir = graph.layout === 'horizontal' ? 'h' : 'v';   // no saved value (older / synthesized graphs) = vertical
-    S.steps = []; S.mem = false; S.preset = null; S.endDate = '';
-    S.nextRun = ''; S.dd = false; factsData = null; factsLoading = false;
-    S.sel = null; S.hist = []; S.redo = []; S.zoomAdj = null; S.pk = null;
-    S.free = false; S.pos = {}; S.view = null; S.panX = 0; S.panY = 0; S.notes = [];
+    resetForLoad(graph);
     var seenTrigger = false, saved = {}, okPos = graph.placement === 'free';
     var validPos = function (p) { return p && isFinite(p.x) && isFinite(p.y) && typeof p.x === 'number' && typeof p.y === 'number'; };
     var asPos = function (p) { return { x: snapG(Math.max(-5000, Math.min(5000, p.x))), y: snapG(Math.max(-5000, Math.min(5000, p.y))) }; };
@@ -1446,14 +2143,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
       } else if (n.type === 'trigger' && !seenTrigger) {
         seenTrigger = true;
         if (validPos(n.position)) saved.trig = asPos(n.position); else okPos = false;
-        var d = n.data || {};
-        S._hydrateLabel = d.label || '';
-        S.name = d.label || '';
-        S.model = d.model || '';
-        S.tz = d.timezone || '';
-        S.endDate = d.end_date || '';
-        S.preset = detectPreset(d);
-        applyPresetToFields(d);   // raw field values for 'custom' / 'once'
+        loadTrigger(n);
       }
       // n.type === 'output' (legacy hand-saved) -> ignored: affordance is implicit
     });
@@ -1526,7 +2216,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
       })
       .then(function (data) {
         if (data.graph && data.graph.nodes && data.graph.nodes.length) {
-          hydrate(data.graph);
+          hydrate(data.graph, data.readonly === true);
           render();
           setToast((data.synthesized
             ? 'Reconstructed "' + data.name + '" from its schedule — '
