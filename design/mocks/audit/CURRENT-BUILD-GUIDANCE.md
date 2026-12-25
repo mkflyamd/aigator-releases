@@ -18,7 +18,7 @@ Rulings adopted for the spec `docs/superpowers/specs/2026-12-11-workflow-builder
 - **A8** `--text-muted` → `var(--text-dim)`. (Fact-check: `--text-muted` DOES exist — it's an alias of `--text-sub` at style.css:127. Ruling still adopted on its merits: hint copy reads better at text-dim; but the stated premise was wrong.)
 - **A9** Section headers 10px/600/uppercase/.06em but color from `var(--text-sub)` (theme-safe; guide's hardcoded white is dark-only).
 - **A10** Use `.gator-loading` (exists in style.css) for the facts panel.
-- **B** Standalone window stays this release; app chrome *language* inside (40px topbar, tokens, favicon). Embedding = unscoped redesign.
+- **B** Standalone window stays this release; app chrome _language_ inside (40px topbar, tokens, favicon). Embedding = unscoped redesign.
 - **D** Drawer 240px fixed (`--skill-panel-w`), not collapsible yet. Order: **STEPS, SCHEDULE, OUTPUT, MEMORY**. Click-to-add + drag. Empty-canvas copy: "Pick a step from the left to start your workflow." Branch/loop: hidden entirely (compiler can't compile them; no broken promises).
 - **E** Skill catalog: flat, searchable, A–Z, accent chip per skill, vocabulary "Skills" everywhere.
 - **F** Title stays "Workflow Builder — AI Gator"; hint bar kept, 0.78rem `var(--text-dim)`.
@@ -35,6 +35,7 @@ Rulings adopted for the spec `docs/superpowers/specs/2026-12-11-workflow-builder
 Design Head reviewed mocks 1–4 + the HTML source and accepted all three corrections
 (explicitly: their `--text-muted` audit line and their `/api/skills` premise were
 wrong; both deviations stand). Four non-blocking build nits, folded into spec §3.1/§3.3:
+
 1. Selected canvas node needs accent border **plus** ring — plain border too subtle (mock-2).
 2. Toasts must clear the 240px drawer (z-index + inset `left: 252px`).
 3. Copy: "Report", not "Report (Motlab format)" — `motlab` is internal jargon, never surfaces in UI.
@@ -42,16 +43,17 @@ wrong; both deviations stand). Four non-blocking build nits, folded into spec §
    (verified: empty grep; the inspector already uses a placeholder attribute). The real
    gap is the node-body fallback `'click to set instruction'` (workflow-builder.html:385)
    painting like saved text → render fallbacks in `var(--text-dim)` italic.
-Post-build: they want one real-app screenshot per theme (mid-edit state) for a
-spot-check — not a re-review.
+   Post-build: they want one real-app screenshot per theme (mid-edit state) for a
+   spot-check — not a re-review.
 
 ## 2026-12-12 — USER REJECTED v2 → v3 dock-rail redesign
 
 User verdict on mock v2: "i dont like the UX". Four demands, all in v3
 (`design/mocks/2026-12-12-builder-v3-dock.html`, PNGs v3-1…v3-5):
+
 1. **On-brand icons only** — the real `/static/icons/<id>.svg` brand assets the
    app dock uses, not emoji tiles. Chrome glyphs (clock/send/brain) stay
-   monochrome inline SVG; only *content* carries brand color.
+   monochrome inline SVG; only _content_ carries brand color.
 2. **Dock-style left rail** — 56px `--dock-w`, exact `.dock-item` tile recipe
    (40px, radius 10, hover scale 1.05, accent active ring+dot), mirrored to the
    left. The 240px list survives only as a hover flyout.
@@ -65,9 +67,9 @@ User verdict on mock v2: "i dont like the UX". Four demands, all in v3
    (`.topbar-wincontrols` recipe, close→max→min, `#e81123` hover, macOS omitted)
    — the builder is a sibling workspace window, not a floating widget. Widgets
    (right-side controls) are the HUD convention; rejected here.
-Also: unsaved-dot ● in the title; rail footer affordance; brand icons copied to
-`design/mocks/icons/` for the mock; v3 screens sent to Design Head with the ask
-to put them in the design hub.
+   Also: unsaved-dot ● in the title; rail footer affordance; brand icons copied to
+   `design/mocks/icons/` for the mock; v3 screens sent to Design Head with the ask
+   to put them in the design hub.
 
 ## 2026-12-12 — USER REJECTED v3 → Design Head's "next" mock is authoritative
 
@@ -82,7 +84,7 @@ trail only). Design Head's diagnosis of v3, adopted:
    `feedback_gator_sits_on_right`); brand tiles in a column read "open this app"
    when a workflow step is not an app. Steps are added from a **searchable popover**
    opened by the "Add step" Panel button or the **+ on any edge** (EdgeLabelRenderer
-   custom edge). Brand icons appear only *inside* a step (node, picker row,
+   custom edge). Brand icons appear only _inside_ a step (node, picker row,
    inspector header) where they identify the tool the step uses.
 2. **Canvas speaks React Flow vocabulary only**: vertical chain, custom stepNode
    (280×60), smoothstep edge + markerEnd arrowclosed, edge-button insert, Panel
@@ -129,7 +131,7 @@ this log and the spec recorded earlier:
 
 - **Fork resolved: vanilla canvas, NO new dependency.** No vendored React Flow.
   The saved graph JSON stays React-Flow-shaped (`{nodes:[{id,type,position,data}],
-  edges:[{id,source,target}]}`) — already the compiler's input — so a later swap
+edges:[{id,source,target}]}`) — already the compiler's input — so a later swap
   is cheap. Vertical only; no orientation toggle (user asked about horizontal,
   no toggle requested → out of scope).
 - **Exact canvas constants** (mock is spec): W=280 H=60 GAP=60, snap 20×20,
@@ -138,7 +140,7 @@ this log and the spec recorded earlier:
   hot/default colors verbatim in spec §3.3. **Edges derived from node order**,
   never user-drawn — replaces startConnect/onConnectMove/onConnectUp.
 - **Status words** (mock:305): `!trig → "Needs a schedule"`, `!steps →
-  "Add a step"`, else `"Ready to schedule"`. NO name gate — the name input
+"Add a step"`, else `"Ready to schedule"`. NO name gate — the name input
   writes trigger `data.label` (= job name, compiler :59, fallback "Workflow").
   Schedule enabled iff trigger + ≥1 step; disabled = surface3 bg + text-sub,
   no opacity trick.
@@ -300,6 +302,7 @@ Root cause: the v4 canvas derives edges and positions from step order (`layout()
 `emitGraph()`); positions were never stored or honoured, and the layout had no direction.
 
 **A. Layout direction — Design Head ruling (built).**
+
 - One square `.rf-btn.sq` (28px) at the end of the bottom-left control group, split off by
   a thin separator. No text, no new surface. The icon shows the current direction; the
   title and `aria-label` name the direction a click switches to ("Horizontal layout" while
@@ -324,6 +327,7 @@ Root cause: the v4 canvas derives edges and positions from step order (`layout()
 User chose option (c): ship this release as the MVP. Free placement, order badges, Tidy,
 sticky notes, Duplicate (Ctrl+D) and arrow-key nudge are in; wiring/If/Parallel/Merge
 (ruling 38db9dc1) is a separate PR stacked on #270, waiting on MergeBrain's OK.
+
 - Position is visual only. Saved as graph.placement='free' + outputPosition + per-node
   position; step order stays the only data. The compiler ignores positions and notes.
 - Ports are fixed by direction (bottom-to-top vertical, right-to-left horizontal), as in
@@ -335,6 +339,7 @@ sticky notes, Duplicate (Ctrl+D) and arrow-key nudge are in; wiring/If/Parallel/
 - Disable step and per-step test results are NOT built (runner support not verified); next release.
 
 **Layout-toggle review 2026-12-24 (Design Head, 3 changes) — built.**
+
 1. Auto-fit zoom floor is .6 on layout switch and Fit view (both arranged and hand-arranged
    views). A chain wider than the canvas anchors the Trigger's left edge (40px margin) and the
    user pans. Manual zoom still reaches .3.

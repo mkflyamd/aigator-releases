@@ -109,7 +109,7 @@ class TestMemoryEngineInit:
             "name": "Test Gateway",
             "type": "gateway",
             "base_url": "https://llm-api.example.com/Unified",
-            "api_key": "aigator-fake-api-key",
+            "api_key": "aigator-fake-api-key",  # pragma: allowlist secret
         }
         monkeypatch.setattr(reg, "get_active_profile", lambda: fake_profile)
         monkeypatch.setattr(reg, "get_active_model", lambda: "test-model")
