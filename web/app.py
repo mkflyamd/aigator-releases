@@ -907,6 +907,8 @@ async def lifespan(app):
 
     import agent_suspend as _agent_suspend
     _agent_suspend_task = asyncio.create_task(_agent_suspend.run())
+    from remote import away as _remote_away
+    _remote_away.warm()
     _cleanup_task = asyncio.create_task(_chat_store_cleanup())
     _logging_retention_task = asyncio.create_task(_logging_retention_loop())
 

@@ -27128,6 +27128,63 @@ body.tab-fullscreen {
 .gtp-new-menu-item .gtp-tab-icon {
   margin-right: 8px;
 }
+.gtp-startup {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 5;
+  box-sizing: border-box;
+  max-width: min(360px, calc(100% - 24px));
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface2);
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.gtp-startup-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 4px;
+  color: var(--text);
+  font-weight: 500;
+}
+.gtp-startup-dismiss {
+  padding: 0 4px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+.gtp-startup-dismiss:hover {
+  color: var(--text);
+  background: var(--surface3);
+}
+.gtp-startup-dismiss:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.gtp-startup-line::before {
+  content: '✓ ';
+  color: var(--accent);
+}
+.gtp-startup-line--active {
+  color: var(--text);
+}
+.gtp-startup-line--active::before {
+  content: '… ';
+}
+.gtp-startup-note {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
 .gtp-reconnect-banner {
   position: absolute;
   top: 8px;

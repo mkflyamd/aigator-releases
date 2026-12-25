@@ -44,6 +44,7 @@ SPECS = (
     Spec("stop", "stop one session", takes_name=True),
     Spec("stopall", "stop everything and turn Remote control off"),
     Spec("cancel", "drop a message that is waiting", takes_name=True, at_only_name=True),
+    Spec("resume", "bring a session on your away list back", takes_name=True, at_only_name=True),
     Spec("send-anyway", "send a held message after the draft", takes_name=True, at_only_name=True),
     Spec("esc", "cancel a prompt a session is waiting on", aliases=("escape",), takes_name=True),
     Spec("say", "send text that looks like a command"),
@@ -99,7 +100,7 @@ LEADING_MENTION_RE =re.compile(r"^@([\w.-]+):?(?:\s+(.*))?$", re.DOTALL)
 
 @dataclass(frozen=True)
 class Command:
-    kind: str  # send | list | summon | summonall | shortcut | status | stop | stop_all | help | open | bye | answer | interrupt | cancel | send_anyway | unknown | moved
+    kind: str  # send | list | summon | summonall | shortcut | status | stop | stop_all | help | open | bye | answer | interrupt | cancel | send_anyway | resume | unknown | moved
     name: str | None = None
     text: str = ""
     reply_to: str | None = None  # answer: the id of the posted prompt message this reply is for
@@ -156,6 +157,8 @@ def _command(phrase: str) -> Command:
         return Command("interrupt", name=tail or None)
     if key in ("cancel", "send-anyway"):
         return Command(key.replace("-", "_"), name=tail or None)
+    if key == "resume":
+        return Command("resume", name=tail or None)
     return Command(key)
 
 
@@ -402,9 +405,12 @@ def _left_behind(asleep: Sequence[str], waiting: Sequence[str]) -> str:
     return "".join(parts)
 
 
-def timed_out(seconds: float, *, asleep: Sequence[str] = (), waiting: Sequence[str] = (), back: bool = False) -> str:
+def timed_out(
+    seconds: float, *, asleep: Sequence[str] = (), waiting: Sequence[str] = (), back: bool = False, away: bool = False
+) -> str:
+    ended = " Your away list ended with it." if away else ""
     return system_reply(
-        f"Remote control turned itself off after {in_words(seconds)}.{_left_behind(asleep, waiting)}{_back(back)}",
+        f"Remote control turned itself off after {in_words(seconds)}.{ended}{_left_behind(asleep, waiting)}{_back(back)}",
         [f"Open AI Gator, then Settings, then {SETTINGS_SECTION}, and switch it on."],
     )
 
@@ -833,6 +839,81 @@ def peer_ambiguous(name: str, choices: list[tuple[str, str]]) -> str:
         f"More than one agent is called {peer_label(name)}:\n" + "\n".join(lines),
         [f"`{choices[0][0]} your message` to pick one by its id."],
     )
+
+
+AWAY_ENDED_SHOWN = 3
+ADD_AT_DESK = "Add it at your desk."
+
+
+def away_ended(items: list[tuple[str, str]]) -> str:
+    """Chosen sessions that ended: (name, what to type after `@gator/resume`). Three lines at most."""
+    lines = [
+        f"{peer_label(name)} ended. Say `@gator/resume {handle}` to bring it back."
+        for name, handle in items[:AWAY_ENDED_SHOWN]
+    ]
+    if len(items) > AWAY_ENDED_SHOWN:
+        lines.append(f"+ {len(items) - AWAY_ENDED_SHOWN} more ended.")
+    return system_reply("\n".join(lines), [])
+
+
+def resume_started(name: str) -> str:
+    return system_reply(f"Resuming {peer_label(name)}.", [])
+
+
+def resume_done(name: str) -> str:
+    return system_reply(f"{peer_label(name)} is back. Send your message again.", [])
+
+
+def resume_failed(name: str, handle: str) -> str:
+    return system_reply(f"{peer_label(name)} couldn’t be resumed. Say `@gator/resume {handle}` to try again.", [])
+
+
+def resume_needs_person(name: str) -> str:
+    return system_reply(
+        f"{peer_label(name)} needs you at your desk before it can resume. Open AI Gator to trust its folder.", []
+    )
+
+
+def resume_not_chosen(name: str) -> str:
+    return system_reply(f"{peer_label(name)} isn’t on your away list, so it was not resumed. {ADD_AT_DESK}", [])
+
+
+def resume_unknown(word: str) -> str:
+    return system_reply(f"I don’t know {_one_line(word, NAME_MAX_CHARS)}. Say `@gator/summon` to see who you can reach.", [])
+
+
+def resume_running(name: str) -> str:
+    return system_reply(f"{peer_label(name)} is already running.", [])
+
+
+def resume_which(handles: list[str]) -> str:
+    if not handles:
+        return system_reply(f"No sessions are on your away list. {ADD_AT_DESK}", [])
+    return system_reply("Resume which session?", [f"`@gator/resume {h}`" for h in handles[:CHOICES_SHOWN]])
+
+
+def peer_ended(name: str, handle: str) -> str:
+    return system_reply(f"{peer_label(name)} has ended, so nothing was sent. Say `@gator/resume {handle}` to resume it.", [])
+
+
+def peer_not_chosen(name: str) -> str:
+    return system_reply(f"{peer_label(name)} isn’t on your away list, so nothing was sent. {ADD_AT_DESK}", [])
+
+
+def pick_not_chosen(name: str) -> str:
+    return system_reply(f"{peer_label(name)} isn’t on your away list, so I can’t pick it. {ADD_AT_DESK}", [])
+
+
+def peer_wake_failed(name: str, handle: str) -> str:
+    return system_reply(f"{peer_label(name)} couldn’t wake, so nothing was sent. Say `@gator/resume {handle}` to try again.", [])
+
+
+def peer_waking(name: str) -> str:
+    return system_reply(f"{peer_label(name)} was asleep. Waking it now; your message goes through when it’s ready.", [])
+
+
+def peer_starting(name: str) -> str:
+    return system_reply(f"{peer_label(name)} is still starting, so nothing was sent. Try again in a minute.", [])
 
 
 def which_session(names: list[str]) -> str:
