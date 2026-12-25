@@ -7435,6 +7435,7 @@ async function loadLlmProfiles() {
     _llmActiveId = d.active || d.active_id || null;
     // Render the card list
     renderLlmProfileList(_llmProfiles, _llmActiveId);
+    if (typeof window.byosRefresh === 'function') window.byosRefresh(_llmActiveId);
     // setup gate
     const hasActive = !!_llmActiveId;
     if (setupGate) setupGate.classList.toggle('hidden', hasActive || _setupGateDismissed);
@@ -7448,17 +7449,18 @@ async function loadLlmProfiles() {
 }
 
 // Render profile cards
-function renderLlmProfileList(profiles, activeId) {
+function renderLlmProfileList(allProfiles, activeId) {
   const container = document.getElementById('llm-profile-cards');
   if (!container) return;
   container.innerHTML = '';
+  const profiles = (allProfiles || []).filter((p) => p.type !== 'subscription');
 
-  if (!profiles || profiles.length === 0) {
+  if (profiles.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'llm-card-empty';
     empty.textContent = 'No providers configured. Click ';
     const strong = document.createElement('strong');
-    strong.textContent = '+ Add Provider';
+    strong.textContent = '+ Add a model';
     empty.appendChild(strong);
     empty.appendChild(document.createTextNode(' to get started.'));
     container.appendChild(empty);
@@ -7909,9 +7911,7 @@ async function _reloadLlmConfigFromDisk() {
 
 (function _initLlmInlineForm() {
   const reloadBtn = document.getElementById('llm-reload-btn');
-  const addBtn = document.getElementById('llm-add-profile-btn');
   if (reloadBtn) reloadBtn.addEventListener('click', _reloadLlmConfigFromDisk);
-  if (addBtn) addBtn.addEventListener('click', () => _showLlmForm('create'));
   // Delegated card actions (activate / edit / delete)
   document.getElementById('llm-profile-cards')?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-action]');
