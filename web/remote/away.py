@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 
 import agent_state
@@ -18,6 +19,8 @@ _log = logging.getLogger(__name__)
 
 GRACE_SECONDS = 90.0
 NOT_RUNNING_SHOWN = 20
+POOL_SIZE = 60
+POOL_TTL = 60.0
 WARN_BYPASS = "Chat messages could make it act on its own."
 WARN_EDITS = "Chat messages could make it change files on its own."
 
@@ -99,13 +102,19 @@ def _rank(row: dict) -> int:
     return {OPEN: 3, ASLEEP: 2, ENDED: 1}[row["state"]]
 
 
-def not_running_rows(exclude: set[str], limit: int = NOT_RUNNING_SHOWN) -> list[dict]:
-    """The most recent stored sessions of every project that nothing is running, newest first. Blocking."""
+# The newest stored sessions across every project. Scanning the disk is slow (seconds when cold), so the
+# result is kept and served stale while a background thread rescans: nothing a person clicks waits on it.
+_pool: dict = {"rows": None, "at": 0.0}
+_pool_lock = threading.Lock()
+_pool_refreshing = threading.Lock()
+
+
+def _scan_pool() -> list[dict]:
     import agent_sessions
     from agent_capabilities import relayable
     from skills.code_agent.projects import list_projects
 
-    found: list[dict] = []
+    found: list[tuple[float, dict]] = []
     for project in list_projects():
         repo = project.get("repo_path")
         if not repo:
@@ -116,52 +125,146 @@ def not_running_rows(exclude: set[str], limit: int = NOT_RUNNING_SHOWN) -> list[
             _log.warning("could not read the stored sessions of %s", project.get("name"), exc_info=True)
             continue
         for rec in stored:
-            if rec["id"] in exclude or not relayable(rec["agent"]):
+            if not relayable(rec["agent"]):
                 continue
-            found.append((rec.get("last_active_at") or 0, project["name"], rec))
+            entry = {
+                "session_id": rec["id"],
+                "agent": rec["agent"],
+                "project_id": project["name"],
+                "title": rec.get("title") or "",
+                "pty_id": "",
+            }
+            found.append((rec.get("last_active_at") or 0, entry))
     found.sort(key=lambda item: item[0], reverse=True)
+    return [entry for _, entry in found[:POOL_SIZE]]
+
+
+def _rescan() -> list[dict]:
+    """Scans once at a time: a caller that finds a scan running waits for it and shares its result."""
+    with _pool_lock:
+        if _pool["rows"] is not None and time.monotonic() - _pool["at"] < POOL_TTL:
+            return _pool["rows"]
+        rows = _scan_pool()
+        _pool["rows"], _pool["at"] = rows, time.monotonic()
+        return rows
+
+
+def _rescan_later() -> None:
+    if not _pool_refreshing.acquire(blocking=False):
+        return
+
+    def run() -> None:
+        try:
+            _rescan()
+        except Exception:
+            _log.warning("could not refresh the stored sessions", exc_info=True)
+        finally:
+            _pool_refreshing.release()
+
+    threading.Thread(target=run, name="away-pool", daemon=True).start()
+
+
+def stored_pool(wait: bool = True) -> list[dict] | None:
+    """The newest stored sessions. A cached list is returned at once, and rescanned in the background when
+    it is old. With nothing cached, waits for a scan (blocking) or, with wait=False, starts one and returns None."""
+    rows = _pool["rows"]
+    if rows is not None:
+        if time.monotonic() - _pool["at"] >= POOL_TTL:
+            _rescan_later()
+        return rows
+    if wait:
+        return _rescan()
+    _rescan_later()
+    return None
+
+
+def forget_pool() -> None:
+    with _pool_lock:
+        _pool["rows"], _pool["at"] = None, 0.0
+
+
+def warm() -> None:
+    """Gets the lists the picker needs ready in the background: the running sessions and the stored pool."""
+    if _pool["rows"] is not None and time.monotonic() - _pool["at"] < POOL_TTL:
+        return
+
+    def run() -> None:
+        try:
+            WakeGateway().entries()
+            stored_pool()
+        except Exception:
+            _log.warning("could not warm the away list", exc_info=True)
+
+    threading.Thread(target=run, name="away-warm", daemon=True).start()
+
+
+def not_running_rows(exclude: set[str], limit: int = NOT_RUNNING_SHOWN) -> list[dict]:
+    """The most recent stored sessions that nothing is running, newest first. Blocking on a cold cache."""
     rows = []
-    for _, project_name, rec in found[:limit]:
-        entry = {
-            "session_id": rec["id"],
-            "agent": rec["agent"],
-            "project_id": project_name,
-            "title": rec.get("title") or "",
-            "pty_id": "",
-        }
+    for entry in stored_pool() or []:
+        if entry["session_id"] in exclude:
+            continue
         rows.append(_row(entry, NOT_RUNNING, None))
+        if len(rows) >= limit:
+            break
     return rows
 
 
-def snapshot(state: State, active: bool = True) -> dict:
-    """Everything the picker shows: one row per session, with whether it is on the list and whether it
-    appeared after the list was confirmed. A list of a window that is over is not shown. Blocking."""
+def idle_count(exclude: set[str]) -> int | None:
+    """How many stored sessions are not running, from the cache only: None while nothing is cached."""
+    pool = _pool["rows"]
+    if pool is None:
+        return None
+    return min(NOT_RUNNING_SHOWN, sum(1 for e in pool if e["session_id"] not in exclude))
+
+
+def _known_rows(state: State, active: bool = True) -> tuple[dict | None, dict[str, dict]]:
+    """The away list and the running sessions plus the chosen ones that are not running, by session id."""
     away = state.away() if active else None
-    chosen = {s["session_id"]: s for s in (away or {}).get("sessions", [])}
-    seen = set((away or {}).get("seen", []))
     rows = running_rows()
-    for sid, entry in chosen.items():
-        if sid not in rows:
-            rows[sid] = _row({**entry, "title": entry.get("name", "")}, ENDED, entry.get("mode"))
-    rows_list = list(rows.values())
-    stored = not_running_rows(set(rows))
-    out = []
-    for row in [*rows_list, *stored]:
-        sid = row["session_id"]
-        out.append(
-            {
-                **{k: v for k, v in row.items() if k != "pty_id"},
-                "chosen": sid in chosen,
-                "new": away is not None and sid not in chosen and row["state"] in (OPEN, ASLEEP) and sid not in seen,
-            }
-        )
-    return {"confirmed": away is not None, "sessions": out}
+    for entry in (away or {}).get("sessions", []):
+        if entry["session_id"] not in rows:
+            rows[entry["session_id"]] = _row({**entry, "title": entry.get("name", "")}, ENDED, entry.get("mode"))
+    return away, rows
+
+
+def _flags(away: dict | None, row: dict) -> dict:
+    chosen = {s["session_id"] for s in (away or {}).get("sessions", [])}
+    seen = set((away or {}).get("seen", []))
+    sid = row["session_id"]
+    return {
+        **{k: v for k, v in row.items() if k != "pty_id"},
+        "chosen": sid in chosen,
+        "new": away is not None and sid not in chosen and row["state"] in (OPEN, ASLEEP) and sid not in seen,
+    }
+
+
+def snapshot(state: State, active: bool = True) -> dict:
+    """What the picker shows at once: one row per running, asleep or chosen session, with whether it is on
+    the list and whether it appeared after the list was confirmed, and how many stored sessions wait behind
+    "not running" (None until they were looked up). A list of a window that is over is not shown. Blocking,
+    but never scans the disk for stored sessions."""
+    away, rows = _known_rows(state, active)
+    return {
+        "confirmed": away is not None,
+        "sessions": [_flags(away, row) for row in rows.values()],
+        "idle_count": idle_count(set(rows)),
+    }
+
+
+def idle_snapshot(state: State, active: bool = True) -> dict:
+    """The stored sessions nothing is running, newest first. Blocking on a cold cache."""
+    away, rows = _known_rows(state, active)
+    return {"sessions": [_flags(away, row) for row in not_running_rows(set(rows))]}
 
 
 def apply_choice(state: State, session_ids: list[str], now: float) -> tuple[list[dict], list[dict]]:
     """Makes `session_ids` the away list. Returns the sessions that were added and are not running (to be
     resumed) and the entries that were dropped. Ids that match no known session are ignored. Blocking."""
-    rows = {r["session_id"]: r for r in snapshot(state)["sessions"]}
+    _, rows = _known_rows(state)
+    if any(sid not in rows for sid in session_ids):
+        for entry in stored_pool() or []:
+            rows.setdefault(entry["session_id"], _row(entry, NOT_RUNNING, None))
     wanted = [sid for sid in dict.fromkeys(session_ids) if sid in rows]
     added: list[dict] = []
     removed: list[dict] = []

@@ -40,18 +40,33 @@ const find = (node, selector) => node.querySelector(selector);
 const key = (doc, name) =>
   doc.listeners.keydown.forEach((fn) => fn({ key: name, stopPropagation() {} }));
 
-function setup(initialRows) {
+function setup(initialRows, { cold = false, on = false, hold = [] } = {}) {
   const doc = makeDoc();
   const calls = [];
   const posted = [];
   let rows = initialRows;
   let chosen = null;
-  let live = status({ state: 'off' });
+  const onStatus = () => status({ state: 'on', expires_at: 1000 + 12 * HOUR });
+  let live = on ? onStatus() : status({ state: 'off' });
+  let idleFails = false;
+  const held = new Set(hold);
+  let release = () => {};
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
   const env = {
     document: doc,
     fetch: async (url, init) => {
       const method = (init && init.method) || 'GET';
       calls.push(method + ' ' + url);
+      if ([...held].some((tail) => url.endsWith(tail))) await gate;
+      if (url.endsWith('/disarm')) live = status({ state: 'off' });
+      const isChosen = (r) => !!chosen && chosen.includes(r.session_id);
+      if (url.endsWith('/away/idle')) {
+        if (idleFails) return { ok: false, json: async () => ({}) };
+        const idle = rows.filter((r) => r.state === 'not_running' && !isChosen(r));
+        return { ok: true, json: async () => ({ sessions: idle }) };
+      }
       if (url.endsWith('/away')) {
         if (method === 'POST') {
           chosen = JSON.parse(init.body).session_ids;
@@ -65,9 +80,15 @@ function setup(initialRows) {
             ],
           });
         }
+        const listed = rows
+          .filter((r) => r.state !== 'not_running' || isChosen(r))
+          .map((r) => ({ ...r, state: r.state === 'not_running' ? 'ended' : r.state }));
         const away = {
           confirmed: chosen !== null,
-          sessions: rows.map((r) => ({ ...r, chosen: !!chosen && chosen.includes(r.session_id) })),
+          sessions: listed.map((r) => ({ ...r, chosen: isChosen(r) })),
+          idle_count: cold
+            ? null
+            : rows.filter((r) => r.state === 'not_running' && !isChosen(r)).length,
         };
         const body = init && init.method === 'POST' ? { ...live, away } : away;
         return { ok: true, json: async () => body };
@@ -92,6 +113,10 @@ function setup(initialRows) {
     eye,
     calls,
     posted,
+    release,
+    failIdle(v) {
+      idleFails = v;
+    },
     setRows(next) {
       rows = next;
     },
@@ -112,7 +137,7 @@ function setup(initialRows) {
 const rowsIn = (node) => node.querySelectorAll('.rc-arow');
 const names = (node) => rowsIn(node).map((r) => find(r, '.rc-ainfo b').textContent);
 const checkOf = (r) => find(r, '.rc-check');
-const ticked = (node) => rowsIn(node).filter((r) => checkOf(r).getAttribute('aria-checked') === 'true');
+const ticked = (node) => rowsIn(node).filter((r) => checkOf(r).checked);
 const confirmButton = (t) => find(t.popover(), '.rc-pick .rc-btn-sm.pri');
 const rowNamed = (node, name) =>
   rowsIn(node).find((r) => find(r, '.rc-ainfo b').textContent === name);
@@ -201,11 +226,23 @@ const rowNamed = (node, name) =>
     assert.deepStrictEqual(names(t.popover()), ['Memory leak']);
     const link = find(t.popover(), '.rc-link');
     assert.strictEqual(link.textContent, 'Add a session that is not running (2)');
+    assert(
+      !t.calls.some((c) => c.endsWith('/away/idle')),
+      'the list is not fetched until it is opened',
+    );
     link.click();
+    assert(find(t.popover(), '.rc-skel'), 'the list shows a looking row while it loads');
+    await flush();
     assert.deepStrictEqual(names(t.popover()), ['Memory leak', 'Old one', 'Older one']);
+    assert.strictEqual(t.calls.filter((c) => c.endsWith('/away/idle')).length, 1);
     const old = rowNamed(t.popover(), 'Old one');
-    assert(old.textContent.includes('Not running · resumes when you confirm'));
-    assert.strictEqual(checkOf(old).getAttribute('aria-checked'), 'false');
+    assert.strictEqual(find(old, '.rc-astat').textContent, 'Not running');
+    assert.strictEqual(
+      find(old, '.rc-astat').getAttribute('title'),
+      'Not running sessions resume when you confirm.',
+    );
+    assert(t.popover().textContent.includes('Not running sessions resume when you confirm.'));
+    assert.strictEqual(checkOf(old).checked, false);
     assert(!t.popover().textContent.includes('Gator resumes'));
     checkOf(old).click();
     assert(t.popover().textContent.includes('Gator resumes 1 session when you confirm.'));
@@ -223,6 +260,7 @@ const rowNamed = (node, name) =>
   {
     const t = setup([row('n1', 'Old one', 'not_running')]);
     await t.startPicking();
+    await flush();
     assert(
       t.popover().textContent.includes(
         'No sessions are open. Gator still answers in your chat. Open a session in AI Gator, or add one that is not running.',
@@ -278,8 +316,8 @@ const rowNamed = (node, name) =>
     assert.strictEqual(find(pop, '.rc-btn-sm.pri'), null, 'there is no second Confirm');
     const fresh = rowNamed(pop, 'Fresh one');
     assert.strictEqual(find(fresh, '.rc-new').textContent, 'New');
-    assert.strictEqual(checkOf(fresh).getAttribute('aria-checked'), 'false');
-    assert.strictEqual(checkOf(rowNamed(pop, 'Memory leak')).getAttribute('aria-checked'), 'true');
+    assert.strictEqual(checkOf(fresh).checked, false);
+    assert.strictEqual(checkOf(rowNamed(pop, 'Memory leak')).checked, true);
 
     // tick adds the new session, with no Confirm
     checkOf(fresh).click();
@@ -288,8 +326,8 @@ const rowNamed = (node, name) =>
     // untick removes one at once
     checkOf(rowNamed(t.popover(), 'Design Head')).click();
     assert.strictEqual(
-      checkOf(rowNamed(t.popover(), 'Design Head')).getAttribute('aria-checked'),
-      'false',
+      checkOf(rowNamed(t.popover(), 'Design Head')).checked,
+      false,
       'the tick is gone before the server answers',
     );
     await flush();
@@ -306,10 +344,82 @@ const rowNamed = (node, name) =>
     await t.inst.refresh();
     const opus = rowNamed(t.popover(), 'Opus');
     assert(opus.textContent.includes('Ended, restart from chat'));
-    assert.strictEqual(checkOf(opus).getAttribute('aria-checked'), 'true');
+    assert.strictEqual(checkOf(opus).checked, true);
     checkOf(opus).click();
     await flush();
     assert.deepStrictEqual(t.posted[t.posted.length - 1], ['a1']);
+  }
+
+  // the picker opens at once with a looking row and the sessions fill in
+  {
+    const t = setup([row('a1', 'Memory leak', 'open')], { hold: ['/api/remote/away'] });
+    await t.open();
+    find(t.popover(), '.rc-switch').click();
+    await flush();
+    assert(find(t.popover(), '.rc-pick'), 'the picker is open before the list answered');
+    assert(find(t.popover(), '.rc-skel').textContent.includes('Looking for your sessions'));
+    assert.strictEqual(rowsIn(t.popover()).length, 0);
+    assert(confirmButton(t).disabled, 'Confirm waits for the list');
+    confirmButton(t).click();
+    await flush();
+    assert.deepStrictEqual(t.posted, [], 'a click on the disabled Confirm sends nothing');
+    t.release();
+    await flush();
+    assert.strictEqual(find(t.popover(), '.rc-skel'), null);
+    assert.deepStrictEqual(names(t.popover()), ['Memory leak']);
+    assert.strictEqual(confirmButton(t).textContent, 'Confirm 1 session');
+    assert(!confirmButton(t).disabled);
+  }
+
+  // turning Remote off does not wait for, or ask for, the list
+  {
+    const t = setup([row('a1', 'Memory leak', 'open')], { on: true, hold: ['/api/remote/away'] });
+    await t.open();
+    find(t.popover(), '.rc-switch').click();
+    await flush();
+    assert(t.calls.includes('POST /api/remote/disarm'));
+    assert.strictEqual(find(t.eye, '.gator-eye').getAttribute('data-state'), 'off');
+    t.release();
+    await flush();
+  }
+
+  // the not-running list shows the first rows, then the rest on request; the count shows once known
+  {
+    const many = Array.from({ length: 12 }, (_, i) => row('n' + i, 'Old ' + i, 'not_running'));
+    const t = setup([row('a1', 'Memory leak', 'open'), ...many], { cold: true });
+    await t.startPicking();
+    const link = find(t.popover(), '.rc-link');
+    assert.strictEqual(link.textContent, 'Add a session that is not running');
+    link.click();
+    await flush();
+    assert.strictEqual(names(t.popover()).length, 1 + 8, 'the running one and the first 8');
+    const more = find(t.popover(), '.rc-more');
+    assert.strictEqual(more.textContent, 'Show 4 more');
+    more.click();
+    assert.strictEqual(names(t.popover()).length, 1 + 12);
+    assert.strictEqual(find(t.popover(), '.rc-more'), null);
+    assert.strictEqual(
+      find(t.popover(), '.rc-link').textContent,
+      'Add a session that is not running (12)',
+    );
+    assert.strictEqual(t.calls.filter((c) => c.endsWith('/away/idle')).length, 1);
+  }
+
+  // a failed lookup says so and can be retried
+  {
+    const t = setup([row('a1', 'Memory leak', 'open'), row('n1', 'Old one', 'not_running')]);
+    await t.startPicking();
+    t.failIdle(true);
+    find(t.popover(), '.rc-link').click();
+    await flush();
+    assert(t.popover().textContent.includes('Could not look for sessions.'));
+    t.failIdle(false);
+    t.popover()
+      .querySelectorAll('.rc-link')
+      .find((b) => b.textContent === 'Try again')
+      .click();
+    await flush();
+    assert.deepStrictEqual(names(t.popover()), ['Memory leak', 'Old one']);
   }
 
   console.log('remote_away_picker ok');

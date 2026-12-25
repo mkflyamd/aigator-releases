@@ -62,7 +62,15 @@ def remote_disarm():
 @router.get("/api/remote/away")
 async def remote_away():
     state = shared()
+    away.warm()
     return await asyncio.to_thread(away.snapshot, state, Master(state).active())
+
+
+@router.get("/api/remote/away/idle")
+async def remote_away_idle():
+    """The stored sessions nothing is running. Separate from the list above: it can take seconds when cold."""
+    state = shared()
+    return await asyncio.to_thread(away.idle_snapshot, state, Master(state).active())
 
 
 @router.post("/api/remote/away", dependencies=[Depends(verify_csrf)])

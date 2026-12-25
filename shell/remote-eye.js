@@ -13,6 +13,7 @@ const ALLOWED_CALLS = new Set([
   'POST /api/remote/held/send-anyway',
   'POST /api/remote/held/cancel',
   'GET /api/remote/away',
+  'GET /api/remote/away/idle',
   'POST /api/remote/away',
 ]);
 

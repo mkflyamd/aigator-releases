@@ -31,7 +31,10 @@
     'No sessions are open. Gator still answers in your chat. Open a session in AI Gator, or add one that is not running.';
   const PICK_FOOTER =
     'Lasts until you turn Remote off, or 12 hours. Keeps this computer awake while Remote control is on.';
-  const NOT_RUNNING_NOTE = 'Not running · resumes when you confirm';
+  const NOT_RUNNING_NOTE = 'Not running sessions resume when you confirm.';
+  const LOOKING = 'Looking for your sessions…';
+  const LOOKING_IDLE = 'Looking for sessions that are not running…';
+  const IDLE_FIRST = 8;
   const NEW_NOT_ADDED = 'New sessions aren’t added automatically.';
   const AWAY_WORDS = {
     open: ['ok', 'Open'],
@@ -260,8 +263,17 @@
     let firstRun = false;
     let away = null;
     let picking = false;
-    let pick = { ticked: null, showIdle: false };
+    let pick = freshPick();
+    let idle = freshIdle();
+    let awayLoad = null;
     const dismissed = new Set();
+
+    function freshPick() {
+      return { ticked: null, known: null, showIdle: false, loading: false };
+    }
+    function freshIdle() {
+      return { rows: null, loading: false, failed: false, shown: IDLE_FIRST };
+    }
 
     const nowSeconds = () => env.now() / 1000;
     const suppressed = () => !!(env.suppressed && env.suppressed());
@@ -312,19 +324,67 @@
       } catch (_) {
         return;
       }
-      const vm = model();
-      if (popover && vm && vm.live) await loadAway();
       render();
+      const vm = model();
+      if (popover && vm && vm.live) {
+        await loadAway();
+        paintPopover();
+      }
     }
 
-    async function loadAway() {
-      try {
-        const { ok, data } = await call('GET', '/api/remote/away');
-        if (ok) away = data;
-        return ok;
-      } catch (_) {
-        return false;
+    // One request at a time: a poll that lands while the list is loading shares that request.
+    function loadAway() {
+      if (!awayLoad) {
+        awayLoad = (async () => {
+          try {
+            const { ok, data } = await call('GET', '/api/remote/away');
+            if (ok) {
+              away = data;
+              absorbRows();
+            }
+            return ok;
+          } catch (_) {
+            return false;
+          } finally {
+            awayLoad = null;
+          }
+        })();
       }
+      return awayLoad;
+    }
+
+    // A session new to the picker is ticked when it asks first; one it has seen keeps the choice.
+    function absorbRows() {
+      if (!picking || !pick.ticked) return;
+      (away.sessions || []).forEach((r) => {
+        if (pick.known.has(r.session_id)) return;
+        pick.known.add(r.session_id);
+        if (r.preticked) pick.ticked.add(r.session_id);
+      });
+    }
+
+    async function fetchIdle() {
+      const mine = idle;
+      if (mine.loading) return;
+      mine.loading = true;
+      mine.failed = false;
+      paintPopover();
+      try {
+        const { ok, data } = await call('GET', '/api/remote/away/idle');
+        if (ok) mine.rows = data.sessions || [];
+        else mine.failed = true;
+      } catch (_) {
+        mine.failed = true;
+      }
+      mine.loading = false;
+      if (mine === idle) paintPopover();
+    }
+
+    // Sessions on the list are shown above, not again under "not running".
+    function pruneIdle() {
+      if (!idle.rows || !away) return;
+      const onList = new Set((away.sessions || []).map((r) => r.session_id));
+      idle.rows = idle.rows.filter((r) => !onList.has(r.session_id));
     }
 
     async function act(method, url, body, lead, onOk) {
@@ -348,8 +408,8 @@
         message = { lead, text: 'That did not work. Try again.' };
       }
       busy = false;
-      if (!message) await refresh();
       render();
+      if (!message) refresh();
       return !message;
     }
 
@@ -359,6 +419,7 @@
         : act('POST', '/api/remote/arm', undefined, 'Could not turn on');
     const restart = () => act('POST', '/api/remote/restart');
 
+    // The picker opens at once with a "looking" row; the sessions fill in when the server answers.
     async function startPicker() {
       if (picking) {
         picking = false;
@@ -366,17 +427,21 @@
         return;
       }
       message = null;
-      if (!(await loadAway())) {
-        message = { lead: 'Could not turn on', text: 'That did not work. Try again.' };
-        render();
-        return;
-      }
-      const rows = away.sessions || [];
-      pick = {
-        ticked: new Set(rows.filter((r) => r.preticked).map((r) => r.session_id)),
-        showIdle: !rows.some(isRunning),
-      };
       picking = true;
+      const mine = (pick = { ...freshPick(), ticked: new Set(), known: new Set(), loading: true });
+      idle = freshIdle();
+      render();
+      const ok = await loadAway();
+      if (pick !== mine) return;
+      mine.loading = false;
+      if (!ok) {
+        picking = false;
+        pick = freshPick();
+        message = { lead: 'Could not turn on', text: 'That did not work. Try again.' };
+      } else if (!(away.sessions || []).some(isRunning)) {
+        mine.showIdle = true;
+        fetchIdle();
+      }
       render();
     }
 
@@ -394,12 +459,16 @@
     }
 
     function confirmPick() {
-      const known = new Set((away.sessions || []).map((r) => r.session_id));
+      if (pick.loading) return undefined;
+      const known = new Set(
+        [...(away.sessions || []), ...(idle.rows || [])].map((r) => r.session_id),
+      );
       const ids = [...pick.ticked].filter((id) => known.has(id));
       return act('POST', '/api/remote/away', { session_ids: ids }, 'Could not turn on', (data) => {
         away = data.away || null;
+        pruneIdle();
         picking = false;
-        pick = { ticked: null, showIdle: false };
+        pick = freshPick();
         rememberFirstRun();
       });
     }
@@ -412,70 +481,127 @@
       row.chosen = !row.chosen;
       paintPopover();
       const lead = 'Could not change your list';
+      const wasRunning = isRunning(row);
       act('POST', '/api/remote/away', { session_ids: next }, lead, (data) => {
         away = data.away || away;
+        pruneIdle();
+        if (row.chosen || wasRunning) return;
+        idle.rows = null;
+        if (pick.showIdle) fetchIdle();
       }).then((ok) => {
-        if (!ok) loadAway().then(paintPopover);
+        if (ok) return;
+        row.chosen = !row.chosen;
+        loadAway().then(paintPopover);
       });
     }
 
-    function awayRow(row, checked, note, onToggle) {
+    function awayRow(row, checked, hint, onToggle) {
       const li = el('li', 'rc-arow');
-      const box = button('', 'rc-check', () => onToggle(row));
-      box.setAttribute('role', 'checkbox');
-      box.setAttribute('aria-checked', String(checked));
+      const label = el('label', 'rc-alabel');
+      const box = el('input', 'rc-check');
+      box.type = 'checkbox';
+      box.checked = checked;
       box.setAttribute('aria-label', row.name);
+      box.addEventListener('click', () => onToggle(row));
       const info = el('span', 'rc-ainfo');
-      info.append(el('b', '', row.name));
-      if (row.new) info.append(el('i', 'rc-new', 'New'));
-      info.append(el('span', 'rc-aproj', row.project_id));
+      const head = el('span', 'rc-aname');
+      head.append(el('b', '', row.name));
+      if (row.new) head.append(el('i', 'rc-new', 'New'));
+      info.append(head, el('span', 'rc-aproj', row.project_id));
       const [dot, word] = AWAY_WORDS[row.state] || AWAY_WORDS.not_running;
-      const state = el('em');
-      state.append(el('i', 'rc-sdot ' + dot), note || word);
-      li.append(box, info, state);
+      const state = el('span', 'rc-astat');
+      state.append(el('i', 'rc-sdot ' + dot), word);
+      if (hint && row.state === 'not_running') state.setAttribute('title', hint);
+      label.append(box, info, state);
+      li.append(label);
       if (row.warning) li.append(el('p', 'rc-awarn', row.warning));
       return li;
     }
 
-    function awayList(rows, isChecked, note, onToggle) {
+    function awayList(rows, isChecked, hint, onToggle) {
       const list = el('ul', 'rc-away');
-      rows.forEach((row) => list.append(awayRow(row, isChecked(row), note, onToggle)));
+      rows.forEach((row) => list.append(awayRow(row, isChecked(row), hint, onToggle)));
       return list;
     }
 
+    function skeleton(text) {
+      const box = el('div', 'rc-skel');
+      box.setAttribute('role', 'status');
+      box.setAttribute('aria-busy', 'true');
+      box.append(el('span', 'rc-skel-bar'), el('span', '', text));
+      return box;
+    }
+
     function idleLink(count, onClick) {
-      return button('Add a session that is not running (' + count + ')', 'rc-link', onClick);
+      const label = 'Add a session that is not running';
+      const link = button(count == null ? label : label + ' (' + count + ')', 'rc-link', onClick);
+      link.setAttribute('aria-expanded', String(pick.showIdle));
+      return link;
     }
 
     function showIdleToggle() {
       pick.showIdle = !pick.showIdle;
-      paintPopover();
+      if (pick.showIdle && idle.rows === null && !idle.loading) fetchIdle();
+      else paintPopover();
+    }
+
+    // The link that opens the sessions that are not running, with the first rows under it.
+    function idleSection(isChecked, hint, onToggle) {
+      const rows = idle.rows;
+      const count = rows ? rows.length : away && away.idle_count;
+      const nodes = [];
+      if (count === 0) return nodes;
+      nodes.push(idleLink(count, showIdleToggle));
+      if (!pick.showIdle) return nodes;
+      if (rows) {
+        const shown = rows.slice(0, idle.shown);
+        nodes.push(awayList(shown, isChecked, hint, onToggle));
+        if (rows.length > shown.length)
+          nodes.push(
+            button('Show ' + (rows.length - shown.length) + ' more', 'rc-link rc-more', () => {
+              idle.shown = rows.length;
+              paintPopover();
+            }),
+          );
+      } else if (idle.failed) {
+        nodes.push(
+          el('p', 'rc-note w', 'Could not look for sessions.'),
+          button('Try again', 'rc-link', fetchIdle),
+        );
+      } else {
+        nodes.push(skeleton(LOOKING_IDLE));
+      }
+      return nodes;
     }
 
     function pickerPanel() {
       const rows = (away && away.sessions) || [];
       const open = rows.filter(isRunning);
-      const idle = rows.filter((r) => !isRunning(r));
       const ticked = (r) => pick.ticked.has(r.session_id);
       const panel = el('div', 'rc-pick');
       panel.append(el('b', '', PICK_TITLE));
-      if (open.length) panel.append(awayList(open, ticked, null, togglePick));
-      else panel.append(el('p', 'rc-note', NO_SESSIONS));
-      if (idle.length) {
-        panel.append(idleLink(idle.length, showIdleToggle));
-        if (pick.showIdle) panel.append(awayList(idle, ticked, NOT_RUNNING_NOTE, togglePick));
+      if (pick.loading) {
+        panel.append(skeleton(LOOKING));
+      } else {
+        if (open.length) panel.append(awayList(open, ticked, NOT_RUNNING_NOTE, togglePick));
+        else panel.append(el('p', 'rc-note', NO_SESSIONS));
+        panel.append(...idleSection(ticked, NOT_RUNNING_NOTE, togglePick));
+        if (pick.showIdle && idle.rows && idle.rows.length)
+          panel.append(el('p', 'rc-note', NOT_RUNNING_NOTE));
       }
-      const resumes = idle.filter(ticked).length;
+      const resumes = (idle.rows || []).filter(ticked).length;
       if (resumes)
         panel.append(
           el('p', 'rc-note', 'Gator resumes ' + sessionCount(resumes) + ' when you confirm.'),
         );
       const n = pick.ticked.size;
       const label = n ? 'Confirm ' + sessionCount(n) : 'Turn on without sessions';
-      panel.append(
-        actions(button(label, 'rc-btn-sm pri', confirmPick)),
-        el('p', 'rc-note', PICK_FOOTER),
-      );
+      const confirm = button(label, 'rc-btn-sm pri', confirmPick);
+      if (pick.loading) {
+        confirm.disabled = true;
+        confirm.setAttribute('aria-disabled', 'true');
+      }
+      panel.append(actions(confirm), el('p', 'rc-note', PICK_FOOTER));
       return panel;
     }
 
@@ -483,7 +609,6 @@
       const rows = away.sessions || [];
       const mine = rows.filter((r) => r.chosen);
       const others = rows.filter((r) => !r.chosen && isRunning(r));
-      const idle = rows.filter((r) => !r.chosen && !isRunning(r));
       const panel = el('div', 'rc-awaybox');
       const checked = (r) => !!r.chosen;
       if (mine.length)
@@ -493,10 +618,7 @@
           el('div', 'rc-pl', 'Not on your list'),
           awayList(others, checked, null, toggleAway),
         );
-      if (idle.length) {
-        panel.append(idleLink(idle.length, showIdleToggle));
-        if (pick.showIdle) panel.append(awayList(idle, checked, null, toggleAway));
-      }
+      panel.append(...idleSection(checked, null, toggleAway));
       panel.append(el('p', 'rc-note', NEW_NOT_ADDED));
       return panel;
     }
@@ -760,16 +882,16 @@
       const active =
         doc.activeElement && popover.contains(doc.activeElement) ? doc.activeElement : null;
       const focused = active && (active.getAttribute('aria-label') || active.textContent);
-      const list = popover.querySelector('.rc-away');
-      const scrolled = list ? list.scrollTop : 0;
+      const scrolled = [...popover.querySelectorAll('.rc-away')].map((list) => list.scrollTop);
       const next = buildPopover(vm);
       popover.replaceWith(next);
       popover = next;
-      const rebuilt = popover.querySelector('.rc-away');
-      if (rebuilt && scrolled) rebuilt.scrollTop = scrolled;
+      next.querySelectorAll('.rc-away').forEach((list, i) => {
+        if (scrolled[i]) list.scrollTop = scrolled[i];
+      });
       place();
       if (focused) {
-        const again = [...popover.querySelectorAll('button')].find(
+        const again = [...popover.querySelectorAll('button, input')].find(
           (b) => (b.getAttribute('aria-label') || b.textContent) === focused,
         );
         if (again && !again.disabled) again.focus();
@@ -797,7 +919,8 @@
       const was = anchor;
       firstRun = false;
       picking = false;
-      pick = { ticked: null, showIdle: false };
+      pick = freshPick();
+      idle = freshIdle();
       popover.remove();
       popover = null;
       anchor = null;

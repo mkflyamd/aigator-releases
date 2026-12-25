@@ -88,6 +88,10 @@ function setup(current, { seen = false, refuseArm = null, rows = [] } = {}) {
     document: doc,
     fetch: async (url, init) => {
       calls.push((init && init.method) + ' ' + url);
+      if (url.endsWith('/away/idle')) {
+        const idle = rows.filter((r) => r.state === 'not_running');
+        return { ok: true, json: async () => ({ sessions: idle }) };
+      }
       if (url.endsWith('/away')) {
         if (init && init.method === 'POST') {
           if (refuseArm) return { ok: false, json: async () => ({ detail: refuseArm }) };
@@ -97,7 +101,10 @@ function setup(current, { seen = false, refuseArm = null, rows = [] } = {}) {
         }
         const away = {
           confirmed: chosen !== null,
-          sessions: rows.map((r) => ({ ...r, chosen: !!chosen && chosen.includes(r.session_id) })),
+          sessions: rows
+            .filter((r) => r.state !== 'not_running')
+            .map((r) => ({ ...r, chosen: !!chosen && chosen.includes(r.session_id) })),
+          idle_count: rows.filter((r) => r.state === 'not_running').length,
         };
         const body = init && init.method === 'POST' ? { ...live, away } : away;
         return { ok: true, json: async () => body };

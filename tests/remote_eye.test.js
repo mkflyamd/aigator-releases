@@ -16,6 +16,7 @@ for (const call of [
   ['POST', '/api/remote/held/send-anyway'],
   ['POST', '/api/remote/held/cancel'],
   ['GET', '/api/remote/away'],
+  ['GET', '/api/remote/away/idle'],
   ['POST', '/api/remote/away'],
 ])
   assert.strictEqual(eye.isAllowedCall(...call), true, call.join(' '));
@@ -30,6 +31,8 @@ for (const call of [
   ['PUT', '/api/remote/away'],
   ['DELETE', '/api/remote/away'],
   ['POST', '/api/remote/away/'],
+  ['POST', '/api/remote/away/idle'],
+  ['GET', '/api/remote/away/idle/'],
   ['POST', '/api/chat'],
   ['GET', 'http://example.com/api/remote/status'],
   ['get', '/api/remote/status'],

@@ -28,8 +28,13 @@ def stores(tmp_path, monkeypatch):
     """Suspended records and their wake-target file live under tmp; no stored sessions are on disk."""
     monkeypatch.setattr(agent_suspend, "STATE_FILE", tmp_path / "suspended-agents.json")
     monkeypatch.setattr(agent_state, "read_mode", lambda pty: "default")
-    monkeypatch.setattr(away, "not_running_rows", lambda exclude, limit=20: [])
+    monkeypatch.setattr(away, "_scan_pool", lambda: [])
+    monkeypatch.setattr(away, "_pool", {"rows": None, "at": 0.0})
     monkeypatch.setattr(away, "_resuming", set())
+
+
+def stored_entry(session_id, project="budget", title="Old"):
+    return {"session_id": session_id, "agent": "claude", "project_id": project, "title": title, "pty_id": ""}
 
 
 class Gateway:
@@ -145,13 +150,9 @@ def test_an_ended_record_is_listed_as_ended(tmp_path, monkeypatch):
 
 def test_stored_sessions_that_nothing_runs_are_listed_as_not_running(tmp_path, monkeypatch):
     rows_of(monkeypatch, entry("Live", session_id="s-1"))
-    stored = away._row({"session_id": "s-9", "agent": "claude", "project_id": "other", "title": "Old", "pty_id": ""}, away.NOT_RUNNING, None)
-    monkeypatch.setattr(away, "not_running_rows", lambda exclude, limit=20: [stored] if "s-1" in exclude else [])
-    sessions = away.snapshot(State(tmp_path / "s.json"))["sessions"]
-    assert [(r["session_id"], r["state"], r["preticked"]) for r in sessions] == [
-        ("s-1", "open", True),
-        ("s-9", "not_running", False),
-    ]
+    monkeypatch.setattr(away, "_scan_pool", lambda: [stored_entry("s-1", "other", "Same"), stored_entry("s-9", "other")])
+    sessions = away.idle_snapshot(State(tmp_path / "s.json"))["sessions"]
+    assert [(r["session_id"], r["state"], r["preticked"]) for r in sessions] == [("s-9", "not_running", False)]
 
 
 def test_before_confirming_nothing_is_chosen_or_new(tmp_path, monkeypatch):
@@ -199,8 +200,7 @@ def test_confirming_records_the_chosen_sessions_and_ignores_unknown_ids(tmp_path
 def test_a_session_that_is_not_running_is_returned_to_be_resumed(tmp_path, monkeypatch):
     state = State(tmp_path / "s.json")
     rows_of(monkeypatch, entry("One", session_id="s-1"))
-    stored = away._row({"session_id": "s-9", "agent": "claude", "project_id": "budget", "title": "Old", "pty_id": ""}, away.NOT_RUNNING, None)
-    monkeypatch.setattr(away, "not_running_rows", lambda exclude, limit=20: [stored])
+    monkeypatch.setattr(away, "_scan_pool", lambda: [stored_entry("s-9")])
     added, _ = away.apply_choice(state, ["s-1", "s-9"], 1.0)
     assert [e["session_id"] for e in added] == ["s-9"]
 
@@ -769,8 +769,7 @@ def test_the_choice_is_checked_before_it_is_used(client):
 
 def test_sessions_that_are_not_running_are_resumed_in_the_background_after_confirming(client, monkeypatch):
     c, _ = client
-    stored = away._row({"session_id": "s-9", "agent": "claude", "project_id": "budget", "title": "Old", "pty_id": ""}, away.NOT_RUNNING, None)
-    monkeypatch.setattr(away, "not_running_rows", lambda exclude, limit=20: [stored])
+    monkeypatch.setattr(away, "_scan_pool", lambda: [stored_entry("s-9")])
     resumed = []
 
     async def resume_added(entries, woken_by):
@@ -816,3 +815,125 @@ def test_no_route_was_added_to_the_csrf_baseline():
 
     baseline = (Path(__file__).parent / "csrf_route_baseline.txt").read_text(encoding="utf-8")
     assert "remote/away" not in baseline
+
+
+# ---------------------------------------------------------------- latency: lazy list and cached scan
+
+def counting_scan(monkeypatch, *entries):
+    calls = []
+
+    def scan():
+        calls.append(1)
+        return list(entries)
+
+    monkeypatch.setattr(away, "_scan_pool", scan)
+    return calls
+
+
+def test_the_snapshot_never_scans_the_disk_for_stored_sessions(tmp_path, monkeypatch):
+    rows_of(monkeypatch, entry("Live", session_id="s-1"))
+    calls = counting_scan(monkeypatch, stored_entry("s-9"))
+    monkeypatch.setattr(away, "not_running_rows", lambda *a, **k: pytest.fail("the snapshot must not list stored sessions"))
+    body = away.snapshot(State(tmp_path / "s.json"))
+    assert [r["session_id"] for r in body["sessions"]] == ["s-1"]
+    assert calls == []
+    assert body["idle_count"] is None
+
+
+def test_the_count_of_stored_sessions_is_known_once_they_were_looked_up(tmp_path, monkeypatch):
+    rows_of(monkeypatch, entry("Live", session_id="s-1"))
+    counting_scan(monkeypatch, stored_entry("s-1"), stored_entry("s-8"), stored_entry("s-9"))
+    state = State(tmp_path / "s.json")
+    away.idle_snapshot(state)
+    assert away.snapshot(state)["idle_count"] == 2
+
+
+def test_a_cached_scan_is_reused_and_an_old_one_is_served_while_it_is_refreshed(monkeypatch):
+    calls = counting_scan(monkeypatch, stored_entry("s-9"))
+    clock = {"now": 100.0}
+    monkeypatch.setattr(away.time, "monotonic", lambda: clock["now"])
+    refreshed = []
+    monkeypatch.setattr(away, "_rescan_later", lambda: refreshed.append(1))
+    assert [r["session_id"] for r in away.not_running_rows(set())] == ["s-9"]
+    away.not_running_rows(set())
+    away.not_running_rows({"s-9"})
+    assert len(calls) == 1 and refreshed == []
+    clock["now"] += away.POOL_TTL + 1
+    assert [r["session_id"] for r in away.not_running_rows(set())] == ["s-9"]
+    assert len(calls) == 1 and refreshed == [1]
+
+
+def test_without_a_cache_the_list_can_start_a_scan_without_waiting_for_it(monkeypatch):
+    started = []
+    monkeypatch.setattr(away, "_rescan_later", lambda: started.append(1))
+    assert away.stored_pool(wait=False) is None
+    assert started == [1]
+
+
+def test_stored_sessions_are_shown_newest_first_and_capped(tmp_path, monkeypatch):
+    rows_of(monkeypatch)
+    counting_scan(monkeypatch, *[stored_entry(f"s-{i}") for i in range(35)])
+    sessions = away.idle_snapshot(State(tmp_path / "s.json"))["sessions"]
+    assert [r["session_id"] for r in sessions] == [f"s-{i}" for i in range(away.NOT_RUNNING_SHOWN)]
+
+
+def test_confirming_a_running_session_does_not_scan_the_disk(tmp_path, monkeypatch):
+    rows_of(monkeypatch, entry("One", session_id="s-1"))
+    calls = counting_scan(monkeypatch, stored_entry("s-9"))
+    away.apply_choice(State(tmp_path / "s.json"), ["s-1"], 1.0)
+    assert calls == []
+
+
+def test_a_scan_that_is_running_is_shared_by_the_callers_that_wait_for_it(monkeypatch):
+    import threading
+
+    gate, calls = threading.Event(), []
+
+    def scan():
+        calls.append(1)
+        gate.wait(2)
+        return [stored_entry("s-9")]
+
+    monkeypatch.setattr(away, "_scan_pool", scan)
+    results = []
+    workers = [threading.Thread(target=lambda: results.append(away.stored_pool())) for _ in range(4)]
+    for w in workers:
+        w.start()
+    gate.set()
+    for w in workers:
+        w.join(5)
+    assert len(calls) == 1 and len(results) == 4
+
+
+def test_the_idle_route_lists_stored_sessions_and_the_main_route_does_not(client, monkeypatch):
+    c, _ = client
+    calls = counting_scan(monkeypatch, stored_entry("s-9"))
+    monkeypatch.setattr(away, "warm", lambda: None)
+    main = c.get("/api/remote/away").json()
+    assert [r["session_id"] for r in main["sessions"]] == ["s-1", "s-2"] and calls == []
+    idle = c.get("/api/remote/away/idle").json()
+    assert [(r["session_id"], r["state"]) for r in idle["sessions"]] == [("s-9", "not_running")]
+    assert c.get("/api/remote/away").json()["idle_count"] == 1
+
+
+def test_warming_scans_in_the_background_and_not_again_while_the_cache_is_fresh(monkeypatch):
+    import threading
+
+    done = threading.Event()
+    calls = []
+
+    def scan():
+        calls.append(1)
+        done.set()
+        return [stored_entry("s-9")]
+
+    monkeypatch.setattr(away, "_scan_pool", scan)
+    monkeypatch.setattr(away, "WakeGateway", lambda: Gateway())
+    away.warm()
+    assert done.wait(5)
+    for _ in range(100):
+        if away._pool["rows"] is not None:
+            break
+        time.sleep(0.02)
+    away.warm()
+    assert calls == [1]
