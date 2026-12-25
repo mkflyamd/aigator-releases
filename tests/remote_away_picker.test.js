@@ -44,15 +44,7 @@ const key = (doc, name) =>
 
 function setup(
   initialRows,
-  {
-    cold = false,
-    on = false,
-    hold = [],
-    remembered = [],
-    nowMs = 0,
-    height,
-    more = false,
-  } = {},
+  { cold = false, on = false, hold = [], remembered = [], nowMs = 0, height, more = false } = {},
 ) {
   const doc = makeDoc();
   const calls = [];
@@ -183,7 +175,10 @@ const rowNamed = (node, name) =>
       'nothing is turned on yet',
     );
     assert.strictEqual(find(t.eye, '.gator-eye').getAttribute('data-state'), 'warn');
-    assert.strictEqual(find(t.eye, '.rc-tip').textContent, 'Remote control: Pick sessions to start');
+    assert.strictEqual(
+      find(t.eye, '.rc-tip').textContent,
+      'Remote control: Pick sessions to start',
+    );
     assert(t.popover().textContent.includes('Pick sessions to start'));
     assert.strictEqual(
       find(t.popover(), '.rc-switch').getAttribute('aria-checked'),
@@ -196,7 +191,12 @@ const rowNamed = (node, name) =>
       'the full name is in a title',
     );
 
-    assert.deepStrictEqual(names(t.popover()), ['Memory leak', 'Design Head', 'Wild one', 'Edits one']);
+    assert.deepStrictEqual(names(t.popover()), [
+      'Memory leak',
+      'Design Head',
+      'Wild one',
+      'Edits one',
+    ]);
     assert.deepStrictEqual(
       ticked(t.popover()).map((r) => find(r, '.rc-ainfo b').textContent),
       ['Memory leak', 'Design Head'],
@@ -216,9 +216,11 @@ const rowNamed = (node, name) =>
     assert(find(t.popover(), '.rc-away'), 'the scrolling list');
     assert.strictEqual(confirmButton(t).textContent, 'Confirm 2 sessions');
     assert(
-      t.popover().textContent.includes(
-        'Lasts until you turn Remote off, or 12 hours. Keeps this computer awake while Remote control is on.',
-      ),
+      t
+        .popover()
+        .textContent.includes(
+          'Lasts until you turn Remote off, or 12 hours. Keeps this computer awake while Remote control is on.',
+        ),
     );
 
     // a warned session can be ticked by hand
@@ -295,9 +297,11 @@ const rowNamed = (node, name) =>
     await t.startPicking();
     await flush();
     assert(
-      t.popover().textContent.includes(
-        'No sessions are open. Gator still answers in your chat. Open a session in AI Gator, or add one that is not running.',
-      ),
+      t
+        .popover()
+        .textContent.includes(
+          'No sessions are open. Gator still answers in your chat. Open a session in AI Gator, or add one that is not running.',
+        ),
     );
     assert.deepStrictEqual(names(t.popover()), ['Old one'], 'the not-running list is already open');
     assert.strictEqual(ticked(t.popover()).length, 0);

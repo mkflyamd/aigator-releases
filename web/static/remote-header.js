@@ -33,7 +33,7 @@
   const PICK_FOOTER =
     'Lasts until you turn Remote off, or 12 hours. Keeps this computer awake while Remote control is on.';
   const IDLE_NEWEST = 20;
-const NOT_RUNNING_NOTE = 'Not running sessions resume when you confirm.';
+  const NOT_RUNNING_NOTE = 'Not running sessions resume when you confirm.';
   const LOOKING = 'Looking for your sessions…';
   const LOOKING_IDLE = 'Looking for sessions that are not running…';
   const IDLE_FIRST = 8;
@@ -286,7 +286,14 @@ const NOT_RUNNING_NOTE = 'Not running sessions resume when you confirm.';
       return { ticked: null, known: null, showIdle: false, loading: false };
     }
     function freshIdle() {
-      return { rows: null, loading: false, failed: false, shown: IDLE_FIRST, query: '', more: false };
+      return {
+        rows: null,
+        loading: false,
+        failed: false,
+        shown: IDLE_FIRST,
+        query: '',
+        more: false,
+      };
     }
 
     const nowSeconds = () => env.now() / 1000;

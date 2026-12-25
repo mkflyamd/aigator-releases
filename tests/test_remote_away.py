@@ -306,7 +306,7 @@ def test_each_channel_hears_of_an_ended_session_once(tmp_path):
 
 
 def test_a_chosen_session_is_found_by_its_spaceless_name_id_or_first_eight_characters():
-    chosen = [chosen_entry("0123456789abcdef", name="Design Head"), chosen_entry("fedcba9876543210", name="Other")]
+    chosen = [chosen_entry("0123456789abcdef", name="Design Head"), chosen_entry("fedcba9876543210", name="Other")]  # pragma: allowlist secret
     for word in ("designhead", "DESIGNHEAD", "0123456789abcdef", "01234567"):
         assert [e["name"] for e in away.find_chosen(chosen, word)] == ["Design Head"]
     assert away.find_chosen(chosen, "design") == []

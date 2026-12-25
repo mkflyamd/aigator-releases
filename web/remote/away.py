@@ -493,4 +493,3 @@ def current_state(session_id: str, entries: list[dict] | None = None) -> str | N
     """open, asleep or ended for a session Gator can see, else None. Blocking."""
     row = running_rows(entries).get(session_id)
     return row["state"] if row else None
-
