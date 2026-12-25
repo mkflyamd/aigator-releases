@@ -155,6 +155,7 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
 .rf-edge.wire{stroke:var(--accent);stroke-width:2;stroke-dasharray:5 4}
 .rf-node.drop{outline:2px dashed var(--accent);outline-offset:3px}
 .rf-node.bad{border-style:dashed}
+.rf-node.nodrop{cursor:not-allowed}
 .hp{position:absolute;right:10px;top:-9px;max-width:220px;height:18px;padding:0 8px;border-radius:99px;background:var(--surface);border:1px solid var(--warn);color:var(--warn);font-size:10px;font-weight:600;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
 .nt .tp{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .rs{display:inline-flex;align-items:center;gap:4px;flex:none;font-size:10px;font-weight:600;letter-spacing:0;text-transform:none;color:var(--text-dim);white-space:nowrap}
@@ -986,7 +987,7 @@ html[data-theme='light'] .rs.blocked{color:#b45309}
       if (hmap[k] && !S.run) { o.hp = hmap[k]; o.bad = true; }
       if (rp) { o.rs = rp; o.cls = 'run-' + rp.state; if (rp.err) o.title = rp.err; }
       o.tgtOn = !!inOn[k]; o.srcOn = outOn[k];
-      if (S.wire && S.wire.moved && S.wire.over === k) o.cls = (o.cls ? o.cls + ' ' : '') + 'drop';
+      if (S.wire && S.wire.moved && S.wire.over === k) o.cls = (o.cls ? o.cls + ' ' : '') + (wireIssue(S.wire.k, S.wire.sh, k) ? 'nodrop' : 'drop');
       return o;
     };
     seq.forEach(function (e, i) {
@@ -1627,20 +1628,24 @@ html[data-theme='light'] .rs.blocked{color:#b45309}
   }
   function onWireUp(e) { endWire(e, true); }
   function onWireCancel() { endWire(null, false); }
+  // Why a connection cannot be made: '' = fine, 'dup' = already there, else the sentence to show.
+  function wireIssue(src, sh, dst) {
+    var st = typeOf(src), dt = typeOf(dst), el = edgeList();
+    if (dt === 'trigger') return 'The trigger has nothing before it.';
+    if (st === 'output') return 'Output is the last step.';
+    if (dt === 'unsupported') return 'This step type is not supported.';
+    if (el.some(function (e) { return e.s === src && e.sh === sh && e.t === dst; })) return 'dup';
+    if (reaches(dst, src)) return 'That would loop back to an earlier step.';
+    if (st !== 'parallel' && el.some(function (e) { return e.s === src && e.sh === sh; })) {
+      return sh === 'out' ? 'A step can lead to one next step. Add a Parallel step to split.' : 'A branch can lead to one next step. Add a Parallel step to split.';
+    }
+    if (dt !== 'merge' && dt !== 'output' && el.some(function (e) { return e.t === dst; })) return 'A step can follow one step. Add a Merge step to join paths.';
+    return '';
+  }
   function connect(src, sh, dst) {
     if (S.ro || src === dst) return;
-    var st = typeOf(src), dt = typeOf(dst), el = edgeList(), msg = '';
-    var dup = el.some(function (e) { return e.s === src && e.sh === sh && e.t === dst; });
-    if (dt === 'trigger') msg = 'The trigger has nothing before it.';
-    else if (st === 'output') msg = 'Output is the last step.';
-    else if (dt === 'unsupported') msg = 'This step type is not supported.';
-    else if (dup) return;
-    else if (reaches(dst, src)) msg = 'That would loop back to an earlier step.';
-    else if (st !== 'parallel' && el.some(function (e) { return e.s === src && e.sh === sh; })) {
-      msg = sh === 'out' ? 'A step can lead to one next step. Add a Parallel step to split.' : 'A branch can lead to one next step. Add a Parallel step to split.';
-    } else if (dt !== 'merge' && dt !== 'output' && el.some(function (e) { return e.t === dst; })) {
-      msg = 'A step can follow one step. Add a Merge step to join paths.';
-    }
+    var msg = wireIssue(src, sh, dst);
+    if (msg === 'dup') return;
     if (msg) { setToast(msg, 'warn'); return render(); }
     commit(function () { materialize(); S.edges.push({ s: src, sh: sh, t: dst }); S.sel = null; });
   }
@@ -2224,7 +2229,7 @@ html[data-theme='light'] .rs.blocked{color:#b45309}
         if (data.graph && data.graph.nodes && data.graph.nodes.length) {
           hydrate(data.graph, data.readonly === true);
           render();
-          setToast((data.synthesized
+          if (!S.ro) setToast((data.synthesized
             ? 'Reconstructed "' + data.name + '" from its schedule — '
             : 'Editing "' + data.name + '" — ') + 'Save updates this workflow.');
         } else {
