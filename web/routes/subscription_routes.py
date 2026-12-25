@@ -7,7 +7,7 @@ from pydantic import BaseModel
 
 from config import load_config, save_config
 from llm.subscriptions import manager
-from llm.subscriptions.chatgpt import tokens
+from llm.subscriptions.chatgpt import models, tokens
 from security import verify_csrf
 
 router = APIRouter()
@@ -66,10 +66,23 @@ def add_subscription(req: AddSubscription):
                      if p.get("provider") == req.provider and p.get("account") == account), None)
     if existing is not None:
         return existing
-    profile = manager.new_profile(req.provider, account)
+    listed = _chatgpt_models(account) if req.provider == "chatgpt" else None
+    profile = manager.new_profile(req.provider, account, listed)
     profiles.append(profile)
     save_config(cfg)
     return profile
+
+
+def _chatgpt_models(account: str) -> list[dict]:
+    try:
+        listed = manager.chatgpt_models(_store(), account)
+    except tokens.SignInRequired:
+        raise HTTPException(status_code=409, detail="Sign in to ChatGPT again.")
+    except models.ModelListUnavailable:
+        raise HTTPException(status_code=502, detail="Couldn't reach ChatGPT; your sign-in is still saved.")
+    if not listed:
+        raise HTTPException(status_code=409, detail="ChatGPT lists no models for this account.")
+    return listed
 
 
 @router.post("/api/config/subscriptions/chatgpt/sign-in", dependencies=[Depends(verify_csrf)])

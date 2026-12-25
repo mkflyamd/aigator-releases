@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from app import app
 from llm.subscriptions import manager
-from llm.subscriptions.chatgpt import oauth, tokens
+from llm.subscriptions.chatgpt import models, oauth, tokens
 from llm.subscriptions.copilot import install
 from routes import subscription_routes as routes
 from security import get_csrf_token
@@ -160,10 +160,31 @@ def test_chatgpt_sign_in_is_refused_when_the_vault_is_not_an_os_vault(client, cf
     assert started == []
 
 
-def test_a_finished_chatgpt_sign_in_adds_the_plan_with_its_account(client, cfg, vault, monkeypatch):
+LISTED = [{"id": "model-b", "label": "Model B"}, {"id": "model-a", "label": "Model A"}]
+
+
+@pytest.fixture
+def chatgpt_models(monkeypatch):
+    answer = {"listed": LISTED, "error": None}
+
+    def fake(store, account):
+        if answer["error"] is not None:
+            raise answer["error"]
+        return answer["listed"]
+
+    monkeypatch.setattr(manager, "chatgpt_models", fake)
+    return answer
+
+
+def _signed_in_chatgpt(client, monkeypatch, vault):
     _use_attempts(monkeypatch, lambda cancel: _signed_in(vault))
     attempt_id = _start(client)
     assert _wait_for(client, attempt_id, "signed_in")["state"] == "signed_in"
+    return attempt_id
+
+
+def test_a_finished_chatgpt_sign_in_adds_the_plan_with_its_account(client, cfg, vault, monkeypatch, chatgpt_models):
+    attempt_id = _signed_in_chatgpt(client, monkeypatch, vault)
 
     response = client.post(SUBS, json={"provider": "chatgpt", "attempt_id": attempt_id}, headers=HEADERS)
 
@@ -171,10 +192,55 @@ def test_a_finished_chatgpt_sign_in_adds_the_plan_with_its_account(client, cfg, 
     [profile] = cfg["llm_profiles"]
     assert profile["provider"] == "chatgpt"
     assert profile["account"] == "acct-1"
-    assert set(profile) <= {"id", "name", "type", "provider", "account"}
+    assert set(profile) <= {"id", "name", "type", "provider", "account", "models", "active_model", "model_labels"}
     listed = client.get(SUBS).json()["profiles"]
     assert listed == [{"id": profile["id"], "provider": "chatgpt", "name": profile["name"],
                        "state": "signed_in", "email": "person@example.com"}]
+
+
+def test_a_chatgpt_plan_gets_the_models_its_account_lists_in_server_order(client, cfg, vault, monkeypatch, chatgpt_models):
+    attempt_id = _signed_in_chatgpt(client, monkeypatch, vault)
+
+    client.post(SUBS, json={"provider": "chatgpt", "attempt_id": attempt_id}, headers=HEADERS)
+
+    [profile] = cfg["llm_profiles"]
+    assert profile["models"] == ["model-b", "model-a"]
+    assert profile["model_labels"] == {"model-b": "Model B", "model-a": "Model A"}
+    assert profile["active_model"] == "model-b"
+
+
+def test_a_chatgpt_plan_is_not_added_when_chatgpt_cannot_be_reached(client, cfg, vault, monkeypatch, chatgpt_models):
+    attempt_id = _signed_in_chatgpt(client, monkeypatch, vault)
+    chatgpt_models["error"] = models.ModelListUnavailable()
+
+    response = client.post(SUBS, json={"provider": "chatgpt", "attempt_id": attempt_id}, headers=HEADERS)
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == "Couldn't reach ChatGPT; your sign-in is still saved."
+    assert cfg["llm_profiles"] == []
+    assert vault.items.get("acct-1") is not None
+
+
+def test_trying_again_after_chatgpt_was_unreachable_adds_the_plan(client, cfg, vault, monkeypatch, chatgpt_models):
+    attempt_id = _signed_in_chatgpt(client, monkeypatch, vault)
+    chatgpt_models["error"] = models.ModelListUnavailable()
+    client.post(SUBS, json={"provider": "chatgpt", "attempt_id": attempt_id}, headers=HEADERS)
+    chatgpt_models["error"] = None
+
+    response = client.post(SUBS, json={"provider": "chatgpt", "attempt_id": attempt_id}, headers=HEADERS)
+
+    assert response.status_code == 200
+    assert len(cfg["llm_profiles"]) == 1
+
+
+def test_a_chatgpt_account_that_lists_no_models_is_not_added(client, cfg, vault, monkeypatch, chatgpt_models):
+    attempt_id = _signed_in_chatgpt(client, monkeypatch, vault)
+    chatgpt_models["listed"] = []
+
+    response = client.post(SUBS, json={"provider": "chatgpt", "attempt_id": attempt_id}, headers=HEADERS)
+
+    assert response.status_code == 409
+    assert cfg["llm_profiles"] == []
 
 
 def test_a_chatgpt_plan_is_not_added_before_sign_in_finishes(client, cfg, vault, monkeypatch):

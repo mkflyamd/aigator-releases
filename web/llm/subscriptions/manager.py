@@ -10,7 +10,7 @@ from collections.abc import Callable
 
 import httpx
 
-from llm.subscriptions.chatgpt import oauth, signin, tokens
+from llm.subscriptions.chatgpt import models, oauth, signin, tokens
 from llm.subscriptions.copilot import install
 
 logger = logging.getLogger(__name__)
@@ -35,14 +35,22 @@ def subscription_profiles(cfg: dict) -> list[dict]:
     return [profile for profile in cfg.get("llm_profiles", []) if profile.get("type") == "subscription"]
 
 
-def new_profile(provider: str, account: str | None = None) -> dict:
+def new_profile(provider: str, account: str | None = None, listed: list[dict] | None = None) -> dict:
     profile = {"id": str(uuid.uuid4()), "name": NAMES[provider], "type": "subscription", "provider": provider}
     if account is not None:
         profile["account"] = account
     if provider == "copilot":
         profile["models"] = [COPILOT_MODEL]
         profile["active_model"] = COPILOT_MODEL
+    elif listed:
+        profile["models"] = [model["id"] for model in listed]
+        profile["model_labels"] = {model["id"]: model["label"] for model in listed}
+        profile["active_model"] = profile["models"][0]
     return profile
+
+
+def chatgpt_models(store: tokens.TokenStore, account: str) -> list[dict]:
+    return models.models_for_account(store, account, _post)
 
 
 def forget_chatgpt_account(store: tokens.TokenStore, account: str, *, sign_out: bool) -> bool | None:
