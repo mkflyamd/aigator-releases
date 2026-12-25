@@ -108,6 +108,7 @@ function _ocSpawnTerm(sess) {
       }
     }
     _ocNoteEcho(sess);
+    globalThis.agentStartup?.noteInput(sess, data);
     sess.ws.send(JSON.stringify({ type: 'input', data }));
   });
 }
