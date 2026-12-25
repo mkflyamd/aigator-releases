@@ -14,6 +14,8 @@
   const SIGNED_OUT_TEXT = 'Your ChatGPT sign-in ended; sign in again to keep using this model.';
   const USAGE_URL = 'https://chatgpt.com/settings/usage';
 
+  const PLAN_LABELS = { chatgpt: 'Using ChatGPT plan', copilot: 'Using GitHub Copilot plan' };
+
   const view = { plans: [], copilot: null, activeId: null, flow: null, copilotWanted: false, stepsOpen: false, menu: null };
 
   function el(tag, className, text) {
@@ -119,6 +121,17 @@
 
   function openUsage() {
     window.open(USAGE_URL, '_blank', 'noopener');
+  }
+
+  function updatePlanLabel() {
+    const label = document.getElementById('model-plan-label');
+    if (!label) return;
+    const active = view.plans.find((plan) => plan.id === view.activeId);
+    const text = active && PLAN_LABELS[active.provider];
+    label.hidden = !text;
+    if (!text) return;
+    document.getElementById('model-plan-text').textContent = text;
+    document.getElementById('model-plan-usage').hidden = active.provider !== 'chatgpt';
   }
 
   function copilotChip() {
@@ -263,6 +276,7 @@
       /* keep the last known rows */
     }
     render();
+    updatePlanLabel();
     clearTimeout(recheckTimer);
     if (view.plans.some((plan) => plan.checking)) recheckTimer = setTimeout(() => refresh(), POLL_MS);
   }
@@ -563,6 +577,7 @@
   }
 
   window.byosRefresh = refresh;
+  document.getElementById('model-plan-usage')?.addEventListener('click', openUsage);
   document.getElementById('llm-add-profile-btn')?.addEventListener('click', openAddDialog);
   window.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
