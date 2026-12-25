@@ -1,0 +1,1108 @@
+<!doctype html>
+<!--
+  MOCK v3 — Workflow Builder, dock-style rail + brand icons + progressive disclosure.
+  Replaces v2 after user rejection (2026-12-12): emoji tiles → real app brand
+  icons (/static/icons), 240px always-open drawer → 56px dock rail (--dock-w)
+  with hover flyout, window controls added (LEFT, gator-shell convention),
+  suggested-steps-first list (progressive disclosure).
+  Icons load relative (icons/<file>, copied from web/static/icons) — opening this
+  file from design/mocks/ works locally; the render script rewrites them to the
+  live app origin. Tokens verbatim from style.css (:root, [data-theme='light'],
+  .dock/.dock-item, .topbar-win-btn). Not loaded by the app.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Mock v3 — Builder dock rail</title>
+    <style>
+      .frame,
+      .frame * {
+        box-sizing: border-box;
+      }
+      .frame {
+        color-scheme: dark;
+        --bg: #0a0f1a;
+        --surface: #111827;
+        --surface1: #0e1520;
+        --surface2: #1a2332;
+        --surface3: #1f2d40;
+        --border: #1e3a52;
+        --border2: #2a4a6b;
+        --accent: #4ade80;
+        --accent2: #22c55e;
+        --text: #dbeafe;
+        --text-dim: #6b8db5;
+        --text-sub: #4a6a8a;
+        --danger: #ef4444;
+        --warn: #f59e0b;
+        --radius: 12px;
+        --radius-sm: 8px;
+        --topbar-h: 40px;
+        --dock-w: 56px;
+        --accent-rgb: 74, 222, 128;
+      }
+      .frame.light {
+        color-scheme: light;
+        --bg: #f0f4f8;
+        --surface: #ffffff;
+        --surface1: #f8fafc;
+        --surface2: #e8eef5;
+        --surface3: #dde5ef;
+        --border: #cbd5e1;
+        --border2: #94a3b8;
+        --accent: #16a34a;
+        --accent2: #15803d;
+        --text: #0f172a;
+        --text-dim: #475569;
+        --text-sub: #64748b;
+        --danger: #dc2626;
+        --warn: #d97706;
+        --accent-rgb: 22, 163, 74;
+      }
+      body {
+        margin: 0;
+        background: #05080f;
+        font-family:
+          -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
+        color: #dbeafe;
+      }
+      h1 {
+        font-size: 15px;
+        margin: 20px 24px 4px;
+      }
+      p.note {
+        font-size: 12px;
+        color: #6b8db5;
+        margin: 2px 24px 12px;
+      }
+      .frame {
+        width: 1280px;
+        height: 760px;
+        margin: 0 24px 8px;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        overflow: hidden;
+        position: relative;
+        color: var(--text);
+      }
+      .caption {
+        font-size: 12px;
+        color: #6b8db5;
+        margin: 0 0 28px 26px;
+        width: 1280px;
+      }
+
+      /* ── topbar / titlebar (40px; window controls LEFT like gator shell) ── */
+      .tb {
+        height: var(--topbar-h);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 10px 0 4px;
+        background: var(--surface);
+        border-bottom: 1px solid var(--border);
+        position: relative;
+        z-index: 50;
+      }
+      .wc {
+        display: flex;
+        align-items: center;
+        gap: 1px;
+        margin-right: 6px;
+      } /* .topbar-wincontrols */
+      .wb {
+        width: 26px;
+        height: 26px;
+        background: none;
+        border: none;
+        border-radius: 7px;
+        color: var(--text-dim);
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .wb:hover {
+        background: var(--surface2);
+        color: var(--text);
+      }
+      .wb.close:hover {
+        background: #e81123;
+        color: #fff;
+      }
+      .wb svg {
+        width: 12px;
+        height: 12px;
+      }
+      .tb .logo {
+        width: 16px;
+        height: 16px;
+        margin-left: 2px;
+      }
+      .tb-title {
+        font-size: 0.82rem;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .tb-title .dot {
+        color: var(--warn);
+        font-size: 0.7rem;
+        margin-left: 2px;
+      } /* unsaved marker */
+      .tb-spacer {
+        flex: 1;
+      }
+      .tb-sep {
+        width: 1px;
+        height: 18px;
+        background: var(--border);
+        margin: 0 2px;
+      }
+      input.g,
+      textarea.g {
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.11);
+        border-radius: 9px;
+        padding: 7px 10px;
+        color: var(--text);
+        font-size: 0.78rem;
+        outline: none;
+        width: 100%;
+        font-family: inherit;
+      }
+      input.g:focus,
+      textarea.g:focus {
+        border-color: rgba(255, 255, 255, 0.2);
+      }
+      .frame.light input.g,
+      .frame.light textarea.g {
+        background: #f8fafc;
+        border-color: #cbd5e1;
+        color: #0f172a;
+      }
+      .tb-name {
+        width: 230px;
+      }
+      .dd {
+        position: relative;
+      }
+      .dd-trigger {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 158px;
+        cursor: pointer;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.11);
+        border-radius: 9px;
+        padding: 7px 10px;
+        font-size: 0.78rem;
+        color: var(--text);
+      }
+      .frame.light .dd-trigger {
+        background: #f8fafc;
+        border-color: #cbd5e1;
+        color: #0f172a;
+      }
+      .dd-caret {
+        margin-left: auto;
+        color: var(--text-dim);
+        font-size: 9px;
+      }
+      .dd-panel {
+        position: absolute;
+        top: calc(100% + 4px);
+        right: 0;
+        min-width: 240px;
+        z-index: 60;
+        background: var(--surface);
+        border: 1px solid var(--border2);
+        border-radius: var(--radius);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+        padding: 4px;
+      }
+      .frame.light .dd-panel {
+        box-shadow: 0 4px 16px rgba(15, 23, 42, 0.14);
+      }
+      .dd-opt {
+        padding: 7px 10px;
+        border-radius: var(--radius-sm);
+        font-size: 0.78rem;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+      }
+      .dd-opt:hover {
+        background: var(--surface2);
+      }
+      .dd-opt.sel {
+        background: rgba(var(--accent-rgb), 0.1);
+        color: var(--accent);
+      }
+      .dd-opt small {
+        color: var(--text-dim);
+        margin-left: auto;
+        font-size: 0.68rem;
+      }
+      button.p {
+        background: var(--accent);
+        color: #000;
+        border: none;
+        border-radius: var(--radius-sm);
+        padding: 7px 16px;
+        font-size: 0.78rem;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .frame.light button.p {
+        color: #fff;
+      }
+      button.g2 {
+        background: transparent;
+        color: var(--text-dim);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        padding: 7px 12px;
+        font-size: 0.78rem;
+        cursor: pointer;
+      }
+
+      /* ── body split: rail | canvas ── */
+      .body {
+        display: flex;
+        height: calc(100% - var(--topbar-h));
+      }
+
+      /* dock rail — 56px, exactly the app .dock recipe, mirrored to the left */
+      .rail {
+        width: var(--dock-w);
+        min-width: var(--dock-w);
+        background: var(--surface1);
+        border-right: 1px solid var(--border);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        padding: 10px 0 8px;
+        gap: 2px;
+        position: relative;
+        z-index: 40;
+      }
+      .r-tile {
+        position: relative;
+        width: 40px;
+        height: 40px;
+        border-radius: 10px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: grab;
+        border: none;
+        background: transparent;
+        transition:
+          background 0.15s,
+          transform 0.1s;
+      }
+      .r-tile:hover {
+        background: var(--surface2);
+        transform: scale(1.05);
+      }
+      .r-tile.active {
+        background: rgba(var(--accent-rgb), 0.1);
+        box-shadow: inset 0 0 0 1.5px rgba(var(--accent-rgb), 0.25);
+      }
+      .r-tile.active::after {
+        content: '';
+        position: absolute;
+        bottom: -2px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 4px;
+        height: 4px;
+        border-radius: 50%;
+        background: var(--accent);
+      }
+      .r-tile img {
+        width: 24px;
+        height: 24px;
+        border-radius: 5px;
+        object-fit: contain;
+      }
+      .r-tile img.fb {
+        filter: invert(1) opacity(0.6);
+      } /* globe fallback, same as dock-icon[src$=globe.svg] */
+      .frame.light .r-tile img.fb {
+        filter: invert(0) opacity(0.5);
+      }
+      .r-tile svg {
+        width: 21px;
+        height: 21px;
+        stroke: var(--text-dim);
+        fill: none;
+        stroke-width: 1.8;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      } /* chrome icons = monochrome, content = brand color */
+      .r-tile:hover svg {
+        stroke: var(--text);
+      }
+      .r-div {
+        width: 24px;
+        height: 1px;
+        background: var(--border);
+        margin: 7px 0;
+        flex: none;
+      }
+      .r-lab {
+        font-size: 8px;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--text-sub);
+        margin-top: -1px;
+      }
+
+      /* hover flyout (progressive reveal — the 240px list only exists when asked) */
+      .fly {
+        position: absolute;
+        left: calc(var(--dock-w) + 8px);
+        width: 240px;
+        background: var(--surface);
+        border: 1px solid var(--border2);
+        border-radius: var(--radius);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+        padding: 8px 6px 6px;
+        z-index: 45;
+      }
+      .frame.light .fly {
+        box-shadow: 0 4px 16px rgba(15, 23, 42, 0.14);
+      }
+      .fly .sec {
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--text-sub);
+        padding: 4px 8px 5px;
+      }
+      .f-row {
+        display: flex;
+        gap: 9px;
+        align-items: center;
+        padding: 6px 8px;
+        border-radius: var(--radius-sm);
+        cursor: grab;
+      }
+      .f-row:hover {
+        background: var(--surface2);
+      }
+      .f-row img {
+        width: 22px;
+        height: 22px;
+        border-radius: 5px;
+        object-fit: contain;
+        flex: none;
+      }
+      .f-row .t {
+        min-width: 0;
+      }
+      .f-row .nm {
+        font-size: 0.78rem;
+        color: var(--text);
+      }
+      .f-row .ds {
+        font-size: 0.66rem;
+        color: var(--text-dim);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .f-more {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 8px;
+        margin-top: 2px;
+        border-top: 1px solid var(--border);
+        border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+        font-size: 0.72rem;
+        color: var(--text-dim);
+        cursor: pointer;
+      }
+      .f-more:hover {
+        color: var(--accent);
+      }
+      .f-search {
+        padding: 0 2px 6px;
+      }
+
+      /* memory anchor flyout: toggle + facts (chrome monochrome, accent state) */
+      .f-mem {
+        padding: 8px;
+      }
+      .tog {
+        width: 30px;
+        height: 17px;
+        border-radius: 9px;
+        background: var(--surface3);
+        border: 1px solid var(--border2);
+        position: relative;
+        flex: none;
+      }
+      .tog::after {
+        content: '';
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+        background: var(--text-dim);
+      }
+      .tog.on {
+        background: rgba(var(--accent-rgb), 0.25);
+        border-color: var(--accent);
+      }
+      .tog.on::after {
+        left: 14px;
+        background: var(--accent);
+      }
+      .mem-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .mem-row .nm {
+        font-size: 0.78rem;
+      }
+      .mem-row .ds {
+        font-size: 0.66rem;
+        color: var(--text-dim);
+      }
+      .fact {
+        display: inline-block;
+        font-size: 0.68rem;
+        padding: 3px 8px;
+        border-radius: 99px;
+        background: rgba(var(--accent-rgb), 0.1);
+        border: 1px solid rgba(var(--accent-rgb), 0.3);
+        color: var(--accent);
+        margin: 4px 4px 0 0;
+      }
+      .fact.err {
+        background: rgba(239, 68, 68, 0.1);
+        border-color: rgba(239, 68, 68, 0.3);
+        color: var(--danger);
+      }
+
+      /* canvas */
+      .cv {
+        flex: 1;
+        position: relative;
+        overflow: auto;
+        background-image: radial-gradient(var(--surface3) 1px, transparent 1px);
+        background-size: 22px 22px;
+      }
+      .frame.light .cv {
+        background-image: radial-gradient(#c3cfdd 1px, transparent 1px);
+      }
+      .cv::-webkit-scrollbar {
+        width: 4px;
+        height: 4px;
+      }
+      .cv::-webkit-scrollbar-thumb {
+        background: var(--surface3);
+        border-radius: 2px;
+      }
+      .empty {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        pointer-events: none;
+      }
+      .empty .orb {
+        width: 64px;
+        height: 64px;
+        border-radius: 20px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+      }
+      .empty .orb img {
+        width: 34px;
+        height: 34px;
+      }
+      .empty .l1 {
+        font-size: 0.92rem;
+        color: var(--text);
+      }
+      .empty .l2 {
+        font-size: 0.74rem;
+        color: var(--text-dim);
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .empty .l2 svg {
+        width: 13px;
+        height: 13px;
+        stroke: var(--accent);
+        fill: none;
+        stroke-width: 2;
+      }
+      .stepline {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        font-size: 0.68rem;
+        color: var(--text-sub);
+      }
+      .stepline b {
+        color: var(--text-dim);
+        font-weight: 600;
+      }
+      .stepline i {
+        font-style: normal;
+        opacity: 0.45;
+      }
+
+      /* nodes */
+      .node {
+        position: absolute;
+        width: 210px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+        padding: 10px 12px;
+        display: flex;
+        gap: 10px;
+        align-items: flex-start;
+      }
+      .frame.light .node {
+        box-shadow: 0 4px 16px rgba(15, 23, 42, 0.12);
+      }
+      .node.sel {
+        border-color: var(--accent);
+        box-shadow:
+          0 0 0 1px var(--accent),
+          0 4px 16px rgba(0, 0, 0, 0.45);
+      }
+      .node img {
+        width: 26px;
+        height: 26px;
+        border-radius: 6px;
+        object-fit: contain;
+        flex: none;
+        margin-top: 1px;
+      }
+      .node .tp {
+        font-size: 9px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--text-sub);
+      }
+      .node .lb {
+        font-size: 0.8rem;
+        font-weight: 600;
+        margin-top: 2px;
+      }
+      .node .meta {
+        font-size: 0.68rem;
+        color: var(--text-dim);
+        margin-top: 2px;
+      }
+      .node .meta.ph {
+        color: var(--text-dim);
+        font-style: italic;
+      }
+      .node.mem {
+        background: var(--surface2);
+      }
+      .node.mem img {
+        filter: none;
+      }
+      svg.links {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+      }
+      svg.links path {
+        stroke: var(--border2);
+        stroke-width: 1.5;
+        fill: none;
+      }
+
+      /* inspector (right docked, opens on selection) */
+      .insp {
+        position: absolute;
+        top: 10px;
+        right: 10px;
+        width: 290px;
+        bottom: 10px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+        padding: 12px;
+        overflow-y: auto;
+        z-index: 30;
+      }
+      .frame.light .insp {
+        box-shadow: 0 4px 16px rgba(15, 23, 42, 0.12);
+      }
+      .insp .hd {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+      .insp .hd img {
+        width: 26px;
+        height: 26px;
+        border-radius: 6px;
+      }
+      .insp .hd .tp {
+        font-size: 9px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--text-sub);
+      }
+      .insp .hd .nm {
+        font-size: 0.84rem;
+        font-weight: 600;
+      }
+      .insp .x {
+        margin-left: auto;
+        color: var(--text-dim);
+        cursor: pointer;
+        font-size: 0.8rem;
+      }
+      .insp .sec2 {
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--text-sub);
+        margin: 14px 0 4px;
+      }
+      .insp label {
+        display: block;
+        font-size: 0.7rem;
+        color: var(--text-dim);
+        margin: 8px 0 3px;
+      }
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        margin-top: 4px;
+      }
+      .chip {
+        font-size: 0.7rem;
+        padding: 4px 9px;
+        border-radius: 99px;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.11);
+        color: var(--text-dim);
+        cursor: pointer;
+      }
+      .frame.light .chip {
+        background: #f8fafc;
+        border-color: #cbd5e1;
+        color: var(--text-dim);
+      }
+      .chip.on {
+        background: rgba(var(--accent-rgb), 0.1);
+        border-color: rgba(var(--accent-rgb), 0.3);
+        color: var(--accent);
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Workflow Builder v3 — dock rail + brand icons + progressive disclosure</h1>
+    <p class="note">
+      v3 after user review 2026-12-12 · icons are the real /static/icons brand assets · rail = the
+      app's own dock recipe (56px) mirrored left · window controls LEFT (gator-shell convention,
+      style.css:209) · 16 steps hidden until asked
+    </p>
+    <div id="stage"></div>
+    <script>
+      var STEPS = [
+        {
+          id: 'email',
+          img: 'icons/outlook.svg',
+          name: 'Email',
+          desc: 'Outlook — read inbox, search, compose, reply',
+        },
+        {
+          id: 'teams',
+          img: 'icons/teams.svg',
+          name: 'Teams',
+          desc: 'Read/send chats, channels, transcripts',
+        },
+        {
+          id: 'browser',
+          img: 'icons/browser.svg',
+          name: 'Browser',
+          desc: 'Open sites, search the web, fill forms',
+        },
+        { id: 'jira', img: 'icons/jira.svg', name: 'Jira', desc: 'Search issues, create tickets' },
+        {
+          id: 'calendar',
+          img: 'icons/calendar.svg',
+          name: 'Calendar',
+          desc: 'Events, availability, meetings',
+        },
+        {
+          id: 'slack',
+          img: 'icons/slack.svg',
+          name: 'Slack',
+          desc: 'Search messages, read channels/threads',
+        },
+        {
+          id: 'confluence',
+          img: 'icons/confluence.svg',
+          name: 'Confluence',
+          desc: 'Search/read/create wiki pages',
+        },
+        {
+          id: 'excel',
+          img: 'icons/excel-file.png',
+          name: 'Excel',
+          desc: 'Read, write, recalculate spreadsheets',
+        },
+        {
+          id: 'github',
+          img: 'icons/github.svg',
+          name: 'GitHub',
+          desc: 'Repos, issues, pull requests',
+        },
+        {
+          id: 'docx',
+          img: 'icons/word-file.png',
+          name: 'Word',
+          desc: 'Create, edit documents (.docx)',
+        },
+        {
+          id: 'onedrive',
+          img: 'icons/onedrive.svg',
+          name: 'OneDrive',
+          desc: 'Browse, read, upload files',
+        },
+        {
+          id: 'onenote',
+          img: 'icons/onenote.png',
+          name: 'OneNote',
+          desc: 'Pages, notebooks, sections',
+        },
+        {
+          id: 'people',
+          img: 'icons/globe.svg',
+          fb: 1,
+          name: 'People',
+          desc: 'Coworkers, org charts (Graph)',
+        },
+        {
+          id: 'ppt',
+          img: 'icons/ppt-file.png',
+          name: 'PowerPoint',
+          desc: 'Create, edit presentations',
+        },
+        {
+          id: 'sharepoint',
+          img: 'icons/sharepoint.svg',
+          name: 'SharePoint',
+          desc: 'Sites, drives, files',
+        },
+        {
+          id: 'contacts',
+          img: 'icons/globe.svg',
+          fb: 1,
+          name: 'Contacts',
+          desc: 'Search, create, delete contacts',
+        },
+      ];
+      var SUGGESTED = ['email', 'teams', 'browser', 'jira', 'calendar', 'slack'];
+      var SVG = {
+        clock:
+          '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+        send: '<svg viewBox="0 0 24 24"><path d="M21 3 3 10.5l7 3 3 7L21 3z"/><path d="M10 13.5 21 3"/></svg>',
+        brain:
+          '<svg viewBox="0 0 24 24"><circle cx="7" cy="7" r="2.6"/><circle cx="17" cy="7" r="2.6"/><circle cx="12" cy="17" r="2.6"/><path d="M9.3 8.4 10.8 15M14.7 15l1.5-6.6M9.6 7h4.8"/></svg>',
+        grid: '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>',
+        chev: '<svg viewBox="0 0 24 24"><path d="m8 5 8 7-8 7"/></svg>',
+        chevL: '<svg viewBox="0 0 24 24"><path d="m15 5-8 7 8 7"/></svg>',
+        winx: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>',
+        winmax:
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="1"/></svg>',
+        winmin:
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+      };
+      function tile(s) {
+        return (
+          '<button class="r-tile" title="' +
+          s.name +
+          '"><img' +
+          (s.fb ? ' class="fb"' : '') +
+          ' src="' +
+          s.img +
+          '" alt=""></button>'
+        );
+      }
+      function frow(s) {
+        return (
+          '<div class="f-row"><img' +
+          (s.fb ? ' class="fb"' : '') +
+          ' src="' +
+          s.img +
+          '"><div class="t"><div class="nm">' +
+          s.name +
+          '</div><div class="ds">' +
+          s.desc +
+          '</div></div></div>'
+        );
+      }
+      function byId(id) {
+        for (var i = 0; i < STEPS.length; i++) if (STEPS[i].id === id) return STEPS[i];
+      }
+
+      function rail(extra) {
+        var h = '<div class="rail">';
+        SUGGESTED.forEach(function (id) {
+          h += tile(byId(id));
+        });
+        h += '<button class="r-tile" title="All steps">' + SVG.grid + '</button>';
+        h += '<div class="r-div"></div>';
+        h +=
+          '<button class="r-tile' +
+          (extra && extra.clock ? ' active' : '') +
+          '" title="Schedule">' +
+          SVG.clock +
+          '</button>';
+        h +=
+          '<button class="r-tile' +
+          (extra && extra.send ? ' active' : '') +
+          '" title="Output">' +
+          SVG.send +
+          '</button>';
+        h +=
+          '<button class="r-tile' +
+          (extra && extra.brain ? ' active' : '') +
+          '" title="Memory">' +
+          SVG.brain +
+          '</button>';
+        h += '<div style="flex:1"></div>';
+        h += '<button class="r-tile" title="Run settings">' + SVG.chevL + '</button>';
+        h += '</div>';
+        return h;
+      }
+      function toolbar(name) {
+        return (
+          '<div class="tb">' +
+          '<div class="wc"><button class="wb close" title="Close">' +
+          SVG.winx +
+          '</button><button class="wb" title="Maximize">' +
+          SVG.winmax +
+          '</button><button class="wb" title="Minimize">' +
+          SVG.winmin +
+          '</button></div>' +
+          '<img class="logo" src="icons/aigator.svg" alt=""><span class="tb-title">Workflow Builder<span class="dot"> ●</span></span>' +
+          '<span class="tb-spacer"></span>' +
+          '<input class="g tb-name" value="' +
+          (name || 'Untitled schedule') +
+          '">' +
+          '<div class="dd"><div class="dd-trigger">Model: Active<small style="color:var(--text-sub)"> (Settings)</small><span class="dd-caret">▼</span></div></div>' +
+          '<div class="tb-sep"></div>' +
+          '<button class="g2">Cancel</button><button class="p">Schedule</button></div>'
+        );
+      }
+      function frame(inner, light) {
+        return '<div class="frame' + (light ? ' light' : '') + '">' + inner + '</div>';
+      }
+
+      /* ── 1: empty (dark) — rail only; nothing else is on screen ── */
+      var s1 =
+        toolbar() +
+        '<div class="body">' +
+        rail() +
+        '<div class="cv">' +
+        '<div class="empty"><div class="orb"><img src="icons/aigator.svg"></div>' +
+        '<div class="l1">What should this run do?</div>' +
+        '<div class="l2">' +
+        SVG.chevL.replace('<svg', '<svg style="transform:scaleX(-1)"') +
+        ' Pick a step from the rail — or hover it to browse</div>' +
+        '<div class="stepline"><b>1 · Step</b><i>→</i><span>2 · When</span><i>→</i><span>3 · Schedule</span></div>' +
+        '</div></div></div>';
+
+      /* ── 2: rail hovered (dark) — flyout = suggested steps + search, all 16 behind “Show all” ── */
+      var fly2 =
+        '<div class="fly" style="top:48px">' +
+        '<div class="sec">Add a step</div>' +
+        '<div class="f-search"><input class="g" placeholder="Search steps…"></div>' +
+        SUGGESTED.slice(0, 4)
+          .map(function (id) {
+            return frow(byId(id));
+          })
+          .join('') +
+        '<div class="f-more">' +
+        SVG.grid +
+        ' Show all 16 steps</div></div>';
+      var s2 =
+        toolbar() +
+        '<div class="body">' +
+        rail() +
+        fly2 +
+        '<div class="cv">' +
+        '<div class="empty"><div class="orb"><img src="icons/aigator.svg"></div><div class="l1">What should this run do?</div>' +
+        '<div class="l2">Pick a step from the rail — or hover it to browse</div>' +
+        '<div class="stepline"><b>1 · Step</b><i>→</i><span>2 · When</span><i>→</i><span>3 · Schedule</span></div></div>' +
+        '</div></div>';
+
+      /* ── node helper ── */
+      function node(n) {
+        return (
+          '<div class="node' +
+          (n.cls ? ' ' + n.cls : '') +
+          (n.sel ? ' sel' : '') +
+          '" style="left:' +
+          n.x +
+          'px;top:' +
+          n.y +
+          'px">' +
+          '<img' +
+          (n.fb ? ' class="fb"' : '') +
+          ' src="' +
+          n.img +
+          '" alt="">' +
+          '<div><div class="tp">' +
+          n.tp +
+          '</div><div class="lb">' +
+          n.lb +
+          '</div><div class="meta' +
+          (n.ph ? ' ph' : '') +
+          '">' +
+          (n.meta || '') +
+          '</div></div></div>'
+        );
+      }
+
+      /* ── 3: mid-edit (dark) — 4 steps + memory on; trigger selected → inspector with When chips ── */
+      var nodes3 =
+        '<svg class="links"><path d="M248 205 H280"></path><path d="M490 205 H522"></path><path d="M732 205 H764"></path><path d="M974 205 H1006"></path></svg>' +
+        node({
+          img: 'icons/calendar.svg',
+          tp: 'When',
+          lb: 'Weekdays',
+          meta: 'Daily 9:00',
+          x: 86,
+          y: 178,
+          sel: 1,
+        }) +
+        node({
+          img: 'icons/outlook.svg',
+          tp: 'Step',
+          lb: 'Email',
+          meta: 'Summarize unread from leadership',
+          x: 280,
+          y: 178,
+        }) +
+        node({
+          img: 'icons/teams.svg',
+          tp: 'Step',
+          lb: 'Teams',
+          meta: 'Read #rccl channel threads',
+          x: 522,
+          y: 178,
+        }) +
+        node({
+          img: 'icons/brain.svg',
+          fb: 0,
+          cls: 'mem',
+          tp: 'Memory',
+          lb: 'Remember across runs',
+          meta: '8 facts stored',
+          x: 764,
+          y: 178,
+          brainicon: 1,
+        }) +
+        node({
+          img: 'icons/gator-mark.svg',
+          tp: 'Output',
+          lb: 'Report',
+          meta: 'Delivered in Gator chat',
+          x: 1006,
+          y: 178,
+        });
+      /* memory/output nodes need chrome-style icons inline (no brand asset for them yet) */
+      nodes3 = nodes3.replace(
+        '<img src="icons/brain.svg" alt="">',
+        '<span style="color:var(--accent)">' +
+          SVG.brain.replace('<svg', '<svg style="width:26px;height:26px;stroke:var(--text-dim)"') +
+          '</span>',
+      );
+      nodes3 = nodes3.replace(
+        '<img src="icons/gator-mark.svg" alt="">',
+        '<span>' +
+          SVG.send.replace('<svg', '<svg style="width:26px;height:26px;stroke:var(--text-dim)"') +
+          '</span>',
+      );
+      var insp3 =
+        '<div class="insp">' +
+        '<div class="hd"><img src="icons/calendar.svg"><div><div class="tp">When this runs</div><div class="nm">Schedule</div></div><span class="x">✕</span></div>' +
+        '<div class="chips"><span class="chip">Every 10 min</span><span class="chip">Hourly</span><span class="chip on">Daily 9:00</span><span class="chip">Weekdays</span><span class="chip">Custom…</span></div>' +
+        '<label>Timezone</label><div class="dd-trigger" style="min-width:0">Asia/Kolkata <span class="dd-caret">▼</span></div>' +
+        '<div class="sec2">This schedule</div>' +
+        '<div style="font-size:0.72rem;color:var(--text-dim);line-height:1.7">Runs <b style="color:var(--text)">5 steps</b> · Mon–Fri<br>Model: <b style="color:var(--text)">Active (Settings)</b><br>Memory: <b style="color:var(--accent)">on — 8 facts</b></div>' +
+        '</div>';
+      var s3 =
+        toolbar('Leadership inbox + RCCL digest') +
+        '<div class="body">' +
+        rail({ clock: 1 }) +
+        '<div class="cv">' +
+        nodes3 +
+        insp3 +
+        '</div></div>';
+
+      /* ── 4: light empty ── */
+      var s4 = s1;
+      /* ── 5: light mid-edit — memory flyout pinned: toggle + fact chips (what it remembers) ── */
+      var fly5 =
+        '<div class="fly" style="bottom:64px">' +
+        '<div class="sec">Memory</div><div class="f-mem">' +
+        '<div class="mem-row"><span class="tog on"></span><div><div class="nm">Remember across runs</div><div class="ds">Recalls on start, learns after each run</div></div></div>' +
+        '<div class="sec2" style="font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--text-sub);margin:12px 0 2px">What it knows now</div>' +
+        '<div><span class="fact">Escalations go to Archana first</span><span class="fact">Digest length ≤ 12 bullets</span><span class="fact err">graphiti unavailable — will retry</span></div>' +
+        '</div></div>';
+      var s5 =
+        toolbar('Leadership inbox + RCCL digest') +
+        '<div class="body">' +
+        rail({ brain: 1 }) +
+        fly5 +
+        '<div class="cv">' +
+        nodes3 +
+        '</div></div>';
+
+      document.getElementById('stage').innerHTML =
+        '<div class="caption">1 · Empty, dark — the whole surface is: rail + one question. Nothing else exists yet.</div>' +
+        frame(s1) +
+        '<div class="caption">2 · Hover the rail, dark — suggested steps surface first; all 16 + search behind “Show all”. Click = instant add.</div>' +
+        frame(s2) +
+        '<div class="caption">3 · Mid-edit, dark — brand icons on nodes, selection ring, When-chips inspector, window controls left (close/max/min like the gator shell)</div>' +
+        frame(s3) +
+        '<div class="caption">4 · Empty, light</div>' +
+        frame(s4, true) +
+        '<div class="caption">5 · Mid-edit, light — memory anchor flyout: toggle + “what it knows now” facts (chrome monochrome, state accent)</div>' +
+        frame(s5, true);
+    </script>
+  </body>
+</html>
