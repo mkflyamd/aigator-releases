@@ -1,6 +1,8 @@
 // Remote control away list: the picker that turns Remote on, and the same list after Confirm, drawn through
 // a small fake DOM.
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 const { create } = require('../web/static/remote-header.js');
 const { makeDoc } = require('./fake_dom.js');
 
@@ -169,7 +171,16 @@ const rowNamed = (node, name) =>
     assert.strictEqual(find(t.eye, '.gator-eye').getAttribute('data-state'), 'warn');
     assert.strictEqual(find(t.eye, '.rc-tip').textContent, 'Remote control: Pick sessions to start');
     assert(t.popover().textContent.includes('Pick sessions to start'));
-    assert.strictEqual(find(t.popover(), '.rc-switch').getAttribute('aria-checked'), 'false');
+    assert.strictEqual(
+      find(t.popover(), '.rc-switch').getAttribute('aria-checked'),
+      'true',
+      'the switch shows on while the picker is open',
+    );
+    assert.strictEqual(
+      find(rowNamed(t.popover(), 'Design Head'), '.rc-aname b').title,
+      'Design Head',
+      'the full name is in a title',
+    );
 
     assert.deepStrictEqual(names(t.popover()), ['Memory leak', 'Design Head', 'Wild one', 'Edits one']);
     assert.deepStrictEqual(
@@ -369,6 +380,31 @@ const rowNamed = (node, name) =>
     assert.deepStrictEqual(names(t.popover()), ['Memory leak']);
     assert.strictEqual(confirmButton(t).textContent, 'Confirm 1 session');
     assert(!confirmButton(t).disabled);
+  }
+
+  // cancelling the picker puts the switch back off and arms nothing
+  {
+    const t = setup([row('a1', 'Memory leak', 'open')]);
+    await t.startPicking();
+    assert.strictEqual(find(t.popover(), '.rc-switch').getAttribute('aria-checked'), 'true');
+    find(t.popover(), '.rc-switch').click();
+    await flush();
+    assert.strictEqual(find(t.popover(), '.rc-pick'), null, 'the picker closed');
+    assert.strictEqual(find(t.popover(), '.rc-switch').getAttribute('aria-checked'), 'false');
+    assert.deepStrictEqual(
+      t.calls.filter((c) => c.startsWith('POST')),
+      [],
+      'nothing was armed',
+    );
+  }
+
+  // the Confirm label keeps AA contrast in light: the darker green, never white on --accent
+  {
+    const css = fs.readFileSync(path.join(__dirname, '../web/static/remote-header.css'), 'utf8');
+    assert(
+      /\[data-theme='light'\] \.rc-btn-sm\.pri \{\s*background: var\(--accent2\);/.test(css),
+      'light Confirm uses the darker green',
+    );
   }
 
   // turning Remote off does not wait for, or ask for, the list

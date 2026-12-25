@@ -505,7 +505,9 @@
       box.addEventListener('click', () => onToggle(row));
       const info = el('span', 'rc-ainfo');
       const head = el('span', 'rc-aname');
-      head.append(el('b', '', row.name));
+      const nameText = el('b', '', row.name);
+      nameText.title = row.name;
+      head.append(nameText);
       if (row.new) head.append(el('i', 'rc-new', 'New'));
       info.append(head, el('span', 'rc-aproj', row.project_id));
       const [dot, word] = AWAY_WORDS[row.state] || AWAY_WORDS.not_running;
@@ -671,7 +673,7 @@
       const sw = el('button', 'rc-switch');
       sw.type = 'button';
       sw.setAttribute('role', 'switch');
-      sw.setAttribute('aria-checked', String(vm.live));
+      sw.setAttribute('aria-checked', String(vm.live || picking));
       sw.setAttribute('aria-label', 'Remote control');
       if (vm.setup && vm.setup.blocked) sw.setAttribute('aria-disabled', 'true');
       sw.addEventListener('click', () => {

@@ -406,6 +406,10 @@
 .rc-btn-sm.pri:hover {
   filter: brightness(1.06);
 }
+[data-theme='light'] .rc-btn-sm.pri {
+  background: var(--accent2);
+  border-color: var(--accent2);
+}
 
 .rc-banner {
   position: fixed;
