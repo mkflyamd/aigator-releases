@@ -36,7 +36,7 @@ def test_a_heartbeat_is_marked_so_the_page_keeps_the_phase_clock():
 
 def test_both_loops_send_status_through_the_helper():
     assert "json.dumps({'status': evt['status']})" not in SRC
-    assert SRC.count('_sse_status(evt["status"], evt.get("started_at"))') == 2
+    assert SRC.count('_sse_status(evt["status"], evt.get("started_at"))') == 3
 
 
 def test_the_page_times_the_running_phase_without_more_events():

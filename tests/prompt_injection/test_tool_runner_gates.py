@@ -210,7 +210,7 @@ def test_offered_names_reads_both_tool_shapes():
 def test_both_loops_hand_the_runner_the_tab_and_the_offered_tools():
     import inspect
     src = inspect.getsource(agent_loop)
-    assert src.count('("confirm_id", "action", "title", "allow_label", "deny_label", "diagram", "category", "card")') == 2
+    assert src.count('("confirm_id", "action", "title", "allow_label", "deny_label", "diagram", "category", "card")') == 3
     assert src.count("context_id=context_id, offered_names=_offered_tool_names(normalized_tools)") == 2
 
 
