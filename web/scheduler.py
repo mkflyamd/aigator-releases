@@ -251,6 +251,18 @@ async def record_run_node(
         await db.commit()
 
 
+async def delete_run_nodes(task_ids: list[str]) -> None:
+    """Drop the per-node rows of deleted tasks."""
+    if not task_ids:
+        return
+    async with aiosqlite.connect(DB_PATH) as db:
+        for i in range(0, len(task_ids), 500):
+            chunk = task_ids[i : i + 500]
+            marks = ",".join("?" * len(chunk))
+            await db.execute(f"DELETE FROM job_run_nodes WHERE task_id IN ({marks})", chunk)
+        await db.commit()
+
+
 async def list_run_nodes(task_id: str) -> list[dict]:
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row

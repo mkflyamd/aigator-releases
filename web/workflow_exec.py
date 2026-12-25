@@ -137,6 +137,12 @@ def failure_message(plan, result) -> str:
     return head
 
 
+async def _close_running(running: set[str], record) -> None:
+    """A cancelled run leaves no node showing as still running."""
+    for nid in list(running):
+        await record(nid, "failed", "Cancelled before it finished.", {})
+
+
 def make_graph_run_fn(bg_run_fn: BgRunFn, judge_call: JudgeCall):
     """Build graph_run_fn(job_id, task_id, model=None): an async generator of task-queue chunks."""
 
@@ -174,9 +180,15 @@ def make_graph_run_fn(bg_run_fn: BgRunFn, judge_call: JudgeCall):
                     memory_box.append(ctx)
             return memory_box[0]
 
+        try:
+            await sched.delete_run_nodes([task_id])
+        except Exception:
+            _log.exception("[workflow] could not clear old node rows of run %s", task_id)
+
         queue: asyncio.Queue = asyncio.Queue()
         stats: dict[str, Collected] = {}
         texts: dict[str, str] = {}
+        running: set[str] = set()
 
         async def step_fn(node: PlanNode, upstream: str, memory: str) -> str:
             texts[node.id] = await run_step(node, upstream, memory)
@@ -220,6 +232,10 @@ def make_graph_run_fn(bg_run_fn: BgRunFn, judge_call: JudgeCall):
         async def record(nid: str, state: str, detail: str | None, outputs: dict[str, str]) -> None:
             node = plan.nodes[nid]
             got = stats.get(nid)
+            if state == "running":
+                running.add(nid)
+            else:
+                running.discard(nid)
             result = None
             if state == "done":
                 if node.type == "if":
@@ -265,6 +281,7 @@ def make_graph_run_fn(bg_run_fn: BgRunFn, judge_call: JudgeCall):
             if not runner.done():
                 runner.cancel()
                 await asyncio.gather(runner, return_exceptions=True)
+                await asyncio.shield(_close_running(running, record))
 
         # Nodes that never reported (cancelled or swept at the end) get their final state.
         for nid, state in result.states.items():

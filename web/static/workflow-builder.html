@@ -740,11 +740,11 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
   }
   function undo() {
     if (!S.hist.length) return;
-    S.redo.push(snap()); restore(S.hist.pop()); S.dirty = true; lastInsHtml = null; render();   // lastInsHtml: a typed-in textarea must repaint even when the markup matches
+    S.redo.push(snap()); restore(S.hist.pop()); S.run = null; S.dirty = true; lastInsHtml = null; render();   // lastInsHtml: a typed-in textarea must repaint even when the markup matches
   }
   function redo() {
     if (!S.redo.length) return;
-    S.hist.push(snap()); restore(S.redo.pop()); S.dirty = true; lastInsHtml = null; render();
+    S.hist.push(snap()); restore(S.redo.pop()); S.run = null; S.dirty = true; lastInsHtml = null; render();
   }
   function removeStep(uid) {
     var i = stepIndex(uid);
@@ -1896,11 +1896,11 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     setToast('Starting a test run…');
     render();
     fetch('/api/scheduler/jobs/' + encodeURIComponent(editJobId) + '/run-now', { method: 'POST', headers: runHeaders() })
-      .then(function (r) { return r.json().then(function (d) { if (!r.ok || !d || !d.task_id) throw new Error('start'); return d; }); })
+      .then(function (r) { return r.json().then(function (d) { if (!r.ok || !d || !d.task_id) throw new Error(d && typeof d.detail === 'string' ? d.detail : 'start'); return d; }); })
       .then(function (d) { run.taskId = d.task_id; pollRun(run); })
-      .catch(function () {
+      .catch(function (err) {
         if (S.run === run) S.run = null;
-        setToast('Could not start the test run.', 'err');
+        setToast(err && err.message && err.message !== 'start' ? err.message : 'Could not start the test run.', 'err');
         render();
       });
   }

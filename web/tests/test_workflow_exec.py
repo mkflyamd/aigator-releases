@@ -377,6 +377,16 @@ async def test_cancelling_the_task_stops_the_running_steps(dbs):
         await t
     await asyncio.sleep(0.05)
     assert agent.active == 0
+    r = await rows("task-c")
+    assert r["a"]["status"] == "failed" and "Cancelled" in r["a"]["error"]
+    assert "running" not in {v["status"] for v in r.values()}
+
+
+async def test_a_rerun_of_the_same_task_starts_from_clean_rows(dbs):
+    await add_job("j", citrus_graph())
+    await sched.record_run_node("task-1", "ghost", label="old", status="done", result="stale")
+    await run("j", FakeAgent({"List three fruits": "orange"}), FakeJudge("Yes"))
+    assert "ghost" not in await rows()
 
 
 # ── scheduler and queue ──────────────────────────────────────────────────────
@@ -485,6 +495,38 @@ async def test_a_graph_task_without_a_graph_runner_fails_instead_of_running_flat
     finally:
         worker.cancel()
     assert status == "failed"
+
+
+async def test_deleting_tasks_drops_their_node_rows(dbs):
+    import routes.tasks as rt
+
+    one = await task_queue.enqueue("x", graph_job_id="j")
+    two = await task_queue.enqueue("y", graph_job_id="j")
+    for t in (one, two):
+        await sched.record_run_node(t, "a", label="web", status="done", result="hi")
+    await rt.delete_task(one)
+    assert await sched.list_run_nodes(one) == []
+    assert len(await sched.list_run_nodes(two)) == 1
+
+    import aiosqlite
+
+    async with aiosqlite.connect(task_queue.DB_PATH) as db:
+        await db.execute("UPDATE tasks SET status = 'done' WHERE task_id = ?", (two,))
+        await db.commit()
+    assert (await rt.clear_completed_tasks())["deleted"] == 1
+    assert await sched.list_run_nodes(two) == []
+
+
+async def test_run_now_route_turns_a_refusal_into_409(dbs):
+    import routes.scheduler as rs
+    from fastapi import HTTPException
+
+    foreign = citrus_graph()
+    foreign["min_reader"] = 99
+    await add_job("f", foreign)
+    with pytest.raises(HTTPException) as exc:
+        await rs.run_job_now("f")
+    assert exc.value.status_code == 409 and "newer version" in exc.value.detail
 
 
 async def test_run_route_lists_node_rows(dbs):

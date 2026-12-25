@@ -110,7 +110,7 @@ def run_edges(by_id: dict[str, dict], edges_raw: list[dict]) -> list[dict]:
     how the flat compiler has always walked it.
     """
     edges = [dict(e) for e in edges_raw]
-    for mid in [nid for nid, n in by_id.items() if (n.get("type") or "") in SIDE_TYPES]:
+    for mid in [nid for nid, n in by_id.items() if isinstance(n.get("type"), str) and n["type"] in SIDE_TYPES]:
         ins = [e for e in edges if e["target"] == mid]
         outs = [e for e in edges if e["source"] == mid]
         edges = [e for e in edges if e["target"] != mid and e["source"] != mid]
@@ -153,7 +153,13 @@ def validate_graph(graph: dict | str, *, flow_enabled: bool = True) -> list[dict
             return [_issue("malformed", "A step in the workflow could not be read.")]
         by_id[n["id"]] = n
     for e in edges_raw:
-        if not isinstance(e, dict) or e.get("source") not in by_id or e.get("target") not in by_id:
+        if (
+            not isinstance(e, dict)
+            or not isinstance(e.get("source"), str)
+            or not isinstance(e.get("target"), str)
+            or e["source"] not in by_id
+            or e["target"] not in by_id
+        ):
             return [_issue("malformed", "A connection in the workflow could not be read.")]
 
     issues: list[dict] = []
@@ -165,7 +171,8 @@ def validate_graph(graph: dict | str, *, flow_enabled: bool = True) -> list[dict
             issues.append(_issue(code, message, node_id))
 
     def ntype(nid: str) -> str:
-        return by_id[nid].get("type") or ""
+        t = by_id[nid].get("type")
+        return t if isinstance(t, str) else ""
 
     run_ids = [nid for nid in by_id if ntype(nid) not in SIDE_TYPES]
     run_set = set(run_ids)

@@ -20,6 +20,15 @@ def test_flow_nodes_are_on_unless_config_switches_them_off(monkeypatch, cfg, exp
     assert flow_enabled() is expected
 
 
+@pytest.mark.parametrize("bad", [
+    {"nodes": [{"id": "a", "type": ["x"]}], "edges": []},
+    {"nodes": [{"id": "a", "type": "trigger"}], "edges": [{"source": [1], "target": "a"}]},
+    {"nodes": [{"id": "a", "type": "trigger"}], "edges": [{"source": "a", "target": {"x": 1}}]},
+])
+def test_unhashable_ids_and_types_are_reported_not_raised(bad):
+    assert validate_graph(bad)
+
+
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_validate_graph_matches_fixture(case):
     got = validate_graph(case["graph"], flow_enabled=case["flow_enabled"])
