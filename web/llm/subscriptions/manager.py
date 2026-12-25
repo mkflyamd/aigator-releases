@@ -16,6 +16,7 @@ from llm.subscriptions.copilot import install
 logger = logging.getLogger(__name__)
 
 NAMES = {"chatgpt": "ChatGPT plan", "copilot": "GitHub Copilot"}
+COPILOT_MODEL = "GitHub Copilot (default)"
 READY = "ready"
 NOT_INSTALLED = "not_installed"
 SIGNED_IN = "signed_in"
@@ -38,6 +39,9 @@ def new_profile(provider: str, account: str | None = None) -> dict:
     profile = {"id": str(uuid.uuid4()), "name": NAMES[provider], "type": "subscription", "provider": provider}
     if account is not None:
         profile["account"] = account
+    if provider == "copilot":
+        profile["models"] = [COPILOT_MODEL]
+        profile["active_model"] = COPILOT_MODEL
     return profile
 
 

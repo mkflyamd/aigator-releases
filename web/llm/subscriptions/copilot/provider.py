@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import AsyncIterator
 
 from llm.base import LLMProvider, StreamEvent, ToolCall
-from llm.subscriptions import process
+from llm.subscriptions import process, turn_tools
 from llm.subscriptions.copilot import acp, bridge, install, launch
 
 _PROTOCOL_VERSION = 1
@@ -53,6 +53,11 @@ def transcript(system, messages: list[dict]) -> str:
         sections.append(f"System instructions:\n{_text(system)}")
     sections.extend(f"{message['role']}:\n{_text(message['content'])}" for message in messages)
     return "\n\n".join(sections)
+
+
+async def _forward_side_events(events: asyncio.Queue, chunks: asyncio.Queue) -> None:
+    while True:
+        chunks.put_nowait({"type": "side", "event": await events.get()})
 
 
 def _accepts_http_mcp(initialized) -> bool:
@@ -127,7 +132,7 @@ class CopilotProvider(LLMProvider):
             if update.get("sessionUpdate") == "agent_message_chunk":
                 text = (update.get("content") or {}).get("text", "")
                 if text:
-                    chunks.put_nowait(text)
+                    chunks.put_nowait({"type": "text_delta", "text": text})
 
         async def send(message: dict) -> None:
             proc.stdin.write(json.dumps(message).encode() + b"\n")
@@ -135,6 +140,9 @@ class CopilotProvider(LLMProvider):
 
         conn = acp.Connection(send=send, approve=self._approve, on_notification=on_notification)
         reader = asyncio.ensure_future(_pump(proc.stdout, conn))
+        turn = turn_tools.current.get()
+        run_tool = turn.run if turn is not None else self._run_tool
+        forward = asyncio.ensure_future(_forward_side_events(turn.events, chunks)) if turn is not None else None
         session_id = None
         prompt = None
         token = None
@@ -146,7 +154,7 @@ class CopilotProvider(LLMProvider):
             })
             servers: list[dict] = []
             if tools and _accepts_http_mcp(initialized):
-                token = bridge.issue(tools, self._run_tool)
+                token = bridge.issue(tools, run_tool)
                 servers = [bridge.server_entry(self._bridge_url or bridge.endpoint(), token)]
             created = await conn.request("session/new", {"cwd": self._cwd, "mcpServers": servers})
             session_id = created["sessionId"]
@@ -160,14 +168,17 @@ class CopilotProvider(LLMProvider):
                 item = await chunks.get()
                 if item is _END:
                     break
-                parts.append(item)
-                yield {"type": "text_delta", "text": item}
+                if item["type"] == "text_delta":
+                    parts.append(item["text"])
+                yield item
             result = prompt.result()
             finished = True
         except (acp.AcpError, OSError):
             raise CopilotError("failed") from None
         finally:
             reader.cancel()
+            if forward is not None:
+                forward.cancel()
             if token is not None:
                 bridge.revoke(token)
             if finished:

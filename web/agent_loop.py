@@ -724,6 +724,54 @@ def _file_chip_entries(result) -> list:
     return [f for f in result["files"] if isinstance(f, dict) and f.get("name") and f.get("download_url")]
 
 
+_LOOP_ONLY_TOOLS = frozenset({"ask_user", "request_skill"})
+
+
+def subscription_turn_tools(run_tool_block) -> "turn_tools.TurnTools":
+    """Runs a Gator tool through the loop's approval gate while a subscription provider's own stream is open."""
+    from llm.base import ToolCall
+    from llm.subscriptions import turn_tools
+
+    events: asyncio.Queue = asyncio.Queue()
+
+    async def run(name: str, inputs: dict) -> dict:
+        if name in _LOOP_ONLY_TOOLS:
+            return {"error": "tool_unavailable", "tool": name}
+        return await run_tool_block(ToolCall(id=str(uuid.uuid4()), name=name, inputs=inputs), events)
+
+    return turn_tools.TurnTools(run=run, events=events)
+
+
+async def _stream_with_turn_tools(stream, run_tool_block):
+    """Sets the turn's tool runner around each step, so a provider can call tools from inside its own stream."""
+    from llm.subscriptions import turn_tools
+
+    turn = subscription_turn_tools(run_tool_block)
+    while True:
+        token = turn_tools.current.set(turn)
+        try:
+            event = await anext(stream)
+        except StopAsyncIteration:
+            return
+        finally:
+            turn_tools.current.reset(token)
+        yield event
+
+
+def _side_event_sse(evt: dict) -> str | None:
+    kind = evt["kind"]
+    if kind == "status":
+        return _sse_status(evt["status"], evt.get("started_at"))
+    if kind == "tool_result":
+        return _sse_tool_result(evt["call_id"], evt["status"], evt["summary"])
+    if kind == "browser_confirm":
+        card = {k: evt[k] for k in ("confirm_id", "action", "title", "allow_label", "deny_label", "diagram", "category", "card") if k in evt}
+        return f"data: {json.dumps({'browser_confirm': card})}\n\n"
+    if kind == "browser_confirm_expired":
+        return f"data: {json.dumps({'browser_confirm_expired': evt['confirm_id']})}\n\n"
+    return None
+
+
 def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _SLACK_SAFE_MSG,
                       *, context_id: str | None = None, offered_names: frozenset[str] | None = None):
     """Returns (_run_tool_block, _run_all_into_queue, _SENTINEL) closures."""
@@ -1459,7 +1507,7 @@ async def _single_agent_loop(
     import turn_telemetry
     if turn_user_msg is None and msgs:
         turn_user_msg = msgs[-1]
-    _, _run_all_into_queue, _SENTINEL = _make_tool_runner(
+    _run_tool_block, _run_all_into_queue, _SENTINEL = _make_tool_runner(
         execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _SLACK_SAFE_MSG,
         context_id=context_id, offered_names=_offered_tool_names(normalized_tools),
     )
@@ -1537,8 +1585,12 @@ async def _single_agent_loop(
                 request_source_tools, request_tools = _prepare_request_tools(
                     provider, model, available_tools, required_tool_names
                 )
-                async for event in provider.stream_turn(model, system, msgs, request_tools):
-                    if event["type"] == "text_delta":
+                async for event in _stream_with_turn_tools(provider.stream_turn(model, system, msgs, request_tools), _run_tool_block):
+                    if event["type"] == "side":
+                        _side_sse = _side_event_sse(event["event"])
+                        if _side_sse:
+                            yield _side_sse
+                    elif event["type"] == "text_delta":
                         _any_text_streamed = True
                         _any_response_event_emitted = True
                         if _prev_was_browser_round:
@@ -2125,7 +2177,7 @@ async def run_three_agent_loop(
     # The planner/executor/verifier pipeline has no point to stop and wait for an answer.
     normalized_tools = [t for t in normalized_tools if "ask_user" not in _offered_tool_names([t])]
     required_tool_names.discard("ask_user")
-    _, _run_all_into_queue, _SENTINEL = _make_tool_runner(
+    _run_tool_block, _run_all_into_queue, _SENTINEL = _make_tool_runner(
         execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _SLACK_SAFE_MSG,
         context_id=context_id, offered_names=_offered_tool_names(normalized_tools),
     )
@@ -2240,8 +2292,12 @@ async def run_three_agent_loop(
                 request_source_tools, request_tools = _prepare_request_tools(
                     provider, model, available_tools, required_tool_names
                 )
-                async for event in provider.stream_turn(model, system + _EXECUTOR_SUFFIX, executor_msgs, request_tools):
-                    if event["type"] == "text_delta":
+                async for event in _stream_with_turn_tools(provider.stream_turn(model, system + _EXECUTOR_SUFFIX, executor_msgs, request_tools), _run_tool_block):
+                    if event["type"] == "side":
+                        _side_sse = _side_event_sse(event["event"])
+                        if _side_sse:
+                            yield _side_sse
+                    elif event["type"] == "text_delta":
                         draft_text += event["text"]
                         _executor_response_event_emitted = True
                         yield f"data: {json.dumps({'token': event['text']})}\n\n"

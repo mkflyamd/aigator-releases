@@ -205,3 +205,21 @@ def test_the_subscription_registry_builds_the_copilot_provider():
 
     assert isinstance(provider, CopilotProvider)
     assert provider.supports_vision is False
+
+
+def test_side_events_from_the_turn_reach_the_stream(tmp_path):
+    from llm.subscriptions import turn_tools
+
+    async def run():
+        events = asyncio.Queue()
+        await events.put({"kind": "status", "status": "Checking mail"})
+        token = turn_tools.current.set(turn_tools.TurnTools(run=None, events=events))
+        try:
+            return await _collect(_provider(tmp_path), [{"role": "user", "content": "HI"}])
+        finally:
+            turn_tools.current.reset(token)
+
+    stream = asyncio.run(run())
+
+    assert {"type": "side", "event": {"kind": "status", "status": "Checking mail"}} in stream
+    assert _done(stream)["text"]

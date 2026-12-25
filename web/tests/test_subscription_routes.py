@@ -7,6 +7,8 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 import pytest
+
+import llm.registry as registry
 from fastapi.testclient import TestClient
 
 from app import app
@@ -124,7 +126,19 @@ def test_adding_copilot_saves_a_plan_with_no_key_url_or_header(client, cfg, vaul
     [profile] = cfg["llm_profiles"]
     assert profile["type"] == "subscription"
     assert profile["provider"] == "copilot"
-    assert set(profile) <= {"id", "name", "type", "provider"}
+    assert set(profile) <= {"id", "name", "type", "provider", "models", "active_model"}
+    assert profile["active_model"] == "GitHub Copilot (default)"
+    assert profile["models"] == ["GitHub Copilot (default)"]
+
+
+def test_the_saved_copilot_plan_routes_to_the_copilot_provider(client, cfg, vault, copilot_installed):
+    client.post(SUBS, json={"provider": "copilot"}, headers=HEADERS)
+    [profile] = cfg["llm_profiles"]
+
+    registry.load_profile(profile)
+
+    assert registry.get_active_model() == "GitHub Copilot (default)"
+    assert type(registry.get_provider()).__name__ == "CopilotProvider"
 
 
 def test_adding_a_plan_without_the_csrf_token_is_refused(client, cfg, vault, copilot_installed):
