@@ -10,6 +10,16 @@ CASES = json.loads((Path(__file__).resolve().parent / "fixtures" / "workflow_val
                    .read_text(encoding="utf-8"))
 
 
+@pytest.mark.parametrize("cfg,expected", [({}, True), ({"workflow_flow_nodes": True}, True),
+                                          ({"workflow_flow_nodes": False}, False)])
+def test_flow_nodes_are_on_unless_config_switches_them_off(monkeypatch, cfg, expected):
+    import config
+    from workflow_compiler import flow_enabled
+
+    monkeypatch.setattr(config, "_read_config_file", lambda: cfg)
+    assert flow_enabled() is expected
+
+
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_validate_graph_matches_fixture(case):
     got = validate_graph(case["graph"], flow_enabled=case["flow_enabled"])

@@ -39,10 +39,10 @@ def graph_min_reader(graph: dict) -> int:
 
 
 def flow_enabled() -> bool:
-    """config.json `workflow_flow_nodes`: If / Parallel / Merge are off until switched on."""
+    """If / Parallel / Merge are on; config.json `workflow_flow_nodes: false` switches them off."""
     from config import _read_config_file
 
-    return _read_config_file().get("workflow_flow_nodes") is True
+    return _read_config_file().get("workflow_flow_nodes") is not False
 
 
 def is_foreign(graph: dict | None) -> bool:
