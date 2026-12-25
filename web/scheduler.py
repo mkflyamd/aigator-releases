@@ -447,6 +447,10 @@ _TAB_SENTINEL = (
 )  # distinguish "not provided" from explicit None (clear binding)
 
 
+class NewerFormatError(Exception):
+    """The stored graph needs a newer reader than this build; it must not be overwritten."""
+
+
 async def update_job(
     job_id: str,
     name: str | None = None,
@@ -472,6 +476,15 @@ async def update_job(
             row = await cur.fetchone()
         if row is None:
             return None
+        if graph is not None and row["graph"]:
+            from workflow_compiler import is_foreign
+
+            try:
+                stored = json.loads(row["graph"])
+            except (TypeError, ValueError):
+                stored = None
+            if is_foreign(stored):
+                raise NewerFormatError("This workflow was made in a newer version of AI Gator.")
         new_name = name if name is not None else row["name"]
         new_prompt = prompt if prompt is not None else row["prompt"]
         new_trigger_type = (

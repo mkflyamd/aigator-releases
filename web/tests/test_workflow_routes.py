@@ -117,8 +117,8 @@ class TestGraphSynthesis:
         assert trig["type"] == "interval" and trig["minutes"] == 30
         assert graph["nodes"][1]["data"] == {"id": "email", "instruction": "Read my inbox"}
         assert graph["edges"] == [
-            {"id": "e0", "source": "n1", "target": "n2"},
-            {"id": "e1", "source": "n2", "target": "n3"},
+            {"id": "e0", "source": "n1", "target": "n2", "sourceHandle": "out", "targetHandle": "in"},
+            {"id": "e1", "source": "n2", "target": "n3", "sourceHandle": "out", "targetHandle": "in"},
         ]
 
     def test_no_skills_keeps_prompt_in_holder_node(self):
@@ -548,3 +548,142 @@ def test_v4_graph_shape_compiles_like_legacy():
     legacy = compile_workflow(GRAPH)
     v4 = compile_workflow(GRAPH_V4)
     assert v4 == legacy  # same ids-irrelevant: identical name/prompt/trigger/skills/memory/model
+
+
+def _branching_graph(question="Is it urgent?"):
+    return {
+        "nodes": [
+            {"id": "t", "type": "trigger", "position": {"x": 0, "y": 0},
+             "data": {"label": "Triage", "type": "interval", "minutes": "30"}},
+            {"id": "c", "type": "if", "position": {"x": 0, "y": 100}, "data": {"question": question}},
+            {"id": "y", "type": "skill", "position": {"x": -100, "y": 200},
+             "data": {"id": "email", "instruction": "Reply now"}},
+            {"id": "n", "type": "skill", "position": {"x": 100, "y": 200},
+             "data": {"id": "jira", "instruction": "File a ticket"}},
+        ],
+        "edges": [
+            {"id": "e0", "source": "t", "target": "c", "sourceHandle": "out", "targetHandle": "in"},
+            {"id": "e1", "source": "c", "target": "y", "sourceHandle": "yes", "targetHandle": "in"},
+            {"id": "e2", "source": "c", "target": "n", "sourceHandle": "no", "targetHandle": "in"},
+        ],
+    }
+
+
+class TestFlowFlagAndFormat:
+    @pytest.mark.asyncio
+    async def test_palette_reports_flow_flag(self, monkeypatch):
+        import routes.workflow as rw
+
+        monkeypatch.setattr(rw, "_flow_enabled", lambda: False)
+        assert (await rw.get_workflow_palette())["flow_enabled"] is False
+        monkeypatch.setattr(rw, "_flow_enabled", lambda: True)
+        assert (await rw.get_workflow_palette())["flow_enabled"] is True
+
+    @pytest.mark.asyncio
+    async def test_save_refuses_flow_nodes_while_flag_is_off(self, monkeypatch):
+        import routes.workflow as rw
+
+        monkeypatch.setattr(rw, "_flow_enabled", lambda: False)
+        resp = await rw.save_workflow(rw.WorkflowSaveRequest(graph=_branching_graph()))
+        assert resp["ok"] is False
+        assert resp["error_code"] == "flow_disabled"
+        assert resp["issues"][0]["node_id"] == "c"
+
+    @pytest.mark.asyncio
+    async def test_save_stamps_branching_graph_as_v2(self, monkeypatch):
+        import routes.workflow as rw
+        import scheduler as sched
+
+        captured = {}
+
+        async def fake_add(**kw):
+            captured.update(kw)
+            return {"job_id": "j1", "name": kw["name"], "next_run_time": None}
+
+        monkeypatch.setattr(rw, "_flow_enabled", lambda: True)
+        monkeypatch.setattr(sched, "add_job", fake_add)
+        resp = await rw.save_workflow(rw.WorkflowSaveRequest(graph=_branching_graph()))
+        assert resp["ok"] is True
+        assert captured["graph"]["version"] == 2 and captured["graph"]["min_reader"] == 2
+        assert captured["name"] == "Triage"
+        assert captured["skills"] == ["email", "jira"]
+        assert "Reply now" in captured["prompt"]
+
+    @pytest.mark.asyncio
+    async def test_plain_linear_save_stays_unstamped(self, monkeypatch):
+        import routes.workflow as rw
+        import scheduler as sched
+
+        captured = {}
+
+        async def fake_add(**kw):
+            captured.update(kw)
+            return {"job_id": "j1", "name": kw["name"], "next_run_time": None}
+
+        monkeypatch.setattr(sched, "add_job", fake_add)
+        await rw.save_workflow(rw.WorkflowSaveRequest(graph=GRAPH))
+        assert "min_reader" not in captured["graph"] and "version" not in captured["graph"]
+
+    @pytest.mark.asyncio
+    async def test_save_reports_the_first_structural_issue(self, monkeypatch):
+        import routes.workflow as rw
+
+        monkeypatch.setattr(rw, "_flow_enabled", lambda: True)
+        resp = await rw.save_workflow(rw.WorkflowSaveRequest(graph=_branching_graph(question="  ")))
+        assert resp["ok"] is False and resp["error_code"] == "empty_question"
+
+    @pytest.mark.asyncio
+    async def test_save_refuses_a_newer_format_graph(self):
+        import routes.workflow as rw
+
+        resp = await rw.save_workflow(rw.WorkflowSaveRequest(graph={**GRAPH, "min_reader": 3}))
+        assert resp["ok"] is False and resp["error_code"] == "newer_format"
+
+    @pytest.mark.asyncio
+    async def test_route_turns_the_scheduler_guard_into_newer_format(self, monkeypatch):
+        import routes.workflow as rw
+        import scheduler as sched
+
+        async def refusing_update(job_id, **kw):
+            raise sched.NewerFormatError("This workflow was made in a newer version of AI Gator.")
+
+        monkeypatch.setattr(sched, "update_job", refusing_update)
+        resp = await rw.save_workflow(rw.WorkflowSaveRequest(graph=GRAPH, job_id="j9"))
+        assert resp["ok"] is False and resp["error_code"] == "newer_format"
+
+    @pytest.mark.asyncio
+    async def test_update_job_will_not_overwrite_a_stored_newer_graph(self, tmp_path, monkeypatch):
+        sched = await _make_fake_db(tmp_path, monkeypatch)
+        foreign = {**GRAPH, "version": 3, "min_reader": 3}
+        job = await sched.add_job(
+            name="WF", prompt="p", trigger_type="interval",
+            trigger_args={"minutes": 30}, graph=foreign,
+        )
+        with pytest.raises(sched.NewerFormatError):
+            await sched.update_job(job["job_id"], graph=GRAPH)
+        assert (await sched.get_job(job["job_id"]))["graph"] == foreign
+        # Edits that carry no graph (rename, schedule) are still fine.
+        await sched.update_job(job["job_id"], name="Renamed")
+        assert (await sched.get_job(job["job_id"]))["name"] == "Renamed"
+
+    @pytest.mark.asyncio
+    async def test_graph_route_marks_foreign_and_flagged_off_graphs_readonly(self, monkeypatch):
+        import routes.workflow as rw
+        import scheduler as sched
+
+        rows = {
+            "plain": {"name": "P", "graph": GRAPH},
+            "foreign": {"name": "F", "graph": {**GRAPH, "min_reader": 9}},
+            "flow": {"name": "B", "graph": {**_branching_graph(), "version": 2, "min_reader": 2}},
+        }
+
+        async def fake_get(job_id):
+            return rows[job_id]
+
+        monkeypatch.setattr(sched, "get_job", fake_get)
+        monkeypatch.setattr(rw, "_flow_enabled", lambda: False)
+        assert (await rw.get_workflow_graph("plain"))["readonly"] is False
+        assert (await rw.get_workflow_graph("foreign"))["readonly"] is True
+        assert (await rw.get_workflow_graph("flow"))["readonly"] is True
+        monkeypatch.setattr(rw, "_flow_enabled", lambda: True)
+        assert (await rw.get_workflow_graph("flow"))["readonly"] is False
