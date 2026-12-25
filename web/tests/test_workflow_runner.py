@@ -171,6 +171,22 @@ async def test_ambiguous_twice_fails_the_run_and_starts_nothing_downstream():
     assert res.states["y"] == "blocked" and res.states["n"] == "blocked"
 
 
+async def test_on_state_reports_running_then_the_settled_state_and_survives_a_bad_callback():
+    events = []
+    rec = Recorder(answers=["Yes"])
+    res = await go(plan_of(*if_graph()), rec, on_state=lambda nid, st, detail: events.append((nid, st, detail)))
+    assert res.status == "ok"
+    assert ("c", "running", None) in events and ("c", "done", "yes") in events
+    assert ("y", "running", None) in events and ("y", "done", None) in events
+    assert ("n", "skipped", None) in events
+
+    def boom(nid, st, detail):
+        raise ValueError("callback broke")
+
+    res = await go(plan_of(*if_graph()), Recorder(answers=["No"]), on_state=boom)
+    assert res.status == "ok"
+
+
 def fork_join():
     nodes = [trig(), flow("p", "parallel"), step("a"), step("b"), step("c"), flow("m", "merge"), step("z")]
     edges = [edge("t", "p"), edge("p", "a"), edge("p", "b"), edge("p", "c"),

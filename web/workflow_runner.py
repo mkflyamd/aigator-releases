@@ -169,8 +169,14 @@ async def run_plan(
     run_timeout: float = DEFAULT_RUN_TIMEOUT,
     cancel_event: asyncio.Event | None = None,
     kinds_fn: Callable[[PlanNode], frozenset[str]] = exclusive_kinds,
+    on_state: Callable[[str, str, str | None], None] | None = None,
 ) -> RunResult:
-    """Execute the plan. Never raises for a node failure; see RunResult.status."""
+    """Execute the plan. Never raises for a node failure; see RunResult.status.
+
+    on_state(node_id, state, detail) is called as a node starts running and when it
+    settles (done | failed | blocked | skipped). detail is the If answer for a done
+    If node and the error text for a failed one. A callback error never stops the run.
+    """
     for edges in plan.out_edges.values():
         for e in edges:
             e.status = None
@@ -189,9 +195,18 @@ async def run_plan(
         parts = [outputs.get(e.src, "") for e in live]
         return "\n\n".join(p for p in parts if p)
 
+    def emit(nid: str, state: str, detail: str | None = None) -> None:
+        if on_state is None:
+            return
+        try:
+            on_state(nid, state, detail)
+        except Exception:
+            pass
+
     def settle(nid: str, status: str, answer: str | None = None) -> None:
         """Mark a node's final state and resolve every connection leaving it."""
         states[nid] = status
+        emit(nid, status, answer if answer is not None else errors.get(nid))
         for e in plan.out_edges[nid]:
             if status == "done":
                 e.status = "live" if answer is None or e.handle == answer else "dead"
@@ -266,6 +281,7 @@ async def run_plan(
                     progressed = True
                 else:
                     states[nid] = "running"
+                    emit(nid, "running")
                     running[asyncio.ensure_future(guarded(nid))] = nid
 
     async def drive() -> None:

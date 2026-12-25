@@ -68,6 +68,10 @@ async def init_db():
             # NULL/empty → the worker uses the globally active model, exactly
             # as before, so every existing caller and recovered row is unchanged.
             "ALTER TABLE tasks ADD COLUMN model TEXT",
+            # Set for a branching workflow: the worker runs that job's saved graph
+            # instead of `prompt`. Stored (not in memory) so a restart cannot turn
+            # a pending graph run into its flat fallback prompt.
+            "ALTER TABLE tasks ADD COLUMN graph_job_id TEXT",
         ]:
             try:
                 await db.execute(col_sql)
@@ -98,13 +102,14 @@ async def enqueue(
     skills: list[str] | None = None,
     context_id: str | None = None,
     model: str | None = None,
+    graph_job_id: str | None = None,
 ) -> str:
     task_id = str(uuid.uuid4())
     now = datetime.now(timezone.utc).isoformat()
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
-            "INSERT INTO tasks (task_id, prompt, status, created_at, skills, context_id, model) VALUES (?, ?, 'pending', ?, ?, ?, ?)",
-            (task_id, prompt, now, json.dumps(skills or []), context_id, model or None),
+            "INSERT INTO tasks (task_id, prompt, status, created_at, skills, context_id, model, graph_job_id) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?)",
+            (task_id, prompt, now, json.dumps(skills or []), context_id, model or None, graph_job_id or None),
         )
         await db.commit()
     return task_id
@@ -388,18 +393,39 @@ async def _run_task(
             pass
 
 
-async def worker(run_fn):
+def _graph_task_run_fn(graph_run_fn, task_id: str, graph_job_id: str):
+    """Adapt graph_run_fn(job_id, task_id, ...) to the run_fn(prompt, ...) shape _run_task expects."""
+    if graph_run_fn is None:
+
+        async def unavailable(prompt, skills=None, model=None):
+            raise RuntimeError("Branching workflows cannot run here.")
+            yield  # pragma: no cover - makes this an async generator
+
+        return unavailable
+
+    def run(prompt, skills=None, model=None):
+        return graph_run_fn(graph_job_id, task_id, model=model)
+
+    return run
+
+
+async def worker(run_fn, graph_run_fn=None):
     while True:
         try:
             async with aiosqlite.connect(DB_PATH) as db:
                 db.row_factory = aiosqlite.Row
                 async with db.execute(
-                    "SELECT task_id, prompt, skills, context_id, model FROM tasks WHERE status='pending' ORDER BY created_at LIMIT 1"
+                    "SELECT task_id, prompt, skills, context_id, model, graph_job_id FROM tasks WHERE status='pending' ORDER BY created_at LIMIT 1"
                 ) as cur:
                     row = await cur.fetchone()
             if row:
                 skills = json.loads(row["skills"] or "[]") if row["skills"] else []
                 task_id = row["task_id"]
+                task_run_fn = (
+                    _graph_task_run_fn(graph_run_fn, task_id, row["graph_job_id"])
+                    if row["graph_job_id"]
+                    else run_fn
+                )
                 # Wrapped in its own asyncio.Task (not a plain await) so
                 # cancel_task() can cancel THIS specific task without
                 # touching the worker loop's own long-lived task — cancelling
@@ -409,7 +435,7 @@ async def worker(run_fn):
                     _run_task(
                         task_id,
                         row["prompt"],
-                        run_fn,
+                        task_run_fn,
                         skills=skills,
                         context_id=row["context_id"],
                         model=row["model"] or None,
@@ -426,12 +452,12 @@ async def worker(run_fn):
             await asyncio.sleep(5)
 
 
-async def start_worker(run_fn):
+async def start_worker(run_fn, graph_run_fn=None):
     global _worker_task
     if _worker_task and not _worker_task.done():
         return  # already running — guard against duplicate lifespan calls
     await init_db()
-    _worker_task = asyncio.create_task(worker(run_fn))
+    _worker_task = asyncio.create_task(worker(run_fn, graph_run_fn))
 
 
 async def stop_worker():

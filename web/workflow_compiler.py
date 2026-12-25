@@ -38,6 +38,13 @@ def graph_min_reader(graph: dict) -> int:
         return 1
 
 
+def flow_enabled() -> bool:
+    """config.json `workflow_flow_nodes`: If / Parallel / Merge are off until switched on."""
+    from config import _read_config_file
+
+    return _read_config_file().get("workflow_flow_nodes") is True
+
+
 def is_foreign(graph: dict | None) -> bool:
     """True when the graph needs a newer reader than this build."""
     return isinstance(graph, dict) and graph_min_reader(graph) > MAX_READER

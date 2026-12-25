@@ -31,10 +31,9 @@ class WorkflowSaveRequest(BaseModel):
 
 
 def _flow_enabled() -> bool:
-    """config.json `workflow_flow_nodes`: If / Parallel / Merge are off until switched on."""
-    from config import _read_config_file
+    from workflow_compiler import flow_enabled
 
-    return _read_config_file().get("workflow_flow_nodes") is True
+    return flow_enabled()
 
 
 @router.get("/workflow-builder", dependencies=[Depends(require_shell_key)])
@@ -83,6 +82,19 @@ async def get_workflow_graph(job_id: str):
     readonly = is_foreign(graph) or (needs_executor(graph) and not _flow_enabled())
     return {"job_id": job_id, "name": job["name"], "graph": graph,
             "synthesized": synthesized, "readonly": readonly}
+
+
+@router.get("/api/workflow/run/{task_id}")
+async def get_workflow_run(task_id: str):
+    """Per-node progress of one graph run: which steps ran, were skipped or failed."""
+    import scheduler as sched
+    import task_queue
+
+    task = await task_queue.get_task(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Run not found")
+    nodes = await sched.list_run_nodes(task_id)
+    return {"task_id": task_id, "status": task["status"], "nodes": nodes}
 
 
 @router.get("/api/workflow/memory/{job_id}")
