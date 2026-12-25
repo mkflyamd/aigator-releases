@@ -1,5 +1,6 @@
 """Bring-your-own-subscription routes: plan state, adding a plan, ChatGPT sign-in, and removing an account."""
 
+import sys
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -8,9 +9,12 @@ from pydantic import BaseModel
 from config import load_config, save_config
 from llm.subscriptions import manager
 from llm.subscriptions.chatgpt import models, tokens
+from llm.subscriptions.copilot import installer
 from security import verify_csrf
 
 router = APIRouter()
+
+_PLATFORM = sys.platform
 
 
 def _store() -> tokens.TokenStore:
@@ -18,6 +22,7 @@ def _store() -> tokens.TokenStore:
 
 
 _attempts = manager.SignInAttempts(lambda cancel: manager.sign_in_with_chatgpt(_store(), cancel))
+_installs = installer.InstallAttempts()
 
 
 class AddSubscription(BaseModel):
@@ -41,7 +46,7 @@ def _describe(profile: dict, store: tokens.TokenStore, copilot_state: str) -> di
 @router.get("/api/config/subscriptions")
 def list_subscriptions():
     store = _store()
-    copilot = manager.copilot_state()
+    copilot = manager.copilot_state(_PLATFORM)
     profiles = [_describe(p, store, copilot["state"]) for p in manager.subscription_profiles(load_config())]
     return {
         "profiles": profiles,
@@ -83,6 +88,26 @@ def _chatgpt_models(account: str) -> list[dict]:
     if not listed:
         raise HTTPException(status_code=409, detail="ChatGPT lists no models for this account.")
     return listed
+
+
+@router.post("/api/config/subscriptions/copilot/install", dependencies=[Depends(verify_csrf)])
+def start_copilot_install():
+    if not installer.supported(_PLATFORM):
+        raise HTTPException(status_code=409, detail="Gator can't install the Copilot CLI here. Use the steps instead.")
+    if manager.copilot_state(_PLATFORM)["state"] == manager.READY:
+        raise HTTPException(status_code=409, detail="The GitHub Copilot CLI is already installed.")
+    try:
+        return {"attempt_id": _installs.start(_PLATFORM)}
+    except installer.AlreadyInstalling:
+        raise HTTPException(status_code=409, detail="The Copilot CLI install is already running.")
+
+
+@router.get("/api/config/subscriptions/copilot/install/{attempt_id}")
+def poll_copilot_install(attempt_id: str):
+    attempt = _installs.poll(attempt_id)
+    if attempt is None:
+        raise HTTPException(status_code=404, detail="Install not found")
+    return attempt
 
 
 @router.post("/api/config/subscriptions/chatgpt/sign-in", dependencies=[Depends(verify_csrf)])

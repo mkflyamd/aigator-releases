@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import uuid
 import webbrowser
@@ -11,7 +12,7 @@ from collections.abc import Callable
 import httpx
 
 from llm.subscriptions.chatgpt import models, oauth, signin, tokens
-from llm.subscriptions.copilot import install
+from llm.subscriptions.copilot import install, installer
 
 logger = logging.getLogger(__name__)
 
@@ -24,11 +25,11 @@ SIGN_IN_REQUIRED = "sign_in_required"
 _TIMEOUT_SECONDS = 20
 
 
-def copilot_state() -> dict:
+def copilot_state(platform: str = sys.platform) -> dict:
     if install.find_binary():
         return {"state": READY}
-    steps = [{"text": step.text, "command": step.command} for step in install.install_steps()]
-    return {"state": NOT_INSTALLED, "install_steps": steps}
+    steps = [{"text": step.text, "command": step.command} for step in install.install_steps(platform)]
+    return {"state": NOT_INSTALLED, "install_steps": steps, "can_install": installer.supported(platform)}
 
 
 def subscription_profiles(cfg: dict) -> list[dict]:

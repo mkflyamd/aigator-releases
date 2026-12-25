@@ -5,6 +5,7 @@
 
   const SUBS = '/api/config/subscriptions';
   const SIGN_IN = SUBS + '/chatgpt/sign-in';
+  const INSTALL = SUBS + '/copilot/install';
   const POLL_MS = 1500;
   const NOTICE_PENDING = 'byos.firstUseNotice.pending';
   const NOTICE_DISMISSED = 'byos.firstUseNotice.dismissed';
@@ -92,7 +93,7 @@
       head.appendChild(chip('Sign in needed', 'byos-dot-warn'));
       body.appendChild(fixLine(SIGNED_OUT_TEXT, button('Sign in', 'btn-ghost btn-sm', startChatGptSignIn)));
     } else if (plan.state === 'not_installed') {
-      head.appendChild(chip('Helper needed', ''));
+      head.appendChild(copilotChip());
       body.appendChild(copilotHelperLine());
     }
 
@@ -100,15 +101,39 @@
     return node;
   }
 
+  function copilotChip() {
+    const phase = view.install && view.install.phase;
+    if (phase === 'installing') return chip('Installing…', 'byos-dot-warn');
+    if (phase === 'failed') return chip("Couldn't install", 'byos-dot-err');
+    if (phase === 'restart') return chip('Restart needed', 'byos-dot-warn');
+    return chip('Helper needed', '');
+  }
+
+  function showStepsLink() {
+    return textLink(view.stepsOpen ? 'Hide steps' : 'Show me how', () => {
+      view.stepsOpen = !view.stepsOpen;
+      render();
+    });
+  }
+
   function copilotHelperLine() {
     const wrap = el('div');
-    wrap.appendChild(fixLine(
-      'GitHub Copilot needs its official helper tool. Gator can install it.',
-      textLink(view.stepsOpen ? 'Hide steps' : 'Show me how', () => {
-        view.stepsOpen = !view.stepsOpen;
-        render();
-      }),
-    ));
+    const phase = view.install && view.install.phase;
+    if (phase === 'installing') {
+      wrap.appendChild(fixLine('Installing the GitHub Copilot CLI. This can take a few minutes.'));
+    } else if (phase === 'failed') {
+      wrap.appendChild(fixLine("Gator couldn't install the GitHub Copilot CLI.",
+        button('Try again', 'btn-ghost btn-sm', installCopilot), showStepsLink()));
+    } else if (phase === 'restart') {
+      wrap.appendChild(fixLine('Installed. Restart AI Gator to finish setting up GitHub Copilot.'));
+    } else {
+      const canInstall = view.copilot && view.copilot.can_install;
+      wrap.appendChild(fixLine(
+        'GitHub Copilot needs its official helper tool. Gator can install it.',
+        canInstall ? button('Install', 'btn-primary btn-sm', installCopilot) : null,
+        showStepsLink(),
+      ));
+    }
     if (view.stepsOpen && view.copilot) wrap.appendChild(steps(view.copilot));
     return wrap;
   }
@@ -158,7 +183,7 @@
   function copilotSetupRow() {
     const node = card('copilot', false);
     const head = header(node, TITLES.copilot);
-    head.appendChild(chip('Helper needed', ''));
+    head.appendChild(copilotChip());
     node.querySelector('.llm-card-body').appendChild(copilotHelperLine());
     node.appendChild(el('div', 'llm-card-actions'));
     return node;
@@ -380,6 +405,53 @@
       return;
     }
     await refresh();
+  }
+
+  async function installCopilot() {
+    view.install = { phase: 'installing' };
+    render();
+    let res = null;
+    try {
+      res = await fetch(INSTALL, { method: 'POST' });
+    } catch {
+      res = null;
+    }
+    if (res && res.status === 409) {
+      view.install = null;
+      await refresh();
+      return;
+    }
+    if (!res || !res.ok) {
+      view.install = { phase: 'failed' };
+      render();
+      return;
+    }
+    const body = await res.json().catch(() => ({}));
+    pollInstall(body.attempt_id);
+  }
+
+  function pollInstall(attemptId) {
+    setTimeout(async () => {
+      let body;
+      try {
+        const res = await fetch(INSTALL + '/' + attemptId);
+        if (!res.ok) throw new Error('poll');
+        body = await res.json();
+      } catch {
+        view.install = { phase: 'failed' };
+        render();
+        return;
+      }
+      if (body.state === 'installing') return pollInstall(attemptId);
+      if (body.state === 'installed') {
+        view.install = null;
+        await refresh();
+        if (view.copilotWanted) await addCopilot();
+        return;
+      }
+      view.install = body.state === 'needs_restart' ? { phase: 'restart' } : { phase: 'failed' };
+      render();
+    }, POLL_MS);
   }
 
   function openRemove(plan) {
