@@ -1134,11 +1134,11 @@ def test_model_dropdown_fetches_on_open_and_is_keyboard_operable(harness):
 
 def test_toast_sits_above_the_minimap_and_auto_dismisses():
     """The minimap occupies the canvas's bottom-right 12px..122px; the toast must clear it."""
-    toast = re.search(r"\.wf-toast\{[^}]*bottom:(\d+)px", SRC)
-    mini = re.search(r"\.rf-minimap\{width:\d+px;height:(\d+)px", SRC)
-    offset = re.search(r"\.rf-panel\.br\{bottom:(\d+)px", SRC)
+    toast = re.search(r"\.wf-toast\s*\{[^}]*?bottom:\s*(\d+)px", SRC)
+    mini = re.search(r"\.rf-minimap\s*\{\s*width:\s*\d+px;\s*height:\s*(\d+)px", SRC)
+    offset = re.search(r"\.rf-panel\.br\s*\{\s*bottom:\s*(\d+)px", SRC)
     assert int(toast.group(1)) >= int(offset.group(1)) + int(mini.group(1)) + 2
-    assert "setTimeout(function () { t.remove(); }, 6000)" in SRC
+    assert re.search(r"setTimeout\(\s*function \(\) \{\s*t\.remove\(\);\s*\},\s*6000", SRC)
 
 
 def test_inspector_ports_old_page_data_helpers():
