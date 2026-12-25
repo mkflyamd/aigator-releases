@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from config import load_config, save_config
+from llm.registry import load_profile
 from llm.subscriptions import manager
 from llm.subscriptions.chatgpt import models, tokens
 from llm.subscriptions.copilot import installer
@@ -142,7 +143,15 @@ def remove_subscription(profile_id: str, sign_out: bool = False):
     if profile.get("account"):
         signed_out = manager.forget_chatgpt_account(_store(), profile["account"], sign_out=sign_out)
     cfg["llm_profiles"] = [p for p in cfg.get("llm_profiles", []) if p.get("id") != profile_id]
-    if cfg.get("llm_active_profile") == profile_id:
-        cfg["llm_active_profile"] = None
+    was_active = cfg.get("llm_active_profile") == profile_id
+    fallback = _first_ready_api_key(cfg["llm_profiles"]) if was_active else None
+    if was_active:
+        cfg["llm_active_profile"] = fallback["id"] if fallback else None
     save_config(cfg)
+    if was_active:
+        load_profile(fallback or {})
     return {"ok": True, "signed_out": signed_out}
+
+
+def _first_ready_api_key(profiles: list) -> dict | None:
+    return next((p for p in profiles if p.get("type") != "subscription" and p.get("api_key")), None)
