@@ -1,0 +1,195 @@
+"""ChatGPT plan tokens: vault guard, serialized rotating refresh, discovery pinning and revocation."""
+import os
+import sys
+import threading
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+import pytest
+
+from llm.subscriptions.chatgpt import oauth, tokens
+
+CLIENT_ID = "oaiapp_test_client"
+TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token"
+
+
+class FakeVault:
+    def __init__(self, level="os-vault"):
+        self.level = level
+        self.items = {}
+
+    def protection_level(self):
+        return self.level
+
+    def set_json(self, name, data):
+        self.items[name] = dict(data)
+
+    def get_json(self, name):
+        item = self.items.get(name)
+        return dict(item) if item is not None else None
+
+    def delete(self, name):
+        self.items.pop(name, None)
+
+
+def _record(access_expires_at, refresh_token="rt-1"):
+    return {
+        "email": "person@example.com",
+        "issuer": "https://auth.openai.com",
+        "subject": "user-123",
+        "client_id": CLIENT_ID,
+        "host_id": "urn:uuid:h",
+        "id_token": "id-1",
+        "access_token": "at-1",
+        "refresh_token": refresh_token,
+        "scopes": oauth.PLAN_SCOPE.split(),
+        "access_expires_at": access_expires_at,
+    }
+
+
+def test_tokens_are_refused_when_the_vault_is_not_an_os_vault():
+    store = tokens.TokenStore(vault=FakeVault(level="key-file"))
+
+    with pytest.raises(tokens.SubscriptionStorageError) as caught:
+        store.save("subscription/chatgpt/abc", _record(time.time() + 3600))
+
+    assert str(caught.value) == "can't store your sign-in securely on this computer"
+
+
+def test_tokens_are_saved_and_loaded_from_the_vault():
+    vault = FakeVault()
+    store = tokens.TokenStore(vault=vault)
+
+    store.save("subscription/chatgpt/abc", _record(time.time() + 3600))
+
+    assert store.load("subscription/chatgpt/abc")["refresh_token"] == "rt-1"
+
+
+def test_account_name_never_contains_the_subject():
+    name = tokens.account_key("user-123@example.com")
+
+    assert name.startswith("subscription/chatgpt/")
+    assert "example" not in name and "user-123" not in name
+
+
+def test_fresh_access_token_is_used_without_a_network_call():
+    store = tokens.TokenStore(vault=FakeVault())
+    store.save("acct", _record(time.time() + 3600))
+    calls = []
+
+    def post(url, data):
+        calls.append(url)
+        return 200, {}
+
+    record = tokens.ensure_fresh_access(store, "acct", post, TOKEN_URL, now=time.time())
+
+    assert record["access_token"] == "at-1"
+    assert calls == []
+
+
+def test_expired_access_token_refreshes_and_persists_the_rotated_refresh_token():
+    store = tokens.TokenStore(vault=FakeVault())
+    store.save("acct", _record(time.time() - 1))
+    sent = {}
+
+    def post(url, data):
+        sent.update(url=url, data=data)
+        return 200, {"access_token": "at-2", "refresh_token": "rt-2", "expires_in": 3600,
+                     "token_type": "Bearer"}
+
+    tokens.ensure_fresh_access(store, "acct", post, TOKEN_URL, now=time.time())
+
+    saved = store.load("acct")
+    assert saved["access_token"] == "at-2"
+    assert saved["refresh_token"] == "rt-2"
+    assert sent["data"] == {
+        "grant_type": "refresh_token",
+        "client_id": CLIENT_ID,
+        "refresh_token": "rt-1",
+        "resource": "https://api.openai.com/v1",
+    }
+
+
+def test_concurrent_refreshes_make_one_network_call():
+    store = tokens.TokenStore(vault=FakeVault())
+    store.save("acct", _record(time.time() - 1))
+    calls = []
+    results = []
+
+    def post(url, data):
+        calls.append(data["refresh_token"])
+        time.sleep(0.05)
+        return 200, {"access_token": "at-2", "refresh_token": "rt-2", "expires_in": 3600}
+
+    def worker():
+        results.append(tokens.ensure_fresh_access(store, "acct", post, TOKEN_URL, now=time.time())["access_token"])
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert calls == ["rt-1"]
+    assert results == ["at-2", "at-2"]
+
+
+@pytest.mark.parametrize("code", ["invalid_grant", "refresh_token_reused", "refresh_token_expired"])
+def test_terminal_refresh_error_clears_the_account(code):
+    store = tokens.TokenStore(vault=FakeVault())
+    store.save("acct", _record(time.time() - 1))
+
+    def post(url, data):
+        return 400, {"error": code}
+
+    with pytest.raises(tokens.SignInRequired):
+        tokens.ensure_fresh_access(store, "acct", post, TOKEN_URL, now=time.time())
+
+    assert store.load("acct") is None
+
+
+def test_network_failure_keeps_the_account():
+    store = tokens.TokenStore(vault=FakeVault())
+    store.save("acct", _record(time.time() - 1))
+
+    def post(url, data):
+        raise ConnectionError("offline")
+
+    with pytest.raises(ConnectionError):
+        tokens.ensure_fresh_access(store, "acct", post, TOKEN_URL, now=time.time())
+
+    assert store.load("acct")["refresh_token"] == "rt-1"
+
+
+def test_discovery_endpoints_must_stay_on_openai_auth_host():
+    def get(url):
+        return {"revocation_endpoint": "https://evil.example.com/revoke",
+                "jwks_uri": "https://auth.openai.com/.well-known/jwks.json"}
+
+    with pytest.raises(oauth.OAuthError):
+        oauth.load_discovery(get)
+
+
+def test_revocation_posts_the_refresh_token_to_the_discovered_endpoint():
+    sent = {}
+
+    def get(url):
+        return {"revocation_endpoint": "https://auth.openai.com/oauth/revoke",
+                "jwks_uri": "https://auth.openai.com/.well-known/jwks.json"}
+
+    def post(url, data):
+        sent.update(url=url, data=data)
+        return 200, {}
+
+    discovery = oauth.load_discovery(get)
+    assert oauth.revoke(post, discovery, refresh_token="rt-1", client_id=CLIENT_ID) is True
+    assert sent["url"] == "https://auth.openai.com/oauth/revoke"
+    assert sent["data"] == {"token": "rt-1", "token_type_hint": "refresh_token", "client_id": CLIENT_ID}
+
+
+def test_revocation_reports_failure_when_not_confirmed():
+    discovery = {"revocation_endpoint": "https://auth.openai.com/oauth/revoke",
+                 "jwks_uri": "https://auth.openai.com/.well-known/jwks.json"}
+
+    assert oauth.revoke(lambda url, data: (500, {}), discovery, refresh_token="rt-1", client_id=CLIENT_ID) is False

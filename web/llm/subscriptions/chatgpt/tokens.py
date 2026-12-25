@@ -1,0 +1,85 @@
+"""ChatGPT plan token record: saved only in an OS vault, refreshed one at a time."""
+
+from __future__ import annotations
+
+import hashlib
+import threading
+import time
+
+import secure_store as _secure_store
+from llm.subscriptions.chatgpt import oauth
+
+REFUSED_MESSAGE = "can't store your sign-in securely on this computer"
+RESOURCE = oauth.RESOURCE
+_TERMINAL_REFRESH_ERRORS = frozenset({
+    "invalid_grant",
+    "invalid_refresh_token",
+    "token_expired",
+    "refresh_token_expired",
+    "refresh_token_invalidated",
+    "refresh_token_reused",
+})
+_REFRESH_SKEW_SECONDS = 300
+_locks: dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+class SubscriptionStorageError(Exception):
+    pass
+
+
+class SignInRequired(Exception):
+    pass
+
+
+def account_key(subject: str) -> str:
+    return "subscription/chatgpt/" + hashlib.sha256(subject.encode("utf-8")).hexdigest()[:16]
+
+
+def _lock_for(name: str) -> threading.Lock:
+    with _locks_guard:
+        return _locks.setdefault(name, threading.Lock())
+
+
+class TokenStore:
+    def __init__(self, vault=_secure_store):
+        self._vault = vault
+
+    def save(self, name: str, record: dict) -> None:
+        if self._vault.protection_level() != "os-vault":
+            raise SubscriptionStorageError(REFUSED_MESSAGE)
+        self._vault.set_json(name, record)
+
+    def load(self, name: str) -> dict | None:
+        return self._vault.get_json(name)
+
+    def delete(self, name: str) -> None:
+        self._vault.delete(name)
+
+
+def ensure_fresh_access(store: TokenStore, name: str, post, token_url: str,
+                        now: float | None = None) -> dict:
+    current = time.time() if now is None else now
+    with _lock_for(name):
+        record = store.load(name)
+        if record is None:
+            raise SignInRequired()
+        if record["access_expires_at"] - current > _REFRESH_SKEW_SECONDS:
+            return record
+        try:
+            body = oauth._token_response(post, token_url, {
+                "grant_type": "refresh_token",
+                "client_id": record["client_id"],
+                "refresh_token": record["refresh_token"],
+                "resource": RESOURCE,
+            }, required=("access_token", "refresh_token"))
+        except oauth.OAuthError as exc:
+            if exc.code in _TERMINAL_REFRESH_ERRORS:
+                store.delete(name)
+                raise SignInRequired() from exc
+            raise
+        record["access_token"] = body["access_token"]
+        record["refresh_token"] = body["refresh_token"]
+        record["access_expires_at"] = current + float(body.get("expires_in", 3600))
+        store.save(name, record)
+        return record
