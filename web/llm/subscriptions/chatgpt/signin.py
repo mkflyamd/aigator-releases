@@ -55,11 +55,18 @@ class CallbackListener:
         self.redirect_uri = f"http://127.0.0.1:{self._server.server_address[1]}{CALLBACK_PATH}"
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
 
-    def wait(self, timeout: float) -> dict:
-        try:
-            return self._results.get(timeout=timeout)
-        except queue.Empty:
-            raise oauth.OAuthError("sign_in_timed_out") from None
+    def wait(self, timeout: float, cancel: threading.Event | None = None) -> dict:
+        deadline = time.monotonic() + timeout
+        while True:
+            if cancel is not None and cancel.is_set():
+                raise oauth.OAuthError("sign_in_cancelled")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise oauth.OAuthError("sign_in_timed_out")
+            try:
+                return self._results.get(timeout=min(0.25, remaining))
+            except queue.Empty:
+                continue
 
     def close(self) -> None:
         self._server.shutdown()
@@ -68,7 +75,8 @@ class CallbackListener:
 
 def sign_in(*, open_browser: Callable[[str], None], store: tokens.TokenStore, post: oauth.Post,
             get: Callable[[str], dict], host_id_value: str,
-            client_id: str = oauth.REGISTRATION_CLIENT_ID, timeout: float = 300.0) -> str:
+            client_id: str = oauth.REGISTRATION_CLIENT_ID, timeout: float = 300.0,
+            cancel: threading.Event | None = None) -> str:
     verifier, challenge = oauth.new_pkce()
     state = oauth.new_state()
     nonce = oauth.new_state()
@@ -84,7 +92,7 @@ def sign_in(*, open_browser: Callable[[str], None], store: tokens.TokenStore, po
             agent_name_hint="AI Gator",
         )
         open_browser(url)
-        query = listener.wait(timeout)
+        query = listener.wait(timeout, cancel)
     finally:
         listener.close()
 

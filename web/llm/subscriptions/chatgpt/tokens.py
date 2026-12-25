@@ -45,8 +45,11 @@ class TokenStore:
     def __init__(self, vault=_secure_store):
         self._vault = vault
 
+    def can_store(self) -> bool:
+        return self._vault.protection_level() == "os-vault"
+
     def save(self, name: str, record: dict) -> None:
-        if self._vault.protection_level() != "os-vault":
+        if not self.can_store():
             raise SubscriptionStorageError(REFUSED_MESSAGE)
         self._vault.set_json(name, record)
 

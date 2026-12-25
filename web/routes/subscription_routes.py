@@ -1,0 +1,110 @@
+"""Bring-your-own-subscription routes: plan state, adding a plan, ChatGPT sign-in, and removing an account."""
+
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+
+from config import load_config, save_config
+from llm.subscriptions import manager
+from llm.subscriptions.chatgpt import tokens
+from security import verify_csrf
+
+router = APIRouter()
+
+
+def _store() -> tokens.TokenStore:
+    return tokens.TokenStore()
+
+
+_attempts = manager.SignInAttempts(lambda cancel: manager.sign_in_with_chatgpt(_store(), cancel))
+
+
+class AddSubscription(BaseModel):
+    provider: Literal["chatgpt", "copilot"]
+    attempt_id: str | None = None
+
+
+def _describe(profile: dict, store: tokens.TokenStore, copilot_state: str) -> dict:
+    if profile.get("provider") == "copilot":
+        return {"id": profile["id"], "provider": "copilot", "name": profile["name"], "state": copilot_state}
+    record = store.load(profile["account"]) if profile.get("account") else None
+    return {
+        "id": profile["id"],
+        "provider": "chatgpt",
+        "name": profile["name"],
+        "state": manager.SIGNED_IN if record else manager.SIGN_IN_REQUIRED,
+        "email": (record or {}).get("email", ""),
+    }
+
+
+@router.get("/api/config/subscriptions")
+def list_subscriptions():
+    store = _store()
+    copilot = manager.copilot_state()
+    profiles = [_describe(p, store, copilot["state"]) for p in manager.subscription_profiles(load_config())]
+    return {
+        "profiles": profiles,
+        "copilot": copilot,
+        "chatgpt": {"can_store": store.can_store(), "refused": None if store.can_store() else tokens.REFUSED_MESSAGE},
+    }
+
+
+@router.post("/api/config/subscriptions", dependencies=[Depends(verify_csrf)])
+def add_subscription(req: AddSubscription):
+    cfg = load_config()
+    profiles: list = cfg.setdefault("llm_profiles", [])
+    if req.provider == "copilot":
+        if manager.copilot_state()["state"] != manager.READY:
+            raise HTTPException(status_code=409, detail="The GitHub Copilot CLI is not installed yet.")
+        account = None
+    else:
+        account = _attempts.claim(req.attempt_id or "")
+        if account is None:
+            raise HTTPException(status_code=409, detail="Finish signing in to ChatGPT first.")
+    existing = next((p for p in manager.subscription_profiles(cfg)
+                     if p.get("provider") == req.provider and p.get("account") == account), None)
+    if existing is not None:
+        return existing
+    profile = manager.new_profile(req.provider, account)
+    profiles.append(profile)
+    save_config(cfg)
+    return profile
+
+
+@router.post("/api/config/subscriptions/chatgpt/sign-in", dependencies=[Depends(verify_csrf)])
+def start_chatgpt_sign_in():
+    if not _store().can_store():
+        raise HTTPException(status_code=409, detail=tokens.REFUSED_MESSAGE)
+    return {"attempt_id": _attempts.start()}
+
+
+@router.get("/api/config/subscriptions/chatgpt/sign-in/{attempt_id}")
+def poll_chatgpt_sign_in(attempt_id: str):
+    attempt = _attempts.poll(attempt_id)
+    if attempt is None:
+        raise HTTPException(status_code=404, detail="Sign-in not found")
+    return attempt
+
+
+@router.post("/api/config/subscriptions/chatgpt/sign-in/{attempt_id}/cancel", dependencies=[Depends(verify_csrf)])
+def cancel_chatgpt_sign_in(attempt_id: str):
+    if not _attempts.cancel(attempt_id):
+        raise HTTPException(status_code=404, detail="Sign-in not found")
+    return {"ok": True}
+
+
+@router.delete("/api/config/subscriptions/{profile_id}", dependencies=[Depends(verify_csrf)])
+def remove_subscription(profile_id: str, sign_out: bool = False):
+    cfg = load_config()
+    profile = next((p for p in manager.subscription_profiles(cfg) if p.get("id") == profile_id), None)
+    if profile is None:
+        raise HTTPException(status_code=404, detail="Subscription not found")
+    signed_out = None
+    if profile.get("account"):
+        signed_out = manager.forget_chatgpt_account(_store(), profile["account"], sign_out=sign_out)
+    cfg["llm_profiles"] = [p for p in cfg.get("llm_profiles", []) if p.get("id") != profile_id]
+    if cfg.get("llm_active_profile") == profile_id:
+        cfg["llm_active_profile"] = None
+    save_config(cfg)
+    return {"ok": True, "signed_out": signed_out}

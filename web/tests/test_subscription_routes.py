@@ -1,0 +1,270 @@
+"""Subscription routes: plan state, adding a plan, ChatGPT sign-in attempts, and removal with optional sign-out."""
+
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import app
+from llm.subscriptions import manager
+from llm.subscriptions.chatgpt import oauth, tokens
+from llm.subscriptions.copilot import install
+from routes import subscription_routes as routes
+from security import get_csrf_token
+
+HEADERS = {"X-CSRF-Token": get_csrf_token("testserver")}
+SUBS = "/api/config/subscriptions"
+SIGN_IN = f"{SUBS}/chatgpt/sign-in"
+
+
+class FakeVault:
+    def __init__(self, level="os-vault"):
+        self.level = level
+        self.items = {}
+
+    def protection_level(self):
+        return self.level
+
+    def set_json(self, name, data):
+        self.items[name] = dict(data)
+
+    def get_json(self, name):
+        item = self.items.get(name)
+        return dict(item) if item is not None else None
+
+    def delete(self, name):
+        self.items.pop(name, None)
+
+
+@pytest.fixture
+def cfg(monkeypatch):
+    config = {"llm_profiles": [], "llm_active_profile": None}
+    monkeypatch.setattr(routes, "load_config", lambda: config)
+    monkeypatch.setattr(routes, "save_config", lambda data: config.update(data))
+    return config
+
+
+@pytest.fixture
+def vault(monkeypatch):
+    fake = FakeVault()
+    monkeypatch.setattr(routes, "_store", lambda: tokens.TokenStore(fake))
+    return fake
+
+
+@pytest.fixture
+def copilot_installed(monkeypatch):
+    monkeypatch.setattr(install, "find_binary", lambda: "/opt/copilot")
+
+
+@pytest.fixture
+def copilot_missing(monkeypatch):
+    monkeypatch.setattr(install, "find_binary", lambda: None)
+
+
+@pytest.fixture
+def client():
+    return TestClient(app)
+
+
+def _signed_in(vault, account="acct-1", email="person@example.com"):
+    tokens.TokenStore(vault).save(account, {
+        "email": email, "client_id": "c", "refresh_token": "r", "access_token": "a",
+        "access_expires_at": time.time() + 3600,
+    })
+    return account
+
+
+def _use_attempts(monkeypatch, run):
+    monkeypatch.setattr(routes, "_attempts", manager.SignInAttempts(run))
+
+
+def _start(client):
+    response = client.post(SIGN_IN, headers=HEADERS)
+    assert response.status_code == 200
+    return response.json()["attempt_id"]
+
+
+def _wait_for(client, attempt_id, *states):
+    deadline = time.monotonic() + 5
+    while True:
+        body = client.get(f"{SIGN_IN}/{attempt_id}").json()
+        if body["state"] in states or time.monotonic() > deadline:
+            return body
+        time.sleep(0.02)
+
+
+def _hold_until_cancelled(cancel):
+    cancel.wait(5)
+    raise oauth.OAuthError("sign_in_cancelled")
+
+
+def test_the_list_shows_copilot_as_not_installed_with_plain_steps(client, cfg, vault, copilot_missing):
+    body = client.get(SUBS).json()
+
+    assert body["copilot"]["state"] == "not_installed"
+    assert body["copilot"]["install_steps"]
+    assert all(step["text"] for step in body["copilot"]["install_steps"])
+
+
+def test_adding_copilot_needs_the_cli_installed(client, cfg, vault, copilot_missing):
+    response = client.post(SUBS, json={"provider": "copilot"}, headers=HEADERS)
+
+    assert response.status_code == 409
+    assert cfg["llm_profiles"] == []
+
+
+def test_adding_copilot_saves_a_plan_with_no_key_url_or_header(client, cfg, vault, copilot_installed):
+    response = client.post(SUBS, json={"provider": "copilot"}, headers=HEADERS)
+
+    assert response.status_code == 200
+    [profile] = cfg["llm_profiles"]
+    assert profile["type"] == "subscription"
+    assert profile["provider"] == "copilot"
+    assert set(profile) <= {"id", "name", "type", "provider"}
+
+
+def test_adding_a_plan_without_the_csrf_token_is_refused(client, cfg, vault, copilot_installed):
+    response = client.post(SUBS, json={"provider": "copilot"})
+
+    assert response.status_code == 403
+    assert cfg["llm_profiles"] == []
+
+
+def test_chatgpt_sign_in_is_refused_when_the_vault_is_not_an_os_vault(client, cfg, vault, monkeypatch):
+    vault.level = "file"
+    started = []
+    _use_attempts(monkeypatch, lambda cancel: started.append(True) or "acct-1")
+
+    response = client.post(SIGN_IN, headers=HEADERS)
+
+    assert response.status_code == 409
+    assert tokens.REFUSED_MESSAGE in response.json()["detail"]
+    assert started == []
+
+
+def test_a_finished_chatgpt_sign_in_adds_the_plan_with_its_account(client, cfg, vault, monkeypatch):
+    _use_attempts(monkeypatch, lambda cancel: _signed_in(vault))
+    attempt_id = _start(client)
+    assert _wait_for(client, attempt_id, "signed_in")["state"] == "signed_in"
+
+    response = client.post(SUBS, json={"provider": "chatgpt", "attempt_id": attempt_id}, headers=HEADERS)
+
+    assert response.status_code == 200
+    [profile] = cfg["llm_profiles"]
+    assert profile["provider"] == "chatgpt"
+    assert profile["account"] == "acct-1"
+    assert set(profile) <= {"id", "name", "type", "provider", "account"}
+    listed = client.get(SUBS).json()["profiles"]
+    assert listed == [{"id": profile["id"], "provider": "chatgpt", "name": profile["name"],
+                       "state": "signed_in", "email": "person@example.com"}]
+
+
+def test_a_chatgpt_plan_is_not_added_before_sign_in_finishes(client, cfg, vault, monkeypatch):
+    _use_attempts(monkeypatch, _hold_until_cancelled)
+    attempt_id = _start(client)
+
+    response = client.post(SUBS, json={"provider": "chatgpt", "attempt_id": attempt_id}, headers=HEADERS)
+
+    assert response.status_code == 409
+    assert cfg["llm_profiles"] == []
+    client.post(f"{SIGN_IN}/{attempt_id}/cancel", headers=HEADERS)
+
+
+def test_cancelling_a_sign_in_stops_it_and_says_so(client, cfg, vault, monkeypatch):
+    _use_attempts(monkeypatch, _hold_until_cancelled)
+    attempt_id = _start(client)
+
+    cancelled = client.post(f"{SIGN_IN}/{attempt_id}/cancel", headers=HEADERS)
+
+    assert cancelled.status_code == 200
+    assert _wait_for(client, attempt_id, "cancelled")["state"] == "cancelled"
+
+
+def test_a_sign_in_that_times_out_is_reported_as_timed_out(client, cfg, vault, monkeypatch):
+    def run(cancel):
+        raise oauth.OAuthError("sign_in_timed_out")
+
+    _use_attempts(monkeypatch, run)
+    attempt_id = _start(client)
+
+    assert _wait_for(client, attempt_id, "timed_out")["state"] == "timed_out"
+
+
+def test_a_failed_sign_in_reports_a_code_and_no_detail(client, cfg, vault, monkeypatch):
+    def run(cancel):
+        raise oauth.OAuthError("state_mismatch")
+
+    _use_attempts(monkeypatch, run)
+    attempt_id = _start(client)
+
+    body = _wait_for(client, attempt_id, "failed")
+    assert body == {"state": "failed", "error": "state_mismatch"}
+
+
+def test_removing_a_plan_keeps_the_sign_in_when_sign_out_is_not_asked(client, cfg, vault):
+    account = _signed_in(vault)
+    cfg["llm_profiles"] = [{"id": "p1", "type": "subscription", "provider": "chatgpt", "account": account}]
+
+    body = client.delete(f"{SUBS}/p1", headers=HEADERS).json()
+
+    assert body["signed_out"] is None
+    assert cfg["llm_profiles"] == []
+    assert vault.items.get(account) is None
+
+
+def test_a_failed_sign_out_still_removes_the_account_and_says_so(client, cfg, vault, monkeypatch):
+    account = _signed_in(vault)
+    cfg["llm_profiles"] = [{"id": "p1", "type": "subscription", "provider": "chatgpt", "account": account}]
+
+    def unreachable(*args, **kwargs):
+        raise ConnectionError("offline")
+
+    monkeypatch.setattr(manager, "_get", lambda url: {
+        "revocation_endpoint": "https://auth.openai.com/oauth/revoke",
+        "jwks_uri": "https://auth.openai.com/.well-known/jwks.json",
+    })
+    monkeypatch.setattr(manager, "_post", unreachable)
+
+    body = client.delete(f"{SUBS}/p1?sign_out=true", headers=HEADERS).json()
+
+    assert body["signed_out"] is False
+    assert cfg["llm_profiles"] == []
+    assert vault.items.get(account) is None
+
+
+def test_removing_the_active_plan_clears_the_active_profile(client, cfg, vault, copilot_installed):
+    cfg["llm_profiles"] = [{"id": "p1", "type": "subscription", "provider": "copilot"}]
+    cfg["llm_active_profile"] = "p1"
+
+    client.delete(f"{SUBS}/p1", headers=HEADERS)
+
+    assert cfg["llm_active_profile"] is None
+
+
+def test_removing_a_plan_that_does_not_exist_is_not_found(client, cfg, vault):
+    response = client.delete(f"{SUBS}/missing", headers=HEADERS)
+
+    assert response.status_code == 404
+
+
+def test_removing_a_plan_without_the_csrf_token_is_refused(client, cfg, vault):
+    cfg["llm_profiles"] = [{"id": "p1", "type": "subscription", "provider": "copilot"}]
+
+    response = client.delete(f"{SUBS}/p1")
+
+    assert response.status_code == 403
+    assert len(cfg["llm_profiles"]) == 1
+
+
+def test_a_poll_returns_only_the_state_and_an_error_code(client, cfg, vault, monkeypatch):
+    _use_attempts(monkeypatch, _hold_until_cancelled)
+    attempt_id = _start(client)
+
+    body = client.get(f"{SIGN_IN}/{attempt_id}").json()
+
+    assert set(body) == {"state", "error"}
+    client.post(f"{SIGN_IN}/{attempt_id}/cancel", headers=HEADERS)
