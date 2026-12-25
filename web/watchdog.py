@@ -142,7 +142,7 @@ def _port_in_use(port: int) -> bool:
         return False
 
 
-_GATOR_LISTENER_RE = re.compile(r"web\.app:app|[\\/]web[\\/]watchdog\.py")
+_GATOR_LISTENER_RE = re.compile(r"web\.app:app|web[\\/]watchdog\.py")
 
 
 def _listener_pids(port: int) -> list[int]:
@@ -161,7 +161,11 @@ def _listener_pids(port: int) -> list[int]:
                     if pid.isdigit():
                         pids.append(int(pid))
             return pids
-        r = subprocess.run(["lsof", "-ti", f":{port}"], capture_output=True, text=True)
+        r = subprocess.run(
+            ["lsof", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
+            capture_output=True,
+            text=True,
+        )
         return [int(p) for p in r.stdout.split() if p.isdigit()]
     except Exception:
         return []

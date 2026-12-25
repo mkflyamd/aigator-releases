@@ -33,9 +33,24 @@ def test_watchdog_identity_matches_only_gator_entry_points():
     wd = load_watchdog()
     assert wd._GATOR_LISTENER_RE.search(GATOR_UVICORN)
     assert wd._GATOR_LISTENER_RE.search(GATOR_WATCHDOG)
+    assert wd._GATOR_LISTENER_RE.search("python web/watchdog.py")
+    assert wd._GATOR_LISTENER_RE.search("python3 web/watchdog.py")
     assert not wd._GATOR_LISTENER_RE.search(FOREIGN)
     assert not wd._GATOR_LISTENER_RE.search("python -m pytest tests/test_watchdog_keys.py")
     assert not wd._GATOR_LISTENER_RE.search("notepad.exe")
+
+
+def test_watchdog_lists_only_listening_sockets_on_unix(monkeypatch):
+    wd = load_watchdog()
+    monkeypatch.setattr(wd.sys, "platform", "linux")
+    seen = []
+
+    class Done:
+        stdout = "321\n"
+
+    monkeypatch.setattr(wd.subprocess, "run", lambda args, **kw: seen.append(args) or Done())
+    assert wd._listener_pids(8000) == [321]
+    assert "-sTCP:LISTEN" in seen[0] and "-iTCP:8000" in seen[0]
 
 
 def test_watchdog_free_port_stops_gator_and_refuses_foreign(monkeypatch):
