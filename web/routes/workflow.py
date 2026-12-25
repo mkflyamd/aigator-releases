@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -181,7 +182,7 @@ async def save_workflow(body: WorkflowSaveRequest):
     from workflow_compiler import compile_workflow, stamp_graph, validate_graph
 
     flow = _flow_enabled()
-    issues = validate_graph(body.graph, flow_enabled=flow)
+    issues = await asyncio.to_thread(validate_graph, body.graph, flow_enabled=flow)
     if issues:
         first = issues[0]
         message = (
@@ -190,7 +191,7 @@ async def save_workflow(body: WorkflowSaveRequest):
             else first["message"]
         )
         return {"ok": False, "error": message, "error_code": first["code"], "issues": issues}
-    kwargs = compile_workflow(body.graph, flow_enabled=flow)
+    kwargs = await asyncio.to_thread(compile_workflow, body.graph, flow_enabled=flow)
     if kwargs is None:
         return {"ok": False, "error": "Invalid workflow graph — missing trigger or skills."}
     graph = stamp_graph(body.graph)
