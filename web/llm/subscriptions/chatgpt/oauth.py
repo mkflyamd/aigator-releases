@@ -183,3 +183,11 @@ def verify_id_token(token: str, jwks: dict, *, client_id: str, nonce: str,
     if not isinstance(claims.get("exp"), (int, float)) or claims["exp"] <= current:
         raise OAuthError("id_token_expired")
     return claims
+
+
+def access_token_claims(token: str) -> dict:
+    # Read over TLS from the token endpoint; the signature is not checked here.
+    try:
+        return json.loads(_b64url_decode(token.split(".")[1]))
+    except (IndexError, ValueError) as exc:
+        raise OAuthError("malformed_access_token") from exc
