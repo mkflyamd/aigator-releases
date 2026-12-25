@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import signal
 import subprocess
@@ -7,10 +8,11 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
+import httpx
 import pytest
 
 from llm.subscriptions import make_subscription_provider
-from llm.subscriptions.copilot import acp, install
+from llm.subscriptions.copilot import acp, bridge, install
 from llm.subscriptions.copilot.provider import CopilotError, CopilotProvider
 
 FAKE = os.path.join(os.path.dirname(__file__), "fake_copilot_acp.py")
@@ -18,14 +20,19 @@ SYSTEM = "You are a careful assistant. SYSTEM_MARK"
 HISTORY = [{"role": "user", "content": "USER_MARK please"}]
 
 
-def _provider(tmp_path, approve=None):
-    return CopilotProvider({"provider": "copilot"}, argv=[sys.executable, FAKE],
-                           approve=approve, cwd=str(tmp_path))
+TOOLS = [{"name": "read_note", "description": "Read a note",
+          "input_schema": {"type": "object", "properties": {"id": {"type": "string"}}}}]
+BRIDGE_URL = "http://127.0.0.1:9/copilot-mcp"
 
 
-async def _collect(provider, messages, system=""):
+def _provider(tmp_path, approve=None, argv=None, bridge_url=None):
+    return CopilotProvider({"provider": "copilot"}, argv=argv or [sys.executable, FAKE],
+                           approve=approve, cwd=str(tmp_path), bridge_url=bridge_url)
+
+
+async def _collect(provider, messages, system="", tools=()):
     events = []
-    async for event in provider.stream_turn("", system, messages, []):
+    async for event in provider.stream_turn("", system, messages, list(tools)):
         events.append(event)
     return events
 
@@ -138,6 +145,59 @@ def test_a_missing_cli_is_reported_as_not_installed(tmp_path, monkeypatch):
 
 def test_simple_complete_returns_the_reply_text(tmp_path):
     assert _provider(tmp_path).simple_complete("hi") == "Hello world"
+
+
+def _served_bridge_servers(events):
+    text = _done(events)["text"]
+    return json.loads(text[len("mcp "):])
+
+
+def test_the_cli_is_handed_the_bridge_with_a_token_for_this_turn(tmp_path):
+    events = asyncio.run(_collect(_provider(tmp_path, bridge_url=BRIDGE_URL),
+                                  [{"role": "user", "content": "MCP"}], tools=TOOLS))
+
+    servers = _served_bridge_servers(events)
+    assert [server["url"] for server in servers] == [BRIDGE_URL]
+    header = servers[0]["headers"][0]
+    assert header["name"] == "Authorization"
+    token = header["value"][len("Bearer "):]
+    assert len(token) >= 40
+    assert _bridge_refuses(token)
+
+
+def test_the_bridge_token_is_revoked_when_the_turn_ends(tmp_path):
+    events = asyncio.run(_collect(_provider(tmp_path, bridge_url=BRIDGE_URL),
+                                  [{"role": "user", "content": "MCP"}], tools=TOOLS))
+
+    token = _served_bridge_servers(events)[0]["headers"][0]["value"][len("Bearer "):]
+    assert _bridge_refuses(token)
+
+
+def test_a_turn_without_tools_gets_no_bridge(tmp_path):
+    events = asyncio.run(_collect(_provider(tmp_path, bridge_url=BRIDGE_URL),
+                                  [{"role": "user", "content": "MCP"}]))
+
+    assert _served_bridge_servers(events) == []
+
+
+def test_a_cli_without_http_mcp_support_gets_no_bridge(tmp_path):
+    provider = _provider(tmp_path, argv=[sys.executable, FAKE, "--no-http"], bridge_url=BRIDGE_URL)
+
+    events = asyncio.run(_collect(provider, [{"role": "user", "content": "MCP"}], tools=TOOLS))
+
+    assert _served_bridge_servers(events) == []
+
+
+def _bridge_refuses(token: str) -> bool:
+    async def ask():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=bridge.app),
+                                     base_url="http://127.0.0.1") as client:
+            response = await client.post(bridge.MOUNT_PATH, json={"jsonrpc": "2.0", "id": 1,
+                                                                  "method": "tools/list"},
+                                         headers={"Authorization": f"Bearer {token}"})
+            return response.status_code == 401
+
+    return asyncio.run(ask())
 
 
 def test_the_subscription_registry_builds_the_copilot_provider():

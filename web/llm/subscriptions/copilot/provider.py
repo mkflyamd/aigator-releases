@@ -12,7 +12,7 @@ from typing import AsyncIterator
 
 from llm.base import LLMProvider, StreamEvent, ToolCall
 from llm.subscriptions import process
-from llm.subscriptions.copilot import acp, install, launch
+from llm.subscriptions.copilot import acp, bridge, install, launch
 
 _PROTOCOL_VERSION = 1
 _STREAM_LIMIT = 16 * 1024 * 1024
@@ -55,6 +55,11 @@ def transcript(system, messages: list[dict]) -> str:
     return "\n\n".join(sections)
 
 
+def _accepts_http_mcp(initialized) -> bool:
+    capabilities = (initialized or {}).get("agentCapabilities") or {}
+    return bool((capabilities.get("mcpCapabilities") or {}).get("http"))
+
+
 async def _pump(stream, conn: acp.Connection) -> None:
     try:
         while True:
@@ -72,11 +77,14 @@ class CopilotProvider(LLMProvider):
     receives_tool_images = False
 
     def __init__(self, profile: dict, *, argv: list[str] | None = None,
-                 approve: acp.Approve | None = None, cwd: str | None = None) -> None:
+                 approve: acp.Approve | None = None, cwd: str | None = None,
+                 run_tool: bridge.ToolRunner | None = None, bridge_url: str | None = None) -> None:
         self._profile = profile
         self._argv = argv
         self._approve = approve or _deny
         self._cwd = cwd or os.path.expanduser("~")
+        self._run_tool = run_tool or bridge.no_tools
+        self._bridge_url = bridge_url
 
     def simple_complete(self, prompt: str, model: str | None = None, max_tokens: int = 200) -> str:
         messages = [{"role": "user", "content": prompt}]
@@ -129,13 +137,18 @@ class CopilotProvider(LLMProvider):
         reader = asyncio.ensure_future(_pump(proc.stdout, conn))
         session_id = None
         prompt = None
+        token = None
         finished = False
         try:
-            await conn.request("initialize", {
+            initialized = await conn.request("initialize", {
                 "protocolVersion": _PROTOCOL_VERSION,
                 "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
             })
-            created = await conn.request("session/new", {"cwd": self._cwd, "mcpServers": []})
+            servers: list[dict] = []
+            if tools and _accepts_http_mcp(initialized):
+                token = bridge.issue(tools, self._run_tool)
+                servers = [bridge.server_entry(self._bridge_url or bridge.endpoint(), token)]
+            created = await conn.request("session/new", {"cwd": self._cwd, "mcpServers": servers})
             session_id = created["sessionId"]
             prompt = asyncio.ensure_future(conn.request("session/prompt", {
                 "sessionId": session_id,
@@ -155,6 +168,8 @@ class CopilotProvider(LLMProvider):
             raise CopilotError("failed") from None
         finally:
             reader.cancel()
+            if token is not None:
+                bridge.revoke(token)
             if finished:
                 proc.stdin.close()
                 with contextlib.suppress(asyncio.TimeoutError):

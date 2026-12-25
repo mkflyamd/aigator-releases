@@ -6,6 +6,9 @@ import sys
 import time
 
 
+SERVERS = []
+
+
 def send(message):
     sys.stdout.write(json.dumps(message) + "\n")
     sys.stdout.flush()
@@ -49,6 +52,8 @@ def answer_prompt(request_id, text):
         chunk("echo " + text)
     elif "ENV" in text:
         chunk("env " + ",".join(sorted(name for name in os.environ if "TOKEN" in name.upper())))
+    elif "MCP" in text:
+        chunk("mcp " + json.dumps(SERVERS))
     elif "PARTIAL" in text:
         chunk(f"pid {os.getpid()}")
         while True:
@@ -67,8 +72,10 @@ def main():
         method = message.get("method")
         request_id = message.get("id")
         if method == "initialize":
-            send({"jsonrpc": "2.0", "id": request_id, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+            capabilities = {} if "--no-http" in sys.argv else {"mcpCapabilities": {"http": True}}
+            send({"jsonrpc": "2.0", "id": request_id, "result": {"protocolVersion": 1, "agentCapabilities": capabilities}})
         elif method == "session/new":
+            SERVERS[:] = message["params"].get("mcpServers", [])
             send({"jsonrpc": "2.0", "id": request_id, "result": {"sessionId": "s-1"}})
         elif method == "session/prompt":
             answer_prompt(request_id, prompt_text(message["params"]))
