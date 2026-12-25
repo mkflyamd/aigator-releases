@@ -43,13 +43,11 @@
       account: 'GitHub account',
       desc: 'Read GitHub repositories and pull requests from chat. Uses a personal access token.',
     },
-    'google-workspace': {
+    'g-gmail': {
       anchor: 'google-ws-entry',
       label: 'Google Workspace',
       account: 'Google account',
       desc: 'Gmail, Drive, Calendar and Docs from chat. Uses your Google account.',
-      connected: () => _googleWsConnected(),
-      iconFile: 'g-gmail',
     },
   };
 
@@ -57,8 +55,7 @@
   const DOCK_ICON_FILE = { email: 'outlook' };
 
   const label = (id) => TARGETS[id].label || (SKILL_MAP[id] && SKILL_MAP[id].label) || id;
-  const isConnected = (id) =>
-    TARGETS[id].connected ? TARGETS[id].connected() : SKILL_MAP[id]?.connected === true;
+  const isConnected = (id) => SKILL_MAP[id]?.connected === true;
 
   const TEAMS_GAP = 'Signed in to Microsoft 365, but Teams has no token yet. Open Teams to finish.';
   const gapFor = (id) =>
@@ -107,6 +104,8 @@
     const host = document.getElementById('ac-checklist');
     if (!host) return;
     const connectedCount = APP_IDS.filter(isConnected).length;
+    const focused = document.activeElement;
+    const focusedId = focused && host.contains(focused) ? focused.dataset.appId : null;
     host.textContent = '';
 
     const head = el('div', 'ac-head');
@@ -129,11 +128,13 @@
       } else {
         const btn = el('button', 'btn-ghost', gap ? 'Open Teams' : 'Connect');
         btn.type = 'button';
+        btn.dataset.appId = id;
         btn.addEventListener('click', () => (gap ? openApp(id) : connectTo(id)));
         row.appendChild(btn);
       }
       host.appendChild(row);
     }
+    if (focusedId) host.querySelector('[data-app-id="' + focusedId + '"]')?.focus();
   }
 
   let wizard = null;
@@ -260,7 +261,20 @@
   }
 
   function onKeydown(e) {
-    if (e.key === 'Escape') closeWizard();
+    if (e.key === 'Escape') return closeWizard();
+    if (e.key !== 'Tab' || !wizard) return;
+    const items = Array.from(wizard.querySelectorAll('button:not([hidden])'));
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    const inside = wizard.contains(document.activeElement);
+    if (e.shiftKey && (!inside || document.activeElement === first)) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && (!inside || document.activeElement === last)) {
+      e.preventDefault();
+      first.focus();
+    }
   }
 
   function openForDock(id) {

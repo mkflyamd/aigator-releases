@@ -18,9 +18,9 @@ const ctx = {
     email: { id: 'email', label: 'Outlook', connected: true },
     slack: { id: 'slack', label: 'Slack', connected: true },
     jira: { id: 'jira', label: 'Jira', connected: false },
+    'g-gmail': { id: 'g-gmail', label: 'Gmail', connected: false },
   },
   loadDockFavs: () => ['jira', 'email'],
-  _googleWsConnected: () => false,
   document: {
     readyState: 'complete',
     getElementById: () => null,
@@ -42,9 +42,10 @@ assert.deepStrictEqual(api.orderSteps([], ['email', 'slack']), ['email', 'slack'
 
 assert.strictEqual(api.isConnected('email'), true);
 assert.strictEqual(api.isConnected('jira'), false);
-assert.strictEqual(api.isConnected('google-workspace'), false);
-ctx._googleWsConnected = () => true;
-assert.strictEqual(api.isConnected('google-workspace'), true);
+assert.strictEqual(api.isConnected('g-gmail'), false);
+ctx.SKILL_MAP['g-gmail'].connected = true;
+assert.strictEqual(api.isConnected('g-gmail'), true, 'the Gmail dock favourite and its row share one flag');
+ctx.SKILL_MAP['g-gmail'].connected = false;
 
 assert.ok(api.gapFor('teams'), 'M365 signed in without a Teams token gets the fallback sentence');
 assert.strictEqual(api.gapFor('jira'), null);

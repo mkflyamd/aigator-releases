@@ -23161,13 +23161,12 @@ async function _checkMcpHealth(id, dotEl) {
     // Keep SKILL_MAP connected state in sync so chip/launcher can reflect real status
     const entry = SKILL_MAP[id];
     if (entry) entry.connected = ok;
-    window.gatorAppConnect?.refresh();
   } catch {
     dotEl.className = 'section-status st-err';
     const entry = SKILL_MAP[id];
     if (entry) entry.connected = false;
-    window.gatorAppConnect?.refresh();
   }
+  window.gatorAppConnect?.refresh();
 }
 
 // Load and render connections — called on Settings open + after add/delete
