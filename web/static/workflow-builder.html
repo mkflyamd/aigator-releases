@@ -1186,6 +1186,7 @@ html[data-theme='light'] .rs.blocked{color:#b45309}
       else if (t.scrollHeight > t.clientHeight + 1) w.appendChild(btn('Show more', function () { factsOpen[i] = true; again(); }));
     });
     if (all.length > factsShown) host.appendChild(btn('Show ' + (all.length - factsShown) + ' more', function () { factsShown = all.length; again(); }));
+    else if (all.length > 5) host.appendChild(btn('Show fewer', function () { factsShown = 5; factsOpen = {}; again(); }));
     note('These are recalled into the prompt on the next run (as reference data, not instructions).');
   }
   function loadFacts(jobId, host) {
