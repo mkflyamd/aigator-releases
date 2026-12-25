@@ -343,3 +343,10 @@ sticky notes, Duplicate (Ctrl+D) and arrow-key nudge are in; wiring/If/Parallel/
 3. The toggle title and aria-label name the direction a click switches to ("Horizontal layout"
    while vertical, "Vertical layout" while horizontal). Its filled look in canvas-h-4 is the
    hover state only; there is no accent fill.
+
+**Built 2026-12-24 (local, 50c4800a on feat/workflow-wiring-runner, not pushed) — Design Head ruling 38db9dc1, builder side.**
+- Ports always visible (8px, 12px on hover); Yes/No source ports on an If; drawing and removing edges; If/Parallel/Merge in the Flow palette group (shown only when flow nodes are on).
+- Health strings and Test/Turn on disabling come from a JS port of validate_graph, proven equal to the Python validator by one shared fixture (40 cases). Unsupported steps and newer-format graphs load read-only.
+- Order badges follow run order; Tidy lays an If out in layers, branches side by side.
+- Live per-node status on Test: Running, Done, Failed, Blocked, Skipped; an If shows Yes or No. Screenshots: design/mocks/audit/wf-live-1..4 (dark and light), taken against a real run on an isolated instance.
+- Live proof (real LLM): If takes Yes and No, the untaken branch is Skipped; Parallel runs both branches into Merge.
