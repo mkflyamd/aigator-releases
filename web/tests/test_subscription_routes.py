@@ -424,3 +424,22 @@ def test_a_plan_that_is_not_eligible_shows_not_eligible(client, cfg, vault, chat
     outcomes.record("acct-1", "not_eligible")
 
     assert _wait_for_plan_state(client, plan_id, "not_eligible")["state"] == "not_eligible"
+
+
+def test_a_sign_in_whose_tokens_cannot_be_kept_ends_refused_and_the_user_stays_signed_out(client, cfg, vault, monkeypatch):
+    def finish_on_an_insecure_vault(cancel):
+        vault.level = "file"
+        return _signed_in(vault)
+
+    _use_attempts(monkeypatch, finish_on_an_insecure_vault)
+    attempt_id = _start(client)
+
+    assert _wait_for(client, attempt_id, "refused")["state"] == "refused"
+    response = client.post(SUBS, json={"provider": "chatgpt", "attempt_id": attempt_id}, headers=HEADERS)
+
+    assert response.status_code == 409
+    assert cfg["llm_profiles"] == []
+    assert vault.items == {}
+    body = client.get(SUBS).json()
+    assert body["profiles"] == []
+    assert body["chatgpt"] == {"can_store": False, "refused": tokens.REFUSED_MESSAGE}
