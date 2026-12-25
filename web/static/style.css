@@ -27760,8 +27760,11 @@ body.tab-fullscreen {
   border-radius: 8px;
   font-size: 0.76rem;
   color: var(--text-dim);
-  width: 100%;
+  flex: 0 0 100%;
   overflow-x: auto;
+}
+.llm-profile-card.byos-with-steps {
+  flex-wrap: wrap;
 }
 .byos-steps ol {
   margin: 0 0 4px;

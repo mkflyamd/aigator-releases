@@ -115,6 +115,7 @@
     }
 
     node.appendChild(actionsFor(plan.id, canActivate, () => openRemove(plan)));
+    if (plan.state === 'not_installed') addSteps(node);
     return node;
   }
 
@@ -165,9 +166,14 @@
         canInstall ? button('Install', 'btn-primary btn-sm', installCopilot) : showStepsLink(),
       ));
     }
-    const list = view.stepsOpen && view.copilot ? steps(view.copilot) : null;
-    if (list) wrap.appendChild(list);
     return wrap;
+  }
+
+  function addSteps(node) {
+    const list = view.stepsOpen && view.copilot ? steps(view.copilot) : null;
+    if (!list) return;
+    node.classList.add('byos-with-steps');
+    node.appendChild(list);
   }
 
   function actionsFor(planId, canActivate, onRemove) {
@@ -219,6 +225,7 @@
     head.appendChild(copilotChip());
     node.querySelector('.llm-card-body').appendChild(copilotHelperLine());
     node.appendChild(el('div', 'llm-card-actions'));
+    addSteps(node);
     return node;
   }
 
