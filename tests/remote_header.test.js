@@ -49,7 +49,7 @@ for (const state of [
   assert.strictEqual(vm.key, 'off', state);
   assert.strictEqual(vm.eye, 'off');
   assert.strictEqual(vm.dot, '');
-  assert.strictEqual(vm.tip, 'Remote control: Off');
+  assert.strictEqual(vm.tip, 'Gator off duty');
   assert.strictEqual(vm.banner, null);
   assert.deepStrictEqual(vm.channels, []);
 }
@@ -59,7 +59,8 @@ let vm = viewModel(base(), 0);
 assert.strictEqual(vm.key, 'on');
 assert.strictEqual(vm.eye, 'on');
 assert.strictEqual(vm.dot, 'ok');
-assert.strictEqual(vm.tip, 'Remote control: On, 11 h 30 min left');
+assert.strictEqual(vm.tip, 'Gator on watch');
+assert.strictEqual(vm.awake, null);
 assert.strictEqual(vm.left, '11 h 30 min left');
 assert.strictEqual(vm.banner, null);
 assert.deepStrictEqual(vm.channels[0], {
@@ -194,3 +195,16 @@ const { HINT } = require('../web/static/remote-header.js');
 assert.strictEqual(HINT.join(''), 'In Teams or Slack, send @gator/hi to see commands.');
 
 console.log('remote_header ok');
+
+// awake: shown only while live and the server says the computer is being held awake
+vm = viewModel(base({ keep_awake_held: true }), 0);
+assert.strictEqual(vm.tip, 'Gator on watch · Awake');
+assert.deepStrictEqual(vm.awake, {
+  label: 'This computer',
+  sub: 'Won’t sleep while on',
+  text: 'Awake',
+  dot: 'ok',
+});
+vm = viewModel(base({ state: 'off', armed_at: null, keep_awake_held: true }), 0);
+assert.strictEqual(vm.awake, null);
+assert.strictEqual(vm.tip, 'Gator off duty');

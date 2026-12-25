@@ -12,10 +12,11 @@
   const FIRST_RUN_KEY = 'gator.remote-pill.sheet-seen';
   const FIRST_RUN_COPY =
     'Gator replies only in your own Teams and Slack chat. Everything else it would send stays a draft until you approve it.';
+  const AWAKE_COPY = 'Keeps this computer awake while Remote control is on.';
   const SETTINGS_LINK = 'Open Settings > Remote';
   const LIVE = ['on', 'warn_1h', 'warn_15m', 'connection_failed'];
   const TIPS = {
-    off: 'Remote control: Off',
+    off: 'Gator off duty',
     needs: 'Remote control: Needs attention. A session needs you.',
     fail: 'Remote control: Needs attention. A session could not be woken.',
     held: 'Remote control: Needs attention. A message is held.',
@@ -173,6 +174,7 @@
               ? 'low'
               : 'on';
     const left = minutesLeft(remaining);
+    const awake = live && status.keep_awake_held === true;
     const vm = {
       key,
       live,
@@ -181,13 +183,15 @@
       tip:
         (key === 'off'
           ? TIPS.off
-          : key === 'on' || key === 'low'
-            ? 'Remote control: ' +
-              (key === 'on' && !replies ? 'On' : 'Needs attention') +
-              ', ' +
-              left +
-              ' left'
-            : TIPS[key]) +
+          : key === 'on' && !replies
+            ? 'Gator on watch' + (awake ? ' · Awake' : '')
+            : key === 'on' || key === 'low'
+              ? 'Remote control: ' +
+                (key === 'on' && !replies ? 'On' : 'Needs attention') +
+                ', ' +
+                left +
+                ' left'
+              : TIPS[key]) +
         (replies ? (key === 'on' || key === 'low' ? '. ' : ' ') + replies.tip : ''),
       replies,
       headline: replies && key === 'on' ? ['wait', replies.headline] : HEADLINES[key],
@@ -219,6 +223,9 @@
             };
           })
         : [],
+      awake: awake
+        ? { label: 'This computer', sub: 'Won’t sleep while on', text: 'Awake', dot: 'ok' }
+        : null,
       activity: live ? (status.activity || []).slice(0, 3) : [],
       banner: null,
     };
@@ -856,7 +863,7 @@
           );
         }
         const list = el('ul', 'rc-chs');
-        vm.channels.forEach((c) => {
+        vm.channels.concat(vm.awake ? [vm.awake] : []).forEach((c) => {
           const li = el('li');
           const status = el('em');
           status.append(el('i', 'rc-sdot ' + c.dot), c.text);
@@ -912,6 +919,7 @@
       panel.append(
         el('b', '', 'Before you turn this on'),
         el('p', 'rc-note', FIRST_RUN_COPY),
+        el('p', 'rc-note', AWAKE_COPY),
         actions(
           button('Turn on', 'rc-btn-sm pri', () => {
             firstRun = false;

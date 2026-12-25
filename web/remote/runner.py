@@ -218,6 +218,7 @@ class RemoteRunner:
         self._peer_messages = self._load_peer_messages()
         self._parts_lock = asyncio.Lock()
         self._restart_said = False
+        self._slept: tuple[float, float] | None = None
         self._away_checked = 0.0
         self._not_armed_noticed: object = None
         service.subscribe(self._on_event)
@@ -404,6 +405,21 @@ class RemoteRunner:
         if not said and not self._window.is_open():
             await self._post(commands.online())
 
+    def note_sleep(self, start: float, end: float) -> None:
+        if self._enabled:
+            self._slept = (self._slept[0] if self._slept else start, end)
+
+    def forget_sleep(self) -> None:
+        self._slept = None
+
+    async def _say_stale(self, skipped: int) -> None:
+        """Messages dropped as too old right after a sleep were sent while the computer slept, so that is what
+        is said instead of the generic line."""
+        if not skipped:
+            return
+        slept = self._slept
+        await self._post(commands.asleep(*slept) if slept else commands.stale_skipped(skipped, limit(self._stale)))
+
     async def _post(self, text: str) -> str:
         """The id of the posted message, or "" when nothing was posted or the channel gave no id."""
         return await self._try_post(text) or ""
@@ -501,8 +517,7 @@ class RemoteRunner:
             )
             if await self._execute(message, command):
                 skipped += 1
-        if skipped:
-            await self._post(commands.stale_skipped(skipped, limit(self._stale)))
+        await self._say_stale(skipped)
 
     async def process_replies(self, messages: list[InboundMessage]) -> None:
         """Replies the channel lists apart from its messages, newest first. Each one is read once."""
@@ -510,8 +525,7 @@ class RemoteRunner:
         for message in reversed(messages):
             if not self._is_own(message) and await self._execute(message, self._reply_command(message)):
                 skipped += 1
-        if skipped:
-            await self._post(commands.stale_skipped(skipped, limit(self._stale)))
+        await self._say_stale(skipped)
 
     async def _execute(self, message: InboundMessage, command: commands.Command | None) -> bool:
         """Runs `command` if it may run. True when it was dropped for being too old."""
