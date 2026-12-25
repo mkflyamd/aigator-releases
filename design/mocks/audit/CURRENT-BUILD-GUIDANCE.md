@@ -333,3 +333,13 @@ sticky notes, Duplicate (Ctrl+D) and arrow-key nudge are in; wiring/If/Parallel/
 - Empty canvas pans, even when locked. Arrow keys nudge 20px. One undo entry per drag and
   per typing run in a note.
 - Disable step and per-step test results are NOT built (runner support not verified); next release.
+
+**Layout-toggle review 2026-12-24 (Design Head, 3 changes) — built.**
+1. Auto-fit zoom floor is .6 on layout switch and Fit view (both arranged and hand-arranged
+   views). A chain wider than the canvas anchors the Trigger's left edge (40px margin) and the
+   user pans. Manual zoom still reaches .3.
+2. The "Editing ..." toast auto-dismisses after 6s and now sits above the minimap
+   (bottom 136px), so it never covers it.
+3. The toggle title and aria-label name the direction a click switches to ("Horizontal layout"
+   while vertical, "Vertical layout" while horizontal). Its filled look in canvas-h-4 is the
+   hover state only; there is no accent fill.

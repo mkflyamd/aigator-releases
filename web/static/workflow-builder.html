@@ -102,7 +102,7 @@ textarea.field{resize:vertical;min-height:92px;line-height:1.45}
 .kv{font-size:.74rem;line-height:1.8;color:var(--text-dim)}.kv b{color:var(--text);font-weight:600}
 
 /* toast: bottom-center of the canvas area, never under the 300px inspector */
-.wf-toast{position:fixed;bottom:20px;right:312px;z-index:60;max-width:420px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);box-shadow:var(--shadow);padding:8px 14px;font-size:.76rem;color:var(--text)}
+.wf-toast{position:fixed;bottom:136px;right:312px;z-index:60;max-width:420px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);box-shadow:var(--shadow);padding:8px 14px;font-size:.76rem;color:var(--text)}
 .wf-toast.err{border-color:var(--danger)}
 .wf-toast.warn{border-color:var(--warn)}
 
@@ -412,12 +412,14 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
     var ch = canvasEl.clientHeight || 600, cw = canvasEl.clientWidth || 900, z, tx, ty;
     if (S.free) {              // hand-arranged: a fixed camera, fitted to the whole box the first time it is needed
       if (!S.view) {
-        z = Math.max(.3, Math.min(1, (cw - 120) / B.w, (ch - 130) / B.h));
-        S.view = { z: z, x: (cw - B.w * z) / 2 - B.x * z, y: (ch - B.h * z) / 2 - B.y * z };
+        z = Math.max(.6, Math.min(1, (cw - 120) / B.w, (ch - 130) / B.h));   // auto-fit never goes below .6; manual zoom still reaches .3
+        S.view = { z: z,
+          x: B.w * z > cw - 80 ? 40 - B.x * z : (cw - B.w * z) / 2 - B.x * z,   // too wide: anchor the left edge, the user pans
+          y: B.h * z > ch - 80 ? 40 - B.y * z : (ch - B.h * z) / 2 - B.y * z };
       }
       return { z: S.view.z, tx: S.view.x, ty: S.view.y, total: total, ch: ch, cw: cw, B: B };
     } else if (isH()) {
-      z = S.zoomAdj != null ? S.zoomAdj : Math.max(.3, Math.min(1, (cw - 120) / total));   // floor = the zoom clamp
+      z = S.zoomAdj != null ? S.zoomAdj : Math.max(.6, Math.min(1, (cw - 120) / total));   // auto-fit floor; a longer chain anchors at the left (tx 40) and pans
       tx = Math.max(40, (cw - total * z) / 2); ty = (ch - H * z) / 2;
     } else {
       z = S.zoomAdj != null ? S.zoomAdj : Math.max(.62, Math.min(1, (ch - 130) / total));

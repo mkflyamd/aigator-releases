@@ -415,7 +415,7 @@ out.dirH = {
 t.hydrate(hg); out.dirRound = t.S.dir; t.render();
 out.dirRoundEmit = t.emitGraph().layout;
 t.hydrate(chainOf(2)); out.dirReset = t.S.dir;          // no saved value loads vertical (synthesized / pre-existing graphs)
-// 6 steps = 8 chain nodes: fit view must keep the whole row on a 900px canvas, inside the [.3, 1.5] clamp
+// 6 steps = 8 chain nodes on a 900px canvas: auto-fit floors at .6 and anchors the Trigger's left edge (manual zoom still reaches .3)
 t.hydrate(Object.assign(chainOf(6), { layout: 'horizontal' })); t.render();
 const Lh = t.layout();
 out.dirFit = { z: Lh.z, left: Lh.tx, right: Lh.tx + (8 * 280 + 7 * 80) * Lh.z, minimap: html().includes('rf-minimap'),
@@ -1013,8 +1013,8 @@ def test_horizontal_layout_geometry_and_saved_value(harness):
 
 def test_horizontal_fit_drag_and_empty_hint(harness):
     f = harness["dirFit"]
-    assert 0.3 <= f["z"] <= 1.5
-    assert f["left"] >= 0 and f["right"] <= 900        # 8 chain nodes fit the 900px canvas at the zoom floor
+    assert f["z"] == 0.6                               # auto-fit never goes below .6 (Design Head)
+    assert f["left"] == 40 and f["right"] > 900        # 8 chain nodes are wider than the canvas: anchored left, the user pans
     assert f["minimap"]
     d = harness["dirDrag"]
     assert d["hotEdge"] and d["moveHere"] and d["lift"]
@@ -1130,6 +1130,15 @@ def test_empty_prompt_holder_step_is_not_schedulable(harness):
 def test_model_dropdown_fetches_on_open_and_is_keyboard_operable(harness):
     assert harness["ddOpen"] == {"open": True, "opts": 3, "first": True}
     assert harness["ddKeys"] == {"model": "m-b", "closed": True}
+
+
+def test_toast_sits_above_the_minimap_and_auto_dismisses():
+    """The minimap occupies the canvas's bottom-right 12px..122px; the toast must clear it."""
+    toast = re.search(r"\.wf-toast\{[^}]*bottom:(\d+)px", SRC)
+    mini = re.search(r"\.rf-minimap\{width:\d+px;height:(\d+)px", SRC)
+    offset = re.search(r"\.rf-panel\.br\{bottom:(\d+)px", SRC)
+    assert int(toast.group(1)) >= int(offset.group(1)) + int(mini.group(1)) + 2
+    assert "setTimeout(function () { t.remove(); }, 6000)" in SRC
 
 
 def test_inspector_ports_old_page_data_helpers():
