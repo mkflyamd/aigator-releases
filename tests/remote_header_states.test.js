@@ -76,9 +76,11 @@ const { makeDoc } = require('./fake_dom.js');
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-function setup(current, { seen = false, refuseArm = null } = {}) {
+function setup(current, { seen = false, refuseArm = null, rows = [] } = {}) {
   const doc = makeDoc();
   const calls = [];
+  const posted = [];
+  let chosen = null;
   const store = new Map(seen ? [['gator.remote-pill.sheet-seen', '1']] : []);
   const opened = [];
   let live = current;
@@ -86,6 +88,20 @@ function setup(current, { seen = false, refuseArm = null } = {}) {
     document: doc,
     fetch: async (url, init) => {
       calls.push((init && init.method) + ' ' + url);
+      if (url.endsWith('/away')) {
+        if (init && init.method === 'POST') {
+          if (refuseArm) return { ok: false, json: async () => ({ detail: refuseArm }) };
+          chosen = JSON.parse(init.body).session_ids;
+          posted.push(chosen);
+          live = status({ state: 'on', expires_at: 1000 + 12 * HOUR, channels: live.channels });
+        }
+        const away = {
+          confirmed: chosen !== null,
+          sessions: rows.map((r) => ({ ...r, chosen: !!chosen && chosen.includes(r.session_id) })),
+        };
+        const body = init && init.method === 'POST' ? { ...live, away } : away;
+        return { ok: true, json: async () => body };
+      }
       if (refuseArm && url.endsWith('/arm'))
         return { ok: false, json: async () => ({ detail: refuseArm }) };
       const next = url.endsWith('/arm')
@@ -119,6 +135,7 @@ function setup(current, { seen = false, refuseArm = null } = {}) {
     eye,
     tabEye,
     calls,
+    posted,
     store,
     opened,
     tab,
@@ -135,6 +152,10 @@ function setup(current, { seen = false, refuseArm = null } = {}) {
 }
 
 const find = (node, selector) => node.querySelector(selector);
+const confirmPicker = async (t) => {
+  find(t.inst._state().popover, '.rc-pick .rc-btn-sm.pri').click();
+  await flush();
+};
 const switchOf = (pop) => find(pop, '.rc-switch');
 const key = (doc, name) =>
   doc.listeners.keydown.forEach((fn) => fn({ key: name, stopPropagation() {} }));
@@ -199,7 +220,10 @@ const key = (doc, name) =>
     assert.strictEqual(find(t.doc.body, '.rc-banner'), null, state);
     switchOf(pop).click();
     await flush();
-    assert(t.calls.includes('POST /api/remote/arm'), state);
+    assert(find(t.inst._state().popover, '.rc-pick'), state);
+    assert(!t.calls.includes('POST /api/remote/arm'), state);
+    await confirmPicker(t);
+    assert(t.calls.includes('POST /api/remote/away'), state);
   }
 
   // first run: the switch shows an inline panel instead of arming; Turn on arms and remembers
@@ -223,9 +247,13 @@ const key = (doc, name) =>
     assert.strictEqual(t.doc.activeElement, primaries[0]);
     primaries[0].click();
     await flush();
-    assert(t.calls.includes('POST /api/remote/arm'));
-    assert.strictEqual(t.store.get('gator.remote-pill.sheet-seen'), '1');
     assert.strictEqual(find(t.inst._state().popover, '.rc-first'), null);
+    assert(find(t.inst._state().popover, '.rc-pick'), 'Turn on opens the picker');
+    assert.strictEqual(t.store.size, 0, 'remembered only once Remote is on');
+    await confirmPicker(t);
+    assert(t.calls.includes('POST /api/remote/away'));
+    assert(!t.calls.includes('POST /api/remote/arm'));
+    assert.strictEqual(t.store.get('gator.remote-pill.sheet-seen'), '1');
   }
 
   // Not now closes the panel without arming or remembering; Esc closes the popover and refocuses the eye
@@ -370,7 +398,8 @@ const key = (doc, name) =>
     await flush();
     find(t.inst._state().popover, '.rc-first .rc-btn-sm.pri').click();
     await flush();
-    assert(t.calls.includes('POST /api/remote/arm'));
+    await confirmPicker(t);
+    assert(t.calls.includes('POST /api/remote/away'));
     assert(t.inst._state().popover.textContent.includes('Replies to your own chat are off.'));
     assert.strictEqual(t.store.size, 0);
   }
@@ -384,6 +413,7 @@ const key = (doc, name) =>
     const pop = await t.open();
     switchOf(pop).click();
     await flush();
+    await confirmPicker(t);
     const open = t.inst._state().popover;
     const [lead, reason] = open.querySelectorAll('.rc-note');
     assert.strictEqual(lead.textContent, 'Could not turn on');
@@ -400,6 +430,7 @@ const key = (doc, name) =>
     await plain.open();
     switchOf(plain.inst._state().popover).click();
     await flush();
+    await confirmPicker(plain);
     assert.strictEqual(find(plain.inst._state().popover, '.rc-link'), null);
   }
 

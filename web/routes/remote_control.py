@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from pydantic import BaseModel, Field
 
-from remote import loop, status
+from remote import away, loop, status
+from remote.master import Master
 from remote.state import shared
 from security import verify_csrf
 
@@ -16,6 +19,10 @@ router = APIRouter()
 
 class HeldRequest(BaseModel):
     session_id: str
+
+
+class AwayRequest(BaseModel):
+    session_ids: list[str] = Field(max_length=200)
 
 
 @router.get("/api/remote/status")
@@ -50,3 +57,23 @@ def remote_restart():
 def remote_disarm():
     status.disarm(shared())
     return status.compute(shared())
+
+
+@router.get("/api/remote/away")
+async def remote_away():
+    state = shared()
+    return await asyncio.to_thread(away.snapshot, state, Master(state).active())
+
+
+@router.post("/api/remote/away", dependencies=[Depends(verify_csrf)])
+async def remote_set_away(body: AwayRequest, background: BackgroundTasks):
+    """Confirms the sessions chat may reach. Turns Remote on first when it is off, so the 12 hours start now."""
+    state = shared()
+    if not Master(state).active():
+        refused = await asyncio.to_thread(status.arm, state)
+        if refused:
+            raise HTTPException(status_code=409, detail=status.reason(refused))
+    added, _ = await asyncio.to_thread(away.apply_choice, state, body.session_ids, time.time())
+    if added:
+        background.add_task(away.resume_added, added, "Remote control")
+    return {**status.compute(state), "away": await asyncio.to_thread(away.snapshot, state, True)}

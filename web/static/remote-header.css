@@ -444,3 +444,85 @@
   background: var(--surface);
   color: var(--text);
 }
+
+.rc-pick,
+.rc-awaybox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rc-pick > b {
+  font-size: 13px;
+  font-weight: 650;
+}
+.rc-away {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+.rc-arow {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  column-gap: 8px;
+  padding: 8px 10px;
+  font-size: 13px;
+}
+.rc-arow + .rc-arow {
+  border-top: 1px solid var(--border);
+}
+.rc-check {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid var(--border2);
+  background: var(--surface2);
+  cursor: pointer;
+}
+.rc-check[aria-checked='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.rc-ainfo {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.rc-ainfo b {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rc-aproj {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.rc-new {
+  align-self: flex-start;
+  margin: 2px 0;
+  padding: 0 6px;
+  border-radius: 99px;
+  border: 1px solid var(--warn);
+  font-size: 11px;
+  font-style: normal;
+}
+.rc-arow em {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-style: normal;
+  color: var(--text-dim);
+}
+.rc-awarn {
+  grid-column: 2 / 4;
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text);
+}

@@ -17,6 +17,7 @@ PROMPT_MESSAGES_KEEP = 50
 UNROUTED_PREFIX = "unrouted:"  # the id kept for a prompt message the channel gave no id for: no reply can route to it
 LANE_STATES = ("live", "sleeping", "failed")
 MASTER_KEY = "master"
+AWAY_KEY = "away"
 READ_TRIES = 4
 READ_RETRY_SECONDS = 0.05
 
@@ -107,6 +108,26 @@ class State:
             else:
                 data[MASTER_KEY] = record
             self._save(data)
+
+    def away(self) -> dict | None:
+        """The away list the user confirmed: {"sessions": [...]}. None when none was confirmed."""
+        with self._lock:
+            value = self._peek().get(AWAY_KEY)
+        return value if isinstance(value, dict) else None
+
+    def update_away(self, change) -> dict | None:
+        """Applies `change(current or None)` to the away list under the lock and saves what it returns
+        (None removes the list). Returns the saved list."""
+        with self._lock:
+            data = self._load()
+            current = data.get(AWAY_KEY)
+            updated = change(current if isinstance(current, dict) else None)
+            if updated is None:
+                data.pop(AWAY_KEY, None)
+            else:
+                data[AWAY_KEY] = updated
+            self._save(data)
+            return updated
 
     def mark_master_seen(self, armed_at: float, now: float) -> None:
         """Records the latest clock reading on the window that was armed at `armed_at`; a window

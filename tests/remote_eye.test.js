@@ -15,6 +15,8 @@ for (const call of [
   ['POST', '/api/remote/restart'],
   ['POST', '/api/remote/held/send-anyway'],
   ['POST', '/api/remote/held/cancel'],
+  ['GET', '/api/remote/away'],
+  ['POST', '/api/remote/away'],
 ])
   assert.strictEqual(eye.isAllowedCall(...call), true, call.join(' '));
 for (const call of [
@@ -25,6 +27,9 @@ for (const call of [
   ['GET', '/api/remote/status/'],
   ['GET', '/api/remote/../csrf'],
   ['POST', '/api/remote/held/other'],
+  ['PUT', '/api/remote/away'],
+  ['DELETE', '/api/remote/away'],
+  ['POST', '/api/remote/away/'],
   ['POST', '/api/chat'],
   ['GET', 'http://example.com/api/remote/status'],
   ['get', '/api/remote/status'],
@@ -63,6 +68,37 @@ for (const body of [
 ])
   assert.strictEqual(
     eye.cleanCall({ method: 'POST', path: '/api/remote/held/cancel', body }),
+    null,
+    JSON.stringify(body),
+  );
+assert.deepStrictEqual(
+  eye.cleanCall({
+    method: 'POST',
+    path: '/api/remote/away',
+    body: { session_ids: ['a', 'b'], extra: 'dropped' },
+  }),
+  { method: 'POST', path: '/api/remote/away', body: { session_ids: ['a', 'b'] } },
+);
+assert.deepStrictEqual(
+  eye.cleanCall({ method: 'POST', path: '/api/remote/away', body: { session_ids: [] } }),
+  { method: 'POST', path: '/api/remote/away', body: { session_ids: [] } },
+);
+assert.deepStrictEqual(eye.cleanCall({ method: 'GET', path: '/api/remote/away', body: { x: 1 } }), {
+  method: 'GET',
+  path: '/api/remote/away',
+  body: {},
+});
+for (const body of [
+  undefined,
+  {},
+  { session_ids: 'a' },
+  { session_ids: [7] },
+  { session_ids: [''] },
+  { session_ids: ['x'.repeat(201)] },
+  { session_ids: Array.from({ length: 201 }, (_, i) => 's' + i) },
+])
+  assert.strictEqual(
+    eye.cleanCall({ method: 'POST', path: '/api/remote/away', body }),
     null,
     JSON.stringify(body),
   );

@@ -12,11 +12,14 @@ const ALLOWED_CALLS = new Set([
   'POST /api/remote/restart',
   'POST /api/remote/held/send-anyway',
   'POST /api/remote/held/cancel',
+  'GET /api/remote/away',
+  'POST /api/remote/away',
 ]);
 
 const MAX_VIEW_PX = 900;
 const MAX_ID_LEN = 200;
 const MAX_DISMISSED = 20;
+const MAX_AWAY_SESSIONS = 200;
 
 function isAllowedCall(method, path) {
   return (
@@ -27,6 +30,12 @@ function isAllowedCall(method, path) {
 // A request from the toolbar page, reduced to what the backend route takes.
 function cleanCall(req) {
   if (!req || typeof req !== 'object' || !isAllowedCall(req.method, req.path)) return null;
+  if (req.path === '/api/remote/away' && req.method === 'POST') {
+    const ids = req.body && req.body.session_ids;
+    if (!Array.isArray(ids) || ids.length > MAX_AWAY_SESSIONS) return null;
+    if (ids.some((id) => typeof id !== 'string' || !id || id.length > MAX_ID_LEN)) return null;
+    return { method: req.method, path: req.path, body: { session_ids: ids } };
+  }
   if (!req.path.includes('/held/')) return { method: req.method, path: req.path, body: {} };
   const id = req.body && req.body.session_id;
   if (typeof id !== 'string' || !id || id.length > MAX_ID_LEN) return null;

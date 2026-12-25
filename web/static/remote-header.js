@@ -1,5 +1,5 @@
 // Remote control in the header: a gator eye beside the address bar, its popover, and a window-level banner.
-// The server owns the state; this file only shows it and sends the switch, Restart, Send anyway and Drop.
+// The server owns the state; this file only shows it and sends the switch, the away list, Restart, Send anyway and Drop.
 (function (root) {
   'use strict';
 
@@ -26,6 +26,21 @@
     fail: ['wait', 'A session could not be woken'],
     held: ['wait', 'A message is held'],
   };
+  const PICK_TITLE = 'Pick sessions to start';
+  const NO_SESSIONS =
+    'No sessions are open. Gator still answers in your chat. Open a session in AI Gator, or add one that is not running.';
+  const PICK_FOOTER =
+    'Lasts until you turn Remote off, or 12 hours. Keeps this computer awake while Remote control is on.';
+  const NOT_RUNNING_NOTE = 'Not running · resumes when you confirm';
+  const NEW_NOT_ADDED = 'New sessions aren’t added automatically.';
+  const AWAY_WORDS = {
+    open: ['ok', 'Open'],
+    asleep: ['', 'Asleep, will wake'],
+    ended: ['wait', 'Ended, restart from chat'],
+    not_running: ['', 'Not running'],
+  };
+  const isRunning = (row) => row.state === 'open' || row.state === 'asleep';
+  const sessionCount = (n) => n + (n === 1 ? ' session' : ' sessions');
   const CHANNEL_COPY = {
     teams: ['Teams', 'Your own chat'],
     slack: ['Slack', 'Your own direct message'],
@@ -243,12 +258,23 @@
     let message = null;
     let busy = false;
     let firstRun = false;
+    let away = null;
+    let picking = false;
+    let pick = { ticked: null, showIdle: false };
     const dismissed = new Set();
 
     const nowSeconds = () => env.now() / 1000;
     const suppressed = () => !!(env.suppressed && env.suppressed());
     const notifyDismissed = () => env.onDismissedChange && env.onDismissedChange([...dismissed]);
-    const model = () => viewModel(status, status ? nowSeconds() - fetchedAt : 0);
+    const model = () => {
+      const vm = viewModel(status, status ? nowSeconds() - fetchedAt : 0);
+      if (vm && picking && !vm.live) {
+        vm.eye = 'warn';
+        vm.dot = 'warn';
+        vm.tip = 'Remote control: ' + PICK_TITLE;
+      }
+      return vm;
+    };
 
     function el(tag, className, text) {
       const node = doc.createElement(tag);
@@ -286,17 +312,31 @@
       } catch (_) {
         return;
       }
+      const vm = model();
+      if (popover && vm && vm.live) await loadAway();
       render();
     }
 
-    async function act(method, url, body, lead) {
+    async function loadAway() {
+      try {
+        const { ok, data } = await call('GET', '/api/remote/away');
+        if (ok) away = data;
+        return ok;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    async function act(method, url, body, lead, onOk) {
       if (busy) return false;
       busy = true;
       message = null;
       try {
         const { ok, data } = await call(method, url, body);
-        if (ok) take(data);
-        else
+        if (ok) {
+          take(data);
+          if (onOk) onOk(data);
+        } else
           message = {
             lead,
             text:
@@ -318,6 +358,148 @@
         ? act('POST', '/api/remote/disarm')
         : act('POST', '/api/remote/arm', undefined, 'Could not turn on');
     const restart = () => act('POST', '/api/remote/restart');
+
+    async function startPicker() {
+      if (picking) {
+        picking = false;
+        render();
+        return;
+      }
+      message = null;
+      if (!(await loadAway())) {
+        message = { lead: 'Could not turn on', text: 'That did not work. Try again.' };
+        render();
+        return;
+      }
+      const rows = away.sessions || [];
+      pick = {
+        ticked: new Set(rows.filter((r) => r.preticked).map((r) => r.session_id)),
+        showIdle: !rows.some(isRunning),
+      };
+      picking = true;
+      render();
+    }
+
+    function rememberFirstRun() {
+      try {
+        if (env.storage) env.storage.setItem(FIRST_RUN_KEY, '1');
+      } catch (_) {
+        /* the panel just shows again next time */
+      }
+    }
+
+    function togglePick(row) {
+      if (!pick.ticked.delete(row.session_id)) pick.ticked.add(row.session_id);
+      paintPopover();
+    }
+
+    function confirmPick() {
+      const known = new Set((away.sessions || []).map((r) => r.session_id));
+      const ids = [...pick.ticked].filter((id) => known.has(id));
+      return act('POST', '/api/remote/away', { session_ids: ids }, 'Could not turn on', (data) => {
+        away = data.away || null;
+        picking = false;
+        pick = { ticked: null, showIdle: false };
+        rememberFirstRun();
+      });
+    }
+
+    function toggleAway(row) {
+      const ids = away.sessions.filter((r) => r.chosen).map((r) => r.session_id);
+      const next = row.chosen
+        ? ids.filter((id) => id !== row.session_id)
+        : [...ids, row.session_id];
+      row.chosen = !row.chosen;
+      paintPopover();
+      const lead = 'Could not change your list';
+      act('POST', '/api/remote/away', { session_ids: next }, lead, (data) => {
+        away = data.away || away;
+      }).then((ok) => {
+        if (!ok) loadAway().then(paintPopover);
+      });
+    }
+
+    function awayRow(row, checked, note, onToggle) {
+      const li = el('li', 'rc-arow');
+      const box = button('', 'rc-check', () => onToggle(row));
+      box.setAttribute('role', 'checkbox');
+      box.setAttribute('aria-checked', String(checked));
+      box.setAttribute('aria-label', row.name);
+      const info = el('span', 'rc-ainfo');
+      info.append(el('b', '', row.name));
+      if (row.new) info.append(el('i', 'rc-new', 'New'));
+      info.append(el('span', 'rc-aproj', row.project_id));
+      const [dot, word] = AWAY_WORDS[row.state] || AWAY_WORDS.not_running;
+      const state = el('em');
+      state.append(el('i', 'rc-sdot ' + dot), note || word);
+      li.append(box, info, state);
+      if (row.warning) li.append(el('p', 'rc-awarn', row.warning));
+      return li;
+    }
+
+    function awayList(rows, isChecked, note, onToggle) {
+      const list = el('ul', 'rc-away');
+      rows.forEach((row) => list.append(awayRow(row, isChecked(row), note, onToggle)));
+      return list;
+    }
+
+    function idleLink(count, onClick) {
+      return button('Add a session that is not running (' + count + ')', 'rc-link', onClick);
+    }
+
+    function showIdleToggle() {
+      pick.showIdle = !pick.showIdle;
+      paintPopover();
+    }
+
+    function pickerPanel() {
+      const rows = (away && away.sessions) || [];
+      const open = rows.filter(isRunning);
+      const idle = rows.filter((r) => !isRunning(r));
+      const ticked = (r) => pick.ticked.has(r.session_id);
+      const panel = el('div', 'rc-pick');
+      panel.append(el('b', '', PICK_TITLE));
+      if (open.length) panel.append(awayList(open, ticked, null, togglePick));
+      else panel.append(el('p', 'rc-note', NO_SESSIONS));
+      if (idle.length) {
+        panel.append(idleLink(idle.length, showIdleToggle));
+        if (pick.showIdle) panel.append(awayList(idle, ticked, NOT_RUNNING_NOTE, togglePick));
+      }
+      const resumes = idle.filter(ticked).length;
+      if (resumes)
+        panel.append(
+          el('p', 'rc-note', 'Gator resumes ' + sessionCount(resumes) + ' when you confirm.'),
+        );
+      const n = pick.ticked.size;
+      const label = n ? 'Confirm ' + sessionCount(n) : 'Turn on without sessions';
+      panel.append(
+        actions(button(label, 'rc-btn-sm pri', confirmPick)),
+        el('p', 'rc-note', PICK_FOOTER),
+      );
+      return panel;
+    }
+
+    function awayPanel() {
+      const rows = away.sessions || [];
+      const mine = rows.filter((r) => r.chosen);
+      const others = rows.filter((r) => !r.chosen && isRunning(r));
+      const idle = rows.filter((r) => !r.chosen && !isRunning(r));
+      const panel = el('div', 'rc-awaybox');
+      const checked = (r) => !!r.chosen;
+      if (mine.length)
+        panel.append(el('div', 'rc-pl', 'On your list'), awayList(mine, checked, null, toggleAway));
+      if (others.length)
+        panel.append(
+          el('div', 'rc-pl', 'Not on your list'),
+          awayList(others, checked, null, toggleAway),
+        );
+      if (idle.length) {
+        panel.append(idleLink(idle.length, showIdleToggle));
+        if (pick.showIdle) panel.append(awayList(idle, checked, null, toggleAway));
+      }
+      panel.append(el('p', 'rc-note', NEW_NOT_ADDED));
+      return panel;
+    }
     const resolveHeld = (action, vm) =>
       act('POST', '/api/remote/held/' + action, { session_id: vm.held.session_id });
 
@@ -360,7 +542,7 @@
       const pop = el('div', 'rc-pop');
       pop.setAttribute('role', 'dialog');
       pop.setAttribute('aria-label', 'Remote control');
-      if ((vm.key !== 'off' && vm.key !== 'on') || vm.replies) pop.dataset.t = 'warn';
+      if ((vm.key !== 'off' && vm.key !== 'on') || vm.replies || picking) pop.dataset.t = 'warn';
       if (vm.replies && vm.key === 'on') pop.dataset.bar = 'ok';
       if (firstRun && (vm.live || vm.setup.blocked)) firstRun = false;
       const head = el('div', 'rc-ph');
@@ -379,7 +561,8 @@
           if (go) go.focus();
           return;
         }
-        toggle(vm);
+        if (vm.live) toggle(vm);
+        else startPicker();
       });
       head.append(eyeIcon(vm.eye), el('b', '', 'Remote control'), sw);
       pop.append(head);
@@ -389,8 +572,10 @@
       }
       if (!vm.live) {
         const setup = vm.setup;
-        if (firstRun) {
-          pop.append(firstRunPanel(vm));
+        if (picking) {
+          pop.append(pickerPanel());
+        } else if (firstRun) {
+          pop.append(firstRunPanel());
         } else {
           if (setup.reason) pop.append(el('p', 'rc-note w', setup.reason));
           if (setup.body) pop.append(el('p', 'rc-note', setup.body));
@@ -477,6 +662,7 @@
           list.append(li);
         });
         pop.append(list);
+        if (away && away.confirmed) pop.append(awayPanel());
         if (vm.activity.length) {
           pop.append(el('div', 'rc-pl', 'Recent activity'));
           const acts = el('ul', 'rc-act');
@@ -519,7 +705,7 @@
       }
     }
 
-    function firstRunPanel(vm) {
+    function firstRunPanel() {
       const panel = el('div', 'rc-first');
       panel.append(
         el('b', '', 'Before you turn this on'),
@@ -527,14 +713,7 @@
         actions(
           button('Turn on', 'rc-btn-sm pri', () => {
             firstRun = false;
-            toggle(vm).then((ok) => {
-              if (!ok) return;
-              try {
-                if (env.storage) env.storage.setItem(FIRST_RUN_KEY, '1');
-              } catch (_) {
-                /* the panel just shows again next time */
-              }
-            });
+            startPicker();
           }),
           button('Not now', 'rc-btn-sm', dismissFirstRun),
         ),
@@ -581,9 +760,13 @@
       const active =
         doc.activeElement && popover.contains(doc.activeElement) ? doc.activeElement : null;
       const focused = active && (active.getAttribute('aria-label') || active.textContent);
+      const list = popover.querySelector('.rc-away');
+      const scrolled = list ? list.scrollTop : 0;
       const next = buildPopover(vm);
       popover.replaceWith(next);
       popover = next;
+      const rebuilt = popover.querySelector('.rc-away');
+      if (rebuilt && scrolled) rebuilt.scrollTop = scrolled;
       place();
       if (focused) {
         const again = [...popover.querySelectorAll('button')].find(
@@ -599,6 +782,7 @@
       closePopover(false);
       message = null;
       firstRun = false;
+      if (vm.live) loadAway().then(paintPopover);
       anchor = b;
       popover = buildPopover(vm);
       doc.body.append(popover);
@@ -612,6 +796,8 @@
       if (!popover) return;
       const was = anchor;
       firstRun = false;
+      picking = false;
+      pick = { ticked: null, showIdle: false };
       popover.remove();
       popover = null;
       anchor = null;
