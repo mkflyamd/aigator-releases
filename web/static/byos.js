@@ -366,7 +366,7 @@
       vendor('Continue with ChatGPT', "You sign in on OpenAI's own page; Gator never sees your password.", startChatGptSignIn),
       vendor('Continue with GitHub Copilot', "GitHub's own tool signs you in; Gator never sees your password.", continueWithCopilot),
     ]));
-    panel.appendChild(option('I have an API key', 'Existing flow, unchanged.', [
+    panel.appendChild(option('I have an API key', 'Paste a key from OpenAI, Anthropic or another provider.', [
       button('Continue', 'btn-ghost btn-sm', () => {
         closeDialog();
         if (typeof showLlmProfileForm === 'function') showLlmProfileForm();
@@ -377,9 +377,6 @@
     coming.appendChild(el('span', 'byos-t', 'Microsoft 365 Copilot'));
     coming.appendChild(el('span', 'byos-t', 'Coming later'));
     panel.appendChild(coming);
-    const acts = el('div', 'byos-acts');
-    acts.appendChild(button('Cancel', 'btn-ghost', closeDialog));
-    panel.appendChild(acts);
     openOverlay('byos-add-title', panel);
   }
 

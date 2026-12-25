@@ -27739,10 +27739,13 @@ body.tab-fullscreen {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex-wrap: wrap;
+}
+.byos-fix > button {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 .byos-txt {
-  flex: 1 1 220px;
+  flex: 1 1 0;
   min-width: 0;
 }
 .byos-steps {
@@ -27786,6 +27789,9 @@ body.tab-fullscreen {
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
+}
+[data-theme='light'] .byos-link {
+  color: var(--text);
 }
 .byos-kebab {
   width: 28px;

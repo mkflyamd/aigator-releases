@@ -167,3 +167,17 @@ def test_the_install_environment_drops_every_github_and_copilot_token(monkeypatc
     assert "COPILOT_GITHUB_TOKEN" not in env
     assert "OPENAI_API_KEY" not in env
     assert FAKE_SECRET not in env.values()
+
+
+def test_install_is_offered_only_when_the_platform_installer_is_on_the_path(monkeypatch):
+    asked = []
+    monkeypatch.setattr(installer.shutil, "which", lambda name: asked.append(name))
+
+    assert installer.supported("win32") is False
+    assert asked == ["winget"]
+
+
+def test_install_is_offered_when_homebrew_is_on_the_path(monkeypatch):
+    monkeypatch.setattr(installer.shutil, "which", lambda name: "/opt/homebrew/bin/brew" if name == "brew" else None)
+
+    assert installer.supported("darwin") is True

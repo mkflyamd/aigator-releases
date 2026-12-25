@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import threading
 import uuid
@@ -34,7 +35,8 @@ class AlreadyInstalling(Exception):
 
 
 def supported(platform: str) -> bool:
-    return platform in INSTALL_COMMANDS
+    command = INSTALL_COMMANDS.get(platform)
+    return command is not None and shutil.which(command[0]) is not None
 
 
 def run_captured(argv: tuple[str, ...], env: Mapping[str, str]) -> tuple[int, str]:

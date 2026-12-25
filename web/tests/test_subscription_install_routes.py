@@ -37,7 +37,12 @@ def copilot_installed(monkeypatch):
 
 
 @pytest.fixture
-def windows(monkeypatch):
+def tool_on_path(monkeypatch):
+    monkeypatch.setattr(installer.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+
+@pytest.fixture
+def windows(monkeypatch, tool_on_path):
     monkeypatch.setattr(routes, "_PLATFORM", "win32")
 
 
@@ -84,7 +89,7 @@ def test_windows_install_runs_winget_and_reports_installed(client, copilot_missi
     assert runs["calls"] == [("winget", "install", "GitHub.Copilot")]
 
 
-def test_macos_install_runs_brew(client, copilot_missing, monkeypatch, runs):
+def test_macos_install_runs_brew(client, copilot_missing, monkeypatch, tool_on_path, runs):
     monkeypatch.setattr(routes, "_PLATFORM", "darwin")
 
     response = client.post(INSTALL, headers=HEADERS)

@@ -7455,7 +7455,7 @@ function renderLlmProfileList(allProfiles, activeId) {
   container.innerHTML = '';
   const profiles = (allProfiles || []).filter((p) => p.type !== 'subscription');
 
-  if (profiles.length === 0) {
+  if ((allProfiles || []).length === 0) {
     const empty = document.createElement('div');
     empty.className = 'llm-card-empty';
     empty.textContent = 'No providers configured. Click ';
