@@ -12,6 +12,7 @@ from urllib.parse import urlencode
 
 AUTHORIZE_URL = "https://auth.openai.com/api/accounts/authorize"
 DISCOVERY_URL = "https://auth.openai.com/.well-known/openid-configuration"
+TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token"
 ISSUER = "https://auth.openai.com"
 RESOURCE = "https://api.openai.com/v1"
 PLAN_SCOPE = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
