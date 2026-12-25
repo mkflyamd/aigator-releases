@@ -860,6 +860,7 @@ if (_wsMcp && window.__MCP_SKILLS__) {
       if (!SKILL_MAP[svc.id]) return;
       SKILL_MAP[svc.id].connected = (wsConn.service_tool_counts || {})[svc.id] > 0;
     });
+    window.gatorAppConnect?.refresh();
   }
 }
 
@@ -1148,7 +1149,10 @@ function renderDock() {
     grip.textContent = '\u22EE\u22EE';
     btn.appendChild(grip);
 
-    btn.addEventListener('click', () => selectSkill(skill.id));
+    btn.addEventListener('click', () => {
+      if (window.gatorAppConnect?.openForDock(skill.id)) return;
+      selectSkill(skill.id);
+    });
     btn.addEventListener('dragstart', (e) => {
       btn.classList.add('dragging');
       e.dataTransfer.effectAllowed = 'move';
@@ -1216,6 +1220,7 @@ function renderDock() {
       container.appendChild(overflowBtn);
     }
   }
+  window.gatorAppConnect?.refresh();
 }
 
 function _toggleDockOverflow(hiddenSkills, anchorBtn) {
@@ -2791,6 +2796,7 @@ async function checkSkillConnectionStatus() {
     if (dot)
       dot.className = `skill-status-dot ${skill.connected ? 'dot-connected' : 'dot-disconnected'}`;
   });
+  window.gatorAppConnect?.refresh();
 }
 
 /* ── Context window meter ────────────────────────────── */
@@ -8585,6 +8591,7 @@ async function checkSlackStatus() {
       if (slackSigninBtn) slackSigninBtn.textContent = 'Reconnect';
       const skill = SKILL_MAP['slack'];
       if (skill) skill.connected = true;
+      window.gatorAppConnect?.refresh();
     } else if (d.error) {
       // Token exists but live check failed — show degraded state, not "not signed in"
       slackDot.className = 'section-status st-warn';
@@ -8985,6 +8992,7 @@ async function checkGithubStatus() {
       githubOk = true;
       const s = SKILL_MAP['github'];
       if (s) s.connected = true;
+      window.gatorAppConnect?.refresh();
       if (githubSaveBtn) githubSaveBtn.textContent = 'Reconnect';
     } else {
       githubDot.className = 'section-status st-err';
@@ -22827,6 +22835,7 @@ if (mcpAddBtn) {
         } else if (data && data.id) {
           SKILL_MAP[data.id].connected = true;
         }
+        window.gatorAppConnect?.refresh();
         _loadMcpConnections();
       },
     });
@@ -23134,6 +23143,7 @@ function _renderMcpConnections(connections) {
       dot.className = 'section-status ' + launchDot;
       const entry = SKILL_MAP[c.id];
       if (entry) entry.connected = launchDot === 'st-ok';
+      window.gatorAppConnect?.refresh();
     } else {
       if (launchDot) dot.className = 'section-status ' + launchDot;
       _checkMcpHealth(c.id, dot);
@@ -23151,10 +23161,12 @@ async function _checkMcpHealth(id, dotEl) {
     // Keep SKILL_MAP connected state in sync so chip/launcher can reflect real status
     const entry = SKILL_MAP[id];
     if (entry) entry.connected = ok;
+    window.gatorAppConnect?.refresh();
   } catch {
     dotEl.className = 'section-status st-err';
     const entry = SKILL_MAP[id];
     if (entry) entry.connected = false;
+    window.gatorAppConnect?.refresh();
   }
 }
 
