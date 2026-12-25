@@ -1370,11 +1370,11 @@ def test_memory_cards_are_clamped_text_nodes_with_a_show_more_path():
     assert "t.textContent = f" in body and "innerHTML" not in re.sub(r"//.*", "", body)
     assert "Nothing learned yet. It learns after each run." in body
     assert "factsShown" in body and "'Show less'" in body and "'Show more'" in body and "'Show fewer'" in body
-    assert re.search(r"\.fact \.clamp\{[^}]*-webkit-line-clamp:4", SRC)
+    assert re.search(r"\.fact \.clamp\s*\{[^}]*-webkit-line-clamp:\s*4", SRC)
     assert 'id="factcount"' in SRC
 
 
 def test_wiring_marks_every_node_and_read_only_hides_the_insert_buttons():
-    assert "S.wire.moved && S.wire.k !== k) o.cls =" in SRC
-    assert re.search(r"\.rf-node\.nodrop\{[^}]*opacity:\.5", SRC)
-    assert "#canvas.ro .eb{display:none}" in SRC
+    assert re.search(r"S\.wire\.moved && S\.wire\.k !== k\)\s*o\.cls =", SRC)
+    assert re.search(r"\.rf-node\.nodrop\s*\{[^}]*opacity:\s*0?\.5", SRC)
+    assert re.search(r"#canvas\.ro \.eb\s*\{\s*display:\s*none", SRC)

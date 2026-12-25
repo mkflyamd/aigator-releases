@@ -350,6 +350,7 @@ sticky notes, Duplicate (Ctrl+D) and arrow-key nudge are in; wiring/If/Parallel/
    hover state only; there is no accent fill.
 
 **Built 2026-12-24 (local, 50c4800a on feat/workflow-wiring-runner, not pushed) — Design Head ruling 38db9dc1, builder side.**
+
 - Ports always visible (8px, 12px on hover); Yes/No source ports on an If; drawing and removing edges; If/Parallel/Merge in the Flow palette group (shown only when flow nodes are on).
 - Health strings and Test/Turn on disabling come from a JS port of validate_graph, matched to the Python validator on one shared fixture (40 cases). Unsupported steps and newer-format graphs load read-only.
 - Order badges follow run order; Tidy lays an If out in layers, branches side by side.
