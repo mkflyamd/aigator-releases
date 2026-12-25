@@ -45,11 +45,14 @@ html[data-theme='light']{
 .tb .logo{width:16px;height:16px}
 .tb-title{font-size:.82rem;font-weight:600;white-space:nowrap}
 .tb-spacer{flex:1}
-.name{width:300px;background:var(--field-bg);border:1px solid var(--field-bd);border-radius:9px;padding:6px 10px;color:var(--text);font:inherit;font-size:.78rem;outline:0}
+.tb-div{width:1px;height:20px;background:var(--border);flex:none}
+.tb .btn,.tb .status{flex:none}
+.name{flex:0 1 300px;width:300px;min-width:80px;background:var(--field-bg);border:1px solid var(--field-bd);border-radius:9px;padding:6px 10px;color:var(--text);font:inherit;font-size:.78rem;outline:0}
 .name:focus{border-color:var(--field-bd-f)}
 .status{display:flex;align-items:center;gap:6px;font-size:.74rem;color:var(--text-dim);white-space:nowrap}
 .status i{width:7px;height:7px;border-radius:50%;background:var(--text-sub);display:inline-block}
 .status.warn i{background:var(--warn)}.status.ok i{background:var(--success)}
+@media (max-width:1000px){.status>span{display:none}}
 .btn{background:transparent;color:var(--text-dim);border:1px solid var(--border);border-radius:var(--radius-sm);padding:6px 13px;font-size:.78rem;cursor:pointer;white-space:nowrap}
 .btn:hover{color:var(--text);border-color:var(--border2)}
 .btn[disabled]{color:var(--text-sub);cursor:not-allowed}
@@ -64,7 +67,7 @@ html[data-theme='light'] .btn.p{color:#fff}
 #canvas{flex:1;min-width:0;position:relative;overflow:hidden;background-color:var(--bg);background-image:radial-gradient(var(--dot) 1px,transparent 1px);background-size:20px 20px}
 
 /* inspector: plain right panel, not a dock */
-.insp{width:300px;flex:none;background:var(--surface);border-left:1px solid var(--border);padding:14px;overflow-y:auto;scrollbar-width:thin;position:relative}
+.insp{width:300px;flex:none;background:var(--surface);border-left:1px solid var(--border);padding:14px;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;position:relative}
 .insp::-webkit-scrollbar{width:4px}.insp::-webkit-scrollbar-thumb{background:var(--surface3);border-radius:2px}
 .ih{display:flex;align-items:center;gap:10px}
 .ih .tile{width:32px;height:32px}.ih .tile img{width:20px;height:20px}
@@ -95,7 +98,13 @@ textarea.field{resize:vertical;min-height:92px;line-height:1.45}
 .sw.on{background:rgba(var(--accent-rgb),.25);border-color:var(--accent)}
 .sw.on::after{left:16px;background:var(--accent)}
 .dd-t:focus-visible,.chip:focus-visible,.sw:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.fact{display:inline-block;font-size:.68rem;padding:3px 9px;border-radius:99px;background:var(--field-bg);border:1px solid var(--field-bd);color:var(--text-dim);margin:0 4px 4px 0}
+.fw{margin:0 0 6px;min-width:0}
+.fact{display:block;min-width:0;max-width:100%;box-sizing:border-box;font-size:.74rem;line-height:1.45;padding:8px 10px;border-radius:var(--radius-sm);background:var(--field-bg);border:1px solid var(--field-bd);color:var(--text-dim);margin:0;white-space:normal;overflow-wrap:anywhere}
+.fact .clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;line-clamp:4;overflow:hidden}
+.fmore{background:none;border:0;padding:3px 0 0;margin:0;font-size:.72rem;color:var(--text-dim);text-decoration:underline;cursor:pointer}
+.fmore:hover{color:var(--text)}
+.fmore:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#insp #inspfacts{min-width:0}
 .mono,.field.mono{font-family:ui-monospace,Consolas,monospace;font-size:.7rem}
 .insp p.mono{color:var(--text-dim);margin:0}
 .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}
@@ -237,6 +246,7 @@ html[data-theme='light'] .rs.blocked{color:#b45309}
   <input class="name" id="wfname" placeholder="Name this workflow" aria-label="Workflow name">
   <span class="tb-spacer"></span>
   <span class="status" id="tb-status"><i></i><span></span></span>
+  <span class="tb-div" aria-hidden="true"></span>
   <button class="btn" id="btn-test" disabled>Test</button>
   <button class="btn" id="btn-cancel">Cancel</button>
   <button class="btn p" id="btn-schedule">Schedule</button>
@@ -311,6 +321,7 @@ html[data-theme='light'] .rs.blocked{color:#b45309}
     var el = document.getElementById('tb-status');
     el.className = 'status ' + st[0];
     el.lastChild.textContent = running() ? 'Running…' : st[1];
+    el.title = el.lastChild.textContent;
     var b = document.getElementById('btn-schedule');
     b.disabled = !isReady();
     if (!isReady()) b.title = st[1]; else b.removeAttribute('title');
@@ -1121,6 +1132,7 @@ html[data-theme='light'] .rs.blocked{color:#b45309}
   var CK = [['cron', 'Cron fields'], ['interval', 'Every N minutes'], ['date', 'One date']];
   var _modelStatus = null;                       // GET /api/config/model/status, cached per window
   var factsData = null, factsLoading = false;    // GET /api/workflow/memory/<job>, cached until a save creates the job
+  var factsShown = 5, factsOpen = {};            // first 5 cards, and which cards are expanded past 4 lines
   var lastInsHtml = null, lastInsKey = null, insFocus = null, insSnapped = false;
 
   function ensureModelStatus(cb) {
@@ -1144,16 +1156,36 @@ html[data-theme='light'] .rs.blocked{color:#b45309}
     if (data.failed) return note('Could not load memories (memory service unavailable?).');
     // Route answers 200 with {error} when the memory service is unavailable.
     if (data.error) return note('Memory service unavailable: ' + data.error);
-    if (!data.facts || !data.facts.length) {
-      return note('Nothing remembered yet — facts appear after this workflow runs and its result is processed.');
-    }
-    data.facts.forEach(function (f) {
+    var all = data.facts || [];
+    var cnt = document.getElementById('factcount');
+    if (cnt) cnt.textContent = all.length ? ' (' + all.length + ')' : '';
+    if (!all.length) return note('Nothing learned yet. It learns after each run.');
+    var btn = function (text, on) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'fmore';
+      b.textContent = text;
+      b.addEventListener('click', on);
+      return b;
+    };
+    var again = function () { renderFacts(host, data); };
+    all.slice(0, factsShown).forEach(function (f, i) {
       // textContent, never innerHTML: stored facts are model-authored data and may contain markup.
-      var c = document.createElement('span');
+      var w = document.createElement('div');
+      w.className = 'fw';
+      var c = document.createElement('div');
+      var t = document.createElement('div');
+      var open = !!factsOpen[i];
       c.className = 'fact';
-      c.textContent = f;
-      host.appendChild(c);
+      t.className = open ? '' : 'clamp';
+      t.textContent = f;
+      c.appendChild(t);
+      w.appendChild(c);
+      host.appendChild(w);
+      if (open) w.appendChild(btn('Show less', function () { delete factsOpen[i]; again(); }));
+      else if (t.scrollHeight > t.clientHeight + 1) w.appendChild(btn('Show more', function () { factsOpen[i] = true; again(); }));
     });
+    if (all.length > factsShown) host.appendChild(btn('Show ' + (all.length - factsShown) + ' more', function () { factsShown = all.length; again(); }));
     note('These are recalled into the prompt on the next run (as reference data, not instructions).');
   }
   function loadFacts(jobId, host) {
@@ -1165,6 +1197,7 @@ html[data-theme='light'] .rs.blocked{color:#b45309}
       })
       .then(function (data) {
         factsData = data || {};
+        factsShown = 5; factsOpen = {};
         factsLoading = false;
         renderFacts(document.getElementById('inspfacts') || host, factsData);
       })
@@ -1288,7 +1321,7 @@ html[data-theme='light'] .rs.blocked{color:#b45309}
       !!S.mem + '" aria-label="Remember across runs"></button><div><div style="font-size:.78rem">Remember across runs</div>' +
       '<div class="p">Recalls on start, learns after each run.</div></div></div>';
     if (S.mem) {
-      h += '<div class="h">What it knows now</div>' + (editJobId
+      h += '<div class="h">What it knows now<span id="factcount"></span></div>' + (editJobId
         ? '<div id="inspfacts"><div class="p">Loading…</div></div>'
         : '<div class="p" id="inspfacts">Save this workflow first — memories belong to a saved workflow.</div>');
     }

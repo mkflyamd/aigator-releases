@@ -1363,3 +1363,12 @@ def test_test_button_runs_the_saved_workflow_and_follows_it(harness_edit):
 
 def test_tidy_lays_branches_side_by_side(harness):
     assert harness["flowTidy"] == {"yesNoSameRow": True, "mergeBelow": True, "ifBelow": True}
+
+
+def test_memory_cards_are_clamped_text_nodes_with_a_show_more_path():
+    body = SRC[SRC.index("function renderFacts"):SRC.index("function loadFacts")]
+    assert "t.textContent = f" in body and "innerHTML" not in re.sub(r"//.*", "", body)
+    assert "Nothing learned yet. It learns after each run." in body
+    assert "factsShown" in body and "'Show less'" in body and "'Show more'" in body
+    assert re.search(r"\.fact \.clamp\{[^}]*-webkit-line-clamp:4", SRC)
+    assert 'id="factcount"' in SRC
