@@ -42,7 +42,10 @@ const find = (node, selector) => node.querySelector(selector);
 const key = (doc, name) =>
   doc.listeners.keydown.forEach((fn) => fn({ key: name, stopPropagation() {} }));
 
-function setup(initialRows, { cold = false, on = false, hold = [] } = {}) {
+function setup(
+  initialRows,
+  { cold = false, on = false, hold = [], remembered = [], nowMs = 0, height } = {},
+) {
   const doc = makeDoc();
   const calls = [];
   const posted = [];
@@ -91,15 +94,17 @@ function setup(initialRows, { cold = false, on = false, hold = [] } = {}) {
           idle_count: cold
             ? null
             : rows.filter((r) => r.state === 'not_running' && !isChosen(r)).length,
+          idle_remembered: remembered,
         };
         const body = init && init.method === 'POST' ? { ...live, away } : away;
         return { ok: true, json: async () => body };
       }
       return { ok: true, json: async () => live };
     },
-    now: () => 0,
+    now: () => nowMs,
     clock: () => '9:41 AM',
     innerWidth: () => 1200,
+    ...(height ? { innerHeight: () => height } : {}),
     onResize() {},
     every() {},
     setBannerHeight() {},
@@ -456,6 +461,126 @@ const rowNamed = (node, name) =>
       .click();
     await flush();
     assert.deepStrictEqual(names(t.popover()), ['Memory leak', 'Old one']);
+  }
+
+  // search filters the not-running list by name, keeps ticks, hides "Show more" and clears on Esc
+  {
+    const many = Array.from({ length: 12 }, (_, i) => row('n' + i, 'Old ' + i, 'not_running'));
+    many.push(row('x1', 'Billing report', 'not_running'));
+    const t = setup([row('a1', 'Memory leak', 'open'), ...many]);
+    await t.startPicking();
+    find(t.popover(), '.rc-link').click();
+    await flush();
+    const search = () => find(t.popover(), '.rc-search');
+    const type = (text) => {
+      search().value = text;
+      search().listeners.input[0]();
+    };
+    const box = search();
+    assert.strictEqual(box.getAttribute('aria-label'), 'Search sessions that are not running');
+    assert(find(t.popover(), '.rc-more'), 'the long list is cut before searching');
+    const listed = () => names(t.popover()).filter((n) => n !== 'Memory leak');
+    type('BILL');
+    assert.deepStrictEqual(listed(), ['Billing report']);
+    assert.strictEqual(find(t.popover(), '.rc-more'), null, 'no "Show more" while searching');
+    rowsIn(t.popover())
+      .find((r) => find(r, '.rc-ainfo b').textContent === 'Billing report')
+      .querySelector('.rc-check')
+      .click();
+    type('old 1');
+    assert.deepStrictEqual(listed(), ['Old 1', 'Old 10', 'Old 11']);
+    type('zzz');
+    assert.strictEqual(
+      find(t.popover(), '.rc-note[role="status"]').textContent,
+      'No sessions match',
+    );
+    assert.strictEqual(listed().length, 0);
+    key(t.doc, 'Escape');
+    assert.strictEqual(search().value, '');
+    assert.strictEqual(listed().length, 8, 'Esc clears the search first and keeps the picker open');
+    type('bill');
+    const kept = rowsIn(t.popover())
+      .find((r) => find(r, '.rc-ainfo b').textContent === 'Billing report')
+      .querySelector('.rc-check');
+    assert.strictEqual(kept.checked, true, 'a ticked session stays ticked through filtering');
+    find(t.popover(), '.rc-pa .pri').click();
+    await flush();
+    assert(t.posted[0].includes('x1'));
+  }
+
+  // a not-running row says how long ago it was last used, only when the server gave a time
+  {
+    const t = setup(
+      [
+        row('a1', 'Memory leak', 'open'),
+        row('n1', 'Newer', 'not_running', { last_active_at: 1000 - 2 * HOUR - 60 }),
+        row('n2', 'Undated', 'not_running'),
+      ],
+      { nowMs: 1000 * 1000 },
+    );
+    await t.startPicking();
+    find(t.popover(), '.rc-link').click();
+    await flush();
+    const line = (name) =>
+      find(
+        rowsIn(t.popover()).find((r) => find(r, '.rc-ainfo b').textContent === name),
+        '.rc-aproj',
+      ).textContent;
+    assert.strictEqual(line('Newer'), 'Gator · 2h ago');
+    assert.strictEqual(line('Undated'), 'Gator');
+  }
+
+  // the last choice is ticked again, and a remembered not-running session opens the list ticked
+  {
+    const t = setup(
+      [
+        row('a1', 'Memory leak', 'open', { preticked: false }),
+        row('a2', 'Asks first', 'open', { preticked: true }),
+        row('n1', 'Old one', 'not_running', { preticked: true }),
+        row('n2', 'Other old', 'not_running'),
+      ],
+      { remembered: ['n1'] },
+    );
+    await t.startPicking();
+    await flush();
+    const checks = () =>
+      rowsIn(t.popover()).map((r) => [
+        find(r, '.rc-ainfo b').textContent,
+        find(r, '.rc-check').checked,
+      ]);
+    assert.deepStrictEqual(checks(), [
+      ['Memory leak', false],
+      ['Asks first', true],
+      ['Old one', true],
+      ['Other old', false],
+    ]);
+    find(t.popover(), '.rc-pa .pri').click();
+    await flush();
+    assert.deepStrictEqual(t.posted[0].sort(), ['a2', 'n1']);
+  }
+
+  // the popover fits a short window: it is capped to the space under the eye and the list scrolls
+  {
+    const t = setup([row('a1', 'Memory leak', 'open')], { height: 600 });
+    await t.startPicking();
+    const pop = t.popover();
+    const max = parseInt(pop.style.maxHeight, 10);
+    assert(max >= 160 && max <= 600, 'max-height ' + pop.style.maxHeight);
+    const body = find(pop, '.rc-pick-body');
+    assert(body, 'the lists scroll in their own area');
+    assert.strictEqual(find(pop, '.rc-pick-body .rc-pa'), null, 'Confirm stays outside it');
+    assert(find(pop, '.rc-pick .rc-pa .pri'));
+    assert(pop.textContent.includes('Lasts until you turn Remote off'));
+    assert(!body.textContent.includes('Lasts until you turn Remote off'), 'footer stays outside');
+  }
+  {
+    const css = fs.readFileSync(
+      path.join(__dirname, '..', 'web', 'static', 'remote-header.css'),
+      'utf8',
+    );
+    assert(/\.rc-pop \{[^}]*max-height: calc\(100vh - 24px\)/.test(css));
+    assert(/\.rc-pick-body \{[^}]*overflow-y: auto/.test(css));
+    assert(/\.rc-pick-body::-webkit-scrollbar-thumb/.test(css));
   }
 
   console.log('remote_away_picker ok');

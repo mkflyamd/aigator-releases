@@ -5,6 +5,7 @@
 
   const POLL_MS = 15000;
   const POPOVER_SHADOW = 16;
+  const POPOVER_MARGIN = 12;
   const WINDOW_SECONDS = 12 * 3600;
   const HINT = ['In Teams or Slack, send ', '@gator/hi', ' to see commands.'];
   const OFF_COPY = 'Message Gator from Teams and Slack. It turns itself off after 12 hours.';
@@ -35,6 +36,8 @@
   const LOOKING = 'Looking for your sessions…';
   const LOOKING_IDLE = 'Looking for sessions that are not running…';
   const IDLE_FIRST = 8;
+  const SEARCH_LABEL = 'Search sessions that are not running';
+  const NO_MATCH = 'No sessions match';
   const NEW_NOT_ADDED = 'New sessions aren’t added automatically.';
   const AWAY_WORDS = {
     open: ['ok', 'Open'],
@@ -44,6 +47,13 @@
   };
   const isRunning = (row) => row.state === 'open' || row.state === 'asleep';
   const sessionCount = (n) => n + (n === 1 ? ' session' : ' sessions');
+  function activeAgo(seconds) {
+    const m = Math.floor(seconds / 60);
+    if (m < 1) return 'just now';
+    if (m < 60) return m + 'm ago';
+    if (m < 60 * 24) return Math.floor(m / 60) + 'h ago';
+    return Math.floor(m / (60 * 24)) + 'd ago';
+  }
   const CHANNEL_COPY = {
     teams: ['Teams', 'Your own chat'],
     slack: ['Slack', 'Your own direct message'],
@@ -272,7 +282,7 @@
       return { ticked: null, known: null, showIdle: false, loading: false };
     }
     function freshIdle() {
-      return { rows: null, loading: false, failed: false, shown: IDLE_FIRST };
+      return { rows: null, loading: false, failed: false, shown: IDLE_FIRST, query: '' };
     }
 
     const nowSeconds = () => env.now() / 1000;
@@ -361,6 +371,15 @@
         pick.known.add(r.session_id);
         if (r.preticked) pick.ticked.add(r.session_id);
       });
+      tickRemembered(away.idle_remembered || []);
+    }
+
+    function tickRemembered(ids) {
+      ids.forEach((id) => {
+        if (pick.known.has(id)) return;
+        pick.known.add(id);
+        pick.ticked.add(id);
+      });
     }
 
     async function fetchIdle() {
@@ -371,8 +390,11 @@
       paintPopover();
       try {
         const { ok, data } = await call('GET', '/api/remote/away/idle');
-        if (ok) mine.rows = data.sessions || [];
-        else mine.failed = true;
+        if (ok) {
+          mine.rows = data.sessions || [];
+          if (picking && pick.ticked)
+            tickRemembered(mine.rows.filter((r) => r.preticked).map((r) => r.session_id));
+        } else mine.failed = true;
       } catch (_) {
         mine.failed = true;
       }
@@ -438,7 +460,7 @@
         picking = false;
         pick = freshPick();
         message = { lead: 'Could not turn on', text: 'That did not work. Try again.' };
-      } else if (!(away.sessions || []).some(isRunning)) {
+      } else if (!(away.sessions || []).some(isRunning) || (away.idle_remembered || []).length) {
         mine.showIdle = true;
         fetchIdle();
       }
@@ -460,9 +482,10 @@
 
     function confirmPick() {
       if (pick.loading) return undefined;
-      const known = new Set(
-        [...(away.sessions || []), ...(idle.rows || [])].map((r) => r.session_id),
-      );
+      const known = new Set([
+        ...[...(away.sessions || []), ...(idle.rows || [])].map((r) => r.session_id),
+        ...(away.idle_remembered || []),
+      ]);
       const ids = [...pick.ticked].filter((id) => known.has(id));
       return act('POST', '/api/remote/away', { session_ids: ids }, 'Could not turn on', (data) => {
         away = data.away || null;
@@ -509,7 +532,9 @@
       nameText.title = row.name;
       head.append(nameText);
       if (row.new) head.append(el('i', 'rc-new', 'New'));
-      info.append(head, el('span', 'rc-aproj', row.project_id));
+      const ago = row.last_active_at ? activeAgo(nowSeconds() - row.last_active_at) : '';
+      const project = ago ? row.project_id + ' · ' + ago : row.project_id;
+      info.append(head, el('span', 'rc-aproj', project));
       const [dot, word] = AWAY_WORDS[row.state] || AWAY_WORDS.not_running;
       const state = el('span', 'rc-astat');
       state.append(el('i', 'rc-sdot ' + dot), word);
@@ -547,6 +572,39 @@
       else paintPopover();
     }
 
+    function searchBox(onInput) {
+      const input = el('input', 'rc-search');
+      input.type = 'text';
+      input.value = idle.query;
+      input.placeholder = 'Search by name';
+      input.setAttribute('aria-label', SEARCH_LABEL);
+      input.setAttribute('autocomplete', 'off');
+      input.addEventListener('input', () => onInput(input.value));
+      return input;
+    }
+
+    // Matches are all shown while searching, so there is no "Show more" then.
+    function fillResults(box, rows, isChecked, hint, onToggle) {
+      box.textContent = '';
+      const query = idle.query.trim().toLowerCase();
+      const hits = query ? rows.filter((r) => r.name.toLowerCase().includes(query)) : rows;
+      if (!hits.length) {
+        const none = el('p', 'rc-note', NO_MATCH);
+        none.setAttribute('role', 'status');
+        box.append(none);
+        return;
+      }
+      const shown = query ? hits : hits.slice(0, idle.shown);
+      box.append(awayList(shown, isChecked, hint, onToggle));
+      if (hits.length > shown.length)
+        box.append(
+          button('Show ' + (hits.length - shown.length) + ' more', 'rc-link rc-more', () => {
+            idle.shown = hits.length;
+            paintPopover();
+          }),
+        );
+    }
+
     // The link that opens the sessions that are not running, with the first rows under it.
     function idleSection(isChecked, hint, onToggle) {
       const rows = idle.rows;
@@ -556,15 +614,17 @@
       nodes.push(idleLink(count, showIdleToggle));
       if (!pick.showIdle) return nodes;
       if (rows) {
-        const shown = rows.slice(0, idle.shown);
-        nodes.push(awayList(shown, isChecked, hint, onToggle));
-        if (rows.length > shown.length)
-          nodes.push(
-            button('Show ' + (rows.length - shown.length) + ' more', 'rc-link rc-more', () => {
-              idle.shown = rows.length;
-              paintPopover();
-            }),
-          );
+        const results = el('div', 'rc-iresults');
+        const fill = () => fillResults(results, rows, isChecked, hint, onToggle);
+        fill();
+        nodes.push(
+          searchBox((text) => {
+            idle.query = text;
+            fill();
+            place();
+          }),
+          results,
+        );
       } else if (idle.failed) {
         nodes.push(
           el('p', 'rc-note w', 'Could not look for sessions.'),
@@ -581,19 +641,20 @@
       const open = rows.filter(isRunning);
       const ticked = (r) => pick.ticked.has(r.session_id);
       const panel = el('div', 'rc-pick');
-      panel.append(el('b', '', PICK_TITLE));
+      const body = el('div', 'rc-pick-body');
+      panel.append(el('b', '', PICK_TITLE), body);
       if (pick.loading) {
-        panel.append(skeleton(LOOKING));
+        body.append(skeleton(LOOKING));
       } else {
-        if (open.length) panel.append(awayList(open, ticked, NOT_RUNNING_NOTE, togglePick));
-        else panel.append(el('p', 'rc-note', NO_SESSIONS));
-        panel.append(...idleSection(ticked, NOT_RUNNING_NOTE, togglePick));
+        if (open.length) body.append(awayList(open, ticked, NOT_RUNNING_NOTE, togglePick));
+        else body.append(el('p', 'rc-note', NO_SESSIONS));
+        body.append(...idleSection(ticked, NOT_RUNNING_NOTE, togglePick));
         if (pick.showIdle && idle.rows && idle.rows.length)
-          panel.append(el('p', 'rc-note', NOT_RUNNING_NOTE));
+          body.append(el('p', 'rc-note', NOT_RUNNING_NOTE));
       }
       const resumes = (idle.rows || []).filter(ticked).length;
       if (resumes)
-        panel.append(
+        body.append(
           el('p', 'rc-note', 'Gator resumes ' + sessionCount(resumes) + ' when you confirm.'),
         );
       const n = pick.ticked.size;
@@ -870,6 +931,9 @@
       const rect = anchor.getBoundingClientRect();
       const width = popover.offsetWidth || 340;
       popover.style.top = rect.bottom + 8 + 'px';
+      if (env.innerHeight)
+        popover.style.maxHeight =
+          Math.max(160, env.innerHeight() - rect.bottom - 8 - POPOVER_MARGIN) + 'px';
       popover.style.left =
         Math.max(8, Math.min(rect.right - width, env.innerWidth() - width - 8)) + 'px';
       if (env.setPopoverBottom)
@@ -884,11 +948,12 @@
       const active =
         doc.activeElement && popover.contains(doc.activeElement) ? doc.activeElement : null;
       const focused = active && (active.getAttribute('aria-label') || active.textContent);
-      const scrolled = [...popover.querySelectorAll('.rc-away')].map((list) => list.scrollTop);
+      const scrollers = '.rc-pick-body, .rc-away';
+      const scrolled = [...popover.querySelectorAll(scrollers)].map((list) => list.scrollTop);
       const next = buildPopover(vm);
       popover.replaceWith(next);
       popover = next;
-      next.querySelectorAll('.rc-away').forEach((list, i) => {
+      next.querySelectorAll(scrollers).forEach((list, i) => {
         if (scrolled[i]) list.scrollTop = scrolled[i];
       });
       place();
@@ -988,7 +1053,10 @@
     doc.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && popover) {
         e.stopPropagation();
-        if (firstRun) dismissFirstRun();
+        if (idle.query) {
+          idle.query = '';
+          paintPopover();
+        } else if (firstRun) dismissFirstRun();
         else closePopover(true);
       }
     });
@@ -1048,6 +1116,7 @@
         now: () => Date.now(),
         clock: (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
         innerWidth: () => root.innerWidth,
+        innerHeight: () => root.innerHeight,
         onResize: (fn) => root.addEventListener('resize', fn),
         every: (fn, ms) => setInterval(() => !document.hidden && fn(), ms),
         storage: (() => {

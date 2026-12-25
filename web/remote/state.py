@@ -18,6 +18,7 @@ UNROUTED_PREFIX = "unrouted:"  # the id kept for a prompt message the channel ga
 LANE_STATES = ("live", "sleeping", "failed")
 MASTER_KEY = "master"
 AWAY_KEY = "away"
+LAST_AWAY_KEY = "away_last"
 READ_TRIES = 4
 READ_RETRY_SECONDS = 0.05
 
@@ -128,6 +129,18 @@ class State:
                 data[AWAY_KEY] = updated
             self._save(data)
             return updated
+
+    def last_away(self) -> dict | None:
+        """The sessions chosen the last time a list was confirmed. It outlives the list and the window."""
+        with self._lock:
+            value = self._peek().get(LAST_AWAY_KEY)
+        return value if isinstance(value, dict) else None
+
+    def set_last_away(self, record: dict) -> None:
+        with self._lock:
+            data = self._load()
+            data[LAST_AWAY_KEY] = record
+            self._save(data)
 
     def mark_master_seen(self, armed_at: float, now: float) -> None:
         """Records the latest clock reading on the window that was armed at `armed_at`; a window

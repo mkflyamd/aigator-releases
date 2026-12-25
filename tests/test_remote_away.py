@@ -937,3 +937,154 @@ def test_warming_scans_in_the_background_and_not_again_while_the_cache_is_fresh(
         time.sleep(0.02)
     away.warm()
     assert calls == [1]
+
+
+# ---------------------------------------------------------------- sort, remembered choice
+
+
+def active(session_id, at):
+    return {**stored_entry(session_id), "last_active_at": at}
+
+
+def test_stored_sessions_are_listed_most_recently_active_first_whatever_order_the_scan_gave(tmp_path, monkeypatch):
+    rows_of(monkeypatch)
+    counting_scan(monkeypatch, active("old", 100.0), active("newest", 900.0), active("mid", 500.0))
+    sessions = away.idle_snapshot(State(tmp_path / "s.json"))["sessions"]
+    assert [r["session_id"] for r in sessions] == ["newest", "mid", "old"]
+    assert [r["last_active_at"] for r in sessions] == [900.0, 500.0, 100.0]
+
+
+def test_a_stored_session_without_a_time_has_no_activity_hint_and_goes_last(tmp_path, monkeypatch):
+    rows_of(monkeypatch)
+    counting_scan(monkeypatch, stored_entry("none"), active("some", 5.0))
+    sessions = away.idle_snapshot(State(tmp_path / "s.json"))["sessions"]
+    assert [r["session_id"] for r in sessions] == ["some", "none"]
+    assert "last_active_at" not in sessions[1]
+
+
+def test_running_sessions_carry_no_activity_time(tmp_path, monkeypatch):
+    rows_of(monkeypatch, entry("Live", session_id="s-1"))
+    assert all("last_active_at" not in r for r in away.snapshot(State(tmp_path / "s.json"))["sessions"])
+
+
+def world_for_memory(monkeypatch):
+    modes = {"p-safe": "default", "p-wild": "bypassPermissions", "p-edit": "acceptEdits", "p-other": "default"}
+    monkeypatch.setattr(agent_state, "read_mode", lambda pty: modes[pty])
+    rows_of(
+        monkeypatch,
+        {**entry("Safe", session_id="s-safe", pty="p"), "pty_id": "p-safe"},
+        {**entry("Wild", session_id="s-wild", pty="p"), "pty_id": "p-wild"},
+        {**entry("Edit", session_id="s-edit", pty="p"), "pty_id": "p-edit"},
+    )
+
+
+def ticks(state):
+    return {r["name"]: r["preticked"] for r in away.snapshot(state)["sessions"]}
+
+
+def test_with_nothing_remembered_the_usual_rule_ticks_the_sessions_that_ask_first(tmp_path, monkeypatch):
+    world_for_memory(monkeypatch)
+    assert ticks(State(tmp_path / "s.json")) == {"Safe": True, "Wild": False, "Edit": False}
+
+
+def test_the_last_choice_is_ticked_and_what_was_left_unticked_stays_unticked(tmp_path, monkeypatch):
+    world_for_memory(monkeypatch)
+    state = State(tmp_path / "s.json")
+    away.apply_choice(state, ["s-wild"], 1.0)
+    assert ticks(state) == {"Safe": False, "Wild": True, "Edit": False}
+
+
+def test_a_session_that_was_not_on_offer_last_time_follows_the_usual_rule(tmp_path, monkeypatch):
+    world_for_memory(monkeypatch)
+    state = State(tmp_path / "s.json")
+    away.apply_choice(state, [], 1.0)
+    rows_of(
+        monkeypatch,
+        {**entry("Safe", session_id="s-safe", pty="p"), "pty_id": "p-safe"},
+        {**entry("Fresh", session_id="s-fresh", pty="p"), "pty_id": "p-other"},
+    )
+    assert ticks(state) == {"Safe": False, "Fresh": True}
+
+
+def test_choosing_nothing_is_remembered_as_choosing_nothing(tmp_path, monkeypatch):
+    world_for_memory(monkeypatch)
+    state = State(tmp_path / "s.json")
+    away.apply_choice(state, [], 1.0)
+    assert ticks(state) == {"Safe": False, "Wild": False, "Edit": False}
+
+
+def test_the_last_choice_outlives_the_list_and_the_window(tmp_path, monkeypatch):
+    world_for_memory(monkeypatch)
+    state = State(tmp_path / "s.json")
+    away.apply_choice(state, ["s-edit"], 1.0)
+    away.clear(state)
+    assert state.away() is None
+    assert ticks(State(tmp_path / "s.json")) == {"Safe": False, "Wild": False, "Edit": True}
+
+
+def test_a_remembered_session_that_is_gone_is_dropped_without_a_trace(tmp_path, monkeypatch):
+    world_for_memory(monkeypatch)
+    state = State(tmp_path / "s.json")
+    away.apply_choice(state, ["s-safe", "s-wild"], 1.0)
+    away.clear(state)
+    rows_of(monkeypatch, {**entry("Safe", session_id="s-safe", pty="p"), "pty_id": "p-safe"})
+    body = away.snapshot(state)
+    assert [r["session_id"] for r in body["sessions"]] == ["s-safe"]
+    assert body["sessions"][0]["preticked"] is True
+    assert body["idle_remembered"] == []
+
+
+def test_the_last_choice_is_the_last_one_confirmed_including_edits_made_while_remote_is_on(tmp_path, monkeypatch):
+    world_for_memory(monkeypatch)
+    state = State(tmp_path / "s.json")
+    away.apply_choice(state, ["s-safe"], 1.0)
+    away.apply_choice(state, ["s-safe", "s-edit"], 2.0)
+    away.clear(state)
+    assert ticks(state) == {"Safe": True, "Wild": False, "Edit": True}
+
+
+def test_a_damaged_record_of_the_last_choice_is_ignored(tmp_path, monkeypatch):
+    world_for_memory(monkeypatch)
+    state = State(tmp_path / "s.json")
+    state.set_last_away({"ids": "s-wild", "offered": [3, None]})
+    assert ticks(state) == {"Safe": True, "Wild": False, "Edit": False}
+    state.set_last_away({"ids": ["s-wild", 7], "offered": {"a": 1}})
+    assert ticks(state) == {"Safe": True, "Wild": True, "Edit": False}
+
+
+def test_a_remembered_session_that_is_not_running_is_ticked_even_beyond_the_shown_cap(tmp_path, monkeypatch):
+    rows_of(monkeypatch)
+    pool = [active(f"s-{i}", 1000.0 - i) for i in range(30)]
+    counting_scan(monkeypatch, *pool)
+    state = State(tmp_path / "s.json")
+    away.apply_choice(state, ["s-25"], 1.0)
+    away.clear(state)
+    sessions = away.idle_snapshot(state)["sessions"]
+    ids = [r["session_id"] for r in sessions]
+    assert ids == [f"s-{i}" for i in range(away.NOT_RUNNING_SHOWN)] + ["s-25"]
+    assert {r["session_id"] for r in sessions if r["preticked"]} == {"s-25"}
+    body = away.snapshot(state)
+    assert body["idle_remembered"] == ["s-25"]
+    assert body["idle_count"] == away.NOT_RUNNING_SHOWN + 1
+
+
+def test_a_remembered_session_that_is_not_running_is_only_named_once_the_stored_list_is_known(tmp_path, monkeypatch):
+    rows_of(monkeypatch)
+    counting_scan(monkeypatch, active("s-9", 5.0))
+    state = State(tmp_path / "s.json")
+    away.apply_choice(state, ["s-9"], 1.0)
+    away.clear(state)
+    away.forget_pool()
+    assert away.snapshot(state)["idle_remembered"] == []
+    away.stored_pool()
+    assert away.snapshot(state)["idle_remembered"] == ["s-9"]
+
+
+def test_confirming_over_the_route_remembers_the_choice_for_the_next_picker(client):
+    c, state = client
+    c.post("/api/remote/away", json={"session_ids": ["s-2"]})
+    c.post("/api/remote/disarm")
+    body = c.get("/api/remote/away").json()
+    assert body["confirmed"] is False
+    assert {r["name"]: r["preticked"] for r in body["sessions"]} == {"One": False, "Two": True}
+    assert state.last_away()["ids"] == ["s-2"]

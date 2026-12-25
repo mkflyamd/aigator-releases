@@ -150,6 +150,8 @@
   z-index: 200;
   width: 340px;
   max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
   box-sizing: border-box;
   background: var(--surface);
   color: var(--text);
@@ -450,14 +452,52 @@
 }
 
 .rc-pick,
-.rc-awaybox {
+.rc-awaybox,
+.rc-pick-body,
+.rc-iresults {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
+.rc-pick {
+  flex: 1 1 auto;
+  min-height: 0;
+}
 .rc-pick > b {
   font-size: 13px;
   font-weight: 650;
+}
+.rc-pick-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.rc-pick-body > * {
+  flex-shrink: 0;
+}
+.rc-pop,
+.rc-pick-body,
+.rc-away {
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border2) transparent;
+}
+.rc-pop::-webkit-scrollbar,
+.rc-pick-body::-webkit-scrollbar,
+.rc-away::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+.rc-pop::-webkit-scrollbar-track,
+.rc-pick-body::-webkit-scrollbar-track,
+.rc-away::-webkit-scrollbar-track {
+  background: transparent;
+}
+.rc-pop::-webkit-scrollbar-thumb,
+.rc-pick-body::-webkit-scrollbar-thumb,
+.rc-away::-webkit-scrollbar-thumb {
+  background: var(--border2);
+  border-radius: 4px;
 }
 .rc-away {
   list-style: none;
@@ -465,22 +505,29 @@
   padding: 0;
   border: 1px solid var(--border);
   border-radius: 10px;
-  max-height: min(264px, 34vh);
+  max-height: min(264px, 28vh);
   overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border2) transparent;
+  flex: none;
 }
-.rc-away::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
+.rc-search {
+  box-sizing: border-box;
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  background: var(--surface2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
 }
-.rc-away::-webkit-scrollbar-track {
-  background: transparent;
+.rc-search::placeholder {
+  color: var(--text-dim);
+  opacity: 1;
 }
-.rc-away::-webkit-scrollbar-thumb {
-  background: var(--border2);
-  border-radius: 4px;
+.rc-search:focus {
+  outline: none;
+  border-color: var(--accent);
 }
 .rc-arow + .rc-arow {
   border-top: 1px solid var(--border);

@@ -58,7 +58,7 @@ def warning(mode: str | None) -> str:
 
 def _row(entry: dict, state: str, mode: str | None) -> dict:
     peer = Peer({**entry, "title": entry.get("title") or ""})
-    return {
+    row = {
         "session_id": entry["session_id"],
         "agent": entry["agent"],
         "project_id": entry.get("project_id") or "",
@@ -69,6 +69,9 @@ def _row(entry: dict, state: str, mode: str | None) -> dict:
         "preticked": state in (OPEN, ASLEEP) and (mode is None or mode in SAFE_MODES),
         "pty_id": entry.get("pty_id", ""),
     }
+    if entry.get("last_active_at"):
+        row["last_active_at"] = entry["last_active_at"]
+    return row
 
 
 def _live_mode(entry: dict) -> str | None:
@@ -133,8 +136,9 @@ def _scan_pool() -> list[dict]:
                 "project_id": project["name"],
                 "title": rec.get("title") or "",
                 "pty_id": "",
+                "last_active_at": rec.get("last_active_at") or 0,
             }
-            found.append((rec.get("last_active_at") or 0, entry))
+            found.append((entry["last_active_at"], entry))
     found.sort(key=lambda item: item[0], reverse=True)
     return [entry for _, entry in found[:POOL_SIZE]]
 
@@ -198,24 +202,38 @@ def warm() -> None:
     threading.Thread(target=run, name="away-warm", daemon=True).start()
 
 
-def not_running_rows(exclude: set[str], limit: int = NOT_RUNNING_SHOWN) -> list[dict]:
+def _not_running_entries(pool: list[dict], exclude: set[str], limit: int, include: set[str]) -> list[dict]:
+    """The `limit` most recently active stored sessions that nothing is running, newest first, and also the
+    ones in `include` (a remembered choice) that would fall beyond the limit."""
+    entries = sorted(
+        (e for e in pool if e["session_id"] not in exclude),
+        key=lambda e: e.get("last_active_at") or 0,
+        reverse=True,
+    )
+    return [e for i, e in enumerate(entries) if i < limit or e["session_id"] in include]
+
+
+def not_running_rows(exclude: set[str], limit: int = NOT_RUNNING_SHOWN, include: set[str] = frozenset()) -> list[dict]:
     """The most recent stored sessions that nothing is running, newest first. Blocking on a cold cache."""
-    rows = []
-    for entry in stored_pool() or []:
-        if entry["session_id"] in exclude:
-            continue
-        rows.append(_row(entry, NOT_RUNNING, None))
-        if len(rows) >= limit:
-            break
-    return rows
+    entries = _not_running_entries(stored_pool() or [], exclude, limit, include)
+    return [_row(entry, NOT_RUNNING, None) for entry in entries]
 
 
-def idle_count(exclude: set[str]) -> int | None:
+def idle_count(exclude: set[str], include: set[str] = frozenset()) -> int | None:
     """How many stored sessions are not running, from the cache only: None while nothing is cached."""
     pool = _pool["rows"]
     if pool is None:
         return None
-    return min(NOT_RUNNING_SHOWN, sum(1 for e in pool if e["session_id"] not in exclude))
+    return len(_not_running_entries(pool, exclude, NOT_RUNNING_SHOWN, include))
+
+
+def _last(state: State) -> tuple[set[str], set[str]]:
+    """The sessions chosen the last time a list was confirmed, and every running one that was on offer then."""
+    record = state.last_away() or {}
+    ids, offered = record.get("ids"), record.get("offered")
+    chosen = {s for s in ids if isinstance(s, str)} if isinstance(ids, list) else set()
+    seen = {s for s in offered if isinstance(s, str)} if isinstance(offered, list) else set()
+    return chosen, seen | chosen
 
 
 def _known_rows(state: State, active: bool = True) -> tuple[dict | None, dict[str, dict]]:
@@ -228,12 +246,15 @@ def _known_rows(state: State, active: bool = True) -> tuple[dict | None, dict[st
     return away, rows
 
 
-def _flags(away: dict | None, row: dict) -> dict:
+def _flags(away: dict | None, row: dict, last: tuple[set[str], set[str]] = (set(), set())) -> dict:
     chosen = {s["session_id"] for s in (away or {}).get("sessions", [])}
     seen = set((away or {}).get("seen", []))
     sid = row["session_id"]
+    remembered, offered = last
+    preticked = True if sid in remembered else False if sid in offered else row["preticked"]
     return {
         **{k: v for k, v in row.items() if k != "pty_id"},
+        "preticked": preticked,
         "chosen": sid in chosen,
         "new": away is not None and sid not in chosen and row["state"] in (OPEN, ASLEEP) and sid not in seen,
     }
@@ -242,20 +263,26 @@ def _flags(away: dict | None, row: dict) -> dict:
 def snapshot(state: State, active: bool = True) -> dict:
     """What the picker shows at once: one row per running, asleep or chosen session, with whether it is on
     the list and whether it appeared after the list was confirmed, and how many stored sessions wait behind
-    "not running" (None until they were looked up). A list of a window that is over is not shown. Blocking,
-    but never scans the disk for stored sessions."""
+    "not running" (None until they were looked up). A list of a window that is over is not shown. A session
+    chosen the last time is ticked, one left unticked then stays unticked, and a new one follows the usual
+    rule. Blocking, but never scans the disk for stored sessions."""
     away, rows = _known_rows(state, active)
+    last = _last(state)
+    pool = _pool["rows"]
+    stored = {e["session_id"] for e in pool} if pool is not None else set()
     return {
         "confirmed": away is not None,
-        "sessions": [_flags(away, row) for row in rows.values()],
-        "idle_count": idle_count(set(rows)),
+        "sessions": [_flags(away, row, last) for row in rows.values()],
+        "idle_count": idle_count(set(rows), last[0]),
+        "idle_remembered": sorted(last[0] & stored - set(rows)),
     }
 
 
 def idle_snapshot(state: State, active: bool = True) -> dict:
-    """The stored sessions nothing is running, newest first. Blocking on a cold cache."""
+    """The stored sessions nothing is running, most recently active first. Blocking on a cold cache."""
     away, rows = _known_rows(state, active)
-    return {"sessions": [_flags(away, row) for row in not_running_rows(set(rows))]}
+    last = _last(state)
+    return {"sessions": [_flags(away, row, last) for row in not_running_rows(set(rows), include=last[0])]}
 
 
 def apply_choice(state: State, session_ids: list[str], now: float) -> tuple[list[dict], list[dict]]:
@@ -298,6 +325,8 @@ def apply_choice(state: State, session_ids: list[str], now: float) -> tuple[list
         return {"set_at": (current or {}).get("set_at") or now, "seen": seen, "sessions": sessions}
 
     state.update_away(change)
+    offered = [sid for sid, r in rows.items() if r["state"] in (OPEN, ASLEEP)]
+    state.set_last_away({"ids": wanted, "offered": offered, "at": now})
     for entry in removed:
         forget_ended(entry["session_id"])
     return added, removed
