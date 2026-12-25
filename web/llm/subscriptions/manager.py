@@ -56,19 +56,19 @@ def new_profile(provider: str, account: str | None = None, listed: list[dict] | 
 
 
 def chatgpt_models(store: tokens.TokenStore, account: str, fresh: bool = False) -> list[dict]:
-    return models.models_for_account(store, account, _post, fresh=fresh)
+    return models.models_for_account(store, account, _oauth_post, fresh=fresh)
 
 
 def forget_chatgpt_account(store: tokens.TokenStore, account: str, *, sign_out: bool) -> bool | None:
     signed_out = None
     if sign_out:
-        signed_out = signin.revoke_account(store, account, _post, _get)
+        signed_out = signin.revoke_account(store, account, _oauth_post, _oauth_get)
     store.delete(account)
     return signed_out
 
 
 def sign_in_with_chatgpt(store: tokens.TokenStore, cancel: threading.Event) -> str:
-    return signin.sign_in(open_browser=webbrowser.open, store=store, post=_post, get=_get,
+    return signin.sign_in(open_browser=webbrowser.open, store=store, post=_oauth_post, get=_oauth_get,
                           host_id_value=signin.host_id(), cancel=cancel)
 
 
@@ -170,7 +170,7 @@ _OUTCOMES = {
 }
 
 
-def _post(url: str, data: dict) -> tuple[int, dict]:
+def _oauth_post(url: str, data: dict) -> tuple[int, dict]:
     try:
         response = httpx.post(url, data=data, timeout=_TIMEOUT_SECONDS)
     except httpx.TransportError as exc:
@@ -182,7 +182,7 @@ def _post(url: str, data: dict) -> tuple[int, dict]:
     return response.status_code, body if isinstance(body, dict) else {}
 
 
-def _get(url: str) -> dict:
+def _oauth_get(url: str) -> dict:
     try:
         response = httpx.get(url, timeout=_TIMEOUT_SECONDS)
     except httpx.TransportError as exc:

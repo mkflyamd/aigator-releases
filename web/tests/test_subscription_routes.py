@@ -310,11 +310,11 @@ def test_a_failed_sign_out_still_removes_the_account_and_says_so(client, cfg, va
     def unreachable(*args, **kwargs):
         raise ConnectionError("offline")
 
-    monkeypatch.setattr(manager, "_get", lambda url: {
+    monkeypatch.setattr(manager, "_oauth_get", lambda url: {
         "revocation_endpoint": "https://auth.openai.com/oauth/revoke",
         "jwks_uri": "https://auth.openai.com/.well-known/jwks.json",
     })
-    monkeypatch.setattr(manager, "_post", unreachable)
+    monkeypatch.setattr(manager, "_oauth_post", unreachable)
 
     body = client.delete(f"{SUBS}/p1?sign_out=true", headers=HEADERS).json()
 
