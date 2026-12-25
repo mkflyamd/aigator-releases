@@ -92,7 +92,7 @@ async def create_web_pin(req: WebPinCreate):
     from skills.context.state import set_pin
     from skills.webpin import store
 
-    app_cfg = _pinnable_app(req.app_id)
+    app_cfg = await asyncio.to_thread(_pinnable_app, req.app_id)
     if not app_cfg:
         raise HTTPException(400, "unknown custom app")
     image = _decode_png(req.image_b64)

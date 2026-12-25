@@ -15,6 +15,8 @@ import threading
 import time
 from pathlib import Path
 
+import psutil
+
 from pty_host import (
     PROTOCOL_VERSION,
     host_command,
@@ -68,6 +70,17 @@ def find_host(key: str) -> dict | None:
     if not host_file(key).exists():
         return None
     return probe(key)
+
+
+def host_alive_but_unreachable(key: str) -> bool:
+    """True when the host file names a running process that find_host could not reach
+    (slow hello, other protocol version). Its terminals exist but cannot be listed.
+    A missing or stale host file means there is no host holding anything."""
+    try:
+        pid = int(json.loads(host_file(key).read_text(encoding="utf-8"))["pid"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return psutil.pid_exists(pid)
 
 
 def _launch_host(key: str) -> None:
@@ -180,6 +193,15 @@ class RemotePty:
         self.start_offset = int(reply["start"])
         self.end_offset = int(reply.get("end", self.start_offset))
         self._sock.settimeout(None)
+        self._size_listener = None
+
+    def set_size_listener(self, listener) -> None:
+        """listener(offset, cols, rows) is called, from read(), for each size the host reports."""
+        self._size_listener = listener
+
+    def wait_readable(self, timeout: float) -> bool:
+        # The host sends sizes in-band with output, so a mirror never needs to poll.
+        return True
 
     def read(self, n: int = 4096) -> str:
         while True:
@@ -194,6 +216,10 @@ class RemotePty:
             kind = msg.get("t")
             if kind == "out":
                 return msg["data"]
+            if kind == "size":
+                if self._size_listener:
+                    self._size_listener(int(msg["off"]), int(msg["cols"]), int(msg["rows"]))
+                continue
             if kind == "exit":
                 self._alive = False
                 raise EOFError

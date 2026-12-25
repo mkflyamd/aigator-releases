@@ -4,6 +4,7 @@ Kept free of FastAPI so the separate PTY host process can import it.
 """
 
 import os
+import select
 import sys
 
 
@@ -101,16 +102,29 @@ def spawn_pty(
 class _WinPtyAdapter:
     def __init__(self, proc):
         self._p = proc
+        self.pid = proc.pid
 
     def read(self, n: int = 4096) -> str:
         # pywinpty.read returns str (decoded utf-8 with replacement)
         return self._p.read(n)
 
+    def read_bytes(self, n: int = 4096) -> bytes:
+        return self._p.read(n).encode("utf-8")
+
+    def pending(self) -> None:
+        # pywinpty's native PTY exposes no count of unread output (_winpty.pyi).
+        return None
+
+    def wait_readable(self, timeout: float) -> bool:
+        return bool(select.select([self._p.fileno()], [], [], timeout)[0])
+
     def write(self, data: str) -> None:
         self._p.write(data)
 
-    def resize(self, cols: int, rows: int) -> None:
+    def resize(self, cols: int, rows: int, applied=None) -> None:
         self._p.setwinsize(rows, cols)
+        if applied:
+            applied(cols, rows)
 
     def isalive(self) -> bool:
         return self._p.isalive()
@@ -160,20 +174,32 @@ class _PosixPty:
         )
         os.close(slave)
         self._master = master
+        self.pid = self._proc.pid
 
     def read(self, n: int = 4096) -> str:
-        data = os.read(self._master, n)
-        return data.decode("utf-8", errors="replace")
+        return self.read_bytes(n).decode("utf-8", errors="replace")
+
+    def read_bytes(self, n: int = 4096) -> bytes:
+        return os.read(self._master, n)
+
+    def pending(self) -> int:
+        buf = self._fcntl.ioctl(self._master, self._termios.FIONREAD, b"\0\0\0\0")
+        return self._struct.unpack("i", buf)[0]
+
+    def wait_readable(self, timeout: float) -> bool:
+        return bool(select.select([self._master], [], [], timeout)[0])
 
     def write(self, data: str) -> None:
         os.write(self._master, data.encode("utf-8"))
 
-    def resize(self, cols: int, rows: int) -> None:
+    def resize(self, cols: int, rows: int, applied=None) -> None:
         self._fcntl.ioctl(
             self._master,
             self._termios.TIOCSWINSZ,
             self._struct.pack("HHHH", rows, cols, 0, 0),
         )
+        if applied:
+            applied(cols, rows)
 
     def isalive(self) -> bool:
         return self._proc.poll() is None

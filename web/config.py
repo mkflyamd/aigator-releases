@@ -7,6 +7,7 @@ import uuid
 import os
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import secure_store
@@ -95,8 +96,8 @@ PATCHABLE_CONFIG_KEYS = frozenset({
     "privacy_mode",     # true = logs and telemetry omit tool names, file paths and error detail
     "browser_native",   # true → use installed Chrome/Edge via CDP instead of Playwright Chromium
     "browser_prefer",   # chrome | edge | auto (used when browser_native=true)
-    "browser_profile",        # gator | personal (used when browser_native=true)
-    "browser_profile_name",   # Chrome profile directory name e.g. "Default", "Profile 1" (personal mode)
+    "browser_profile",        # legacy: gator | personal — personal no longer opens CDP
+    "browser_profile_name",   # legacy Chrome profile directory name; no longer used
     # LLM Gateway
     "llm_gateway_url",
     "llm_gateway_key_header",
@@ -122,6 +123,14 @@ PATCHABLE_CONFIG_KEYS = frozenset({
     # Teams remote control of the OpenCode terminal - off by default, see
     # web/teams_remote_control.py
     "teams_remote_control_enabled",
+    # Slack self-DM remote control, same switch semantics - see web/remote/slack_channel.py
+    "slack_remote_control_enabled",
+    # Remote control settings, checked on save by remote/settings.py
+    "remote_default_project",
+    "remote_agent_name",
+    "remote_session_idle_hours",
+    "remote_stale_minutes",
+    "remote_peer_messages_per_hour",
     # Global kill-switch for agent-completed browser payments - default False,
     # deliberately not surfaced as a Settings UI toggle (see issue #152:
     # product decision is "not ready to let this app move money"). Enforced
@@ -175,10 +184,6 @@ PATCHABLE_CONFIG_KEYS = frozenset({
     # False (the default), browser Notifications are created with silent:true.
     "notifications_enabled",
     "notification_sounds_enabled",
-    # Coding-agent terminal theme: "dark" (default), "light", "auto" (follows
-    # the Gator UI theme). TUI apps like Crush use dark-oriented color schemes,
-    # so dark is the safe default. Users can toggle from the Code tab topbar.
-    "terminal_theme",
     # Tool budget — optional skills the user has explicitly enabled as always-on.
     # Values are skill_id strings from shared._OPTIONAL_ALWAYS_ON_SKILLS.
     # Empty list (default) means no optional skills are always-on;
@@ -367,6 +372,22 @@ def _refresh_backup(target: Path) -> None:
         _log.warning("Could not refresh config backup: %s", exc)
 
 
+# Windows refuses to replace a file that another handle (a reader, an indexer, antivirus) holds open for a moment.
+_REPLACE_ATTEMPTS = 8
+_REPLACE_BACKOFF_SECONDS = 0.05
+
+
+def _replace_with_retry(src, dst) -> None:
+    for attempt in range(_REPLACE_ATTEMPTS):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == _REPLACE_ATTEMPTS - 1:
+                raise
+            time.sleep(_REPLACE_BACKOFF_SECONDS * (attempt + 1))
+
+
 def _atomic_write_json(data: dict, target: Path) -> None:
     fd, tmp_name = tempfile.mkstemp(prefix="config.", suffix=".tmp", dir=target.parent)
     try:
@@ -374,7 +395,7 @@ def _atomic_write_json(data: dict, target: Path) -> None:
             json.dump(data, handle, indent=2)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_name, target)
+        _replace_with_retry(tmp_name, target)
     finally:
         try:
             if os.path.exists(tmp_name):

@@ -8,7 +8,9 @@
   ipcMain,
   globalShortcut,
   screen,
+  systemPreferences,
 } = require('electron');
+const remoteEye = require('./remote-eye');
 const { applyMediaPermissions } = require('./media-permissions');
 const { applyBrowserPermissions, createPermissionPrompt } = require('./browser-permissions');
 const { applyNavigationPolicy, setToolbarAttacher, _hostMatches } = require('./navigation-policy');
@@ -17,6 +19,7 @@ const paneTrace = require('./pane-trace').createPaneTrace({
   enabled: process.env.AIGATOR_PANE_TRACE === '1',
 });
 const { resolveAtlassianUrls } = require('./atlassian-urls');
+const { slackBadgeFromTitle, teamsBadgeFromTitle, nativeBadgeScript } = require('./native-badge');
 const { createHudRecorder } = require('./hud_recorder');
 const { confirmQuit } = require('./quit-guard');
 const path = require('path');
@@ -124,14 +127,19 @@ const _backendAvailable = (() => {
 const SPAWN_BACKEND = !process.env.GATOR_URL && _backendAvailable;
 const GATOR_PORT = app.isPackaged ? 8000 : 8002;
 const GATOR_URL = process.env.GATOR_URL || `http://127.0.0.1:${GATOR_PORT}`;
-// Per-launch secret proving to the backend that a request comes from this shell.
-// Only generated when the shell spawns the backend itself.
-const SHELL_KEY = SPAWN_BACKEND ? require('crypto').randomBytes(32).toString('hex') : '';
-// Host-consent key for MCP servers that need to run outside the sandbox. Kept by the OS credential store
-// (safeStorage) in userData; the backend only verifies with it. Generated here, before startBackend, so it is in the
-// backend's environment at spawn. No backend spawn (attached mode) means no consent channel, and the route says so.
+// Per-launch secret proving to the backend that a request comes from this shell. A launcher that started the
+// backend (the tray, a dev script) generated this key and hands it over in the environment; the shell only
+// generates its own when it also spawned the backend, so the key it sends is the key the backend verifies.
+const SHELL_KEY =
+  process.env.AIGATOR_SHELL_KEY ||
+  (SPAWN_BACKEND ? require('crypto').randomBytes(32).toString('hex') : '');
+// Host-consent key for MCP servers that need to run outside the sandbox. When the shell spawns the backend itself it
+// keeps this in the OS credential store (safeStorage) in userData; when an attached backend was started by a
+// launcher, the launcher's key arrives in the environment and must win — a locally generated one would not verify.
 const { createConsentKeyStore, registerHostConsent } = require('./host-consent-main');
-const CONSENT_KEY = SPAWN_BACKEND ? createConsentKeyStore().get() : '';
+// May be replaced in whenReady from the credential store (safeStorage reports unavailable until the app is ready,
+// which made every launch's key ephemeral and every stored approval stop verifying after a restart).
+let CONSENT_KEY = process.env.AIGATOR_CONSENT_KEY || '';
 
 // Set only by tray/aigator_tray.py for the Electron process whose lifecycle
 // owns the stable watchdog. Dev/secondary shells may attach to a backend, but
@@ -1179,9 +1187,11 @@ let _webPinLabel = '';
 let _webPinKind = '';
 let _webPinAnnounce = '';
 const _sendToGator = (channel, payload) => {
-  if (gatorView && !gatorView.webContents.isDestroyed()) {
-    gatorView.webContents.send(channel, payload);
-  }
+  try {
+    if (gatorView && !gatorView.webContents.isDestroyed()) {
+      gatorView.webContents.send(channel, payload);
+    }
+  } catch {}
 };
 const _webPin = require('./web-pin').createWebPin({
   getPane: (appId) => {
@@ -1315,9 +1325,16 @@ function createWindow() {
   });
   win.loadURL('data:text/html,<html><body style="margin:0;background:transparent"></body></html>');
   win.on('close', (e) => {
-    if (_quitConfirmed) return;
+    // macOS: the red button closes the window and keeps the app in the dock (base
+    // behavior); quitting goes through Cmd+Q/the menu, where before-quit confirms.
+    if (_quitConfirmed || IS_MAC) return;
     e.preventDefault();
     _confirmThenQuit();
+  });
+  win.on('closed', () => {
+    // Release the reference when the window really closes (the macOS red button,
+    // or the final shutdown), so app.on('activate') recreates it from the dock.
+    win = null;
   });
 
   // ΓöÇΓöÇ Gator view ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
@@ -1546,6 +1563,17 @@ function createWindow() {
   // Transparent so the area below the bar (shown only while the star bubble or menu is open) lets the pane show through.
   toolbarView.setBackgroundColor('#00000000');
   toolbarView.webContents.loadFile(path.join(__dirname, 'toolbar.html'));
+  // A fresh toolbar page has no eye, banner or popover until the module is injected again.
+  toolbarView.webContents.on('did-finish-load', () => {
+    _remoteInjected = false;
+    _remoteRetryAt = 0;
+    _remoteBannerH = 0;
+    _remotePopoverBottom = 0;
+    _remoteGrow = null;
+    _remoteEyeSync();
+    _ensureRemoteEye();
+    layout();
+  });
   win.contentView.addChildView(toolbarView);
   // Hide until an external app activates. _layoutNow() will show it.
   if (toolbarView.setVisible) toolbarView.setVisible(false);
@@ -4312,32 +4340,20 @@ setTimeout(scanAll, 500);
   }, 300);
 
   // ΓöÇΓöÇ Slack unread badge poller ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
-  // The Slack Web API token is for a different/old workspace, so we can't
-  // fetch unread counts via conversations.list. Instead, read the count
-  // directly from the Slack WebContentsView's DOM: Slack marks unread
-  // channels/DMs with .p-channel_sidebar__channel--unread. Forward the count
-  // to the Gator view's updateRailBadge so the dock badge stays in sync.
-  // Runs regardless of which app is active (Slack is always loaded).
-  let _lastSlackUnread = -1;
+  // Slack and Teams put their own unread counts in the window title ("1 new item",
+  // "(5) Chat | ..."). Forward those so the rail badge shows the number the user sees in
+  // the native app. A missing or destroyed view clears the count. A present Slack page with
+  // no count (signed out, or everything read) is a real zero; a present Teams page with no
+  // count falls back to the chat-list count.
+  // Sent every tick, not only on change, so a reloaded Gator view picks the counts back up.
+  // Runs regardless of which app is active (both views are always loaded).
   setInterval(() => {
-    if (!slackView || !slackView.webContents || slackView.webContents.isDestroyed()) return;
-    // The Slack view may be hidden (setVisible(false)) but its DOM is still
-    // live ΓÇö executeJavaScript works on hidden views.
-    slackView.webContents
-      .executeJavaScript('document.querySelectorAll(".p-channel_sidebar__channel--unread").length')
-      .then((count) => {
-        if (typeof count !== 'number') return;
-        if (count === _lastSlackUnread) return; // no change
-        _lastSlackUnread = count;
-        if (gatorView && gatorView.webContents && !gatorView.webContents.isDestroyed()) {
-          gatorView.webContents
-            .executeJavaScript(
-              'if(typeof updateRailBadge==="function"){updateRailBadge("slack",' + count + ');}',
-            )
-            .catch(() => {});
-        }
-      })
-      .catch(() => {});
+    if (!gatorView || !gatorView.webContents || gatorView.webContents.isDestroyed()) return;
+    const report = (view, id, parse) => {
+      gatorView.webContents.executeJavaScript(nativeBadgeScript(view, id, parse)).catch(() => {});
+    };
+    report(slackView, 'slack', slackBadgeFromTitle);
+    report(teamsView, 'teams', teamsBadgeFromTitle);
   }, 15000);
 
   // Pass a getter for the active external view so Back/Forward in the Navigate
@@ -4487,8 +4503,9 @@ function _layoutNow() {
     const extW = w - gatorSliver;
     if (showToolbar) {
       const top = TOOLBAR_H + _permBarOffset();
-      toolbarView.setBounds({ x: 0, y: 0, width: extW, height: top + _toolbarExpandedH });
-      activeView.setBounds({ x: 0, y: top, width: extW, height: h - top });
+      const { appY, toolbarH } = _remoteToolbarBounds(top);
+      toolbarView.setBounds({ x: 0, y: 0, width: extW, height: toolbarH });
+      activeView.setBounds({ x: 0, y: appY, width: extW, height: h - appY });
     } else {
       activeView.setBounds({ x: 0, y: 0, width: extW, height: h });
     }
@@ -4508,13 +4525,9 @@ function _layoutNow() {
     const extW = w - gatorW;
     if (showToolbar) {
       const top = TOOLBAR_H + _permBarOffset();
-      toolbarView.setBounds({
-        x: 0,
-        y: 0,
-        width: extW - SEAM,
-        height: top + _toolbarExpandedH,
-      });
-      activeView.setBounds({ x: 0, y: top, width: extW - SEAM, height: h - top });
+      const { appY, toolbarH } = _remoteToolbarBounds(top);
+      toolbarView.setBounds({ x: 0, y: 0, width: extW - SEAM, height: toolbarH });
+      activeView.setBounds({ x: 0, y: appY, width: extW - SEAM, height: h - appY });
     } else {
       activeView.setBounds({ x: 0, y: 0, width: extW - SEAM, height: h });
     }
@@ -4533,6 +4546,8 @@ function _layoutNow() {
 
   // After any layout change, sync the toolbar's state so the URL/back-forward
   // reflect the now-active app immediately (not just on the next nav event).
+  _remoteEyeSync();
+  if (showToolbar) _ensureRemoteEye();
   if (showToolbar) _toolbarPushState();
   paneTrace.layoutApplied();
 }
@@ -5306,6 +5321,240 @@ ipcMain.on('toolbar:ready', (e) => {
   _toolbarPushState();
   _pushThemeToToolbar();
 });
+
+// ── Remote control eye in the toolbar ───────────────────────────────────────
+// The toolbar page's CSP allows inline scripts only, so main fetches the shared eye module
+// (/static/remote-header.js and .css) from the backend and injects it. Main polls the status and
+// pushes it; the page's own calls come back through remote:call, limited to remote-eye.js's allow-list.
+// Only the main window's toolbar is injected, so pop-out windows have no eye.
+const REMOTE_POLL_MS = 15000;
+const REMOTE_GROW_MS = 120;
+let _remoteAssets = null;
+let _remoteInjecting = false;
+let _remoteInjected = false;
+let _remoteRetryAt = 0;
+let _remotePollTimer = null;
+let _remoteBannerH = 0;
+let _remotePopoverBottom = 0;
+let _remoteDismissed = [];
+let _remoteEyeOnToolbar = false;
+let _remoteGrow = null;
+let _remoteGrowTimer = null;
+
+const _isGatorSender = (e) =>
+  !!gatorView && !gatorView.webContents.isDestroyed() && e.sender.id === gatorView.webContents.id;
+
+async function _remoteCall(method, pathname, body) {
+  const headers = {};
+  if (method !== 'GET') {
+    const { csrf_token } = await _backendRequest('GET', '/api/csrf');
+    if (typeof csrf_token !== 'string' || !csrf_token) return { ok: false, data: {} };
+    headers['X-CSRF-Token'] = csrf_token;
+  }
+  const res = await _backendRequest(method, pathname, {
+    headers,
+    body: method === 'GET' ? undefined : body,
+    response: true,
+  });
+  let data = {};
+  try {
+    data = JSON.parse(res.text);
+  } catch {}
+  return { ok: res.status >= 200 && res.status < 300, data };
+}
+
+async function _remoteLoadAssets() {
+  if (_remoteAssets) return _remoteAssets;
+  const [js, css] = await Promise.all(
+    remoteEye.MODULE_PATHS.map(async (assetPath) => {
+      const res = await _backendRequest('GET', assetPath, { response: true });
+      if (res.status !== 200) throw new Error('HTTP ' + res.status + ' for ' + assetPath);
+      return res.text;
+    }),
+  );
+  _remoteAssets = { js, css };
+  return _remoteAssets;
+}
+
+async function _ensureRemoteEye() {
+  const wc = _liveToolbarWebContents();
+  if (!wc || _remoteInjected || _remoteInjecting || Date.now() < _remoteRetryAt) return;
+  _remoteInjecting = true;
+  try {
+    const assets = await _remoteLoadAssets();
+    if (wc.isDestroyed()) return;
+    await wc.insertCSS(assets.css);
+    await wc.executeJavaScript(assets.js);
+    await wc.executeJavaScript('window.gatorToolbarRemoteEye.start()');
+    _remoteInjected = true;
+    _remoteEyeSync();
+  } catch (error) {
+    _remoteInjected = false;
+    _remoteRetryAt = Date.now() + 30000;
+    console.error('[toolbar] Remote control eye not loaded: ' + error.message);
+  } finally {
+    _remoteInjecting = false;
+  }
+}
+
+async function _remotePush() {
+  const wc = _liveToolbarWebContents();
+  if (!wc || !_remoteInjected) return;
+  try {
+    const { ok, data } = await _remoteCall('GET', remoteEye.STATUS_PATH);
+    if (ok && !wc.isDestroyed()) wc.send('remote:status', data);
+  } catch {}
+}
+
+// The eye lives on the toolbar while that view is showing; polling and the in-app eyes follow it.
+function _remoteEyeSync() {
+  const active = _toolbarVisible && _remoteInjected;
+  // The toolbar's own status is old while it is hidden, so it is told when it is the one showing.
+  if (active !== _remoteEyeOnToolbar) {
+    _remoteEyeOnToolbar = active;
+    _liveToolbarWebContents()?.send('remote:active', active);
+    _sendToGator('remote:toolbar-eye', active);
+  }
+  if (active && !_remotePollTimer) {
+    // A fresh status first, then the shared dismissals again, so nothing is judged against the old status.
+    _remotePush().then(() => {
+      if (_remoteEyeOnToolbar)
+        _liveToolbarWebContents()?.send('remote:dismissed', _remoteDismissed);
+    });
+    _remotePollTimer = setInterval(_remotePush, REMOTE_POLL_MS);
+  } else if (!active && _remotePollTimer) {
+    clearInterval(_remotePollTimer);
+    _remotePollTimer = null;
+  }
+  if (!active && _remotePopoverBottom) {
+    _remotePopoverBottom = 0;
+    _remoteGrow = null;
+    _liveToolbarWebContents()?.send('remote:close');
+  }
+}
+
+function _prefersReducedMotion() {
+  try {
+    return !!systemPreferences.getAnimationSettings().prefersReducedMotion;
+  } catch {
+    return false;
+  }
+}
+
+// While the popover opens the toolbar view grows to fit it; with reduced motion it jumps straight there.
+function _remoteViewHeight() {
+  const target = remoteEye.toolbarLayout(
+    TOOLBAR_H + _permBarOffset(),
+    _remoteBannerH,
+    _remotePopoverBottom,
+  ).viewHeight;
+  if (!_remoteGrow) return target;
+  const t = Math.min(1, (Date.now() - _remoteGrow.start) / REMOTE_GROW_MS);
+  if (t >= 1) return target;
+  return Math.round(_remoteGrow.from + (target - _remoteGrow.from) * (1 - (1 - t) * (1 - t)));
+}
+
+// The app starts below the toolbar, the permission bar and the Remote control banner row; the eye popover and
+// the star bubble overlap the app, so the toolbar view grows to whichever reaches lowest.
+function _remoteToolbarBounds(top) {
+  const { appY } = remoteEye.toolbarLayout(top, _remoteBannerH, _remotePopoverBottom);
+  return { appY, toolbarH: Math.max(_remoteViewHeight(), appY + _toolbarExpandedH) };
+}
+
+function _remoteStartGrow(from) {
+  if (_prefersReducedMotion()) return;
+  _remoteGrow = { from, start: Date.now() };
+  if (_remoteGrowTimer) return;
+  _remoteGrowTimer = setInterval(() => {
+    const done = !_remoteGrow || Date.now() - _remoteGrow.start >= REMOTE_GROW_MS;
+    if (done) {
+      clearInterval(_remoteGrowTimer);
+      _remoteGrowTimer = null;
+      _remoteGrow = null;
+      layout();
+      return;
+    }
+    try {
+      toolbarView.setBounds({ ...toolbarView.getBounds(), height: _remoteViewHeight() });
+    } catch {}
+  }, 16);
+}
+
+ipcMain.handle('remote:call', async (e, req) => {
+  const call = _isMainToolbar(e) ? remoteEye.cleanCall(req) : null;
+  if (!call) return { ok: false, data: { detail: 'That is not available here.' } };
+  try {
+    return await _remoteCall(call.method, call.path, call.body);
+  } catch {
+    return { ok: false, data: {} };
+  }
+});
+
+ipcMain.on('remote:ready', (e) => {
+  if (!_isMainToolbar(e)) return;
+  _remoteEyeSync();
+  _remotePush();
+});
+
+ipcMain.on('remote:banner-height', (e, px) => {
+  if (!_isMainToolbar(e)) return;
+  const next = remoteEye.pixels(px);
+  if (next === _remoteBannerH) return;
+  _remoteBannerH = next;
+  layout();
+});
+
+ipcMain.on('remote:popover-bottom', (e, px) => {
+  if (!_isMainToolbar(e)) return;
+  const next = remoteEye.pixels(px);
+  if (next === _remotePopoverBottom) return;
+  const before = remoteEye.toolbarLayout(TOOLBAR_H, _remoteBannerH, _remotePopoverBottom);
+  const opening = _remotePopoverBottom === 0;
+  _remotePopoverBottom = next;
+  const after = remoteEye.toolbarLayout(TOOLBAR_H, _remoteBannerH, next);
+  if (opening && win && toolbarView) {
+    try {
+      win.contentView.addChildView(toolbarView);
+    } catch {}
+  }
+  if (after.viewHeight > before.viewHeight) _remoteStartGrow(before.viewHeight);
+  else _remoteGrow = null;
+  layout();
+});
+
+ipcMain.on('remote:open-settings', (e, tab) => {
+  if (!_isMainToolbar(e) || tab !== 'remote') return;
+  if (!gatorVisible) {
+    gatorVisible = true;
+    layout();
+    lastHideShow = 'show';
+    _syncGatorSqueezed(false);
+  }
+  try {
+    gatorView.webContents.focus();
+    gatorView.webContents
+      .executeJavaScript("window.openSettingsPanel && window.openSettingsPanel('remote')")
+      .catch(() => {});
+  } catch {}
+});
+
+// Banner dismissals are shared between the toolbar and the in-app instance.
+ipcMain.on('remote:dismissed', (e, ids) => {
+  const clean = _isMainToolbar(e) ? remoteEye.cleanDismissed(ids) : null;
+  if (!clean) return;
+  _remoteDismissed = clean;
+  _sendToGator('remote:dismissed-changed', clean);
+});
+ipcMain.on('remote:dismissed-from-gator', (e, ids) => {
+  const clean = _isGatorSender(e) ? remoteEye.cleanDismissed(ids) : null;
+  if (!clean) return;
+  _remoteDismissed = clean;
+  _liveToolbarWebContents()?.send('remote:dismissed', clean);
+});
+ipcMain.handle('remote:get-dismissed', (e) =>
+  _isMainToolbar(e) || _isGatorSender(e) ? _remoteDismissed : [],
+);
+ipcMain.handle('remote:get-toolbar-eye', (e) => _isGatorSender(e) && _remoteEyeOnToolbar);
 
 ipcMain.on('toolbar:web-pin-start', (e) => {
   if (!_isMainToolbar(e)) return;
@@ -6553,10 +6802,12 @@ app.whenReady().then(() => {
     splashWin = null;
   });
 
+  if (SPAWN_BACKEND && !CONSENT_KEY) CONSENT_KEY = createConsentKeyStore().get();
   startBackend();
-  // Register the host-consent IPC as soon as the app is ready. The renderer only asks; this process fetches the
-  // preview, shows a native dialog, and (on Allow) signs the host-approval digest for the backend to store.
-  if (SPAWN_BACKEND) {
+  // Register the host-consent IPC as soon as the app is ready, whenever there is a key to sign with — including the
+  // launcher-provided key of an attached backend. The renderer only asks; this process fetches the preview, shows a
+  // native dialog, and (on Allow) signs the host-approval digest for the backend to store.
+  if (CONSENT_KEY) {
     registerHostConsent({
       gatorUrl: GATOR_URL,
       consentKey: CONSENT_KEY,
@@ -6602,6 +6853,10 @@ app.on('before-quit', (e) => {
     _confirmThenQuit();
     return;
   }
+  if (_remotePollTimer) {
+    clearInterval(_remotePollTimer);
+    _remotePollTimer = null;
+  }
   if (_toolbarNavPoll) {
     clearInterval(_toolbarNavPoll);
     _toolbarNavPoll = null;
@@ -6615,7 +6870,11 @@ app.on('before-quit', (e) => {
 // background (e.g. user is recording another app).
 // Requests go to the backend this shell actually runs (GATOR_URL) with the shell
 // key; mutating calls first fetch a CSRF token for the same Host.
-function _backendRequest(method, pathname, { headers = {}, body, timeoutMs = 5000 } = {}) {
+function _backendRequest(
+  method,
+  pathname,
+  { headers = {}, body, timeoutMs = 5000, response = false } = {},
+) {
   return new Promise((resolve, reject) => {
     const u = new URL(GATOR_URL);
     const transport = require(u.protocol === 'https:' ? 'https' : 'http');
@@ -6640,6 +6899,7 @@ function _backendRequest(method, pathname, { headers = {}, body, timeoutMs = 500
         res.setEncoding('utf8');
         res.on('data', (c) => (d += c));
         res.on('end', () => {
+          if (response) return resolve({ status: res.statusCode, text: d });
           try {
             resolve(JSON.parse(d));
           } catch {

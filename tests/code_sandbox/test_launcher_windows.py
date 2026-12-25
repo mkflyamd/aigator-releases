@@ -224,6 +224,64 @@ def test_scrub_refuses_when_ac_or_its_parent_is_a_link(tmp_path, monkeypatch):
     assert (real / "top.txt").exists()
 
 
+def _redirected(run):
+    """The paths a contained process resolves the known folders and temp to under a run folder."""
+    return (
+        run / "AppData" / "Roaming",
+        run / "AppData" / "Local" / "Packages" / lw.PROFILE_NAME / "AC",
+        run / "Packages" / lw.PROFILE_NAME / "AC" / "Temp",
+    )
+
+
+def test_known_folders_are_created_where_the_container_resolves_them(tmp_path):
+    run = tmp_path / "run"
+    run.mkdir()
+    lw.prepare_known_folders(lw.PROFILE_NAME, build_env({}, run, None, platform="win32"))
+    assert all(path.is_dir() for path in _redirected(run))
+
+
+def test_known_folders_follow_the_profile_in_use(tmp_path):
+    run = tmp_path / "run"
+    run.mkdir()
+    shell = lw.PROFILE_NAME + lw.SHELL_PROFILE_SUFFIX
+    lw.prepare_known_folders(shell, build_env({}, run, None, platform="win32"))
+    assert (run / "AppData" / "Local" / "Packages" / shell / "AC").is_dir()
+    assert (run / "Packages" / shell / "AC" / "Temp").is_dir()
+    assert not (run / "Packages" / lw.PROFILE_NAME).exists()
+
+
+def test_known_folders_are_a_noop_without_a_profile_variable(tmp_path, caplog):
+    run = tmp_path / "run"
+    run.mkdir()
+    lw.prepare_known_folders(lw.PROFILE_NAME, {})
+    assert list(run.iterdir()) == []
+
+
+def test_known_folder_failure_is_never_raised(tmp_path, monkeypatch):
+    def boom(*args, **kwargs):
+        raise OSError("access denied")
+
+    monkeypatch.setattr(Path, "mkdir", boom)
+    lw.prepare_known_folders(lw.PROFILE_NAME, {"USERPROFILE": str(tmp_path / "run")})
+
+
+def test_launch_creates_the_known_folders_before_running(fake):
+    seen = []
+
+    def run_contained(*_args, **_kwargs):
+        seen.extend(path.is_dir() for path in _redirected(fake.run))
+        return sandbox.SandboxResult(0, "", "", False)
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(lw, "_run_contained", run_contained)
+    try:
+        lw.launch(SandboxRequest(argv=["python"], cwd=fake.run, env=build_env({}, fake.run, None, platform="win32"),
+                                 runtime_paths=[], read_paths=[], write_paths=[], network=False, timeout=5))
+    finally:
+        monkeypatch.undo()
+    assert seen == [True, True, True]
+
+
 def test_ledger_add_does_not_duplicate_entries(tmp_path, monkeypatch):
     monkeypatch.setattr(lw, "ledger_path", lambda: tmp_path / "g.json")
     lw._ledger_add_per_run("S-1-15-2-9", tmp_path)
@@ -815,6 +873,32 @@ def test_teardown_that_leaves_an_entry_behind_starts_the_background_repair(fake,
     lw.launch(fake.req())
     assert fake.runs == 1 and fake.repairs == 1
     assert lw._ledger_load()["per_run"] == [[SID, str(fake.run)]]
+
+
+def test_a_refused_launch_whose_grants_could_not_be_revoked_says_so(fake, monkeypatch):
+    monkeypatch.setattr(lw, "_grant", lambda path, sid, perm, **kw: TIMED_OUT)
+    monkeypatch.setattr(lw, "_revoke", lambda path, sid, **kw: TIMED_OUT)
+    monkeypatch.setattr(lw, "_dacl_aces", _aces(PROGRAM_FILES_SDDL))
+    with pytest.raises(sandbox.SandboxUnavailable) as caught:
+        lw.launch(fake.req(write=[fake.tmp]))
+    assert caught.value.teardown_failed is True
+    assert fake.repairs == 1
+
+
+def test_a_refused_launch_that_revoked_everything_does_not_claim_a_leftover(fake):
+    fake.grant_error = (1, sandbox.SandboxUnavailable("denied"))
+    with pytest.raises(sandbox.SandboxUnavailable) as caught:
+        lw.launch(fake.req(read=[fake.tmp], write=[fake.tmp / "w"]))
+    assert caught.value.teardown_failed is False
+
+
+def test_each_revoke_gets_only_what_is_left_of_the_teardown_budget(fake, monkeypatch):
+    import dataclasses
+
+    seen = []
+    monkeypatch.setattr(lw, "_revoke_ok", lambda sid, path, timeout=None: seen.append(timeout) or True)
+    lw.launch(dataclasses.replace(fake.req(read=[fake.tmp]), teardown_seconds=30))
+    assert len(seen) == 2 and all(0 < t <= 30 for t in seen) and seen[1] <= seen[0]
 
 
 def test_a_clean_teardown_starts_no_repair(fake):

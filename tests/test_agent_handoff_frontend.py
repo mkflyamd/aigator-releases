@@ -14,11 +14,15 @@ def test_scripts_load_before_terminal_module():
     assert limit < terminal and handoff < terminal
 
 
-def test_tab_has_continue_button_excluded_from_tab_gestures():
-    assert "gtp-tab-handoff" in TERM
-    assert "agentHandoff.openDialog" in TERM
-    assert "e.target.classList.contains('gtp-tab-handoff')" in TERM
-    assert "e.target === handoff" in TERM
+def test_tab_kebab_menu_lists_hand_off_then_open_then_restart():
+    assert "kebab.className = 'gtp-tab-restart gtp-tab-kebab';" in TERM
+    assert "e.target === x || e.target === kebab" in TERM
+    assert "gtp-tab-handoff" not in TERM and "gtp-tab-popout" not in TERM
+    menu = TERM[TERM.index("function _genAgentOpenTabMenu"):TERM.index("function _genAgentForceRestartTab")]
+    order = [menu.index(label) for label in ("Hand off to another agent", "Open in its own window", "Restart session")]
+    assert order == sorted(order)
+    assert "agentHandoff.openDialog({ tabId, sess })" in menu
+    assert "_genAgentForceRestartTab(tabId, id, null)" in menu
 
 
 def test_start_sends_handoff_id_and_delivers_prompt():
@@ -41,10 +45,10 @@ def test_restart_and_close_use_the_session_agent():
     assert "keepStateAgent: sess.agent !== state.agent" in TERM
 
 
-def test_plus_opens_the_agent_menu_and_keeps_the_project_agent():
+def test_plus_opens_the_agent_menu_and_changes_the_default_only_after_a_successful_start():
     assert "newBtn.onclick = () => _genAgentOpenNewMenu(tabId, newBtn);" in TERM
     assert "gtp-tab-new-menu" not in TERM
-    assert "_genAgentStart(tabId, agent, state.projectId, state.repoPath, {" in TERM
+    assert "await _genAgentStart(tabId, agent, projectId, _genAgentFolder(state), {" in TERM
     assert "keepStateAgent: true," in TERM
     assert "_genAgentNewSession(tabId, agent)" in TERM
 
@@ -74,7 +78,7 @@ def test_every_extra_agent_has_a_label_and_an_icon():
     sys.path.insert(0, str(STATIC.parent))
     import generic_agent
 
-    label_map = TERM.split("const _GEN_EXTRA_AGENT_LABELS = {")[1].split(chr(10) + "};")[0]
+    label_map = TERM.split("const _GEN_EXTRA_AGENT_LABELS = {")[1].split("\n};")[0]
     labels = dict(re.findall(r"^  '?([\w-]+)'?: '([^']+)',$", label_map, re.M))
     for agent, (label, _, _) in generic_agent.EXTRA_AGENTS.items():
         assert labels.get(agent) == label, agent
@@ -93,7 +97,7 @@ def test_menu_lists_installed_extras_below_the_core_agents():
 
 
 def test_output_feeds_limit_detector_and_activity_clock():
-    assert "sess._lastOutputAt = Date.now();" in TERM
+    assert "agentHistory.noteOutput(sess, Date.now());" in TERM
     assert "agentLimitDetect.feed(sess, msg.data, (s) => agentHandoff.offerOnLimit(s))" in TERM
 
 
@@ -105,7 +109,7 @@ def test_output_branch_tracks_bracketed_paste_mode():
     assert "sess._bracketedPaste = paste.enabled;" in TERM
     assert "sess._bracketedPasteTail = paste.tail;" in TERM
     # tracked in the same branch that stamps the output clock
-    assert TERM.index("sess._lastOutputAt = Date.now();") < TERM.index("sess._bracketedPaste = paste.enabled;")
+    assert TERM.index("agentHistory.noteOutput(sess, Date.now());") < TERM.index("sess._bracketedPaste = paste.enabled;")
     assert "const BRACKETED_ON = ESC + '[?2004h';" in HANDOFF
     assert "const BRACKETED_OFF = ESC + '[?2004l';" in HANDOFF
 
@@ -115,6 +119,12 @@ def test_readiness_requires_bracketed_paste():
     # the probe deliver() uses builds the session-shaped object from the flag
     assert "bracketedPaste: !!sess._bracketedPaste," in HANDOFF
     assert "draftPrompt(sess, prompt, sessionProbe)" in HANDOFF
+
+
+def test_readiness_clock_ignores_the_working_indicator_quiet_window():
+    # output right after a connect or resize must still count, or a fast-painting target never looks ready
+    assert "lastOutputAt: sess._lastRawOutputAt," in HANDOFF
+    assert TERM.index("sess._lastRawOutputAt = Date.now();") < TERM.index("if (Date.now() >= (sess._quietUntil || 0) && window.agentHistory) {")
 
 
 def test_paste_text_is_stripped_of_terminal_controls():
@@ -172,3 +182,7 @@ def test_menu_badges_installed_agents_that_run_outside_the_gateway():
     assert "routed[item.dataset.agent] !== false" in TERM
     assert "badge.textContent = 'Unmanaged';" in TERM
     assert ".gtp-new-menu-badge" in (STATIC / "style.css").read_text(encoding="utf-8")
+
+
+def test_handoff_starts_the_new_agent_in_the_selected_worktree():
+    assert "_genAgentStart(tabId, target, project.projectId, _genAgentFolder(state), {" in HANDOFF

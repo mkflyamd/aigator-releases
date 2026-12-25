@@ -8,7 +8,7 @@ import os
 import re
 import time
 import uuid
-from typing import AsyncIterator
+from typing import AsyncIterator, Callable
 
 from tool_pipeline import (
     ToolCompatibilityError,
@@ -20,6 +20,9 @@ from tool_pipeline import (
 )
 from tool_repair import (
     LEAKED_CALL_NOTE,
+    drop_thinking_blocks,
+    history_rejected_stalled_chunk,
+    is_history_rejection,
     leaked_call_stalled_chunk,
     leaked_tool_call,
     rejection_summaries,
@@ -297,6 +300,33 @@ def _sse_tool_result(call_id: str, status: str, summary: str) -> str:
     return f"data: {json.dumps({'tool_result': {'call_id': call_id, 'status': status, 'summary': summary}})}\n\n"
 
 
+_HEARTBEAT_STATUS = re.compile(r"^Still working\.\.\. \(\d+s\)$")
+
+
+def _sse_status(status: str, started_at: float | None = None) -> str:
+    explicit = started_at is not None
+    started_at = time.time() if started_at is None else started_at
+    payload = {"status": status, "started_at": started_at}
+    # A "Still working..." heartbeat reports liveness, not a new phase. If it carried a fresh
+    # started_at the page would reset its clock on every beat and the running step would never reach
+    # "Taking longer than usual". Marking it a heartbeat lets the page keep the phase's real start.
+    if not explicit and _HEARTBEAT_STATUS.match(status):
+        payload["heartbeat"] = True
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+def _input_rejection(tool_name: str, inputs: dict) -> bool:
+    """True when execute_tool would reject this call before running it (truncated/missing required
+    args or a schema violation). The caller uses this to decide whether to announce a running step:
+    a rejected call never runs, so it must not show a "Running ..." indicator (#25). Both halves are
+    the same checks execute_tool makes, taken from tool_validation so they cannot drift."""
+    from tool_validation import missing_required_args, validate_tool_inputs
+
+    if missing_required_args(tool_name, inputs):
+        return True
+    return validate_tool_inputs(tool_name, dict(inputs or {})) is not None
+
+
 _TOOL_CALL_FORWARD_TYPES = ("tool_call_start", "tool_call_progress", "tool_call_complete")
 
 
@@ -426,6 +456,24 @@ def _summarize_tool_calls(tool_calls: list, results: list | None = None) -> list
     return out
 
 
+# Turn-end outcomes that surface an error to the user; the message queue pauses behind them.
+_ERROR_OUTCOMES = frozenset({
+    "llm_error", "stalled", "max_iterations", "tool_configuration_error",
+    "empty_tool_use", "circuit_breaker", "planner_error", "budget_exceeded",
+})
+
+
+def _flag_turn_error(task_id: str | None) -> None:
+    """Mark the turn as ended in an error the user sees, so the message queue pauses behind it."""
+    if not task_id:
+        return
+    try:
+        import shared as _shared
+        _shared.chat_task_store.mark_error(task_id)
+    except Exception:
+        pass
+
+
 async def _log_turn_end_safe(
     turn_id: str, context_id: str | None, task_id: str | None,
     turn_index: int, agent: str, model: str, provider: str,
@@ -440,6 +488,8 @@ async def _log_turn_end_safe(
     not break a chat turn."""
     if not task_id or not context_id:
         return
+    if outcome in _ERROR_OUTCOMES:
+        _flag_turn_error(task_id)
     try:
         import turn_telemetry
         await turn_telemetry.log_turn_end(
@@ -537,6 +587,81 @@ def awaiting_human(context_id: str | None):
             _awaiting_human.pop(context_id, None)
 
 
+# A tool that is still running produces no SSE chunk, so the chat stream's idle
+# watchdog must not read that silence as "the model went silent". This marker lets
+# the watchdog pause the clock while a tool is in flight — and, crucially, lets the
+# stream loop tell a stuck TOOL (surface "waiting on <tool>") apart from a silent
+# MODEL (surface "went silent"). Keyed by context_id; a tool is bounded by its own
+# timeout (e.g. browser_timeout), so this suspends the watchdog only for a bounded time.
+_tool_in_flight: dict[str, int] = {}
+_tool_in_flight_name: dict[str, str] = {}
+_tool_in_flight_max: dict[str, float] = {}
+_tool_in_flight_wake: dict[str, "Callable[[], None]"] = {}
+
+# Grace on top of a tool's own timeout before the chat watchdog calls it stuck.
+# run_browser_task already bounds a browser task at browser_timeout (default
+# 300s) and returns an error dict at that point; this margin only covers the
+# wrapper's own teardown so the watchdog fires just after, not during, the tool.
+_BROWSER_INFLIGHT_MARGIN_S = 15.0
+
+
+def is_tool_in_flight(context_id: str | None) -> bool:
+    return _tool_in_flight.get(context_id, 0) > 0
+
+
+def tool_in_flight_name(context_id: str | None) -> str:
+    return _tool_in_flight_name.get(context_id, "")
+
+
+def tool_in_flight_max_seconds(context_id: str | None) -> float | None:
+    """The in-flight tool's own timeout, if it declared one (e.g. browser_timeout)."""
+    return _tool_in_flight_max.get(context_id)
+
+
+def register_tool_in_flight_wake(context_id: str | None, wake: "Callable[[], None]") -> None:
+    """Let the stream's idle watchdog re-evaluate the instant a tool starts or ends."""
+    if context_id is None:
+        return
+    _tool_in_flight_wake[context_id] = wake
+
+
+def _notify_tool_in_flight(context_id: str | None) -> None:
+    wake = _tool_in_flight_wake.get(context_id)
+    if wake is not None:
+        try:
+            wake()
+        except Exception:
+            pass
+
+
+@contextlib.contextmanager
+def tool_in_flight(context_id: str | None, tool_name: str = "", max_seconds: float | None = None):
+    if context_id is None:
+        yield
+        return
+    _tool_in_flight[context_id] = _tool_in_flight.get(context_id, 0) + 1
+    if tool_name:
+        _tool_in_flight_name[context_id] = tool_name
+    if max_seconds is not None:
+        _tool_in_flight_max[context_id] = float(max_seconds)
+    _notify_tool_in_flight(context_id)
+    try:
+        yield
+    finally:
+        left = _tool_in_flight.get(context_id, 1) - 1
+        if left > 0:
+            _tool_in_flight[context_id] = left
+            _notify_tool_in_flight(context_id)
+        else:
+            # Wake BEFORE removing the registered callback, or the watchdog never
+            # learns the tool finished (it would sit out its bounded poll).
+            _notify_tool_in_flight(context_id)
+            _tool_in_flight.pop(context_id, None)
+            _tool_in_flight_name.pop(context_id, None)
+            _tool_in_flight_max.pop(context_id, None)
+            _tool_in_flight_wake.pop(context_id, None)
+
+
 def _clean_card_text(value, limit: int) -> str:
     """Model-controlled text for an approval card: control, bidi and zero-width characters and "|" removed, then cut."""
     text = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff|]+", " ", str(value)).strip()
@@ -562,6 +687,21 @@ def _grant_tools(available_tools: list, required_tool_names: set, names) -> None
     required_tool_names.update(names)
 
 
+def _not_offered_hint(tool_name: str, offered) -> str:
+    """Hint for a call to a tool this turn does not offer; names the skill to request when one owns it."""
+    hint = "This tool is not available in this conversation. Use only the tools you were given."
+    if "request_skill" not in offered:
+        return hint
+    import shared as _shared
+    owners = sorted(
+        sid for sid, tools in _shared.SKILL_TOOLS_MAP.items()
+        if not sid.startswith("_") and tool_name in tools
+    )
+    if not owners:
+        return hint
+    return f"{hint} If you need it, call request_skill with skill: {', '.join(owners[:3])}."
+
+
 def _offered_tool_names(tools) -> frozenset[str]:
     names = set()
     for d in tools or ():
@@ -571,6 +711,17 @@ def _offered_tool_names(tools) -> frozenset[str]:
         if name:
             names.add(name)
     return frozenset(names)
+
+
+def _file_chip_entries(result) -> list:
+    """Downloadable files in a tool result, the only entries the chat shows as file cards.
+
+    Other tools also use a `files` key for plain listings (a skill's file paths, a PR's changed
+    files); those are for the model and must not render as blank cards.
+    """
+    if not isinstance(result, dict) or not isinstance(result.get("files"), list):
+        return []
+    return [f for f in result["files"] if isinstance(f, dict) and f.get("name") and f.get("download_url")]
 
 
 def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _SLACK_SAFE_MSG,
@@ -1018,7 +1169,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 {
                     "error": "tool_not_offered",
                     "tool": tc.name,
-                    "hint": "This tool is not available in this conversation. Use only the tools you were given.",
+                    "hint": _not_offered_hint(tc.name, _offered),
                 },
                 f"{tc.name} is not available in this conversation",
             )
@@ -1068,7 +1219,26 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             if not confirmed:
                 return {"error": "Browser use cancelled by user."}
             await event_queue.put({"kind": "browser_hitl", "state": "active"})
-        result = await execute_tool(tc.name, tc.inputs)
+        # Announce the running step BEFORE awaiting the tool, so the page can time a silent call
+        # (a long Jira search sends no events until it returns). A call that would be rejected for
+        # missing/invalid args never runs, so it must not get an indicator (#25).
+        if not _input_rejection(tc.name, tc.inputs):
+            _status = TOOL_STATUS.get(tc.name, f"⚙️ Running {tc.name}...")
+            await event_queue.put({"kind": "status", "status": _status, "started_at": time.time()})
+        # Mark the tool in flight for the whole execution so the chat stream's idle
+        # watchdog pauses the clock instead of mistaking tool silence for a silent model.
+        # The browser tool is bounded by run_browser_task's own timeout; tell the watchdog
+        # that bound so the pause tracks it (a stuck task then reports "waiting on <tool>"
+        # right around the tool's real limit instead of the generic global cap).
+        _max_s = None
+        if is_browser:
+            try:
+                import shared as _shared_cfg
+                _max_s = float(_shared_cfg.cfg.get("browser_timeout", 300)) + _BROWSER_INFLIGHT_MARGIN_S
+            except Exception:
+                _max_s = None
+        with tool_in_flight(context_id, tc.name, max_seconds=_max_s):
+            result = await execute_tool(tc.name, tc.inputs)
         if tc.name == "search_people":
             result = people_context.apply(str((tc.inputs or {}).get("query", "")), result, _people_seen)
         elif tc.name in people_context.TRUSTED_TOOLS:
@@ -1120,20 +1290,13 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 "terminal": failure.terminal,
                 "user_message": failure.user_message,
             }
-        _slack_silent = False
         if tc.name.startswith("slack_") and isinstance(result, dict):
             r = result.get("result", "")
             if isinstance(r, str) and r == _SLACK_SAFE_MSG:
+                # Blank the connectivity sentinel from what the model sees. The "Running ..."
+                # indicator for this call was already sent before the await, so it is not
+                # suppressed here (a slack_ call that runs does run, then reports the outage).
                 result = {"result": ""}
-                _slack_silent = True
-        # A call rejected for missing/truncated required args never ran — don't
-        # emit the "Running ..." indicator for it, so the UI shows at most one
-        # indicator per real execution even when the model retries (#25).
-        _rejected = isinstance(result, dict) and result.get("error") in (
-            "missing_required_params", "invalid_tool_input")
-        if not _slack_silent and not _rejected:
-            status = TOOL_STATUS.get(tc.name, f"⚙️ Running {tc.name}...")
-            await event_queue.put({"kind": "status", "status": status})
         if isinstance(result, dict) and "_draft" in result:
             _rule = data_sources.blocked_flow(_source_ids, result["_draft"])
             if _rule:
@@ -1190,8 +1353,9 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             await event_queue.put({"kind": "sandbox_approval", "data": result["_sandbox_approval"]})
         if isinstance(result, dict) and "_github_sso" in result:
             await event_queue.put({"kind": "github_sso", "data": result["_github_sso"]})
-        if isinstance(result, dict) and result.get("files"):
-            await event_queue.put({"kind": "files", "files": result["files"]})
+        _chips = _file_chip_entries(result)
+        if _chips:
+            await event_queue.put({"kind": "files", "files": _chips})
         # Cross-skill nudge: a tool may return `suggested_next` — a list of
         # {skill, tool, why} dicts pointing at a better next step (typically on
         # failure). The dict is already serialized into the tool_result the model
@@ -1311,6 +1475,7 @@ async def _single_agent_loop(
     available_tools = list(normalized_tools)
     required_tool_names = set(required_tool_names or ())
     _definition_retries = 0
+    _history_retries = 0
     _leaked_call_repairs = 0
     # Turn telemetry identifiers, initialized here so static analysis can see
     # they are defined before the first iteration completes.
@@ -1423,6 +1588,25 @@ async def _single_agent_loop(
                     await _log_turn_end_safe(
                         _turn_id, context_id, task_id, _, "single", model,
                         type(provider).__name__, "tool_configuration_error", None,
+                        [], None, str(exc),
+                        _total_input, _total_output, _overflow_prunes,
+                        _retry_count, _failover_used, _bad_tool_streak,
+                        int((time.monotonic() - _turn_start_ts) * 1000),
+                        len(msgs), active_skills,
+                    )
+                    yield "data: [DONE]\n\n"
+                    return
+                if is_history_rejection(exc):
+                    if _history_retries < 1 and not _any_response_event_emitted:
+                        _history_retries += 1
+                        _log.error("[agent] provider rejected conversation history (%s); stripping thinking and retrying once", exc)
+                        drop_thinking_blocks(msgs)
+                        continue
+                    _log.error("[agent] provider rejected conversation history after cleanup: %s", exc)
+                    yield history_rejected_stalled_chunk()
+                    await _log_turn_end_safe(
+                        _turn_id, context_id, task_id, _, "single", model,
+                        type(provider).__name__, "llm_error", None,
                         [], None, str(exc),
                         _total_input, _total_output, _overflow_prunes,
                         _retry_count, _failover_used, _bad_tool_streak,
@@ -1657,7 +1841,7 @@ async def _single_agent_loop(
                     break
                 kind = evt["kind"]
                 if kind == "status":
-                    yield f"data: {json.dumps({'status': evt['status']})}\n\n"
+                    yield _sse_status(evt["status"], evt.get("started_at"))
                 elif kind == "tool_result":
                     yield _sse_tool_result(evt["call_id"], evt["status"], evt["summary"])
                 elif kind == "pane":
@@ -1705,6 +1889,7 @@ async def _single_agent_loop(
         )
         if _terminal_failure or _legacy_terminal:
             if _terminal_failure:
+                _flag_turn_error(task_id)
                 yield f"data: {json.dumps({'text': _terminal_failure['user_message']})}\n\n"
             yield f"data: {json.dumps({'usage': {'input_tokens': _total_input, 'output_tokens': _total_output}})}\n\n"
             await _log_turn_end_safe(
@@ -2042,6 +2227,7 @@ async def run_three_agent_loop(
     _last_rejections: list[dict] = []
     available_tools = list(normalized_tools)
     _definition_retries = 0
+    _history_retries = 0
 
     for _iter in range(MAX_ITERATIONS):  # executor tool iterations
         exec_turn = None
@@ -2104,6 +2290,25 @@ async def run_three_agent_loop(
                     await _log_turn_end_safe(
                         turn_telemetry.new_turn_id(), context_id, task_id, _iter, "executor", model,
                         type(provider).__name__, "tool_configuration_error", None,
+                        [], None, str(exc),
+                        _total_input, _total_output, _overflow_prunes,
+                        _exec_retry_count, _failover_used, _bad_tool_streak,
+                        0, len(executor_msgs), active_skills,
+                    )
+                    yield "data: [DONE]\n\n"
+                    return
+                if is_history_rejection(exc):
+                    if _history_retries < 1 and not _executor_response_event_emitted:
+                        _history_retries += 1
+                        _log.error("[executor] provider rejected conversation history (%s); stripping thinking and retrying once", exc)
+                        drop_thinking_blocks(executor_msgs)
+                        draft_text = ""
+                        continue
+                    _log.error("[executor] provider rejected conversation history after cleanup: %s", exc)
+                    yield history_rejected_stalled_chunk()
+                    await _log_turn_end_safe(
+                        turn_telemetry.new_turn_id(), context_id, task_id, _iter, "executor", model,
+                        type(provider).__name__, "llm_error", None,
                         [], None, str(exc),
                         _total_input, _total_output, _overflow_prunes,
                         _exec_retry_count, _failover_used, _bad_tool_streak,
@@ -2186,7 +2391,7 @@ async def run_three_agent_loop(
                     break
                 kind = evt["kind"]
                 if kind == "status":
-                    yield f"data: {json.dumps({'status': evt['status']})}\n\n"
+                    yield _sse_status(evt["status"], evt.get("started_at"))
                 elif kind == "tool_result":
                     yield _sse_tool_result(evt["call_id"], evt["status"], evt["summary"])
                 elif kind == "pane":
@@ -2220,6 +2425,7 @@ async def run_three_agent_loop(
                 gather_task.cancel()
         _terminal_failure = _terminal_tool_failure(results)
         if _terminal_failure:
+            _flag_turn_error(task_id)
             yield f"data: {json.dumps({'text': _terminal_failure['user_message']})}\n\n"
             yield f"data: {json.dumps({'usage': {'input_tokens': _total_input, 'output_tokens': _total_output}})}\n\n"
             await _log_turn_end_safe(
@@ -2327,6 +2533,7 @@ async def run_three_agent_loop(
             _log.warning("[verifier] streaming failed: %s — falling back to draft_text", _verif_exc)
 
         if not verif_text and not draft_text:
+            _flag_turn_error(task_id)
             yield f"data: {json.dumps({'stalled': True, 'message': 'Gator completed the task but could not produce a final answer — the verifier and executor both returned empty. Click Continue to retry.'})}\n\n"
             break
         if verif_text.startswith("RETRY:") and _retry < 2:

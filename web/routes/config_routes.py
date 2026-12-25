@@ -232,14 +232,36 @@ async def toggle_optional_skill(request: Request):
     }
 
 
+def _sync_remote_window(cfg: dict, switched_on: list[str]) -> None:
+    """Turning a channel switch on opens the 12 hour window; turning the last one off closes it."""
+    from remote import settings as remote_settings, status
+    from remote.state import shared
+
+    if not any(cfg.get(k) for k in remote_settings.SWITCH_KEYS):
+        status.disarm(shared())
+    elif switched_on:
+        status.arm(shared())
+
+
 @router.patch("/api/config")
 async def patch_config(request: Request):
     body = await request.json()
-    cfg = _load_config()
-    for k, v in body.items():
-        if k in PATCHABLE_CONFIG_KEYS:
-            cfg[k] = v
-    _save_config(cfg)
+    from remote import settings as remote_settings
+
+    refusal = remote_settings.validate(body)
+    if refusal:
+        raise HTTPException(status_code=400, detail=refusal)
+    switched_on: list[str] = []
+
+    def _apply(cfg):
+        for k, v in body.items():
+            if k in PATCHABLE_CONFIG_KEYS:
+                if k in remote_settings.SWITCH_KEYS and v is True and not cfg.get(k):
+                    switched_on.append(k)
+                cfg[k] = v
+
+    cfg = _update_config(_apply)
+    _sync_remote_window(cfg, switched_on)
     from log_sanitizer import refresh_privacy_mode
 
     refresh_privacy_mode()
@@ -1128,6 +1150,7 @@ async def save_user_profile(req: UserProfileRequest):
 
 import uuid as _uuid
 
+_KEY_HEADER_TYPES = ("gateway", "openai-compatible")  # mirrors app.js showHeader
 _PROFILE_CHECK_DEADLINE = 6  # seconds; covers DNS stalls httpx timeouts don't
 _UNREACHABLE_WARNING = (
     "Saved, but the endpoint could not be reached yet — check your network/VPN. "
@@ -1373,6 +1396,11 @@ async def create_or_update_llm_profile(req: dict = Body(...)):
     profile = dict(req)
     if not profile.get("id"):
         profile["id"] = str(_uuid.uuid4())
+
+    # The form hides the key-header field for direct providers but still submits
+    # its gateway default; honoring it sends the key in the wrong header.
+    if profile.get("type") not in _KEY_HEADER_TYPES:
+        profile["api_key_header"] = ""
 
     # Reject loopback URLs for non-temporary profiles — prevents test configs
     # (e.g. a local vLLM on 127.0.0.1) from leaking into production config.json

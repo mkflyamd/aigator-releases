@@ -194,6 +194,7 @@ function makeContext(extra = {}) {
     document,
     console,
     setTimeout: () => 0,
+    setInterval: () => 0,
     clearTimeout() {},
     localStorage: { getItem: () => null, setItem() {} },
     addEventListener() {},
@@ -216,6 +217,9 @@ function agentStrip(order = ['a', 'b', 'c'], activeId = 'a', { popOut = false } 
     tpState: { type: 'code_agent' },
     _caSessionKey: (id) => id,
     _activeTabId: 'T',
+    // app.js owns the tab-arrow helpers; this sandbox loads only the terminal scripts.
+    _wireTabScrollArrows: () => () => {},
+    _tabRevealInfo: () => ({ outOfView: false, target: 0 }),
     WebSocket: class {},
     DOMParser: class {
       parseFromString() {
@@ -322,19 +326,15 @@ test('keys pressed on a control inside a tab do not activate or move the tab', (
   assert.equal(ctx.document.activeElement, close);
 });
 
-test('restart, pop-out and close buttons have explicit names, as does the new-terminal button', () => {
+test('the session actions and close buttons have explicit names, as does the new-terminal button', () => {
   const { strip } = agentStrip(['a', 'b'], 'a', { popOut: true });
   const tab = tabsOf(strip)[0];
   const buttons = tab.children.filter((c) => c.tag === 'button');
   assert.deepEqual(
     buttons.map((b) => b.getAttribute('aria-label')),
-    [
-      'Restart Claude a',
-      'Continue Claude a in another agent',
-      'Open Claude a in its own window',
-      'Close Claude a',
-    ],
+    ['Session actions', 'Close Claude a'],
   );
+  assert.equal(buttons[0].getAttribute('aria-haspopup'), 'menu');
   assert.equal(strip.querySelector('.gtp-tab-new').getAttribute('aria-label'), 'New terminal');
 });
 

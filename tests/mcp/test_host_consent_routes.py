@@ -102,3 +102,54 @@ def test_the_preview_route_reads_the_stored_connection_and_never_trusts_the_call
     assert body["digest"] == DIGEST
     assert body["connection_id"] == CID
     assert body["asks"] is True  # a key is present, so consent can be asked
+    assert body["problem_code"] == ""  # a host server: the dialog is the right next step
+    assert "launch" in body
+
+
+def test_the_preview_says_a_containable_server_needs_no_host_dialog(keyed):
+    # A server that can run in the sandbox has no host step. The preview says so in a machine-readable code, so the
+    # renderer never has to match the English sentence to know "not a host server" from a real error.
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(consent, "needs_consent", lambda conn: "")
+    try:
+        r = TestClient(app, headers=KEY).get(f"/api/config/mcp/{CID}/host-consent/preview")
+    finally:
+        monkeypatch.undo()
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["runs_on_host"] is False
+    assert body["problem_code"] == "containable"
+    assert body["problem"]
+
+
+def test_a_stored_consent_starts_the_server_and_a_refusal_starts_nothing(keyed, stored, monkeypatch):
+    import time
+    started = []
+    monkeypatch.setattr(mcp_routes, "_connect_after_preparation", lambda cid: started.append(cid))
+    sig = consent._signature(CID, DIGEST)
+    assert _post({"digest": DIGEST, "signature": "forged"}, {**CSRF, **KEY}).status_code == 403
+    time.sleep(0.05)
+    assert started == []
+    assert _post({"digest": DIGEST, "signature": sig}, {**CSRF, **KEY}).status_code == 200
+    deadline = time.monotonic() + 2
+    while not started and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert started == [CID]  # approving the dialog is the user asking for it to run: the row must not wait for a second click
+
+
+def test_a_stored_consent_clears_the_failure_left_by_the_refused_start(keyed, monkeypatch):
+    # The sandbox refusing the first start leaves a connect_error on the row. Once the user allows the server it is
+    # no longer failed: left in place, the row keeps reading as failed (red) until the background connect replaces it.
+    row = {"id": CID, "connect_error": "linear: subprocess closed stdout\nAccess is denied.", "connect_status": "failed"}
+
+    def update(connection_id, mutate):
+        mutate(row)
+        return True
+
+    from marketplace import mcp_service
+    monkeypatch.setattr(mcp_service, "update_connection", update)
+    monkeypatch.setattr(mcp_routes, "_connect_after_preparation", lambda cid: None)
+    sig = consent._signature(CID, DIGEST)
+    assert _post({"digest": DIGEST, "signature": sig}, {**CSRF, **KEY}).status_code == 200
+    assert "connect_error" not in row
+    assert row["sandbox"]["host_consent"]["digest"] == DIGEST

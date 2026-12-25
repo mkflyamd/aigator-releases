@@ -318,18 +318,36 @@ async def logo():
 
 # ── Server Lifecycle ──────────────────────────────────────────────────────────
 
+def _restart_env() -> dict:
+    """The environment for a restarted uvicorn. The shell and consent keys are popped from `os.environ` at import
+    (`security.py`, `mcp/consent.py`), so a child started from a plain copy of the environment would silently drop the
+    channel on every restart; carry the keys this process verifies with."""
+    import security
+    from mcp import consent
+
+    env = dict(os.environ)
+    if security._SHELL_KEY:
+        env["AIGATOR_SHELL_KEY"] = security._SHELL_KEY
+    if consent._KEY:
+        env["AIGATOR_CONSENT_KEY"] = consent._KEY
+    return env
+
+
+async def _restart_process() -> None:
+    await asyncio.sleep(1)
+    subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "web.app:app", "--port", "8000", "--reload"],
+        cwd=str(ROOT),
+        env=_restart_env(),
+        creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW) if sys.platform == "win32" else 0,
+    )
+    await asyncio.sleep(1)
+    os._exit(0)
+
+
 @router.post("/api/server/restart")
 async def server_restart():
-    async def _restart():
-        await asyncio.sleep(1)
-        subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "web.app:app", "--port", "8000", "--reload"],
-            cwd=str(ROOT),
-            creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW) if sys.platform == "win32" else 0,
-        )
-        await asyncio.sleep(1)
-        os._exit(0)
-    asyncio.create_task(_restart())
+    asyncio.create_task(_restart_process())
     return {"ok": True}
 
 

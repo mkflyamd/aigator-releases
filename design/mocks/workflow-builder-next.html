@@ -1,7 +1,10 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Workflow Builder, next (React Flow vocabulary)</title>
-<!--
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Workflow Builder, next (React Flow vocabulary)</title>
+    <!--
   Workflow Builder, rework of v3 (2026-12-12). Replaces 2026-12-12-builder-v3-dock.html.
   Rules this mock obeys:
    - The builder is a standalone document window. No app dock, no dock-lookalike rail, no webview chrome.
@@ -12,442 +15,2016 @@
    - DOM + marker markup mirrors React Flow's output; this is a mock, not the library.
   Tokens verbatim from web/static/style.css (:root and [data-theme='light']).
 -->
-<style>
-*{box-sizing:border-box}
-:root{--page:#05080f;--page-text:#dbeafe;--page-dim:#6b8db5;--page-border:#1e293b}
-body{margin:0;background:var(--page);color:var(--page-text);font:14px/1.5 -apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',system-ui,sans-serif}
-.bar{position:sticky;top:0;z-index:100;display:flex;gap:14px 22px;align-items:center;flex-wrap:wrap;padding:10px 24px;background:#0a0f1a;border-bottom:1px solid var(--page-border);font-size:12px;color:var(--page-dim)}
-.bar b{color:var(--page-text);font-size:13px}
-.seg{display:inline-flex;background:#1a2332;border:1px solid var(--page-border);border-radius:9px;padding:2px;gap:2px}
-.seg button{border:0;background:none;padding:5px 11px;border-radius:7px;font-size:12px;color:var(--page-dim);cursor:pointer;font-family:inherit}
-.seg button[aria-pressed=true]{background:#111827;color:var(--page-text);box-shadow:0 1px 3px rgba(0,0,0,.25)}
-.stage{padding:20px 24px 8px;overflow-x:auto}
-.cap{font-size:12px;color:var(--page-dim);margin:10px 0 0;max-width:1280px}
-.notes{max-width:1280px;margin:8px 24px 80px;font-size:13px;color:var(--page-dim)}
-.notes h2{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--page-dim);margin:28px 0 10px}
-.notes table{border-collapse:collapse;width:100%;font-size:12.5px}
-.notes th,.notes td{border-bottom:1px solid var(--page-border);padding:7px 10px;text-align:left;vertical-align:top}
-.notes th{color:var(--page-text);font-weight:600;font-size:11px;letter-spacing:.06em;text-transform:uppercase}
-.notes td:first-child{color:var(--page-text);white-space:nowrap}
-.notes code{background:#111827;border:1px solid var(--page-border);border-radius:6px;padding:1px 6px;font-size:12px;color:#dbeafe}
-.notes .yes{color:#4ade80}.notes .no{color:#f59e0b}
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      :root {
+        --page: #05080f;
+        --page-text: #dbeafe;
+        --page-dim: #6b8db5;
+        --page-border: #1e293b;
+      }
+      body {
+        margin: 0;
+        background: var(--page);
+        color: var(--page-text);
+        font:
+          14px/1.5 -apple-system,
+          BlinkMacSystemFont,
+          'SF Pro Text',
+          'Segoe UI',
+          system-ui,
+          sans-serif;
+      }
+      .bar {
+        position: sticky;
+        top: 0;
+        z-index: 100;
+        display: flex;
+        gap: 14px 22px;
+        align-items: center;
+        flex-wrap: wrap;
+        padding: 10px 24px;
+        background: #0a0f1a;
+        border-bottom: 1px solid var(--page-border);
+        font-size: 12px;
+        color: var(--page-dim);
+      }
+      .bar b {
+        color: var(--page-text);
+        font-size: 13px;
+      }
+      .seg {
+        display: inline-flex;
+        background: #1a2332;
+        border: 1px solid var(--page-border);
+        border-radius: 9px;
+        padding: 2px;
+        gap: 2px;
+      }
+      .seg button {
+        border: 0;
+        background: none;
+        padding: 5px 11px;
+        border-radius: 7px;
+        font-size: 12px;
+        color: var(--page-dim);
+        cursor: pointer;
+        font-family: inherit;
+      }
+      .seg button[aria-pressed='true'] {
+        background: #111827;
+        color: var(--page-text);
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+      }
+      .stage {
+        padding: 20px 24px 8px;
+        overflow-x: auto;
+      }
+      .cap {
+        font-size: 12px;
+        color: var(--page-dim);
+        margin: 10px 0 0;
+        max-width: 1280px;
+      }
+      .notes {
+        max-width: 1280px;
+        margin: 8px 24px 80px;
+        font-size: 13px;
+        color: var(--page-dim);
+      }
+      .notes h2 {
+        font-size: 12px;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--page-dim);
+        margin: 28px 0 10px;
+      }
+      .notes table {
+        border-collapse: collapse;
+        width: 100%;
+        font-size: 12.5px;
+      }
+      .notes th,
+      .notes td {
+        border-bottom: 1px solid var(--page-border);
+        padding: 7px 10px;
+        text-align: left;
+        vertical-align: top;
+      }
+      .notes th {
+        color: var(--page-text);
+        font-weight: 600;
+        font-size: 11px;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+      }
+      .notes td:first-child {
+        color: var(--page-text);
+        white-space: nowrap;
+      }
+      .notes code {
+        background: #111827;
+        border: 1px solid var(--page-border);
+        border-radius: 6px;
+        padding: 1px 6px;
+        font-size: 12px;
+        color: #dbeafe;
+      }
+      .notes .yes {
+        color: #4ade80;
+      }
+      .notes .no {
+        color: #f59e0b;
+      }
 
-/* ───────── frame: the builder window ───────── */
-.frame,.frame *{box-sizing:border-box}
-.frame{--bg:#0a0f1a;--surface:#111827;--surface1:#0e1520;--surface2:#1a2332;--surface3:#1f2d40;--border:#1e3a52;--border2:#2a4a6b;--accent:#4ade80;--accent2:#22c55e;--text:#dbeafe;--text-dim:#6b8db5;--text-sub:#4a6a8a;--danger:#ef4444;--warn:#f59e0b;--success:#4ade80;--radius:12px;--radius-sm:8px;--topbar-h:40px;--accent-rgb:74,222,128;--shadow:0 4px 16px rgba(0,0,0,.45);--shadow-lift:0 12px 28px rgba(0,0,0,.55);--field-bg:rgba(255,255,255,.06);--field-bd:rgba(255,255,255,.11);--field-bd-f:rgba(255,255,255,.2);--dot:#1f2d40;
-  width:1280px;height:760px;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;position:relative;color:var(--text);color-scheme:dark;font-size:14px}
-.frame.light{--bg:#f0f4f8;--surface:#ffffff;--surface1:#f8fafc;--surface2:#e8eef5;--surface3:#dde5ef;--border:#cbd5e1;--border2:#94a3b8;--accent:#16a34a;--accent2:#15803d;--text:#0f172a;--text-dim:#475569;--text-sub:#64748b;--danger:#dc2626;--warn:#d97706;--success:#16a34a;--accent-rgb:22,163,74;--shadow:0 4px 16px rgba(15,23,42,.14);--shadow-lift:0 12px 28px rgba(15,23,42,.22);--field-bg:#f8fafc;--field-bd:#cbd5e1;--field-bd-f:#94a3b8;--dot:#c3cfdd;color-scheme:light}
-.frame button{font-family:inherit}
-.frame svg.i{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+      /* ───────── frame: the builder window ───────── */
+      .frame,
+      .frame * {
+        box-sizing: border-box;
+      }
+      .frame {
+        --bg: #0a0f1a;
+        --surface: #111827;
+        --surface1: #0e1520;
+        --surface2: #1a2332;
+        --surface3: #1f2d40;
+        --border: #1e3a52;
+        --border2: #2a4a6b;
+        --accent: #4ade80;
+        --accent2: #22c55e;
+        --text: #dbeafe;
+        --text-dim: #6b8db5;
+        --text-sub: #4a6a8a;
+        --danger: #ef4444;
+        --warn: #f59e0b;
+        --success: #4ade80;
+        --radius: 12px;
+        --radius-sm: 8px;
+        --topbar-h: 40px;
+        --accent-rgb: 74, 222, 128;
+        --shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+        --shadow-lift: 0 12px 28px rgba(0, 0, 0, 0.55);
+        --field-bg: rgba(255, 255, 255, 0.06);
+        --field-bd: rgba(255, 255, 255, 0.11);
+        --field-bd-f: rgba(255, 255, 255, 0.2);
+        --dot: #1f2d40;
+        width: 1280px;
+        height: 760px;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        overflow: hidden;
+        position: relative;
+        color: var(--text);
+        color-scheme: dark;
+        font-size: 14px;
+      }
+      .frame.light {
+        --bg: #f0f4f8;
+        --surface: #ffffff;
+        --surface1: #f8fafc;
+        --surface2: #e8eef5;
+        --surface3: #dde5ef;
+        --border: #cbd5e1;
+        --border2: #94a3b8;
+        --accent: #16a34a;
+        --accent2: #15803d;
+        --text: #0f172a;
+        --text-dim: #475569;
+        --text-sub: #64748b;
+        --danger: #dc2626;
+        --warn: #d97706;
+        --success: #16a34a;
+        --accent-rgb: 22, 163, 74;
+        --shadow: 0 4px 16px rgba(15, 23, 42, 0.14);
+        --shadow-lift: 0 12px 28px rgba(15, 23, 42, 0.22);
+        --field-bg: #f8fafc;
+        --field-bd: #cbd5e1;
+        --field-bd-f: #94a3b8;
+        --dot: #c3cfdd;
+        color-scheme: light;
+      }
+      .frame button {
+        font-family: inherit;
+      }
+      .frame svg.i {
+        width: 14px;
+        height: 14px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.8;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        flex: none;
+      }
 
-/* topbar, 40px, window controls left = gator shell convention */
-.tb{height:var(--topbar-h);display:flex;align-items:center;gap:8px;padding:0 12px 0 4px;background:var(--surface);border-bottom:1px solid var(--border);position:relative;z-index:50}
-.wc{display:flex;gap:1px;margin-right:6px}
-.wb{width:26px;height:26px;background:none;border:0;border-radius:7px;color:var(--text-dim);cursor:pointer;display:flex;align-items:center;justify-content:center}
-.wb:hover{background:var(--surface2);color:var(--text)}
-.wb.close:hover{background:#e81123;color:#fff}
-.wb svg{width:12px;height:12px}
-.tb .logo{width:16px;height:16px}
-.tb-title{font-size:.82rem;font-weight:600;white-space:nowrap}
-.tb-spacer{flex:1}
-.name{width:300px;background:var(--field-bg);border:1px solid var(--field-bd);border-radius:9px;padding:6px 10px;color:var(--text);font:inherit;font-size:.78rem;outline:0}
-.name:focus{border-color:var(--field-bd-f)}
-.status{display:flex;align-items:center;gap:6px;font-size:.74rem;color:var(--text-dim);white-space:nowrap}
-.status i{width:7px;height:7px;border-radius:50%;background:var(--text-sub);display:inline-block}
-.status.warn i{background:var(--warn)}.status.ok i{background:var(--success)}
-.btn{background:transparent;color:var(--text-dim);border:1px solid var(--border);border-radius:var(--radius-sm);padding:6px 13px;font-size:.78rem;cursor:pointer;white-space:nowrap}
-.btn:hover{color:var(--text);border-color:var(--border2)}
-.btn.p{background:var(--accent);border-color:var(--accent);color:#000;font-weight:600}
-.frame.light .btn.p{color:#fff}
-.btn.p:hover{background:var(--accent2);border-color:var(--accent2)}
-.btn.p[disabled]{background:var(--surface3);border-color:var(--surface3);color:var(--text-sub);cursor:not-allowed}
-.btn:focus-visible,.rf-btn:focus-visible,.pk-row:focus-visible,.chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+      /* topbar, 40px, window controls left = gator shell convention */
+      .tb {
+        height: var(--topbar-h);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 12px 0 4px;
+        background: var(--surface);
+        border-bottom: 1px solid var(--border);
+        position: relative;
+        z-index: 50;
+      }
+      .wc {
+        display: flex;
+        gap: 1px;
+        margin-right: 6px;
+      }
+      .wb {
+        width: 26px;
+        height: 26px;
+        background: none;
+        border: 0;
+        border-radius: 7px;
+        color: var(--text-dim);
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .wb:hover {
+        background: var(--surface2);
+        color: var(--text);
+      }
+      .wb.close:hover {
+        background: #e81123;
+        color: #fff;
+      }
+      .wb svg {
+        width: 12px;
+        height: 12px;
+      }
+      .tb .logo {
+        width: 16px;
+        height: 16px;
+      }
+      .tb-title {
+        font-size: 0.82rem;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .tb-spacer {
+        flex: 1;
+      }
+      .name {
+        width: 300px;
+        background: var(--field-bg);
+        border: 1px solid var(--field-bd);
+        border-radius: 9px;
+        padding: 6px 10px;
+        color: var(--text);
+        font: inherit;
+        font-size: 0.78rem;
+        outline: 0;
+      }
+      .name:focus {
+        border-color: var(--field-bd-f);
+      }
+      .status {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 0.74rem;
+        color: var(--text-dim);
+        white-space: nowrap;
+      }
+      .status i {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--text-sub);
+        display: inline-block;
+      }
+      .status.warn i {
+        background: var(--warn);
+      }
+      .status.ok i {
+        background: var(--success);
+      }
+      .btn {
+        background: transparent;
+        color: var(--text-dim);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        padding: 6px 13px;
+        font-size: 0.78rem;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .btn:hover {
+        color: var(--text);
+        border-color: var(--border2);
+      }
+      .btn.p {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #000;
+        font-weight: 600;
+      }
+      .frame.light .btn.p {
+        color: #fff;
+      }
+      .btn.p:hover {
+        background: var(--accent2);
+        border-color: var(--accent2);
+      }
+      .btn.p[disabled] {
+        background: var(--surface3);
+        border-color: var(--surface3);
+        color: var(--text-sub);
+        cursor: not-allowed;
+      }
+      .btn:focus-visible,
+      .rf-btn:focus-visible,
+      .pk-row:focus-visible,
+      .chip:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
 
-.body{display:flex;height:calc(100% - var(--topbar-h))}
+      .body {
+        display: flex;
+        height: calc(100% - var(--topbar-h));
+      }
 
-/* ───────── React Flow surface ───────── */
-.rf{position:relative;flex:1;min-width:0;overflow:hidden;background:var(--bg)}
-.rf-bg{position:absolute;inset:0;background-image:radial-gradient(var(--dot) 1.2px,transparent 1.2px)}   /* <Background variant="dots" gap={20} /> */
-.rf-vp{position:absolute;left:0;top:0;transform-origin:0 0}
-.rf-edges{position:absolute;left:0;top:0;width:1px;height:1px;overflow:visible;pointer-events:none}
-.rf-edge{fill:none;stroke:var(--border2);stroke-width:1.5}
-.rf-edge.hot{stroke:var(--accent);stroke-width:2}
-.rf-node{position:absolute;left:0;width:280px;height:60px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);display:flex;align-items:center;gap:12px;padding:0 14px 0 12px;cursor:grab;user-select:none}
-.rf-node:hover{border-color:var(--border2)}
-.rf-node.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent),var(--shadow)}
-.rf-node.ghost{border-style:dashed;background:transparent;box-shadow:none}
-.rf-node.lift{box-shadow:var(--shadow-lift);z-index:20;cursor:grabbing}
-.tile{width:36px;height:36px;border-radius:9px;background:var(--surface2);display:flex;align-items:center;justify-content:center;flex:none}
-.tile img{width:22px;height:22px;object-fit:contain;border-radius:4px}
-.tile img.fb{filter:invert(1) opacity(.6)}
-.frame.light .tile img.fb{filter:invert(0) opacity(.5)}
-.tile svg.i{width:18px;height:18px;color:var(--text-dim)}
-.nt{min-width:0;flex:1}
-.nt .tp{font-size:9px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--text-sub)}
-.nt .lb{font-size:.8rem;font-weight:600;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.nt .mt{font-size:.68rem;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.nt .mt.ph{font-style:italic}
-/* Handles (default 10px, centered on the node border) */
-.rf-handle{position:absolute;left:50%;width:1px;height:1px;opacity:0;pointer-events:none}   /* anchors only: edges are derived (nodesConnectable false), so no visible port */
-.rf-handle.t{top:0}.rf-handle.b{bottom:0}
-/* edge button, custom edge via EdgeLabelRenderer */
-.eb{position:absolute;width:22px;height:22px;margin:-11px 0 0 -11px;border-radius:50%;background:var(--surface);border:1px solid var(--border2);color:var(--text-dim);display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0}
-.eb:hover,.eb.on{border-color:var(--accent);color:var(--accent)}
-.eb svg.i{width:12px;height:12px}
-.eb.move{width:auto;height:22px;border-radius:99px;padding:0 10px;font-size:.66rem;color:var(--accent);border-color:var(--accent);white-space:nowrap;margin:0;transform:translate(-50%,-50%)}
-.hint{position:absolute;font-size:.74rem;color:var(--accent);white-space:nowrap;pointer-events:none;display:flex;align-items:center;gap:6px}
-/* Panel + Controls + MiniMap */
-.rf-panel{position:absolute;z-index:10}
-.rf-panel.tl{top:12px;left:12px;display:flex;align-items:center;gap:8px}
-.rf-panel.bl{bottom:12px;left:12px}
-.rf-panel.br{bottom:12px;right:12px}
-.pill-bar{display:flex;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);box-shadow:var(--shadow);padding:2px}
-.rf-btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 9px;border:0;background:none;color:var(--text-dim);border-radius:6px;font-size:.76rem;cursor:pointer}
-.rf-btn:hover{background:var(--surface2);color:var(--text)}
-.rf-btn[disabled]{color:var(--text-sub);cursor:default;background:none}
-.rf-btn.sq{width:28px;padding:0;justify-content:center}
-.rf-btn.add{color:var(--text)}
-.sepv{width:1px;height:16px;background:var(--border);margin:0 2px}
-.rf-controls{display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);box-shadow:var(--shadow);padding:2px;gap:1px}
-.rf-minimap{width:156px;height:108px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);box-shadow:var(--shadow);position:relative;overflow:hidden}
-.rf-minimap i{position:absolute;border-radius:2px;background:var(--surface3);border:1px solid var(--border2)}
-.rf-minimap i.sel{background:rgba(var(--accent-rgb),.35);border-color:var(--accent)}
-.rf-minimap u{position:absolute;border:1.5px solid var(--text-dim);background:rgba(var(--accent-rgb),.06);border-radius:2px}
-/* NodeToolbar */
-.ntb{position:absolute;z-index:15;display:flex;gap:1px;background:var(--surface);border:1px solid var(--border2);border-radius:var(--radius-sm);box-shadow:var(--shadow);padding:2px;transform:translate(0,-50%)}
-.ntb .rf-btn.del:hover{color:var(--danger)}
-/* picker (add step) */
-.pk{position:absolute;z-index:40;width:320px;max-height:440px;display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--border2);border-radius:var(--radius);box-shadow:var(--shadow);padding:8px}
-.pk input{width:100%;background:var(--field-bg);border:1px solid var(--field-bd);border-radius:9px;padding:8px 11px;color:var(--text);font:inherit;font-size:.78rem;outline:0}
-.pk input:focus{border-color:var(--field-bd-f)}
-.pk-list{overflow-y:auto;margin-top:6px;scrollbar-width:thin}
-.pk-list::-webkit-scrollbar{width:4px}.pk-list::-webkit-scrollbar-thumb{background:var(--surface3);border-radius:2px}
-.sec{font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--text-sub);padding:8px 8px 4px}
-.pk-row{display:flex;align-items:center;gap:10px;padding:6px 8px;border-radius:var(--radius-sm);cursor:pointer;border:0;background:none;width:100%;text-align:left;color:var(--text)}
-.pk-row:hover{background:var(--surface2)}
-.pk-row .tile{width:30px;height:30px;border-radius:8px}.pk-row .tile img{width:19px;height:19px}
-.pk-row .nm{font-size:.78rem}.pk-row .ds{font-size:.66rem;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.pk-row .t{min-width:0}
-.pk-more{display:flex;align-items:center;gap:6px;width:100%;padding:8px;margin-top:2px;border:0;border-top:1px solid var(--border);background:none;font-size:.72rem;color:var(--text-dim);cursor:pointer}
-.pk-more:hover{color:var(--accent)}
-.pk-foot{font-size:.66rem;color:var(--text-sub);padding:6px 8px 0}
-.pk-empty{font-size:.74rem;color:var(--text-dim);padding:14px 8px}
+      /* ───────── React Flow surface ───────── */
+      .rf {
+        position: relative;
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        background: var(--bg);
+      }
+      .rf-bg {
+        position: absolute;
+        inset: 0;
+        background-image: radial-gradient(var(--dot) 1.2px, transparent 1.2px);
+      } /* <Background variant="dots" gap={20} /> */
+      .rf-vp {
+        position: absolute;
+        left: 0;
+        top: 0;
+        transform-origin: 0 0;
+      }
+      .rf-edges {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 1px;
+        height: 1px;
+        overflow: visible;
+        pointer-events: none;
+      }
+      .rf-edge {
+        fill: none;
+        stroke: var(--border2);
+        stroke-width: 1.5;
+      }
+      .rf-edge.hot {
+        stroke: var(--accent);
+        stroke-width: 2;
+      }
+      .rf-node {
+        position: absolute;
+        left: 0;
+        width: 280px;
+        height: 60px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        box-shadow: var(--shadow);
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 0 14px 0 12px;
+        cursor: grab;
+        user-select: none;
+      }
+      .rf-node:hover {
+        border-color: var(--border2);
+      }
+      .rf-node.sel {
+        border-color: var(--accent);
+        box-shadow:
+          0 0 0 1px var(--accent),
+          var(--shadow);
+      }
+      .rf-node.ghost {
+        border-style: dashed;
+        background: transparent;
+        box-shadow: none;
+      }
+      .rf-node.lift {
+        box-shadow: var(--shadow-lift);
+        z-index: 20;
+        cursor: grabbing;
+      }
+      .tile {
+        width: 36px;
+        height: 36px;
+        border-radius: 9px;
+        background: var(--surface2);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex: none;
+      }
+      .tile img {
+        width: 22px;
+        height: 22px;
+        object-fit: contain;
+        border-radius: 4px;
+      }
+      .tile img.fb {
+        filter: invert(1) opacity(0.6);
+      }
+      .frame.light .tile img.fb {
+        filter: invert(0) opacity(0.5);
+      }
+      .tile svg.i {
+        width: 18px;
+        height: 18px;
+        color: var(--text-dim);
+      }
+      .nt {
+        min-width: 0;
+        flex: 1;
+      }
+      .nt .tp {
+        font-size: 9px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--text-sub);
+      }
+      .nt .lb {
+        font-size: 0.8rem;
+        font-weight: 600;
+        line-height: 1.25;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .nt .mt {
+        font-size: 0.68rem;
+        color: var(--text-dim);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .nt .mt.ph {
+        font-style: italic;
+      }
+      /* Handles (default 10px, centered on the node border) */
+      .rf-handle {
+        position: absolute;
+        left: 50%;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+        pointer-events: none;
+      } /* anchors only: edges are derived (nodesConnectable false), so no visible port */
+      .rf-handle.t {
+        top: 0;
+      }
+      .rf-handle.b {
+        bottom: 0;
+      }
+      /* edge button, custom edge via EdgeLabelRenderer */
+      .eb {
+        position: absolute;
+        width: 22px;
+        height: 22px;
+        margin: -11px 0 0 -11px;
+        border-radius: 50%;
+        background: var(--surface);
+        border: 1px solid var(--border2);
+        color: var(--text-dim);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        padding: 0;
+      }
+      .eb:hover,
+      .eb.on {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+      .eb svg.i {
+        width: 12px;
+        height: 12px;
+      }
+      .eb.move {
+        width: auto;
+        height: 22px;
+        border-radius: 99px;
+        padding: 0 10px;
+        font-size: 0.66rem;
+        color: var(--accent);
+        border-color: var(--accent);
+        white-space: nowrap;
+        margin: 0;
+        transform: translate(-50%, -50%);
+      }
+      .hint {
+        position: absolute;
+        font-size: 0.74rem;
+        color: var(--accent);
+        white-space: nowrap;
+        pointer-events: none;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      /* Panel + Controls + MiniMap */
+      .rf-panel {
+        position: absolute;
+        z-index: 10;
+      }
+      .rf-panel.tl {
+        top: 12px;
+        left: 12px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .rf-panel.bl {
+        bottom: 12px;
+        left: 12px;
+      }
+      .rf-panel.br {
+        bottom: 12px;
+        right: 12px;
+      }
+      .pill-bar {
+        display: flex;
+        align-items: center;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        box-shadow: var(--shadow);
+        padding: 2px;
+      }
+      .rf-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 28px;
+        padding: 0 9px;
+        border: 0;
+        background: none;
+        color: var(--text-dim);
+        border-radius: 6px;
+        font-size: 0.76rem;
+        cursor: pointer;
+      }
+      .rf-btn:hover {
+        background: var(--surface2);
+        color: var(--text);
+      }
+      .rf-btn[disabled] {
+        color: var(--text-sub);
+        cursor: default;
+        background: none;
+      }
+      .rf-btn.sq {
+        width: 28px;
+        padding: 0;
+        justify-content: center;
+      }
+      .rf-btn.add {
+        color: var(--text);
+      }
+      .sepv {
+        width: 1px;
+        height: 16px;
+        background: var(--border);
+        margin: 0 2px;
+      }
+      .rf-controls {
+        display: flex;
+        flex-direction: column;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        box-shadow: var(--shadow);
+        padding: 2px;
+        gap: 1px;
+      }
+      .rf-minimap {
+        width: 156px;
+        height: 108px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        box-shadow: var(--shadow);
+        position: relative;
+        overflow: hidden;
+      }
+      .rf-minimap i {
+        position: absolute;
+        border-radius: 2px;
+        background: var(--surface3);
+        border: 1px solid var(--border2);
+      }
+      .rf-minimap i.sel {
+        background: rgba(var(--accent-rgb), 0.35);
+        border-color: var(--accent);
+      }
+      .rf-minimap u {
+        position: absolute;
+        border: 1.5px solid var(--text-dim);
+        background: rgba(var(--accent-rgb), 0.06);
+        border-radius: 2px;
+      }
+      /* NodeToolbar */
+      .ntb {
+        position: absolute;
+        z-index: 15;
+        display: flex;
+        gap: 1px;
+        background: var(--surface);
+        border: 1px solid var(--border2);
+        border-radius: var(--radius-sm);
+        box-shadow: var(--shadow);
+        padding: 2px;
+        transform: translate(0, -50%);
+      }
+      .ntb .rf-btn.del:hover {
+        color: var(--danger);
+      }
+      /* picker (add step) */
+      .pk {
+        position: absolute;
+        z-index: 40;
+        width: 320px;
+        max-height: 440px;
+        display: flex;
+        flex-direction: column;
+        background: var(--surface);
+        border: 1px solid var(--border2);
+        border-radius: var(--radius);
+        box-shadow: var(--shadow);
+        padding: 8px;
+      }
+      .pk input {
+        width: 100%;
+        background: var(--field-bg);
+        border: 1px solid var(--field-bd);
+        border-radius: 9px;
+        padding: 8px 11px;
+        color: var(--text);
+        font: inherit;
+        font-size: 0.78rem;
+        outline: 0;
+      }
+      .pk input:focus {
+        border-color: var(--field-bd-f);
+      }
+      .pk-list {
+        overflow-y: auto;
+        margin-top: 6px;
+        scrollbar-width: thin;
+      }
+      .pk-list::-webkit-scrollbar {
+        width: 4px;
+      }
+      .pk-list::-webkit-scrollbar-thumb {
+        background: var(--surface3);
+        border-radius: 2px;
+      }
+      .sec {
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--text-sub);
+        padding: 8px 8px 4px;
+      }
+      .pk-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 6px 8px;
+        border-radius: var(--radius-sm);
+        cursor: pointer;
+        border: 0;
+        background: none;
+        width: 100%;
+        text-align: left;
+        color: var(--text);
+      }
+      .pk-row:hover {
+        background: var(--surface2);
+      }
+      .pk-row .tile {
+        width: 30px;
+        height: 30px;
+        border-radius: 8px;
+      }
+      .pk-row .tile img {
+        width: 19px;
+        height: 19px;
+      }
+      .pk-row .nm {
+        font-size: 0.78rem;
+      }
+      .pk-row .ds {
+        font-size: 0.66rem;
+        color: var(--text-dim);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .pk-row .t {
+        min-width: 0;
+      }
+      .pk-more {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        width: 100%;
+        padding: 8px;
+        margin-top: 2px;
+        border: 0;
+        border-top: 1px solid var(--border);
+        background: none;
+        font-size: 0.72rem;
+        color: var(--text-dim);
+        cursor: pointer;
+      }
+      .pk-more:hover {
+        color: var(--accent);
+      }
+      .pk-foot {
+        font-size: 0.66rem;
+        color: var(--text-sub);
+        padding: 6px 8px 0;
+      }
+      .pk-empty {
+        font-size: 0.74rem;
+        color: var(--text-dim);
+        padding: 14px 8px;
+      }
 
-/* ───────── inspector: plain right panel, not a dock ───────── */
-.insp{width:300px;flex:none;background:var(--surface);border-left:1px solid var(--border);padding:14px;overflow-y:auto;scrollbar-width:thin;position:relative}
-.insp::-webkit-scrollbar{width:4px}.insp::-webkit-scrollbar-thumb{background:var(--surface3);border-radius:2px}
-.ih{display:flex;align-items:center;gap:10px}
-.ih .tile{width:32px;height:32px}.ih .tile img{width:20px;height:20px}
-.ih .tp{font-size:9px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--text-sub)}
-.ih .nm{font-size:.86rem;font-weight:600}
-.ih .x{margin-left:auto}
-.h{font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--text-sub);margin:18px 0 6px}
-.insp .p{font-size:.72rem;color:var(--text-dim);line-height:1.5;margin:0}
-.insp label{display:block;font-size:.7rem;color:var(--text-dim);margin:10px 0 4px}
-.field{width:100%;background:var(--field-bg);border:1px solid var(--field-bd);border-radius:9px;padding:8px 11px;color:var(--text);font:inherit;font-size:.78rem;outline:0}
-.field:focus{border-color:var(--field-bd-f)}
-textarea.field{resize:vertical;min-height:92px;line-height:1.45}
-.dd{position:relative}
-.dd-t{display:flex;align-items:center;gap:8px;cursor:pointer;background:var(--field-bg);border:1px solid var(--field-bd);border-radius:9px;padding:8px 11px;font-size:.78rem;color:var(--text);width:100%;text-align:left}
-.dd-t span.c{margin-left:auto;color:var(--text-dim);font-size:9px}
-.dd-p{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:30;background:var(--surface);border:1px solid var(--border2);border-radius:var(--radius);box-shadow:var(--shadow);padding:4px}
-.dd-o{padding:7px 10px;border-radius:var(--radius-sm);font-size:.78rem;cursor:pointer;display:flex}
-.dd-o:hover{background:var(--surface2)}.dd-o.sel{background:rgba(var(--accent-rgb),.1);color:var(--accent)}
-.dd-o small{margin-left:auto;color:var(--text-dim);font-size:.68rem}
-.chips{display:flex;flex-wrap:wrap;gap:6px}
-.chip{font-size:.72rem;padding:5px 10px;border-radius:99px;background:var(--field-bg);border:1px solid var(--field-bd);color:var(--text-dim);cursor:pointer}
-.chip:hover{color:var(--text)}
-.chip.on{background:rgba(var(--accent-rgb),.1);border-color:rgba(var(--accent-rgb),.3);color:var(--accent)}
-.row{display:flex;align-items:center;gap:10px}
-.sw{width:32px;height:18px;border-radius:9px;background:var(--surface3);border:1px solid var(--border2);position:relative;flex:none;cursor:pointer;padding:0}
-.sw::after{content:'';position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--text-dim)}
-.sw.on{background:rgba(var(--accent-rgb),.25);border-color:var(--accent)}
-.sw.on::after{left:16px;background:var(--accent)}
-.fact{display:inline-block;font-size:.68rem;padding:3px 9px;border-radius:99px;background:var(--field-bg);border:1px solid var(--field-bd);color:var(--text-dim);margin:0 4px 4px 0}
-.mono{font-family:ui-monospace,Consolas,monospace;font-size:.7rem;color:var(--text-dim)}
-.danger{color:var(--danger);border-color:var(--border)}
-.danger:hover{border-color:var(--danger);color:var(--danger)}
-.kv{font-size:.74rem;line-height:1.8;color:var(--text-dim)}.kv b{color:var(--text);font-weight:600}
+      /* ───────── inspector: plain right panel, not a dock ───────── */
+      .insp {
+        width: 300px;
+        flex: none;
+        background: var(--surface);
+        border-left: 1px solid var(--border);
+        padding: 14px;
+        overflow-y: auto;
+        scrollbar-width: thin;
+        position: relative;
+      }
+      .insp::-webkit-scrollbar {
+        width: 4px;
+      }
+      .insp::-webkit-scrollbar-thumb {
+        background: var(--surface3);
+        border-radius: 2px;
+      }
+      .ih {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .ih .tile {
+        width: 32px;
+        height: 32px;
+      }
+      .ih .tile img {
+        width: 20px;
+        height: 20px;
+      }
+      .ih .tp {
+        font-size: 9px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--text-sub);
+      }
+      .ih .nm {
+        font-size: 0.86rem;
+        font-weight: 600;
+      }
+      .ih .x {
+        margin-left: auto;
+      }
+      .h {
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--text-sub);
+        margin: 18px 0 6px;
+      }
+      .insp .p {
+        font-size: 0.72rem;
+        color: var(--text-dim);
+        line-height: 1.5;
+        margin: 0;
+      }
+      .insp label {
+        display: block;
+        font-size: 0.7rem;
+        color: var(--text-dim);
+        margin: 10px 0 4px;
+      }
+      .field {
+        width: 100%;
+        background: var(--field-bg);
+        border: 1px solid var(--field-bd);
+        border-radius: 9px;
+        padding: 8px 11px;
+        color: var(--text);
+        font: inherit;
+        font-size: 0.78rem;
+        outline: 0;
+      }
+      .field:focus {
+        border-color: var(--field-bd-f);
+      }
+      textarea.field {
+        resize: vertical;
+        min-height: 92px;
+        line-height: 1.45;
+      }
+      .dd {
+        position: relative;
+      }
+      .dd-t {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        cursor: pointer;
+        background: var(--field-bg);
+        border: 1px solid var(--field-bd);
+        border-radius: 9px;
+        padding: 8px 11px;
+        font-size: 0.78rem;
+        color: var(--text);
+        width: 100%;
+        text-align: left;
+      }
+      .dd-t span.c {
+        margin-left: auto;
+        color: var(--text-dim);
+        font-size: 9px;
+      }
+      .dd-p {
+        position: absolute;
+        top: calc(100% + 4px);
+        left: 0;
+        right: 0;
+        z-index: 30;
+        background: var(--surface);
+        border: 1px solid var(--border2);
+        border-radius: var(--radius);
+        box-shadow: var(--shadow);
+        padding: 4px;
+      }
+      .dd-o {
+        padding: 7px 10px;
+        border-radius: var(--radius-sm);
+        font-size: 0.78rem;
+        cursor: pointer;
+        display: flex;
+      }
+      .dd-o:hover {
+        background: var(--surface2);
+      }
+      .dd-o.sel {
+        background: rgba(var(--accent-rgb), 0.1);
+        color: var(--accent);
+      }
+      .dd-o small {
+        margin-left: auto;
+        color: var(--text-dim);
+        font-size: 0.68rem;
+      }
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .chip {
+        font-size: 0.72rem;
+        padding: 5px 10px;
+        border-radius: 99px;
+        background: var(--field-bg);
+        border: 1px solid var(--field-bd);
+        color: var(--text-dim);
+        cursor: pointer;
+      }
+      .chip:hover {
+        color: var(--text);
+      }
+      .chip.on {
+        background: rgba(var(--accent-rgb), 0.1);
+        border-color: rgba(var(--accent-rgb), 0.3);
+        color: var(--accent);
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .sw {
+        width: 32px;
+        height: 18px;
+        border-radius: 9px;
+        background: var(--surface3);
+        border: 1px solid var(--border2);
+        position: relative;
+        flex: none;
+        cursor: pointer;
+        padding: 0;
+      }
+      .sw::after {
+        content: '';
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: var(--text-dim);
+      }
+      .sw.on {
+        background: rgba(var(--accent-rgb), 0.25);
+        border-color: var(--accent);
+      }
+      .sw.on::after {
+        left: 16px;
+        background: var(--accent);
+      }
+      .fact {
+        display: inline-block;
+        font-size: 0.68rem;
+        padding: 3px 9px;
+        border-radius: 99px;
+        background: var(--field-bg);
+        border: 1px solid var(--field-bd);
+        color: var(--text-dim);
+        margin: 0 4px 4px 0;
+      }
+      .mono {
+        font-family: ui-monospace, Consolas, monospace;
+        font-size: 0.7rem;
+        color: var(--text-dim);
+      }
+      .danger {
+        color: var(--danger);
+        border-color: var(--border);
+      }
+      .danger:hover {
+        border-color: var(--danger);
+        color: var(--danger);
+      }
+      .kv {
+        font-size: 0.74rem;
+        line-height: 1.8;
+        color: var(--text-dim);
+      }
+      .kv b {
+        color: var(--text);
+        font-weight: 600;
+      }
 
-@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
-</style></head>
-<body>
-<div class="bar">
-  <b>Workflow Builder, next</b>
-  <span>Theme <span class="seg" data-k="theme"><button data-v="dark">Dark</button><button data-v="light">Light</button></span></span>
-  <span>Workflow <span class="seg" data-k="sc"><button data-v="empty">New</button><button data-v="editing">Editing</button><button data-v="long">Long (6 steps)</button></span></span>
-  <span>Overlay <span class="seg" data-k="ov"><button data-v="none">None</button><button data-v="picker">Add step</button><button data-v="drag">Reorder drag</button></span></span>
-  <span>Click nodes, the + on an edge, toolbar buttons, Delete key. Everything in the frame works.</span>
-</div>
-<div class="stage"><div class="frame" id="frame"></div><p class="cap" id="cap"></p></div>
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          transition: none !important;
+          animation: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="bar">
+      <b>Workflow Builder, next</b>
+      <span
+        >Theme
+        <span class="seg" data-k="theme"
+          ><button data-v="dark">Dark</button><button data-v="light">Light</button></span
+        ></span
+      >
+      <span
+        >Workflow
+        <span class="seg" data-k="sc"
+          ><button data-v="empty">New</button><button data-v="editing">Editing</button
+          ><button data-v="long">Long (6 steps)</button></span
+        ></span
+      >
+      <span
+        >Overlay
+        <span class="seg" data-k="ov"
+          ><button data-v="none">None</button><button data-v="picker">Add step</button
+          ><button data-v="drag">Reorder drag</button></span
+        ></span
+      >
+      <span
+        >Click nodes, the + on an edge, toolbar buttons, Delete key. Everything in the frame
+        works.</span
+      >
+    </div>
+    <div class="stage">
+      <div class="frame" id="frame"></div>
+      <p class="cap" id="cap"></p>
+    </div>
 
-<div class="notes">
-  <h2>Why this replaces v3</h2>
-  <table>
-    <tr><th>User concern</th><th>v3 problem</th><th>Now</th></tr>
-    <tr><td>Dock moved left</td><td>The step list was a 56px rail copying the app dock, mirrored to the left. It broke the standing rule (Gator sits right, dock far right) and read as the app dock.</td><td>No rail and no dock in the builder at all. The window is a document: titlebar, canvas, inspector. Steps are added from a searchable popover (Add step button or the + on any edge).</td></tr>
-    <tr><td>App dock in a builder</td><td>Outlook, Teams, Browser, Jira brand tiles in a column say "open this app". A workflow step is not an app.</td><td>Brand icons only appear inside a step (node, picker row, inspector header) where they identify the tool the step uses.</td></tr>
-    <tr><td>Inconsistent, not polished</td><td>Nodes overlapped and clipped behind the inspector, text wrapped, edges were bare lines, memory was a node, model dropdown wrapped in the titlebar.</td><td>One node recipe (280x60, snapped to the 20px grid), single-line text with ellipsis, inspector is a docked column so nothing is covered, model and memory moved into Workflow settings.</td></tr>
-    <tr><td>Arrows React Flow cannot draw</td><td>Plain paths without markers.</td><td>Only the built-in <code>smoothstep</code> edge with <code>markerEnd: arrowclosed</code>; the + is a standard edge-label button.</td></tr>
-  </table>
+    <div class="notes">
+      <h2>Why this replaces v3</h2>
+      <table>
+        <tr>
+          <th>User concern</th>
+          <th>v3 problem</th>
+          <th>Now</th>
+        </tr>
+        <tr>
+          <td>Dock moved left</td>
+          <td>
+            The step list was a 56px rail copying the app dock, mirrored to the left. It broke the
+            standing rule (Gator sits right, dock far right) and read as the app dock.
+          </td>
+          <td>
+            No rail and no dock in the builder at all. The window is a document: titlebar, canvas,
+            inspector. Steps are added from a searchable popover (Add step button or the + on any
+            edge).
+          </td>
+        </tr>
+        <tr>
+          <td>App dock in a builder</td>
+          <td>
+            Outlook, Teams, Browser, Jira brand tiles in a column say "open this app". A workflow
+            step is not an app.
+          </td>
+          <td>
+            Brand icons only appear inside a step (node, picker row, inspector header) where they
+            identify the tool the step uses.
+          </td>
+        </tr>
+        <tr>
+          <td>Inconsistent, not polished</td>
+          <td>
+            Nodes overlapped and clipped behind the inspector, text wrapped, edges were bare lines,
+            memory was a node, model dropdown wrapped in the titlebar.
+          </td>
+          <td>
+            One node recipe (280x60, snapped to the 20px grid), single-line text with ellipsis,
+            inspector is a docked column so nothing is covered, model and memory moved into Workflow
+            settings.
+          </td>
+        </tr>
+        <tr>
+          <td>Arrows React Flow cannot draw</td>
+          <td>Plain paths without markers.</td>
+          <td>
+            Only the built-in <code>smoothstep</code> edge with <code>markerEnd: arrowclosed</code>;
+            the + is a standard edge-label button.
+          </td>
+        </tr>
+      </table>
 
-  <h2>React Flow capability map</h2>
-  <table>
-    <tr><th>Capability</th><th>Used?</th><th>Where, or why not</th></tr>
-    <tr><td>Custom node type + Handles</td><td class="yes">Yes</td><td>One <code>stepNode</code> for trigger, step, output. Trigger has a source handle only, output a target handle only.</td></tr>
-    <tr><td>Built-in edge + <code>arrowclosed</code> marker</td><td class="yes">Yes</td><td>Every edge. Hot edge (accent) only during the reorder drop.</td></tr>
-    <tr><td>Custom edge with button (EdgeLabelRenderer)</td><td class="yes">Yes</td><td>The + on each edge inserts a step at that spot. This is the main add path.</td></tr>
-    <tr><td>Panel</td><td class="yes">Yes</td><td>Top-left: Add step, Undo, Redo.</td></tr>
-    <tr><td>Controls</td><td class="yes">Yes</td><td>Zoom in, zoom out, fit view, lock.</td></tr>
-    <tr><td>Background (dots)</td><td class="yes">Yes</td><td>Dots, gap 20, matches snap grid.</td></tr>
-    <tr><td>NodeToolbar</td><td class="yes">Yes</td><td>Right of a selected step (Position.Right): move up, move down, remove.</td></tr>
-    <tr><td>snapToGrid [20,20]</td><td class="yes">Yes</td><td>Nodes are 280x60 with 60 gaps, all multiples of 20.</td></tr>
-    <tr><td>Node drag</td><td class="yes">Yes</td><td>Dragging a step reorders the chain: the target edge turns accent with "Move here". Overlay: Reorder drag.</td></tr>
-    <tr><td><code>deletable: false</code></td><td class="yes">Yes</td><td>Trigger and Output cannot be removed (compiler requires both). Delete key and toolbar skip them.</td></tr>
-    <tr><td>Selection, keyboard delete, fitView, zoom/pan</td><td class="yes">Yes</td><td>Click selects, Delete removes a step, the canvas fits on load and after every add.</td></tr>
-    <tr><td>Undo and redo</td><td class="yes">Yes</td><td>Our own history of the step list (React Flow has no built-in undo); buttons in the top-left Panel.</td></tr>
-    <tr><td>MiniMap</td><td class="yes">Conditional</td><td>Appears only when the chain is longer than 6 nodes (more than 4 steps). Below that it is noise.</td></tr>
-    <tr><td>User-drawn connections, <code>isValidConnection</code></td><td class="no">No</td><td>The compiler only runs a linear chain, so edges are derived from order (<code>nodesConnectable: false</code>). A drawn edge could only produce a branch we cannot save.</td></tr>
-    <tr><td>Multiple handles, branch nodes, sub-flows, groups</td><td class="no">No</td><td>Same reason. Hidden, not greyed, per the earlier ruling.</td></tr>
-    <tr><td>Animated edges</td><td class="no">Not yet</td><td>Reserved for a run preview. Nothing in the product runs a workflow from the builder today, so animating would promise it.</td></tr>
-    <tr><td>NodeResizer, auto-layout (dagre/elk)</td><td class="no">No</td><td>Fixed node size keeps the grid honest; a single column needs no layout engine.</td></tr>
-  </table>
-  <p style="margin-top:14px">Adopting the real library means vendoring a prebuilt React Flow bundle into <code>web/static/vendor</code> (the app has no bundler and no React today). That is a separate decision; this mock stays inside React Flow's vocabulary either way, so the visuals do not change.</p>
-</div>
+      <h2>React Flow capability map</h2>
+      <table>
+        <tr>
+          <th>Capability</th>
+          <th>Used?</th>
+          <th>Where, or why not</th>
+        </tr>
+        <tr>
+          <td>Custom node type + Handles</td>
+          <td class="yes">Yes</td>
+          <td>
+            One <code>stepNode</code> for trigger, step, output. Trigger has a source handle only,
+            output a target handle only.
+          </td>
+        </tr>
+        <tr>
+          <td>Built-in edge + <code>arrowclosed</code> marker</td>
+          <td class="yes">Yes</td>
+          <td>Every edge. Hot edge (accent) only during the reorder drop.</td>
+        </tr>
+        <tr>
+          <td>Custom edge with button (EdgeLabelRenderer)</td>
+          <td class="yes">Yes</td>
+          <td>The + on each edge inserts a step at that spot. This is the main add path.</td>
+        </tr>
+        <tr>
+          <td>Panel</td>
+          <td class="yes">Yes</td>
+          <td>Top-left: Add step, Undo, Redo.</td>
+        </tr>
+        <tr>
+          <td>Controls</td>
+          <td class="yes">Yes</td>
+          <td>Zoom in, zoom out, fit view, lock.</td>
+        </tr>
+        <tr>
+          <td>Background (dots)</td>
+          <td class="yes">Yes</td>
+          <td>Dots, gap 20, matches snap grid.</td>
+        </tr>
+        <tr>
+          <td>NodeToolbar</td>
+          <td class="yes">Yes</td>
+          <td>Right of a selected step (Position.Right): move up, move down, remove.</td>
+        </tr>
+        <tr>
+          <td>snapToGrid [20,20]</td>
+          <td class="yes">Yes</td>
+          <td>Nodes are 280x60 with 60 gaps, all multiples of 20.</td>
+        </tr>
+        <tr>
+          <td>Node drag</td>
+          <td class="yes">Yes</td>
+          <td>
+            Dragging a step reorders the chain: the target edge turns accent with "Move here".
+            Overlay: Reorder drag.
+          </td>
+        </tr>
+        <tr>
+          <td><code>deletable: false</code></td>
+          <td class="yes">Yes</td>
+          <td>
+            Trigger and Output cannot be removed (compiler requires both). Delete key and toolbar
+            skip them.
+          </td>
+        </tr>
+        <tr>
+          <td>Selection, keyboard delete, fitView, zoom/pan</td>
+          <td class="yes">Yes</td>
+          <td>
+            Click selects, Delete removes a step, the canvas fits on load and after every add.
+          </td>
+        </tr>
+        <tr>
+          <td>Undo and redo</td>
+          <td class="yes">Yes</td>
+          <td>
+            Our own history of the step list (React Flow has no built-in undo); buttons in the
+            top-left Panel.
+          </td>
+        </tr>
+        <tr>
+          <td>MiniMap</td>
+          <td class="yes">Conditional</td>
+          <td>
+            Appears only when the chain is longer than 6 nodes (more than 4 steps). Below that it is
+            noise.
+          </td>
+        </tr>
+        <tr>
+          <td>User-drawn connections, <code>isValidConnection</code></td>
+          <td class="no">No</td>
+          <td>
+            The compiler only runs a linear chain, so edges are derived from order (<code
+              >nodesConnectable: false</code
+            >). A drawn edge could only produce a branch we cannot save.
+          </td>
+        </tr>
+        <tr>
+          <td>Multiple handles, branch nodes, sub-flows, groups</td>
+          <td class="no">No</td>
+          <td>Same reason. Hidden, not greyed, per the earlier ruling.</td>
+        </tr>
+        <tr>
+          <td>Animated edges</td>
+          <td class="no">Not yet</td>
+          <td>
+            Reserved for a run preview. Nothing in the product runs a workflow from the builder
+            today, so animating would promise it.
+          </td>
+        </tr>
+        <tr>
+          <td>NodeResizer, auto-layout (dagre/elk)</td>
+          <td class="no">No</td>
+          <td>Fixed node size keeps the grid honest; a single column needs no layout engine.</td>
+        </tr>
+      </table>
+      <p style="margin-top: 14px">
+        Adopting the real library means vendoring a prebuilt React Flow bundle into
+        <code>web/static/vendor</code> (the app has no bundler and no React today). That is a
+        separate decision; this mock stays inside React Flow's vocabulary either way, so the visuals
+        do not change.
+      </p>
+    </div>
 
-<script>
-const W=280,H=60,GAP=60,CW=980,CH=720;
-const CAT=[
- ['email','icons/outlook.svg',0,'Email','Outlook: read inbox, search, compose, reply'],
- ['teams','icons/teams.svg',0,'Teams','Read chats, channels, transcripts'],
- ['browser','icons/browser.svg',0,'Browser','Open sites, search the web, fill forms'],
- ['jira','icons/jira.svg',0,'Jira','Search issues, create tickets'],
- ['calendar','icons/calendar.svg',0,'Calendar','Events, availability, meetings'],
- ['slack','icons/slack.svg',0,'Slack','Search messages, read channels and threads'],
- ['confluence','icons/confluence.svg',0,'Confluence','Search, read, create wiki pages'],
- ['excel','icons/excel-file.png',0,'Excel','Read, write, recalculate spreadsheets'],
- ['github','icons/github.svg',0,'GitHub','Repos, issues, pull requests'],
- ['docx','icons/word-file.png',0,'Word','Create and edit documents'],
- ['onedrive','icons/onedrive.svg',0,'OneDrive','Browse, read, upload files'],
- ['onenote','icons/onenote.png',0,'OneNote','Pages, notebooks, sections'],
- ['people','icons/globe.svg',1,'People','Coworkers and org charts'],
- ['ppt','icons/ppt-file.png',0,'PowerPoint','Create and edit presentations'],
- ['sharepoint','icons/sharepoint.svg',0,'SharePoint','Sites, drives, files'],
- ['contacts','icons/globe.svg',1,'Contacts','Search, create, delete contacts']
-].map(a=>({id:a[0],img:a[1],fb:a[2],name:a[3],desc:a[4]}));
-const SUGG=['email','teams','browser','jira','calendar','slack'];
-const cat=id=>CAT.find(c=>c.id===id);
-const I={
- plus:'<path d="M12 5v14M5 12h14"/>',minus:'<path d="M5 12h14"/>',x:'<path d="M6 6l12 12M18 6 6 18"/>',
- up:'<path d="M12 19V5M6 11l6-6 6 6"/>',down:'<path d="M12 5v14M6 13l6 6 6-6"/>',
- trash:'<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12h10l1-12M9 7V4h6v3"/>',
- undo:'<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
- redo:'<path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>',
- fit:'<path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4"/>',
- lock:'<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
- unlock:'<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.5-1.5"/>',
- clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
- send:'<path d="M21 3 3 10.5l7 3 3 7L21 3z"/><path d="M10 13.5 21 3"/>',
- search:'<circle cx="11" cy="11" r="6"/><path d="m20 20-4-4"/>',
- grid:'<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
- gear:'<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>'
-};
-const ic=(n,s)=>'<svg class="i" viewBox="0 0 24 24"'+(s?' style="'+s+'"':'')+'>'+I[n]+'</svg>';
-const PRE=[['10m','Every 10 min','interval 10 min'],['hourly','Hourly','interval 60 min'],['daily','Daily','cron 0 9 * * *'],['weekdays','Weekdays','cron 0 9 * * 1-5'],['once','Once','date'],['custom','Custom cron','cron, your expression']];
-const preLabel=k=>({ '10m':'Every 10 min','hourly':'Hourly','daily':'Daily 09:00','weekdays':'Weekdays 09:00','once':'Once','custom':'Custom cron'}[k]);
+    <script>
+      const W = 280,
+        H = 60,
+        GAP = 60,
+        CW = 980,
+        CH = 720;
+      const CAT = [
+        ['email', 'icons/outlook.svg', 0, 'Email', 'Outlook: read inbox, search, compose, reply'],
+        ['teams', 'icons/teams.svg', 0, 'Teams', 'Read chats, channels, transcripts'],
+        ['browser', 'icons/browser.svg', 0, 'Browser', 'Open sites, search the web, fill forms'],
+        ['jira', 'icons/jira.svg', 0, 'Jira', 'Search issues, create tickets'],
+        ['calendar', 'icons/calendar.svg', 0, 'Calendar', 'Events, availability, meetings'],
+        ['slack', 'icons/slack.svg', 0, 'Slack', 'Search messages, read channels and threads'],
+        ['confluence', 'icons/confluence.svg', 0, 'Confluence', 'Search, read, create wiki pages'],
+        ['excel', 'icons/excel-file.png', 0, 'Excel', 'Read, write, recalculate spreadsheets'],
+        ['github', 'icons/github.svg', 0, 'GitHub', 'Repos, issues, pull requests'],
+        ['docx', 'icons/word-file.png', 0, 'Word', 'Create and edit documents'],
+        ['onedrive', 'icons/onedrive.svg', 0, 'OneDrive', 'Browse, read, upload files'],
+        ['onenote', 'icons/onenote.png', 0, 'OneNote', 'Pages, notebooks, sections'],
+        ['people', 'icons/globe.svg', 1, 'People', 'Coworkers and org charts'],
+        ['ppt', 'icons/ppt-file.png', 0, 'PowerPoint', 'Create and edit presentations'],
+        ['sharepoint', 'icons/sharepoint.svg', 0, 'SharePoint', 'Sites, drives, files'],
+        ['contacts', 'icons/globe.svg', 1, 'Contacts', 'Search, create, delete contacts'],
+      ].map((a) => ({ id: a[0], img: a[1], fb: a[2], name: a[3], desc: a[4] }));
+      const SUGG = ['email', 'teams', 'browser', 'jira', 'calendar', 'slack'];
+      const cat = (id) => CAT.find((c) => c.id === id);
+      const I = {
+        plus: '<path d="M12 5v14M5 12h14"/>',
+        minus: '<path d="M5 12h14"/>',
+        x: '<path d="M6 6l12 12M18 6 6 18"/>',
+        up: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+        down: '<path d="M12 5v14M6 13l6 6 6-6"/>',
+        trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12h10l1-12M9 7V4h6v3"/>',
+        undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
+        redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>',
+        fit: '<path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4"/>',
+        lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+        unlock:
+          '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.5-1.5"/>',
+        clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+        send: '<path d="M21 3 3 10.5l7 3 3 7L21 3z"/><path d="M10 13.5 21 3"/>',
+        search: '<circle cx="11" cy="11" r="6"/><path d="m20 20-4-4"/>',
+        grid: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
+        gear: '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>',
+      };
+      const ic = (n, s) =>
+        '<svg class="i" viewBox="0 0 24 24"' +
+        (s ? ' style="' + s + '"' : '') +
+        '>' +
+        I[n] +
+        '</svg>';
+      const PRE = [
+        ['10m', 'Every 10 min', 'interval 10 min'],
+        ['hourly', 'Hourly', 'interval 60 min'],
+        ['daily', 'Daily', 'cron 0 9 * * *'],
+        ['weekdays', 'Weekdays', 'cron 0 9 * * 1-5'],
+        ['once', 'Once', 'date'],
+        ['custom', 'Custom cron', 'cron, your expression'],
+      ];
+      const preLabel = (k) =>
+        ({
+          '10m': 'Every 10 min',
+          hourly: 'Hourly',
+          daily: 'Daily 09:00',
+          weekdays: 'Weekdays 09:00',
+          once: 'Once',
+          custom: 'Custom cron',
+        })[k];
 
-let uid=10;
-const mk=(id,ins)=>({u:'s'+(++uid),id,ins:ins||''});
-const q=new URLSearchParams(location.search);
-const S={theme:q.get('theme')||'dark',sc:q.get('sc')||'editing',ov:q.get('ov')||'none',sel:q.get('sel')||null,trig:null,steps:[],mem:true,lock:false,zoomAdj:null,qry:'',all:false,dd:false,hist:[],redo:[]};
-function load(sc){
- S.sc=sc;S.hist=[];S.redo=[];S.zoomAdj=null;S.sel=null;
- if(sc==='empty'){S.trig=null;S.steps=[];S.mem=false}
- else if(sc==='editing'){S.trig='weekdays';S.mem=true;S.steps=[mk('email','Summarize unread from leadership since yesterday'),mk('teams','Read #rccl channel threads'),mk('jira','')];}
- else {S.trig='daily';S.mem=true;S.steps=['email','teams','jira','confluence','slack','calendar'].map(id=>mk(id,'Step instruction'));}
-}
-load(S.sc);
-if(q.get('sel')==='trig')S.sel='trig';
-else if(q.get('sel')==='step'&&S.steps[1])S.sel=S.steps[1].u;
-else if(q.get('sel')==='none')S.sel=null;
-else if(S.sc==='editing'&&!q.get('sel'))S.sel=S.steps[1].u;
-if(q.get('ov')==='drag')S.sel=null;
-if(q.get('ov')==='picker')S.pk={at:S.steps.length};
-const snap=()=>JSON.stringify(S.steps);
-function commit(fn){S.hist.push(snap());S.redo=[];fn();}
-function undo(){if(!S.hist.length)return;S.redo.push(snap());S.steps=JSON.parse(S.hist.pop());if(!S.steps.find(s=>s.u===S.sel)&&S.sel!=='trig')S.sel=null;}
-function redo(){if(!S.redo.length)return;S.hist.push(snap());S.steps=JSON.parse(S.redo.pop());}
+      let uid = 10;
+      const mk = (id, ins) => ({ u: 's' + ++uid, id, ins: ins || '' });
+      const q = new URLSearchParams(location.search);
+      const S = {
+        theme: q.get('theme') || 'dark',
+        sc: q.get('sc') || 'editing',
+        ov: q.get('ov') || 'none',
+        sel: q.get('sel') || null,
+        trig: null,
+        steps: [],
+        mem: true,
+        lock: false,
+        zoomAdj: null,
+        qry: '',
+        all: false,
+        dd: false,
+        hist: [],
+        redo: [],
+      };
+      function load(sc) {
+        S.sc = sc;
+        S.hist = [];
+        S.redo = [];
+        S.zoomAdj = null;
+        S.sel = null;
+        if (sc === 'empty') {
+          S.trig = null;
+          S.steps = [];
+          S.mem = false;
+        } else if (sc === 'editing') {
+          S.trig = 'weekdays';
+          S.mem = true;
+          S.steps = [
+            mk('email', 'Summarize unread from leadership since yesterday'),
+            mk('teams', 'Read #rccl channel threads'),
+            mk('jira', ''),
+          ];
+        } else {
+          S.trig = 'daily';
+          S.mem = true;
+          S.steps = ['email', 'teams', 'jira', 'confluence', 'slack', 'calendar'].map((id) =>
+            mk(id, 'Step instruction'),
+          );
+        }
+      }
+      load(S.sc);
+      if (q.get('sel') === 'trig') S.sel = 'trig';
+      else if (q.get('sel') === 'step' && S.steps[1]) S.sel = S.steps[1].u;
+      else if (q.get('sel') === 'none') S.sel = null;
+      else if (S.sc === 'editing' && !q.get('sel')) S.sel = S.steps[1].u;
+      if (q.get('ov') === 'drag') S.sel = null;
+      if (q.get('ov') === 'picker') S.pk = { at: S.steps.length };
+      const snap = () => JSON.stringify(S.steps);
+      function commit(fn) {
+        S.hist.push(snap());
+        S.redo = [];
+        fn();
+      }
+      function undo() {
+        if (!S.hist.length) return;
+        S.redo.push(snap());
+        S.steps = JSON.parse(S.hist.pop());
+        if (!S.steps.find((s) => s.u === S.sel) && S.sel !== 'trig') S.sel = null;
+      }
+      function redo() {
+        if (!S.redo.length) return;
+        S.hist.push(snap());
+        S.steps = JSON.parse(S.redo.pop());
+      }
 
-function layout(){
- const n=S.steps.length+2,total=n*H+(n-1)*GAP;
- let z=Math.max(.62,Math.min(1,(CH-130)/total));
- if(S.zoomAdj!=null)z=S.zoomAdj;
- const tx=(CW-W*z)/2;
- let ty=(CH-total*z)/2; if(ty<64)ty=64;
- return {n,total,z,tx,ty};
-}
-function nodeHTML(o){
- const tile=o.svg?'<div class="tile">'+ic(o.svg)+'</div>':'<div class="tile"><img'+(o.fb?' class="fb"':'')+' src="'+o.img+'" alt=""></div>';
- return '<div class="rf-node'+(o.sel?' sel':'')+(o.ghost?' ghost':'')+(o.lift?' lift':'')+'" data-n="'+o.k+'" style="top:'+o.y+'px'+(o.dx?';left:'+o.dx+'px':'')+'" tabindex="0">'
-  +(o.tgt?'<span class="rf-handle t"></span>':'')+tile
-  +'<div class="nt"><div class="tp">'+o.tp+'</div><div class="lb">'+o.lb+'</div><div class="mt'+(o.ph?' ph':'')+'">'+o.mt+'</div></div>'
-  +(o.src?'<span class="rf-handle b"></span>':'')+'</div>';
-}
-function trigMeta(){return S.trig?{lb:preLabel(S.trig),mt:'Asia/Kolkata'}:{lb:'When should this run?',mt:'Choose a schedule'};}
-function stepMeta(s){const c=cat(s.id);return s.ins?{lb:c.name,mt:s.ins,ph:0}:{lb:c.name,mt:'What should '+c.name+' do?',ph:1};}
+      function layout() {
+        const n = S.steps.length + 2,
+          total = n * H + (n - 1) * GAP;
+        let z = Math.max(0.62, Math.min(1, (CH - 130) / total));
+        if (S.zoomAdj != null) z = S.zoomAdj;
+        const tx = (CW - W * z) / 2;
+        let ty = (CH - total * z) / 2;
+        if (ty < 64) ty = 64;
+        return { n, total, z, tx, ty };
+      }
+      function nodeHTML(o) {
+        const tile = o.svg
+          ? '<div class="tile">' + ic(o.svg) + '</div>'
+          : '<div class="tile"><img' +
+            (o.fb ? ' class="fb"' : '') +
+            ' src="' +
+            o.img +
+            '" alt=""></div>';
+        return (
+          '<div class="rf-node' +
+          (o.sel ? ' sel' : '') +
+          (o.ghost ? ' ghost' : '') +
+          (o.lift ? ' lift' : '') +
+          '" data-n="' +
+          o.k +
+          '" style="top:' +
+          o.y +
+          'px' +
+          (o.dx ? ';left:' + o.dx + 'px' : '') +
+          '" tabindex="0">' +
+          (o.tgt ? '<span class="rf-handle t"></span>' : '') +
+          tile +
+          '<div class="nt"><div class="tp">' +
+          o.tp +
+          '</div><div class="lb">' +
+          o.lb +
+          '</div><div class="mt' +
+          (o.ph ? ' ph' : '') +
+          '">' +
+          o.mt +
+          '</div></div>' +
+          (o.src ? '<span class="rf-handle b"></span>' : '') +
+          '</div>'
+        );
+      }
+      function trigMeta() {
+        return S.trig
+          ? { lb: preLabel(S.trig), mt: 'Asia/Kolkata' }
+          : { lb: 'When should this run?', mt: 'Choose a schedule' };
+      }
+      function stepMeta(s) {
+        const c = cat(s.id);
+        return s.ins
+          ? { lb: c.name, mt: s.ins, ph: 0 }
+          : { lb: c.name, mt: 'What should ' + c.name + ' do?', ph: 1 };
+      }
 
-function render(){
- const L=layout(),{z,tx,ty}=L;
- const fr=document.getElementById('frame');
- fr.className='frame'+(S.theme==='light'?' light':'');
- const N=S.steps.length+2;
- const ready=S.trig&&S.steps.length;
- const st=!S.trig?['warn','Needs a schedule']:!S.steps.length?['warn','Add a step']:['ok','Ready to schedule'];
- /* nodes */
- let nodes='',edges='',ebs='';
- const drag=S.ov==='drag'&&S.steps.length>=2;
- const dragUid=drag?S.steps[S.steps.length-1].u:null;
- const order=S.steps.filter(s=>s.u!==dragUid);
- const seq=[{k:'trig'}].concat(order.map(s=>({k:s.u,s})),[{k:'out'}]);
- seq.forEach((e,i)=>{
-  const y=i*(H+GAP);e.y=y;
-  if(e.k==='trig'){const m=trigMeta();nodes+=nodeHTML({k:'trig',y,svg:'clock',tp:'When',lb:m.lb,mt:m.mt,ph:!S.trig,ghost:!S.trig,sel:S.sel==='trig',src:1});}
-  else if(e.k==='out'){nodes+=nodeHTML({k:'out',y,svg:'send',tp:'Output',lb:'Report in Gator chat',mt:S.mem?'Remembers across runs':'Nothing is sent to anyone',tgt:1,sel:S.sel==='out'});}
-  else{const c=cat(e.s.id),m=stepMeta(e.s);nodes+=nodeHTML({k:e.s.u,y,img:c.img,fb:c.fb,tp:'Step '+i,lb:m.lb,mt:m.mt,ph:m.ph,sel:S.sel===e.s.u,tgt:1,src:1});}
- });
- const hotEdge=drag?0:-1;
- for(let i=0;i<seq.length-1;i++){
-  const y1=i*(H+GAP)+H,y2=(i+1)*(H+GAP),x=W/2,my=(y1+y2)/2;
-  const hot=i===hotEdge;
-  edges+='<path class="rf-edge'+(hot?' hot':'')+'" d="M'+x+','+y1+' L'+x+','+y2+'" marker-end="url(#'+(hot?'ah':'ad')+')"/>';
-  const pickerOn=S.pk&&S.pk.at===i;
-  if(hot)ebs+='<span class="eb move" style="left:'+x+'px;top:'+my+'px">Move here</span>';
-  else ebs+='<button class="eb'+(pickerOn?' on':'')+'" data-add="'+i+'" title="Add a step here" aria-label="Add a step here" style="left:'+x+'px;top:'+my+'px">'+ic('plus')+'</button>';
- }
- if(drag){const c=cat(S.steps.find(s=>s.u===dragUid).id),m=stepMeta(S.steps.find(s=>s.u===dragUid));
-  nodes+=nodeHTML({k:'drag',y:H+GAP/2-H/2,dx:W+56,img:c.img,fb:c.fb,tp:'Moving',lb:c.name,mt:m.mt,ph:m.ph,lift:1,sel:1,tgt:1,src:1});}
- let hint='';
- if(S.sc==='empty'&&!S.steps.length&&!S.pk)hint='<div class="hint" style="left:'+(W/2+22)+'px;top:'+(H+GAP/2-9)+'px">'+ic('plus','width:12px;height:12px')+' Add your first step</div>';
- const defs='<defs>'+['ad','ah'].map(id=>'<marker id="'+id+'" markerWidth="12.5" markerHeight="12.5" viewBox="-10 -10 20 20" markerUnits="strokeWidth" orient="auto-start-reverse" refX="0" refY="0"><polyline style="stroke:var(--'+(id==='ah'?'accent':'border2')+');fill:var(--'+(id==='ah'?'accent':'border2')+');stroke-width:1" stroke-linecap="round" stroke-linejoin="round" points="-5,-4 0,0 -5,4 -5,-4"/></marker>').join('')+'</defs>';
- /* toolbar over selected step */
- let ntb='';
- const si=S.steps.findIndex(s=>s.u===S.sel);
- if(si>=0&&!drag){const idx=order.findIndex(s=>s.u===S.sel);const y=(idx+1)*(H+GAP);
-  ntb='<div class="ntb" style="left:'+(tx+(W+12)*z)+'px;top:'+(ty+(y+H/2)*z)+'px">'
-   +'<button class="rf-btn sq" data-act="up" title="Move up"'+(si===0?' disabled':'')+'>'+ic('up')+'</button>'
-   +'<button class="rf-btn sq" data-act="down" title="Move down"'+(si===S.steps.length-1?' disabled':'')+'>'+ic('down')+'</button>'
-   +'<span class="sepv" style="margin-top:6px"></span><button class="rf-btn sq del" data-act="del" title="Remove step">'+ic('trash')+'</button></div>';}
- /* minimap (>6 nodes) */
- let mm='';
- if(N>6){const s=Math.min(132/W,88/L.total);const ox=(156-W*s)/2,oy=(108-L.total*s)/2;
-  mm='<div class="rf-panel br"><div class="rf-minimap">'+seq.map((e,i)=>'<i class="'+((S.sel===e.k)?'sel':'')+'" style="left:'+ox+'px;top:'+(oy+i*(H+GAP)*s)+'px;width:'+W*s+'px;height:'+H*s+'px"></i>').join('')
-   +(()=>{const y0=Math.max(-ty/z,-20),y1=Math.min((CH-ty)/z,L.total+20);return '<u style="left:'+(ox-4)+'px;top:'+(oy+y0*s)+'px;width:'+(W*s+8)+'px;height:'+((y1-y0)*s)+'px"></u>';})()+'</div></div>';}
- /* picker */
- let pk='';
- if(S.pk){const at=S.pk.at;let px=12,py=52;
-  if(S.pk.from==='edge'){px=Math.min(CW-336,tx+(W+30)*z);py=Math.max(8,Math.min(CH-452,ty+(at*(H+GAP)+H+GAP/2)*z-40));}
-  pk='<div class="pk" style="left:'+px+'px;top:'+py+'px"><input id="pkq" placeholder="Search steps" value="'+S.qry.replace(/"/g,'&quot;')+'" autocomplete="off"><div class="pk-list" id="pkl">'+pickerList()+'</div><div class="pk-foot">Click to add here. Esc closes.</div></div>';}
- const canvas='<div class="rf" id="rf"><div class="rf-bg" style="background-size:'+20*z+'px '+20*z+'px;background-position:'+tx+'px '+ty+'px"></div>'
-  +'<div class="rf-vp" style="transform:translate('+tx+'px,'+ty+'px) scale('+z+')"><svg class="rf-edges">'+defs+edges+'</svg>'+nodes+ebs+hint+'</div>'
-  +ntb
-  +'<div class="rf-panel tl"><div class="pill-bar"><button class="rf-btn add" id="addb">'+ic('plus')+' Add step</button><span class="sepv"></span>'
-  +'<button class="rf-btn sq" data-act="undo" title="Undo"'+(S.hist.length?'':' disabled')+'>'+ic('undo')+'</button><button class="rf-btn sq" data-act="redo" title="Redo"'+(S.redo.length?'':' disabled')+'>'+ic('redo')+'</button></div></div>'
-  +'<div class="rf-panel bl"><div class="rf-controls"><button class="rf-btn sq" data-act="zin" title="Zoom in">'+ic('plus')+'</button><button class="rf-btn sq" data-act="zout" title="Zoom out">'+ic('minus')+'</button><button class="rf-btn sq" data-act="fit" title="Fit view">'+ic('fit')+'</button><button class="rf-btn sq" data-act="lock" title="'+(S.lock?'Unlock':'Lock')+' canvas">'+ic(S.lock?'lock':'unlock')+'</button></div></div>'
-  +mm+pk+'</div>';
- fr.innerHTML=
-  '<div class="tb"><div class="wc"><button class="wb close" title="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button><button class="wb" title="Maximize"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="1"/></svg></button><button class="wb" title="Minimize"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M5 12h14"/></svg></button></div>'
-  +'<img class="logo" src="icons/aigator.svg" alt=""><span class="tb-title">Workflow Builder</span><span class="tb-spacer"></span>'
-  +'<input class="name" id="wfname" value="'+(S.sc==='empty'?'':'Leadership inbox and RCCL digest')+'" placeholder="Name this workflow" aria-label="Workflow name"><span class="tb-spacer"></span>'
-  +'<span class="status '+st[0]+'"><i></i>'+st[1]+'</span><button class="btn">Cancel</button><button class="btn p"'+(ready?'':' disabled title="'+st[1]+'"')+'>Schedule</button></div>'
-  +'<div class="body">'+canvas+'<aside class="insp" id="insp">'+inspector()+'</aside></div>';
- document.querySelectorAll('.seg').forEach(s=>s.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(S[s.dataset.k]===b.dataset.v))));
- const caps={
-  empty:'New workflow. The skeleton is already there: a trigger and the fixed output, joined by an arrow. The + on that edge is the way in.',
-  editing:'Editing. Selecting a step shows its toolbar (move, remove) and the inspector. Nothing overlaps; the inspector is a column, not a layer.',
-  long:'Six steps. Zoom fits the chain, Controls stay put, and the MiniMap appears because the chain is now longer than 6 nodes.'};
- document.getElementById('cap').textContent=(S.ov==='drag'?'Reorder drag. The dragged step lifts, the edge it will land on turns accent with "Move here". Release to re-wire.':S.ov==='picker'?'Add step. Searchable, six suggested first, the rest one click away. Opens from the Add step button or from the + on an edge.':caps[S.sc]);
- const u=new URL(location);['theme','sc','ov'].forEach(k=>u.searchParams.set(k,S[k]));history.replaceState(null,'',u);
- if(S.pk){const i=document.getElementById('pkq');if(i){i.focus();i.setSelectionRange(i.value.length,i.value.length);}}
-}
-function pickerList(){
- const qq=S.qry.trim().toLowerCase();
- const row=c=>'<button class="pk-row" data-pick="'+c.id+'"><span class="tile"><img'+(c.fb?' class="fb"':'')+' src="'+c.img+'" alt=""></span><span class="t"><div class="nm">'+c.name+'</div><div class="ds">'+c.desc+'</div></span></button>';
- if(qq){const r=CAT.filter(c=>(c.name+' '+c.desc).toLowerCase().includes(qq));return r.length?r.map(row).join(''):'<div class="pk-empty">No step matches "'+S.qry.replace(/</g,'&lt;')+'".</div>';}
- let h='<div class="sec">Suggested</div>'+SUGG.map(id=>row(cat(id))).join('');
- const rest=CAT.filter(c=>!SUGG.includes(c.id)).sort((a,b)=>a.name.localeCompare(b.name));
- h+=S.all?'<div class="sec">All steps</div>'+rest.map(row).join(''):'<button class="pk-more" id="pkall">'+ic('grid')+' Show all '+CAT.length+' steps</button>';
- return h;
-}
-function inspector(){
- const tile=(c)=>'<div class="tile"><img'+(c.fb?' class="fb"':'')+' src="'+c.img+'" alt=""></div>';
- if(S.sel==='trig'){
-  const cur=S.trig,info=PRE.find(p=>p[0]===cur);
-  return '<div class="ih"><div class="tile">'+ic('clock')+'</div><div><div class="tp">When this runs</div><div class="nm">Schedule</div></div><button class="rf-btn sq x" data-act="desel" title="Close">'+ic('x')+'</button></div>'
-   +'<div class="h">Repeat</div><div class="chips">'+PRE.map(p=>'<button class="chip'+(cur===p[0]?' on':'')+'" data-pre="'+p[0]+'">'+p[1]+'</button>').join('')+'</div>'
-   +(cur&&['daily','weekdays','once'].includes(cur)?'<label>Time</label><input class="field" value="09:00">':'')
-   +(cur==='once'?'<label>Date</label><input class="field" value="2026-12-15">':'')
-   +(cur==='custom'?'<label>Cron expression</label><input class="field mono" value="0 9 * * 1-5">':'')
-   +'<label>Timezone</label><div class="dd"><button class="dd-t">Asia/Kolkata<span class="c">&#9660;</span></button></div>'
-   +'<div class="h">Saved as</div><p class="mono">'+(info?info[2]:'Not set yet')+'</p>';
- }
- const st=S.steps.find(s=>s.u===S.sel);
- if(st){const c=cat(st.id),i=S.steps.indexOf(st)+1;
-  return '<div class="ih">'+tile(c)+'<div><div class="tp">Step '+i+'</div><div class="nm">'+c.name+'</div></div><button class="rf-btn sq x" data-act="desel" title="Close">'+ic('x')+'</button></div>'
-   +'<div class="h">Instruction</div><textarea class="field" id="ins" placeholder="What should '+c.name+' do? For example: summarize unread from leadership">'+st.ins+'</textarea>'
-   +'<div class="h">About this step</div><p class="p">'+c.desc+'. Runs as part of the schedule, in the order shown on the canvas.</p>'
-   +'<div style="margin-top:22px"><button class="btn danger" data-act="del">Remove step</button></div>';
- }
- /* workflow settings = nothing selected */
- return '<div class="ih"><div class="tile">'+ic('gear')+'</div><div><div class="tp">Workflow</div><div class="nm">Settings</div></div></div>'
-  +'<div class="h">Model</div><div class="dd"><button class="dd-t" id="ddt">Active model <small style="color:var(--text-sub);margin-left:4px">Settings</small><span class="c">&#9660;</span></button>'
-  +(S.dd?'<div class="dd-p"><div class="dd-o sel">Active model<small>Settings</small></div><div class="dd-o">Claude Sonnet</div><div class="dd-o">Claude Opus</div></div>':'')+'</div>'
-  +'<div class="h">Memory</div><div class="row"><button class="sw'+(S.mem?' on':'')+'" id="memsw" role="switch" aria-checked="'+S.mem+'" aria-label="Remember across runs"></button><div><div style="font-size:.78rem">Remember across runs</div><div class="p">Recalls on start, learns after each run.</div></div></div>'
-  +(S.mem?'<div class="h">What it knows now</div><div><span class="fact">Escalations go to Archana first</span><span class="fact">Digest is 12 bullets or fewer</span></div>':'')
-  +'<div class="h">Output</div><div class="row"><div class="tile" style="width:30px;height:30px">'+ic('send')+'</div><div><div style="font-size:.78rem">Report in Gator chat</div><div class="p">Always. Nothing is sent to anyone.</div></div></div>'
-  +'<div class="h">Summary</div><div class="kv"><b>'+S.steps.length+' step'+(S.steps.length===1?'':'s')+'</b> · '+(S.trig?preLabel(S.trig):'no schedule yet')+'<br>Memory <b>'+(S.mem?'on':'off')+'</b></div>';
-}
-function addAt(id,at){commit(()=>{const s=mk(id,'');S.steps.splice(at,0,s);S.sel=s.u;S.zoomAdj=null;});S.pk=null;S.qry='';S.all=false;if(S.ov==='picker')S.ov='none';}
-function act(a){
- const i=S.steps.findIndex(s=>s.u===S.sel);
- if(a==='undo')undo();else if(a==='redo')redo();
- else if(a==='del'&&i>=0)commit(()=>{S.steps.splice(i,1);S.sel=null;});
- else if(a==='up'&&i>0)commit(()=>{const t=S.steps[i];S.steps[i]=S.steps[i-1];S.steps[i-1]=t;});
- else if(a==='down'&&i>=0&&i<S.steps.length-1)commit(()=>{const t=S.steps[i];S.steps[i]=S.steps[i+1];S.steps[i+1]=t;});
- else if(a==='desel')S.sel=null;
- else if(a==='fit')S.zoomAdj=null;
- else if(a==='zin')S.zoomAdj=Math.min(1.5,layout().z+.1);
- else if(a==='zout')S.zoomAdj=Math.max(.3,layout().z-.1);
- else if(a==='lock')S.lock=!S.lock;
- render();
-}
-document.addEventListener('click',e=>{
- const seg=e.target.closest('.seg button');
- if(seg){const k=seg.parentNode.dataset.k,v=seg.dataset.v;
-  if(k==='sc'){load(v);S.pk=null;S.ov='none';if(v==='editing')S.sel=S.steps[1].u;}
-  else if(k==='ov'){S.ov=v;if(v==='drag')S.sel=null;S.pk=v==='picker'?{at:S.steps.length}:null;if(v==='drag'&&S.steps.length<2)load('editing');}
-  else S[k]=v;
-  return render();}
- const a=e.target.closest('[data-act]');if(a)return act(a.dataset.act);
- const ad=e.target.closest('[data-add]');if(ad){S.pk={at:+ad.dataset.add,from:'edge'};S.ov='picker';return render();}
- if(e.target.closest('#addb')){S.pk=S.pk?null:{at:S.steps.length};S.ov=S.pk?'picker':'none';return render();}
- const pi=e.target.closest('[data-pick]');if(pi)return addAt(pi.dataset.pick,S.pk?S.pk.at:S.steps.length),render();
- if(e.target.closest('#pkall')){S.all=true;return render();}
- const pre=e.target.closest('[data-pre]');if(pre){S.trig=pre.dataset.pre;return render();}
- if(e.target.closest('#memsw')){S.mem=!S.mem;return render();}
- if(e.target.closest('#ddt')){S.dd=!S.dd;return render();}
- const nd=e.target.closest('.rf-node');
- if(nd&&nd.dataset.n!=='drag'){S.sel=nd.dataset.n;S.pk=null;S.dd=false;if(S.ov==='picker')S.ov='none';return render();}
- if(e.target.closest('.rf')&&!e.target.closest('.pk,.rf-panel,.ntb,.eb')){S.sel=null;if(S.pk){S.pk=null;S.ov='none';}return render();}
-});
-document.addEventListener('input',e=>{
- if(e.target.id==='pkq'){S.qry=e.target.value;document.getElementById('pkl').innerHTML=pickerList();}
- if(e.target.id==='ins'){const s=S.steps.find(x=>x.u===S.sel);if(s)s.ins=e.target.value;}
-});
-document.addEventListener('keydown',e=>{
- if(e.key==='Escape'&&S.pk){S.pk=null;S.ov='none';render();}
- if((e.key==='Delete'||e.key==='Backspace')&&!/INPUT|TEXTAREA/.test(document.activeElement.tagName)&&S.steps.find(s=>s.u===S.sel))act('del');
-});
-render();
-if(S.pk)setTimeout(()=>{const i=document.getElementById('pkq');i&&i.focus();});
-</script>
-</body></html>
+      function render() {
+        const L = layout(),
+          { z, tx, ty } = L;
+        const fr = document.getElementById('frame');
+        fr.className = 'frame' + (S.theme === 'light' ? ' light' : '');
+        const N = S.steps.length + 2;
+        const ready = S.trig && S.steps.length;
+        const st = !S.trig
+          ? ['warn', 'Needs a schedule']
+          : !S.steps.length
+            ? ['warn', 'Add a step']
+            : ['ok', 'Ready to schedule'];
+        /* nodes */
+        let nodes = '',
+          edges = '',
+          ebs = '';
+        const drag = S.ov === 'drag' && S.steps.length >= 2;
+        const dragUid = drag ? S.steps[S.steps.length - 1].u : null;
+        const order = S.steps.filter((s) => s.u !== dragUid);
+        const seq = [{ k: 'trig' }].concat(
+          order.map((s) => ({ k: s.u, s })),
+          [{ k: 'out' }],
+        );
+        seq.forEach((e, i) => {
+          const y = i * (H + GAP);
+          e.y = y;
+          if (e.k === 'trig') {
+            const m = trigMeta();
+            nodes += nodeHTML({
+              k: 'trig',
+              y,
+              svg: 'clock',
+              tp: 'When',
+              lb: m.lb,
+              mt: m.mt,
+              ph: !S.trig,
+              ghost: !S.trig,
+              sel: S.sel === 'trig',
+              src: 1,
+            });
+          } else if (e.k === 'out') {
+            nodes += nodeHTML({
+              k: 'out',
+              y,
+              svg: 'send',
+              tp: 'Output',
+              lb: 'Report in Gator chat',
+              mt: S.mem ? 'Remembers across runs' : 'Nothing is sent to anyone',
+              tgt: 1,
+              sel: S.sel === 'out',
+            });
+          } else {
+            const c = cat(e.s.id),
+              m = stepMeta(e.s);
+            nodes += nodeHTML({
+              k: e.s.u,
+              y,
+              img: c.img,
+              fb: c.fb,
+              tp: 'Step ' + i,
+              lb: m.lb,
+              mt: m.mt,
+              ph: m.ph,
+              sel: S.sel === e.s.u,
+              tgt: 1,
+              src: 1,
+            });
+          }
+        });
+        const hotEdge = drag ? 0 : -1;
+        for (let i = 0; i < seq.length - 1; i++) {
+          const y1 = i * (H + GAP) + H,
+            y2 = (i + 1) * (H + GAP),
+            x = W / 2,
+            my = (y1 + y2) / 2;
+          const hot = i === hotEdge;
+          edges +=
+            '<path class="rf-edge' +
+            (hot ? ' hot' : '') +
+            '" d="M' +
+            x +
+            ',' +
+            y1 +
+            ' L' +
+            x +
+            ',' +
+            y2 +
+            '" marker-end="url(#' +
+            (hot ? 'ah' : 'ad') +
+            ')"/>';
+          const pickerOn = S.pk && S.pk.at === i;
+          if (hot)
+            ebs +=
+              '<span class="eb move" style="left:' + x + 'px;top:' + my + 'px">Move here</span>';
+          else
+            ebs +=
+              '<button class="eb' +
+              (pickerOn ? ' on' : '') +
+              '" data-add="' +
+              i +
+              '" title="Add a step here" aria-label="Add a step here" style="left:' +
+              x +
+              'px;top:' +
+              my +
+              'px">' +
+              ic('plus') +
+              '</button>';
+        }
+        if (drag) {
+          const c = cat(S.steps.find((s) => s.u === dragUid).id),
+            m = stepMeta(S.steps.find((s) => s.u === dragUid));
+          nodes += nodeHTML({
+            k: 'drag',
+            y: H + GAP / 2 - H / 2,
+            dx: W + 56,
+            img: c.img,
+            fb: c.fb,
+            tp: 'Moving',
+            lb: c.name,
+            mt: m.mt,
+            ph: m.ph,
+            lift: 1,
+            sel: 1,
+            tgt: 1,
+            src: 1,
+          });
+        }
+        let hint = '';
+        if (S.sc === 'empty' && !S.steps.length && !S.pk)
+          hint =
+            '<div class="hint" style="left:' +
+            (W / 2 + 22) +
+            'px;top:' +
+            (H + GAP / 2 - 9) +
+            'px">' +
+            ic('plus', 'width:12px;height:12px') +
+            ' Add your first step</div>';
+        const defs =
+          '<defs>' +
+          ['ad', 'ah']
+            .map(
+              (id) =>
+                '<marker id="' +
+                id +
+                '" markerWidth="12.5" markerHeight="12.5" viewBox="-10 -10 20 20" markerUnits="strokeWidth" orient="auto-start-reverse" refX="0" refY="0"><polyline style="stroke:var(--' +
+                (id === 'ah' ? 'accent' : 'border2') +
+                ');fill:var(--' +
+                (id === 'ah' ? 'accent' : 'border2') +
+                ');stroke-width:1" stroke-linecap="round" stroke-linejoin="round" points="-5,-4 0,0 -5,4 -5,-4"/></marker>',
+            )
+            .join('') +
+          '</defs>';
+        /* toolbar over selected step */
+        let ntb = '';
+        const si = S.steps.findIndex((s) => s.u === S.sel);
+        if (si >= 0 && !drag) {
+          const idx = order.findIndex((s) => s.u === S.sel);
+          const y = (idx + 1) * (H + GAP);
+          ntb =
+            '<div class="ntb" style="left:' +
+            (tx + (W + 12) * z) +
+            'px;top:' +
+            (ty + (y + H / 2) * z) +
+            'px">' +
+            '<button class="rf-btn sq" data-act="up" title="Move up"' +
+            (si === 0 ? ' disabled' : '') +
+            '>' +
+            ic('up') +
+            '</button>' +
+            '<button class="rf-btn sq" data-act="down" title="Move down"' +
+            (si === S.steps.length - 1 ? ' disabled' : '') +
+            '>' +
+            ic('down') +
+            '</button>' +
+            '<span class="sepv" style="margin-top:6px"></span><button class="rf-btn sq del" data-act="del" title="Remove step">' +
+            ic('trash') +
+            '</button></div>';
+        }
+        /* minimap (>6 nodes) */
+        let mm = '';
+        if (N > 6) {
+          const s = Math.min(132 / W, 88 / L.total);
+          const ox = (156 - W * s) / 2,
+            oy = (108 - L.total * s) / 2;
+          mm =
+            '<div class="rf-panel br"><div class="rf-minimap">' +
+            seq
+              .map(
+                (e, i) =>
+                  '<i class="' +
+                  (S.sel === e.k ? 'sel' : '') +
+                  '" style="left:' +
+                  ox +
+                  'px;top:' +
+                  (oy + i * (H + GAP) * s) +
+                  'px;width:' +
+                  W * s +
+                  'px;height:' +
+                  H * s +
+                  'px"></i>',
+              )
+              .join('') +
+            (() => {
+              const y0 = Math.max(-ty / z, -20),
+                y1 = Math.min((CH - ty) / z, L.total + 20);
+              return (
+                '<u style="left:' +
+                (ox - 4) +
+                'px;top:' +
+                (oy + y0 * s) +
+                'px;width:' +
+                (W * s + 8) +
+                'px;height:' +
+                (y1 - y0) * s +
+                'px"></u>'
+              );
+            })() +
+            '</div></div>';
+        }
+        /* picker */
+        let pk = '';
+        if (S.pk) {
+          const at = S.pk.at;
+          let px = 12,
+            py = 52;
+          if (S.pk.from === 'edge') {
+            px = Math.min(CW - 336, tx + (W + 30) * z);
+            py = Math.max(8, Math.min(CH - 452, ty + (at * (H + GAP) + H + GAP / 2) * z - 40));
+          }
+          pk =
+            '<div class="pk" style="left:' +
+            px +
+            'px;top:' +
+            py +
+            'px"><input id="pkq" placeholder="Search steps" value="' +
+            S.qry.replace(/"/g, '&quot;') +
+            '" autocomplete="off"><div class="pk-list" id="pkl">' +
+            pickerList() +
+            '</div><div class="pk-foot">Click to add here. Esc closes.</div></div>';
+        }
+        const canvas =
+          '<div class="rf" id="rf"><div class="rf-bg" style="background-size:' +
+          20 * z +
+          'px ' +
+          20 * z +
+          'px;background-position:' +
+          tx +
+          'px ' +
+          ty +
+          'px"></div>' +
+          '<div class="rf-vp" style="transform:translate(' +
+          tx +
+          'px,' +
+          ty +
+          'px) scale(' +
+          z +
+          ')"><svg class="rf-edges">' +
+          defs +
+          edges +
+          '</svg>' +
+          nodes +
+          ebs +
+          hint +
+          '</div>' +
+          ntb +
+          '<div class="rf-panel tl"><div class="pill-bar"><button class="rf-btn add" id="addb">' +
+          ic('plus') +
+          ' Add step</button><span class="sepv"></span>' +
+          '<button class="rf-btn sq" data-act="undo" title="Undo"' +
+          (S.hist.length ? '' : ' disabled') +
+          '>' +
+          ic('undo') +
+          '</button><button class="rf-btn sq" data-act="redo" title="Redo"' +
+          (S.redo.length ? '' : ' disabled') +
+          '>' +
+          ic('redo') +
+          '</button></div></div>' +
+          '<div class="rf-panel bl"><div class="rf-controls"><button class="rf-btn sq" data-act="zin" title="Zoom in">' +
+          ic('plus') +
+          '</button><button class="rf-btn sq" data-act="zout" title="Zoom out">' +
+          ic('minus') +
+          '</button><button class="rf-btn sq" data-act="fit" title="Fit view">' +
+          ic('fit') +
+          '</button><button class="rf-btn sq" data-act="lock" title="' +
+          (S.lock ? 'Unlock' : 'Lock') +
+          ' canvas">' +
+          ic(S.lock ? 'lock' : 'unlock') +
+          '</button></div></div>' +
+          mm +
+          pk +
+          '</div>';
+        fr.innerHTML =
+          '<div class="tb"><div class="wc"><button class="wb close" title="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button><button class="wb" title="Maximize"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="1"/></svg></button><button class="wb" title="Minimize"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M5 12h14"/></svg></button></div>' +
+          '<img class="logo" src="icons/aigator.svg" alt=""><span class="tb-title">Workflow Builder</span><span class="tb-spacer"></span>' +
+          '<input class="name" id="wfname" value="' +
+          (S.sc === 'empty' ? '' : 'Leadership inbox and RCCL digest') +
+          '" placeholder="Name this workflow" aria-label="Workflow name"><span class="tb-spacer"></span>' +
+          '<span class="status ' +
+          st[0] +
+          '"><i></i>' +
+          st[1] +
+          '</span><button class="btn">Cancel</button><button class="btn p"' +
+          (ready ? '' : ' disabled title="' + st[1] + '"') +
+          '>Schedule</button></div>' +
+          '<div class="body">' +
+          canvas +
+          '<aside class="insp" id="insp">' +
+          inspector() +
+          '</aside></div>';
+        document
+          .querySelectorAll('.seg')
+          .forEach((s) =>
+            s
+              .querySelectorAll('button')
+              .forEach((b) =>
+                b.setAttribute('aria-pressed', String(S[s.dataset.k] === b.dataset.v)),
+              ),
+          );
+        const caps = {
+          empty:
+            'New workflow. The skeleton is already there: a trigger and the fixed output, joined by an arrow. The + on that edge is the way in.',
+          editing:
+            'Editing. Selecting a step shows its toolbar (move, remove) and the inspector. Nothing overlaps; the inspector is a column, not a layer.',
+          long: 'Six steps. Zoom fits the chain, Controls stay put, and the MiniMap appears because the chain is now longer than 6 nodes.',
+        };
+        document.getElementById('cap').textContent =
+          S.ov === 'drag'
+            ? 'Reorder drag. The dragged step lifts, the edge it will land on turns accent with "Move here". Release to re-wire.'
+            : S.ov === 'picker'
+              ? 'Add step. Searchable, six suggested first, the rest one click away. Opens from the Add step button or from the + on an edge.'
+              : caps[S.sc];
+        const u = new URL(location);
+        ['theme', 'sc', 'ov'].forEach((k) => u.searchParams.set(k, S[k]));
+        history.replaceState(null, '', u);
+        if (S.pk) {
+          const i = document.getElementById('pkq');
+          if (i) {
+            i.focus();
+            i.setSelectionRange(i.value.length, i.value.length);
+          }
+        }
+      }
+      function pickerList() {
+        const qq = S.qry.trim().toLowerCase();
+        const row = (c) =>
+          '<button class="pk-row" data-pick="' +
+          c.id +
+          '"><span class="tile"><img' +
+          (c.fb ? ' class="fb"' : '') +
+          ' src="' +
+          c.img +
+          '" alt=""></span><span class="t"><div class="nm">' +
+          c.name +
+          '</div><div class="ds">' +
+          c.desc +
+          '</div></span></button>';
+        if (qq) {
+          const r = CAT.filter((c) => (c.name + ' ' + c.desc).toLowerCase().includes(qq));
+          return r.length
+            ? r.map(row).join('')
+            : '<div class="pk-empty">No step matches "' + S.qry.replace(/</g, '&lt;') + '".</div>';
+        }
+        let h = '<div class="sec">Suggested</div>' + SUGG.map((id) => row(cat(id))).join('');
+        const rest = CAT.filter((c) => !SUGG.includes(c.id)).sort((a, b) =>
+          a.name.localeCompare(b.name),
+        );
+        h += S.all
+          ? '<div class="sec">All steps</div>' + rest.map(row).join('')
+          : '<button class="pk-more" id="pkall">' +
+            ic('grid') +
+            ' Show all ' +
+            CAT.length +
+            ' steps</button>';
+        return h;
+      }
+      function inspector() {
+        const tile = (c) =>
+          '<div class="tile"><img' +
+          (c.fb ? ' class="fb"' : '') +
+          ' src="' +
+          c.img +
+          '" alt=""></div>';
+        if (S.sel === 'trig') {
+          const cur = S.trig,
+            info = PRE.find((p) => p[0] === cur);
+          return (
+            '<div class="ih"><div class="tile">' +
+            ic('clock') +
+            '</div><div><div class="tp">When this runs</div><div class="nm">Schedule</div></div><button class="rf-btn sq x" data-act="desel" title="Close">' +
+            ic('x') +
+            '</button></div>' +
+            '<div class="h">Repeat</div><div class="chips">' +
+            PRE.map(
+              (p) =>
+                '<button class="chip' +
+                (cur === p[0] ? ' on' : '') +
+                '" data-pre="' +
+                p[0] +
+                '">' +
+                p[1] +
+                '</button>',
+            ).join('') +
+            '</div>' +
+            (cur && ['daily', 'weekdays', 'once'].includes(cur)
+              ? '<label>Time</label><input class="field" value="09:00">'
+              : '') +
+            (cur === 'once' ? '<label>Date</label><input class="field" value="2026-12-15">' : '') +
+            (cur === 'custom'
+              ? '<label>Cron expression</label><input class="field mono" value="0 9 * * 1-5">'
+              : '') +
+            '<label>Timezone</label><div class="dd"><button class="dd-t">Asia/Kolkata<span class="c">&#9660;</span></button></div>' +
+            '<div class="h">Saved as</div><p class="mono">' +
+            (info ? info[2] : 'Not set yet') +
+            '</p>'
+          );
+        }
+        const st = S.steps.find((s) => s.u === S.sel);
+        if (st) {
+          const c = cat(st.id),
+            i = S.steps.indexOf(st) + 1;
+          return (
+            '<div class="ih">' +
+            tile(c) +
+            '<div><div class="tp">Step ' +
+            i +
+            '</div><div class="nm">' +
+            c.name +
+            '</div></div><button class="rf-btn sq x" data-act="desel" title="Close">' +
+            ic('x') +
+            '</button></div>' +
+            '<div class="h">Instruction</div><textarea class="field" id="ins" placeholder="What should ' +
+            c.name +
+            ' do? For example: summarize unread from leadership">' +
+            st.ins +
+            '</textarea>' +
+            '<div class="h">About this step</div><p class="p">' +
+            c.desc +
+            '. Runs as part of the schedule, in the order shown on the canvas.</p>' +
+            '<div style="margin-top:22px"><button class="btn danger" data-act="del">Remove step</button></div>'
+          );
+        }
+        /* workflow settings = nothing selected */
+        return (
+          '<div class="ih"><div class="tile">' +
+          ic('gear') +
+          '</div><div><div class="tp">Workflow</div><div class="nm">Settings</div></div></div>' +
+          '<div class="h">Model</div><div class="dd"><button class="dd-t" id="ddt">Active model <small style="color:var(--text-sub);margin-left:4px">Settings</small><span class="c">&#9660;</span></button>' +
+          (S.dd
+            ? '<div class="dd-p"><div class="dd-o sel">Active model<small>Settings</small></div><div class="dd-o">Claude Sonnet</div><div class="dd-o">Claude Opus</div></div>'
+            : '') +
+          '</div>' +
+          '<div class="h">Memory</div><div class="row"><button class="sw' +
+          (S.mem ? ' on' : '') +
+          '" id="memsw" role="switch" aria-checked="' +
+          S.mem +
+          '" aria-label="Remember across runs"></button><div><div style="font-size:.78rem">Remember across runs</div><div class="p">Recalls on start, learns after each run.</div></div></div>' +
+          (S.mem
+            ? '<div class="h">What it knows now</div><div><span class="fact">Escalations go to Archana first</span><span class="fact">Digest is 12 bullets or fewer</span></div>'
+            : '') +
+          '<div class="h">Output</div><div class="row"><div class="tile" style="width:30px;height:30px">' +
+          ic('send') +
+          '</div><div><div style="font-size:.78rem">Report in Gator chat</div><div class="p">Always. Nothing is sent to anyone.</div></div></div>' +
+          '<div class="h">Summary</div><div class="kv"><b>' +
+          S.steps.length +
+          ' step' +
+          (S.steps.length === 1 ? '' : 's') +
+          '</b> · ' +
+          (S.trig ? preLabel(S.trig) : 'no schedule yet') +
+          '<br>Memory <b>' +
+          (S.mem ? 'on' : 'off') +
+          '</b></div>'
+        );
+      }
+      function addAt(id, at) {
+        commit(() => {
+          const s = mk(id, '');
+          S.steps.splice(at, 0, s);
+          S.sel = s.u;
+          S.zoomAdj = null;
+        });
+        S.pk = null;
+        S.qry = '';
+        S.all = false;
+        if (S.ov === 'picker') S.ov = 'none';
+      }
+      function act(a) {
+        const i = S.steps.findIndex((s) => s.u === S.sel);
+        if (a === 'undo') undo();
+        else if (a === 'redo') redo();
+        else if (a === 'del' && i >= 0)
+          commit(() => {
+            S.steps.splice(i, 1);
+            S.sel = null;
+          });
+        else if (a === 'up' && i > 0)
+          commit(() => {
+            const t = S.steps[i];
+            S.steps[i] = S.steps[i - 1];
+            S.steps[i - 1] = t;
+          });
+        else if (a === 'down' && i >= 0 && i < S.steps.length - 1)
+          commit(() => {
+            const t = S.steps[i];
+            S.steps[i] = S.steps[i + 1];
+            S.steps[i + 1] = t;
+          });
+        else if (a === 'desel') S.sel = null;
+        else if (a === 'fit') S.zoomAdj = null;
+        else if (a === 'zin') S.zoomAdj = Math.min(1.5, layout().z + 0.1);
+        else if (a === 'zout') S.zoomAdj = Math.max(0.3, layout().z - 0.1);
+        else if (a === 'lock') S.lock = !S.lock;
+        render();
+      }
+      document.addEventListener('click', (e) => {
+        const seg = e.target.closest('.seg button');
+        if (seg) {
+          const k = seg.parentNode.dataset.k,
+            v = seg.dataset.v;
+          if (k === 'sc') {
+            load(v);
+            S.pk = null;
+            S.ov = 'none';
+            if (v === 'editing') S.sel = S.steps[1].u;
+          } else if (k === 'ov') {
+            S.ov = v;
+            if (v === 'drag') S.sel = null;
+            S.pk = v === 'picker' ? { at: S.steps.length } : null;
+            if (v === 'drag' && S.steps.length < 2) load('editing');
+          } else S[k] = v;
+          return render();
+        }
+        const a = e.target.closest('[data-act]');
+        if (a) return act(a.dataset.act);
+        const ad = e.target.closest('[data-add]');
+        if (ad) {
+          S.pk = { at: +ad.dataset.add, from: 'edge' };
+          S.ov = 'picker';
+          return render();
+        }
+        if (e.target.closest('#addb')) {
+          S.pk = S.pk ? null : { at: S.steps.length };
+          S.ov = S.pk ? 'picker' : 'none';
+          return render();
+        }
+        const pi = e.target.closest('[data-pick]');
+        if (pi) return (addAt(pi.dataset.pick, S.pk ? S.pk.at : S.steps.length), render());
+        if (e.target.closest('#pkall')) {
+          S.all = true;
+          return render();
+        }
+        const pre = e.target.closest('[data-pre]');
+        if (pre) {
+          S.trig = pre.dataset.pre;
+          return render();
+        }
+        if (e.target.closest('#memsw')) {
+          S.mem = !S.mem;
+          return render();
+        }
+        if (e.target.closest('#ddt')) {
+          S.dd = !S.dd;
+          return render();
+        }
+        const nd = e.target.closest('.rf-node');
+        if (nd && nd.dataset.n !== 'drag') {
+          S.sel = nd.dataset.n;
+          S.pk = null;
+          S.dd = false;
+          if (S.ov === 'picker') S.ov = 'none';
+          return render();
+        }
+        if (e.target.closest('.rf') && !e.target.closest('.pk,.rf-panel,.ntb,.eb')) {
+          S.sel = null;
+          if (S.pk) {
+            S.pk = null;
+            S.ov = 'none';
+          }
+          return render();
+        }
+      });
+      document.addEventListener('input', (e) => {
+        if (e.target.id === 'pkq') {
+          S.qry = e.target.value;
+          document.getElementById('pkl').innerHTML = pickerList();
+        }
+        if (e.target.id === 'ins') {
+          const s = S.steps.find((x) => x.u === S.sel);
+          if (s) s.ins = e.target.value;
+        }
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && S.pk) {
+          S.pk = null;
+          S.ov = 'none';
+          render();
+        }
+        if (
+          (e.key === 'Delete' || e.key === 'Backspace') &&
+          !/INPUT|TEXTAREA/.test(document.activeElement.tagName) &&
+          S.steps.find((s) => s.u === S.sel)
+        )
+          act('del');
+      });
+      render();
+      if (S.pk)
+        setTimeout(() => {
+          const i = document.getElementById('pkq');
+          i && i.focus();
+        });
+    </script>
+  </body>
+</html>

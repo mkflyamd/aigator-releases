@@ -159,7 +159,19 @@ function dialogText(preview) {
   };
 }
 
+// Electron reports the sender frame's full URL (path included) while the window is loaded from the backend origin, so
+// the check compares origins, never whole URLs. Anything that does not parse is not the AI Gator window.
+function isGatorFrame(frameUrl, origin) {
+  try {
+    if (!frameUrl || !origin) return false;
+    return new URL(frameUrl).origin === new URL(origin).origin;
+  } catch (_) {
+    return false;
+  }
+}
+
 module.exports = {
+  isGatorFrame,
   MAX_TEXT,
   RATE_LIMIT,
   RATE_WINDOW_MS,

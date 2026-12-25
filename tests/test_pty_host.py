@@ -19,6 +19,8 @@ TOKEN = "aigator-fake-api-key"
 
 
 class _FakePty:
+    pid = 4242
+
     def __init__(self):
         self._q = queue.Queue()
         self._alive = True
@@ -26,23 +28,40 @@ class _FakePty:
         self.size = None
 
     def feed(self, data):
-        self._q.put(data)
+        self._q.put(data.encode())
 
     def end(self):
         self._alive = False
         self._q.put(None)
 
-    def read(self, n=4096):
-        data = self._q.get()
-        if data is None:
+    def pending(self):
+        with self._q.mutex:
+            return sum(len(c) for c in self._q.queue if c is not None)
+
+    def read_bytes(self, n=4096):
+        chunk = self._q.get()
+        if chunk is None:
             raise EOFError
-        return data
+        if len(chunk) > n:
+            with self._q.mutex:
+                self._q.queue.appendleft(chunk[n:])
+            chunk = chunk[:n]
+        return chunk
+
+    def read(self, n=4096):
+        return self.read_bytes(n).decode("utf-8", errors="replace")
 
     def write(self, data):
         self.written.append(data)
 
-    def resize(self, cols, rows):
+    def wait_readable(self, timeout):
+        with self._q.not_empty:
+            return self._q.not_empty.wait_for(lambda: len(self._q.queue) > 0, timeout)
+
+    def resize(self, cols, rows, applied=None):
         self.size = (cols, rows)
+        if applied:
+            applied(cols, rows)
 
     def isalive(self):
         return self._alive
@@ -331,6 +350,60 @@ def test_host_asks_to_exit_only_after_no_backend_for_the_orphan_timeout():
     assert host.reap(t0 + 600, orphan_timeout=600, done_ttl=100) is True
     host._connections = 1
     assert host.reap(t0 + 10_000, orphan_timeout=600, done_ttl=100) is False
+
+
+def _serve(pty_host_obj):
+    ready = threading.Event()
+    box = {}
+
+    def run():
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        server = loop.run_until_complete(
+            asyncio.start_server(pty_host_obj.handle, "127.0.0.1", 0)
+        )
+        box["loop"] = loop
+        box["port"] = server.sockets[0].getsockname()[1]
+        ready.set()
+        loop.run_forever()
+        server.close()
+        loop.close()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    assert ready.wait(5)
+    return {"port": box["port"], "token": TOKEN}, box["loop"], thread
+
+
+def test_polling_connections_do_not_keep_an_orphaned_host_alive():
+    host = PtyHost(TOKEN, spawn=lambda **kw: _FakePty())
+    info, loop, thread = _serve(host)
+    try:
+        orphaned_since = time.time() - 1000
+        host._last_connection = orphaned_since
+        for _ in range(3):
+            assert pty_client.host_request(info, {"op": "list"})["ok"]
+        assert _wait(lambda: host._connections == 0)
+        assert host._last_connection == orphaned_since
+        assert host.reap(time.time(), orphan_timeout=5, done_ttl=100) is True
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(5)
+
+
+def test_a_backend_that_attached_and_left_restarts_the_orphan_clock():
+    host = PtyHost(TOKEN, spawn=lambda **kw: _FakePty())
+    info, loop, thread = _serve(host)
+    try:
+        _create(info)
+        host._last_connection = time.time() - 1000
+        remote = pty_client.RemotePty(info, "s1")
+        remote.detach()
+        assert _wait(lambda: host._connections == 0)
+        assert host.reap(time.time(), orphan_timeout=5, done_ttl=100) is False
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(5)
 
 
 def test_attach_counts_are_released_when_the_backend_disconnects(host):
@@ -721,8 +794,10 @@ def test_create_waits_longer_than_a_normal_host_request(monkeypatch):
 # remembers who a session was created for and a restarted backend reclaims it.
 
 
-def _meta(project="proj-own", agent="claude"):
-    return {"project_id": project, "agent": agent}
+def _meta(project="proj-own", agent="claude", cwd="."):
+    # Ownership carries the folder the terminal runs in: a Start only reattaches
+    # a session in the folder it asked for. "repo_path": "." resolves to this repo.
+    return {"project_id": project, "agent": agent, "cwd": os.path.normcase(os.path.realpath(cwd))}
 
 
 def test_host_remembers_the_owner_metadata_it_was_given_at_create(host):
@@ -838,9 +913,42 @@ def test_reopening_a_project_after_a_restart_reattaches_the_running_agent(
     reply = open_terminal()
 
     assert reply.status_code == 200
-    assert reply.json() == {"pty_session_id": "newest", "created": False}
+    assert reply.json()["pty_session_id"] == "newest"
+    assert reply.json()["created"] is False
     assert len(spawned) == 4  # nothing new was started
     assert generic_agent.get_active_session("proj-own", "claude") == "newest"
+
+
+def test_a_reattached_claude_terminal_keeps_its_stored_session_link(
+    restarted_backend, monkeypatch
+):
+    info, spawned, open_terminal, generic_agent = restarted_backend
+    monkeypatch.setattr(generic_agent, "_pinned_sessions", {})
+    monkeypatch.setattr(generic_agent, "_linked_sessions", {})
+    monkeypatch.setattr(generic_agent, "is_bare_terminal", lambda agent: False)
+    monkeypatch.setattr(generic_agent, "is_opencode_bare", lambda agent: False)
+    monkeypatch.setattr(generic_agent, "effective_binding", lambda agent: None)
+    monkeypatch.setattr(generic_agent, "build_command", lambda *a: ["claude"])
+
+    created = open_terminal().json()
+    pty_id = created["pty_session_id"]
+    transcript_id = generic_agent.linked_session_id(pty_id)
+    assert transcript_id
+    labels = pty_client.host_request(info, {"op": "list"})["sessions"][0]["meta"]
+    assert labels["session_id"] == transcript_id
+
+    # The backend restarts: its in-memory links are gone, the host still has the agent.
+    monkeypatch.setattr(generic_agent, "_pinned_sessions", {})
+    monkeypatch.setattr(generic_agent, "_linked_sessions", {})
+    monkeypatch.setattr(generic_agent, "_active_sessions", {})
+    monkeypatch.setattr(terminal, "_pty_sessions", {})
+
+    reply = open_terminal()
+
+    assert reply.json()["pty_session_id"] == pty_id
+    assert reply.json()["created"] is False
+    assert generic_agent.linked_session_id(pty_id) == transcript_id
+    assert generic_agent.ptys_for_session("claude", transcript_id) == [pty_id]
 
 
 def test_a_plus_tab_still_starts_a_new_agent_next_to_the_running_one(
@@ -949,3 +1057,111 @@ def test_a_packaged_build_never_contacts_the_host(monkeypatch):
     finally:
         terminal._pty_sessions.pop("sess-frozen", None)
         fallback.end()
+
+
+def test_status_and_list_report_the_child_pid_and_creation_time(host):
+    info, spawned = host
+    _create(info, sid="s-pid")
+    status = pty_client.host_request(info, {"op": "status", "id": "s-pid"})
+    assert status["pid"] == 4242 and isinstance(status["created_at"], float)
+    listed = pty_client.host_request(info, {"op": "list"})["sessions"]
+    assert listed == [
+        {
+            "id": "s-pid",
+            "done": False,
+            "pid": 4242,
+            "created_at": status["created_at"],
+            "meta": None,
+        }
+    ]
+
+
+def test_adopted_session_keeps_the_creation_time_the_host_recorded(host, monkeypatch):
+    info, spawned = host
+    _create(info, sid="s-old")
+    created = pty_client.host_request(info, {"op": "status", "id": "s-old"})["created_at"]
+    time.sleep(0.05)
+    monkeypatch.setattr(pty_client, "host_enabled", lambda: True)
+    monkeypatch.setattr(pty_client, "find_host", lambda key: info)
+    terminal._pty_sessions.pop("s-old", None)
+    try:
+        entry = terminal.get_pty_session("s-old")
+        assert entry.created_at == created
+    finally:
+        terminal._pty_sessions.pop("s-old", None)
+        spawned[0][1].end()
+
+
+def test_pty_pid_map_includes_host_sessions_this_backend_has_not_adopted(host, monkeypatch):
+    info, spawned = host
+    _create(info, sid="s-unadopted")
+    monkeypatch.setattr(pty_client, "host_enabled", lambda: True)
+    monkeypatch.setattr(pty_client, "find_host", lambda key: info)
+    terminal._pty_sessions.pop("s-unadopted", None)
+    try:
+        assert terminal.pty_pid_map() == {4242: "s-unadopted"}
+        spawned[0][1].end()
+        assert _wait(lambda: terminal.pty_pid_map() == {})
+    finally:
+        terminal._pty_sessions.pop("s-unadopted", None)
+
+
+def test_a_host_from_before_pid_reporting_is_refused_so_takeover_cannot_trust_it(host):
+    import socket
+
+    info, _ = host
+    assert pty_host.PROTOCOL_VERSION >= 2
+    with socket.create_connection(("127.0.0.1", info["port"]), 5) as s:
+        s.sendall(
+            (json.dumps({"op": "hello", "token": TOKEN, "proto": pty_host.PROTOCOL_VERSION - 1}) + "\n").encode()
+        )
+        reply = json.loads(s.makefile("rb").readline())
+    assert reply["ok"] is False and reply["error"] == "proto"
+
+
+def test_the_mirror_learns_the_hosts_sizes_and_the_offsets_they_apply_at(host):
+    info, spawned = host
+    _create(info)
+    pty = spawned[0][1]
+    remote = pty_client.RemotePty(info, "s1")
+    mirror = PtySession(remote, start_offset=remote.start_offset)
+    pty.feed("aaaa")
+    assert _wait(lambda: mirror.read_from(0)[1] == 4)
+    mirror.resize(80, 24)  # the host records it; the mirror learns it from the host
+    assert _wait(lambda: pty.size == (80, 24))
+    pty.feed("bb")
+    assert _wait(lambda: mirror.read_from(0)[1] == 6)
+    assert _wait(lambda: mirror.size_at(4) == (80, 24))
+    assert mirror.size_at(3) == (100, 30)
+    assert mirror.size_events(0, 6) == [(4, 80, 24)]
+    pty.end()
+
+
+def test_a_backend_that_attaches_late_gets_the_whole_size_history(host):
+    info, spawned = host
+    _create(info)
+    pty = spawned[0][1]
+    first = pty_client.RemotePty(info, "s1")
+    early = PtySession(first, start_offset=first.start_offset)
+    pty.feed("aaaa")
+    assert _wait(lambda: early.read_from(0)[1] == 4)
+    early.resize(80, 24)
+    assert _wait(lambda: pty.size == (80, 24))
+    pty.feed("bb")
+    assert _wait(lambda: early.read_from(0)[1] == 6)
+
+    late = PtySession(pty_client.RemotePty(info, "s1", offset=0), start_offset=0)
+    assert _wait(lambda: late.read_from(0)[1] == 6 and late.size_at(4) == (80, 24))
+    assert late.size_at(0) == (100, 30)
+    pty.end()
+
+
+def test_a_client_of_an_older_backend_ignores_the_size_messages(host):
+    info, spawned = host
+    _create(info)
+    remote = pty_client.RemotePty(info, "s1")  # no size listener, like a backend without it
+    remote.resize(80, 24)
+    assert _wait(lambda: spawned[0][1].size == (80, 24))
+    spawned[0][1].feed("after the resize")
+    assert remote.read() == "after the resize"
+    remote.detach()
