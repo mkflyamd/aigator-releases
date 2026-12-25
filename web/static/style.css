@@ -6166,9 +6166,12 @@ body.gator-chat-expanded .gator-expand-btn {
 .guide-controls {
   position: relative;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 6px;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
 }
 .guide-model-pill {
   position: relative;
@@ -27758,6 +27761,7 @@ body.tab-fullscreen {
   font-size: 0.76rem;
   color: var(--text-dim);
   width: 100%;
+  overflow-x: auto;
 }
 .byos-steps ol {
   margin: 0 0 4px;
@@ -27777,10 +27781,10 @@ body.tab-fullscreen {
 }
 .byos-steps code {
   display: block;
+  width: max-content;
   margin: 4px 0 6px;
   padding: 6px 8px;
   white-space: pre;
-  overflow-x: auto;
 }
 .byos-link {
   background: none;
