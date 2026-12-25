@@ -1,10 +1,11 @@
 // Remote control in the header: a gator eye beside the address bar, its popover, and a window-level banner.
-// The server owns the state; this file only shows it and sends the switch, Restart, Send anyway and Drop.
+// The server owns the state; this file only shows it and sends the switch, the away list, Restart, Send anyway and Drop.
 (function (root) {
   'use strict';
 
   const POLL_MS = 15000;
   const POPOVER_SHADOW = 16;
+  const POPOVER_MARGIN = 12;
   const WINDOW_SECONDS = 12 * 3600;
   const HINT = ['In Teams or Slack, send ', '@gator/hi', ' to see commands.'];
   const OFF_COPY = 'Message Gator from Teams and Slack. It turns itself off after 12 hours.';
@@ -26,6 +27,37 @@
     fail: ['wait', 'A session could not be woken'],
     held: ['wait', 'A message is held'],
   };
+  const PICK_TITLE = 'Pick sessions to start';
+  const NO_SESSIONS =
+    'No sessions are open. Gator still answers in your chat. Open a session in AI Gator, or add one that is not running.';
+  const PICK_FOOTER =
+    'Lasts until you turn Remote off, or 12 hours. Keeps this computer awake while Remote control is on.';
+  const IDLE_NEWEST = 20;
+  const NOT_RUNNING_NOTE = 'Not running sessions resume when you confirm.';
+  const LOOKING = 'Looking for your sessions…';
+  const LOOKING_IDLE = 'Looking for sessions that are not running…';
+  const IDLE_FIRST = 8;
+  const SEARCH_LABEL = 'Search sessions that are not running';
+  const NEW_NOT_ADDED = 'New sessions aren’t added automatically.';
+  const AWAY_WORDS = {
+    open: ['ok', 'Open'],
+    asleep: ['', 'Asleep, will wake'],
+    ended: ['wait', 'Ended, restart from chat'],
+    not_running: ['', 'Not running'],
+  };
+  const isRunning = (row) => row.state === 'open' || row.state === 'asleep';
+  const sessionCount = (n) => n + (n === 1 ? ' session' : ' sessions');
+  function agoLabel(seconds, nowMs) {
+    const m = Math.floor((nowMs / 1000 - seconds) / 60);
+    if (m < 1) return 'just now';
+    if (m < 60) return m + 'm ago';
+    if (m < 60 * 24) return Math.floor(m / 60) + 'h ago';
+    const then = new Date(seconds * 1000);
+    const now = new Date(nowMs);
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    if (then.toDateString() === yesterday.toDateString()) return 'yesterday';
+    return then.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  }
   const CHANNEL_COPY = {
     teams: ['Teams', 'Your own chat'],
     slack: ['Slack', 'Your own direct message'],
@@ -243,12 +275,39 @@
     let message = null;
     let busy = false;
     let firstRun = false;
+    let away = null;
+    let picking = false;
+    let pick = freshPick();
+    let idle = freshIdle();
+    let awayLoad = null;
     const dismissed = new Set();
+
+    function freshPick() {
+      return { ticked: null, known: null, showIdle: false, loading: false };
+    }
+    function freshIdle() {
+      return {
+        rows: null,
+        loading: false,
+        failed: false,
+        shown: IDLE_FIRST,
+        query: '',
+        more: false,
+      };
+    }
 
     const nowSeconds = () => env.now() / 1000;
     const suppressed = () => !!(env.suppressed && env.suppressed());
     const notifyDismissed = () => env.onDismissedChange && env.onDismissedChange([...dismissed]);
-    const model = () => viewModel(status, status ? nowSeconds() - fetchedAt : 0);
+    const model = () => {
+      const vm = viewModel(status, status ? nowSeconds() - fetchedAt : 0);
+      if (vm && picking && !vm.live) {
+        vm.eye = 'warn';
+        vm.dot = 'warn';
+        vm.tip = 'Remote control: ' + PICK_TITLE;
+      }
+      return vm;
+    };
 
     function el(tag, className, text) {
       const node = doc.createElement(tag);
@@ -287,16 +346,91 @@
         return;
       }
       render();
+      const vm = model();
+      if (popover && vm && vm.live) {
+        await loadAway();
+        paintPopover();
+      }
     }
 
-    async function act(method, url, body, lead) {
+    // One request at a time: a poll that lands while the list is loading shares that request.
+    function loadAway() {
+      if (!awayLoad) {
+        awayLoad = (async () => {
+          try {
+            const { ok, data } = await call('GET', '/api/remote/away');
+            if (ok) {
+              away = data;
+              absorbRows();
+            }
+            return ok;
+          } catch (_) {
+            return false;
+          } finally {
+            awayLoad = null;
+          }
+        })();
+      }
+      return awayLoad;
+    }
+
+    // A session new to the picker is ticked when it asks first; one it has seen keeps the choice.
+    function absorbRows() {
+      if (!picking || !pick.ticked) return;
+      (away.sessions || []).forEach((r) => {
+        if (pick.known.has(r.session_id)) return;
+        pick.known.add(r.session_id);
+        if (r.preticked) pick.ticked.add(r.session_id);
+      });
+      tickRemembered(away.idle_remembered || []);
+    }
+
+    function tickRemembered(ids) {
+      ids.forEach((id) => {
+        if (pick.known.has(id)) return;
+        pick.known.add(id);
+        pick.ticked.add(id);
+      });
+    }
+
+    async function fetchIdle() {
+      const mine = idle;
+      if (mine.loading) return;
+      mine.loading = true;
+      mine.failed = false;
+      paintPopover();
+      try {
+        const { ok, data } = await call('GET', '/api/remote/away/idle');
+        if (ok) {
+          mine.rows = data.sessions || [];
+          mine.more = !!data.more;
+          if (picking && pick.ticked)
+            tickRemembered(mine.rows.filter((r) => r.preticked).map((r) => r.session_id));
+        } else mine.failed = true;
+      } catch (_) {
+        mine.failed = true;
+      }
+      mine.loading = false;
+      if (mine === idle) paintPopover();
+    }
+
+    // Sessions on the list are shown above, not again under "not running".
+    function pruneIdle() {
+      if (!idle.rows || !away) return;
+      const onList = new Set((away.sessions || []).map((r) => r.session_id));
+      idle.rows = idle.rows.filter((r) => !onList.has(r.session_id));
+    }
+
+    async function act(method, url, body, lead, onOk) {
       if (busy) return false;
       busy = true;
       message = null;
       try {
         const { ok, data } = await call(method, url, body);
-        if (ok) take(data);
-        else
+        if (ok) {
+          take(data);
+          if (onOk) onOk(data);
+        } else
           message = {
             lead,
             text:
@@ -308,8 +442,8 @@
         message = { lead, text: 'That did not work. Try again.' };
       }
       busy = false;
-      if (!message) await refresh();
       render();
+      if (!message) refresh();
       return !message;
     }
 
@@ -318,6 +452,256 @@
         ? act('POST', '/api/remote/disarm')
         : act('POST', '/api/remote/arm', undefined, 'Could not turn on');
     const restart = () => act('POST', '/api/remote/restart');
+
+    // The picker opens at once with a "looking" row; the sessions fill in when the server answers.
+    async function startPicker() {
+      if (picking) {
+        picking = false;
+        render();
+        return;
+      }
+      message = null;
+      picking = true;
+      const mine = (pick = { ...freshPick(), ticked: new Set(), known: new Set(), loading: true });
+      idle = freshIdle();
+      render();
+      const ok = await loadAway();
+      if (pick !== mine) return;
+      mine.loading = false;
+      if (!ok) {
+        picking = false;
+        pick = freshPick();
+        message = { lead: 'Could not turn on', text: 'That did not work. Try again.' };
+      } else if (!(away.sessions || []).some(isRunning) || (away.idle_remembered || []).length) {
+        mine.showIdle = true;
+        fetchIdle();
+      }
+      render();
+    }
+
+    function rememberFirstRun() {
+      try {
+        if (env.storage) env.storage.setItem(FIRST_RUN_KEY, '1');
+      } catch (_) {
+        /* the panel just shows again next time */
+      }
+    }
+
+    function togglePick(row) {
+      if (!pick.ticked.delete(row.session_id)) pick.ticked.add(row.session_id);
+      paintPopover();
+    }
+
+    function confirmPick() {
+      if (pick.loading) return undefined;
+      const known = new Set([
+        ...[...(away.sessions || []), ...(idle.rows || [])].map((r) => r.session_id),
+        ...(away.idle_remembered || []),
+      ]);
+      const ids = [...pick.ticked].filter((id) => known.has(id));
+      return act('POST', '/api/remote/away', { session_ids: ids }, 'Could not turn on', (data) => {
+        away = data.away || null;
+        pruneIdle();
+        picking = false;
+        pick = freshPick();
+        rememberFirstRun();
+      });
+    }
+
+    function toggleAway(row) {
+      const ids = away.sessions.filter((r) => r.chosen).map((r) => r.session_id);
+      const next = row.chosen
+        ? ids.filter((id) => id !== row.session_id)
+        : [...ids, row.session_id];
+      row.chosen = !row.chosen;
+      paintPopover();
+      const lead = 'Could not change your list';
+      const wasRunning = isRunning(row);
+      act('POST', '/api/remote/away', { session_ids: next }, lead, (data) => {
+        away = data.away || away;
+        pruneIdle();
+        if (row.chosen || wasRunning) return;
+        idle.rows = null;
+        if (pick.showIdle) fetchIdle();
+      }).then((ok) => {
+        if (ok) return;
+        row.chosen = !row.chosen;
+        loadAway().then(paintPopover);
+      });
+    }
+
+    function awayRow(row, checked, hint, onToggle) {
+      const li = el('li', 'rc-arow');
+      const label = el('label', 'rc-alabel');
+      const box = el('input', 'rc-check');
+      box.type = 'checkbox';
+      box.checked = checked;
+      box.setAttribute('aria-label', row.name);
+      box.addEventListener('click', () => onToggle(row));
+      const info = el('span', 'rc-ainfo');
+      const head = el('span', 'rc-aname');
+      const nameText = el('b', '', row.name);
+      nameText.title = row.name;
+      head.append(nameText);
+      if (row.new) head.append(el('i', 'rc-new', 'New'));
+      const ago = row.last_active_at ? agoLabel(row.last_active_at, env.now()) : '';
+      const project = ago ? row.project_id + ' · ' + ago : row.project_id;
+      info.append(head, el('span', 'rc-aproj', project));
+      const [dot, word] = AWAY_WORDS[row.state] || AWAY_WORDS.not_running;
+      const state = el('span', 'rc-astat');
+      state.append(el('i', 'rc-sdot ' + dot), word);
+      if (hint && row.state === 'not_running') state.setAttribute('title', hint);
+      label.append(box, info, state);
+      li.append(label);
+      if (row.warning) li.append(el('p', 'rc-awarn', row.warning));
+      return li;
+    }
+
+    function awayList(rows, isChecked, hint, onToggle) {
+      const list = el('ul', 'rc-away');
+      rows.forEach((row) => list.append(awayRow(row, isChecked(row), hint, onToggle)));
+      return list;
+    }
+
+    function skeleton(text) {
+      const box = el('div', 'rc-skel');
+      box.setAttribute('role', 'status');
+      box.setAttribute('aria-busy', 'true');
+      box.append(el('span', 'rc-skel-bar'), el('span', '', text));
+      return box;
+    }
+
+    function idleLink(count, onClick) {
+      const label = 'Add a session that is not running';
+      const link = button(count == null ? label : label + ' (' + count + ')', 'rc-link', onClick);
+      link.setAttribute('aria-expanded', String(pick.showIdle));
+      return link;
+    }
+
+    function showIdleToggle() {
+      pick.showIdle = !pick.showIdle;
+      if (pick.showIdle && idle.rows === null && !idle.loading) fetchIdle();
+      else paintPopover();
+    }
+
+    function searchBox(onInput) {
+      const input = el('input', 'rc-search');
+      input.type = 'text';
+      input.value = idle.query;
+      input.placeholder = 'Search by name';
+      input.setAttribute('aria-label', SEARCH_LABEL);
+      input.setAttribute('autocomplete', 'off');
+      input.addEventListener('input', () => onInput(input.value));
+      return input;
+    }
+
+    // Matches are all shown while searching, so there is no "Show more" then.
+    function fillResults(box, rows, isChecked, hint, onToggle) {
+      box.textContent = '';
+      const query = idle.query.trim().toLowerCase();
+      const hits = query ? rows.filter((r) => r.name.toLowerCase().includes(query)) : rows;
+      if (!hits.length) {
+        const text = idle.more
+          ? 'No match in your ' + IDLE_NEWEST + ' newest sessions.'
+          : 'No sessions match “' + idle.query.trim() + '”.';
+        const none = el('p', 'rc-note', text);
+        none.setAttribute('role', 'status');
+        box.append(none);
+        return;
+      }
+      const shown = query ? hits : hits.slice(0, idle.shown);
+      box.append(awayList(shown, isChecked, hint, onToggle));
+      if (hits.length > shown.length)
+        box.append(
+          button('Show ' + (hits.length - shown.length) + ' more', 'rc-link rc-more', () => {
+            idle.shown = hits.length;
+            paintPopover();
+          }),
+        );
+    }
+
+    // The link that opens the sessions that are not running, with the first rows under it.
+    function idleSection(isChecked, hint, onToggle) {
+      const rows = idle.rows;
+      const count = rows ? rows.length : away && away.idle_count;
+      const more = rows ? idle.more : !!(away && away.idle_more);
+      const nodes = [];
+      if (count === 0) return nodes;
+      nodes.push(idleLink(more ? IDLE_NEWEST + '+' : count, showIdleToggle));
+      if (!pick.showIdle) return nodes;
+      if (rows) {
+        const results = el('div', 'rc-iresults');
+        const fill = () => fillResults(results, rows, isChecked, hint, onToggle);
+        fill();
+        nodes.push(
+          searchBox((text) => {
+            idle.query = text;
+            fill();
+            place();
+          }),
+          results,
+        );
+      } else if (idle.failed) {
+        nodes.push(
+          el('p', 'rc-note w', 'Could not look for sessions.'),
+          button('Try again', 'rc-link', fetchIdle),
+        );
+      } else {
+        nodes.push(skeleton(LOOKING_IDLE));
+      }
+      return nodes;
+    }
+
+    function pickerPanel() {
+      const rows = (away && away.sessions) || [];
+      const open = rows.filter(isRunning);
+      const ticked = (r) => pick.ticked.has(r.session_id);
+      const panel = el('div', 'rc-pick');
+      const body = el('div', 'rc-pick-body');
+      const runningIds = new Set(open.map((r) => r.session_id));
+      const resumes = [...pick.ticked].filter((id) => !runningIds.has(id)).length;
+      panel.append(el('b', '', PICK_TITLE), body);
+      if (pick.loading) {
+        body.append(skeleton(LOOKING));
+      } else {
+        if (open.length) body.append(awayList(open, ticked, NOT_RUNNING_NOTE, togglePick));
+        else body.append(el('p', 'rc-note', NO_SESSIONS));
+        body.append(...idleSection(ticked, NOT_RUNNING_NOTE, togglePick));
+        if (pick.showIdle && idle.rows && idle.rows.length && !resumes)
+          body.append(el('p', 'rc-note', NOT_RUNNING_NOTE));
+      }
+      const n = pick.ticked.size;
+      const label = n ? 'Confirm ' + sessionCount(n) : 'Turn on without sessions';
+      const confirm = button(label, 'rc-btn-sm pri', confirmPick);
+      if (pick.loading) {
+        confirm.disabled = true;
+        confirm.setAttribute('aria-disabled', 'true');
+      }
+      if (resumes)
+        panel.append(
+          el('p', 'rc-note', 'Gator resumes ' + sessionCount(resumes) + ' when you confirm.'),
+        );
+      panel.append(actions(confirm), el('p', 'rc-note', PICK_FOOTER));
+      return panel;
+    }
+
+    function awayPanel() {
+      const rows = away.sessions || [];
+      const mine = rows.filter((r) => r.chosen);
+      const others = rows.filter((r) => !r.chosen && isRunning(r));
+      const panel = el('div', 'rc-awaybox');
+      const checked = (r) => !!r.chosen;
+      if (mine.length)
+        panel.append(el('div', 'rc-pl', 'On your list'), awayList(mine, checked, null, toggleAway));
+      if (others.length)
+        panel.append(
+          el('div', 'rc-pl', 'Not on your list'),
+          awayList(others, checked, null, toggleAway),
+        );
+      panel.append(...idleSection(checked, null, toggleAway));
+      panel.append(el('p', 'rc-note', NEW_NOT_ADDED));
+      return panel;
+    }
     const resolveHeld = (action, vm) =>
       act('POST', '/api/remote/held/' + action, { session_id: vm.held.session_id });
 
@@ -360,14 +744,14 @@
       const pop = el('div', 'rc-pop');
       pop.setAttribute('role', 'dialog');
       pop.setAttribute('aria-label', 'Remote control');
-      if ((vm.key !== 'off' && vm.key !== 'on') || vm.replies) pop.dataset.t = 'warn';
+      if ((vm.key !== 'off' && vm.key !== 'on') || vm.replies || picking) pop.dataset.t = 'warn';
       if (vm.replies && vm.key === 'on') pop.dataset.bar = 'ok';
       if (firstRun && (vm.live || vm.setup.blocked)) firstRun = false;
       const head = el('div', 'rc-ph');
       const sw = el('button', 'rc-switch');
       sw.type = 'button';
       sw.setAttribute('role', 'switch');
-      sw.setAttribute('aria-checked', String(vm.live));
+      sw.setAttribute('aria-checked', String(vm.live || picking));
       sw.setAttribute('aria-label', 'Remote control');
       if (vm.setup && vm.setup.blocked) sw.setAttribute('aria-disabled', 'true');
       sw.addEventListener('click', () => {
@@ -379,7 +763,8 @@
           if (go) go.focus();
           return;
         }
-        toggle(vm);
+        if (vm.live) toggle(vm);
+        else startPicker();
       });
       head.append(eyeIcon(vm.eye), el('b', '', 'Remote control'), sw);
       pop.append(head);
@@ -389,8 +774,10 @@
       }
       if (!vm.live) {
         const setup = vm.setup;
-        if (firstRun) {
-          pop.append(firstRunPanel(vm));
+        if (picking) {
+          pop.append(pickerPanel());
+        } else if (firstRun) {
+          pop.append(firstRunPanel());
         } else {
           if (setup.reason) pop.append(el('p', 'rc-note w', setup.reason));
           if (setup.body) pop.append(el('p', 'rc-note', setup.body));
@@ -477,6 +864,7 @@
           list.append(li);
         });
         pop.append(list);
+        if (away && away.confirmed) pop.append(awayPanel());
         if (vm.activity.length) {
           pop.append(el('div', 'rc-pl', 'Recent activity'));
           const acts = el('ul', 'rc-act');
@@ -519,7 +907,7 @@
       }
     }
 
-    function firstRunPanel(vm) {
+    function firstRunPanel() {
       const panel = el('div', 'rc-first');
       panel.append(
         el('b', '', 'Before you turn this on'),
@@ -527,14 +915,7 @@
         actions(
           button('Turn on', 'rc-btn-sm pri', () => {
             firstRun = false;
-            toggle(vm).then((ok) => {
-              if (!ok) return;
-              try {
-                if (env.storage) env.storage.setItem(FIRST_RUN_KEY, '1');
-              } catch (_) {
-                /* the panel just shows again next time */
-              }
-            });
+            startPicker();
           }),
           button('Not now', 'rc-btn-sm', dismissFirstRun),
         ),
@@ -562,13 +943,25 @@
       return row;
     }
 
+    // Lists keep their own height cap only while the popover fits without its body scrolling.
+    function capLists() {
+      popover.classList.toggle('rc-capped', true);
+      const body = popover.querySelector('.rc-pick-body');
+      if (body && body.scrollHeight > body.clientHeight + 1)
+        popover.classList.toggle('rc-capped', false);
+    }
+
     function place() {
       if (!popover || !anchor || !anchor.isConnected) return;
       const rect = anchor.getBoundingClientRect();
       const width = popover.offsetWidth || 340;
       popover.style.top = rect.bottom + 8 + 'px';
+      if (env.innerHeight)
+        popover.style.maxHeight =
+          Math.max(160, env.innerHeight() - rect.bottom - 8 - POPOVER_MARGIN) + 'px';
       popover.style.left =
         Math.max(8, Math.min(rect.right - width, env.innerWidth() - width - 8)) + 'px';
+      capLists();
       if (env.setPopoverBottom)
         env.setPopoverBottom(
           Math.ceil(rect.bottom + 8 + (popover.offsetHeight || 0) + POPOVER_SHADOW),
@@ -581,12 +974,17 @@
       const active =
         doc.activeElement && popover.contains(doc.activeElement) ? doc.activeElement : null;
       const focused = active && (active.getAttribute('aria-label') || active.textContent);
+      const scrollers = '.rc-pick-body, .rc-away';
+      const scrolled = [...popover.querySelectorAll(scrollers)].map((list) => list.scrollTop);
       const next = buildPopover(vm);
       popover.replaceWith(next);
       popover = next;
+      next.querySelectorAll(scrollers).forEach((list, i) => {
+        if (scrolled[i]) list.scrollTop = scrolled[i];
+      });
       place();
       if (focused) {
-        const again = [...popover.querySelectorAll('button')].find(
+        const again = [...popover.querySelectorAll('button, input')].find(
           (b) => (b.getAttribute('aria-label') || b.textContent) === focused,
         );
         if (again && !again.disabled) again.focus();
@@ -599,6 +997,7 @@
       closePopover(false);
       message = null;
       firstRun = false;
+      if (vm.live) loadAway().then(paintPopover);
       anchor = b;
       popover = buildPopover(vm);
       doc.body.append(popover);
@@ -612,6 +1011,9 @@
       if (!popover) return;
       const was = anchor;
       firstRun = false;
+      picking = false;
+      pick = freshPick();
+      idle = freshIdle();
       popover.remove();
       popover = null;
       anchor = null;
@@ -677,7 +1079,10 @@
     doc.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && popover) {
         e.stopPropagation();
-        if (firstRun) dismissFirstRun();
+        if (idle.query) {
+          idle.query = '';
+          paintPopover();
+        } else if (firstRun) dismissFirstRun();
         else closePopover(true);
       }
     });
@@ -720,6 +1125,7 @@
       close: () => closePopover(false),
       viewModel: model,
       _state: () => ({ status, popover, banner, message }),
+      _place: place,
     };
   }
 
@@ -737,6 +1143,7 @@
         now: () => Date.now(),
         clock: (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
         innerWidth: () => root.innerWidth,
+        innerHeight: () => root.innerHeight,
         onResize: (fn) => root.addEventListener('resize', fn),
         every: (fn, ms) => setInterval(() => !document.hidden && fn(), ms),
         storage: (() => {
