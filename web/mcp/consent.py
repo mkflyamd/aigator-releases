@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 from mcp import digests
-from mcp.containment import server_home
+from mcp.containment import mcp_root, server_home
 from mcp.stdio_client import HostProcess
 
 _log = logging.getLogger(__name__)
@@ -85,7 +85,7 @@ def host_approval(conn: dict, binary_path: Path) -> str:
     """The digest a consent record is bound to: the approval digest plus the resolved binary's path and hash."""
     from marketplace import mcp_service
 
-    approval = mcp_service.preview(conn)["approval_digest"]
+    approval = mcp_service.current_approval_digest(conn)
     if not approval:
         raise ConsentRefused("This server has no valid approval to bind a host consent to.")
     return digests.host_approval_digest(approval, binary_path, digests.binary_sha256(binary_path))
@@ -103,14 +103,20 @@ def consent_is_current(conn: dict, binary_path: Path) -> bool:
     return stored["digest"] == current and verify(conn.get("id", ""), current, stored["signature"])
 
 
-def needs_consent(conn: dict) -> bool:
-    """Why this connection cannot start contained, or "" when it can. The host path is for these only."""
-    from mcp.containment import classify
+def needs_consent(conn: dict) -> str:
+    """Why this connection cannot start contained, or "" when it can. The host path is for these only.
+
+    `effective`, not `classify`: a server the sandbox was tried on and could not run (a stored runtime finding) is a
+    host server now, exactly like a browser launcher or a listener. Judging by the kind alone would refuse the host
+    start for a server the sandbox provably cannot run, leaving it with no way to start at all."""
+    from mcp.containment import effective
     from marketplace import mcp_service
 
     if mcp_service.policy_error(conn):
         return ""  # a policy block is not something consent can lift
-    contained = classify({"command": conn.get("command", ""), "args": conn.get("args", [])})
+    # The stored folder is part of what a runtime finding is bound to, so the same resolved name every start uses
+    # has to be passed here too; otherwise a script server's finding would look stale to this check alone.
+    contained = effective(conn, mcp_service.server_dir_name(conn))
     return "" if contained.contained else (contained.reason or "It cannot run inside the sandbox.")
 
 
@@ -130,8 +136,8 @@ def administrator_override_error(conn: dict, binary: Path) -> str:
                 "This server cannot run on this computer.")
     from marketplace import mcp_service
 
-    pv = mcp_service.preview(conn)
-    launch = pv.get("launch_digest")
+    current = mcp_service.current_digests(conn)
+    launch = current.launch if current else None
     folder = mcp_service.server_dir_for(conn)
     content = None
     if folder is not None:
@@ -242,7 +248,55 @@ def _dacl_grants_no_write(ctypes, wintypes, dacl) -> bool:
     return True
 
 
-def spawn_host(conn: dict, binary: Path) -> HostProcess:
+_HOST_NETWORK_ENV = frozenset({
+    "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+})
+
+
+def _windows_start_time(pid: int) -> str | None:
+    import psutil
+
+    try:
+        return str(psutil.Process(pid).create_time())
+    except psutil.Error:
+        return None
+
+
+def _windows_kill_tree(pid: int, _sig: int) -> None:
+    import psutil
+
+    try:
+        root = psutil.Process(pid)
+        victims = root.children(recursive=True) + [root]
+    except psutil.NoSuchProcess:
+        raise ProcessLookupError(pid)
+    for victim in victims:
+        try:
+            victim.kill()
+        except psutil.Error:
+            pass
+
+
+_host_records = None
+
+
+def host_records():
+    """`~/.gator/mcp/host-procs.json`: the servers this or an earlier backend started outside the sandbox, so a leftover
+    can be ended at the next backend start or before the same server starts again."""
+    global _host_records
+    if _host_records is None:
+        from sandbox.spawned import ProcessRecords
+
+        path = mcp_root() / "host-procs.json"
+        if sys.platform == "win32":
+            _host_records = ProcessRecords(path, start_time=_windows_start_time, killpg=_windows_kill_tree)
+        else:
+            _host_records = ProcessRecords(path)
+    return _host_records
+
+
+def spawn_host(conn: dict, binary: Path, argv: list[str] | None = None) -> HostProcess:
     """Start a server outside the sandbox with the minimal environment and the same process limits as a contained
     start. Only called by the service, only after a verifying consent record was found under the start lock."""
     from proc_utils import no_window_kwargs
@@ -251,13 +305,22 @@ def spawn_host(conn: dict, binary: Path) -> HostProcess:
     state = server_home(conn["id"]) / "state"
     state.mkdir(parents=True, exist_ok=True)
     env = build_env(os.environ, state, None)  # the allow-list only: no host variables, no AI Gator keys
+    env.pop("NODE_OPTIONS", None)  # the sandbox's node shim is installed only inside a sandbox run; --require of it kills Node
+    for name, value in os.environ.items():  # the machine's TLS trust and proxy: without them a package download never completes
+        if name.upper() in _HOST_NETWORK_ENV:
+            env[name] = value
+    env["UV_NATIVE_TLS"] = "1"  # same as preparation: behind TLS inspection the issuing root is only in the OS store
+    env["UV_SYSTEM_CERTS"] = "true"
     declared = conn.get("env") or {}
     for name, value in declared.items():
         if not str(name).upper().startswith("AIGATOR_"):
             env[name] = str(value)
     extra: dict = {"start_new_session": True} if sys.platform != "win32" else no_window_kwargs()
+    records = host_records()
+    if records.reclaim(conn["id"]):
+        _log.info("mcp: ended a leftover host process of connection %s", conn.get("id", ""))
     proc = subprocess.Popen(
-        [str(binary), *[str(a) for a in conn.get("args", [])]],
+        argv or [str(binary), *[str(a) for a in conn.get("args", [])]],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -266,5 +329,6 @@ def spawn_host(conn: dict, binary: Path) -> HostProcess:
         **({"cwd": conn["cwd"]} if conn.get("cwd") else {}),
         **extra,
     )
+    records.record(conn["id"], proc.pid)
     _log.info("mcp: host start of connection %s", conn.get("id", ""))
-    return HostProcess(proc)
+    return HostProcess(proc, on_release=lambda: records.forget(conn["id"]))

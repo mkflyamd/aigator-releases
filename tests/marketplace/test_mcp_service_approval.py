@@ -37,7 +37,7 @@ def _conn(script, **kw):
 def test_the_proposal_starts_from_what_the_connection_already_says(script):
     decl = svc.proposed_declaration(_conn(script))
     assert decl.server_dir == str(script.resolve())
-    assert decl.env_names == ("TOKEN",) and decl.fs_read == () and decl.fs_write == () and decl.network is False
+    assert decl.env_names == ("TOKEN",) and decl.fs_read == () and decl.fs_write == () and decl.network is True
 
 
 @pytest.mark.parametrize("command", ["npx", "uvx", "uv", "pipx", "npx.cmd", "C:/tools/uvx.exe"])
@@ -45,8 +45,12 @@ def test_package_launchers_propose_network_on(command):
     assert svc.proposed_declaration({"command": command, "args": ["pkg"]}).network is True
 
 
-def test_other_commands_propose_network_off():
-    assert svc.proposed_declaration({"command": "python", "args": ["-m", "x"]}).network is False
+def test_every_server_proposes_network_on():
+    """A server that talks to anything (an API, a cloud account, a browser sign-in) needs it, so the review starts with
+    it on and the user can turn it off."""
+    assert svc.proposed_declaration({"command": "python", "args": ["-m", "x"]}).network is True
+    prepared = {"command": "python", "args": ["-m", "x"], "launch_deps": {"dependencies": ["x"], "python": ">=3.11"}}
+    assert svc.proposed_declaration(prepared).network is True
 
 
 def test_a_command_with_no_script_has_no_server_folder():
@@ -78,8 +82,8 @@ def test_a_malformed_declaration_is_refused(raw):
 def test_the_approval_digest_changes_with_every_capability_and_with_the_files(script):
     conn = _conn(script)
     base = svc.compute_digests(conn, svc.proposed_declaration(conn))
-    wider = svc.Declaration(network=True, env_names=("TOKEN",), server_dir=str(script.resolve()))
-    assert svc.compute_digests(conn, wider).approval != base.approval
+    narrower = svc.Declaration(network=False, env_names=("TOKEN",), server_dir=str(script.resolve()))
+    assert svc.compute_digests(conn, narrower).approval != base.approval
     (script / "server.py").write_text("print(2)")
     assert svc.compute_digests(conn, svc.proposed_declaration(conn)).approval != base.approval
 
@@ -95,7 +99,7 @@ def test_the_preview_is_plain_words_and_bound_to_digests(script):
     p = svc.preview(_conn(script))
     text = "\n".join(p["lines"])
     assert p["contained"] and p["approved"] is False and p["approval_digest"].startswith("sha256:")
-    assert "Network: none" in text and "TOKEN" in text and "aigator-fake-api-key" not in text
+    assert "Network: can reach the internet" in text and "TOKEN" in text and "aigator-fake-api-key" not in text
 
 
 def test_a_browser_server_previews_as_running_on_the_computer():
@@ -144,6 +148,37 @@ def test_re_approving_with_a_new_folder_stores_a_digest_that_is_current(store, t
     saved = store["connections"][0]["sandbox"]["approval"]["declaration"]
     assert Path(saved["server_dir"]) == other.resolve()
     assert svc.approval_is_current(store["connections"][0])
+
+
+def test_a_reapproval_does_not_clear_a_proved_sandbox_failure(store, tmp_path):
+    from marketplace import mcp_service
+
+    script = tmp_path / "srv"
+    script.mkdir()
+    (script / "server.py").write_text("print(1)")
+    conn = {
+        "id": "p1", "transport": "stdio", "command": "python",
+        "args": [str(script / "server.py")], "env": {}, "server_dir": str(script.resolve()),
+        "sandbox": {
+            "runtime": {
+                "host_reason": "Windows will not let the sandbox reach something this server needs.",
+                "error": "some sandbox failure",
+                "launch": {
+                    "command": "python",
+                    "args": [str(script / "server.py")],
+                    "cwd": "",
+                    "env_names": [],
+                    "server_dir": str(script.resolve()),
+                },
+                "at": "2026-01-01T00:00:00+00:00",
+            },
+        },
+    }
+    store["connections"] = [conn]
+    result = mcp_service.approve("p1")
+    assert not result.ok
+    assert result.needs_host_consent
+    assert "cannot run in the sandbox" in result.error
 
 
 def test_a_server_that_cannot_be_contained_needs_host_consent_not_an_approval(store):

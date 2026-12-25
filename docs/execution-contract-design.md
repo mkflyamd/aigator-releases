@@ -100,7 +100,7 @@ A lint test on the result formatter forbids verdict vocabulary ("probably", "cra
 Read-only, no approval card. `urls_seen` is the allow-list, but it is attacker-influenceable (any command can print any URL), so the gate lives in the probe:
 
 - http only; host is literally `127.0.0.1`, `[::1]` or `localhost`, resolved once and pinned to loopback; no userinfo.
-- Deny the Gator backend ports (read from the running config at call time) and control-plane ports (Docker 2375/2376).
+- Deny the Gator backend ports (read from the running config at call time), control-plane ports (Docker 2375/2376) and Gator's CDP debug ports (9222/9224/9225 — a token capture or a dev-shell Electron exposes open tab titles and URLs on /json/list).
 - GET only, no cookies or auth headers, no redirect following (a 3xx is returned as a fact), short timeout, response size cap, per-run probe count cap.
 - The response body is untrusted. Each probe is logged on the RunRecord.
 

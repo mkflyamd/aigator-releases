@@ -22,6 +22,14 @@ function _ocXtermTheme() {
   return { background: '#0b0d12', foreground: '#d4d4d4', cursor: '#d4d4d4' };
 }
 
+// Output right after the user's own input (typing, a click's focus/mouse report),
+// a resize we sent, or a (re)connect is an echo or repaint, not the agent working.
+const _OC_ECHO_QUIET_MS = 1500;
+
+function _ocNoteEcho(sess) {
+  sess._quietUntil = Date.now() + _OC_ECHO_QUIET_MS;
+}
+
 function _ocSpawnTerm(sess) {
   /* global Terminal, FitAddon */
   sess.term = new Terminal({
@@ -29,6 +37,7 @@ function _ocSpawnTerm(sess) {
     fontSize: 13,
     cursorBlink: true,
     theme: _ocXtermTheme(),
+    minimumContrastRatio: typeof _caXtermMinContrast === 'function' ? _caXtermMinContrast() : 1,
     scrollback: 5000,
     // convertEol: false — TUI apps (Crush, Claude Code, OpenCode) send raw
     // ANSI escape sequences with precise cursor positioning and their own \r\n
@@ -98,21 +107,31 @@ function _ocSpawnTerm(sess) {
         sess._sawUserInput = true;
       }
     }
+    _ocNoteEcho(sess);
     sess.ws.send(JSON.stringify({ type: 'input', data }));
   });
 }
 
-// force: also tell the PTY when xterm's own size is unchanged. Needed when the
-// websocket (re)opens, because the PTY's size is independent of xterm's and may
-// be stale (e.g. a reattached shell keeps the size of its previous viewer).
-function _ocFit(sess, force) {
+// Every real size change makes the agent repaint its whole screen and leave a ghost copy, so a
+// resize frame goes out only when the size differs from the last one sent for this session.
+function _ocSendSize(sess) {
+  if (!sess.term || !sess.ws || sess.ws.readyState !== WebSocket.OPEN) return false;
+  const { cols, rows } = sess.term;
+  const last = sess._sentSize;
+  if (last && last.cols === cols && last.rows === rows) return false;
+  sess._sentSize = { cols, rows };
+  sess.ws.send(JSON.stringify({ type: 'resize', cols, rows }));
+  return true;
+}
+
+// A pane squeezed below a few rows is mid-layout, not a size worth telling the agent about.
+const _OC_MIN_FIT_HEIGHT = 60;
+
+function _ocFit(sess) {
   if (!sess || !sess.fitAddon || !sess.term || sess._parked) return;
+  if (sess._replayingSizes && sess._replayWs === sess.ws) return;
   const el = sess.container;
-  if (!el || !el.offsetParent || el.clientWidth < 40) {
-    // A hidden panel cannot be measured, but a (re)connect still has to tell the
-    // PTY the last fitted size so a TUI redraws. A never-fitted xterm still holds
-    // its 80x24 default, which would be a bogus size for the PTY.
-    if (force && sess._ocFitted) _ocSendSize(sess);
+  if (!el || !el.offsetParent || el.clientWidth < 40 || el.clientHeight < _OC_MIN_FIT_HEIGHT) {
     return;
   }
   const prevCols = sess.term.cols;
@@ -132,28 +151,73 @@ function _ocFit(sess, force) {
   // Only send resize + clear if dimensions actually changed. Sending a
   // resize when nothing changed makes TUI apps redraw needlessly; clearing
   // the buffer on a no-op resize would wipe the screen for nothing.
-  const changed = sess.term.cols !== prevCols || sess.term.rows !== prevRows;
-  if (!changed && !force) return;
+  if (sess.term.cols === prevCols && sess.term.rows === prevRows) return;
   // A post-start reset clears the TUI frame xterm has already painted. That
   // is especially visible for a newly opened second session: it receives and
   // renders OpenCode's first frame, then this late fit wipes it and leaves a
   // blank canvas until OpenCode eventually redraws. A reset is safe only
   // before the session has produced visible output; after that, let the PTY's
   // resize notification drive the application's normal redraw.
-  if (changed && !sess._hasOutput) sess.term.reset();
-  _ocSendSize(sess);
+  if (!sess._hasOutput) sess.term.reset();
+  // A frame that never reached the agent gets no repaint, so there is no ghost to trim.
+  if (_ocSendSize(sess)) {
+    _ocNoteEcho(sess);
+    if (sess._hasOutput) {
+      sess._trimArmed = true;
+      _ocTrimSoon(sess);
+    }
+  }
 }
 
-function _ocSendSize(sess) {
-  if (sess.ws && sess.ws.readyState === WebSocket.OPEN) {
-    sess.ws.send(
-      JSON.stringify({
-        type: 'resize',
-        cols: sess.term.cols,
-        rows: sess.term.rows,
-      }),
-    );
+// The agent repaints its whole screen on a real resize and xterm's reflow wraps the old one
+// differently, so a screenful of ghost lands in scrollback. Once the repaint has gone quiet, drop
+// the scrollback in xterm only (nothing goes to the PTY; History keeps the full session). Skipped
+// while the user has scrolled up or the alternate buffer is showing.
+const _OC_TRIM_QUIET_MS = 300;
+
+function _ocTrimSoon(sess) {
+  clearTimeout(sess._trimTimer);
+  sess._trimTimer = setTimeout(() => {
+    const term = sess.term;
+    if (!sess._trimArmed || !term || sess._closing) return;
+    sess._trimArmed = false;
+    term.write('', () => {
+      const buf = term.buffer.active;
+      if (buf.type !== 'normal' || buf.viewportY !== buf.baseY) return;
+      term.write('\x1b[3J');
+    });
+  }, _OC_TRIM_QUIET_MS);
+}
+
+// A reconnect replays the buffered output together with the sizes the agent drew it at, so it lays
+// out as drawn. xterm queues writes but resizes at once, so each resize waits behind the output
+// written before it. The pane's own size comes back when the replay ends; nothing goes to the PTY.
+function _ocReplaySize(sess, cols, rows) {
+  const term = sess.term;
+  if (!term || !Number.isInteger(cols) || !Number.isInteger(rows) || cols < 2 || rows < 1) return;
+  if (!sess._replayingSizes || sess._replayWs !== sess.ws) {
+    sess._replayingSizes = true;
+    sess._replayWs = sess.ws;
+    sess._replayPane = { cols: term.cols, rows: term.rows };
   }
+  term.write('', () => term.resize(cols, rows));
+}
+
+function _ocReplayEnd(sess) {
+  const term = sess.term;
+  if (!term || !sess._replayingSizes) return;
+  term.write('', () => {
+    sess._replayingSizes = false;
+    let size = null;
+    try {
+      size = sess.fitAddon && sess.fitAddon.proposeDimensions();
+    } catch (_) {
+      /* not visible yet */
+    }
+    if (!size || !(size.cols > 0) || !(size.rows > 0)) size = sess._replayPane;
+    if (size.cols !== term.cols || size.rows !== term.rows) term.resize(size.cols, size.rows);
+    _ocSendSize(sess);
+  });
 }
 
 function _ocGuardSize(sess) {

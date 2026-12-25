@@ -124,6 +124,7 @@ const GATOR_ACTIONS = new Set([
   '_caAddLocalProject',
   '_caAddGitHubProject',
   '_caShowSessionDropdown',
+  '_caShowBranchMenu',
 ]);
 
 function openExternal(url) {
@@ -1131,6 +1132,9 @@ function renderDock() {
     const badge = document.createElement('span');
     badge.className = 'dock-badge hidden';
     badge.id = 'dock-badge-' + skill.id;
+    badge.setAttribute('aria-hidden', 'true');
+    btn.dataset.railLabel = skill.label;
+    btn.setAttribute('aria-label', skill.label);
     btn.appendChild(badge);
 
     if (skill.connected) {
@@ -1321,6 +1325,9 @@ function renderLauncher() {
       const badge = document.createElement('span');
       badge.className = 'launcher-app-badge hidden';
       badge.id = 'launcher-badge-' + skill.id;
+      badge.setAttribute('aria-hidden', 'true');
+      app.dataset.railLabel = skill.label;
+      app.setAttribute('aria-label', skill.label);
       app.appendChild(badge);
 
       app.addEventListener('click', () => selectSkill(skill.id));
@@ -1440,6 +1447,27 @@ function _formatBytes(bytes) {
   if (bytes < 1024) return bytes + ' B';
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+}
+
+function _dropEarlierFileCard(row, name) {
+  let replaced = false;
+  row.querySelectorAll('.ofc-wrapper').forEach((w) => {
+    if (w.dataset.fileName === name) {
+      w.remove();
+      replaced = true;
+    }
+  });
+  return replaced;
+}
+
+function _phaseLine(text, startedAtMs, nowMs) {
+  if (!startedAtMs) return { text, level: 'info' };
+  const seconds = Math.max(0, Math.floor((nowMs - startedAtMs) / 1000));
+  if (seconds < 10) return { text, level: 'info' };
+  const minutes = Math.floor(seconds / 60);
+  const clock = minutes ? `${minutes}m ${seconds % 60}s` : `${seconds}s`;
+  if (seconds < 120) return { text: `${text} · ${clock}`, level: 'info' };
+  return { text: `${text} · ${clock} · Taking longer than usual`, level: 'warn' };
 }
 
 /* ── File chip remove wiring ─────────────────────────── */
@@ -1755,14 +1783,98 @@ function _ensureAddSkillBtn() {
   }
 }
 
+// Declared this early because _updatePlaceholder runs during startup, before the tab system below is set up.
+let _tabs = [];
+let _activeTabId = '';
+const _chatTaskIds = new Map(); // tabId -> task_id for the active chat request
+const _pendingTabCards = new Map(); // tabId -> Map(cardId -> {draw, expired}); drawn again each time the tab is shown
+const _pendingSandboxCards = new Map(); // tabId -> Map(requestId -> card data); drawn again each time the tab is shown
+const _runsByTab = new Map(); // tabId -> Map(runId -> { stop, followed }): host commands preparing or running in that tab
+const _runsWatch = new Map(); // tabId -> timer that polls the tab's run records while a command nobody follows runs
+// Every word the composer shows while a reply or a command runs, or a card waits for an answer.
+const _COMPOSER_TEXT = {
+  placeholderQueue: 'Enter to queue',
+  sendMessage: 'Send message',
+  queueMessage: 'Queue message',
+  stopReply: 'Stop reply',
+  stopCommand: 'Stop command',
+  queueReply: 'Queue this message. It sends when the reply finishes.',
+  queueCommand: 'Queue this message. It sends when the command finishes.',
+  queueCard: 'Queue this message. It sends after you answer the card.',
+  statusReply: 'Next message sends when this reply finishes',
+  statusCommand: 'Next message sends when this command finishes',
+  statusCard: 'Waiting for your answer on the card',
+  pausedReply: 'Paused: you stopped the reply',
+  pausedCommand: 'Paused: you stopped the command',
+  pausedError: 'Paused: the reply hit an error',
+  pausedRestored: 'Paused: restored after restart',
+};
+
+// Busy means a reply is live or a host command is preparing or running. A card waiting for an answer is not busy:
+// nothing is running, but the queue still holds because a queued message is never the answer to a card.
+function _commandRunning(tabId) {
+  return (_runsByTab.get(tabId)?.size || 0) > 0;
+}
+function _tabBusy(tabId) {
+  return _chatTaskIds.has(tabId) || _commandRunning(tabId);
+}
+// A card the user still has to answer. The card whose command is already running is not one.
+function _queueCardHold(tabId) {
+  const runs = _runsByTab.get(tabId);
+  for (const requestId of _pendingSandboxCards.get(tabId)?.keys() || []) {
+    if (!runs?.has(requestId)) return true;
+  }
+  for (const entry of _pendingTabCards.get(tabId)?.values() || []) {
+    if (entry.survivesTurn && !entry.expired) return true;
+  }
+  return false;
+}
+// The button is Send, Stop (reply), Stop command, or Queue (with its own outline Stop beside it). A card waiting for
+// an answer never offers Stop, and a Stop never cancels the other kind of work.
+function _composerButtonMode(streaming, canQueue, commandRunning = false, cardOpen = false) {
+  if (cardOpen) return canQueue ? 'queue' : 'send';
+  if (streaming) return canQueue ? 'queue' : 'stop';
+  if (commandRunning) return canQueue ? 'queue' : 'stop-command';
+  return 'send';
+}
+function _composerView(streaming, canQueue, commandRunning, cardOpen) {
+  const T = _COMPOSER_TEXT;
+  const mode = _composerButtonMode(streaming, canQueue, commandRunning, cardOpen);
+  const stopsCommand = commandRunning && !streaming && !cardOpen;
+  const title = {
+    send: '',
+    stop: T.stopReply,
+    'stop-command': T.stopCommand,
+    queue: cardOpen ? T.queueCard : stopsCommand ? T.queueCommand : T.queueReply,
+  }[mode];
+  return {
+    mode,
+    aria: {
+      send: T.sendMessage,
+      stop: T.stopReply,
+      'stop-command': T.stopCommand,
+      queue: T.queueMessage,
+    }[mode],
+    title,
+    placeholder: streaming || commandRunning || cardOpen ? T.placeholderQueue : '',
+    stopHidden: mode !== 'queue' || cardOpen,
+    stopLabel: stopsCommand ? T.stopCommand : T.stopReply,
+  };
+}
+
 /* ── Dynamic placeholder ──────────────────────────────── */
 const _DOC_SKILL_IDS = new Set(['docx', 'excel', 'ppt']);
 
 function _updatePlaceholder() {
   const inp = document.getElementById('chat-input');
   if (!inp || inp.contentEditable === 'false') return;
-  // Guide div handles all education — placeholder is empty
-  inp.dataset.placeholder = '';
+  // Guide div handles all education — placeholder is empty, except while a reply or command runs or a card waits: Enter queues.
+  inp.dataset.placeholder = _composerView(
+    !!document.getElementById('send-btn')?.classList.contains('is-streaming'),
+    false,
+    _commandRunning(_activeTabId),
+    _queueCardHold(_activeTabId),
+  ).placeholder;
 }
 
 function _setRailActive(id) {
@@ -1775,26 +1887,93 @@ function _setRailActive(id) {
 }
 
 /* ── Dock / Launcher unread badge ─────────────────────── */
+function _railBadgeName(label, count) {
+  return count > 0 ? label + ', ' + count + ' unread' : label;
+}
+
+function _setRailBadge(badge, count) {
+  if (count > 0) {
+    badge.textContent = count > 99 ? '99+' : String(count);
+    badge.classList.remove('hidden');
+  } else {
+    badge.textContent = '';
+    badge.classList.add('hidden');
+  }
+  const owner = badge.parentElement;
+  if (owner) owner.setAttribute('aria-label', _railBadgeName(owner.dataset.railLabel || '', count));
+}
+
 function updateRailBadge(skillId, count) {
   const dockBadge = document.getElementById('dock-badge-' + skillId);
-  if (dockBadge) {
-    if (count > 0) {
-      dockBadge.textContent = count > 99 ? '99+' : String(count);
-      dockBadge.classList.remove('hidden');
-    } else {
-      dockBadge.textContent = '';
-      dockBadge.classList.add('hidden');
-    }
-  }
+  if (dockBadge) _setRailBadge(dockBadge, count);
   const launcherBadge = document.getElementById('launcher-badge-' + skillId);
-  if (launcherBadge) {
-    if (count > 0) {
-      launcherBadge.textContent = count > 99 ? '99+' : String(count);
-      launcherBadge.classList.remove('hidden');
-    } else {
-      launcherBadge.textContent = '';
-      launcherBadge.classList.add('hidden');
-    }
+  if (launcherBadge) _setRailBadge(launcherBadge, count);
+  window._railBadgeCounts = window._railBadgeCounts || {};
+  const previous = window._railBadgeCounts[skillId];
+  window._railBadgeCounts[skillId] = count;
+  const owner = (dockBadge || launcherBadge || {}).parentElement;
+  const live = document.getElementById('rail-badge-live');
+  if (live && owner && previous !== undefined && previous !== count) {
+    const label = owner.dataset.railLabel || skillId;
+    live.textContent = count > 0 ? _railBadgeName(label, count) : label + ', no unread';
+  }
+}
+
+/* Teams rail badge: every writer goes through publishTeamsBadge so they cannot disagree.
+   The shell reports native Teams' own count (updateNativeBadge); the chat list is the fallback. */
+function teamsBadgeCount(chats) {
+  return (chats || []).filter((c) => c.badge_unread && c._unread !== false).length;
+}
+
+function publishTeamsBadge(chats) {
+  window._teamsBadgeChats = chats || [];
+  const native = window._nativeBadge && window._nativeBadge.teams;
+  updateRailBadge('teams', typeof native === 'number' ? native : teamsBadgeCount(chats));
+}
+
+function publishEmailBadge(graphTotal) {
+  window._emailBadgeGraph = graphTotal;
+  const native = window._nativeBadge && window._nativeBadge.email;
+  updateRailBadge('email', typeof native === 'number' ? native : graphTotal);
+}
+function updateNativeBadge(id, count) {
+  // A non-number count means the native app has no opinion (Slack signed out, Outlook not
+  // running). For a shell-reported id that is not "keep the last number": the previous count is
+  // stale, so drop it and let the fallback (or zero) show.
+  if (typeof count !== 'number') {
+    clearNativeBadge(id);
+    return;
+  }
+  window._nativeBadge = window._nativeBadge || {};
+  window._nativeBadgeAt = window._nativeBadgeAt || {};
+  window._nativeBadge[id] = count;
+  window._nativeBadgeAt[id] = Date.now();
+  if (!window._nativeBadgeSweep)
+    window._nativeBadgeSweep = setInterval(() => expireStaleNativeBadges(Date.now()), 15000);
+  if (id === 'teams') publishTeamsBadge(window._teamsBadgeChats);
+  else if (id === 'email') publishEmailBadge(window._emailBadgeGraph);
+  else updateRailBadge(id, count);
+}
+
+/* The shell's view is gone or unreadable: drop its native count so the fallback (or zero) shows. */
+function clearNativeBadge(id) {
+  if (window._nativeBadge) delete window._nativeBadge[id];
+  if (window._nativeBadgeAt) delete window._nativeBadgeAt[id];
+  if (id === 'teams') publishTeamsBadge(window._teamsBadgeChats);
+  else if (id === 'email') {
+    if (typeof window._emailBadgeGraph === 'number') publishEmailBadge(window._emailBadgeGraph);
+  } else updateRailBadge(id, 0);
+}
+
+/* The shell reports every 15s. Three missed reports mean polling stopped, so the last native
+   count is no longer true. The desktop Outlook count is polled over HTTP and has the same
+   failure mode (a route that keeps failing never republishes), so it expires the same way. */
+function expireStaleNativeBadges(now) {
+  const shellReported = ['slack', 'teams', 'email'];
+  const values = window._nativeBadge || {};
+  const at = window._nativeBadgeAt || {};
+  for (const id of shellReported) {
+    if (typeof values[id] === 'number' && now - (at[id] || 0) > 45000) clearNativeBadge(id);
   }
 }
 
@@ -1820,6 +1999,95 @@ function _wireMentionRowFocus(item) {
       .querySelectorAll('.skill-mention-item')
       .forEach((el, i) => el.classList.toggle('focused', i === _mentionFocusIdx));
   });
+}
+
+const _PICKER_ACRONYMS = new Set([
+  'mcp',
+  'ai',
+  'api',
+  'sso',
+  'pdf',
+  'sql',
+  'ui',
+  'ux',
+  'csv',
+  'url',
+]);
+
+// A readable name from an id or file name: "snowflake-mcp-2.1.2.zip" -> "Snowflake MCP".
+function _readableSkillName(raw) {
+  return String(raw || '')
+    .replace(/\.(zip|skill|md)$/i, '')
+    .replace(/[-_ ]v?\d+(\.\d+)+$/i, '')
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((w) =>
+      _PICKER_ACRONYMS.has(w.toLowerCase())
+        ? w.toUpperCase()
+        : w.charAt(0).toUpperCase() + w.slice(1),
+    )
+    .join(' ');
+}
+
+// What a picker row shows: the name after "/" and the readable text on the right. A bundled skill
+// ("plugin__skill") shows its own name with the plugin on the right; a label that is really a file
+// name or an internal id is replaced by a readable name.
+function _pickerRowText(s) {
+  const sep = s.id.indexOf('__');
+  if (sep > 0) {
+    return { alias: s.id.slice(sep + 2), right: _readableSkillName(s.id.slice(0, sep)) };
+  }
+  const label = s.label || '';
+  if (s._mcpInjected) {
+    // Same capitalise-the-id rule as the Settings page; "server" tells it apart from a skill of the same name.
+    const name = /^[a-z0-9][a-z0-9_.-]*$/.test(label) ? _readableSkillName(label) : label;
+    return { alias: s.chipAlias || s.id, right: /server$/i.test(name) ? name : name + ' server' };
+  }
+  const rough = !label || label === s.id || /\.(zip|skill|md)$/i.test(label);
+  return { alias: s.chipAlias || s.id, right: rough ? _readableSkillName(label || s.id) : label };
+}
+
+function _pickerGroupOf(s) {
+  if (s._mcpInjected) return 'mcp';
+  return s._userCreated ? 'skills' : 'apps';
+}
+
+// Split filtered skills into the picker's labelled groups, in order; a group with no matches is
+// dropped. Browsing (no query) lists the user's own skills first, then installed ones A-Z; a query
+// keeps the relevance order.
+function _groupPickerSkills(matches, hasQuery) {
+  const defs = [
+    { key: 'skills', title: 'Skills' },
+    { key: 'mcp', title: 'MCP servers' },
+    { key: 'apps', title: 'Apps' },
+  ];
+  return defs
+    .map((d) => {
+      let items = matches.filter((s) => _pickerGroupOf(s) === d.key);
+      if (d.key === 'skills' && !hasQuery) {
+        const rank = (s) => (s.category === 'Mine' ? 0 : 1);
+        items = items.slice().sort((a, b) => {
+          const key = (s) => (s.chipAlias || s.id).toLowerCase();
+          return rank(a) - rank(b) || key(a).localeCompare(key(b));
+        });
+      }
+      return { key: d.key, title: d.title, items };
+    })
+    .filter((g) => g.items.length);
+}
+
+function _addPickerGroup(dd, title) {
+  const group = document.createElement('div');
+  group.className = 'skill-mention-group';
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', title);
+  const lbl = document.createElement('div');
+  lbl.className = 'skill-mention-section';
+  lbl.setAttribute('aria-hidden', 'true');
+  lbl.textContent = title;
+  group.appendChild(lbl);
+  dd.appendChild(group);
+  return group;
 }
 
 // Fills a "/" menu row's main zone: icon, then the name and badge on one line
@@ -1864,7 +2132,12 @@ function _openSkillPickerDropdown(query) {
     return;
   }
 
-  if (skillMatches.length) _addSectionLabel(_mentionDropdown, 'SKILLS');
+  const pickerGroups = _groupPickerSkills(skillMatches, !!q);
+  const groupEls = {};
+  pickerGroups.forEach((g) => {
+    groupEls[g.key] = _addPickerGroup(_mentionDropdown, g.title);
+  });
+  const orderedSkills = pickerGroups.flatMap((g) => g.items);
 
   const hasImages = _aigatorImages.length > 0;
 
@@ -1887,8 +2160,8 @@ function _openSkillPickerDropdown(query) {
   // them in the fallback flat section below.
   const _nestedCommandNames = new Set();
 
-  skillMatches.forEach((s) => {
-    const alias = s.chipAlias || s.id;
+  orderedSkills.forEach((s) => {
+    const rowText = _pickerRowText(s);
     const badgeHtml = s.labelBadge ? ` <span class="skill-alpha-badge">${s.labelBadge}</span>` : '';
     const actions = (s.actions || []).filter(
       (a) => !(s.id === 'gator' && a.group === 'export' && !hasImages),
@@ -1919,8 +2192,8 @@ function _openSkillPickerDropdown(query) {
     _fillMentionMain(
       mainZone,
       s.icon,
-      `/${escapeHtml(alias)}`,
-      `${escapeHtml(s.label)}${badgeHtml}`,
+      `/${escapeHtml(rowText.alias)}`,
+      `${escapeHtml(rowText.right)}${badgeHtml}`,
       s.description,
     );
     if (s.description) item.title = s.description;
@@ -2008,7 +2281,7 @@ function _openSkillPickerDropdown(query) {
 
     _wireMentionRowFocus(item);
 
-    _mentionDropdown.appendChild(wrapper);
+    groupEls[_pickerGroupOf(s)].appendChild(wrapper);
   });
 
   // Fallback flat COMMANDS section — only for commands whose plugin skill
@@ -2017,7 +2290,7 @@ function _openSkillPickerDropdown(query) {
   // corresponding skill row).  Commands already nested above are excluded.
   const orphanedCommands = commandMatches.filter((c) => !_nestedCommandNames.has(c.name));
   if (orphanedCommands.length) {
-    _addSectionLabel(_mentionDropdown, 'COMMANDS');
+    const commandsGroup = _addPickerGroup(_mentionDropdown, 'Commands');
     orphanedCommands.forEach((cmd) => {
       const item = document.createElement('div');
       item.className = 'skill-mention-item';
@@ -2037,7 +2310,7 @@ function _openSkillPickerDropdown(query) {
 
       _wireMentionRowFocus(item);
 
-      _mentionDropdown.appendChild(item);
+      commandsGroup.appendChild(item);
     });
   }
 
@@ -4164,6 +4437,30 @@ function _saveTabDisplayHtml(tabId, html, trimToCount) {
   }
 }
 
+// Takes back the newest saved display entry (a queued send the server did not take).
+function _unsaveTabDisplayHtml(tabId) {
+  if (!tabId) return;
+  const key = 'tab-disp-' + tabId;
+  try {
+    const store = JSON.parse(localStorage.getItem(key) || '[]');
+    store.pop();
+    localStorage.setItem(key, JSON.stringify(store));
+  } catch (e) {
+    console.warn('could not take back the saved display entry for tab', tabId, e);
+  }
+}
+
+// A queued send the server did not take leaves its message in the queue, so the transcript must not keep a copy of
+// it: the retry adds its own.
+function _discardUnsentQueuedSend(tabId, sent) {
+  sent.userMsg?.remove();
+  sent.assistantMsg?.remove();
+  const at = sent.history.lastIndexOf(sent.entry);
+  if (at >= 0) sent.history.splice(at, 1);
+  _saveTabHistory(tabId, sent.history);
+  _unsaveTabDisplayHtml(tabId);
+}
+
 function _loadTabDisplayHtml(tabId) {
   try {
     return JSON.parse(localStorage.getItem('tab-disp-' + tabId) || '[]');
@@ -4314,7 +4611,7 @@ function _renderTabDrafts(tabId) {
 }
 
 function _renderTabSandboxCards(tabId) {
-  _pendingSandboxCards.get(tabId)?.forEach((data) => _showSandboxApproval(data, tabId));
+  _pendingSandboxCards.get(tabId)?.forEach((data) => _showSandboxApproval(data, tabId, true));
 }
 
 function _routeDraftToTab(tabId, draft, data) {
@@ -4460,14 +4757,9 @@ function _restoreChipsForTab(tabId) {
   _renderPinChip(tabId);
 }
 
-let _tabs = [];
-let _activeTabId = '';
 const _inflightRequests = new Map();
-const _chatTaskIds = new Map(); // tabId -> task_id for the active chat request
 const _locallyFinishedTasks = new Set(); // task ids already cleaned up here; their chat_done is late
 const _tabsWithUpdates = new Set(); // tabIds with completed responses the user hasn't seen
-const _pendingTabCards = new Map(); // tabId -> Map(cardId -> {draw, expired}); drawn again each time the tab is shown
-const _pendingSandboxCards = new Map(); // tabId -> Map(requestId -> card data); drawn again each time the tab is shown
 const _hostRunsInFlight = new Map(); // requestId -> the Run request still going, so a redrawn card shows Stop
 const _hostShell = {
   state: 'off',
@@ -4723,8 +5015,11 @@ function switchTab(tabId) {
   // Save current (history + chips snapshot)
   _saveActiveTabHistory();
   // Swap
+  _queueRearmStop(_leavingTabId); // the tab being left stops retrying; coming back starts afresh
   _activeTabId = tabId;
   setTimeout(() => _flushSandboxFollowUp(tabId), 0);
+  _renderQueue();
+  _queueRefresh(tabId);
   history = _loadTabHistory(tabId);
   _restoreChipsForTab(tabId);
   _saveTabs();
@@ -4848,6 +5143,9 @@ function switchTab(tabId) {
     sendBtn.disabled = false;
     setStatus('idle');
   }
+  // The button, hint and queue line depend on this tab's commands and cards too, not only on its reply.
+  _syncComposerButton();
+  _runsSeed(tabId);
 
   // Clear any tab update indicator when switching to that tab
   _tabsWithUpdates.delete(tabId);
@@ -4949,6 +5247,9 @@ function closeTab(tabId) {
     _pendingSandboxFollowUps.delete(tabId);
     _pendingSandboxCards.delete(tabId);
     _pendingTabCards.delete(tabId);
+    _runsByTab.delete(tabId);
+    _runsWatchStop(tabId);
+    _queuePurgeTab(tabId);
     // Clear pin context and stored state
     fetch(`/api/context/pins?context_id=${tabId}`, { method: 'DELETE' }).catch((err) =>
       console.warn('Tab cleanup fetch failed:', err),
@@ -5047,6 +5348,57 @@ function _tabScrollTargetLeft(scrollRect, scrollLeft, clientWidth, elRect, pad) 
     return Math.max(0, elLeft - pad);
   }
   return scrollLeft;
+}
+
+// Overflow arrows for a horizontal tab scroller: shown only while there is
+// more to scroll to, and each click steps the strip. Shared by the chat tab
+// bar and the code-agent terminal tabs. Returns the refresh function so the
+// caller can re-run it after a re-render or resize; onOverflow(bool) lets the
+// chat bar drive its overflow-list button off the same measurement.
+function _wireTabScrollArrows(scroll, arrowL, arrowR, onOverflow) {
+  const updateArrows = () => {
+    const canLeft = scroll.scrollLeft > 1;
+    const canRight = scroll.scrollLeft < scroll.scrollWidth - scroll.clientWidth - 1;
+    arrowL.classList.toggle('visible', canLeft);
+    arrowR.classList.toggle('visible', canRight);
+    if (onOverflow) onOverflow(scroll.scrollWidth > scroll.clientWidth + 1);
+  };
+  arrowL.addEventListener('click', () => {
+    scroll.scrollBy({ left: -120, behavior: 'smooth' });
+  });
+  arrowR.addEventListener('click', () => {
+    scroll.scrollBy({ left: 120, behavior: 'smooth' });
+  });
+  scroll.addEventListener('scroll', updateArrows);
+  return updateArrows;
+}
+
+// Whether `el` is hidden (or sits under a sticky arrow) in `scroll`, and the
+// scrollLeft that reveals it with room to spare.
+function _tabRevealInfo(scroll, el) {
+  const scrollRect = scroll.getBoundingClientRect();
+  const elRect = el.getBoundingClientRect();
+  // Sticky scroll arrows (22px each) overlay tab content at the edges.
+  // A tab whose close button sits under an arrow is NOT fully visible.
+  const ARROW_W = 22;
+  const leftArrowOn = scroll.scrollLeft > 1;
+  const rightArrowOn = scroll.scrollLeft < scroll.scrollWidth - scroll.clientWidth - 1;
+  const effLeft = scrollRect.left + (leftArrowOn ? ARROW_W : 0);
+  const effRight = scrollRect.right - (rightArrowOn ? ARROW_W : 0);
+  // Visibility: tab must be entirely within the effective (arrow-adjusted) viewport.
+  const outOfView = elRect.left < effLeft - 1 || elRect.right > effRight + 1;
+  // rightPad accounts for the right arrow overlay so the target scroll
+  // position leaves room for the close button to be fully visible.
+  const rightPad = (rightArrowOn ? ARROW_W : 0) + 8;
+  const leftPad = (leftArrowOn ? ARROW_W : 0) + 8;
+  const target = _tabScrollTargetLeft(
+    scrollRect,
+    scroll.scrollLeft,
+    scroll.clientWidth - rightPad,
+    elRect,
+    leftPad,
+  );
+  return { outOfView, target };
 }
 
 function _renderTabBar() {
@@ -5286,21 +5638,9 @@ function _renderTabBar() {
   }
 
   // ── Scroll / overflow visibility ─────────────────────────────────────────
-  const updateArrows = () => {
-    const canLeft = scroll.scrollLeft > 1;
-    const canRight = scroll.scrollLeft < scroll.scrollWidth - scroll.clientWidth - 1;
-    const canOverflow = scroll.scrollWidth > scroll.clientWidth + 1;
-    arrowL.classList.toggle('visible', canLeft);
-    arrowR.classList.toggle('visible', canRight);
-    overflowBtn.classList.toggle('visible', canOverflow);
-  };
-  arrowL.addEventListener('click', () => {
-    scroll.scrollBy({ left: -120, behavior: 'smooth' });
-  });
-  arrowR.addEventListener('click', () => {
-    scroll.scrollBy({ left: 120, behavior: 'smooth' });
-  });
-  scroll.addEventListener('scroll', updateArrows);
+  const updateArrows = _wireTabScrollArrows(scroll, arrowL, arrowR, (canOverflow) =>
+    overflowBtn.classList.toggle('visible', canOverflow),
+  );
   // Restore previous scroll position.
   // Only scroll to reveal the active tab when it is genuinely out of view —
   // avoids jarring jumps when the user deletes a tab or re-renders for other reasons.
@@ -5310,28 +5650,7 @@ function _renderTabBar() {
   requestAnimationFrame(() => {
     const activeEl = scroll.querySelector('.tab-item.active');
     if (activeEl) {
-      const scrollRect = scroll.getBoundingClientRect();
-      const elRect = activeEl.getBoundingClientRect();
-      // Sticky scroll arrows (22px each) overlay tab content at the edges.
-      // A tab whose close button sits under an arrow is NOT fully visible.
-      const ARROW_W = 22;
-      const leftArrowOn = scroll.scrollLeft > 1;
-      const rightArrowOn = scroll.scrollLeft < scroll.scrollWidth - scroll.clientWidth - 1;
-      const effLeft = scrollRect.left + (leftArrowOn ? ARROW_W : 0);
-      const effRight = scrollRect.right - (rightArrowOn ? ARROW_W : 0);
-      // Visibility: tab must be entirely within the effective (arrow-adjusted) viewport.
-      const activeTabOutOfView = elRect.left < effLeft - 1 || elRect.right > effRight + 1;
-      // rightPad accounts for the right arrow overlay so the target scroll
-      // position leaves room for the close button to be fully visible.
-      const rightPad = (rightArrowOn ? ARROW_W : 0) + 8;
-      const leftPad = (leftArrowOn ? ARROW_W : 0) + 8;
-      const target = _tabScrollTargetLeft(
-        scrollRect,
-        scroll.scrollLeft,
-        scroll.clientWidth - rightPad,
-        elRect,
-        leftPad,
-      );
+      const { outOfView: activeTabOutOfView, target } = _tabRevealInfo(scroll, activeEl);
       if (_forcedScrollLeft !== null) {
         // Closing a tab: restore the exact pre-close scroll position.
         scroll.scrollLeft = _forcedScrollLeft;
@@ -5970,6 +6289,7 @@ async function _showPinPopover() {
               removeBtn.dataset.confirmed = '1';
               removeBtn.click();
             },
+            { html: true }, // body carries the escapeHtml'd label
           );
           return;
         }
@@ -6385,7 +6705,7 @@ function _showSystemCard(opts) {
 }
 
 function _showMcpAuthErrorCard(connectionId, connectionName) {
-  const chatLog = document.querySelector('#chat-messages, .chat-log, .cc-messages');
+  const chatLog = document.getElementById('messages');
   if (!chatLog) return;
 
   const card = document.createElement('div');
@@ -6435,7 +6755,99 @@ function _showMcpAuthErrorCard(connectionId, connectionName) {
   card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
+function _showMcpHostConsentCard(connectionId, connectionName) {
+  const chatLog = document.getElementById('messages');
+  if (!chatLog) return;
+
+  const card = document.createElement('div');
+  card.className = 'system-card system-card-failed';
+
+  const iconEl = document.createElement('span');
+  iconEl.className = 'system-card-icon';
+  iconEl.textContent = '🖥️';
+
+  const body = document.createElement('div');
+  body.className = 'system-card-body';
+  const titleEl = document.createElement('div');
+  titleEl.className = 'system-card-title';
+  titleEl.textContent = connectionName + ' needs to run on this computer';
+  const sub = document.createElement('div');
+  sub.className = 'system-card-sub';
+  sub.textContent =
+    'The sandbox cannot open your browser to sign in. Allow it to run outside the sandbox.';
+  body.append(titleEl, sub);
+
+  const actions = document.createElement('div');
+  actions.className = 'system-card-actions';
+
+  const allowBtn = document.createElement('button');
+  allowBtn.className = 'system-card-btn';
+  allowBtn.textContent = 'Allow on this computer…';
+  allowBtn.addEventListener('click', async () => {
+    if (!(window.gatorShell && typeof window.gatorShell.requestHostConsent === 'function')) {
+      sub.textContent = 'Open AI Gator from the desktop app to allow its local server to start.';
+      return;
+    }
+    allowBtn.disabled = true;
+    allowBtn.textContent = 'Waiting for the dialog…';
+    try {
+      const consent = await window.gatorShell.requestHostConsent(connectionId);
+      if (consent && consent.ok) {
+        card.remove();
+        // Refresh the connection list so the row updates from needs_host to connected.
+        if (typeof _loadMcpConnections === 'function') _loadMcpConnections();
+        // Re-submit the last user message so the model retries with consent now stored.
+        // Pattern matches the Jira site picker (line ~10690): finding the last user prompt
+        // re-runs the same request that triggered this consent card, with the server now allowed.
+        var tabHistory =
+          typeof _loadTabHistory === 'function' && typeof _activeTabId === 'string'
+            ? _loadTabHistory(_activeTabId)
+            : null;
+        var lastUser = Array.isArray(tabHistory)
+          ? Array.from(tabHistory)
+              .reverse()
+              .find(function (e) {
+                return e && e.role === 'user';
+              })
+          : null;
+        var retryText = lastUser && typeof lastUser.content === 'string' ? lastUser.content : '';
+        if (retryText && _activeTabId) {
+          var inp = document.getElementById('chat-input');
+          var frm = document.getElementById('chat-form');
+          if (inp && frm) {
+            inp.textContent = retryText;
+            frm.requestSubmit();
+          }
+        }
+        return;
+      }
+      allowBtn.disabled = false;
+      allowBtn.textContent = 'Allow on this computer…';
+      if (consent && consent.cancelled) {
+        sub.textContent = 'You did not allow it. Click again when ready.';
+      } else {
+        sub.textContent = (consent && consent.error) || 'Could not reach the AI Gator app.';
+      }
+    } catch (_) {
+      allowBtn.disabled = false;
+      allowBtn.textContent = 'Allow on this computer…';
+      sub.textContent = 'Could not reach the AI Gator app.';
+    }
+  });
+
+  const dismissBtn = document.createElement('button');
+  dismissBtn.className = 'system-card-btn';
+  dismissBtn.textContent = 'Dismiss';
+  dismissBtn.addEventListener('click', () => card.remove());
+
+  actions.append(allowBtn, dismissBtn);
+  card.append(iconEl, body, actions);
+  chatLog.appendChild(card);
+  card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
 function closeDrawer() {
+  _stopMcpPoll(); // no MCP list is visible now; cancel any pending reload
   settingsDrawer.classList.remove('is-open');
   // Wait for transition to finish before hiding
   setTimeout(() => {
@@ -7526,6 +7938,7 @@ function _replaceSelectWithDropdown(selectEl) {
     selectEl.dispatchEvent(new Event('change', { bubbles: true }));
   });
   selectEl.style.display = 'none';
+  selectEl._destroyDropdown = drop.destroy;
   selectEl.parentNode.insertBefore(drop.el, selectEl);
   // Keep dropdown in sync when value is set programmatically (e.g. _llmFillForm)
   Object.defineProperty(selectEl, 'value', {
@@ -8918,17 +9331,70 @@ function _shouldStopFromClick(e, btn, rect, streaming) {
     e.clientY <= rect.bottom
   );
 }
-document.addEventListener(
-  'click',
-  (e) => {
-    if (!_activeStops.size) return;
-    const streaming = sendBtn.classList.contains('is-streaming');
-    if (!_shouldStopFromClick(e, sendBtn, sendBtn.getBoundingClientRect(), streaming)) return;
+// What the composer holds that the queue cannot keep, or '' when it can be queued. Mirrors the server (empty text
+// without an image, a leading "/") and the client's own refusals (Jira attachments, pin references, @mentions).
+function _queueRefusal(typedText, finalText, images, box) {
+  if (typedText.trim().startsWith('/')) return 'slash';
+  if (
+    images.some((i) => i.jiraAttachment) ||
+    box.querySelector('.pin-ref-chip') ||
+    box.querySelector('.chip-person')
+  ) {
+    return 'unsupported';
+  }
+  if (!finalText.trim() && images.length === 0) return 'empty';
+  return '';
+}
+// True when Enter would queue what is in the composer, so it decides Queue versus Stop.
+function _composerCanQueue() {
+  const box = document.getElementById('chat-input');
+  if (!box) return false;
+  const typed = _getInputText().trim();
+  return _queueRefusal(typed, buildFinalMessage(typed), _aigatorImages, box) === '';
+}
+// The Enter key and the Queue pill both submit the composer as typed.
+function _requestTypedSubmit() {
+  _enterSubmit = true;
+  try {
+    form.requestSubmit();
+  } finally {
+    _enterSubmit = false;
+  }
+}
+// An open @, / or pin dropdown would make the queue refuse the message, so the Queue pill closes it first.
+function _closeComposerDropdowns() {
+  closeMentionDropdown();
+  closePinDropdown();
+  closeChannelDropdown();
+}
+function _onComposerButtonClick(e) {
+  const stopBtn = document.getElementById('composer-stop-btn');
+  const onStopBtn = !!stopBtn && !stopBtn.hidden && stopBtn.contains(e.target);
+  const streaming = sendBtn.classList.contains('is-streaming');
+  const cardOpen = _queueCardHold(_activeTabId);
+  const commandRunning = _commandRunning(_activeTabId);
+  const mode = _composerButtonMode(streaming, _composerCanQueue(), commandRunning, cardOpen);
+  const onSendBtn = (active) =>
+    _shouldStopFromClick(e, sendBtn, sendBtn.getBoundingClientRect(), active);
+  if (!onStopBtn && mode === 'queue' && onSendBtn(true)) {
     e.preventDefault();
-    [..._activeStops].forEach((stop) => stop());
-  },
-  true,
-);
+    _closeComposerDropdowns();
+    _requestTypedSubmit();
+    return;
+  }
+  // A command with no reply running: the Stop here is the command's own stop, never the reply's.
+  if (commandRunning && !streaming && !cardOpen) {
+    if (!onStopBtn && !(mode === 'stop-command' && onSendBtn(true))) return;
+    e.preventDefault();
+    _stopCommands(_activeTabId);
+    return;
+  }
+  if (!_activeStops.size) return;
+  if (!onStopBtn && !onSendBtn(mode === 'stop')) return;
+  e.preventDefault();
+  [..._activeStops].forEach((stop) => stop());
+}
+document.addEventListener('click', _onComposerButtonClick, true);
 
 const _COMPACTION_ICON_SVG =
   '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><line x1="10" y1="12" x2="14" y2="12"/></svg>';
@@ -9590,21 +10056,8 @@ form.addEventListener('copy', (e) => {
   _writeShareableCopy(e, _serializeShareableSelection(), _serializeShareableSelectionHtml());
 });
 
-// Enter = submit (Shift+Enter = newline)
+// Enter submits through _requestTypedSubmit in the keydown handler below (Shift+Enter = newline)
 input.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey) {
-    // Don't submit if a dropdown is open (Enter selects from dropdown)
-    if (
-      document.querySelector('.skill-mention-dropdown') ||
-      document.querySelector('.channel-dropdown') ||
-      document.querySelector('.slash-dropdown')
-    )
-      return;
-    e.preventDefault();
-    document
-      .getElementById('chat-form')
-      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-  }
   // Backspace on empty input removes the last skill chip
   if (e.key === 'Backspace' && _getInputText().trim() === '' && !_getInlineChips().length) {
     if (_activeChips.length) {
@@ -9626,7 +10079,37 @@ function _updateSendSlot() {
   if (!slot) return;
   const hasText = (input.textContent || '').trim().length > 0;
   slot.classList.toggle('has-text', hasText);
+  _syncComposerButton();
 }
+
+function _syncComposerButton() {
+  const slot = document.getElementById('chat-send-slot');
+  const btn = document.getElementById('send-btn');
+  if (!slot || !btn) return;
+  const view = _composerView(
+    btn.classList.contains('is-streaming'),
+    _composerCanQueue(),
+    _commandRunning(_activeTabId),
+    _queueCardHold(_activeTabId),
+  );
+  slot.dataset.mode = view.mode;
+  btn.setAttribute('aria-label', view.aria);
+  if (view.title) btn.title = view.title;
+  else btn.removeAttribute('title');
+  const stop = document.getElementById('composer-stop-btn');
+  if (stop) {
+    stop.hidden = view.stopHidden;
+    stop.title = view.stopLabel;
+    stop.setAttribute('aria-label', view.stopLabel);
+  }
+  _updatePlaceholder();
+}
+new MutationObserver(_syncComposerButton).observe(sendBtn, {
+  attributes: true,
+  attributeFilter: ['class'],
+});
+// Chips are added and removed without an input event; the button follows them.
+new MutationObserver(_syncComposerButton).observe(input, { childList: true, subtree: true });
 
 input.addEventListener('input', () => {
   _updateSendSlot();
@@ -9857,7 +10340,7 @@ input.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
-    form.requestSubmit();
+    _requestTypedSubmit();
   }
 });
 
@@ -10095,6 +10578,14 @@ function _adfToPlainText(node) {
 }
 
 const _JIRA_MARKDOWN_FIELDS = new Set(['description', 'comment', 'body']);
+const _JIRA_FMT_ACTIONS = [
+  { name: 'bold', label: 'B', title: 'Bold (Ctrl+B)', wrap: ['**', '**', 'bold'] },
+  { name: 'italic', label: 'I', title: 'Italic (Ctrl+I)', wrap: ['_', '_', 'italic'] },
+  { name: 'heading', label: 'H', title: 'Heading', line: '# ' },
+  { name: 'bullets', label: '•', title: 'Bullet list', line: '- ' },
+  { name: 'link', label: 'Link', title: 'Link', link: true },
+  { name: 'code', label: '<>', title: 'Code', wrap: ['`', '`', 'code'] },
+];
 const _JIRA_EDITABLE_NOTE = 'Edit the fields above or just tell me here for changes.';
 
 function _renderJiraFieldValue(key, value) {
@@ -10107,10 +10598,9 @@ function _renderJiraFieldValue(key, value) {
   } else {
     text = String(value ?? '');
   }
-  if (isMarkdownField && typeof marked !== 'undefined') {
-    const raw = marked.parse(text);
+  if (isMarkdownField) {
     const tmp = document.createElement('div');
-    tmp.innerHTML = raw;
+    tmp.innerHTML = renderMarkdown(text);
     tmp
       .querySelectorAll('script,iframe,object,embed,form,input,button,style,link')
       .forEach((el) => el.remove());
@@ -10135,6 +10625,166 @@ function _renderJiraFieldValue(key, value) {
     html: escapeHtml(text.slice(0, 300)) + (text.length > 300 ? '\u2026' : ''),
     block: false,
   };
+}
+
+// Renders the ADF that the create path sends, so the card's Preview shows what Jira will receive.
+function _adfToHtml(node) {
+  if (!node || typeof node !== 'object') return '';
+  const kids = () => (node.content || []).map(_adfToHtml).join('');
+  const marked = (text, marks) =>
+    (marks || []).reduce((html, mark) => {
+      if (mark.type === 'strong') return `<strong>${html}</strong>`;
+      if (mark.type === 'em') return `<em>${html}</em>`;
+      if (mark.type === 'code') return `<code>${html}</code>`;
+      const href = mark.attrs?.href || '';
+      if (mark.type === 'link' && /^https?:\/\//i.test(href)) {
+        return `<a href="${escapeHtml(href).replace(/"/g, '&quot;')}" target="_blank" rel="noopener noreferrer">${html}</a>`;
+      }
+      return html;
+    }, escapeHtml(text));
+  switch (node.type) {
+    case 'doc':
+      return kids();
+    case 'paragraph':
+      return `<p>${kids() || '<br>'}</p>`;
+    case 'heading': {
+      const level = Math.min(6, Math.max(1, Number(node.attrs?.level) || 1));
+      return `<h${level}>${kids()}</h${level}>`;
+    }
+    case 'bulletList':
+      return `<ul>${kids()}</ul>`;
+    case 'orderedList':
+      return `<ol>${kids()}</ol>`;
+    case 'listItem':
+      return `<li>${kids()}</li>`;
+    case 'blockquote':
+      return `<blockquote>${kids()}</blockquote>`;
+    case 'codeBlock':
+      return `<pre><code>${kids()}</code></pre>`;
+    case 'table':
+      return `<table>${kids()}</table>`;
+    case 'tableRow':
+      return `<tr>${kids()}</tr>`;
+    case 'tableHeader':
+      return `<th>${kids()}</th>`;
+    case 'tableCell':
+      return `<td>${kids()}</td>`;
+    case 'mention':
+      return `<span class="gcc-mention">${escapeHtml(node.attrs?.text || '')}</span>`;
+    case 'text':
+      return marked(node.text || '', node.marks);
+    default:
+      return kids();
+  }
+}
+
+function _jiraApplyFormat(el, action) {
+  const { value, selectionStart: start, selectionEnd: end } = el;
+  let from = start;
+  let to = end;
+  let insert;
+  let selectFrom;
+  let selectTo;
+  if (action.line) {
+    from = start === 0 ? 0 : value.lastIndexOf('\n', start - 1) + 1;
+    const lineEnd = value.indexOf('\n', end);
+    to = lineEnd === -1 ? value.length : lineEnd;
+    insert = value
+      .slice(from, to)
+      .split('\n')
+      .map((line) => action.line + line)
+      .join('\n');
+    selectFrom = from;
+    selectTo = from + insert.length;
+  } else if (action.link) {
+    const text = value.slice(start, end) || 'link text';
+    insert = `[${text}](https://)`;
+    selectFrom = start + text.length + 3;
+    selectTo = selectFrom + 'https://'.length;
+  } else {
+    const [open, close, placeholder] = action.wrap;
+    const text = value.slice(start, end) || placeholder;
+    insert = open + text + close;
+    selectFrom = start + open.length;
+    selectTo = selectFrom + text.length;
+  }
+  el.focus();
+  el.setRangeText(insert, from, to, 'preserve');
+  el.setSelectionRange(selectFrom, selectTo);
+  el.dispatchEvent(new Event('input'));
+}
+
+async function _jiraMarkdownPreviewHtml(text) {
+  const res = await fetch('/api/jira/adf-preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+  });
+  if (!res.ok) throw new Error(`adf preview failed: ${res.status}`);
+  return _adfToHtml((await res.json()).adf);
+}
+
+function _wireJiraMarkdownField(el) {
+  const toolbar = document.createElement('div');
+  toolbar.className = 'gcc-field-fmt';
+  toolbar.setAttribute('role', 'toolbar');
+  toolbar.setAttribute('aria-label', 'Formatting');
+  toolbar.hidden = true;
+  _JIRA_FMT_ACTIONS.forEach((action) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'gcc-field-fmt-btn';
+    btn.textContent = action.label;
+    btn.title = action.title;
+    btn.setAttribute('aria-label', action.title);
+    btn.addEventListener('mousedown', (event) => event.preventDefault());
+    btn.addEventListener('click', () => _jiraApplyFormat(el, action));
+    toolbar.appendChild(btn);
+  });
+  const label = document.createElement('div');
+  label.className = 'gcc-field-preview-label';
+  label.textContent = 'Preview';
+  const preview = document.createElement('div');
+  preview.className = 'gcc-field-markdown gcc-field-preview';
+  el.before(toolbar);
+  el.after(label, preview);
+
+  el.addEventListener('focus', () => {
+    toolbar.hidden = false;
+  });
+  const hideUnlessFocused = (event) => {
+    const next = event.relatedTarget;
+    if (next !== el && !toolbar.contains(next)) toolbar.hidden = true;
+  };
+  el.addEventListener('blur', hideUnlessFocused);
+  toolbar.addEventListener('focusout', hideUnlessFocused);
+  el.addEventListener('keydown', (event) => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+    const name = { b: 'bold', i: 'italic' }[event.key.toLowerCase()];
+    if (!name) return;
+    event.preventDefault();
+    _jiraApplyFormat(
+      el,
+      _JIRA_FMT_ACTIONS.find((action) => action.name === name),
+    );
+  });
+
+  let timer = null;
+  let latest = 0;
+  const paint = async () => {
+    const seq = ++latest;
+    try {
+      const html = await _jiraMarkdownPreviewHtml(el.value);
+      if (seq === latest) preview.innerHTML = html;
+    } catch (_) {
+      if (seq === latest) preview.textContent = 'Preview unavailable.';
+    }
+  };
+  el.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(paint, 200);
+  });
+  paint();
 }
 
 // Plain-text seed for an editable Jira field (descriptions may arrive as ADF).
@@ -10435,6 +11085,13 @@ function _buildJiraFieldRows(data, editable = {}) {
         ]);
         return;
       }
+      // A field resolved from editmeta shows its human name and value, never the id or the JSON sent.
+      const shownName = data.field_names && data.field_names[key];
+      const shownText = data.field_display && data.field_display[key];
+      if (shownName && typeof shownText === 'string') {
+        rows.push([shownName, escapeHtml(shownText)]);
+        return;
+      }
       const { html, block } = _renderJiraFieldValue(key, value);
       rows.push([key, html, block]);
     });
@@ -10450,10 +11107,46 @@ function _buildJiraFieldRows(data, editable = {}) {
     .join('');
 }
 
+// A created ticket with fields Jira's screen would not take: the green button stays, one calm row says what is left.
+function _showOneThingLeft(approveBtn, result) {
+  const left = result.not_set.map((n) => String(n));
+  const row = document.createElement('div');
+  row.className = 'gcc-left-row';
+  row.setAttribute('role', 'status');
+  const title = document.createElement('strong');
+  title.textContent = left.length === 1 ? 'One thing left' : 'A few things left';
+  const text = document.createElement('span');
+  text.textContent =
+    left.join(', ') + (left.length === 1 ? " wasn't" : " weren't") + ' set. Set it in Jira.';
+  row.appendChild(title);
+  row.appendChild(text);
+  if (typeof result.issue_url === 'string' && result.issue_url.startsWith('https://')) {
+    const link = document.createElement('a');
+    link.className = 'btn-secondary';
+    link.href = result.issue_url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = 'Open ' + result.issue_key + ' in Jira ↗';
+    row.appendChild(link);
+  }
+  approveBtn.parentNode.insertBefore(row, approveBtn.nextSibling);
+}
+
 function _showApprovalWarning(approveBtn, result) {
   const partial = !!result && result.ok === 'partial';
   const fallback = !!result && !!result.fallback ? result.fallback : null;
   if (!partial && !fallback) return false;
+  if (
+    partial &&
+    !fallback &&
+    result.issue_key &&
+    Array.isArray(result.not_set) &&
+    result.not_set.length &&
+    !(Array.isArray(result.warnings) && result.warnings.length > result.not_set.length)
+  ) {
+    _showOneThingLeft(approveBtn, result);
+    return true;
+  }
   const lines = [];
   if (fallback) {
     lines.push(
@@ -10463,17 +11156,351 @@ function _showApprovalWarning(approveBtn, result) {
     );
   }
   if (partial) {
+    if (result.issue_key) {
+      lines.push(
+        'Created ' + result.issue_key + (result.issue_url ? ' — ' + result.issue_url : '') + '.',
+      );
+    }
+    const unverified =
+      Array.isArray(result.warnings) && result.warnings.length ? result.warnings.join('\n') : '';
     lines.push(
-      result.warning || 'Applied, but Jira did not confirm every change. Check the issue.',
+      result.warning ||
+        unverified ||
+        'Applied, but Jira did not confirm every change. Check the issue.',
     );
   }
-  approveBtn.textContent = partial ? 'Applied with a warning' : 'Applied via Atlassian MCP';
+  if (!partial) approveBtn.textContent = 'Applied via Atlassian MCP';
+  else if (!result.issue_key) approveBtn.textContent = 'Applied with a warning';
   const note = document.createElement('div');
   note.className = 'gcc-draft-warning';
   note.style.cssText = 'font-size:0.82em;margin-top:6px;white-space:pre-wrap;';
   note.textContent = lines.join('\n');
   approveBtn.parentNode.insertBefore(note, approveBtn.nextSibling);
   return true;
+}
+
+function _createdIssueLabel(result) {
+  return result && result.issue_key ? 'Created ' + result.issue_key + ' ✓' : '';
+}
+
+function _approveFailureMessage(status, rawDetail) {
+  if (status === 403) return 'Session expired — please reload the page (Ctrl+R) and try again.';
+  if (status === 401) return 'Not signed in — open Settings → Apps to re-authenticate.';
+  if (status === 503 || status === 502) {
+    return 'Gator backend is not responding. Wait a moment and retry.';
+  }
+  if (status === 500) {
+    // Only Jira's own error text is passed through; other 500s may carry server internals.
+    return typeof rawDetail === 'string' && rawDetail.startsWith('Jira ')
+      ? rawDetail
+      : 'Something went wrong on the server. Try again or ask Gator to re-draft.';
+  }
+  return rawDetail || 'HTTP ' + status;
+}
+
+// When Jira's complaint cannot become an input, the user can still finish in Jira with the text copied.
+function _makeTellGatorButton(message, label = 'Tell Gator →') {
+  const btn = document.createElement('button');
+  btn.className = 'gcc-tell-gator-btn btn-secondary';
+  btn.textContent = label;
+  btn.addEventListener('click', () => {
+    const chatInput = document.getElementById('chat-input');
+    const chatForm = document.getElementById('chat-form');
+    if (chatInput && chatForm) {
+      chatInput.textContent = message;
+      chatInput.dispatchEvent(new Event('input', { bubbles: true }));
+      chatForm.dispatchEvent(new Event('submit', { bubbles: true }));
+    }
+  });
+  return btn;
+}
+
+// The text is read on click, so edits made to the card after the rejection are what gets copied.
+function _jiraDraftCopyText(card, data) {
+  const field = (name) => card.querySelector(`[data-jira-edit="${name}"]`);
+  const summary = field('summary');
+  const description = field('description');
+  return [
+    summary ? summary.value : data.summary,
+    description ? description.value : data.description,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+function _renderFinishInJira(card, anchor, finishUrl, draftText, primary) {
+  card.querySelectorAll('.gcc-finish-jira').forEach((el) => el.remove());
+  if (typeof finishUrl !== 'string' || !finishUrl.startsWith('https://')) return;
+  const box = document.createElement('div');
+  box.className = 'gcc-finish-jira';
+  const link = document.createElement('a');
+  link.className = primary ? 'btn-primary' : 'btn-secondary';
+  link.href = finishUrl;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.textContent = 'Copy and finish in Jira ↗';
+  const status = document.createElement('span');
+  status.className = 'gcc-finish-status';
+  status.setAttribute('role', 'status');
+  link.addEventListener('click', () => {
+    Promise.resolve()
+      .then(() => navigator.clipboard.writeText(draftText()))
+      .then(() => 'Copied summary and description.')
+      .catch(() => "Couldn't copy. Select the text on the card instead.")
+      .then((text) => {
+        status.textContent = text;
+        setTimeout(() => (status.textContent = ''), 3000);
+      });
+  });
+  box.appendChild(link);
+  box.appendChild(status);
+  anchor.after(box);
+}
+
+function _repairFieldsFromDetail(message) {
+  try {
+    const parsed = JSON.parse(message);
+    const fields = parsed && Array.isArray(parsed.fields) ? parsed.fields : [];
+    return fields.filter((f) => f && typeof f.id === 'string' && f.id);
+  } catch (_) {
+    return [];
+  }
+}
+
+// Jira says "<name> is required." for every field it lists, so only a message that adds something is shown.
+function _repairHint(field) {
+  const message = String(field.message || '').trim();
+  if (!message || message.includes('customfield_')) return '';
+  const name = String(field.name || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp('^' + name + ' is required\\.?$', 'i').test(message)) return '';
+  if (/^required by this jira project\.?$/i.test(message)) return '';
+  return message;
+}
+
+// Hidden with the lookup button above.
+// function _repairLookupRequest(fields) {
+//   const parts = fields.map((f) => {
+//     const name = f.name || f.id;
+//     const choices = (Array.isArray(f.allowed) ? f.allowed : []).map((a) => a.name);
+//     if (!choices.length) return name;
+//     const more = choices.length > 12 ? ', and ' + (choices.length - 12) + ' more' : '';
+//     return name + ' (Jira accepts: ' + choices.slice(0, 12).join(', ') + more + ')';
+//   });
+//   return (
+//     'Jira needs a value for ' +
+//     parts.join('; ') +
+//     '. Please look up the right value, then redraft this ticket with it.'
+//   );
+// }
+
+let _jiraRepairSeq = 0;
+
+function _isPeopleField(f) {
+  const noChoices = !(Array.isArray(f.allowed) && f.allowed.length);
+  return noChoices && (f.type === 'user' || (f.type === 'array' && f.items === 'user'));
+}
+
+// The visible box searches Jira for a person; the hidden input holds the id the card sends.
+function _buildPeoplePicker(controlId, tabId) {
+  const wrap = document.createElement('div');
+  wrap.className = 'gcc-people';
+  const search = document.createElement('input');
+  search.type = 'text';
+  search.className = 'gcc-field-edit';
+  search.id = controlId;
+  search.placeholder = 'Search by name or email';
+  search.autocomplete = 'off';
+  search.setAttribute('role', 'combobox');
+  search.setAttribute('aria-autocomplete', 'list');
+  search.setAttribute('aria-expanded', 'false');
+  const hidden = document.createElement('input');
+  hidden.type = 'hidden';
+  hidden._search = search;
+  const list = document.createElement('div');
+  list.className = 'jira-user-dropdown hidden';
+  list.setAttribute('role', 'listbox');
+  const close = () => {
+    list.classList.add('hidden');
+    search.setAttribute('aria-expanded', 'false');
+  };
+  const pick = (user) => {
+    latest += 1;
+    clearTimeout(timer);
+    hidden.value = user.mention_id || user.account_id || user.username || '';
+    hidden.dataset.label = user.display_name || hidden.value;
+    search.value = hidden.dataset.label;
+    close();
+  };
+  let timer = null;
+  let latest = 0;
+  search.addEventListener('input', () => {
+    hidden.value = '';
+    hidden.dataset.label = '';
+    clearTimeout(timer);
+    const q = search.value.trim();
+    const mine = ++latest;
+    list._users = [];
+    if (q.length < 2) return close();
+    timer = setTimeout(async () => {
+      let users = [];
+      try {
+        const ctx = encodeURIComponent(tabId || _activeTabId || 'default');
+        const r = await fetch(
+          '/api/jira/user-search?q=' + encodeURIComponent(q) + '&context_id=' + ctx,
+        );
+        const data = await r.json();
+        users = Array.isArray(data.users) ? data.users : [];
+      } catch (_) {}
+      if (mine !== latest) return;
+      list.replaceChildren();
+      if (!users.length) {
+        const none = document.createElement('div');
+        none.className = 'jira-user-option gcc-people-none';
+        none.textContent = 'No one found';
+        list.appendChild(none);
+      }
+      users.forEach((u) => {
+        const opt = document.createElement('div');
+        opt.className = 'jira-user-option';
+        opt.setAttribute('role', 'option');
+        opt.textContent = (u.display_name || '') + (u.email ? ' (' + u.email + ')' : '');
+        opt.addEventListener('mousedown', (ev) => {
+          ev.preventDefault();
+          pick(u);
+        });
+        list.appendChild(opt);
+      });
+      list._users = users;
+      list.classList.remove('hidden');
+      search.setAttribute('aria-expanded', 'true');
+    }, 300);
+  });
+  search.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') close();
+    if (ev.key === 'Enter' && !list.classList.contains('hidden') && list._users?.length) {
+      ev.preventDefault();
+      pick(list._users[0]);
+    }
+  });
+  search.addEventListener('blur', () => {
+    latest += 1;
+    clearTimeout(timer);
+    setTimeout(close, 200);
+  });
+  wrap.appendChild(search);
+  wrap.appendChild(list);
+  wrap.appendChild(hidden);
+  return { wrap, search, hidden };
+}
+
+// A dropdown's menu lives on document.body, so it has to be torn down with its box.
+function _removeJiraRepairBox(card) {
+  card.querySelectorAll('[data-repair-id]').forEach((el) => el._destroyDropdown?.());
+  card.querySelector('.gcc-repair')?.remove();
+}
+
+// One input per field Jira rejected, above the row holding the Create button. Values typed earlier survive a rebuild.
+function _renderJiraRepairFields(card, approveBtn, fields) {
+  const kept = {};
+  const keptLabels = {};
+  card.querySelectorAll('[data-repair-id]').forEach((el) => {
+    kept[el.dataset.repairId] = el.value;
+    if (el.dataset.label) keptLabels[el.dataset.repairId] = el.dataset.label;
+  });
+  _removeJiraRepairBox(card);
+  const box = document.createElement('div');
+  box.className = 'gcc-repair';
+  const msg = document.createElement('div');
+  msg.className = 'gcc-repair-msg';
+  msg.setAttribute('role', 'alert');
+  msg.textContent = 'Jira needs more information to create this ticket.';
+  box.appendChild(msg);
+  const selects = [];
+  const seq = ++_jiraRepairSeq;
+  fields.forEach((f, i) => {
+    const row = document.createElement('div');
+    row.className = 'gcc-repair-field';
+    const controlId = 'gcc-repair-' + seq + '-' + i;
+    const label = document.createElement('label');
+    label.className = 'gcc-field-key';
+    label.htmlFor = controlId;
+    label.id = controlId + '-label';
+    label.textContent = f.name || f.id;
+    row.appendChild(label);
+    const allowed = Array.isArray(f.allowed) ? f.allowed : [];
+    let input;
+    let people = null;
+    if (allowed.length) {
+      input = document.createElement('select');
+      const blank = document.createElement('option');
+      blank.value = '';
+      blank.textContent = 'Choose…';
+      input.appendChild(blank);
+      allowed.forEach((a) => {
+        const opt = document.createElement('option');
+        opt.value = a.id;
+        opt.textContent = a.name;
+        input.appendChild(opt);
+      });
+      selects.push(input);
+    } else if (_isPeopleField(f)) {
+      people = _buildPeoplePicker(controlId, card.dataset.ownerTabId);
+      input = people.hidden;
+    } else {
+      input = document.createElement('input');
+      input.type = f.type === 'date' ? 'date' : f.type === 'number' ? 'number' : 'text';
+      input.className = 'gcc-field-edit';
+      input.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' && !approveBtn.disabled) {
+          ev.preventDefault();
+          approveBtn.click();
+        }
+      });
+    }
+    input.dataset.repairId = f.id;
+    const control = people ? people.search : input;
+    control.id = controlId;
+    control.setAttribute('aria-required', 'true');
+    row.appendChild(people ? people.wrap : input);
+    const hintText = _repairHint(f);
+    if (hintText) {
+      const hint = document.createElement('div');
+      hint.className = 'gcc-repair-hint';
+      hint.id = controlId + '-hint';
+      hint.textContent = hintText;
+      control.setAttribute('aria-describedby', hint.id);
+      row.appendChild(hint);
+    }
+    box.appendChild(row);
+  });
+  // Hidden for now; restore with the helper _repairLookupRequest and its tests.
+  // const lookup = _makeTellGatorButton(_repairLookupRequest(fields), 'Have Gator look it up →');
+  // lookup.className = 'gcc-repair-lookup btn-secondary';
+  // box.appendChild(lookup);
+  approveBtn.parentNode.before(box);
+  selects.forEach((select) => _replaceSelectWithDropdown(select));
+  box.querySelectorAll('[data-repair-id]').forEach((el) => {
+    if (kept[el.dataset.repairId]) el.value = kept[el.dataset.repairId];
+    if (el._search && keptLabels[el.dataset.repairId]) {
+      el.dataset.label = keptLabels[el.dataset.repairId];
+      el._search.value = el.dataset.label;
+    }
+  });
+  box.querySelectorAll('.mcp-dropdown-trigger').forEach((trigger) => {
+    const sel = trigger.closest('.gcc-repair-field')?.querySelector('[data-repair-id]');
+    if (sel) trigger.setAttribute('aria-labelledby', sel.id + '-label');
+  });
+  const empty =
+    Array.from(box.querySelectorAll('[data-repair-id]')).find((el) => !el.value) ||
+    box.querySelector('[data-repair-id]');
+  const target = !empty
+    ? null
+    : empty._search
+      ? empty._search
+      : empty.tagName === 'SELECT'
+        ? empty.parentNode.querySelector('.mcp-dropdown-trigger')
+        : empty;
+  target?.focus({ preventScroll: false });
 }
 
 function _showJiraTargetSelection(data, ownerTabId) {
@@ -10632,9 +11659,645 @@ async function _postChatRetryingBusyTurn(body, isStopped) {
 
 function _flushSandboxFollowUp(tabId) {
   const text = _pendingSandboxFollowUps.get(tabId);
-  if (!text || tabId !== _activeTabId || _chatTaskIds.has(tabId)) return;
+  if (!text) {
+    _queueDrain(tabId);
+    return;
+  }
+  if (tabId !== _activeTabId || _chatTaskIds.has(tabId)) return;
   _pendingSandboxFollowUps.delete(tabId);
   _sendSandboxFollowUp(tabId, text).catch((e) => console.warn('[sandbox] follow-up not sent:', e));
+}
+
+// ── Message queue ────────────────────────────────────────────────────────────
+// Enter while a reply is running queues the message on the server (per tab, so a reload or a second
+// window agrees). The end of the turn sends the next one; Stop or an error pauses the queue.
+// Queue text comes from the user: textContent only.
+const _queueByTab = new Map(); // tabId -> { items, paused, reason, max }
+const _queueBusy = new Set(); // tabs with a queued send in flight
+const _queueBusyTimers = new Map(); // tabId -> timer that gives up on a send that never settled
+const _queueRearms = new Map(); // tabId -> { timer, tries } for the "ask again shortly" retries
+const _doSendLive = new Set(); // tabs whose submit handler has not yet run its tail: it drains the queue itself when it ends
+const _queueDirty = new Set(); // tabs asked to drain while a drain was already looking at the server
+const _queueIdleSince = new Map(); // tabId -> when a queued message first sat unsent with nothing running
+const _QUEUE_REARM_MS = [500, 500, 500, 1000, 1000, 1000, 2000, 2000];
+const _QUEUE_FAILSAFE_MS = 3000;
+let _queueRenderTimer = 0;
+const _queueComposing = new Set(); // tabs whose composer text is being queued right now
+let _queuedSendId = null; // read first thing by the submit handler for the one submit the queue starts
+let _enterSubmit = false; // set by the composer's Enter key so the submit handler can tell typing from a programmatic send
+
+async function _queueCall(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    ...(body
+      ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+      : {}),
+  });
+  let data = {};
+  try {
+    data = await res.json();
+  } catch {}
+  if (!res.ok) {
+    throw new Error(
+      typeof data.detail === 'string' ? data.detail : `The queue is unavailable (${res.status}).`,
+    );
+  }
+  return data;
+}
+
+function _queueSet(tabId, snap) {
+  _queueByTab.set(tabId, snap);
+  if (tabId === _activeTabId) _renderQueue();
+}
+
+async function _queueRefresh(tabId) {
+  if (!tabId) return;
+  try {
+    _queueSet(tabId, await _queueCall('GET', `/api/queue?context_id=${encodeURIComponent(tabId)}`));
+  } catch (e) {
+    console.warn('[queue] refresh failed:', e);
+  }
+}
+
+// Runs as a queue edit/remove/resume/clear; the server answers with the new snapshot.
+async function _queueAct(tabId, method, path, body) {
+  try {
+    _queueSet(tabId, await _queueCall(method, path, body));
+    return true;
+  } catch (e) {
+    _showConnectivityToast(e.message, 'warn');
+    _queueRefresh(tabId);
+    return false;
+  }
+}
+
+function _queueRefusalMessage(status, code) {
+  if (status !== 409) return '';
+  if (code === 'queue_paused') {
+    return 'The queue is paused, so this message was not sent. Resume the queue to send it.';
+  }
+  if (code === 'queue_item_gone') {
+    return 'This queued message was already sent or removed.';
+  }
+  return '';
+}
+
+function _queueBusyStart(tabId) {
+  _queueBusy.add(tabId);
+  clearTimeout(_queueBusyTimers.get(tabId));
+  _queueBusyTimers.set(
+    tabId,
+    setTimeout(() => {
+      _queueBusyTimers.delete(tabId);
+      _queueBusy.delete(tabId);
+      _renderQueue();
+    }, 20000),
+  );
+}
+
+function _queueBusyEnd(tabId) {
+  _queueBusy.delete(tabId);
+  clearTimeout(_queueBusyTimers.get(tabId));
+  _queueBusyTimers.delete(tabId);
+}
+
+function _queueRearmStop(tabId) {
+  clearTimeout(_queueRearms.get(tabId)?.timer);
+  _queueRearms.delete(tabId);
+}
+
+// The server said "not yet" (the reply is still finishing) or the send did not go through. Ask again
+// shortly, a few times, while the queue still has messages that nothing is holding back.
+function _queueRearm(tabId) {
+  const snap = _queueByTab.get(tabId);
+  if (!snap || !snap.items.length || snap.paused || _queueCardHold(tabId) || _commandRunning(tabId))
+    return;
+  const state = _queueRearms.get(tabId) || { timer: 0, tries: 0 };
+  _queueRearms.set(tabId, state);
+  if (state.timer) return;
+  if (state.tries >= _QUEUE_REARM_MS.length) {
+    _renderQueue(); // out of retries: the status line turns to "Didn't send automatically"
+    return;
+  }
+  state.timer = setTimeout(() => {
+    state.timer = 0;
+    _queueDrain(tabId);
+  }, _QUEUE_REARM_MS[state.tries++]);
+}
+
+function _queueSendSettled(tabId) {
+  _queueBusyEnd(tabId);
+  _queueDirty.delete(tabId);
+  _queueRefresh(tabId);
+}
+
+// The answer to a queued send's POST (status 0: it never got one). It leaves the message queued when the request threw
+// or the server said a turn is still running; ask again, counting against the same retries however many attempts that
+// takes. Any other answer ends the round: an accepted send or a spent message starts the next one afresh.
+// Returns true when the message is still queued.
+function _queuePostSettled(tabId, status, errCode) {
+  _queueSendSettled(tabId);
+  const unsent = status === 0 || (status === 409 && errCode === 'turn_in_progress');
+  if (unsent) _queueRearm(tabId);
+  else if (status !== 409) _queueRearmStop(tabId);
+  return unsent;
+}
+
+// What the status line under the composer says, or null when nothing is queued.
+function _queueStatus(tabId, now) {
+  const snap = _queueByTab.get(tabId);
+  if (!snap || !snap.items.length) {
+    _queueIdleSince.delete(tabId);
+    return null;
+  }
+  let status;
+  if (snap.paused) {
+    status = {
+      kind: 'paused',
+      tone: snap.reason === 'error' ? 'danger' : 'warn',
+      text:
+        snap.reason === 'error'
+          ? _COMPOSER_TEXT.pausedError
+          : snap.reason === 'restored'
+            ? _COMPOSER_TEXT.pausedRestored
+            : snap.reason === 'command_stopped'
+              ? _COMPOSER_TEXT.pausedCommand
+              : _COMPOSER_TEXT.pausedReply,
+    };
+  } else if (_queueCardHold(tabId)) {
+    status = { kind: 'hold', tone: 'warn', text: _COMPOSER_TEXT.statusCard };
+  } else if (_chatTaskIds.has(tabId)) {
+    status = { kind: 'running', tone: 'neutral', text: _COMPOSER_TEXT.statusReply };
+  } else if (_commandRunning(tabId)) {
+    status = { kind: 'running', tone: 'neutral', text: _COMPOSER_TEXT.statusCommand };
+  } else if (_queueBusy.has(tabId)) {
+    status = { kind: 'starting', tone: 'accent', text: 'Sending next message' };
+  } else if (_queueRearms.get(tabId)?.timer) {
+    status = { kind: 'starting', tone: 'accent', text: 'Retrying the next message' };
+  } else if ((_queueRearms.get(tabId)?.tries || 0) >= _QUEUE_REARM_MS.length) {
+    status = { kind: 'failsafe', tone: 'danger', text: "Didn't send automatically" };
+  }
+  if (status) {
+    _queueIdleSince.delete(tabId);
+    return status;
+  }
+  if (!_queueIdleSince.has(tabId)) _queueIdleSince.set(tabId, now);
+  const waited = now - _queueIdleSince.get(tabId);
+  if (waited >= _QUEUE_FAILSAFE_MS) {
+    return { kind: 'failsafe', tone: 'danger', text: "Didn't send automatically" };
+  }
+  return {
+    kind: 'starting',
+    tone: 'accent',
+    text: 'Sending next message',
+    recheckMs: _QUEUE_FAILSAFE_MS - waited,
+  };
+}
+
+async function _queueComposerMessage() {
+  const tabId = _activeTabId;
+  const input = document.getElementById('chat-input');
+  if (!tabId || !input) return;
+  if (_slashDropdown || _mentionDropdown || _pinDropdown || _channelDropdown) return;
+  if (input.querySelector('[data-media-uploading]')) {
+    _showConnectivityToast('Wait for the upload to finish', 'warn');
+    return;
+  }
+  const typedText = _getInputText().trim();
+  const finalText = buildFinalMessage(typedText);
+  const images = [..._aigatorImages];
+  const refusal = _queueRefusal(typedText, finalText, images, input);
+  if (refusal === 'slash') {
+    _showConnectivityToast(
+      'Slash commands cannot be queued. Send it when the reply finishes.',
+      'warn',
+    );
+    return;
+  }
+  if (images.some((i) => !i.base64)) {
+    _showConnectivityToast('Wait for the attachment to finish loading', 'warn');
+    return;
+  }
+  // The queue keeps the text and the image bytes. A Jira attachment, a pin reference or an @mention (its resolved
+  // contact is filled in only when the composer is submitted) would be dropped silently, so refuse. The model and the skill pin are read from the tab when the message is sent, not when it is queued.
+  if (refusal === 'unsupported') {
+    _showConnectivityToast(
+      'Jira attachments, pinned references and @mentions cannot be queued. Send it once the reply has finished and the queue is empty (resume or clear a paused queue first).',
+      'warn',
+    );
+    return;
+  }
+  if (refusal === 'empty') return;
+  // The composer is cleared only once the server accepts the message, so a second Enter in that window must not queue it again.
+  if (_queueComposing.has(tabId)) return;
+  _queueComposing.add(tabId);
+  const id = crypto.randomUUID();
+  const payload = {
+    text: finalText,
+    images: images.map((i) => ({
+      mediaType: i.mediaType,
+      base64: i.base64,
+      name: i.name || '',
+      savedPath: i.savedPath || '',
+    })),
+  };
+  let snap;
+  try {
+    snap = await _queueCall('POST', '/api/queue', { context_id: tabId, id, payload });
+  } catch (e) {
+    _showConnectivityToast(e.message, 'warn');
+    return;
+  } finally {
+    _queueComposing.delete(tabId);
+  }
+  if (window._pushPromptHistory) window._pushPromptHistory(typedText);
+  if (_activeTabId === tabId) {
+    input.textContent = '';
+    window._resolvedPeople = [];
+    input.style.height = 'auto';
+    delete input.dataset.userResized;
+    if (images.length) {
+      _aigatorImages = [];
+      _renderAigatorPreviews();
+    }
+    _updateSendSlot();
+    _updatePlaceholder();
+  }
+  _queueSet(tabId, snap);
+  _queueRearmStop(tabId);
+  // The reply may have ended while the request was in flight; nothing else would send this one.
+  if (!_tabBusy(tabId)) _queueDrain(tabId);
+}
+
+async function _queueDrain(tabId) {
+  if (!tabId || tabId !== _activeTabId || _tabBusy(tabId)) return;
+  if (_queueBusy.has(tabId)) {
+    _queueDirty.add(tabId);
+    return;
+  }
+  if (_pendingSandboxFollowUps.has(tabId) || _queueCardHold(tabId)) return;
+  _queueBusyStart(tabId);
+  _renderQueue();
+  let started = false;
+  let askAgain = false;
+  try {
+    const { item, live } = await _queueCall(
+      'GET',
+      `/api/queue/head?context_id=${encodeURIComponent(tabId)}`,
+    );
+    if (!item || tabId !== _activeTabId || _tabBusy(tabId)) {
+      _queueRefresh(tabId);
+      askAgain = !!live && !_chatTaskIds.has(tabId);
+      return;
+    }
+    await _submitQueuedItem(item);
+    started = true;
+  } catch (e) {
+    console.warn('[queue] next message not sent:', e);
+    askAgain = true;
+  } finally {
+    if (!started) _queueBusyEnd(tabId);
+    const dirty = _queueDirty.delete(tabId);
+    if (!started && dirty) setTimeout(() => _queueDrain(tabId), 0);
+    else if (askAgain) _queueRearm(tabId);
+    _renderQueue();
+  }
+}
+
+// The queued message goes through the ordinary submit path, with the composer borrowed for a tick.
+async function _submitQueuedItem(item) {
+  const input = document.getElementById('chat-input');
+  const form = document.getElementById('chat-form');
+  if (!input || !form) return;
+  closeMentionDropdown();
+  _closeSlashDropdown();
+  closePinDropdown();
+  closeChannelDropdown();
+  const draft = Array.from(input.childNodes);
+  const images = _aigatorImages;
+  const people = window._resolvedPeople;
+  input.replaceChildren();
+  input.textContent = item.payload.text || '';
+  _aigatorImages = (item.payload.images || []).map((i) => ({ ...i }));
+  window._resolvedPeople = [];
+  _queuedSendId = item.id;
+  try {
+    form.requestSubmit();
+  } finally {
+    _queuedSendId = null;
+  }
+  // The handler snapshots the composer, then clears it a microtask later; restore the draft after that.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  input.replaceChildren(...draft);
+  _aigatorImages = images;
+  window._resolvedPeople = people;
+  _renderAigatorPreviews();
+  _updateSendSlot();
+  _updatePlaceholder();
+}
+
+// "Send now": stop the running reply, release the pause that stopping causes, send the first queued message.
+async function _queueSendNow(tabId) {
+  const snap = _queueByTab.get(tabId);
+  if (!snap?.items.length || tabId !== _activeTabId) return;
+  const taskId = _chatTaskIds.get(tabId);
+  if (taskId) {
+    // One cancel, awaited so its pause lands before the resume. The stop handler cancels whatever task id is
+    // still registered for the tab, so unregister it first or the turn is cancelled (and the queue paused) twice.
+    await fetch(`/api/chat/${taskId}/cancel`, { method: 'POST' }).catch(() => {});
+    _locallyFinishedTasks.add(taskId);
+    _chatTaskIds.delete(tabId);
+    _inflightRequests.delete(tabId);
+    [..._activeStops].forEach((stop) => stop());
+  }
+  if (await _queueAct(tabId, 'POST', '/api/queue/resume', { context_id: tabId })) {
+    _queueRearmStop(tabId);
+    _queueDrain(tabId);
+  }
+}
+
+function _queueButton(label, title, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'queue-btn';
+  b.textContent = label;
+  b.title = title;
+  b.addEventListener('click', onClick);
+  return b;
+}
+
+function _queueChip(tabId, item, isNext) {
+  const chip = document.createElement('div');
+  chip.className = 'queue-chip';
+  chip.dataset.queueId = item.id;
+  const text = document.createElement('span');
+  text.className = 'queue-chip-text';
+  text.textContent = item.text || '(attachment)';
+  text.title = item.text;
+  chip.appendChild(text);
+  const snap = _queueByTab.get(tabId);
+  if (item.attachments) {
+    const n = document.createElement('span');
+    n.className = 'queue-chip-badge';
+    n.textContent = `${item.attachments} attached`;
+    chip.appendChild(n);
+  }
+  const edit = _queueButton('Edit', 'Edit this message', () => {
+    const field = document.createElement('input');
+    field.type = 'text';
+    field.className = 'queue-chip-edit';
+    field.value = item.text;
+    let finished = false;
+    const done = (save) => {
+      if (finished) return;
+      finished = true;
+      const next = field.value.trim();
+      if (save && next && next !== item.text) {
+        _queueAct(tabId, 'PUT', `/api/queue/${encodeURIComponent(item.id)}`, {
+          context_id: tabId,
+          text: next,
+        });
+      } else {
+        _renderQueue();
+      }
+    };
+    field.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        done(true);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        done(false);
+      }
+    });
+    field.addEventListener('blur', () => done(true));
+    text.replaceWith(field);
+    field.focus();
+  });
+  const remove = _queueButton('Remove', 'Remove this message', () =>
+    _queueAct(
+      tabId,
+      'DELETE',
+      `/api/queue/${encodeURIComponent(item.id)}?context_id=${encodeURIComponent(tabId)}`,
+    ),
+  );
+  chip.append(edit, remove);
+  if (isNext && !_commandRunning(tabId)) {
+    chip.appendChild(
+      _queueButton('Send now', 'Stop the reply and send this message', () => _queueSendNow(tabId)),
+    );
+  }
+  return chip;
+}
+
+function _renderQueue() {
+  const row = document.getElementById('chat-queue-row');
+  if (!row) return;
+  const tabId = _activeTabId;
+  const snap = _queueByTab.get(tabId);
+  row.replaceChildren();
+  if (!snap || !snap.items.length) {
+    row.hidden = true;
+    return;
+  }
+  row.hidden = false;
+  const status = _queueStatus(tabId, Date.now());
+  if (status) {
+    const bar = document.createElement('div');
+    bar.className = 'queue-paused queue-status';
+    bar.dataset.queueStatus = status.kind;
+    const why = document.createElement('span');
+    why.className = 'queue-status-text';
+    const dot = document.createElement('span');
+    dot.className = `queue-status-dot is-${status.tone}`;
+    dot.setAttribute('aria-hidden', 'true');
+    why.append(dot, status.text);
+    bar.appendChild(why);
+    const clear = _queueButton('Clear', 'Remove every queued message', () =>
+      _queueAct(tabId, 'POST', '/api/queue/clear', { context_id: tabId }),
+    );
+    if (status.kind === 'paused') {
+      bar.appendChild(
+        _queueButton('Resume', 'Send the queued messages one at a time', async () => {
+          if (await _queueAct(tabId, 'POST', '/api/queue/resume', { context_id: tabId })) {
+            _queueRearmStop(tabId);
+            _queueDrain(tabId);
+          }
+        }),
+      );
+      bar.appendChild(clear);
+    } else if (status.kind === 'failsafe') {
+      bar.appendChild(
+        _queueButton('Send now', 'Send the next queued message', () => {
+          _queueRearmStop(tabId);
+          _queueDrain(tabId);
+        }),
+      );
+      bar.appendChild(clear);
+    }
+    row.appendChild(bar);
+    clearTimeout(_queueRenderTimer);
+    if (status.recheckMs) _queueRenderTimer = setTimeout(_renderQueue, status.recheckMs + 20);
+  }
+  snap.items.forEach((item, i) => row.appendChild(_queueChip(tabId, item, i === 0)));
+}
+
+// Returning to the window sends what was queued while nothing could drain it (the reply ended unseen).
+function _queueReturn(tabId) {
+  Promise.all([_queueRefresh(tabId), _runsSeed(tabId)]).then(() => _queueDrain(tabId));
+}
+
+// ── Host commands in the tab ─────────────────────────────────────────────────
+// The tab's preparing or running commands. A card that follows its own run registers it with its stop; after a reload
+// no card follows, so the run list from the server seeds them and a poll ends them. Turn Stop never touches these.
+function _runStart(tabId, runId, stop, followed) {
+  if (!tabId || !runId) return;
+  if (!_runsByTab.has(tabId)) _runsByTab.set(tabId, new Map());
+  _runsByTab.get(tabId).set(runId, { stop, followed: !!followed });
+  if (followed) {
+    if (![..._runsByTab.get(tabId).values()].some((r) => !r.followed)) _runsWatchStop(tabId);
+  } else {
+    _runsWatchArm(tabId);
+  }
+  _syncComposerButton();
+  _renderQueue();
+}
+
+// Returns true when the run was registered. The caller decides what comes next (a follow-up to the agent or a drain).
+function _runEnd(tabId, runId) {
+  const runs = _runsByTab.get(tabId);
+  if (!runs || !runs.delete(runId)) return false;
+  if (!runs.size) _runsByTab.delete(tabId);
+  if (![...runs.values()].some((r) => !r.followed)) _runsWatchStop(tabId);
+  _syncComposerButton();
+  _renderQueue();
+  return true;
+}
+
+function _runsWatchStop(tabId) {
+  clearTimeout(_runsWatch.get(tabId));
+  _runsWatch.delete(tabId);
+}
+
+function _runsWatchArm(tabId) {
+  if (_runsWatch.has(tabId)) return;
+  _runsWatch.set(
+    tabId,
+    setTimeout(() => {
+      _runsWatch.delete(tabId);
+      return _runsSeed(tabId);
+    }, 1000),
+  );
+}
+
+function _stopCommands(tabId) {
+  [...(_runsByTab.get(tabId)?.values() || [])].forEach((run) => run.stop());
+}
+
+// Brings the tab's run set in line with the server: adds commands running that nothing here knows about, ends the
+// ones nobody follows that are over (and drains the queue then), and keeps polling while any are left.
+async function _runsSeed(tabId) {
+  if (!tabId) return;
+  const res = await fetch(`/api/runs?context_id=${encodeURIComponent(tabId)}`).catch(() => null);
+  const listed = res && res.ok ? await res.json().catch(() => null) : null;
+  if (!Array.isArray(listed?.runs)) {
+    if ([...(_runsByTab.get(tabId)?.values() || [])].some((r) => !r.followed)) _runsWatchArm(tabId);
+    return;
+  }
+  const live = new Map(
+    listed.runs
+      .filter((r) => r.state === 'preparing' || r.state === 'running')
+      .map((r) => [r.id, r]),
+  );
+  let ended = false;
+  for (const [runId, run] of [...(_runsByTab.get(tabId) || [])]) {
+    if (!run.followed && !live.has(runId)) ended = _runEnd(tabId, runId) || ended;
+  }
+  for (const [runId, record] of live) {
+    if (!_runsByTab.get(tabId)?.has(runId)) {
+      _runStart(tabId, runId, () => _stopRunDirect(tabId, runId), false);
+      if (record.path === 'host') _runCardRestore(tabId, runId);
+    }
+  }
+  if ([...(_runsByTab.get(tabId)?.values() || [])].some((r) => !r.followed)) _runsWatchArm(tabId);
+  if (ended) {
+    _queueRefresh(tabId);
+    await _queueDrain(tabId);
+  }
+}
+
+// After a reload no card is on the page for a command that is still running. Draw it again from the server's copy:
+// the card rejoins the run, shows Running..., and sends the follow-up when the command ends.
+async function _runCardRestore(tabId, runId) {
+  if (tabId !== _activeTabId || _pendingSandboxCards.get(tabId)?.has(runId)) return;
+  const res = await fetch(
+    `/api/host-shell/${encodeURIComponent(runId)}?context_id=${encodeURIComponent(tabId)}`,
+  ).catch(() => null);
+  const body = res && res.ok ? await res.json().catch(() => null) : null;
+  if (body?.card && tabId === _activeTabId && _runsByTab.get(tabId)?.has(runId)) {
+    _showSandboxApproval(body.card, tabId, true);
+  }
+}
+
+// Stop for a command no card in this page follows (after a reload): the same cancel the card sends.
+async function _stopRunDirect(tabId, runId) {
+  try {
+    await _hostShellPost(runId, 'cancel', tabId);
+  } catch (err) {
+    _showConnectivityToast(`Could not stop the command: ${err.message}`, 'warn');
+    return;
+  }
+  _queueRefresh(tabId);
+}
+
+async function _hostShellPost(requestId, action, contextId) {
+  const post = () =>
+    fetch(`/api/host-shell/${encodeURIComponent(requestId)}/${action}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': window.__CSRF_TOKEN__ || '',
+      },
+      body: JSON.stringify({ context_id: contextId }),
+    });
+  let res = await post();
+  if (res.status === 403) {
+    const fresh = await fetch('/api/csrf')
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+    if (fresh?.csrf_token) window.__CSRF_TOKEN__ = fresh.csrf_token;
+    res = await post();
+  }
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}));
+    const failure = new Error(detail?.detail || `HTTP ${res.status}`);
+    failure.status = res.status;
+    throw failure;
+  }
+  return res.json();
+}
+
+// A typed message waits in the queue while a reply or a command runs, while a card waits for an answer, and behind
+// messages already queued. A send nobody typed (a card's follow-up) and the queue's own send go straight through.
+function _submitShouldQueue(tabId, typedSubmit, queuedSendId) {
+  if (_chatTaskIds.has(tabId)) return true;
+  if (!typedSubmit || queuedSendId) return false;
+  return !!_queueByTab.get(tabId)?.items.length || _commandRunning(tabId) || _queueCardHold(tabId);
+}
+window.addEventListener('focus', () => _queueReturn(_activeTabId));
+
+// A closed tab's queued messages are dropped with it.
+function _queuePurgeTab(tabId) {
+  _queueByTab.delete(tabId);
+  _queueBusyEnd(tabId);
+  _queueRearmStop(tabId);
+  _queueDirty.delete(tabId);
+  _queueIdleSince.delete(tabId);
+  _queueCall('POST', '/api/queue/clear', { context_id: tabId }).catch((e) =>
+    console.warn('[queue] purge on tab close failed:', e),
+  );
 }
 
 // ── ask_user card ────────────────────────────────────────────────────────────
@@ -12592,7 +14255,7 @@ function _renderHostEnableCard(data, requestId, cardTab, tabId) {
   card.scrollIntoView({ behavior: 'smooth', block: 'end' });
 }
 
-function _renderHostCommandCard(data, requestId, cardTab, tabId) {
+function _renderHostCommandCard(data, requestId, cardTab, tabId, reload) {
   if (data.enable_required === true && _hostShell.state !== 'on') {
     _renderHostEnableCard(data, requestId, cardTab, tabId);
     return;
@@ -12694,32 +14357,7 @@ function _renderHostCommandCard(data, requestId, cardTab, tabId) {
   card.appendChild(bubble);
 
   const contextId = typeof data.context_id === 'string' ? data.context_id : tabId;
-  const send = async (action) => {
-    const post = () =>
-      fetch(`/api/host-shell/${encodeURIComponent(requestId)}/${action}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-CSRF-Token': window.__CSRF_TOKEN__ || '',
-        },
-        body: JSON.stringify({ context_id: contextId }),
-      });
-    let res = await post();
-    if (res.status === 403) {
-      const fresh = await fetch('/api/csrf')
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null);
-      if (fresh?.csrf_token) window.__CSRF_TOKEN__ = fresh.csrf_token;
-      res = await post();
-    }
-    if (!res.ok) {
-      const detail = await res.json().catch(() => ({}));
-      const failure = new Error(detail?.detail || `HTTP ${res.status}`);
-      failure.status = res.status;
-      throw failure;
-    }
-    return res.json();
-  };
+  const send = (action) => _hostShellPost(requestId, action, contextId);
   let running = false;
   let busy = false;
   let settled = false;
@@ -12761,6 +14399,80 @@ function _renderHostCommandCard(data, requestId, cardTab, tabId) {
     countdown.textContent =
       left <= 60 ? `Expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : '';
   }, 1000);
+  const activeStates = ['awaiting_approval', 'preparing', 'running'];
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const waitForRun = async () => {
+    let misses = 0;
+    for (;;) {
+      const res = await fetch(
+        `/api/host-shell/${encodeURIComponent(requestId)}?context_id=${encodeURIComponent(contextId)}`,
+      ).catch(() => null);
+      if (res && (res.status === 404 || res.status === 410)) return { gone: true };
+      const body = res && res.ok ? await res.json().catch(() => null) : null;
+      if (body && body.run && !activeStates.includes(body.run.state)) return body;
+      misses = body ? 0 : misses + 1;
+      if (misses >= 30) return { lost: true };
+      await pause(700);
+    }
+  };
+  const describeRun = (state, record, result) => {
+    if (state === 'finished')
+      return result.exit_code === 0
+        ? '✓ Finished · exit code 0'
+        : `Failed · exit code ${result.exit_code}`;
+    if (state === 'timed_out') return 'Timed out · the command was stopped at its time limit.';
+    if (state === 'cancelled') return 'You stopped this command.';
+    if (state === 'policy_blocked')
+      return 'Blocked · your administrator has turned off running commands on this computer.';
+    if (state === 'interrupted') return 'AI Gator restarted while this command was running.';
+    if (state === 'failed_to_start')
+      return record?.reason === 'concurrency_cap'
+        ? 'Could not start · too many commands are already running in this tab.'
+        : 'Could not start the command.';
+    return `Ended · ${state}`;
+  };
+  // The composer's Stop command and this card's own Stop button do the same thing.
+  const stopRun = () => {
+    if (cancel.disabled) return;
+    cancel.disabled = true;
+    footNote.textContent = 'Stopping...';
+    send('cancel')
+      .then(() => _queueRefresh(tabId))
+      .catch((err) => {
+        cancel.disabled = false;
+        _showConnectivityToast(`Could not stop the command: ${err.message}`, 'warn');
+      });
+  };
+  const settleRun = (body, tellAgent) => {
+    if (body.gone) {
+      expire();
+      if (_runEnd(tabId, requestId)) _queueDrain(tabId);
+      return;
+    }
+    settled = true;
+    stopClock();
+    actions.remove();
+    _pendingSandboxCards.get(cardTab)?.delete(requestId);
+    if (body.lost) {
+      footNote.textContent =
+        'Lost contact with AI Gator. The command may still be running. Reload to see where it ended.';
+      if (_runEnd(tabId, requestId)) _queueDrain(tabId);
+      return;
+    }
+    const registered = _runEnd(tabId, requestId);
+    const result = body.result || {};
+    const text = [result.stdout, result.stderr, result.error].filter(Boolean).join('\n');
+    output.textContent = text || '(no output)';
+    output.hidden = false;
+    footNote.textContent = describeRun(body.run?.state, body.run, result);
+    // The agent reads the output first; the follow-up turn's end drains the queue. With no follow-up, drain now.
+    if (tellAgent)
+      _sendSandboxFollowUp(
+        tabId,
+        `I ran command request ${requestId}. Call host_command_result with that request_id to read the output.`,
+      ).catch((e) => console.warn('[host-shell] follow-up not sent:', e));
+    else if (registered) _queueDrain(tabId);
+  };
   const showRunning = () => {
     running = true;
     busy = true;
@@ -12774,34 +14486,26 @@ function _renderHostCommandCard(data, requestId, cardTab, tabId) {
     try {
       const out = await call;
       const first = action !== 'run' || _hostRunsInFlight.delete(requestId);
+      if (action === 'run') {
+        settleRun(out, first);
+        return;
+      }
+      if (out?.status === 'expired') {
+        expire();
+        return;
+      }
       settled = true;
       stopClock();
       actions.remove();
       _pendingSandboxCards.get(cardTab)?.delete(requestId);
-      if (action === 'cancel' && out?.status === 'done') {
+      if (out?.status && out.status !== 'denied') {
         footNote.textContent = 'This command had already finished.';
         return;
       }
-      if (action === 'cancel') {
-        footNote.textContent = 'You cancelled this. Nothing was run.';
-        _sendSandboxFollowUp(
-          tabId,
-          `Cancelled. I did not run command request ${requestId}. Do not retry it; carry on without it, or ask me what I want.`,
-        ).catch((e) => console.warn('[host-shell] follow-up not sent:', e));
-        return;
-      }
-      const result = out.result || {};
-      const text = [result.stdout, result.stderr, result.error].filter(Boolean).join('\n');
-      output.textContent = text || '(no output)';
-      output.hidden = false;
-      footNote.textContent =
-        result.exit_code === 0
-          ? '✓ Finished · exit code 0'
-          : `Failed · exit code ${result.exit_code}`;
-      if (!first) return;
+      footNote.textContent = 'You cancelled this. Nothing was run.';
       _sendSandboxFollowUp(
         tabId,
-        `I ran command request ${requestId}. Call host_command_result with that request_id to read the output.`,
+        `Cancelled. I did not run command request ${requestId}. Do not retry it; carry on without it, or ask me what I want.`,
       ).catch((e) => console.warn('[host-shell] follow-up not sent:', e));
     } catch (err) {
       const first = action !== 'run' || _hostRunsInFlight.delete(requestId);
@@ -12830,7 +14534,13 @@ function _renderHostCommandCard(data, requestId, cardTab, tabId) {
     } else {
       cancel.disabled = true;
     }
-    const call = send(action);
+    const call =
+      action === 'run'
+        ? send('run').then(() => {
+            _runStart(tabId, requestId, stopRun, true);
+            return waitForRun();
+          })
+        : send(action);
     if (action === 'run') _hostRunsInFlight.set(requestId, call);
     await follow(action, call);
   };
@@ -12844,12 +14554,7 @@ function _renderHostCommandCard(data, requestId, cardTab, tabId) {
       decide('cancel');
       return;
     }
-    cancel.disabled = true;
-    footNote.textContent = 'Stopping...';
-    send('cancel').catch((err) => {
-      cancel.disabled = false;
-      _showConnectivityToast(`Could not stop the command: ${err.message}`, 'warn');
-    });
+    stopRun();
   });
   document.getElementById('messages')?.appendChild(card);
   card.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -12857,10 +14562,40 @@ function _renderHostCommandCard(data, requestId, cardTab, tabId) {
   if (inFlight) {
     showRunning();
     follow('run', inFlight);
+  } else if (reload) {
+    // The page was reloaded: this card is drawn fresh, but its command may already be running or over.
+    // Nothing else is following the run, so this card only shows where it stands and does not tell the agent.
+    (async () => {
+      const res = await fetch(`/api/runs?context_id=${encodeURIComponent(contextId)}`).catch(
+        () => null,
+      );
+      const listed = res && res.ok ? await res.json().catch(() => null) : null;
+      const record = Array.isArray(listed?.runs)
+        ? listed.runs.find((r) => r.id === requestId)
+        : null;
+      if (!record || record.state === 'awaiting_approval' || settled) return;
+      if (record.state === 'expired') {
+        expire();
+        return;
+      }
+      if (record.state === 'denied') {
+        settled = true;
+        stopClock();
+        actions.remove();
+        _pendingSandboxCards.get(cardTab)?.delete(requestId);
+        footNote.textContent = 'You cancelled this. Nothing was run.';
+        return;
+      }
+      if (activeStates.includes(record.state)) {
+        showRunning();
+        _runStart(tabId, requestId, stopRun, true);
+      }
+      settleRun(await waitForRun(), false);
+    })().catch((err) => console.warn('[host-shell] could not rejoin the run:', err));
   }
 }
 
-function _showSandboxApproval(data, ownerTabId) {
+function _showSandboxApproval(data, ownerTabId, reload) {
   const requestId = data && typeof data.request_id === 'string' ? data.request_id : '';
   if (!requestId) return;
   // The card belongs to the tab that asked. Keep it for that tab and draw it when the tab is shown,
@@ -12877,7 +14612,13 @@ function _showSandboxApproval(data, ownerTabId) {
   );
   if (seen) return;
   if (data.tool === 'run_on_host') {
-    _renderHostCommandCard(data, requestId, cardTab, ownerTabId || _activeTabId || 'default');
+    _renderHostCommandCard(
+      data,
+      requestId,
+      cardTab,
+      ownerTabId || _activeTabId || 'default',
+      reload,
+    );
     return;
   }
   const card = document.createElement('div');
@@ -13033,7 +14774,9 @@ function _showSandboxApproval(data, ownerTabId) {
       }
       if (!res.ok) {
         const detail = await res.json().catch(() => ({}));
-        throw new Error(detail?.detail || `HTTP ${res.status}`);
+        throw Object.assign(new Error(detail?.detail || `HTTP ${res.status}`), {
+          status: res.status,
+        });
       }
       let outcome = 'Denied.';
       if (decision === 'approve') {
@@ -13049,6 +14792,7 @@ function _showSandboxApproval(data, ownerTabId) {
       footNote.textContent = outcome;
       actions.remove();
       _pendingSandboxCards.get(cardTab)?.delete(requestId);
+      _renderQueue();
       _sendSandboxFollowUp(tabId, _sandboxFollowUpText(decision, requestId, tool)).catch((e) =>
         console.warn('[sandbox] follow-up not sent:', e),
       );
@@ -13056,6 +14800,13 @@ function _showSandboxApproval(data, ownerTabId) {
       setBusy(false);
       // 'warn', not 'error': _showConnectivityToast mutes error toasts.
       _showConnectivityToast(`Could not record your decision: ${err.message}`, 'warn');
+      // The server no longer knows this request (it expired or was answered elsewhere): nothing is left to decide,
+      // so the card must not keep the queue waiting.
+      if (err.status === 404 || err.status === 410) {
+        _pendingSandboxCards.get(cardTab)?.delete(requestId);
+        _renderQueue();
+        _queueDrain(cardTab);
+      }
     }
   };
   scopeButtons.forEach((btn) =>
@@ -14150,6 +15901,19 @@ function _injectDraftApprovalCard(
     Array.isArray(data.to_people)
       ? _buildReplyRecipientRows(data)
       : null;
+  // Draft-kind tag, email drafts only: makes Reply / Reply all / Forward / New
+  // obvious at a glance, so a reply never reads as a brand-new email. Always
+  // shown (never use absence for "new" — an empty-recipient reply would lie).
+  const kindTag =
+    config.service === 'email'
+      ? type === 'email-forward'
+        ? 'Forward'
+        : type === 'email-send'
+          ? 'New email'
+          : data.action === 'replyAll'
+            ? 'Reply all'
+            : 'Reply'
+      : '';
   card.innerHTML = `
     <div class="bubble card-bubble">
       <div class="gator-compose-card gator-draft-card">
@@ -14164,6 +15928,7 @@ function _injectDraftApprovalCard(
             <span class="gcc-pane-icon">${config.paneIcon}</span>
           </div>
           <div class="gcc-title">${config.title || 'Draft ready for approval'}</div>
+          ${kindTag ? `<span class="gcc-kind">${kindTag}</span>` : ''}
         </div>
         <div class="gcc-body">
           ${flowLine}
@@ -14277,6 +16042,12 @@ function _injectDraftApprovalCard(
   jiraEditFields.forEach((el) => {
     el.dataset.orig = el.value;
   });
+  if (config.service === 'jira') {
+    jiraEditFields.forEach((el) => {
+      if (el.tagName !== 'TEXTAREA' || !_JIRA_MARKDOWN_FIELDS.has(el.dataset.jiraEdit)) return;
+      _wireJiraMarkdownField(el);
+    });
+  }
 
   const openCalendarBtn = card.querySelector('.gcc-open-outlook-btn');
   const _applyWording =
@@ -14377,6 +16148,14 @@ function _injectDraftApprovalCard(
       jiraEditFields.forEach((el) => {
         if (el.value !== el.dataset.orig) editedFields[el.dataset.jiraEdit] = el.value;
       });
+      approveBtn.classList.remove('gcc-failed');
+      card.querySelector('.gcc-repair-msg')?.replaceChildren();
+      card.querySelector('.gcc-draft-error')?.replaceChildren();
+      const repairValues = {};
+      card.querySelectorAll('[data-repair-id]').forEach((el) => {
+        if (el.value.trim()) repairValues[el.dataset.repairId] = el.value;
+        el.disabled = true;
+      });
       // Send the edited content, not the original draft.
       const richEditor = !!editArea?.classList.contains('gcc-rich-editor');
       const editedText =
@@ -14386,6 +16165,7 @@ function _injectDraftApprovalCard(
         ...(richEditor ? { edited_html: editArea.innerHTML } : {}),
         ...(editedText !== null ? { edited_message: editedText } : {}),
         ...(Object.keys(editedFields).length ? { edited_fields: editedFields } : {}),
+        ...(Object.keys(repairValues).length ? { field_values: repairValues } : {}),
         ...headerEdits(),
       });
       let res = await fetch('/api/drafts/' + draftId + '/approve', {
@@ -14422,24 +16202,58 @@ function _injectDraftApprovalCard(
             'info',
           );
         }
-        const rawDetail =
-          typeof err.detail === 'object' ? JSON.stringify(err.detail) : err.detail || '';
-        const friendlyMsg =
-          res.status === 403
-            ? 'Session expired — please reload the page (Ctrl+R) and try again.'
-            : res.status === 401
-              ? 'Not signed in — open Settings → Apps to re-authenticate.'
-              : res.status === 503 || res.status === 502
-                ? 'Gator backend is not responding. Wait a moment and retry.'
-                : res.status === 500
-                  ? 'Something went wrong on the server. Try again or ask Gator to re-draft.'
-                  : rawDetail || 'HTTP ' + res.status;
-        throw new Error(friendlyMsg);
+        const note =
+          err.detail && typeof err.detail === 'object' && typeof err.detail.message === 'string'
+            ? err.detail
+            : null;
+        const rawDetail = note
+          ? note.message
+          : typeof err.detail === 'object'
+            ? JSON.stringify(err.detail)
+            : err.detail || '';
+        const failure = new Error(_approveFailureMessage(res.status, rawDetail));
+        if (note && typeof note.finish_url === 'string') failure.finishUrl = note.finish_url;
+        throw failure;
       }
       const _json = await res.json().catch(() => ({}));
       approveBtn.textContent =
-        config.doneLabel || (_applyWording ? 'Applied \u2713' : 'Sent \u2713');
+        _createdIssueLabel(_json) ||
+        config.doneLabel ||
+        (_applyWording ? 'Applied \u2713' : 'Sent \u2713');
       approveBtn.classList.add('gcc-approved');
+      approveBtn.classList.remove('gcc-failed');
+      if (config.service === 'jira' && _json.issue_key) {
+        const titleEl = card.querySelector('.gcc-title');
+        if (titleEl) {
+          titleEl.textContent =
+            'Created ' + _json.issue_key + (_json.ok === 'partial' ? ' with a warning' : '');
+        }
+        const fieldsEl = card.querySelector('.gcc-fields');
+        if (fieldsEl) {
+          const label = ['Created ' + _json.issue_key];
+          if (data.issue_type) label.push('(' + data.issue_type + ')');
+          if (data.project) label.push('in ' + data.project);
+          const summary = label.join(' ');
+          const issueUrl = _json.issue_url || (_json.navigate_to && _json.navigate_to.url) || '';
+          const summaryRow = document.createElement('div');
+          summaryRow.className = 'gcc-created-summary';
+          summaryRow.textContent = summary + (issueUrl ? '. ' : '.');
+          if (issueUrl) {
+            const viewLink = document.createElement('a');
+            viewLink.href = issueUrl;
+            viewLink.target = '_blank';
+            viewLink.rel = 'noopener noreferrer';
+            viewLink.className = 'gcc-view-link';
+            viewLink.textContent = 'View in Jira →';
+            summaryRow.appendChild(viewLink);
+          }
+          fieldsEl.replaceWith(summaryRow);
+        }
+      }
+      _removeJiraRepairBox(card);
+      card
+        .querySelectorAll('.gcc-draft-error, .gcc-tell-gator-btn, .gcc-finish-jira')
+        .forEach((el) => el.remove());
       _removeTabDraft(ownerTabId, draftId);
       if (editLink) editLink.style.display = 'none';
       // Post-approval navigation: switch to the relevant native app and
@@ -14454,28 +16268,58 @@ function _injectDraftApprovalCard(
         closeThirdPane();
       }
     } catch (e) {
-      approveBtn.textContent = 'Failed \u2014 retry?';
+      const repairFields = e && e.message ? _repairFieldsFromDetail(e.message) : [];
+      approveBtn.textContent = repairFields.length ? 'Add and create' : 'Failed \u2014 retry?';
       approveBtn.disabled = false;
       lockHeader(false);
       if (openCalendarBtn) openCalendarBtn.disabled = false;
-      approveBtn.classList.add('gcc-failed');
+      if (!repairFields.length) approveBtn.classList.add('gcc-failed');
       if (e && e.message) {
-        const errDiv =
-          card.querySelector('.gcc-draft-error') ||
-          (() => {
-            const d = document.createElement('div');
-            d.className = 'gcc-draft-error';
-            d.style.cssText =
-              'color:var(--color-error,#c0392b);font-size:0.82em;margin-top:6px;white-space:pre-wrap;';
-            approveBtn.parentNode.insertBefore(d, approveBtn.nextSibling);
-            return d;
-          })();
+        // A field repair is a question, not a failure, so it gets no red error line.
+        const errDiv = repairFields.length
+          ? null
+          : card.querySelector('.gcc-draft-error') ||
+            (() => {
+              const d = document.createElement('div');
+              d.className = 'gcc-draft-error';
+              d.setAttribute('role', 'alert');
+              approveBtn.parentNode.insertBefore(d, approveBtn.nextSibling);
+              return d;
+            })();
         // Parse structured field errors from 422 responses (e.g. missing required Jira fields)
         let displayMsg = e.message;
         let tellGatorMsg = null;
+        let finishUrl = e.finishUrl;
+        let blocked = false;
+        const draftText = () => _jiraDraftCopyText(card, data);
+        card.querySelectorAll('[data-repair-id]').forEach((el) => (el.disabled = false));
         try {
           const parsed = JSON.parse(e.message);
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          if (parsed && typeof parsed.finish_url === 'string') finishUrl = parsed.finish_url;
+          if (repairFields.length) {
+            card
+              .querySelectorAll('.gcc-draft-error, .gcc-tell-gator-btn, .gcc-finish-jira')
+              .forEach((el) => el.remove());
+            _renderJiraRepairFields(card, approveBtn, repairFields);
+          } else if (parsed && Array.isArray(parsed.fields) && Array.isArray(parsed.messages)) {
+            // Jira named nothing we can ask for: show its words and offer to finish in Jira.
+            _removeJiraRepairBox(card);
+            const lines = parsed.messages.length
+              ? parsed.messages
+              : ['Jira could not create this ticket.'];
+            displayMsg = lines.join('\n');
+            // No form could succeed, so there is no Create button; finishing in Jira is the one action.
+            // Without a usable link the button stays, so the card never dead-ends.
+            blocked =
+              parsed.blocked === true &&
+              typeof finishUrl === 'string' &&
+              finishUrl.startsWith('https://');
+            if (blocked) {
+              errDiv.classList.add('gcc-draft-note');
+              approveBtn.classList.remove('gcc-failed');
+              approveBtn.style.display = 'none';
+            }
+          } else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             const lines = Object.entries(parsed).map(([f, m]) => `• ${f}: ${m}`);
             displayMsg = 'Required fields missing:\n' + lines.join('\n');
             tellGatorMsg = `The draft failed because these required fields are missing: ${lines.join(', ')}. Please ask me for the values and re-draft.`;
@@ -14484,23 +16328,20 @@ function _injectDraftApprovalCard(
             tellGatorMsg = `The draft failed: ${parsed.join(', ')}. Please re-draft with the correct values.`;
           }
         } catch (_) {}
-        errDiv.textContent = displayMsg;
-        if (tellGatorMsg && !card.querySelector('.gcc-tell-gator-btn')) {
-          const tellBtn = document.createElement('button');
-          tellBtn.className = 'gcc-tell-gator-btn btn-secondary';
+        if (errDiv) errDiv.textContent = displayMsg;
+        if (tellGatorMsg) {
+          card.querySelectorAll('.gcc-tell-gator-btn').forEach((el) => el.remove());
+          const tellBtn = _makeTellGatorButton(tellGatorMsg);
           tellBtn.style.cssText = 'margin-top:6px;font-size:0.82em;';
-          tellBtn.textContent = 'Tell Gator \u2192';
-          tellBtn.addEventListener('click', () => {
-            const chatInput = document.getElementById('chat-input');
-            const chatForm = document.getElementById('chat-form');
-            if (chatInput && chatForm) {
-              chatInput.textContent = tellGatorMsg;
-              chatInput.dispatchEvent(new Event('input', { bubbles: true }));
-              chatForm.dispatchEvent(new Event('submit', { bubbles: true }));
-            }
-          });
-          errDiv.after(tellBtn);
+          (errDiv || approveBtn.parentNode).after(tellBtn);
         }
+        _renderFinishInJira(
+          card,
+          repairFields.length ? approveBtn : errDiv,
+          finishUrl,
+          draftText,
+          blocked,
+        );
       }
     }
   });
@@ -16136,6 +17977,7 @@ function _renderAigatorPreviews() {
   previews.innerHTML = '';
   previews.classList.toggle('hidden', _aigatorImages.length === 0);
   attachBtn?.classList.toggle('has-files', _aigatorImages.length > 0);
+  _syncComposerButton();
 
   _aigatorImages.forEach((img, i) => {
     const wrap = document.createElement('div');
@@ -16180,11 +18022,20 @@ function _aigatorClearImagesUI() {
 /* ── Chat Form Submit ────────────────────────────────── */
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
+  // Taken before any early return so a submit the queue started cannot leak its id to the next one.
+  let queuedSendId = _queuedSendId;
+  _queuedSendId = null;
+  const typedSubmit = _enterSubmit || e.submitter === sendBtn;
   // Guard against double-submit — per-tab, not global. A stream running in
   // another tab must not block sending from this idle tab. The per-tab map
   // _chatTaskIds is the same source of truth switchTab uses to color the
   // send button, so the gate and the button can never disagree.
-  if (_chatTaskIds.has(_activeTabId)) return;
+  // A message typed while a reply runs waits in the queue instead of being dropped. One typed while older
+  // messages are still queued (paused, held for a card, or about to send) lines up behind them, never ahead.
+  if (_submitShouldQueue(_activeTabId, typedSubmit, queuedSendId)) {
+    await _queueComposerMessage();
+    return;
+  }
   // No auto-dismiss — onboarding panel stays open alongside chat
   // Don't submit while a dropdown is open — the user is navigating, not sending
   if (_slashDropdown || _mentionDropdown || _pinDropdown || _channelDropdown) {
@@ -16438,7 +18289,7 @@ form.addEventListener('submit', async (e) => {
     if (_activeSkillId === 'gator') _showQuickActions(SKILL_MAP['gator']);
   }
 
-  addMessage('user', displayHtml);
+  const userBubble = addMessage('user', displayHtml);
 
   // Build message payload: vision blocks + text when images present
   // An image-only prompt (no typed text) must NOT include an empty text block —
@@ -16476,10 +18327,11 @@ form.addEventListener('submit', async (e) => {
     .filter((i) => i.savedPath)
     .map((i) => `[attached image: ${i.name || 'image'}, saved at ${i.savedPath}]`)
     .join('\n');
-  requestHistory.push({
+  const historyEntry = {
     role: 'user',
     content: _imageNote ? `${finalText}\n\n${_imageNote}` : finalText,
-  });
+  };
+  requestHistory.push(historyEntry);
   _saveTabHistory(requestTabId, requestHistory);
   // Trim display store to match surviving user turns in the history window
   const _survivingUserTurns = requestHistory
@@ -16506,6 +18358,14 @@ form.addEventListener('submit', async (e) => {
   const prose = addMessage('assistant', '');
   const msgDiv = prose.closest('.message');
   msgDiv.classList.add('typing');
+  let _queuedUnsent = false;
+  const _discardQueuedAttempt = () =>
+    _discardUnsentQueuedSend(requestTabId, {
+      userMsg: userBubble.closest('.message'),
+      assistantMsg: msgDiv,
+      entry: historyEntry,
+      history: requestHistory,
+    });
 
   let full = '';
   let _rawStreamText = '';
@@ -16522,6 +18382,7 @@ form.addEventListener('submit', async (e) => {
   let _totalInputTokens = 0;
   let _totalOutputTokens = 0;
   let statusLines = [];
+  let statusStartedAt = null;
   let toastLines = [];
   let autoSkills = [];
   let toolCallCards = [];
@@ -16580,6 +18441,7 @@ form.addEventListener('submit', async (e) => {
     }
   };
   _activeStops.add(_onStop);
+  _doSendLive.add(requestTabId);
 
   // Escape also stops generation while streaming
   const _onEscStop = (e) => {
@@ -16603,6 +18465,8 @@ form.addEventListener('submit', async (e) => {
   // When called with overridePayload (from permission approve), skips input
   // parsing and posts the saved payload directly so post-stream work runs normally.
   const doSend = async (overridePayload) => {
+    _queuedUnsent = false;
+    _doSendLive.add(requestTabId);
     _userScrolledUp = false;
     _gatorWidgetRevealHold = false;
     _browserHITLShown = false;
@@ -16628,6 +18492,7 @@ form.addEventListener('submit', async (e) => {
     _permissionCardShown = false;
     _dropSurvivingTabCards(requestTabId);
     statusLines = [];
+    statusStartedAt = null;
     toastLines = [];
     autoSkills = [];
     toolCallCards = [];
@@ -16640,7 +18505,14 @@ form.addEventListener('submit', async (e) => {
 
     const renderStatusHtml = () => {
       if (!statusLines.length && !toastLines.length) return '';
-      const lines = [...statusLines.map((text) => ({ text, level: 'info' })), ...toastLines];
+      const lines = [
+        ...statusLines.map((text, i) =>
+          i === statusLines.length - 1 && _streamLive()
+            ? { ..._phaseLine(text, statusStartedAt, Date.now()), phase: text }
+            : { text, level: 'info' },
+        ),
+        ...toastLines,
+      ];
       return `<div class="status-steps">${lines
         .map((line) => {
           const lvl = line.level || 'info';
@@ -16648,7 +18520,8 @@ form.addEventListener('submit', async (e) => {
           if (lvl === 'warn') cls.push('status-line-warn');
           else if (lvl === 'error') cls.push('status-line-error');
           else if (lvl === 'success') cls.push('status-line-success');
-          return `<div class="${cls.join(' ')}">${escapeHtml(line.text)}</div>`;
+          const phase = line.phase ? ' data-phase="1"' : '';
+          return `<div class="${cls.join(' ')}"${phase}>${escapeHtml(line.text)}</div>`;
         })
         .join('')}</div>`;
     };
@@ -16884,6 +18757,7 @@ form.addEventListener('submit', async (e) => {
 
     // Show initial status + dots immediately (before first SSE event)
     statusLines.push('Gator is on it...');
+    statusStartedAt = Date.now();
     // Always create the typing-dots placeholder in the DOM — toggle visibility
     // instead of add/remove so scrollHeight never changes (fixes flicker).
     const _dotsPlaceholder = document.createElement('div');
@@ -16924,6 +18798,15 @@ form.addEventListener('submit', async (e) => {
       // Re-append if _renderProse() wiped it (happens on every SSE event)
       if (!_dotsPlaceholder.parentElement) prose.appendChild(_dotsPlaceholder);
       _dotsPlaceholder.style.visibility = wantDots ? 'visible' : 'hidden';
+      // Keep the running phase's clock moving between events, touching only that line's text.
+      const _phaseEl = statusLines.length ? prose.querySelector('.status-line[data-phase]') : null;
+      if (_phaseEl) {
+        const _line = _phaseLine(statusLines[statusLines.length - 1], statusStartedAt, Date.now());
+        if (_phaseEl.textContent !== _line.text) {
+          _phaseEl.textContent = _line.text;
+          _phaseEl.classList.toggle('status-line-warn', _line.level === 'warn');
+        }
+      }
       // Do NOT set scrollTop here — the SSE token handler drives auto-scroll
       // on real content changes. Setting it here caused the flicker (dots
       // add/remove changed scrollHeight, then this scrolled to the new bottom,
@@ -16965,15 +18848,32 @@ form.addEventListener('submit', async (e) => {
             model: window._currentModel || '',
             ...(_wSuffix ? { system_prompt_suffix: _wSuffix } : {}),
             ..._sendPinFields,
+            ...(queuedSendId ? { queued_id: queuedSendId } : {}),
           };
-      _permissionResendPayload = _postBody;
+      // A re-send after an approval must not carry the id: the server removed the queued message when it answered with a turn or a permission card.
+      const { queued_id: _spentQueuedId, ...resendBody } = _postBody;
+      _permissionResendPayload = resendBody;
       const _postPromise = _postChatRetryingBusyTurn(_postBody, () => _userStopped);
       // Stop pressed while the POST is still pending must not wait for the server: release the
       // UI now and cancel the task if the POST ever returns one.
       const _stoppedDuringPost = new Promise((release) => {
         _abortCtrl._stopPost = () => release(null);
       });
-      const postRes = await Promise.race([_postPromise, _stoppedDuringPost]);
+      let postRes;
+      try {
+        postRes = await Promise.race([_postPromise, _stoppedDuringPost]);
+      } catch (postErr) {
+        // The request never got an answer, so the message is still queued: ask the queue again, and keep this
+        // attempt out of the transcript.
+        if (queuedSendId) {
+          _queuePostSettled(requestTabId, 0);
+          _queuedUnsent = true;
+          _discardQueuedAttempt();
+        }
+        throw postErr;
+      }
+      if (queuedSendId && !postRes) _queueSendSettled(requestTabId);
+      if (queuedSendId && postRes?.ok) _queuePostSettled(requestTabId, postRes.status);
       if (!postRes) {
         _postPromise
           .then((r) => (r.ok ? r.json() : null))
@@ -16988,16 +18888,43 @@ form.addEventListener('submit', async (e) => {
 
       if (!postRes.ok) {
         let detail = '';
+        let errCode = '';
         try {
           const j = await postRes.json();
           detail = j.detail || j.error || '';
+          errCode = j.error || '';
         } catch {
           detail = await postRes.text().catch(() => '');
         }
         const hint = detail
           ? `<div class="err-detail">${escapeHtml(String(detail).slice(0, 200))}</div>`
           : '';
-        const errHtml = `<div class="err-bubble"><span class="err-icon">&#x26A0;&#xFE0F;</span><span>Something went wrong (${postRes.status}). You can retry or rephrase your message.</span>${hint}<button class="retry-btn">&#x21BA; Retry</button></div>`;
+        if (queuedSendId) {
+          // A refused send (409) leaves the message queued, so a retry keeps its id; any other answer spent it.
+          const pausedQueue = postRes.status === 409 && errCode === 'queue_paused';
+          if (_queuePostSettled(requestTabId, postRes.status, errCode) || pausedQueue) {
+            _queuedUnsent = true;
+            _discardQueuedAttempt();
+            // The message stays queued, so Resume sends it with its own bubble: say why now without leaving one here.
+            if (pausedQueue)
+              _showConnectivityToast(_queueRefusalMessage(postRes.status, errCode), 'warn');
+            _streamOver = true;
+            if (_activeTabId === requestTabId) {
+              _isStreaming = false;
+              _resetBtn();
+              setStatus('ready');
+            } else {
+              _detachStop();
+            }
+            _doSendLive.delete(requestTabId);
+            return;
+          }
+          if (postRes.status !== 409) queuedSendId = null;
+        }
+        const queueRefusal = _queueRefusalMessage(postRes.status, errCode);
+        const errHtml = queueRefusal
+          ? `<div class="err-bubble"><span class="err-icon">&#x26A0;&#xFE0F;</span><span>${escapeHtml(queueRefusal)}</span></div>`
+          : `<div class="err-bubble"><span class="err-icon">&#x26A0;&#xFE0F;</span><span>Something went wrong (${postRes.status}). You can retry or rephrase your message.</span>${hint}<button class="retry-btn">&#x21BA; Retry</button></div>`;
         prose.textContent = '';
         prose.insertAdjacentHTML('afterbegin', errHtml);
         prose.querySelector('.retry-btn')?.addEventListener('click', doSend);
@@ -17010,6 +18937,7 @@ form.addEventListener('submit', async (e) => {
         } else {
           _detachStop();
         }
+        _doSendLive.delete(requestTabId);
         return;
       }
 
@@ -17198,14 +19126,20 @@ form.addEventListener('submit', async (e) => {
               }
               _scheduleRender();
             } else if (msg.status) {
-              statusLines.push(msg.status);
-              _scheduleRender();
-              // Only update tool strip when user is on the submitting tab
-              if (_activeTabId === _tabKey) {
-                for (const skill of SKILL_REGISTRY) {
-                  if (skill.id !== 'gator' && msg.status.toLowerCase().includes(skill.id)) {
-                    _updateActiveTools(skill.id, true);
-                    break;
+              // A "Still working..." heartbeat is liveness, not a new step. Do not append it (it
+              // would become the timed line and bury the running step) and do not touch the clock,
+              // so a silent long tool keeps timing and reaches "Taking longer than usual".
+              if (!msg.heartbeat) {
+                statusLines.push(msg.status);
+                statusStartedAt = msg.started_at ? msg.started_at * 1000 : Date.now();
+                _scheduleRender();
+                // Only update tool strip when user is on the submitting tab
+                if (_activeTabId === _tabKey) {
+                  for (const skill of SKILL_REGISTRY) {
+                    if (skill.id !== 'gator' && msg.status.toLowerCase().includes(skill.id)) {
+                      _updateActiveTools(skill.id, true);
+                      break;
+                    }
                   }
                 }
               }
@@ -17277,8 +19211,10 @@ form.addEventListener('submit', async (e) => {
                 fileChipsDiv.className = 'output-files-row';
               }
               msg.files.forEach((f) => {
+                const wasRewritten = _dropEarlierFileCard(fileChipsDiv, f.name);
                 const wrapper = document.createElement('div');
                 wrapper.className = 'ofc-wrapper';
+                wrapper.dataset.fileName = f.name;
 
                 // ── Card ──
                 const card = document.createElement('div');
@@ -17307,7 +19243,9 @@ form.addEventListener('submit', async (e) => {
 
                 const mimeLabel = _friendlyMimeLabel(f.mime_type || '', f.name || '');
                 const sizeLabel = _formatBytes(f.size_bytes);
-                const metaText = [mimeLabel, sizeLabel].filter(Boolean).join(' \u00B7 ');
+                const metaText = [mimeLabel, sizeLabel, wasRewritten ? 'updated just now' : '']
+                  .filter(Boolean)
+                  .join(' \u00B7 ');
                 const metaEl = document.createElement('span');
                 metaEl.className = 'ofc-meta';
                 metaEl.textContent = metaText;
@@ -17498,6 +19436,7 @@ form.addEventListener('submit', async (e) => {
                   hostProse,
                   async (scope) => {
                     _resolveTabCard(requestTabId, _permCardId);
+                    _renderQueue();
                     // The server records the grant for this tab; the client cannot grant itself.
                     const grant = await fetch('/api/chat/approve-deps', {
                       method: 'POST',
@@ -17519,6 +19458,7 @@ form.addEventListener('submit', async (e) => {
                         });
                         hostProse.appendChild(again);
                       }
+                      _queueDrain(requestTabId);
                       return;
                     }
                     // Re-submit using the saved payload — call doSend fresh so post-stream
@@ -17532,6 +19472,8 @@ form.addEventListener('submit', async (e) => {
                     // Deny: card already replaced with hard-stop message, nothing else to do
                     _resolveTabCard(requestTabId, _permCardId);
                     _permissionResendPayload = null;
+                    _renderQueue();
+                    _queueDrain(requestTabId);
                   },
                 );
               };
@@ -17778,7 +19720,11 @@ form.addEventListener('submit', async (e) => {
     }
     // The turn is fully finished for this tab: now a queued sandbox follow-up
     // can be sent without racing this turn's cleanup.
+    _doSendLive.delete(requestTabId);
+    // A send the server refused is asked again on the queue's own schedule, never straight away.
+    if (_queuedUnsent) return;
     if (!_userStopped) setTimeout(() => _flushSandboxFollowUp(requestTabId), 0);
+    else setTimeout(() => _queueRefresh(requestTabId), 600);
   };
 
   await doSend();
@@ -18049,37 +19995,110 @@ _initScrollOverride();
 
 // Default to Gator Chat on load
 selectSkill('gator');
+_queueReturn(_activeTabId);
 
 // ── Confirm modal (replaces browser confirm()) ─────────
-function _showConfirmModal(title, body, confirmLabel, onConfirm) {
+// Every overlay registers a document keydown listener that traps focus and handles Escape. Replace
+// or close an overlay only through its _dismiss hook, never overlay.remove(): a bare remove leaves
+// the listener registered, so after a confirm is replaced by an alert/prompt its Tab still swallows
+// focus and its Escape still fires, and a stale document listener lingers even after the alert closes.
+function _dismissOverlay(existing) {
+  if (!existing) return;
+  if (typeof existing._dismiss === 'function') existing._dismiss();
+  else existing.remove();
+}
+
+// opts.cancelFirst: start on Cancel instead of the confirm button (destructive actions).
+function _showConfirmModal(title, body, confirmLabel, onConfirm, opts) {
   const existing = document.getElementById('confirm-modal-overlay');
-  if (existing) existing.remove();
+  _dismissOverlay(existing);
+  // Titles and bodies are plain text by default. A caller that needs inline markup passes
+  // html:true and is responsible for escaping the dynamic parts itself (e.g. tp-code-agent.js).
+  const asHtml = !!(opts && opts.html);
+  const fill = (el, text) => {
+    if (asHtml) el.innerHTML = text;
+    else el.textContent = text;
+  };
+  const returnFocus = document.activeElement;
 
   const overlay = document.createElement('div');
   overlay.id = 'confirm-modal-overlay';
   overlay.className = 'confirm-modal-overlay';
-  overlay.innerHTML = `
-    <div class="confirm-modal-box">
-      <div class="confirm-modal-title">${title}</div>
-      <div class="confirm-modal-body">${body}</div>
-      <div class="confirm-modal-actions">
-        <button class="btn-ghost confirm-modal-cancel">Cancel</button>
-        <button class="btn-primary confirm-modal-ok">${confirmLabel}</button>
-      </div>
-    </div>`;
+  const box = document.createElement('div');
+  box.className = 'confirm-modal-box';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', 'true');
+  box.setAttribute('aria-labelledby', 'confirm-modal-title');
+  box.setAttribute('aria-describedby', 'confirm-modal-body');
+  const titleEl = document.createElement('div');
+  titleEl.id = 'confirm-modal-title';
+  titleEl.className = 'confirm-modal-title';
+  fill(titleEl, title);
+  const bodyEl = document.createElement('div');
+  bodyEl.id = 'confirm-modal-body';
+  bodyEl.className = 'confirm-modal-body';
+  fill(bodyEl, body);
+  const actions = document.createElement('div');
+  actions.className = 'confirm-modal-actions';
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'btn-ghost confirm-modal-cancel';
+  cancelBtn.textContent = 'Cancel';
+  const okBtn = document.createElement('button');
+  okBtn.type = 'button';
+  okBtn.className = 'btn-primary confirm-modal-ok';
+  okBtn.textContent = confirmLabel;
+  actions.append(cancelBtn, okBtn);
+  box.append(titleEl, bodyEl, actions);
+  overlay.appendChild(box);
   document.body.appendChild(overlay);
 
-  const close = () => overlay.remove();
-  overlay.querySelector('.confirm-modal-cancel').addEventListener('click', close);
-  overlay.querySelector('.confirm-modal-ok').addEventListener('click', () => {
+  let closed = false;
+  const onKey = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    const stops = box.querySelectorAll(
+      'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    );
+    if (!stops.length) return;
+    const first = stops[0];
+    const last = stops[stops.length - 1];
+    const here = document.activeElement;
+    if (!box.contains(here)) {
+      e.preventDefault();
+      first.focus();
+    } else if (e.shiftKey && here === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && here === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener('keydown', onKey, true);
+    overlay.remove();
+    if (returnFocus && typeof returnFocus.focus === 'function' && returnFocus.isConnected !== false)
+      returnFocus.focus();
+  };
+  overlay._dismiss = close;
+  document.addEventListener('keydown', onKey, true);
+  cancelBtn.addEventListener('click', close);
+  okBtn.addEventListener('click', () => {
     close();
     onConfirm();
   });
   overlay.addEventListener('click', (e) => {
     if (e.target === overlay) close();
   });
-  // Focus the confirm button
-  overlay.querySelector('.confirm-modal-ok').focus();
+  (opts && opts.cancelFirst ? cancelBtn : okBtn).focus();
 }
 
 // Prompt modal — styled replacement for browser prompt().
@@ -18087,7 +20106,7 @@ function _showConfirmModal(title, body, confirmLabel, onConfirm) {
 // Cancel (button, ESC, backdrop) does NOT invoke onSubmit.
 function _showPromptModal(title, label, defaultValue, placeholder, onSubmit) {
   const existing = document.getElementById('confirm-modal-overlay');
-  if (existing) existing.remove();
+  if (existing) _dismissOverlay(existing);
 
   const overlay = document.createElement('div');
   overlay.id = 'confirm-modal-overlay';
@@ -18161,7 +20180,7 @@ function _showAlert(msg, type) {
   const color =
     type === 'error' ? 'var(--danger)' : type === 'success' ? 'var(--success)' : 'var(--accent)';
   const existing = document.getElementById('confirm-modal-overlay');
-  if (existing) existing.remove();
+  if (existing) _dismissOverlay(existing);
   const overlay = document.createElement('div');
   overlay.id = 'confirm-modal-overlay';
   overlay.className = 'confirm-modal-overlay';
@@ -18309,196 +20328,312 @@ fetch('/api/teams/chats')
       }).catch(() => {});
     });
 
-  // ── Teams remote control toggle (persisted to server config) ──
-  const _trcToggle = document.getElementById('teams-remote-control-toggle');
-  const _trcDot = document.getElementById('teams-remote-control-dot');
-  const _trcSub = document.getElementById('teams-remote-control-sub');
-  let _trcEnabled = false;
+  // ── Remote control settings (persisted to server config) ──
+  const _rcSwitches = [
+    {
+      key: 'teams_remote_control_enabled',
+      toggle: 'teams-remote-control-toggle',
+      dot: 'teams-remote-control-dot',
+      sub: 'teams-remote-control-sub',
+    },
+    {
+      key: 'slack_remote_control_enabled',
+      toggle: 'slack-remote-control-toggle',
+      dot: 'slack-remote-control-dot',
+      sub: 'slack-remote-control-sub',
+    },
+  ];
+  const _rcNumbers = [
+    { key: 'remote_session_idle_hours', input: 'remote-session-idle-hours', fallback: 8 },
+    { key: 'remote_stale_minutes', input: 'remote-stale-minutes', fallback: 15 },
+    { key: 'remote_peer_messages_per_hour', input: 'remote-peer-messages-per-hour', fallback: 30 },
+  ];
+  const _rcError = document.getElementById('remote-settings-error');
+  let _rcProjectDrop = null;
 
-  function _syncTrcUI() {
-    if (_trcToggle) _trcToggle.checked = _trcEnabled;
-    if (_trcDot) _trcDot.className = 'section-status ' + (_trcEnabled ? 'st-ok' : 'st-dim');
-    if (_trcSub) _trcSub.textContent = _trcEnabled ? 'On' : 'Off';
+  function _rcShowError(message) {
+    if (!_rcError) return;
+    _rcError.textContent = message || '';
+    _rcError.style.display = message ? '' : 'none';
   }
 
-  fetch('/api/config')
-    .then((r) => r.json())
-    .then((cfg) => {
-      _trcEnabled = !!cfg.teams_remote_control_enabled;
-      _syncTrcUI();
-    })
-    .catch(() => {});
-
-  if (_trcToggle)
-    _trcToggle.addEventListener('change', async () => {
-      _trcEnabled = _trcToggle.checked;
-      _syncTrcUI();
-      await fetch('/api/config', {
+  async function _rcSave(patch) {
+    try {
+      const r = await fetch('/api/config', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ teams_remote_control_enabled: _trcEnabled }),
-      }).catch(() => {});
-    });
-
-  // ── Browser Display toggle (persisted to server config) ──
-  const _bdSub = document.getElementById('browser-display-sub');
-  const _bdBtns = document.querySelectorAll('.browser-display-opt');
-  let _browserDisplay = 'pane';
-
-  function _syncBrowserDisplayUI() {
-    _bdBtns.forEach((b) => {
-      const active = b.dataset.val === _browserDisplay;
-      b.style.background = active ? 'var(--accent)' : '';
-      b.style.color = active ? '#000' : '';
-      b.style.fontWeight = active ? '600' : '';
-    });
-    if (_bdSub)
-      _bdSub.textContent = _browserDisplay === 'pane' ? "Gator's Browser" : 'External window';
-  }
-
-  // Load current value from server config
-  fetch('/api/config')
-    .then((r) => r.json())
-    .then((cfg) => {
-      _browserDisplay = cfg.browser_display || 'external';
-      _syncBrowserDisplayUI();
-    })
-    .catch(() => {});
-
-  _bdBtns.forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      _browserDisplay = btn.dataset.val;
-      _syncBrowserDisplayUI();
-      await fetch('/api/config', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ browser_display: _browserDisplay }),
+        body: JSON.stringify(patch),
       });
-    });
-  });
-
-  // ── Browser Engine toggle (native Chrome/Edge vs Playwright Chromium) ──
-  const _beEngineOpts = document.querySelectorAll('.browser-engine-opt');
-  const _bePreferOpts = document.querySelectorAll('.browser-prefer-opt');
-  const _bePreferRow = document.getElementById('browser-prefer-row');
-  const _beEngineSub = document.getElementById('browser-engine-sub');
-  let _browserNative = false;
-  let _browserPrefer = 'auto';
-  let _browserProfile = '';
-  let _playwrightInstalled = null; // null = unknown, true/false once checked
-
-  function _syncBrowserEngineUI() {
-    _beEngineOpts.forEach((b) =>
-      b.classList.toggle('active', b.dataset.val === String(_browserNative)),
-    );
-    _bePreferOpts.forEach((b) => b.classList.toggle('active', b.dataset.val === _browserPrefer));
-    const _advDetails = document.getElementById('browser-advanced-details');
-    if (_advDetails) _advDetails.style.display = _browserNative ? '' : 'none';
-    if (_bePreferRow) _bePreferRow.style.display = _browserNative ? 'flex' : 'none';
-    const _bpProfileRow = document.getElementById('browser-profile-row');
-    if (_bpProfileRow) _bpProfileRow.style.display = _browserNative ? 'flex' : 'none';
-    const _bpProfileNameRow = document.getElementById('browser-profile-name-row');
-    if (_bpProfileNameRow)
-      _bpProfileNameRow.style.display =
-        _browserNative && _browserProfile === 'personal' ? 'flex' : 'none';
-    document
-      .querySelectorAll('.browser-profile-opt')
-      .forEach((b) => b.classList.toggle('active', b.dataset.val === _browserProfile));
-    if (_beEngineSub) {
-      if (!_browserNative) {
-        if (_playwrightInstalled === true) {
-          _beEngineSub.textContent = 'Playwright Chromium · installed';
-        } else if (_playwrightInstalled === false) {
-          _beEngineSub.textContent =
-            'Playwright Chromium · not installed (run: playwright install chromium)';
-        } else {
-          _beEngineSub.textContent = 'Playwright Chromium';
-        }
-      } else {
-        const engineName =
-          _browserPrefer === 'edge'
-            ? 'Edge'
-            : _browserPrefer === 'chrome'
-              ? 'Chrome'
-              : 'Chrome / Edge';
-        const profileName =
-          _browserProfile === 'personal'
-            ? 'your logins'
-            : _browserProfile === 'gator'
-              ? 'isolated'
-              : 'choose profile';
-        _beEngineSub.textContent = engineName + ' (' + profileName + ')';
+      if (r.ok) {
+        _rcShowError('');
+        return true;
       }
+      let detail = 'Could not save this setting.';
+      try {
+        detail = (await r.json()).detail || detail;
+      } catch (_) {}
+      _rcShowError(detail);
+    } catch (_) {
+      _rcShowError('Could not reach Gator to save this setting.');
+    }
+    return false;
+  }
+
+  function _rcSyncSwitch(sw, on) {
+    const toggle = document.getElementById(sw.toggle);
+    const dot = document.getElementById(sw.dot);
+    const sub = document.getElementById(sw.sub);
+    if (toggle) toggle.checked = on;
+    if (dot) dot.className = 'section-status ' + (on ? 'st-ok' : 'st-dim');
+    if (sub) sub.textContent = on ? 'On' : 'Off';
+  }
+
+  function _rcBuildProjectDropdown(names, chosen) {
+    const slot = document.getElementById('remote-default-project-slot');
+    const sub = document.getElementById('remote-default-project-sub');
+    if (!slot || !window.buildDropdown) return;
+    if (_rcProjectDrop) _rcProjectDrop.destroy();
+    slot.textContent = '';
+    const options = [{ value: '', label: 'Active project' }];
+    names.forEach((n) => options.push({ value: n, label: n }));
+    if (chosen && !names.includes(chosen)) {
+      options.push({ value: chosen, label: chosen + ' (missing)' });
+    }
+    if (sub) sub.textContent = chosen || 'Active project';
+    _rcProjectDrop = window.buildDropdown(options, chosen || '', async (value) => {
+      if (await _rcSave({ remote_default_project: value })) {
+        if (sub) sub.textContent = value || 'Active project';
+      } else {
+        _rcLoad();
+      }
+    });
+    slot.appendChild(_rcProjectDrop.el);
+  }
+
+  const _rcAutosendOff = 'Replies to your own Teams and Slack chat are off until you turn this on.';
+
+  async function _rcRelayCall(method, url, body) {
+    const send = () =>
+      fetch(url, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': window.__CSRF_TOKEN__ || '',
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    let r = await send();
+    if (r.status === 403) {
+      const fresh = await fetch('/api/csrf')
+        .then((c) => (c.ok ? c.json() : null))
+        .catch(() => null);
+      if (fresh?.csrf_token) window.__CSRF_TOKEN__ = fresh.csrf_token;
+      r = await send();
+    }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }
+
+  function _rcSyncAutosend(found) {
+    const toggle = document.getElementById('rc-autosend-toggle');
+    const dot = document.getElementById('rc-autosend-dot');
+    const sub = document.getElementById('rc-autosend-sub');
+    const on = !!(found && found.admin && found.on);
+    if (toggle) {
+      toggle.checked = on;
+      toggle.disabled = !found || !found.admin;
+    }
+    if (dot) dot.className = 'section-status ' + (on ? 'st-ok' : 'st-dim');
+    if (!sub) return;
+    if (!found) sub.textContent = 'Could not load this setting.';
+    else if (!found.admin) sub.textContent = 'Your administrator has turned this off.';
+    else sub.textContent = on ? 'Gator replies in your own Teams and Slack chat.' : _rcAutosendOff;
+  }
+
+  async function _rcLoadAutosend() {
+    try {
+      const state = await _rcRelayCall('GET', '/api/relay');
+      _rcSyncAutosend({ admin: !!state.self_chat_admin_allows, on: !!state.self_chat_autosend });
+    } catch (_) {
+      _rcSyncAutosend(null);
     }
   }
 
-  fetch('/api/config')
-    .then((r) => r.json())
-    .then((cfg) => {
-      _browserNative = cfg.browser_native !== false;
-      _browserPrefer = cfg.browser_prefer || 'auto';
-      _browserProfile = cfg.browser_profile || 'gator';
-      const _profileNameInput = document.getElementById('browser-profile-name-input');
-      if (_profileNameInput) _profileNameInput.value = cfg.browser_profile_name || 'Default';
-      _syncBrowserEngineUI();
-    })
-    .catch(() => {});
-
-  fetch('/api/browser/playwright-status')
-    .then((r) => r.json())
-    .then((s) => {
-      _playwrightInstalled = !!s.installed;
-      _syncBrowserEngineUI();
-    })
-    .catch(() => {});
-
-  _beEngineOpts.forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      _browserNative = btn.dataset.val === 'true';
-      _syncBrowserEngineUI();
-      await fetch('/api/config', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ browser_native: _browserNative }),
+  async function _rcLoad() {
+    _rcLoadAutosend();
+    try {
+      const [cfg, projects] = await Promise.all([
+        fetch('/api/config').then((r) => r.json()),
+        fetch('/api/code_agent/projects')
+          .then((r) => (r.ok ? r.json() : { projects: [] }))
+          .catch(() => ({ projects: [] })),
+      ]);
+      _rcSwitches.forEach((sw) => _rcSyncSwitch(sw, !!cfg[sw.key]));
+      _rcNumbers.forEach((n) => {
+        const input = document.getElementById(n.input);
+        if (input) input.value = cfg[n.key] ?? n.fallback;
       });
+      _rcBuildProjectDropdown(
+        (projects.projects || []).map((p) => p.name),
+        cfg.remote_default_project || '',
+      );
+    } catch (_) {}
+  }
+
+  _rcSwitches.forEach((sw) => {
+    const toggle = document.getElementById(sw.toggle);
+    if (!toggle) return;
+    toggle.addEventListener('change', async () => {
+      const on = toggle.checked;
+      _rcSyncSwitch(sw, on);
+      if (!(await _rcSave({ [sw.key]: on }))) _rcSyncSwitch(sw, !on);
     });
   });
 
-  _bePreferOpts.forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      _browserPrefer = btn.dataset.val;
-      _syncBrowserEngineUI();
-      await fetch('/api/config', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ browser_prefer: _browserPrefer }),
-      });
+  document.getElementById('rc-autosend-toggle')?.addEventListener('change', async (e) => {
+    const on = e.target.checked;
+    try {
+      await _rcRelayCall('POST', '/api/relay/self-chat-autosend', { enabled: on });
+      _rcShowError('');
+      window.dispatchEvent(
+        new CustomEvent('gator:self-chat-autosend', { detail: { source: 'remote' } }),
+      );
+    } catch (_) {
+      _rcShowError('Could not save this setting.');
+    }
+    _rcLoadAutosend();
+  });
+  window.addEventListener('gator:self-chat-autosend', (e) => {
+    if (e.detail?.source !== 'remote') _rcLoadAutosend();
+  });
+
+  _rcNumbers.forEach((n) => {
+    const input = document.getElementById(n.input);
+    if (!input) return;
+    input.addEventListener('change', async () => {
+      const value = input.value.trim() === '' ? NaN : Number(input.value);
+      if (!(await _rcSave({ [n.key]: value }))) _rcLoad();
     });
   });
 
-  document.querySelectorAll('.browser-profile-opt').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      _browserProfile = btn.dataset.val;
-      _syncBrowserEngineUI();
-      await fetch('/api/config', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ browser_profile: _browserProfile }),
-      });
-    });
-  });
+  document.getElementById('settings-trigger')?.addEventListener('click', _rcLoad);
+  _rcLoad();
 
-  // Profile name save (personal mode — bypasses Chrome profile picker)
-  document.getElementById('browser-profile-name-save')?.addEventListener('click', async () => {
-    const input = document.getElementById('browser-profile-name-input');
-    const name = (input?.value || 'Default').trim();
-    await fetch('/api/config', {
+  // ── Browser use ──────────────────────────────────────────────────────────
+  // One question: which browser. Chrome and Edge always run in Gator's own
+  // isolated profile (a separate window, so the user's everyday browser is
+  // never touched); Playwright brings its own. There is deliberately no
+  // "personal profile" option — Chrome 136+ won't open a debugging port on the
+  // normal profile, and we won't copy real browser data to force it.
+  const _beOpts = document.querySelectorAll('.browser-engine-opt');
+  const _beSub = document.getElementById('browser-engine-sub');
+
+  let _beEngine = 'chrome'; // chrome | edge | pw
+  let _beInstalled = { chrome: true, edge: true };
+  let _beDefaultNonPw = 'chrome';
+  let _bpPatchTimer = null;
+  let _bpPendingPatch = {};
+
+  function _patchCfg(obj) {
+    _bpPendingPatch = { ..._bpPendingPatch, ...obj };
+    clearTimeout(_bpPatchTimer);
+    _bpPatchTimer = setTimeout(_persistPendingBrowserConfig, 250);
+  }
+
+  function _persistPendingBrowserConfig() {
+    clearTimeout(_bpPatchTimer);
+    if (!Object.keys(_bpPendingPatch).length) return;
+    const patch = _bpPendingPatch;
+    _bpPendingPatch = {};
+    fetch('/api/config', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ browser_profile_name: name }),
+      body: JSON.stringify(patch),
+    }).catch(() => {});
+  }
+
+  window.addEventListener('beforeunload', _persistPendingBrowserConfig);
+
+  function _renderBrowserUI() {
+    _beOpts.forEach((b) => {
+      b.classList.toggle('active', b.dataset.val === _beEngine);
+      const available = b.dataset.val === 'pw' || _beInstalled[b.dataset.val] !== false;
+      b.disabled = !available;
+      if (!available) b.title = b.dataset.val.toUpperCase() + ' is not installed';
+      else if (b.dataset.val === 'pw') {
+        b.title = 'Playwright downloads its own browser (~150 MB) on first use';
+      } else b.removeAttribute('title');
     });
-    if (input) input.value = name;
+    if (_beSub) {
+      _beSub.textContent =
+        _beEngine === 'pw'
+          ? 'Playwright · its own clean browser'
+          : _beEngine === 'edge'
+            ? 'Edge · Gator window'
+            : 'Chrome · Gator window';
+    }
+  }
+
+  function _persistEngine(val) {
+    if (val === 'pw') {
+      _patchCfg({ browser_native: false });
+    } else {
+      _patchCfg({ browser_native: true, browser_prefer: val });
+    }
+  }
+
+  function _selectEngine(val) {
+    _beEngine = val;
+    _persistEngine(val);
+    _renderBrowserUI();
+  }
+
+  _beOpts.forEach((btn) => {
+    btn.addEventListener('click', () => _selectEngine(btn.dataset.val));
   });
+
+  // Initial load: saved engine, unless it was personal-profile mode. That mode
+  // no longer exists, so an old "personal" setting falls back to Gator's
+  // isolated profile in the same browser and is written back once.
+  fetch('/api/config')
+    .then((r) => r.json())
+    .then((loadedCfg) => {
+      const cfg = { ...loadedCfg, ..._bpPendingPatch };
+      if (cfg.browser_native === false) {
+        _beEngine = 'pw';
+      } else if (cfg.browser_prefer === 'edge') {
+        _beEngine = 'edge';
+      } else if (cfg.browser_prefer === 'chrome') {
+        _beEngine = 'chrome';
+      } else {
+        _beEngine = null; // auto-detected below
+      }
+      const wasPersonal = cfg.browser_profile === 'personal';
+      return fetch('/api/browser/default-engine')
+        .then((r) => (r.ok ? r.json() : { engine: 'chrome' }))
+        .catch(() => ({ engine: 'chrome' }))
+        .then((d) => ({ d, wasPersonal }));
+    })
+    .then(({ d, wasPersonal }) => {
+      _beInstalled = d && d.installed ? d.installed : { chrome: true, edge: true };
+      _beDefaultNonPw = d && d.engine === 'edge' ? 'edge' : 'chrome';
+      if (!_beEngine || _beInstalled[_beEngine] === false) {
+        _beEngine = _beInstalled[_beDefaultNonPw] !== false ? _beDefaultNonPw : 'pw';
+      }
+      _renderBrowserUI();
+      if (wasPersonal) {
+        _patchCfg({
+          browser_native: _beEngine !== 'pw',
+          browser_prefer: _beEngine === 'pw' ? undefined : _beEngine,
+          browser_profile: 'gator',
+          browser_profile_name: 'Default',
+        });
+      }
+    })
+    .catch(() => {
+      _beEngine = 'chrome';
+      _renderBrowserUI();
+    });
 
   // Track last-known state to detect NEW notifications
   let _lastTeamsUnread = new Map(); // chatId → {topic, sender, time}
@@ -18618,8 +20753,7 @@ fetch('/api/teams/chats')
         const chats = data.chats || [];
 
         // Update badge
-        const unread = chats.filter((c) => (c.unread_count || 0) > 0).length;
-        if (typeof updateRailBadge === 'function') updateRailBadge('teams', unread);
+        if (typeof publishTeamsBadge === 'function') publishTeamsBadge(chats);
 
         if (!_notifReady) {
           // First poll — seed state, don't notify
@@ -18655,6 +20789,23 @@ fetch('/api/teams/chats')
     60000,
   );
 
+  // Desktop Outlook's own Inbox count (null when Outlook is not running -> rail falls back to Graph).
+  const _pollNativeEmail = _pollOnce(async () => {
+    // A failed read (route down, timeout, Outlook closed) must not pin a stale native number.
+    // Fall back to the Graph total for this tick; the next good read republishes Outlook's count.
+    let count = null;
+    try {
+      const res = await fetch('/api/email/native-unread', { signal: AbortSignal.timeout(10000) });
+      if (res.ok) {
+        const data = await res.json();
+        if (typeof data.count === 'number') count = data.count;
+      }
+    } catch {}
+    if (typeof updateNativeBadge === 'function') updateNativeBadge('email', count);
+  });
+  _pollNativeEmail();
+  setInterval(_pollNativeEmail, 30000);
+
   // ── Email notification polling (every 90s, global) ──
   setInterval(
     _pollOnce(async () => {
@@ -18668,7 +20819,7 @@ fetch('/api/teams/chats')
         const totalUnread = data.total_unread || 0;
 
         // Update badge
-        if (typeof updateRailBadge === 'function') updateRailBadge('email', totalUnread);
+        if (typeof publishEmailBadge === 'function') publishEmailBadge(totalUnread);
 
         if (!_notifReady) return; // Wait for Teams poll to seed first
 
@@ -18855,10 +21006,21 @@ function _initNotificationStream() {
             'info',
           );
         }
+        // The server is idle now: the one moment a queued message can safely follow. Drain itself
+        // refuses while a reply is running here or a send is already in flight.
+        // The submit handler's own tail does that once it has run; draining first would start the next turn under it.
+        if (msg.context_id) {
+          _queueRearmStop(msg.context_id);
+          if (!_doSendLive.has(msg.context_id)) _queueDrain(msg.context_id);
+        }
         return;
       }
       if (msg.type === 'mcp_auth_error' && msg.connection_id) {
         _showMcpAuthErrorCard(msg.connection_id, msg.name || msg.connection_id);
+        return;
+      }
+      if (msg.type === 'mcp_needs_host' && msg.connection_id) {
+        _showMcpHostConsentCard(msg.connection_id, msg.name || msg.connection_id);
         return;
       }
       if (msg.type === 'slack_reconnect_needed') {
@@ -18892,8 +21054,7 @@ function _initNotificationStream() {
               .catch(() => {});
           };
           banner.appendChild(btn);
-          const chatLog =
-            document.getElementById('chat-log') || document.querySelector('.chat-messages');
+          const chatLog = document.getElementById('messages');
           if (chatLog) chatLog.appendChild(banner);
         }
         return;
@@ -20672,41 +22833,107 @@ if (mcpAddBtn) {
   });
 }
 
-// Delete a connection — uses DOM methods, not innerHTML
-function _deleteMcpConnection(id, name, pluginId) {
-  // For plugin-owned connections, clarify this only removes the MCP server
-  // record, not the whole plugin (skills and commands remain installed).
-  const isPluginOwned = !!pluginId;
-  const confirmMsg = isPluginOwned
-    ? `Remove the MCP connection for the "${pluginId}" plugin? The plugin's skills will remain installed. To remove the full plugin, use Settings \u2192 Skills & Plugins \u2192 Installed.`
-    : `Remove "${name}"? The /${name.toLowerCase()} skill chip will disappear.`;
+// Remove a connection. The caller has already asked the user (the Edit dialog's inline confirm); this does the
+// removal and resolves true once the server is gone, so the dialog knows whether to close.
+async function _removeMcpConnection(id, name) {
+  let removed = false;
+  try {
+    const res = await fetch(`/api/config/mcp/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    // A 404 means it is already gone, which is what the user asked for.
+    removed = res.ok || res.status === 404;
+    if (!removed) _showAlert('Failed to remove connection — please try again.', 'error');
+  } catch (e) {
+    console.error('MCP delete failed', e);
+    _showAlert('Failed to remove connection — please try again.', 'error');
+  }
+  if (removed) {
+    // Remove from skill registry so the chip disappears immediately.
+    // Try both the connection id (plugin-owned: "plugin:slack:slack") and
+    // the display name as a skill id (native: "slack") so the chip is
+    // reliably removed in both cases.
+    [id, String(name || id).toLowerCase()].forEach((candidate) => {
+      const idx = SKILL_REGISTRY.findIndex((s) => s.id === candidate);
+      if (idx !== -1) SKILL_REGISTRY.splice(idx, 1);
+      delete SKILL_MAP[candidate];
+    });
+  }
+  // Whatever happened, show what is actually saved rather than a row that no longer matches the server.
+  try {
+    await _loadMcpConnections();
+  } catch (e) {
+    console.error('MCP list reload failed', e);
+  }
+  return removed;
+}
+window.removeMcpConnection = _removeMcpConnection;
 
-  _showConfirmModal('Remove Connection', confirmMsg, 'Remove', async () => {
-    try {
-      const res = await fetch(`/api/config/mcp/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      if (!res.ok) {
-        _showAlert('Failed to remove connection \u2014 please try again.', 'error');
-        return;
-      }
-      // Remove from skill registry so the chip disappears immediately.
-      // Try both the connection id (plugin-owned: "plugin:slack:slack") and
-      // the display name as a skill id (native: "slack") so the chip is
-      // reliably removed in both cases.
-      [id, name.toLowerCase()].forEach((candidate) => {
-        const idx = SKILL_REGISTRY.findIndex((s) => s.id === candidate);
-        if (idx !== -1) SKILL_REGISTRY.splice(idx, 1);
-        delete SKILL_MAP[candidate];
-      });
-      await _loadMcpConnections();
-    } catch (e) {
-      console.error('MCP delete failed', e);
-    }
-  });
+// One headline for a failure, matching mcp_service._headline: the first non-blank line. The stored error ends with the
+// server's own stderr (banners, promotions, log lines); that is evidence for a log, not a row's text. Exposed so the
+// async-loaded mcp_add_modal.js uses the same cut instead of keeping the full error or split('\n')[0].
+function _mcpErrorHeadline(error) {
+  const lines = String(error == null ? '' : error).split('\n');
+  for (const line of lines) {
+    if (line.trim()) return line.trim();
+  }
+  return '';
+}
+window._mcpErrorHeadline = _mcpErrorHeadline;
+
+// The row dot is the backend launch state, so it is right on first paint and agrees with the row's text and button.
+// null means there is no launch state (an http server or an older backend): only then does the health ping decide.
+function _mcpDotClass(c) {
+  const state = c.launch ? c.launch.state : '';
+  if (state === 'connected') return Number(c.tool_count || 0) > 0 ? 'st-ok' : 'st-warn';
+  if (state === 'failed' || state === 'blocked') return 'st-err';
+  if (state === 'disabled') return 'st-dim'; // the user switched it off; not an error
+  if (state === 'needs_host' || state === 'needs_review') return 'st-dim'; // waiting on the user, nothing is running
+  if (state === 'connecting' || state === 'needs_prepare') return 'st-warn'; // amber is for Preparing
+  return null;
+}
+
+// A server without a display name is shown by its id, readable: "linear" -> "Linear", "open-computer-use" ->
+// "Open computer use", "snowflake-mcp" -> "Snowflake MCP". A name someone chose ("Adobe Express add-on") is kept as is.
+function _mcpDisplayName(c) {
+  const raw = String((c && (c.name || c.id)) || '');
+  if (!/^[a-z0-9][a-z0-9_.-]*$/.test(raw)) return raw;
+  const words = raw.replace(/[-_]+/g, ' ').replace(/\bmcp\b/g, 'MCP');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+window._mcpDisplayName = _mcpDisplayName;
+
+// The word next to the dot for a row that is not healthy; a healthy row carries none.
+function _mcpStatusChip(state) {
+  if (state === 'needs_review' || state === 'needs_host')
+    return { text: 'Needs Allow', cls: 'p-idle' };
+  if (state === 'needs_prepare' || state === 'connecting')
+    return { text: 'Preparing', cls: 'p-warn' };
+  if (state === 'failed') return { text: 'Failed', cls: 'p-err' };
+  if (state === 'blocked') return { text: 'Blocked', cls: 'p-err' };
+  if (state === 'disabled') return { text: 'Off', cls: 'p-idle' };
+  return null;
 }
 
 // Render the connections list using DOM methods (no innerHTML with user data)
 function _renderMcpConnections(connections) {
   while (mcpList.firstChild) mcpList.removeChild(mcpList.firstChild);
+
+  if (!connections.length) {
+    const empty = document.createElement('div');
+    empty.className = 'mcp-empty';
+    const msg = document.createElement('p');
+    msg.textContent = 'No servers yet.';
+    const connect = document.createElement('button');
+    connect.className = 'btn-primary mcp-connect-btn';
+    connect.textContent = 'Connect a server';
+    connect.addEventListener('click', () => {
+      const header = document.getElementById('mcp-add-btn');
+      if (header) header.click();
+    });
+    empty.appendChild(msg);
+    empty.appendChild(connect);
+    mcpList.appendChild(empty);
+    return;
+  }
 
   for (const c of connections) {
     // Row container
@@ -20724,7 +22951,7 @@ function _renderMcpConnections(connections) {
 
     const label = document.createElement('div');
     label.className = 'srow-label';
-    label.textContent = c.name;
+    label.textContent = _mcpDisplayName(c);
 
     const sub = document.createElement('div');
     sub.className = 'srow-sub';
@@ -20732,7 +22959,13 @@ function _renderMcpConnections(connections) {
     const compatibility = c.tool_compatibility || null;
     const usableCount = compatibility ? compatibility.usable : c.tool_count;
     const discoveredCount = compatibility ? compatibility.discovered : c.tool_count;
-    sub.textContent = `${connLabel} \u00b7 ${usableCount}/${discoveredCount} tools usable`;
+    // Never a meaningless "0/0 tools": before its tools are listed, the row says so and the launch line above it
+    // carries the actual next step.
+    const toolsText =
+      Number(discoveredCount || 0) > 0
+        ? `${usableCount}/${discoveredCount} tools usable`
+        : 'tools not listed yet';
+    sub.textContent = `${connLabel} \u00b7 ${toolsText}`;
 
     info.appendChild(label);
     info.appendChild(sub);
@@ -20763,14 +22996,21 @@ function _renderMcpConnections(connections) {
     const actions = document.createElement('div');
     actions.className = 'srow-actions';
 
+    const chip = _mcpStatusChip(c.launch ? c.launch.state : '');
+    if (chip) {
+      const chipEl = document.createElement('span');
+      chipEl.className = 'mcp-status-chip ' + chip.cls;
+      chipEl.textContent = chip.text;
+      actions.appendChild(chipEl);
+    }
+
     // Pending-secret completion (Increment 4b) — a plugin-registered
     // connection left disabled with unresolved secrets otherwise has no UI
     // path to ever become usable (Increment 3's open TODO). Shown before
     // Edit/Remove since it's the primary action for a pending row.
     if (c.enabled === false && (c.missing_secrets || []).length) {
       const completeBtn = document.createElement('button');
-      completeBtn.className = 'btn-ghost';
-      completeBtn.style.cssText = 'font-size:.78rem';
+      completeBtn.className = 'btn-ghost btn-sm';
       completeBtn.textContent = 'Complete setup';
       completeBtn.addEventListener('click', () => {
         if (typeof window.openMcpCompleteSecretsModal !== 'function') return; // pragma: allowlist secret
@@ -20780,41 +23020,85 @@ function _renderMcpConnections(connections) {
     }
 
     if (c.transport === 'stdio') {
-      if (c.sandbox_approved === false) {
-        const needs = document.createElement('div');
-        needs.className = 'srow-sub';
-        needs.style.cssText = 'color:#b26a00';
-        needs.textContent = 'This server now runs in a sandbox. Review what it can access.';
-        info.appendChild(needs);
-      }
-      const reviewBtn = document.createElement('button');
-      reviewBtn.className = 'btn-ghost';
-      reviewBtn.style.cssText = 'font-size:.78rem';
-      reviewBtn.textContent = c.sandbox_approved === false ? 'Review access' : 'Access';
-      reviewBtn.addEventListener('click', () => {
+      // The row's one next step comes from the backend's launch state (mcp_service.decide), never from
+      // `sandbox_approved` or the server's name. Every state below is exhaustive by construction: the states are
+      // the model's own, and a state this page does not know is shown without a button rather than guessed at.
+      const launch = c.launch || null;
+      const state = launch ? launch.state : '';
+      const note = (text, color) => {
+        const row = document.createElement('div');
+        row.className = 'srow-sub';
+        if (color) row.style.cssText = 'color:' + color;
+        row.textContent = text;
+        info.appendChild(row);
+      };
+      const act = (label, fn) => {
+        const btn = document.createElement('button');
+        btn.className = 'btn-ghost btn-sm';
+        btn.textContent = label;
+        btn.addEventListener('click', fn);
+        actions.appendChild(btn);
+      };
+      const openReview = () => {
         if (typeof window.openMcpSandboxReviewModal !== 'function') return;
-        window.openMcpSandboxReviewModal(c, { onSuccess: () => _loadMcpConnections() });
-      });
-      actions.appendChild(reviewBtn);
+        window.openMcpSandboxReviewModal(c, { onSuccess: () => _watchMcpConnections() });
+      };
+      if (state === 'blocked') {
+        note(
+          launch.reason || 'Your administrator’s policy does not allow this server to start.',
+          '#b3261e',
+        );
+      } else if (state === 'needs_host') {
+        note(
+          launch.reason ||
+            'This server cannot run in the sandbox, so it needs your approval to run here.',
+        );
+        if (launch.host_consent_available) {
+          act('Permissions', openReview); // the review dialog carries the one native approval button
+        } else {
+          // This settings page is already inside the desktop app, so telling the user to open it would be a loop. What is
+          // missing is the per-launch channel: the backend was started without its consent key, so no dialog can be
+          // signed. A relaunch from the app (tray / installed build) supplies it.
+          note(
+            'This AI Gator was started without its consent channel. Relaunch it from the desktop app to approve this server.',
+          );
+        }
+      } else if (state === 'needs_review') {
+        // The chip says Needs Allow; there is no reason line to add.
+        act('Permissions', openReview);
+      } else if (state === 'needs_prepare') {
+        note(
+          launch.reason || 'This server’s packages need to be prepared before it can start.',
+          '#b26a00',
+        );
+        // Only offer Permissions when the user can still change their mind about the grants. While
+        // a prepare job is actively building, any Approve would start a second one.
+        if (!(launch.preparing === true)) act('Permissions', openReview);
+      } else if (state === 'connecting') {
+        // The chip says Preparing; there is no reason line to add.
+      } else if (state === 'failed') {
+        if (launch.reason) note(launch.reason, '#b3261e');
+        act('Permissions', openReview);
+      } else if (state === 'disabled') {
+        // The user switched this server off. Nothing failed and there is no step to take, so the chip says Off and
+        // the row offers no launch action — Permissions would open a dialog whose only answer is "it is off".
+      } else if (state === 'connected') {
+        act('Permissions', openReview);
+      } else {
+        act('Permissions', openReview); // an older backend without a launch state; the dialog explains what is needed
+      }
     }
 
     const editBtn = document.createElement('button');
-    editBtn.className = 'btn-ghost';
-    editBtn.style.cssText = 'font-size:.78rem';
+    editBtn.className = 'btn-ghost btn-sm';
     editBtn.textContent = 'Edit';
     editBtn.addEventListener('click', () => {
       if (typeof window.openMcpEditModal !== 'function') return;
-      window.openMcpEditModal(c, { onSuccess: () => _loadMcpConnections() });
+      window.openMcpEditModal(c, { onSuccess: () => _watchMcpConnections() });
     });
 
-    const delBtn = document.createElement('button');
-    delBtn.className = 'btn-ghost';
-    delBtn.style.cssText = 'font-size:.78rem';
-    delBtn.textContent = 'Remove';
-    delBtn.addEventListener('click', () => _deleteMcpConnection(c.id, c.name, c.plugin_id));
-
+    // Edit is always last so the column lines up; Remove lives inside Edit.
     actions.appendChild(editBtn);
-    actions.appendChild(delBtn);
     row.appendChild(dot);
     row.appendChild(info);
     row.appendChild(actions);
@@ -20834,9 +23118,24 @@ function _renderMcpConnections(connections) {
     // setup" button is correctly gated on non-empty missing_secrets so it
     // won't show either). Mirrors the same condition the "Complete setup"
     // button above is gated on.
+    //
+    // The launch state paints the dot right on first paint and stays the
+    // authority for shape (off/blocked/needs_*/failed are never pinged — a
+    // server the user switched off, or one waiting on the user, must not be
+    // spawned just to colour its dot). But a *connected* row must still be
+    // pinged: the list is a snapshot, and a server that died after it was
+    // fetched would otherwise keep a green dot. So only a connected launch
+    // state falls through to the health ping.
+    const launchDot = _mcpDotClass(c);
+    const launchState = c.launch ? c.launch.state : '';
     if (c.enabled === false && (c.missing_secrets || []).length) {
       dot.title = 'Pending setup';
+    } else if (launchDot && launchState !== 'connected') {
+      dot.className = 'section-status ' + launchDot;
+      const entry = SKILL_MAP[c.id];
+      if (entry) entry.connected = launchDot === 'st-ok';
     } else {
+      if (launchDot) dot.className = 'section-status ' + launchDot;
       _checkMcpHealth(c.id, dot);
     }
   }
@@ -20863,6 +23162,47 @@ async function _checkMcpHealth(id, dotEl) {
 // A newer load supersedes an older one still in flight, and a failed load drops the inline
 // image hosts, so a stale answer can never keep a host trusted.
 let _mcpLoadGeneration = 0;
+
+// A start runs in the background, so a list loaded right after Allow/Approve shows the old row until the user reloads.
+// Keep reloading while any row is connecting or its packages are being prepared, and for a few loads after the user's
+// own action (the row has not yet flipped to "connecting" when the first reload lands). Bounded (15 min, longer than a
+// package install) so a stuck row cannot poll forever.
+const _MCP_POLL_MS = 2000;
+const _MCP_POLL_MAX = 450;
+let _mcpPollTimer = null;
+let _mcpPollGrace = 0;
+let _mcpPollCount = 0;
+function _scheduleMcpPoll(connections) {
+  clearTimeout(_mcpPollTimer);
+  _mcpPollTimer = null;
+  const busy = connections.some(
+    (c) =>
+      c.connect_status === 'connecting' ||
+      (c.launch && (c.launch.state === 'connecting' || c.launch.preparing === true)),
+  );
+  if (!busy && _mcpPollGrace <= 0) {
+    _mcpPollCount = 0;
+    return;
+  }
+  if (!busy) _mcpPollGrace -= 1;
+  if (++_mcpPollCount > _MCP_POLL_MAX) return;
+  _mcpPollTimer = setTimeout(_loadMcpConnections, _MCP_POLL_MS);
+}
+function _watchMcpConnections() {
+  _mcpPollGrace = 3;
+  _mcpPollCount = 0;
+  return _loadMcpConnections();
+}
+
+// Settings closing cancels a poll nobody can see. Without this, a row still connecting keeps the list re-fetching
+// every 2s in the background for up to five minutes after the drawer is gone.
+function _stopMcpPoll() {
+  clearTimeout(_mcpPollTimer);
+  _mcpPollTimer = null;
+  _mcpPollGrace = 0;
+  _mcpPollCount = 0;
+}
+
 async function _loadMcpConnections() {
   const generation = ++_mcpLoadGeneration;
   try {
@@ -20894,6 +23234,7 @@ async function _loadMcpConnections() {
     );
     window.setInlineImageHosts(data.inline_image_hosts);
     _renderMcpConnections(connections);
+    _scheduleMcpPoll(connections);
   } catch (e) {
     if (generation === _mcpLoadGeneration) window.setInlineImageHosts([]);
     console.error('Failed to load MCP connections', e);
@@ -21934,9 +24275,16 @@ async function _saveGoogleWsCredentials() {
     saveBtn.textContent = 'Update';
     // Always reconnect: the running server only reads the client secret and
     // default account at launch, so a changed value must restart it.
-    msg.textContent = '✓ Saved — connecting…';
-    msg.style.color = 'var(--success)';
-    const connected = await _connectGoogleWorkspace();
+    msg.style.color = 'var(--text-sub)';
+    saveBtn.textContent = 'Updating…';
+    const stopProgress = _showGoogleWsProgress(msg);
+    let connected = false;
+    try {
+      connected = await _connectGoogleWorkspace();
+    } finally {
+      stopProgress();
+      saveBtn.textContent = 'Update';
+    }
     if (connected) {
       msg.textContent = '';
     } else {
@@ -21954,6 +24302,31 @@ async function _saveGoogleWsCredentials() {
     msg.style.color = 'var(--danger)';
   }
   saveBtn.disabled = false;
+}
+
+// Shows the stage the connect is on (the same text the status row carries) beside a swimming gator, plus a first-run
+// hint after 15s, so Update never leaves a static screen while the server starts. Returns a stop function.
+function _showGoogleWsProgress(msg) {
+  const started = Date.now();
+  const icon = document.createElement('span');
+  icon.className = 'gator-chomp';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.textContent = '🐊';
+  const label = document.createElement('span');
+  label.setAttribute('role', 'status');
+  const paint = () => {
+    const stage = document.getElementById('google-ws-detail')?.textContent || '';
+    const slow = Date.now() - started > 15000 ? ' The first start can take a minute.' : '';
+    label.textContent = ' Saved. ' + (stage || 'Connecting…') + slow;
+  };
+  msg.textContent = '';
+  msg.append(icon, label);
+  paint();
+  const timer = setInterval(paint, 500);
+  return () => {
+    clearInterval(timer);
+    msg.textContent = '';
+  };
 }
 
 // A local Workspace MCP server can need a few seconds to accept its first
@@ -22009,8 +24382,8 @@ async function _refreshGoogleWsStatus(resetRetries = true) {
       // but it may also have been caught during local-server startup; recheck
       // briefly so the dot recovers without requiring Ctrl+R.
       dot.className = 'section-status st-err';
-      detail.textContent =
-        'Server unreachable' + (data.connect_error ? ' · ' + data.connect_error : '');
+      const why = _mcpErrorHeadline(data.connect_error);
+      detail.textContent = 'Server unreachable' + (why ? ' · ' + why : '');
       connectBtn?.classList.add('hidden');
       disconnectBtn?.classList.remove('hidden');
       _retryGoogleWsStatus();
@@ -22043,7 +24416,8 @@ async function _pollGoogleWsStatus() {
       }
       if (data.connect_status === 'failed' || data.connect_error) {
         if (detail)
-          detail.textContent = 'Failed: ' + (data.connect_error || 'connection attempt timed out');
+          detail.textContent =
+            'Failed: ' + (_mcpErrorHeadline(data.connect_error) || 'connection attempt timed out');
         if (dot) dot.className = 'section-status st-err';
         if (connectBtn) {
           connectBtn.disabled = false;
@@ -22117,20 +24491,64 @@ async function _connectGoogleWorkspace() {
     // For HTTP presets with a command, spawn the server first
     if (resolved.transport === 'http' && resolved.command) {
       detail.textContent = 'Starting server (this may take a moment)…';
-      const spawnResp = await fetch('/api/config/mcp/presets/spawn', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: server.name,
-          transport: server.transport,
-          command: server.command,
-          args: server.args,
-          url: server.url || '',
-          env_mapping: server.env_mapping || {},
-          env_defaults: server.env_defaults || {},
-        }),
-      });
-      const spawnData = await spawnResp.json();
+      const spawnOnce = () =>
+        fetch('/api/config/mcp/presets/spawn', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: server.name,
+            transport: server.transport,
+            command: server.command,
+            args: server.args,
+            url: server.url || '',
+            env_mapping: server.env_mapping || {},
+            env_defaults: server.env_defaults || {},
+          }),
+        }).then(async (r) => ({ status: r.status, data: await r.json() }));
+      let spawnData;
+      try {
+        spawnData = (await spawnOnce()).data;
+      } catch (e) {
+        throw new Error('Failed to start server');
+      }
+      // A preset listener cannot run in the sandbox, so the backend starts it only behind the native-dialog consent.
+      // Ask for that consent here (the shell draws a dialog a page cannot) and spawn again once it is stored — the
+      // same step the Settings row offers, so both routes to Google Workspace end on the same approval.
+      const launch = spawnData && spawnData.launch;
+      if (!spawnData.ok && launch && launch.state === 'needs_host') {
+        if (launch.host_consent_available !== true) {
+          // Not launch.reason: that describes the server ("it runs a local server on a port"), not the one thing that
+          // fixes this — the app was started without the channel that signs an approval, so it must be relaunched.
+          throw new Error(
+            'AI Gator was started without its consent channel. Relaunch it from the desktop app and try again.',
+          );
+        }
+        if (!(window.gatorShell && typeof window.gatorShell.requestHostConsent === 'function')) {
+          throw new Error('Open AI Gator from the desktop app to allow its local server to start.');
+        }
+        detail.textContent = 'Waiting for your approval…';
+        const consent = await window.gatorShell.requestHostConsent(spawnData.connection_id);
+        if (consent && consent.cancelled)
+          throw new Error('You did not allow it, so it was not started.');
+        if (!consent || !consent.ok)
+          throw new Error((consent && consent.error) || 'Could not allow the server.');
+        detail.textContent = 'Starting server (this may take a moment)…';
+        spawnData = (await spawnOnce()).data;
+        if (!spawnData.ok && spawnData.launch && spawnData.launch.state === 'blocked') {
+          throw new Error(
+            spawnData.launch.reason ||
+              spawnData.error ||
+              'Administrator policy blocked this server.',
+          );
+        }
+        if (!spawnData.ok && spawnData.launch && spawnData.launch.state === 'needs_host') {
+          throw new Error(
+            spawnData.error ||
+              spawnData.launch.reason ||
+              'Host approval did not enable this server.',
+          );
+        }
+      }
       if (!spawnData.ok) throw new Error(spawnData.error || 'Failed to start server');
       // The spawn endpoint now waits for the port to be ready before
       // returning (up to 30s for uvx package fetch on first run), so no

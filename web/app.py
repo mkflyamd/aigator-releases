@@ -60,13 +60,14 @@ if not _mig.get("ok"):
 sweep_legacy_secrets()
 
 import shared
-from tool_validation import validate_tool_inputs
+from tool_validation import missing_required_args, validate_tool_inputs
 
 logger = logging.getLogger(__name__)
 
 # ── Route imports ─────────────────────────────────────────────────────────────
 from routes.email import router as email_router
 from routes.drafts import router as drafts_router
+from routes.queue_routes import router as queue_router
 from routes.slack import router as slack_router
 from routes.teams import router as teams_router
 from routes.jira import router as jira_router
@@ -79,9 +80,12 @@ from routes.aigator import router as aigator_router
 from routes.usage_sharing import router as usage_sharing_router
 from routes.config_routes import router as config_router
 from routes.host_shell_routes import router as host_shell_router
+from routes.runs_routes import router as runs_router
 from routes.permissions_routes import router as permissions_router
 from routes.workflow import router as workflow_router
 from routes.sandbox_routes import router as sandbox_router
+from routes.relay_routes import router as relay_router
+from routes.remote_control import router as remote_control_router
 from routes.auth import router as auth_router
 from routes.health import router as health_router
 from routes.chat import router as chat_router
@@ -99,6 +103,7 @@ from routes.updater import router as updater_router
 from routes.mcp_routes import router as mcp_router
 from routes.terminal import router as terminal_router
 from routes.generic_agent_routes import router as generic_agent_router
+from routes.agent_session_routes import router as agent_session_router
 from routes.extension_setup import router as extension_setup_router
 from routes.helper import router as helper_router
 from routes.debug_routes import router as debug_router
@@ -108,6 +113,7 @@ from routes.recorder import router as recorder_router
 from routes.dictation import router as dictation_router
 from routes.demo_clips import router as demo_clips_router
 from routes.demo_projects import router as demo_projects_router
+import agent_mcp
 import updater as _updater
 
 # ── Apply config to environment ──────────────────────────────────────────────
@@ -305,15 +311,6 @@ _load_mcp_connections()
 
 # ── Tool execution (used by lifespan worker and chat route) ──────────────────
 
-# (tool_name, arg) pairs where an empty string is a legitimate value for a
-# required arg, so it must NOT be treated as a truncated/missing arg (#25):
-# writing an empty file, or replacing matched text with nothing (deletion).
-_EMPTY_OK_REQUIRED = {
-    ("write_file", "content"),
-    ("edit_file", "new_str"),
-    ("update_onenote_page", "content"),
-}
-
 # ── Browser empty-result circuit breaker (context-scoped) ────────────────────
 # Keyed by (context_id, url_key) so two independent tabs/users navigating the
 # same URL never share a count. TTL-evicted to prevent unbounded growth.
@@ -402,6 +399,8 @@ def _tool_execution_outcome(result: object) -> tuple[str, str | None]:
         return "rejected", "unknown_tool"
     if result.get("_mcp_auth_error"):
         return "error", "mcp_auth_error"
+    if result.get("_mcp_needs_host"):
+        return "error", "mcp_needs_host"
     return "error", "tool_error"
 
 
@@ -428,6 +427,9 @@ async def execute_tool(
     outcome_state: dict[str, str | None] = {}
     telemetry = None
     mcp_token = None
+    from runs.turn import current_turn
+
+    turn_token = current_turn.set(task_id or "")
     try:
         import turn_telemetry as telemetry
         mcp_token = telemetry.mcp_audit_suppressed.set(name.startswith("mcp-"))
@@ -446,6 +448,7 @@ async def execute_tool(
         error_code = "tool_exception"
         return {"error": str(exc)}
     finally:
+        current_turn.reset(turn_token)
         if telemetry is not None and mcp_token is not None:
             telemetry.mcp_audit_suppressed.reset(mcp_token)
         _schedule_tool_telemetry(
@@ -494,16 +497,9 @@ async def _execute_tool_impl(
                                inspect.Parameter.KEYWORD_ONLY)
                 and p.name != "_context_id"
             ]
-            def _is_blank(v) -> bool:
-                # A truncated tool call can deliver a required arg present but empty;
-                # treat "" / whitespace-only as missing, same as absent (#25).
-                return v is None or (isinstance(v, str) and v.strip() == "")
-
-            missing = [
-                r for r in required
-                if r not in inputs
-                or (_is_blank(inputs[r]) and (name, r) not in _EMPTY_OK_REQUIRED)
-            ]
+            # Shared with the agent loop, which uses the same list to skip the running indicator for
+            # a call that never runs (#25).
+            missing = missing_required_args(name, inputs)
             if missing:
                 try:
                     payload_bytes = len(json.dumps(inputs, default=str).encode("utf-8"))
@@ -543,6 +539,13 @@ async def _execute_tool_impl(
         if isinstance(result, dict) and result.get("_mcp_auth_error"):
             shared.notify_all({
                 "type": "mcp_auth_error",
+                "connection_id": result.get("_connection_id", ""),
+                "name": result.get("_connection_name", ""),
+            })
+        # MCP needs host — broadcast a notification so the chat UI can offer an inline consent button.
+        if isinstance(result, dict) and result.get("_mcp_needs_host"):
+            shared.notify_all({
+                "type": "mcp_needs_host",
                 "connection_id": result.get("_connection_id", ""),
                 "name": result.get("_connection_name", ""),
             })
@@ -869,6 +872,8 @@ async def lifespan(app):
             except Exception:
                 pass
 
+    import agent_suspend as _agent_suspend
+    _agent_suspend_task = asyncio.create_task(_agent_suspend.run())
     _cleanup_task = asyncio.create_task(_chat_store_cleanup())
     _logging_retention_task = asyncio.create_task(_logging_retention_loop())
 
@@ -896,6 +901,9 @@ async def lifespan(app):
     from teams_remote_control import teams_remote_control_loop
     _teams_remote_control_task = asyncio.create_task(teams_remote_control_loop())
 
+    from remote.loop import remote_control_loop
+    _remote_control_task = asyncio.create_task(remote_control_loop())
+
     # Remove AppContainer ACEs left by a crashed sandboxed run (Windows; no-op elsewhere), end MCP servers a dead backend
     # left running and delete the sandbox folders of connections that no longer exist.
     asyncio.create_task(asyncio.to_thread(sweep_sandbox_leftovers))
@@ -903,6 +911,10 @@ async def lifespan(app):
     # Probe WSL for coding agents now so the first agent menu or handoff dialog is instant.
     import generic_agent as _generic_agent
     _generic_agent.warm_agent_caches()
+
+    # Runs still active when the backend last stopped become "interrupted"; their leftover processes are swept.
+    from runs.supervisor import get_supervisor as _get_run_supervisor
+    asyncio.create_task(asyncio.to_thread(_get_run_supervisor().reconcile))
 
     # Respawn any spawned preset MCP servers that were orphaned by a restart
     # (e.g. Google Workspace's workspace-mcp process), then start the background
@@ -920,13 +932,14 @@ async def lifespan(app):
     _logging_retention_task.cancel()
     _catalog_sync_task.cancel()
     _teams_remote_control_task.cancel()
-    for _t in (_update_check_task, _usage_report_task, _cleanup_task, _logging_retention_task, _catalog_sync_task, _teams_remote_control_task):
+    _remote_control_task.cancel()
+    _agent_suspend_task.cancel()
+    for _t in (_update_check_task, _usage_report_task, _cleanup_task, _logging_retention_task, _catalog_sync_task, _teams_remote_control_task, _remote_control_task, _agent_suspend_task):
         try:
             await _t
         except asyncio.CancelledError:
             pass
-    from sandbox import host_requests as _host_requests
-    _host_requests.stop_all()
+    _get_run_supervisor().stop_all()
     # Cancel in-flight chat tasks so they don't block shutdown holding the
     # per-context lock. Without this, a stuck turn blocks uvicorn's lifespan
     # shutdown until the watchdog's 10s timeout force-kills the process.
@@ -967,10 +980,15 @@ async def lifespan(app):
 
 app = FastAPI(title="AI Gator", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
+# Agents wake each other here. Deliberately a mounted sub-app, outside the route table and so
+# outside the CSRF inventory: CSRF guards browser calls made with ambient credentials, and this
+# door takes none. Every request needs the bearer token Gator issued to that one agent session.
+app.mount(agent_mcp.MOUNT_PATH, agent_mcp.app)
 
 # ── Routers ──────────────────────────────────────────────────────────────────
 app.include_router(email_router)
 app.include_router(drafts_router)
+app.include_router(queue_router)
 app.include_router(slack_router)
 app.include_router(teams_router)
 app.include_router(jira_router)
@@ -985,7 +1003,10 @@ app.include_router(config_router)
 app.include_router(auth_router)
 app.include_router(sandbox_router)
 app.include_router(host_shell_router)
+app.include_router(runs_router)
 app.include_router(permissions_router)
+app.include_router(relay_router)
+app.include_router(remote_control_router)
 app.include_router(health_router)
 app.include_router(chat_router)
 app.include_router(tasks_router)
@@ -1001,6 +1022,7 @@ app.include_router(updater_router)
 app.include_router(mcp_router)
 app.include_router(terminal_router)
 app.include_router(generic_agent_router)
+app.include_router(agent_session_router)
 app.include_router(extension_setup_router)
 app.include_router(helper_router)
 app.include_router(debug_router)

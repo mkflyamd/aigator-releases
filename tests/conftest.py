@@ -7,8 +7,10 @@ tests that monkeypatch these can't leak into siblings — the root cause of
 order-dependent failures in test_skill_cap_always_on, test_skill_slash_alias,
 test_turn_telemetry, and shell_runner tests.
 """
+import asyncio
 import atexit
 import copy
+import inspect
 import os
 import shutil
 import sys
@@ -44,6 +46,59 @@ def _isolated_secure_store(tmp_path, monkeypatch):
         secure_store, "_unprotect", lambda b: b[len(b"FAKE:"):][::-1]
     )
     yield
+
+
+@pytest.fixture
+def autosend_gate(monkeypatch):
+    """The self-chat auto-send gate, set on purpose. Starts on; a test turns it off with
+    `autosend_gate["on"] = False`."""
+    from relay import settings
+
+    gate = {"on": True}
+    monkeypatch.setattr(settings, "self_chat_autosend_allowed", lambda: gate["on"])
+    return gate
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_remote_state(tmp_path, monkeypatch):
+    """The remote-control window is stored in ~/.gator; tests must never write there."""
+    from remote import state
+
+    monkeypatch.setattr(state, "_shared", state.State(tmp_path / "remote-state.json"))
+    yield
+
+
+@pytest.fixture
+async def _remote_tasks_end_with_the_test(monkeypatch):
+    """Queued sends, reply parts and wakes are tasks of the test's loop: none may outlive it."""
+    from remote.runner import RemoteRunner
+
+    runners = []
+    init = RemoteRunner.__init__
+
+    def record(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        runners.append(self)
+
+    monkeypatch.setattr(RemoteRunner, "__init__", record)
+    yield
+    tasks = [task for runner in runners for task in runner._wakes]
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def pytest_collection_modifyitems(items):
+    for item in items:
+        if item.path.name.startswith("test_remote_") and inspect.iscoroutinefunction(getattr(item, "obj", None)):
+            item.add_marker(pytest.mark.usefixtures("_remote_tasks_end_with_the_test"))
+
+
+@pytest.fixture(autouse=True)
+def _no_pause_between_reply_parts(monkeypatch):
+    from remote import runner
+
+    monkeypatch.setattr(runner, "PART_PAUSE_SECONDS", 0.0)
 
 
 @pytest.fixture(autouse=True)
@@ -112,6 +167,19 @@ def _restore_shared_state():
             config.WORK_DIR = snapshots["config"]["WORK_DIR"]
         if snapshots["config"]["TASKS_DB"] is not None:
             config.TASKS_DB = snapshots["config"]["TASKS_DB"]
+
+
+@pytest.fixture(autouse=True)
+def _fresh_run_supervisor(tmp_path):
+    """A new Run Supervisor over a temp store per test, so runs never leak between tests."""
+    from runs.records import RunStore
+    from runs.supervisor import RunSupervisor, reset_supervisor
+
+    supervisor = RunSupervisor(RunStore(tmp_path / "runs.db"))
+    reset_supervisor(supervisor)
+    yield supervisor
+    supervisor.stop_all()
+    reset_supervisor(None)
 
 
 @pytest.fixture(autouse=True)

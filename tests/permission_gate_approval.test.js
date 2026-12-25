@@ -28,8 +28,17 @@ test('the global fetch wrapper refreshes a stale CSRF token and retries once', (
 });
 
 test('a failed approval offers Ask again instead of a dead end', () => {
-  // Other cards (the host-command card) have their own Ask again; this one is the chat permission gate's.
+  // Other cards (the host-command card) have their own Ask again; this one is the chat permission
+  // gate's, so assert on the button that resends the saved _permissionResendPayload — not on any
+  // 'Ask again' in the file, which the host-command card satisfies too.
   const offsets = [...app.matchAll(/'Ask again'/g)].map((m) => m.index);
   assert(offsets.length > 0);
-  assert(offsets.some((i) => /doSend\(retryPayload\)/.test(app.slice(i, i + 300))));
+  const mine = offsets.filter((i) =>
+    app.slice(Math.max(0, i - 600), i + 300).includes('_permissionResendPayload'),
+  );
+  assert(mine.length > 0, 'the permission card builds its own Ask again');
+  assert(
+    mine.some((i) => /doSend\(retryPayload\)/.test(app.slice(i, i + 300))),
+    'that button resends the saved permission payload',
+  );
 });

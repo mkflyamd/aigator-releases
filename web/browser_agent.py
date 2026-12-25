@@ -839,6 +839,58 @@ def playwright_chromium_installed() -> bool:
     )
 
 
+# ── Which browser is the OS default ──────────────────────────────────────────
+
+def _native_browser_installed(engine: str) -> bool:
+    """True when Chrome/Edge's executable is present on disk."""
+    paths = _EDGE_PATHS if engine == "edge" else _CHROME_PATHS
+    return any(os.path.isfile(p) for p in paths)
+
+
+def _read_os_default_engine() -> str | None:
+    """Return 'chrome' or 'edge' when the OS default browser is one of them.
+
+    Windows stores the user's http/https choice as a ProgId under the
+    UserChoice key. Chrome registers as ChromeHTML, Edge as MSEdgeHTM/MSEdgeDHTML.
+    """
+    try:
+        import winreg
+    except Exception:
+        return None
+    key_path = (
+        r"Software\Microsoft\Windows\Shell\Associations"
+        r"\UrlAssociations\http\UserChoice"
+    )
+    for scheme in ("http", "https"):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path.replace("\\http\\", "\\" + scheme + "\\")) as k:
+                prog, _ = winreg.QueryValueEx(k, "ProgId")
+        except OSError:
+            continue
+        prog = (prog or "").lower()
+        if "chrome" in prog:
+            return "chrome"
+        if "edge" in prog or "msedge" in prog:
+            return "edge"
+    return None
+
+
+def default_browser_engine() -> dict:
+    """Pick the engine to preselect: the OS default, else any installed, else Playwright.
+
+    Returns {"engine": "chrome"|"edge"|"pw", "installed": {...}}.
+    """
+    installed = {"chrome": _native_browser_installed("chrome"), "edge": _native_browser_installed("edge")}
+    default = _read_os_default_engine()
+    if default and installed.get(default):
+        return {"engine": default, "installed": installed}
+    if installed["chrome"]:
+        return {"engine": "chrome", "installed": installed}
+    if installed["edge"]:
+        return {"engine": "edge", "installed": installed}
+    return {"engine": "pw", "installed": installed}
+
+
 def _cdp_endpoint_identity(port: int) -> str:
     """Return the product identity reported by a local CDP endpoint, if any."""
     import json
@@ -886,18 +938,17 @@ def _cdp_port_ready(port: int, timeout: float = 10.0) -> bool:
     return False
 
 
-def _ensure_native_browser(
-    exe: str, port: int, profile_dir: str | None, profile_name: str = "Default"
-) -> bool:
-    """Launch native browser with remote debugging if not already listening on port.
+def _ensure_native_browser(exe: str, port: int, profile_dir: str) -> bool:
+    """Launch native browser in Gator's isolated profile with remote debugging.
+
+    ``--user-data-dir`` is required: Chrome 136+ ignores the debug port on the
+    default user-data directory, and Gator must never open the user's real
+    profile for automation.
 
     Args:
         exe: path to Chrome/Edge executable
         port: CDP port number
-        profile_dir: path to user-data-dir, or None for personal profile mode
-                     (uses Chrome's default profile)
-        profile_name: Chrome profile directory name for personal mode e.g. "Default", "Profile 1"
-                      Bypasses the profile picker when multiple profiles exist.
+        profile_dir: path to Gator's isolated user-data-dir
     """
     global _native_browser_proc
     import subprocess
@@ -920,34 +971,21 @@ def _ensure_native_browser(
     if _native_browser_proc is not None and _native_browser_proc.poll() is not None:
         _native_browser_proc = None
 
-    if profile_dir:
-        # Gator profile: isolated, all stealth flags
-        os.makedirs(profile_dir, exist_ok=True)
-        cmd = [
-            exe,
-            f"--remote-debugging-port={port}",
-            f"--user-data-dir={profile_dir}",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-infobars",
-            "--disable-blink-features=AutomationControlled",
-            "--start-maximized",
-        ]
-    else:
-        # Personal profile: minimal flags only — avoids Chrome's
-        # "unsupported command-line flag" warning bar.
-        # --profile-directory bypasses the profile picker when multiple profiles exist.
-        cmd = [
-            exe,
-            f"--remote-debugging-port={port}",
-            f"--profile-directory={profile_name}",
-        ]
+    os.makedirs(profile_dir, exist_ok=True)
+    cmd = [
+        exe,
+        f"--remote-debugging-port={port}",
+        f"--user-data-dir={profile_dir}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-infobars",
+        "--disable-blink-features=AutomationControlled",
+        "--start-maximized",
+    ]
 
     _log.info(
-        "[browser] Launching native browser: %s (profile=%s/%s)",
+        "[browser] Launching native browser: %s (profile=gator/isolated)",
         os.path.basename(exe),
-        "gator" if profile_dir else "personal",
-        profile_name if not profile_dir else "isolated",
     )
     _native_browser_proc = subprocess.Popen(
         cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **no_window_kwargs()
@@ -1086,41 +1124,28 @@ async def _browser_task_impl(
         native_exe = None
         cdp_url = None
         if use_native:
-            browser_profile = cfg.get("browser_profile", "")
-            if not browser_profile:
-                return {
-                    "ok": False,
-                    "needs_profile_choice": True,
-                    "error": (
-                        "Before using the native browser, choose a profile mode:\n\n"
-                        "**Personal** — Uses your existing Chrome logins and cookies. "
-                        "Best for interactive tasks where you're already logged in.\n\n"
-                        "**Gator** — Uses a separate, isolated browser profile. "
-                        "Best for background tasks and clean sessions.\n\n"
-                        "Set this in Settings \u2192 Browser Engine \u2192 Profile, or tell me which you'd prefer."
-                    ),
-                }
-
+            # Always Gator's isolated profile. Chrome 136+ refuses a debugging
+            # port on the default user-data directory, and pointing Gator at
+            # the user's real profile would mean touching their browser data.
+            # Any legacy "personal" setting is treated as Gator's own window.
+            browser_profile = "gator"  # used in the log line and session mode key
             prefer = cfg.get("browser_prefer", "auto")
-            # For personal mode, which Chrome profile to use (bypasses profile picker)
-            profile_name = cfg.get("browser_profile_name", "Default")
             native_exe = _find_native_browser(prefer)
+            if prefer in ("chrome", "edge"):
+                expected_exe = _EDGE_PATHS if prefer == "edge" else _CHROME_PATHS
+                native_exe = next((path for path in expected_exe if os.path.isfile(path)), None)
             if native_exe:
-                if browser_profile == "personal":
-                    profile_dir = None
-                else:
-                    profile_dir = os.path.join(
-                        os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
-                        "AIGator",
-                        "BrowserProfile",
-                    )
+                profile_dir = os.path.join(
+                    os.environ.get("LOCALAPPDATA", os.path.expanduser("~")),
+                    "AIGator",
+                    "BrowserProfile",
+                )
                 ready = await asyncio.get_event_loop().run_in_executor(
                     None,
                     _ensure_native_browser,
                     native_exe,
                     _NATIVE_CDP_PORT,
                     profile_dir,
-                    profile_name,
                 )
                 if ready:
                     cdp_url = f"http://127.0.0.1:{_NATIVE_CDP_PORT}"
@@ -1134,35 +1159,26 @@ async def _browser_task_impl(
                         "[browser] Native browser failed to start on CDP port %d",
                         _NATIVE_CDP_PORT,
                     )
-                    # Detect most likely cause: Chrome already running (personal mode conflict)
-                    _chrome_conflict = browser_profile == "personal"
-                    if _chrome_conflict:
-                        _err = (
-                            "Chrome couldn't start with the debug port — Chrome is likely already open. "
-                            "To use Personal mode: close Chrome first, then retry. "
-                            "Or switch to **Gator (isolated)** profile in Settings → Browser Engine "
-                            "which works even when Chrome is already running."
-                        )
-                    else:
-                        _err = (
-                            "Chrome/Edge could not be started for native browser mode. "
-                            "Try switching to **Gator (isolated)** profile in Settings → Browser Engine, "
-                            "or switch the engine to Playwright."
-                        )
+                    _err = (
+                        f"{prefer.title()} could not start for browser automation. "
+                        "Try reopening the task or choose Playwright in Settings."
+                    )
                     return {"ok": False, "error": _err}
             else:
                 _log.error("[browser] No Chrome/Edge executable found on this machine")
                 return {
                     "ok": False,
                     "error": (
-                        "No Chrome or Edge installation found. Native browser mode requires "
-                        "Chrome or Edge to be installed. Install one, or switch to Playwright "
-                        "in Settings → Browser Engine."
+                        f"{prefer.title()} is not installed. Install it, choose another browser, "
+                        "or switch to Playwright in Settings."
                     ),
                 }
 
         # Reuse browser session if available, matching headless/proxy/cloud/native/mode
-        _mode_key = f"{headless}:{mode}:{proxy_url}:{use_cloud}:{cdp_url}"
+        profile_key = (
+            f"{os.path.normcase(os.path.abspath(native_exe or ''))}:{browser_profile}"
+        ) if use_native else ""
+        _mode_key = f"{headless}:{mode}:{proxy_url}:{use_cloud}:{cdp_url}:{profile_key}"
         _same_mode = (
             _persistent_session
             and _persistent_profile

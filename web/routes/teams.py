@@ -272,6 +272,12 @@ def _skype_send_body(content: str, messagetype: str, imdisplayname: str = "") ->
     return body
 
 
+def _skype_sent_id(result: dict) -> str:
+    """The id of a message just sent. The chatsvc POST answers `{"OriginalArrivalTime": <ms>}` and
+    no `id`; that arrival time is the `id` the message carries when the chat is read back."""
+    return str(result.get("id") or result.get("OriginalArrivalTime") or "")
+
+
 def _get_my_mri() -> str:
     """Return the current user's Skype MRI (8:orgid:{aad-oid}).
 
@@ -976,6 +982,13 @@ def _resolve_to_graph_chat_id(skype_id: str, gc) -> str:
     return skype_id  # fallback — let Graph return its own error
 
 
+# Channel threads keep a read marker native Teams never advances, so they must not
+# feed the rail badge (native counts chats only).
+_NON_CHAT_PRODUCT_TYPES = frozenset(
+    {"TeamsStandardChannel", "TeamsSharedChannel", "TeamsPrivateChannel", "TeamsTeam"}
+)
+
+
 def _normalize_skype_chats(convs: list[dict]) -> list[dict]:
     """Convert Skype API conversation objects to the third-pane response format."""
     from datetime import datetime, timezone
@@ -1202,6 +1215,20 @@ def _normalize_skype_chats(convs: list[dict]) -> list[dict]:
                 if _og and _og != _my_guid:
                     peer_mri = f"8:orgid:{_og}"
 
+        _product = conv.get("product_thread_type") or ""
+        _sent_by_me = bool(
+            _my_guid
+            and conv.get("last_sender_mri", "").split(":")[-1].lower() == _my_guid
+        )
+        badge_unread = (
+            1
+            if unread
+            and _product not in _NON_CHAT_PRODUCT_TYPES
+            and not _product.startswith("StreamOf")
+            and not _sent_by_me
+            else 0
+        )
+
         chats.append(
             {
                 "id": cid,
@@ -1211,6 +1238,7 @@ def _normalize_skype_chats(convs: list[dict]) -> list[dict]:
                 "last_sender": _last_sender,
                 "last_read_time": last_read_time,
                 "unread_count": unread,
+                "badge_unread": badge_unread,
                 "chat_type": chat_type,
                 "peer_mri": peer_mri,
                 "member_emails": [],
@@ -1322,6 +1350,7 @@ def _normalize_teams_chats(
                 "last_sender": last_sender,
                 "last_read_time": last_read_time,
                 "unread_count": unread,
+                "badge_unread": unread,
                 "chat_type": chat.get("chatType", ""),
                 "member_emails": member_emails,
                 "members": member_details,
@@ -3203,7 +3232,7 @@ def tp_teams_send(chat_id: str, req: TeamsSendRequest):
             if skype_mentions:
                 body["properties"] = {"mentions": json.dumps(skype_mentions)}
         print(
-            f"[teams-send] body messagetype={body['messagetype']} content={body['content'][:120]!r}",
+            f"[teams-send] body messagetype={body['messagetype']} content={body['content'][:120]!a}",
             flush=True,
         )
         _send_headers = {
@@ -3236,7 +3265,7 @@ def tp_teams_send(chat_id: str, req: TeamsSendRequest):
 
         result = resp.json() if resp.text else {}
         print(
-            f"[teams-send] sent to {chat_id[:40]} via Skype API, id={result.get('id', '?')}",
+            f"[teams-send] sent to {chat_id[:40]} via Skype API, id={_skype_sent_id(result) or '?'}",
             flush=True,
         )
         # Your own message reorders/updates the chat list — drop the cached list so
@@ -3244,7 +3273,7 @@ def tp_teams_send(chat_id: str, req: TeamsSendRequest):
         _invalidate_chats_cache()
         return {
             "ok": True,
-            "message_id": result.get("id", ""),
+            "message_id": _skype_sent_id(result),
             "created_at": result.get("composetime", ""),
             # Final HTML actually sent — has the real ASM image URLs (not the data:
             # URIs the editor pasted). The optimistic bubble stores this so a later
@@ -3816,7 +3845,7 @@ def tp_teams_new_chat(req: TeamsNewChatRequest):
             f"[teams-new] Sent message to {chat_id[:40]} id={result.get('id', '?')}",
             flush=True,
         )
-        return {"ok": True, "chat_id": chat_id, "message_id": result.get("id", "")}
+        return {"ok": True, "chat_id": chat_id, "message_id": _skype_sent_id(result)}
     except HTTPException:
         raise
     except Exception as e:
@@ -3963,7 +3992,7 @@ async def tp_teams_send_message(req: TeamsSendMessageRequest):
             return {
                 "sent": True,
                 "chat_id": req.chat_id,
-                "message_id": result.get("id", ""),
+                "message_id": _skype_sent_id(result),
             }
 
         # Slow path: no chat_id — resolve recipients and find/create chat via tp_teams_new_chat

@@ -66,6 +66,41 @@ def test_health_check():
     assert r.json()["latency_ms"] == 42
 
 
+def test_preset_spawn_host_consent_refusal_includes_canonical_launch(monkeypatch):
+    from marketplace import mcp_service
+    from routes import mcp_routes
+
+    refused = mcp_service.StartRefused(
+        "This server needs consent", needs_host_consent=True
+    )
+    launch = {"state": "needs_host", "reason": "It needs host access", "host_consent_available": True}
+    monkeypatch.setattr(mcp_service, "host_start", lambda _conn: (_ for _ in ()).throw(refused))
+    monkeypatch.setattr(mcp_service, "launch_state", lambda _conn: launch)
+    monkeypatch.setattr(mcp_routes, "_release_port", lambda _port: "")
+    result = mcp_routes._spawn_server_process("uvx", ["example"], {}, "")
+    assert result["ok"] is False
+    assert result["needs_host_consent"] is True
+    assert result["connection_id"].startswith("preset:")
+    assert result["launch"] == launch
+
+
+def test_preset_spawn_success_includes_launch_state(monkeypatch):
+    from marketplace import mcp_service
+    from routes import mcp_routes
+
+    class Proc:
+        pid = 54321
+
+    launch = {"state": "needs_host", "reason": "Host step", "host_consent_available": True}
+    monkeypatch.setattr(mcp_service, "host_start", lambda _conn: Proc())
+    monkeypatch.setattr(mcp_service, "launch_state", lambda _conn: launch)
+    monkeypatch.setattr(mcp_routes, "_release_port", lambda _port: "")
+    result = mcp_routes._spawn_server_process("uvx", ["example"], {}, "", wait_for_port=False)
+    assert result["ok"] is True
+    assert result["launch"] == launch
+    mcp_routes._spawned_pids.pop("uvx:example", None)
+
+
 def test_add_connection_stdio_success():
     with patch(
         "mcp.service.add_or_update",
@@ -196,3 +231,44 @@ def test_complete_secrets_failure_returns_200_ok_false():
         )
     assert r.status_code == 200
     assert r.json() == {"ok": False, "error": "connect failed"}
+
+
+def test_preset_spawn_keeps_waiting_while_a_slow_first_start_is_still_alive(monkeypatch):
+    from marketplace import mcp_service
+    from routes import mcp_routes
+
+    class Proc:
+        pid = 54322
+
+        def poll(self):
+            return None
+
+    clock = {"now": 0.0}
+    monkeypatch.setattr(mcp_routes.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(mcp_routes.time, "sleep", lambda s: clock.__setitem__("now", clock["now"] + s))
+    monkeypatch.setattr(mcp_routes, "_port_open", lambda host, port: clock["now"] >= 45)
+    monkeypatch.setattr(mcp_service, "host_start", lambda _conn: Proc())
+    monkeypatch.setattr(mcp_service, "launch_state", lambda _conn: {"state": "connected", "reason": ""})
+    monkeypatch.setattr(mcp_routes, "_release_port", lambda _port: "")
+    result = mcp_routes._spawn_server_process("uvx", ["slow"], {}, "http://127.0.0.1:8080/mcp")
+    mcp_routes._spawned_pids.pop("uvx:slow", None)
+    assert result["ok"] is True and result["ready"] is True
+
+
+def test_connect_starts_the_same_background_connect_prepare_and_allow_use():
+    # A failed server (a killed backend, a refused start) is turned back on by connecting it again, which registers its
+    # tools. A health check only pings: it never enables the server, so Start could never finish.
+    with patch("mcp.manager.connect_after_preparation",
+               return_value={"ok": True, "id": "c1", "status": "connecting"}) as connect:
+        r = client.post("/api/config/mcp/c1/connect")
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
+    connect.assert_called_once_with("c1")
+
+
+def test_connect_reports_a_refusal_as_a_plain_reason():
+    with patch("mcp.manager.connect_after_preparation",
+               return_value={"ok": False, "error": "This server needs your approval before it can start."}):
+        r = client.post("/api/config/mcp/c1/connect")
+    assert r.status_code == 200
+    assert r.json() == {"ok": False, "error": "This server needs your approval before it can start."}

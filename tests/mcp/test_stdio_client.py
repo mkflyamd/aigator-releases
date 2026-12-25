@@ -76,6 +76,27 @@ def test_env_merge_preserves_path():
         client.close()
 
 
+def test_the_handshake_waits_for_a_sign_in_but_later_calls_do_not(monkeypatch):
+    """A server such as mcp-remote opens the browser and waits for the sign-in before it answers `initialize`, so the
+    handshake gets minutes; every later request keeps the short per-request budget."""
+    waits = {}
+    original = StdioMCPClient._send
+
+    def spy(self, method, params=None, timeout=None):
+        waits[method] = timeout
+        return original(self, method, params, timeout)
+
+    monkeypatch.setattr(StdioMCPClient, "_send", spy)
+    client = StdioMCPClient(_cfg())
+    try:
+        client.list_tools()
+    finally:
+        client.close()
+
+    assert waits["initialize"] >= 300
+    assert waits["tools/list"] is None
+
+
 def test_timeout_kills_hung_server():
     import time
 
@@ -120,6 +141,68 @@ def test_invalid_json_response():
         with pytest.raises(RuntimeError) as ei:
             client.call("garbage", {})
         assert "invalid JSON" in str(ei.value)
+    finally:
+        client.close()
+
+
+def test_undecodable_stdout_fails_fast_with_a_protocol_error():
+    """#146 pin: bytes that are not UTF-8 on stdout are a protocol error to the caller, never an
+    answer of replacement text and never a leak or a hang.
+
+    `json.loads` on the raw line raises UnicodeDecodeError, not JSONDecodeError; `_route` must
+    treat it like undecodable output and hand the line to its waiter, where `_exchange` names
+    the cause. Without that, the error escapes the reader loop, waiters wake on EOF, and the
+    caller gets a bare subprocess.TimeoutExpired (or hangs to its timeout) instead of a failure
+    it can report. The replacement char in the message is the *report* of the raw bytes; no
+    answer reaches the caller — a stall would raise TimeoutError, not RuntimeError."""
+    client = StdioMCPClient(_cfg())
+    client._timeout = 5.0
+    try:
+        with pytest.raises(RuntimeError) as ei:
+            client.call("badutf8", {})
+        assert "invalid JSON" in str(ei.value), (
+            f"the failure must name the cause, got: {str(ei.value)!r}"
+        )
+    finally:
+        client.close()
+
+
+def test_undecodable_stderr_does_not_stall_server_and_is_bounded():
+    """#146 pin, rewritten against main: undecodable bytes on stderr must not stall the
+    server — the call answers, the reader survives, later calls still work — and stderr
+    retention stays bounded: the ring keeps the last STDERR_LIMIT bytes (older bytes
+    dropped, never retained), and _stderr_tail replace-decodes them."""
+    import time
+
+    from sandbox.spawned import STDERR_LIMIT
+
+    client = StdioMCPClient(_cfg())
+    proc = client._proc
+    try:
+        out = client.call("noisy", {}, timeout=30)
+        assert out == "done", "heavy undecodable stderr must not stall the server"
+
+        deadline = time.monotonic() + 5.0
+        raw = b""
+        while time.monotonic() < deadline:
+            raw = proc.stderr_tail()
+            if raw.endswith(b"undecodable log line 19999\n"):
+                break
+            time.sleep(0.05)
+        assert raw.endswith(b"undecodable log line 19999\n"), (
+            "the ring must keep the TAIL of the flood, not the head"
+        )
+        assert len(raw) == STDERR_LIMIT, (
+            f"retention must be bounded: the ring holds {len(raw)} bytes, the cap is {STDERR_LIMIT}"
+        )
+
+        tail = client._stderr_tail()
+        assert isinstance(tail, str)
+        assert "�" in tail, "undecodable bytes must be replacement-decoded at the tail"
+
+        assert "alive" in client.call("echo", {"text": "alive"}), (
+            "the stderr reader must survive the flood and the session must stay usable"
+        )
     finally:
         client.close()
 
@@ -197,7 +280,8 @@ def test_acquire_pooled_poisons_old_queue_on_restart():
     def _reader():
         t0 = time.monotonic()
         try:
-            val = client._queue.get(timeout=10.0)  # would normally hang 10s
+            _, box = client._open_mailbox()
+            val = box.get(timeout=10.0)  # would normally hang 10s
         except Exception as e:
             val = e
         result.append(time.monotonic() - t0)

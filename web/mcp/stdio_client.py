@@ -31,7 +31,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from proc_utils import ensure_bundled_node_on_path, no_window_kwargs
+from proc_utils import bind_to_backend_lifetime, ensure_bundled_node_on_path, no_window_kwargs
 from sandbox.spawned import STDERR_LIMIT, SandboxProcess
 
 _log = logging.getLogger(__name__)
@@ -48,6 +48,7 @@ _INIT_PARAMS = {
 }
 
 _EOF = object()  # sentinel pushed by reader thread when stdout closes
+_ABANDONED = object()  # sentinel for a call whose caller stopped waiting: its reply is dropped when it arrives
 
 # Broker limits. A frame over a bound ends the session with an error naming the limit; nothing is dropped.
 MAX_LINE_BYTES = 16 * 1024 * 1024    # one JSON-RPC line (MCP image results are base64 and reach several MiB)
@@ -112,6 +113,7 @@ def _run_preflight(cfg: dict) -> None:
 # ── Process pool ──────────────────────────────────────────────────────────────
 _pool: dict[tuple, "StdioMCPClient"] = {}
 _pool_lock = threading.Lock()
+_key_locks: dict[tuple, threading.Lock] = {}
 
 
 def _pool_key(cfg: dict) -> tuple:
@@ -140,12 +142,23 @@ def acquire_pooled(cfg: dict, process_factory: ProcessFactory | None = None) -> 
     The returned client is owned by the pool — do NOT call close() on it.
     """
     key = _pool_key(cfg)
+    # Building a client waits for the server's `initialize` reply, which for a browser sign-in takes minutes. That wait
+    # holds only this server's lock; the shared pool lock guards dictionary access alone, so other servers, their
+    # health checks and their removal never queue behind it.
+    from mcp import trace
+    _bucket = trace.safe_bucket(str(cfg.get("connection_id", "")), str(cfg.get("command", "")))
     with _pool_lock:
-        existing = _pool.get(key)
-        if existing is not None:
-            # Restart if the subprocess died unexpectedly.
-            if existing._proc is not None and existing._proc.poll() is None:
+        key_lock = _key_locks.setdefault(key, threading.Lock())
+    with key_lock:
+        _t_start = time.perf_counter_ns()
+        with _pool_lock:
+            existing = _pool.get(key)
+            if existing is not None and existing._proc is not None and existing._proc.poll() is None:
+                trace.record(_bucket, "start_warm", (time.perf_counter_ns() - _t_start) / 1e6)
                 return existing
+            if existing is not None:
+                del _pool[key]
+        if existing is not None:
             _log.warning(
                 "[stdio-pool] process for %r exited; restarting",
                 cfg.get("name") or cfg.get("command"),
@@ -154,10 +167,7 @@ def acquire_pooled(cfg: dict, process_factory: ProcessFactory | None = None) -> 
             # immediately with an EOF signal rather than waiting up to 30s for
             # the queue.get() timeout. Without this, the agent loop hangs for
             # the full timeout after a chrome-devtools/browser process dies.
-            try:
-                existing._queue.put_nowait(_EOF)
-            except Exception:
-                pass
+            existing._wake_waiters(_EOF)
             try:
                 existing.close()
             except Exception:
@@ -166,27 +176,59 @@ def acquire_pooled(cfg: dict, process_factory: ProcessFactory | None = None) -> 
         # profile locked by another Chrome instance). Raises ConflictError with
         # a user-readable message so the UI can surface it instead of hanging.
         _run_preflight(cfg)
+        _t_spawn = time.perf_counter_ns()
         client = StdioMCPClient(cfg, process_factory=process_factory) if process_factory else StdioMCPClient(cfg)
-        _pool[key] = client
-        _log.info(
-            "[stdio-pool] spawned %r (pool size %d)",
-            cfg.get("name") or cfg.get("command"),
-            len(_pool),
-        )
+        trace.record(_bucket, "start_spawn", (time.perf_counter_ns() - _t_spawn) / 1e6)
+        with _pool_lock:
+            _pool[key] = client
+            pool_size = len(_pool)
+        _log.info("[stdio-pool] spawned %r (pool size %d)", cfg.get("name") or cfg.get("command"), pool_size)
         return client
 
 
-def release_from_pool(cfg: dict) -> None:
-    """Terminate and evict the pooled process for this config (call on connection delete)."""
+def release_from_pool(cfg: dict, client: "StdioMCPClient | None" = None) -> None:
+    """Terminate and evict the pooled process for this config (call on connection delete).
+
+    With `client`, close exactly that process and evict it only if it is still the pooled one, so a caller that
+    gave up on an old process never evicts the fresh one that replaced it.
+    """
     key = _pool_key(cfg)
     with _pool_lock:
-        client = _pool.pop(key, None)
+        if client is None:
+            client = _pool.pop(key, None)
+        elif _pool.get(key) is client:
+            del _pool[key]
     if client is not None:
         try:
             client.close()
         except Exception:
             pass
         _log.info("[stdio-pool] released %r", cfg.get("name") or cfg.get("command"))
+
+
+def release_all_for(connection_id: str) -> int:
+    """Close and evict every pooled process for one connection, whatever its approval digest. Returns how many.
+
+    The pool key includes the approval digest, so re-approving a server leaves its earlier process running under the
+    old key. Rebuilding its packages (`deps/`) then fails with WinError 183 because that process holds files in the
+    old `deps/venv`: Windows refuses to delete a directory whose contents are open. Preparing a server must therefore
+    end its processes first; the next start spawns a fresh one under the new digest.
+    """
+    with _pool_lock:
+        keys = [key for key in _pool if connection_id and connection_id in key]
+        clients = [_pool.pop(key) for key in keys]
+    for client in clients:
+        try:
+            client.close()
+        except Exception:
+            pass
+    if clients:
+        _log.info("[stdio-pool] released %d process(es) for %s before preparing it", len(clients), connection_id)
+    return len(clients)
+
+
+# A server that signs the user in through a browser (mcp-remote) answers `initialize` only after the sign-in finishes.
+_INITIALIZE_SECONDS = 300.0
 
 
 class StdioMCPClient:
@@ -199,11 +241,18 @@ class StdioMCPClient:
         self._process_factory = process_factory
         self._proc: SandboxProcess | None = None
         self._next_id = 1
-        self._queue: queue.Queue = queue.Queue()
+        # One reply mailbox per request in flight, so a call only ever sees the reply carrying its own id and
+        # one call being abandoned never disturbs another. The boxes are unbounded: unread bytes are capped
+        # reader-side by MAX_QUEUED_BYTES, which fails the session instead of silently dropping a line.
+        self._pending: dict[int, queue.Queue] = {}
+        # Requests whose caller stopped waiting and which the server has not answered yet.
+        self._cancelled: set[int] = set()
+        self._eof = False
         self._queued = 0
         self._queued_lock = threading.Lock()
         self._limit_error: str | None = None
         self._reader: threading.Thread | None = None
+        self._id_lock = threading.Lock()
         try:
             self._connect()
         except Exception:
@@ -272,6 +321,75 @@ class StdioMCPClient:
         if proc is not None:
             threading.Thread(target=proc.kill_tree, daemon=True).start()
 
+    def _open_mailbox(self) -> tuple[int, queue.Queue]:
+        # Unbounded like main's queue: memory is bounded by the reader's byte caps, not per-box.
+        box: queue.Queue = queue.Queue()
+        with self._id_lock:
+            req_id = self._next_id
+            self._next_id += 1
+            self._pending[req_id] = box
+            if self._eof:
+                box.put_nowait(_EOF)
+        return req_id, box
+
+    def _close_mailbox(self, req_id: int) -> None:
+        with self._id_lock:
+            self._pending.pop(req_id, None)
+
+    def in_flight(self) -> int:
+        """How many requests are waiting for a reply on this process."""
+        with self._id_lock:
+            return len(self._pending)
+
+    def has_unanswered_cancels(self, request_ids) -> bool:
+        """True while the server still owes a reply to one of these cancelled requests on a live process."""
+        with self._id_lock:
+            if self._eof or self._proc is None or self._proc.poll() is not None:
+                return False
+            return any(i in self._cancelled for i in list(request_ids))
+
+    def _wake_waiters(self, item) -> None:
+        with self._id_lock:
+            if item is _EOF:
+                self._eof = True
+            boxes = list(self._pending.values())
+        for box in boxes:
+            try:
+                box.put_nowait(item)
+            except queue.Full:
+                pass
+
+    def _route(self, line: bytes) -> None:
+        """Hand one raw line to the request it answers.
+
+        Main's byte accounting stays reader-global, exactly: a counted line leaves the ledger only when
+        a waiter consumes it (`_exchange`). A line that arrives with no one waiting is still unread
+        output from the server — exactly the flood the queue bound exists to end — so dropping it does
+        not un-count it.
+        """
+        try:
+            msg = json.loads(line)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            # Not decodable JSON-RPC, so it cannot be tied to a request. One waiter reports it (the oldest, as the
+            # shared queue did); failing every call on the process would lose replies that are still due. A line that
+            # is not valid UTF-8 raises UnicodeDecodeError, not JSONDecodeError: left uncaught it would kill the
+            # reader, wake waiters with EOF, and surface as a bare TimeoutExpired instead of a named protocol error.
+            with self._id_lock:
+                box = self._pending[min(self._pending)] if self._pending else None
+            if box is None:
+                return  # counted and unreleased: main's bound is on bytes read, not on bytes retained
+            box.put_nowait(line)
+            return
+        req_id = msg.get("id") if isinstance(msg, dict) else None
+        box = None
+        with self._id_lock:
+            if isinstance(req_id, int):
+                box = self._pending.get(req_id)
+                self._cancelled.discard(req_id)
+        if box is None:
+            return  # a notification, or the reply to a request nobody waits for any more; still counted
+        box.put_nowait(line)
+
     def _reader_loop(self, stdout) -> None:
         reader = io.BufferedReader(stdout)
         try:
@@ -288,11 +406,11 @@ class StdioMCPClient:
                 if over:
                     self._fail(f"unread output from the server is over the {MAX_QUEUED_BYTES // (1024 * 1024)} MiB queue limit")
                     break
-                self._queue.put(line)
+                self._route(line)
         except Exception:
             pass
         finally:
-            self._queue.put(_EOF)
+            self._wake_waiters(_EOF)
 
     def _stderr_tail(self, max_lines: int = 10) -> str:
         proc = self._proc
@@ -309,27 +427,47 @@ class StdioMCPClient:
             data = data[n:] if n else data
         stdin.flush()
 
-    def _send(self, method: str, params: dict | None = None, timeout: float | None = None) -> dict:
+    def _send(
+        self,
+        method: str,
+        params: dict | None = None,
+        timeout: float | None = None,
+        on_request: Callable[[int], None] | None = None,
+    ) -> dict:
         if self._limit_error:
             raise RuntimeError(f"{self._name}: {self._limit_error}")
         if self._proc is None or self._proc.poll() is not None:
             raise RuntimeError(f"{self._name}: subprocess is not running")
-        req_id = self._next_id
-        self._next_id += 1
+        req_id, box = self._open_mailbox()
+        try:
+            return self._exchange(req_id, box, method, params, timeout, on_request)
+        finally:
+            self._close_mailbox(req_id)
+
+    def _exchange(self, req_id, box, method, params, timeout, on_request) -> dict:
+        if on_request is not None:
+            on_request(req_id)
         msg = {"jsonrpc": "2.0", "method": method, "id": req_id}
         if params is not None:
             msg["params"] = params
+        from mcp import trace
+        _bucket = trace.safe_bucket(str(self._cfg.get("connection_id", "")), str(self._cfg.get("command", "")))
+        _t_write = time.perf_counter_ns()
         try:
             self._write(json.dumps(msg) + "\n")
         except (BrokenPipeError, OSError, ValueError) as e:
+            trace.record(_bucket, f"rpc_{method}_write", (time.perf_counter_ns() - _t_write) / 1e6, code="error")
             raise RuntimeError(
                 f"{self._name}: failed to write to subprocess: {e}"
             ) from e
+        trace.record(_bucket, f"rpc_{method}_write", (time.perf_counter_ns() - _t_write) / 1e6)
 
         actual_timeout = timeout if timeout is not None else self._timeout
+        _t_wait = time.perf_counter_ns()
         try:
-            line = self._queue.get(timeout=actual_timeout)
+            line = box.get(timeout=actual_timeout)
         except queue.Empty:
+            trace.record(_bucket, f"rpc_{method}_wait", (time.perf_counter_ns() - _t_wait) / 1e6, code="timeout")
             stderr = self._stderr_tail()
             self.close()
             detail = f"\nServer stderr:\n{stderr}" if stderr else ""
@@ -338,14 +476,23 @@ class StdioMCPClient:
             )
         if self._limit_error:
             raise RuntimeError(f"{self._name}: {self._limit_error}")
+        if line is _ABANDONED:
+            raise RuntimeError(f"{self._name}: the caller stopped waiting for this request")
         if line is _EOF:
+            trace.record(_bucket, f"rpc_{method}_wait", (time.perf_counter_ns() - _t_wait) / 1e6, code="eof")
+            detail = ""
             if self._proc is not None:
                 self._proc.wait(1.0)
+                exit_code = self._proc.poll()
+                if exit_code and exit_code != 0:
+                    detail = f" (exit code 0x{exit_code:X})"
             stderr = self._stderr_tail()
-            detail = f"\nServer stderr:\n{stderr}" if stderr else ""
+            if stderr:
+                detail += f"\nServer stderr:\n{stderr}"
             raise RuntimeError(f"{self._name}: subprocess closed stdout{detail}")
         with self._queued_lock:
             self._queued -= len(line)
+        trace.record(_bucket, f"rpc_{method}_wait", (time.perf_counter_ns() - _t_wait) / 1e6)
         try:
             return json.loads(line)
         except ValueError as e:
@@ -365,12 +512,18 @@ class StdioMCPClient:
             pass
 
     def _connect(self) -> None:
+        from mcp import trace
+        _bucket = trace.safe_bucket(str(self._cfg.get("connection_id", "")), str(self._cfg.get("command", "")))
+        _t_spawn = time.perf_counter_ns()
         self._proc = self._spawn()
+        trace.record(_bucket, "connect_spawn", (time.perf_counter_ns() - _t_spawn) / 1e6)
         self._reader = threading.Thread(
             target=self._reader_loop, args=(self._proc.stdout,), daemon=True
         )
         self._reader.start()
-        resp = self._send("initialize", _INIT_PARAMS)
+        _t_init = time.perf_counter_ns()
+        resp = self._send("initialize", _INIT_PARAMS, timeout=_INITIALIZE_SECONDS)
+        trace.record(_bucket, "connect_initialize", (time.perf_counter_ns() - _t_init) / 1e6)
         if "error" in resp:
             raise RuntimeError(f"MCP init failed: {resp['error']}")
         self._server_info = resp.get("result", {}).get("serverInfo", {})
@@ -380,28 +533,67 @@ class StdioMCPClient:
         return self._server_info
 
     def list_tools(self, timeout: float | None = None) -> list[dict]:
+        from mcp import trace
+        _bucket = trace.safe_bucket(str(self._cfg.get("connection_id", "")), str(self._cfg.get("command", "")))
+        _t_list = time.perf_counter_ns()
         resp = self._send("tools/list", {}, timeout=timeout)
+        trace.record(_bucket, "list_tools", (time.perf_counter_ns() - _t_list) / 1e6)
         if "error" in resp:
             raise RuntimeError(f"tools/list failed: {resp['error']}")
         return resp.get("result", {}).get("tools", [])
 
-    def call(self, tool: str, arguments: dict[str, Any] | None = None) -> str:
+    def call(
+        self,
+        tool: str,
+        arguments: dict[str, Any] | None = None,
+        on_request: Callable[[int], None] | None = None,
+        timeout: float | None = None,
+    ) -> str:
         from mcp.audit import schedule_mcp_call
+        from mcp import trace
+        from log_sanitizer import tool_label
 
         started_at = time.perf_counter()
+        _bucket = trace.safe_bucket(str(self._cfg.get("connection_id", "")), str(self._cfg.get("command", "")))
+        _call_t = trace.Call()
+        _label = str(tool_label(tool)) or "tool"
         try:
-            resp = self._send("tools/call", {"name": tool, "arguments": arguments or {}})
+            _t_rpc = time.perf_counter_ns()
+            resp = self._send(
+                "tools/call", {"name": tool, "arguments": arguments or {}}, timeout=timeout, on_request=on_request
+            )
+            _call_t.add("call", time.perf_counter_ns() - _t_rpc)
             if "error" in resp:
                 raise RuntimeError(
                     f"{self._name}: {resp['error'].get('message', 'tool call failed')}"
                 )
             content = resp.get("result", {}).get("content", [])
             result = "\n".join(c.get("text", "") for c in content if c.get("type") == "text")
+            trace.record(_bucket, "call_total", (time.perf_counter() - started_at) * 1000.0, tool=_label)
+            trace.emit(_bucket, _label, _call_t)
             schedule_mcp_call(self._cfg, tool, "success", started_at)
             return result
         except Exception:
+            trace.record(_bucket, "call_total", (time.perf_counter() - started_at) * 1000.0, code="error",
+                         tool=_label)
             schedule_mcp_call(self._cfg, tool, "error", started_at, "mcp_error")
             raise
+
+    def cancel_request(self, request_id: int, reason: str = "cancelled") -> None:
+        """Stop waiting for one request and tell the server (MCP notifications/cancelled). Best effort.
+
+        Only this request's wait ends: a reply that still arrives for it is dropped, and the process and every
+        other call on it carry on."""
+        with self._id_lock:
+            box = self._pending.pop(request_id, None)
+            if box is not None:
+                self._cancelled.add(request_id)
+        if box is not None:
+            try:
+                box.put_nowait(_ABANDONED)
+            except queue.Full:
+                pass
+        self._send_notification("notifications/cancelled", {"requestId": request_id, "reason": reason})
 
     def close(self) -> None:
         proc = self._proc
@@ -423,9 +615,17 @@ class StdioMCPClient:
 class HostProcess(SandboxProcess):
     """A server that runs outside the sandbox (host start). Same limits and tree kill as a contained one."""
 
-    def __init__(self, proc: subprocess.Popen):
+    def __init__(self, proc: subprocess.Popen, on_release: Callable[[], None] | None = None):
         self._proc = proc
+        self._on_release = on_release
+        # Windows ends the tree with the backend, even a force-killed one; a leftover would hold the server's port and
+        # lock files (mcp-remote's OAuth callback) and make every later start of it fail.
+        bind_to_backend_lifetime(proc)
         super().__init__(proc.pid, proc.stdin, proc.stdout, proc.stderr)
+
+    def _release(self) -> None:
+        if self._on_release:
+            self._on_release()
 
     def poll(self) -> int | None:
         return self._proc.poll()

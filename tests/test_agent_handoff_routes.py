@@ -124,7 +124,8 @@ OPENCODE_LAUNCH = {"agent": "opencode-bare", "project_id": "demo", "repo_path": 
 
 def test_live_session_is_reused_without_handoff(handoff_env, live_existing, spawned):
     r = _app().post("/api/generic-agent/terminal", json=OPENCODE_LAUNCH)
-    assert r.json() == {"pty_session_id": "existing", "created": False}
+    assert r.json()["pty_session_id"] == "existing"
+    assert r.json()["created"] is False
     assert spawned == []
 
 
@@ -229,7 +230,7 @@ def test_installed_route_reports_each_launchable_agent(monkeypatch):
 
 def test_extra_agents_resolve_by_primary_name_or_alias(monkeypatch):
     on_path = {"cbc": "/bin/cbc", "pi": "/bin/pi"}
-    monkeypatch.setattr(generic_agent.shutil, "which", lambda name: on_path.get(name))
+    monkeypatch.setattr(generic_agent.shutil, "which", lambda name, path=None: on_path.get(name) if path is None else None)
     assert generic_agent.build_command("pi") == ["/bin/pi"]
     assert generic_agent.build_command("codebuddy") == ["/bin/cbc"]
     assert generic_agent.build_command("gemini") is None
@@ -314,3 +315,49 @@ def test_session_owner_reads_labels_from_the_live_session_and_the_host(monkeypat
 
     monkeypatch.setattr(terminal.pty_client, "host_enabled", lambda: False)
     assert terminal.session_owner("adopted") is None
+
+
+def test_created_session_keeps_its_labels_so_handoff_prepare_accepts_it(tmp_path, monkeypatch):
+    import routes.terminal as terminal
+
+    monkeypatch.setattr(ah, "HANDOFF_DIR", tmp_path / "h")
+    monkeypatch.setattr(ah, "_configured_api_keys", lambda: [FAKE])
+    monkeypatch.setattr(ah, "_session_started_at", lambda sid: None)
+    monkeypatch.setattr(ah, "find_transcript", lambda agent, cwd, home=None, **kw: None)
+    monkeypatch.setattr(ah, "capture_pane", lambda sid, red=None: f"pane output {FAKE}")
+    monkeypatch.setattr(terminal.pty_client, "host_enabled", lambda: False)
+    fake_pty = SimpleNamespace(isalive=lambda: False, read=lambda n: "", close=lambda: None)
+    monkeypatch.setattr(terminal, "spawn_pty", lambda **kw: fake_pty)
+
+    labels = {"project_id": "demo", "agent": "claude"}
+    terminal.create_pty_session("s9", meta=labels)
+    try:
+        assert terminal.session_owner("s9") == labels
+        r = _app().post("/api/generic-agent/handoff/prepare", json={**BODY, "pty_session_id": "s9"})
+        assert r.status_code == 200
+    finally:
+        terminal.close_pty_session("s9")
+
+
+def test_reopen_does_not_kill_a_live_host_agent_it_could_not_adopt(spawned, monkeypatch):
+    import routes.terminal as terminal
+
+    sent = []
+
+    def host_request(info, req):
+        sent.append(req["op"])
+        if req["op"] == "status":
+            raise terminal.pty_client.HostError("host busy")
+        return {}
+
+    monkeypatch.setattr(generic_agent, "_active_sessions", {("demo", "opencode-bare"): "existing"})
+    monkeypatch.setattr(terminal, "_pty_sessions", {})
+    monkeypatch.setattr(terminal.pty_client, "host_enabled", lambda: True)
+    monkeypatch.setattr(terminal.pty_client, "instance_key", lambda: "k")
+    monkeypatch.setattr(terminal.pty_client, "find_host", lambda key: object())
+    monkeypatch.setattr(terminal.pty_client, "host_request", host_request)
+
+    r = _app().post("/api/generic-agent/terminal", json=OPENCODE_LAUNCH)
+
+    assert r.status_code == 200
+    assert "close" not in sent

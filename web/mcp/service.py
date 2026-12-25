@@ -29,6 +29,7 @@ class MCPConnectionRequest(BaseModel):
     # common
     name: str = ""            # empty = auto-detect from server
     connection_id: str = ""   # set on edit to keep id stable across rename
+    defer_start: bool = False  # stdio: save awaiting approval; the setup stepper starts it
 
 
 class MCPSaveError(Exception):

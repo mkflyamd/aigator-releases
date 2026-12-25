@@ -41,6 +41,18 @@ def _japi(target, method: str, path: str, body: dict | None = None) -> dict:
         return jira_api(method, path, body)
 
 
+def _user_finder(target):
+    """Resolves a name, email or account id to the value a Jira user field takes on this site."""
+    from .field_shaping import make_user_finder
+
+    def search(query: str) -> list:
+        param = "query" if target.is_cloud else "username"
+        found = _japi(target, "GET", f"user/search?{param}={urllib.parse.quote(query)}")
+        return found if isinstance(found, list) else []
+
+    return make_user_finder(search, target.is_cloud)
+
+
 def _burl(target) -> str:
     """Browse base URL for the resolved target."""
     base = getattr(target, "base_url", "")
@@ -194,7 +206,7 @@ TOOL_DEFS = [
                 },
                 "description": {
                     "type": "string",
-                    "description": "Detailed description",
+                    "description": "Detailed description. Write Markdown for structure (**bold**, *italic*, `code`, [text](url), # headings, - bullets, 1. numbers, > quotes, | tables |); on Jira Cloud it becomes real formatting. To tag a person, call jira_search_user for their accountId and write @accountId|Display Name followed by a comma or a lowercase word.",
                 },
                 "priority": {
                     "type": "string",
@@ -234,7 +246,7 @@ TOOL_DEFS = [
                 },
                 "comment": {
                     "type": "string",
-                    "description": "Comment text. To @mention someone on Cloud, use @accountId|Display Name (e.g. @712020:abc-def|Eraj Zaidi). Get accountId and display_name from jira_search_user first. Do NOT use [~accountid:...] wiki markup — use the @accountId format only.",
+                    "description": "Comment text. To @mention someone on Cloud, use @accountId|Display Name (e.g. @712020:abc-def|Eraj Zaidi). Get accountId and display_name from jira_search_user first. Do NOT use [~accountid:...] wiki markup — use the @accountId format only. Write a comma or a lowercase word right after the display name. Markdown (**bold**, bullets, 1. numbers, | tables |, [text](url), `code`) becomes real formatting on Cloud.",
                 },
             },
             "required": ["issue_key", "comment"],
@@ -320,14 +332,14 @@ TOOL_DEFS = [
                     "type": "string",
                     "description": "Comma-separated labels. Prefix with + to append (e.g. '+bug,+urgent'), - to remove (e.g. '-wontfix'), or plain to replace all.",
                 },
-                "description": {"type": "string", "description": "New description"},
+                "description": {"type": "string", "description": "New description. Write Markdown for structure (**bold**, *italic*, `code`, [text](url), # headings, - bullets, 1. numbers, > quotes, | tables |); on Jira Cloud it becomes real formatting. To tag a person, call jira_search_user for their accountId and write @accountId|Display Name followed by a comma or a lowercase word."},
                 "components": {
                     "type": "string",
                     "description": "Comma-separated component names or IDs e.g. 'Backend,Frontend' or '10248,10249'",
                 },
                 "extra_fields": {
                     "type": "string",
-                    "description": 'JSON object of additional fields to set, e.g. \'{"customfield_10020":{"id":"10036"},"customfield_10030":"some value"}\'. Use jira_get_project_meta to discover field keys.',
+                    "description": "JSON object of additional fields to set. Use the field name the user used, or its id, and the value as the user said it, e.g. {\"Due date\":\"Dec 31 2026\",\"Priority\":\"P1\",\"Additional comments\":\"text\",\"Reviewer\":\"Wasim Bachani\"}. Names are resolved against the issue's editmeta and values are converted to the shape Jira needs (dates, choices, numbers, people, rich text). If a name or value does not match, the error lists what Jira accepts: pick from that list.",
                 },
             },
             "required": ["issue_key"],
@@ -475,7 +487,7 @@ TOOL_DEFS = [
                     "type": "string",
                     "description": "Issue type from jira_get_project_meta e.g. 'Task', 'Bug', 'Story'",
                 },
-                "description": {"type": "string", "description": "Ticket description"},
+                "description": {"type": "string", "description": "Ticket description. Write Markdown for structure (**bold**, *italic*, `code`, [text](url), # headings, - bullets, 1. numbers, > quotes, | tables |); on Jira Cloud it becomes real formatting. To tag a person, call jira_search_user for their accountId and write @accountId|Display Name followed by a comma or a lowercase word."},
                 "priority": {"type": "string", "description": "Priority e.g. High, Medium, Low"},
                 "parent_key": {
                     "type": "string",
@@ -491,7 +503,11 @@ TOOL_DEFS = [
                 },
                 "extra_fields": {
                     "type": "string",
-                    "description": 'JSON object of extra custom fields e.g. \'{"duedate":"2026-05-01"}\'',
+                    "description": (
+                        "JSON object of extra fields. Use the field's name or id and the value as the user said it, "
+                        "e.g. '{\"Due date\":\"Dec 31\",\"Fix Version/s\":\"2026.1\"}'. Names and values are resolved "
+                        "against Jira's create screen; an error lists the accepted choices."
+                    ),
                 },
             },
             "required": ["project", "summary", "issue_type"],
@@ -1006,46 +1022,15 @@ def _tool_jira_search_user(query: str) -> dict:
 
 
 def _build_adf_comment(text: str) -> dict:
-    """Convert plain text with @accountId or [~accountid:...] tokens to ADF.
+    """Convert Markdown and @accountId mentions to ADF (see skills.jira.adf).
 
-    Accepts two mention formats so the LLM can use either:
-      @712020:abc-123-def|Eraj Zaidi   (preferred — display name after pipe)
-      @712020:abc-123-def              (accountId only — falls back to ID as text)
-      [~accountid:712020:abc-123-def]  (wiki markup — also accepted)
-    Both are converted to ADF mention nodes so Jira sends real notifications.
-    Multi-line text is preserved as separate paragraph nodes.
+    Mentions: @712020:abc-def|Eraj Zaidi (name optional) or [~accountid:712020:abc-def].
+    Markdown: **bold**, *italic*, `code`, [text](url), headings, bullet and numbered
+    lists, > quotes, ``` code blocks and | tables |. Plain lines stay one paragraph each.
     """
-    _MENTION_RE = re.compile(
-        r"@([A-Za-z0-9:\-_.]+)(?:\|([^@\[\]\n]+?))?"  # @accountId or @accountId|Display Name
-        r"|\[~accountid:([A-Za-z0-9:\-_.]+)\]",  # [~accountid:...] wiki markup
-        re.IGNORECASE,
-    )
+    from .adf import markdown_to_adf
 
-    def _para(line: str) -> dict:
-        inline_nodes = []
-        pos = 0
-        for m in _MENTION_RE.finditer(line):
-            if m.start() > pos:
-                inline_nodes.append({"type": "text", "text": line[pos : m.start()]})
-            account_id = m.group(1) or m.group(3)
-            display_name = (m.group(2) or "").strip() if m.group(2) else ""
-            mention_text = f"@{display_name}" if display_name else f"@{account_id}"
-            inline_nodes.append(
-                {
-                    "type": "mention",
-                    "attrs": {"id": account_id, "text": mention_text},
-                }
-            )
-            pos = m.end()
-        if pos < len(line):
-            inline_nodes.append({"type": "text", "text": line[pos:]})
-        return {
-            "type": "paragraph",
-            "content": inline_nodes or [{"type": "text", "text": ""}],
-        }
-
-    paragraphs = [_para(line) for line in text.split("\n")]
-    return {"version": 1, "type": "doc", "content": paragraphs}
+    return markdown_to_adf(text)
 
 
 # Jira Cloud (API v3) requires rich-text fields like `description` to be ADF
@@ -1104,6 +1089,7 @@ def _tool_jira_update_issue(
     except JiraTargetResolutionError as exc:
         return _target_resolution_result(exc, _context_id)
     fields: dict = {}
+    editmeta: dict | None = None
     if issue_type:
         if target.adapter == "atlassian-mcp":
             # Atlassian MCP does not expose editmeta; skip the guard and let Atlassian MCP validate server-side.
@@ -1193,13 +1179,45 @@ def _tool_jira_update_issue(
                 comp_list.append({"name": c})
         fields["components"] = comp_list
     # Merge any extra/custom fields
+    field_names: dict = {}
+    field_display: dict = {}
     if extra_fields:
         try:
             extra = json.loads(extra_fields)
-            if isinstance(extra, dict):
-                fields.update(extra)
         except json.JSONDecodeError:
             return {"error": f"extra_fields is not valid JSON: {extra_fields[:100]}"}
+        if isinstance(extra, dict) and extra:
+            if target.adapter == "atlassian-mcp":
+                # No editmeta through Atlassian MCP: send as given and let Atlassian validate server-side.
+                fields.update(extra)
+            else:
+                try:
+                    if editmeta is None:
+                        editmeta = _japi(target, "GET", f"issue/{issue_key}/editmeta")
+                except Exception as exc:
+                    return {
+                        "error": (
+                            f"Could not read the editable fields of {issue_key} to resolve {list(extra)}: {exc}. "
+                            f"Not guessing field ids. Retry, or call jira_get('issue/{issue_key}/editmeta') to diagnose."
+                        )
+                    }
+                from .field_shaping import FieldShapeError, shape_extra_fields
+
+                try:
+                    shaped, field_names, field_display = shape_extra_fields(
+                        extra, editmeta, issue_key,
+                        is_cloud=target.is_cloud,
+                        to_rich_text=_build_adf_doc,
+                        find_user=_user_finder(target),
+                    )
+                except FieldShapeError as exc:
+                    result = {"error": str(exc)}
+                    if exc.available:
+                        result["available"] = exc.available[:25]
+                    return result
+                except Exception as exc:
+                    return {"error": f"Could not prepare extra_fields for {issue_key}: {exc}"}
+                fields.update(shaped)
     if not fields:
         return {
             "error": "No fields to update â€” at least one of: summary, description, priority, assignee, reporter, parent_key, labels, components, issue_type, or extra_fields must be provided.",
@@ -1220,11 +1238,13 @@ def _tool_jira_update_issue(
     draft_id = create_draft(
         "jira-update",
         {"issue_key": issue_key, "fields": fields, "jira_target": target.to_dict(), "context_id": _context_id},
-        {"issue_key": issue_key, "fields": fields, "site": target.public_dict()},
+        {"issue_key": issue_key, "fields": fields, "site": target.public_dict(),
+         "field_names": field_names, "field_display": field_display},
     )
     return {
         "_draft": "jira-update",
-        "data": {"draft_id": draft_id, "issue_key": issue_key, "fields": fields, "jira_site": target.public_dict()},
+        "data": {"draft_id": draft_id, "issue_key": issue_key, "fields": fields, "jira_site": target.public_dict(),
+                 "field_names": field_names, "field_display": field_display},
         "_user_message": "Jira update is ready for review. Approve it to apply and verify the selected site.",
     }
 
@@ -1648,6 +1668,31 @@ def _tool_jira_open_create_form(
         except Exception:
             pass
 
+    # Field names the user said ("Fix Version", "Due date") become the ids and shapes the create screen takes.
+    field_names: dict = {}
+    field_display: dict = {}
+    if isinstance(parsed_extra, dict) and parsed_extra and target.adapter != "atlassian-mcp":
+        from .field_shaping import FieldShapeError, fetch_create_fields, shape_create_fields
+        try:
+            create_meta = (
+                fetch_create_fields(lambda path: _japi(target, "GET", path), project, issue_type)
+                if issue_type else {}
+            )
+        except Exception:
+            create_meta = {}
+        try:
+            parsed_extra, field_names, field_display = shape_create_fields(
+                parsed_extra, create_meta, f"a new {issue_type or 'issue'} in {project}",
+                is_cloud=target.is_cloud, to_rich_text=_build_adf_doc, find_user=_user_finder(target),
+            )
+        except FieldShapeError as exc:
+            result = {"error": str(exc)}
+            if exc.available:
+                result["available"] = exc.available[:25]
+            return result
+        except Exception as exc:
+            return {"error": f"Could not prepare extra_fields for the new {project} issue: {exc}"}
+
     # Resolve parent summary for display on the draft card
     parent_summary = ""
     if parent_key and target.adapter == "builtin-rest":
@@ -1708,6 +1753,10 @@ def _tool_jira_open_create_form(
                         continue
                     if fkey == "assignee" and assignee_account_id:
                         continue
+                    if fkey == "description" and description:
+                        continue
+                    if fkey == "reporter":
+                        continue
                     if fkey in ("parent", "customfield_10014") and parent_key:
                         continue
                     if fkey in parsed_extra:
@@ -1756,6 +1805,9 @@ def _tool_jira_open_create_form(
             "assignee_account_id": assignee_account_id,
             "assignee_display": assignee_display,
             "jira_site": target.public_dict(),
+            "fields": parsed_extra if isinstance(parsed_extra, dict) else {},
+            "field_names": field_names,
+            "field_display": field_display,
         },
         "_user_message": (
             "The draft card is ready above â€” review the fields and click **Create issue** to submit, "

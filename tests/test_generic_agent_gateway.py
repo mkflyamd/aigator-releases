@@ -4,6 +4,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+import agent_mcp
+import agent_state
 import generic_agent
 from routes import generic_agent_routes
 from security import verify_csrf
@@ -95,10 +97,15 @@ def spawned(monkeypatch):
 
 def test_launch_injects_the_gateway_env_only_for_bound_agents(spawned):
     body = {"project_id": "p", "repo_path": "/r", "force_new": True}
-    assert _app().post("/api/generic-agent/terminal", json={**body, "agent": "claude"}).status_code == 200
-    assert _app().post("/api/generic-agent/terminal", json={**body, "agent": "pi"}).status_code == 200
-    assert spawned[0]["env"] == {"ANTHROPIC_API_KEY": FAKE}
-    assert spawned[1]["env"] is None
+    claude = _app().post("/api/generic-agent/terminal", json={**body, "agent": "claude"})
+    pi = _app().post("/api/generic-agent/terminal", json={**body, "agent": "pi"})
+    assert claude.status_code == 200 and pi.status_code == 200
+    state_env = agent_state.launch_env
+    claude_env = dict(spawned[0]["env"])
+    token = claude_env.pop(agent_mcp.TOKEN_ENV)
+    assert agent_mcp.caller_for(token)["pty_id"] == claude.json()["pty_session_id"]
+    assert claude_env == {"ANTHROPIC_API_KEY": FAKE, **state_env(claude.json()["pty_session_id"])}
+    assert spawned[1]["env"] == state_env(pi.json()["pty_session_id"])
 
 
 def test_installed_route_reports_which_installed_agents_are_gateway_routed(monkeypatch):
@@ -157,3 +164,20 @@ def test_only_native_claude_launches_are_pinned():
     assert generic_agent.pin_session("claude", ["wsl.exe", "claude"], "pty-3") == ["wsl.exe", "claude"]
     assert generic_agent.pinned_session_id("pty-2") is None
     assert generic_agent.pinned_session_id("pty-3") is None
+
+
+def test_a_wsl_claude_launch_gets_a_session_id_for_the_history_link_but_not_for_handoff():
+    wsl = ["wsl.exe", "-d", "Ubuntu", "--", "bash", "-lc", "exec claude"]
+    cmd = generic_agent.pin_session("claude", wsl, "pty-4")
+    sid = generic_agent.linked_session_id("pty-4")
+    assert cmd == [*wsl[:-1], f"exec claude --session-id {sid}"]
+    assert generic_agent.pinned_session_id("pty-4") is None
+    assert generic_agent.ptys_for_session("claude", sid) == ["pty-4"]
+    generic_agent.unpin_session("pty-4")
+
+
+def test_a_native_claude_launch_is_found_by_its_pinned_session_id():
+    cmd = generic_agent.pin_session("claude", ["claude.exe"], "pty-5")
+    assert generic_agent.ptys_for_session("claude", cmd[2]) == ["pty-5"]
+    assert generic_agent.ptys_for_session("codex", cmd[2]) == []
+    generic_agent.unpin_session("pty-5")

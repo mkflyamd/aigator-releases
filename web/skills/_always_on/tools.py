@@ -215,8 +215,14 @@ TOOL_DEFS = [
             "whether the server is already working, or still needs the user to configure it. "
             "If a connection reports needs_setup, tell the user to open Settings → Connections, "
             "find that connection, and click 'Complete setup' to enter the required values — do "
-            "NOT instruct the user to run CLI slash commands or edit files. Returns masked status "
-            "only; never returns secret values."
+            "NOT instruct the user to run CLI slash commands or edit files. When a connection "
+            "includes next_action, that is the ONE step it is waiting on: relay its kind in that "
+            "connection's status line verbatim and do not add steps of your own. 'allow_on_this_"
+            "computer' means the user clicks 'Allow on this computer' in Settings → Connections → "
+            "Permissions; 'review_access' means they open that same Permissions dialog; "
+            "'relaunch_from_app' means they must start AI Gator from the desktop app first. There is "
+            "no 'Start server' button in chat, so never tell the user to click one. Returns masked "
+            "status only; never returns secret values."
         ),
         "input_schema": {
             "type": "object",
@@ -947,7 +953,7 @@ def _read_skill_file(skill_dir: Path, file: str) -> dict:
     if not target.is_relative_to(root):
         return {"error": "file must be inside the skill folder"}
     if not target.is_file():
-        return {"error": f"No file '{file}' in this skill.", "files": _skill_files(skill_dir)}
+        return {"error": f"No file '{file}' in this skill.", "skill_files": _skill_files(skill_dir)}
     if target.suffix.lower() not in _SKILL_FILE_TEXT_SUFFIXES:
         return {"path": str(target), "note": "Not a text file, so it is not read here. Use this path from a script."}
     if target.stat().st_size > _SKILL_FILE_MAX_BYTES:
@@ -982,7 +988,7 @@ def _tool_read_skill(skill_id: str, file: str = "") -> dict:
         result["skill_guide"] = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
         listing = _skill_files(skill_dir)
         if listing:
-            result["files"] = listing
+            result["skill_files"] = listing
     if not result:
         # Check if this is a registered MCP connection — no SKILL.md needed, describe its tools
         # g-* synthetic skills (g-gmail, g-sheets, etc.) route to the mcp-google-workspace connection
@@ -1190,6 +1196,57 @@ def _connect_failed(detail) -> str:
     return f"Connection failed: {_sanitize_connect_error(detail) or 'unknown error'}"
 
 
+# The Settings path the row and the setup stepper both use for a server that is not on yet. Every actionable launch
+# state points here, because that is where the one click lives (Permissions → Allow on this computer / Prepare /
+# Start the server). Naming the same place in every line keeps the model from improvising a different route.
+_MCP_SETUP_WHERE = "Settings → Connections → Permissions"
+
+# Launch states that mean "one click from working", mapped to the action the user takes. A row in one of these states
+# is waiting on the user in a way no error string describes, so the tool must say the action literally — otherwise the
+# chat model reads "Connection error" and invents buttons that do not exist.
+_MCP_LAUNCH_ACTIONS = {
+    "needs_host": "allow_on_this_computer",
+    "needs_review": "review_access",
+    "needs_prepare": "review_access",
+}
+
+
+def _mcp_next_action(launch: dict) -> dict | None:
+    """The one action a launch state asks of the user, or None when it asks nothing (connected, off, connecting)."""
+    state = launch.get("state")
+    if state == "needs_host" and not launch.get("host_consent_available"):
+        # The row needs the Allow click, but this backend was not started by the app, so it cannot show the native
+        # dialog. Telling the user to click would strand them; the honest action is to start the app itself.
+        return {"kind": "relaunch_from_app"}
+    kind = _MCP_LAUNCH_ACTIONS.get(state)
+    if kind == "allow_on_this_computer":
+        return {"kind": kind, "where": _MCP_SETUP_WHERE}
+    if kind == "review_access":
+        return {"kind": kind, "where": _MCP_SETUP_WHERE}
+    if state == "blocked":
+        return {"kind": "contact_administrator"}
+    return None
+
+
+def _mcp_launch_status(launch: dict) -> str | None:
+    """The row's status as a sentence about what the user does next, or None to fall back to the plain heuristics.
+    Only the four actionable states speak here; connected/off/connecting keep their short words."""
+    state = launch.get("state")
+    if state == "needs_host" and not launch.get("host_consent_available"):
+        return ("Needs to run as the AI Gator app — start it from the app, then click "
+                "'Allow on this computer' in " + _MCP_SETUP_WHERE)
+    if state == "needs_host":
+        return "Needs your approval — in " + _MCP_SETUP_WHERE + " click 'Allow on this computer'"
+    if state == "needs_review":
+        return "Needs your approval — open " + _MCP_SETUP_WHERE
+    if state == "needs_prepare":
+        return "Needs its packages prepared — open " + _MCP_SETUP_WHERE
+    if state == "blocked":
+        reason = str(launch.get("reason") or "").strip()
+        return "Blocked" + (f": {_sanitize_connect_error(reason)}" if reason else " by administrator policy")
+    return None
+
+
 def _tool_mcp_connection_status(filter: str = "") -> dict:
     """Report setup/connection status for MCP connections, built entirely on
     top of mcp.manager.list_with_status()'s already-masked, UI-safe rows —
@@ -1220,7 +1277,16 @@ def _tool_mcp_connection_status(filter: str = "") -> dict:
         connect_error = _sanitize_connect_error(r.get("connect_error") or "")
         needs_setup = (not enabled) and bool(missing_secrets)
 
-        if enabled and tool_count > 0:
+        # The launch state is the single source of truth the Settings row and stepper already render from. When the
+        # row carries it, it decides the status: a host/review/prepare server is waiting on one click, not broken,
+        # and a server with cached tools can still be needs_review (never claim "Ready" then). Fall back to the plain
+        # heuristics only for rows that predate launch state.
+        launch = r.get("launch") if isinstance(r.get("launch"), dict) else None
+        launch_status = _mcp_launch_status(launch) if launch else None
+
+        if launch_status is not None:
+            status = launch_status
+        elif enabled and tool_count > 0:
             # connect_error takes priority — health_check writes it back when
             # the server is down, so "Ready" must not override a known failure.
             if connect_error:
@@ -1244,6 +1310,12 @@ def _tool_mcp_connection_status(filter: str = "") -> dict:
             "needs_setup": needs_setup,
             "status": status,
         }
+        if launch:
+            entry["launch"] = {"state": launch.get("state"),
+                               "host_consent_available": launch.get("host_consent_available", False)}
+            next_action = _mcp_next_action(launch)
+            if next_action:
+                entry["next_action"] = next_action
         if r.get("plugin_id"):
             entry["plugin_id"] = r["plugin_id"]
         if missing_secrets:

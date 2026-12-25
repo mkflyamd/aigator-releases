@@ -73,6 +73,35 @@ test('a fallback that also ended partial shows both lines', () => {
   assert.match(inserted[0].node.textContent, /Atlassian MCP on the same site\.\ncomment failed$/);
 });
 
+test('a partial create names the ticket and lists each unverified field', () => {
+  const { approveBtn, inserted } = run({
+    ok: 'partial',
+    issue_key: 'ARQ-1853',
+    issue_url: 'https://amd.atlassian.net/browse/ARQ-1853',
+    warnings: [
+      'description was not verified as requested.',
+      'duedate was not verified as requested.',
+    ],
+  });
+  assert.strictEqual(
+    approveBtn.textContent,
+    'Applied ✓',
+    'the created-issue label set by the caller stays',
+  );
+  const text = inserted[0].node.textContent;
+  assert.match(text, /Created ARQ-1853/);
+  assert.match(text, /https:\/\/amd\.atlassian\.net\/browse\/ARQ-1853/);
+  assert.match(text, /description was not verified as requested\./);
+  assert.match(text, /duedate was not verified as requested\./);
+  assert.doesNotMatch(text, /Check the issue\.$/);
+});
+
+test('a partial result with an issue key but no warning text still names the ticket', () => {
+  const { inserted } = run({ ok: 'partial', issue_key: 'ARQ-1853' });
+  assert.match(inserted[0].node.textContent, /Created ARQ-1853/);
+  assert.match(inserted[0].node.textContent, /did not confirm every change/);
+});
+
 test('a clean or missing result leaves the card alone', () => {
   for (const result of [{ ok: true }, {}, null, { ok: true, warning: 'x' }]) {
     const { shown, approveBtn, inserted } = run(result);
@@ -80,6 +109,16 @@ test('a clean or missing result leaves the card alone', () => {
     assert.strictEqual(approveBtn.textContent, 'Applied ✓');
     assert.strictEqual(inserted.length, 0);
   }
+});
+
+test('a created Jira card is titled with the key, and says so when a field was not confirmed', () => {
+  const i = source.indexOf("if (config.service === 'jira' && _json.issue_key)");
+  assert(i > 0, 'handler sets the created title');
+  const block = source.slice(i, source.indexOf('const fieldsEl', i));
+  assert.match(
+    block,
+    /'Created ' \+ _json\.issue_key \+ \(_json\.ok === 'partial' \? ' with a warning' : ''\)/,
+  );
 });
 
 test('the approve click handler consults the helper before navigating away', () => {
