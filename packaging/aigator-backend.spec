@@ -58,12 +58,12 @@ hiddenimports += [
     "sandbox", "sandbox.policy", "sandbox.paths", "sandbox.approvals",
     "sandbox.launcher_windows", "sandbox.launcher_macos", "sandbox.launcher_linux",
 ]
+hiddenimports += ["cryptography.hazmat.primitives.ciphers.aead"]
 if sys.platform != "win32":
     from PyInstaller.utils.hooks import copy_metadata
 
     datas += copy_metadata("keyring")
     hiddenimports += collect_submodules("keyring.backends")
-    hiddenimports += ["cryptography.hazmat.primitives.ciphers.aead"]
     if sys.platform.startswith("linux"):
         hiddenimports += ["secretstorage"] + collect_submodules("jeepney")
 # Skills are loaded with importlib from data files, so PyInstaller never sees
