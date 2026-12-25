@@ -833,6 +833,39 @@ async def lifespan(app):
         ):
             yield chunk
 
+    async def _graph_judge_call(
+        question: str, context: str, strict: bool = False, model: str | None = None
+    ) -> str:
+        """The If step: a no-tools Yes/No call (same shape as the skill-router branch above)."""
+        from agent_loop import _single_agent_loop
+        from workflow_exec import collect_final_text
+
+        if model and model not in available_models():
+            model = None
+        provider = get_provider(model)
+        model = model or get_active_model()
+        system = (
+            "You decide a Yes/No question about the text you are given. Do not use any tools. "
+            "Start your reply with the single word Yes or No."
+        )
+        if strict:
+            system += " Your whole reply must be exactly one word: Yes or No. No punctuation, no explanation."
+        collected = await collect_final_text(
+            _single_agent_loop(
+                provider=provider, model=model, system=system,
+                msgs=[{"role": "user", "content": f"Question: {question}\n\nText to judge:\n{context}"}],
+                normalized_tools=[],
+                execute_tool=execute_tool, COM_BOUND_TOOLS=shared.COM_BOUND_TOOLS,
+                TOOL_STATUS=shared.TOOL_STATUS, _tool_toast=_tool_toast,
+                _SLACK_SAFE_MSG=shared._SLACK_SAFE_MSG,
+            )
+        )
+        return collected.text
+
+    from workflow_exec import make_graph_run_fn
+
+    _graph_run_fn = make_graph_run_fn(_bg_run_fn, _graph_judge_call)
+
     cleanup_old_outputs()  # remove stale code_runner output dirs
 
     # Clean up orphaned Chrome processes from previous sessions
@@ -846,7 +879,7 @@ async def lifespan(app):
     if sys.platform != "darwin":
         asyncio.create_task(asyncio.to_thread(warmup_native_dialogs))
 
-    await start_worker(_bg_run_fn)
+    await start_worker(_bg_run_fn, _graph_run_fn)
     await sched.init_scheduler()
 
     async def _logging_retention_loop():

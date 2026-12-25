@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -28,6 +29,12 @@ BUILDER_HTML = Path(__file__).parent.parent / "static" / "workflow-builder.html"
 class WorkflowSaveRequest(BaseModel):
     graph: dict  # serialized {nodes, edges}
     job_id: str | None = None  # present → update the existing job instead of creating
+
+
+def _flow_enabled() -> bool:
+    from workflow_compiler import flow_enabled
+
+    return flow_enabled()
 
 
 @router.get("/workflow-builder", dependencies=[Depends(require_shell_key)])
@@ -60,7 +67,7 @@ async def get_workflow_graph(job_id: str):
     persists it for real.
     """
     import scheduler as sched
-    from workflow_compiler import workflow_graph_from_job
+    from workflow_compiler import is_foreign, needs_executor, workflow_graph_from_job
 
     job = await sched.get_job(job_id)
     if job is None:
@@ -72,8 +79,23 @@ async def get_workflow_graph(job_id: str):
         synthesized = True
     if not graph:
         raise HTTPException(status_code=404, detail="Workflow graph not found")
+    # View-only: made by a newer build, or branching while the Flow nodes are switched off.
+    readonly = is_foreign(graph) or (needs_executor(graph) and not _flow_enabled())
     return {"job_id": job_id, "name": job["name"], "graph": graph,
-            "synthesized": synthesized}
+            "synthesized": synthesized, "readonly": readonly}
+
+
+@router.get("/api/workflow/run/{task_id}")
+async def get_workflow_run(task_id: str):
+    """Per-node progress of one graph run: which steps ran, were skipped or failed."""
+    import scheduler as sched
+    import task_queue
+
+    task = await task_queue.get_task(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Run not found")
+    nodes = await sched.list_run_nodes(task_id)
+    return {"task_id": task_id, "status": task["status"], "nodes": nodes}
 
 
 @router.get("/api/workflow/memory/{job_id}")
@@ -151,27 +173,40 @@ async def get_workflow_palette():
             "description": shared.SKILL_DESCRIPTIONS.get(skill_id, ""),
         })
     items.sort(key=lambda s: s["label"].lower())
-    return {"skills": items}
+    return {"skills": items, "flow_enabled": _flow_enabled()}
 
 
 @router.post("/api/workflow/save", dependencies=[Depends(verify_csrf)])
 async def save_workflow(body: WorkflowSaveRequest):
     """Compile a node graph and create or update a scheduled job."""
-    from workflow_compiler import compile_workflow
+    from workflow_compiler import compile_workflow, stamp_graph, validate_graph
 
-    kwargs = compile_workflow(body.graph)
+    flow = _flow_enabled()
+    issues = await asyncio.to_thread(validate_graph, body.graph, flow_enabled=flow)
+    if issues:
+        first = issues[0]
+        message = (
+            "Invalid workflow graph — missing trigger or skills."
+            if first["code"] in ("malformed", "no_trigger")
+            else first["message"]
+        )
+        return {"ok": False, "error": message, "error_code": first["code"], "issues": issues}
+    kwargs = await asyncio.to_thread(compile_workflow, body.graph, flow_enabled=flow)
     if kwargs is None:
         return {"ok": False, "error": "Invalid workflow graph — missing trigger or skills."}
+    graph = stamp_graph(body.graph)
 
     import scheduler as sched
 
     try:
         if body.job_id:
-            job = await sched.update_job(body.job_id, graph=body.graph, **kwargs)
+            job = await sched.update_job(body.job_id, graph=graph, **kwargs)
             if job is None:
                 return {"ok": False, "error": "Job not found.", "not_found": True}
             return {"ok": True, "updated": True, **job}
-        job = await sched.add_job(graph=body.graph, **kwargs)
+        job = await sched.add_job(graph=graph, **kwargs)
         return {"ok": True, **job}
+    except sched.NewerFormatError as e:
+        return {"ok": False, "error": str(e), "error_code": "newer_format"}
     except Exception as e:
         return {"ok": False, "error": str(e)}

@@ -59,6 +59,22 @@ _DDL_ADD_MEMORY_COL = "ALTER TABLE job_meta ADD COLUMN memory_enabled INTEGER DE
 _DDL_ADD_GRAPH_COL = "ALTER TABLE job_meta ADD COLUMN graph TEXT"
 _DDL_ADD_MODEL_COL = "ALTER TABLE job_meta ADD COLUMN model TEXT"
 
+_DDL_JOB_RUN_NODES = """
+CREATE TABLE IF NOT EXISTS job_run_nodes (
+    task_id       TEXT NOT NULL,
+    node_id       TEXT NOT NULL,
+    label         TEXT,
+    status        TEXT NOT NULL,
+    started_at    TEXT,
+    completed_at  TEXT,
+    result        TEXT,
+    error         TEXT,
+    input_tokens  INTEGER DEFAULT 0,
+    output_tokens INTEGER DEFAULT 0,
+    PRIMARY KEY (task_id, node_id)
+);
+"""
+
 _DDL_JOB_HISTORY = """
 CREATE TABLE IF NOT EXISTS job_history (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -112,6 +128,150 @@ def _render_pins_block(tab_context_id: str) -> tuple[str, list[str]]:
     return prefix, sorted(skills_seen)
 
 
+_BROWSER_SIGNALS = (
+    "http://",
+    "https://",
+    "www.",
+    ".com/",
+    ".org/",
+    ".net/",
+    ".io/",
+    "go to",
+    "visit",
+    "check site",
+    "check the site",
+    "search for",
+    "browse",
+    "look up online",
+    "open the page",
+    "open the site",
+    "pricing page",
+)
+
+
+def wants_browser(text: str) -> bool:
+    """True when text mentions a URL or browser-intent keywords."""
+    lowered = (text or "").lower()
+    return any(signal in lowered for signal in _BROWSER_SIGNALS)
+
+
+# ── Graph runs ─────────────────────────────────────────────────────────────
+
+
+def run_mode(graph_raw: str | None) -> tuple[str, str]:
+    """How a job's saved graph runs: ('flat'|'graph'|'refused', reason).
+
+    Only graphs with If / Parallel / Merge need the runner; everything else keeps the
+    single-prompt path. A graph this build cannot read, or one whose Flow steps are
+    switched off, is refused rather than run as a flat prompt that would mis-run it.
+    """
+    if not graph_raw:
+        return "flat", ""
+    try:
+        graph = json.loads(graph_raw)
+    except (TypeError, ValueError):
+        return "flat", ""
+    from workflow_compiler import flow_enabled, is_foreign, needs_executor
+
+    if is_foreign(graph):
+        return "refused", "This workflow was made in a newer version of AI Gator and cannot run here."
+    if needs_executor(graph):
+        if not flow_enabled():
+            return "refused", "This workflow uses If, Parallel or Merge steps, which are switched off."
+        return "graph", ""
+    return "flat", ""
+
+
+async def _record_refused_run(job_id: str, reason: str) -> None:
+    _log.warning("[scheduler] Job %s not run: %s", job_id, reason)
+    now = datetime.now(timezone.utc).isoformat()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO job_history (job_id, task_id, started_at, completed_at, status) "
+            "VALUES (?, '', ?, ?, 'failed')",
+            (job_id, now, now),
+        )
+        await db.commit()
+
+
+async def _record_pending_run(job_id: str, task_id: str) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO job_history (job_id, task_id, started_at, status) VALUES (?, ?, ?, 'pending')",
+            (job_id, task_id, now),
+        )
+        await db.commit()
+
+
+async def get_graph_job(job_id: str) -> dict | None:
+    """The job fields a graph run needs, or None when the job is gone."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT graph, tab_context_id, model, prompt FROM job_meta WHERE job_id = ?",
+            (job_id,),
+        ) as cur:
+            row = await cur.fetchone()
+    return dict(row) if row else None
+
+
+async def record_run_node(
+    task_id: str,
+    node_id: str,
+    *,
+    label: str,
+    status: str,
+    result: str | None = None,
+    error: str | None = None,
+    input_tokens: int = 0,
+    output_tokens: int = 0,
+) -> None:
+    """Create or update one node's row for a graph run."""
+    now = datetime.now(timezone.utc).isoformat()
+    finished = status not in ("running", "pending")
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO job_run_nodes (task_id, node_id, label, status, started_at, completed_at, "
+            "result, error, input_tokens, output_tokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(task_id, node_id) DO UPDATE SET status=excluded.status, "
+            "completed_at=excluded.completed_at, "
+            "started_at=COALESCE(job_run_nodes.started_at, excluded.started_at), "
+            "result=COALESCE(excluded.result, job_run_nodes.result), "
+            "error=COALESCE(excluded.error, job_run_nodes.error), "
+            "input_tokens=MAX(job_run_nodes.input_tokens, excluded.input_tokens), "
+            "output_tokens=MAX(job_run_nodes.output_tokens, excluded.output_tokens)",
+            (
+                task_id, node_id, label, status,
+                now if status == "running" else None,
+                now if finished else None,
+                result, error, input_tokens, output_tokens,
+            ),
+        )
+        await db.commit()
+
+
+async def delete_run_nodes(task_ids: list[str]) -> None:
+    """Drop the per-node rows of deleted tasks."""
+    if not task_ids:
+        return
+    async with aiosqlite.connect(DB_PATH) as db:
+        for i in range(0, len(task_ids), 500):
+            chunk = task_ids[i : i + 500]
+            marks = ",".join("?" * len(chunk))
+            await db.execute(f"DELETE FROM job_run_nodes WHERE task_id IN ({marks})", chunk)
+        await db.commit()
+
+
+async def list_run_nodes(task_id: str) -> list[dict]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM job_run_nodes WHERE task_id = ? ORDER BY rowid", (task_id,)
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+
 # ── Internal execution function ────────────────────────────────────────────
 
 
@@ -121,12 +281,25 @@ async def _execute_job(job_id: str) -> None:
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
-            "SELECT prompt, skills, tab_context_id, memory_enabled, model FROM job_meta WHERE job_id = ?",
+            "SELECT prompt, skills, tab_context_id, memory_enabled, model, graph FROM job_meta WHERE job_id = ?",
             (job_id,),
         ) as cur:
             row = await cur.fetchone()
     if row is None:
         return  # metadata missing — nothing we can do
+
+    mode, reason = run_mode(row["graph"])
+    if mode == "refused":
+        await _record_refused_run(job_id, reason)
+        return
+    if mode == "graph":
+        # The runner reads the saved graph, memory and tab pins itself when it starts,
+        # so a restart between enqueue and run still runs the graph, never the flat text.
+        task_id = await task_queue.enqueue(
+            row["prompt"], skills=[], context_id=job_id, model=row["model"] or None, graph_job_id=job_id
+        )
+        await _record_pending_run(job_id, task_id)
+        return
 
     prompt: str = row["prompt"]
     skills: list[str] = json.loads(row["skills"] or "[]")
@@ -158,32 +331,9 @@ async def _execute_job(job_id: str) -> None:
                 skills.append(sid)
 
     # Auto-detect browser skill if prompt mentions URLs or browser-intent keywords
-    if "browser" not in skills:
-        _prompt_lower = prompt.lower()
-        _BROWSER_SIGNALS = [
-            "http://",
-            "https://",
-            "www.",
-            ".com/",
-            ".org/",
-            ".net/",
-            ".io/",
-            "go to",
-            "visit",
-            "check site",
-            "check the site",
-            "search for",
-            "browse",
-            "look up online",
-            "open the page",
-            "open the site",
-            "pricing page",
-        ]
-        if any(signal in _prompt_lower for signal in _BROWSER_SIGNALS):
-            skills = skills + ["browser"]
-            _log.info(
-                "[scheduler] Auto-detected browser intent in job %s prompt", job_id
-            )
+    if "browser" not in skills and wants_browser(prompt):
+        skills = skills + ["browser"]
+        _log.info("[scheduler] Auto-detected browser intent in job %s prompt", job_id)
 
     # 2. Enqueue into the task queue (reuses the three-agent loop).
     # context_id stays as job_id (its own space) — never the bound tab's id,
@@ -233,6 +383,7 @@ async def init_scheduler() -> None:
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(_DDL_JOB_META)
         await db.execute(_DDL_JOB_HISTORY)
+        await db.execute(_DDL_JOB_RUN_NODES)
         # Migrations: add new columns if missing (existing DBs)
         for _ddl in (
             _DDL_ADD_SKILLS_COL,
@@ -370,12 +521,22 @@ async def run_job_now(job_id: str) -> str:
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
-            "SELECT prompt, skills, tab_context_id, model FROM job_meta WHERE job_id = ?",
+            "SELECT prompt, skills, tab_context_id, model, graph FROM job_meta WHERE job_id = ?",
             (job_id,),
         ) as cur:
             row = await cur.fetchone()
     if row is None:
         raise ValueError(f"No job with id {job_id}")
+
+    mode, reason = run_mode(row["graph"])
+    if mode == "refused":
+        raise ValueError(reason)
+    if mode == "graph":
+        task_id = await task_queue.enqueue(
+            row["prompt"], skills=[], context_id=job_id, model=row["model"] or None, graph_job_id=job_id
+        )
+        await _record_pending_run(job_id, task_id)
+        return task_id
 
     skills = json.loads(row["skills"] or "[]")
     prompt = row["prompt"]
@@ -447,6 +608,10 @@ _TAB_SENTINEL = (
 )  # distinguish "not provided" from explicit None (clear binding)
 
 
+class NewerFormatError(Exception):
+    """The stored graph needs a newer reader than this build; it must not be overwritten."""
+
+
 async def update_job(
     job_id: str,
     name: str | None = None,
@@ -472,6 +637,15 @@ async def update_job(
             row = await cur.fetchone()
         if row is None:
             return None
+        if graph is not None and row["graph"]:
+            from workflow_compiler import is_foreign
+
+            try:
+                stored = json.loads(row["graph"])
+            except (TypeError, ValueError):
+                stored = None
+            if is_foreign(stored):
+                raise NewerFormatError("This workflow was made in a newer version of AI Gator.")
         new_name = name if name is not None else row["name"]
         new_prompt = prompt if prompt is not None else row["prompt"]
         new_trigger_type = (

@@ -106,7 +106,10 @@ async def resume_job(job_id: str):
 # ── Run job immediately ────────────────────────────────────────────────────
 @router.post("/api/scheduler/jobs/{job_id}/run-now", dependencies=[Depends(verify_csrf)])
 async def run_job_now(job_id: str):
-    task_id = await sched.run_job_now(job_id)
+    try:
+        task_id = await sched.run_job_now(job_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
     return {"task_id": task_id}
 
 

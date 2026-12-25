@@ -135,6 +135,7 @@ class TestSchedulerPassesJobIdAsContextId:
             # Seed job_meta directly (skip APScheduler)
             async with aiosqlite.connect(sched_db) as db:
                 await db.execute(sched._DDL_JOB_META)
+                await db.execute(sched._DDL_ADD_GRAPH_COL)
                 await db.execute(sched._DDL_ADD_MODEL_COL)
                 await db.execute(sched._DDL_JOB_HISTORY)
                 await db.execute(
@@ -186,6 +187,7 @@ class TestSchedulerPassesJobIdAsContextId:
 
             async with aiosqlite.connect(sched_db) as db:
                 await db.execute(sched._DDL_JOB_META)
+                await db.execute(sched._DDL_ADD_GRAPH_COL)
                 await db.execute(sched._DDL_ADD_MODEL_COL)
                 await db.execute(sched._DDL_JOB_HISTORY)
                 await db.execute(
