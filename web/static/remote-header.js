@@ -37,7 +37,6 @@
   const LOOKING_IDLE = 'Looking for sessions that are not running…';
   const IDLE_FIRST = 8;
   const SEARCH_LABEL = 'Search sessions that are not running';
-  const NO_MATCH = 'No sessions match';
   const NEW_NOT_ADDED = 'New sessions aren’t added automatically.';
   const AWAY_WORDS = {
     open: ['ok', 'Open'],
@@ -47,12 +46,16 @@
   };
   const isRunning = (row) => row.state === 'open' || row.state === 'asleep';
   const sessionCount = (n) => n + (n === 1 ? ' session' : ' sessions');
-  function activeAgo(seconds) {
-    const m = Math.floor(seconds / 60);
+  function agoLabel(seconds, nowMs) {
+    const m = Math.floor((nowMs / 1000 - seconds) / 60);
     if (m < 1) return 'just now';
     if (m < 60) return m + 'm ago';
     if (m < 60 * 24) return Math.floor(m / 60) + 'h ago';
-    return Math.floor(m / (60 * 24)) + 'd ago';
+    const then = new Date(seconds * 1000);
+    const now = new Date(nowMs);
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    if (then.toDateString() === yesterday.toDateString()) return 'yesterday';
+    return then.toLocaleDateString([], { month: 'short', day: 'numeric' });
   }
   const CHANNEL_COPY = {
     teams: ['Teams', 'Your own chat'],
@@ -532,7 +535,7 @@
       nameText.title = row.name;
       head.append(nameText);
       if (row.new) head.append(el('i', 'rc-new', 'New'));
-      const ago = row.last_active_at ? activeAgo(nowSeconds() - row.last_active_at) : '';
+      const ago = row.last_active_at ? agoLabel(row.last_active_at, env.now()) : '';
       const project = ago ? row.project_id + ' · ' + ago : row.project_id;
       info.append(head, el('span', 'rc-aproj', project));
       const [dot, word] = AWAY_WORDS[row.state] || AWAY_WORDS.not_running;
@@ -589,7 +592,7 @@
       const query = idle.query.trim().toLowerCase();
       const hits = query ? rows.filter((r) => r.name.toLowerCase().includes(query)) : rows;
       if (!hits.length) {
-        const none = el('p', 'rc-note', NO_MATCH);
+        const none = el('p', 'rc-note', 'No sessions match “' + idle.query.trim() + '”.');
         none.setAttribute('role', 'status');
         box.append(none);
         return;
@@ -652,11 +655,8 @@
         if (pick.showIdle && idle.rows && idle.rows.length)
           body.append(el('p', 'rc-note', NOT_RUNNING_NOTE));
       }
-      const resumes = (idle.rows || []).filter(ticked).length;
-      if (resumes)
-        body.append(
-          el('p', 'rc-note', 'Gator resumes ' + sessionCount(resumes) + ' when you confirm.'),
-        );
+      const runningIds = new Set(open.map((r) => r.session_id));
+      const resumes = [...pick.ticked].filter((id) => !runningIds.has(id)).length;
       const n = pick.ticked.size;
       const label = n ? 'Confirm ' + sessionCount(n) : 'Turn on without sessions';
       const confirm = button(label, 'rc-btn-sm pri', confirmPick);
@@ -664,6 +664,10 @@
         confirm.disabled = true;
         confirm.setAttribute('aria-disabled', 'true');
       }
+      if (resumes)
+        panel.append(
+          el('p', 'rc-note', 'Gator resumes ' + sessionCount(resumes) + ' when you confirm.'),
+        );
       panel.append(actions(confirm), el('p', 'rc-note', PICK_FOOTER));
       return panel;
     }
@@ -926,6 +930,14 @@
       return row;
     }
 
+    // Lists keep their own height cap only while the popover fits without its body scrolling.
+    function capLists() {
+      popover.classList.toggle('rc-capped', true);
+      const body = popover.querySelector('.rc-pick-body');
+      if (body && body.scrollHeight > body.clientHeight + 1)
+        popover.classList.toggle('rc-capped', false);
+    }
+
     function place() {
       if (!popover || !anchor || !anchor.isConnected) return;
       const rect = anchor.getBoundingClientRect();
@@ -936,6 +948,7 @@
           Math.max(160, env.innerHeight() - rect.bottom - 8 - POPOVER_MARGIN) + 'px';
       popover.style.left =
         Math.max(8, Math.min(rect.right - width, env.innerWidth() - width - 8)) + 'px';
+      capLists();
       if (env.setPopoverBottom)
         env.setPopoverBottom(
           Math.ceil(rect.bottom + 8 + (popover.offsetHeight || 0) + POPOVER_SHADOW),
@@ -1099,6 +1112,7 @@
       close: () => closePopover(false),
       viewModel: model,
       _state: () => ({ status, popover, banner, message }),
+      _place: place,
     };
   }
 

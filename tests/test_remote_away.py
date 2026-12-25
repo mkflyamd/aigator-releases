@@ -990,8 +990,10 @@ def test_with_nothing_remembered_the_usual_rule_ticks_the_sessions_that_ask_firs
 def test_the_last_choice_is_ticked_and_what_was_left_unticked_stays_unticked(tmp_path, monkeypatch):
     world_for_memory(monkeypatch)
     state = State(tmp_path / "s.json")
-    away.apply_choice(state, ["s-wild"], 1.0)
-    assert ticks(state) == {"Safe": False, "Wild": True, "Edit": False}
+    away.apply_choice(state, ["s-wild", "s-safe"], 1.0)
+    assert ticks(state) == {"Safe": True, "Wild": False, "Edit": False}
+    away.apply_choice(state, ["s-wild"], 2.0)
+    assert ticks(state) == {"Safe": False, "Wild": False, "Edit": False}
 
 
 def test_a_session_that_was_not_on_offer_last_time_follows_the_usual_rule(tmp_path, monkeypatch):
@@ -1016,10 +1018,20 @@ def test_choosing_nothing_is_remembered_as_choosing_nothing(tmp_path, monkeypatc
 def test_the_last_choice_outlives_the_list_and_the_window(tmp_path, monkeypatch):
     world_for_memory(monkeypatch)
     state = State(tmp_path / "s.json")
-    away.apply_choice(state, ["s-edit"], 1.0)
+    away.apply_choice(state, ["s-safe", "s-edit"], 1.0)
     away.clear(state)
     assert state.away() is None
-    assert ticks(State(tmp_path / "s.json")) == {"Safe": False, "Wild": False, "Edit": True}
+    assert ticks(State(tmp_path / "s.json")) == {"Safe": True, "Wild": False, "Edit": False}
+
+
+def test_a_session_that_runs_without_asking_is_never_ticked_from_memory(tmp_path, monkeypatch):
+    world_for_memory(monkeypatch)
+    state = State(tmp_path / "s.json")
+    state.set_last_away({"ids": ["s-safe", "s-wild", "s-edit"], "offered": ["s-wild", "s-edit"]})
+    assert ticks(state) == {"Safe": True, "Wild": False, "Edit": False}
+    away.apply_choice(state, ["s-wild", "s-edit"], 1.0)
+    away.clear(state)
+    assert ticks(state) == {"Safe": False, "Wild": False, "Edit": False}
 
 
 def test_a_remembered_session_that_is_gone_is_dropped_without_a_trace(tmp_path, monkeypatch):
@@ -1039,8 +1051,10 @@ def test_the_last_choice_is_the_last_one_confirmed_including_edits_made_while_re
     state = State(tmp_path / "s.json")
     away.apply_choice(state, ["s-safe"], 1.0)
     away.apply_choice(state, ["s-safe", "s-edit"], 2.0)
+    away.apply_choice(state, ["s-edit"], 3.0)
+    away.apply_choice(state, ["s-safe", "s-edit"], 4.0)
     away.clear(state)
-    assert ticks(state) == {"Safe": True, "Wild": False, "Edit": True}
+    assert ticks(state) == {"Safe": True, "Wild": False, "Edit": False}
 
 
 def test_a_damaged_record_of_the_last_choice_is_ignored(tmp_path, monkeypatch):
@@ -1048,8 +1062,8 @@ def test_a_damaged_record_of_the_last_choice_is_ignored(tmp_path, monkeypatch):
     state = State(tmp_path / "s.json")
     state.set_last_away({"ids": "s-wild", "offered": [3, None]})
     assert ticks(state) == {"Safe": True, "Wild": False, "Edit": False}
-    state.set_last_away({"ids": ["s-wild", 7], "offered": {"a": 1}})
-    assert ticks(state) == {"Safe": True, "Wild": True, "Edit": False}
+    state.set_last_away({"ids": ["s-safe", 7], "offered": {"a": 1}})
+    assert ticks(state) == {"Safe": True, "Wild": False, "Edit": False}
 
 
 def test_a_remembered_session_that_is_not_running_is_ticked_even_beyond_the_shown_cap(tmp_path, monkeypatch):

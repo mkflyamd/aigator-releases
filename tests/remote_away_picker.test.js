@@ -404,6 +404,55 @@ const rowNamed = (node, name) =>
   }
 
   // the Confirm label keeps AA contrast in light: the darker green, never white on --accent
+  // the resume note sits above Confirm whenever a not-running one is ticked, even collapsed or filtered
+  {
+    const t = setup(
+      [
+        row('a1', 'Memory leak', 'open'),
+        row('n1', 'Old one', 'not_running', { preticked: true }),
+        row('n2', 'Other old', 'not_running'),
+      ],
+      { remembered: ['n1'] },
+    );
+    await t.startPicking();
+    await flush();
+    const note = () => {
+      const kids = find(t.popover(), '.rc-pick').children;
+      const at = kids.findIndex((k) => k.textContent.startsWith('Gator resumes'));
+      return at < 0 ? null : { text: kids[at].textContent, before: kids[at + 1] };
+    };
+    assert.strictEqual(note().text, 'Gator resumes 1 session when you confirm.');
+    assert(find(note().before, '.pri'), 'it is directly above Confirm, outside the scrolling body');
+    find(t.popover(), '.rc-link').click();
+    await flush();
+    assert.strictEqual(note().text, 'Gator resumes 1 session when you confirm.', 'collapsed');
+    find(t.popover(), '.rc-link').click();
+    await flush();
+    find(t.popover(), '.rc-search').value = 'other';
+    find(t.popover(), '.rc-search').listeners.input[0]();
+    assert.strictEqual(note().text, 'Gator resumes 1 session when you confirm.', 'filtered');
+    rowsIn(t.popover())[1].querySelector('.rc-check').click();
+    assert.strictEqual(note().text, 'Gator resumes 2 sessions when you confirm.');
+    rowsIn(t.popover())[1].querySelector('.rc-check').click();
+    key(t.doc, 'Escape');
+    rowsIn(t.popover())[1].querySelector('.rc-check').click();
+    assert.strictEqual(note(), null, 'nothing to resume, no note');
+  }
+
+  // the lists keep their height cap only while the popover body does not scroll
+  {
+    const t = setup([row('a1', 'Memory leak', 'open')]);
+    await t.startPicking();
+    assert(t.popover().classList.contains('rc-capped'), 'it fits, so the caps stay');
+    const body = find(t.popover(), '.rc-pick-body');
+    body.scrollHeight = 500;
+    body.clientHeight = 300;
+    t.inst._place();
+    assert(!t.popover().classList.contains('rc-capped'), 'the body scrolls, so the lists are free');
+    body.scrollHeight = 300;
+    t.inst._place();
+    assert(t.popover().classList.contains('rc-capped'));
+  }
   {
     const css = fs.readFileSync(path.join(__dirname, '../web/static/remote-header.css'), 'utf8');
     assert(
@@ -492,7 +541,7 @@ const rowNamed = (node, name) =>
     type('zzz');
     assert.strictEqual(
       find(t.popover(), '.rc-note[role="status"]').textContent,
-      'No sessions match',
+      'No sessions match “zzz”.',
     );
     assert.strictEqual(listed().length, 0);
     key(t.doc, 'Escape');
@@ -510,13 +559,18 @@ const rowNamed = (node, name) =>
 
   // a not-running row says how long ago it was last used, only when the server gave a time
   {
+    const noon = new Date(2026, 11, 25, 12, 0).getTime();
+    const at = (d, h) => new Date(2026, 11, d, h, 0).getTime() / 1000;
     const t = setup(
       [
         row('a1', 'Memory leak', 'open'),
-        row('n1', 'Newer', 'not_running', { last_active_at: 1000 - 2 * HOUR - 60 }),
-        row('n2', 'Undated', 'not_running'),
+        row('n1', 'Minutes', 'not_running', { last_active_at: noon / 1000 - 30 * 60 }),
+        row('n2', 'Hours', 'not_running', { last_active_at: noon / 1000 - 2 * HOUR }),
+        row('n3', 'Yesterday', 'not_running', { last_active_at: at(24, 9) }),
+        row('n4', 'Old', 'not_running', { last_active_at: at(20, 9) }),
+        row('n5', 'Undated', 'not_running'),
       ],
-      { nowMs: 1000 * 1000 },
+      { nowMs: noon },
     );
     await t.startPicking();
     find(t.popover(), '.rc-link').click();
@@ -526,7 +580,14 @@ const rowNamed = (node, name) =>
         rowsIn(t.popover()).find((r) => find(r, '.rc-ainfo b').textContent === name),
         '.rc-aproj',
       ).textContent;
-    assert.strictEqual(line('Newer'), 'Gator · 2h ago');
+    const date = new Date(2026, 11, 20, 9).toLocaleDateString([], {
+      month: 'short',
+      day: 'numeric',
+    });
+    assert.strictEqual(line('Minutes'), 'Gator · 30m ago');
+    assert.strictEqual(line('Hours'), 'Gator · 2h ago');
+    assert.strictEqual(line('Yesterday'), 'Gator · yesterday');
+    assert.strictEqual(line('Old'), 'Gator · ' + date);
     assert.strictEqual(line('Undated'), 'Gator');
   }
 
@@ -581,6 +642,11 @@ const rowNamed = (node, name) =>
     assert(/\.rc-pop \{[^}]*max-height: calc\(100vh - 24px\)/.test(css));
     assert(/\.rc-pick-body \{[^}]*overflow-y: auto/.test(css));
     assert(/\.rc-pick-body::-webkit-scrollbar-thumb/.test(css));
+    assert(/\.rc-capped \.rc-away \{[^}]*max-height/.test(css));
+    assert(!/^\.rc-away \{[^}]*max-height/m.test(css), 'no cap unless capped');
+    assert(/\.rc-search \{[^}]*var\(--surface\);[^}]*1px solid var\(--border\);/.test(css));
+    assert(/\.rc-search:focus-visible \{[^}]*outline: 2px solid/.test(css));
+    assert(/\[data-theme='light'\] \.rc-pop \{\s*--rc-thumb: color-mix/.test(css));
   }
 
   console.log('remote_away_picker ok');

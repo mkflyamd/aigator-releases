@@ -251,7 +251,10 @@ def _flags(away: dict | None, row: dict, last: tuple[set[str], set[str]] = (set(
     seen = set((away or {}).get("seen", []))
     sid = row["session_id"]
     remembered, offered = last
-    preticked = True if sid in remembered else False if sid in offered else row["preticked"]
+    if row["warning"]:
+        preticked = False
+    else:
+        preticked = True if sid in remembered else False if sid in offered else row["preticked"]
     return {
         **{k: v for k, v in row.items() if k != "pty_id"},
         "preticked": preticked,
@@ -265,7 +268,8 @@ def snapshot(state: State, active: bool = True) -> dict:
     the list and whether it appeared after the list was confirmed, and how many stored sessions wait behind
     "not running" (None until they were looked up). A list of a window that is over is not shown. A session
     chosen the last time is ticked, one left unticked then stays unticked, and a new one follows the usual
-    rule. Blocking, but never scans the disk for stored sessions."""
+    rule; one that runs without asking first is never ticked from memory. Blocking, but never scans the
+    disk for stored sessions."""
     away, rows = _known_rows(state, active)
     last = _last(state)
     pool = _pool["rows"]
