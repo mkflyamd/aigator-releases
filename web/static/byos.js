@@ -64,10 +64,12 @@
   }
 
   function steps(copilot) {
+    const items = copilot.install_steps || [];
+    if (!items.length) return null;
     const box = el('div', 'byos-steps');
     box.appendChild(el('h4', null, 'Show me how'));
     const list = el('ol');
-    (copilot.install_steps || []).forEach((step) => {
+    items.forEach((step) => {
       const item = el('li', null, step.text);
       if (step.command) item.appendChild(el('code', null, step.command));
       list.appendChild(item);
@@ -77,6 +79,7 @@
   }
 
   function planRow(plan, isActive) {
+    if (view.flow && view.flow.planId === plan.id) return signInRow(plan);
     const provider = plan.provider;
     const node = card(provider, isActive && (plan.state === 'signed_in' || plan.state === 'ready'));
     const head = header(node, TITLES[provider]);
@@ -104,7 +107,7 @@
         button('Choose another model', 'btn-ghost btn-sm', openAddDialog)));
     } else if (plan.state === 'sign_in_required') {
       head.appendChild(chip('Sign in needed', 'byos-dot-warn'));
-      body.appendChild(fixLine(SIGNED_OUT_TEXT, button('Sign in', 'btn-ghost btn-sm', startChatGptSignIn)));
+      body.appendChild(fixLine(SIGNED_OUT_TEXT, button('Sign in', 'btn-ghost btn-sm', () => startChatGptSignIn(plan.id))));
     } else if (plan.state === 'not_installed') {
       head.appendChild(copilotChip());
       body.appendChild(copilotHelperLine());
@@ -137,9 +140,9 @@
     const wrap = el('div');
     const phase = view.install && view.install.phase;
     if (phase === 'installing') {
-      wrap.appendChild(fixLine('Installing the GitHub Copilot CLI. This can take a few minutes.'));
+      wrap.appendChild(fixLine("Installing GitHub Copilot's helper…"));
     } else if (phase === 'failed') {
-      wrap.appendChild(fixLine("Gator couldn't install the GitHub Copilot CLI.",
+      wrap.appendChild(fixLine("Couldn't install GitHub Copilot's helper.",
         button('Try again', 'btn-ghost btn-sm', installCopilot), showStepsLink()));
     } else if (phase === 'restart') {
       wrap.appendChild(fixLine('Installed. Restart AI Gator to finish setting up GitHub Copilot.'));
@@ -147,11 +150,11 @@
       const canInstall = view.copilot && view.copilot.can_install;
       wrap.appendChild(fixLine(
         'GitHub Copilot needs its official helper tool. Gator can install it.',
-        canInstall ? button('Install', 'btn-primary btn-sm', installCopilot) : null,
-        showStepsLink(),
+        canInstall ? button('Install', 'btn-primary btn-sm', installCopilot) : showStepsLink(),
       ));
     }
-    if (view.stepsOpen && view.copilot) wrap.appendChild(steps(view.copilot));
+    const list = view.stepsOpen && view.copilot ? steps(view.copilot) : null;
+    if (list) wrap.appendChild(list);
     return wrap;
   }
 
@@ -161,7 +164,7 @@
       event.stopPropagation();
       const items = [];
       if (canActivate) items.push({ label: 'Set as active', run: () => setActive(planId) });
-      items.push({ label: 'Remove', run: onRemove });
+      items.push({ label: 'Remove', run: onRemove, danger: true });
       showMenu(menu, items);
     });
     menu.setAttribute('aria-haspopup', 'menu');
@@ -169,11 +172,12 @@
     return actions;
   }
 
-  function signInRow() {
+  function signInRow(plan) {
     const node = card('chatgpt', false);
     const head = header(node, TITLES.chatgpt);
     const body = node.querySelector('.llm-card-body');
     const flow = view.flow;
+    if (plan && plan.email) body.appendChild(el('div', 'llm-card-meta', plan.email));
     if (flow.phase === 'waiting') {
       head.appendChild(chip('Waiting', ''));
       body.appendChild(fixLine('Finish signing in in your browser.', button('Cancel', 'btn-ghost btn-sm', cancelSignIn)));
@@ -191,7 +195,7 @@
       body.appendChild(fixLine("Gator can't store your sign-in securely on this computer."));
     } else {
       head.appendChild(chip('Sign in needed', 'byos-dot-warn'));
-      body.appendChild(fixLine(SIGNED_OUT_TEXT, button('Sign in', 'btn-ghost btn-sm', startChatGptSignIn)));
+      body.appendChild(fixLine(SIGNED_OUT_TEXT, button('Sign in', 'btn-ghost btn-sm', () => startChatGptSignIn())));
     }
     node.appendChild(el('div', 'llm-card-actions'));
     return node;
@@ -224,12 +228,20 @@
     return localStorage.getItem(NOTICE_PENDING) === '1' && localStorage.getItem(NOTICE_DISMISSED) !== '1';
   }
 
+  function flowOnPlan() {
+    return Boolean(view.flow && view.flow.planId && view.plans.some((plan) => plan.id === view.flow.planId));
+  }
+
+  function setFlow(fields) {
+    view.flow = Object.assign({ planId: view.flow ? view.flow.planId : null }, fields);
+  }
+
   function render() {
     const box = document.getElementById('byos-model-rows');
     if (!box) return;
     box.replaceChildren();
     if (noticeDue()) box.appendChild(noticeStrip());
-    if (view.flow) box.appendChild(signInRow());
+    if (view.flow && !flowOnPlan()) box.appendChild(signInRow(null));
     view.plans.forEach((plan) => box.appendChild(planRow(plan, plan.id === view.activeId)));
     if (view.copilotWanted && !view.plans.some((plan) => plan.provider === 'copilot')) {
       box.appendChild(copilotSetupRow());
@@ -255,15 +267,17 @@
     if (view.plans.some((plan) => plan.checking)) recheckTimer = setTimeout(() => refresh(), POLL_MS);
   }
 
-  function startChatGptSignIn() {
+  function startChatGptSignIn(planId) {
     closeDialog();
-    view.flow = { phase: 'waiting', attemptId: null };
+    const existing = view.plans.find((plan) => plan.provider === 'chatgpt' && plan.state === 'sign_in_required');
+    const target = typeof planId === 'string' ? planId : existing ? existing.id : null;
+    view.flow = { phase: 'waiting', attemptId: null, planId: target };
     render();
     fetch(SIGN_IN, { method: 'POST' })
       .then(async (res) => {
         const body = await res.json().catch(() => ({}));
         if (!res.ok) {
-          view.flow = { phase: res.status === 409 ? 'refused' : 'sign-in-needed' };
+          setFlow({ phase: res.status === 409 ? 'refused' : 'sign-in-needed' });
           render();
           return;
         }
@@ -271,7 +285,7 @@
         pollSignIn(body.attempt_id);
       })
       .catch(() => {
-        view.flow = { phase: 'cannot-reach' };
+        setFlow({ phase: 'cannot-reach' });
         render();
       });
   }
@@ -285,21 +299,21 @@
         if (!res.ok) throw new Error('poll');
         body = await res.json();
       } catch {
-        view.flow = { phase: 'sign-in-needed' };
+        setFlow({ phase: 'sign-in-needed' });
         render();
         return;
       }
       if (body.state === 'waiting') return pollSignIn(attemptId);
       if (body.state === 'signed_in') return addChatGpt(attemptId);
       if (body.state === 'cancelled') view.flow = null;
-      else if (body.state === 'refused') view.flow = { phase: 'refused' };
-      else view.flow = { phase: 'sign-in-needed' };
+      else if (body.state === 'refused') setFlow({ phase: 'refused' });
+      else setFlow({ phase: 'sign-in-needed' });
       render();
     }, POLL_MS);
   }
 
   async function addChatGpt(attemptId) {
-    view.flow = { phase: 'adding', attemptId };
+    setFlow({ phase: 'adding', attemptId });
     render();
     let res;
     try {
@@ -309,7 +323,7 @@
         body: JSON.stringify({ provider: 'chatgpt', attempt_id: attemptId }),
       });
     } catch {
-      view.flow = { phase: 'cannot-reach', attemptId };
+      setFlow({ phase: 'cannot-reach', attemptId });
       render();
       return;
     }
@@ -324,7 +338,7 @@
     let phase = 'sign-in-needed';
     if (res.status === 502) phase = 'cannot-reach';
     else if (detail.includes('lists no models')) phase = 'no-models';
-    view.flow = { phase, attemptId };
+    setFlow({ phase, attemptId });
     render();
   }
 
@@ -384,7 +398,7 @@
     panel.appendChild(el('div', 'byos-dlg-title', 'Add a model'));
     panel.firstChild.id = 'byos-add-title';
     panel.appendChild(option('Sign in with my AI account', 'Use your ChatGPT or GitHub Copilot plan. No API key.', [
-      vendor('Continue with ChatGPT', "You sign in on OpenAI's own page; Gator never sees your password.", startChatGptSignIn),
+      vendor('Continue with ChatGPT', "You sign in on OpenAI's own page; Gator never sees your password.", () => startChatGptSignIn()),
       vendor('Continue with GitHub Copilot', "GitHub's own tool signs you in; Gator never sees your password.", continueWithCopilot),
     ]));
     panel.appendChild(option('I have an API key', 'Paste a key from OpenAI, Anthropic or another provider.', [
@@ -524,6 +538,7 @@
         closeMenu();
         item.run();
       });
+      if (item.danger) entry.classList.add('byos-menu-item-danger');
       entry.setAttribute('role', 'menuitem');
       menu.appendChild(entry);
     });
@@ -549,10 +564,14 @@
 
   window.byosRefresh = refresh;
   document.getElementById('llm-add-profile-btn')?.addEventListener('click', openAddDialog);
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') {
+  window.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    if (view.menu) {
+      event.stopPropagation();
       closeMenu();
+    } else if (document.getElementById('byos-overlay')) {
+      event.stopPropagation();
       closeDialog();
     }
-  });
+  }, true);
 })();

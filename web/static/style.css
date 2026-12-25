@@ -27737,6 +27737,7 @@ body.tab-fullscreen {
   font-size: 0.78rem;
   color: var(--text-dim);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }
@@ -27745,7 +27746,7 @@ body.tab-fullscreen {
   white-space: nowrap;
 }
 .byos-txt {
-  flex: 1 1 0;
+  flex: 1 1 auto;
   min-width: 0;
 }
 .byos-steps {
@@ -27778,7 +27779,14 @@ body.tab-fullscreen {
   border-radius: 5px;
   padding: 0 5px;
   color: var(--text);
-  overflow-wrap: anywhere;
+}
+.byos-steps code {
+  display: block;
+  margin: 4px 0 6px;
+  padding: 6px 8px;
+  white-space: normal;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 .byos-link {
   background: none;
@@ -27965,6 +27973,9 @@ body.tab-fullscreen {
 }
 .byos-menu-item:hover {
   background: var(--surface2);
+}
+.byos-menu-item-danger {
+  color: var(--danger);
 }
 .byos-toast {
   position: fixed;

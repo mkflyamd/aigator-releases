@@ -62,6 +62,19 @@ def test_linux_offers_the_install_script_and_npm():
     assert "npm install -g @github/copilot" in commands
 
 
+@pytest.mark.parametrize("platform, other_os_command", [
+    ("win32", "brew"),
+    ("win32", "curl"),
+    ("darwin", "winget"),
+    ("linux", "winget"),
+    ("linux", "brew"),
+])
+def test_steps_show_only_the_current_os_installer(platform, other_os_command):
+    commands = [step.command or "" for step in install.install_steps(platform)]
+
+    assert not any(command.startswith(other_os_command) for command in commands)
+
+
 @pytest.mark.parametrize("platform", PLATFORMS)
 def test_install_steps_never_mention_a_token_or_the_gh_tool(platform):
     for step in install.install_steps(platform):
