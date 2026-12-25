@@ -463,7 +463,7 @@ if __name__ == "__main__":
         print("Main app on     http://localhost:8000")
         print("Press Ctrl+C to stop everything.\n")
         try:
-            _httpd = ThreadingHTTPServer(("0.0.0.0", 8001), Handler)
+            _httpd = ThreadingHTTPServer(("127.0.0.1", 8001), Handler)
             _httpd.serve_forever()
         except KeyboardInterrupt:
             print("\nStopping...")
