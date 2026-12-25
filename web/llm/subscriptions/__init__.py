@@ -8,4 +8,8 @@ def make_subscription_provider(profile: dict):
         from llm.subscriptions.chatgpt.provider import ChatGPTProvider
 
         return ChatGPTProvider(profile)
+    if profile.get("provider") == "copilot":
+        from llm.subscriptions.copilot.provider import CopilotProvider
+
+        return CopilotProvider(profile)
     raise ValueError(f"unknown subscription provider: {profile.get('provider')!r}")

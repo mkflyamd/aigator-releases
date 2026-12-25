@@ -188,3 +188,17 @@ def test_cancel_answers_every_pending_permission_as_cancelled():
         assert wire.sent[-1] == {"jsonrpc": "2.0", "id": "p4", "result": {"outcome": {"outcome": "cancelled"}}}
 
     asyncio.run(run())
+
+
+def test_closing_the_connection_fails_requests_still_waiting():
+    async def run():
+        conn, _ = _connection()
+        pending = asyncio.ensure_future(conn.request("session/prompt", {}))
+        await asyncio.sleep(0)
+
+        conn.close()
+
+        with pytest.raises(acp.AcpError):
+            await pending
+
+    asyncio.run(run())

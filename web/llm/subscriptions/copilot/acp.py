@@ -72,6 +72,12 @@ class Connection:
                               "result": {"outcome": {"outcome": "cancelled"}}})
         self._answering.clear()
 
+    def close(self) -> None:
+        for future in self._waiting.values():
+            if not future.done():
+                future.set_exception(AcpError("connection_closed"))
+        self._waiting.clear()
+
     def _resolve(self, message: dict) -> None:
         future = self._waiting.pop(message.get("id"), None)
         if future is None or future.done():

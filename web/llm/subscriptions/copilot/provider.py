@@ -1,0 +1,201 @@
+"""GitHub Copilot plan provider: runs the Copilot CLI in ACP mode, one session per turn."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
+from typing import AsyncIterator
+
+from llm.base import LLMProvider, StreamEvent, ToolCall
+from llm.subscriptions import process
+from llm.subscriptions.copilot import acp, install, launch
+
+_PROTOCOL_VERSION = 1
+_STREAM_LIMIT = 16 * 1024 * 1024
+_STOP_WAIT = 5.0
+_END = object()
+
+
+class CopilotError(Exception):
+    def __init__(self, kind: str) -> None:
+        super().__init__(kind)
+        self.kind = kind
+
+
+async def _deny(tool_call: dict) -> bool:
+    return False
+
+
+def _text(content) -> str:
+    if isinstance(content, str):
+        return content
+    parts = []
+    for block in content or []:
+        kind = block.get("type")
+        if kind == "text":
+            parts.append(block.get("text", ""))
+        elif kind == "tool_use":
+            parts.append(f"[tool call {block.get('name', '')} {json.dumps(block.get('input', {}), default=str)}]")
+        elif kind == "tool_result":
+            parts.append(f"[tool result {_text(block.get('content', ''))}]")
+        elif kind == "image":
+            parts.append("[image]")
+    return "\n".join(part for part in parts if part)
+
+
+def transcript(system, messages: list[dict]) -> str:
+    sections = []
+    if system:
+        sections.append(f"System instructions:\n{_text(system)}")
+    sections.extend(f"{message['role']}:\n{_text(message['content'])}" for message in messages)
+    return "\n\n".join(sections)
+
+
+async def _pump(stream, conn: acp.Connection) -> None:
+    try:
+        while True:
+            line = await stream.readline()
+            if not line:
+                return
+            await conn.receive(line)
+    finally:
+        conn.close()
+
+
+class CopilotProvider(LLMProvider):
+    supports_thinking = False
+    supports_vision = False
+    receives_tool_images = False
+
+    def __init__(self, profile: dict, *, argv: list[str] | None = None,
+                 approve: acp.Approve | None = None, cwd: str | None = None) -> None:
+        self._profile = profile
+        self._argv = argv
+        self._approve = approve or _deny
+        self._cwd = cwd or os.path.expanduser("~")
+
+    def simple_complete(self, prompt: str, model: str | None = None, max_tokens: int = 200) -> str:
+        messages = [{"role": "user", "content": prompt}]
+        return self._run_sync(self._collect_text(messages)).strip()
+
+    def _run_sync(self, coroutine) -> str:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(asyncio.run, coroutine).result()
+
+    async def _collect_text(self, messages: list[dict]) -> str:
+        async for event in self.stream_turn("", "", messages, []):
+            if event["type"] == "done":
+                return event["text"]
+        return ""
+
+    def _command(self) -> list[str]:
+        if self._argv is not None:
+            return self._argv
+        binary = install.find_binary()
+        if binary is None:
+            raise CopilotError("not_installed")
+        return launch.command(binary)
+
+    async def stream_turn(self, model, system, messages, tools, max_tokens=8192) -> AsyncIterator[StreamEvent]:
+        proc = await asyncio.create_subprocess_exec(
+            *self._command(),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=process.child_environment(os.environ),
+            limit=_STREAM_LIMIT,
+            **launch.popen_kwargs(),
+        )
+        chunks: asyncio.Queue = asyncio.Queue()
+
+        def on_notification(method: str, params: dict) -> None:
+            if method != "session/update":
+                return
+            update = params.get("update") or {}
+            if update.get("sessionUpdate") == "agent_message_chunk":
+                text = (update.get("content") or {}).get("text", "")
+                if text:
+                    chunks.put_nowait(text)
+
+        async def send(message: dict) -> None:
+            proc.stdin.write(json.dumps(message).encode() + b"\n")
+            await proc.stdin.drain()
+
+        conn = acp.Connection(send=send, approve=self._approve, on_notification=on_notification)
+        reader = asyncio.ensure_future(_pump(proc.stdout, conn))
+        session_id = None
+        prompt = None
+        finished = False
+        try:
+            await conn.request("initialize", {
+                "protocolVersion": _PROTOCOL_VERSION,
+                "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
+            })
+            created = await conn.request("session/new", {"cwd": self._cwd, "mcpServers": []})
+            session_id = created["sessionId"]
+            prompt = asyncio.ensure_future(conn.request("session/prompt", {
+                "sessionId": session_id,
+                "prompt": [{"type": "text", "text": transcript(system, messages)}],
+            }))
+            prompt.add_done_callback(lambda _: chunks.put_nowait(_END))
+            parts: list[str] = []
+            while True:
+                item = await chunks.get()
+                if item is _END:
+                    break
+                parts.append(item)
+                yield {"type": "text_delta", "text": item}
+            result = prompt.result()
+            finished = True
+        except (acp.AcpError, OSError):
+            raise CopilotError("failed") from None
+        finally:
+            reader.cancel()
+            if finished:
+                proc.stdin.close()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(proc.wait(), _STOP_WAIT)
+            else:
+                if prompt is not None:
+                    prompt.cancel()
+                with contextlib.suppress(Exception):
+                    await conn.cancel_pending()
+                if session_id is not None:
+                    with contextlib.suppress(Exception):
+                        await send({"jsonrpc": "2.0", "method": "session/cancel",
+                                    "params": {"sessionId": session_id}})
+            await asyncio.to_thread(launch.kill_tree, proc.pid)
+            await proc.wait()
+
+        text = "".join(parts)
+        yield {
+            "type": "done",
+            "stop_reason": "max_tokens" if (result or {}).get("stopReason") == "max_tokens" else "end_turn",
+            "text": text,
+            "thinking": "",
+            "usage": {"input_tokens": 0, "output_tokens": 0},
+            "raw_content": [{"type": "text", "text": text}] if text else [],
+            "tool_calls": [],
+        }
+
+    def build_tool_result_message(self, tool_calls: list[ToolCall], results: list[dict]) -> dict:
+        if not tool_calls:
+            raise ValueError("build_tool_result_message called with empty tool_calls list")
+        content: list[dict] = []
+        for tc, result in zip(tool_calls, results):
+            if isinstance(result, dict) and "_images" in result:
+                result = {k: v for k, v in result.items() if k != "_images"}
+            text = result if isinstance(result, str) else json.dumps(result, default=str)
+            content.append({"type": "tool_result", "tool_use_id": tc.id, "content": text})
+        return {"role": "user", "content": content}
+
+    def normalize_tool_schema(self, tool: dict) -> dict:
+        return {
+            "name": tool["name"],
+            "description": tool.get("description", ""),
+            "input_schema": tool.get("input_schema", {"type": "object", "properties": {}}),
+        }
