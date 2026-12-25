@@ -2,6 +2,7 @@
 
 import os
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -54,6 +55,7 @@ def cfg(monkeypatch):
 def vault(monkeypatch):
     fake = FakeVault()
     monkeypatch.setattr(routes, "_store", lambda: tokens.TokenStore(fake))
+    monkeypatch.setattr(routes, "_reach", manager.Reachability(routes._probe_chatgpt))
     return fake
 
 
@@ -165,9 +167,13 @@ LISTED = [{"id": "model-b", "label": "Model B"}, {"id": "model-a", "label": "Mod
 
 @pytest.fixture
 def chatgpt_models(monkeypatch):
-    answer = {"listed": LISTED, "error": None}
+    answer = {"listed": LISTED, "error": None, "gate": None, "checks": []}
 
-    def fake(store, account):
+    def fake(store, account, fresh=False):
+        if fresh:
+            answer["checks"].append(account)
+        if answer["gate"] is not None:
+            answer["gate"].wait(3)
         if answer["error"] is not None:
             raise answer["error"]
         return answer["listed"]
@@ -195,7 +201,7 @@ def test_a_finished_chatgpt_sign_in_adds_the_plan_with_its_account(client, cfg, 
     assert set(profile) <= {"id", "name", "type", "provider", "account", "models", "active_model", "model_labels"}
     listed = client.get(SUBS).json()["profiles"]
     assert listed == [{"id": profile["id"], "provider": "chatgpt", "name": profile["name"],
-                       "state": "signed_in", "email": "person@example.com"}]
+                       "state": "signed_in", "email": "person@example.com", "checking": False}]
 
 
 def test_a_chatgpt_plan_gets_the_models_its_account_lists_in_server_order(client, cfg, vault, monkeypatch, chatgpt_models):
@@ -348,3 +354,58 @@ def test_a_poll_returns_only_the_state_and_an_error_code(client, cfg, vault, mon
 
     assert set(body) == {"state", "error"}
     client.post(f"{SIGN_IN}/{attempt_id}/cancel", headers=HEADERS)
+
+
+def _saved_chatgpt_plan(cfg, vault):
+    vault.set_json("acct-1", {"email": "person@example.com", "client_id": "c", "refresh_token": "r",
+                              "access_token": "a", "access_expires_at": time.time() + 3600})
+    profile = manager.new_profile("chatgpt", "acct-1", LISTED)
+    cfg["llm_profiles"].append(profile)
+    return profile["id"]
+
+
+def _wait_for_plan_state(client, plan_id, state):
+    deadline = time.monotonic() + 5
+    while True:
+        body = next(p for p in client.get(SUBS).json()["profiles"] if p["id"] == plan_id)
+        if body["state"] == state or time.monotonic() > deadline:
+            return body
+        time.sleep(0.02)
+
+
+def test_a_saved_chatgpt_plan_that_cannot_be_reached_shows_cannot_reach(client, cfg, vault, chatgpt_models):
+    plan_id = _saved_chatgpt_plan(cfg, vault)
+    chatgpt_models["error"] = models.ModelListUnavailable()
+
+    assert _wait_for_plan_state(client, plan_id, "cannot_reach")["state"] == "cannot_reach"
+
+
+def test_a_plan_goes_back_to_signed_in_once_chatgpt_is_reachable_again(client, cfg, vault, chatgpt_models):
+    plan_id = _saved_chatgpt_plan(cfg, vault)
+    chatgpt_models["error"] = models.ModelListUnavailable()
+    _wait_for_plan_state(client, plan_id, "cannot_reach")
+    chatgpt_models["error"] = None
+
+    assert _wait_for_plan_state(client, plan_id, "signed_in")["state"] == "signed_in"
+
+
+def test_only_one_reachability_check_runs_per_account_at_a_time(client, cfg, vault, chatgpt_models):
+    plan_id = _saved_chatgpt_plan(cfg, vault)
+    chatgpt_models["gate"] = threading.Event()
+
+    first = next(p for p in client.get(SUBS).json()["profiles"] if p["id"] == plan_id)
+    second = next(p for p in client.get(SUBS).json()["profiles"] if p["id"] == plan_id)
+    chatgpt_models["gate"].set()
+
+    assert first["checking"] is True and second["checking"] is True
+    assert _wait_for_plan_state(client, plan_id, "signed_in")["checking"] is False
+    assert chatgpt_models["checks"] == ["acct-1"]
+
+
+def test_a_plan_added_after_a_successful_model_list_is_not_checked_again(client, cfg, vault, monkeypatch, chatgpt_models):
+    attempt_id = _signed_in_chatgpt(client, monkeypatch, vault)
+    client.post(SUBS, json={"provider": "chatgpt", "attempt_id": attempt_id}, headers=HEADERS)
+
+    client.get(SUBS)
+
+    assert chatgpt_models["checks"] == []

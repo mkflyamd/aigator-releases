@@ -26,6 +26,13 @@ _attempts = manager.SignInAttempts(lambda cancel: manager.sign_in_with_chatgpt(_
 _installs = installer.InstallAttempts()
 
 
+def _probe_chatgpt(account: str) -> None:
+    manager.chatgpt_models(_store(), account, fresh=True)
+
+
+_reach = manager.Reachability(_probe_chatgpt)
+
+
 class AddSubscription(BaseModel):
     provider: Literal["chatgpt", "copilot"]
     attempt_id: str | None = None
@@ -35,12 +42,17 @@ def _describe(profile: dict, store: tokens.TokenStore, copilot_state: str) -> di
     if profile.get("provider") == "copilot":
         return {"id": profile["id"], "provider": "copilot", "name": profile["name"], "state": copilot_state}
     record = store.load(profile["account"]) if profile.get("account") else None
+    if record is None:
+        return {"id": profile["id"], "provider": "chatgpt", "name": profile["name"],
+                "state": manager.SIGN_IN_REQUIRED, "email": "", "checking": False}
+    status = _reach.status(profile["account"])
     return {
         "id": profile["id"],
         "provider": "chatgpt",
         "name": profile["name"],
-        "state": manager.SIGNED_IN if record else manager.SIGN_IN_REQUIRED,
-        "email": (record or {}).get("email", ""),
+        "state": manager.CANNOT_REACH if status["reachable"] is False else manager.SIGNED_IN,
+        "email": record.get("email", ""),
+        "checking": status["checking"],
     }
 
 
@@ -85,7 +97,9 @@ def _chatgpt_models(account: str) -> list[dict]:
     except tokens.SignInRequired:
         raise HTTPException(status_code=409, detail="Sign in to ChatGPT again.")
     except models.ModelListUnavailable:
+        _reach.record(account, False)
         raise HTTPException(status_code=502, detail="Couldn't reach ChatGPT; your sign-in is still saved.")
+    _reach.record(account, True)
     if not listed:
         raise HTTPException(status_code=409, detail="ChatGPT lists no models for this account.")
     return listed

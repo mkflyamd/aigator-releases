@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sys
 import threading
+import time
 import uuid
 import webbrowser
 from collections.abc import Callable
@@ -22,6 +23,8 @@ READY = "ready"
 NOT_INSTALLED = "not_installed"
 SIGNED_IN = "signed_in"
 SIGN_IN_REQUIRED = "sign_in_required"
+CANNOT_REACH = "cannot_reach"
+RECHECK_SECONDS = 300
 _TIMEOUT_SECONDS = 20
 
 
@@ -50,8 +53,8 @@ def new_profile(provider: str, account: str | None = None, listed: list[dict] | 
     return profile
 
 
-def chatgpt_models(store: tokens.TokenStore, account: str) -> list[dict]:
-    return models.models_for_account(store, account, _post)
+def chatgpt_models(store: tokens.TokenStore, account: str, fresh: bool = False) -> list[dict]:
+    return models.models_for_account(store, account, _post, fresh=fresh)
 
 
 def forget_chatgpt_account(store: tokens.TokenStore, account: str, *, sign_out: bool) -> bool | None:
@@ -65,6 +68,44 @@ def forget_chatgpt_account(store: tokens.TokenStore, account: str, *, sign_out: 
 def sign_in_with_chatgpt(store: tokens.TokenStore, cancel: threading.Event) -> str:
     return signin.sign_in(open_browser=webbrowser.open, store=store, post=_post, get=_get,
                           host_id_value=signin.host_id(), cancel=cancel)
+
+
+class Reachability:
+    """Last known reachability of each ChatGPT account; checks run in the background, one at a time per account."""
+
+    def __init__(self, check: Callable[[str], object], clock: Callable[[], float] = time.monotonic) -> None:
+        self._check = check
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._known: dict[str, tuple[bool, float]] = {}
+        self._checking: set[str] = set()
+
+    def record(self, account: str, reachable: bool) -> None:
+        with self._lock:
+            self._known[account] = (reachable, self._clock())
+
+    def status(self, account: str) -> dict:
+        with self._lock:
+            known = self._known.get(account)
+            stale = known is None or not known[0] or self._clock() - known[1] > RECHECK_SECONDS
+            if stale and account not in self._checking:
+                self._checking.add(account)
+                threading.Thread(target=self._run, args=(account,), daemon=True).start()
+            return {"reachable": known[0] if known else None, "checking": account in self._checking}
+
+    def _run(self, account: str) -> None:
+        reachable = None
+        try:
+            self._check(account)
+            reachable = True
+        except models.ModelListUnavailable:
+            reachable = False
+        except Exception:
+            logger.exception("ChatGPT reachability check failed")
+        with self._lock:
+            if reachable is not None:
+                self._known[account] = (reachable, self._clock())
+            self._checking.discard(account)
 
 
 class SignInAttempts:

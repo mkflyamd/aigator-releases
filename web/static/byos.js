@@ -89,6 +89,10 @@
         canActivate = true;
       }
       if (plan.email) body.appendChild(el('div', 'llm-card-meta', plan.email));
+    } else if (plan.state === 'cannot_reach') {
+      head.appendChild(chip("Can't reach ChatGPT", 'byos-dot-err'));
+      if (plan.email) body.appendChild(el('div', 'llm-card-meta', plan.email));
+      body.appendChild(fixLine("Couldn't reach ChatGPT; your sign-in is still saved.", button('Try again', 'btn-ghost btn-sm', () => refresh())));
     } else if (plan.state === 'sign_in_required') {
       head.appendChild(chip('Sign in needed', 'byos-dot-warn'));
       body.appendChild(fixLine(SIGNED_OUT_TEXT, button('Sign in', 'btn-ghost btn-sm', startChatGptSignIn)));
@@ -219,6 +223,8 @@
     }
   }
 
+  let recheckTimer = null;
+
   async function refresh(activeId) {
     if (activeId !== undefined) view.activeId = activeId;
     try {
@@ -232,6 +238,8 @@
       /* keep the last known rows */
     }
     render();
+    clearTimeout(recheckTimer);
+    if (view.plans.some((plan) => plan.checking)) recheckTimer = setTimeout(() => refresh(), POLL_MS);
   }
 
   function startChatGptSignIn() {

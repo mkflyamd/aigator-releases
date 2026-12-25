@@ -128,6 +128,23 @@ def test_a_model_list_is_fetched_once_per_account_and_not_cached_on_failure():
     assert len(calls) == 2
 
 
+def test_a_fresh_read_goes_to_the_account_even_when_a_list_is_cached():
+    account = f"acct-{uuid.uuid4().hex}"
+    store = _store_with_fresh_token(account)
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        return httpx.Response(200, json=_listing([{"slug": f"model-{len(calls)}", "visibility": "list"}]))
+
+    transport = httpx.MockTransport(handler)
+    models.models_for_account(store, account, _no_refresh, transport=transport)
+    fresh = models.models_for_account(store, account, _no_refresh, transport=transport, fresh=True)
+
+    assert fresh == [{"id": "model-2", "label": "model-2"}]
+    assert len(calls) == 2
+
+
 def test_another_account_gets_its_own_list():
     first_account = f"acct-{uuid.uuid4().hex}"
     second_account = f"acct-{uuid.uuid4().hex}"

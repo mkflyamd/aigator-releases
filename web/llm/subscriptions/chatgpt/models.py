@@ -46,10 +46,10 @@ def fetch_models(store: tokens.TokenStore, account: str, post, transport=None) -
     return parse_models(body if isinstance(body, dict) else {})
 
 
-def models_for_account(store: tokens.TokenStore, account: str, post, transport=None) -> list[dict]:
+def models_for_account(store: tokens.TokenStore, account: str, post, transport=None, *, fresh: bool = False) -> list[dict]:
     with _cache_lock:
         cached = _cache.get(account)
-    if cached is not None:
+    if cached is not None and not fresh:
         return list(cached)
     listed = fetch_models(store, account, post, transport)
     with _cache_lock:
