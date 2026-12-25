@@ -294,13 +294,8 @@ def _kill_orphaned_opencode_helpers():
             _log(f"orphan opencode-helper sweep killed PID {pid}: {cmdline}")
 
 
-def _kill_ports(*ports):
-    """Port backstop: kill whatever still listens on the given ports.
-
-    Catches a stale gator whose command line the identity sweep could not read
-    (e.g. elevated / cross-context process). Logs what it kills so a rare
-    foreign-app eviction leaves a breadcrumb.
-    """
+def _listening_pids(*ports):
+    """Map each PID listening on one of the ports to the port it holds."""
     _no_win = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     r = subprocess.run(
         ["netstat", "-ano"],
@@ -308,40 +303,81 @@ def _kill_ports(*ports):
         text=True,
         creationflags=_no_win,
     )
-    pids = set()
+    listeners = {}
     for line in r.stdout.splitlines():
         for port in ports:
             if f":{port}" in line and "LISTEN" in line:
                 pid = line.strip().split()[-1]
                 if pid.isdigit():
-                    pids.add(pid)
-    for pid in pids:
-        name = ""
-        try:
-            tr = subprocess.run(
-                ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
-                capture_output=True,
-                text=True,
-                creationflags=_no_win,
-            )
-            first = tr.stdout.strip().splitlines()[:1]
-            if first:
-                name = first[0].split(",")[0].strip('"')
-        except Exception:
-            pass
-        # /T kills the whole process tree. The venv launcher (pythonw.exe)
-        # re-execs the base interpreter as a child, so the PID listening on the
-        # port is a stub whose child is the real server. Without /T, killing
-        # the stub orphans the child — the root cause of the lingering PIDs
-        # after X-closing the window. The identity sweep (_kill_gator_instances)
-        # already uses /T; this was missed here.
+                    listeners.setdefault(int(pid), port)
+    return listeners
+
+
+def _gator_pids():
+    """PIDs whose command line is an AI Gator entry point; None if unreadable."""
+    _no_win = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    ps = (
+        "Get-CimInstance Win32_Process | "
+        f"Where-Object {{ $_.CommandLine -match '{_GATOR_CMDLINE_RE}' }} | "
+        "ForEach-Object { $_.ProcessId }"
+    )
+    try:
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+            capture_output=True,
+            text=True,
+            creationflags=_no_win,
+        )
+    except Exception:
+        return None
+    return {int(p) for p in r.stdout.split() if p.isdigit()}
+
+
+def _process_name(pid):
+    _no_win = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        tr = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+            capture_output=True,
+            text=True,
+            creationflags=_no_win,
+        )
+        first = tr.stdout.strip().splitlines()[:1]
+        if first:
+            return first[0].split(",")[0].strip('"')
+    except Exception:
+        pass
+    return "unknown"
+
+
+def _kill_ports(*ports):
+    """Port backstop: stop AI Gator listeners on the given ports, refuse the rest.
+
+    A listener is stopped only when its command line is an AI Gator entry point.
+    Any other process holding the port is left running and logged by name and
+    PID, so a foreign app is never killed just for using 8000 or 8001. If the
+    command lines cannot be read, nothing is stopped.
+    """
+    listeners = _listening_pids(*ports)
+    if not listeners:
+        return
+    gator = _gator_pids()
+    stopped = False
+    for pid, port in listeners.items():
+        name = _process_name(pid)
+        if gator is None or pid not in gator:
+            _log(f"refused to stop PID {pid} ({name}) on port {port}: not AI Gator")
+            continue
+        # /T kills the whole tree: the venv launcher re-execs the real server as
+        # a child, so the listening PID alone would orphan it.
         subprocess.run(
             ["taskkill", "/PID", str(pid), "/T", "/F"],
             capture_output=True,
-            creationflags=_no_win,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
         )
-        _log(f"port backstop killed PID {pid} ({name or 'unknown'}) on {ports}")
-    if pids:
+        _log(f"port backstop stopped AI Gator PID {pid} ({name}) on port {port}")
+        stopped = True
+    if stopped:
         time.sleep(1)
 
 
