@@ -350,3 +350,38 @@ def test_streaming_turn_maps_http_errors():
         asyncio.run(run())
 
     assert caught.value.kind == "usage_limit"
+
+
+@pytest.mark.parametrize("status, code, kind", [
+    (429, "subscription_sharing_usage_limit_exceeded", "usage_limit"),
+    (403, "subscription_sharing_user_not_eligible", "not_eligible"),
+])
+def test_a_refused_plan_request_is_marked_for_its_account_and_sent_once(status, code, kind, monkeypatch):
+    from llm.subscriptions import outcomes
+
+    outcomes.reset()
+    vault = _Vault()
+    store = tokens.TokenStore(vault=vault)
+    store.save("acct-marked", {
+        "client_id": "oaiapp_x", "refresh_token": "rt", "access_token": "at",
+        "access_expires_at": time.time() + 3600,
+    })
+    sent = []
+
+    def handler(request):
+        sent.append(request.url.path)
+        return httpx.Response(status, json={"error": {"code": code}})
+
+    provider = ChatGPTProvider({"provider": "chatgpt", "account": "acct-marked"},
+                               store=store, transport=httpx.MockTransport(handler))
+
+    async def run():
+        return [e async for e in provider.stream_turn("gpt-x", "sys", [{"role": "user", "content": "hi"}], [])]
+
+    with pytest.raises(responses.ChatGPTError) as caught:
+        asyncio.run(run())
+
+    assert caught.value.kind == kind
+    assert outcomes.current("acct-marked") == kind
+    assert sent == ["/v1/responses"]
+    outcomes.reset()

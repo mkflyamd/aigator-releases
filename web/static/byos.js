@@ -12,6 +12,7 @@
   const TITLES = { chatgpt: 'ChatGPT', copilot: 'GitHub Copilot' };
   const ICONS = { chatgpt: 'GPT', copilot: 'GH' };
   const SIGNED_OUT_TEXT = 'Your ChatGPT sign-in ended; sign in again to keep using this model.';
+  const USAGE_URL = 'https://chatgpt.com/settings/usage';
 
   const view = { plans: [], copilot: null, activeId: null, flow: null, copilotWanted: false, stepsOpen: false, menu: null };
 
@@ -93,6 +94,14 @@
       head.appendChild(chip("Can't reach ChatGPT", 'byos-dot-err'));
       if (plan.email) body.appendChild(el('div', 'llm-card-meta', plan.email));
       body.appendChild(fixLine("Couldn't reach ChatGPT; your sign-in is still saved.", button('Try again', 'btn-ghost btn-sm', () => refresh())));
+    } else if (plan.state === 'usage_limit') {
+      head.appendChild(chip('Usage limit', 'byos-dot-warn'));
+      body.appendChild(fixLine("You've reached your ChatGPT plan limit for now, so plan requests are paused.",
+        button('Manage usage', 'btn-primary btn-sm', openUsage)));
+    } else if (plan.state === 'not_eligible') {
+      head.appendChild(chip('Not available on this plan', 'byos-dot-warn'));
+      body.appendChild(fixLine("This account isn't available on this plan; use an API key or another account.",
+        button('Choose another model', 'btn-ghost btn-sm', openAddDialog)));
     } else if (plan.state === 'sign_in_required') {
       head.appendChild(chip('Sign in needed', 'byos-dot-warn'));
       body.appendChild(fixLine(SIGNED_OUT_TEXT, button('Sign in', 'btn-ghost btn-sm', startChatGptSignIn)));
@@ -103,6 +112,10 @@
 
     node.appendChild(actionsFor(plan.id, canActivate, () => openRemove(plan)));
     return node;
+  }
+
+  function openUsage() {
+    window.open(USAGE_URL, '_blank', 'noopener');
   }
 
   function copilotChip() {

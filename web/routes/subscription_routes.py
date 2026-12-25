@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from config import load_config, save_config
 from llm.registry import load_profile
-from llm.subscriptions import manager
+from llm.subscriptions import manager, outcomes
 from llm.subscriptions.chatgpt import models, tokens
 from llm.subscriptions.copilot import installer
 from security import verify_csrf
@@ -46,11 +46,18 @@ def _describe(profile: dict, store: tokens.TokenStore, copilot_state: str) -> di
         return {"id": profile["id"], "provider": "chatgpt", "name": profile["name"],
                 "state": manager.SIGN_IN_REQUIRED, "email": "", "checking": False}
     status = _reach.status(profile["account"])
+    refused = outcomes.current(profile["account"])
+    if refused is not None:
+        state = refused
+    elif status["reachable"] is False:
+        state = manager.CANNOT_REACH
+    else:
+        state = manager.SIGNED_IN
     return {
         "id": profile["id"],
         "provider": "chatgpt",
         "name": profile["name"],
-        "state": manager.CANNOT_REACH if status["reachable"] is False else manager.SIGNED_IN,
+        "state": state,
         "email": record.get("email", ""),
         "checking": status["checking"],
     }

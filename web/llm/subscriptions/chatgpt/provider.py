@@ -11,6 +11,7 @@ from typing import AsyncIterator
 import httpx
 
 from llm.base import LLMProvider, StreamEvent, ToolCall
+from llm.subscriptions import outcomes
 from llm.subscriptions.chatgpt import oauth, responses, tokens
 
 _CONNECT_TIMEOUT = 15.0
@@ -74,7 +75,9 @@ class ChatGPTProvider(LLMProvider):
             async with client.stream("POST", responses.RESPONSES_URL, json=body, headers=headers) as response:
                 if response.status_code != 200:
                     error_text = (await response.aread()).decode("utf-8", "replace")
-                    raise responses.error_from_response(response.status_code, error_text)
+                    error = responses.error_from_response(response.status_code, error_text)
+                    outcomes.record(self._account, error.kind)
+                    raise error
                 async for line in response.aiter_lines():
                     payload = reader.feed(line)
                     if payload is not None:
@@ -84,7 +87,9 @@ class ChatGPTProvider(LLMProvider):
                 if payload is not None:
                     for event in accumulator.feed(payload):
                         yield event
-        yield accumulator.finish()
+        done = accumulator.finish()
+        outcomes.clear(self._account)
+        yield done
 
     def build_tool_result_message(self, tool_calls: list[ToolCall], results: list[dict]) -> dict:
         if not tool_calls:

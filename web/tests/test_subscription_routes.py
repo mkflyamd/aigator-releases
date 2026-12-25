@@ -13,7 +13,7 @@ import llm.registry as registry
 from fastapi.testclient import TestClient
 
 from app import app
-from llm.subscriptions import manager
+from llm.subscriptions import manager, outcomes
 from llm.subscriptions.chatgpt import models, oauth, tokens
 from llm.subscriptions.copilot import install
 from routes import subscription_routes as routes
@@ -56,6 +56,7 @@ def vault(monkeypatch):
     fake = FakeVault()
     monkeypatch.setattr(routes, "_store", lambda: tokens.TokenStore(fake))
     monkeypatch.setattr(routes, "_reach", manager.Reachability(routes._probe_chatgpt))
+    outcomes.reset()
     return fake
 
 
@@ -409,3 +410,17 @@ def test_a_plan_added_after_a_successful_model_list_is_not_checked_again(client,
     client.get(SUBS)
 
     assert chatgpt_models["checks"] == []
+
+
+def test_a_plan_paused_by_a_usage_limit_shows_usage_limit(client, cfg, vault, chatgpt_models):
+    plan_id = _saved_chatgpt_plan(cfg, vault)
+    outcomes.record("acct-1", "usage_limit")
+
+    assert _wait_for_plan_state(client, plan_id, "usage_limit")["state"] == "usage_limit"
+
+
+def test_a_plan_that_is_not_eligible_shows_not_eligible(client, cfg, vault, chatgpt_models):
+    plan_id = _saved_chatgpt_plan(cfg, vault)
+    outcomes.record("acct-1", "not_eligible")
+
+    assert _wait_for_plan_state(client, plan_id, "not_eligible")["state"] == "not_eligible"

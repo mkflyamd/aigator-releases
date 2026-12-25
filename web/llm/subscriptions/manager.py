@@ -24,6 +24,8 @@ NOT_INSTALLED = "not_installed"
 SIGNED_IN = "signed_in"
 SIGN_IN_REQUIRED = "sign_in_required"
 CANNOT_REACH = "cannot_reach"
+USAGE_LIMIT = "usage_limit"
+NOT_ELIGIBLE = "not_eligible"
 RECHECK_SECONDS = 300
 _TIMEOUT_SECONDS = 20
 
