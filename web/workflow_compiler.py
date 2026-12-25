@@ -358,9 +358,9 @@ def compile_workflow(graph: dict | str, *, flow_enabled: bool = True) -> dict | 
         return None
 
     nodes: dict[str, dict] = {n["id"]: n for n in nodes_raw}
-    edges: dict[str, str] = {}  # target → source
+    edges: dict[str, str] = {}  # target → source, on the run graph (notes and memory contracted out)
 
-    for e in edges_raw:
+    for e in run_edges(nodes, edges_raw):
         edges[e["target"]] = e["source"]
 
     # Find the trigger node — must have no incoming edge AND type "trigger"
@@ -380,6 +380,10 @@ def compile_workflow(graph: dict | str, *, flow_enabled: bool = True) -> dict | 
     skills: list[str] = []
     skill_prompts: list[str] = []
     memory_enabled = False
+    for n in nodes_raw:
+        if n.get("type") == "memory":
+            d = n.get("data")
+            memory_enabled = bool(d.get("enabled", True)) if isinstance(d, dict) else True
     name = trigger.get("label", "Workflow")
     output_format = "motlab"
 
@@ -403,8 +407,6 @@ def compile_workflow(graph: dict | str, *, flow_enabled: bool = True) -> dict | 
                 skill_prompts.append(instr if not sid else f"Use {sid} to: {instr}")
             elif sid:
                 skill_prompts.append(f"Run the {sid} skill")
-        elif ntype == "memory":
-            memory_enabled = ndata.get("enabled", True)
         elif ntype == "output":
             output_format = ndata.get("format", "motlab")
             skill_prompts.append(

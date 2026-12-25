@@ -293,6 +293,39 @@ class TestValidateGraph:
         assert _codes(g) == set()
 
 
+class TestSideNodesNeverHideAStep:
+    """A memory or note node hanging off a step is not a second exit: the flat compile must keep every step."""
+
+    @pytest.mark.parametrize("side", ["memory", "note"])
+    def test_straight_line_with_a_side_node_off_a_step_keeps_the_next_step(self, side):
+        from workflow_compiler import compile_workflow
+
+        g = {"nodes": [_n("t", "trigger", label="WF"), _n("a", "skill", id="excel", instruction="A"),
+                       _n("m", side), _n("b", "skill", id="docx", instruction="B")],
+             "edges": [_e("t", "a"), _e("a", "m"), _e("a", "b")]}
+        assert _codes(g) == set()
+        kw = compile_workflow(g)
+        assert kw["skills"] == ["excel", "docx"]
+        assert kw["prompt"].index("Use excel to: A") < kw["prompt"].index("Use docx to: B")
+
+    def test_edge_order_does_not_change_the_compiled_steps(self):
+        from workflow_compiler import compile_workflow
+
+        g = {"nodes": [_n("t", "trigger", label="WF"), _n("a", "skill", id="excel", instruction="A"),
+                       _n("m", "memory", enabled=True), _n("b", "skill", id="docx", instruction="B")],
+             "edges": [_e("a", "b"), _e("a", "m"), _e("t", "a")]}
+        kw = compile_workflow(g)
+        assert kw["skills"] == ["excel", "docx"] and kw["memory_enabled"] is True
+
+    def test_memory_in_the_middle_of_the_chain_still_compiles_through(self):
+        from workflow_compiler import compile_workflow
+
+        g = {"nodes": [_n("t", "trigger"), _n("m", "memory", enabled=True), _n("s", "skill", id="email")],
+             "edges": [{"id": "a", "source": "t", "target": "m"}, {"id": "b", "source": "m", "target": "s"}]}
+        kw = compile_workflow(g)
+        assert kw["skills"] == ["email"] and kw["memory_enabled"] is True
+
+
 class TestCompileBranching:
     def test_branching_graph_compiles_to_job_kwargs_with_a_flat_fallback_prompt(self):
         from workflow_compiler import compile_workflow

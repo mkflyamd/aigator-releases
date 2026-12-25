@@ -3394,5 +3394,147 @@
         "message": "A connection in the workflow could not be read."
       }
     ]
+  },
+  {
+    "name": "memory_hanging_off_a_step_is_not_a_second_exit",
+    "flow_enabled": true,
+    "graph": {
+      "nodes": [
+        {
+          "id": "t",
+          "type": "trigger",
+          "position": {
+            "x": 0,
+            "y": 0
+          },
+          "data": {
+            "type": "interval",
+            "minutes": 60
+          }
+        },
+        {
+          "id": "a",
+          "type": "skill",
+          "position": {
+            "x": 0,
+            "y": 0
+          },
+          "data": {
+            "id": "excel",
+            "instruction": "do a"
+          }
+        },
+        {
+          "id": "m",
+          "type": "memory",
+          "position": {
+            "x": 0,
+            "y": 0
+          },
+          "data": {}
+        },
+        {
+          "id": "b",
+          "type": "skill",
+          "position": {
+            "x": 0,
+            "y": 0
+          },
+          "data": {
+            "id": "docx",
+            "instruction": "do b"
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "t-a-None",
+          "source": "t",
+          "target": "a"
+        },
+        {
+          "id": "a-m-None",
+          "source": "a",
+          "target": "m"
+        },
+        {
+          "id": "a-b-None",
+          "source": "a",
+          "target": "b"
+        }
+      ]
+    },
+    "expected": []
+  },
+  {
+    "name": "note_hanging_off_a_step_is_not_a_second_exit",
+    "flow_enabled": true,
+    "graph": {
+      "nodes": [
+        {
+          "id": "t",
+          "type": "trigger",
+          "position": {
+            "x": 0,
+            "y": 0
+          },
+          "data": {
+            "type": "interval",
+            "minutes": 60
+          }
+        },
+        {
+          "id": "a",
+          "type": "skill",
+          "position": {
+            "x": 0,
+            "y": 0
+          },
+          "data": {
+            "id": "excel",
+            "instruction": "do a"
+          }
+        },
+        {
+          "id": "m",
+          "type": "note",
+          "position": {
+            "x": 0,
+            "y": 0
+          },
+          "data": {}
+        },
+        {
+          "id": "b",
+          "type": "skill",
+          "position": {
+            "x": 0,
+            "y": 0
+          },
+          "data": {
+            "id": "docx",
+            "instruction": "do b"
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "t-a-None",
+          "source": "t",
+          "target": "a"
+        },
+        {
+          "id": "a-m-None",
+          "source": "a",
+          "target": "m"
+        },
+        {
+          "id": "a-b-None",
+          "source": "a",
+          "target": "b"
+        }
+      ]
+    },
+    "expected": []
   }
 ]
