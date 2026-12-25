@@ -1372,3 +1372,9 @@ def test_memory_cards_are_clamped_text_nodes_with_a_show_more_path():
     assert "factsShown" in body and "'Show less'" in body and "'Show more'" in body and "'Show fewer'" in body
     assert re.search(r"\.fact \.clamp\{[^}]*-webkit-line-clamp:4", SRC)
     assert 'id="factcount"' in SRC
+
+
+def test_wiring_marks_every_node_and_read_only_hides_the_insert_buttons():
+    assert "S.wire.moved && S.wire.k !== k) o.cls =" in SRC
+    assert re.search(r"\.rf-node\.nodrop\{[^}]*opacity:\.5", SRC)
+    assert "#canvas.ro .eb{display:none}" in SRC

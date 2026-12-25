@@ -164,7 +164,8 @@ html[data-theme='light'] .tile img.fb{filter:invert(0) opacity(.5)}
 .rf-edge.wire{stroke:var(--accent);stroke-width:2;stroke-dasharray:5 4}
 .rf-node.drop{outline:2px dashed var(--accent);outline-offset:3px}
 .rf-node.bad{border-style:dashed}
-.rf-node.nodrop{cursor:not-allowed}
+.rf-node.nodrop{cursor:not-allowed;opacity:.5}
+#canvas.ro .eb{display:none}
 .hp{position:absolute;right:10px;top:-9px;max-width:220px;height:18px;padding:0 8px;border-radius:99px;background:var(--surface);border:1px solid var(--warn);color:var(--warn);font-size:10px;font-weight:600;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
 .nt .tp{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .rs{display:inline-flex;align-items:center;gap:4px;flex:none;font-size:10px;font-weight:600;letter-spacing:0;text-transform:none;color:var(--text-dim);white-space:nowrap}
@@ -998,7 +999,7 @@ html[data-theme='light'] .rs.blocked{color:#b45309}
       if (hmap[k] && !S.run) { o.hp = hmap[k]; o.bad = true; }
       if (rp) { o.rs = rp; o.cls = 'run-' + rp.state; if (rp.err) o.title = rp.err; }
       o.tgtOn = !!inOn[k]; o.srcOn = outOn[k];
-      if (S.wire && S.wire.moved && S.wire.over === k) o.cls = (o.cls ? o.cls + ' ' : '') + (wireIssue(S.wire.k, S.wire.sh, k) ? 'nodrop' : 'drop');
+      if (S.wire && S.wire.moved && S.wire.k !== k) o.cls = (o.cls ? o.cls + ' ' : '') + (wireIssue(S.wire.k, S.wire.sh, k) ? 'nodrop' : 'drop');
       return o;
     };
     seq.forEach(function (e, i) {
@@ -1012,7 +1013,7 @@ html[data-theme='light'] .rs.blocked{color:#b45309}
           mt: S.mem ? 'Remembers across runs' : 'Nothing is sent to anyone', tgt: true, sel: S.sel === 'out' }, 'out'));
       } else {
         var m = stepMeta(e.s), ty2 = e.s.type, n = graph ? ord[e.k] : i;
-        nodes += nodeHTML(ext({ k: e.k, y: y, dx: dx, tile: stepTile(e.s), tp: ty2 === 'if' ? 'If' : ty2 === 'parallel' ? 'Parallel' : ty2 === 'merge' ? 'Merge' : ty2 === 'unsupported' ? 'Unsupported step' : 'Step ' + n,
+        nodes += nodeHTML(ext({ k: e.k, y: y, dx: dx, tile: stepTile(e.s), tp: ty2 === 'if' ? 'If' : ty2 === 'parallel' ? 'Parallel' : ty2 === 'merge' ? 'Merge' : ty2 === 'unsupported' ? 'Step' : 'Step ' + n,
           lb: m.lb, mt: m.mt, ph: m.ph, sel: S.sel === e.k, tgt: ty2 !== 'unsupported', srcs: ty2 === 'unsupported' ? [] : ty2 === 'if' ? ['yes', 'no'] : ['out'],
           step: true, bd: (graph || S.free) && ty2 !== 'unsupported' ? n : 0 }, e.k, e.s));
       }
