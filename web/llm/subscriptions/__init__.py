@@ -1,1 +1,7 @@
-"""Bring-your-own-subscription providers: drive a vendor's official command-line tool with the user's own login."""
+"""Bring-your-own-subscription providers: ChatGPT plan access and GitHub Copilot via its own CLI."""
+
+from __future__ import annotations
+
+
+def make_subscription_provider(profile: dict):
+    raise ValueError(f"unknown subscription provider: {profile.get('provider')!r}")

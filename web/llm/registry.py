@@ -68,6 +68,14 @@ def _supports_vision(model_id: str, vision: dict[str, bool]) -> bool:
     return vision.get(model_id) is True
 
 
+def _provider_for_profile_type(profile_type: str | None) -> str:
+    if profile_type == "anthropic":
+        return "anthropic"
+    if profile_type == "subscription":
+        return "subscription"
+    return "openai"
+
+
 def get_active_model() -> str:
     with _lock:
         return _active_model
@@ -150,7 +158,7 @@ def load_profile(profile: dict) -> None:
         _fallback_model = ""
         _fallback_provider_cache.clear()
 
-        base_provider = "anthropic" if profile.get("type") == "anthropic" else "openai"
+        base_provider = _provider_for_profile_type(profile.get("type"))
         anthropic_url = profile.get("anthropic_url", "")
         # Normalize context windows to positive integers — guards against
         # hand-edited config.json with strings, zero, negatives, or a non-dict
@@ -222,9 +230,7 @@ def get_provider(model_id: str | None = None) -> "LLMProvider":
         provider_name = (
             entry.provider
             if entry
-            else (
-                "anthropic" if _active_profile.get("type") == "anthropic" else "openai"
-            )
+            else _provider_for_profile_type(_active_profile.get("type"))
         )
         profile_snapshot = dict(_active_profile)
 
@@ -233,6 +239,10 @@ def get_provider(model_id: str | None = None) -> "LLMProvider":
                 from .anthropic_provider import AnthropicProvider
 
                 _provider_cache[provider_name] = AnthropicProvider()
+            elif provider_name == "subscription":
+                from .subscriptions import make_subscription_provider
+
+                _provider_cache[provider_name] = make_subscription_provider(profile_snapshot)
             else:
                 from .openai_provider import OpenAIProvider
 
@@ -276,6 +286,10 @@ def get_fallback_provider() -> tuple["LLMProvider", str] | None:
         fallback_id = _active_profile.get("fallback_profile_id", "")
         if not fallback_id:
             return None
+        # A subscription run never hands a turn to another profile: plan limits and
+        # sign-in errors must stop the turn, not silently switch to a paid key.
+        if _active_profile.get("type") == "subscription":
+            return None
 
         # Load config to find the fallback profile by id — the registry only
         # holds the active profile, so we read config.json directly.
@@ -291,6 +305,10 @@ def get_fallback_provider() -> tuple["LLMProvider", str] | None:
         fb_profile = next((p for p in profiles if p.get("id") == fallback_id), None)
         if fb_profile is None:
             logger.warning("[fallback] fallback_profile_id=%r not found in config", fallback_id)
+            return None
+
+        if fb_profile.get("type") == "subscription":
+            logger.warning("[fallback] fallback_profile_id=%r is a subscription profile — ignoring", fallback_id)
             return None
 
         # Reject self-referential fallback — the same provider that just stalled
@@ -310,7 +328,7 @@ def get_fallback_provider() -> tuple["LLMProvider", str] | None:
             return None
 
         # Build the provider — same logic as get_provider() but for the fallback profile
-        base_provider = "anthropic" if fb_profile.get("type") == "anthropic" else "openai"
+        base_provider = _provider_for_profile_type(fb_profile.get("type"))
         anthropic_url = fb_profile.get("anthropic_url", "")
         if anthropic_url and fb_model.lower().startswith("claude"):
             provider_name = "anthropic"
