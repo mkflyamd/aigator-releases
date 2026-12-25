@@ -227,6 +227,11 @@ def idle_count(exclude: set[str], include: set[str] = frozenset()) -> int | None
     return len(_not_running_entries(pool, exclude, NOT_RUNNING_SHOWN, include))
 
 
+def _more_than_shown(pool: list[dict] | None, exclude: set[str]) -> bool:
+    """Whether more stored sessions are not running than the list shows, from the pool alone."""
+    return pool is not None and sum(1 for e in pool if e["session_id"] not in exclude) > NOT_RUNNING_SHOWN
+
+
 def _last(state: State) -> tuple[set[str], set[str]]:
     """The sessions chosen the last time a list was confirmed, and every running one that was on offer then."""
     record = state.last_away() or {}
@@ -278,6 +283,7 @@ def snapshot(state: State, active: bool = True) -> dict:
         "confirmed": away is not None,
         "sessions": [_flags(away, row, last) for row in rows.values()],
         "idle_count": idle_count(set(rows), last[0]),
+        "idle_more": _more_than_shown(pool, set(rows)),
         "idle_remembered": sorted(last[0] & stored - set(rows)),
     }
 
@@ -286,7 +292,11 @@ def idle_snapshot(state: State, active: bool = True) -> dict:
     """The stored sessions nothing is running, most recently active first. Blocking on a cold cache."""
     away, rows = _known_rows(state, active)
     last = _last(state)
-    return {"sessions": [_flags(away, row, last) for row in not_running_rows(set(rows), include=last[0])]}
+    shown = not_running_rows(set(rows), include=last[0])
+    return {
+        "sessions": [_flags(away, row, last) for row in shown],
+        "more": _more_than_shown(_pool["rows"], set(rows)),
+    }
 
 
 def apply_choice(state: State, session_ids: list[str], now: float) -> tuple[list[dict], list[dict]]:

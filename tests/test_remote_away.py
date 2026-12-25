@@ -1057,6 +1057,27 @@ def test_the_last_choice_is_the_last_one_confirmed_including_edits_made_while_re
     assert ticks(state) == {"Safe": True, "Wild": False, "Edit": False}
 
 
+def test_the_pickers_say_when_more_sessions_are_stored_than_are_shown(tmp_path, monkeypatch):
+    rows_of(monkeypatch, entry("Live", session_id="s-0"))
+    state = State(tmp_path / "s.json")
+    assert away.snapshot(state)["idle_more"] is False
+    counting_scan(monkeypatch, *[active(f"s-{i}", 1000.0 - i) for i in range(away.NOT_RUNNING_SHOWN + 2)])
+    body = away.idle_snapshot(state)
+    assert body["more"] is True
+    assert len(body["sessions"]) == away.NOT_RUNNING_SHOWN
+    assert away.snapshot(state)["idle_more"] is True
+
+
+def test_the_pickers_do_not_say_more_for_exactly_the_shown_number(tmp_path, monkeypatch):
+    rows_of(monkeypatch, entry("Live", session_id="s-0"))
+    state = State(tmp_path / "s.json")
+    counting_scan(monkeypatch, *[active(f"s-{i}", 1000.0 - i) for i in range(away.NOT_RUNNING_SHOWN + 1)])
+    body = away.idle_snapshot(state)
+    assert body["more"] is False
+    assert len(body["sessions"]) == away.NOT_RUNNING_SHOWN
+    assert away.snapshot(state)["idle_more"] is False
+
+
 def test_a_damaged_record_of_the_last_choice_is_ignored(tmp_path, monkeypatch):
     world_for_memory(monkeypatch)
     state = State(tmp_path / "s.json")

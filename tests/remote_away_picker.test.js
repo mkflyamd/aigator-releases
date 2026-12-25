@@ -44,7 +44,15 @@ const key = (doc, name) =>
 
 function setup(
   initialRows,
-  { cold = false, on = false, hold = [], remembered = [], nowMs = 0, height } = {},
+  {
+    cold = false,
+    on = false,
+    hold = [],
+    remembered = [],
+    nowMs = 0,
+    height,
+    more = false,
+  } = {},
 ) {
   const doc = makeDoc();
   const calls = [];
@@ -70,7 +78,7 @@ function setup(
       if (url.endsWith('/away/idle')) {
         if (idleFails) return { ok: false, json: async () => ({}) };
         const idle = rows.filter((r) => r.state === 'not_running' && !isChosen(r));
-        return { ok: true, json: async () => ({ sessions: idle }) };
+        return { ok: true, json: async () => ({ sessions: idle, more }) };
       }
       if (url.endsWith('/away')) {
         if (method === 'POST') {
@@ -95,6 +103,7 @@ function setup(
             ? null
             : rows.filter((r) => r.state === 'not_running' && !isChosen(r)).length,
           idle_remembered: remembered,
+          idle_more: more,
         };
         const body = init && init.method === 'POST' ? { ...live, away } : away;
         return { ok: true, json: async () => body };
@@ -262,6 +271,14 @@ const rowNamed = (node, name) =>
     assert(!t.popover().textContent.includes('Gator resumes'));
     checkOf(old).click();
     assert(t.popover().textContent.includes('Gator resumes 1 session when you confirm.'));
+    assert(
+      !t.popover().textContent.includes('Not running sessions resume when you confirm.'),
+      'only one note shows while a not-running session is ticked',
+    );
+    checkOf(old).click();
+    assert(t.popover().textContent.includes('Not running sessions resume when you confirm.'));
+    assert(!t.popover().textContent.includes('Gator resumes'));
+    checkOf(old).click();
     assert.strictEqual(confirmButton(t).textContent, 'Confirm 2 sessions');
     checkOf(rowNamed(t.popover(), 'Older one')).click();
     assert(t.popover().textContent.includes('Gator resumes 2 sessions when you confirm.'));
@@ -555,6 +572,28 @@ const rowNamed = (node, name) =>
     find(t.popover(), '.rc-pa .pri').click();
     await flush();
     assert(t.posted[0].includes('x1'));
+  }
+
+  // more than 20 not-running sessions: the heading says "20+" and a failed search says so
+  {
+    const many = Array.from({ length: 20 }, (_, i) => row('n' + i, 'Old ' + i, 'not_running'));
+    const link = (t) => find(t.popover(), '.rc-link').textContent;
+    const heading = (more) => 'Add a session that is not running (' + (more ? '20+' : '20') + ')';
+    for (const more of [true, false]) {
+      const t = setup([row('a1', 'Memory leak', 'open'), ...many], { more });
+      await t.startPicking();
+      assert.strictEqual(link(t), heading(more));
+      find(t.popover(), '.rc-link').click();
+      await flush();
+      assert.strictEqual(link(t), heading(more));
+      const search = find(t.popover(), '.rc-search');
+      search.value = 'zzz';
+      search.listeners.input[0]();
+      assert.strictEqual(
+        find(t.popover(), '.rc-note[role="status"]').textContent,
+        more ? 'No match in your 20 newest sessions.' : 'No sessions match “zzz”.',
+      );
+    }
   }
 
   // a not-running row says how long ago it was last used, only when the server gave a time

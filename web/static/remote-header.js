@@ -32,7 +32,8 @@
     'No sessions are open. Gator still answers in your chat. Open a session in AI Gator, or add one that is not running.';
   const PICK_FOOTER =
     'Lasts until you turn Remote off, or 12 hours. Keeps this computer awake while Remote control is on.';
-  const NOT_RUNNING_NOTE = 'Not running sessions resume when you confirm.';
+  const IDLE_NEWEST = 20;
+const NOT_RUNNING_NOTE = 'Not running sessions resume when you confirm.';
   const LOOKING = 'Looking for your sessions…';
   const LOOKING_IDLE = 'Looking for sessions that are not running…';
   const IDLE_FIRST = 8;
@@ -285,7 +286,7 @@
       return { ticked: null, known: null, showIdle: false, loading: false };
     }
     function freshIdle() {
-      return { rows: null, loading: false, failed: false, shown: IDLE_FIRST, query: '' };
+      return { rows: null, loading: false, failed: false, shown: IDLE_FIRST, query: '', more: false };
     }
 
     const nowSeconds = () => env.now() / 1000;
@@ -395,6 +396,7 @@
         const { ok, data } = await call('GET', '/api/remote/away/idle');
         if (ok) {
           mine.rows = data.sessions || [];
+          mine.more = !!data.more;
           if (picking && pick.ticked)
             tickRemembered(mine.rows.filter((r) => r.preticked).map((r) => r.session_id));
         } else mine.failed = true;
@@ -592,7 +594,10 @@
       const query = idle.query.trim().toLowerCase();
       const hits = query ? rows.filter((r) => r.name.toLowerCase().includes(query)) : rows;
       if (!hits.length) {
-        const none = el('p', 'rc-note', 'No sessions match “' + idle.query.trim() + '”.');
+        const text = idle.more
+          ? 'No match in your ' + IDLE_NEWEST + ' newest sessions.'
+          : 'No sessions match “' + idle.query.trim() + '”.';
+        const none = el('p', 'rc-note', text);
         none.setAttribute('role', 'status');
         box.append(none);
         return;
@@ -612,9 +617,10 @@
     function idleSection(isChecked, hint, onToggle) {
       const rows = idle.rows;
       const count = rows ? rows.length : away && away.idle_count;
+      const more = rows ? idle.more : !!(away && away.idle_more);
       const nodes = [];
       if (count === 0) return nodes;
-      nodes.push(idleLink(count, showIdleToggle));
+      nodes.push(idleLink(more ? IDLE_NEWEST + '+' : count, showIdleToggle));
       if (!pick.showIdle) return nodes;
       if (rows) {
         const results = el('div', 'rc-iresults');
@@ -645,6 +651,8 @@
       const ticked = (r) => pick.ticked.has(r.session_id);
       const panel = el('div', 'rc-pick');
       const body = el('div', 'rc-pick-body');
+      const runningIds = new Set(open.map((r) => r.session_id));
+      const resumes = [...pick.ticked].filter((id) => !runningIds.has(id)).length;
       panel.append(el('b', '', PICK_TITLE), body);
       if (pick.loading) {
         body.append(skeleton(LOOKING));
@@ -652,11 +660,9 @@
         if (open.length) body.append(awayList(open, ticked, NOT_RUNNING_NOTE, togglePick));
         else body.append(el('p', 'rc-note', NO_SESSIONS));
         body.append(...idleSection(ticked, NOT_RUNNING_NOTE, togglePick));
-        if (pick.showIdle && idle.rows && idle.rows.length)
+        if (pick.showIdle && idle.rows && idle.rows.length && !resumes)
           body.append(el('p', 'rc-note', NOT_RUNNING_NOTE));
       }
-      const runningIds = new Set(open.map((r) => r.session_id));
-      const resumes = [...pick.ticked].filter((id) => !runningIds.has(id)).length;
       const n = pick.ticked.size;
       const label = n ? 'Confirm ' + sessionCount(n) : 'Turn on without sessions';
       const confirm = button(label, 'rc-btn-sm pri', confirmPick);
