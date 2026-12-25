@@ -212,6 +212,7 @@ const key = (doc, name) =>
     assert(panel, 'first-run panel');
     assert(panel.textContent.includes('only in your own Teams and Slack chat'));
     assert(panel.textContent.includes('stays a draft'));
+    assert(panel.textContent.includes('Keeps this computer awake while Remote control is on.'));
     assert(t.doc.body.contains(panel), 'inside the popover, not a modal');
     assert.deepStrictEqual(
       t.calls.filter((c) => c.startsWith('POST')),

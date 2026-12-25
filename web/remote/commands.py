@@ -468,6 +468,20 @@ def online() -> str:
     return system_reply("Online.", ["`@gator/hi` to open a chat."])
 
 
+ASLEEP_TEXT = "This computer was asleep from {start} to {end}, so messages you sent then were not run. Send them again if you still need them."
+
+
+def _clock_12h(when: datetime) -> str:
+    return when.strftime("%I:%M %p").lstrip("0")
+
+
+def asleep(start: float, end: float) -> str:
+    began, ended = datetime.fromtimestamp(start), datetime.fromtimestamp(end)
+    days = (ended.date() - began.date()).days
+    day = "" if days <= 0 else " yesterday" if days == 1 else f" {began.strftime('%A')}"
+    return system_reply(ASLEEP_TEXT.format(start=_clock_12h(began) + day, end=_clock_12h(ended)), [])
+
+
 def restarted(running: int, asleep: int, lost: int = 0) -> str:
     text = f"Gator restarted: {running} running, {asleep} asleep."
     if lost:
