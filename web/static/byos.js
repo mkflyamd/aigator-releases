@@ -69,7 +69,6 @@
     const items = copilot.install_steps || [];
     if (!items.length) return null;
     const box = el('div', 'byos-steps');
-    box.appendChild(el('h4', null, 'Show me how'));
     const list = el('ol');
     items.forEach((step) => {
       const item = el('li', null, step.text);
@@ -102,7 +101,7 @@
     } else if (plan.state === 'usage_limit') {
       head.appendChild(chip('Usage limit', 'byos-dot-warn'));
       body.appendChild(fixLine("You've reached your ChatGPT plan limit for now, so plan requests are paused.",
-        button('Manage usage', 'btn-primary btn-sm', openUsage)));
+        button('Manage usage', 'btn-ghost btn-sm', openUsage)));
     } else if (plan.state === 'not_eligible') {
       head.appendChild(chip('Not available on this plan', 'byos-dot-warn'));
       body.appendChild(fixLine("This account isn't available on this plan; use an API key or another account.",

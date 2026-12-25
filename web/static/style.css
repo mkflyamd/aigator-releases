@@ -27759,11 +27759,6 @@ body.tab-fullscreen {
   color: var(--text-dim);
   width: 100%;
 }
-.byos-steps h4 {
-  font-size: 0.74rem;
-  margin: 6px 0 2px;
-  color: var(--text);
-}
 .byos-steps ol {
   margin: 0 0 4px;
   padding-left: 18px;
@@ -27784,22 +27779,18 @@ body.tab-fullscreen {
   display: block;
   margin: 4px 0 6px;
   padding: 6px 8px;
-  white-space: normal;
-  overflow-wrap: normal;
-  word-break: normal;
+  white-space: pre;
+  overflow-x: auto;
 }
 .byos-link {
   background: none;
   border: 0;
   padding: 0;
-  color: var(--accent);
+  color: var(--text);
   font-size: 12px;
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
-}
-[data-theme='light'] .byos-link {
-  color: var(--text);
 }
 .model-plan-label {
   display: inline-flex;
