@@ -28,7 +28,7 @@ def _run(coro):
 
 
 def _make_hanging_run_fn(started: "asyncio.Event", reached_unreachable: "list"):
-    async def _run_fn(prompt, skills=None):
+    async def _run_fn(prompt, skills=None, model=None):
         yield f"data: {json.dumps({'text': 'partial output before the hang'})}\n\n"
         started.set()
         await asyncio.sleep(100)  # would hang "forever" without cancellation
@@ -121,7 +121,7 @@ def test_cancel_unknown_task_returns_false(tq):
 
 
 def test_cancel_already_done_task_returns_false(tq):
-    async def _run_fn(prompt, skills=None):
+    async def _run_fn(prompt, skills=None, model=None):
         yield f"data: {json.dumps({'text': 'done fast'})}\n\n"
         yield "data: [DONE]\n\n"
 
@@ -148,7 +148,7 @@ def test_worker_loop_survives_a_cancel_and_processes_the_next_task(tq):
         started = asyncio.Event()
         call_count = {"n": 0}
 
-        async def _run_fn(prompt, skills=None):
+        async def _run_fn(prompt, skills=None, model=None):
             call_count["n"] += 1
             if call_count["n"] == 1:
                 yield f"data: {json.dumps({'text': 'partial'})}\n\n"

@@ -314,6 +314,9 @@ class PeerDirectory:
                 found[e["session_id"]] = Peer(e)
         return sorted(found.values(), key=lambda p: (p.state != "live", p.name.casefold(), p.session_id))
 
+    def forget(self) -> None:
+        self._cached = None
+
     async def by_pty(self, pty_id: str) -> Peer | None:
         """The reachable agent running in this terminal, from a fresh listing, whatever its project."""
         return next((Peer(e) for e in await self._entries(True) if e["pty_id"] == pty_id), None)

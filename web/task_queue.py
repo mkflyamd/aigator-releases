@@ -64,6 +64,10 @@ async def init_db():
             "ALTER TABLE tasks ADD COLUMN skills TEXT DEFAULT '[]'",
             "ALTER TABLE tasks ADD COLUMN pane_data TEXT",
             "ALTER TABLE tasks ADD COLUMN context_id TEXT",
+            # Per-task model override (per-job model for scheduled runs).
+            # NULL/empty → the worker uses the globally active model, exactly
+            # as before, so every existing caller and recovered row is unchanged.
+            "ALTER TABLE tasks ADD COLUMN model TEXT",
         ]:
             try:
                 await db.execute(col_sql)
@@ -90,14 +94,17 @@ async def init_db():
 
 
 async def enqueue(
-    prompt: str, skills: list[str] | None = None, context_id: str | None = None
+    prompt: str,
+    skills: list[str] | None = None,
+    context_id: str | None = None,
+    model: str | None = None,
 ) -> str:
     task_id = str(uuid.uuid4())
     now = datetime.now(timezone.utc).isoformat()
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
-            "INSERT INTO tasks (task_id, prompt, status, created_at, skills, context_id) VALUES (?, ?, 'pending', ?, ?, ?)",
-            (task_id, prompt, now, json.dumps(skills or []), context_id),
+            "INSERT INTO tasks (task_id, prompt, status, created_at, skills, context_id, model) VALUES (?, ?, 'pending', ?, ?, ?, ?)",
+            (task_id, prompt, now, json.dumps(skills or []), context_id, model or None),
         )
         await db.commit()
     return task_id
@@ -216,6 +223,7 @@ async def _run_task(
     run_fn,
     skills: list[str] | None = None,
     context_id: str | None = None,
+    model: str | None = None,
 ):
     result_parts, in_tok, out_tok, status = [], 0, 0, "done"
     _final_start = 0
@@ -234,7 +242,7 @@ async def _run_task(
             )
             await db.commit()
 
-        async for chunk in run_fn(prompt, skills=skills):
+        async for chunk in run_fn(prompt, skills=skills, model=model):
             if chunk.startswith("data: ") and not chunk.startswith("data: [DONE]"):
                 try:
                     msg = json.loads(chunk[6:])
@@ -386,7 +394,7 @@ async def worker(run_fn):
             async with aiosqlite.connect(DB_PATH) as db:
                 db.row_factory = aiosqlite.Row
                 async with db.execute(
-                    "SELECT task_id, prompt, skills, context_id FROM tasks WHERE status='pending' ORDER BY created_at LIMIT 1"
+                    "SELECT task_id, prompt, skills, context_id, model FROM tasks WHERE status='pending' ORDER BY created_at LIMIT 1"
                 ) as cur:
                     row = await cur.fetchone()
             if row:
@@ -404,6 +412,7 @@ async def worker(run_fn):
                         run_fn,
                         skills=skills,
                         context_id=row["context_id"],
+                        model=row["model"] or None,
                     )
                 )
                 _RUNNING_TASKS[task_id] = running

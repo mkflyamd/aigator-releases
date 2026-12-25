@@ -82,6 +82,7 @@ from routes.config_routes import router as config_router
 from routes.host_shell_routes import router as host_shell_router
 from routes.runs_routes import router as runs_router
 from routes.permissions_routes import router as permissions_router
+from routes.workflow import router as workflow_router
 from routes.sandbox_routes import router as sandbox_router
 from routes.relay_routes import router as relay_router
 from routes.remote_control import router as remote_control_router
@@ -158,7 +159,7 @@ if _web_dir not in sys.path:
 import browser_agent  # noqa: F401 -- confirms ANONYMIZED_TELEMETRY=False (web/ now on path)
 
 # LLM provider abstraction
-from llm import get_provider, get_active_model, set_active_model
+from llm import available_models, get_provider, get_active_model, set_active_model
 from config import migrate_llm_config, save_config, sync_active_llm_profile
 
 # ── Migrate legacy api_key → llm_profiles if needed ─────────────────────────
@@ -682,6 +683,25 @@ async def lifespan(app):
         if job_info:
             label = f"{job_info['name']} {'completed' if status == 'done' else 'failed'}"
             msg["job_name"] = job_info["name"]
+
+            # Feed completed task into temporal memory (fire-and-forget)
+            if job_info.get("memory_enabled") and status == "done":
+                try:
+                    from task_queue import get_task as _get_task
+                    task_row = await _get_task(task_id)
+                    if task_row:
+                        import graphiti_memory as _gm
+                        engine = _gm.get_memory_engine()
+                        engine.toggle(True)
+                        asyncio.create_task(
+                            engine.ingest_turn(
+                                job_id=job_info["job_id"],
+                                prompt=task_row.get("prompt", ""),
+                                result_text=task_row.get("result", ""),
+                            )
+                        )
+                except Exception:
+                    logger.exception("Memory ingest failed for task %s", task_id)
         else:
             label = "complete" if status == "done" else "failed"
         shared.notify_all(msg)
@@ -699,7 +719,9 @@ async def lifespan(app):
     import loop_watchdog
     loop_watchdog.start(asyncio.get_running_loop())
 
-    async def _bg_run_fn(prompt: str, skills: list[str] | None = None):
+    async def _bg_run_fn(
+        prompt: str, skills: list[str] | None = None, model: str | None = None
+    ):
         import json as _json
         from agent_loop import _single_agent_loop
         from routes.chat import (
@@ -708,8 +730,17 @@ async def lifespan(app):
         )
         from skill_router import match_intent, execute_direct
         from tool_pipeline import expand_google_umbrella, select_tools_with_budget
-        provider = get_provider()
-        model = get_active_model()
+        # Per-job model: the scheduler enqueues a task with the job's pinned
+        # model (set in the builder). Unknown model (registry changed, profile
+        # switched since) → warn and run on the active model rather than fail
+        # an unattended run nobody is watching.
+        if model and model not in available_models():
+            logger.warning(
+                "[bg] job model %r not in registry — running on active model", model
+            )
+            model = None
+        provider = get_provider(model)
+        model = model or get_active_model()
         _now = datetime.now()
         system = shared.get_system_prompt().replace("{date}", _now.strftime("%B %d, %Y")).replace(
             "{unix_ts}", str(int(_now.timestamp()))
@@ -843,6 +874,8 @@ async def lifespan(app):
 
     import agent_suspend as _agent_suspend
     _agent_suspend_task = asyncio.create_task(_agent_suspend.run())
+    from remote import away as _remote_away
+    _remote_away.warm()
     _cleanup_task = asyncio.create_task(_chat_store_cleanup())
     _logging_retention_task = asyncio.create_task(_logging_retention_loop())
 
@@ -924,6 +957,11 @@ async def lifespan(app):
         pass
     await shutdown_browser()
     await sched.shutdown_scheduler()
+    try:
+        from graphiti_memory import shutdown_memory_engine
+        await shutdown_memory_engine()
+    except Exception:
+        pass
     await stop_worker()
     try:
         import turn_telemetry
@@ -997,6 +1035,7 @@ app.include_router(dictation_router)
 app.include_router(demo_clips_router)
 app.include_router(demo_projects_router)
 app.include_router(code_agent_router, prefix="/api/code_agent")
+app.include_router(workflow_router)
 
 
 def sweep_sandbox_leftovers() -> None:

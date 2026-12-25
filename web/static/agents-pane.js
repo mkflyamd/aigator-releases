@@ -10,21 +10,10 @@ let _apNewFormOpen = false; // true while the inline "New Scheduled Task" form i
 // so the two views stay consistent. "Recurring" reads better than "cron".
 const _AP_TRIGGER_LABELS = { cron: 'Recurring', interval: 'Every N min', date: 'One-time' };
 
-let _apOutsideClickHandler = null;
-
-function _apMaybeCloseOnOutsideClick(e) {
-  const pane = document.getElementById('agents-pane');
-  if (!pane || !pane.classList.contains('is-open')) return;
-  if (pane.contains(e.target)) return;
-  // Ignore clicks inside floating popovers/modals that get portaled outside
-  // the pane DOM (confirm dialogs, prompt modals, etc.).
-  if (
-    e.target.closest &&
-    e.target.closest('.modal, .smodal, .confirm-modal, .popover, .dropdown-menu, .toast')
-  )
-    return;
-  closeAgentsPane();
-}
+// The pane used to auto-close on any click outside it — users found that it
+// vanished while they were reading a job card or switching to the app to
+// check something, so outside clicks are intentionally ignored now. Close
+// with the ✕ button (or the dock toggle that opened it).
 
 function openAgentsPane() {
   const pane = document.getElementById('agents-pane');
@@ -42,12 +31,6 @@ function openAgentsPane() {
   _apRefreshTimer = setInterval(() => {
     if (document.visibilityState !== 'hidden') _apRefresh();
   }, 60000);
-
-  // Close-on-outside-click. Defer to next tick so the click that opened the
-  // pane doesn't immediately close it.
-  if (_apOutsideClickHandler) document.removeEventListener('mousedown', _apOutsideClickHandler);
-  _apOutsideClickHandler = _apMaybeCloseOnOutsideClick;
-  setTimeout(() => document.addEventListener('mousedown', _apOutsideClickHandler), 0);
 }
 
 function closeAgentsPane() {
@@ -68,10 +51,6 @@ function closeAgentsPane() {
   const backBtn = document.getElementById('ap-back-btn');
   if (closeBtn) closeBtn.style.display = '';
   if (backBtn) backBtn.style.display = 'none';
-  if (_apOutsideClickHandler) {
-    document.removeEventListener('mousedown', _apOutsideClickHandler);
-    _apOutsideClickHandler = null;
-  }
 }
 
 /* ── Data fetching ───────────────────────────────────── */
@@ -574,6 +553,42 @@ function _openJobDetail(job) {
     backBtn._exitDetail = _exitDetail; // update handler for this job
   }
 
+  // Primary actions — FIRST thing in the detail view, above the job name,
+  // per user feedback ("move run, resume, edit, delete all the way up").
+  const actions = document.createElement('div');
+  actions.style.cssText =
+    'padding: 4px 16px 10px; border-bottom: 1px solid var(--border); display: flex; gap: 8px;';
+
+  const runBtn = document.createElement('button');
+  runBtn.className = 'ap-card-btn primary';
+  runBtn.textContent = 'Run now';
+  runBtn.addEventListener('click', () => _apRunNow(job.job_id));
+
+  const pauseBtn = document.createElement('button');
+  pauseBtn.className = 'ap-card-btn';
+  pauseBtn.textContent = job.paused ? 'Resume' : 'Pause';
+  pauseBtn.addEventListener('click', () => _apTogglePause(job.job_id, job.paused));
+
+  const delBtn = document.createElement('button');
+  delBtn.className = 'ap-card-btn danger';
+  delBtn.style.marginLeft = 'auto';
+  delBtn.textContent = 'Delete';
+  delBtn.addEventListener('click', () => _apDelete(job.job_id));
+
+  actions.append(runBtn, pauseBtn);
+  // Every job can be reopened in the builder: graphed jobs hydrate their
+  // saved canvas; chat jobs get a graph synthesized from name/skills/prompt
+  // (GET /api/workflow/graph). First save persists it.
+  const editBtn = document.createElement('button');
+  editBtn.className = 'ap-card-btn';
+  editBtn.textContent = 'Edit in Builder';
+  editBtn.addEventListener('click', () => {
+    _openWorkflowBuilder('?job_id=' + encodeURIComponent(job.job_id));
+  });
+  actions.append(editBtn);
+  actions.append(delBtn);
+  body.appendChild(actions);
+
   // Job header
   const header = document.createElement('div');
   header.style.cssText = 'padding: 4px 16px 12px; border-bottom: 1px solid var(--border);';
@@ -585,6 +600,12 @@ function _openJobDetail(job) {
   jobSched.style.cssText = 'font-size: 0.78rem; color: var(--text-sub); margin-top: 2px;';
   jobSched.textContent = _humanSchedule(job) + (job.paused ? ' \u00B7 Paused' : '');
   header.appendChild(jobSched);
+  // Which LLM the runs use: pinned per job in the builder (trigger node),
+  // otherwise the globally active model.
+  const jobModel = document.createElement('div');
+  jobModel.style.cssText = 'font-size: 0.78rem; color: var(--text-sub); margin-top: 2px;';
+  jobModel.textContent = job.model ? 'Model: ' + job.model : 'Model: active (Settings)';
+  header.appendChild(jobModel);
   if (job.prompt !== undefined) {
     const promptLabel = document.createElement('div');
     promptLabel.style.cssText =
@@ -698,7 +719,10 @@ function _openJobDetail(job) {
   const wfLabel = document.createElement('div');
   wfLabel.style.cssText =
     'font-size: 0.68rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-sub); margin-bottom: 10px;';
-  wfLabel.textContent = 'Workflow';
+  // Section renamed "Schedule" per user feedback — that is what these steps
+  // describe (when it runs + what it does); "Workflow" collided with the
+  // builder naming.
+  wfLabel.textContent = 'Schedule';
   workflow.appendChild(wfLabel);
 
   // ── Trigger step (editable) ──────────────────────────────────────────────
@@ -1215,30 +1239,6 @@ function _openJobDetail(job) {
     histSection.appendChild(nr);
   }
   body.appendChild(histSection);
-
-  // Actions (single set, at bottom)
-  const actions = document.createElement('div');
-  actions.style.cssText =
-    'padding: 12px 16px; border-top: 1px solid var(--border); display: flex; gap: 8px;';
-
-  const runBtn = document.createElement('button');
-  runBtn.className = 'ap-card-btn primary';
-  runBtn.textContent = 'Run now';
-  runBtn.addEventListener('click', () => _apRunNow(job.job_id));
-
-  const pauseBtn = document.createElement('button');
-  pauseBtn.className = 'ap-card-btn';
-  pauseBtn.textContent = job.paused ? 'Resume' : 'Pause';
-  pauseBtn.addEventListener('click', () => _apTogglePause(job.job_id, job.paused));
-
-  const delBtn = document.createElement('button');
-  delBtn.className = 'ap-card-btn danger';
-  delBtn.style.marginLeft = 'auto';
-  delBtn.textContent = 'Delete';
-  delBtn.addEventListener('click', () => _apDelete(job.job_id));
-
-  actions.append(runBtn, pauseBtn, delBtn);
-  body.appendChild(actions);
 }
 
 /* ── Action handlers ─────────────────────────────────── */
@@ -1743,11 +1743,32 @@ function _apOpenNewScheduleModal(prefill = '') {
   document.addEventListener('keydown', _keydown);
 }
 
+/* ── Builder window ──────────────────────────────────── */
+
+// /workflow-builder is shell-key gated, and the Electron Gator view denies
+// window.open (routes it to the system browser — which has no shell key, so
+// it 403s). Open it through the shell's openGatorWindow IPC instead: a real
+// Gator window on the same session, so the webRequest handler injects
+// X-AIGator-Shell-Key. Browser mode falls back to window.open.
+function _openWorkflowBuilder(suffix) {
+  const url = new URL('/workflow-builder' + (suffix || ''), window.location.origin).href;
+  if (window.gatorShell && typeof window.gatorShell.openGatorWindow === 'function') {
+    window.gatorShell.openGatorWindow(url);
+  } else {
+    window.open(url, '_blank');
+  }
+}
+
 /* ── Init ────────────────────────────────────────────── */
 
 document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('ap-close-btn')?.addEventListener('click', closeAgentsPane);
-  document.getElementById('ap-new-btn')?.addEventListener('click', () => _apStartSchedulePrompt());
+  // "+" schedules a new task by opening the workflow builder directly — the
+  // builder is the primary authoring surface now (the separate builder button
+  // in the toolbar was removed; model pin, memory and steps all live there).
+  document.getElementById('ap-new-btn')?.addEventListener('click', () => {
+    _openWorkflowBuilder('');
+  });
   document.getElementById('ap-back-btn')?.addEventListener('click', () => {
     const btn = document.getElementById('ap-back-btn');
     if (btn?._exitDetail) btn._exitDetail();

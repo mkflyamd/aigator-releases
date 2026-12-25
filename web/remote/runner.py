@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Callable
 
-from remote import commands, needs_you, prompts
+from remote import away, commands, needs_you, prompts
 from remote.bystanders import TerminalWatch
 from remote.channel import AutosendOff, Channel, ChannelRefused, InboundMessage, PostUncertain
 from remote import master as master_window
@@ -115,6 +115,7 @@ class _Menu:
 PEER_MESSAGES_KEEP = 200
 PEER_MESSAGES_KEY = "peer_messages"
 TARGET_MISSING_SECONDS = 30.0
+AWAY_CHECK_SECONDS = 15.0
 OPENS_WINDOW = ("summon", "summonall", "shortcut")
 
 
@@ -218,6 +219,7 @@ class RemoteRunner:
         self._parts_lock = asyncio.Lock()
         self._restart_said = False
         self._slept: tuple[float, float] | None = None
+        self._away_checked = 0.0
         self._not_armed_noticed: object = None
         service.subscribe(self._on_event)
 
@@ -719,6 +721,8 @@ class RemoteRunner:
             await self._cancel_queued(self._pick_unsent(command.name, "cancel", held_only=False))
         elif kind == "send_anyway":
             await self._send_anyway(self._pick_unsent(command.name, "send-anyway", held_only=True))
+        elif kind == "resume":
+            await self._resume_chosen(command.name)
         elif kind == "unknown":
             await self._post(commands.not_a_command(self._ticks(), self._window.is_open()))
         elif kind == "moved":
@@ -910,6 +914,9 @@ class RemoteRunner:
         await self._post(commands.summon_duplicate(sorted(asked, key=lambda item: item[0])))
 
     async def _pick_peer(self, peer: Peer, text: str = "") -> None:
+        self._require_chosen(peer, pick=True)
+        if peer.entry.get("ended"):
+            raise Refusal(commands.peer_ended(peer.display, peer.spaceless))
         now = self._clock()
         self._menu = None
         self._target = _Target(peer.session_id, peer.display, now, now)
@@ -1035,16 +1042,36 @@ class RemoteRunner:
         except Exception:
             _log.warning("could not audit a refused message to %s", peer_name, exc_info=True)
 
+    def _away_list(self) -> list[dict] | None:
+        """The sessions chosen when Remote was turned on, or None when no list was confirmed (turned on the old
+        way, or not on at all): then every reachable session may be messaged."""
+        return away.chosen(self._state) if self._master.active() else None
+
+    def _require_chosen(self, peer: Peer, *, pick: bool = False) -> None:
+        chosen = self._away_list()
+        if chosen is not None and not any(e["session_id"] == peer.session_id for e in chosen):
+            raise Refusal(commands.pick_not_chosen(peer.display) if pick else commands.peer_not_chosen(peer.display))
+
     async def _message_peer(self, peer: Peer, text: str, project: Project | None = None) -> None:
         if not text:
             raise Refusal(commands.mention_needs_text(commands.peer_label(peer.name)))
+        if peer.entry.get("ended"):
+            raise Refusal(commands.peer_ended(peer.display, peer.spaceless))
+        self._require_chosen(peer)
+        asleep = peer.state != "live" and self._away_list() is not None
         wait = self._peers.limiter.wait_seconds(peer.session_id)
         if wait:
             await self._audit_refusal(peer.name, "peer_limit", "The hourly limit for that agent was reached.", text)
             raise Refusal(commands.peer_limit(peer.name, self._peers.limiter.limit, wait))
+        if asleep:
+            await self._post(commands.peer_waking(peer.display))
         try:
             delivery = await self._peers.deliver(peer, text, f"{self._channel.name.title()} chat")
         except PeerRefused as exc:
+            if asleep and exc.code == "failed":
+                raise Refusal(commands.peer_wake_failed(peer.display, peer.spaceless)) from exc
+            if asleep and exc.code == "not_ready":
+                raise Refusal(commands.peer_starting(peer.display)) from exc
             raise Refusal(
                 commands.peer_refused(peer.name, exc.reason, permanent=exc.code not in TRANSIENT_REFUSALS)
             ) from exc
@@ -1055,6 +1082,53 @@ class RemoteRunner:
             except RemoteError:
                 _log.warning("could not watch %s for its reply; the message was delivered", peer.name)
         await self._post(commands.peer_sent(peer.name, delivery.woke))
+
+    async def _resume_chosen(self, word: str | None) -> None:
+        """`@gator/resume name`: brings a session of the away list back, typing nothing into it."""
+        import agent_wake
+
+        chosen = self._away_list() or []
+        if not word:
+            raise Refusal(commands.resume_which([away.handle(e["name"], e["session_id"]) for e in chosen]))
+        matches = away.find_chosen(chosen, word)
+        if not matches:
+            known = await asyncio.to_thread(away.find_known, word)
+            raise Refusal(commands.resume_not_chosen(known[0]["name"]) if known else commands.resume_unknown(word))
+        if len(matches) > 1:
+            raise Refusal(commands.resume_which([e["session_id"][:8] for e in matches]))
+        entry = matches[0]
+        name = entry["name"]
+        handle = away.handle(name, entry["session_id"])
+        if await asyncio.to_thread(away.current_state, entry["session_id"]) == away.OPEN:
+            raise Refusal(commands.resume_running(name))
+        if not away.begin_resume(entry["session_id"]):
+            raise Refusal(commands.resume_running(name))
+        try:
+            await self._post(commands.resume_started(name))
+            target = await asyncio.to_thread(away.wake_entry, entry)
+            await agent_wake.resume_entry(target, f"{self._channel.name.title()} chat")
+        except agent_wake.WakeRefused as exc:
+            if exc.code == "not_ready":
+                raise Refusal(commands.resume_needs_person(name)) from exc
+            raise Refusal(commands.resume_failed(name, handle)) from exc
+        finally:
+            away.end_resume(entry["session_id"])
+        if self._peers is not None:
+            self._peers.forget()
+        await self._post(commands.resume_done(name))
+
+    async def _say_ended(self) -> None:
+        """One notice for the chosen sessions that stopped running, so the person knows to resume them."""
+        now = self._clock()
+        if self._away_list() is None or now - self._away_checked < AWAY_CHECK_SECONDS:
+            return
+        self._away_checked = now
+        await asyncio.to_thread(away.sweep, self._state, now)
+        ended = await asyncio.to_thread(away.take_ended_notices, self._state, self._channel.name)
+        if ended:
+            await self._post(
+                commands.away_ended([(e["name"], away.handle(e["name"], e["session_id"])) for e in ended])
+            )
 
     def _session_rows(self, sessions: list[Session]) -> list[tuple[str, str, str, float, str]]:
         now = self._clock()
@@ -1963,6 +2037,7 @@ class RemoteRunner:
         if self.live:
             await self._report_progress()
             await self._check_target()
+            await self._say_ended()
             await self._scan_terminals()
             await self._notify_waiting()
         else:
@@ -2008,11 +2083,14 @@ class RemoteRunner:
         await self._stop_at_deadline()
 
     async def _expire(self) -> None:
+        had_away = self._state.away() is not None
         stopped = await self._stop_at_deadline()
         if stopped is not None:
             asleep, waiting = _left_behind(stopped)
             await self._post(
-                commands.timed_out(master_window.ARM_SECONDS, asleep=asleep, waiting=waiting, back=self._drop_target())
+                commands.timed_out(
+                    master_window.ARM_SECONDS, asleep=asleep, waiting=waiting, back=self._drop_target(), away=had_away
+                )
             )
 
     async def _warn_if_due(self) -> None:

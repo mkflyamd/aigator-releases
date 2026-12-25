@@ -21,7 +21,7 @@ def test_step_limit_is_recorded_as_the_task_result(tmp_path, monkeypatch):
     monkeypatch.setattr(tq, "DB_PATH", tmp_path / "tasks.db")
     _run_coro(tq.init_db())
 
-    async def run_fn(prompt, skills=None):
+    async def run_fn(prompt, skills=None, model=None):
         yield _chunk({"token": "narration"})
         yield _chunk({"phase": "tool_round"})
         yield _chunk({"exhausted": True, "iterations": 80, "message": "ignored"})
