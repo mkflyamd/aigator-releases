@@ -309,6 +309,7 @@ def _suspended_entry(pty_id: str, record: dict) -> dict:
         "at": record.get("at"),
         "remote_short": (labels.get("remote_short") or "") if isinstance(labels, dict) else "",
         "mode": record.get("mode"),
+        "ended": bool(record.get("ended")),
     }
 
 
@@ -540,6 +541,8 @@ async def _wake_and_deliver(sender: dict, target: str, message: str, allow_cross
     frame(sender.get("name", ""), message)
     matches = await asyncio.to_thread(find_targets, target, sender.get("project_id"), allow_cross_project)
     if not matches:
+        if await asyncio.to_thread(_has_stored_session, target, sender.get("project_id"), allow_cross_project):
+            raise WakeRefused("ended", "That session has ended and is not running. Ask the user to resume it.")
         raise WakeRefused("not_found", "No suspended or running agent with that name or id in this project.")
     if len(matches) > 1:
         raise WakeRefused(
@@ -548,6 +551,48 @@ async def _wake_and_deliver(sender: dict, target: str, message: str, allow_cross
             candidates=[_candidate(m) for m in matches],
         )
     return await deliver_entry(sender, matches[0], message)
+
+
+def _has_stored_session(target: str, project_id: str | None, allow_cross_project: bool) -> bool:
+    """True when a transcript of a session with this name or id is on disk: it ended, it is not unknown."""
+    from skills.code_agent.projects import list_projects
+
+    wanted = clean(target).casefold()
+    repos = [p.get("repo_path") for p in list_projects()] if allow_cross_project else [_project_repo(project_id)]
+    for repo in filter(None, repos):
+        try:
+            stored = agent_sessions.scan_project(repo)
+        except Exception:
+            logger.warning("could not scan the stored sessions of %s", repo, exc_info=True)
+            continue
+        for rec in stored:
+            if relayable(rec["agent"]) and wanted in (rec["id"].casefold(), clean(rec.get("title") or "").casefold()):
+                return True
+    return False
+
+
+async def resume_entry(entry: dict, woken_by: str) -> str:
+    """Bring a suspended session back and wait until it is ready, typing nothing into it. `entry` is a
+    suspended entry (`list_entries`, `find_by_pty`). Returns the terminal id that now holds the session.
+    Raises WakeRefused: `busy` when it is being woken or messaged, `failed` when it cannot start,
+    `not_ready` when it started but waits for a person."""
+    key = entry["session_id"]
+    if not claim(key):
+        raise WakeRefused("busy", "This agent is being woken, messaged or suspended right now; try again shortly.")
+    try:
+        record = await asyncio.to_thread(agent_suspend.suspended_record, entry["pty_id"])
+        if record is None:
+            raise WakeRefused("failed", "The agent is no longer suspended; try again.")
+        pty_id = await _resume({**entry, "record": record}, woken_by, "")
+        try:
+            await _wait_ready(pty_id, WAKE_READY_SECONDS)
+        finally:
+            running = await _pty(pty_id)
+            if running is not None and not running.done:
+                await asyncio.to_thread(agent_suspend.forget, entry["pty_id"])
+        return pty_id
+    finally:
+        release(key)
 
 
 async def deliver_entry(

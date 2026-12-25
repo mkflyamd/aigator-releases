@@ -219,10 +219,14 @@ async def test_a_slow_channel_step_does_not_hold_the_other_channel(monkeypatch):
     steps = {"teams": 0}
 
     class Blocked:
+        runner = type("Runner", (), {"live": False})()
+
         async def step(self):
             await release.wait()
 
     class Quick:
+        runner = type("Runner", (), {"live": False})()
+
         async def step(self):
             steps["teams"] += 1
 

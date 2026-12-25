@@ -135,7 +135,7 @@ function setup(extra = {}) {
   {
     const t = setup({ titleTips: true });
     t.inst.ingest(status());
-    assert(/^Remote control: On, /.test(t.eye.title));
+    assert.strictEqual(t.eye.title, 'Gator on watch');
     assert.strictEqual(t.eye.getAttribute('aria-label'), t.eye.title);
   }
 

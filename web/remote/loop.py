@@ -13,6 +13,7 @@ from typing import Callable
 
 from config import load_config
 from remote import commands, settings
+from remote.awake import KeepAwake
 from remote.bystanders import LocalTerminalWatch
 from remote.guard import Guard, NotifyLimiter
 from remote.peers import PeerDirectory, WakeGateway
@@ -32,6 +33,7 @@ _log = logging.getLogger(__name__)
 
 STEP_SECONDS = 3.0
 POLL_SECONDS = 10.0
+SLEEP_GAP_SECONDS = 120.0
 
 
 def teams_switch_on() -> bool:
@@ -77,6 +79,7 @@ class RemoteLoop:
         self._was_live = False
         self._restored = False
         self._restore_failing = False
+        self._last_end: float | None = None
 
     @property
     def runner(self) -> RemoteRunner:
@@ -103,10 +106,22 @@ class RemoteLoop:
         await self._runner.shutdown()
 
     async def step(self) -> None:
+        """The time between one step's end and the next one's start is the loop's own pause, so a gap far above it is
+        the computer having slept, not a command that took long."""
+        started = self._clock()
+        gap = (self._last_end, started) if self._last_end is not None and started - self._last_end > SLEEP_GAP_SECONDS else None
+        try:
+            await self._step(gap)
+        finally:
+            self._last_end = self._clock()
+
+    async def _step(self, gap: tuple[float, float] | None) -> None:
         enabled = self._enabled()
         if enabled and self._owner is not None and not self._owner.acquire():
             return
         self._runner.sync_enabled(enabled)
+        if gap is not None:
+            self._runner.note_sleep(*gap)
         if not enabled:
             if self._owner is not None and not self._runner.deadline_pending:
                 self._owner.release()
@@ -137,6 +152,7 @@ class RemoteLoop:
             return
         self._poll_failing = False
         await self._runner.connection_recovered()
+        self._runner.forget_sleep()
         if self._need_online and live:
             self._need_online = False
             await self._runner.announce_online()
@@ -181,13 +197,20 @@ async def _run_channel(loop: RemoteLoop) -> None:
             await asyncio.sleep(STEP_SECONDS)
             try:
                 await loop.step()
+                _sync_awake()
             except Exception:
                 _log.warning("Remote control step failed", exc_info=True)
     finally:
+        _awake.want(False)
         await asyncio.shield(loop.shutdown())
 
 
 _running: list[RemoteLoop] = []
+_awake = KeepAwake()
+
+
+def _sync_awake() -> None:
+    _awake.want(any(loop.runner.live for loop in _running))
 
 
 def overview() -> dict:
@@ -197,7 +220,7 @@ def overview() -> dict:
         for key, items in loop.runner.overview().items():
             merged[key].extend(items)
     merged["activity"] = sorted(merged["activity"], key=lambda item: item["at"], reverse=True)[: runner_module.ACTIVITY_SHOWN]
-    return merged
+    return {**merged, "keep_awake_held": _awake.held}
 
 
 async def resolve_held(action: str, session_id: str) -> bool:

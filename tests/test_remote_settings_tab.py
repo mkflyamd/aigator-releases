@@ -44,3 +44,11 @@ def test_general_has_no_remote_control_section():
 
 def test_remote_panel_has_an_empty_slot_for_agent_messaging():
     assert '<div id="remote-agents-slot"></div>' in _panel("spanel-remote")
+
+
+def test_remote_panel_says_the_computer_stays_awake_and_the_lid_still_sleeps_it():
+    remote = " ".join(_panel("spanel-remote").split())
+    assert (
+        "Remote control keeps this computer awake while it is on. Closing the lid still puts a laptop to sleep, "
+        "unless Windows is set to do nothing when the lid closes." in remote
+    )

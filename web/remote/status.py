@@ -94,11 +94,19 @@ def compute(state: State, clock: Callable[[], float] = time.time, config: dict |
     }
 
 
+def _end_away_list(state: State) -> None:
+    from remote import away
+
+    away.clear(state)
+
+
 def arm(state: State, clock: Callable[[], float] = time.time) -> str | None:
     """Starts the window. Returns the state that refused it, or None when it is running."""
     blocked = blocker()
     if blocked:
         return blocked
+    if not Master(state, clock).active():
+        _end_away_list(state)
     Master(state, clock).arm()
     return None
 
@@ -109,9 +117,12 @@ def restart(state: State, clock: Callable[[], float] = time.time) -> str | None:
     blocked = blocker()
     if blocked:
         return blocked
+    if not Master(state, clock).active():
+        _end_away_list(state)
     Master(state, clock).restart()
     return None
 
 
 def disarm(state: State, clock: Callable[[], float] = time.time) -> None:
     Master(state, clock).disarm()
+    _end_away_list(state)

@@ -1279,6 +1279,7 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
       _retryDelay: 0,
     };
     _ocSpawnTerm(sess);
+    if (agent !== 'terminal') globalThis.agentStartup?.begin(sess, base);
     // Loading belongs to this session container, not the shared .gtp-terms
     // wrapper. Switching to another terminal hides this container and its
     // overlay together, so one session can never cover another.
@@ -1357,6 +1358,7 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
     const current = _genAgentTerminals[_caSessionKey(tabId)];
     if (!current || current.projectId !== projectId || current.agent !== stateAgent) {
       // Clean up the pre-created terminal
+      globalThis.agentStartup?.end(sess);
       try {
         sess.term && sess.term.dispose();
       } catch (_) {}
@@ -1387,6 +1389,7 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
     if (existing) {
       // The server reattached to a PTY this tab already shows ({created:false}).
       // Activate it instead of stacking a second xterm and tab entry on it.
+      globalThis.agentStartup?.end(sess);
       try {
         sess.term && sess.term.dispose();
       } catch (_) {}
@@ -1401,6 +1404,7 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
       return data.pty_session_id;
     }
     sess.ptySessionId = data.pty_session_id;
+    globalThis.agentStartup?.mark(sess, 'spawned', base + ' process started');
     // Adopt the cwd the server reports (authoritative for an adopted session,
     // which it matched by folder). Falls back to what we asked for.
     if (data.cwd) sess.cwd = data.cwd;
@@ -1428,6 +1432,7 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
     _genAgentRenderTabs(tabId);
     return data.pty_session_id;
   } catch (err) {
+    globalThis.agentStartup?.end(sess);
     // Clean up the pre-created terminal
     try {
       sess && sess.term && sess.term.dispose();
@@ -1659,6 +1664,7 @@ function _genAgentDetachSession(tabId, ptyId) {
   const sess = state && state.sessions[ptyId];
   if (!sess) return;
   sess._closing = true;
+  globalThis.agentStartup?.end(sess);
   clearTimeout(sess._resizeDebounce);
   clearTimeout(sess._noOutputTimer);
   clearTimeout(sess._paintReadyTimer);
@@ -1818,6 +1824,7 @@ function _genAgentConnect(sess) {
   sess.ws = new WebSocket(url);
   sess.ws.onopen = () => {
     _ocNoteEcho(sess);
+    globalThis.agentStartup?.mark(sess, 'connected', 'Connected to the terminal');
     _genAgentClearReconnecting(sess);
     _genAgentReportVisible(sess, true);
     _ocFit(sess);
@@ -1867,6 +1874,7 @@ function _genAgentConnect(sess) {
         window.agentLimitDetect.feed(sess, msg.data, (s) => agentHandoff.offerOnLimit(s));
       }
       const hasVisibleOutput = _genAgentIsVisibleOutput(msg.data);
+      globalThis.agentStartup?.noteOutput(sess, msg.data, hasVisibleOutput);
       // A WebSocket opening only proves it reached the backend. Keep retrying
       // through `notready` responses until the PTY produces real visible
       // output; resetting in onopen made every notready reconnect start back
@@ -1944,6 +1952,7 @@ function _genAgentConnect(sess) {
       _genAgentShowWokenBanner(sess, msg);
     } else if (msg.type === 'exit') {
       sess._dead = true;
+      globalThis.agentStartup?.end(sess);
       clearTimeout(sess._noOutputTimer);
       sess.term &&
         sess.term.write('\r\n\x1b[33m[' + (msg.data || 'Session ended') + ']\x1b[0m\r\n');

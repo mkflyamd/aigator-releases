@@ -21240,7 +21240,14 @@ function _initDock() {
     _toggleLauncher();
   });
   document.getElementById('dock-agents')?.addEventListener('click', () => {
-    if (typeof openAgentsPane === 'function') openAgentsPane();
+    // Toggle: the pane no longer auto-closes on outside clicks, so the dock
+    // icon is one of the two ways to dismiss it (the other is the ✕ button).
+    const pane = document.getElementById('agents-pane');
+    if (pane && pane.classList.contains('is-open') && typeof closeAgentsPane === 'function') {
+      closeAgentsPane();
+    } else if (typeof openAgentsPane === 'function') {
+      openAgentsPane();
+    }
   });
   document.getElementById('dock-settings')?.addEventListener('click', () => {
     document.getElementById('settings-trigger')?.click();

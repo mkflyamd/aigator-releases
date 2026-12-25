@@ -173,6 +173,15 @@ def _remember(pty_id: str, record: dict, now: float) -> None:
         _save(records)
 
 
+def remember_ended(record: dict, now: float | None = None) -> str:
+    """Keep a session that is no longer running as a wake target, under a new terminal id. `record`
+    is {agent, project_id, session_id, title, mode?}. Returns the id the record is kept under."""
+    now = time.time() if now is None else now
+    pty_id = generic_agent.new_session_id()
+    _remember(pty_id, {**record, "at": now, "ended": True}, now)
+    return pty_id
+
+
 def _current_session(meta: dict, idle_at: float) -> dict | None:
     """The stored session the tab would resume, when it is on disk and has not gone
     stale (an agent that continues under a new session id leaves the old one behind)."""
