@@ -17,6 +17,8 @@ Two runtime components, run separately in dev:
 - `web/` — FastAPI backend. Entrypoint `web.app:app` (uvicorn). `web/app.py` injects `truststore` into SSL **before** any TLS module loads (corporate MITM roots) and runs config migration (`~/.config/teamspoc` → `~/.gator`) before importing `shared`.
 - `shell/` — Electron desktop app (`shell/main.js`). No browser; the UI is the Electron shell. Receives `GATOR_URL` to attach to a dev backend instead of spawning its packaged sidecar.
 
+A third, separate piece is `sidebar/`: the context sidebar as a React + TypeScript package (`aigator-sidebar`) for embedding in other web apps. It has its own `package.json`, takes all data and pins from the host through props, and must not reference `window.gatorShell`, `app.js` globals or `/api/*` outside `sidebar/src/adapters/`. The desktop app does not load it; `web/static/third-pane.js` is still the desktop sidebar. See `sidebar/README.md`.
+
 Mutable shared state lives in `web/shared.py` (`shared.cfg`, `shared.TOOLS`, `shared.TOOL_DISPATCH`, …). Route modules under `web/routes/` import `shared` to avoid circular deps with `app.py`.
 
 User state lives in `~/.gator/` (`config.json`, `tasks.db`, `scheduler.db`, `outputs/`, `work/`, `plugins/`, `skills/`). Config keys: `api_key`, `llm_gateway_url`, `llm_gateway_key_header`, `llm_gateway_user_field`, `gateway_user_id` (env var overrides documented in `docs/gateway-setup.md`).
@@ -69,6 +71,7 @@ Reload behavior: `web/*.py` → uvicorn hot-reloads; `web/static/` → Ctrl+R in
 uv run pytest -q                                    # whole suite
 uv run pytest tests/<area>/test_x.py::test_y -v     # single test
 uv run pytest -q tests/test_desktop_packaging.py    # pre-release packaging checks
+npm --prefix sidebar ci && npm --prefix sidebar run typecheck && npm --prefix sidebar test   # sidebar package
 ```
 
 - `pytest.ini`: `asyncio_mode = auto` (async tests need no marker).

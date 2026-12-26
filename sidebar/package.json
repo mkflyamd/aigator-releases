@@ -1,0 +1,66 @@
+{
+  "name": "aigator-sidebar",
+  "version": "0.4.1",
+  "private": true,
+  "description": "AI Gator context sidebar (connected apps, browse/search, pinned items) as an embeddable React component.",
+  "homepage": "https://github.com/mkflyamd/aigator-releases/tree/main/sidebar",
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./aigator": {
+      "types": "./dist/adapters/aigator.d.ts",
+      "import": "./dist/adapters/aigator.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "logos": "node scripts/build-logos.mjs",
+    "prebuild": "npm run logos",
+    "pretypecheck": "npm run logos",
+    "pretest": "npm run logos",
+    "predemo": "npm run logos",
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "demo": "vite demo",
+    "format": "prettier --write \"src/**/*.{ts,tsx}\" \"test/**/*.{ts,tsx}\" \"demo/**/*.{ts,tsx}\" \"scripts/*.mjs\" \"*.ts\"",
+    "format:check": "prettier --check \"src/**/*.{ts,tsx}\" \"test/**/*.{ts,tsx}\" \"demo/**/*.{ts,tsx}\" \"scripts/*.mjs\" \"*.ts\""
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.13",
+    "@types/node": "^22.20.5",
+    "@types/react": "^19.3.1",
+    "@types/react-dom": "^19.3.0",
+    "jsdom": "^31.0.1",
+    "prettier": "3.6.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8",
+    "vitest": "^5.1.1"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "marked": "^18.3.0"
+  }
+}
