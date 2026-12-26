@@ -140,6 +140,25 @@ async def test_turning_the_switch_off_disarms(s):
     assert s.guard.armed is False
 
 
+async def test_switching_the_channel_off_with_a_chat_open_says_it_stopped_listening_once(s):
+    s.master.arm()
+    s.enabled = True
+    await s.loop.step()
+    s.channel.posted.clear()
+    s.enabled = False
+    await s.loop.step()
+    await s.loop.step()
+    assert s.channel.posted == [commands.listening_stopped()]
+
+
+async def test_switching_off_with_no_chat_open_says_nothing(s):
+    s.enabled = True
+    await s.loop.step()
+    s.enabled = False
+    await s.loop.step()
+    assert s.channel.posted == []
+
+
 async def test_a_channel_whose_switch_is_off_still_stops_its_sessions_at_the_deadline(s):
     s.master.arm()
     await s.service.start(BUDGET, "job")
@@ -244,4 +263,4 @@ async def test_switching_off_and_on_again_does_not_say_online_a_second_time(s):
     await s.loop.step()
     s.enabled = True
     await s.loop.step()
-    assert s.channel.posted == [commands.online()]
+    assert s.channel.posted.count(commands.online()) == 1

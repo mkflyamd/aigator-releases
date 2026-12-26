@@ -137,6 +137,9 @@ class RemoteRunner:
     def window_open(self) -> bool:
         return self._master.active()
 
+    async def announce_switched_off(self) -> None:
+        await self._post(commands.listening_stopped())
+
     async def restore(self) -> None:
         await self._service.restore()
 
@@ -648,7 +651,6 @@ class RemoteRunner:
             [s for s in sessions if (s.id, s.prompt.id if s.prompt else "") not in self._unsent],
             posted,
             self._since,
-            now,
         )
         for session in due.send:
             if not await self._post_prompt(session, session.prompt):

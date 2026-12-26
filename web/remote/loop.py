@@ -71,6 +71,7 @@ class RemoteLoop:
         self._need_online = True
         self._poll_failing = False
         self._was_live = False
+        self._was_enabled = False
         self._restored = False
         self._restore_failing = False
 
@@ -97,8 +98,12 @@ class RemoteLoop:
         enabled = self._enabled()
         if enabled and self._owner is not None and not self._owner.acquire():
             return
+        was_enabled, self._was_enabled = self._was_enabled, enabled
+        was_open = self._runner.window_open
         self._runner.sync_enabled(enabled)
         if not enabled:
+            if was_enabled and was_open:
+                await self._runner.announce_switched_off()
             if self._owner is not None and not self._runner.deadline_pending:
                 self._owner.release()
             if not self._runner.window_open:

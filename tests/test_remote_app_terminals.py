@@ -51,25 +51,21 @@ async def waited(w, seconds=130):
     await w.runner.tick()
 
 
-async def test_a_waiting_app_terminal_gets_a_stand_in_after_two_minutes(w):
+async def test_a_waiting_app_terminal_gets_a_stand_in_at_once(w):
     await opened(w)
     w.channel.posted.clear()
     w.terminals.add("term-1", BUDGET, at=w.clock.now)
     await w.runner.tick()
-    await waited(w, 100)
-    assert w.channel.posted == []
-    await waited(w, 30)
     assert w.channel.posted == [APP_NOTICE]
     await waited(w, 30)
     assert len(w.channel.posted) == 1
 
 
-async def test_a_waiting_question_is_named_as_a_question_without_its_text(w):
+async def test_a_waiting_question_is_named_at_once_as_a_question_without_its_text(w):
     await opened(w)
     w.channel.posted.clear()
     w.terminals.add("term-1", BUDGET, kind=prompts.APP_ONLY, at=w.clock.now)
     await w.runner.tick()
-    await waited(w)
     assert w.channel.posted == ["[🐊 Gator] Needs you: asking a question in Budget. Answer in AI Gator."]
 
 

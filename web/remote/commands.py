@@ -256,6 +256,13 @@ def error_reply(text: str) -> str:
     return system_reply(text, ["`help` to see what you can do."])
 
 
+def listening_stopped() -> str:
+    return system_reply(
+        "Remote control is off, so this chat has stopped listening.",
+        [f"Open AI Gator, then Settings, then {SETTINGS_SECTION}, and switch it on. Then `@gator hi` to open it again."],
+    )
+
+
 def stopped(count: int) -> str:
     return system_reply(
         f"Stopped {count} session{'' if count == 1 else 's'}. Remote control is off.",

@@ -1,4 +1,4 @@
-"""A waiting session reaches chat after a wait when it was started in AI Gator, at most three at a time, and a
+"""A waiting session reaches chat at once, at most three at a time, and a
 reply to one prompt message answers that prompt and no other."""
 
 import pytest
@@ -49,35 +49,16 @@ async def quote_reply(w, message_id, text):
     await w.runner.process([quoted(w, message_id, text)])
 
 
-async def test_a_session_started_in_the_app_is_not_posted_until_it_has_waited_two_minutes(w):
+async def test_a_session_started_in_the_app_is_posted_at_once(w):
     await opened(w)
     await app_session(w)
     w.channel.posted.clear()
     await show(w, "pty-1", BASH_PERMISSION)
-    assert w.channel.posted == []
-    w.clock.now += 119
-    await w.runner.tick()
-    assert w.channel.posted == []
-    w.clock.now += 20
-    await w.runner.tick()
     [text] = w.channel.posted
-    assert text.startswith("[🐊 Gator - budget - Budget] Needs you: permission, waiting 2 min.\n")
+    assert text.startswith("[🐊 Gator - budget - Budget] Needs you: permission")
     assert len(routed(w)) == 1
     await w.runner.tick()
     assert len(w.channel.posted) == 1
-
-
-async def test_an_app_session_answered_in_the_app_before_the_wait_is_never_posted(w):
-    await opened(w)
-    await app_session(w)
-    w.channel.posted.clear()
-    await show(w, "pty-1", BASH_PERMISSION)
-    w.clock.now += 100
-    w.host.states["pty-1"] = {"state": "working", "at": w.clock.now}
-    await w.runner.tick()
-    w.clock.now += 100
-    await w.runner.tick()
-    assert w.channel.posted == []
 
 
 async def test_a_session_started_in_chat_is_posted_at_once_without_a_wait(w):
