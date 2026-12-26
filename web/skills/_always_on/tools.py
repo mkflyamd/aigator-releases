@@ -715,6 +715,8 @@ def _extract_structured_fields(image_paths: list, fields: list) -> dict | None:
     # create_gateway_chat_anthropic prefers it (correct subscription-key
     # header even when GATEWAY_KEY_HEADER isn't set).
     profile = get_active_profile()
+    if profile and profile.get("type") == "subscription":
+        return None
     api_key = (
         (profile.get("api_key") if profile else "")
         or shared.cfg.get("api_key", "")
@@ -842,6 +844,8 @@ async def _analyze_frame_sequence(image_paths: list, fps: float = 0.2, start_ind
     }
 
     profile = get_active_profile()
+    if profile and profile.get("type") == "subscription":
+        return None
     api_key = (
         (profile.get("api_key") if profile else "")
         or shared.cfg.get("api_key", "")
