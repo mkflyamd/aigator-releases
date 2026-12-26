@@ -266,11 +266,13 @@ def title_of(project_id: str | None, agent: str, session_id: str) -> str:
 
 def find_targets(target: str, project_id: str | None, allow_cross_project: bool = False) -> list[dict]:
     """The sessions the name or id matches: suspended ones from the records, running
-    ones from the live terminals. Blocking."""
+    ones from the live terminals. Accepts "name [ref]"; the ref only narrows the matches
+    when it is a session id prefix. Blocking."""
     from routes import terminal
 
     wanted = clean(target).casefold()
-    if not wanted or (not project_id and not allow_cross_project):
+    name, ref = _split_ref(wanted)
+    if not name or (not project_id and not allow_cross_project):
         return []
     found: list[dict] = []
     seen: set[str] = set()
@@ -280,7 +282,7 @@ def find_targets(target: str, project_id: str | None, allow_cross_project: bool 
             return
         if not allow_cross_project and entry["project_id"] != project_id:
             return
-        if wanted not in (entry["session_id"].casefold(), clean(entry["title"]).casefold()):
+        if wanted not in _match_keys(entry) and name not in _match_keys(entry):
             return
         seen.add(entry["session_id"])
         found.append(entry)
@@ -293,7 +295,45 @@ def find_targets(target: str, project_id: str | None, allow_cross_project: bool 
         if not allow_cross_project and meta.get("project_id") != project_id:
             continue
         consider(_live_entry(pty_id, meta))
+    return _narrow(found, wanted, ref)
+
+
+_NAME_WITH_REF = re.compile(r"^(?P<name>.*?)\s*\[(?P<ref>[^\[\]]*)\]$")
+USABLE_NAMES_SHOWN = 8
+
+
+def _split_ref(text: str) -> tuple[str, str]:
+    match = _NAME_WITH_REF.match(text)
+    if match is None:
+        return text, ""
+    return match.group("name").strip(), match.group("ref").strip()
+
+
+def _match_keys(entry: dict) -> tuple[str, str]:
+    return entry["session_id"].casefold(), clean(entry["title"]).casefold()
+
+
+def _narrow(found: list[dict], wanted: str, ref: str) -> list[dict]:
+    exact = [entry for entry in found if wanted in _match_keys(entry)]
+    if exact:
+        return exact
+    if ref:
+        return [entry for entry in found if _match_keys(entry)[0].startswith(ref)]
     return found
+
+
+def usable_names(project_id: str | None, allow_cross_project: bool = False) -> list[str]:
+    """The names a message can be sent to, for a refusal to list. Blocking."""
+    names = {
+        clean(entry["title"])
+        for entry in list_entries()
+        if clean(entry["title"]) and (allow_cross_project or entry["project_id"] == project_id)
+    }
+    return sorted(names, key=str.casefold)[:USABLE_NAMES_SHOWN]
+
+
+def names_hint(names: list[str]) -> str:
+    return f" Names you can use: {', '.join(names)}." if names else ""
 
 
 def _suspended_entry(pty_id: str, record: dict) -> dict:
@@ -449,11 +489,19 @@ async def _wait_ready(pty_id: str, timeout: float) -> None:
             return
         await asyncio.sleep(READY_POLL_SECONDS)
     reason = {
-        "asking": "The agent is waiting for the user to answer a permission prompt.",
+        "asking": "The agent is waiting for the user to answer a prompt in its terminal.",
         "working": "The agent is busy with a turn.",
         "typing": "The user is typing in that terminal.",
     }.get(last, "The agent did not become ready in time.")
-    raise (UserTyping if last == "typing" else WakeRefused)("not_ready", reason)
+    extra = {"prompt": await asyncio.to_thread(_asking_detail, pty_id)} if last == "asking" else {}
+    raise (UserTyping if last == "typing" else WakeRefused)("not_ready", reason, **extra)
+
+
+def _asking_detail(pty_id: str) -> str:
+    from remote import prompts, session_host
+
+    prompt = session_host.read_prompt(pty_id)
+    return prompts.describe(prompt) if prompt is not None else "Answer it in its terminal."
 
 
 async def _finish_once_started(step):
@@ -543,7 +591,11 @@ async def _wake_and_deliver(sender: dict, target: str, message: str, allow_cross
     if not matches:
         if await asyncio.to_thread(_has_stored_session, target, sender.get("project_id"), allow_cross_project):
             raise WakeRefused("ended", "That session has ended and is not running. Ask the user to resume it.")
-        raise WakeRefused("not_found", "No suspended or running agent with that name or id in this project.")
+        names = await asyncio.to_thread(usable_names, sender.get("project_id"), allow_cross_project)
+        raise WakeRefused(
+            "not_found",
+            "No suspended or running agent with that name or id in this project." + names_hint(names),
+        )
     if len(matches) > 1:
         raise WakeRefused(
             "ambiguous",

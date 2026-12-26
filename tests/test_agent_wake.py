@@ -170,6 +170,42 @@ def test_a_caller_with_no_project_matches_nothing(world):
     assert agent_wake.find_targets("Design head", None) == []
 
 
+FIRST_SESSION = "1a2b3c4d-0000-4000-8000-000000000001"
+SECOND_SESSION = "9f8e7d6c-0000-4000-8000-000000000002"
+
+
+def test_a_name_with_a_session_id_prefix_picks_that_one_of_two_same_named_sessions(world):
+    suspend(world, session=FIRST_SESSION)
+    suspend(world, session=SECOND_SESSION)
+    found = agent_wake.find_targets(f"Design head [{SECOND_SESSION[:8]}]", "demo")
+    assert [m["session_id"] for m in found] == [SECOND_SESSION]
+
+
+def test_a_bracketed_ref_that_matches_no_session_id_names_nothing(world):
+    suspend(world, session=FIRST_SESSION)
+    assert agent_wake.find_targets("Design head [deadbeef12]", "demo") == []
+    suspend(world, session=SECOND_SESSION)
+    assert agent_wake.find_targets("Design head [478232]", "demo") == []
+
+
+def test_a_title_with_brackets_is_matched_as_typed(world):
+    suspend(world, title="Design head [v2]")
+    assert len(agent_wake.find_targets("Design head [v2]", "demo")) == 1
+
+
+def test_a_bracketed_ref_alone_names_nothing(world):
+    suspend(world, session=FIRST_SESSION)
+    assert agent_wake.find_targets(f"[{FIRST_SESSION[:8]}]", "demo") == []
+
+
+def test_usable_names_are_this_projects_titled_sessions_sorted_and_capped(world):
+    for number in range(agent_wake.USABLE_NAMES_SHOWN + 2):
+        suspend(world, title=f"Agent {number:02d}", session=f"s-{number}")
+    suspend(world, title="Elsewhere", project="other")
+    names = agent_wake.usable_names("demo")
+    assert names == [f"Agent {n:02d}" for n in range(agent_wake.USABLE_NAMES_SHOWN)]
+
+
 # --- waking and delivering ----------------------------------------------------
 
 
@@ -194,6 +230,14 @@ async def test_an_unknown_name_starts_nothing_and_types_nothing(world):
         await send(target="nobody")
     assert exc.value.code == "not_found"
     assert world["resumed"] == [] and world["typed"] == []
+
+
+async def test_an_unknown_name_says_which_names_can_be_used(world):
+    suspend(world, title="Design head")
+    go_live(world, session="sess-b", title="Turn issues")
+    with pytest.raises(agent_wake.WakeRefused) as exc:
+        await send(target="nobody")
+    assert exc.value.reason.endswith("Names you can use: Design head, Turn issues.")
 
 
 async def test_an_ambiguous_name_returns_candidates_and_wakes_nobody(world):
@@ -493,6 +537,24 @@ async def test_an_agent_that_never_gets_ready_is_audited_as_not_ready(world):
     assert (line["outcome"], line["reason"]) == ("not_ready", "The agent is busy with a turn.")
 
 
+async def test_the_prompt_shown_to_the_user_is_not_kept_in_the_audit(world, monkeypatch):
+    suspend(world)
+
+    async def waiting(pty_id, timeout):
+        raise agent_wake.WakeRefused(
+            "not_ready",
+            "The agent is waiting for the user to answer a prompt in its terminal.",
+            prompt="Command: curl -H Authorization",
+        )
+
+    monkeypatch.setattr(agent_wake, "_wait_ready", waiting)
+    with pytest.raises(agent_wake.WakeRefused) as exc:
+        await send()
+    assert exc.value.extra == {"prompt": "Command: curl -H Authorization"}
+    assert audited_refusal(world)["reason"] == "The agent is waiting for the user to answer a prompt in its terminal."
+    assert "curl" not in agent_wake.audit_file().read_text(encoding="utf-8")
+
+
 async def test_a_typed_target_is_one_short_clean_line(world):
     with pytest.raises(agent_wake.WakeRefused):
         await send(target="\x1b[31mred\x1b[0m\nline" + "z" * 500)
@@ -694,7 +756,7 @@ async def test_waiting_gives_up_on_an_agent_stuck_at_a_permission_prompt(monkeyp
     monkeypatch.setattr(agent_wake, "READY_POLL_SECONDS", 0.01)
     with pytest.raises(agent_wake.WakeRefused) as exc:
         await agent_wake._wait_ready(pty_id(), 0.05)
-    assert exc.value.code == "not_ready" and "permission prompt" in exc.value.reason
+    assert exc.value.code == "not_ready" and "answer a prompt in its terminal" in exc.value.reason
 
 
 async def test_waiting_needs_two_ready_readings_in_a_row(monkeypatch):
@@ -1168,3 +1230,22 @@ def test_only_what_a_person_types_counts_as_user_input(monkeypatch):
         assert fake.written == ["injected by gator", "hello"]
     finally:
         fake.stop.set()
+
+
+async def test_a_wait_on_an_agent_asking_a_prompt_is_refused_with_the_prompt_and_its_numbers(monkeypatch):
+    from remote import prompts, session_host
+
+    prompt = prompts.parse({"tool_name": "Bash", "tool_input": {"command": "rm build"}}, 1.0)
+    monkeypatch.setattr(session_host, "read_prompt", lambda pty_id, redact=None: prompt)
+
+    async def pty(pid):
+        return SimpleNamespace(done=False)
+
+    monkeypatch.setattr(agent_wake, "_pty", pty)
+    monkeypatch.setattr(agent_wake, "_ready_now", lambda pid, entry: "asking")
+    monkeypatch.setattr(agent_wake, "READY_POLL_SECONDS", 0)
+    with pytest.raises(agent_wake.WakeRefused) as exc:
+        await agent_wake._wait_ready("pty-1", 0.01)
+    assert exc.value.code == "not_ready"
+    assert exc.value.reason == "The agent is waiting for the user to answer a prompt in its terminal."
+    assert exc.value.extra["prompt"] == "Tool: Bash\nCommand: rm build\n1. allow\n2. deny"

@@ -344,6 +344,51 @@ def _options(prompt: Prompt, typing: bool = True) -> list[str]:
     return [OPEN_APP_QUESTION, ESC_OPTION]
 
 
+def numbered_options(prompt: Prompt) -> list[str]:
+    """The reply each number stands for, in the order the terminal shows them: a permission's allow then deny
+    (no allow when it cannot be allowed from chat), or a question's choices."""
+    if prompt.kind == PERMISSION:
+        return ([] if prompt.cut else [ALLOW]) + [DENY]
+    if prompt.kind == QUESTION:
+        return [choice.label for choice in prompt.choices]
+    return []
+
+
+def by_number(prompt: Prompt, text: str) -> str | None:
+    """The reply that `resolve` reads for a message that is only one of the prompt's numbers, or None."""
+    match = _NUMBER_RE.match(agent_wake.clean(text))
+    if match is None or not prompt.answerable:
+        return None
+    number = int(match.group(1))
+    options = numbered_options(prompt)
+    if not 1 <= number <= len(options):
+        return None
+    return options[number - 1] if prompt.kind == PERMISSION else str(number)
+
+
+def describe(prompt: Prompt) -> str:
+    """The prompt as plain text for a refusal: what it asks, then its numbered options."""
+    if prompt.kind in (PERMISSION, PERMISSION_APP):
+        lines = _facts(prompt)
+    else:
+        lines = [prompt.question] if prompt.question else []
+    options = numbered_options(prompt)
+    lines += [f"{number}. {text}" for number, text in enumerate(options, 1)]
+    if not options:
+        lines.append("Answer it in its terminal.")
+    return "\n".join(lines)
+
+
+def number_refusal(session: str, project: str, prompt: Prompt, *, prefix: str = "") -> str:
+    """Why a message that was not one of the prompt's numbers was not sent, with the prompt and its options."""
+    tag = prefix or label(session, project)
+    if prompt.answerable:
+        refused = f"reply with a number from 1 to {len(numbered_options(prompt))}."
+    else:
+        refused = "that prompt cannot be answered from chat."
+    return f"{tag} Not sent: {refused}\n{describe(prompt)}"
+
+
 def label(session: str, project: str) -> str:
     """The long form, with the session, because this message is the one the user replies to."""
     return agent_prefix(session, project, several=True)

@@ -1057,6 +1057,10 @@ class RemoteRunner:
             raise Refusal(commands.mention_needs_text(commands.peer_label(peer.name)))
         if peer.entry.get("ended"):
             raise Refusal(commands.peer_ended(peer.display, peer.spaceless))
+        waiting = self._app_waiting(peer)
+        if waiting is not None:
+            await self._answer_by_number(waiting, text)
+            return
         self._require_chosen(peer)
         asleep = peer.state != "live" and self._away_list() is not None
         wait = self._peers.limiter.wait_seconds(peer.session_id)
@@ -1072,8 +1076,9 @@ class RemoteRunner:
                 raise Refusal(commands.peer_wake_failed(peer.display, peer.spaceless)) from exc
             if asleep and exc.code == "not_ready":
                 raise Refusal(commands.peer_starting(peer.display)) from exc
+            reason = f"{exc.reason}\n{exc.prompt}" if exc.prompt else exc.reason
             raise Refusal(
-                commands.peer_refused(peer.name, exc.reason, permanent=exc.code not in TRANSIENT_REFUSALS)
+                commands.peer_refused(peer.name, reason, permanent=exc.code not in TRANSIENT_REFUSALS)
             ) from exc
         project = project or self._project_of(peer)
         if project is not None:
@@ -1082,6 +1087,23 @@ class RemoteRunner:
             except RemoteError:
                 _log.warning("could not watch %s for its reply; the message was delivered", peer.name)
         await self._post(commands.peer_sent(peer.name, delivery.woke))
+
+    def _app_waiting(self, peer: Peer) -> Session | None:
+        """The terminal Remote did not start that the peer is, when it is waiting on a prompt."""
+        return next(
+            (s for s in self._app.values() if s.pty_id == peer.pty_id and s.waiting and s.prompt is not None), None
+        )
+
+    async def _answer_by_number(self, session: Session, text: str) -> None:
+        """Answers a terminal Remote did not start by its prompt's number, through the same guards as any answer.
+        Anything else is not typed, and the refusal shows the prompt and its options."""
+        shown = session.prompt
+        reply = prompts.by_number(shown, text)
+        if reply is None:
+            raise Refusal(
+                prompts.number_refusal(session.short, session.project.name, shown, prefix=await self._prefix(session))
+            )
+        await self._answer(session, reply, expect=shown)
 
     async def _resume_chosen(self, word: str | None) -> None:
         """`@gator/resume name`: brings a session of the away list back, typing nothing into it."""
@@ -1583,13 +1605,22 @@ class RemoteRunner:
         await self._post(await self._lane_copy(commands.sent_after_draft if after_draft else commands.sent_after_wait, session))
 
     async def _answer(
-        self, session: Session, text: str, sent_at: float = 0.0, *, interrupt: bool = False, free_text: bool = False
+        self,
+        session: Session,
+        text: str,
+        sent_at: float = 0.0,
+        *,
+        interrupt: bool = False,
+        free_text: bool = False,
+        expect: prompts.Prompt | None = None,
     ) -> None:
         """A reply to a session that is showing a permission or a question: typed as that answer, or
         not typed at all, and said so. `interrupt` cancels the prompt with Escape instead."""
         short, project, prefix = session.short, session.project.name, await self._prefix(session)
         try:
-            result = await self._service.answer_session(session, text, sent_at, interrupt=interrupt, free_text=free_text)
+            result = await self._service.answer_session(
+                session, text, sent_at, interrupt=interrupt, free_text=free_text, expect=expect
+            )
         except PromptRefused as exc:
             raise Refusal(
                 prompts.waiting_message(short, project, exc.prompt, refused=exc.reason, prefix=prefix)

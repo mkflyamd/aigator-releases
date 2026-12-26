@@ -30,6 +30,9 @@ class TerminalAdapter:
             found = await asyncio.to_thread(agent_wake.find_targets, ref, sender.project_id, allow_cross_project)
         return [_endpoint(entry) for entry in found]
 
+    async def names(self, sender: Endpoint) -> list[str]:
+        return await asyncio.to_thread(agent_wake.usable_names, sender.project_id)
+
     async def deliver(self, sender: Endpoint, target: Endpoint, text: str, mode: str) -> tuple[str, dict]:
         if mode == DRAFT:
             raise Refused("unsupported", "Terminal agents take submitted messages only.")

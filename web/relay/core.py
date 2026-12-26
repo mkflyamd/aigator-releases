@@ -59,6 +59,10 @@ class Adapter(Protocol):
 
     async def resolve(self, ref: str, sender: Endpoint, *, allow_cross_project: bool) -> list[Endpoint]: ...
 
+    async def names(self, sender: Endpoint) -> list[str]:
+        """The names a message from this sender can be addressed by, for a refusal to list."""
+        ...
+
     async def deliver(self, sender: Endpoint, target: Endpoint, text: str, mode: str) -> str | tuple[str, dict]:
         """Returns how it arrived, "submitted" or "drafted", optionally with extra details
         for the task. Raises Refused when it did not."""
@@ -417,8 +421,10 @@ class Relay:
                 candidates=[t.as_dict() for t in twins],
             )
         if not matches:
+            names = [name for adapter in self._adapters for name in await adapter.names(sender)]
             return self._refuse(
-                task, "not_found", "No agent with that name or id in this project.", now, permanent=False
+                task, "not_found", "No agent with that name or id in this project." + agent_wake.names_hint(names),
+                now, permanent=False,
             )
         if len(matches) > 1:
             return self._refuse(
