@@ -175,6 +175,18 @@ def test_terminal_refresh_error_clears_the_account(code):
     assert store.load("acct") is None
 
 
+def test_only_a_reused_refresh_token_is_flagged_as_a_possible_dropped_refresh():
+    def sign_in_required(code):
+        store = tokens.TokenStore(vault=FakeVault())
+        store.save("acct", _record(time.time() - 1))
+        with pytest.raises(tokens.SignInRequired) as caught:
+            tokens.ensure_fresh_access(store, "acct", lambda url, data: (400, {"error": code}), TOKEN_URL, now=time.time())
+        return caught.value
+
+    assert sign_in_required("refresh_token_reused").reused is True
+    assert sign_in_required("invalid_grant").reused is False
+
+
 def test_network_failure_keeps_the_account():
     store = tokens.TokenStore(vault=FakeVault())
     store.save("acct", _record(time.time() - 1))

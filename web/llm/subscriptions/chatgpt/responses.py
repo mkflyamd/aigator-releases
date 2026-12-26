@@ -20,6 +20,7 @@ _MESSAGES = {
     "route_not_supported": "This request route isn't supported for ChatGPT plan access. Check the app build.",
     "config": "ChatGPT plan access isn't set up correctly. Fix the app configuration before trying again.",
     "sign_in_required": "Your ChatGPT sign-in ended; sign in again in Settings > AI Model.",
+    "sign_in_interrupted": "Your ChatGPT sign-in ended; the connection may have dropped while it was refreshing. Sign in again in Settings > AI Model.",
     "unsupported_capability": "ChatGPT plan access doesn't support something in this request.",
     "unavailable": "ChatGPT couldn't check your plan usage right now. Try again shortly.",
     "cannot_reach": "Couldn't reach ChatGPT. Check your connection and try again.",

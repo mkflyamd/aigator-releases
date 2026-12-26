@@ -69,7 +69,7 @@ class ChatGPTProvider(LLMProvider):
                 tokens.ensure_fresh_access, self._store, self._account, _post_form, oauth.TOKEN_URL
             )
         except tokens.SignInRequired as exc:
-            raise responses.ChatGPTError("sign_in_required") from exc
+            raise responses.ChatGPTError("sign_in_interrupted" if exc.reused else "sign_in_required") from exc
         except oauth.OAuthError as exc:
             raise responses.ChatGPTError("failed") from exc
         except httpx.TransportError as exc:

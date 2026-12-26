@@ -32,7 +32,9 @@ class SubscriptionStorageError(Exception):
 
 
 class SignInRequired(Exception):
-    pass
+    def __init__(self, reused: bool = False):
+        super().__init__()
+        self.reused = reused
 
 
 def account_key(subject: str) -> str:
@@ -86,7 +88,7 @@ def ensure_fresh_access(store: TokenStore, name: str, post, token_url: str,
                 stored = store.load(name)
                 if stored is not None and stored.get("refresh_token") == record["refresh_token"]:
                     store.delete(name)
-                raise SignInRequired() from exc
+                raise SignInRequired(reused=exc.code == "refresh_token_reused") from exc
             raise
         if store.load(name) is None:
             raise SignInRequired()

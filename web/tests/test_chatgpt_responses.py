@@ -410,6 +410,27 @@ def test_an_ended_sign_in_tells_the_user_where_to_sign_in_again(monkeypatch):
     assert str(caught.value) == "Your ChatGPT sign-in ended; sign in again in Settings > AI Model."
 
 
+def test_a_reused_refresh_token_says_the_connection_may_have_dropped_mid_refresh(monkeypatch):
+    store = tokens.TokenStore(vault=_Vault())
+    store.save("acct", {
+        "client_id": "oaiapp_x", "refresh_token": "aigator-fake-api-key", "access_token": "aigator-fake-api-key",
+        "access_expires_at": time.time() - 10,
+    })
+    monkeypatch.setattr(provider_module, "_post_form", lambda url, data: (400, {"error": "refresh_token_reused"}))
+    provider = ChatGPTProvider({"provider": "chatgpt", "account": "acct"},
+                               store=store, transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+
+    async def drain():
+        async for _ in provider.stream_turn("gpt-x", "", [{"role": "user", "content": "hi"}], []):
+            pass
+
+    with pytest.raises(responses.ChatGPTError) as caught:
+        asyncio.run(drain())
+
+    assert caught.value.kind == "sign_in_interrupted"
+    assert "connection may have dropped while it was refreshing" in str(caught.value)
+
+
 def _outcome_of(handler):
     outcomes.clear("acct")
     provider = ChatGPTProvider({"provider": "chatgpt", "account": "acct"},
