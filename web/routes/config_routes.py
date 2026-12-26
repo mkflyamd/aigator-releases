@@ -18,6 +18,7 @@ from config import (
     update_config as _update_config,
     CONFIG_FILE,
     PATCHABLE_CONFIG_KEYS,
+    llm_profiles_with_plans,
 )
 from google_accounts import (
     configured_accounts,
@@ -332,7 +333,7 @@ async def set_model(req: ModelRequest):
     cfg["model"] = req.model
     # Also persist into the active profile so it survives restarts
     active_id = cfg.get("llm_active_profile", "")
-    for p in cfg.get("llm_profiles", []):
+    for p in llm_profiles_with_plans(cfg):
         if p.get("id") == active_id:
             p["active_model"] = req.model
             break
@@ -1359,7 +1360,7 @@ def _persist_profile_models(
     if not profile_id:
         return
     cfg = _load_config()
-    for p in cfg.get("llm_profiles", []):
+    for p in llm_profiles_with_plans(cfg):
         if p.get("id") == profile_id:
             changed = False
             if p.get("models") != models:
@@ -1380,7 +1381,7 @@ def _persist_profile_models(
 async def list_llm_profiles():
     cfg = _load_config()
     return {
-        "profiles": cfg.get("llm_profiles", []),
+        "profiles": llm_profiles_with_plans(cfg),
         "active": cfg.get("llm_active_profile", ""),
     }
 
@@ -1465,7 +1466,7 @@ async def create_or_update_llm_profile(req: dict = Body(...)):
 async def delete_llm_profile(profile_id: str):
     cfg = _load_config()
     profiles: list = cfg.get("llm_profiles", [])
-    target = next((p for p in profiles if p.get("id") == profile_id), None)
+    target = next((p for p in llm_profiles_with_plans(cfg) if p.get("id") == profile_id), None)
     if target is not None and target.get("type") == "subscription":
         raise HTTPException(status_code=409,
                             detail="Remove this plan from Subscriptions, where its sign-in is also cleared")
@@ -1485,8 +1486,7 @@ async def activate_llm_profile(profile_id: str):
     from llm.registry import load_profile
 
     cfg = _load_config()
-    profiles: list = cfg.get("llm_profiles", [])
-    profile = next((p for p in profiles if p.get("id") == profile_id), None)
+    profile = next((p for p in llm_profiles_with_plans(cfg) if p.get("id") == profile_id), None)
     if profile is None:
         raise HTTPException(status_code=404, detail="Profile not found")
     cfg["llm_active_profile"] = profile_id
@@ -1516,8 +1516,7 @@ async def activate_llm_profile(profile_id: str):
 @router.get("/api/config/llm/profiles/{profile_id}/models")
 def get_llm_profile_models(profile_id: str):
     cfg = _load_config()
-    profiles: list = cfg.get("llm_profiles", [])
-    profile = next((p for p in profiles if p.get("id") == profile_id), None)
+    profile = next((p for p in llm_profiles_with_plans(cfg) if p.get("id") == profile_id), None)
     if profile is None:
         raise HTTPException(status_code=404, detail="Profile not found")
     models = _fetch_profile_models(profile)

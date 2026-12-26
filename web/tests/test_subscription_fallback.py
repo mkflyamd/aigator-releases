@@ -40,7 +40,9 @@ def loaded(monkeypatch):
 
 
 def _config(monkeypatch, profiles, active):
-    config = {"llm_profiles": profiles, "llm_active_profile": active}
+    config = {"llm_profiles": [p for p in profiles if p["type"] != "subscription"],
+              "subscription_profiles": [p for p in profiles if p["type"] == "subscription"],
+              "llm_active_profile": active}
     monkeypatch.setattr(routes, "load_config", lambda: config)
     monkeypatch.setattr(routes, "update_config", lambda mutator: mutator(config) or config)
     return config

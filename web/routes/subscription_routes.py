@@ -110,7 +110,7 @@ def add_subscription(req: AddSubscription):
     def append(current):
         found = _matching_profile(current, req.provider, account)
         if found is None:
-            current.setdefault("llm_profiles", []).append(profile)
+            current.setdefault("subscription_profiles", []).append(profile)
             found = profile
         added["profile"] = found
         return current
@@ -211,9 +211,9 @@ def remove_subscription(profile_id: str, sign_out: bool = False):
     fallback = {}
 
     def drop(current):
-        current["llm_profiles"] = [p for p in current.get("llm_profiles", []) if p.get("id") != profile_id]
+        current["subscription_profiles"] = [p for p in current.get("subscription_profiles", []) if p.get("id") != profile_id]
         if current.get("llm_active_profile") == profile_id:
-            found = _first_ready_api_key(current["llm_profiles"])
+            found = _first_ready_api_key(current.get("llm_profiles", []))
             current["llm_active_profile"] = found["id"] if found else None
             fallback["profile"] = found or {}
         return current

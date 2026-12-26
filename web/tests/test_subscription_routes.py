@@ -48,7 +48,7 @@ class FakeVault:
 
 @pytest.fixture
 def cfg(monkeypatch):
-    config = {"llm_profiles": [], "llm_active_profile": None}
+    config = {"llm_profiles": [], "subscription_profiles": [], "llm_active_profile": None}
     monkeypatch.setattr(routes, "load_config", lambda: config)
     monkeypatch.setattr(routes, "update_config", lambda mutator: mutator(config) or config)
     return config
@@ -122,14 +122,14 @@ def test_adding_copilot_needs_the_cli_installed(client, cfg, vault, copilot_miss
     response = client.post(SUBS, json={"provider": "copilot"}, headers=HEADERS)
 
     assert response.status_code == 409
-    assert cfg["llm_profiles"] == []
+    assert cfg["subscription_profiles"] == []
 
 
 def test_adding_copilot_saves_a_plan_with_no_key_url_or_header(client, cfg, vault, copilot_installed):
     response = client.post(SUBS, json={"provider": "copilot"}, headers=HEADERS)
 
     assert response.status_code == 200
-    [profile] = cfg["llm_profiles"]
+    [profile] = cfg["subscription_profiles"]
     assert profile["type"] == "subscription"
     assert profile["provider"] == "copilot"
     assert set(profile) <= {"id", "name", "type", "provider", "models", "active_model", "background_consent"}
@@ -139,7 +139,7 @@ def test_adding_copilot_saves_a_plan_with_no_key_url_or_header(client, cfg, vaul
 
 def test_the_saved_copilot_plan_routes_to_the_copilot_provider(client, cfg, vault, copilot_installed):
     client.post(SUBS, json={"provider": "copilot"}, headers=HEADERS)
-    [profile] = cfg["llm_profiles"]
+    [profile] = cfg["subscription_profiles"]
 
     registry.load_profile(profile)
 
@@ -151,7 +151,7 @@ def test_adding_a_plan_without_the_csrf_token_is_refused(client, cfg, vault, cop
     response = client.post(SUBS, json={"provider": "copilot"})
 
     assert response.status_code == 403
-    assert cfg["llm_profiles"] == []
+    assert cfg["subscription_profiles"] == []
 
 
 def test_chatgpt_sign_in_is_refused_when_the_vault_is_not_an_os_vault(client, cfg, vault, monkeypatch):
@@ -199,7 +199,7 @@ def test_a_finished_chatgpt_sign_in_adds_the_plan_with_its_account(client, cfg, 
     response = client.post(SUBS, json={"provider": "chatgpt", "attempt_id": attempt_id}, headers=HEADERS)
 
     assert response.status_code == 200
-    [profile] = cfg["llm_profiles"]
+    [profile] = cfg["subscription_profiles"]
     assert profile["provider"] == "chatgpt"
     assert profile["account"] == "acct-1"
     assert set(profile) <= {"id", "name", "type", "provider", "account", "models", "active_model", "model_labels", "background_consent"}
@@ -214,7 +214,7 @@ def test_a_chatgpt_plan_gets_the_models_its_account_lists_in_server_order(client
 
     client.post(SUBS, json={"provider": "chatgpt", "attempt_id": attempt_id}, headers=HEADERS)
 
-    [profile] = cfg["llm_profiles"]
+    [profile] = cfg["subscription_profiles"]
     assert profile["models"] == ["model-b", "model-a"]
     assert profile["model_labels"] == {"model-b": "Model B", "model-a": "Model A"}
     assert profile["active_model"] == "model-b"
@@ -228,7 +228,7 @@ def test_a_chatgpt_plan_is_not_added_when_chatgpt_cannot_be_reached(client, cfg,
 
     assert response.status_code == 502
     assert response.json()["detail"] == "Couldn't reach ChatGPT; your sign-in is still saved."
-    assert cfg["llm_profiles"] == []
+    assert cfg["subscription_profiles"] == []
     assert vault.items.get("acct-1") is not None
 
 
@@ -241,7 +241,7 @@ def test_trying_again_after_chatgpt_was_unreachable_adds_the_plan(client, cfg, v
     response = client.post(SUBS, json={"provider": "chatgpt", "attempt_id": attempt_id}, headers=HEADERS)
 
     assert response.status_code == 200
-    assert len(cfg["llm_profiles"]) == 1
+    assert len(cfg["subscription_profiles"]) == 1
 
 
 def test_a_chatgpt_account_that_lists_no_models_is_not_added(client, cfg, vault, monkeypatch, chatgpt_models):
@@ -251,7 +251,7 @@ def test_a_chatgpt_account_that_lists_no_models_is_not_added(client, cfg, vault,
     response = client.post(SUBS, json={"provider": "chatgpt", "attempt_id": attempt_id}, headers=HEADERS)
 
     assert response.status_code == 409
-    assert cfg["llm_profiles"] == []
+    assert cfg["subscription_profiles"] == []
 
 
 def test_a_chatgpt_plan_is_not_added_before_sign_in_finishes(client, cfg, vault, monkeypatch):
@@ -261,7 +261,7 @@ def test_a_chatgpt_plan_is_not_added_before_sign_in_finishes(client, cfg, vault,
     response = client.post(SUBS, json={"provider": "chatgpt", "attempt_id": attempt_id}, headers=HEADERS)
 
     assert response.status_code == 409
-    assert cfg["llm_profiles"] == []
+    assert cfg["subscription_profiles"] == []
     client.post(f"{SIGN_IN}/{attempt_id}/cancel", headers=HEADERS)
 
 
@@ -298,18 +298,18 @@ def test_a_failed_sign_in_reports_a_code_and_no_detail(client, cfg, vault, monke
 
 def test_removing_a_plan_keeps_the_sign_in_when_sign_out_is_not_asked(client, cfg, vault):
     account = _signed_in(vault)
-    cfg["llm_profiles"] = [{"id": "p1", "type": "subscription", "provider": "chatgpt", "account": account}]
+    cfg["subscription_profiles"] = [{"id": "p1", "type": "subscription", "provider": "chatgpt", "account": account}]
 
     body = client.delete(f"{SUBS}/p1", headers=HEADERS).json()
 
     assert body["signed_out"] is None
-    assert cfg["llm_profiles"] == []
+    assert cfg["subscription_profiles"] == []
     assert vault.items.get(account) is None
 
 
 def test_a_failed_sign_out_still_removes_the_account_and_says_so(client, cfg, vault, monkeypatch):
     account = _signed_in(vault)
-    cfg["llm_profiles"] = [{"id": "p1", "type": "subscription", "provider": "chatgpt", "account": account}]
+    cfg["subscription_profiles"] = [{"id": "p1", "type": "subscription", "provider": "chatgpt", "account": account}]
 
     def unreachable(*args, **kwargs):
         raise ConnectionError("offline")
@@ -323,13 +323,13 @@ def test_a_failed_sign_out_still_removes_the_account_and_says_so(client, cfg, va
     body = client.delete(f"{SUBS}/p1?sign_out=true", headers=HEADERS).json()
 
     assert body["signed_out"] is False
-    assert cfg["llm_profiles"] == []
+    assert cfg["subscription_profiles"] == []
     assert vault.items.get(account) is None
 
 
 def test_a_discovery_outage_still_removes_the_account_and_says_so(client, cfg, vault, monkeypatch):
     account = _signed_in(vault)
-    cfg["llm_profiles"] = [{"id": "p1", "type": "subscription", "provider": "chatgpt", "account": account}]
+    cfg["subscription_profiles"] = [{"id": "p1", "type": "subscription", "provider": "chatgpt", "account": account}]
 
     def unavailable(url, **kwargs):
         return httpx.Response(503, request=httpx.Request("GET", url))
@@ -340,14 +340,14 @@ def test_a_discovery_outage_still_removes_the_account_and_says_so(client, cfg, v
 
     assert response.status_code == 200
     assert response.json()["signed_out"] is False
-    assert cfg["llm_profiles"] == []
+    assert cfg["subscription_profiles"] == []
     assert vault.items.get(account) is None
 
 
 def test_a_plan_saved_during_sign_out_survives_the_removal(client, tmp_path, monkeypatch, vault):
     account = _signed_in(vault)
     cfg_path = tmp_path / "config.json"
-    cfg_path.write_text(json.dumps({"llm_profiles": [
+    cfg_path.write_text(json.dumps({"llm_profiles": [], "subscription_profiles": [
         {"id": "p1", "type": "subscription", "provider": "chatgpt", "account": account},
     ]}), encoding="utf-8")
     monkeypatch.setattr(config, "CONFIG_FILE", cfg_path)
@@ -370,6 +370,7 @@ def test_a_plan_saved_during_sign_out_survives_the_removal(client, tmp_path, mon
 
     saved = json.loads(cfg_path.read_text(encoding="utf-8"))
     assert [p["id"] for p in saved["llm_profiles"]] == ["api-1"]
+    assert saved["subscription_profiles"] == []
 
 
 def test_a_plan_saved_during_add_survives_the_addition(client, tmp_path, monkeypatch, copilot_installed):
@@ -391,12 +392,12 @@ def test_a_plan_saved_during_add_survives_the_addition(client, tmp_path, monkeyp
 
     assert response.status_code == 200
     saved = json.loads(cfg_path.read_text(encoding="utf-8"))
-    assert [p["id"] for p in saved["llm_profiles"]][0] == "api-1"
-    assert saved["llm_profiles"][1]["provider"] == "copilot"
+    assert [p["id"] for p in saved["llm_profiles"]] == ["api-1"]
+    assert [p["provider"] for p in saved["subscription_profiles"]] == ["copilot"]
 
 
 def test_removing_the_active_plan_clears_the_active_profile(client, cfg, vault, copilot_installed):
-    cfg["llm_profiles"] = [{"id": "p1", "type": "subscription", "provider": "copilot"}]
+    cfg["subscription_profiles"] = [{"id": "p1", "type": "subscription", "provider": "copilot"}]
     cfg["llm_active_profile"] = "p1"
 
     client.delete(f"{SUBS}/p1", headers=HEADERS)
@@ -411,12 +412,12 @@ def test_removing_a_plan_that_does_not_exist_is_not_found(client, cfg, vault):
 
 
 def test_removing_a_plan_without_the_csrf_token_is_refused(client, cfg, vault):
-    cfg["llm_profiles"] = [{"id": "p1", "type": "subscription", "provider": "copilot"}]
+    cfg["subscription_profiles"] = [{"id": "p1", "type": "subscription", "provider": "copilot"}]
 
     response = client.delete(f"{SUBS}/p1")
 
     assert response.status_code == 403
-    assert len(cfg["llm_profiles"]) == 1
+    assert len(cfg["subscription_profiles"]) == 1
 
 
 def test_a_poll_returns_only_the_state_and_an_error_code(client, cfg, vault, monkeypatch):
@@ -433,7 +434,7 @@ def _saved_chatgpt_plan(cfg, vault):
     vault.set_json("acct-1", {"email": "person@example.com", "client_id": "c", "refresh_token": "aigator-fake-api-key",
                               "access_token": "aigator-fake-api-key", "access_expires_at": time.time() + 3600})
     profile = manager.new_profile("chatgpt", "acct-1", LISTED)
-    cfg["llm_profiles"].append(profile)
+    cfg["subscription_profiles"].append(profile)
     return profile["id"]
 
 
@@ -513,7 +514,7 @@ def test_a_sign_in_whose_tokens_cannot_be_kept_ends_refused_and_the_user_stays_s
     response = client.post(SUBS, json={"provider": "chatgpt", "attempt_id": attempt_id}, headers=HEADERS)
 
     assert response.status_code == 409
-    assert cfg["llm_profiles"] == []
+    assert cfg["subscription_profiles"] == []
     assert vault.items == {}
     body = client.get(SUBS).json()
     assert body["profiles"] == []
@@ -530,7 +531,7 @@ def test_an_abandoned_sign_in_removes_an_account_no_plan_uses(cfg, vault):
 
 def test_an_abandoned_sign_in_keeps_an_account_a_plan_still_uses(cfg, vault):
     _signed_in(vault, "acct-1")
-    cfg["llm_profiles"].append({"id": "p-1", "type": "subscription", "provider": "chatgpt", "account": "acct-1"})
+    cfg["subscription_profiles"].append({"id": "p-1", "type": "subscription", "provider": "chatgpt", "account": "acct-1"})
 
     routes._discard_if_ownerless("acct-1")
 
@@ -599,7 +600,7 @@ def test_discarding_an_ownerless_sign_in_while_its_refresh_is_in_flight_leaves_n
 
 def test_removing_a_plan_clears_its_reachability_and_cached_models(client, cfg, vault):
     account = _signed_in(vault)
-    cfg["llm_profiles"] = [{"id": "p1", "type": "subscription", "provider": "chatgpt", "account": account}]
+    cfg["subscription_profiles"] = [{"id": "p1", "type": "subscription", "provider": "chatgpt", "account": account}]
     routes._reach.record(account, False)
     models._cache[account] = [{"id": "gpt-x", "label": "GPT X"}]
     try:

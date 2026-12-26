@@ -49,7 +49,7 @@ def copilot_state(platform: str = sys.platform) -> dict:
 
 
 def subscription_profiles(cfg: dict) -> list[dict]:
-    return [profile for profile in cfg.get("llm_profiles", []) if profile.get("type") == "subscription"]
+    return cfg.get("subscription_profiles", [])
 
 
 def new_profile(provider: str, account: str | None = None, listed: list[dict] | None = None) -> dict:

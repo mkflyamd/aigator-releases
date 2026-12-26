@@ -65,7 +65,7 @@ def test_subscription_profile_has_no_fallback(tmp_path, monkeypatch):
 def test_subscription_profile_is_never_used_as_fallback(tmp_path, monkeypatch):
     sub = _subscription_profile(id="sub-chatgpt")
     cfg_path = tmp_path / "config.json"
-    cfg_path.write_text(json.dumps({"llm_profiles": [sub]}), encoding="utf-8")
+    cfg_path.write_text(json.dumps({"llm_profiles": [], "subscription_profiles": [sub]}), encoding="utf-8")
     monkeypatch.setattr(config, "CONFIG_FILE", str(cfg_path))
     registry.load_profile({
         "id": "amd-gateway",

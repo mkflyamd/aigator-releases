@@ -301,8 +301,8 @@ def get_fallback_provider() -> tuple["LLMProvider", str] | None:
         except Exception:
             return None
 
-        profiles = cfg.get("llm_profiles", [])
-        fb_profile = next((p for p in profiles if p.get("id") == fallback_id), None)
+        from config import llm_profiles_with_plans
+        fb_profile = next((p for p in llm_profiles_with_plans(cfg) if p.get("id") == fallback_id), None)
         if fb_profile is None:
             logger.warning("[fallback] fallback_profile_id=%r not found in config", fallback_id)
             return None

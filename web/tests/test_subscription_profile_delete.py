@@ -24,23 +24,23 @@ def cfg(monkeypatch):
 
 
 def test_a_subscription_plan_is_not_deleted_through_the_generic_profile_route(cfg):
-    cfg["llm_profiles"] = [{"id": "p1", "type": "subscription", "provider": "copilot"}]
+    cfg["subscription_profiles"] = [{"id": "p1", "type": "subscription", "provider": "copilot"}]
 
     response = TestClient(app).delete("/api/config/llm/profiles/p1", headers=HEADERS)
 
     assert response.status_code == 409
     assert "Subscriptions" in response.json()["detail"]
-    assert [p["id"] for p in cfg["llm_profiles"]] == ["p1"]
+    assert [p["id"] for p in cfg["subscription_profiles"]] == ["p1"]
 
 
 def test_the_active_subscription_plan_is_refused_with_the_same_pointer(cfg):
-    cfg["llm_profiles"] = [{"id": "p1", "type": "subscription", "provider": "copilot"}]
+    cfg["subscription_profiles"] = [{"id": "p1", "type": "subscription", "provider": "copilot"}]
     cfg["llm_active_profile"] = "p1"
 
     response = TestClient(app).delete("/api/config/llm/profiles/p1", headers=HEADERS)
 
     assert response.status_code == 409
-    assert [p["id"] for p in cfg["llm_profiles"]] == ["p1"]
+    assert [p["id"] for p in cfg["subscription_profiles"]] == ["p1"]
 
 
 def test_an_api_key_profile_is_still_deleted(cfg):
