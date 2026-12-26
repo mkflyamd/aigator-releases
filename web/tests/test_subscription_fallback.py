@@ -42,7 +42,7 @@ def loaded(monkeypatch):
 def _config(monkeypatch, profiles, active):
     config = {"llm_profiles": profiles, "llm_active_profile": active}
     monkeypatch.setattr(routes, "load_config", lambda: config)
-    monkeypatch.setattr(routes, "save_config", lambda data: config.update(data))
+    monkeypatch.setattr(routes, "update_config", lambda mutator: mutator(config) or config)
     return config
 
 

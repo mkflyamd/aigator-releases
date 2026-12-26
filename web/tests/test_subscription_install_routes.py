@@ -156,6 +156,7 @@ def test_the_plan_list_offers_no_install_button_on_linux(client, cfg_empty, vaul
 def cfg_empty(monkeypatch):
     config = {"llm_profiles": [], "llm_active_profile": None}
     monkeypatch.setattr(routes, "load_config", lambda: config)
+    monkeypatch.setattr(routes, "update_config", lambda mutator: mutator(config) or config)
     return config
 
 

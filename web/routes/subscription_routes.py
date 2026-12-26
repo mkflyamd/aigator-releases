@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from config import load_config, save_config
+from config import load_config, update_config
 from llm.registry import load_profile
 from llm.subscriptions import manager, outcomes
 from llm.subscriptions.chatgpt import models, tokens
@@ -78,7 +78,6 @@ def list_subscriptions():
 @router.post("/api/config/subscriptions", dependencies=[Depends(verify_csrf)])
 def add_subscription(req: AddSubscription):
     cfg = load_config()
-    profiles: list = cfg.setdefault("llm_profiles", [])
     if req.provider == "copilot":
         if manager.copilot_state()["state"] != manager.READY:
             raise HTTPException(status_code=409, detail="The GitHub Copilot CLI is not installed yet.")
@@ -87,15 +86,28 @@ def add_subscription(req: AddSubscription):
         account = _attempts.claim(req.attempt_id or "")
         if account is None:
             raise HTTPException(status_code=409, detail="Finish signing in to ChatGPT first.")
-    existing = next((p for p in manager.subscription_profiles(cfg)
-                     if p.get("provider") == req.provider and p.get("account") == account), None)
+    existing = _matching_profile(cfg, req.provider, account)
     if existing is not None:
         return existing
     listed = _chatgpt_models(account) if req.provider == "chatgpt" else None
     profile = manager.new_profile(req.provider, account, listed)
-    profiles.append(profile)
-    save_config(cfg)
-    return profile
+    added = {}
+
+    def append(current):
+        found = _matching_profile(current, req.provider, account)
+        if found is None:
+            current.setdefault("llm_profiles", []).append(profile)
+            found = profile
+        added["profile"] = found
+        return current
+
+    update_config(append)
+    return added["profile"]
+
+
+def _matching_profile(cfg: dict, provider: str, account: str | None) -> dict | None:
+    return next((p for p in manager.subscription_profiles(cfg)
+                 if p.get("provider") == provider and p.get("account") == account), None)
 
 
 def _chatgpt_models(account: str) -> list[dict]:
@@ -156,21 +168,25 @@ def cancel_chatgpt_sign_in(attempt_id: str):
 
 @router.delete("/api/config/subscriptions/{profile_id}", dependencies=[Depends(verify_csrf)])
 def remove_subscription(profile_id: str, sign_out: bool = False):
-    cfg = load_config()
-    profile = next((p for p in manager.subscription_profiles(cfg) if p.get("id") == profile_id), None)
+    profile = next((p for p in manager.subscription_profiles(load_config()) if p.get("id") == profile_id), None)
     if profile is None:
         raise HTTPException(status_code=404, detail="Subscription not found")
     signed_out = None
     if profile.get("account"):
         signed_out = manager.forget_chatgpt_account(_store(), profile["account"], sign_out=sign_out)
-    cfg["llm_profiles"] = [p for p in cfg.get("llm_profiles", []) if p.get("id") != profile_id]
-    was_active = cfg.get("llm_active_profile") == profile_id
-    fallback = _first_ready_api_key(cfg["llm_profiles"]) if was_active else None
-    if was_active:
-        cfg["llm_active_profile"] = fallback["id"] if fallback else None
-    save_config(cfg)
-    if was_active:
-        load_profile(fallback or {})
+    fallback = {}
+
+    def drop(current):
+        current["llm_profiles"] = [p for p in current.get("llm_profiles", []) if p.get("id") != profile_id]
+        if current.get("llm_active_profile") == profile_id:
+            found = _first_ready_api_key(current["llm_profiles"])
+            current["llm_active_profile"] = found["id"] if found else None
+            fallback["profile"] = found or {}
+        return current
+
+    update_config(drop)
+    if "profile" in fallback:
+        load_profile(fallback["profile"])
     return {"ok": True, "signed_out": signed_out}
 
 

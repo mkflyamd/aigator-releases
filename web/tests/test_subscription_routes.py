@@ -1,5 +1,6 @@
 """Subscription routes: plan state, adding a plan, ChatGPT sign-in attempts, and removal with optional sign-out."""
 
+import json
 import os
 import sys
 import threading
@@ -10,6 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 import httpx
 import pytest
 
+import config
 import llm.registry as registry
 from fastapi.testclient import TestClient
 
@@ -48,7 +50,7 @@ class FakeVault:
 def cfg(monkeypatch):
     config = {"llm_profiles": [], "llm_active_profile": None}
     monkeypatch.setattr(routes, "load_config", lambda: config)
-    monkeypatch.setattr(routes, "save_config", lambda data: config.update(data))
+    monkeypatch.setattr(routes, "update_config", lambda mutator: mutator(config) or config)
     return config
 
 
@@ -339,6 +341,57 @@ def test_a_discovery_outage_still_removes_the_account_and_says_so(client, cfg, v
     assert response.json()["signed_out"] is False
     assert cfg["llm_profiles"] == []
     assert vault.items.get(account) is None
+
+
+def test_a_plan_saved_during_sign_out_survives_the_removal(client, tmp_path, monkeypatch, vault):
+    account = _signed_in(vault)
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(json.dumps({"llm_profiles": [
+        {"id": "p1", "type": "subscription", "provider": "chatgpt", "account": account},
+    ]}), encoding="utf-8")
+    monkeypatch.setattr(config, "CONFIG_FILE", cfg_path)
+    monkeypatch.setattr(routes, "load_config", config.load_config)
+    monkeypatch.setattr(routes, "update_config", config.update_config)
+
+    def concurrent_save_then_unreachable(url, data):
+        config.update_config(lambda c: {**c, "llm_profiles": c["llm_profiles"] + [
+            {"id": "api-1", "type": "openai", "api_key": "aigator-fake-api-key"},
+        ]})
+        raise ConnectionError("offline")
+
+    monkeypatch.setattr(manager, "_oauth_get", lambda url: {
+        "revocation_endpoint": "https://auth.openai.com/oauth/revoke",
+        "jwks_uri": "https://auth.openai.com/.well-known/jwks.json",
+    })
+    monkeypatch.setattr(manager, "_oauth_post", concurrent_save_then_unreachable)
+
+    client.delete(f"{SUBS}/p1?sign_out=true", headers=HEADERS)
+
+    saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert [p["id"] for p in saved["llm_profiles"]] == ["api-1"]
+
+
+def test_a_plan_saved_during_add_survives_the_addition(client, tmp_path, monkeypatch, copilot_installed):
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(json.dumps({"llm_profiles": []}), encoding="utf-8")
+    monkeypatch.setattr(config, "CONFIG_FILE", cfg_path)
+    monkeypatch.setattr(routes, "load_config", config.load_config)
+    monkeypatch.setattr(routes, "update_config", config.update_config)
+
+    def concurrent_save_then_found(*args, **kwargs):
+        config.update_config(lambda c: {**c, "llm_profiles": c["llm_profiles"] + [
+            {"id": "api-1", "type": "openai", "api_key": "aigator-fake-api-key"},
+        ]})
+        return "/opt/copilot"
+
+    monkeypatch.setattr(install, "find_binary", concurrent_save_then_found)
+
+    response = client.post(SUBS, json={"provider": "copilot"}, headers=HEADERS)
+
+    assert response.status_code == 200
+    saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert [p["id"] for p in saved["llm_profiles"]][0] == "api-1"
+    assert saved["llm_profiles"][1]["provider"] == "copilot"
 
 
 def test_removing_the_active_plan_clears_the_active_profile(client, cfg, vault, copilot_installed):
