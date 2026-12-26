@@ -93,6 +93,7 @@
     anchor.scrollIntoView({ block: 'center', behavior: 'smooth' });
     anchor.classList.add('ac-focus');
     setTimeout(() => anchor.classList.remove('ac-focus'), 1800);
+    anchor.querySelector('button, input, a')?.focus({ preventScroll: true });
   }
 
   function openApp(id) {

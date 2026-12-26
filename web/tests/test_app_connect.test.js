@@ -12,7 +12,126 @@ const staticDir = path.join(__dirname, '..', 'static');
 const source = fs.readFileSync(path.join(staticDir, 'app-connect.js'), 'utf8');
 const indexHtml = fs.readFileSync(path.join(staticDir, 'index.html'), 'utf8');
 
-const connected = new Set(['email', 'slack']);
+class FakeNode {
+  constructor(doc, tag) {
+    this.doc = doc;
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.parent = null;
+    this.listeners = {};
+    this.dataset = {};
+    this.hidden = false;
+    this.classes = new Set();
+    this.classList = {
+      add: (...c) => c.forEach((x) => this.classes.add(x)),
+      remove: (...c) => c.forEach((x) => this.classes.delete(x)),
+      toggle: (c, on) => {
+        const want = on ?? !this.classes.has(c);
+        if (want) this.classes.add(c);
+        else this.classes.delete(c);
+        return want;
+      },
+      contains: (c) => this.classes.has(c),
+    };
+  }
+  get className() {
+    return [...this.classes].join(' ');
+  }
+  set className(v) {
+    this.classes = new Set(String(v).split(/\s+/).filter(Boolean));
+  }
+  get textContent() {
+    return (this._text || '') + this.children.map((c) => c.textContent).join('');
+  }
+  set textContent(v) {
+    this.children.forEach((c) => (c.parent = null));
+    this.children = [];
+    this._text = String(v);
+  }
+  appendChild(node) {
+    node.remove();
+    node.parent = this;
+    this.children.push(node);
+    return node;
+  }
+  append(...nodes) {
+    nodes.forEach((n) => (typeof n === 'string' ? (this._text = (this._text || '') + n) : this.appendChild(n)));
+  }
+  insertBefore(node, ref) {
+    if (!ref) return this.appendChild(node);
+    node.remove();
+    node.parent = this;
+    this.children.splice(this.children.indexOf(ref), 0, node);
+    return node;
+  }
+  remove() {
+    if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this);
+    this.parent = null;
+  }
+  setAttribute(name, value) {
+    this[name] = value;
+  }
+  addEventListener(type, fn) {
+    const list = (this.listeners[type] ||= []);
+    if (!list.includes(fn)) list.push(fn);
+  }
+  removeEventListener(type, fn) {
+    this.listeners[type] = (this.listeners[type] || []).filter((f) => f !== fn);
+  }
+  click() {
+    (this.listeners.click || []).forEach((fn) => fn({ target: this }));
+  }
+  focus() {
+    this.doc.activeElement = this;
+  }
+  scrollIntoView() {}
+  contains(node) {
+    for (let n = node; n; n = n.parent) if (n === this) return true;
+    return false;
+  }
+  matches(sel) {
+    const notHidden = sel.includes(':not([hidden])');
+    if (notHidden && this.hidden) return false;
+    const base = sel.replace(':not([hidden])', '').trim();
+    if (base.startsWith('.')) return this.classes.has(base.slice(1));
+    return base.split(',').map((s) => s.trim().toUpperCase()).includes(this.tagName);
+  }
+  descendants() {
+    return this.children.flatMap((c) => [c, ...c.descendants()]);
+  }
+  querySelectorAll(sel) {
+    return this.descendants().filter((n) => n.matches(sel));
+  }
+  querySelector(sel) {
+    return this.querySelectorAll(sel)[0] || null;
+  }
+}
+
+function fakeDocument() {
+  const doc = {
+    readyState: 'complete',
+    activeElement: null,
+    listeners: {},
+    byId: {},
+    createElement: (tag) => new FakeNode(doc, tag),
+    getElementById: (id) => doc.byId[id] || null,
+    querySelectorAll: () => [],
+    addEventListener(type, fn) {
+      const list = (doc.listeners[type] ||= []);
+      if (!list.includes(fn)) list.push(fn);
+    },
+    removeEventListener(type, fn) {
+      doc.listeners[type] = (doc.listeners[type] || []).filter((f) => f !== fn);
+    },
+    fire(type, ev) {
+      (doc.listeners[type] || []).slice().forEach((fn) => fn(ev));
+    },
+  };
+  doc.body = new FakeNode(doc, 'body');
+  return doc;
+}
+
+const doc = fakeDocument();
 const ctx = {
   SKILL_MAP: {
     email: { id: 'email', label: 'Outlook', connected: true },
@@ -21,12 +140,8 @@ const ctx = {
     'g-gmail': { id: 'g-gmail', label: 'Gmail', connected: false },
   },
   loadDockFavs: () => ['jira', 'email'],
-  document: {
-    readyState: 'complete',
-    getElementById: () => null,
-    querySelectorAll: () => [],
-    addEventListener: () => {},
-  },
+  document: doc,
+  setTimeout: () => 0,
 };
 ctx.window = ctx;
 vm.runInNewContext(source, ctx);
@@ -55,6 +170,24 @@ ctx.SKILL_MAP.email.connected = true;
 
 assert.strictEqual(api.openForDock('email'), false, 'connected app keeps its normal click');
 assert.strictEqual(api.openForDock('browser'), false, 'non-connectable app keeps its normal click');
+
+const atlassianControl = doc.createElement('button');
+const atlassianEntry = doc.createElement('div');
+atlassianEntry.appendChild(atlassianControl);
+doc.byId['atlassian-entry'] = atlassianEntry;
+const dockButton = doc.createElement('button');
+doc.activeElement = dockButton;
+assert.strictEqual(api.openForDock('jira'), true);
+doc.body.children
+  .find((c) => c.classes.has('ac-overlay'))
+  .querySelectorAll('button')
+  .find((b) => b.textContent === 'Connect')
+  .click();
+assert.strictEqual(
+  doc.activeElement,
+  atlassianControl,
+  'Connect moves focus to the first control in the Settings section',
+);
 
 for (const id of api.apps) {
   const anchor = api.anchorFor(id);
