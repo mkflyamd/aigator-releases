@@ -726,6 +726,11 @@ def _needs_classifier(inferred: list[str], extra_catalog: dict) -> bool:
     return not set(inferred) - _GENERIC_SKILLS or bool(extra_catalog)
 
 
+def _active_plan_is_subscription() -> bool:
+    from llm import registry
+    return registry.get_active_profile().get("type") == "subscription"
+
+
 _IMAGE_ANALYSIS_WORDS = frozenset({
     "describe", "recap", "summarize", "analyse", "analyze", "read", "extract", "explain",
     "look", "show", "tell", "ocr", "review", "what",
@@ -2039,7 +2044,9 @@ async def chat(req: ChatRequest):
         # skills available that could overlap (e.g. keyword 'inbox' -> email, but a
         # Gmail MCP exists). The classifier sees the full catalog and can route to the
         # right service; without this, a built-in keyword would always win and hide MCP skills.
-        _should_classify = _msg_text.strip() and (_needs_classifier(_inferred, _extra_catalog) or _runner_guesses)
+        # A subscription plan would start its CLI or a plan request for every classified message.
+        _should_classify = (_msg_text.strip() and not _active_plan_is_subscription()
+                            and (_needs_classifier(_inferred, _extra_catalog) or _runner_guesses))
         if _should_classify:
             print(f"[skill-detect] running LLM classifier (extra={list(_extra_catalog)})...", flush=True)
             # A blocking gateway call here froze the whole event loop (every request, Stop included)
