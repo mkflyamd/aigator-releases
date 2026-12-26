@@ -56,6 +56,9 @@ class FakeTerminals:
     async def resolve(self, ref, sender, *, allow_cross_project):
         return [t for t in self.targets if ref in (t.name, t.id) and (allow_cross_project or t.project_id == sender.project_id)]
 
+    async def names(self, sender):
+        return []
+
     async def deliver(self, sender, target, text, mode):
         if self.error is not None:
             raise self.error
