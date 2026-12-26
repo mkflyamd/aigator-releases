@@ -633,7 +633,8 @@ class RemoteRunner:
 
     def _anyone_waiting(self) -> bool:
         """True while some session shows a prompt or is working on a request, for at most PROMPT_HOLD_SECONDS
-        each. A session that only sounds like it asked something has no prompt and does not keep the chat open."""
+        each, or while a message is queued for one (until _tend_queued gives up on it). A session that only
+        sounds like it asked something has no prompt and does not keep the chat open."""
         now = self._clock()
         holds, held = {}, False
         for session in self._service.list():
@@ -648,7 +649,7 @@ class RemoteRunner:
             holds[session.id] = (marker, since)
             held = held or now - since < PROMPT_HOLD_SECONDS
         self._holds = holds
-        return held
+        return held or bool(self._queued)
 
     async def _close_if_expired(self) -> None:
         if self._window.expired() and not self._anyone_waiting():

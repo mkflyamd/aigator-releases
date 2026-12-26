@@ -102,15 +102,16 @@ async def test_a_second_message_to_a_queued_agent_is_refused_and_the_first_still
     assert [s[1] for s in pw.gateway.sent] == ["please rebase"]
 
 
-async def test_retries_do_not_extend_an_open_chat_window(pw):
+async def test_a_queued_message_keeps_the_chat_window_open_until_it_is_delivered_or_given_up(pw):
     await baselined(pw)
     await pw.say("@gator hi")
     busy(pw)
     await pw.say("@gator MergeBrain please rebase")
     until = pw.state.window(pw.channel.name)[1]
-    for _ in range(10):
-        await tick(pw)
-    assert pw.state.window(pw.channel.name)[1] == until
+    await tick(pw, seconds=commands.WINDOW_SECONDS * 0.6)
+    assert pw.state.window(pw.channel.name)[1] > until
+    assert pw.runner._queued
+    assert pw.gateway.sent == []
 
 
 async def test_the_wake_gateway_passes_on_what_the_agent_was_doing(monkeypatch):

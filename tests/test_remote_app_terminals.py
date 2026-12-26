@@ -86,7 +86,6 @@ async def test_a_waiting_app_terminal_is_posted_with_its_real_prompt_after_two_m
 @pytest.mark.parametrize(
     "payload",
     [
-        ask(question(multi=True)),
         ask(question(), question("Second?")),
         {"tool_name": "ExitPlanMode", "tool_input": {"plan": "x"}},
         {"tool_name": "mcp__x__y", "tool_input": {}},
@@ -314,11 +313,11 @@ def test_the_real_watch_reports_a_question_with_its_text_and_options(terminals):
     assert [c.label for c in seen.prompt.choices] == ["Red", "Blue"]
 
 
-def test_the_real_watch_keeps_an_app_only_prompt_app_only(terminals):
+def test_the_real_watch_reports_a_multi_select_question_as_answerable(terminals):
     terminals[T1] = {"project_id": "Budget"}
     hook_files(T1, ask(question(multi=True)))
     [seen] = LocalTerminalWatch().waiting(set())
-    assert seen.prompt.kind == prompts.APP_ONLY and not seen.prompt.answerable
+    assert seen.prompt.kind == prompts.QUESTION and seen.prompt.answerable and seen.prompt.multi
 
 
 def test_the_real_watch_shows_a_terminal_that_wrote_no_prompt_as_app_only(terminals):
