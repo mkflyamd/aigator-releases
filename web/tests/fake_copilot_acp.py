@@ -31,6 +31,12 @@ def prompt_text(params):
 
 
 def answer_prompt(request_id, text):
+    if "STDERR" in text:
+        sys.stderr.write("startup note Bearer aigator-fake-api-key\n")
+        sys.stderr.flush()
+    if "SIGNIN" in text:
+        send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32000, "message": "Authentication required. Run copilot login."}})
+        return
     if "NOISE" in text:
         sys.stdout.write("this line is not JSON\n")
         sys.stdout.flush()

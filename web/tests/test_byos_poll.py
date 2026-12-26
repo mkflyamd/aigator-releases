@@ -10,3 +10,10 @@ def test_the_poll_is_scheduled_only_while_the_drawer_is_open():
 
     assert "drawerOpen() && view.plans.some((plan) => plan.checking)" in script
     assert "if (drawerOpen()) refresh();" in script
+
+
+def test_a_signed_out_copilot_plan_says_so_and_how_to_fix_it():
+    script = (STATIC / "byos.js").read_text(encoding="utf-8")
+
+    assert "plan.state === 'signed_out'" in script
+    assert "'Signed out'" in script

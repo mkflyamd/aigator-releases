@@ -5,25 +5,57 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
+import re
+from collections import deque
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from typing import AsyncIterator
 
 from llm.base import LLMProvider, StreamEvent, ToolCall
-from llm.subscriptions import process, turn_tools
+from llm.subscriptions import outcomes, process, turn_tools
 from llm.subscriptions.copilot import acp, bridge, install, launch
+
+logger = logging.getLogger(__name__)
 
 _PROTOCOL_VERSION = 1
 _STREAM_LIMIT = 16 * 1024 * 1024
 _STOP_WAIT = 5.0
+_STDERR_LINES = 20
+_STDERR_TAIL_CHARS = 2000
 _END = object()
+_MESSAGES = {
+    "failed": "GitHub Copilot couldn't finish this request. Try again; if it keeps failing, check the Copilot CLI.",
+    "not_installed": "The GitHub Copilot CLI isn't installed. Install it in Settings > AI Model.",
+    "sign_in_required": "Your GitHub Copilot sign-in ended; sign in to Copilot in its CLI, then try again.",
+}
+_SECRET = re.compile(r"(Bearer\s+)\S+|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]+", re.IGNORECASE)
+_SIGN_IN_WORDS = ("auth", "sign in", "sign-in", "login", "log in")
 
 
 class CopilotError(Exception):
     def __init__(self, kind: str) -> None:
-        super().__init__(kind)
+        super().__init__(_MESSAGES[kind])
         self.kind = kind
+
+
+def _failure_kind(error: Exception) -> str:
+    if isinstance(error, acp.AcpError) and any(word in f"{error.code} {error}".lower() for word in _SIGN_IN_WORDS):
+        return "sign_in_required"
+    return "failed"
+
+
+def _redacted(text: str) -> str:
+    return _SECRET.sub(lambda match: (match.group(1) or "") + "[redacted]", text)[-_STDERR_TAIL_CHARS:]
+
+
+async def _drain_stderr(stream, lines: deque) -> None:
+    while True:
+        line = await stream.readline()
+        if not line:
+            return
+        lines.append(line.decode("utf-8", errors="replace").rstrip())
 
 
 async def _deny(tool_call: dict) -> bool:
@@ -118,7 +150,7 @@ class CopilotProvider(LLMProvider):
             *self._command(),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
             env=process.child_environment(os.environ),
             limit=_STREAM_LIMIT,
             **launch.popen_kwargs(),
@@ -140,6 +172,9 @@ class CopilotProvider(LLMProvider):
 
         conn = acp.Connection(send=send, approve=self._approve, on_notification=on_notification)
         reader = asyncio.ensure_future(_pump(proc.stdout, conn))
+        stderr_lines: deque = deque(maxlen=_STDERR_LINES)
+        stderr_reader = asyncio.ensure_future(_drain_stderr(proc.stderr, stderr_lines))
+        failure = None
         turn = turn_tools.current.get()
         run_tool = turn.run if turn is not None else self._run_tool
         forward = asyncio.ensure_future(_forward_side_events(turn.events, chunks)) if turn is not None else None
@@ -173,8 +208,12 @@ class CopilotProvider(LLMProvider):
                 yield item
             result = prompt.result()
             finished = True
-        except (acp.AcpError, OSError):
-            raise CopilotError("failed") from None
+        except (acp.AcpError, OSError) as error:
+            kind = _failure_kind(error)
+            failure = (kind, getattr(error, "code", type(error).__name__))
+            if kind == "sign_in_required":
+                outcomes.record("copilot", outcomes.SIGNED_OUT)
+            raise CopilotError(kind) from None
         finally:
             reader.cancel()
             if forward is not None:
@@ -182,6 +221,7 @@ class CopilotProvider(LLMProvider):
             if token is not None:
                 bridge.revoke(token)
             if finished:
+                outcomes.clear("copilot")
                 proc.stdin.close()
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(proc.wait(), _STOP_WAIT)
@@ -196,6 +236,12 @@ class CopilotProvider(LLMProvider):
                                     "params": {"sessionId": session_id}})
             await asyncio.to_thread(launch.kill_tree, proc.pid)
             await proc.wait()
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(stderr_reader, _STOP_WAIT)
+            stderr_reader.cancel()
+            if failure is not None:
+                logger.warning("Copilot CLI turn failed (%s, %s): %s", failure[0], failure[1],
+                               _redacted("\n".join(stderr_lines)))
 
         text = "".join(parts)
         yield {

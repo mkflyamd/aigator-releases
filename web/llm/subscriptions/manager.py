@@ -12,6 +12,7 @@ from collections.abc import Callable
 
 import httpx
 
+from llm.subscriptions import outcomes
 from llm.subscriptions.chatgpt import models, oauth, signin, tokens
 from llm.subscriptions.copilot import install, installer
 
@@ -23,6 +24,7 @@ READY = "ready"
 NOT_INSTALLED = "not_installed"
 SIGNED_IN = "signed_in"
 SIGN_IN_REQUIRED = "sign_in_required"
+SIGNED_OUT = "signed_out"
 CANNOT_REACH = "cannot_reach"
 USAGE_LIMIT = "usage_limit"
 NOT_ELIGIBLE = "not_eligible"
@@ -38,6 +40,8 @@ _TIMEOUT_SECONDS = 20
 
 def copilot_state(platform: str = sys.platform) -> dict:
     if install.find_binary():
+        if outcomes.current("copilot") == outcomes.SIGNED_OUT:
+            return {"state": SIGNED_OUT}
         return {"state": READY}
     steps = [{"text": step.text, "command": step.command} for step in install.install_steps(platform)]
     return {"state": NOT_INSTALLED, "install_steps": steps, "can_install": installer.supported(platform)}

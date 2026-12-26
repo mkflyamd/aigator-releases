@@ -7,6 +7,7 @@ import time
 
 USAGE_LIMIT = "usage_limit"
 NOT_ELIGIBLE = "not_eligible"
+SIGNED_OUT = "signed_out"
 USAGE_PAUSE_SECONDS = 3600
 
 _lock = threading.Lock()
@@ -14,7 +15,7 @@ _marks: dict[str, tuple[str, float]] = {}
 
 
 def record(account: str, kind: str) -> None:
-    if kind not in (USAGE_LIMIT, NOT_ELIGIBLE):
+    if kind not in (USAGE_LIMIT, NOT_ELIGIBLE, SIGNED_OUT):
         return
     with _lock:
         _marks[account] = (kind, time.monotonic())

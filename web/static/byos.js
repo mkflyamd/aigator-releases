@@ -109,6 +109,9 @@
     } else if (plan.state === 'sign_in_required') {
       head.appendChild(chip('Sign in needed', 'byos-dot-warn'));
       body.appendChild(fixLine(SIGNED_OUT_TEXT, button('Sign in', 'btn-ghost btn-sm', () => startChatGptSignIn(plan.id))));
+    } else if (plan.state === 'signed_out') {
+      head.appendChild(chip('Signed out', 'byos-dot-warn'));
+      body.appendChild(fixLine('Your GitHub Copilot sign-in ended. Sign in to Copilot in its CLI, then try again.'));
     } else if (plan.state === 'not_installed') {
       head.appendChild(copilotChip());
       body.appendChild(copilotHelperLine());

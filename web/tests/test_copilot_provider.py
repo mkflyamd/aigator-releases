@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import signal
 import subprocess
@@ -11,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 import httpx
 import pytest
 
-from llm.subscriptions import make_subscription_provider
+from llm.subscriptions import make_subscription_provider, manager, outcomes
 from llm.subscriptions.copilot import acp, bridge, install
 from llm.subscriptions.copilot.provider import CopilotError, CopilotProvider
 
@@ -223,3 +224,36 @@ def test_side_events_from_the_turn_reach_the_stream(tmp_path):
 
     assert {"type": "side", "event": {"kind": "status", "status": "Checking mail"}} in stream
     assert _done(stream)["text"]
+
+
+def test_a_sign_in_error_from_the_cli_asks_the_user_to_sign_in_again(tmp_path):
+    with pytest.raises(CopilotError) as caught:
+        asyncio.run(_collect(_provider(tmp_path), [{"role": "user", "content": "SIGNIN"}]))
+
+    assert caught.value.kind == "sign_in_required"
+    assert "sign in" in str(caught.value).lower()
+    assert "Authentication required" not in str(caught.value)
+
+
+def test_a_signed_out_cli_shows_signed_out_until_a_turn_works(tmp_path, monkeypatch):
+    outcomes.reset()
+    monkeypatch.setattr(install, "find_binary", lambda: "copilot")
+
+    with pytest.raises(CopilotError):
+        asyncio.run(_collect(_provider(tmp_path), [{"role": "user", "content": "SIGNIN"}]))
+    assert manager.copilot_state()["state"] == manager.SIGNED_OUT
+
+    asyncio.run(_collect(_provider(tmp_path), HISTORY))
+    assert manager.copilot_state()["state"] == manager.READY
+    outcomes.reset()
+
+
+def test_a_failed_cli_turn_logs_its_stderr_with_secrets_removed(tmp_path, caplog):
+    caplog.set_level(logging.WARNING)
+
+    with pytest.raises(CopilotError):
+        asyncio.run(_collect(_provider(tmp_path), [{"role": "user", "content": "STDERR FAIL"}]))
+
+    assert "startup note" in caplog.text
+    assert "aigator-fake-api-key" not in caplog.text
+    assert "Bearer [redacted]" in caplog.text
