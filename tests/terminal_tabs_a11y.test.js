@@ -421,7 +421,7 @@ test('a keep-open request that fails leaves the switch off and says so on the ch
     ctx,
   );
   const foot = menu.children.find((c) => c.className === 'gtp-chip-foot');
-  assert.equal(foot.textContent, "Couldn't turn on Keep open. Try again.");
+  assert.equal(foot.textContent, "Couldn't change Keep open. Try again.");
 });
 
 test('a keep-open request that succeeds reports success and clears the failure', async () => {
