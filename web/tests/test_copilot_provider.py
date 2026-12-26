@@ -330,3 +330,19 @@ def test_a_bridge_tool_call_during_the_turn_runs_the_turn_tools_runner(tmp_path)
     assert calls == [("read_note", {"id": "n1"})]
     assert json.loads(seen["reply"]["result"]["content"][0]["text"]) == {"note": "text of n1"}
     assert _bridge_refuses(seen["token"])
+
+
+def test_a_cli_that_has_already_exited_is_not_signalled_again(tmp_path, monkeypatch):
+    signalled = []
+    monkeypatch.setattr(copilot_provider.launch, "kill_tree", lambda pid: signalled.append(pid))
+
+    asyncio.run(_collect(_provider(tmp_path), [{"role": "user", "content": "Hello"}]))
+
+    assert signalled == []
+
+
+def test_a_fine_grained_github_token_is_redacted_from_the_logged_cli_output():
+    line = "auth failed for github_pat_11ABCDEFG0_abcdef123456"
+
+    assert "github_pat_11" not in copilot_provider._redacted(line)
+    assert "[redacted]" in copilot_provider._redacted(line)

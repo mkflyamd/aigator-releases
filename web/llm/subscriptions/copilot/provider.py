@@ -32,7 +32,7 @@ _MESSAGES = {
     "not_installed": "The GitHub Copilot CLI isn't installed. Install it in Settings > AI Model.",
     "sign_in_required": "Your GitHub Copilot sign-in ended; sign in to Copilot in its CLI, then try again.",
 }
-_SECRET = re.compile(r"(Bearer\s+)\S+|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]+", re.IGNORECASE)
+_SECRET = re.compile(r"(Bearer\s+)\S+|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]+|\bgithub_pat_[A-Za-z0-9_]+", re.IGNORECASE)
 _SIGN_IN_WORDS = ("auth", "sign in", "sign-in", "login", "log in")
 
 
@@ -234,9 +234,11 @@ class CopilotProvider(LLMProvider):
                 proc.stdin.close()
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(proc.wait(), _STOP_WAIT)
-                await asyncio.to_thread(launch.kill_tree, proc.pid)
+                if proc.returncode is None:
+                    await asyncio.to_thread(launch.kill_tree, proc.pid)
             else:
-                await asyncio.to_thread(launch.kill_tree, proc.pid)
+                if proc.returncode is None:
+                    await asyncio.to_thread(launch.kill_tree, proc.pid)
                 if prompt is not None:
                     prompt.cancel()
                 with contextlib.suppress(Exception):
