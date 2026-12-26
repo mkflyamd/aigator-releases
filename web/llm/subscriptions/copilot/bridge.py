@@ -71,7 +71,7 @@ def server_entry(url: str, token: str) -> dict:
 def endpoint() -> str:
     import agent_mcp
 
-    return f"http://127.0.0.1:{agent_mcp.backend_port()}{MOUNT_PATH}"
+    return f"http://127.0.0.1:{agent_mcp.backend_port()}{MOUNT_PATH}/"
 
 
 async def no_tools(name: str, inputs: dict) -> dict:

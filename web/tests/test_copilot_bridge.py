@@ -224,3 +224,29 @@ def test_the_real_app_serves_the_bridge_at_both_mount_paths():
         assert [tool["name"] for tool in slashed.json()["result"]["tools"]] == ["read_note"]
     finally:
         bridge.revoke(issued)
+
+
+def test_the_advertised_bridge_url_answers_without_a_redirect():
+    from urllib.parse import urlparse
+
+    from fastapi.testclient import TestClient
+
+    from app import app as real_app
+
+    path = urlparse(bridge.endpoint()).path
+    assert path == bridge.MOUNT_PATH + "/"
+
+    async def run(name, inputs):
+        return {}
+
+    client = TestClient(real_app, follow_redirects=False)
+    unauthorized = client.post(path, json=_rpc("tools/list"))
+    assert unauthorized.status_code == 401
+
+    issued = bridge.issue(TOOLS, run)
+    try:
+        authorized = client.post(path, json=_rpc("tools/list"), headers={"Authorization": f"Bearer {issued}"})
+        assert authorized.status_code == 200
+        assert [tool["name"] for tool in authorized.json()["result"]["tools"]] == ["read_note"]
+    finally:
+        bridge.revoke(issued)
