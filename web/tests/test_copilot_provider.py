@@ -342,7 +342,7 @@ def test_a_cli_that_has_already_exited_is_not_signalled_again(tmp_path, monkeypa
 
 
 def test_a_fine_grained_github_token_is_redacted_from_the_logged_cli_output():
-    line = "auth failed for github_pat_11ABCDEFG0_abcdef123456"
+    line = "auth failed for github_pat_aigator-fake-api-key"
 
-    assert "github_pat_11" not in copilot_provider._redacted(line)
+    assert "aigator" not in copilot_provider._redacted(line)
     assert "[redacted]" in copilot_provider._redacted(line)
