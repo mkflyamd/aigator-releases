@@ -455,15 +455,25 @@ class RemoteService:
         return await self.answer_session(self.get(session_id), text, sent_at)
 
     async def answer_session(
-        self, session: Session, text: str, sent_at: float = 0.0, *, interrupt: bool = False, free_text: bool = False
+        self,
+        session: Session,
+        text: str,
+        sent_at: float = 0.0,
+        *,
+        interrupt: bool = False,
+        free_text: bool = False,
+        expect: prompts.Prompt | None = None,
     ) -> prompts.Answer:
         """Types the reply into the prompt the session is showing, for a session Remote started, one it watches
         after messaging it, or a terminal it only looks at. A reply written before that prompt was first seen
         was meant for an earlier one, and is not typed; the host types nothing unless the same prompt is
-        still the one on screen. `interrupt` cancels the prompt with Escape instead of answering it."""
+        still the one on screen. `expect` is the prompt the reply was worked out from; another one is not typed
+        into. `interrupt` cancels the prompt with Escape instead of answering it."""
         shown = session.prompt
         if shown is None:
             raise RemoteError("That session is not waiting on a prompt.")
+        if expect is not None and shown.id != expect.id:
+            raise PromptRefused(shown, "that was for an earlier question.")
         if 0 < sent_at < session.prompt_seen_at:
             raise PromptRefused(shown, "that was for an earlier question.")
         result = prompts.interrupt(shown) if interrupt else prompts.resolve(shown, text, free_text)

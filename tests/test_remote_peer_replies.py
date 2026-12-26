@@ -666,6 +666,28 @@ async def test_a_number_past_the_options_is_not_typed(pw):
     assert pw.host.typed == []
 
 
+async def test_a_number_is_not_typed_into_a_different_prompt_that_appears_while_it_is_answered(pw, monkeypatch):
+    from remote import prompts
+    from tests.test_remote_prompts import BASH_PERMISSION
+
+    prompt_a = prompts.parse(BASH_PERMISSION, pw.clock.now + 1.0)
+    other = {**BASH_PERMISSION, "tool_input": {"command": "rm -rf build", "description": "Clear the build"}}
+    prompt_b = prompts.parse(other, pw.clock.now + 2.0)
+    assert prompt_a.id != prompt_b.id
+    await waiting_in_its_terminal(pw, prompt_a)
+    session = next(s for s in pw.runner._app.values() if s.pty_id == PEER_PTY)
+    real_prefix = pw.runner._prefix
+
+    async def prefix_while_the_terminal_shows_another_prompt(s):
+        session.prompt = prompt_b
+        return await real_prefix(s)
+
+    monkeypatch.setattr(pw.runner, "_prefix", prefix_while_the_terminal_shows_another_prompt)
+    await pw.say("@gator MergeBrain: 1")
+    assert pw.host.typed == []
+    assert any("earlier question" in posted for posted in pw.channel.posted)
+
+
 async def test_a_prompt_that_cannot_be_answered_from_chat_is_not_typed_and_says_so(pw):
     from remote import prompts
 
