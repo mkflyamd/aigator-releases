@@ -3,8 +3,11 @@ import pathlib
 import sys
 from types import SimpleNamespace
 
+import pytest
+
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "web"))
 
+import agent_loop
 from agent_loop import _summarize_tool_calls, _tool_event_sse
 
 
@@ -54,6 +57,47 @@ def test_a_sandbox_approval_card_reaches_the_chat_as_its_own_frame():
     card = {"id": "s-1"}
     frame = _tool_event_sse({"kind": "sandbox_approval", "data": card})
     assert frame == f"data: {json.dumps({'sandbox_approval': card})}\n\n"
+
+
+class _ToolThenEndProvider:
+    context_window = 200_000
+
+    def __init__(self):
+        self.called = False
+
+    async def stream_turn(self, model, system, msgs, tools):
+        tool_calls = []
+        stop = "end_turn"
+        if tools and not self.called:
+            self.called = True
+            tool_calls = [SimpleNamespace(id="c1", name="run_python", inputs={"code": "1"})]
+            stop = "tool_use"
+        yield {"type": "done", "stop_reason": stop, "text": "", "thinking": "", "usage": {},
+               "raw_content": [], "tool_calls": tool_calls}
+
+    def normalize_tool_schema(self, tool):
+        return tool
+
+    def build_assistant_message(self, raw_content):
+        return {"role": "assistant", "content": raw_content}
+
+    def build_tool_result_message(self, tool_calls, results):
+        return {"role": "user", "content": []}
+
+
+@pytest.mark.parametrize("loop", [agent_loop._single_agent_loop, agent_loop.run_three_agent_loop],
+                         ids=["single-agent", "three-agent"])
+async def test_a_sandbox_approval_card_reaches_the_chat_through_the_loop(loop):
+    card = {"request_id": "abc", "read_paths": ["C:/data"], "write_paths": [], "network_hosts": [], "context_id": "tab-1"}
+
+    async def fake_execute(name, inputs, **kw):
+        return {"approval_required": True, "request_id": "abc", "_sandbox_approval": card}
+
+    tools = [{"name": "run_python", "description": "", "input_schema": {"type": "object", "properties": {}}}]
+    frames = [f async for f in loop(_ToolThenEndProvider(), "m", "s", [{"role": "user", "content": "hi"}], tools,
+                                    fake_execute, set(), {}, lambda *a, **k: None, "safe",
+                                    context_id="tab-1")]
+    assert f"data: {json.dumps({'sandbox_approval': card})}\n\n" in frames
 
 
 def _capture_run_python(monkeypatch):

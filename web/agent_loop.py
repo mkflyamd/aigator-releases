@@ -1523,8 +1523,8 @@ async def _single_agent_loop(
     if turn_user_msg is None and msgs:
         turn_user_msg = msgs[-1]
     if getattr(provider, "is_subscription", False):
-        normalized_tools = [t for t in normalized_tools if "ask_user" not in _offered_tool_names([t])]
-        required_tool_names = set(required_tool_names or ()) - {"ask_user"}
+        normalized_tools = [t for t in normalized_tools if not (_offered_tool_names([t]) & _LOOP_ONLY_TOOLS)]
+        required_tool_names = set(required_tool_names or ()) - _LOOP_ONLY_TOOLS
     _run_tool_block, _run_all_into_queue, _SENTINEL = _make_tool_runner(
         execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _SLACK_SAFE_MSG,
         context_id=context_id, offered_names=_offered_tool_names(normalized_tools),
@@ -2169,6 +2169,9 @@ async def run_three_agent_loop(
     # The planner/executor/verifier pipeline has no point to stop and wait for an answer.
     normalized_tools = [t for t in normalized_tools if "ask_user" not in _offered_tool_names([t])]
     required_tool_names.discard("ask_user")
+    if getattr(provider, "is_subscription", False):
+        normalized_tools = [t for t in normalized_tools if "request_skill" not in _offered_tool_names([t])]
+        required_tool_names.discard("request_skill")
     _run_tool_block, _run_all_into_queue, _SENTINEL = _make_tool_runner(
         execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _SLACK_SAFE_MSG,
         context_id=context_id, offered_names=_offered_tool_names(normalized_tools),

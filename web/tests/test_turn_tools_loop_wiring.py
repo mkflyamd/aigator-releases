@@ -166,6 +166,48 @@ class _PlanAskingProvider:
         }
 
 
+SKILL_TOOL = {"name": "request_skill", "description": "skill", "input_schema": {"type": "object", "properties": {}}}
+
+
+class _EndingProvider:
+    def __init__(self, is_subscription):
+        self.is_subscription = is_subscription
+        self.tools_seen = []
+
+    async def stream_turn(self, model, system, msgs, tools):
+        self.tools_seen.append([tool["name"] for tool in tools])
+        yield {"type": "done", "stop_reason": "end_turn", "text": "ok", "thinking": "", "usage": {},
+               "raw_content": [], "tool_calls": []}
+
+    def normalize_tool_schema(self, tool):
+        return tool
+
+    def build_assistant_message(self, raw_content):
+        return {"role": "assistant", "content": raw_content}
+
+    def build_tool_result_message(self, tool_calls, results):
+        return {"role": "user", "content": []}
+
+
+@pytest.mark.parametrize("loop", [agent_loop._single_agent_loop, agent_loop.run_three_agent_loop],
+                         ids=["single-agent", "three-agent"])
+@pytest.mark.parametrize("is_subscription", [True, False], ids=["subscription", "api"])
+def test_request_skill_is_offered_only_to_api_providers(loop, is_subscription):
+    provider = _EndingProvider(is_subscription)
+    msgs = [{"role": "user", "content": "hi"}]
+
+    async def go():
+        async for _ in loop(provider, "m", "sys", msgs, [SKILL_TOOL],
+                            lambda *a, **k: {}, set(), {}, lambda *a, **k: None, "safe",
+                            context_id="tab-1"):
+            pass
+
+    asyncio.run(go())
+
+    offered = {name for names in provider.tools_seen for name in names}
+    assert ("request_skill" in offered) is (not is_subscription)
+
+
 def test_a_plan_model_is_not_offered_ask_user_and_no_question_card_is_sent():
     provider = _PlanAskingProvider()
     msgs = [{"role": "user", "content": "schedule it"}]
