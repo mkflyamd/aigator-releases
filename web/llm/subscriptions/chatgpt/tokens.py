@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import threading
 import time
 
 import secure_store as _secure_store
 from llm.subscriptions.chatgpt import oauth
+
+logger = logging.getLogger(__name__)
 
 REFUSED_MESSAGE = "can't store your sign-in securely on this computer"
 RESOURCE = oauth.RESOURCE
@@ -57,6 +60,7 @@ class TokenStore:
         return self._vault.get_json(name)
 
     def delete(self, name: str) -> None:
+        logger.info("Removed the stored sign-in for ChatGPT account %s", name)
         self._vault.delete(name)
 
 
@@ -78,6 +82,7 @@ def ensure_fresh_access(store: TokenStore, name: str, post, token_url: str,
             }, required=("access_token", "refresh_token"))
         except oauth.OAuthError as exc:
             if exc.code in _TERMINAL_REFRESH_ERRORS:
+                logger.info("ChatGPT refresh for %s ended with %s; sign-in is needed", name, exc.code)
                 store.delete(name)
                 raise SignInRequired() from exc
             raise

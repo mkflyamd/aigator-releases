@@ -76,6 +76,7 @@ def forget_chatgpt_account(store: tokens.TokenStore, account: str, *, sign_out: 
     if sign_out:
         signed_out = signin.revoke_account(store, account, _oauth_post, _oauth_get)
     store.delete(account)
+    outcomes.clear(account)
     return signed_out
 
 

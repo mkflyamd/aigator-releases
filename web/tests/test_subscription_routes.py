@@ -535,3 +535,11 @@ def test_an_abandoned_sign_in_keeps_an_account_a_plan_still_uses(cfg, vault):
     routes._discard_if_ownerless("acct-1")
 
     assert vault.items.get("acct-1") is not None
+
+
+def test_forgetting_an_account_clears_its_outcome_mark(vault):
+    outcomes.record("acct-1", outcomes.USAGE_LIMIT)
+
+    manager.forget_chatgpt_account(routes._store(), "acct-1", sign_out=False)
+
+    assert outcomes.current("acct-1") is None

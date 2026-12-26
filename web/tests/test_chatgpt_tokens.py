@@ -1,4 +1,5 @@
 """ChatGPT plan tokens: vault guard, serialized rotating refresh, discovery pinning and revocation."""
+import logging
 import os
 import sys
 import threading
@@ -228,3 +229,14 @@ def test_a_rotated_refresh_token_that_cannot_be_saved_asks_for_sign_in_again():
         tokens.ensure_fresh_access(store, "acct", post, TOKEN_URL, now=time.time())
 
     assert store.load("acct") is None
+
+
+def test_removing_an_account_is_logged_without_its_tokens(caplog):
+    store = tokens.TokenStore(vault=FakeVault())
+    store.save("acct", _record(time.time() + 3600))
+
+    with caplog.at_level(logging.INFO, logger="llm.subscriptions.chatgpt.tokens"):
+        store.delete("acct")
+
+    assert "acct" in caplog.text
+    assert "aigator-fake-api-key" not in caplog.text
