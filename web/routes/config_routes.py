@@ -1464,9 +1464,13 @@ async def create_or_update_llm_profile(req: dict = Body(...)):
 @router.delete("/api/config/llm/profiles/{profile_id}", dependencies=[Depends(verify_csrf)])
 async def delete_llm_profile(profile_id: str):
     cfg = _load_config()
+    profiles: list = cfg.get("llm_profiles", [])
+    target = next((p for p in profiles if p.get("id") == profile_id), None)
+    if target is not None and target.get("type") == "subscription":
+        raise HTTPException(status_code=409,
+                            detail="Remove this plan from Subscriptions, where its sign-in is also cleared")
     if cfg.get("llm_active_profile") == profile_id:
         raise HTTPException(status_code=400, detail="Cannot delete the active profile")
-    profiles: list = cfg.get("llm_profiles", [])
     updated = [p for p in profiles if p.get("id") != profile_id]
     if len(updated) == len(profiles):
         raise HTTPException(status_code=404, detail="Profile not found")
