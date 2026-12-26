@@ -79,8 +79,10 @@ def forget_chatgpt_account(store: tokens.TokenStore, account: str, *, sign_out: 
 
 
 def sign_in_with_chatgpt(store: tokens.TokenStore, cancel: threading.Event) -> str:
-    return signin.sign_in(open_browser=webbrowser.open, store=store, post=_oauth_post, get=_oauth_get,
-                          host_id_value=signin.host_id(), cancel=cancel)
+    account = signin.sign_in(open_browser=webbrowser.open, store=store, post=_oauth_post, get=_oauth_get,
+                             host_id_value=signin.host_id(), cancel=cancel)
+    outcomes.clear(account)
+    return account
 
 
 class Reachability:

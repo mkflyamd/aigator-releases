@@ -74,22 +74,24 @@ class ChatGPTProvider(LLMProvider):
         timeout = httpx.Timeout(_IDLE_TIMEOUT, connect=_CONNECT_TIMEOUT)
         reader = responses.SSEReader()
         accumulator = responses.TurnAccumulator()
-        async with httpx.AsyncClient(transport=self._transport, timeout=timeout) as client:
-            async with client.stream("POST", responses.RESPONSES_URL, json=body, headers=headers) as response:
-                if response.status_code != 200:
-                    error_text = (await response.aread()).decode("utf-8", "replace")
-                    error = responses.error_from_response(response.status_code, error_text)
-                    outcomes.record(self._account, error.kind)
-                    raise error
-                async for line in response.aiter_lines():
-                    payload = reader.feed(line)
+        try:
+            async with httpx.AsyncClient(transport=self._transport, timeout=timeout) as client:
+                async with client.stream("POST", responses.RESPONSES_URL, json=body, headers=headers) as response:
+                    if response.status_code != 200:
+                        error_text = (await response.aread()).decode("utf-8", "replace")
+                        raise responses.error_from_response(response.status_code, error_text)
+                    async for line in response.aiter_lines():
+                        payload = reader.feed(line)
+                        if payload is not None:
+                            for event in accumulator.feed(payload):
+                                yield event
+                    payload = reader.feed("")
                     if payload is not None:
                         for event in accumulator.feed(payload):
                             yield event
-                payload = reader.feed("")
-                if payload is not None:
-                    for event in accumulator.feed(payload):
-                        yield event
+        except responses.ChatGPTError as error:
+            outcomes.record(self._account, error.kind)
+            raise
         done = accumulator.finish()
         outcomes.clear(self._account)
         yield done

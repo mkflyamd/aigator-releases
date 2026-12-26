@@ -54,7 +54,7 @@ def error_from_response(status: int, body_text: str) -> ChatGPTError:
     except (ValueError, AttributeError):
         error = {}
     code = error.get("code")
-    kind = _ERROR_KINDS.get((status, code)) or "failed"
+    kind = _ERROR_KINDS.get((status, code)) or ("sign_in_required" if status == 401 else "failed")
     return ChatGPTError(kind, status=status, param=error.get("param"))
 
 

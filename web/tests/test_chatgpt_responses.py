@@ -12,6 +12,7 @@ import pytest
 
 from llm.subscriptions.chatgpt import responses, tokens
 from llm.subscriptions.chatgpt import provider as provider_module
+from llm.subscriptions import outcomes
 from llm.subscriptions.chatgpt.provider import ChatGPTProvider
 
 FORBIDDEN = {
@@ -407,3 +408,38 @@ def test_an_ended_sign_in_tells_the_user_where_to_sign_in_again(monkeypatch):
 
     assert caught.value.kind == "sign_in_required"
     assert str(caught.value) == "Your ChatGPT sign-in ended; sign in again in Settings > AI Model."
+
+
+def _outcome_of(handler):
+    outcomes.clear("acct")
+    provider = ChatGPTProvider({"provider": "chatgpt", "account": "acct"},
+                               store=_signed_in_store(), transport=httpx.MockTransport(handler))
+
+    async def run():
+        return [e async for e in provider.stream_turn("gpt-x", "", [{"role": "user", "content": "hi"}], [])]
+
+    with pytest.raises(responses.ChatGPTError) as caught:
+        asyncio.run(run())
+    return caught.value.kind, outcomes.current("acct")
+
+
+def test_an_error_event_inside_a_successful_stream_records_its_outcome():
+    def handler(request):
+        body = _sse({"type": "response.failed", "response": {"error": {
+            "code": "subscription_sharing_usage_limit_exceeded"}}})
+        return httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
+
+    kind, recorded = _outcome_of(handler)
+
+    assert kind == "usage_limit"
+    assert recorded == "usage_limit"
+
+
+def test_an_unauthorized_response_asks_the_user_to_sign_in_again_and_records_it():
+    def handler(request):
+        return httpx.Response(401, json={"error": {"code": "something_new"}})
+
+    kind, recorded = _outcome_of(handler)
+
+    assert kind == "sign_in_required"
+    assert recorded == "sign_in_required"
