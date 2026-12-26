@@ -15,7 +15,7 @@ MODELS_URL = RESOURCE + "/models"
 TOOL_NAMESPACE = "gator"
 
 _MESSAGES = {
-    "usage_limit": "ChatGPT plan usage is paused for now. Check your usage in ChatGPT settings.",
+    "usage_limit": "You've reached your ChatGPT plan limit for now. Requests still go through and may fail until it resets. Check your usage in ChatGPT settings.",
     "not_eligible": "ChatGPT plan access isn't available for this account. Requests were not sent again.",
     "route_not_supported": "This request route isn't supported for ChatGPT plan access. Check the app build.",
     "config": "ChatGPT plan access isn't set up correctly. Fix the app configuration before trying again.",
