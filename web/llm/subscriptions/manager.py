@@ -72,11 +72,12 @@ def chatgpt_models(store: tokens.TokenStore, account: str, fresh: bool = False) 
 
 
 def forget_chatgpt_account(store: tokens.TokenStore, account: str, *, sign_out: bool) -> bool | None:
-    signed_out = None
-    if sign_out:
-        signed_out = signin.revoke_account(store, account, _oauth_post, _oauth_get)
-    store.delete(account)
-    outcomes.clear(account)
+    with tokens.lock_for(account):
+        signed_out = None
+        if sign_out:
+            signed_out = signin.revoke_account(store, account, _oauth_post, _oauth_get)
+        store.delete(account)
+        outcomes.clear(account)
     return signed_out
 
 

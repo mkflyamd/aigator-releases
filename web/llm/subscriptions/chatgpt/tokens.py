@@ -83,9 +83,13 @@ def ensure_fresh_access(store: TokenStore, name: str, post, token_url: str,
         except oauth.OAuthError as exc:
             if exc.code in _TERMINAL_REFRESH_ERRORS:
                 logger.info("ChatGPT refresh for %s ended with %s; sign-in is needed", name, exc.code)
-                store.delete(name)
+                stored = store.load(name)
+                if stored is not None and stored.get("refresh_token") == record["refresh_token"]:
+                    store.delete(name)
                 raise SignInRequired() from exc
             raise
+        if store.load(name) is None:
+            raise SignInRequired()
         record["access_token"] = body["access_token"]
         record["refresh_token"] = body["refresh_token"]
         record["access_expires_at"] = current + float(body.get("expires_in", 3600))

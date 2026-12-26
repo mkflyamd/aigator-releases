@@ -543,3 +543,55 @@ def test_forgetting_an_account_clears_its_outcome_mark(vault):
     manager.forget_chatgpt_account(routes._store(), "acct-1", sign_out=False)
 
     assert outcomes.current("acct-1") is None
+
+
+def _refresh_in_flight(vault, account, post_started, release):
+    def slow_refresh(url, data):
+        post_started.set()
+        release.wait(5)
+        return 200, {"access_token": "aigator-fake-api-key", "refresh_token": "aigator-fake-api-key", "expires_in": 3600}
+
+    def refresh():
+        try:
+            tokens.ensure_fresh_access(tokens.TokenStore(vault), account, slow_refresh, oauth.TOKEN_URL)
+        except tokens.SignInRequired:
+            pass
+
+    thread = threading.Thread(target=refresh)
+    thread.start()
+    return thread
+
+
+def test_removing_an_account_while_its_refresh_is_in_flight_leaves_no_token_behind(client, cfg, vault):
+    account = _signed_in(vault)
+    vault.items[account]["access_expires_at"] = time.time() - 1
+    post_started, release = threading.Event(), threading.Event()
+    refresher = _refresh_in_flight(vault, account, post_started, release)
+    assert post_started.wait(5)
+
+    remover = threading.Thread(target=manager.forget_chatgpt_account, args=(routes._store(), account),
+                               kwargs={"sign_out": False})
+    remover.start()
+    time.sleep(0.1)
+    release.set()
+    refresher.join(5)
+    remover.join(5)
+
+    assert vault.items.get(account) is None
+
+
+def test_discarding_an_ownerless_sign_in_while_its_refresh_is_in_flight_leaves_no_token_behind(cfg, vault):
+    account = _signed_in(vault)
+    vault.items[account]["access_expires_at"] = time.time() - 1
+    post_started, release = threading.Event(), threading.Event()
+    refresher = _refresh_in_flight(vault, account, post_started, release)
+    assert post_started.wait(5)
+
+    discarder = threading.Thread(target=routes._discard_if_ownerless, args=(account,))
+    discarder.start()
+    time.sleep(0.1)
+    release.set()
+    refresher.join(5)
+    discarder.join(5)
+
+    assert vault.items.get(account) is None

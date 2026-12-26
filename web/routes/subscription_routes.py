@@ -23,8 +23,9 @@ def _store() -> tokens.TokenStore:
 
 
 def _discard_if_ownerless(account: str) -> None:
-    if _matching_profile(load_config(), "chatgpt", account) is None:
-        _store().delete(account)
+    with tokens.lock_for(account):
+        if _matching_profile(load_config(), "chatgpt", account) is None:
+            _store().delete(account)
 
 
 _attempts = manager.SignInAttempts(lambda cancel: manager.sign_in_with_chatgpt(_store(), cancel),

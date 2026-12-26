@@ -256,3 +256,34 @@ def test_removing_an_account_is_logged_without_its_tokens(caplog):
 
     assert "acct" in caplog.text
     assert "aigator-fake-api-key" not in caplog.text
+
+
+def test_a_refresh_whose_account_was_removed_mid_flight_does_not_save_it_back():
+    vault = FakeVault()
+    store = tokens.TokenStore(vault=vault)
+    store.save("acct", _record(time.time() - 1))
+
+    def post(url, data):
+        vault.delete("acct")
+        return 200, {"access_token": "aigator-fake-api-key", "refresh_token": "aigator-fake-api-key", "expires_in": 3600}
+
+    with pytest.raises(tokens.SignInRequired):
+        tokens.ensure_fresh_access(store, "acct", post, TOKEN_URL, now=time.time())
+
+    assert store.load("acct") is None
+
+
+def test_a_terminal_refresh_error_keeps_a_sign_in_that_replaced_the_refreshed_one():
+    store = tokens.TokenStore(vault=FakeVault())
+    store.save("acct", _record(time.time() - 1))
+
+    def post(url, data):
+        replaced = _record(time.time() + 3600)
+        replaced["refresh_token"] = None
+        store.save("acct", replaced)
+        return 400, {"error": "invalid_grant"}
+
+    with pytest.raises(tokens.SignInRequired):
+        tokens.ensure_fresh_access(store, "acct", post, TOKEN_URL, now=time.time())
+
+    assert store.load("acct")["refresh_token"] is None
