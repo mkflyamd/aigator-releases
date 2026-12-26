@@ -487,7 +487,7 @@ def test_a_plan_added_after_a_successful_model_list_is_not_checked_again(client,
     assert chatgpt_models["checks"] == []
 
 
-def test_a_plan_paused_by_a_usage_limit_shows_usage_limit(client, cfg, vault, chatgpt_models):
+def test_a_plan_at_its_usage_limit_shows_usage_limit(client, cfg, vault, chatgpt_models):
     plan_id = _saved_chatgpt_plan(cfg, vault)
     outcomes.record("acct-1", "usage_limit")
 

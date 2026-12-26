@@ -100,7 +100,7 @@
       body.appendChild(fixLine("Couldn't reach ChatGPT; your sign-in is still saved.", button('Try again', 'btn-ghost btn-sm', () => refresh())));
     } else if (plan.state === 'usage_limit') {
       head.appendChild(chip('Usage limit', 'byos-dot-warn'));
-      body.appendChild(fixLine("You've reached your ChatGPT plan limit for now, so plan requests are paused.",
+      body.appendChild(fixLine("You've reached your ChatGPT plan limit for now. Requests still go through and may fail until it resets.",
         button('Manage usage', 'btn-ghost btn-sm', openUsage)));
     } else if (plan.state === 'not_eligible') {
       head.appendChild(chip('Not available on this plan', 'byos-dot-warn'));
