@@ -6166,10 +6166,13 @@ body.gator-chat-expanded .gator-expand-btn {
 .guide-controls {
   position: relative;
   display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
+}
+.guide-controls:has(.model-plan-label:not([hidden])) {
+  flex-wrap: wrap;
+  justify-content: flex-end;
   flex-shrink: 1;
   min-width: 0;
 }
