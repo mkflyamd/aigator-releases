@@ -43,5 +43,6 @@ class TerminalAdapter:
         try:
             result = await agent_wake.deliver_entry(who, entry, text, spend_slot=False)
         except agent_wake.WakeRefused as exc:
-            raise Refused(exc.code, exc.reason, permanent=exc.code in _PERMANENT, **exc.extra) from exc
+            extra = {key: value for key, value in exc.extra.items() if key != "prompt"}
+            raise Refused(exc.code, exc.reason, permanent=exc.code in _PERMANENT, **extra) from exc
         return "submitted", {"woke": result["woke"]}
