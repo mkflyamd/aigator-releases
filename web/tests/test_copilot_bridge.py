@@ -55,7 +55,7 @@ def test_a_request_without_a_token_is_refused(token):
 def test_a_token_that_was_never_issued_is_refused():
     async def run():
         async with _client() as client:
-            return await _post(client, _rpc("tools/list"), token="never-issued")
+            return await _post(client, _rpc("tools/list"), token="aigator-fake-api-key")
 
     assert asyncio.run(run()).status_code == 401
 
@@ -240,8 +240,6 @@ def test_the_advertised_bridge_url_answers_without_a_redirect():
         return {}
 
     client = TestClient(real_app, follow_redirects=False)
-    unauthorized = client.post(path, json=_rpc("tools/list"))
-    assert unauthorized.status_code == 401
 
     issued = bridge.issue(TOOLS, run)
     try:

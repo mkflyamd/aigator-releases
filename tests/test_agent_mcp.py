@@ -172,7 +172,9 @@ def test_the_doors_are_the_only_mounted_sub_apps_and_are_outside_the_route_table
     assert agent_mcp.MOUNT_PATH in mounts
     assert mounts[agent_mcp.MOUNT_PATH].app is agent_mcp.app
     assert set(mounts) == {"/static", agent_mcp.MOUNT_PATH, copilot_bridge.MOUNT_PATH}
-    assert not [p for p in gator.app.openapi()["paths"] if p.startswith(agent_mcp.MOUNT_PATH)]
+    paths = gator.app.openapi()["paths"]
+    assert not [p for p in paths if p.startswith(agent_mcp.MOUNT_PATH)]
+    assert not [p for p in paths if p.startswith(copilot_bridge.MOUNT_PATH)]
 
 
 def test_through_the_real_app_every_method_and_path_needs_the_token(tmp_path, monkeypatch):
