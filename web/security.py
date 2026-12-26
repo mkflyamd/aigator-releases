@@ -76,6 +76,8 @@ SENSITIVE_ROUTES: frozenset[str] = frozenset({
     "POST /api/config/subscriptions",
     "POST /api/config/subscriptions/chatgpt/sign-in",
     "POST /api/config/subscriptions/chatgpt/sign-in/{attempt_id}/cancel",
+    "POST /api/config/subscriptions/copilot/install",
+    "POST /api/config/subscriptions/{profile_id}/background-consent",
     "POST /api/confluence/page",
     "PUT /api/confluence/page/{page_id}",
     "DELETE /api/context/pin/{source}/{item_id}",
