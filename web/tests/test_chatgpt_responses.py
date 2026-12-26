@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from llm.subscriptions.chatgpt import responses, tokens
+from llm.subscriptions.chatgpt import provider as provider_module
 from llm.subscriptions.chatgpt.provider import ChatGPTProvider
 
 FORBIDDEN = {
@@ -385,3 +386,24 @@ def test_a_refused_plan_request_is_marked_for_its_account_and_sent_once(status, 
     assert outcomes.current("acct-marked") == kind
     assert sent == ["/v1/responses"]
     outcomes.reset()
+
+
+def test_an_ended_sign_in_tells_the_user_where_to_sign_in_again(monkeypatch):
+    store = tokens.TokenStore(vault=_Vault())
+    store.save("acct", {
+        "client_id": "oaiapp_x", "refresh_token": "rt", "access_token": "at-expired",
+        "access_expires_at": time.time() - 10,
+    })
+    monkeypatch.setattr(provider_module, "_post_form", lambda url, data: (400, {"error": "invalid_grant"}))
+    provider = ChatGPTProvider({"provider": "chatgpt", "account": "acct"},
+                               store=store, transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+
+    async def drain():
+        async for _ in provider.stream_turn("gpt-x", "", [{"role": "user", "content": "hi"}], []):
+            pass
+
+    with pytest.raises(responses.ChatGPTError) as caught:
+        asyncio.run(drain())
+
+    assert caught.value.kind == "sign_in_required"
+    assert str(caught.value) == "Your ChatGPT sign-in ended; sign in again in Settings > AI Model."

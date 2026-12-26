@@ -19,7 +19,7 @@ _MESSAGES = {
     "not_eligible": "ChatGPT plan access isn't available for this account. Requests were not sent again.",
     "route_not_supported": "This request route isn't supported for ChatGPT plan access. Check the app build.",
     "config": "ChatGPT plan access isn't set up correctly. Fix the app configuration before trying again.",
-    "sign_in_required": "Your ChatGPT sign-in has ended. Sign in again to continue.",
+    "sign_in_required": "Your ChatGPT sign-in ended; sign in again in Settings > AI Model.",
     "unsupported_capability": "ChatGPT plan access doesn't support something in this request.",
     "unavailable": "ChatGPT couldn't check your plan usage right now. Try again shortly.",
     "failed": "ChatGPT couldn't finish this response. Try again.",

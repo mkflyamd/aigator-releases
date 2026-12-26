@@ -63,9 +63,12 @@ class ChatGPTProvider(LLMProvider):
         return ""
 
     async def stream_turn(self, model, system, messages, tools, max_tokens=8192) -> AsyncIterator[StreamEvent]:
-        record = await asyncio.to_thread(
-            tokens.ensure_fresh_access, self._store, self._account, _post_form, oauth.TOKEN_URL
-        )
+        try:
+            record = await asyncio.to_thread(
+                tokens.ensure_fresh_access, self._store, self._account, _post_form, oauth.TOKEN_URL
+            )
+        except tokens.SignInRequired as exc:
+            raise responses.ChatGPTError("sign_in_required") from exc
         body = responses.build_request(model, system, messages, tools)
         headers = {"Authorization": f"Bearer {record['access_token']}", "Accept": "text/event-stream"}
         timeout = httpx.Timeout(_IDLE_TIMEOUT, connect=_CONNECT_TIMEOUT)
