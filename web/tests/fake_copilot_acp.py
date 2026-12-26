@@ -49,7 +49,7 @@ def answer_prompt(request_id, text):
     if "PERMISSION" in text:
         send({"jsonrpc": "2.0", "id": "perm-1", "method": "session/request_permission", "params": {
             "sessionId": "s-1",
-            "toolCall": {"toolCallId": "t-1", "title": "Run a command", "status": "pending"},
+            "toolCall": {"toolCallId": "t-1", "title": "gator: read_note" if "BRIDGE" in text else "Run a command", "status": "pending"},
             "options": [
                 {"optionId": "a1", "name": "Allow once", "kind": "allow_once"},
                 {"optionId": "r1", "name": "Reject once", "kind": "reject_once"},

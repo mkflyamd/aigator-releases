@@ -281,3 +281,16 @@ def test_a_cli_that_goes_silent_mid_turn_is_stopped(tmp_path, monkeypatch):
 
     assert caught.value.kind == "failed"
     assert time.monotonic() - started < 20
+
+
+def test_a_permission_request_for_a_granted_bridge_tool_is_approved(tmp_path):
+    events = asyncio.run(_collect(_provider(tmp_path), [{"role": "user", "content": "BRIDGE_PERMISSION"}],
+                                  tools=TOOLS))
+
+    assert _done(events)["text"] == 'outcome {"outcome": "selected", "optionId": "a1"}'
+
+
+def test_a_permission_request_for_a_built_in_tool_is_rejected_even_with_bridge_tools(tmp_path):
+    events = asyncio.run(_collect(_provider(tmp_path), [{"role": "user", "content": "PERMISSION"}], tools=TOOLS))
+
+    assert _done(events)["text"] == 'outcome {"outcome": "selected", "optionId": "r1"}'

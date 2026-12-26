@@ -60,8 +60,14 @@ async def _drain_stderr(stream, lines: deque) -> None:
         lines.append(line.decode("utf-8", errors="replace").rstrip())
 
 
-async def _deny(tool_call: dict) -> bool:
-    return False
+def _approve_granted(names: list[str]) -> acp.Approve:
+    patterns = [re.compile(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9_])") for name in names]
+
+    async def approve(tool_call: dict) -> bool:
+        title = str(tool_call.get("title") or "")
+        return any(pattern.search(title) for pattern in patterns)
+
+    return approve
 
 
 def _text(content) -> str:
@@ -121,7 +127,7 @@ class CopilotProvider(LLMProvider):
                  run_tool: bridge.ToolRunner | None = None, bridge_url: str | None = None) -> None:
         self._profile = profile
         self._argv = argv
-        self._approve = approve or _deny
+        self._approve = approve
         self._cwd = cwd or os.path.expanduser("~")
         self._run_tool = run_tool or bridge.no_tools
         self._bridge_url = bridge_url
@@ -173,7 +179,8 @@ class CopilotProvider(LLMProvider):
             proc.stdin.write(json.dumps(message).encode() + b"\n")
             await proc.stdin.drain()
 
-        conn = acp.Connection(send=send, approve=self._approve, on_notification=on_notification)
+        approve = self._approve or _approve_granted([tool["name"] for tool in tools or []])
+        conn = acp.Connection(send=send, approve=approve, on_notification=on_notification)
         reader = asyncio.ensure_future(_pump(proc.stdout, conn))
         stderr_lines: deque = deque(maxlen=_STDERR_LINES)
         stderr_reader = asyncio.ensure_future(_drain_stderr(proc.stderr, stderr_lines))
