@@ -1097,14 +1097,13 @@ class RemoteRunner:
     async def _answer_by_number(self, session: Session, text: str) -> None:
         """Answers a terminal Remote did not start by its prompt's number, through the same guards as any answer.
         Anything else is not typed, and the refusal shows the prompt and its options."""
-        reply = prompts.by_number(session.prompt, text)
+        shown = session.prompt
+        reply = prompts.by_number(shown, text)
         if reply is None:
             raise Refusal(
-                prompts.number_refusal(
-                    session.short, session.project.name, session.prompt, prefix=await self._prefix(session)
-                )
+                prompts.number_refusal(session.short, session.project.name, shown, prefix=await self._prefix(session))
             )
-        await self._answer(session, reply)
+        await self._answer(session, reply, expect=shown)
 
     async def _resume_chosen(self, word: str | None) -> None:
         """`@gator/resume name`: brings a session of the away list back, typing nothing into it."""
@@ -1606,13 +1605,22 @@ class RemoteRunner:
         await self._post(await self._lane_copy(commands.sent_after_draft if after_draft else commands.sent_after_wait, session))
 
     async def _answer(
-        self, session: Session, text: str, sent_at: float = 0.0, *, interrupt: bool = False, free_text: bool = False
+        self,
+        session: Session,
+        text: str,
+        sent_at: float = 0.0,
+        *,
+        interrupt: bool = False,
+        free_text: bool = False,
+        expect: prompts.Prompt | None = None,
     ) -> None:
         """A reply to a session that is showing a permission or a question: typed as that answer, or
         not typed at all, and said so. `interrupt` cancels the prompt with Escape instead."""
         short, project, prefix = session.short, session.project.name, await self._prefix(session)
         try:
-            result = await self._service.answer_session(session, text, sent_at, interrupt=interrupt, free_text=free_text)
+            result = await self._service.answer_session(
+                session, text, sent_at, interrupt=interrupt, free_text=free_text, expect=expect
+            )
         except PromptRefused as exc:
             raise Refusal(
                 prompts.waiting_message(short, project, exc.prompt, refused=exc.reason, prefix=prefix)
