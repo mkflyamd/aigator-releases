@@ -243,3 +243,33 @@ def test_code_exchange_error_keeps_the_oauth_error_code():
                             client_id=CLIENT_ID, code="old", code_verifier="v", redirect_uri=REDIRECT)
 
     assert caught.value.code == "invalid_grant"
+
+
+def test_a_signing_key_without_its_exponent_is_refused_as_an_unknown_key():
+    header = _b64url(json.dumps({"alg": "RS256", "kid": "k1"}).encode())
+    payload = _b64url(json.dumps({"iss": oauth.ISSUER, "aud": CLIENT_ID, "nonce": "n", "exp": 9e12}).encode())
+    token = f"{header}.{payload}.{_b64url(b'sig')}"
+    jwks = {"keys": [{"kid": "k1", "kty": "RSA", "n": "AQAB"}]}
+
+    with pytest.raises(oauth.OAuthError) as caught:
+        oauth.verify_id_token(token, jwks, client_id=CLIENT_ID, nonce="n", now=1.0)
+
+    assert caught.value.code == "unknown_id_token_key"
+
+
+def test_an_id_token_whose_header_is_not_an_object_is_malformed(signing_key):
+    token = f"{_b64url(b'[]')}.{_b64url(b'{}')}.{_b64url(b'sig')}"
+
+    with pytest.raises(oauth.OAuthError) as caught:
+        oauth.verify_id_token(token, _jwks(signing_key), client_id=CLIENT_ID, nonce="n", now=1.0)
+
+    assert caught.value.code == "malformed_id_token"
+
+
+def test_an_id_token_whose_claims_are_not_an_object_is_malformed(signing_key):
+    token = _signed_jwt(signing_key, [])
+
+    with pytest.raises(oauth.OAuthError) as caught:
+        oauth.verify_id_token(token, _jwks(signing_key), client_id=CLIENT_ID, nonce="n", now=1.0)
+
+    assert caught.value.code == "malformed_id_token"

@@ -155,16 +155,22 @@ def verify_id_token(token: str, jwks: dict, *, client_id: str, nonce: str,
         signature = _b64url_decode(signature_b64)
     except (ValueError, json.JSONDecodeError) as exc:
         raise OAuthError("malformed_id_token") from exc
+    if not isinstance(header, dict) or not isinstance(claims, dict):
+        raise OAuthError("malformed_id_token")
 
     if header.get("alg") != "RS256":
         raise OAuthError("unsupported_id_token_alg")
-    key = next((k for k in jwks.get("keys", []) if k.get("kid") == header.get("kid")), None)
+    key = next((k for k in jwks.get("keys", [])
+                if isinstance(k, dict) and k.get("kid") == header.get("kid")), None)
     if key is None or key.get("kty") != "RSA":
         raise OAuthError("unknown_id_token_key")
-    public_key = rsa.RSAPublicNumbers(
-        int.from_bytes(_b64url_decode(key["e"]), "big"),
-        int.from_bytes(_b64url_decode(key["n"]), "big"),
-    ).public_key()
+    try:
+        public_key = rsa.RSAPublicNumbers(
+            int.from_bytes(_b64url_decode(key["e"]), "big"),
+            int.from_bytes(_b64url_decode(key["n"]), "big"),
+        ).public_key()
+    except (KeyError, TypeError, ValueError) as exc:
+        raise OAuthError("unknown_id_token_key") from exc
     try:
         public_key.verify(signature, f"{header_b64}.{payload_b64}".encode("ascii"),
                           padding.PKCS1v15(), hashes.SHA256())
