@@ -460,6 +460,14 @@ def test_a_terminal_looked_at_just_before_the_kill_is_left_running(world, monkey
     assert world["closed"] == []
 
 
+def test_a_kept_session_set_just_before_the_kill_is_left_running(world, monkeypatch, one_idle):
+    a = one_idle
+    done = _suspend_after(monkeypatch, lambda: agent_suspend.set_keep_open("sess-1", True))
+    assert done == []
+    assert world["closed"] == []
+    assert agent_suspend.suspended_record(a) is None
+
+
 def test_a_stored_session_that_is_missing_or_stale_blocks_the_suspend(world):
     a = pty_id()
     world["live"][a] = labels()
