@@ -180,6 +180,35 @@ def test_id_token_signed_by_another_key_is_refused(signing_key):
         oauth.verify_id_token(token, _jwks(signing_key), client_id=CLIENT_ID, nonce="nonce-1", now=now)
 
 
+def test_id_token_with_a_non_rs256_algorithm_is_refused(signing_key):
+    now = int(time.time())
+    header = _b64url(json.dumps({"alg": "HS256", "kid": "k1", "typ": "JWT"}).encode())
+    payload = _b64url(json.dumps(_claims(now)).encode())
+    token = f"{header}.{payload}.{_b64url(b'not-a-signature')}"
+
+    with pytest.raises(oauth.OAuthError) as caught:
+        oauth.verify_id_token(token, _jwks(signing_key), client_id=CLIENT_ID, nonce="nonce-1", now=now)
+
+    assert caught.value.code == "unsupported_id_token_alg"
+
+
+def test_id_token_whose_key_id_is_not_published_is_refused(signing_key):
+    now = int(time.time())
+    token = _signed_jwt(signing_key, _claims(now), kid="rotated-away")
+
+    with pytest.raises(oauth.OAuthError) as caught:
+        oauth.verify_id_token(token, _jwks(signing_key), client_id=CLIENT_ID, nonce="nonce-1", now=now)
+
+    assert caught.value.code == "unknown_id_token_key"
+
+
+def test_a_callback_without_a_code_is_refused():
+    with pytest.raises(oauth.OAuthError) as caught:
+        oauth.code_from_callback({"state": "mine"}, expected_state="mine")
+
+    assert caught.value.code == "missing_code"
+
+
 def test_code_exchange_returns_tokens_and_sends_the_pkce_verifier():
     sent = {}
 

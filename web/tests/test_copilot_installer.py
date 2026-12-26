@@ -102,6 +102,18 @@ def test_a_missing_installer_program_reports_a_failure_not_a_crash(monkeypatch):
     assert "winget not found" in output
 
 
+def test_an_install_that_runs_past_its_limit_reports_a_failure_not_a_crash(monkeypatch):
+    def hangs(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+
+    monkeypatch.setattr(installer.subprocess, "run", hangs)
+
+    code, output = installer.run_captured(("winget", "install", "GitHub.Copilot"), {})
+
+    assert code == -1
+    assert "winget" in output
+
+
 def test_the_install_reports_installing_until_the_command_finishes():
     release = threading.Event()
 

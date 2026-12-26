@@ -200,3 +200,27 @@ def test_revoking_a_token_cancels_a_tool_call_still_running():
 
     assert response.json()["result"]["isError"] is True
     assert finished == ["cancelled"]
+
+
+def test_the_real_app_serves_the_bridge_at_both_mount_paths():
+    from fastapi.testclient import TestClient
+
+    from app import app as real_app
+
+    async def run(name, inputs):
+        return {"note": "text of " + inputs.get("id", "")}
+
+    issued = bridge.issue(TOOLS, run)
+    try:
+        client = TestClient(real_app, follow_redirects=False)
+        headers = {"Authorization": f"Bearer {issued}"}
+
+        unslashed = client.post(bridge.MOUNT_PATH, json=_rpc("tools/list"), headers=headers)
+        assert unslashed.status_code == 307
+        assert unslashed.headers["location"].endswith(bridge.MOUNT_PATH + "/")
+
+        slashed = client.post(bridge.MOUNT_PATH + "/", json=_rpc("tools/list"), headers=headers)
+        assert slashed.status_code == 200
+        assert [tool["name"] for tool in slashed.json()["result"]["tools"]] == ["read_note"]
+    finally:
+        bridge.revoke(issued)

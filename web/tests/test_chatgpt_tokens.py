@@ -89,6 +89,22 @@ def test_fresh_access_token_is_used_without_a_network_call():
     assert calls == []
 
 
+@pytest.mark.parametrize("seconds_left, refreshes", [(301, False), (299, True)])
+def test_access_token_refreshes_once_it_is_within_five_minutes_of_expiry(seconds_left, refreshes):
+    store = tokens.TokenStore(vault=FakeVault())
+    current = time.time()
+    store.save("acct", _record(current + seconds_left))
+    calls = []
+
+    def post(url, data):
+        calls.append(url)
+        return 200, {"access_token": "aigator-fake-api-key", "refresh_token": "aigator-fake-api-key", "expires_in": 3600}
+
+    tokens.ensure_fresh_access(store, "acct", post, TOKEN_URL, now=current)
+
+    assert (calls == [TOKEN_URL]) is refreshes
+
+
 def test_expired_access_token_refreshes_and_persists_the_rotated_refresh_token():
     store = tokens.TokenStore(vault=FakeVault())
     store.save("acct", _record(time.time() - 1))
