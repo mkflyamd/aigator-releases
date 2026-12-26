@@ -93,6 +93,8 @@ class FakeNode {
     const notHidden = sel.includes(':not([hidden])');
     if (notHidden && this.hidden) return false;
     const base = sel.replace(':not([hidden])', '').trim();
+    const attr = base.match(/^\[data-app-id="([^"]*)"\]$/);
+    if (attr) return this.dataset.appId === attr[1];
     if (base.startsWith('.')) return this.classes.has(base.slice(1));
     return base.split(',').map((s) => s.trim().toUpperCase()).includes(this.tagName);
   }
@@ -183,11 +185,57 @@ doc.body.children
   .querySelectorAll('button')
   .find((b) => b.textContent === 'Connect')
   .click();
-assert.strictEqual(
-  doc.activeElement,
-  atlassianControl,
+assert.ok(
+  doc.activeElement === atlassianControl,
   'Connect moves focus to the first control in the Settings section',
 );
+
+const keyTab = (focused, shiftKey) => {
+  doc.activeElement = focused;
+  let prevented = false;
+  doc.fire('keydown', { key: 'Tab', shiftKey, preventDefault: () => (prevented = true) });
+  return { prevented, active: doc.activeElement };
+};
+
+doc.activeElement = dockButton;
+assert.strictEqual(api.openForDock('jira'), true);
+const overlay = doc.body.children.find((c) => c.classes.has('ac-overlay'));
+assert.ok(
+  doc.activeElement === overlay.querySelector('.btn-primary'),
+  'opening the wizard focuses its primary button',
+);
+const wizardButtons = overlay.querySelectorAll('button:not([hidden])');
+const firstWizardButton = wizardButtons[0];
+const lastWizardButton = wizardButtons[wizardButtons.length - 1];
+assert.ok(wizardButtons.length > 2, 'the wizard shows more than two buttons to trap between');
+
+const forward = keyTab(lastWizardButton, false);
+assert.ok(
+  forward.prevented && forward.active === firstWizardButton,
+  'Tab on the last wizard button wraps to the first',
+);
+const backward = keyTab(firstWizardButton, true);
+assert.ok(
+  backward.prevented && backward.active === lastWizardButton,
+  'Shift+Tab on the first wizard button wraps to the last',
+);
+const middle = keyTab(wizardButtons[1], false);
+assert.strictEqual(middle.prevented, false, 'Tab between inner wizard buttons is left to the browser');
+
+doc.fire('keydown', { key: 'Escape', preventDefault: () => {} });
+assert.ok(overlay.classList.contains('hidden'), 'Escape closes the wizard');
+assert.ok(doc.activeElement === dockButton, 'closing the wizard restores focus to the dock button');
+assert.strictEqual((doc.listeners.keydown || []).length, 0, 'the wizard removes its key listener on close');
+
+const checklistHost = doc.createElement('div');
+doc.byId['ac-checklist'] = checklistHost;
+api.refresh();
+const oldJiraRow = checklistHost.descendants().find((n) => n.dataset.appId === 'jira');
+doc.activeElement = oldJiraRow;
+api.refresh();
+const newJiraRow = checklistHost.descendants().find((n) => n.dataset.appId === 'jira');
+assert.notStrictEqual(newJiraRow, oldJiraRow, 'refresh rebuilds the checklist rows');
+assert.ok(doc.activeElement === newJiraRow, 'refresh keeps focus on the same app row');
 
 for (const id of api.apps) {
   const anchor = api.anchorFor(id);
