@@ -111,6 +111,7 @@ async def _pump(stream, conn: acp.Connection) -> None:
 
 
 class CopilotProvider(LLMProvider):
+    is_subscription = True
     supports_thinking = False
     supports_vision = False
     receives_tool_images = False

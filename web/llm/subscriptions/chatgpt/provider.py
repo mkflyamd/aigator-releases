@@ -28,6 +28,7 @@ def _post_form(url: str, data: dict) -> tuple[int, dict]:
 
 
 class ChatGPTProvider(LLMProvider):
+    is_subscription = True
     supports_thinking = False
     supports_vision = True
     receives_tool_images = False
