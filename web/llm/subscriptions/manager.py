@@ -27,6 +27,12 @@ CANNOT_REACH = "cannot_reach"
 USAGE_LIMIT = "usage_limit"
 NOT_ELIGIBLE = "not_eligible"
 RECHECK_SECONDS = 300
+RETRY_FIRST_SECONDS = 30
+RETRY_MAX_SECONDS = 900
+
+
+def retry_wait_seconds(failures: int) -> float:
+    return min(RETRY_FIRST_SECONDS * 2 ** (failures - 1), RETRY_MAX_SECONDS)
 _TIMEOUT_SECONDS = 20
 
 
@@ -80,16 +86,22 @@ class Reachability:
         self._clock = clock
         self._lock = threading.Lock()
         self._known: dict[str, tuple[bool, float]] = {}
+        self._failures: dict[str, int] = {}
         self._checking: set[str] = set()
 
     def record(self, account: str, reachable: bool) -> None:
         with self._lock:
-            self._known[account] = (reachable, self._clock())
+            self._store_result(account, reachable)
 
     def status(self, account: str) -> dict:
         with self._lock:
             known = self._known.get(account)
-            stale = known is None or not known[0] or self._clock() - known[1] > RECHECK_SECONDS
+            if known is None:
+                stale = True
+            elif known[0]:
+                stale = self._clock() - known[1] > RECHECK_SECONDS
+            else:
+                stale = self._clock() - known[1] >= retry_wait_seconds(self._failures.get(account, 1))
             if stale and account not in self._checking:
                 self._checking.add(account)
                 threading.Thread(target=self._run, args=(account,), daemon=True).start()
@@ -102,12 +114,19 @@ class Reachability:
             reachable = True
         except models.ModelListUnavailable:
             reachable = False
+        except tokens.SignInRequired:
+            pass
         except Exception:
             logger.exception("ChatGPT reachability check failed")
+            reachable = False
         with self._lock:
             if reachable is not None:
-                self._known[account] = (reachable, self._clock())
+                self._store_result(account, reachable)
             self._checking.discard(account)
+
+    def _store_result(self, account: str, reachable: bool) -> None:
+        self._known[account] = (reachable, self._clock())
+        self._failures[account] = 0 if reachable else self._failures.get(account, 0) + 1
 
 
 class SignInAttempts:

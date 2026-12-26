@@ -452,11 +452,14 @@ def test_a_saved_chatgpt_plan_that_cannot_be_reached_shows_cannot_reach(client, 
     assert _wait_for_plan_state(client, plan_id, "cannot_reach")["state"] == "cannot_reach"
 
 
-def test_a_plan_goes_back_to_signed_in_once_chatgpt_is_reachable_again(client, cfg, vault, chatgpt_models):
+def test_a_plan_goes_back_to_signed_in_once_chatgpt_is_reachable_again(client, cfg, vault, chatgpt_models, monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(routes, "_reach", manager.Reachability(routes._probe_chatgpt, lambda: now[0]))
     plan_id = _saved_chatgpt_plan(cfg, vault)
     chatgpt_models["error"] = models.ModelListUnavailable()
     _wait_for_plan_state(client, plan_id, "cannot_reach")
     chatgpt_models["error"] = None
+    now[0] += manager.RETRY_FIRST_SECONDS
 
     assert _wait_for_plan_state(client, plan_id, "signed_in")["state"] == "signed_in"
 
