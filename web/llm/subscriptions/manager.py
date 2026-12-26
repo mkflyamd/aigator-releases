@@ -78,6 +78,7 @@ def forget_chatgpt_account(store: tokens.TokenStore, account: str, *, sign_out: 
             signed_out = signin.revoke_account(store, account, _oauth_post, _oauth_get)
         store.delete(account)
         outcomes.clear(account)
+        models.forget(account)
     return signed_out
 
 
@@ -102,6 +103,11 @@ class Reachability:
     def record(self, account: str, reachable: bool) -> None:
         with self._lock:
             self._store_result(account, reachable)
+
+    def forget(self, account: str) -> None:
+        with self._lock:
+            self._known.pop(account, None)
+            self._failures.pop(account, None)
 
     def status(self, account: str) -> dict:
         with self._lock:

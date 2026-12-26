@@ -207,6 +207,7 @@ def remove_subscription(profile_id: str, sign_out: bool = False):
     signed_out = None
     if profile.get("account"):
         signed_out = manager.forget_chatgpt_account(_store(), profile["account"], sign_out=sign_out)
+        _reach.forget(profile["account"])
     fallback = {}
 
     def drop(current):

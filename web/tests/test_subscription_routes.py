@@ -595,3 +595,17 @@ def test_discarding_an_ownerless_sign_in_while_its_refresh_is_in_flight_leaves_n
     discarder.join(5)
 
     assert vault.items.get(account) is None
+
+
+def test_removing_a_plan_clears_its_reachability_and_cached_models(client, cfg, vault):
+    account = _signed_in(vault)
+    cfg["llm_profiles"] = [{"id": "p1", "type": "subscription", "provider": "chatgpt", "account": account}]
+    routes._reach.record(account, False)
+    models._cache[account] = [{"id": "gpt-x", "label": "GPT X"}]
+    try:
+        assert client.delete(f"{SUBS}/p1", headers=HEADERS).status_code == 200
+
+        assert account not in models._cache
+        assert routes._reach.status(account)["reachable"] is None
+    finally:
+        models._cache.pop(account, None)
