@@ -66,6 +66,50 @@ for (const id of api.apps) {
   assert.ok(fs.existsSync(iconFile), `${id}: icon ${api.iconPath(id)} must exist`);
 }
 
+const appLines = fs.readFileSync(path.join(staticDir, 'app.js'), 'utf8').split('\n');
+const registryStart = appLines.findIndex((l) => l.startsWith('const SKILL_REGISTRY = ['));
+const registryEnd = appLines.findIndex((l) => l.startsWith('const _googleWsConnected'));
+const registryIds = appLines
+  .slice(registryStart, registryEnd)
+  .map((l) => {
+    const m = l.match(/^(?: {4}|  \{ )id: '([^']+)'/);
+    return m ? m[1] : null;
+  })
+  .filter(Boolean);
+
+const NOT_SIGN_IN = {
+  gator: 'the chat itself',
+  ppt: 'local Office file',
+  excel: 'local Office file',
+  docx: 'local Office file',
+  onenote: 'local Office file',
+  code_agent: 'local tool',
+  browser: 'local tool',
+  'gator-demo-recorder': 'local tool',
+  skill_manager: 'local tool',
+  'g-drive': 'covered by the Google Workspace row',
+  'g-calendar': 'covered by the Google Workspace row',
+  'g-docs': 'covered by the Google Workspace row',
+  'g-sheets': 'covered by the Google Workspace row',
+  'g-slides': 'covered by the Google Workspace row',
+  'g-forms': 'covered by the Google Workspace row',
+  'g-tasks': 'covered by the Google Workspace row',
+  'g-contacts': 'covered by the Google Workspace row',
+  'g-chat': 'covered by the Google Workspace row',
+  'g-search': 'covered by the Google Workspace row',
+  'g-script': 'covered by the Google Workspace row',
+};
+
+for (const id of api.apps) {
+  assert.ok(registryIds.includes(id), `${id}: a Settings checklist app must be a registry id`);
+}
+for (const id of registryIds) {
+  assert.ok(
+    api.apps.includes(id) || NOT_SIGN_IN[id],
+    `${id}: new registry app has no Settings checklist row; add it to TARGETS or to NOT_SIGN_IN with a reason`,
+  );
+}
+
 assert.ok(
   indexHtml.includes('id="dock-connect-apps"'),
   'the Connect apps dock button must exist in index.html',
