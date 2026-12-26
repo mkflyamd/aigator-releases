@@ -73,6 +73,7 @@
 
   function footnoteText(o) {
     if (o.failed) return "Couldn't change model. Try again.";
+    if (o.keepFailed) return "Couldn't turn on Keep open. Try again.";
     if (o.loading) return 'Changing model...';
     if (o.busy) return 'Agent is working. Change after this reply.';
     if (o.pinned) return 'Set by ANTHROPIC_MODEL. Your choice may reset on restart.';

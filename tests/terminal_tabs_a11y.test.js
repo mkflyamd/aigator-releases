@@ -395,6 +395,47 @@ test('a model change the CLI never confirms shows the failure on the chip', () =
   assert.equal(text.textContent, "Couldn't change model. Try again.");
 });
 
+test('a model confirmation split across two output chunks still confirms', () => {
+  const { ctx, sessions } = agentStrip(['a'], 'a');
+  sessions.a.ws = { readyState: 1, send: () => {} };
+  ctx.__sess = sessions.a;
+  vm.runInContext(`_genAgentPickModel(__sess, 'claude-opus-5-5');`, ctx);
+  vm.runInContext(`_genAgentWatchModelOutput(__sess, '\x1b[1mSet model');`, ctx);
+  assert.equal(sessions.a._modelPending, true);
+  vm.runInContext(`_genAgentWatchModelOutput(__sess, ' to Opus 5.5\x1b[0m');`, ctx);
+  assert.equal(sessions.a._modelPending, false);
+  assert.equal(sessions.a._model, 'claude-opus-5-5');
+});
+
+test('a keep-open request that fails leaves the switch off and says so on the chip menu', async () => {
+  const { ctx, sessions } = agentStrip(['a'], 'a');
+  ctx.fetch = () => Promise.reject(new Error('network down'));
+  ctx.AbortSignal = { timeout: () => undefined };
+  ctx.__sess = sessions.a;
+  const kept = await vm.runInContext(`_genAgentSetKeepOpen(__sess, true)`, ctx);
+  assert.equal(kept, false);
+  assert.equal(sessions.a._keepOpen, false);
+  assert.equal(sessions.a._keepFailed, true);
+  const { menu } = vm.runInContext(
+    `tabModelChip.buildMenu({ ..._genAgentChipOptions(__sess, false), models: [], keptCount: 0, close() {}, onPick() {}, onKeepOpen() {} })`,
+    ctx,
+  );
+  const foot = menu.children.find((c) => c.className === 'gtp-chip-foot');
+  assert.equal(foot.textContent, "Couldn't turn on Keep open. Try again.");
+});
+
+test('a keep-open request that succeeds reports success and clears the failure', async () => {
+  const { ctx, sessions } = agentStrip(['a'], 'a');
+  sessions.a._keepFailed = true;
+  ctx.fetch = () => Promise.resolve({ ok: true });
+  ctx.AbortSignal = { timeout: () => undefined };
+  ctx.__sess = sessions.a;
+  const kept = await vm.runInContext(`_genAgentSetKeepOpen(__sess, true)`, ctx);
+  assert.equal(kept, true);
+  assert.equal(sessions.a._keepOpen, true);
+  assert.equal(sessions.a._keepFailed, false);
+});
+
 test('re-rendering the agent strip keeps the selected state in step with the active session', () => {
   const { ctx, strip } = agentStrip(['a', 'b'], 'b');
   assert.deepEqual(sels(tabsOf(strip)), ['false', 'true']);

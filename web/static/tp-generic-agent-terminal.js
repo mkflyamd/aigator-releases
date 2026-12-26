@@ -335,6 +335,7 @@ const GEN_AGENT_CHIP_MODEL_TIMEOUT_MS = 3000;
 const GEN_AGENT_CHIP_NARROW_PX = 360;
 const GEN_AGENT_MODEL_CONFIRM = /set model to/i;
 const GEN_AGENT_ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+const GEN_AGENT_MODEL_TAIL_CHARS = 256;
 let _genAgentModelChoices = null;
 let _genAgentChipTimer = null;
 
@@ -362,6 +363,7 @@ function _genAgentChipOptions(sess, narrow) {
     busy: !!hook && hook.state !== 'idle',
     narrow,
     keepOpen: !!sess._keepOpen,
+    keepFailed: !!sess._keepFailed,
     remaining: window.tabModelChip.idleRemaining(hook, Date.now()),
   };
 }
@@ -459,6 +461,7 @@ function _genAgentPickModel(sess, modelId) {
   }
   sess._modelPending = true;
   sess._modelFailed = false;
+  sess._modelTail = '';
   _genAgentRefreshChip(sess);
   sess._modelTimer = setTimeout(
     () => _genAgentFinishModelChange(sess, false),
@@ -468,14 +471,19 @@ function _genAgentPickModel(sess, modelId) {
 }
 
 function _genAgentWatchModelOutput(sess, data) {
-  const text = String(data || '').replace(GEN_AGENT_ANSI, '');
-  if (GEN_AGENT_MODEL_CONFIRM.test(text)) _genAgentFinishModelChange(sess, true);
+  const tail = ((sess._modelTail || '') + String(data || '')).slice(-GEN_AGENT_MODEL_TAIL_CHARS);
+  sess._modelTail = tail;
+  if (GEN_AGENT_MODEL_CONFIRM.test(tail.replace(GEN_AGENT_ANSI, ''))) {
+    _genAgentFinishModelChange(sess, true);
+  }
 }
 
 async function _genAgentSetKeepOpen(sess, keep) {
   const before = !!sess._keepOpen;
   sess._keepOpen = keep;
+  sess._keepFailed = false;
   _genAgentRefreshChip(sess);
+  let ok = true;
   try {
     const resp = await _ocFetch('/api/agent-keep-open', {
       method: 'POST',
@@ -484,11 +492,14 @@ async function _genAgentSetKeepOpen(sess, keep) {
     });
     if (!resp.ok) throw new Error('keep open ' + resp.status);
     if (keep !== before) sess._keptTabs = Math.max(0, (sess._keptTabs || 0) + (keep ? 1 : -1));
-  } catch (_) {
+  } catch (e) {
+    console.warn('Keep open failed:', e);
+    ok = false;
     sess._keepOpen = before;
+    sess._keepFailed = true;
   }
   _genAgentRefreshChip(sess);
-  return !!sess._keepOpen;
+  return ok;
 }
 
 function _genAgentOpenChipMenu(sess) {
@@ -566,7 +577,10 @@ function _genAgentSuspendedOverlay(sess) {
     claude: _genAgentChipAgent(sess) === 'claude',
     onResume: resume,
     onKeepAndResume: async () => {
-      await _genAgentSetKeepOpen(sess, true);
+      if (!(await _genAgentSetKeepOpen(sess, true))) {
+        box.querySelector('.oc-restart-msg').textContent = "Couldn't turn on Keep open. Try again.";
+        return;
+      }
       await resume();
     },
   });
