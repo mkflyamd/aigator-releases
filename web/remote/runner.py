@@ -1076,8 +1076,9 @@ class RemoteRunner:
                 raise Refusal(commands.peer_wake_failed(peer.display, peer.spaceless)) from exc
             if asleep and exc.code == "not_ready":
                 raise Refusal(commands.peer_starting(peer.display)) from exc
+            reason = f"{exc.reason}\n{exc.prompt}" if exc.prompt else exc.reason
             raise Refusal(
-                commands.peer_refused(peer.name, exc.reason, permanent=exc.code not in TRANSIENT_REFUSALS)
+                commands.peer_refused(peer.name, reason, permanent=exc.code not in TRANSIENT_REFUSALS)
             ) from exc
         project = project or self._project_of(peer)
         if project is not None:

@@ -299,7 +299,6 @@ def find_targets(target: str, project_id: str | None, allow_cross_project: bool 
 
 
 _NAME_WITH_REF = re.compile(r"^(?P<name>.*?)\s*\[(?P<ref>[^\[\]]*)\]$")
-REF_MIN_CHARS = 8
 USABLE_NAMES_SHOWN = 8
 
 
@@ -318,10 +317,8 @@ def _narrow(found: list[dict], wanted: str, ref: str) -> list[dict]:
     exact = [entry for entry in found if wanted in _match_keys(entry)]
     if exact:
         return exact
-    if len(ref) >= REF_MIN_CHARS:
-        by_ref = [entry for entry in found if _match_keys(entry)[0].startswith(ref)]
-        if by_ref:
-            return by_ref
+    if ref:
+        return [entry for entry in found if _match_keys(entry)[0].startswith(ref)]
     return found
 
 
@@ -496,9 +493,8 @@ async def _wait_ready(pty_id: str, timeout: float) -> None:
         "working": "The agent is busy with a turn.",
         "typing": "The user is typing in that terminal.",
     }.get(last, "The agent did not become ready in time.")
-    if last == "asking":
-        reason = f"{reason}\n{await asyncio.to_thread(_asking_detail, pty_id)}"
-    raise (UserTyping if last == "typing" else WakeRefused)("not_ready", reason)
+    extra = {"prompt": await asyncio.to_thread(_asking_detail, pty_id)} if last == "asking" else {}
+    raise (UserTyping if last == "typing" else WakeRefused)("not_ready", reason, **extra)
 
 
 def _asking_detail(pty_id: str) -> str:

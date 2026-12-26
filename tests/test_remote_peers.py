@@ -294,6 +294,18 @@ async def test_a_refusal_from_the_wake_path_is_audited_and_surfaced(monkeypatch)
     assert audited and audited[0][2] == "typing"
 
 
+async def test_a_waiting_agents_prompt_reaches_the_chat_refusal_but_not_its_reason(monkeypatch):
+    async def deliver_entry(*a, **kw):
+        raise agent_wake.WakeRefused("not_ready", "The agent is waiting.", prompt="Command: rm build\n1. allow")
+
+    monkeypatch.setattr(agent_wake, "deliver_entry", deliver_entry)
+    monkeypatch.setattr(agent_wake, "audit_refusal", lambda *a: None)
+    with pytest.raises(PeerRefused) as raised:
+        await WakeGateway().deliver(Peer(entry("Mine")), "hi", "Teams chat")
+    assert raised.value.reason == "The agent is waiting."
+    assert raised.value.prompt == "Command: rm build\n1. allow"
+
+
 async def test_a_suspended_session_with_a_saved_safe_mode_is_woken(monkeypatch):
     woken = []
 
