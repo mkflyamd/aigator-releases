@@ -172,3 +172,31 @@ def test_the_server_entry_carries_the_token_as_a_bearer_header():
         "url": "http://127.0.0.1:8000/copilot-mcp",
         "headers": [{"name": "Authorization", "value": "Bearer t0ken"}],
     }
+
+
+def test_revoking_a_token_cancels_a_tool_call_still_running():
+    started = asyncio.Event()
+    finished = []
+
+    async def slow(name, inputs):
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            finished.append("cancelled")
+            raise
+        return {"note": "too late"}
+
+    async def run():
+        issued = bridge.issue(TOOLS, slow)
+        async with _client() as client:
+            pending = asyncio.ensure_future(_post(client, _rpc("tools/call", {"name": "read_note", "arguments": {}}),
+                                                  token=issued))
+            await asyncio.wait_for(started.wait(), timeout=5)
+            bridge.revoke(issued)
+            return await asyncio.wait_for(pending, timeout=5)
+
+    response = asyncio.run(run())
+
+    assert response.json()["result"]["isError"] is True
+    assert finished == ["cancelled"]

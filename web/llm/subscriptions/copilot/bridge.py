@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -24,6 +25,8 @@ class _Grant:
     def __init__(self, tools: dict[str, dict], run: ToolRunner) -> None:
         self.tools = tools
         self.run = run
+        self.calls: set[asyncio.Future] = set()
+        self.revoked = False
 
 
 _grants: dict[str, _Grant] = {}
@@ -48,7 +51,12 @@ def issue(tools: list[dict], run: ToolRunner) -> str:
 
 
 def revoke(token: str) -> None:
-    _grants.pop(_digest(token), None)
+    grant = _grants.pop(_digest(token), None)
+    if grant is None:
+        return
+    grant.revoked = True
+    for call in list(grant.calls):
+        call.cancel()
 
 
 def server_entry(url: str, token: str) -> dict:
@@ -79,11 +87,19 @@ def _result(text: str, is_error: bool) -> dict:
 
 
 async def _run(grant: _Grant, name: str, arguments: dict) -> dict:
+    call = asyncio.ensure_future(grant.run(name, arguments))
+    grant.calls.add(call)
     try:
-        outcome = await grant.run(name, arguments)
+        outcome = await call
+    except asyncio.CancelledError:
+        if not grant.revoked:
+            raise
+        return _result("The turn ended before this tool finished.", is_error=True)
     except Exception:
         logger.exception("Copilot bridge tool %s failed", name)
         return _result("The tool did not finish.", is_error=True)
+    finally:
+        grant.calls.discard(call)
     outcome.pop("_images", None)
     return _result(json.dumps(outcome, default=str), is_error="error" in outcome)
 

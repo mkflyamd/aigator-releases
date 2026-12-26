@@ -14,6 +14,7 @@ import pytest
 
 from llm.subscriptions import make_subscription_provider, manager, outcomes
 from llm.subscriptions.copilot import acp, bridge, install
+from llm.subscriptions.copilot import provider as copilot_provider
 from llm.subscriptions.copilot.provider import CopilotError, CopilotProvider
 
 FAKE = os.path.join(os.path.dirname(__file__), "fake_copilot_acp.py")
@@ -257,3 +258,26 @@ def test_a_failed_cli_turn_logs_its_stderr_with_secrets_removed(tmp_path, caplog
     assert "startup note" in caplog.text
     assert "aigator-fake-api-key" not in caplog.text
     assert "Bearer [redacted]" in caplog.text
+
+
+def test_a_cli_that_never_answers_the_handshake_is_stopped(tmp_path, monkeypatch):
+    monkeypatch.setattr(copilot_provider, "_HANDSHAKE_SECONDS", 0.5)
+    silent = [sys.executable, "-c", "import time; time.sleep(60)"]
+
+    started = time.monotonic()
+    with pytest.raises(CopilotError) as caught:
+        asyncio.run(_collect(_provider(tmp_path, argv=silent), HISTORY))
+
+    assert caught.value.kind == "failed"
+    assert time.monotonic() - started < 20
+
+
+def test_a_cli_that_goes_silent_mid_turn_is_stopped(tmp_path, monkeypatch):
+    monkeypatch.setattr(copilot_provider, "_IDLE_SECONDS", 0.5)
+
+    started = time.monotonic()
+    with pytest.raises(CopilotError) as caught:
+        asyncio.run(_collect(_provider(tmp_path), [{"role": "user", "content": "HANG"}]))
+
+    assert caught.value.kind == "failed"
+    assert time.monotonic() - started < 20

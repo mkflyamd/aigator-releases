@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 _PROTOCOL_VERSION = 1
 _STREAM_LIMIT = 16 * 1024 * 1024
 _STOP_WAIT = 5.0
+_HANDSHAKE_SECONDS = 60.0
+_IDLE_SECONDS = 300.0
 _STDERR_LINES = 20
 _STDERR_TAIL_CHARS = 2000
 _END = object()
@@ -178,29 +180,28 @@ class CopilotProvider(LLMProvider):
         turn = turn_tools.current.get()
         run_tool = turn.run if turn is not None else self._run_tool
         forward = asyncio.ensure_future(_forward_side_events(turn.events, chunks)) if turn is not None else None
-        session_id = None
         prompt = None
         token = None
         finished = False
         try:
-            initialized = await conn.request("initialize", {
+            initialized = await asyncio.wait_for(conn.request("initialize", {
                 "protocolVersion": _PROTOCOL_VERSION,
                 "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
-            })
+            }), _HANDSHAKE_SECONDS)
             servers: list[dict] = []
             if tools and _accepts_http_mcp(initialized):
                 token = bridge.issue(tools, run_tool)
                 servers = [bridge.server_entry(self._bridge_url or bridge.endpoint(), token)]
-            created = await conn.request("session/new", {"cwd": self._cwd, "mcpServers": servers})
-            session_id = created["sessionId"]
+            created = await asyncio.wait_for(conn.request("session/new", {"cwd": self._cwd, "mcpServers": servers}),
+                                             _HANDSHAKE_SECONDS)
             prompt = asyncio.ensure_future(conn.request("session/prompt", {
-                "sessionId": session_id,
+                "sessionId": created["sessionId"],
                 "prompt": [{"type": "text", "text": transcript(system, messages)}],
             }))
             prompt.add_done_callback(lambda _: chunks.put_nowait(_END))
             parts: list[str] = []
             while True:
-                item = await chunks.get()
+                item = await asyncio.wait_for(chunks.get(), _IDLE_SECONDS)
                 if item is _END:
                     break
                 if item["type"] == "text_delta":
@@ -225,16 +226,13 @@ class CopilotProvider(LLMProvider):
                 proc.stdin.close()
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(proc.wait(), _STOP_WAIT)
+                await asyncio.to_thread(launch.kill_tree, proc.pid)
             else:
+                await asyncio.to_thread(launch.kill_tree, proc.pid)
                 if prompt is not None:
                     prompt.cancel()
                 with contextlib.suppress(Exception):
-                    await conn.cancel_pending()
-                if session_id is not None:
-                    with contextlib.suppress(Exception):
-                        await send({"jsonrpc": "2.0", "method": "session/cancel",
-                                    "params": {"sessionId": session_id}})
-            await asyncio.to_thread(launch.kill_tree, proc.pid)
+                    await asyncio.wait_for(conn.cancel_pending(), _STOP_WAIT)
             await proc.wait()
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(stderr_reader, _STOP_WAIT)

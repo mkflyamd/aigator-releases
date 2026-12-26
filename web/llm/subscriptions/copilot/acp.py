@@ -37,8 +37,11 @@ class Connection:
         self._ids = itertools.count(1)
         self._waiting: dict[int, asyncio.Future] = {}
         self._answering: dict = {}
+        self._closed = False
 
     async def request(self, method: str, params: dict):
+        if self._closed:
+            raise AcpError("connection_closed")
         request_id = next(self._ids)
         future = asyncio.get_running_loop().create_future()
         self._waiting[request_id] = future
@@ -73,6 +76,7 @@ class Connection:
         self._answering.clear()
 
     def close(self) -> None:
+        self._closed = True
         for future in self._waiting.values():
             if not future.done():
                 future.set_exception(AcpError("connection_closed"))

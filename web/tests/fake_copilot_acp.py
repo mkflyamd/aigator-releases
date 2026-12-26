@@ -40,6 +40,9 @@ def answer_prompt(request_id, text):
     if "NOISE" in text:
         sys.stdout.write("this line is not JSON\n")
         sys.stdout.flush()
+    if "HANG" in text:
+        time.sleep(60)
+        return
     if "FAIL" in text:
         send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32000, "message": "model unavailable"}})
         return

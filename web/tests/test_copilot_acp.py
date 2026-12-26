@@ -202,3 +202,14 @@ def test_closing_the_connection_fails_requests_still_waiting():
             await pending
 
     asyncio.run(run())
+
+
+def test_a_request_on_a_closed_connection_fails_at_once():
+    async def run():
+        conn, _ = _connection()
+        conn.close()
+
+        with pytest.raises(acp.AcpError):
+            await asyncio.wait_for(conn.request("initialize", {}), timeout=1)
+
+    asyncio.run(run())
