@@ -284,7 +284,14 @@
     render();
     updatePlanLabel();
     clearTimeout(recheckTimer);
-    if (view.plans.some((plan) => plan.checking)) recheckTimer = setTimeout(() => refresh(), POLL_MS);
+    if (drawerOpen() && view.plans.some((plan) => plan.checking)) {
+      recheckTimer = setTimeout(() => { if (drawerOpen()) refresh(); }, POLL_MS);
+    }
+  }
+
+  function drawerOpen() {
+    const drawer = document.getElementById('settings-drawer');
+    return !!drawer && !drawer.classList.contains('hidden');
   }
 
   function startChatGptSignIn(planId) {
