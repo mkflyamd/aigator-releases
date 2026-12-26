@@ -382,6 +382,11 @@ class RemoteRunner:
         self._remember_peer_message(message_id or "", peer_session_id)
         return NotifyOutcome.POSTED
 
+    async def report_queued_after_switch_off(self) -> None:
+        if self._switched_off:
+            self._switched_off = False
+            await self._notify_queued_peers_dropped()
+
     async def restore(self) -> None:
         await self._service.restore()
         states = [s.state for s in self._service.list()]
@@ -1176,7 +1181,7 @@ class RemoteRunner:
             try:
                 delivery = await self._peers.deliver(queued.peer, queued.text, f"{self._channel.name.title()} chat")
             except PeerRefused as exc:
-                if exc.state in QUEUE_STATES:
+                if exc.state in QUEUE_STATES or exc.code == "busy":
                     if queued.dropped:
                         self._queued.pop(queued.session_id, None)
                         await self._announce_switched_off(queued)
@@ -2158,9 +2163,7 @@ class RemoteRunner:
 
     async def tick(self) -> None:
         self._sync_guard()
-        if self._switched_off:
-            self._switched_off = False
-            await self._notify_queued_peers_dropped()
+        await self.report_queued_after_switch_off()
         if self.live and (count := self._guard.dropped_to_announce()):
             await self._post(commands.slow_down(self._guard.wait_seconds(), count))
         if self._master.active():

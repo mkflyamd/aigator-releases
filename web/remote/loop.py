@@ -123,6 +123,7 @@ class RemoteLoop:
         if gap is not None:
             self._runner.note_sleep(*gap)
         if not enabled:
+            await self._runner.report_queued_after_switch_off()
             if self._owner is not None and not self._runner.deadline_pending:
                 self._owner.release()
             if not self._runner.window_open:

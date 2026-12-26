@@ -7,6 +7,7 @@ import pytest
 import agent_wake
 from remote import commands
 from remote.peers import Peer, PeerRefused, WakeGateway
+from remote.loop import RemoteLoop
 from remote.runner import QUEUE_RETRY_SECONDS
 from tests.test_remote_peers import PeerWorld, entry
 from tests.test_remote_runner import baselined, settled
@@ -315,3 +316,35 @@ async def test_a_wait_that_ran_out_does_not_call_a_message_expired_that_went_out
     assert commands.peer_hold_expired("MergeBrain") in two.channel.posted
     assert commands.peer_hold_expired("Reviewer") not in two.channel.posted
     assert two.runner._queued == {}
+
+
+async def test_the_loop_reports_a_waiting_message_as_unsent_while_remote_stays_off(pw):
+    await baselined(pw)
+    busy(pw)
+    await pw.say("@gator MergeBrain please rebase")
+    loop = RemoteLoop(pw.runner, lambda: False, clock=pw.clock, poll_every=10.0)
+    await loop.step()
+    assert commands.peer_switched_off("MergeBrain") in pw.channel.posted
+    assert pw.runner._queued == {}
+    idle(pw)
+    pw.clock.now += QUEUE_RETRY_SECONDS
+    await loop.step()
+    await settled(pw.runner)
+    assert pw.gateway.sent == []
+
+
+async def test_a_retry_that_hits_a_momentary_claim_collision_keeps_waiting(pw):
+    await baselined(pw)
+    busy(pw)
+    await pw.say("@gator MergeBrain please rebase")
+    pw.gateway.refuse = "This agent is being woken, messaged or suspended right now; try again shortly."
+    pw.gateway.refuse_code, pw.gateway.refuse_state = "busy", ""
+    posted = len(pw.channel.posted)
+    await tick(pw)
+    assert len(pw.runner._queued) == 1
+    assert pw.channel.posted[posted:] == []
+
+    idle(pw)
+    await tick(pw)
+    assert pw.gateway.sent == [("MergeBrain", "please rebase", "Teams chat")]
+    assert pw.runner._queued == {}
