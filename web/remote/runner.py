@@ -1096,8 +1096,9 @@ class RemoteRunner:
             if exc.state == "working":
                 await self._queue(peer, text, project)
                 return
+            reason = f"{exc.reason}\n{exc.prompt}" if exc.prompt else exc.reason
             raise Refusal(
-                commands.peer_refused(peer.name, exc.reason, permanent=exc.code not in TRANSIENT_REFUSALS)
+                commands.peer_refused(peer.name, reason, permanent=exc.code not in TRANSIENT_REFUSALS)
             ) from exc
         await self._delivered(peer, delivery, project)
 

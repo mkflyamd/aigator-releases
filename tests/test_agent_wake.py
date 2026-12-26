@@ -181,11 +181,11 @@ def test_a_name_with_a_session_id_prefix_picks_that_one_of_two_same_named_sessio
     assert [m["session_id"] for m in found] == [SECOND_SESSION]
 
 
-def test_a_bracketed_ref_that_is_no_session_id_is_ignored(world):
+def test_a_bracketed_ref_that_matches_no_session_id_names_nothing(world):
     suspend(world, session=FIRST_SESSION)
+    assert agent_wake.find_targets("Design head [deadbeef12]", "demo") == []
     suspend(world, session=SECOND_SESSION)
-    found = agent_wake.find_targets("Design head [478232]", "demo")
-    assert {m["session_id"] for m in found} == {FIRST_SESSION, SECOND_SESSION}
+    assert agent_wake.find_targets("Design head [478232]", "demo") == []
 
 
 def test_a_title_with_brackets_is_matched_as_typed(world):
@@ -535,6 +535,24 @@ async def test_an_agent_that_never_gets_ready_is_audited_as_not_ready(world):
         await send()
     line = audited_refusal(world)
     assert (line["outcome"], line["reason"]) == ("not_ready", "The agent is busy with a turn.")
+
+
+async def test_the_prompt_shown_to_the_user_is_not_kept_in_the_audit(world, monkeypatch):
+    suspend(world)
+
+    async def waiting(pty_id, timeout):
+        raise agent_wake.WakeRefused(
+            "not_ready",
+            "The agent is waiting for the user to answer a prompt in its terminal.",
+            prompt="Command: curl -H Authorization",
+        )
+
+    monkeypatch.setattr(agent_wake, "_wait_ready", waiting)
+    with pytest.raises(agent_wake.WakeRefused) as exc:
+        await send()
+    assert exc.value.extra == {"prompt": "Command: curl -H Authorization"}
+    assert audited_refusal(world)["reason"] == "The agent is waiting for the user to answer a prompt in its terminal."
+    assert "curl" not in agent_wake.audit_file().read_text(encoding="utf-8")
 
 
 async def test_a_typed_target_is_one_short_clean_line(world):
@@ -1229,4 +1247,5 @@ async def test_a_wait_on_an_agent_asking_a_prompt_is_refused_with_the_prompt_and
     with pytest.raises(agent_wake.WakeRefused) as exc:
         await agent_wake._wait_ready("pty-1", 0.01)
     assert exc.value.code == "not_ready"
-    assert exc.value.reason.endswith("Command: rm build\n1. allow\n2. deny")
+    assert exc.value.reason == "The agent is waiting for the user to answer a prompt in its terminal."
+    assert exc.value.extra["prompt"] == "Tool: Bash\nCommand: rm build\n1. allow\n2. deny"
