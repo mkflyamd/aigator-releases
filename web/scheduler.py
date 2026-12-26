@@ -23,6 +23,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 import task_queue
 from config import SCHEDULER_DB as DB_PATH
+from llm import registry
 
 _log = logging.getLogger(__name__)
 
@@ -275,6 +276,16 @@ async def list_run_nodes(task_id: str) -> list[dict]:
 # ── Internal execution function ────────────────────────────────────────────
 
 
+BACKGROUND_CONSENT_REFUSAL = "This plan can't run scheduled work until you allow background use for it in Settings > AI Model."
+
+
+def _background_refusal() -> str | None:
+    profile = registry.get_active_profile()
+    if profile.get("type") == "subscription" and not profile.get("background_consent"):
+        return BACKGROUND_CONSENT_REFUSAL
+    return None
+
+
 async def _execute_job(job_id: str) -> None:
     """Called by APScheduler when a trigger fires."""
     # 1. Read prompt + skills from job_meta
@@ -288,6 +299,10 @@ async def _execute_job(job_id: str) -> None:
     if row is None:
         return  # metadata missing — nothing we can do
 
+    refusal = _background_refusal()
+    if refusal:
+        await _record_refused_run(job_id, refusal)
+        return
     mode, reason = run_mode(row["graph"])
     if mode == "refused":
         await _record_refused_run(job_id, reason)
@@ -528,6 +543,9 @@ async def run_job_now(job_id: str) -> str:
     if row is None:
         raise ValueError(f"No job with id {job_id}")
 
+    refusal = _background_refusal()
+    if refusal:
+        raise ValueError(refusal)
     mode, reason = run_mode(row["graph"])
     if mode == "refused":
         raise ValueError(reason)

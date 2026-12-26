@@ -132,7 +132,7 @@ def test_adding_copilot_saves_a_plan_with_no_key_url_or_header(client, cfg, vaul
     [profile] = cfg["llm_profiles"]
     assert profile["type"] == "subscription"
     assert profile["provider"] == "copilot"
-    assert set(profile) <= {"id", "name", "type", "provider", "models", "active_model"}
+    assert set(profile) <= {"id", "name", "type", "provider", "models", "active_model", "background_consent"}
     assert profile["active_model"] == "GitHub Copilot (default)"
     assert profile["models"] == ["GitHub Copilot (default)"]
 
@@ -202,10 +202,11 @@ def test_a_finished_chatgpt_sign_in_adds_the_plan_with_its_account(client, cfg, 
     [profile] = cfg["llm_profiles"]
     assert profile["provider"] == "chatgpt"
     assert profile["account"] == "acct-1"
-    assert set(profile) <= {"id", "name", "type", "provider", "account", "models", "active_model", "model_labels"}
+    assert set(profile) <= {"id", "name", "type", "provider", "account", "models", "active_model", "model_labels", "background_consent"}
     listed = client.get(SUBS).json()["profiles"]
     assert listed == [{"id": profile["id"], "provider": "chatgpt", "name": profile["name"],
-                       "state": "signed_in", "email": "person@example.com", "checking": False}]
+                       "state": "signed_in", "email": "person@example.com", "checking": False,
+                       "background_consent": False}]
 
 
 def test_a_chatgpt_plan_gets_the_models_its_account_lists_in_server_order(client, cfg, vault, monkeypatch, chatgpt_models):

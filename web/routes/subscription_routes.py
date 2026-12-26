@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from config import load_config, update_config
-from llm.registry import load_profile
+from llm.registry import get_active_profile, load_profile
 from llm.subscriptions import manager, outcomes
 from llm.subscriptions.chatgpt import models, tokens
 from llm.subscriptions.copilot import installer
@@ -38,13 +38,19 @@ class AddSubscription(BaseModel):
     attempt_id: str | None = None
 
 
+class BackgroundConsent(BaseModel):
+    allowed: bool
+
+
 def _describe(profile: dict, store: tokens.TokenStore, copilot_state: str) -> dict:
     if profile.get("provider") == "copilot":
-        return {"id": profile["id"], "provider": "copilot", "name": profile["name"], "state": copilot_state}
+        return {"id": profile["id"], "provider": "copilot", "name": profile["name"], "state": copilot_state,
+                "background_consent": bool(profile.get("background_consent"))}
     record = store.load(profile["account"]) if profile.get("account") else None
     if record is None:
         return {"id": profile["id"], "provider": "chatgpt", "name": profile["name"],
-                "state": manager.SIGN_IN_REQUIRED, "email": "", "checking": False}
+                "state": manager.SIGN_IN_REQUIRED, "email": "", "checking": False,
+                "background_consent": bool(profile.get("background_consent"))}
     status = _reach.status(profile["account"])
     refused = outcomes.current(profile["account"])
     if refused is not None:
@@ -60,6 +66,7 @@ def _describe(profile: dict, store: tokens.TokenStore, copilot_state: str) -> di
         "state": state,
         "email": record.get("email", ""),
         "checking": status["checking"],
+        "background_consent": bool(profile.get("background_consent")),
     }
 
 
@@ -164,6 +171,25 @@ def cancel_chatgpt_sign_in(attempt_id: str):
     if not _attempts.cancel(attempt_id):
         raise HTTPException(status_code=404, detail="Sign-in not found")
     return {"ok": True}
+
+
+@router.post("/api/config/subscriptions/{profile_id}/background-consent", dependencies=[Depends(verify_csrf)])
+def set_background_consent(profile_id: str, req: BackgroundConsent):
+    found = {}
+
+    def mark(current):
+        profile = next((p for p in manager.subscription_profiles(current) if p.get("id") == profile_id), None)
+        if profile is not None:
+            profile["background_consent"] = req.allowed
+            found["profile"] = profile
+        return current
+
+    update_config(mark)
+    if "profile" not in found:
+        raise HTTPException(status_code=404, detail="Subscription not found")
+    if get_active_profile().get("id") == profile_id:
+        load_profile(found["profile"])
+    return {"ok": True, "background_consent": req.allowed}
 
 
 @router.delete("/api/config/subscriptions/{profile_id}", dependencies=[Depends(verify_csrf)])

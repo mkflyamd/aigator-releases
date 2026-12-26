@@ -48,7 +48,8 @@ def subscription_profiles(cfg: dict) -> list[dict]:
 
 
 def new_profile(provider: str, account: str | None = None, listed: list[dict] | None = None) -> dict:
-    profile = {"id": str(uuid.uuid4()), "name": NAMES[provider], "type": "subscription", "provider": provider}
+    profile = {"id": str(uuid.uuid4()), "name": NAMES[provider], "type": "subscription", "provider": provider,
+               "background_consent": False}
     if account is not None:
         profile["account"] = account
     if provider == "copilot":
