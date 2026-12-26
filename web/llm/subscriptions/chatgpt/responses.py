@@ -22,6 +22,7 @@ _MESSAGES = {
     "sign_in_required": "Your ChatGPT sign-in ended; sign in again in Settings > AI Model.",
     "unsupported_capability": "ChatGPT plan access doesn't support something in this request.",
     "unavailable": "ChatGPT couldn't check your plan usage right now. Try again shortly.",
+    "cannot_reach": "Couldn't reach ChatGPT. Check your connection and try again.",
     "failed": "ChatGPT couldn't finish this response. Try again.",
 }
 
@@ -166,7 +167,10 @@ class SSEReader:
             self._data = []
             if payload == "[DONE]":
                 return None
-            return json.loads(payload)
+            try:
+                return json.loads(payload)
+            except ValueError as exc:
+                raise ChatGPTError("failed") from exc
         if line.startswith("data:"):
             value = line[5:]
             self._data.append(value[1:] if value.startswith(" ") else value)
@@ -180,8 +184,15 @@ class TurnAccumulator:
         self._call_ids: dict[str, str] = {}
         self._usage = {"input_tokens": 0, "output_tokens": 0}
         self._completed = False
+        self._stop_reason = "end_turn"
 
     def feed(self, event: dict) -> list[dict]:
+        try:
+            return self._handle(event)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise ChatGPTError("failed") from exc
+
+    def _handle(self, event: dict) -> list[dict]:
         kind = event.get("type")
         if kind == "response.output_text.delta":
             delta = event.get("delta", "")
@@ -201,15 +212,26 @@ class TurnAccumulator:
             self._calls.append({"id": item["call_id"], "name": item["name"], "inputs": inputs})
             return [{"type": "tool_call", "id": item["call_id"], "name": item["name"], "inputs": inputs}]
         if kind == "response.completed":
-            usage = (event.get("response") or {}).get("usage") or {}
-            self._usage = {"input_tokens": usage.get("input_tokens", 0),
-                           "output_tokens": usage.get("output_tokens", 0)}
-            self._completed = True
+            self._record_usage(event)
+            return []
+        if kind == "response.incomplete":
+            reason = ((event.get("response") or {}).get("incomplete_details") or {}).get("reason")
+            if reason != "max_output_tokens":
+                raise ChatGPTError("failed")
+            self._record_usage(event)
+            self._stop_reason = "max_tokens"
             return []
         if kind in ("response.failed", "error"):
             error = (event.get("response") or {}).get("error") or event.get("error") or {}
             raise ChatGPTError(_CODE_KINDS.get(error.get("code"), "failed"))
         return []
+
+    def _record_usage(self, event: dict) -> None:
+        response = event.get("response") or {}
+        usage = response.get("usage") or {}
+        self._usage = {"input_tokens": usage.get("input_tokens", 0),
+                       "output_tokens": usage.get("output_tokens", 0)}
+        self._completed = True
 
     def finish(self) -> dict:
         if not self._completed:
@@ -223,7 +245,7 @@ class TurnAccumulator:
                                 "input": call["inputs"]})
         return {
             "type": "done",
-            "stop_reason": "tool_use" if self._calls else "end_turn",
+            "stop_reason": "tool_use" if self._calls else self._stop_reason,
             "text": text,
             "thinking": "",
             "usage": dict(self._usage),

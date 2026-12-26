@@ -443,3 +443,101 @@ def test_an_unauthorized_response_asks_the_user_to_sign_in_again_and_records_it(
 
     assert kind == "sign_in_required"
     assert recorded == "sign_in_required"
+
+
+def test_a_malformed_stream_payload_is_a_failed_turn_not_a_crash():
+    reader = responses.SSEReader()
+    reader.feed('data: {"type": ')
+
+    with pytest.raises(responses.ChatGPTError) as caught:
+        reader.feed("")
+
+    assert caught.value.kind == "failed"
+
+
+def test_a_stream_event_without_its_item_is_a_failed_turn_not_a_crash():
+    acc = responses.TurnAccumulator()
+
+    with pytest.raises(responses.ChatGPTError) as caught:
+        acc.feed({"type": "response.output_item.added"})
+
+    assert caught.value.kind == "failed"
+
+
+def test_a_tool_call_whose_arguments_are_not_json_is_a_failed_turn():
+    acc = responses.TurnAccumulator()
+    item = {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "read_note", "arguments": "{nope"}
+
+    with pytest.raises(responses.ChatGPTError) as caught:
+        acc.feed({"type": "response.output_item.done", "item": item})
+
+    assert caught.value.kind == "failed"
+
+
+def test_an_incomplete_response_keeps_its_text_and_stops_at_the_output_limit():
+    events = _run_stream(_sse(
+        {"type": "response.output_text.delta", "delta": "partial"},
+        {"type": "response.incomplete", "response": {
+            "incomplete_details": {"reason": "max_output_tokens"},
+            "usage": {"input_tokens": 1, "output_tokens": 1}}},
+    ))
+
+    assert events[-1]["text"] == "partial"
+    assert events[-1]["stop_reason"] == "max_tokens"
+
+
+def test_an_incomplete_response_for_another_reason_is_a_failed_turn():
+    with pytest.raises(responses.ChatGPTError) as caught:
+        _run_stream(_sse({"type": "response.incomplete",
+                          "response": {"incomplete_details": {"reason": "content_filter"}}}))
+
+    assert caught.value.kind == "failed"
+
+
+def test_a_network_failure_reads_as_cannot_reach_in_plain_words():
+    def handler(request):
+        raise httpx.ConnectError("connection refused")
+
+    provider = ChatGPTProvider({"provider": "chatgpt", "account": "acct"},
+                               store=_signed_in_store(), transport=httpx.MockTransport(handler))
+
+    async def run():
+        return [e async for e in provider.stream_turn("gpt-x", "sys", [{"role": "user", "content": "hi"}], [])]
+
+    with pytest.raises(responses.ChatGPTError) as caught:
+        asyncio.run(run())
+
+    assert caught.value.kind == "cannot_reach"
+    assert str(caught.value) == "Couldn't reach ChatGPT. Check your connection and try again."
+
+
+def _refresh_answers_503(url, data):
+    return 503, {}
+
+
+def _refresh_cannot_connect(url, data):
+    raise httpx.ConnectError("connection refused")
+
+
+@pytest.mark.parametrize("refresh, kind", [
+    (_refresh_answers_503, "failed"),
+    (_refresh_cannot_connect, "cannot_reach"),
+])
+def test_a_refresh_that_fails_reads_as_a_plain_sentence(refresh, kind, monkeypatch):
+    store = tokens.TokenStore(vault=_Vault())
+    store.save("acct", {
+        "client_id": "oaiapp_x", "refresh_token": "aigator-fake-api-key", "access_token": "aigator-fake-api-key",
+        "access_expires_at": time.time() - 10,
+    })
+    monkeypatch.setattr(provider_module, "_post_form", refresh)
+    provider = ChatGPTProvider({"provider": "chatgpt", "account": "acct"},
+                               store=store, transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+
+    async def run():
+        return [e async for e in provider.stream_turn("gpt-x", "sys", [{"role": "user", "content": "hi"}], [])]
+
+    with pytest.raises(responses.ChatGPTError) as caught:
+        asyncio.run(run())
+
+    assert caught.value.kind == kind
+    assert "http_503" not in str(caught.value)

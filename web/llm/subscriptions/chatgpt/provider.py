@@ -70,6 +70,10 @@ class ChatGPTProvider(LLMProvider):
             )
         except tokens.SignInRequired as exc:
             raise responses.ChatGPTError("sign_in_required") from exc
+        except oauth.OAuthError as exc:
+            raise responses.ChatGPTError("failed") from exc
+        except httpx.TransportError as exc:
+            raise responses.ChatGPTError("cannot_reach") from exc
         body = responses.build_request(model, system, messages, tools)
         headers = {"Authorization": f"Bearer {record['access_token']}", "Accept": "text/event-stream"}
         timeout = httpx.Timeout(_IDLE_TIMEOUT, connect=_CONNECT_TIMEOUT)
@@ -93,6 +97,8 @@ class ChatGPTProvider(LLMProvider):
         except responses.ChatGPTError as error:
             outcomes.record(self._account, error.kind)
             raise
+        except httpx.TransportError as exc:
+            raise responses.ChatGPTError("cannot_reach") from exc
         done = accumulator.finish()
         outcomes.clear(self._account)
         yield done
