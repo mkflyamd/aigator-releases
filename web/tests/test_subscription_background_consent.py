@@ -1,5 +1,8 @@
 """A plan runs unattended work only after its owner allows background use."""
 
+import asyncio
+
+import aiosqlite
 import pytest
 
 import config
@@ -16,6 +19,76 @@ SUBS = "/api/config/subscriptions"
 
 def _active(monkeypatch, profile):
     monkeypatch.setattr(registry, "get_active_profile", lambda: profile)
+
+
+JOB = "job-1"
+
+
+@pytest.fixture
+def queued(monkeypatch, tmp_path):
+    db = tmp_path / "scheduler.db"
+
+    async def make_job():
+        async with aiosqlite.connect(db) as conn:
+            await conn.execute("CREATE TABLE job_meta (job_id TEXT PRIMARY KEY, prompt TEXT, skills TEXT, "
+                               "tab_context_id TEXT, memory_enabled INTEGER, model TEXT, graph TEXT)")
+            await conn.execute("INSERT INTO job_meta (job_id, prompt, skills, model, graph) "
+                               "VALUES (?, 'do the thing', '[]', '', NULL)", (JOB,))
+            await conn.commit()
+
+    asyncio.run(make_job())
+    seen = {"enqueued": [], "refused": [], "pending": []}
+
+    async def enqueue(prompt, **kwargs):
+        seen["enqueued"].append(prompt)
+        return "task-1"
+
+    async def refused(job_id, reason):
+        seen["refused"].append(reason)
+
+    async def pending(job_id, task_id):
+        seen["pending"].append(task_id)
+
+    monkeypatch.setattr(scheduler, "DB_PATH", str(db))
+    monkeypatch.setattr(scheduler.task_queue, "enqueue", enqueue)
+    monkeypatch.setattr(scheduler, "_record_refused_run", refused)
+    monkeypatch.setattr(scheduler, "_record_pending_run", pending)
+    monkeypatch.setattr(scheduler, "run_mode", lambda graph: ("graph", ""))
+    return seen
+
+
+def test_a_scheduled_run_on_a_plan_without_consent_is_refused_and_not_queued(monkeypatch, queued):
+    _active(monkeypatch, {"id": "p1", "type": "subscription", "provider": "chatgpt"})
+
+    asyncio.run(scheduler._execute_job(JOB))
+
+    assert queued["enqueued"] == []
+    assert queued["refused"] == [scheduler.BACKGROUND_CONSENT_REFUSAL]
+
+
+def test_a_scheduled_run_on_a_plan_with_consent_is_queued(monkeypatch, queued):
+    _active(monkeypatch, {"id": "p1", "type": "subscription", "provider": "chatgpt", "background_consent": True})
+
+    asyncio.run(scheduler._execute_job(JOB))
+
+    assert queued["enqueued"] == ["do the thing"]
+    assert queued["refused"] == []
+
+
+def test_run_now_on_a_plan_without_consent_is_refused_and_not_queued(monkeypatch, queued):
+    _active(monkeypatch, {"id": "p1", "type": "subscription", "provider": "chatgpt"})
+
+    with pytest.raises(ValueError, match="allow background use"):
+        asyncio.run(scheduler.run_job_now(JOB))
+
+    assert queued["enqueued"] == []
+
+
+def test_run_now_on_a_plan_with_consent_is_queued(monkeypatch, queued):
+    _active(monkeypatch, {"id": "p1", "type": "subscription", "provider": "chatgpt", "background_consent": True})
+
+    assert asyncio.run(scheduler.run_job_now(JOB)) == "task-1"
+    assert queued["enqueued"] == ["do the thing"]
 
 
 def test_a_plan_without_background_consent_refuses_scheduled_runs(monkeypatch):
