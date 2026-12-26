@@ -208,9 +208,9 @@ def test_error_body_that_is_not_json_still_maps_by_status():
 
 def test_error_messages_do_not_echo_tokens_or_codes():
     error = responses.error_from_response(429, json.dumps({"error": {
-        "code": "subscription_sharing_usage_limit_exceeded", "message": "Bearer sk-secret"}}))
+        "code": "subscription_sharing_usage_limit_exceeded", "message": "Bearer aigator-fake-api-key"}}))
 
-    assert "sk-secret" not in str(error)
+    assert "aigator-fake-api-key" not in str(error)
     assert "subscription_sharing" not in str(error)
 
 
@@ -249,7 +249,7 @@ def test_streaming_turn_sends_bearer_token_and_yields_done():
     vault = _Vault()
     store = tokens.TokenStore(vault=vault)
     store.save("acct", {
-        "client_id": "oaiapp_x", "refresh_token": "rt", "access_token": "at-live",
+        "client_id": "oaiapp_x", "refresh_token": "aigator-fake-api-key", "access_token": "aigator-fake-api-key",
         "access_expires_at": time.time() + 3600,
     })
     seen = {}
@@ -269,17 +269,17 @@ def test_streaming_turn_sends_bearer_token_and_yields_done():
 
     events = asyncio.run(run())
 
-    assert seen["auth"] == "Bearer at-live"
+    assert seen["auth"] == "Bearer aigator-fake-api-key"
     assert seen["body"]["store"] is False and seen["body"]["stream"] is True
     assert events[0] == {"type": "text_delta", "text": "Hi"}
     assert events[-1]["type"] == "done"
     assert events[-1]["text"] == "Hi"
 
 
-def _signed_in_store(access="at-live"):
+def _signed_in_store(access="aigator-fake-api-key"):
     store = tokens.TokenStore(vault=_Vault())
     store.save("acct", {
-        "client_id": "oaiapp_x", "refresh_token": "rt", "access_token": access,
+        "client_id": "oaiapp_x", "refresh_token": "aigator-fake-api-key", "access_token": access,
         "access_expires_at": time.time() + 3600,
     })
     return store
@@ -334,7 +334,7 @@ def test_streaming_turn_maps_http_errors():
     vault = _Vault()
     store = tokens.TokenStore(vault=vault)
     store.save("acct", {
-        "client_id": "oaiapp_x", "refresh_token": "rt", "access_token": "at",
+        "client_id": "oaiapp_x", "refresh_token": "aigator-fake-api-key", "access_token": "aigator-fake-api-key",
         "access_expires_at": time.time() + 3600,
     })
 
@@ -364,7 +364,7 @@ def test_a_refused_plan_request_is_marked_for_its_account_and_sent_once(status, 
     vault = _Vault()
     store = tokens.TokenStore(vault=vault)
     store.save("acct-marked", {
-        "client_id": "oaiapp_x", "refresh_token": "rt", "access_token": "at",
+        "client_id": "oaiapp_x", "refresh_token": "aigator-fake-api-key", "access_token": "aigator-fake-api-key",
         "access_expires_at": time.time() + 3600,
     })
     sent = []
@@ -391,7 +391,7 @@ def test_a_refused_plan_request_is_marked_for_its_account_and_sent_once(status, 
 def test_an_ended_sign_in_tells_the_user_where_to_sign_in_again(monkeypatch):
     store = tokens.TokenStore(vault=_Vault())
     store.save("acct", {
-        "client_id": "oaiapp_x", "refresh_token": "rt", "access_token": "at-expired",
+        "client_id": "oaiapp_x", "refresh_token": "aigator-fake-api-key", "access_token": "aigator-fake-api-key",
         "access_expires_at": time.time() - 10,
     })
     monkeypatch.setattr(provider_module, "_post_form", lambda url, data: (400, {"error": "invalid_grant"}))

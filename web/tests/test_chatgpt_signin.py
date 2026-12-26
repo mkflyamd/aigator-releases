@@ -133,7 +133,7 @@ def test_sign_in_stores_the_issued_client_and_returns_the_account(signing_key):
     def post(url, data):
         seen["verifier"] = data["code_verifier"]
         access = _unsigned_jwt({"client_id": ISSUED_CLIENT, "aud": "https://api.openai.com/v1"})
-        return 200, {"access_token": access, "refresh_token": "rt-1",
+        return 200, {"access_token": access, "refresh_token": "aigator-fake-api-key",
                      "id_token": _id_token(signing_key, seen["nonce"], seen["client_id"]),
                      "scope": oauth.PLAN_SCOPE, "expires_in": 3600}
 
@@ -143,7 +143,7 @@ def test_sign_in_stores_the_issued_client_and_returns_the_account(signing_key):
     assert account == tokens.account_key("user-123")
     record = store.load(account)
     assert record["client_id"] == ISSUED_CLIENT
-    assert record["refresh_token"] == "rt-1"
+    assert record["refresh_token"] == "aigator-fake-api-key"
     assert record["email"] == "person@example.com"
     assert "user-123" not in account
     assert hashlib.sha256(seen["verifier"].encode("ascii")).digest() == \
@@ -176,7 +176,7 @@ def test_sign_in_without_the_plan_scope_is_refused(signing_key):
         urllib.request.urlopen(f"{query['redirect_uri']}?code=code-1&state={query['state']}").read()
 
     def post(url, data):
-        return 200, {"access_token": _unsigned_jwt({"client_id": ISSUED_CLIENT}), "refresh_token": "rt",
+        return 200, {"access_token": _unsigned_jwt({"client_id": ISSUED_CLIENT}), "refresh_token": "aigator-fake-api-key",
                      "id_token": _id_token(signing_key, seen["nonce"], oauth.REGISTRATION_CLIENT_ID),
                      "scope": "openid profile"}
 
@@ -198,7 +198,7 @@ def test_sign_in_refuses_to_store_without_an_os_vault(signing_key):
         urllib.request.urlopen(f"{query['redirect_uri']}?code=code-1&state={query['state']}").read()
 
     def post(url, data):
-        return 200, {"access_token": _unsigned_jwt({"client_id": ISSUED_CLIENT}), "refresh_token": "rt",
+        return 200, {"access_token": _unsigned_jwt({"client_id": ISSUED_CLIENT}), "refresh_token": "aigator-fake-api-key",
                      "id_token": _id_token(signing_key, seen["nonce"], oauth.REGISTRATION_CLIENT_ID),
                      "scope": oauth.PLAN_SCOPE}
 
@@ -213,7 +213,7 @@ def test_sign_out_revokes_the_refresh_token_at_the_discovered_endpoint():
     store = tokens.TokenStore(vault=FakeVault())
     account = "subscription/chatgpt/abc"
     store.save(account, {"client_id": ISSUED_CLIENT, "refresh_token": "rt-9",
-                         "access_token": "at", "access_expires_at": time.time() + 3600})
+                         "access_token": "aigator-fake-api-key", "access_expires_at": time.time() + 3600})
     sent = {}
 
     def post(url, data):
@@ -231,7 +231,7 @@ def test_sign_out_reports_unconfirmed_when_the_network_fails():
     store = tokens.TokenStore(vault=FakeVault())
     account = "subscription/chatgpt/abc"
     store.save(account, {"client_id": ISSUED_CLIENT, "refresh_token": "rt-9",
-                         "access_token": "at", "access_expires_at": time.time() + 3600})
+                         "access_token": "aigator-fake-api-key", "access_expires_at": time.time() + 3600})
 
     def post(url, data):
         raise ConnectionError("offline")

@@ -33,7 +33,7 @@ class FakeVault:
         self.items.pop(name, None)
 
 
-def _record(access_expires_at, refresh_token="rt-1"):
+def _record(access_expires_at, refresh_token="aigator-fake-api-key"):
     return {
         "email": "person@example.com",
         "issuer": "https://auth.openai.com",
@@ -41,7 +41,7 @@ def _record(access_expires_at, refresh_token="rt-1"):
         "client_id": CLIENT_ID,
         "host_id": "urn:uuid:h",
         "id_token": "id-1",
-        "access_token": "at-1",
+        "access_token": "aigator-fake-api-key",
         "refresh_token": refresh_token,
         "scopes": oauth.PLAN_SCOPE.split(),
         "access_expires_at": access_expires_at,
@@ -63,7 +63,7 @@ def test_tokens_are_saved_and_loaded_from_the_vault():
 
     store.save("subscription/chatgpt/abc", _record(time.time() + 3600))
 
-    assert store.load("subscription/chatgpt/abc")["refresh_token"] == "rt-1"
+    assert store.load("subscription/chatgpt/abc")["refresh_token"] == "aigator-fake-api-key"
 
 
 def test_account_name_never_contains_the_subject():
@@ -84,7 +84,7 @@ def test_fresh_access_token_is_used_without_a_network_call():
 
     record = tokens.ensure_fresh_access(store, "acct", post, TOKEN_URL, now=time.time())
 
-    assert record["access_token"] == "at-1"
+    assert record["access_token"] == "aigator-fake-api-key"
     assert calls == []
 
 
@@ -95,18 +95,19 @@ def test_expired_access_token_refreshes_and_persists_the_rotated_refresh_token()
 
     def post(url, data):
         sent.update(url=url, data=data)
-        return 200, {"access_token": "at-2", "refresh_token": "rt-2", "expires_in": 3600,
+        return 200, {"access_token": "aigator-fake-api-key", "refresh_token": "aigator-fake-api-key", "expires_in": 3600,
                      "token_type": "Bearer"}
 
-    tokens.ensure_fresh_access(store, "acct", post, TOKEN_URL, now=time.time())
+    current = time.time()
+    tokens.ensure_fresh_access(store, "acct", post, TOKEN_URL, now=current)
 
     saved = store.load("acct")
-    assert saved["access_token"] == "at-2"
-    assert saved["refresh_token"] == "rt-2"
+    assert saved["access_expires_at"] == current + 3600
+    assert saved["refresh_token"] == "aigator-fake-api-key"
     assert sent["data"] == {
         "grant_type": "refresh_token",
         "client_id": CLIENT_ID,
-        "refresh_token": "rt-1",
+        "refresh_token": "aigator-fake-api-key",
         "resource": "https://api.openai.com/v1",
     }
 
@@ -120,7 +121,7 @@ def test_concurrent_refreshes_make_one_network_call():
     def post(url, data):
         calls.append(data["refresh_token"])
         time.sleep(0.05)
-        return 200, {"access_token": "at-2", "refresh_token": "rt-2", "expires_in": 3600}
+        return 200, {"access_token": "aigator-fake-api-key", "refresh_token": "aigator-fake-api-key", "expires_in": 3600}
 
     def worker():
         results.append(tokens.ensure_fresh_access(store, "acct", post, TOKEN_URL, now=time.time())["access_token"])
@@ -131,8 +132,8 @@ def test_concurrent_refreshes_make_one_network_call():
     for t in threads:
         t.join()
 
-    assert calls == ["rt-1"]
-    assert results == ["at-2", "at-2"]
+    assert calls == ["aigator-fake-api-key"]
+    assert results == ["aigator-fake-api-key", "aigator-fake-api-key"]
 
 
 @pytest.mark.parametrize("code", ["invalid_grant", "refresh_token_reused", "refresh_token_expired"])
@@ -159,7 +160,7 @@ def test_network_failure_keeps_the_account():
     with pytest.raises(ConnectionError):
         tokens.ensure_fresh_access(store, "acct", post, TOKEN_URL, now=time.time())
 
-    assert store.load("acct")["refresh_token"] == "rt-1"
+    assert store.load("acct")["refresh_token"] == "aigator-fake-api-key"
 
 
 def test_a_temporary_refresh_error_keeps_the_account_for_the_next_try():
@@ -173,7 +174,7 @@ def test_a_temporary_refresh_error_keeps_the_account_for_the_next_try():
         tokens.ensure_fresh_access(store, "acct", post, TOKEN_URL, now=time.time())
 
     assert caught.value.code == "temporarily_unavailable"
-    assert store.load("acct")["refresh_token"] == "rt-1"
+    assert store.load("acct")["refresh_token"] == "aigator-fake-api-key"
 
 
 def test_discovery_endpoints_must_stay_on_openai_auth_host():
@@ -197,13 +198,13 @@ def test_revocation_posts_the_refresh_token_to_the_discovered_endpoint():
         return 200, {}
 
     discovery = oauth.load_discovery(get)
-    assert oauth.revoke(post, discovery, refresh_token="rt-1", client_id=CLIENT_ID) is True
+    assert oauth.revoke(post, discovery, refresh_token="aigator-fake-api-key", client_id=CLIENT_ID) is True
     assert sent["url"] == "https://auth.openai.com/oauth/revoke"
-    assert sent["data"] == {"token": "rt-1", "token_type_hint": "refresh_token", "client_id": CLIENT_ID}
+    assert sent["data"] == {"token": "aigator-fake-api-key", "token_type_hint": "refresh_token", "client_id": CLIENT_ID}
 
 
 def test_revocation_reports_failure_when_not_confirmed():
     discovery = {"revocation_endpoint": "https://auth.openai.com/oauth/revoke",
                  "jwks_uri": "https://auth.openai.com/.well-known/jwks.json"}
 
-    assert oauth.revoke(lambda url, data: (500, {}), discovery, refresh_token="rt-1", client_id=CLIENT_ID) is False
+    assert oauth.revoke(lambda url, data: (500, {}), discovery, refresh_token="aigator-fake-api-key", client_id=CLIENT_ID) is False

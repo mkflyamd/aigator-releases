@@ -35,7 +35,7 @@ class FakeVault:
 def _store_with_fresh_token(account):
     store = tokens.TokenStore(FakeVault())
     store.save(account, {
-        "client_id": "c", "refresh_token": "r", "access_token": "tok-access",
+        "client_id": "c", "refresh_token": "r", "access_token": "aigator-fake-api-key",
         "access_expires_at": time.time() + 3600,
     })
     return store
@@ -83,7 +83,7 @@ def test_the_list_is_read_with_the_plan_token_and_keeps_only_listed_models():
     listed = models.fetch_models(_store_with_fresh_token(account), account, _no_refresh,
                                  transport=httpx.MockTransport(handler))
 
-    assert seen == {"url": MODELS_URL, "auth": "Bearer tok-access"}
+    assert seen == {"url": MODELS_URL, "auth": "Bearer aigator-fake-api-key"}
     assert listed == [{"id": "model-a", "label": "Model A"}]
 
 
