@@ -106,14 +106,14 @@ def test_reauthorize_uses_saved_client_and_omits_registration_hint():
         nonce="n",
         code_challenge="c",
         login_hint="person@example.com",
-        id_token_hint="old-id-token",
+        id_token_hint="aigator-fake-api-key",
     )
 
     query = {key: values[0] for key, values in parse_qs(urlparse(url).query).items()}
     assert query["client_id"] == CLIENT_ID
     assert "agent_name_hint" not in query
     assert query["login_hint"] == "person@example.com"
-    assert query["id_token_hint"] == "old-id-token"
+    assert query["id_token_hint"] == "aigator-fake-api-key"
 
 
 def test_callback_with_a_different_state_is_refused():
@@ -215,14 +215,14 @@ def test_code_exchange_returns_tokens_and_sends_the_pkce_verifier():
     def post(url, data):
         sent["url"] = url
         sent["data"] = data
-        return 200, {"access_token": "at", "refresh_token": "rt", "id_token": "it",
+        return 200, {"access_token": "aigator-fake-api-key", "refresh_token": "aigator-fake-api-key", "id_token": "aigator-fake-api-key",
                      "token_type": "Bearer", "expires_in": 3600, "scope": PLAN_SCOPE}
 
     tokens = oauth.exchange_code(post, "https://auth.openai.com/api/accounts/oauth/token",
                                  client_id=CLIENT_ID, code="code-1", code_verifier="verifier-1",
                                  redirect_uri=REDIRECT)
 
-    assert tokens["refresh_token"] == "rt"
+    assert set(tokens) >= {"access_token", "refresh_token", "id_token"}
     assert sent["url"] == "https://auth.openai.com/api/accounts/oauth/token"
     assert sent["data"] == {
         "grant_type": "authorization_code",

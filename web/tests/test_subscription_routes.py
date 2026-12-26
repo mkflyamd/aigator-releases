@@ -80,7 +80,7 @@ def client():
 
 def _signed_in(vault, account="acct-1", email="person@example.com"):
     tokens.TokenStore(vault).save(account, {
-        "email": email, "client_id": "c", "refresh_token": "r", "access_token": "a",
+        "email": email, "client_id": "c", "refresh_token": "aigator-fake-api-key", "access_token": "aigator-fake-api-key",
         "access_expires_at": time.time() + 3600,
     })
     return account
@@ -430,8 +430,8 @@ def test_a_poll_returns_only_the_state_and_an_error_code(client, cfg, vault, mon
 
 
 def _saved_chatgpt_plan(cfg, vault):
-    vault.set_json("acct-1", {"email": "person@example.com", "client_id": "c", "refresh_token": "r",
-                              "access_token": "a", "access_expires_at": time.time() + 3600})
+    vault.set_json("acct-1", {"email": "person@example.com", "client_id": "c", "refresh_token": "aigator-fake-api-key",
+                              "access_token": "aigator-fake-api-key", "access_expires_at": time.time() + 3600})
     profile = manager.new_profile("chatgpt", "acct-1", LISTED)
     cfg["llm_profiles"].append(profile)
     return profile["id"]

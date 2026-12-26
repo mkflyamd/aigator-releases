@@ -35,7 +35,7 @@ class FakeVault:
 def _store_with_fresh_token(account):
     store = tokens.TokenStore(FakeVault())
     store.save(account, {
-        "client_id": "c", "refresh_token": "r", "access_token": "aigator-fake-api-key",
+        "client_id": "c", "refresh_token": "aigator-fake-api-key", "access_token": "aigator-fake-api-key",
         "access_expires_at": time.time() + 3600,
     })
     return store

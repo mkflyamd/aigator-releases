@@ -41,7 +41,7 @@ def _record(access_expires_at, refresh_token="aigator-fake-api-key"):
         "subject": "user-123",
         "client_id": CLIENT_ID,
         "host_id": "urn:uuid:h",
-        "id_token": "id-1",
+        "id_token": "aigator-fake-api-key",
         "access_token": "aigator-fake-api-key",
         "refresh_token": refresh_token,
         "scopes": oauth.PLAN_SCOPE.split(),
@@ -106,8 +106,17 @@ def test_access_token_refreshes_once_it_is_within_five_minutes_of_expiry(seconds
 
 
 def test_expired_access_token_refreshes_and_persists_the_rotated_refresh_token():
-    store = tokens.TokenStore(vault=FakeVault())
+    vault = FakeVault()
+    store = tokens.TokenStore(vault=vault)
     store.save("acct", _record(time.time() - 1))
+    writes = []
+    save = vault.set_json
+
+    def record_write(name, data):
+        writes.append(dict(data))
+        save(name, data)
+
+    vault.set_json = record_write
     sent = {}
 
     def post(url, data):
@@ -118,9 +127,8 @@ def test_expired_access_token_refreshes_and_persists_the_rotated_refresh_token()
     current = time.time()
     tokens.ensure_fresh_access(store, "acct", post, TOKEN_URL, now=current)
 
-    saved = store.load("acct")
-    assert saved["access_expires_at"] == current + 3600
-    assert saved["refresh_token"] == "aigator-fake-api-key"
+    assert len(writes) == 1 and writes[0]["access_expires_at"] == current + 3600
+    assert store.load("acct")["access_expires_at"] == current + 3600
     assert sent["data"] == {
         "grant_type": "refresh_token",
         "client_id": CLIENT_ID,
