@@ -1023,6 +1023,15 @@ async def _browser_task_impl(
     _stop_before_error = ""
     _payment_block_hit = ""
     try:
+        from llm.registry import get_active_profile
+
+        _profile = get_active_profile()
+        if _profile.get("type") == "subscription":
+            return {
+                "ok": False,
+                "error": "Browser tasks need an API key model. Switch the model in Settings, then try again.",
+            }
+
         from browser_use import Agent
         from browser_use.browser.profile import BrowserProfile
         from browser_use.browser.session import BrowserSession
@@ -1033,9 +1042,6 @@ async def _browser_task_impl(
 
         # Read API key from the active LLM profile (llm_profiles system).
         # Falls back to legacy cfg["api_key"] / env var for backwards compat.
-        from llm.registry import get_active_profile
-
-        _profile = get_active_profile()
         api_key = (
             _profile.get("api_key")
             or cfg.get("api_key")
