@@ -1127,36 +1127,43 @@ class RemoteRunner:
         """Retries each queued message while its agent is still busy, and gives up after PEER_HOLD_SECONDS.
         A retry runs in the background so the polling loop never waits on an agent's turn."""
         now = self._clock()
+        expired = []
         for queued in list(self._queued.values()):
             if queued.attempting:
                 continue
             if now - queued.started >= commands.PEER_HOLD_SECONDS:
-                self._queued.pop(queued.session_id, None)
-                await self._audit_refusal(queued.peer.name, "busy_expired", "It stayed busy until the wait ran out.", queued.text)
-                await self._post(commands.peer_hold_expired(queued.peer.name))
+                del self._queued[queued.session_id]
+                expired.append(queued)
             elif now >= queued.next_try:
                 queued.attempting = True
                 queued.next_try = now + QUEUE_RETRY_SECONDS
                 self._spawn(self._retry_queued(queued))
+        for queued in expired:
+            await self._audit_refusal(queued.peer.name, "busy_expired", "It stayed busy until the wait ran out.", queued.text)
+            await self._post(commands.peer_hold_expired(queued.peer.name))
 
-    async def _drop_switched_off(self, queued: _PeerWait) -> None:
-        self._queued.pop(queued.session_id, None)
+    async def _announce_switched_off(self, queued: _PeerWait) -> None:
         await self._audit_refusal(queued.peer.name, "switched_off", "Remote was switched off.", queued.text)
         await self._post(commands.peer_switched_off(queued.peer.name))
 
     async def _notify_queued_peers_dropped(self) -> None:
+        dropped = []
         for queued in list(self._queued.values()):
             if queued.attempting:
                 queued.dropped = True
             else:
-                await self._drop_switched_off(queued)
+                del self._queued[queued.session_id]
+                dropped.append(queued)
+        for queued in dropped:
+            await self._announce_switched_off(queued)
 
     async def _retry_queued(self, queued: _PeerWait) -> None:
         try:
             if self._queued.get(queued.session_id) is not queued:
                 return
             if queued.dropped:
-                await self._drop_switched_off(queued)
+                self._queued.pop(queued.session_id, None)
+                await self._announce_switched_off(queued)
                 return
             if not self.live:
                 return
@@ -1171,7 +1178,8 @@ class RemoteRunner:
             except PeerRefused as exc:
                 if exc.state in QUEUE_STATES:
                     if queued.dropped:
-                        await self._drop_switched_off(queued)
+                        self._queued.pop(queued.session_id, None)
+                        await self._announce_switched_off(queued)
                     return
                 self._queued.pop(queued.session_id, None)
                 await self._post(commands.peer_refused(queued.peer.name, exc.reason, permanent=exc.code not in TRANSIENT_REFUSALS))

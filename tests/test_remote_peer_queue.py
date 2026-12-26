@@ -1,5 +1,7 @@
 """A chat message to an agent that is mid-turn waits for it to finish, instead of being refused."""
 
+import asyncio
+
 import pytest
 
 import agent_wake
@@ -16,6 +18,42 @@ ASKING = "The agent is waiting for the user to answer a permission prompt."
 @pytest.fixture
 def pw(tmp_path):
     return PeerWorld(tmp_path, entry("MergeBrain"), entry("Design Head", state="suspended"))
+
+
+@pytest.fixture
+def two(tmp_path):
+    return PeerWorld(tmp_path, entry("MergeBrain"), entry("Reviewer"))
+
+
+async def second_peer_delivering(two, announce_name):
+    """Queues MergeBrain and Reviewer, then leaves Reviewer's retry mid-delivery. Whatever the runner awaits while
+    it reports MergeBrain lets that delivery finish, so Reviewer is sent while the runner is still working through the list."""
+    await baselined(two)
+    busy(two)
+    await two.say("@gator MergeBrain please rebase")
+    await two.say("@gator Reviewer please look")
+    first, second = two.runner._queued.values()
+    idle(two)
+    release = asyncio.Event()
+    deliver = two.gateway.deliver
+
+    async def gated(peer, text, sender_name):
+        await release.wait()
+        return await deliver(peer, text, sender_name)
+
+    two.gateway.deliver = gated
+    second.attempting = True
+    retry = asyncio.ensure_future(two.runner._retry_queued(second))
+    await asyncio.sleep(0)
+    announce = two.runner._audit_refusal
+
+    async def audit_then_let_the_second_land(name, *args):
+        if name == announce_name:
+            release.set()
+            await retry
+        await announce(name, *args)
+
+    two.runner._audit_refusal = audit_then_let_the_second_land
 
 
 def busy(pw, state="working", reason=BUSY):
@@ -100,7 +138,7 @@ async def test_switching_remote_off_while_a_message_waits_says_it_was_not_sent(p
     assert pw.runner._queued == {}
 
 
-async def test_a_retry_still_in_flight_when_remote_switches_off_reports_its_own_outcome(pw):
+async def test_a_retry_still_in_flight_when_remote_switches_off_is_left_to_report_itself(pw):
     await baselined(pw)
     busy(pw)
     await pw.say("@gator MergeBrain please rebase")
@@ -256,3 +294,24 @@ async def test_the_wake_gateway_passes_on_what_the_agent_was_doing(monkeypatch):
     with pytest.raises(PeerRefused) as raised:
         await WakeGateway().deliver(Peer(entry("MergeBrain")), "hi", "Teams chat")
     assert (raised.value.code, raised.value.state) == ("not_ready", "working")
+
+
+async def test_switching_off_does_not_call_a_message_unsent_that_went_out_while_an_earlier_one_was_reported(two):
+    await second_peer_delivering(two, "MergeBrain")
+    two.runner.sync_enabled(False)
+    await tick(two)
+    assert two.gateway.sent == [("Reviewer", "please look", "Teams chat")]
+    assert commands.peer_switched_off("MergeBrain") in two.channel.posted
+    assert commands.peer_switched_off("Reviewer") not in two.channel.posted
+    assert two.runner._queued == {}
+
+
+async def test_a_wait_that_ran_out_does_not_call_a_message_expired_that_went_out_while_an_earlier_one_was_reported(two):
+    await second_peer_delivering(two, "MergeBrain")
+    two.clock.now += commands.PEER_HOLD_SECONDS
+    await two.runner.tick()
+    await settled(two.runner)
+    assert two.gateway.sent == [("Reviewer", "please look", "Teams chat")]
+    assert commands.peer_hold_expired("MergeBrain") in two.channel.posted
+    assert commands.peer_hold_expired("Reviewer") not in two.channel.posted
+    assert two.runner._queued == {}
