@@ -28,7 +28,7 @@ def host_id(vault=_secure_store) -> str:
 
 
 class CallbackListener:
-    def __init__(self) -> None:
+    def __init__(self, expected_state: str) -> None:
         self._results: queue.Queue = queue.Queue(maxsize=1)
         results = self._results
 
@@ -38,8 +38,12 @@ class CallbackListener:
                 if parsed.path != CALLBACK_PATH:
                     self.send_error(404)
                     return
+                query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+                if query.get("state") != expected_state:
+                    self.send_error(400)
+                    return
                 try:
-                    results.put_nowait({k: v[0] for k, v in parse_qs(parsed.query).items()})
+                    results.put_nowait(query)
                 except queue.Full:
                     pass
                 self.send_response(200)
@@ -80,7 +84,7 @@ def sign_in(*, open_browser: Callable[[str], None], store: tokens.TokenStore, po
     verifier, challenge = oauth.new_pkce()
     state = oauth.new_state()
     nonce = oauth.new_state()
-    listener = CallbackListener()
+    listener = CallbackListener(state)
     try:
         url = oauth.build_authorize_url(
             client_id=client_id,

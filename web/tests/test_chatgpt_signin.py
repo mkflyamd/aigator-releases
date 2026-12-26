@@ -92,7 +92,7 @@ def test_host_id_is_created_once_and_kept():
 
 
 def test_callback_listener_is_loopback_and_delivers_the_query():
-    listener = signin.CallbackListener()
+    listener = signin.CallbackListener("s1")
     try:
         host = urlparse(listener.redirect_uri).hostname
         assert host == "127.0.0.1"
@@ -104,7 +104,7 @@ def test_callback_listener_is_loopback_and_delivers_the_query():
 
 
 def test_callback_listener_ignores_other_paths():
-    listener = signin.CallbackListener()
+    listener = signin.CallbackListener("s1")
     try:
         base = listener.redirect_uri.rsplit("/auth/callback", 1)[0]
         with pytest.raises(urllib.error.HTTPError) as caught:
@@ -151,19 +151,47 @@ def test_sign_in_stores_the_issued_client_and_returns_the_account(signing_key):
     assert seen["client_id"] == oauth.REGISTRATION_CLIENT_ID
 
 
-def test_sign_in_with_a_wrong_state_stores_nothing(signing_key):
+def test_a_callback_with_a_wrong_state_never_completes_the_sign_in(signing_key):
     store = tokens.TokenStore(vault=FakeVault())
 
     def open_browser(url):
         query = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
-        urllib.request.urlopen(f"{query['redirect_uri']}?code=code-1&state=forged").read()
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(f"{query['redirect_uri']}?code=code-1&state=forged")
+        assert refused.value.code == 400
 
     with pytest.raises(oauth.OAuthError) as caught:
         signin.sign_in(open_browser=open_browser, store=store, post=lambda u, d: (200, {}),
-                       get=_get(_jwks(signing_key)), host_id_value="urn:uuid:h", timeout=5)
+                       get=_get(_jwks(signing_key)), host_id_value="urn:uuid:h", timeout=1)
 
-    assert caught.value.code == "state_mismatch"
+    assert caught.value.code == "sign_in_timed_out"
     assert store.load(tokens.account_key("user-123")) is None
+
+
+def test_a_callback_for_another_attempt_is_refused_and_the_right_one_still_signs_in(signing_key):
+    store = tokens.TokenStore(vault=FakeVault())
+    seen = {}
+
+    def open_browser(url):
+        query = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
+        seen["nonce"] = query["nonce"]
+        seen["client_id"] = query["client_id"]
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(f"{query['redirect_uri']}?code=stray&state=forged")
+        assert refused.value.code == 400
+        urllib.request.urlopen(f"{query['redirect_uri']}?code=code-1&state={query['state']}").read()
+
+    def post(url, data):
+        access = _unsigned_jwt({"client_id": ISSUED_CLIENT, "aud": "https://api.openai.com/v1"})
+        return 200, {"access_token": access, "refresh_token": "aigator-fake-api-key",
+                     "id_token": _id_token(signing_key, seen["nonce"], seen["client_id"]),
+                     "scope": oauth.PLAN_SCOPE, "expires_in": 3600}
+
+    account = signin.sign_in(open_browser=open_browser, store=store, post=post, get=_get(_jwks(signing_key)),
+                             host_id_value="urn:uuid:11111111-2222-4333-8444-555555555555", timeout=5)
+
+    assert account == tokens.account_key("user-123")
+    assert store.load(account) is not None
 
 
 def test_sign_in_without_the_plan_scope_is_refused(signing_key):
