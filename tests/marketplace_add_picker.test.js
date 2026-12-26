@@ -1,0 +1,565 @@
+// Skills "+ Add" pane: four-door picker, one step per door, review card,
+// install states, and Done / Failed cards. Same harness as
+// marketplace_p0_dom_render.test.js: a small DOM shim, functions pulled out of
+// marketplace-pane.js and run in vm.
+//
+// The Add tab is a state machine held in module state (_addFlow). These tests
+// drive it the way the user does: open the tab, click a picker row, type a
+// link, click Review, tick the trust box, click Install.
+
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const source = fs.readFileSync(
+  path.join(__dirname, '..', 'web', 'static', 'marketplace-pane.js'),
+  'utf8',
+);
+
+function fnSource(name) {
+  const re = new RegExp('(?:async\\s+)?function ' + name + '\\([^)]*\\)\\s*\\{[\\s\\S]*?\\n  \\}');
+  const match = source.match(re);
+  assert(match, name + ' not found in marketplace-pane.js');
+  return match[0];
+}
+
+// ── Minimal DOM shim ─────────────────────────────────────────────────────
+function makeDom() {
+  const domState = { activeElement: null };
+  let docKeydown = null;
+
+  class FakeEl {
+    constructor(tag) {
+      this.tag = tag;
+      this._textContent = '';
+      this.className = '';
+      this.dataset = {};
+      this.children = [];
+      this._attrs = {};
+      this.disabled = false;
+      this.title = '';
+      this.id = '';
+      this.value = '';
+      this.type = '';
+      this.checked = false;
+      this.style = { cssText: '', display: '' };
+      this._listeners = {};
+      this.isConnected = true;
+    }
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    }
+    removeChild(child) {
+      const i = this.children.indexOf(child);
+      if (i >= 0) this.children.splice(i, 1);
+      return child;
+    }
+    get firstChild() {
+      return this.children[0] || null;
+    }
+    setAttribute(k, v) {
+      this._attrs[k] = v;
+    }
+    getAttribute(k) {
+      return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null;
+    }
+    addEventListener(type, fn) {
+      (this._listeners[type] = this._listeners[type] || []).push(fn);
+    }
+    removeEventListener() {}
+    fire(type, ev) {
+      (this._listeners[type] || []).forEach((fn) => fn(ev || {}));
+    }
+    focus() {
+      domState.activeElement = this;
+    }
+    remove() {
+      this._removed = true;
+    }
+    contains(el) {
+      if (el === this) return true;
+      return this.children.some((c) => c.contains && c.contains(el));
+    }
+    set textContent(v) {
+      this._textContent = String(v == null ? '' : v);
+      this.children = [];
+    }
+    get textContent() {
+      if (this.children.length) return this.children.map((c) => c.textContent).join('');
+      return this._textContent;
+    }
+    // Shallow querySelector(All): finds by class token or [attr="val"].
+    _match(sel) {
+      const m = /^\.([\w-]+)$/.exec(sel);
+      if (m) return (this.className || '').split(/\s+/).includes(m[1]);
+      const a = /^\[([\w-]+)="([^"]*)"\]$/.exec(sel);
+      if (a) return this._attrs[a[1]] === a[2];
+      return false;
+    }
+    querySelector(sel) {
+      const all = this.querySelectorAll(sel);
+      return all[0] || null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (node) => {
+        for (const c of node.children) {
+          if (c._match && c._match(sel)) out.push(c);
+          if (c.children) walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+  }
+
+  const bodyEl = new FakeEl('body');
+  const document = {
+    createElement: (tag) => new FakeEl(tag),
+    createTextNode(text) {
+      const el = new FakeEl('#text');
+      el._textContent = String(text);
+      return el;
+    },
+    body: bodyEl,
+    get activeElement() {
+      return domState.activeElement;
+    },
+    set activeElement(el) {
+      domState.activeElement = el;
+    },
+    addEventListener(type, fn, capture) {
+      if (type === 'keydown' && capture) docKeydown = fn;
+    },
+    removeEventListener(type, fn, capture) {
+      if (type === 'keydown' && capture && docKeydown === fn) docKeydown = null;
+    },
+    dispatchEscape() {
+      const e = {
+        key: 'Escape',
+        _stopped: false,
+        _prevented: false,
+        stopPropagation() {
+          this._stopped = true;
+        },
+        preventDefault() {
+          this._prevented = true;
+        },
+      };
+      if (docKeydown) docKeydown(e);
+      return e;
+    },
+    hasKeydown() {
+      return docKeydown !== null;
+    },
+  };
+
+  return { document, domState, bodyEl };
+}
+
+function allText(el) {
+  if (!el) return [];
+  const texts = [];
+  if (!el.children || el.children.length === 0) {
+    if (el.textContent) texts.push(el.textContent);
+  }
+  for (const c of el.children || []) texts.push(...allText(c));
+  return texts;
+}
+function allClasses(el) {
+  if (!el) return [];
+  const classes = [];
+  if (el.className) classes.push(...el.className.split(/\s+/).filter(Boolean));
+  for (const c of el.children || []) classes.push(...allClasses(c));
+  return classes;
+}
+function findAllByClass(el, cls, out) {
+  out = out || [];
+  if (!el) return out;
+  if ((el.className || '').split(/\s+/).includes(cls)) out.push(el);
+  for (const c of el.children || []) findAllByClass(c, cls, out);
+  return out;
+}
+function findByClass(el, cls) {
+  return findAllByClass(el, cls)[0] || null;
+}
+function findByAttr(el, attr, val) {
+  if (!el) return null;
+  if (el._attrs[attr] === val) return el;
+  for (const c of el.children || []) {
+    const f = findByAttr(c, attr, val);
+    if (f) return f;
+  }
+  return null;
+}
+function findByText(el, text) {
+  if (!el) return null;
+  if (!el.children.length && el.textContent === text) return el;
+  for (const c of el.children || []) {
+    const f = findByText(c, text);
+    if (f) return f;
+  }
+  return null;
+}
+function countByClass(el, cls) {
+  return findAllByClass(el, cls).length;
+}
+
+// ── Context builder ──────────────────────────────────────────────────────
+// Pulls the Add-flow functions out of the IIFE and wires the module state they
+// read (_addFlow, _installed, ...) so they run as in the page.
+function makeCtx(dom, overrides) {
+  const ctx = vm.createContext(
+    Object.assign(
+      {
+        document: dom.document,
+        console,
+        Set,
+        Map,
+        Array,
+        Object,
+        String,
+        Number,
+        Boolean,
+        JSON,
+        Math,
+        Date,
+        encodeURIComponent,
+        setTimeout: (fn) => fn(),
+      },
+      overrides || {},
+    ),
+  );
+  const names = [
+    '_emptyAddFlow',
+    '_resetAddFlow',
+    '_redrawAdd',
+    '_pickDoor',
+    '_renderAdd',
+    '_renderPicker',
+    '_renderLinkStep',
+    '_renderFileStep',
+    '_renderWriteStep',
+    '_renderReviewCard',
+    '_renderDoneCard',
+    '_addBack',
+    '_addErrorRow',
+    '_addOrphanChoice',
+    '_linkKindFor',
+    '_reviewLink',
+    '_installFromReview',
+    '_installLocalPicked',
+    '_writeSkill',
+    '_writeReady',
+    '_installFromReview',
+    '_addInstallResult',
+    '_addLocalResult',
+    '_addStatusChip',
+    '_addProgressBar',
+    '_addEscape',
+    '_markInstalledSkill',
+    '_installLocalPicked',
+    '_errorMessage',
+  ];
+  // Provide module state the extracted functions read.
+  vm.runInContext('var _addFlow = null;', ctx);
+  vm.runInContext('var _addHost = null;', ctx);
+  vm.runInContext('var _installed = [];', ctx);
+  vm.runInContext('var _pendingHighlight = null;', ctx);
+  vm.runInContext('var _activeTab = "add";', ctx);
+  for (const name of names) {
+    const body =
+      '(function(){ try { ' +
+      fnSource(name) +
+      '; if (typeof ' +
+      name +
+      ' !== "undefined") this["' +
+      name +
+      '"] = ' +
+      name +
+      '; } catch(e) { this.__missing = (this.__missing||[]).concat("' +
+      name +
+      '"); } }).call(this);';
+    try {
+      vm.runInContext(body, ctx);
+    } catch (_) {
+      /* collected by the source checks instead */
+    }
+  }
+  return ctx;
+}
+
+// Every function the Add redesign introduces must exist at all.
+const REQUIRED = [
+  '_emptyAddFlow',
+  '_renderPicker',
+  '_renderLinkStep',
+  '_renderFileStep',
+  '_renderWriteStep',
+  '_renderReviewCard',
+  '_renderDoneCard',
+  '_linkKindFor',
+  '_reviewLink',
+  '_installFromReview',
+  '_addEscape',
+  '_markInstalledSkill',
+];
+for (const name of REQUIRED) {
+  assert(
+    new RegExp('function ' + name + '\\(').test(source),
+    name + ' must exist in marketplace-pane.js',
+  );
+}
+
+// ── Picker ───────────────────────────────────────────────────────────────
+{
+  const dom = makeDom();
+  const ctx = makeCtx(dom);
+  const content = dom.document.createElement('div');
+
+  // Desktop app: all four rows, each with a tile + label + one-line blurb.
+  ctx._resetAddFlow('picker', { desktop: true });
+  ctx._renderAdd(content);
+  const rows = findAllByClass(content, 'mp-add-opt');
+  assert.strictEqual(rows.length, 4, 'four picker rows in the desktop app');
+  const labels = allText(content);
+  for (const label of ['GitHub link', 'File or folder', 'Shared with you', 'Write your own']) {
+    assert(labels.includes(label), 'picker row "' + label + '"');
+  }
+  assert(labels.includes('Pick how you want to start'), 'picker subline');
+  assert(
+    labels.includes('A skill or plugin from a repo or folder on GitHub'),
+    'GitHub row blurb',
+  );
+  assert(labels.includes('A .zip, .skill or folder on this computer'), 'file row blurb');
+  assert(labels.includes('A link someone sent you'), 'shared row blurb');
+  assert(labels.includes('Describe it in plain words, no code'), 'write row blurb');
+  // Each row opens its step.
+  const githubRow = rows.find((r) => r.dataset.addDoor === 'github');
+  assert(githubRow, 'GitHub row is addressable');
+  githubRow.fire('click');
+  assert.strictEqual(ctx._addFlow.door, 'github', 'clicking a row opens that step');
+
+  // Browser: no File or folder row (the picker is an app capability).
+  const browser = dom.document.createElement('div');
+  ctx._resetAddFlow('picker', { desktop: false });
+  ctx._renderAdd(browser);
+  const bRows = findAllByClass(browser, 'mp-add-opt');
+  assert.strictEqual(bRows.length, 3, 'browser hides File or folder');
+  assert(
+    !allText(browser).includes('File or folder'),
+    'File or folder is gone in the browser',
+  );
+}
+
+// ── Link step: Review → card → Install ───────────────────────────────────
+(async () => {
+  {
+    const dom = makeDom();
+    const posted = [];
+    const ctx = makeCtx(dom, {
+      _postJson: async (url, payload) => {
+        posted.push({ url, payload });
+        if (url === '/api/marketplace/preview') {
+          return {
+            resp: { ok: true, status: 200 },
+            body: {
+              skill_id: 'quarterly-report',
+              name: 'Quarterly report builder',
+              description: 'Turns a spreadsheet into a one-page summary.',
+              files_count: 6,
+              total_size: 6 * 1024 * 1024,
+              warnings: [],
+              orphans: [],
+              is_plugin: false,
+            },
+          };
+        }
+        return { resp: { ok: true, status: 200 }, body: { ok: true, skill_id: 'quarterly-report' } };
+      },
+    });
+    ctx._resetAddFlow('github', { desktop: true });
+    const content = dom.document.createElement('div');
+    ctx._renderAdd(content);
+
+    const input = findByClass(content, 'mp-add-link-input');
+    assert(input, 'GitHub link step has a mono input');
+    assert.strictEqual(
+      input.getAttribute('placeholder'),
+      'https://github.com/owner/repo/tree/main/my-skill-or-plugin',
+      'placeholder matches the mock',
+    );
+    const reviewBtn = findByText(content, 'Review');
+    assert(reviewBtn, 'primary button says Review, not Fetch');
+    assert(!allText(content).includes('Fetch'), 'no Fetch anywhere');
+
+    input.value = 'https://github.com/acme/finance-skills/tree/main/quarterly-report';
+    await ctx._reviewLink();
+
+    assert.strictEqual(posted[0].url, '/api/marketplace/preview', 'Review previews the URL');
+    assert.strictEqual(posted[0].payload.url, input.value, 'the typed URL is sent');
+    const card = findByClass(content, 'mp-add-review');
+    assert(card, 'review card renders after Review');
+    const cardText = allText(content);
+    assert(cardText.includes('Quarterly report builder'), 'card shows the skill name');
+    assert(cardText.includes('Unverified source'), 'amber Unverified source chip');
+    assert(
+      cardText.some((t) => t.includes('This skill can run code on your machine.')),
+      'the trust warning sentence',
+    );
+    assert(
+      cardText.some((t) => t.includes('Will install') && t.includes('6 files')),
+      'file/size summary',
+    );
+    // After the card appears Review is a plain button and Install is the only primary.
+    const reviewAfter = findByText(content, 'Review');
+    assert(!/ap-card-btn primary/.test(reviewAfter.className), 'Review is no longer primary');
+    const install = findByText(content, 'Install');
+    assert(install, 'Install button appears');
+    assert(/ap-card-btn primary/.test(install.className), 'Install is the primary');
+    assert(install.disabled === true, 'Install is off until the trust box is ticked');
+
+    // Tick trust → Install enabled.
+    const trust = findByClass(content, 'mp-add-trust');
+    assert(trust, 'I trust this source box');
+    trust.checked = true;
+    trust.fire('change');
+    assert.strictEqual(install.disabled, false, 'trust tick enables Install');
+
+    // Install: the card stays, locks, shows the indeterminate progress.
+    await ctx._installFromReview();
+    const installPost = posted.find((p) => p.url === '/api/marketplace/install');
+    assert(installPost, 'Install posts to the install route');
+    assert.strictEqual(installPost.payload.consent, true, 'install carries consent');
+    assert.strictEqual(installPost.payload.skill_id, 'quarterly-report');
+    const done = findByClass(content, 'mp-add-done');
+    assert(done, 'Done card replaces the review card in place');
+    const doneText = allText(content);
+    assert(doneText.includes('Installed'), 'green Installed chip');
+    assert(doneText.includes('Ready to use. Type / in chat to pick it.'), 'ready sentence');
+    assert(findByText(content, 'View in Installed'), 'View in Installed button');
+    assert(findByText(content, 'Add another'), 'Add another button');
+    assert(!doneText.some((t) => t.includes('file 1 of')), 'no "file N of M" text');
+  }
+
+  // ── Error chip: field keeps what was typed ─────────────────────────────
+  {
+    const dom = makeDom();
+    const ctx = makeCtx(dom);
+    ctx._resetAddFlow('github', { desktop: true });
+    const content = dom.document.createElement('div');
+    ctx._renderAdd(content);
+    const input = findByClass(content, 'mp-add-link-input');
+    input.value = 'https://example.com/skills';
+    await ctx._reviewLink();
+    const chip = findByClass(content, 'mp-add-chip');
+    assert(chip, 'error shows a status chip');
+    assert(chip.textContent.includes('Not recognised'), 'chip word is "Not recognised"');
+    assert(
+      allText(content).includes('That isn\'t a GitHub link. Paste the address of a repo or folder.'),
+      'one sentence under the field',
+    );
+    assert.strictEqual(input.value, 'https://example.com/skills', 'the field keeps what was typed');
+  }
+
+  // Shared step: its own placeholder and "Not a Gator share link" error.
+  {
+    const dom = makeDom();
+    const ctx = makeCtx(dom);
+    ctx._resetAddFlow('shared', { desktop: true });
+    const content = dom.document.createElement('div');
+    ctx._renderAdd(content);
+    const input = findByClass(content, 'mp-add-link-input');
+    assert.strictEqual(input.getAttribute('placeholder'), 'ai-gator-skill://…', 'shared placeholder');
+    assert(findByText(content, 'Review'), 'shared step has its own Review');
+    input.value = 'https://gator.example/s/7f3k2q9x';
+    await ctx._reviewLink();
+    assert(
+      allText(content).includes("That isn't a Gator share link. It starts with ai-gator-skill://"),
+      'shared Not recognised sentence',
+    );
+  }
+
+  // ── Failed install stays on the card, passes detail through verbatim ────
+  {
+    const dom = makeDom();
+    let detail = 'The repository is private. Ask the owner for access.';
+    const ctx = makeCtx(dom, {
+      _postJson: async (url) => {
+        if (url === '/api/marketplace/preview') {
+          return {
+            resp: { ok: true, status: 200 },
+            body: { skill_id: 'a', name: 'A', files_count: 1, total_size: 100, warnings: [], orphans: [] },
+          };
+        }
+        return { resp: { ok: false, status: 400 }, body: { detail } };
+      },
+    });
+    ctx._resetAddFlow('github', { desktop: true });
+    const content = dom.document.createElement('div');
+    ctx._renderAdd(content);
+    findByClass(content, 'mp-add-link-input').value = 'https://github.com/a/b/tree/main/c';
+    await ctx._reviewLink();
+    findByClass(content, 'mp-add-trust').checked = true;
+    await ctx._installFromReview();
+    const card = findByClass(content, 'mp-add-review');
+    assert(card, 'the card stays on failure');
+    assert(findByText(content, 'Install failed'), 'red Install failed chip');
+    assert(allText(content).includes(detail), 'the route detail is shown verbatim');
+    assert(findByText(content, 'Try again'), 'primary becomes Try again');
+    assert(findByText(content, 'Cancel'), 'Cancel still there');
+    assert(
+      !allText(content).some((t) => t.includes('Something went wrong')),
+      'no fixed bucket sentence',
+    );
+  }
+
+  // ── Escape is inert while installing ───────────────────────────────────
+  {
+    const dom = makeDom();
+    let release;
+    const gate = new Promise((r) => {
+      release = r;
+    });
+    const ctx = makeCtx(dom, {
+      _postJson: async (url) => {
+        if (url === '/api/marketplace/preview') {
+          return {
+            resp: { ok: true, status: 200 },
+            body: { skill_id: 'a', name: 'A', files_count: 1, total_size: 100, warnings: [], orphans: [] },
+          };
+        }
+        await gate;
+        return { resp: { ok: true, status: 200 }, body: { ok: true, skill_id: 'a' } };
+      },
+    });
+    ctx._resetAddFlow('github', { desktop: true });
+    const content = dom.document.createElement('div');
+    ctx._renderAdd(content);
+    findByClass(content, 'mp-add-link-input').value = 'https://github.com/a/b/tree/main/c';
+    await ctx._reviewLink();
+    findByClass(content, 'mp-add-trust').checked = true;
+    const installPromise = ctx._installFromReview();
+    // Installing: the button reads "Installing…", chip + indeterminate bar show.
+    assert(findByText(content, 'Installing…'), 'button reads Installing…');
+    assert(findByText(content, 'Installing'), 'a pulsing Installing chip');
+    assert(findByClass(content, 'mp-add-progress'), 'an indeterminate progress bar');
+    // Escape during install goes nowhere.
+    dom.document.dispatchEscape();
+    assert.strictEqual(ctx._addFlow.door, 'github', 'Escape is inert while installing');
+    assert(findByClass(content, 'mp-add-review'), 'the card is still up');
+    release();
+    await installPromise;
+    // On Done, Escape returns to the picker (does not close the pane).
+    dom.document.dispatchEscape();
+    assert.strictEqual(ctx._addFlow.door, null, 'Escape on Done goes back to the picker');
+  }
+})().then(
+  () => console.log('marketplace_add_picker.test.js: ok'),
+  (err) => {
+    console.error(err);
+    process.exit(1);
+  },
+);
