@@ -870,6 +870,13 @@ def peer_switched_off(name: str) -> str:
     )
 
 
+def peer_delivery_uncertain(name: str) -> str:
+    return system_reply(
+        f"Could not confirm the message reached {peer_label(name)}.",
+        ["Check that agent before sending it again.", "`@gator/list` to see the agents you can message."],
+    )
+
+
 def peer_limit(name: str, limit: int, wait_seconds: float) -> str:
     return system_reply(
         f"That is {limit} messages to {peer_label(name)} in the last hour, the most allowed. Not sent.",

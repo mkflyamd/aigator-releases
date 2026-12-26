@@ -211,6 +211,7 @@ class RemoteRunner:
         self._holds: dict[str, tuple[str, float]] = {}
         self._queued: dict[str, _PeerWait] = {}
         self._enabled = False
+        self._switched_off = False
         self._stop_failure_logged: float | None = None
         self._autosend_noticed = False
         self._window = ChatWindow(channel.name, state, clock)
@@ -259,6 +260,7 @@ class RemoteRunner:
                 self._state.set_disarmed(channel, False)
             self._window.close()
             self._drop_target()
+            self._switched_off = True
         self._enabled = enabled
         self._sync_guard()
         if not enabled:
@@ -1144,7 +1146,7 @@ class RemoteRunner:
 
     async def _retry_queued(self, queued: _PeerWait) -> None:
         try:
-            if not self._enabled or self._queued.get(queued.session_id) is not queued:
+            if not self.live or self._queued.get(queued.session_id) is not queued:
                 return
             wait = self._peers.limiter.wait_seconds(queued.peer.session_id)
             if wait:
@@ -1161,10 +1163,10 @@ class RemoteRunner:
                 await self._post(commands.peer_refused(queued.peer.name, exc.reason, permanent=exc.code not in TRANSIENT_REFUSALS))
                 return
             except Exception as exc:
-                _log.warning("Remote control could not deliver a queued message: %s", type(exc).__name__)
+                _log.warning("Remote control could not confirm a queued message was delivered: %s", type(exc).__name__)
                 self._queued.pop(queued.session_id, None)
-                await self._audit_refusal(queued.peer.name, "delivery_failed", "The message could not be delivered.", queued.text)
-                await self._post(commands.peer_refused(queued.peer.name, "The message could not be delivered.", permanent=True))
+                await self._audit_refusal(queued.peer.name, "delivery_uncertain", "The delivery could not be confirmed.", queued.text)
+                await self._post(commands.peer_delivery_uncertain(queued.peer.name))
                 return
             self._queued.pop(queued.session_id, None)
             await self._delivered(queued.peer, delivery, queued.project)
@@ -2134,6 +2136,9 @@ class RemoteRunner:
 
     async def tick(self) -> None:
         self._sync_guard()
+        if self._switched_off:
+            self._switched_off = False
+            await self._notify_queued_peers_dropped()
         if self.live and (count := self._guard.dropped_to_announce()):
             await self._post(commands.slow_down(self._guard.wait_seconds(), count))
         if self._master.active():

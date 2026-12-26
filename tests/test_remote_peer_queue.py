@@ -163,7 +163,7 @@ async def test_a_retry_in_flight_when_remote_switches_off_reports_its_own_outcom
     assert pw.runner._queued == {}
 
 
-async def test_a_message_that_cannot_be_delivered_is_dropped_with_a_notice(pw):
+async def test_a_delivery_that_fails_partway_is_reported_as_unconfirmed(pw):
     await baselined(pw)
     busy(pw)
     await pw.say("@gator MergeBrain please rebase")
@@ -174,9 +174,20 @@ async def test_a_message_that_cannot_be_delivered_is_dropped_with_a_notice(pw):
 
     pw.gateway.deliver = broken
     await tick(pw)
-    assert pw.channel.posted[-1] == commands.peer_refused(
-        "MergeBrain", "The message could not be delivered.", permanent=True
-    )
+    assert pw.channel.posted[-1] == commands.peer_delivery_uncertain("MergeBrain")
+    assert pw.runner._queued == {}
+
+
+async def test_switching_remote_off_and_on_before_a_tick_still_says_the_message_was_not_sent(pw):
+    await baselined(pw)
+    busy(pw)
+    await pw.say("@gator MergeBrain please rebase")
+    pw.runner.sync_enabled(False)
+    pw.runner.sync_enabled(True)
+    idle(pw)
+    await tick(pw)
+    assert pw.channel.posted[-1] == commands.peer_switched_off("MergeBrain")
+    assert pw.gateway.sent == []
     assert pw.runner._queued == {}
 
 
