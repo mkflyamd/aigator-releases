@@ -7,6 +7,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
+import httpx
 import pytest
 
 import llm.registry as registry
@@ -319,6 +320,23 @@ def test_a_failed_sign_out_still_removes_the_account_and_says_so(client, cfg, va
     body = client.delete(f"{SUBS}/p1?sign_out=true", headers=HEADERS).json()
 
     assert body["signed_out"] is False
+    assert cfg["llm_profiles"] == []
+    assert vault.items.get(account) is None
+
+
+def test_a_discovery_outage_still_removes_the_account_and_says_so(client, cfg, vault, monkeypatch):
+    account = _signed_in(vault)
+    cfg["llm_profiles"] = [{"id": "p1", "type": "subscription", "provider": "chatgpt", "account": account}]
+
+    def unavailable(url, **kwargs):
+        return httpx.Response(503, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(manager.httpx, "get", unavailable)
+
+    response = client.delete(f"{SUBS}/p1?sign_out=true", headers=HEADERS)
+
+    assert response.status_code == 200
+    assert response.json()["signed_out"] is False
     assert cfg["llm_profiles"] == []
     assert vault.items.get(account) is None
 

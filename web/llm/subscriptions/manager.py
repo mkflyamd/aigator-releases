@@ -185,7 +185,10 @@ def _oauth_post(url: str, data: dict) -> tuple[int, dict]:
 def _oauth_get(url: str) -> dict:
     try:
         response = httpx.get(url, timeout=_TIMEOUT_SECONDS)
-    except httpx.TransportError as exc:
+        response.raise_for_status()
+        body = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
         raise ConnectionError("network") from exc
-    response.raise_for_status()
-    return response.json()
+    if not isinstance(body, dict):
+        raise ConnectionError("network")
+    return body
