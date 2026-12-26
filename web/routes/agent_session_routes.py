@@ -1,21 +1,24 @@
 """Agent session history: this project's past and live agent sessions.
 
-GET only. Resume goes through POST /api/generic-agent/terminal (resume_id), which
-already requires CSRF, so nothing here mutates state.
+Resume goes through POST /api/generic-agent/terminal (resume_id), which already
+requires CSRF. The one write here, POST /api/agent-keep-open, is CSRF-protected too.
 """
 
 from __future__ import annotations
 
 import asyncio
-
-from fastapi import APIRouter, HTTPException, Query
+import uuid
 
 import agent_handoff
 import agent_liveness
 import agent_sessions
 import agent_state
 import agent_suspend
+import claude_model_picker
 import generic_agent
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
+from security import verify_csrf
 from skills.code_agent import projects as code_projects
 
 router = APIRouter()
@@ -49,6 +52,7 @@ def _live_terminals(pty: list[str]) -> list[dict]:
 def _join_live_processes(records: list[dict], redact) -> list[dict]:
     """Mark sessions open outside Gator and show the live process's own name for any live session."""
     import pty_client
+
     from routes import terminal
 
     newest = {}
@@ -106,6 +110,64 @@ async def list_agent_sessions(project_name: str, pty: list[str] = Query(default=
 @router.get("/api/agent-state")
 async def agent_state_for(pty: list[str] = Query(default=[])):
     return {"states": await asyncio.to_thread(agent_state.read_states, pty)}
+
+
+def _session_for_pty(pty_id: str) -> str | None:
+    try:
+        uuid.UUID(pty_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid terminal id.")
+    from routes import terminal
+
+    live = terminal.live_pty_labels().get(pty_id) or {}
+    if live.get("session_id"):
+        return live["session_id"]
+    record = agent_suspend.suspended_record(pty_id) or {}
+    return record.get("session_id") or agent_state.read_session(pty_id)
+
+
+@router.get("/api/agent-keep-open")
+async def keep_open_for(pty: str):
+    session_id = await asyncio.to_thread(_session_for_pty, pty)
+    kept_tabs = len(await asyncio.to_thread(agent_suspend.keep_open_sessions))
+    if session_id is None:
+        return {"keep_open": False, "session_known": False, "kept_tabs": kept_tabs}
+    keep_open = await asyncio.to_thread(agent_suspend.is_kept, session_id)
+    return {"keep_open": keep_open, "session_known": True, "kept_tabs": kept_tabs}
+
+
+class KeepOpenRequest(BaseModel):
+    pty_session_id: str
+    keep: bool
+
+
+@router.post("/api/agent-keep-open", dependencies=[Depends(verify_csrf)])
+async def set_keep_open(req: KeepOpenRequest):
+    session_id = await asyncio.to_thread(_session_for_pty, req.pty_session_id)
+    if session_id is None:
+        raise HTTPException(status_code=409, detail="Keep open is available once the agent has replied.")
+    await asyncio.to_thread(agent_suspend.set_keep_open, session_id, req.keep)
+    return {"keep_open": req.keep}
+
+
+@router.get("/api/agent-model-choices")
+async def model_choices_for(agent: str):
+    if agent != "claude":
+        return {"models": [], "current": None, "pinned": False, "saved": False}
+
+    def load() -> dict:
+        from llm.registry import available_models
+
+        saved = claude_model_picker.saved_model()
+        pinned = claude_model_picker.pinned_model()
+        return {
+            "models": available_models(),
+            "current": saved or pinned,
+            "pinned": bool(pinned),
+            "saved": bool(saved),
+        }
+
+    return await asyncio.to_thread(load)
 
 
 @router.get("/api/agent-sessions/{agent}/{session_id}/preview")

@@ -27128,6 +27128,105 @@ body.tab-fullscreen {
 .gtp-new-menu-item .gtp-tab-icon {
   margin-right: 8px;
 }
+.gtp-chip-menu {
+  min-width: 240px;
+  max-width: 320px;
+}
+.gtp-chip-foot {
+  padding: 0.25rem 0.6rem;
+  font-size: 0.75rem;
+  opacity: 0.8;
+}
+.gtp-chip-keep {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  margin-top: 4px;
+  border-top: 1px solid rgba(127, 127, 127, 0.3);
+  border-radius: 0;
+}
+.gtp-chip-keep-sub {
+  font-size: 0.72rem;
+  opacity: 0.75;
+}
+.gtp-chip-ask {
+  padding: 0.5rem 0.6rem;
+  border-top: 1px solid rgba(127, 127, 127, 0.3);
+  font-size: 0.8rem;
+}
+.gtp-chip-ask-text {
+  margin-bottom: 6px;
+}
+.gtp-chip-ask button {
+  margin-right: 6px;
+  padding: 0.25rem 0.6rem;
+  border-radius: 5px;
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+.gtp-tab-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 170px;
+  height: 18px;
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid rgba(127, 127, 127, 0.35);
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.7rem;
+  line-height: 1;
+  white-space: nowrap;
+  opacity: 0.8;
+}
+button.gtp-tab-chip {
+  cursor: pointer;
+}
+button.gtp-tab-chip:hover,
+button.gtp-tab-chip[aria-expanded='true'] {
+  opacity: 1;
+  background: rgba(127, 127, 127, 0.2);
+}
+.gtp-tab-chip--readonly {
+  border-style: dashed;
+}
+.gtp-tab-chip--pinned .gtp-tab-chip-text {
+  font-style: italic;
+}
+.gtp-tab-chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gtp-tab-chip--warn {
+  opacity: 1;
+  border-color: #d89a2b;
+  color: #d89a2b;
+}
+.gtp-tab-chip-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.gtp-tab-chip-caret {
+  flex: none;
+}
+.gtp-suspended-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.gtp-suspended-cost {
+  font-size: 0.8rem;
+  opacity: 0.75;
+}
 .gtp-startup {
   position: absolute;
   left: 12px;

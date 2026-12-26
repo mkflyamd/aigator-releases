@@ -136,6 +136,17 @@ class El {
   closest() {
     return null;
   }
+  get isConnected() {
+    let el = this;
+    while (el.parentElement) el = el.parentElement;
+    return el === this.doc.body;
+  }
+  replaceWith(next) {
+    const parent = this.parentElement;
+    if (!parent) return;
+    parent.insertBefore(next, this);
+    this.remove();
+  }
   // A key pressed while `target` has focus: fires on the target, then bubbles to its ancestors.
   press(key) {
     const event = {
@@ -231,8 +242,9 @@ function agentStrip(order = ['a', 'b', 'c'], activeId = 'a', { popOut = false } 
   const header = ctx.document.createElement('div');
   header.id = 'tp-detail-header';
   ctx.document.body.appendChild(header);
-  // index.html loads tp-term-helpers.js before tp-generic-agent-terminal.js; keep that order.
+  // index.html loads tp-term-helpers.js and tab-model-chip.js before tp-generic-agent-terminal.js; keep that order.
   vm.runInContext(read('tp-term-helpers.js'), ctx);
+  vm.runInContext(read('tab-model-chip.js'), ctx);
   vm.runInContext(read('tp-generic-agent-terminal.js'), ctx);
   const calls = [];
   ctx.calls = calls;
@@ -329,13 +341,58 @@ test('keys pressed on a control inside a tab do not activate or move the tab', (
 test('the session actions and close buttons have explicit names, as does the new-terminal button', () => {
   const { strip } = agentStrip(['a', 'b'], 'a', { popOut: true });
   const tab = tabsOf(strip)[0];
-  const buttons = tab.children.filter((c) => c.tag === 'button');
+  const buttons = tab.children.filter(
+    (c) => c.tag === 'button' && !c.className.includes('gtp-tab-chip'),
+  );
   assert.deepEqual(
     buttons.map((b) => b.getAttribute('aria-label')),
     ['Session actions', 'Close Claude a'],
   );
   assert.equal(buttons[0].getAttribute('aria-haspopup'), 'menu');
   assert.equal(strip.querySelector('.gtp-tab-new').getAttribute('aria-label'), 'New terminal');
+});
+
+test('a Claude tab shows its model chip beside the title, as a button that opens a menu', () => {
+  const { strip } = agentStrip(['a'], 'a');
+  const tab = tabsOf(strip)[0];
+  const chip = tab.children.find((c) => c.className.includes('gtp-tab-chip'));
+  assert.ok(chip, 'the chip is in the tab');
+  assert.equal(chip.tag, 'button');
+  assert.equal(chip.getAttribute('aria-haspopup'), 'menu');
+  assert.equal(chip.getAttribute('aria-expanded'), 'false');
+  assert.ok(
+    tab.children.indexOf(chip) > tab.children.findIndex((c) => c.className === 'gtp-tab-label'),
+    'the chip sits after the title',
+  );
+});
+
+test('picking a model sends /model to the terminal and confirms when the CLI says so', () => {
+  const { ctx, sessions } = agentStrip(['a'], 'a');
+  const sent = [];
+  sessions.a.ws = { readyState: 1, send: (d) => sent.push(JSON.parse(d)) };
+  ctx.__sess = sessions.a;
+  vm.runInContext(`_genAgentPickModel(__sess, 'claude-opus-5-5');`, ctx);
+  assert.deepEqual(sent, [{ type: 'input', data: '/model claude-opus-5-5\r' }]);
+  assert.equal(sessions.a._modelPending, true);
+  vm.runInContext(`_genAgentWatchModelOutput(__sess, 'noise\x1b[0m');`, ctx);
+  assert.equal(sessions.a._modelPending, true, 'unrelated output does not confirm');
+  vm.runInContext(`_genAgentWatchModelOutput(__sess, '\x1b[1mSet model to Opus 5.5\x1b[0m');`, ctx);
+  assert.equal(sessions.a._modelPending, false);
+  assert.equal(sessions.a._model, 'claude-opus-5-5');
+  assert.equal(sessions.a._modelFailed, false);
+});
+
+test('a model change the CLI never confirms shows the failure on the chip', () => {
+  const { ctx, sessions, strip } = agentStrip(['a'], 'a');
+  sessions.a.ws = { readyState: 1, send: () => {} };
+  ctx.__sess = sessions.a;
+  vm.runInContext(`_genAgentPickModel(__sess, 'claude-opus-5-5');`, ctx);
+  vm.runInContext(`_genAgentFinishModelChange(__sess, false);`, ctx);
+  assert.equal(sessions.a._modelPending, false);
+  assert.equal(sessions.a._modelFailed, true);
+  const chip = tabsOf(strip)[0].children.find((c) => c.className.includes('gtp-tab-chip'));
+  const text = chip.children.find((c) => c.className === 'gtp-tab-chip-text');
+  assert.equal(text.textContent, "Couldn't change model. Try again.");
 });
 
 test('re-rendering the agent strip keeps the selected state in step with the active session', () => {
