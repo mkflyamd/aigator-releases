@@ -253,10 +253,11 @@ const registryEnd = appLines.findIndex((l) => l.startsWith('const _googleWsConne
 const registryIds = appLines
   .slice(registryStart, registryEnd)
   .map((l) => {
-    const m = l.match(/^(?: {4}|  \{ )id: '([^']+)'/);
+    const m = l.match(/^(?: {4}|  \{ )id: ['"]([^'"]+)['"]/);
     return m ? m[1] : null;
   })
   .filter(Boolean);
+assert.ok(registryIds.length > 0, 'the registry scan finds app ids in app.js');
 
 const NOT_SIGN_IN = {
   gator: 'the chat itself',
