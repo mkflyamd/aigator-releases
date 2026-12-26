@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 import httpx
 import pytest
 
-from llm.subscriptions import make_subscription_provider, manager, outcomes
+from llm.subscriptions import make_subscription_provider, manager, outcomes, turn_tools
 from llm.subscriptions.copilot import acp, bridge, install
 from llm.subscriptions.copilot import provider as copilot_provider
 from llm.subscriptions.copilot.provider import CopilotError, CopilotProvider
@@ -294,3 +294,39 @@ def test_a_permission_request_for_a_built_in_tool_is_rejected_even_with_bridge_t
     events = asyncio.run(_collect(_provider(tmp_path), [{"role": "user", "content": "PERMISSION"}], tools=TOOLS))
 
     assert _done(events)["text"] == 'outcome {"outcome": "selected", "optionId": "r1"}'
+
+
+async def _call_bridge(token: str, name: str, arguments: dict) -> dict:
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=bridge.app), base_url="http://127.0.0.1") as client:
+        response = await client.post(bridge.MOUNT_PATH, json=body, headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 200
+    return response.json()
+
+
+def test_a_bridge_tool_call_during_the_turn_runs_the_turn_tools_runner(tmp_path):
+    calls = []
+
+    async def run(name, inputs):
+        calls.append((name, inputs))
+        return {"note": "text of " + inputs["id"]}
+
+    async def go():
+        turn = turn_tools.TurnTools(run=run, events=asyncio.Queue())
+        marker = turn_tools.current.set(turn)
+        seen = {}
+        try:
+            async for event in _provider(tmp_path, bridge_url=BRIDGE_URL).stream_turn(
+                    "", "", [{"role": "user", "content": "MCP"}], TOOLS):
+                if "token" not in seen and event["type"] == "text_delta" and event["text"].startswith("mcp "):
+                    seen["token"] = json.loads(event["text"][len("mcp "):])[0]["headers"][0]["value"][len("Bearer "):]
+                    seen["reply"] = await _call_bridge(seen["token"], "read_note", {"id": "n1"})
+        finally:
+            turn_tools.current.reset(marker)
+        return seen
+
+    seen = asyncio.run(go())
+
+    assert calls == [("read_note", {"id": "n1"})]
+    assert json.loads(seen["reply"]["result"]["content"][0]["text"]) == {"note": "text of n1"}
+    assert _bridge_refuses(seen["token"])
