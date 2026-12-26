@@ -250,3 +250,33 @@ def test_the_advertised_bridge_url_answers_without_a_redirect():
         assert [tool["name"] for tool in authorized.json()["result"]["tools"]] == ["read_note"]
     finally:
         bridge.revoke(issued)
+
+
+def test_identical_calls_in_flight_share_one_run():
+    async def go():
+        started, release, runs = asyncio.Event(), asyncio.Event(), []
+
+        async def run(name, inputs):
+            runs.append(name)
+            started.set()
+            await release.wait()
+            return {"note": "one"}
+
+        token = bridge.issue(TOOLS, run)
+        body = _rpc("tools/call", {"name": "read_note", "arguments": {"id": "n1"}})
+        try:
+            async with _client() as client:
+                first = asyncio.ensure_future(_post(client, body, token=token))
+                await started.wait()
+                second = asyncio.ensure_future(_post(client, body, token=token))
+                await asyncio.sleep(0.05)
+                release.set()
+                return runs, (await first).json(), (await second).json()
+        finally:
+            bridge.revoke(token)
+
+    runs, first, second = asyncio.run(go())
+
+    assert runs == ["read_note"]
+    assert first["result"] == second["result"]
+    assert "one" in first["result"]["content"][0]["text"]

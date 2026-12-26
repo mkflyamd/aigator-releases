@@ -25,7 +25,7 @@ class _Grant:
     def __init__(self, tools: dict[str, dict], run: ToolRunner) -> None:
         self.tools = tools
         self.run = run
-        self.calls: set[asyncio.Future] = set()
+        self.calls: dict[tuple[str, str], asyncio.Future] = {}
         self.revoked = False
 
 
@@ -55,7 +55,7 @@ def revoke(token: str) -> None:
     if grant is None:
         return
     grant.revoked = True
-    for call in list(grant.calls):
+    for call in list(grant.calls.values()):
         call.cancel()
 
 
@@ -87,10 +87,14 @@ def _result(text: str, is_error: bool) -> dict:
 
 
 async def _run(grant: _Grant, name: str, arguments: dict) -> dict:
-    call = asyncio.ensure_future(grant.run(name, arguments))
-    grant.calls.add(call)
+    key = (name, json.dumps(arguments, sort_keys=True, default=str))
+    call = grant.calls.get(key)
+    if call is None:
+        call = asyncio.ensure_future(grant.run(name, arguments))
+        grant.calls[key] = call
+        call.add_done_callback(lambda _: grant.calls.pop(key, None))
     try:
-        outcome = await call
+        outcome = await asyncio.shield(call)
     except asyncio.CancelledError:
         if not grant.revoked:
             raise
@@ -98,8 +102,6 @@ async def _run(grant: _Grant, name: str, arguments: dict) -> dict:
     except Exception:
         logger.exception("Copilot bridge tool %s failed", name)
         return _result("The tool did not finish.", is_error=True)
-    finally:
-        grant.calls.discard(call)
     outcome.pop("_images", None)
     return _result(json.dumps(outcome, default=str), is_error="error" in outcome)
 
