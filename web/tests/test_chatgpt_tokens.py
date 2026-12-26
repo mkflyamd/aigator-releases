@@ -162,6 +162,20 @@ def test_network_failure_keeps_the_account():
     assert store.load("acct")["refresh_token"] == "rt-1"
 
 
+def test_a_temporary_refresh_error_keeps_the_account_for_the_next_try():
+    store = tokens.TokenStore(vault=FakeVault())
+    store.save("acct", _record(time.time() - 1))
+
+    def post(url, data):
+        return 503, {"error": "temporarily_unavailable"}
+
+    with pytest.raises(oauth.OAuthError) as caught:
+        tokens.ensure_fresh_access(store, "acct", post, TOKEN_URL, now=time.time())
+
+    assert caught.value.code == "temporarily_unavailable"
+    assert store.load("acct")["refresh_token"] == "rt-1"
+
+
 def test_discovery_endpoints_must_stay_on_openai_auth_host():
     def get(url):
         return {"revocation_endpoint": "https://evil.example.com/revoke",
