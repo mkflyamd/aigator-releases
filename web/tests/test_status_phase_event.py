@@ -5,7 +5,6 @@ import pathlib
 
 import agent_loop
 
-SRC = (pathlib.Path(__file__).parent.parent / "agent_loop.py").read_text(encoding="utf-8")
 APP_JS = (pathlib.Path(__file__).parent.parent / "static" / "app.js").read_text(encoding="utf-8")
 
 
@@ -34,9 +33,9 @@ def test_a_heartbeat_is_marked_so_the_page_keeps_the_phase_clock():
     assert "heartbeat" not in _payload(agent_loop._sse_status("Running code...", started_at=1000.0))
 
 
-def test_both_loops_send_status_through_the_helper():
-    assert "json.dumps({'status': evt['status']})" not in SRC
-    assert SRC.count('_sse_status(evt["status"], evt.get("started_at"))') == 3
+def test_a_phase_event_from_a_loop_keeps_its_start_time_in_the_chat_frame():
+    event = _payload(agent_loop._tool_event_sse({"kind": "status", "status": "Searching Jira...", "started_at": 1000.5}))
+    assert event == {"status": "Searching Jira...", "started_at": 1000.5}
 
 
 def test_the_page_times_the_running_phase_without_more_events():

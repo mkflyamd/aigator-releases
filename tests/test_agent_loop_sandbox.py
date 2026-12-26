@@ -1,10 +1,11 @@
+import json
 import pathlib
 import sys
 from types import SimpleNamespace
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "web"))
 
-from agent_loop import _summarize_tool_calls
+from agent_loop import _summarize_tool_calls, _tool_event_sse
 
 
 def test_sandbox_telemetry_is_attached_to_the_tool_call_entry():
@@ -49,9 +50,10 @@ def test_runner_emits_sandbox_approval_event():
     assert {"kind": "sandbox_approval", "data": card} in events
 
 
-def test_both_stream_loops_forward_sandbox_approval():
-    src = (pathlib.Path(__file__).parent.parent / "web" / "agent_loop.py").read_text(encoding="utf-8")
-    assert src.count("yield f\"data: {json.dumps({'sandbox_approval': evt.get('data', {})})}\\n\\n\"") == 2
+def test_a_sandbox_approval_card_reaches_the_chat_as_its_own_frame():
+    card = {"id": "s-1"}
+    frame = _tool_event_sse({"kind": "sandbox_approval", "data": card})
+    assert frame == f"data: {json.dumps({'sandbox_approval': card})}\n\n"
 
 
 def _capture_run_python(monkeypatch):
