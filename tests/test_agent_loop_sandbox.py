@@ -142,3 +142,31 @@ def test_server_context_id_overwrites_model_supplied_one(monkeypatch):
     seen = _capture_run_python(monkeypatch)
     asyncio.run(app.execute_tool("run_python", {"code": "1", "_context_id": "victim-tab"}, context_id="tab-1"))
     assert seen["inputs"]["_context_id"] == "tab-1"
+
+
+class _SideEventProvider(_ToolThenEndProvider):
+    def __init__(self, event):
+        super().__init__()
+        self._event = event
+
+    async def stream_turn(self, model, system, msgs, tools):
+        yield {"type": "side", "event": self._event}
+        async for event in super().stream_turn(model, system, msgs, tools):
+            yield event
+
+
+@pytest.mark.parametrize("loop", [agent_loop._single_agent_loop, agent_loop.run_three_agent_loop],
+                         ids=["single-agent", "three-agent"])
+async def test_a_provider_side_approval_card_reaches_the_chat_through_the_loop(loop):
+    side = {"kind": "browser_confirm", "confirm_id": "c-9", "action": "Read your mail"}
+    expected = _tool_event_sse(side)
+    assert expected and "browser_confirm" in expected
+
+    async def fake_execute(name, inputs, **kw):
+        return {"ok": True}
+
+    tools = [{"name": "run_python", "description": "", "input_schema": {"type": "object", "properties": {}}}]
+    frames = [f async for f in loop(_SideEventProvider(side), "m", "s", [{"role": "user", "content": "hi"}], tools,
+                                    fake_execute, set(), {}, lambda *a, **k: None, "safe",
+                                    context_id="tab-1")]
+    assert expected in frames

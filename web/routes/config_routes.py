@@ -1451,8 +1451,8 @@ async def create_or_update_llm_profile(req: dict = Body(...)):
     else:
         profiles.append(profile)
 
-    # Auto-activate when this is the very first profile ever added
-    if is_new and len(profiles) == 1:
+    # Auto-activate when this is the very first profile ever added, plans included
+    if is_new and len(llm_profiles_with_plans(cfg)) == 1:
         cfg["llm_active_profile"] = profile["id"]
         _save_config(cfg)
         load_profile(profile)
