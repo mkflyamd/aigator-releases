@@ -109,18 +109,19 @@ def sign_in(*, open_browser: Callable[[str], None], store: tokens.TokenStore, po
                                    client_id=client_id, nonce=nonce)
 
     account = tokens.account_key(claims["sub"])
-    store.save(account, {
-        "email": claims.get("email", ""),
-        "issuer": claims["iss"],
-        "subject": claims["sub"],
-        "client_id": issued_client,
-        "host_id": host_id_value,
-        "id_token": issued["id_token"],
-        "access_token": issued["access_token"],
-        "refresh_token": issued["refresh_token"],
-        "scopes": issued.get("scope", "").split(),
-        "access_expires_at": time.time() + float(issued.get("expires_in", 3600)),
-    })
+    with tokens.lock_for(account):
+        store.save(account, {
+            "email": claims.get("email", ""),
+            "issuer": claims["iss"],
+            "subject": claims["sub"],
+            "client_id": issued_client,
+            "host_id": host_id_value,
+            "id_token": issued["id_token"],
+            "access_token": issued["access_token"],
+            "refresh_token": issued["refresh_token"],
+            "scopes": issued.get("scope", "").split(),
+            "access_expires_at": time.time() + float(issued.get("expires_in", 3600)),
+        })
     return account
 
 

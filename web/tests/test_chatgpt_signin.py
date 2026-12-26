@@ -244,3 +244,36 @@ def test_access_token_claims_are_read_without_trusting_them_for_auth():
     token = _unsigned_jwt({"client_id": ISSUED_CLIENT})
 
     assert oauth.access_token_claims(token)["client_id"] == ISSUED_CLIENT
+
+
+class _LockCheckingVault(FakeVault):
+    def __init__(self):
+        super().__init__()
+        self.locked_during_save = None
+
+    def set_json(self, name, data):
+        self.locked_during_save = tokens.lock_for(name).locked()
+        super().set_json(name, data)
+
+
+def test_sign_in_saves_the_account_while_holding_its_refresh_lock(signing_key):
+    vault = _LockCheckingVault()
+    store = tokens.TokenStore(vault=vault)
+    seen = {}
+
+    def open_browser(url):
+        query = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
+        seen["nonce"] = query["nonce"]
+        seen["client_id"] = query["client_id"]
+        urllib.request.urlopen(f"{query['redirect_uri']}?code=code-1&state={query['state']}").read()
+
+    def post(url, data):
+        access = _unsigned_jwt({"client_id": ISSUED_CLIENT, "aud": "https://api.openai.com/v1"})
+        return 200, {"access_token": access, "refresh_token": "aigator-fake-api-key",
+                     "id_token": _id_token(signing_key, seen["nonce"], seen["client_id"]),
+                     "scope": oauth.PLAN_SCOPE, "expires_in": 3600}
+
+    signin.sign_in(open_browser=open_browser, store=store, post=post, get=_get(_jwks(signing_key)),
+                   host_id_value="urn:uuid:11111111-2222-4333-8444-555555555555", timeout=5)
+
+    assert vault.locked_during_save is True

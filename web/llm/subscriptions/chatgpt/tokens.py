@@ -36,7 +36,7 @@ def account_key(subject: str) -> str:
     return "subscription/chatgpt/" + hashlib.sha256(subject.encode("utf-8")).hexdigest()[:16]
 
 
-def _lock_for(name: str) -> threading.Lock:
+def lock_for(name: str) -> threading.Lock:
     with _locks_guard:
         return _locks.setdefault(name, threading.Lock())
 
@@ -63,7 +63,7 @@ class TokenStore:
 def ensure_fresh_access(store: TokenStore, name: str, post, token_url: str,
                         now: float | None = None) -> dict:
     current = time.time() if now is None else now
-    with _lock_for(name):
+    with lock_for(name):
         record = store.load(name)
         if record is None:
             raise SignInRequired()
@@ -84,5 +84,10 @@ def ensure_fresh_access(store: TokenStore, name: str, post, token_url: str,
         record["access_token"] = body["access_token"]
         record["refresh_token"] = body["refresh_token"]
         record["access_expires_at"] = current + float(body.get("expires_in", 3600))
-        store.save(name, record)
+        try:
+            store.save(name, record)
+        except Exception as exc:
+            # The server already rotated the stored refresh token; without a saved replacement it can't be used again.
+            store.delete(name)
+            raise SignInRequired() from exc
         return record

@@ -22,7 +22,13 @@ def _store() -> tokens.TokenStore:
     return tokens.TokenStore()
 
 
-_attempts = manager.SignInAttempts(lambda cancel: manager.sign_in_with_chatgpt(_store(), cancel))
+def _discard_if_ownerless(account: str) -> None:
+    if _matching_profile(load_config(), "chatgpt", account) is None:
+        _store().delete(account)
+
+
+_attempts = manager.SignInAttempts(lambda cancel: manager.sign_in_with_chatgpt(_store(), cancel),
+                                   discard=_discard_if_ownerless)
 _installs = installer.InstallAttempts()
 
 

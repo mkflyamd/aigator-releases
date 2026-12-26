@@ -208,3 +208,23 @@ def test_revocation_reports_failure_when_not_confirmed():
                  "jwks_uri": "https://auth.openai.com/.well-known/jwks.json"}
 
     assert oauth.revoke(lambda url, data: (500, {}), discovery, refresh_token="aigator-fake-api-key", client_id=CLIENT_ID) is False
+
+
+def test_a_rotated_refresh_token_that_cannot_be_saved_asks_for_sign_in_again():
+    vault = FakeVault()
+    store = tokens.TokenStore(vault=vault)
+    store.save("acct", _record(time.time() - 1))
+
+    def refuse(name, data):
+        raise OSError("vault is locked")
+
+    vault.set_json = refuse
+
+    def post(url, data):
+        return 200, {"access_token": "aigator-fake-api-key", "refresh_token": "aigator-fake-api-key",
+                     "expires_in": 3600, "token_type": "Bearer"}
+
+    with pytest.raises(tokens.SignInRequired):
+        tokens.ensure_fresh_access(store, "acct", post, TOKEN_URL, now=time.time())
+
+    assert store.load("acct") is None

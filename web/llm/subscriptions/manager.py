@@ -31,6 +31,7 @@ NOT_ELIGIBLE = "not_eligible"
 RECHECK_SECONDS = 300
 RETRY_FIRST_SECONDS = 30
 RETRY_MAX_SECONDS = 900
+KEEP_FINISHED_SECONDS = 900
 
 
 def retry_wait_seconds(failures: int) -> float:
@@ -137,20 +138,42 @@ class Reachability:
 
 
 class SignInAttempts:
-    """Runs one sign-in at a time per attempt in a background thread; the route polls it."""
+    """Runs one sign-in at a time per attempt in a background thread; the route polls it.
 
-    def __init__(self, run: Callable[[threading.Event], str]) -> None:
+    An account that no attempt hands to a plan is passed to `discard` once its attempt is stale.
+    """
+
+    def __init__(self, run: Callable[[threading.Event], str], discard: Callable[[str], None] | None = None,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self._run = run
+        self._discard = discard
+        self._clock = clock
         self._lock = threading.Lock()
         self._attempts: dict[str, dict] = {}
 
     def start(self) -> str:
         attempt_id = uuid.uuid4().hex
-        record = {"state": "waiting", "error": None, "account": None, "cancel": threading.Event()}
+        record = {"state": "waiting", "error": None, "account": None, "finished": None,
+                  "cancel": threading.Event()}
         with self._lock:
+            stale = self._prune()
             self._attempts[attempt_id] = record
+        if self._discard is not None:
+            for account in stale:
+                self._discard(account)
         threading.Thread(target=self._finish, args=(record,), daemon=True).start()
         return attempt_id
+
+    def _prune(self) -> list[str]:
+        cutoff = self._clock() - KEEP_FINISHED_SECONDS
+        stale = []
+        for attempt_id, record in list(self._attempts.items()):
+            if record["finished"] is None or record["finished"] > cutoff:
+                continue
+            del self._attempts[attempt_id]
+            if record["state"] == "signed_in":
+                stale.append(record["account"])
+        return stale
 
     def poll(self, attempt_id: str) -> dict | None:
         with self._lock:
@@ -172,6 +195,7 @@ class SignInAttempts:
             if record["state"] == "waiting":
                 record["cancel"].set()
                 record["state"] = "cancelled"
+                record["finished"] = self._clock()
             return True
 
     def _finish(self, record: dict) -> None:
@@ -187,7 +211,10 @@ class SignInAttempts:
             state, error = "failed", "unexpected"
         with self._lock:
             if record["state"] == "waiting":
-                record.update(state=state, error=error, account=account)
+                record.update(state=state, error=error, account=account, finished=self._clock())
+                return
+        if account is not None and self._discard is not None:
+            self._discard(account)
 
 
 _OUTCOMES = {

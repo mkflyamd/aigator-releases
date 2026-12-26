@@ -518,3 +518,20 @@ def test_a_sign_in_whose_tokens_cannot_be_kept_ends_refused_and_the_user_stays_s
     body = client.get(SUBS).json()
     assert body["profiles"] == []
     assert body["chatgpt"] == {"can_store": False, "refused": tokens.REFUSED_MESSAGE}
+
+
+def test_an_abandoned_sign_in_removes_an_account_no_plan_uses(cfg, vault):
+    _signed_in(vault, "acct-1")
+
+    routes._discard_if_ownerless("acct-1")
+
+    assert vault.items.get("acct-1") is None
+
+
+def test_an_abandoned_sign_in_keeps_an_account_a_plan_still_uses(cfg, vault):
+    _signed_in(vault, "acct-1")
+    cfg["llm_profiles"].append({"id": "p-1", "type": "subscription", "provider": "chatgpt", "account": "acct-1"})
+
+    routes._discard_if_ownerless("acct-1")
+
+    assert vault.items.get("acct-1") is not None
