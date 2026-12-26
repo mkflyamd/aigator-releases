@@ -202,6 +202,8 @@
     if (flow.phase === 'waiting') {
       head.appendChild(chip('Waiting', ''));
       body.appendChild(fixLine('Finish signing in in your browser.', button('Cancel', 'btn-ghost btn-sm', cancelSignIn)));
+    } else if (flow.phase === 'adding') {
+      head.appendChild(chip('Setting up', ''));
     } else if (flow.phase === 'cannot-reach') {
       head.appendChild(chip("Can't reach ChatGPT", 'byos-dot-err'));
       body.appendChild(fixLine("Couldn't reach ChatGPT; your sign-in is still saved.", button('Try again', 'btn-ghost btn-sm', () => addChatGpt(flow.attemptId))));
