@@ -59,3 +59,9 @@ test('the ribbon has no dismiss timer: it is mounted with the tab and removed wi
   const unmounts = terminal.match(/_genAgentUnmountRibbon\(sess\)/g) || [];
   assert.ok(unmounts.length >= 3, 'restart overlay, detach and the remount');
 });
+
+test('the Keep open switch is a small one scoped to the ribbon', () => {
+  assert.match(rule('.gtp-ribbon-keep .toggle-track'), /width:\s*24px;[\s\S]*height:\s*14px/);
+  assert.match(rule('.gtp-ribbon-keep .toggle-track::after'), /width:\s*8px;[\s\S]*height:\s*8px/);
+  assert.match(rule('.gtp-ribbon-keep input:checked + .toggle-track::after'), /translateX\(10px\)/);
+});
