@@ -375,6 +375,22 @@ test('typing filters the options by name and by id', () => {
   assert.strictEqual(byClass(menu, 'gtp-chip-empty').hidden, true);
 });
 
+test('the tick marks the active model even when settings and the profile spell its id differently', () => {
+  const models = [{ id: 'Claude-Sonnet-5.5' }, { id: 'Claude-Haiku-5.5' }];
+  const ticked = (model) => {
+    const { menu } = api.buildMenu(menuOpts({ models, model }));
+    return rowsOf(menu)
+      .filter((r) => r.attributes['aria-selected'] === 'true')
+      .map((r) => r.title);
+  };
+  assert.deepStrictEqual(ticked('claude-sonnet-5-5'), ['Claude-Sonnet-5.5']);
+  assert.deepStrictEqual(ticked('Claude-Haiku-5.5'), ['Claude-Haiku-5.5']);
+  assert.deepStrictEqual(ticked('claude-opus-5-5'), []);
+  const { menu } = api.buildMenu(menuOpts({ models, model: 'claude-sonnet-5-5' }));
+  assert.strictEqual(rowsOf(menu)[0].children[0].textContent, '✓');
+  assert.strictEqual(rowsOf(menu)[1].children[0].textContent, '');
+});
+
 test('Up and Down move the highlight, wrap, and scroll it into view', () => {
   const { menu, search } = api.buildMenu(menuOpts());
   const rows = rowsOf(menu);

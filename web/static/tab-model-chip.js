@@ -22,6 +22,15 @@
   const MODEL_ID = /^claude-(opus|sonnet|haiku)-(\d+)(?:-(\d+))?/;
   let seq = 0;
 
+  // Settings and /model write ids like claude-sonnet-5-5; the profile lists Claude-Sonnet-5.5.
+  function sameModel(a, b) {
+    const key = (v) =>
+      String(v || '')
+        .toLowerCase()
+        .replace(/[.\-_\s]/g, '');
+    return !!a && !!b && key(a) === key(b);
+  }
+
   function modelLabel(id) {
     if (!id) return '';
     const m = MODEL_ID.exec(id);
@@ -293,13 +302,14 @@
       const row = el('div', 'gtp-new-menu-item gtp-chip-model');
       row.id = id + '-' + i;
       row.setAttribute('role', 'option');
-      row.setAttribute('aria-selected', m.id === o.model ? 'true' : 'false');
+      const selected = sameModel(m.id, o.model);
+      row.setAttribute('aria-selected', selected ? 'true' : 'false');
       if (o.busy) {
         row.setAttribute('aria-disabled', 'true');
         row.classList.add('gtp-chip-model--busy');
       }
       row.title = m.id;
-      row.appendChild(el('span', 'gtp-chip-check', m.id === o.model ? '✓' : ''));
+      row.appendChild(el('span', 'gtp-chip-check', selected ? '✓' : ''));
       row.appendChild(el('span', 'gtp-chip-model-name', name));
       row.addEventListener('mousedown', (e) => e.preventDefault());
       row.addEventListener('click', () => pick(m.id));
