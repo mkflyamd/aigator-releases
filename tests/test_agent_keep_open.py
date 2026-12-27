@@ -159,9 +159,28 @@ def test_post_keep_open_stores_the_session_and_returns_the_state(monkeypatch, st
     assert agent_suspend.is_kept("sess-1")
 
 
-def test_get_keep_open_reports_state_and_kept_tab_count(monkeypatch, store):
+def test_get_keep_open_counts_only_kept_sessions_with_an_open_terminal(monkeypatch, store):
+    from routes import terminal
+
     agent_suspend.set_keep_open("sess-1", True)
     agent_suspend.set_keep_open("sess-2", True)
+    agent_suspend.set_keep_open("closed-tab", True)
+    live = {pty_id(): labels("sess-1"), pty_id(): labels("sess-2"), pty_id(): labels("not-kept")}
+    monkeypatch.setattr(terminal, "live_pty_labels", lambda strict=False: live)
+    monkeypatch.setattr(agent_state, "read_session", lambda pty, taken=frozenset(): "sess-1")
+    app = FastAPI()
+    app.include_router(agent_session_routes.router)
+    r = TestClient(app).get("/api/agent-keep-open", params={"pty": pty_id()})
+    assert r.json() == {"keep_open": True, "session_known": True, "kept_tabs": 2}
+
+
+def test_get_keep_open_reports_state_and_kept_tab_count(monkeypatch, store):
+    from routes import terminal
+
+    agent_suspend.set_keep_open("sess-1", True)
+    agent_suspend.set_keep_open("sess-2", True)
+    live = {pty_id(): labels("sess-1"), pty_id(): labels("sess-2")}
+    monkeypatch.setattr(terminal, "live_pty_labels", lambda strict=False: live)
     monkeypatch.setattr(agent_state, "read_session", lambda pty, taken=frozenset(): "sess-1")
     app = FastAPI()
     app.include_router(agent_session_routes.router)

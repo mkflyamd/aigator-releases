@@ -126,10 +126,18 @@ def _session_for_pty(pty_id: str) -> str | None:
     return record.get("session_id") or agent_state.read_session(pty_id)
 
 
+def _kept_live_tabs() -> int:
+    """Kept sessions with a terminal open now; the store also holds sessions whose tab closed."""
+    from routes import terminal
+
+    live = {meta.get("session_id") for meta in terminal.live_pty_labels().values()}
+    return len(agent_suspend.keep_open_sessions() & live)
+
+
 @router.get("/api/agent-keep-open")
 async def keep_open_for(pty: str):
     session_id = await asyncio.to_thread(_session_for_pty, pty)
-    kept_tabs = len(await asyncio.to_thread(agent_suspend.keep_open_sessions))
+    kept_tabs = await asyncio.to_thread(_kept_live_tabs)
     if session_id is None:
         return {"keep_open": False, "session_known": False, "kept_tabs": kept_tabs}
     keep_open = await asyncio.to_thread(agent_suspend.is_kept, session_id)
