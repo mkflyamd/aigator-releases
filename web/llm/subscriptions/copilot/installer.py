@@ -88,8 +88,11 @@ class InstallAttempts:
         result = {"state": FAILED, "detail": ""}
         try:
             code, output = self._runner(argv, process.child_environment(os.environ))
-            if code == 0:
-                result = {"state": INSTALLED if self._find() else NEEDS_RESTART}
+            # winget exits non-zero when the helper is already there, so look before reading the code.
+            if self._find():
+                result = {"state": INSTALLED}
+            elif code == 0:
+                result = {"state": NEEDS_RESTART}
             else:
                 result = {"state": FAILED, "detail": output[-OUTPUT_LIMIT:].strip()}
         finally:

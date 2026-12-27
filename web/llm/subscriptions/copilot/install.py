@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -35,7 +34,10 @@ _STEPS: dict[str, tuple[InstallStep, ...]] = {
 }
 
 
-def find_binary(which: Callable[[str], str | None] = shutil.which) -> str | None:
+def find_binary(which: Callable[[str], str | None] | None = None) -> str | None:
+    if which is None:
+        # Also reads the current Windows PATH, so an install made since Gator started is found.
+        from generic_agent import _which as which
     return which(BINARY)
 
 

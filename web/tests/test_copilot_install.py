@@ -1,17 +1,19 @@
 import os
 import re
+import shutil
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 import pytest
 
+import generic_agent
 from llm.subscriptions import process
 from llm.subscriptions.copilot import install
 
 COPILOT_DIR = os.path.join(os.path.dirname(__file__), '..', 'llm', 'subscriptions', 'copilot')
 PLATFORMS = ("win32", "darwin", "linux")
-FAKE_SECRET = "aigator-fake-api-key"
+FAKE_SECRET = "aigator-fake-api-key"  # pragma: allowlist secret
 
 
 def test_finds_the_copilot_binary_on_path():
@@ -22,6 +24,15 @@ def test_finds_the_copilot_binary_on_path():
 
 def test_reports_missing_when_copilot_is_not_on_path():
     assert install.find_binary(which=lambda name: None) is None
+
+
+def test_finds_a_copilot_installed_after_gator_started(monkeypatch):
+    monkeypatch.setattr(generic_agent, "_windows_registry_path", lambda: "installed-later")
+    monkeypatch.setattr(
+        shutil, "which", lambda name, path=None: "found-copilot" if path == "installed-later" else None
+    )
+
+    assert install.find_binary() == "found-copilot"
 
 
 def test_only_looks_for_the_copilot_binary():

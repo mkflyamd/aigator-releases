@@ -10,7 +10,7 @@ import pytest
 
 from llm.subscriptions.copilot import install, installer
 
-FAKE_SECRET = "aigator-fake-api-key"
+FAKE_SECRET = "aigator-fake-api-key"  # pragma: allowlist secret
 
 
 def _wait_for_result(attempts, attempt_id, timeout=3.0):
@@ -146,6 +146,15 @@ def test_a_failed_install_keeps_only_the_end_of_the_output():
     assert result["state"] == installer.FAILED
     assert result["detail"].endswith("error: the package could not be installed")
     assert len(result["detail"]) <= installer.OUTPUT_LIMIT
+
+
+def test_an_already_installed_answer_from_the_package_manager_counts_as_installed():
+    runner = _runner(code=0x8A15002B, output="No newer package versions are available.")
+    attempts = installer.InstallAttempts(runner=runner, find=_found())
+
+    result = _wait_for_result(attempts, attempts.start("win32"))
+
+    assert result == {"state": installer.INSTALLED}
 
 
 def test_only_one_install_runs_at_a_time():
