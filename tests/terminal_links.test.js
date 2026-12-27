@@ -55,10 +55,17 @@ test('both pages load the handler before the terminals', () => {
   assert.ok(popout.indexOf('/static/term-links.js') < popout.indexOf('/static/terminal-popout.js'));
 });
 
-test('the pop-out window sends web links to the default browser', () => {
+test('the pop-out window sends only web links to the default browser', () => {
   const main = read('shell/main.js');
   const start = main.indexOf('popout.webContents.setWindowOpenHandler');
-  const handler = main.slice(start, main.indexOf("popout.webContents.on('will-navigate'", start));
-  assert.match(handler, /shell\.openExternal\(url\)/);
-  assert.match(handler, /return \{ action: 'deny' \}/);
+  const source = main.slice(start, main.indexOf("popout.webContents.on('will-navigate'", start));
+  const opened = [];
+  let handler;
+  vm.runInNewContext(source, {
+    popout: { webContents: { setWindowOpenHandler: (fn) => (handler = fn) } },
+    shell: { openExternal: async (url) => opened.push(url) },
+  });
+  const urls = ['https://example.test/a', 'file:///C:/Windows/System32/calc.exe', 'about:blank'];
+  for (const url of urls) assert.strictEqual(handler({ url }).action, 'deny');
+  assert.deepStrictEqual(opened, ['https://example.test/a']);
 });
