@@ -11,6 +11,7 @@ from security import verify_csrf
 
 MODELS = ["Claude-Sonnet-4.6", "gpt-5.5", "DeepSeek-V4-Pro"]
 ROWS = [
+    {"model": "Claude-Sonnet-4.6", "label": "Claude-Sonnet-4.6", "description": "via gateway"},
     {"model": "gpt-5.5", "label": "gpt-5.5", "description": "via gateway"},
     {"model": "DeepSeek-V4-Pro", "label": "DeepSeek-V4-Pro", "description": "via gateway"},
 ]
@@ -36,8 +37,19 @@ def _read():
     return json.loads(_settings().read_text(encoding="utf-8"))
 
 
-def test_build_rows_skips_claude_models():
+def test_build_rows_lists_claude_models_too():
     assert claude_model_picker.build_rows(MODELS) == ROWS
+
+
+def test_build_rows_skips_models_the_picker_already_lists():
+    rows = claude_model_picker.build_rows(["Claude-Sonnet-5-5", "Claude-Sonnet-5-6"], ("claude-sonnet-5-5",))
+    assert [r["model"] for r in rows] == ["Claude-Sonnet-5-6"]
+
+
+def test_sync_skips_a_model_pinned_in_a_default_slot():
+    _write({"env": {"ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-4-6"}})
+    claude_model_picker.sync_model_picker()
+    assert [r["model"] for r in _read()["modelPicker"]["options"]] == ["gpt-5.5", "DeepSeek-V4-Pro"]
 
 
 def test_sync_preserves_other_keys_and_order():
@@ -79,6 +91,7 @@ def test_second_sync_with_user_rows_is_a_no_op():
     assert claude_model_picker.sync_model_picker() is False
     assert [r["model"] for r in _read()["modelPicker"]["options"]] == [
         "mine",
+        "Claude-Sonnet-4.6",
         "gpt-5.5",
         "DeepSeek-V4-Pro",
     ]
@@ -136,7 +149,7 @@ def test_a_subscription_plan_leaves_the_gateway_rows_in_claude(monkeypatch, prov
 
 
 def test_no_rows_leaves_file_alone(monkeypatch):
-    monkeypatch.setattr("llm.registry.available_models", lambda: ["Claude-Sonnet-4.6"])
+    monkeypatch.setattr("llm.registry.available_models", list)
     _write({"model": "opus"})
     assert claude_model_picker.sync_model_picker() is False
     assert _read() == {"model": "opus"}

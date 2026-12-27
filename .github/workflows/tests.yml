@@ -140,3 +140,27 @@ jobs:
 
       - name: Run JavaScript tests
         run: npm --prefix shell test
+
+  sidebar:
+    name: Sidebar package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: Install locked dependencies
+        run: npm ci --prefix sidebar
+
+      - name: Check types
+        run: npm --prefix sidebar run typecheck
+
+      - name: Run tests
+        run: npm --prefix sidebar test
+
+      - name: Build
+        run: npm --prefix sidebar run build

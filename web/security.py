@@ -60,6 +60,7 @@ async def verify_csrf(request: Request, x_csrf_token: str | None = Header(defaul
 # tests/test_csrf_route_inventory.py fails if one is missing, unprotected, or renamed without updating this list.
 # Add every new send/create/delete route here and give it dependencies=[Depends(verify_csrf)].
 SENSITIVE_ROUTES: frozenset[str] = frozenset({
+    "POST /api/agent-keep-open",
     "POST /api/aigator/create-docx",
     "POST /api/aigator/create-excel",
     "POST /api/aigator/create-pptx",
