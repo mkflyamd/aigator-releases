@@ -44,6 +44,7 @@ function wokenSession({ fitted, lastSize = null }) {
     _genAgentClearReconnecting: () => {},
     _genAgentReportVisible: () => {},
     _genAgentShowWokenBanner: () => {},
+    _genAgentMountRibbon: () => {},
     _ocFit: () => {},
     _genAgentArmNoOutputWatchdog: () => {},
     setTimeout: () => ({}),
