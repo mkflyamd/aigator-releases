@@ -44,7 +44,7 @@ def test_the_active_subscription_plan_is_refused_with_the_same_pointer(cfg):
 
 
 def test_an_api_key_profile_is_still_deleted(cfg):
-    cfg["llm_profiles"] = [{"id": "p1", "type": "api_key", "api_key": "aigator-fake-api-key"}]
+    cfg["llm_profiles"] = [{"id": "p1", "type": "api_key", "api_key": "aigator-fake-api-key"}]  # pragma: allowlist secret
 
     response = TestClient(app).delete("/api/config/llm/profiles/p1", headers=HEADERS)
 

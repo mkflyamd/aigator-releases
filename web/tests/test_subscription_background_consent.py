@@ -104,7 +104,7 @@ def test_a_plan_with_background_consent_runs_scheduled_work(monkeypatch):
 
 
 def test_an_api_key_model_is_not_held_by_plan_consent(monkeypatch):
-    _active(monkeypatch, {"id": "k1", "type": "openai", "api_key": "aigator-fake-api-key"})
+    _active(monkeypatch, {"id": "k1", "type": "openai", "api_key": "aigator-fake-api-key"})  # pragma: allowlist secret
 
     assert scheduler._background_refusal() is None
 

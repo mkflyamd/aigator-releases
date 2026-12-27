@@ -131,7 +131,10 @@ test('a blocked plan says who can fix it, one way per account kind, and can be c
     [link.textContent, link.href, link.target, link.rel],
     ['github.com/settings/copilot', 'https://github.com/settings/copilot', '_blank', 'noopener'],
   );
-  assert.match(box.querySelectorAll('dd')[1].textContent, /ask a GitHub admin to allow Copilot CLI/i);
+  assert.match(
+    box.querySelectorAll('dd')[1].textContent,
+    /ask a GitHub admin to allow Copilot CLI/i,
+  );
   const check = buttonNamed(box, 'Check again');
   assert.strictEqual(check.parent.children.length, 1);
   check.click();

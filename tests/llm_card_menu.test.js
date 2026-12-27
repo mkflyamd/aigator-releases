@@ -92,7 +92,9 @@ test('the active plan menu greys out Set as active and ignores a click on it', a
 });
 
 test('a plan that is not ready offers Remove only', async () => {
-  const page = await load({ profiles: [{ id: 'p1', provider: 'copilot', state: 'sign_in_required' }] });
+  const page = await load({
+    profiles: [{ id: 'p1', provider: 'copilot', state: 'sign_in_required' }],
+  });
   click(page.rows.querySelector('button.byos-kebab'));
   assert.strictEqual(buttonNamed(page.doc.body, 'Set as active'), undefined);
   assert.ok(buttonNamed(page.doc.body, 'Remove'));

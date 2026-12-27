@@ -144,9 +144,7 @@
       );
     } else if (plan.state === 'sign_in_required' && provider === 'copilot') {
       head.appendChild(chip('Sign in needed', 'byos-dot-warn'));
-      body.appendChild(
-        copilotSignInLine('Sign in to GitHub to use your Copilot plan.', plan.id),
-      );
+      body.appendChild(copilotSignInLine('Sign in to GitHub to use your Copilot plan.', plan.id));
     } else if (plan.state === 'sign_in_required') {
       head.appendChild(chip('Sign in needed', 'byos-dot-warn'));
       body.appendChild(

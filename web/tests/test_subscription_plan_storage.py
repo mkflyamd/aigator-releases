@@ -20,7 +20,7 @@ HEADERS = {"X-CSRF-Token": get_csrf_token("testserver")}
 SUBS = "/api/config/subscriptions"
 PLAN = {"id": "p1", "type": "subscription", "provider": "copilot", "name": "Copilot",
         "models": ["GitHub Copilot (default)"], "active_model": "GitHub Copilot (default)"}
-API = {"id": "a1", "type": "openai", "name": "Gateway", "api_key": "aigator-fake-api-key",
+API = {"id": "a1", "type": "openai", "name": "Gateway", "api_key": "aigator-fake-api-key",  # pragma: allowlist secret
        "models": ["gpt-x"], "active_model": "gpt-x"}
 
 

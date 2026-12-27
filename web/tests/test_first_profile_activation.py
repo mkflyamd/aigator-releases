@@ -15,7 +15,7 @@ from security import get_csrf_token
 
 HEADERS = {"X-CSRF-Token": get_csrf_token("testserver")}
 PROFILES = "/api/config/llm/profiles"
-API_PROFILE = {"id": "api-1", "type": "anthropic", "api_key": "aigator-fake-api-key",
+API_PROFILE = {"id": "api-1", "type": "anthropic", "api_key": "aigator-fake-api-key",  # pragma: allowlist secret
                "base_url": "https://api.anthropic.com"}
 PLAN = {"id": "plan-1", "type": "subscription", "provider": "copilot"}
 

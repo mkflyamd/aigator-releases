@@ -135,7 +135,7 @@ def test_a_local_server_needs_no_key(monkeypatch):
     _server(monkeypatch)
 
     assert gateway.check_claude_format(local) is True
-    assert generic_agent._claude_env_from_profile(local, local["models"])["ANTHROPIC_API_KEY"] == "local"
+    assert generic_agent._claude_env_from_profile(local, local["models"])["ANTHROPIC_API_KEY"] == "local"  # pragma: allowlist secret
 
 
 # ---- the user's own Claude settings ---------------------------------------

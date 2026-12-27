@@ -45,7 +45,7 @@ function form() {
      ${fn('_llmUpdateVisibility')}
      ${fn('_llmFillForm')}
      ${fn('_showLlmForm')}
-     return _showLlmForm;`
+     return _showLlmForm;`,
   )(document);
   return {
     show,
@@ -81,7 +81,7 @@ test('editing a gateway saved without a key header keeps it empty', () => {
 
 test('editing a gateway shows the header it was saved with', () => {
   const f = form();
-  f.show('edit', { id: 'p1', type: 'gateway', api_key_header: 'api-key' });
+  f.show('edit', { id: 'p1', type: 'gateway', api_key_header: 'api-key' }); // pragma: allowlist secret
   assert.strictEqual(f.header(), 'api-key');
 });
 

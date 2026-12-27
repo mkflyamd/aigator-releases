@@ -358,7 +358,7 @@ def test_a_plan_saved_during_sign_out_survives_the_removal(client, tmp_path, mon
 
     def concurrent_save_then_unreachable(url, data):
         config.update_config(lambda c: {**c, "llm_profiles": c["llm_profiles"] + [
-            {"id": "api-1", "type": "openai", "api_key": "aigator-fake-api-key"},
+            {"id": "api-1", "type": "openai", "api_key": "aigator-fake-api-key"},  # pragma: allowlist secret
         ]})
         raise ConnectionError("offline")
 
@@ -384,7 +384,7 @@ def test_a_plan_saved_during_add_survives_the_addition(client, tmp_path, monkeyp
 
     def concurrent_save_then_found(*args, **kwargs):
         config.update_config(lambda c: {**c, "llm_profiles": c["llm_profiles"] + [
-            {"id": "api-1", "type": "openai", "api_key": "aigator-fake-api-key"},
+            {"id": "api-1", "type": "openai", "api_key": "aigator-fake-api-key"},  # pragma: allowlist secret
         ]})
         return "/opt/copilot"
 

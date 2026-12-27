@@ -7868,7 +7868,9 @@ async function activateLlmProfile(id) {
     _llmShowCardError('Activation failed: ' + err.message);
   } finally {
     _llmBusy = false;
-    document.querySelectorAll('#llm-profile-cards .byos-kebab').forEach((b) => (b.disabled = false));
+    document
+      .querySelectorAll('#llm-profile-cards .byos-kebab')
+      .forEach((b) => (b.disabled = false));
   }
 }
 async function deleteLlmProfile(id) {
@@ -7890,7 +7892,9 @@ async function deleteLlmProfile(id) {
     _llmShowCardError(err.message);
   } finally {
     _llmBusy = false;
-    document.querySelectorAll('#llm-profile-cards .byos-kebab').forEach((b) => (b.disabled = false));
+    document
+      .querySelectorAll('#llm-profile-cards .byos-kebab')
+      .forEach((b) => (b.disabled = false));
   }
 }
 

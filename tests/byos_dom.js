@@ -20,7 +20,12 @@ Node.prototype.replaceChildren = function (...nodes) {
 
 // `server` may be changed by a test between steps; `tick` runs the timers the page set.
 async function load({ profiles = [], copilot = null, signIn } = {}) {
-  const server = { profiles, copilot, attempt: { state: 'waiting' }, install: { state: 'installing' } };
+  const server = {
+    profiles,
+    copilot,
+    attempt: { state: 'waiting' },
+    install: { state: 'installing' },
+  };
   const timers = [];
   const opened = [];
   let reloads = 0;
@@ -78,7 +83,19 @@ async function load({ profiles = [], copilot = null, signIn } = {}) {
     timers.splice(0).forEach((fn) => fn());
     await flush();
   };
-  return { doc, rows, add, posts, forms, press, window, server, tick, opened, reloads: () => reloads };
+  return {
+    doc,
+    rows,
+    add,
+    posts,
+    forms,
+    press,
+    window,
+    server,
+    tick,
+    opened,
+    reloads: () => reloads,
+  };
 }
 
 const buttonNamed = (root, text) =>
