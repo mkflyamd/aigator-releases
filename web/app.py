@@ -31,6 +31,9 @@ ROOT = Path(__file__).parent.parent
 _web_dir = str(Path(__file__).parent)
 if _web_dir not in sys.path:
     sys.path.insert(0, _web_dir)
+# `from app import ...` must get this module: running the file again under that
+# name re-applies the startup config and undoes a provider switch.
+sys.modules.setdefault("app", sys.modules[__name__])
 
 from logging_setup import configure_production_logging
 
