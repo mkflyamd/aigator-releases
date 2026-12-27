@@ -16,6 +16,8 @@ from llm.subscriptions.chatgpt import oauth, tokens
 HOST_ID_NAME = "subscription/chatgpt/host"
 CALLBACK_PATH = "/auth/callback"
 _DONE_PAGE = b"<html><body><p>You can close this tab and return to AI Gator.</p></body></html>"
+_FAILED_PAGE = (b"<html><body><p>Sign-in didn't finish. "
+                b"Return to AI Gator and try again.</p></body></html>")
 
 
 def host_id(vault=_secure_store) -> str:
@@ -46,11 +48,12 @@ class CallbackListener:
                     results.put_nowait(query)
                 except queue.Full:
                     pass
+                page = _FAILED_PAGE if "error" in query else _DONE_PAGE
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(_DONE_PAGE)))
+                self.send_header("Content-Length", str(len(page)))
                 self.end_headers()
-                self.wfile.write(_DONE_PAGE)
+                self.wfile.write(page)
 
             def log_message(self, *args):
                 pass
@@ -101,16 +104,16 @@ def sign_in(*, open_browser: Callable[[str], None], store: tokens.TokenStore, po
         listener.close()
 
     code = oauth.code_from_callback(query, expected_state=state)
+    exchange_client = query.get("client_id") or client_id
+    if exchange_client == oauth.REGISTRATION_CLIENT_ID:
+        raise oauth.OAuthError("registration_incomplete")
     discovery = oauth.load_discovery(get)
-    issued = oauth.exchange_code(post, oauth.TOKEN_URL, client_id=client_id, code=code,
+    issued = oauth.exchange_code(post, oauth.TOKEN_URL, client_id=exchange_client, code=code,
                                  code_verifier=verifier, redirect_uri=listener.redirect_uri)
     if not oauth.has_plan_scope(issued.get("scope", "")):
         raise oauth.OAuthError("plan_scope_missing")
-    issued_client = oauth.access_token_claims(issued["access_token"]).get("client_id")
-    if not issued_client:
-        raise oauth.OAuthError("missing_issued_client_id")
     claims = oauth.verify_id_token(issued["id_token"], get(discovery["jwks_uri"]),
-                                   client_id=client_id, nonce=nonce)
+                                   client_id=exchange_client, nonce=nonce)
 
     account = tokens.account_key(claims["sub"])
     with tokens.lock_for(account):
@@ -118,7 +121,7 @@ def sign_in(*, open_browser: Callable[[str], None], store: tokens.TokenStore, po
             "email": claims.get("email", ""),
             "issuer": claims["iss"],
             "subject": claims["sub"],
-            "client_id": issued_client,
+            "client_id": exchange_client,
             "host_id": host_id_value,
             "id_token": issued["id_token"],
             "access_token": issued["access_token"],

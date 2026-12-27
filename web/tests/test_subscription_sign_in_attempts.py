@@ -6,6 +6,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from llm.subscriptions import manager
+from llm.subscriptions.chatgpt import oauth
 
 
 def _wait_until(predicate, timeout=5):
@@ -49,3 +50,15 @@ def test_an_unclaimed_sign_in_is_discarded_only_once_it_is_stale():
     clock[0] += manager.KEEP_FINISHED_SECONDS + 1
     attempts.start()
     assert discarded == ["acct-1", "acct-2"]
+
+
+def test_a_failed_sign_in_logs_why_without_any_token(caplog):
+    def run(cancel):
+        raise oauth.OAuthError("invalid_client", 401)
+
+    attempts = manager.SignInAttempts(run)
+    attempt_id = attempts.start()
+
+    assert _wait_until(lambda: attempts.poll(attempt_id)["state"] == "failed")
+    assert attempts.poll(attempt_id)["error"] == "invalid_client"
+    assert "invalid_client" in caplog.text

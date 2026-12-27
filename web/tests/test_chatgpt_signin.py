@@ -8,7 +8,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
@@ -74,6 +74,11 @@ def signing_key():
     return rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
+def _approve(query, **extra):
+    params = {"code": "code-1", "state": query["state"], "client_id": ISSUED_CLIENT, **extra}
+    urllib.request.urlopen(f"{query['redirect_uri']}?{urlencode(params)}").read()
+
+
 def _get(jwks):
     documents = {
         oauth.DISCOVERY_URL: {"revocation_endpoint": REVOKE_URL, "jwks_uri": JWKS_URL},
@@ -128,13 +133,16 @@ def test_sign_in_stores_the_issued_client_and_returns_the_account(signing_key):
         seen["nonce"] = query["nonce"]
         seen["client_id"] = query["client_id"]
         seen["host_id"] = query["ext_agent_host_id"]
-        urllib.request.urlopen(f"{query['redirect_uri']}?code=code-1&state={query['state']}").read()
+        _approve(query)
 
     def post(url, data):
         seen["verifier"] = data["code_verifier"]
+        seen["exchange_client"] = data["client_id"]
+        if data["client_id"] != ISSUED_CLIENT:
+            return 401, {"error": "invalid_client"}
         access = _unsigned_jwt({"client_id": ISSUED_CLIENT, "aud": "https://api.openai.com/v1"})
         return 200, {"access_token": access, "refresh_token": "aigator-fake-api-key",
-                     "id_token": _id_token(signing_key, seen["nonce"], seen["client_id"]),
+                     "id_token": _id_token(signing_key, seen["nonce"], ISSUED_CLIENT),
                      "scope": oauth.PLAN_SCOPE, "expires_in": 3600}
 
     account = signin.sign_in(open_browser=open_browser, store=store, post=post, get=_get(_jwks(signing_key)),
@@ -149,6 +157,37 @@ def test_sign_in_stores_the_issued_client_and_returns_the_account(signing_key):
     assert hashlib.sha256(seen["verifier"].encode("ascii")).digest() == \
         base64.urlsafe_b64decode(seen["challenge"] + "=" * (-len(seen["challenge"]) % 4))
     assert seen["client_id"] == oauth.REGISTRATION_CLIENT_ID
+    assert seen["exchange_client"] == ISSUED_CLIENT
+
+
+def test_a_first_sign_in_whose_callback_has_no_issued_client_is_incomplete(signing_key):
+    store = tokens.TokenStore(vault=FakeVault())
+
+    def open_browser(url):
+        query = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
+        urllib.request.urlopen(f"{query['redirect_uri']}?code=code-1&state={query['state']}").read()
+
+    def post(url, data):
+        raise AssertionError("the code must not be exchanged without an issued client")
+
+    with pytest.raises(oauth.OAuthError) as caught:
+        signin.sign_in(open_browser=open_browser, store=store, post=post, get=_get(_jwks(signing_key)),
+                       host_id_value="urn:uuid:h", timeout=5)
+
+    assert caught.value.code == "registration_incomplete"
+
+
+def test_the_callback_page_says_the_sign_in_did_not_finish_when_the_callback_carries_an_error():
+    listener = signin.CallbackListener("s1")
+    try:
+        with urllib.request.urlopen(listener.redirect_uri + "?error=access_denied&state=s1") as response:
+            page = response.read().decode("utf-8")
+        assert listener.wait(timeout=5) == {"error": "access_denied", "state": "s1"}
+    finally:
+        listener.close()
+
+    assert "didn't finish" in page
+    assert "close this tab" not in page
 
 
 def test_a_callback_with_a_wrong_state_never_completes_the_sign_in(signing_key):
@@ -179,12 +218,12 @@ def test_a_callback_for_another_attempt_is_refused_and_the_right_one_still_signs
         with pytest.raises(urllib.error.HTTPError) as refused:
             urllib.request.urlopen(f"{query['redirect_uri']}?code=stray&state=forged")
         assert refused.value.code == 400
-        urllib.request.urlopen(f"{query['redirect_uri']}?code=code-1&state={query['state']}").read()
+        _approve(query)
 
     def post(url, data):
         access = _unsigned_jwt({"client_id": ISSUED_CLIENT, "aud": "https://api.openai.com/v1"})
         return 200, {"access_token": access, "refresh_token": "aigator-fake-api-key",
-                     "id_token": _id_token(signing_key, seen["nonce"], seen["client_id"]),
+                     "id_token": _id_token(signing_key, seen["nonce"], ISSUED_CLIENT),
                      "scope": oauth.PLAN_SCOPE, "expires_in": 3600}
 
     account = signin.sign_in(open_browser=open_browser, store=store, post=post, get=_get(_jwks(signing_key)),
@@ -201,11 +240,11 @@ def test_sign_in_without_the_plan_scope_is_refused(signing_key):
     def open_browser(url):
         query = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
         seen["nonce"] = query["nonce"]
-        urllib.request.urlopen(f"{query['redirect_uri']}?code=code-1&state={query['state']}").read()
+        _approve(query)
 
     def post(url, data):
         return 200, {"access_token": _unsigned_jwt({"client_id": ISSUED_CLIENT}), "refresh_token": "aigator-fake-api-key",
-                     "id_token": _id_token(signing_key, seen["nonce"], oauth.REGISTRATION_CLIENT_ID),
+                     "id_token": _id_token(signing_key, seen["nonce"], ISSUED_CLIENT),
                      "scope": "openid profile"}
 
     with pytest.raises(oauth.OAuthError) as caught:
@@ -223,11 +262,11 @@ def test_sign_in_refuses_to_store_without_an_os_vault(signing_key):
     def open_browser(url):
         query = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
         seen["nonce"] = query["nonce"]
-        urllib.request.urlopen(f"{query['redirect_uri']}?code=code-1&state={query['state']}").read()
+        _approve(query)
 
     def post(url, data):
         return 200, {"access_token": _unsigned_jwt({"client_id": ISSUED_CLIENT}), "refresh_token": "aigator-fake-api-key",
-                     "id_token": _id_token(signing_key, seen["nonce"], oauth.REGISTRATION_CLIENT_ID),
+                     "id_token": _id_token(signing_key, seen["nonce"], ISSUED_CLIENT),
                      "scope": oauth.PLAN_SCOPE}
 
     with pytest.raises(tokens.SubscriptionStorageError):
@@ -293,12 +332,12 @@ def test_sign_in_saves_the_account_while_holding_its_refresh_lock(signing_key):
         query = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
         seen["nonce"] = query["nonce"]
         seen["client_id"] = query["client_id"]
-        urllib.request.urlopen(f"{query['redirect_uri']}?code=code-1&state={query['state']}").read()
+        _approve(query)
 
     def post(url, data):
         access = _unsigned_jwt({"client_id": ISSUED_CLIENT, "aud": "https://api.openai.com/v1"})
         return 200, {"access_token": access, "refresh_token": "aigator-fake-api-key",
-                     "id_token": _id_token(signing_key, seen["nonce"], seen["client_id"]),
+                     "id_token": _id_token(signing_key, seen["nonce"], ISSUED_CLIENT),
                      "scope": oauth.PLAN_SCOPE, "expires_in": 3600}
 
     signin.sign_in(open_browser=open_browser, store=store, post=post, get=_get(_jwks(signing_key)),

@@ -12,6 +12,7 @@
   const TITLES = { chatgpt: 'ChatGPT', copilot: 'GitHub Copilot' };
   const ICONS = { chatgpt: 'GPT', copilot: 'GH' };
   const SIGNED_OUT_TEXT = 'Your ChatGPT sign-in ended; sign in again to keep using this model.';
+  const SIGN_IN_FAILED_TEXT = "Sign-in didn't finish. Try again.";
   const USAGE_URL = 'https://chatgpt.com/settings/usage';
 
   const PLAN_LABELS = { chatgpt: 'Using ChatGPT plan', copilot: 'Using GitHub Copilot plan' };
@@ -218,7 +219,7 @@
       body.appendChild(fixLine("Gator can't store your sign-in securely on this computer."));
     } else {
       head.appendChild(chip('Sign in needed', 'byos-dot-warn'));
-      body.appendChild(fixLine(SIGNED_OUT_TEXT, button('Sign in', 'btn-ghost btn-sm', () => startChatGptSignIn())));
+      body.appendChild(fixLine(SIGN_IN_FAILED_TEXT, button('Sign in', 'btn-ghost btn-sm', () => startChatGptSignIn())));
     }
     node.appendChild(el('div', 'llm-card-actions'));
     return node;

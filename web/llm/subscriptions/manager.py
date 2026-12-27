@@ -212,6 +212,8 @@ class SignInAttempts:
             account = self._run(record["cancel"])
         except oauth.OAuthError as exc:
             state, error = _OUTCOMES.get(exc.code, ("failed", exc.code))
+            if exc.code not in _OUTCOMES:
+                logger.warning("ChatGPT sign-in failed: %s", exc.code)
         except tokens.SubscriptionStorageError:
             state = "refused"
         except Exception:
