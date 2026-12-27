@@ -96,7 +96,11 @@ def sync_model_picker() -> bool:
     """Merge the gateway rows into the user's Claude settings. Returns True if
     the file was written. Never raises: a failure must not stop a tab starting."""
     try:
-        from llm.registry import available_models
+        from llm.registry import available_models, get_active_profile
+
+        # A Claude tab can't use a subscription plan, so its model names would fail on the tab's own endpoint.
+        if get_active_profile().get("type") == "subscription":
+            return False
 
         rows = build_rows(available_models())
         if not rows:

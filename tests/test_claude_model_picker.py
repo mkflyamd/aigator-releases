@@ -19,7 +19,8 @@ ROWS = [
 @pytest.fixture(autouse=True)
 def _env(monkeypatch, tmp_path):
     monkeypatch.setattr("llm.registry.available_models", lambda: list(MODELS))
-    monkeypatch.setattr(claude_model_picker, "SETTINGS_PATH", tmp_path / ".claude" / "settings.json")
+    monkeypatch.setattr("llm.registry.get_active_profile", dict)
+    monkeypatch.setattr(claude_model_picker,"SETTINGS_PATH", tmp_path / ".claude" / "settings.json")
 
 
 def _settings():
@@ -116,6 +117,21 @@ def test_invalid_json_is_left_untouched():
 
 def test_missing_file_is_created():
     assert claude_model_picker.sync_model_picker() is True
+    assert _read() == {"modelPicker": {"options": ROWS}}
+
+
+@pytest.mark.parametrize("provider, models", [
+    ("copilot", ["GitHub Copilot (default)"]),
+    ("chatgpt", ["gpt-5.5"]),
+])
+def test_a_subscription_plan_leaves_the_gateway_rows_in_claude(monkeypatch, provider, models):
+    monkeypatch.setattr("llm.registry.available_models", lambda: list(models))
+    monkeypatch.setattr(
+        "llm.registry.get_active_profile", lambda: {"type": "subscription", "provider": provider}
+    )
+    _write({"modelPicker": {"options": ROWS}})
+
+    assert claude_model_picker.sync_model_picker() is False
     assert _read() == {"modelPicker": {"options": ROWS}}
 
 
