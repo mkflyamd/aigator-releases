@@ -7319,14 +7319,31 @@ const _LLM_PROVIDER_LABELS = {
   local: 'Local',
   'openai-compatible': 'OpenAI-Compatible',
 };
-const _LLM_PROVIDER_ICONS = {
-  gateway: '\u2302',
-  anthropic: 'A',
-  openai: 'AI',
-  gemini: 'G',
-  local: '\u2981',
-  'openai-compatible': '\u2295',
+const _LLM_PROVIDER_ICONS = { anthropic: 'A', openai: 'AI', gemini: 'G' };
+const _LLM_PROVIDER_DRAWINGS = {
+  // Three linked nodes, a monitor, a plug.
+  gateway:
+    'M2.5 12a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M16.5 6a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M16.5 18a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M7.3 11l9.4-4M7.3 13l9.4 4',
+  local: 'M5 4h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM8 20h8M12 16v4',
+  'openai-compatible': 'M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4',
 };
+function _llmIconBox(type) {
+  const box = document.createElement('div');
+  box.className = 'llm-card-icon';
+  const drawing = _LLM_PROVIDER_DRAWINGS[type];
+  if (!drawing) {
+    box.textContent = _LLM_PROVIDER_ICONS[type] || '?';
+    return box;
+  }
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', drawing);
+  svg.appendChild(path);
+  box.appendChild(svg);
+  return box;
+}
 
 // Delegated eye toggle — covers LLM + all connector fields
 (function _initEyeToggles() {
@@ -7470,7 +7487,6 @@ function renderLlmProfileList(allProfiles, activeId) {
   profiles.forEach((p) => {
     const isActive = p.id === activeId;
     const label = _LLM_PROVIDER_LABELS[p.type] || p.type || 'Unknown';
-    const icon = _LLM_PROVIDER_ICONS[p.type] || '?';
     const modelCount = (p.models || []).length;
     const activeModel = p.active_model || (modelCount > 0 ? p.models[0] : '—');
 
@@ -7486,10 +7502,7 @@ function renderLlmProfileList(allProfiles, activeId) {
     card.className = 'llm-profile-card' + (isActive ? ' active' : '');
     card.dataset.profileId = p.id;
 
-    const iconEl = document.createElement('div');
-    iconEl.className = 'llm-card-icon';
-    iconEl.textContent = icon;
-    card.appendChild(iconEl);
+    card.appendChild(_llmIconBox(p.type));
 
     const body = document.createElement('div');
     body.className = 'llm-card-body';

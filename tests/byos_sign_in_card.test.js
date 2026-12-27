@@ -2,61 +2,11 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const fs = require('fs');
-const path = require('path');
-const vm = require('vm');
-const { Node, makeDoc } = require('./fake_dom');
-
-const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'static', 'byos.js'), 'utf8');
-const flush = () => new Promise((resolve) => setImmediate(resolve));
-
-Node.prototype.appendChild = function (node) {
-  this.append(node);
-  return node;
-};
-Node.prototype.replaceChildren = function (...nodes) {
-  this.children = [];
-  this.append(...nodes);
-};
-
-async function load({ profiles = [], signIn } = {}) {
-  const doc = makeDoc();
-  const byId = (node, id) =>
-    node.id === id ? node : node.children.reduce((found, c) => found || byId(c, id), null);
-  doc.getElementById = (id) => byId(doc.body, id);
-  const host = (id) => {
-    const node = doc.createElement('div');
-    node.id = id;
-    doc.body.append(node);
-    return node;
-  };
-  const rows = host('byos-model-rows');
-  const add = host('llm-add-profile-btn');
-  const posts = [];
-  const window = { addEventListener() {} };
-  vm.runInNewContext(source, {
-    document: doc,
-    window,
-    localStorage: { getItem: () => null, setItem() {} },
-    setTimeout: () => 0,
-    clearTimeout() {},
-    fetch: async (url, options) => {
-      if (options && options.method === 'POST') {
-        posts.push(url);
-        return signIn || { ok: true, status: 200, json: async () => ({ attempt_id: 'a1' }) };
-      }
-      return { ok: true, status: 200, json: async () => ({ profiles }) };
-    },
-  });
-  await window.byosRefresh();
-  return { doc, rows, add, posts, window };
-}
-
-const buttonNamed = (root, text) => root.querySelectorAll('button').find((b) => b.textContent === text);
+const { load, flush, buttonNamed, planButton } = require('./byos_dom');
 
 async function startSignIn(page) {
   page.add.click();
-  buttonNamed(page.doc.body, 'Continue with ChatGPT').click();
+  planButton(page.doc.body, 'Continue with ChatGPT').click();
   await flush();
 }
 
@@ -123,10 +73,4 @@ test('an ended sign-in says so and offers a solid Sign in button', async () => {
   );
   assert.strictEqual(buttonNamed(line, 'Sign in').className, 'btn-primary btn-sm');
   assert.strictEqual(page.rows.querySelector('details.byos-help'), null);
-});
-
-test('Add a model says ChatGPT sign-in needs a paid plan', async () => {
-  const page = await load();
-  page.add.click();
-  assert.match(page.doc.body.textContent, /Needs a paid ChatGPT plan \(Go, Plus, Pro or Business\)\./);
 });
