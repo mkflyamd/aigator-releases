@@ -2924,7 +2924,8 @@ select.llm-select option {
   gap: 0.35rem;
   flex-wrap: wrap;
 }
-.key-hint a {
+.key-hint a,
+#google-ws-cred-msg a {
   color: var(--accent);
   text-decoration: none;
 }

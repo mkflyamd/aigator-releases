@@ -981,12 +981,15 @@ async function _refreshGoogleServiceConnected() {
       (c) => c.id === 'mcp-google-workspace' || (c.name && /workspace/i.test(c.name)),
     );
     if (!wsConn || !wsConn.enabled) return;
+    const status = await (await fetch('/api/config/google/status')).json();
+    const counts = wsConn.service_tool_counts || {};
     _GOOGLE_SERVICES.forEach((svc) => {
       if (!SKILL_MAP[svc.id]) return;
-      SKILL_MAP[svc.id].connected = (wsConn.service_tool_counts || {})[svc.id] > 0;
+      SKILL_MAP[svc.id].connected = status.signed_in === true && counts[svc.id] > 0;
     });
     const favs = loadDockFavs();
-    if (!favs.includes('g-gmail') && SKILL_MAP['g-gmail']?.connected) {
+    // Pinned before sign-in too: the icon is where the user signs in.
+    if (!favs.includes('g-gmail') && counts['g-gmail'] > 0) {
       favs.push('g-gmail');
       saveDockFavs(favs);
     }
@@ -2776,6 +2779,12 @@ async function checkSkillConnectionStatus() {
   } catch {
     window.GATOR_JIRA_INSTANCES = window.GATOR_JIRA_URL ? [window.GATOR_JIRA_URL] : [];
   }
+  // The Google server lists its tools before anyone has signed in.
+  let googleSignedIn = false;
+  try {
+    const d = await fetch('/api/config/google/status').then((r) => r.json());
+    googleSignedIn = d.signed_in === true;
+  } catch {}
   try {
     const d = await fetch('/api/config/confluence/status').then((r) => r.json());
     confluenceOk = d.configured === true && !d.error;
@@ -2803,7 +2812,7 @@ async function checkSkillConnectionStatus() {
     else if (s.id === 'github') s.connected = githubOk;
     else if (s.id === 'ado') s.connected = false;
     else if (s._googleService) {
-      if (wsCounts) s.connected = wsCounts[s.id] > 0;
+      if (wsCounts) s.connected = googleSignedIn && wsCounts[s.id] > 0;
     } else s.connected = apiOk;
   });
 
@@ -23943,7 +23952,9 @@ function _initClearCredentialsSettings() {
   const btn = document.getElementById('clear-credentials-btn');
   if (!btn) return;
   btn.addEventListener('click', async () => {
-    if (!confirm('Remove all stored sign-in tokens and API tokens from this computer?')) return;
+    const warning =
+      'Remove all stored sign-in tokens and API tokens from this computer? This also signs you out of Google, including other tools here that share the Google sign-in.';
+    if (!confirm(warning)) return;
     const post = () =>
       fetch('/api/auth/clear', {
         method: 'POST',
@@ -24264,7 +24275,10 @@ async function _refreshGoogleWsCredentials() {
     const cfg = await cfgRes.json();
     if (statusRes.ok) setGoogleAccounts((await statusRes.json()).accounts || []);
     const redirectEl = document.getElementById('google-ws-redirect-uri');
-    if (redirectEl && preset.redirect_uri) redirectEl.textContent = preset.redirect_uri;
+    // Google redirects to the Workspace server, not to Gator's own OAuth callback.
+    const redirectUri =
+      preset.servers?.[0]?.env_defaults?.GOOGLE_OAUTH_REDIRECT_URI || preset.redirect_uri;
+    if (redirectEl && redirectUri) redirectEl.textContent = redirectUri;
     const cidInput = document.getElementById('google-ws-client-id-input');
     const csecInput = document.getElementById('google-ws-client-secret-input');
     const saveBtn = document.getElementById('google-ws-cred-save-btn');
@@ -24283,6 +24297,53 @@ async function _refreshGoogleWsCredentials() {
   } catch {}
 }
 
+let _googleSignInRun = 0;
+
+// The Workspace server receives Google's callback, so all that is left here is to open the page and wait.
+async function _signInGoogle(email, msg) {
+  const run = ++_googleSignInRun;
+  msg.textContent = 'Opening Google sign-in…';
+  msg.style.color = 'var(--text-sub)';
+  const res = await fetch('/api/config/google/signin', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email }),
+  });
+  const d = await res.json();
+  if (!res.ok) {
+    msg.textContent = '✗ ' + (d.detail || 'Could not start Google sign-in');
+    msg.style.color = 'var(--danger)';
+    return;
+  }
+  openExternal(d.url);
+  const link = document.createElement('a');
+  link.href = d.url;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.textContent = 'Open the sign-in page again';
+  msg.textContent = '';
+  msg.append('Finish signing in with Google in your browser. ', link);
+  _awaitGoogleSignIn(run, email, msg);
+}
+
+// Keeps going if the modal is closed, so the dock still turns green.
+async function _awaitGoogleSignIn(run, email, msg) {
+  for (let i = 0; i < 150; i++) {
+    await new Promise((r) => setTimeout(r, 2000));
+    if (run !== _googleSignInRun) return;
+    try {
+      const status = await (await fetch('/api/config/google/status')).json();
+      if ((status.accounts || []).some((a) => a.email === email && a.signed_in)) {
+        msg.textContent = '';
+        await checkSkillConnectionStatus();
+        return;
+      }
+    } catch {}
+  }
+  msg.textContent = 'Google sign-in was not finished. Use Sign in with Google to try again.';
+  msg.style.color = 'var(--warning)';
+}
+
 async function _saveGoogleWsCredentials() {
   const cidInput = document.getElementById('google-ws-client-id-input');
   const csecInput = document.getElementById('google-ws-client-secret-input');
@@ -24292,6 +24353,14 @@ async function _saveGoogleWsCredentials() {
   const clientSecret = csecInput.value.trim();
   if (!clientId || !clientSecret) {
     msg.textContent = 'Client ID and Client Secret are both required';
+    msg.style.color = 'var(--danger)';
+    return;
+  }
+  // In the sign-in modal this button also signs the user in, which needs an account.
+  const signInHere = window.gatorAppConnect?.isOpen() === true;
+  const email = (googleAccountValues()[0] || '').toLowerCase();
+  if (signInHere && !email) {
+    msg.textContent = 'Enter the Google account email to sign in with';
     msg.style.color = 'var(--danger)';
     return;
   }
@@ -24330,6 +24399,11 @@ async function _saveGoogleWsCredentials() {
     }
     if (connected) {
       msg.textContent = '';
+      if (signInHere) {
+        const status = await (await fetch('/api/config/google/status')).json();
+        const done = (status.accounts || []).some((a) => a.email === email && a.signed_in);
+        if (!done) await _signInGoogle(email, msg);
+      }
     } else {
       const detailText = document.getElementById('google-ws-detail')?.textContent || '';
       const why = detailText.replace(/^Failed:\s*/, '');

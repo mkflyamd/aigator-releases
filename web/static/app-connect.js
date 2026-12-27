@@ -51,7 +51,7 @@
       title: 'Connect Google',
       sub: 'Gmail, Drive, Calendar, Docs, Sheets and more.',
       nodes: ['google-ws-entry'],
-      relabel: { 'google-ws-cred-save-btn': 'Connect' },
+      relabel: { 'google-ws-cred-save-btn': 'Sign in with Google' },
       notNowBeside: 'google-ws-cred-save-btn',
     },
   };

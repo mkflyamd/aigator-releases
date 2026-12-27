@@ -113,3 +113,42 @@ def test_probe_network_failure_is_unknown(monkeypatch):
 
     monkeypatch.setattr(ga, "_post_token", boom)
     assert ga.probe_google_client("id.apps.googleusercontent.com", "aigator-fake-api-key") == "unknown"
+
+
+def _token_dir(tmp_path, monkeypatch, *names):
+    monkeypatch.setenv("WORKSPACE_MCP_CREDENTIALS_DIR", str(tmp_path))
+    for name in names:
+        (tmp_path / f"{name}.json").write_text("{}")
+
+
+def test_pending_sign_in_states_are_not_an_account(tmp_path, monkeypatch):
+    _token_dir(tmp_path, monkeypatch, "oauth_states", "a%2Bx@example.test")
+    assert ga.signed_in_accounts() == ["a+x@example.test"]
+
+
+def test_has_sign_in_needs_a_token_for_a_configured_account(tmp_path, monkeypatch):
+    _token_dir(tmp_path, monkeypatch, "oauth_states")
+    assert not ga.has_sign_in({})
+    _token_dir(tmp_path, monkeypatch, "b@example.test")
+    assert ga.has_sign_in({})
+    assert ga.has_sign_in({"google_accounts": ["a@example.test", "b@example.test"]})
+    assert not ga.has_sign_in({"google_accounts": ["a@example.test"]})
+
+
+def test_forget_sign_ins_removes_token_files_only(tmp_path, monkeypatch):
+    _token_dir(tmp_path, monkeypatch, "oauth_states", "a@example.test", "b@example.test")
+    ga.forget_sign_ins()
+    assert [p.name for p in tmp_path.iterdir()] == ["oauth_states.json"]
+
+
+@pytest.mark.parametrize("reply", [
+    "**ACTION REQUIRED**\nAuthorization URL: https://accounts.google.com/o/oauth2/auth?client_id=x&state=y\nThen retry.",
+    "[Click here](https://accounts.google.com/o/oauth2/auth?client_id=x&state=y)",
+])
+def test_auth_url_is_read_from_the_helper_reply(reply):
+    assert ga.auth_url_in(reply) == "https://accounts.google.com/o/oauth2/auth?client_id=x&state=y"
+
+
+def test_auth_url_ignores_other_hosts():
+    assert ga.auth_url_in("https://accounts.google.com.example.test/o/oauth2/auth?x=1") == ""
+    assert ga.auth_url_in("Already authenticated") == ""

@@ -473,6 +473,24 @@ def _is_workspace_mcp(conn: dict) -> bool:
     return (conn.get("name", "") or "").strip().lower() == "google workspace"
 
 
+def google_sign_in_url(email: str) -> str:
+    """Ask the Workspace server for a sign-in link; it receives Google's callback and keeps the token itself."""
+    from google_accounts import auth_url_in
+
+    conn = next(
+        (c for c in _load_connections() if c.get("enabled", True) and _is_workspace_mcp(c)), None
+    )
+    if conn is None:
+        raise RuntimeError("Google Workspace is not connected yet.")
+    reply = _client_for(conn).call(
+        "start_google_auth", {"service_name": "gmail", "user_google_email": email}
+    )
+    url = auth_url_in(str(reply))
+    if not url:
+        raise RuntimeError("The Google Workspace server did not return a sign-in link.")
+    return url
+
+
 def _is_gated_tool(orig_name: str, kwargs: dict, conn: dict) -> bool:
     """True if this call is a destructive tool that needs HITL approval.
 

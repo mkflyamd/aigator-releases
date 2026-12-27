@@ -27,6 +27,9 @@ for _var in ("HOME", "USERPROFILE"):
     os.environ[_var] = _SESSION_HOME
 atexit.register(shutil.rmtree, _SESSION_HOME, ignore_errors=True)
 
+for _var in ("WORKSPACE_MCP_CREDENTIALS_DIR", "GOOGLE_MCP_CREDENTIALS_DIR"):
+    os.environ.pop(_var, None)
+
 sys.path.insert(0, str(Path(__file__).parent.parent / "web"))
 
 import pytest

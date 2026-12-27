@@ -44,11 +44,32 @@ def credentials_dir() -> pathlib.Path:
     return pathlib.Path.home() / ".google_workspace_mcp" / "credentials"
 
 
-def signed_in_accounts() -> list[str]:
+def _token_files() -> list[pathlib.Path]:
     directory = credentials_dir()
     if not directory.is_dir():
         return []
-    return sorted(p.stem.lower() for p in directory.glob("*.json"))
+    # workspace-mcp keeps its pending sign-ins beside the per-account tokens.
+    return [p for p in directory.glob("*.json") if p.stem != "oauth_states"]
+
+
+def signed_in_accounts() -> list[str]:
+    return sorted(urllib.parse.unquote(p.stem).lower() for p in _token_files())
+
+
+def has_sign_in(cfg: dict) -> bool:
+    signed_in = signed_in_accounts()
+    accounts = configured_accounts(cfg)
+    return any(a in signed_in for a in accounts) if accounts else bool(signed_in)
+
+
+def forget_sign_ins() -> None:
+    for path in _token_files():
+        path.unlink(missing_ok=True)
+
+
+def auth_url_in(reply: str) -> str:
+    match = re.search(r"https://accounts\.google\.com/o/oauth2/auth\?[^\s<>\"')\]]+", reply or "")
+    return match.group(0) if match else ""
 
 
 def _unknown_account(wanted: str, known: list[str]) -> GoogleAccountError:

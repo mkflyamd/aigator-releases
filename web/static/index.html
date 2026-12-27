@@ -845,7 +845,7 @@
                   >Open Google Cloud Console ↗</a
                 >
                 — create a <strong>Web application</strong> client with redirect URI
-                <code id="google-ws-redirect-uri">http://127.0.0.1:8000/oauth/callback</code>.
+                <code id="google-ws-redirect-uri">http://localhost:8080/oauth2callback</code>.
               </div>
               <input
                 id="google-ws-client-id-input"
@@ -885,10 +885,14 @@
                   </svg>
                 </button>
               </div>
-              <div class="site-section ac-settings-only" id="google-ws-accounts">
+              <div class="site-section" id="google-ws-accounts">
                 <div class="site-section-head">
                   <span class="site-section-title">Google accounts</span>
-                  <button type="button" class="site-add-btn" id="google-ws-add-account">
+                  <button
+                    type="button"
+                    class="site-add-btn ac-settings-only"
+                    id="google-ws-add-account"
+                  >
                     + Add account
                   </button>
                 </div>

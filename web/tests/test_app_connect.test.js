@@ -453,7 +453,7 @@ async function clearCredentials(ok) {
   assert.deepStrictEqual([...(await clearCredentials(true))], ['closeDrawer', 'reload']);
   assert.deepStrictEqual([...(await clearCredentials(false))], []);
 
-  const flags = await connectedFlags({
+  const google = {
     '/api/auth/status': { authenticated: true, teams_token_ok: false },
     '/api/config/apikey/status': { configured: true },
     '/api/config/mcp': {
@@ -466,10 +466,20 @@ async function clearCredentials(ok) {
         },
       ],
     },
+  };
+  const flags = await connectedFlags({
+    ...google,
+    '/api/config/google/status': { signed_in: true },
   });
   assert.strictEqual(flags.teams, true, 'the Microsoft 365 sign-in covers Teams');
   assert.strictEqual(flags['g-gmail'], true);
   assert.strictEqual(flags['g-drive'], false);
+
+  const signedOut = await connectedFlags({
+    ...google,
+    '/api/config/google/status': { signed_in: false },
+  });
+  assert.strictEqual(signedOut['g-gmail'], false, 'listed tools are not a Google sign-in');
 
   const none = await connectedFlags({
     '/api/config/apikey/status': { configured: true },
