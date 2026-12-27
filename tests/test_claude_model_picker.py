@@ -20,7 +20,7 @@ ROWS = [
 def _env(monkeypatch, tmp_path):
     monkeypatch.setattr("llm.registry.available_models", lambda: list(MODELS))
     monkeypatch.setattr("llm.registry.get_active_profile", dict)
-    monkeypatch.setattr(claude_model_picker,"SETTINGS_PATH", tmp_path / ".claude" / "settings.json")
+    monkeypatch.setattr(claude_model_picker, "SETTINGS_PATH", tmp_path / ".claude" / "settings.json")
 
 
 def _settings():
