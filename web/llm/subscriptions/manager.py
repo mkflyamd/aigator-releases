@@ -27,6 +27,7 @@ NOT_INSTALLED = "not_installed"
 SIGNED_IN = "signed_in"
 SIGN_IN_REQUIRED = "sign_in_required"
 SIGNED_OUT = "signed_out"
+BLOCKED = "blocked"
 CANNOT_REACH = "cannot_reach"
 USAGE_LIMIT = "usage_limit"
 NOT_ELIGIBLE = "not_eligible"
@@ -43,9 +44,12 @@ _TIMEOUT_SECONDS = 20
 
 def copilot_state(platform: str = sys.platform) -> dict:
     if install.find_binary():
-        if outcomes.current("copilot") == outcomes.SIGNED_OUT:
+        mark = outcomes.current("copilot")
+        if mark == outcomes.SIGNED_OUT:
             return {"state": SIGNED_OUT}
-        return {"state": READY if copilot_signin.signed_in() else SIGN_IN_REQUIRED}
+        if not copilot_signin.signed_in():
+            return {"state": SIGN_IN_REQUIRED}
+        return {"state": BLOCKED if mark == outcomes.BLOCKED else READY}
     steps = [{"text": step.text, "command": step.command} for step in install.install_steps(platform)]
     return {"state": NOT_INSTALLED, "install_steps": steps, "can_install": installer.supported(platform)}
 
@@ -76,10 +80,15 @@ def set_models(profile: dict, listed: list[dict]) -> None:
 
 def copilot_models() -> list[dict]:
     try:
-        return asyncio.run(copilot_provider.list_models())
-    except Exception:
+        listed = asyncio.run(copilot_provider.list_models())
+    except Exception as error:
+        if copilot_provider.is_blocked(error):
+            outcomes.record("copilot", outcomes.BLOCKED)
         logger.warning("Could not list GitHub Copilot models", exc_info=True)
         return []
+    if listed:
+        outcomes.clear("copilot")
+    return listed
 
 
 def chatgpt_models(store: tokens.TokenStore, account: str, fresh: bool = False) -> list[dict]:

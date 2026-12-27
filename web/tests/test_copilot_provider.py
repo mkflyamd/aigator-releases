@@ -347,3 +347,34 @@ def test_a_fine_grained_github_token_is_redacted_from_the_logged_cli_output():
 
     assert "aigator" not in copilot_provider._redacted(line)
     assert "[redacted]" in copilot_provider._redacted(line)
+
+
+def test_a_github_policy_refusal_is_reported_as_blocked_not_as_signed_out(tmp_path, monkeypatch):
+    outcomes.reset()
+    monkeypatch.setattr(install, "find_binary", lambda: "copilot")
+    signin.record()
+
+    with pytest.raises(CopilotError) as caught:
+        asyncio.run(_collect(_provider(tmp_path), [{"role": "user", "content": "BLOCKED"}]))
+
+    assert caught.value.kind == "blocked"
+    assert "blocking" in str(caught.value)
+    assert manager.copilot_state()["state"] == manager.BLOCKED
+    outcomes.reset()
+
+
+def test_a_refused_model_list_marks_copilot_blocked_until_a_list_works(tmp_path, monkeypatch):
+    outcomes.reset()
+    monkeypatch.setattr(install, "find_binary", lambda: "copilot")
+    signin.record()
+    real = copilot_provider.list_models
+    argv = [sys.executable, FAKE, "--blocked"]
+    monkeypatch.setattr(copilot_provider, "list_models", lambda: real(argv, str(tmp_path)))
+
+    assert manager.copilot_models() == []
+    assert manager.copilot_state()["state"] == manager.BLOCKED
+
+    argv[-1] = "--offer-models"
+    assert manager.copilot_models()
+    assert manager.copilot_state()["state"] == manager.READY
+    outcomes.reset()

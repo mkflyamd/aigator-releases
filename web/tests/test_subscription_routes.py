@@ -612,3 +612,26 @@ def test_removing_a_plan_clears_its_reachability_and_cached_models(client, cfg, 
         assert routes._reach.status(account)["reachable"] is None
     finally:
         models._cache.pop(account, None)
+
+
+def test_a_blocked_copilot_plan_can_still_be_added_and_is_listed_as_blocked(client, cfg, vault, copilot_installed):
+    outcomes.record("copilot", outcomes.BLOCKED)
+
+    assert client.post(SUBS, json={"provider": "copilot"}, headers=HEADERS).status_code == 200
+    [plan] = client.get(SUBS).json()["profiles"]
+    assert plan["state"] == "blocked"
+
+
+def test_check_again_asks_github_and_fills_in_the_models(client, cfg, vault, copilot_installed, monkeypatch):
+    client.post(SUBS, json={"provider": "copilot"}, headers=HEADERS)
+    outcomes.record("copilot", outcomes.BLOCKED)
+    monkeypatch.setattr(manager, "copilot_models", lambda: [{"id": "gpt-6-luna", "label": "GPT-6 Luna"}])
+
+    response = client.post(SUBS + "/copilot/check", headers=HEADERS)
+
+    assert response.json() == {"state": "ready"}
+    assert cfg["subscription_profiles"][0]["models"] == ["gpt-6-luna"]
+
+
+def test_check_again_without_the_csrf_token_is_refused(client, cfg, vault, copilot_installed):
+    assert client.post(SUBS + "/copilot/check").status_code == 403

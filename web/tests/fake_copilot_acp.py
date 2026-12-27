@@ -7,6 +7,7 @@ import time
 
 
 SERVERS = []
+BLOCKED_ERROR = {"code": 403, "message": "unauthorized: not authorized to use this Copilot feature"}
 
 
 def send(message):
@@ -36,6 +37,9 @@ def answer_prompt(request_id, text):
         sys.stderr.flush()
     if "SIGNIN" in text:
         send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32000, "message": "Authentication required. Run copilot login."}})
+        return
+    if "BLOCKED" in text:
+        send({"jsonrpc": "2.0", "id": request_id, "error": BLOCKED_ERROR})
         return
     if "NOISE" in text:
         sys.stdout.write("this line is not JSON\n")
@@ -101,7 +105,9 @@ def main():
             send({"jsonrpc": "2.0", "id": request_id, "result": {"protocolVersion": 1, "agentCapabilities": capabilities}})
         elif method == "session/new":
             SERVERS[:] = message["params"].get("mcpServers", [])
-            if "nope-model" in sys.argv:
+            if "--blocked" in sys.argv:
+                send({"jsonrpc": "2.0", "id": request_id, "error": BLOCKED_ERROR})
+            elif "nope-model" in sys.argv:
                 send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32603, "message":
                       'Request session.create failed with message: Model "nope-model" is not available.'}})
             else:

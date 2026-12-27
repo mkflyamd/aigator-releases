@@ -119,7 +119,7 @@ def add_subscription(req: AddSubscription):
         state = manager.copilot_state()["state"]
         if state == manager.NOT_INSTALLED:
             raise HTTPException(status_code=409, detail="The GitHub Copilot CLI is not installed yet.")
-        if state != manager.READY:
+        if state not in (manager.READY, manager.BLOCKED):
             raise HTTPException(status_code=409, detail="Sign in to GitHub Copilot first.")
         account = None
     else:
@@ -189,6 +189,12 @@ def start_copilot_sign_in():
     if manager.copilot_state(_PLATFORM)["state"] == manager.NOT_INSTALLED:
         raise HTTPException(status_code=409, detail="The GitHub Copilot CLI is not installed yet.")
     return {"attempt_id": _copilot_attempts.start()}
+
+
+@router.post("/api/config/subscriptions/copilot/check", dependencies=[Depends(verify_csrf)])
+def check_copilot_access():
+    _after_copilot_sign_in()
+    return {"state": manager.copilot_state(_PLATFORM)["state"]}
 
 
 @router.get("/api/config/subscriptions/copilot/sign-in/{attempt_id}")

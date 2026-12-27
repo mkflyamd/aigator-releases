@@ -36,9 +36,12 @@ _MESSAGES = {
     "not_installed": "The GitHub Copilot CLI isn't installed. Install it in Settings > AI Model.",
     "sign_in_required": "Sign in to GitHub Copilot in Settings > AI Model, then try again.",
     "model_unavailable": "GitHub Copilot doesn't offer that model on your account. Pick another one.",
+    "blocked": "GitHub is blocking Copilot for this account. Settings > AI Model says who can allow it.",
 }
 _SECRET = re.compile(r"(Bearer\s+)\S+|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]+|\bgithub_pat_[A-Za-z0-9_]+", re.IGNORECASE)
 _SIGN_IN_WORDS = ("auth", "sign in", "sign-in", "login", "log in")
+# GitHub's policy refusals also say "unauthorized", so they are matched before the sign-in words.
+_BLOCKED_WORDS = ("not authorized to use this copilot feature", "access denied by policy")
 
 
 class CopilotError(Exception):
@@ -47,12 +50,18 @@ class CopilotError(Exception):
         self.kind = kind
 
 
+def is_blocked(error: Exception) -> bool:
+    return isinstance(error, acp.AcpError) and any(word in str(error).lower() for word in _BLOCKED_WORDS)
+
+
 def _failure_kind(error: Exception) -> str:
     if not isinstance(error, acp.AcpError):
         return "failed"
     text = f"{error.code} {error}".lower()
     if 'model "' in text and "is not available" in text:
         return "model_unavailable"
+    if is_blocked(error):
+        return "blocked"
     if any(word in text for word in _SIGN_IN_WORDS):
         return "sign_in_required"
     return "failed"
@@ -281,6 +290,8 @@ class CopilotProvider(LLMProvider):
             failure = (kind, getattr(error, "code", type(error).__name__))
             if kind == "sign_in_required":
                 outcomes.record("copilot", outcomes.SIGNED_OUT)
+            elif kind == "blocked":
+                outcomes.record("copilot", outcomes.BLOCKED)
             raise CopilotError(kind) from None
         finally:
             reader.cancel()

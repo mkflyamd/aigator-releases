@@ -7,6 +7,11 @@
   const SIGN_IN = SUBS + '/chatgpt/sign-in';
   const INSTALL = SUBS + '/copilot/install';
   const COPILOT_SIGN_IN = SUBS + '/copilot/sign-in';
+  const COPILOT_CHECK = SUBS + '/copilot/check';
+  const COPILOT_BLOCKED_TEXT =
+    'GitHub is blocking Copilot for this account. Your own plan: check it at github.com/settings/copilot. ' +
+    'Company account: ask a GitHub admin to allow Copilot CLI (Copilot policies for your enterprise or organization) ' +
+    'and to confirm you have a seat.';
   const POLL_MS = 1500;
   const NOTICE_PENDING = 'byos.firstUseNotice.pending';
   const NOTICE_DISMISSED = 'byos.firstUseNotice.dismissed';
@@ -26,6 +31,7 @@
     flow: null,
     copilotWanted: false,
     copilotSignIn: null,
+    checkingCopilot: false,
     stepsOpen: false,
     helpOpen: false,
     menu: null,
@@ -105,12 +111,23 @@
     const body = node.querySelector('.llm-card-body');
     let activation = null;
     body.appendChild(planMeta(provider, provider === 'copilot' ? null : plan.email));
-    if (provider === 'copilot' && plan.state === 'ready') body.appendChild(accountLine(plan));
+    if (provider === 'copilot' && (plan.state === 'ready' || plan.state === 'blocked'))
+      body.appendChild(accountLine(plan));
 
     if (plan.state === 'signed_in' || plan.state === 'ready') {
       activation = isActive ? 'current' : 'offer';
       if (isActive) head.appendChild(el('span', 'llm-card-badge', 'Active'));
       else head.appendChild(chip('Ready', 'byos-dot-ok'));
+    } else if (plan.state === 'blocked') {
+      head.appendChild(chip('Blocked by GitHub', 'byos-dot-err'));
+      body.appendChild(
+        fixLine(
+          COPILOT_BLOCKED_TEXT,
+          view.checkingCopilot
+            ? busyButton('Checking')
+            : button('Check again', 'btn-ghost btn-sm', checkCopilot),
+        ),
+      );
     } else if (plan.state === 'cannot_reach') {
       head.appendChild(chip("Can't reach ChatGPT", 'byos-dot-err'));
       body.appendChild(
@@ -482,9 +499,18 @@
     if (flow && flow.attemptId) await stopCopilotSignIn(flow.attemptId);
   }
 
+  async function checkCopilot() {
+    view.checkingCopilot = true;
+    render();
+    await fetch(COPILOT_CHECK, { method: 'POST' }).catch(() => {});
+    view.checkingCopilot = false;
+    await window.loadLlmProfiles();
+    await refresh();
+  }
+
   function copilotNextStep() {
     const state = view.copilot && view.copilot.state;
-    if (state === 'ready') addCopilot();
+    if (state === 'ready' || state === 'blocked') addCopilot();
     else if (state === 'sign_in_required' || state === 'signed_out') startCopilotSignIn();
   }
 

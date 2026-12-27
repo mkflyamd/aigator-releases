@@ -113,3 +113,14 @@ test('after installing the helper the sign-in starts', async () => {
   await page.tick();
   assert.deepStrictEqual(page.posts, [SUBS + '/copilot/install', SIGN_IN]);
 });
+
+test('a blocked plan says who can fix it and can be checked again', async () => {
+  const page = await load({ profiles: [{ id: 'p1', provider: 'copilot', state: 'blocked' }] });
+  assert.strictEqual(page.rows.querySelector('.byos-chip').textContent, 'Blocked by GitHub');
+  const text = words(page).join(' ');
+  assert.match(text, /github\.com\/settings\/copilot/);
+  assert.match(text, /ask a GitHub admin to allow Copilot CLI/);
+  buttonNamed(page.rows, 'Check again').click();
+  await flush();
+  assert.deepStrictEqual(page.posts, [SUBS + '/copilot/check']);
+});
