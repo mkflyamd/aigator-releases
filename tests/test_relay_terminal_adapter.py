@@ -5,7 +5,7 @@ from relay.core import Refused
 from relay.model import pty_endpoint
 from relay.terminal_adapter import TerminalAdapter
 
-SECRET = "Command: curl -H Authorization"
+PROMPT_TEXT = "Command: rm -rf build"
 
 
 async def test_a_refusal_for_a_waiting_terminal_drops_the_prompt_text(monkeypatch):
@@ -17,7 +17,7 @@ async def test_a_refusal_for_a_waiting_terminal_drops_the_prompt_text(monkeypatc
             "not_ready",
             "The agent is waiting for the user to answer a prompt in its terminal.",
             state="asking",
-            prompt=SECRET,
+            prompt=PROMPT_TEXT,
         )
 
     monkeypatch.setattr(agent_wake, "deliver_entry", waiting)
@@ -27,6 +27,6 @@ async def test_a_refusal_for_a_waiting_terminal_drops_the_prompt_text(monkeypatc
         await TerminalAdapter().deliver(sender, target, "hi", "submit")
     except Refused as exc:
         assert exc.extra == {"state": "asking"}
-        assert SECRET not in str(exc.extra)
+        assert PROMPT_TEXT not in str(exc.extra)
     else:
         raise AssertionError("delivery should have been refused")
