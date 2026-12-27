@@ -8,7 +8,10 @@ import os
 import re
 import time
 import uuid
-from typing import AsyncIterator, Callable
+from typing import TYPE_CHECKING, AsyncIterator, Callable
+
+if TYPE_CHECKING:
+    from llm.subscriptions.turn_tools import TurnTools
 
 from tool_pipeline import (
     ToolCompatibilityError,
@@ -727,7 +730,7 @@ def _file_chip_entries(result) -> list:
 _LOOP_ONLY_TOOLS = frozenset({"ask_user", "request_skill"})
 
 
-def subscription_turn_tools(run_tool_block) -> "turn_tools.TurnTools":
+def subscription_turn_tools(run_tool_block) -> "TurnTools":
     """Runs a Gator tool through the loop's approval gate while a subscription provider's own stream is open."""
     from llm.base import ToolCall
     from llm.subscriptions import turn_tools
