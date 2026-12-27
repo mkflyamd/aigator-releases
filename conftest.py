@@ -11,6 +11,9 @@ def _isolated_secure_store(tmp_path, monkeypatch):
     monkeypatch.setattr(secure_store, "_home", lambda: tmp_path / "home")
     monkeypatch.setattr(secure_store, "_protect", lambda b: b"FAKE:" + b[::-1])
     monkeypatch.setattr(secure_store, "_unprotect", lambda b: b[len(b"FAKE:"):][::-1])
+    # A cached key keeps protection_level() off the OS vault; vault tests reset it to None.
+    monkeypatch.setattr(secure_store, "_MASTER", bytes(32))
+    monkeypatch.setattr(secure_store, "_LEVEL", "os-vault")
     yield
 
 

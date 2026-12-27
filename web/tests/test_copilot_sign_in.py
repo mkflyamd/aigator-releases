@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 import pytest
 from fastapi.testclient import TestClient
 
+import secure_store
 from app import app
 from llm.subscriptions import manager, outcomes
 from llm.subscriptions.copilot import install, launch, provider as copilot_provider, signin
@@ -210,6 +211,13 @@ def test_signing_in_updates_the_models_of_a_saved_plan(client, cfg, installed, m
     assert plan["active_model"] == "claude-sonnet-5.5"
     listed = client.get(SUBS).json()["profiles"][0]
     assert (listed["state"], listed["email"]) == ("ready", "octo-user")
+
+
+def test_listing_plans_in_a_test_never_reaches_the_os_vault(client, cfg, installed, monkeypatch):
+    monkeypatch.setattr(secure_store, "_use_dpapi", lambda: False)
+    monkeypatch.setattr(secure_store, "_vault_call", lambda *args: pytest.fail("reached the OS vault"))
+
+    assert client.get(SUBS).status_code == 200
 
 
 def test_adding_copilot_before_signing_in_is_refused(client, cfg, installed):
