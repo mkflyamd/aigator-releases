@@ -11,13 +11,13 @@
   const NOTICE_DISMISSED = 'byos.firstUseNotice.dismissed';
   const TITLES = { chatgpt: 'ChatGPT', copilot: 'GitHub Copilot' };
   const ICONS = { chatgpt: 'GPT', copilot: 'GH' };
-  const SIGNED_OUT_TEXT = 'Your ChatGPT sign-in ended; sign in again to keep using this model.';
-  const SIGN_IN_FAILED_TEXT = "Sign-in didn't finish. Try again.";
+  const SIGNED_OUT_TEXT = 'Your ChatGPT sign-in ended. Sign in again to keep using this model.';
+  const SIGN_IN_FAILED_TEXT = "Sign-in didn't finish.";
   const USAGE_URL = 'https://chatgpt.com/settings/usage';
 
   const PLAN_LABELS = { chatgpt: 'Using ChatGPT plan', copilot: 'Using GitHub Copilot plan' };
 
-  const view = { plans: [], copilot: null, activeId: null, flow: null, copilotWanted: false, stepsOpen: false, menu: null };
+  const view = { plans: [], copilot: null, activeId: null, flow: null, copilotWanted: false, stepsOpen: false, helpOpen: false, menu: null };
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -109,7 +109,7 @@
         button('Choose another model', 'btn-ghost btn-sm', openAddDialog)));
     } else if (plan.state === 'sign_in_required') {
       head.appendChild(chip('Sign in needed', 'byos-dot-warn'));
-      body.appendChild(fixLine(SIGNED_OUT_TEXT, button('Sign in', 'btn-ghost btn-sm', () => startChatGptSignIn(plan.id))));
+      body.appendChild(fixLine(SIGNED_OUT_TEXT, button('Sign in', 'btn-primary btn-sm', () => startChatGptSignIn(plan.id))));
     } else if (plan.state === 'signed_out') {
       head.appendChild(chip('Signed out', 'byos-dot-warn'));
       body.appendChild(fixLine('Your GitHub Copilot sign-in ended. Sign in to Copilot in its CLI, then try again.'));
@@ -194,13 +194,24 @@
     return actions;
   }
 
-  function workspaceBlockedHelp() {
-    const help = el('div', 'llm-card-meta');
+  function signInHelp() {
+    const help = el('details', 'byos-help');
+    help.open = view.helpOpen;
+    help.addEventListener('toggle', () => {
+      view.helpOpen = help.open;
+    });
+    help.appendChild(el('summary', null, 'Sign-in page showed an error?'));
+    const list = el('dl');
     [
-      "Sign-in page shows 3p_delegated_access_policy_denied? Your ChatGPT workspace doesn't allow AI Gator yet.",
-      'If you are a ChatGPT global admin: go to admin.openai.com, then Tenant settings > External access, select AI Gator and set "Use ChatGPT plan" to Allowed.',
-      'If not: send your ChatGPT admin those steps and the request_id shown on the sign-in page.',
-    ].forEach((text) => help.appendChild(el('div', null, text)));
+      ['A required permission is unavailable',
+        "Free ChatGPT accounts can't share their plan. Use a Go, Plus, Pro or Business account."],
+      ['3p_delegated_access_policy_denied',
+        "Your ChatGPT workspace doesn't allow AI Gator yet. A global admin can allow it: admin.openai.com > Tenant settings > External access > AI Gator, set \"Use ChatGPT plan\" to Allowed. Not an admin? Send yours these steps and the request_id from the sign-in page."],
+    ].forEach(([error, meaning]) => {
+      list.appendChild(el('dt', null, error));
+      list.appendChild(el('dd', null, meaning));
+    });
+    help.appendChild(list);
     return help;
   }
 
@@ -213,7 +224,7 @@
     if (flow.phase === 'waiting') {
       head.appendChild(chip('Waiting', ''));
       body.appendChild(fixLine('Finish signing in in your browser.', button('Cancel', 'btn-ghost btn-sm', cancelSignIn)));
-      body.appendChild(workspaceBlockedHelp());
+      body.appendChild(signInHelp());
     } else if (flow.phase === 'adding') {
       head.appendChild(chip('Setting up', ''));
     } else if (flow.phase === 'cannot-reach') {
@@ -230,8 +241,8 @@
       body.appendChild(fixLine("Gator can't store your sign-in securely on this computer."));
     } else {
       head.appendChild(chip('Sign in needed', 'byos-dot-warn'));
-      body.appendChild(fixLine(SIGN_IN_FAILED_TEXT, button('Sign in', 'btn-ghost btn-sm', () => startChatGptSignIn())));
-      body.appendChild(workspaceBlockedHelp());
+      body.appendChild(fixLine(SIGN_IN_FAILED_TEXT, button('Try again', 'btn-primary btn-sm', () => startChatGptSignIn())));
+      body.appendChild(signInHelp());
     }
     node.appendChild(el('div', 'llm-card-actions'));
     return node;
@@ -443,7 +454,7 @@
     panel.appendChild(el('div', 'byos-dlg-title', 'Add a model'));
     panel.firstChild.id = 'byos-add-title';
     panel.appendChild(option('Sign in with my AI account', 'Use your ChatGPT or GitHub Copilot plan. No API key.', [
-      vendor('Continue with ChatGPT', "You sign in on OpenAI's own page; Gator never sees your password.", () => startChatGptSignIn()),
+      vendor('Continue with ChatGPT', "You sign in on OpenAI's own page; Gator never sees your password. Needs a paid ChatGPT plan (Go, Plus, Pro or Business).", () => startChatGptSignIn()),
       vendor('Continue with GitHub Copilot', "GitHub's own tool signs you in; Gator never sees your password.", continueWithCopilot),
     ]));
     panel.appendChild(option('I have an API key', 'Paste a key from OpenAI, Anthropic or another provider.', [

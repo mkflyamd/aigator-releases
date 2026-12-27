@@ -25,8 +25,8 @@ def test_the_waiting_and_failed_cards_tell_an_admin_how_to_allow_the_app():
     waiting = row[row.index("'waiting'"):row.index("'adding'")]
     failed = row[row.rindex("} else {"):]
 
-    assert "workspaceBlockedHelp(" in waiting
-    assert "workspaceBlockedHelp(" in failed
+    assert "signInHelp(" in waiting
+    assert "signInHelp(" in failed
     for step in ("3p_delegated_access_policy_denied", "global admin", "admin.openai.com",
                  "Tenant settings > External access", "Use ChatGPT plan", "request_id"):
         assert step in script
