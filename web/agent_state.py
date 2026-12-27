@@ -7,6 +7,7 @@ a network route: hooks cannot hold a CSRF token, and nothing needs to listen.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -86,13 +87,21 @@ def _claude_settings() -> dict:
     }
 
 
-def claude_settings_path() -> str:
-    """Write the hook settings Claude Code is launched with and return its path."""
+def claude_settings_path(extra: dict | None = None) -> str:
+    """Write the settings Claude Code is launched with and return the file's path.
+    A provider tab gets its own file, since `extra` carries that provider's key."""
     HOOKS_DIR.mkdir(parents=True, exist_ok=True)
-    path = HOOKS_DIR / "claude-settings.json"
-    body = json.dumps(_claude_settings(), indent=2)
+    name = "claude-settings.json"
+    if extra:
+        env = extra.get("env", {})
+        tag = f"{env.get('ANTHROPIC_BASE_URL')}|{env.get('ANTHROPIC_MODEL')}"
+        name = f"claude-settings-{hashlib.sha256(tag.encode()).hexdigest()[:12]}.json"
+    path = HOOKS_DIR / name
+    body = json.dumps({**_claude_settings(), **(extra or {})}, indent=2)
     if not path.exists() or path.read_text(encoding="utf-8") != body:
         path.write_text(body, encoding="utf-8")
+        if extra:
+            path.chmod(0o600)
     return str(path)
 
 
@@ -101,10 +110,10 @@ def is_wsl_command(command: list[str] | None) -> bool:
     return bool(command) and Path(command[0]).stem.lower() == "wsl"
 
 
-def with_claude_hooks(agent: str, command: list[str] | None) -> list[str] | None:
+def with_claude_hooks(agent: str, command: list[str] | None, extra: dict | None = None) -> list[str] | None:
     if agent != "claude" or not command or is_wsl_command(command):
         return command
-    return [*command, "--settings", claude_settings_path()]
+    return [*command, "--settings", claude_settings_path(extra)]
 
 
 _CRUSH_EVENTS = (

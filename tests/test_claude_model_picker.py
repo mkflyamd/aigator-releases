@@ -20,7 +20,8 @@ ROWS = [
 @pytest.fixture(autouse=True)
 def _env(monkeypatch, tmp_path):
     monkeypatch.setattr("llm.registry.available_models", lambda: list(MODELS))
-    monkeypatch.setattr("llm.registry.get_active_profile", dict)
+    monkeypatch.setattr("llm.registry.get_active_profile", lambda: {"type": "gateway"})
+    monkeypatch.setattr(claude_model_picker, "_configured_profiles", lambda: [])
     monkeypatch.setattr(claude_model_picker, "SETTINGS_PATH", tmp_path / ".claude" / "settings.json")
 
 
@@ -142,10 +143,16 @@ def test_a_subscription_plan_leaves_the_gateway_rows_in_claude(monkeypatch, prov
     monkeypatch.setattr(
         "llm.registry.get_active_profile", lambda: {"type": "subscription", "provider": provider}
     )
-    _write({"modelPicker": {"options": ROWS}})
+    gateway_profile = {"type": "gateway", "base_url": "https://gw.example.com/Unified", "models": MODELS}
+    monkeypatch.setattr(claude_model_picker, "_configured_profiles", lambda: [gateway_profile])
+    original = {
+        "env": {"ANTHROPIC_BASE_URL": "https://gw.example.com/Anthropic"},
+        "modelPicker": {"options": ROWS},
+    }
+    _write(original)
 
     assert claude_model_picker.sync_model_picker() is False
-    assert _read() == {"modelPicker": {"options": ROWS}}
+    assert _read() == original
 
 
 def test_no_rows_leaves_file_alone(monkeypatch):

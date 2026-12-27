@@ -28,6 +28,8 @@ import agent_state
 import agent_suspend
 import claude_model_picker
 import generic_agent
+from llm import gateway
+from llm import registry as llm_registry
 from security import verify_csrf
 
 logger = logging.getLogger(__name__)
@@ -425,6 +427,7 @@ async def _open_terminal(
 
     env = None
     saved_model = None
+    tab_settings = None
     if generic_agent.is_bare_terminal(req.agent):
         command = None  # deliberate - _spawn_pty's bare-shell path, not an error
     elif generic_agent.is_opencode_bare(req.agent):
@@ -468,6 +471,9 @@ async def _open_terminal(
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=str(exc))
     else:
+        if req.agent == "claude":
+            # Whether the active provider accepts Claude's format decides the binding.
+            await asyncio.to_thread(gateway.check_claude_format, llm_registry.get_active_profile())
         binding = generic_agent.effective_binding(req.agent)
         extra = binding[0] if binding else ()
         mode_flag = agent_state.RESUME_MODE_FLAGS.get(permission_mode or "") if resume is not None else None
@@ -507,17 +513,14 @@ async def _open_terminal(
         if req.agent == "claude":
             # Claude reads settings at start, so refresh its /model list now.
             claude_model_picker.sync_model_picker()
+            tab_settings = claude_model_picker.tab_settings(binding[1] if binding else None)
             # Pass the model saved by /model as argv --model. The env pin in
             # settings/env would otherwise win, so a restarted tab would come
             # back on a different model than the user picked.
-            saved_model = claude_model_picker.saved_model()
-            if saved_model:
-                command = generic_agent.build_command(
-                    req.agent,
-                    req.repo_path,
-                    binding[0] if binding else (),
-                    saved_model,
-                ) or command
+            model = claude_model_picker.launch_model(tab_settings["env"] if tab_settings else None)
+            if model:
+                command = generic_agent.with_model(command, model)
+            saved_model = model if model == claude_model_picker.saved_model() else None
         # No gateway config for the profile -> launch on the user's own setup.
         env = generic_agent.with_wsl_env(command, binding[1] if binding else None)
 
@@ -532,7 +535,7 @@ async def _open_terminal(
             command = generic_agent.pin_session(req.agent, command, pty_session_id)
     if not agent_state.is_wsl_command(command):
         env = {**(env or {}), **agent_state.launch_env(pty_session_id)}
-        command = agent_state.with_claude_hooks(req.agent, command)
+        command = agent_state.with_claude_hooks(req.agent, command, tab_settings)
         env.update(agent_mcp.launch_env(req.agent, command, pty_session_id, req.project_id))
         command = agent_mcp.with_gator_mcp(req.agent, command)
     # Use the frontend's measured dimensions if provided (non-zero), so TUI
@@ -574,6 +577,8 @@ async def _open_terminal(
         # process it describes, not in Gator chat.
         if saved_model:
             result["saved_model"] = saved_model
+        elif tab_settings:
+            result["provider_model"] = model
         else:
             # Nothing saved in /model yet, so the env pin decided. (With a saved
             # choice, --model outranks the pin, so the pin is not the reason.)

@@ -593,6 +593,15 @@ def _resume_name(title: str) -> str:
     return kept.strip()[:_RESUME_NAME_MAX].strip()
 
 
+def with_model(command: list[str], model: str) -> list[str]:
+    """A built Claude command with `--model`, inside the shell string when it runs in WSL."""
+    if Path(command[0]).stem.lower() != "wsl":
+        return [*command, "--model", model]
+    if command[-2:-1] != ["-lc"]:
+        return command
+    return [*command[:-1], f"{command[-1]} --model {shlex.quote(model)}"]
+
+
 def build_resume_command(
     agent: str,
     repo_path: str,
@@ -1050,28 +1059,36 @@ def build_crush_env() -> dict[str, str]:
 
 
 def _claude_env_from_profile(profile: dict, models: list[str]) -> dict[str, str] | None:
-    """Env that points Claude Code at the profile's Anthropic-native gateway
-    URL, or None when the profile has no key or no Anthropic endpoint."""
-    from llm.gateway import profile_headers
+    """Env that points Claude Code at the profile's provider, or None when the
+    provider isn't known to accept Claude-format requests."""
+    from llm.gateway import claude_format_key, claude_format_root, profile_headers, speaks_claude_format
 
-    anthropic_url = (profile.get("anthropic_url") or "").strip().rstrip("/")
-    if not profile.get("api_key") or not anthropic_url:
+    if profile.get("type") == "subscription":
         return None
-    # Claude Code appends /v1/messages itself.
-    if anthropic_url.endswith("/v1"):
-        anthropic_url = anthropic_url[: -len("/v1")]
+    anthropic_url = (profile.get("anthropic_url") or "").strip()
+    if anthropic_url:
+        root, key = claude_format_root(anthropic_url), profile.get("api_key")
+        claude_models = [m for m in models if "claude" in m.lower()]
+    elif speaks_claude_format(profile):
+        # Checked rather than set up for Claude: every model slot runs the active model.
+        root, key = claude_format_root(profile.get("base_url")), claude_format_key(profile)
+        claude_models = []
+    else:
+        return None
+    if not key:
+        return None
 
-    claude_models = [m for m in models if "claude" in m.lower()]
+    pool = claude_models or models
     active = profile.get("active_model", "")
-    default = active if active in claude_models else (claude_models[0] if claude_models else "")
+    default = active if active in pool else next(iter(pool), "")
 
     def _family(name: str) -> str:
         return next((m for m in claude_models if name in m.lower()), default)
 
     headers = profile_headers(profile)
     env = {
-        "ANTHROPIC_BASE_URL": anthropic_url,
-        "ANTHROPIC_API_KEY": profile["api_key"],
+        "ANTHROPIC_BASE_URL": root,
+        "ANTHROPIC_API_KEY": key,
         "ANTHROPIC_CUSTOM_HEADERS": "\n".join(f"{k}: {v}" for k, v in headers.items()),
     }
     if default:
@@ -1080,6 +1097,9 @@ def _claude_env_from_profile(profile: dict, models: list[str]) -> dict[str, str]
         env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = _family("sonnet")
         env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = _family("haiku")
         env["ANTHROPIC_SMALL_FAST_MODEL"] = _family("haiku")
+        # Without this a provider with no Claude models keeps a Fable entry it can't serve.
+        if not claude_models or any("fable" in m.lower() for m in claude_models):
+            env["ANTHROPIC_DEFAULT_FABLE_MODEL"] = _family("fable")
     return env
 
 

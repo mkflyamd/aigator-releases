@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 import agent_mcp
 import agent_sessions as ags
 import agent_state
+import claude_model_picker
 import generic_agent
 from routes import generic_agent_routes
 from security import verify_csrf
@@ -68,6 +69,16 @@ def test_resume_spawns_the_resume_command_and_pins_the_session(env):
     assert agent_mcp.caller_for(token)["pty_id"] == r.json()["pty_session_id"]
     assert spawn["env"] == {"K": "v", **agent_state.launch_env(r.json()["pty_session_id"])}
     assert generic_agent.pinned_session_id(r.json()["pty_session_id"]) == "abc-1"
+
+
+def test_a_saved_model_does_not_turn_a_resume_into_a_new_session(env, monkeypatch):
+    monkeypatch.setattr(claude_model_picker, "sync_model_picker", lambda: False)
+    monkeypatch.setattr(claude_model_picker, "launch_model", lambda override: "GLM-5", raising=False)
+    monkeypatch.setattr(claude_model_picker, "saved_model", lambda: "GLM-5")
+    client().post("/api/generic-agent/terminal", json=BODY)
+    command = env["spawn"][-1]["command"]
+    assert command[1:3] == ["--resume", "abc-1"]
+    assert command[command.index("--model") + 1] == "GLM-5"
 
 
 def test_resume_of_a_worktree_session_spawns_in_that_worktree(env, monkeypatch, tmp_path):

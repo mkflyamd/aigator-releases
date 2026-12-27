@@ -17,6 +17,7 @@ import agent_suspend
 import claude_model_picker
 import generic_agent
 from fastapi import APIRouter, Depends, HTTPException, Query
+from llm import gateway
 from pydantic import BaseModel
 from security import verify_csrf
 from skills.code_agent import projects as code_projects
@@ -164,15 +165,18 @@ async def model_choices_for(agent: str):
         return {"models": [], "current": None, "pinned": False, "saved": False}
 
     def load() -> dict:
-        from llm.registry import available_models
+        from llm.registry import get_active_profile
 
-        saved = claude_model_picker.saved_model()
-        pinned = claude_model_picker.pinned_model()
+        gateway.check_claude_format(get_active_profile())
+        binding = generic_agent.effective_binding("claude")
+        tab = claude_model_picker.settings_override(binding[1]) if binding else None
+        current = claude_model_picker.launch_model(tab)
+        pinned = None if tab else claude_model_picker.pinned_model()
         return {
-            "models": available_models(),
-            "current": saved or pinned,
+            "models": claude_model_picker.tab_models(),
+            "current": current or pinned,
             "pinned": bool(pinned),
-            "saved": bool(saved),
+            "saved": bool(current) and current == claude_model_picker.saved_model(),
         }
 
     return await asyncio.to_thread(load)
