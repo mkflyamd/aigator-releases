@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 from collections import deque
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -16,6 +17,7 @@ from typing import AsyncIterator
 from llm.base import LLMProvider, StreamEvent, ToolCall
 from llm.subscriptions import outcomes, turn_tools
 from llm.subscriptions.copilot import acp, bridge, install, launch, signin
+from llm.subscriptions.process import Process
 
 logger = logging.getLogger(__name__)
 
@@ -158,14 +160,11 @@ async def list_models(argv: list[str] | None = None, cwd: str | None = None) -> 
         if binary is None or not signin.signed_in():
             return []
         argv = launch.command(binary)
-    proc = await asyncio.create_subprocess_exec(
-        *argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-        env=signin.environment(os.environ), limit=_STREAM_LIMIT, **launch.popen_kwargs(),
-    )
+    proc = Process(argv, stderr=subprocess.DEVNULL, env=signin.environment(os.environ),
+                   limit=_STREAM_LIMIT, **launch.popen_kwargs())
 
     async def send(message: dict) -> None:
-        proc.stdin.write(json.dumps(message).encode() + b"\n")
-        await proc.stdin.drain()
+        await proc.send(json.dumps(message).encode() + b"\n")
 
     async def refuse(_tool_call: dict) -> bool:
         return False
@@ -182,6 +181,7 @@ async def list_models(argv: list[str] | None = None, cwd: str | None = None) -> 
         if proc.returncode is None:
             await asyncio.to_thread(launch.kill_tree, proc.pid)
         await proc.wait()
+        proc.close_stdin()
 
 
 class CopilotProvider(LLMProvider):
@@ -228,11 +228,9 @@ class CopilotProvider(LLMProvider):
         return [*launch.command(binary), *launch.model_arguments(model)]
 
     async def stream_turn(self, model, system, messages, tools, max_tokens=8192) -> AsyncIterator[StreamEvent]:
-        proc = await asyncio.create_subprocess_exec(
-            *self._command(model),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        proc = Process(
+            self._command(model),
+            stderr=subprocess.PIPE,
             env=signin.environment(os.environ),
             limit=_STREAM_LIMIT,
             **launch.popen_kwargs(),
@@ -249,8 +247,7 @@ class CopilotProvider(LLMProvider):
                     chunks.put_nowait({"type": "text_delta", "text": text})
 
         async def send(message: dict) -> None:
-            proc.stdin.write(json.dumps(message).encode() + b"\n")
-            await proc.stdin.drain()
+            await proc.send(json.dumps(message).encode() + b"\n")
 
         approve = self._approve or _approve_granted([tool["name"] for tool in tools or []])
         conn = acp.Connection(send=send, approve=approve, on_notification=on_notification)
@@ -322,7 +319,7 @@ class CopilotProvider(LLMProvider):
                 bridge.revoke(token)
             if finished:
                 outcomes.clear("copilot")
-                proc.stdin.close()
+                proc.close_stdin()
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(proc.wait(), _STOP_WAIT)
                 if proc.returncode is None:
@@ -335,6 +332,7 @@ class CopilotProvider(LLMProvider):
                 with contextlib.suppress(Exception):
                     await asyncio.wait_for(conn.cancel_pending(), _STOP_WAIT)
             await proc.wait()
+            proc.close_stdin()
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(stderr_reader, _STOP_WAIT)
             stderr_reader.cancel()

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import subprocess
+import threading
 from collections.abc import Mapping
 
 # Only what a vendor tool needs to start, find its own login and reach the network.
@@ -33,3 +37,51 @@ def child_environment(
             del env[existing]
         env[name] = value
     return env
+
+
+def _reader(pipe, limit: int) -> asyncio.StreamReader:
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader(limit=limit)
+
+    def forward() -> None:
+        # RuntimeError: the loop closed while the pipe was still open.
+        with pipe, contextlib.suppress(OSError, RuntimeError):
+            try:
+                while data := pipe.read1(65536):
+                    loop.call_soon_threadsafe(reader.feed_data, data)
+            finally:
+                loop.call_soon_threadsafe(reader.feed_eof)
+
+    threading.Thread(target=forward, daemon=True).start()
+    return reader
+
+
+class Process:
+    """A child process with async pipes that works on any event loop.
+
+    asyncio's own subprocesses need a loop that uvicorn --reload doesn't use on Windows.
+    """
+
+    def __init__(self, argv: list[str], *, limit: int, **popen_kwargs) -> None:
+        self._popen = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, **popen_kwargs)
+        self.pid = self._popen.pid
+        self.stdout = _reader(self._popen.stdout, limit)
+        self.stderr = _reader(self._popen.stderr, limit) if self._popen.stderr else None
+
+    @property
+    def returncode(self) -> int | None:
+        return self._popen.poll()
+
+    def _write(self, data: bytes) -> None:
+        self._popen.stdin.write(data)
+        self._popen.stdin.flush()
+
+    async def send(self, data: bytes) -> None:
+        await asyncio.to_thread(self._write, data)
+
+    def close_stdin(self) -> None:
+        with contextlib.suppress(OSError):
+            self._popen.stdin.close()
+
+    async def wait(self) -> int:
+        return await asyncio.to_thread(self._popen.wait)
