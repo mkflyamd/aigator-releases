@@ -2,6 +2,7 @@
 
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
@@ -64,6 +65,25 @@ def test_the_fallback_skips_api_key_profiles_with_no_key(client, monkeypatch, lo
     client.delete(f"{SUBS}/p1", headers=HEADERS)
 
     assert config["llm_active_profile"] == "a1"
+
+
+def test_switching_to_a_plan_lists_that_plans_models_in_the_chat_selector(client, monkeypatch):
+    from llm import registry
+    from routes import config_routes
+
+    previous = registry.get_active_profile()
+    plan = _plan("p1")
+    monkeypatch.setattr(config_routes, "_load_config", lambda: {})
+    monkeypatch.setattr(config_routes, "_save_config", lambda cfg: None)
+    monkeypatch.setattr(config_routes, "llm_profiles_with_plans", lambda cfg: [plan])
+    monkeypatch.setattr(config_routes, "_model_list_cache", {"models": ["model-a"], "ts": time.time()})
+    try:
+        client.post("/api/config/llm/profiles/p1/activate", headers=HEADERS)
+        status = client.get("/api/config/model/status").json()
+    finally:
+        registry.load_profile(previous)
+
+    assert status["available"] == ["GitHub Copilot (default)"]
 
 
 def test_the_fallback_never_picks_another_plan(client, monkeypatch, loaded):

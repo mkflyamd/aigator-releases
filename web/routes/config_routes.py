@@ -1494,6 +1494,7 @@ async def activate_llm_profile(profile_id: str):
 
     # Refresh model list + context windows from the live endpoint so the
     # registry has accurate context sizes immediately on activation.
+    _model_list_cache["models"] = []  # the previous profile's list must not outlive the switch
     try:
         live = await asyncio.wait_for(
             asyncio.to_thread(_fetch_profile_models, profile), _PROFILE_CHECK_DEADLINE
