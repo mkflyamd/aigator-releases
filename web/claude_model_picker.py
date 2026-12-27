@@ -1,8 +1,9 @@
 """Keep Claude Code's `/model` picker in step with Gator's gateway models.
 
-Claude Code lists only Claude models by default. Its `modelPicker` setting adds
-extra rows, so before Gator starts a Claude tab it merges the gateway's
-non-Claude models into ~/.claude/settings.json. Only the `modelPicker` key is
+Claude Code lists only the Claude models it ships with. Its `modelPicker` setting
+adds extra rows, so before Gator starts a Claude tab it merges every gateway
+model into ~/.claude/settings.json, so a Claude model newer than the installed
+CLI still appears. Only the `modelPicker` key is
 touched; the file also holds the gateway key, so its contents are never logged.
 """
 
@@ -24,14 +25,28 @@ SETTINGS_PATH = Path.home() / ".claude" / "settings.json"
 GATEWAY_DESCRIPTION = "via gateway"
 
 
-def build_rows(models: list[str]) -> list[dict]:
-    """Picker rows for every model that is not a Claude model (those already
-    have built-in rows)."""
+def _norm(model: str) -> str:
+    return re.sub(r"[\s._-]", "", model.lower())
+
+
+def build_rows(models: list[str], already_listed: tuple[str, ...] = ()) -> list[dict]:
+    """One picker row per gateway model, minus any the picker already lists
+    (an ANTHROPIC_DEFAULT_*_MODEL slot), which would show as a near-duplicate."""
+    listed = {_norm(m) for m in already_listed}
     return [
         {"model": m, "label": m, "description": GATEWAY_DESCRIPTION}
         for m in models
-        if "claude" not in m.lower()
+        if _norm(m) not in listed
     ]
+
+
+def _slot_models(data: dict) -> tuple[str, ...]:
+    env = data.get("env")
+    if not isinstance(env, dict):
+        return ()
+    return tuple(
+        str(v) for k, v in env.items() if k.startswith("ANTHROPIC_DEFAULT_") and k.endswith("_MODEL") and v
+    )
 
 
 def merge_rows(existing: object, gateway_rows: list[dict]) -> list:
@@ -98,8 +113,8 @@ def sync_model_picker() -> bool:
     try:
         from llm.registry import available_models
 
-        rows = build_rows(available_models())
-        if not rows:
+        models = available_models()
+        if not models:
             return False
 
         existing_text = None
@@ -109,6 +124,9 @@ def sync_model_picker() -> bool:
             data = json.loads(existing_text)
             if not isinstance(data, dict):
                 return False
+        rows = build_rows(models, _slot_models(data))
+        if not rows:
+            return False
 
         picker = data.get("modelPicker")
         if isinstance(picker, dict):
