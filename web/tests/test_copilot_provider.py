@@ -297,6 +297,94 @@ def test_a_permission_request_for_a_built_in_tool_is_rejected_even_with_bridge_t
     assert _done(events)["text"] == 'outcome {"outcome": "selected", "optionId": "r1"}'
 
 
+def test_a_shell_command_that_names_a_granted_tool_is_rejected(tmp_path):
+    events = asyncio.run(_collect(_provider(tmp_path), [{"role": "user", "content": "PERMISSION_SHELL"}],
+                                  tools=TOOLS))
+
+    assert _done(events)["text"] == 'outcome {"outcome": "selected", "optionId": "r1"}'
+
+
+@pytest.mark.parametrize("title, kind", [
+    ("Set-Content -Path read_note.txt -Value 1", "execute"),
+    ("read_note", "execute"),
+    ("Run the read_note helper", "other"),
+    ("Create file", "edit"),
+])
+def test_only_the_exact_name_of_a_granted_tool_is_approved(title, kind):
+    approve = copilot_provider._approve_granted(["read_note"])
+
+    assert asyncio.run(approve({"title": title, "kind": kind})) is False
+    assert asyncio.run(approve({"title": "read_note", "kind": "other"})) is True
+
+
+def test_a_tool_that_outlasts_the_idle_limit_does_not_end_the_turn(tmp_path, monkeypatch):
+    monkeypatch.setattr(copilot_provider, "_IDLE_SECONDS", 1.0)
+
+    async def run(name, inputs):
+        await asyncio.sleep(2.0)
+        return {"note": "slow"}
+
+    async def go():
+        turn = turn_tools.TurnTools(run=run, events=asyncio.Queue())
+        marker = turn_tools.current.set(turn)
+        call = None
+        events = []
+        try:
+            async for event in _provider(tmp_path, bridge_url=BRIDGE_URL).stream_turn(
+                    "", "", [{"role": "user", "content": "QUIET"}], TOOLS):
+                events.append(event)
+                if call is None and event["type"] == "text_delta":
+                    token = json.loads(event["text"][len("mcp "):])[0]["headers"][0]["value"][len("Bearer "):]
+                    call = asyncio.ensure_future(_call_bridge(token, "read_note", {}))
+            return events, await call
+        finally:
+            turn_tools.current.reset(marker)
+
+    events, reply = asyncio.run(go())
+
+    assert _done(events)["text"].endswith("after the tool")
+    assert json.loads(reply["result"]["content"][0]["text"]) == {"note": "slow"}
+
+
+def test_a_tool_that_finishes_as_the_idle_window_closes_does_not_end_the_turn(tmp_path, monkeypatch):
+    monkeypatch.setattr(copilot_provider, "_IDLE_SECONDS", 1.5)
+    real_wait_for = asyncio.wait_for
+
+    async def go():
+        window_closed = asyncio.Event()
+
+        async def wait_for(awaitable, timeout):
+            try:
+                return await real_wait_for(awaitable, timeout)
+            except asyncio.TimeoutError:
+                if timeout == 1.5 and not window_closed.is_set():
+                    window_closed.set()
+                    await asyncio.sleep(0.2)  # the tool finishes before the provider looks
+                raise
+
+        async def run(name, inputs):
+            await window_closed.wait()
+            return {"note": "slow"}
+
+        monkeypatch.setattr(copilot_provider.asyncio, "wait_for", wait_for)
+        marker = turn_tools.current.set(turn_tools.TurnTools(run=run, events=asyncio.Queue()))
+        call = None
+        events = []
+        try:
+            async for event in _provider(tmp_path, bridge_url=BRIDGE_URL).stream_turn(
+                    "", "", [{"role": "user", "content": "QUIET"}], TOOLS):
+                events.append(event)
+                if call is None and event["type"] == "text_delta":
+                    token = json.loads(event["text"][len("mcp "):])[0]["headers"][0]["value"][len("Bearer "):]
+                    call = asyncio.ensure_future(_call_bridge(token, "read_note", {}))
+            await call
+            return events
+        finally:
+            turn_tools.current.reset(marker)
+
+    assert _done(asyncio.run(go()))["text"].endswith("after the tool")
+
+
 async def _call_bridge(token: str, name: str, arguments: dict) -> dict:
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=bridge.app), base_url="http://127.0.0.1") as client:

@@ -7432,7 +7432,8 @@ function _llmPopulateFallback(excludeId, selectedId) {
   if (!sel) return;
   sel.innerHTML = '<option value="">None (no fallback)</option>';
   _llmProfiles.forEach((p) => {
-    if (p.id === excludeId) return;
+    // The registry ignores a plan as a fallback, so don't offer one.
+    if (p.id === excludeId || p.type === 'subscription') return;
     const opt = document.createElement('option');
     opt.value = p.id;
     opt.textContent = p.name + ' (' + (p.active_model || p.models?.[0] || 'no model') + ')';

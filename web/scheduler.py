@@ -276,7 +276,7 @@ async def list_run_nodes(task_id: str) -> list[dict]:
 # ── Internal execution function ────────────────────────────────────────────
 
 
-BACKGROUND_CONSENT_REFUSAL = "This plan can't run scheduled work until you allow background use for it in Settings > AI Model."
+BACKGROUND_CONSENT_REFUSAL = "Scheduled work can't run on a subscription plan yet. To run it, make an API-key model active in Settings > AI Model."
 
 
 def _background_refusal() -> str | None:

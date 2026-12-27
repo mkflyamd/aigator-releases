@@ -78,7 +78,7 @@ def test_a_scheduled_run_on_a_plan_with_consent_is_queued(monkeypatch, queued):
 def test_run_now_on_a_plan_without_consent_is_refused_and_not_queued(monkeypatch, queued):
     _active(monkeypatch, {"id": "p1", "type": "subscription", "provider": "chatgpt"})
 
-    with pytest.raises(ValueError, match="allow background use"):
+    with pytest.raises(ValueError, match="can't run on a subscription plan yet"):
         asyncio.run(scheduler.run_job_now(JOB))
 
     assert queued["enqueued"] == []

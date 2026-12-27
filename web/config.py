@@ -491,8 +491,9 @@ def sync_active_llm_profile(cfg: dict) -> None:
     all_profiles = llm_profiles_with_plans(cfg)
     active_profile_id = cfg.get("llm_active_profile", "")
     active_profile = next((p for p in all_profiles if p.get("id") == active_profile_id), None)
-    if active_profile is None and all_profiles:
-        active_profile = all_profiles[0]
+    if active_profile is None and profiles:
+        # Never a plan here: using one spends the user's subscription, so they have to pick it.
+        active_profile = profiles[0]
     if not active_profile:
         return
     load_profile(active_profile)

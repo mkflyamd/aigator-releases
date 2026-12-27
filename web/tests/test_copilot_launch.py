@@ -36,8 +36,8 @@ def _force_kill(pid: int) -> None:
             os.kill(pid, signal.SIGKILL)
 
 
-def test_command_starts_the_found_binary_in_acp_mode():
-    assert launch.command(r"C:\bin\copilot.exe") == [r"C:\bin\copilot.exe", "--acp"]
+def test_command_starts_the_found_binary_in_acp_mode_with_only_gator_tools():
+    assert launch.command(r"C:\bin\copilot.exe") == [r"C:\bin\copilot.exe", "--acp", "--available-tools=gator"]
 
 
 def test_kill_tree_stops_the_process_and_its_grandchild():

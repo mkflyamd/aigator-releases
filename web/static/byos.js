@@ -581,7 +581,10 @@
     const box = document.getElementById('byos-model-rows');
     if (!box) return;
     box.replaceChildren();
-    if (noticeDue()) box.appendChild(noticeStrip());
+    const usingChatGpt = view.plans.some(
+      (plan) => plan.provider === 'chatgpt' && plan.id === view.activeId,
+    );
+    if (usingChatGpt && noticeDue()) box.appendChild(noticeStrip());
     if (view.flow && !flowOnPlan()) box.appendChild(signInRow(null));
     view.plans.forEach((plan) => box.appendChild(planRow(plan, plan.id === view.activeId)));
     const signIn = view.copilotSignIn;

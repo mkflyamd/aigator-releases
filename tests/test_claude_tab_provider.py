@@ -126,6 +126,28 @@ def test_a_checked_provider_serves_every_model_slot_with_its_active_model(monkey
         assert env[f"ANTHROPIC_{name}"] == "Qwen4"
 
 
+def test_a_checked_claude_provider_keeps_each_model_slot_in_its_family(monkeypatch):
+    models = ["claude-opus-5", "claude-sonnet-5", "claude-haiku-4-5"]
+    claude = {**CLOUD, "active_model": "claude-sonnet-5", "models": models}
+    _server(monkeypatch)
+    gateway.check_claude_format(claude)
+
+    env = generic_agent._claude_env_from_profile(claude, models)
+
+    assert env["ANTHROPIC_MODEL"] == "claude-sonnet-5"
+    assert env["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "claude-opus-5"
+    assert env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "claude-sonnet-5"
+    assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "claude-haiku-4-5"
+    assert env["ANTHROPIC_SMALL_FAST_MODEL"] == "claude-haiku-4-5"
+
+
+def test_asking_where_claude_runs_checks_the_provider_first(monkeypatch):
+    calls = _server(monkeypatch)
+
+    assert generic_agent.is_gateway_routed("claude") is True
+    assert len(calls) == 1
+
+
 def test_an_unchecked_provider_leaves_the_tab_alone():
     assert generic_agent._claude_env_from_profile(CLOUD, CLOUD["models"]) is None
 

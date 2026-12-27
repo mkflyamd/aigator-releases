@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from config import load_config, update_config
+from config import llm_profiles_with_plans, load_config, update_config
 from llm.registry import get_active_profile, load_profile
 from llm.subscriptions import manager, outcomes
 from llm.subscriptions.chatgpt import models, tokens
@@ -138,10 +138,16 @@ def add_subscription(req: AddSubscription):
         if found is None:
             current.setdefault("subscription_profiles", []).append(profile)
             found = profile
+            # The first provider ever added is the one to use, the same as for an API key.
+            if len(llm_profiles_with_plans(current)) == 1:
+                current["llm_active_profile"] = profile["id"]
+                added["activated"] = True
         added["profile"] = found
         return current
 
     update_config(append)
+    if added.get("activated"):
+        load_profile(added["profile"])
     return added["profile"]
 
 

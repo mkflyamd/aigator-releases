@@ -19,7 +19,7 @@ Node.prototype.replaceChildren = function (...nodes) {
 };
 
 // `server` may be changed by a test between steps; `tick` runs the timers the page set.
-async function load({ profiles = [], copilot = null, signIn } = {}) {
+async function load({ profiles = [], copilot = null, signIn, storage = {} } = {}) {
   const server = {
     profiles,
     copilot,
@@ -58,7 +58,12 @@ async function load({ profiles = [], copilot = null, signIn } = {}) {
     document: doc,
     window,
     showLlmProfileForm: () => forms.push('create'),
-    localStorage: { getItem: () => null, setItem() {} },
+    localStorage: {
+      getItem: (key) => storage[key] ?? null,
+      setItem: (key, value) => {
+        storage[key] = value;
+      },
+    },
     setTimeout: (fn) => timers.push(fn),
     clearTimeout() {},
     fetch: async (url, options) => {

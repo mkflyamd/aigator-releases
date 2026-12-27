@@ -143,6 +143,12 @@ def is_gateway_routed(agent: str) -> bool:
         from llm.registry import get_active_profile
 
         return codex_config_routes_to_gateway(get_active_profile())
+    if agent == "claude":
+        from llm.gateway import check_claude_format
+        from llm.registry import get_active_profile
+
+        # A launch asks the provider first, so this answer has to as well.
+        check_claude_format(get_active_profile())
     return effective_binding(agent) is not None
 
 
@@ -1070,9 +1076,11 @@ def _claude_env_from_profile(profile: dict, models: list[str]) -> dict[str, str]
         root, key = claude_format_root(anthropic_url), profile.get("api_key")
         claude_models = [m for m in models if "claude" in m.lower()]
     elif speaks_claude_format(profile):
-        # Checked rather than set up for Claude: every model slot runs the active model.
+        # Only the active model was checked. A Claude one vouches for the other Claude
+        # models; otherwise every model slot runs the active model.
         root, key = claude_format_root(profile.get("base_url")), claude_format_key(profile)
-        claude_models = []
+        checked_claude = "claude" in (profile.get("active_model") or "").lower()
+        claude_models = [m for m in models if "claude" in m.lower()] if checked_claude else []
     else:
         return None
     if not key:

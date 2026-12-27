@@ -6,12 +6,15 @@ import os
 import signal
 import subprocess
 
+from llm.subscriptions.copilot import bridge
+
 
 DEFAULT_MODEL = "GitHub Copilot (default)"
 
 
 def command(binary: str) -> list[str]:
-    return [binary, "--acp"]
+    # Hides the CLI's shell, file and web tools, which would run outside Gator's approvals.
+    return [binary, "--acp", f"--available-tools={bridge.SERVER_NAME}"]
 
 
 def model_arguments(model: str) -> list[str]:

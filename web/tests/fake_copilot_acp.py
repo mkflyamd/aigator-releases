@@ -50,10 +50,21 @@ def answer_prompt(request_id, text):
     if "FAIL" in text:
         send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32000, "message": "model unavailable"}})
         return
-    if "PERMISSION" in text:
+    if "QUIET" in text:
+        chunk("mcp " + json.dumps(SERVERS))
+        time.sleep(2.5)
+        chunk("after the tool")
+    elif "PERMISSION" in text:
+        # Shapes captured from Copilot CLI 1.0.129: a shell request's title is the command itself.
+        if "BRIDGE" in text:
+            asked = {"title": "read_note", "kind": "other"}
+        elif "SHELL" in text:
+            asked = {"title": "Set-Content -Path read_note.txt -Value 1", "kind": "execute"}
+        else:
+            asked = {"title": "Get-ChildItem", "kind": "execute"}
         send({"jsonrpc": "2.0", "id": "perm-1", "method": "session/request_permission", "params": {
             "sessionId": "s-1",
-            "toolCall": {"toolCallId": "t-1", "title": "gator: read_note" if "BRIDGE" in text else "Run a command", "status": "pending"},
+            "toolCall": {"toolCallId": "t-1", **asked, "status": "pending"},
             "options": [
                 {"optionId": "a1", "name": "Allow once", "kind": "allow_once"},
                 {"optionId": "r1", "name": "Reject once", "kind": "reject_once"},

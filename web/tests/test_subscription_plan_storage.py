@@ -7,6 +7,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 import config
 import llm.registry as registry
+import pytest
 from fastapi.testclient import TestClient
 
 from app import app
@@ -44,6 +45,49 @@ def test_startup_resolves_an_active_plan_from_its_own_key(monkeypatch):
     config.sync_active_llm_profile(cfg)
 
     assert loaded[-1]["id"] == "p1"
+
+
+@pytest.mark.parametrize("profiles", [[], [API]])
+def test_startup_never_loads_a_plan_the_user_did_not_make_active(monkeypatch, profiles):
+    loaded = []
+    monkeypatch.setattr(registry, "load_profile", loaded.append)
+    cfg = {"llm_profiles": list(profiles), "subscription_profiles": [PLAN], "llm_active_profile": None}
+
+    config.sync_active_llm_profile(cfg)
+
+    assert [p["id"] for p in loaded] == [p["id"] for p in profiles]
+
+
+def _add_copilot(monkeypatch, cfg):
+    loaded = []
+    monkeypatch.setattr(routes, "load_config", lambda: cfg)
+    monkeypatch.setattr(routes, "update_config", lambda mutator: mutator(cfg) or cfg)
+    monkeypatch.setattr(routes, "load_profile", loaded.append)
+    monkeypatch.setattr(install, "find_binary", lambda: "/opt/copilot")
+    monkeypatch.setattr(manager, "copilot_models", lambda: [])
+    signin.record()
+    response = TestClient(app).post(SUBS, json={"provider": "copilot"}, headers=HEADERS)
+    assert response.status_code == 200
+    return response.json(), loaded
+
+
+def test_the_first_provider_ever_added_becomes_active_when_it_is_a_plan(monkeypatch):
+    cfg = {"llm_profiles": [], "subscription_profiles": [], "llm_active_profile": None}
+
+    added, loaded = _add_copilot(monkeypatch, cfg)
+
+    assert cfg["llm_active_profile"] == added["id"]
+    assert [p["id"] for p in loaded] == [added["id"]]
+
+
+@pytest.mark.parametrize("active", ["a1", None])
+def test_adding_a_plan_next_to_another_provider_does_not_switch_to_it(monkeypatch, active):
+    cfg = {"llm_profiles": [API], "subscription_profiles": [], "llm_active_profile": active}
+
+    _, loaded = _add_copilot(monkeypatch, cfg)
+
+    assert cfg["llm_active_profile"] == active
+    assert loaded == []
 
 
 def test_adding_a_plan_leaves_the_old_profile_list_untouched(monkeypatch):

@@ -74,3 +74,14 @@ test('an ended sign-in says so and offers a solid Sign in button', async () => {
   assert.strictEqual(buttonNamed(line, 'Sign in').className, 'btn-primary btn-sm');
   assert.strictEqual(page.rows.querySelector('details.byos-help'), null);
 });
+
+const PENDING = { 'byos.firstUseNotice.pending': '1' };
+const CHATGPT_PLAN = { id: 'p1', provider: 'chatgpt', state: 'signed_in' };
+
+test('the plan notice waits until the ChatGPT plan is the one in use', async () => {
+  const page = await load({ profiles: [CHATGPT_PLAN], storage: { ...PENDING } });
+  await page.window.byosRefresh('a1');
+  assert.strictEqual(page.rows.querySelector('.byos-notice'), null);
+  await page.window.byosRefresh('p1');
+  assert.ok(page.rows.querySelector('.byos-notice'));
+});

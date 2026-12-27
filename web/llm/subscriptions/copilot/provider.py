@@ -27,6 +27,7 @@ _IDLE_SECONDS = 300.0
 _STDERR_LINES = 20
 _STDERR_TAIL_CHARS = 2000
 _END = object()
+_TOOL_DONE = object()
 _INITIALIZE = {
     "protocolVersion": _PROTOCOL_VERSION,
     "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
@@ -80,11 +81,12 @@ async def _drain_stderr(stream, lines: deque) -> None:
 
 
 def _approve_granted(names: list[str]) -> acp.Approve:
-    patterns = [re.compile(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9_])") for name in names]
+    granted = set(names)
 
+    # An MCP request arrives as kind "other" titled with the tool's name. A built-in's title can be
+    # text the model wrote (for a shell, the command itself), so nothing looser than this is safe.
     async def approve(tool_call: dict) -> bool:
-        title = str(tool_call.get("title") or "")
-        return any(pattern.search(title) for pattern in patterns)
+        return tool_call.get("kind") == "other" and tool_call.get("title") in granted
 
     return approve
 
@@ -258,6 +260,17 @@ class CopilotProvider(LLMProvider):
         failure = None
         turn = turn_tools.current.get()
         run_tool = turn.run if turn is not None else self._run_tool
+        running = 0
+
+        async def run_counted(name: str, inputs: dict) -> dict:
+            nonlocal running
+            running += 1
+            try:
+                return await run_tool(name, inputs)
+            finally:
+                running -= 1
+                chunks.put_nowait(_TOOL_DONE)
+
         forward = asyncio.ensure_future(_forward_side_events(turn.events, chunks)) if turn is not None else None
         prompt = None
         token = None
@@ -266,7 +279,7 @@ class CopilotProvider(LLMProvider):
             initialized = await asyncio.wait_for(conn.request("initialize", _INITIALIZE), _HANDSHAKE_SECONDS)
             servers: list[dict] = []
             if tools and _accepts_http_mcp(initialized):
-                token = bridge.issue(tools, run_tool)
+                token = bridge.issue(tools, run_counted)
                 servers = [bridge.server_entry(self._bridge_url or bridge.endpoint(), token)]
             created = await asyncio.wait_for(conn.request("session/new", {"cwd": self._cwd, "mcpServers": servers}),
                                              _HANDSHAKE_SECONDS)
@@ -277,9 +290,17 @@ class CopilotProvider(LLMProvider):
             prompt.add_done_callback(lambda _: chunks.put_nowait(_END))
             parts: list[str] = []
             while True:
-                item = await asyncio.wait_for(chunks.get(), _IDLE_SECONDS)
+                try:
+                    item = await asyncio.wait_for(chunks.get(), _IDLE_SECONDS)
+                except asyncio.TimeoutError:
+                    # A running tool keeps the CLI quiet; one that just finished has already queued _TOOL_DONE.
+                    if running or not chunks.empty():
+                        continue
+                    raise
                 if item is _END:
                     break
+                if item is _TOOL_DONE:
+                    continue
                 if item["type"] == "text_delta":
                     parts.append(item["text"])
                 yield item

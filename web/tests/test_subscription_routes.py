@@ -51,6 +51,7 @@ def cfg(monkeypatch):
     config = {"llm_profiles": [], "subscription_profiles": [], "llm_active_profile": None}
     monkeypatch.setattr(routes, "load_config", lambda: config)
     monkeypatch.setattr(routes, "update_config", lambda mutator: mutator(config) or config)
+    monkeypatch.setattr(routes, "load_profile", lambda profile: None)
     return config
 
 
