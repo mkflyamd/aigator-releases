@@ -22460,7 +22460,7 @@ body.gator-terminal-vertical .main-resize {
   outline-offset: 1px;
 }
 .gtp-ribbon-model--failed {
-  color: #d89a2b;
+  color: var(--warn);
 }
 .gtp-ribbon-lead {
   flex: none;
@@ -22490,16 +22490,15 @@ body.gator-terminal-vertical .main-resize {
 .gtp-ribbon-note:empty {
   display: none;
 }
-.gtp-ribbon-note--warn,
 .gtp-ribbon-note--fail {
-  color: #d89a2b;
+  color: var(--warn);
 }
 .gtp-ribbon-dot {
   flex: none;
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #d89a2b;
+  background: var(--warn);
 }
 .gtp-ribbon-keep {
   position: relative;
