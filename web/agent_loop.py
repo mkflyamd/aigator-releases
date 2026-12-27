@@ -8,7 +8,10 @@ import os
 import re
 import time
 import uuid
-from typing import AsyncIterator, Callable
+from typing import TYPE_CHECKING, AsyncIterator, Callable
+
+if TYPE_CHECKING:
+    from llm.subscriptions.turn_tools import TurnTools
 
 from tool_pipeline import (
     ToolCompatibilityError,
@@ -722,6 +725,69 @@ def _file_chip_entries(result) -> list:
     if not isinstance(result, dict) or not isinstance(result.get("files"), list):
         return []
     return [f for f in result["files"] if isinstance(f, dict) and f.get("name") and f.get("download_url")]
+
+
+_LOOP_ONLY_TOOLS = frozenset({"ask_user", "request_skill"})
+
+
+def subscription_turn_tools(run_tool_block) -> "TurnTools":
+    """Runs a Gator tool through the loop's approval gate while a subscription provider's own stream is open."""
+    from llm.base import ToolCall
+    from llm.subscriptions import turn_tools
+
+    events: asyncio.Queue = asyncio.Queue()
+
+    async def run(name: str, inputs: dict) -> dict:
+        if name in _LOOP_ONLY_TOOLS:
+            return {"error": "tool_unavailable", "tool": name}
+        return await run_tool_block(ToolCall(id=str(uuid.uuid4()), name=name, inputs=inputs), events)
+
+    return turn_tools.TurnTools(run=run, events=events)
+
+
+async def _stream_with_turn_tools(stream, run_tool_block):
+    """Sets the turn's tool runner around each step, so a provider can call tools from inside its own stream."""
+    from llm.subscriptions import turn_tools
+
+    turn = subscription_turn_tools(run_tool_block)
+    while True:
+        token = turn_tools.current.set(turn)
+        try:
+            event = await anext(stream)
+        except StopAsyncIteration:
+            return
+        finally:
+            turn_tools.current.reset(token)
+        yield event
+
+
+_CARD_DATA_KINDS = ("jira_target_selection", "availability_grid", "sandbox_approval", "github_sso", "ask_user")
+
+
+def _tool_event_sse(evt: dict) -> str | None:
+    kind = evt["kind"]
+    if kind == "status":
+        return _sse_status(evt["status"], evt.get("started_at"))
+    if kind == "tool_result":
+        return _sse_tool_result(evt["call_id"], evt["status"], evt["summary"])
+    if kind == "pane":
+        return f"data: {json.dumps({'pane': evt['pane'], 'paneData': evt.get('data', {})})}\n\n"
+    if kind == "draft":
+        return f"data: {json.dumps({'draft': evt['draft'], 'draftData': evt.get('data', {})})}\n\n"
+    if kind in _CARD_DATA_KINDS:
+        return f"data: {json.dumps({kind: evt.get('data', {})})}\n\n"
+    if kind == "toast":
+        return f"data: {json.dumps({'toast': {'level': evt.get('level', 'info'), 'message': evt.get('message', '')}})}\n\n"
+    if kind == "browser_hitl":
+        return f"data: {json.dumps({'browser_hitl': evt['state']})}\n\n"
+    if kind == "browser_confirm":
+        card = {k: evt[k] for k in ("confirm_id", "action", "title", "allow_label", "deny_label", "diagram", "category", "card") if k in evt}
+        return f"data: {json.dumps({'browser_confirm': card})}\n\n"
+    if kind == "browser_confirm_expired":
+        return f"data: {json.dumps({'browser_confirm_expired': evt['confirm_id']})}\n\n"
+    if kind == "files":
+        return f"data: {json.dumps({'files': evt['files']})}\n\n"
+    return None
 
 
 def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _SLACK_SAFE_MSG,
@@ -1459,7 +1525,10 @@ async def _single_agent_loop(
     import turn_telemetry
     if turn_user_msg is None and msgs:
         turn_user_msg = msgs[-1]
-    _, _run_all_into_queue, _SENTINEL = _make_tool_runner(
+    if getattr(provider, "is_subscription", False):
+        normalized_tools = [t for t in normalized_tools if not (_offered_tool_names([t]) & _LOOP_ONLY_TOOLS)]
+        required_tool_names = set(required_tool_names or ()) - _LOOP_ONLY_TOOLS
+    _run_tool_block, _run_all_into_queue, _SENTINEL = _make_tool_runner(
         execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _SLACK_SAFE_MSG,
         context_id=context_id, offered_names=_offered_tool_names(normalized_tools),
     )
@@ -1537,8 +1606,12 @@ async def _single_agent_loop(
                 request_source_tools, request_tools = _prepare_request_tools(
                     provider, model, available_tools, required_tool_names
                 )
-                async for event in provider.stream_turn(model, system, msgs, request_tools):
-                    if event["type"] == "text_delta":
+                async for event in _stream_with_turn_tools(provider.stream_turn(model, system, msgs, request_tools), _run_tool_block):
+                    if event["type"] == "side":
+                        _side_sse = _tool_event_sse(event["event"])
+                        if _side_sse:
+                            yield _side_sse
+                    elif event["type"] == "text_delta":
                         _any_text_streamed = True
                         _any_response_event_emitted = True
                         if _prev_was_browser_round:
@@ -1839,38 +1912,12 @@ async def _single_agent_loop(
                 evt = await event_queue.get()
                 if evt is _SENTINEL:
                     break
-                kind = evt["kind"]
-                if kind == "status":
-                    yield _sse_status(evt["status"], evt.get("started_at"))
-                elif kind == "tool_result":
-                    yield _sse_tool_result(evt["call_id"], evt["status"], evt["summary"])
-                elif kind == "pane":
-                    yield f"data: {json.dumps({'pane': evt['pane'], 'paneData': evt.get('data', {})})}\n\n"
-                elif kind == "draft":
-                    yield f"data: {json.dumps({'draft': evt['draft'], 'draftData': evt.get('data', {})})}\n\n"
-                elif kind == "jira_target_selection":
-                    yield f"data: {json.dumps({'jira_target_selection': evt.get('data', {})})}\n\n"
-                elif kind == "availability_grid":
-                    yield f"data: {json.dumps({'availability_grid': evt.get('data', {})})}\n\n"
-                elif kind == "sandbox_approval":
-                    yield f"data: {json.dumps({'sandbox_approval': evt.get('data', {})})}\n\n"
-                elif kind == "github_sso":
-                    yield f"data: {json.dumps({'github_sso': evt.get('data', {})})}\n\n"
-                elif kind == "ask_user":
-                    yield f"data: {json.dumps({'ask_user': evt.get('data', {})})}\n\n"
-                elif kind == "toast":
-                    yield f"data: {json.dumps({'toast': {'level': evt.get('level', 'info'), 'message': evt.get('message', '')}})}\n\n"
-                elif kind == "browser_hitl":
-                    yield f"data: {json.dumps({'browser_hitl': evt['state']})}\n\n"
-                elif kind == "browser_confirm":
-                    _card = {k: evt[k] for k in ("confirm_id", "action", "title", "allow_label", "deny_label", "diagram", "category", "card") if k in evt}
-                    yield f"data: {json.dumps({'browser_confirm': _card})}\n\n"
-                elif kind == "browser_confirm_expired":
-                    yield f"data: {json.dumps({'browser_confirm_expired': evt['confirm_id']})}\n\n"
-                elif kind == "files":
-                    yield f"data: {json.dumps({'files': evt['files']})}\n\n"
-                elif kind == "tools_granted":
+                if evt["kind"] == "tools_granted":
                     _grant_tools(available_tools, required_tool_names, evt["names"])
+                else:
+                    _card_sse = _tool_event_sse(evt)
+                    if _card_sse:
+                        yield _card_sse
             results = await gather_task
         finally:
             if not gather_task.done():
@@ -2125,7 +2172,10 @@ async def run_three_agent_loop(
     # The planner/executor/verifier pipeline has no point to stop and wait for an answer.
     normalized_tools = [t for t in normalized_tools if "ask_user" not in _offered_tool_names([t])]
     required_tool_names.discard("ask_user")
-    _, _run_all_into_queue, _SENTINEL = _make_tool_runner(
+    if getattr(provider, "is_subscription", False):
+        normalized_tools = [t for t in normalized_tools if "request_skill" not in _offered_tool_names([t])]
+        required_tool_names.discard("request_skill")
+    _run_tool_block, _run_all_into_queue, _SENTINEL = _make_tool_runner(
         execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _SLACK_SAFE_MSG,
         context_id=context_id, offered_names=_offered_tool_names(normalized_tools),
     )
@@ -2240,8 +2290,12 @@ async def run_three_agent_loop(
                 request_source_tools, request_tools = _prepare_request_tools(
                     provider, model, available_tools, required_tool_names
                 )
-                async for event in provider.stream_turn(model, system + _EXECUTOR_SUFFIX, executor_msgs, request_tools):
-                    if event["type"] == "text_delta":
+                async for event in _stream_with_turn_tools(provider.stream_turn(model, system + _EXECUTOR_SUFFIX, executor_msgs, request_tools), _run_tool_block):
+                    if event["type"] == "side":
+                        _side_sse = _tool_event_sse(event["event"])
+                        if _side_sse:
+                            yield _side_sse
+                    elif event["type"] == "text_delta":
                         draft_text += event["text"]
                         _executor_response_event_emitted = True
                         yield f"data: {json.dumps({'token': event['text']})}\n\n"
@@ -2389,36 +2443,12 @@ async def run_three_agent_loop(
                 evt = await event_queue.get()
                 if evt is _SENTINEL:
                     break
-                kind = evt["kind"]
-                if kind == "status":
-                    yield _sse_status(evt["status"], evt.get("started_at"))
-                elif kind == "tool_result":
-                    yield _sse_tool_result(evt["call_id"], evt["status"], evt["summary"])
-                elif kind == "pane":
-                    yield f"data: {json.dumps({'pane': evt['pane'], 'paneData': evt.get('data', {})})}\n\n"
-                elif kind == "draft":
-                    yield f"data: {json.dumps({'draft': evt['draft'], 'draftData': evt.get('data', {})})}\n\n"
-                elif kind == "jira_target_selection":
-                    yield f"data: {json.dumps({'jira_target_selection': evt.get('data', {})})}\n\n"
-                elif kind == "availability_grid":
-                    yield f"data: {json.dumps({'availability_grid': evt.get('data', {})})}\n\n"
-                elif kind == "sandbox_approval":
-                    yield f"data: {json.dumps({'sandbox_approval': evt.get('data', {})})}\n\n"
-                elif kind == "github_sso":
-                    yield f"data: {json.dumps({'github_sso': evt.get('data', {})})}\n\n"
-                elif kind == "toast":
-                    yield f"data: {json.dumps({'toast': {'level': evt.get('level', 'info'), 'message': evt.get('message', '')}})}\n\n"
-                elif kind == "browser_hitl":
-                    yield f"data: {json.dumps({'browser_hitl': evt['state']})}\n\n"
-                elif kind == "browser_confirm":
-                    _card = {k: evt[k] for k in ("confirm_id", "action", "title", "allow_label", "deny_label", "diagram", "category", "card") if k in evt}
-                    yield f"data: {json.dumps({'browser_confirm': _card})}\n\n"
-                elif kind == "browser_confirm_expired":
-                    yield f"data: {json.dumps({'browser_confirm_expired': evt['confirm_id']})}\n\n"
-                elif kind == "files":
-                    yield f"data: {json.dumps({'files': evt['files']})}\n\n"
-                elif kind == "tools_granted":
+                if evt["kind"] == "tools_granted":
                     _grant_tools(available_tools, required_tool_names, evt["names"])
+                else:
+                    _card_sse = _tool_event_sse(evt)
+                    if _card_sse:
+                        yield _card_sse
             results = await gather_task
         finally:
             if not gather_task.done():

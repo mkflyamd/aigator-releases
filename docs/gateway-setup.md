@@ -1,6 +1,7 @@
 # Gateway Setup
 
 AI Gator routes all LLM requests through `web/llm/gateway.py`. Configure it in `~/.config/teamspoc/config.json`.
+Subscription plans (ChatGPT, GitHub Copilot) are the exception: they call the vendor directly with the user's own sign-in and do not use this gateway.
 
 ---
 

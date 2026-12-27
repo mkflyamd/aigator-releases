@@ -7319,14 +7319,31 @@ const _LLM_PROVIDER_LABELS = {
   local: 'Local',
   'openai-compatible': 'OpenAI-Compatible',
 };
-const _LLM_PROVIDER_ICONS = {
-  gateway: '\u2302',
-  anthropic: 'A',
-  openai: 'AI',
-  gemini: 'G',
-  local: '\u2981',
-  'openai-compatible': '\u2295',
+const _LLM_PROVIDER_ICONS = { anthropic: 'A', openai: 'AI', gemini: 'G' };
+const _LLM_PROVIDER_DRAWINGS = {
+  // Three linked nodes, a monitor, a plug.
+  gateway:
+    'M2.5 12a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M16.5 6a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M16.5 18a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M7.3 11l9.4-4M7.3 13l9.4 4',
+  local: 'M5 4h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM8 20h8M12 16v4',
+  'openai-compatible': 'M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4',
 };
+function _llmIconBox(type) {
+  const box = document.createElement('div');
+  box.className = 'llm-card-icon';
+  const drawing = _LLM_PROVIDER_DRAWINGS[type];
+  if (!drawing) {
+    box.textContent = _LLM_PROVIDER_ICONS[type] || '?';
+    return box;
+  }
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', drawing);
+  svg.appendChild(path);
+  box.appendChild(svg);
+  return box;
+}
 
 // Delegated eye toggle — covers LLM + all connector fields
 (function _initEyeToggles() {
@@ -7401,9 +7418,7 @@ function _llmFillForm(profile) {
   if (el('llm-api-key')) {
     el('llm-api-key').value = profile.api_key || '';
   }
-  if (el('llm-key-header'))
-    el('llm-key-header').value =
-      profile.api_key_header || (profile.type === 'gateway' ? 'Ocp-Apim-Subscription-Key' : '');
+  if (el('llm-key-header')) el('llm-key-header').value = profile.api_key_header || '';
   if (el('llm-user-id')) el('llm-user-id').value = profile.user_id || '';
   // Populate fallback dropdown with other profiles (exclude self)
   _llmPopulateFallback(profile.id, profile.fallback_profile_id || '');
@@ -7417,7 +7432,8 @@ function _llmPopulateFallback(excludeId, selectedId) {
   if (!sel) return;
   sel.innerHTML = '<option value="">None (no fallback)</option>';
   _llmProfiles.forEach((p) => {
-    if (p.id === excludeId) return;
+    // The registry ignores a plan as a fallback, so don't offer one.
+    if (p.id === excludeId || p.type === 'subscription') return;
     const opt = document.createElement('option');
     opt.value = p.id;
     opt.textContent = p.name + ' (' + (p.active_model || p.models?.[0] || 'no model') + ')';
@@ -7435,6 +7451,7 @@ async function loadLlmProfiles() {
     _llmActiveId = d.active || d.active_id || null;
     // Render the card list
     renderLlmProfileList(_llmProfiles, _llmActiveId);
+    if (typeof window.byosRefresh === 'function') window.byosRefresh(_llmActiveId);
     // setup gate
     const hasActive = !!_llmActiveId;
     if (setupGate) setupGate.classList.toggle('hidden', hasActive || _setupGateDismissed);
@@ -7447,18 +7464,34 @@ async function loadLlmProfiles() {
   }
 }
 
+// The server refuses to delete the active profile, so Remove is greyed out on it.
+function _llmCardMenuItems(id, isActive) {
+  return [
+    { label: 'Set as active', disabled: isActive, run: () => activateLlmProfile(id) },
+    { label: 'Edit', run: () => editLlmProfile(id) },
+    {
+      label: 'Remove',
+      danger: true,
+      disabled: isActive,
+      title: isActive ? 'Set another model as active first' : '',
+      run: () => deleteLlmProfile(id),
+    },
+  ];
+}
+
 // Render profile cards
-function renderLlmProfileList(profiles, activeId) {
+function renderLlmProfileList(allProfiles, activeId) {
   const container = document.getElementById('llm-profile-cards');
   if (!container) return;
   container.innerHTML = '';
+  const profiles = (allProfiles || []).filter((p) => p.type !== 'subscription');
 
-  if (!profiles || profiles.length === 0) {
+  if ((allProfiles || []).length === 0) {
     const empty = document.createElement('div');
     empty.className = 'llm-card-empty';
     empty.textContent = 'No providers configured. Click ';
     const strong = document.createElement('strong');
-    strong.textContent = '+ Add Provider';
+    strong.textContent = '+ Add a model';
     empty.appendChild(strong);
     empty.appendChild(document.createTextNode(' to get started.'));
     container.appendChild(empty);
@@ -7468,7 +7501,6 @@ function renderLlmProfileList(profiles, activeId) {
   profiles.forEach((p) => {
     const isActive = p.id === activeId;
     const label = _LLM_PROVIDER_LABELS[p.type] || p.type || 'Unknown';
-    const icon = _LLM_PROVIDER_ICONS[p.type] || '?';
     const modelCount = (p.models || []).length;
     const activeModel = p.active_model || (modelCount > 0 ? p.models[0] : '—');
 
@@ -7484,10 +7516,7 @@ function renderLlmProfileList(profiles, activeId) {
     card.className = 'llm-profile-card' + (isActive ? ' active' : '');
     card.dataset.profileId = p.id;
 
-    const iconEl = document.createElement('div');
-    iconEl.className = 'llm-card-icon';
-    iconEl.textContent = icon;
-    card.appendChild(iconEl);
+    card.appendChild(_llmIconBox(p.type));
 
     const body = document.createElement('div');
     body.className = 'llm-card-body';
@@ -7546,28 +7575,14 @@ function renderLlmProfileList(profiles, activeId) {
 
     const actions = document.createElement('div');
     actions.className = 'llm-card-actions';
-    if (!isActive) {
-      const actBtn = document.createElement('button');
-      actBtn.className = 'llm-card-btn llm-card-activate';
-      actBtn.dataset.action = 'activate';
-      actBtn.title = 'Set as active provider';
-      actBtn.textContent = 'Activate';
-      actions.appendChild(actBtn);
-    }
-    const editBtn = document.createElement('button');
-    editBtn.className = 'llm-card-btn llm-card-edit';
-    editBtn.dataset.action = 'edit';
-    editBtn.title = 'Edit provider settings';
-    editBtn.textContent = 'Edit';
-    actions.appendChild(editBtn);
-    if (!isActive) {
-      const delBtn = document.createElement('button');
-      delBtn.className = 'llm-card-btn llm-card-delete';
-      delBtn.dataset.action = 'delete';
-      delBtn.title = 'Delete provider';
-      delBtn.textContent = 'Delete';
-      actions.appendChild(delBtn);
-    }
+    const menuBtn = document.createElement('button');
+    menuBtn.type = 'button';
+    menuBtn.className = 'byos-kebab';
+    menuBtn.dataset.action = 'menu';
+    menuBtn.textContent = '\u22EE';
+    menuBtn.setAttribute('aria-haspopup', 'menu');
+    menuBtn.setAttribute('aria-label', 'More actions');
+    actions.appendChild(menuBtn);
     card.appendChild(actions);
 
     container.appendChild(card);
@@ -7722,7 +7737,10 @@ const _LLM_FORM_HTML =
   '</div>' +
   '<div class="si-row" id="llm-si-keyheader">' +
   '<span class="si-label">Key Header</span>' +
-  '<div class="si-field"><input type="text" id="llm-key-header" class="key-field" autocomplete="off" /></div>' +
+  '<div class="si-field">' +
+  '<input type="text" id="llm-key-header" class="key-field" autocomplete="off" placeholder="e.g. Ocp-Apim-Subscription-Key" />' +
+  '<div class="key-hint" style="margin-top:2px;font-size:.7rem;color:var(--text-dim)">Leave blank if your gateway takes a standard API key.</div>' +
+  '</div>' +
   '</div>' +
   '<div class="si-row" id="llm-si-userid">' +
   '<span class="si-label">User ID</span>' +
@@ -7788,7 +7806,7 @@ function _showLlmForm(mode, profile) {
     if (el('llm-base-url')) el('llm-base-url').value = _LLM_BASE_URLS['gateway'] || '';
     if (el('llm-anthropic-url')) el('llm-anthropic-url').value = '';
     if (el('llm-api-key')) el('llm-api-key').value = '';
-    if (el('llm-key-header')) el('llm-key-header').value = 'Ocp-Apim-Subscription-Key';
+    if (el('llm-key-header')) el('llm-key-header').value = '';
     if (el('llm-user-id')) el('llm-user-id').value = '';
     _llmPopulateFallback(null, '');
     _llmUpdateVisibility();
@@ -7809,8 +7827,6 @@ function _showLlmForm(mode, profile) {
     typeEl.addEventListener('change', () => {
       const preset = _LLM_BASE_URLS[typeEl.value];
       if (preset !== undefined && baseUrlEl) baseUrlEl.value = preset;
-      const kh = document.getElementById('llm-key-header');
-      if (kh && !kh.value && typeEl.value === 'gateway') kh.value = 'Ocp-Apim-Subscription-Key';
       _llmUpdateVisibility();
     });
   }
@@ -7841,7 +7857,7 @@ async function activateLlmProfile(id) {
   if (!id || _llmBusy) return;
   _llmBusy = true;
   // Disable all card buttons to prevent double-clicks
-  document.querySelectorAll('.llm-card-btn').forEach((b) => (b.disabled = true));
+  document.querySelectorAll('#llm-profile-cards .byos-kebab').forEach((b) => (b.disabled = true));
   try {
     const res = await fetch('/api/config/llm/profiles/' + id + '/activate', { method: 'POST' });
     if (!res.ok) {
@@ -7853,21 +7869,23 @@ async function activateLlmProfile(id) {
     _llmShowCardError('Activation failed: ' + err.message);
   } finally {
     _llmBusy = false;
-    document.querySelectorAll('.llm-card-btn').forEach((b) => (b.disabled = false));
+    document
+      .querySelectorAll('#llm-profile-cards .byos-kebab')
+      .forEach((b) => (b.disabled = false));
   }
 }
 async function deleteLlmProfile(id) {
   if (!id || _llmBusy) return;
   const p = _llmProfiles.find((x) => x.id === id);
   const name = p ? p.name || 'this provider' : 'this provider';
-  if (!confirm('Delete "' + name + '"? This cannot be undone.')) return;
+  if (!confirm('Remove "' + name + '"? This cannot be undone.')) return;
   _llmBusy = true;
-  document.querySelectorAll('.llm-card-btn').forEach((b) => (b.disabled = true));
+  document.querySelectorAll('#llm-profile-cards .byos-kebab').forEach((b) => (b.disabled = true));
   try {
     const res = await fetch('/api/config/llm/profiles/' + id, { method: 'DELETE' });
     if (!res.ok) {
       const d = await res.json().catch(() => ({}));
-      _llmShowCardError(d.detail || 'Delete failed');
+      _llmShowCardError(d.detail || 'Remove failed');
       return;
     }
     await loadLlmProfiles();
@@ -7875,7 +7893,9 @@ async function deleteLlmProfile(id) {
     _llmShowCardError(err.message);
   } finally {
     _llmBusy = false;
-    document.querySelectorAll('.llm-card-btn').forEach((b) => (b.disabled = false));
+    document
+      .querySelectorAll('#llm-profile-cards .byos-kebab')
+      .forEach((b) => (b.disabled = false));
   }
 }
 
@@ -7909,20 +7929,18 @@ async function _reloadLlmConfigFromDisk() {
 
 (function _initLlmInlineForm() {
   const reloadBtn = document.getElementById('llm-reload-btn');
-  const addBtn = document.getElementById('llm-add-profile-btn');
   if (reloadBtn) reloadBtn.addEventListener('click', _reloadLlmConfigFromDisk);
-  if (addBtn) addBtn.addEventListener('click', () => _showLlmForm('create'));
-  // Delegated card actions (activate / edit / delete)
+  // Delegated card menu
   document.getElementById('llm-profile-cards')?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
     const card = btn.closest('.llm-profile-card');
     if (!card) return;
     const id = card.dataset.profileId;
-    const action = btn.dataset.action;
-    if (action === 'activate') activateLlmProfile(id);
-    else if (action === 'edit') editLlmProfile(id);
-    else if (action === 'delete') deleteLlmProfile(id);
+    if (btn.dataset.action !== 'menu') return;
+    // The menu closes on the next click that reaches the document.
+    e.stopPropagation();
+    window.byosMenu?.(btn, _llmCardMenuItems(id, id === _llmActiveId));
   });
 })();
 

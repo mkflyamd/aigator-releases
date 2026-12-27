@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 import config
+from agent_loop import _tool_event_sse
 from sandbox import approvals, task_grants
 from skills.github import api, credentials, gh_cli, sso
 from skills.github import tools as gh_tools
@@ -198,9 +199,10 @@ def test_runner_emits_a_github_sso_event():
     assert {"kind": "github_sso", "data": card} in events
 
 
-def test_both_stream_loops_forward_github_sso():
-    src = (ROOT / "web" / "agent_loop.py").read_text(encoding="utf-8")
-    assert src.count("yield f\"data: {json.dumps({'github_sso': evt.get('data', {})})}\\n\\n\"") == 2
+def test_a_github_sso_card_reaches_the_chat_as_its_own_frame():
+    card = {"url": "https://example.test/sso"}
+    frame = _tool_event_sse({"kind": "github_sso", "data": card})
+    assert frame == f"data: {json.dumps({'github_sso': card})}\n\n"
 
 
 def test_the_retry_message_the_card_sends_continues_the_previous_turn():

@@ -24,6 +24,9 @@ class Node {
         else set.delete(name);
         node.className = [...set].join(' ');
       },
+      add(name) {
+        this.toggle(name, true);
+      },
       contains: (name) => node.className.split(/\s+/).includes(name),
     };
   }
@@ -89,7 +92,7 @@ class Node {
     return { bottom: 30, right: 300 };
   }
   matches(compound) {
-    const tag = compound.match(/^[a-z]+/);
+    const tag = compound.match(/^[a-z][a-z0-9]*/);
     if (tag && tag[0] !== this.tagName) return false;
     const attrs = [...compound.matchAll(/\[([\w-]+)="([^"]*)"\]/g)];
     if (!attrs.every(([, k, v]) => this.getAttribute(k) === v)) return false;
@@ -98,22 +101,25 @@ class Node {
     return classes.every((c) => own.includes(c));
   }
   all(selector) {
-    const chain = selector.split(/\s+/);
+    const chains = selector.split(',').map((part) => part.trim().split(/\s+/));
     const found = [];
     const walk = (node, ancestors) => {
       node.children.forEach((child) => {
         if (child.tagName === '#text') return;
         let at = 0;
         const path = ancestors.concat(child);
-        if (
-          child.matches(chain[chain.length - 1]) &&
-          chain.slice(0, -1).every((part) => {
-            while (at < path.length - 1 && !path[at].matches(part)) at += 1;
-            at += 1;
-            return at <= path.length - 1;
-          })
-        )
-          found.push(child);
+        const fits = (chain) => {
+          at = 0;
+          return (
+            child.matches(chain[chain.length - 1]) &&
+            chain.slice(0, -1).every((part) => {
+              while (at < path.length - 1 && !path[at].matches(part)) at += 1;
+              at += 1;
+              return at <= path.length - 1;
+            })
+          );
+        };
+        if (chains.some(fits)) found.push(child);
         walk(child, path);
       });
     };

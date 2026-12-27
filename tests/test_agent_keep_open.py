@@ -200,6 +200,8 @@ def test_model_choices_for_claude_report_the_list_and_the_current_choice(monkeyp
     import llm.registry
 
     monkeypatch.setattr(llm.registry, "available_models", lambda: ["claude-opus-5-5", "DeepSeek-V4.1-Flash"])
+    monkeypatch.setattr(llm.registry, "get_active_profile", lambda: {"type": "gateway"})
+    monkeypatch.setattr(claude_model_picker, "tab_models", lambda: llm.registry.available_models())
     monkeypatch.setattr(claude_model_picker, "saved_model", lambda: "DeepSeek-V4.1-Flash")
     monkeypatch.setattr(claude_model_picker, "pinned_model", lambda: "claude-sonnet-5-5")
     app = FastAPI()

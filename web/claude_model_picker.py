@@ -1,10 +1,12 @@
-"""Keep Claude Code's `/model` picker in step with Gator's gateway models.
+"""Keep Claude Code's `/model` picker and a new tab's settings in step with Gator's provider.
 
 Claude Code lists only the Claude models it ships with. Its `modelPicker` setting
 adds extra rows, so before Gator starts a Claude tab it merges every gateway
 model into ~/.claude/settings.json, so a Claude model newer than the installed
 CLI still appears. Only the `modelPicker` key is
 touched; the file also holds the gateway key, so its contents are never logged.
+A tab that runs on another provider gets that provider's env and rows in its own
+`--settings` file instead, which outranks the user's file.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import re
 import shutil
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +26,24 @@ SETTINGS_PATH = Path.home() / ".claude" / "settings.json"
 
 
 GATEWAY_DESCRIPTION = "via gateway"
+
+_SLOT_VARS = (
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL",
+)
+# Names Claude resolves through the slot vars, so they work on every provider.
+_ALIAS_RE = re.compile(r"(default|opus|sonnet|haiku|opusplan)(\[1m\])?")
+_PROVIDER_VARS = (
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL",
+    *_SLOT_VARS,
+)
 
 
 def _norm(model: str) -> str:
@@ -107,16 +128,101 @@ def pinned_model() -> str | None:
         return None
 
 
+def _host(url: object) -> str:
+    return urlsplit(str(url or "")).netloc.lower()
+
+
+def _own_server() -> str:
+    """The host of the server the user's own Claude settings point at, if any."""
+    try:
+        env = json.loads(SETTINGS_PATH.read_text(encoding="utf-8")).get("env")
+        return _host(env.get("ANTHROPIC_BASE_URL"))
+    except Exception:
+        return ""
+
+
+def _configured_profiles() -> list[dict]:
+    try:
+        from config import llm_profiles_with_plans, load_config
+
+        return [p for p in llm_profiles_with_plans(load_config()) if isinstance(p, dict)]
+    except Exception:
+        return []
+
+
+def _on_own_server(env: dict) -> bool:
+    return _host(env.get("ANTHROPIC_BASE_URL")) == _own_server()
+
+
+def _own_server_models() -> list[str]:
+    host = _own_server()
+    for profile in _configured_profiles():
+        if host and host in (_host(profile.get("anthropic_url")), _host(profile.get("base_url"))):
+            return list(profile.get("models") or [])
+    return []
+
+
+def tab_models() -> list[str]:
+    """The models a new Claude tab can reach."""
+    from generic_agent import gateway_binding
+    from llm.registry import available_models, get_active_profile
+
+    if get_active_profile().get("type") == "gateway" or gateway_binding("claude"):
+        return available_models()
+    return _own_server_models()
+
+
+def _file_models() -> list[str]:
+    """The models for the user's own settings file, which Claude outside Gator reads too."""
+    from generic_agent import gateway_binding
+    from llm.registry import available_models, get_active_profile
+
+    if get_active_profile().get("type") == "gateway":
+        return available_models()
+    binding = gateway_binding("claude")
+    if binding and _on_own_server(binding[1]):
+        return available_models()
+    return _own_server_models()
+
+
+def settings_override(env: dict | None) -> dict | None:
+    """The env a tab's `--settings` must carry to run on a server other than the
+    user's own. Unused names are blanked so the user's key and headers stay home."""
+    if not env or not env.get("ANTHROPIC_BASE_URL") or _on_own_server(env):
+        return None
+    return {name: env.get(name, "") for name in _PROVIDER_VARS}
+
+
+def tab_settings(env: dict | None) -> dict | None:
+    """Extra `--settings` content for such a tab: the env and its own /model rows."""
+    from llm.registry import available_models
+
+    override = settings_override(env)
+    if override is None:
+        return None
+    slots = tuple(override[name] for name in _SLOT_VARS if override[name])
+    return {"env": override, "modelPicker": {"options": build_rows(available_models(), slots)}}
+
+
+def launch_model(override: dict | None) -> str | None:
+    """The `--model` for a new tab: the /model pick, unless the tab's provider can't serve it."""
+    from llm.registry import available_models
+
+    saved = saved_model()
+    if override:
+        if saved and (_ALIAS_RE.fullmatch(saved) or saved in available_models()):
+            return saved
+        return override.get("ANTHROPIC_MODEL") or None
+    if saved and saved not in tab_models() and any(saved in (p.get("models") or []) for p in _configured_profiles()):
+        return None
+    return saved
+
+
 def sync_model_picker() -> bool:
     """Merge the gateway rows into the user's Claude settings. Returns True if
     the file was written. Never raises: a failure must not stop a tab starting."""
     try:
-        from llm.registry import available_models
-
-        models = available_models()
-        if not models:
-            return False
-
+        models = _file_models()
         existing_text = None
         data: dict = {}
         if SETTINGS_PATH.exists():
@@ -125,17 +231,16 @@ def sync_model_picker() -> bool:
             if not isinstance(data, dict):
                 return False
         rows = build_rows(models, _slot_models(data))
-        if not rows:
-            return False
-
         picker = data.get("modelPicker")
         if isinstance(picker, dict):
             merged = merge_rows(picker.get("options"), rows)
             if picker.get("options") == merged:
                 return False
             picker["options"] = merged
-        else:
+        elif rows:
             data["modelPicker"] = {"options": list(rows)}
+        else:
+            return False
 
         text = json.dumps(data, indent=_indent_of(existing_text or ""), ensure_ascii=False)
         if existing_text is None or existing_text.endswith("\n"):

@@ -1590,7 +1590,7 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
     // The ribbon says which model this new session came up on, and why (created:true carries
     // the fields; a reattach has nothing to report).
     if (agent === 'claude') {
-      sess._model = data.saved_model || data.pinned_model || null;
+      sess._model = data.saved_model || data.provider_model || data.pinned_model || null;
       sess._modelSource = data.saved_model ? 'saved' : data.pinned_model ? 'pinned' : '';
       _genAgentMountRibbon(sess);
     }
