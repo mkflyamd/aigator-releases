@@ -466,3 +466,21 @@ def test_a_refused_model_list_marks_copilot_blocked_until_a_list_works(tmp_path,
     assert manager.copilot_models()
     assert manager.copilot_state()["state"] == manager.READY
     outcomes.reset()
+
+
+def _on_selector_loop(coroutine):
+    # uvicorn --reload gives Windows this loop, which cannot start asyncio subprocesses.
+    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+        return runner.run(coroutine)
+
+
+def test_a_turn_works_on_the_loop_a_reloading_server_uses(tmp_path):
+    events = _on_selector_loop(_collect(_provider(tmp_path), HISTORY))
+
+    assert _done(events)["text"] == "Hello world"
+
+
+def test_models_can_be_listed_on_the_loop_a_reloading_server_uses(tmp_path):
+    listed = _on_selector_loop(copilot_provider.list_models([sys.executable, FAKE, "--offer-models"], str(tmp_path)))
+
+    assert [model["id"] for model in listed] == ["gpt-6-luna", "claude-sonnet-5.5"]
