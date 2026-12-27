@@ -22407,15 +22407,15 @@ body.gator-terminal-vertical .main-resize {
   scrollbar-width: thin;
   scrollbar-color: var(--border2, #3a4150) transparent;
 }
-/* "Model pinned" note: floats over the first terminal row like the "Woken by"
-   strip. It reserves no height — a band would change the row count and make the
-   agent repaint/ghost its scrollback — so it self-clears or is dismissed. */
-.gtp-model-note {
+/* Model and Keep open ribbon: floats over the first terminal row like the "Woken by" strip. It
+   reserves no height — a band would change the row count and make the agent repaint/ghost its
+   scrollback — and stays for as long as the tab lives. */
+.gtp-ribbon {
   position: absolute;
   top: 0;
   left: 0;
   right: 0;
-  z-index: 4;
+  z-index: 5;
   box-sizing: border-box;
   height: 28px;
   display: flex;
@@ -22426,47 +22426,119 @@ body.gator-terminal-vertical .main-resize {
   border-bottom: 1px solid var(--border);
   color: var(--text-dim);
   font-size: 12px;
-  transition: opacity 150ms ease;
+  white-space: nowrap;
+  container-type: inline-size;
 }
-.gtp-model-note--leaving {
-  opacity: 0;
+.gtp-ribbon [hidden],
+.gtp-chip-menu [hidden],
+.gtp-suspended [hidden] {
+  display: none;
 }
-.gtp-model-note-lead,
-.gtp-model-note-tail {
-  flex: none;
-  white-space: pre;
-}
-.gtp-model-note-name {
+.gtp-ribbon-model {
+  flex: 0 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--text);
-  font-weight: 500;
-}
-.gtp-model-note-dismiss {
-  flex: none;
-  margin-left: auto;
-  padding: 2px 6px;
-  border: none;
+  margin-right: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--text-dim);
-  font: inherit;
-  line-height: 1;
-  cursor: pointer;
-}
-.gtp-model-note-dismiss:hover {
   color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  overflow: hidden;
+}
+.gtp-ribbon-model:hover,
+.gtp-ribbon-model[aria-expanded='true'] {
   background: var(--surface3);
 }
-.gtp-model-note-dismiss:focus-visible {
+.gtp-ribbon-model:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
-@media (prefers-reduced-motion: reduce) {
-  .gtp-model-note {
-    transition: none;
+.gtp-ribbon-model--failed {
+  color: #d89a2b;
+}
+.gtp-ribbon-lead {
+  flex: none;
+  color: var(--text-dim);
+}
+.gtp-ribbon-lead:empty {
+  display: none;
+}
+.gtp-ribbon-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+.gtp-ribbon-name-short {
+  display: none;
+}
+.gtp-ribbon-caret {
+  flex: none;
+}
+.gtp-ribbon-note {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gtp-ribbon-note:empty {
+  display: none;
+}
+.gtp-ribbon-note--warn,
+.gtp-ribbon-note--fail {
+  color: #d89a2b;
+}
+.gtp-ribbon-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #d89a2b;
+}
+.gtp-ribbon-keep {
+  position: relative;
+  flex: none;
+  gap: 6px;
+  padding: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+@container (max-width: 420px) {
+  .gtp-ribbon-note--warn {
+    display: none;
   }
+}
+@container (max-width: 320px) {
+  .gtp-ribbon-name-full {
+    display: none;
+  }
+  .gtp-ribbon-name-short {
+    display: inline;
+  }
+}
+@container (max-width: 240px) {
+  .gtp-ribbon-lead {
+    display: none;
+  }
+  .gtp-ribbon-keep-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+.gtp-term--ribbon .gtp-woken-strip {
+  top: 28px;
+}
+.gtp-term--ribbon .gtp-reconnect-banner {
+  top: 36px;
 }
 
 /* â”€â”€ Skill Permission Gate â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
@@ -27129,93 +27201,111 @@ body.tab-fullscreen {
   margin-right: 8px;
 }
 .gtp-chip-menu {
-  min-width: 240px;
-  max-width: 320px;
+  display: flex;
+  flex-direction: column;
+  min-width: 260px;
+  max-width: 340px;
+  overflow: hidden;
+}
+.gtp-chip-search {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0 0 4px;
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+  font-size: 0.85rem;
+}
+.gtp-chip-search:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
 }
 .gtp-chip-foot {
   padding: 0.25rem 0.6rem;
   font-size: 0.75rem;
   opacity: 0.8;
 }
-.gtp-chip-keep {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  margin-top: 4px;
-  border-top: 1px solid rgba(127, 127, 127, 0.3);
-  border-radius: 0;
+.gtp-chip-list {
+  flex: 0 1 auto;
+  max-height: 240px;
+  padding: 0;
 }
-.gtp-chip-keep-sub {
-  font-size: 0.72rem;
+.gtp-chip-model {
+  gap: 6px;
+}
+.gtp-chip-model--active {
+  background: rgba(127, 127, 127, 0.2);
+}
+.gtp-chip-model--busy {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.gtp-chip-check {
+  flex: none;
+  width: 1em;
+  text-align: center;
+}
+.gtp-chip-model-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gtp-chip-empty {
+  padding: 0.5rem 0.6rem;
+  font-size: 0.8rem;
   opacity: 0.75;
 }
 .gtp-chip-ask {
-  padding: 0.5rem 0.6rem;
-  border-top: 1px solid rgba(127, 127, 127, 0.3);
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 8px;
+  box-sizing: border-box;
+  width: min(280px, calc(100% - 16px));
+  padding: 0.6rem;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid rgba(127, 127, 127, 0.35);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
   font-size: 0.8rem;
+  white-space: normal;
+}
+.gtp-suspended .gtp-chip-ask {
+  position: static;
+  width: auto;
+  max-width: 320px;
+  box-shadow: none;
 }
 .gtp-chip-ask-text {
-  margin-bottom: 6px;
+  margin-bottom: 8px;
+}
+.gtp-chip-ask-row {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
 }
 .gtp-chip-ask button {
-  margin-right: 6px;
   padding: 0.25rem 0.6rem;
+  border: 1px solid var(--border2);
   border-radius: 5px;
+  background: var(--surface3);
+  color: inherit;
   font: inherit;
   font-size: 0.8rem;
   cursor: pointer;
 }
-.gtp-tab-chip {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 170px;
-  height: 18px;
-  margin-left: 6px;
-  padding: 0 6px;
-  border: 1px solid rgba(127, 127, 127, 0.35);
-  border-radius: 9px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 0.7rem;
-  line-height: 1;
-  white-space: nowrap;
-  opacity: 0.8;
+.gtp-chip-ask button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
-button.gtp-tab-chip {
-  cursor: pointer;
-}
-button.gtp-tab-chip:hover,
-button.gtp-tab-chip[aria-expanded='true'] {
-  opacity: 1;
-  background: rgba(127, 127, 127, 0.2);
-}
-.gtp-tab-chip--readonly {
-  border-style: dashed;
-}
-.gtp-tab-chip--pinned .gtp-tab-chip-text {
-  font-style: italic;
-}
-.gtp-tab-chip-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.gtp-tab-chip--warn {
-  opacity: 1;
-  border-color: #d89a2b;
-  color: #d89a2b;
-}
-.gtp-tab-chip-dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-}
-.gtp-tab-chip-caret {
-  flex: none;
+.gtp-chip-ask .gtp-chip-ask-confirm {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #000;
 }
 .gtp-suspended-actions {
   display: flex;

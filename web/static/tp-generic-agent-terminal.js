@@ -329,93 +329,99 @@ function _genAgentSyncHeaderTabStripOnTabSwitch(tabId) {
 
 let _genAgentDragId = null; // pty id of the tab being dragged, else null
 
-// The model chip beside a tab's title (tab-model-chip.js builds the DOM). /model is global to
-// Claude, so the chip shows the model this tab's own confirmation set, else the saved choice.
-const GEN_AGENT_CHIP_MODEL_TIMEOUT_MS = 3000;
-const GEN_AGENT_CHIP_NARROW_PX = 360;
+// The ribbon floating over the first row of a Claude tab's terminal (tab-model-chip.js builds the
+// DOM): model dropdown, Keep open switch, idle countdown. It reserves no height, so it never
+// changes the row count. /model is global to Claude, so it shows the model this tab's own
+// confirmation set, else the saved choice.
+const GEN_AGENT_MODEL_TIMEOUT_MS = 3000;
 const GEN_AGENT_MODEL_CONFIRM = /set model to/i;
 const GEN_AGENT_ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 const GEN_AGENT_MODEL_TAIL_CHARS = 256;
 let _genAgentModelChoices = null;
-let _genAgentChipTimer = null;
+let _genAgentRibbonTimer = null;
 
-function _genAgentChipAgent(sess) {
+function _genAgentSessAgent(sess) {
   if (sess.agent) return sess.agent;
   const state = _genAgentTerminals[_caSessionKey(sess.tabId)];
   return (state && state.agent) || '';
 }
 
-function _genAgentNarrowPane(el) {
-  return !!el && el.clientWidth > 0 && el.clientWidth < GEN_AGENT_CHIP_NARROW_PX;
-}
-
-function _genAgentChipOptions(sess, narrow) {
-  const agent = _genAgentChipAgent(sess);
-  if (agent !== 'claude') return { claude: false, agentName: _genAgentLabel(agent), narrow };
+function _genAgentRibbonOptions(sess) {
   const hook = sess._hookState || null;
   const choices = _genAgentModelChoices || {};
   return {
-    claude: true,
     model: sess._model || choices.current || '',
+    source: sess._modelSource || '',
     pinned: !!choices.pinned,
     loading: !!sess._modelPending,
     failed: !!sess._modelFailed,
     busy: !!hook && hook.state !== 'idle',
-    narrow,
     keepOpen: !!sess._keepOpen,
     keepFailed: !!sess._keepFailed,
+    keptCount: sess._keptTabs || 0,
     remaining: window.tabModelChip.idleRemaining(hook, Date.now()),
+    onOpenMenu: () => _genAgentOpenModelMenu(sess),
+    onKeepOpen: (keep) => {
+      void _genAgentSetKeepOpen(sess, keep);
+    },
   };
 }
 
-// What the chip shows, so a tick that changes nothing visible does not rebuild it.
-function _genAgentChipSig(sess, narrow) {
-  const opts = _genAgentChipOptions(sess, narrow);
+// What the ribbon shows, so a tick that changes nothing visible does not touch it.
+function _genAgentRibbonSig(sess) {
+  const opts = _genAgentRibbonOptions(sess);
   return JSON.stringify({ ...opts, remaining: window.tabModelChip.countdownText(opts.remaining) });
 }
 
-function _genAgentChip(sess, narrow) {
-  const chip = window.tabModelChip.buildChip(_genAgentChipOptions(sess, narrow));
-  sess._chipSig = _genAgentChipSig(sess, narrow);
-  sess._chipEl = chip;
-  if (_genAgentChipAgent(sess) === 'claude') {
-    chip.addEventListener('click', (e) => {
-      e.stopPropagation();
-      _genAgentOpenChipMenu(sess);
-    });
+function _genAgentMountRibbon(sess) {
+  if (!window.tabModelChip || !sess.container || _genAgentSessAgent(sess) !== 'claude') return;
+  _genAgentUnmountRibbon(sess);
+  const ribbon = window.tabModelChip.buildRibbon(_genAgentRibbonOptions(sess));
+  sess._ribbon = ribbon;
+  sess._ribbonSig = _genAgentRibbonSig(sess);
+  sess.container.classList.add('gtp-term--ribbon');
+  sess.container.appendChild(ribbon.el);
+  _genAgentEnsureRibbonTicker();
+  if (!_genAgentModelChoices) {
+    void _genAgentLoadModelChoices().then(() => _genAgentRefreshRibbon(sess));
   }
-  return chip;
+  void _genAgentLoadKeepOpen(sess).then(() => _genAgentRefreshRibbon(sess));
 }
 
-function _genAgentRefreshChip(sess) {
-  const old = sess._chipEl;
-  if (!old || !old.isConnected) return;
-  const narrow = _genAgentNarrowPane(old.closest('.gtp-tabs-scroll'));
-  old.replaceWith(_genAgentChip(sess, narrow));
+function _genAgentUnmountRibbon(sess) {
+  if (sess._modelMenu) sess._modelMenu._close(false);
+  if (sess._ribbon) {
+    sess._ribbon.el.remove();
+    sess._ribbon = null;
+  }
+  if (sess.container) sess.container.classList.remove('gtp-term--ribbon');
 }
 
-function _genAgentTickChips() {
+function _genAgentRefreshRibbon(sess) {
+  if (!sess._ribbon) return;
+  sess._ribbon.update(_genAgentRibbonOptions(sess));
+  sess._ribbonSig = _genAgentRibbonSig(sess);
+}
+
+function _genAgentTickRibbons() {
   let any = false;
   Object.values(_genAgentTerminals).forEach((state) => {
     Object.values(state.sessions || {}).forEach((sess) => {
-      if (!sess._chipEl || !sess._chipEl.isConnected) return;
+      if (!sess._ribbon || !sess._ribbon.el.isConnected) return;
       any = true;
-      const narrow = _genAgentNarrowPane(sess._chipEl.closest('.gtp-tabs-scroll'));
-      if (_genAgentChipSig(sess, narrow) !== sess._chipSig) {
-        _genAgentRefreshChip(sess);
-      }
+      if (_genAgentRibbonSig(sess) !== sess._ribbonSig) _genAgentRefreshRibbon(sess);
     });
   });
-  if (!any && _genAgentChipTimer) {
-    clearInterval(_genAgentChipTimer);
-    _genAgentChipTimer = null;
+  if (!any && _genAgentRibbonTimer) {
+    clearInterval(_genAgentRibbonTimer);
+    _genAgentRibbonTimer = null;
   }
 }
 
-function _genAgentEnsureChipTicker() {
-  if (_genAgentChipTimer) return;
-  _genAgentChipTimer = setInterval(_genAgentTickChips, 1000);
-  _genAgentChipTimer.unref?.();
+function _genAgentEnsureRibbonTicker() {
+  if (_genAgentRibbonTimer) return;
+  _genAgentRibbonTimer = setInterval(_genAgentTickRibbons, 1000);
+  _genAgentRibbonTimer.unref?.();
 }
 
 async function _genAgentLoadModelChoices() {
@@ -423,16 +429,19 @@ async function _genAgentLoadModelChoices() {
     const resp = await fetch('/api/agent-model-choices?agent=claude');
     if (resp.ok) _genAgentModelChoices = await resp.json();
   } catch (_) {
-    // keep the last answer; the chip falls back to its plain label
+    // keep the last answer; the ribbon falls back to the tab's own model
   }
   return _genAgentModelChoices;
 }
 
 async function _genAgentLoadKeepOpen(sess) {
+  const seq = sess._keepSeq || 0;
   try {
     const resp = await fetch('/api/agent-keep-open?pty=' + encodeURIComponent(sess.ptySessionId));
     if (!resp.ok) return;
     const data = await resp.json();
+    // A switch flipped while this was in flight is newer than the answer.
+    if ((sess._keepSeq || 0) !== seq) return;
     sess._keepOpen = !!data.keep_open;
     sess._keptTabs = data.kept_tabs || 0;
   } catch (_) {
@@ -446,9 +455,10 @@ function _genAgentFinishModelChange(sess, ok) {
   sess._modelFailed = !ok;
   if (ok) {
     sess._model = sess._modelTarget;
+    sess._modelSource = '';
     if (_genAgentModelChoices) _genAgentModelChoices.current = sess._model;
   }
-  _genAgentRefreshChip(sess);
+  _genAgentRefreshRibbon(sess);
 }
 
 function _genAgentPickModel(sess, modelId) {
@@ -456,16 +466,16 @@ function _genAgentPickModel(sess, modelId) {
   sess._modelTarget = modelId;
   if (!sess.ws || sess.ws.readyState !== 1) {
     sess._modelFailed = true;
-    _genAgentRefreshChip(sess);
+    _genAgentRefreshRibbon(sess);
     return;
   }
   sess._modelPending = true;
   sess._modelFailed = false;
   sess._modelTail = '';
-  _genAgentRefreshChip(sess);
+  _genAgentRefreshRibbon(sess);
   sess._modelTimer = setTimeout(
     () => _genAgentFinishModelChange(sess, false),
-    GEN_AGENT_CHIP_MODEL_TIMEOUT_MS,
+    GEN_AGENT_MODEL_TIMEOUT_MS,
   );
   sess.ws.send(JSON.stringify({ type: 'input', data: '/model ' + modelId + '\r' }));
 }
@@ -480,9 +490,10 @@ function _genAgentWatchModelOutput(sess, data) {
 
 async function _genAgentSetKeepOpen(sess, keep) {
   const before = !!sess._keepOpen;
+  sess._keepSeq = (sess._keepSeq || 0) + 1;
   sess._keepOpen = keep;
   sess._keepFailed = false;
-  _genAgentRefreshChip(sess);
+  _genAgentRefreshRibbon(sess);
   let ok = true;
   try {
     const resp = await _ocFetch('/api/agent-keep-open', {
@@ -498,66 +509,65 @@ async function _genAgentSetKeepOpen(sess, keep) {
     sess._keepOpen = before;
     sess._keepFailed = true;
   }
-  _genAgentRefreshChip(sess);
+  _genAgentRefreshRibbon(sess);
   return ok;
 }
 
-function _genAgentOpenChipMenu(sess) {
-  if (sess._chipMenu) {
-    sess._chipMenu._close();
+function _genAgentOpenModelMenu(sess) {
+  if (sess._modelMenu) {
+    sess._modelMenu._close(true);
     return;
   }
+  if (sess._modelMenuOpening || !sess._ribbon) return;
   _genAgentCloseNewMenu();
-  const chip = sess._chipEl;
-  if (!chip) return;
-  chip.setAttribute('aria-expanded', 'true');
+  sess._modelMenuOpening = true;
+  sess._ribbon.setExpanded(true);
   sess._modelFailed = false;
+  _genAgentRefreshRibbon(sess);
   void Promise.all([_genAgentLoadModelChoices(), _genAgentLoadKeepOpen(sess)]).then(() => {
-    if (sess._chipMenu || !sess._chipEl || !sess._chipEl.isConnected) return;
-    _genAgentShowChipMenu(sess);
+    sess._modelMenuOpening = false;
+    if (!sess._ribbon || !sess._ribbon.el.isConnected) return;
+    _genAgentShowModelMenu(sess);
   });
 }
 
-function _genAgentShowChipMenu(sess) {
-  const chip = sess._chipEl;
-  const narrow = _genAgentNarrowPane(chip.closest('.gtp-tabs-scroll'));
+function _genAgentShowModelMenu(sess) {
+  const ribbon = sess._ribbon;
   const models = (_genAgentModelChoices && _genAgentModelChoices.models) || [];
-  const { menu, first } = window.tabModelChip.buildMenu({
-    ..._genAgentChipOptions(sess, narrow),
+  const built = window.tabModelChip.buildMenu({
+    ..._genAgentRibbonOptions(sess),
     models: models.map((id) => ({ id })),
-    keptCount: sess._keptTabs || 0,
-    close: () => menu._close(),
+    close: () => close(true),
     onPick: (id) => _genAgentPickModel(sess, id),
-    onKeepOpen: (keep) => _genAgentSetKeepOpen(sess, keep),
   });
+  const menu = built.menu;
   const onOutside = (e) => {
-    if (!menu.contains(e.target) && !(sess._chipEl && sess._chipEl.contains(e.target))) close();
+    if (!menu.contains(e.target) && !ribbon.el.contains(e.target)) close(false);
   };
   const onKey = (e) => {
     if (e.key !== 'Escape') return;
     e.preventDefault();
-    close();
+    close(true);
   };
-  function close() {
+  function close(restoreFocus) {
     document.removeEventListener('mousedown', onOutside, true);
     document.removeEventListener('keydown', onKey, true);
     menu.remove();
-    sess._chipMenu = null;
-    if (sess._chipEl && sess._chipEl.isConnected) {
-      sess._chipEl.setAttribute('aria-expanded', 'false');
-      sess._chipEl.focus();
-    }
+    sess._modelMenu = null;
+    ribbon.setExpanded(false);
+    if (restoreFocus && ribbon.el.isConnected) ribbon.modelBtn.focus();
   }
   menu._close = close;
-  sess._chipMenu = menu;
+  sess._modelMenu = menu;
   document.body.appendChild(menu);
-  const rect = chip.getBoundingClientRect();
+  const rect = ribbon.modelBtn.getBoundingClientRect();
   const left = Math.min(rect.left, window.innerWidth - menu.offsetWidth - 4);
   menu.style.left = Math.max(4, left) + 'px';
   menu.style.top = rect.bottom + 2 + 'px';
   document.addEventListener('mousedown', onOutside, true);
   document.addEventListener('keydown', onKey, true);
-  (first || menu).focus();
+  built.search.focus();
+  built.reveal();
 }
 
 function _genAgentSuspendedOverlay(sess) {
@@ -574,7 +584,8 @@ function _genAgentSuspendedOverlay(sess) {
       'Could not close the old session. Check the backend, then try again.';
   };
   box = window.tabModelChip.buildSuspended({
-    claude: _genAgentChipAgent(sess) === 'claude',
+    claude: _genAgentSessAgent(sess) === 'claude',
+    keptCount: () => sess._keptTabs || 0,
     onResume: resume,
     onKeepAndResume: async () => {
       if (!(await _genAgentSetKeepOpen(sess, true))) {
@@ -611,8 +622,6 @@ function _genAgentRenderTabs(tabId) {
   // Removing the tabs removes any open rename input, and a removed input may never fire blur.
   _genAgentEditing = false;
   [...scroll.querySelectorAll('.gtp-tab')].forEach((el) => el.remove());
-  const narrow = _genAgentNarrowPane(scroll);
-  if (state.agent === 'claude' && !_genAgentModelChoices) void _genAgentLoadModelChoices();
   _ocApplyPendingTitles(state);
   state.order.forEach((id) => {
     const sess = state.sessions[id];
@@ -654,11 +663,6 @@ function _genAgentRenderTabs(tabId) {
     tab.appendChild(_genAgentTabIcon(sess.agent || state.agent));
     if (window.agentHistory) window.agentHistory.applyTabState(tab, sess, Date.now());
     tab.appendChild(label);
-    const chipAgent = _genAgentChipAgent(sess);
-    if (chipAgent && chipAgent !== 'terminal') {
-      tab.appendChild(_genAgentChip(sess, narrow));
-      _genAgentEnsureChipTicker();
-    }
     if (folderInfo && folderInfo.inWorktree) {
       const wt = document.createElement('span');
       wt.className = 'gtp-tab-wt';
@@ -1403,106 +1407,6 @@ function _genAgentHideLoadingState(tabId, ownerEl) {
   owner.querySelectorAll('.oc-loading-term').forEach((loading) => loading.remove());
 }
 
-// Why this terminal came up on that model — a floating status line over the
-// first row, the same way the "Woken by" strip floats. It reserves no band (a
-// band changes the row count and makes the agent repaint its scrollback), so it
-// self-clears after 8s on screen and can be dismissed early. The full reason
-// rides in the tooltip.
-//
-// Two cases, both about a tab starting (or coming back after a restart):
-//   saved=true  — the model the user last picked in /model. Gator passes it to
-//                 the CLI as --model, so the tab truly starts on it.
-//   saved=false — no /model choice saved yet, so the ANTHROPIC_MODEL pin in
-//                 settings.json decided.
-const GEN_AGENT_MODEL_NOTE_MS = 8000;
-const GEN_AGENT_MODEL_NOTE_FADE_MS = 150;
-const GEN_AGENT_MODEL_NOTE_TITLE_SAVED =
-  'Your /model choice, kept across restarts. Outside Gator the env pin wins.';
-const GEN_AGENT_MODEL_NOTE_TITLE_PINNED =
-  'No /model choice saved yet, so the pin decided. Pick one in /model inside Gator.';
-
-function _genAgentShowModelNote(sess, modelId, saved) {
-  if (!sess || !sess.container || sess._modelNote) return;
-  const el = document.createElement('div');
-  el.className = 'gtp-model-note';
-  el.setAttribute('role', 'status');
-  el.title = saved ? GEN_AGENT_MODEL_NOTE_TITLE_SAVED : GEN_AGENT_MODEL_NOTE_TITLE_PINNED;
-  const lead = document.createElement('span');
-  lead.className = 'gtp-model-note-lead';
-  lead.textContent = saved ? 'Model ' : 'Model pinned to ';
-  const name = document.createElement('span');
-  name.className = 'gtp-model-note-name';
-  name.textContent = modelId;
-  name.title = modelId;
-  const tail = document.createElement('span');
-  tail.className = 'gtp-model-note-tail';
-  tail.textContent = saved
-    ? ' from your /model choice'
-    : ' by ANTHROPIC_MODEL (outside Gator only)';
-  const dismiss = document.createElement('button');
-  dismiss.type = 'button';
-  dismiss.className = 'gtp-model-note-dismiss';
-  dismiss.setAttribute('aria-label', 'Dismiss');
-  dismiss.textContent = '×';
-  el.append(lead, name, tail, dismiss);
-
-  const note = { el, timer: null, visible: false, held: false, io: null };
-  sess._modelNote = note;
-  dismiss.addEventListener('click', () => _genAgentModelNoteDismiss(sess, true));
-  const hold = (held) => {
-    note.held = held;
-    _genAgentModelNoteArm(sess);
-  };
-  el.addEventListener('mouseenter', () => hold(true));
-  el.addEventListener('mouseleave', () => hold(el.matches(':focus-within')));
-  el.addEventListener('focusin', () => hold(true));
-  el.addEventListener('focusout', () => hold(el.matches(':hover')));
-
-  sess.container.appendChild(el);
-
-  // Start the countdown only once the strip is actually on screen, so it is
-  // still there when the user switches to a background tab.
-  if (typeof IntersectionObserver === 'function') {
-    note.io = new IntersectionObserver((entries) => {
-      note.visible = entries[entries.length - 1].isIntersecting;
-      _genAgentModelNoteArm(sess);
-    });
-    note.io.observe(el);
-  } else {
-    note.visible = true;
-    _genAgentModelNoteArm(sess);
-  }
-}
-
-function _genAgentModelNoteArm(sess) {
-  const note = sess._modelNote;
-  if (!note) return;
-  clearTimeout(note.timer);
-  note.timer = null;
-  if (!note.visible || note.held) return;
-  note.timer = setTimeout(() => _genAgentModelNoteDismiss(sess, false), GEN_AGENT_MODEL_NOTE_MS);
-}
-
-function _genAgentModelNoteDismiss(sess, immediate) {
-  const note = sess._modelNote;
-  if (!note) return;
-  clearTimeout(note.timer);
-  if (note.io) note.io.disconnect();
-  sess._modelNote = null;
-  const finish = () => {
-    note.el.classList.remove('gtp-model-note--leaving');
-    note.el.remove();
-  };
-  const reduced =
-    window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (immediate || reduced || !sess.container) {
-    finish();
-    return;
-  }
-  note.el.classList.add('gtp-model-note--leaving');
-  setTimeout(finish, GEN_AGENT_MODEL_NOTE_FADE_MS * 2);
-}
-
 // opts.forceNew: this is the "+" button - add a tab, never reattach an
 // existing PTY (each tab is its own process).
 async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
@@ -1677,17 +1581,12 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
     state.sessions[data.pty_session_id] = sess;
     state.order.push(data.pty_session_id);
     state.activeId = data.pty_session_id;
-    // Say which model this new session came up on, and why. It describes this
-    // terminal's process, so say it here in the pane — floating over the first
-    // row, self-clearing — not in Gator chat. This runs only on a real spawn
-    // (created:true carries the fields); a reattach has nothing to report.
+    // The ribbon says which model this new session came up on, and why (created:true carries
+    // the fields; a reattach has nothing to report).
     if (agent === 'claude') {
       sess._model = data.saved_model || data.pinned_model || null;
-      if (data.saved_model) {
-        _genAgentShowModelNote(sess, data.saved_model, true);
-      } else if (data.pinned_model) {
-        _genAgentShowModelNote(sess, data.pinned_model, false);
-      }
+      sess._modelSource = data.saved_model ? 'saved' : data.pinned_model ? 'pinned' : '';
+      _genAgentMountRibbon(sess);
     }
     _genAgentConnect(sess);
     if (data.handoff_prompt && window.agentHandoff) {
@@ -1785,6 +1684,7 @@ function _genAgentAttachTerminal(tabId, ptySessionId, agent) {
   state.order.push(ptySessionId);
   state.activeId = ptySessionId;
   _ocSpawnTerm(sess); // shared, session-agnostic xterm setup (see file header)
+  _genAgentMountRibbon(sess);
   // Fit synchronously so xterm measures the real container dimensions and
   // sends the correct resize to the PTY BEFORE the WebSocket connects and
   // Crush starts painting. A requestAnimationFrame defer lets the browser
@@ -1947,6 +1847,7 @@ function _genAgentDetachSession(tabId, ptyId) {
     sess.ws && sess.ws.close();
   } catch (_) {}
   _genAgentWokenDrop(sess);
+  _genAgentUnmountRibbon(sess);
   try {
     sess.term && sess.term.dispose();
   } catch (_) {}
@@ -2216,6 +2117,7 @@ function _genAgentConnect(sess) {
       sess._awaitingWake = false;
       const overlay = sess.container && sess.container.querySelector('.oc-restart-overlay');
       if (overlay) overlay.remove();
+      _genAgentMountRibbon(sess);
       _genAgentShowWokenBanner(sess, msg);
     } else if (msg.type === 'exit') {
       sess._dead = true;
@@ -2481,6 +2383,7 @@ function _genAgentClearWokenMark(tabId, ptyId) {
 function _genAgentShowRestartOverlay(sess, reason, suspended = false) {
   if (!sess.container) return;
   _genAgentClearReconnecting(sess);
+  _genAgentUnmountRibbon(sess);
   if (sess.container.querySelector('.oc-restart-overlay')) return;
   // A process can exit before its first visible paint. In that case the
   // cold-start loading layer is still present at z-index 10 and otherwise

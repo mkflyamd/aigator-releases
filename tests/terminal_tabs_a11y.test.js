@@ -341,9 +341,7 @@ test('keys pressed on a control inside a tab do not activate or move the tab', (
 test('the session actions and close buttons have explicit names, as does the new-terminal button', () => {
   const { strip } = agentStrip(['a', 'b'], 'a', { popOut: true });
   const tab = tabsOf(strip)[0];
-  const buttons = tab.children.filter(
-    (c) => c.tag === 'button' && !c.className.includes('gtp-tab-chip'),
-  );
+  const buttons = tab.children.filter((c) => c.tag === 'button');
   assert.deepEqual(
     buttons.map((b) => b.getAttribute('aria-label')),
     ['Session actions', 'Close Claude a'],
@@ -352,18 +350,45 @@ test('the session actions and close buttons have explicit names, as does the new
   assert.equal(strip.querySelector('.gtp-tab-new').getAttribute('aria-label'), 'New terminal');
 });
 
-test('a Claude tab shows its model chip beside the title, as a button that opens a menu', () => {
-  const { strip } = agentStrip(['a'], 'a');
+test('a Claude tab keeps its plain name; the model lives in the ribbon, not the tab', () => {
+  const { ctx, strip, sessions } = agentStrip(['a'], 'a');
   const tab = tabsOf(strip)[0];
-  const chip = tab.children.find((c) => c.className.includes('gtp-tab-chip'));
-  assert.ok(chip, 'the chip is in the tab');
-  assert.equal(chip.tag, 'button');
-  assert.equal(chip.getAttribute('aria-haspopup'), 'menu');
-  assert.equal(chip.getAttribute('aria-expanded'), 'false');
-  assert.ok(
-    tab.children.indexOf(chip) > tab.children.findIndex((c) => c.className === 'gtp-tab-label'),
-    'the chip sits after the title',
+  assert.equal(
+    tab.children.filter((c) => c.tag === 'button').length,
+    2,
+    'only the actions and close buttons',
   );
+  ctx.__sess = sessions.a;
+  vm.runInContext(`_genAgentMountRibbon(__sess)`, ctx);
+  const btn = sessions.a._ribbon.modelBtn;
+  assert.equal(btn.getAttribute('aria-haspopup'), 'listbox');
+  assert.equal(btn.getAttribute('aria-expanded'), 'false');
+  assert.ok(sessions.a.container.children.includes(sessions.a._ribbon.el));
+});
+
+test('mounting the ribbon twice leaves one ribbon, and unmounting removes it', () => {
+  const { ctx, sessions } = agentStrip(['a'], 'a');
+  ctx.__sess = sessions.a;
+  vm.runInContext(`_genAgentMountRibbon(__sess)`, ctx);
+  const first = sessions.a._ribbon.el;
+  vm.runInContext(`_genAgentMountRibbon(__sess)`, ctx);
+  const ribbons = sessions.a.container.children.filter((c) => c.className.includes('gtp-ribbon'));
+  assert.equal(ribbons.length, 1);
+  assert.notEqual(ribbons[0], first);
+  assert.ok(sessions.a.container.classList.contains('gtp-term--ribbon'));
+  vm.runInContext(`_genAgentUnmountRibbon(__sess)`, ctx);
+  assert.equal(sessions.a._ribbon, null);
+  assert.equal(sessions.a.container.children.length, 0);
+  assert.ok(!sessions.a.container.classList.contains('gtp-term--ribbon'));
+});
+
+test('a non-Claude terminal gets no ribbon', () => {
+  const { ctx, sessions } = agentStrip(['a'], 'a');
+  sessions.a.agent = 'codex';
+  ctx.__sess = sessions.a;
+  vm.runInContext(`_genAgentMountRibbon(__sess)`, ctx);
+  assert.ok(!sessions.a._ribbon);
+  assert.equal(sessions.a.container.children.length, 0);
 });
 
 test('picking a model sends /model to the terminal and confirms when the CLI says so', () => {
@@ -382,17 +407,17 @@ test('picking a model sends /model to the terminal and confirms when the CLI say
   assert.equal(sessions.a._modelFailed, false);
 });
 
-test('a model change the CLI never confirms shows the failure on the chip', () => {
-  const { ctx, sessions, strip } = agentStrip(['a'], 'a');
+test('a model change the CLI never confirms shows the failure on the ribbon', () => {
+  const { ctx, sessions } = agentStrip(['a'], 'a');
   sessions.a.ws = { readyState: 1, send: () => {} };
   ctx.__sess = sessions.a;
+  vm.runInContext(`_genAgentMountRibbon(__sess)`, ctx);
   vm.runInContext(`_genAgentPickModel(__sess, 'claude-opus-5-5');`, ctx);
   vm.runInContext(`_genAgentFinishModelChange(__sess, false);`, ctx);
   assert.equal(sessions.a._modelPending, false);
   assert.equal(sessions.a._modelFailed, true);
-  const chip = tabsOf(strip)[0].children.find((c) => c.className.includes('gtp-tab-chip'));
-  const text = chip.children.find((c) => c.className === 'gtp-tab-chip-text');
-  assert.equal(text.textContent, "Couldn't change model. Try again.");
+  const full = sessions.a._ribbon.modelBtn.querySelector('.gtp-ribbon-name-full');
+  assert.equal(full.textContent, "Couldn't change model. Try again.");
 });
 
 test('a model confirmation split across two output chunks still confirms', () => {
@@ -407,21 +432,19 @@ test('a model confirmation split across two output chunks still confirms', () =>
   assert.equal(sessions.a._model, 'claude-opus-5-5');
 });
 
-test('a keep-open request that fails leaves the switch off and says so on the chip menu', async () => {
+test('a keep-open request that fails leaves the switch off and says so in the ribbon', async () => {
   const { ctx, sessions } = agentStrip(['a'], 'a');
   ctx.fetch = () => Promise.reject(new Error('network down'));
   ctx.AbortSignal = { timeout: () => undefined };
   ctx.__sess = sessions.a;
+  vm.runInContext(`_genAgentMountRibbon(__sess)`, ctx);
   const kept = await vm.runInContext(`_genAgentSetKeepOpen(__sess, true)`, ctx);
   assert.equal(kept, false);
   assert.equal(sessions.a._keepOpen, false);
   assert.equal(sessions.a._keepFailed, true);
-  const { menu } = vm.runInContext(
-    `tabModelChip.buildMenu({ ..._genAgentChipOptions(__sess, false), models: [], keptCount: 0, close() {}, onPick() {}, onKeepOpen() {} })`,
-    ctx,
-  );
-  const foot = menu.children.find((c) => c.className === 'gtp-chip-foot');
-  assert.equal(foot.textContent, "Couldn't change Keep open. Try again.");
+  const note = sessions.a._ribbon.el.querySelector('.gtp-ribbon-note');
+  assert.equal(note.textContent, "Couldn't change Keep open. Try again.");
+  assert.equal(sessions.a._ribbon.keepInput.checked, false);
 });
 
 test('a keep-open request that succeeds reports success and clears the failure', async () => {
