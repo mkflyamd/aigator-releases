@@ -103,16 +103,14 @@
     const node = card(provider, isActive && (plan.state === 'signed_in' || plan.state === 'ready'));
     const head = header(node, TITLES[provider]);
     const body = node.querySelector('.llm-card-body');
-    let canActivate = false;
+    let activation = null;
     body.appendChild(planMeta(provider, provider === 'copilot' ? null : plan.email));
     if (provider === 'copilot' && plan.state === 'ready') body.appendChild(accountLine(plan));
 
     if (plan.state === 'signed_in' || plan.state === 'ready') {
+      activation = isActive ? 'current' : 'offer';
       if (isActive) head.appendChild(el('span', 'llm-card-badge', 'Active'));
-      else {
-        head.appendChild(chip('Ready', 'byos-dot-ok'));
-        canActivate = true;
-      }
+      else head.appendChild(chip('Ready', 'byos-dot-ok'));
     } else if (plan.state === 'cannot_reach') {
       head.appendChild(chip("Can't reach ChatGPT", 'byos-dot-err'));
       body.appendChild(
@@ -163,7 +161,7 @@
       body.appendChild(copilotHelperLine());
     }
 
-    node.appendChild(actionsFor(plan.id, canActivate, () => openRemove(plan)));
+    node.appendChild(actionsFor(plan.id, activation, () => openRemove(plan)));
     if (plan.state === 'not_installed') addSteps(node);
     return node;
   }
@@ -232,16 +230,21 @@
     node.appendChild(list);
   }
 
-  function actionsFor(planId, canActivate, onRemove) {
+  // activation: 'offer' or 'current' for a ready plan, nothing otherwise.
+  function actionsFor(planId, activation, onRemove) {
     const actions = el('div', 'llm-card-actions');
     const menu = button('⋮', 'byos-kebab', (event) => {
       event.stopPropagation();
       const items = [];
-      if (canActivate) items.push({ label: 'Set as active', run: () => setActive(planId) });
+      if (activation) {
+        const disabled = activation === 'current';
+        items.push({ label: 'Set as active', disabled, run: () => setActive(planId) });
+      }
       items.push({ label: 'Remove', run: onRemove, danger: true });
       showMenu(menu, items);
     });
     menu.setAttribute('aria-haspopup', 'menu');
+    menu.setAttribute('aria-label', 'More actions');
     actions.appendChild(menu);
     return actions;
   }
@@ -411,7 +414,7 @@
       );
     }
     node.appendChild(
-      plan ? actionsFor(plan.id, false, () => openRemove(plan)) : el('div', 'llm-card-actions'),
+      plan ? actionsFor(plan.id, null, () => openRemove(plan)) : el('div', 'llm-card-actions'),
     );
     return node;
   }
@@ -916,9 +919,12 @@
     items.forEach((item) => {
       const entry = button(item.label, 'byos-menu-item', (event) => {
         event.stopPropagation();
+        if (item.disabled) return;
         closeMenu();
         item.run();
       });
+      if (item.disabled) entry.setAttribute('aria-disabled', 'true');
+      if (item.title) entry.title = item.title;
       if (item.danger) entry.classList.add('byos-menu-item-danger');
       entry.setAttribute('role', 'menuitem');
       menu.appendChild(entry);
@@ -944,6 +950,7 @@
   }
 
   window.byosRefresh = refresh;
+  window.byosMenu = showMenu;
   document.getElementById('model-plan-usage')?.addEventListener('click', openUsage);
   document.getElementById('llm-add-profile-btn')?.addEventListener('click', openAddDialog);
   window.addEventListener(

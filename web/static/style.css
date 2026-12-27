@@ -2213,41 +2213,6 @@ details + .spanel-divider,
   gap: 4px;
   flex-shrink: 0;
 }
-.llm-card-btn {
-  font-size: 0.7rem;
-  font-weight: 500;
-  padding: 0.3rem 0.6rem;
-  border-radius: 5px;
-  background: none;
-  border: 1px solid var(--border);
-  color: var(--text-dim);
-  cursor: pointer;
-  transition: var(--transition);
-  white-space: nowrap;
-}
-.llm-card-btn:hover {
-  color: var(--text);
-  border-color: var(--border2);
-  background: var(--surface2);
-}
-.llm-card-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-.llm-card-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.llm-card-activate:hover {
-  color: var(--accent);
-  border-color: var(--accent);
-  background: rgba(var(--accent-rgb, 74, 222, 128), 0.08);
-}
-.llm-card-delete:hover {
-  color: var(--danger, #ef4444);
-  border-color: var(--danger, #ef4444);
-  background: rgba(239, 68, 68, 0.08);
-}
 .llm-card-empty {
   padding: 24px 16px;
   text-align: center;
@@ -28292,6 +28257,11 @@ body.tab-fullscreen {
 }
 .byos-menu-item:hover {
   background: var(--surface2);
+}
+.byos-menu-item[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: default;
+  background: none;
 }
 .byos-menu-item-danger {
   color: var(--danger);

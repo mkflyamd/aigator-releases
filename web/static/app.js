@@ -7465,6 +7465,21 @@ async function loadLlmProfiles() {
   }
 }
 
+// The server refuses to delete the active profile, so Remove is greyed out on it.
+function _llmCardMenuItems(id, isActive) {
+  return [
+    { label: 'Set as active', disabled: isActive, run: () => activateLlmProfile(id) },
+    { label: 'Edit', run: () => editLlmProfile(id) },
+    {
+      label: 'Remove',
+      danger: true,
+      disabled: isActive,
+      title: isActive ? 'Set another model as active first' : '',
+      run: () => deleteLlmProfile(id),
+    },
+  ];
+}
+
 // Render profile cards
 function renderLlmProfileList(allProfiles, activeId) {
   const container = document.getElementById('llm-profile-cards');
@@ -7561,28 +7576,14 @@ function renderLlmProfileList(allProfiles, activeId) {
 
     const actions = document.createElement('div');
     actions.className = 'llm-card-actions';
-    if (!isActive) {
-      const actBtn = document.createElement('button');
-      actBtn.className = 'llm-card-btn llm-card-activate';
-      actBtn.dataset.action = 'activate';
-      actBtn.title = 'Set as active provider';
-      actBtn.textContent = 'Activate';
-      actions.appendChild(actBtn);
-    }
-    const editBtn = document.createElement('button');
-    editBtn.className = 'llm-card-btn llm-card-edit';
-    editBtn.dataset.action = 'edit';
-    editBtn.title = 'Edit provider settings';
-    editBtn.textContent = 'Edit';
-    actions.appendChild(editBtn);
-    if (!isActive) {
-      const delBtn = document.createElement('button');
-      delBtn.className = 'llm-card-btn llm-card-delete';
-      delBtn.dataset.action = 'delete';
-      delBtn.title = 'Delete provider';
-      delBtn.textContent = 'Delete';
-      actions.appendChild(delBtn);
-    }
+    const menuBtn = document.createElement('button');
+    menuBtn.type = 'button';
+    menuBtn.className = 'byos-kebab';
+    menuBtn.dataset.action = 'menu';
+    menuBtn.textContent = '\u22EE';
+    menuBtn.setAttribute('aria-haspopup', 'menu');
+    menuBtn.setAttribute('aria-label', 'More actions');
+    actions.appendChild(menuBtn);
     card.appendChild(actions);
 
     container.appendChild(card);
@@ -7856,7 +7857,7 @@ async function activateLlmProfile(id) {
   if (!id || _llmBusy) return;
   _llmBusy = true;
   // Disable all card buttons to prevent double-clicks
-  document.querySelectorAll('.llm-card-btn').forEach((b) => (b.disabled = true));
+  document.querySelectorAll('#llm-profile-cards .byos-kebab').forEach((b) => (b.disabled = true));
   try {
     const res = await fetch('/api/config/llm/profiles/' + id + '/activate', { method: 'POST' });
     if (!res.ok) {
@@ -7868,21 +7869,21 @@ async function activateLlmProfile(id) {
     _llmShowCardError('Activation failed: ' + err.message);
   } finally {
     _llmBusy = false;
-    document.querySelectorAll('.llm-card-btn').forEach((b) => (b.disabled = false));
+    document.querySelectorAll('#llm-profile-cards .byos-kebab').forEach((b) => (b.disabled = false));
   }
 }
 async function deleteLlmProfile(id) {
   if (!id || _llmBusy) return;
   const p = _llmProfiles.find((x) => x.id === id);
   const name = p ? p.name || 'this provider' : 'this provider';
-  if (!confirm('Delete "' + name + '"? This cannot be undone.')) return;
+  if (!confirm('Remove "' + name + '"? This cannot be undone.')) return;
   _llmBusy = true;
-  document.querySelectorAll('.llm-card-btn').forEach((b) => (b.disabled = true));
+  document.querySelectorAll('#llm-profile-cards .byos-kebab').forEach((b) => (b.disabled = true));
   try {
     const res = await fetch('/api/config/llm/profiles/' + id, { method: 'DELETE' });
     if (!res.ok) {
       const d = await res.json().catch(() => ({}));
-      _llmShowCardError(d.detail || 'Delete failed');
+      _llmShowCardError(d.detail || 'Remove failed');
       return;
     }
     await loadLlmProfiles();
@@ -7890,7 +7891,7 @@ async function deleteLlmProfile(id) {
     _llmShowCardError(err.message);
   } finally {
     _llmBusy = false;
-    document.querySelectorAll('.llm-card-btn').forEach((b) => (b.disabled = false));
+    document.querySelectorAll('#llm-profile-cards .byos-kebab').forEach((b) => (b.disabled = false));
   }
 }
 
@@ -7925,17 +7926,17 @@ async function _reloadLlmConfigFromDisk() {
 (function _initLlmInlineForm() {
   const reloadBtn = document.getElementById('llm-reload-btn');
   if (reloadBtn) reloadBtn.addEventListener('click', _reloadLlmConfigFromDisk);
-  // Delegated card actions (activate / edit / delete)
+  // Delegated card menu
   document.getElementById('llm-profile-cards')?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
     const card = btn.closest('.llm-profile-card');
     if (!card) return;
     const id = card.dataset.profileId;
-    const action = btn.dataset.action;
-    if (action === 'activate') activateLlmProfile(id);
-    else if (action === 'edit') editLlmProfile(id);
-    else if (action === 'delete') deleteLlmProfile(id);
+    if (btn.dataset.action !== 'menu') return;
+    // The menu closes on the next click that reaches the document.
+    e.stopPropagation();
+    window.byosMenu?.(btn, _llmCardMenuItems(id, id === _llmActiveId));
   });
 })();
 
