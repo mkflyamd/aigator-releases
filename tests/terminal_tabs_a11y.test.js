@@ -434,6 +434,22 @@ test('the confirmation Claude Code really paints (words placed by cursor column)
   assert.equal(sessions.a._model, 'Claude-Haiku-5.5');
 });
 
+test('a confirmation followed by a long redraw in the same chunk still confirms', () => {
+  const { ctx, sessions } = agentStrip(['a'], 'a');
+  sessions.a.ws = { readyState: 1, send: () => {} };
+  ctx.__sess = sessions.a;
+  vm.runInContext(`_genAgentPickModel(__sess, 'Claude-Sonnet-5-5');`, ctx);
+  const painted =
+    '\x1b[3G\x1b[38;2;153;153;153m⎿\x1b[6G\x1b[39mSet\x1b[10Gmodel\x1b[16Gto\x1b[19G' +
+    '\x1b[38;2;177;185;249mClaude-Sonnet-5-5\x1b[39m and saved as your default for new sessions' +
+    '\x1b[2K\x1b[1A'.repeat(120);
+  assert.ok(painted.length > 900);
+  vm.runInContext(`_genAgentWatchModelOutput(__sess, ${JSON.stringify(painted)});`, ctx);
+  assert.equal(sessions.a._modelPending, false);
+  assert.equal(sessions.a._modelFailed, false);
+  assert.equal(sessions.a._model, 'Claude-Sonnet-5-5');
+});
+
 test('a model confirmation split across two output chunks still confirms', () => {
   const { ctx, sessions } = agentStrip(['a'], 'a');
   sessions.a.ws = { readyState: 1, send: () => {} };

@@ -482,11 +482,13 @@ function _genAgentPickModel(sess, modelId) {
 }
 
 function _genAgentWatchModelOutput(sess, data) {
-  const tail = ((sess._modelTail || '') + String(data || '')).slice(-GEN_AGENT_MODEL_TAIL_CHARS);
-  sess._modelTail = tail;
+  // The whole chunk is searched: a redraw can put hundreds of characters after the confirmation.
+  // Only the tail carries over, for a confirmation split across two chunks.
+  const joined = (sess._modelTail || '') + String(data || '');
+  sess._modelTail = joined.slice(-GEN_AGENT_MODEL_TAIL_CHARS);
   // Claude Code paints each word at an absolute column rather than with spaces, so a cursor move
   // is the gap between words.
-  const text = tail.replace(GEN_AGENT_ANSI_MOVE, ' ').replace(GEN_AGENT_ANSI, '');
+  const text = joined.replace(GEN_AGENT_ANSI_MOVE, ' ').replace(GEN_AGENT_ANSI, '');
   if (GEN_AGENT_MODEL_CONFIRM.test(text)) {
     _genAgentFinishModelChange(sess, true);
   }
