@@ -334,7 +334,8 @@ let _genAgentDragId = null; // pty id of the tab being dragged, else null
 // changes the row count. /model is global to Claude, so it shows the model this tab's own
 // confirmation set, else the saved choice.
 const GEN_AGENT_MODEL_TIMEOUT_MS = 3000;
-const GEN_AGENT_MODEL_CONFIRM = /set model to/i;
+const GEN_AGENT_MODEL_CONFIRM = /set\s+model\s+to/i;
+const GEN_AGENT_ANSI_MOVE = /\x1b\[[0-9;?]*[ -/]*[CGHdf]/g;
 const GEN_AGENT_ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 const GEN_AGENT_MODEL_TAIL_CHARS = 256;
 let _genAgentModelChoices = null;
@@ -483,7 +484,10 @@ function _genAgentPickModel(sess, modelId) {
 function _genAgentWatchModelOutput(sess, data) {
   const tail = ((sess._modelTail || '') + String(data || '')).slice(-GEN_AGENT_MODEL_TAIL_CHARS);
   sess._modelTail = tail;
-  if (GEN_AGENT_MODEL_CONFIRM.test(tail.replace(GEN_AGENT_ANSI, ''))) {
+  // Claude Code paints each word at an absolute column rather than with spaces, so a cursor move
+  // is the gap between words.
+  const text = tail.replace(GEN_AGENT_ANSI_MOVE, ' ').replace(GEN_AGENT_ANSI, '');
+  if (GEN_AGENT_MODEL_CONFIRM.test(text)) {
     _genAgentFinishModelChange(sess, true);
   }
 }

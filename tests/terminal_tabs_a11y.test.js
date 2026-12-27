@@ -420,6 +420,20 @@ test('a model change the CLI never confirms shows the failure on the ribbon', ()
   assert.equal(full.textContent, "Couldn't change model. Try again.");
 });
 
+test('the confirmation Claude Code really paints (words placed by cursor column) still confirms', () => {
+  const { ctx, sessions } = agentStrip(['a'], 'a');
+  sessions.a.ws = { readyState: 1, send: () => {} };
+  ctx.__sess = sessions.a;
+  vm.runInContext(`_genAgentPickModel(__sess, 'Claude-Haiku-5.5');`, ctx);
+  const painted =
+    '\x1b[3G\x1b[38;2;153;153;153m⎿\x1b[6G\x1b[39mSet\x1b[10Gmodel\x1b[16Gto\x1b[19G' +
+    '\x1b[38;2;177;185;249mClaude-Haiku-5.5\x1b[39m and saved as your default';
+  vm.runInContext(`_genAgentWatchModelOutput(__sess, ${JSON.stringify(painted)});`, ctx);
+  assert.equal(sessions.a._modelPending, false);
+  assert.equal(sessions.a._modelFailed, false);
+  assert.equal(sessions.a._model, 'Claude-Haiku-5.5');
+});
+
 test('a model confirmation split across two output chunks still confirms', () => {
   const { ctx, sessions } = agentStrip(['a'], 'a');
   sessions.a.ws = { readyState: 1, send: () => {} };
