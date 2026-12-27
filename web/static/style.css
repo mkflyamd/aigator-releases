@@ -27682,7 +27682,7 @@ body.tab-fullscreen {
   opacity: 0.75;
 }
 
-/* Connect apps: wizard, checklist and unconnected dock dot */
+/* Connect apps: on-demand sign-in modal and unconnected dock dot */
 .dock-item.dock-needs-connect::after {
   content: '';
   position: absolute;
@@ -27711,8 +27711,11 @@ body.tab-fullscreen {
   display: none;
 }
 .ac-dialog {
+  position: relative;
   width: 100%;
   max-width: 440px;
+  max-height: 100%;
+  overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--border2);
   border-radius: 14px;
@@ -27721,163 +27724,98 @@ body.tab-fullscreen {
 }
 .ac-dialog h2 {
   font-size: 0.98rem;
-  margin: 0 0 2px;
+  margin: 0 36px 4px 0;
 }
-.ac-step {
-  font-size: 0.74rem;
+.ac-sub {
+  font-size: 0.78rem;
   color: var(--text-dim);
   margin: 0 0 14px;
 }
-.ac-app-head,
-.ac-row {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-}
-.ac-app-head {
-  margin-bottom: 10px;
-}
-.ac-app-name {
-  font-size: 0.9rem;
-  font-weight: 600;
-}
-.ac-desc {
-  font-size: 0.8rem;
-  color: var(--text-dim);
-  margin: 0 0 12px;
-}
-.ac-icon-img,
-.ac-app-icon img {
-  width: 24px;
-  height: 24px;
-  flex: none;
-}
-.ac-app-icon {
-  width: 36px;
-  height: 36px;
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.ac-x {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 28px;
+  height: 28px;
+  border: 0;
   border-radius: 8px;
-  background: var(--surface2);
-  border: 1px solid var(--border2);
-}
-.ac-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  font-size: 0.72rem;
-  font-weight: 600;
-  padding: 0.18rem 0.45rem;
-  border-radius: 12px;
-  border: 1px solid var(--border2);
-  background: var(--surface3);
+  background: transparent;
   color: var(--text-dim);
-  white-space: nowrap;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
 }
-.ac-chip .badge-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--text-sub);
+.ac-x:hover {
+  background: var(--surface2);
+  color: var(--text);
 }
-.ac-chip .badge-dot.on {
-  background: var(--success);
-}
-.ac-acts {
+.ac-foot {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 16px;
+  justify-content: flex-end;
+  margin-top: 14px;
 }
-.ac-buttons {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.ac-links {
-  display: flex;
-  gap: 14px;
-  align-items: center;
+.ac-foot[hidden] {
+  display: none;
 }
 .ac-link {
   background: none;
   border: 0;
   color: var(--text-dim);
   font-size: 0.8rem;
-  padding: 0.4rem 0.2rem;
+  padding: 0.4rem 0.5rem;
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
 }
-.ac-link[hidden] {
+.ac-link:hover {
+  color: var(--text);
+}
+.ac-success {
+  font-size: 0.8rem;
+  color: var(--success);
+  margin: 0;
+}
+.ac-success:empty {
   display: none;
 }
-.ac-dots {
-  display: flex;
-  gap: 5px;
-  margin-top: 14px;
-  justify-content: center;
+.ac-howto {
+  margin: 0 0 10px;
 }
-.ac-dots i {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--border2);
+.ac-howto summary {
+  font-size: 0.72rem;
+  color: var(--accent);
+  cursor: pointer;
 }
-.ac-dots i.on {
-  background: var(--accent);
+.ac-howto .key-hint {
+  margin-top: 6px;
 }
-.ac-checklist {
-  margin: 12px 0 4px;
+/* The borrowed Settings nodes, laid out for the dialog. */
+.ac-dialog .sform-card {
+  margin: 0;
+  padding: 0;
+  background: none;
+  border: 0;
 }
-.ac-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin: 0 0 8px;
-  font-size: 12px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-dim);
-  font-weight: 650;
+.ac-dialog .srow-actions {
   flex-wrap: wrap;
-  gap: 8px;
+  justify-content: flex-start;
 }
-.ac-row {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 10px 12px;
-  margin-bottom: 8px;
+.ac-dialog #device-code-box {
+  margin: 10px 0 0 !important;
 }
-.ac-body {
-  flex: 1;
-  min-width: 0;
+.ac-dialog .field-msg {
+  white-space: normal;
 }
-.ac-name {
-  font-size: 0.85rem;
-  font-weight: 600;
+.ac-dialog .ac-settings-only {
+  display: none;
 }
-.ac-sub {
-  font-size: 0.74rem;
-  color: var(--text-dim);
+.ac-dialog .ac-relabel {
+  font-size: 0;
 }
-.ac-tick {
-  font-size: 0.74rem;
-  color: var(--success);
-  font-weight: 600;
-  white-space: nowrap;
+.ac-dialog .ac-relabel::after {
+  content: attr(data-ac-label);
+  font-size: 0.8rem;
 }
-.ac-row.off .ac-sub {
-  color: var(--text-sub);
-}
-.ac-focus {
-  outline: 2px solid var(--accent);
-  outline-offset: 4px;
-  border-radius: 10px;
-  transition: outline-color 0.3s;
+.ac-dialog .ac-relabel:disabled::after {
+  content: 'Connecting…';
 }

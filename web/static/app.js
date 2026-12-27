@@ -1254,6 +1254,7 @@ function _toggleDockOverflow(hiddenSkills, anchorBtn) {
     item.appendChild(label);
     item.addEventListener('click', () => {
       popover.remove();
+      if (window.gatorAppConnect?.openForDock(skill.id)) return;
       selectSkill(skill.id);
     });
     popover.appendChild(item);
@@ -1335,7 +1336,13 @@ function renderLauncher() {
       app.setAttribute('aria-label', skill.label);
       app.appendChild(badge);
 
-      app.addEventListener('click', () => selectSkill(skill.id));
+      app.addEventListener('click', () => {
+        if (window.gatorAppConnect?.openForDock(skill.id)) {
+          document.getElementById('launcher-backdrop')?.classList.remove('open');
+          return;
+        }
+        selectSkill(skill.id);
+      });
 
       const pinBtn = document.createElement('button');
       pinBtn.className = 'launcher-app-pin';
@@ -2729,6 +2736,7 @@ async function checkSkillConnectionStatus() {
     m365Ok = d.authenticated === true;
     teamsOk = d.teams_token_ok === true;
   } catch {}
+  let wsCounts = null;
   try {
     const d = await fetch('/api/config/apikey/status').then((r) => r.json());
     apiOk = d.configured === true;
@@ -2757,6 +2765,14 @@ async function checkSkillConnectionStatus() {
       } catch {}
     }
     window.GATOR_JIRA_INSTANCES = Array.from(bases);
+    window.GATOR_ATLASSIAN_MCP = (mcp.connections || []).some(
+      (c) =>
+        c.enabled !== false && /atlassian|jira|confluence/i.test(`${c.name || ''} ${c.url || ''}`),
+    );
+    const ws = (mcp.connections || []).find(
+      (c) => c.id === 'mcp-google-workspace' || /workspace/i.test(c.name || ''),
+    );
+    wsCounts = ws && ws.enabled !== false ? ws.service_tool_counts || {} : {};
   } catch {
     window.GATOR_JIRA_INSTANCES = window.GATOR_JIRA_URL ? [window.GATOR_JIRA_URL] : [];
   }
@@ -2779,14 +2795,16 @@ async function checkSkillConnectionStatus() {
   SKILL_REGISTRY.forEach((s) => {
     if (['email', 'calendar', 'onedrive', 'contacts', 'people'].includes(s.id))
       s.connected = m365Ok;
-    else if (s.id === 'teams') s.connected = teamsOk;
+    else if (s.id === 'teams') s.connected = m365Ok || teamsOk;
     else if (s.id === 'jira') s.connected = jiraOk;
     else if (s.id === 'confluence') s.connected = confluenceOk;
     else if (s.id === 'slack') s.connected = slackOk;
     else if (s.id === 'gator') s.connected = apiOk;
     else if (s.id === 'github') s.connected = githubOk;
     else if (s.id === 'ado') s.connected = false;
-    else s.connected = apiOk;
+    else if (s._googleService) {
+      if (wsCounts) s.connected = wsCounts[s.id] > 0;
+    } else s.connected = apiOk;
   });
 
   document.querySelectorAll('.skill-icon-btn').forEach((btn) => {
@@ -2796,7 +2814,7 @@ async function checkSkillConnectionStatus() {
     if (dot)
       dot.className = `skill-status-dot ${skill.connected ? 'dot-connected' : 'dot-disconnected'}`;
   });
-  window.gatorAppConnect?.refresh();
+  window.gatorAppConnect?.statusReady();
 }
 
 /* ── Context window meter ────────────────────────────── */
@@ -6403,12 +6421,12 @@ const settingsDrawer = document.getElementById('settings-drawer');
 const settingsBackdrop = document.getElementById('settings-backdrop');
 const drawerClose = document.getElementById('drawer-close');
 
-function openDrawer() {
-  if (typeof window._refreshPermissionSettings === 'function') window._refreshPermissionSettings();
-  // Shell mode: if a native WebContentsView is tiled beside Gator, hide it so
-  // Settings gets the full window. Restore on close. Use tpState.type
-  // SYNCHRONOUSLY (not getActiveApp().then()) — the async version raced with
-  // fast open/close, causing the saved app to be set after closeDrawer ran.
+// Shell mode: a native WebContentsView tiled beside Gator draws over the DOM, so
+// overlays hide it and restore it on close. Returns what was hidden. Reads
+// tpState.type SYNCHRONOUSLY (not getActiveApp().then()) — the async version
+// raced with fast open/close and saved the app after the close had run.
+function _hideNativePaneForOverlay() {
+  let saved = null;
   if (typeof window.gatorShell !== 'undefined' && window.gatorShell.isShell) {
     const t = typeof tpState !== 'undefined' ? tpState.type : null;
     if (t) {
@@ -6418,13 +6436,13 @@ function openDrawer() {
       const skill = typeof SKILL_MAP !== 'undefined' ? SKILL_MAP[t] : null;
       const isCustomPane = _isShellWebPaneSkill(skill) || t === 'code_agent';
       if (isCustomPane && window.gatorShell.hideCustomApp) {
-        window._settingsSavedApp = t;
+        saved = t;
         window.gatorShell.hideCustomApp(t);
       } else if (t === 'slack' && window.gatorShell.hideSlack) {
-        window._settingsSavedApp = 'slack';
+        saved = 'slack';
         window.gatorShell.hideSlack();
       } else if (t === 'teams' && window.gatorShell.hideTeams) {
-        window._settingsSavedApp = 'teams';
+        saved = 'teams';
         window.gatorShell.hideTeams();
       } else if (
         t === 'email' &&
@@ -6432,7 +6450,7 @@ function openDrawer() {
         _outlookNativeEnabled() &&
         window.gatorShell.hideOutlook
       ) {
-        window._settingsSavedApp = 'outlook';
+        saved = 'outlook';
         window.gatorShell.hideOutlook();
       } else if (
         t === 'onedrive' &&
@@ -6440,7 +6458,7 @@ function openDrawer() {
         _onedriveNativeEnabled() &&
         window.gatorShell.hideOneDrive
       ) {
-        window._settingsSavedApp = 'onedrive';
+        saved = 'onedrive';
         window.gatorShell.hideOneDrive();
       } else if (
         t === 'onenote' &&
@@ -6448,7 +6466,7 @@ function openDrawer() {
         _onenoteNativeEnabled() &&
         window.gatorShell.hideOneNote
       ) {
-        window._settingsSavedApp = 'onenote';
+        saved = 'onenote';
         window.gatorShell.hideOneNote();
       } else if (
         t === 'confluence' &&
@@ -6456,7 +6474,7 @@ function openDrawer() {
         _confluenceNativeEnabled() &&
         window.gatorShell.hideConfluence
       ) {
-        window._settingsSavedApp = 'confluence';
+        saved = 'confluence';
         window.gatorShell.hideConfluence();
       } else if (
         t === 'jira' &&
@@ -6464,7 +6482,7 @@ function openDrawer() {
         _jiraNativeEnabled() &&
         window.gatorShell.hideJira
       ) {
-        window._settingsSavedApp = 'jira';
+        saved = 'jira';
         window.gatorShell.hideJira();
       } else if (
         t === 'github' &&
@@ -6472,11 +6490,19 @@ function openDrawer() {
         _githubNativeEnabled() &&
         window.gatorShell.hideGitHub
       ) {
-        window._settingsSavedApp = 'github';
+        saved = 'github';
         window.gatorShell.hideGitHub();
       }
     }
   }
+  return saved;
+}
+
+function openDrawer() {
+  if (typeof window._refreshPermissionSettings === 'function') window._refreshPermissionSettings();
+  window.gatorAppConnect?.close();
+  const saved = _hideNativePaneForOverlay();
+  if (saved) window._settingsSavedApp = saved;
   settingsBackdrop.classList.remove('hidden');
   settingsDrawer.classList.remove('hidden');
   // Next frame: add is-open so CSS transition fires from the initial transform/opacity
@@ -6852,19 +6878,9 @@ function _showMcpHostConsentCard(connectionId, connectionName) {
   card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
-function closeDrawer() {
-  _stopMcpPoll(); // no MCP list is visible now; cancel any pending reload
-  settingsDrawer.classList.remove('is-open');
-  // Wait for transition to finish before hiding
-  setTimeout(() => {
-    settingsDrawer.classList.add('hidden');
-    settingsBackdrop.classList.add('hidden');
-  }, 200);
-  // Shell mode: restore the external app that was hidden when Settings opened —
-  // BUT only if the user didn't switch to a different pane while Settings was
-  // open. If they navigated to OneDrive/Jira/etc. (a classic pane), restoring
-  // the native app would layer it on top of the classic pane.
-  const app = window._settingsSavedApp;
+// Restore only if the user didn't switch to a different pane while the overlay was
+// open: after navigating to a classic pane, the native app would layer on top of it.
+function _restoreNativePaneAfterOverlay(app) {
   if (app && typeof window.gatorShell !== 'undefined' && window.gatorShell.isShell) {
     const currentType = typeof tpState !== 'undefined' ? tpState.type : null;
     const nativeTypes = [
@@ -6897,8 +6913,19 @@ function closeDrawer() {
       else if (app === 'jira' && window.gatorShell.showJira) window.gatorShell.showJira();
       else if (app === 'github' && window.gatorShell.showGitHub) window.gatorShell.showGitHub();
     }
-    window._settingsSavedApp = null;
   }
+}
+
+function closeDrawer() {
+  _stopMcpPoll(); // no MCP list is visible now; cancel any pending reload
+  settingsDrawer.classList.remove('is-open');
+  // Wait for transition to finish before hiding
+  setTimeout(() => {
+    settingsDrawer.classList.add('hidden');
+    settingsBackdrop.classList.add('hidden');
+  }, 200);
+  _restoreNativePaneAfterOverlay(window._settingsSavedApp);
+  window._settingsSavedApp = null;
 }
 // Exposed so flows that finish inside the drawer (e.g. Share when the draft card
 // lands in the chat) can dismiss it and reveal what they produced.
@@ -8442,7 +8469,7 @@ function _pollDeviceCode(deviceCode, url) {
         setTimeout(() => {
           deviceMsg.textContent = '';
         }, 4000);
-        if (!settingsDrawer.classList.contains('is-open')) {
+        if (!settingsDrawer.classList.contains('is-open') && !window.gatorAppConnect?.isOpen()) {
           _showConnectivityToast('Microsoft 365 sign-in successful', 'success');
         }
       } else if (!d.pending) {
@@ -8451,7 +8478,7 @@ function _pollDeviceCode(deviceCode, url) {
         deviceMsg.textContent = '✗ ' + (d.error || 'Sign-in failed');
         deviceMsg.style.color = 'var(--danger)';
         deviceStartBtn.disabled = false;
-        if (!settingsDrawer.classList.contains('is-open')) {
+        if (!settingsDrawer.classList.contains('is-open') && !window.gatorAppConnect?.isOpen()) {
           _showConnectivityToast('Microsoft 365 sign-in failed', 'error');
         }
       }

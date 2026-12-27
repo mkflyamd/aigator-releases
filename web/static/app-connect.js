@@ -1,72 +1,85 @@
-/* Connect apps: one registry feeds the Settings > Apps checklist and the one-app-per-step wizard. */
+/* On-demand sign-in: clicking an app that isn't connected opens a modal for that one sign-in.
+   The modal borrows the Settings form nodes, so their existing handlers do the work. */
 (function () {
   'use strict';
 
-  const TARGETS = {
-    email: {
-      anchor: 'device-flow-entry',
-      account: 'Microsoft 365 account',
-      desc: 'Read and draft Outlook mail from chat. Signs in with your Microsoft 365 account.',
+  const GROUPS = {
+    m365: {
+      apps: ['email', 'calendar', 'teams', 'onedrive'],
+      title: 'Sign in to Microsoft 365',
+      sub: 'Also connects Calendar, Teams and OneDrive.',
+      nodes: ['device-flow-entry', 'device-code-box'],
     },
-    calendar: {
-      anchor: 'device-flow-entry',
-      account: 'Microsoft 365 account',
-      desc: 'See your meetings and events from chat. Signs in with your Microsoft 365 account.',
-    },
-    teams: {
-      anchor: 'device-flow-entry',
-      account: 'Microsoft 365 account',
-      desc: 'Read and send Teams messages from chat. Signs in with your Microsoft 365 account.',
-    },
-    onedrive: {
-      anchor: 'device-flow-entry',
-      account: 'Microsoft 365 account',
-      desc: 'Find and open OneDrive files from chat. Signs in with your Microsoft 365 account.',
-    },
-    confluence: {
-      anchor: 'atlassian-entry',
-      account: 'Atlassian account',
-      desc: 'Search and read Confluence pages from chat. Uses an Atlassian API token.',
-    },
-    jira: {
-      anchor: 'atlassian-entry',
-      account: 'Atlassian account',
-      desc: 'Find and update Jira tickets from chat. Uses an Atlassian API token.',
+    atlassian: {
+      apps: ['jira', 'confluence'],
+      title: 'Connect Jira & Confluence',
+      sub: 'Same Atlassian token works for both. Optional MCP access stays in Settings.',
+      nodes: ['atlassian-entry'],
+      relabel: { 'atlassian-save-btn': 'Connect' },
+      notNowBeside: 'atlassian-save-btn',
     },
     slack: {
-      anchor: 'slack-auth-entry',
-      account: 'Slack account',
-      desc: "Read and send Slack messages from chat. You sign in on Slack's own page.",
+      apps: ['slack'],
+      title: 'Connect Slack',
+      sub: "Sign in on Slack's own page. Gator never sees your password.",
+      nodes: ['slack-auth-entry'],
+      relabel: { 'slack-signin-btn': 'Continue in Slack →' },
     },
     github: {
-      anchor: 'github-entry',
-      account: 'GitHub account',
-      desc: 'Read GitHub repositories and pull requests from chat. Uses a personal access token.',
+      apps: ['github'],
+      title: 'Connect GitHub',
+      sub: 'Uses a personal access token.',
+      nodes: ['github-entry'],
+      relabel: { 'github-save-btn': 'Connect' },
+      notNowBeside: 'github-save-btn',
     },
-    'g-gmail': {
-      anchor: 'google-ws-entry',
-      label: 'Google Workspace',
-      account: 'Google account',
-      desc: 'Gmail, Drive, Calendar and Docs from chat. Uses your Google account.',
+    google: {
+      apps: [
+        'g-gmail',
+        'g-drive',
+        'g-calendar',
+        'g-docs',
+        'g-sheets',
+        'g-slides',
+        'g-forms',
+        'g-tasks',
+        'g-contacts',
+        'g-chat',
+        'g-search',
+        'g-script',
+      ],
+      title: 'Connect Google',
+      sub: 'Gmail, Drive, Calendar, Docs, Sheets and more.',
+      nodes: ['google-ws-entry'],
+      relabel: { 'google-ws-cred-save-btn': 'Connect' },
+      notNowBeside: 'google-ws-cred-save-btn',
     },
   };
 
-  const APP_IDS = Object.keys(TARGETS);
-  const DOCK_ICON_FILE = { email: 'outlook' };
+  const HOWTO_SEEN_KEY = 'gatorGoogleHowtoSeen';
+  const SUCCESS_MS = 1500;
 
-  const label = (id) => TARGETS[id].label || (SKILL_MAP[id] && SKILL_MAP[id].label) || id;
-  const isConnected = (id) => SKILL_MAP[id]?.connected === true;
+  const groupKey = (id) => Object.keys(GROUPS).find((k) => GROUPS[k].apps.includes(id)) || null;
+  const label = (id) => SKILL_MAP[id]?.label || id;
+  const flag = (id) => SKILL_MAP[id]?.connected === true;
 
-  const TEAMS_GAP = 'Signed in to Microsoft 365, but Teams has no token yet. Open Teams to finish.';
-  const gapFor = (id) =>
-    id === 'teams' && !isConnected('teams') && isConnected('email') ? TEAMS_GAP : null;
-
-  function orderSteps(favIds, allIds) {
-    const fromDock = favIds.filter((id) => allIds.includes(id));
-    return fromDock.concat(allIds.filter((id) => !fromDock.includes(id)));
+  function isConnected(id) {
+    const key = groupKey(id);
+    // Google services share one server; a service with no tools must not ask to sign in again.
+    if (key === 'google') return GROUPS.google.apps.some(flag);
+    if (key === 'atlassian' && window.GATOR_ATLASSIAN_MCP) return true;
+    return flag(id);
   }
 
-  const orderedIds = () => orderSteps(loadDockFavs(), APP_IDS);
+  let ready = false;
+  let overlay = null;
+  let parts = null;
+  let current = null;
+  let borrowed = [];
+  let relabelled = [];
+  let lastFocus = null;
+  let savedPane = null;
+  let successTimer = null;
 
   function el(tag, cls, text) {
     const node = document.createElement(tag);
@@ -75,200 +88,136 @@
     return node;
   }
 
-  const iconPath = (id) =>
-    '/static/icons/' + (TARGETS[id].iconFile || DOCK_ICON_FILE[id] || id) + '.svg';
-
-  function iconFor(id) {
-    const img = el('img', 'ac-icon-img');
-    img.alt = '';
-    img.src = iconPath(id);
-    return img;
-  }
-
-  function connectTo(id) {
-    closeWizard();
-    if (typeof window.openSettingsPanel === 'function') window.openSettingsPanel('integrations');
-    const anchor = document.getElementById(TARGETS[id].anchor);
-    if (!anchor) return;
-    anchor.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    anchor.classList.add('ac-focus');
-    setTimeout(() => anchor.classList.remove('ac-focus'), 1800);
-    anchor.querySelector('button, input, a')?.focus({ preventScroll: true });
-  }
-
-  function openApp(id) {
-    closeWizard();
-    selectSkill(id);
-  }
-
-  function renderChecklist() {
-    const host = document.getElementById('ac-checklist');
-    if (!host) return;
-    const connectedCount = APP_IDS.filter(isConnected).length;
-    const focused = document.activeElement;
-    const focusedId = focused && host.contains(focused) ? focused.dataset.appId : null;
-    host.textContent = '';
-
-    const head = el('div', 'ac-head');
-    head.append(el('span', '', 'Apps'), el('span', '', connectedCount + ' of ' + APP_IDS.length + ' connected'));
-    host.appendChild(head);
-
-    for (const id of APP_IDS) {
-      const on = isConnected(id);
-      const row = el('div', 'ac-row' + (on ? '' : ' off'));
-      row.appendChild(iconFor(id));
-      const gap = gapFor(id);
-      const body = el('div', 'ac-body');
-      body.append(
-        el('div', 'ac-name', label(id)),
-        el('div', 'ac-sub', on ? TARGETS[id].account : gap || 'Not connected'),
-      );
-      row.appendChild(body);
-      if (on) {
-        row.appendChild(el('span', 'ac-tick', '✓ Connected'));
-      } else {
-        const btn = el('button', 'btn-ghost', gap ? 'Open Teams' : 'Connect');
-        btn.type = 'button';
-        btn.dataset.appId = id;
-        btn.addEventListener('click', () => (gap ? openApp(id) : connectTo(id)));
-        row.appendChild(btn);
-      }
-      host.appendChild(row);
-    }
-    if (focusedId) host.querySelector('[data-app-id="' + focusedId + '"]')?.focus();
-  }
-
-  let wizard = null;
-  let steps = [];
-  let index = 0;
-  let openedFrom = null;
-  let lastFocus = null;
-
-  function buildWizard() {
-    wizard = el('div', 'ac-overlay hidden');
+  function build() {
+    overlay = el('div', 'ac-overlay hidden');
     const dialog = el('div', 'ac-dialog');
     dialog.setAttribute('role', 'dialog');
     dialog.setAttribute('aria-modal', 'true');
-    dialog.setAttribute('aria-labelledby', 'ac-wz-title');
-    const title = el('h2', '', 'Connect apps');
-    title.id = 'ac-wz-title';
-    const stepLine = el('p', 'ac-step');
-    const appHead = el('div', 'ac-app-head');
-    const iconSlot = el('div', 'ac-app-icon');
-    const nameBox = el('div');
-    const name = el('div', 'ac-app-name');
-    const chip = el('span', 'ac-chip');
-    nameBox.append(name, chip);
-    appHead.append(iconSlot, nameBox);
-    const desc = el('p', 'ac-desc');
-    const acts = el('div', 'ac-acts');
-    const buttons = el('div', 'ac-buttons');
-    const links = el('div', 'ac-links');
-    const open = el('button', 'ac-link');
-    open.type = 'button';
-    open.addEventListener('click', () => openApp(steps[index]));
-    const back = el('button', 'ac-link', 'Back');
-    back.type = 'button';
-    back.addEventListener('click', () => go(-1));
-    links.append(open, back);
-    acts.append(buttons, links);
-    const dots = el('div', 'ac-dots');
-    dots.setAttribute('aria-hidden', 'true');
-    dialog.append(title, stepLine, appHead, desc, acts, dots);
-    wizard.appendChild(dialog);
-    wizard._parts = { stepLine, iconSlot, name, chip, desc, buttons, open, back, dots };
-    wizard.addEventListener('click', (e) => {
-      if (e.target === wizard) closeWizard();
+    dialog.setAttribute('aria-labelledby', 'ac-title');
+    const x = el('button', 'ac-x', '×');
+    x.type = 'button';
+    x.setAttribute('aria-label', 'Close');
+    x.addEventListener('click', () => close());
+    const title = el('h2');
+    title.id = 'ac-title';
+    const sub = el('p', 'ac-sub');
+    const body = el('div', 'ac-body');
+    const success = el('p', 'ac-success');
+    success.setAttribute('role', 'status');
+    const foot = el('div', 'ac-foot');
+    const notNow = el('button', 'ac-link', 'Not now');
+    notNow.type = 'button';
+    notNow.addEventListener('click', () => close());
+    foot.appendChild(notNow);
+    dialog.append(x, title, sub, body, success, foot);
+    overlay.appendChild(dialog);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) close();
     });
-    document.body.appendChild(wizard);
+    parts = { title, sub, body, success, foot, notNow };
+    document.body.appendChild(overlay);
   }
 
-  function button(text, cls, onClick) {
-    const b = el('button', cls, text);
-    b.type = 'button';
-    b.addEventListener('click', onClick);
-    return b;
+  // Moves a Settings node into the modal and leaves a marker to put it back.
+  function borrow(node, into) {
+    const mark = document.createElement('span');
+    mark.hidden = true;
+    node.parentNode.insertBefore(mark, node);
+    into.appendChild(node);
+    borrowed.push({ node, mark });
   }
 
-  function render(takeFocus) {
-    const parts = wizard._parts;
-    const id = steps[index];
-    const on = isConnected(id);
-    const gap = gapFor(id);
-    const last = index === steps.length - 1;
-    parts.stepLine.textContent =
-      'Step ' + (index + 1) + ' of ' + steps.length +
-      (openedFrom ? ' · Opened from the ' + label(openedFrom) + ' icon' : '');
-    parts.iconSlot.textContent = '';
-    parts.iconSlot.appendChild(iconFor(id));
-    parts.name.textContent = label(id);
-    parts.chip.textContent = '';
-    parts.chip.append(el('span', 'badge-dot' + (on ? ' on' : '')), on ? 'Connected' : 'Not connected');
-    parts.desc.textContent = gap || TARGETS[id].desc;
-    parts.buttons.textContent = '';
-    if (on) {
-      parts.buttons.appendChild(button(last ? 'Done' : 'Next', 'btn-primary', () => go(1)));
-    } else if (gap) {
-      parts.buttons.append(
-        button('Open Teams', 'btn-primary', () => openApp(id)),
-        button('Skip', 'btn-ghost', () => go(1)),
-        button('Later', 'btn-ghost', () => go(1)),
-      );
-    } else {
-      parts.buttons.append(
-        button('Connect', 'btn-primary', () => connectTo(id)),
-        button('Skip', 'btn-ghost', () => go(1)),
-        button('Later', 'btn-ghost', () => go(1)),
-      );
+  function returnBorrowed() {
+    while (borrowed.length) {
+      const { node, mark } = borrowed.pop();
+      mark.parentNode.insertBefore(node, mark);
+      mark.remove();
     }
-    parts.open.textContent = 'Open ' + label(id);
-    parts.open.hidden = on || !!gap;
-    parts.back.hidden = index === 0;
-    parts.dots.textContent = '';
-    steps.forEach((_, i) => parts.dots.appendChild(el('i', i <= index ? 'on' : '')));
-    const primary = parts.buttons.querySelector('.btn-primary');
-    if (takeFocus && primary) primary.focus();
   }
 
-  function go(delta) {
-    const next = index + delta;
-    if (next < 0) return;
-    if (next >= steps.length) return closeWizard();
-    index = next;
-    render(true);
+  function addGoogleHowto() {
+    const hint = document.getElementById('google-ws-entry')?.querySelector('.key-hint');
+    if (!hint) return;
+    const howto = el('details', 'ac-howto');
+    howto.open = !localStorage.getItem(HOWTO_SEEN_KEY);
+    localStorage.setItem(HOWTO_SEEN_KEY, '1');
+    howto.appendChild(el('summary', '', 'How to get a client ID and secret'));
+    borrow(hint, howto);
+    parts.body.insertBefore(howto, parts.body.firstChild);
   }
 
-  function openWizard(startId, fromDock) {
-    if (!wizard) buildWizard();
-    steps = orderedIds();
-    openedFrom = fromDock ? startId : null;
-    if (startId) {
-      index = Math.max(0, steps.indexOf(startId));
-    } else {
-      const firstOpen = steps.findIndex((id) => !isConnected(id));
-      index = firstOpen < 0 ? 0 : firstOpen;
+  function open(id) {
+    close({ restoreFocus: false });
+    if (document.getElementById('settings-drawer')?.classList.contains('is-open')) {
+      window.closeDrawer?.();
     }
+    if (!overlay) build();
+    const key = groupKey(id);
+    const group = GROUPS[key];
+    current = id;
     lastFocus = document.activeElement;
-    wizard.classList.remove('hidden');
+    savedPane =
+      typeof _hideNativePaneForOverlay === 'function' ? _hideNativePaneForOverlay() : null;
+
+    parts.title.textContent = group.title;
+    parts.sub.textContent = group.sub;
+    parts.success.textContent = '';
+    parts.body.hidden = false;
+    parts.foot.hidden = false;
+    for (const nodeId of group.nodes) {
+      const node = document.getElementById(nodeId);
+      if (node) borrow(node, parts.body);
+    }
+    for (const [btnId, text] of Object.entries(group.relabel || {})) {
+      const btn = document.getElementById(btnId);
+      if (!btn) continue;
+      // The handlers rewrite textContent, so the modal's label is drawn by CSS instead.
+      btn.classList.add('ac-relabel');
+      btn.setAttribute('data-ac-label', text);
+      btn.setAttribute('aria-label', text);
+      relabelled.push(btn);
+    }
+    if (key === 'google') {
+      addGoogleHowto();
+      if (typeof _refreshGoogleWsCredentials === 'function') _refreshGoogleWsCredentials();
+    }
+    const primary = group.notNowBeside && document.getElementById(group.notNowBeside);
+    if (primary) {
+      primary.parentNode.insertBefore(parts.notNow, primary);
+      parts.foot.hidden = true;
+    }
+
+    overlay.classList.remove('hidden');
     document.addEventListener('keydown', onKeydown);
-    render(true);
+    focusFirst(id, key);
   }
 
-  function closeWizard() {
-    if (!wizard || wizard.classList.contains('hidden')) return;
-    wizard.classList.add('hidden');
-    document.removeEventListener('keydown', onKeydown);
-    if (lastFocus && typeof lastFocus.focus === 'function') lastFocus.focus();
+  function focusFirst(id, key) {
+    const target =
+      key === 'atlassian'
+        ? document.getElementById('atlassian-' + id + '-sites')?.querySelector('input')
+        : parts.body.querySelector('input, button:not([hidden])');
+    (target || focusable()[0])?.focus();
+  }
+
+  function focusable() {
+    return Array.from(overlay.querySelectorAll('button, input, a, summary')).filter(
+      (n) =>
+        !n.disabled &&
+        !n.hidden &&
+        n.tabIndex !== -1 &&
+        (typeof n.getClientRects !== 'function' || n.getClientRects().length > 0),
+    );
   }
 
   function onKeydown(e) {
-    if (e.key === 'Escape') return closeWizard();
-    if (e.key !== 'Tab' || !wizard) return;
-    const items = Array.from(wizard.querySelectorAll('button:not([hidden])'));
+    if (e.key === 'Escape') return close();
+    if (e.key !== 'Tab') return;
+    const items = focusable();
     if (!items.length) return;
     const first = items[0];
     const last = items[items.length - 1];
-    const inside = wizard.contains(document.activeElement);
+    const inside = overlay.contains(document.activeElement);
     if (e.shiftKey && (!inside || document.activeElement === first)) {
       e.preventDefault();
       last.focus();
@@ -278,16 +227,62 @@
     }
   }
 
+  const isOpen = () => current !== null;
+
+  function close({ restoreFocus = true } = {}) {
+    if (!isOpen()) return;
+    const id = current;
+    current = null;
+    clearTimeout(successTimer);
+    successTimer = null;
+    document.removeEventListener('keydown', onKeydown);
+    overlay.classList.add('hidden');
+    parts.foot.appendChild(parts.notNow);
+    returnBorrowed();
+    for (const btn of relabelled) {
+      btn.classList.remove('ac-relabel');
+      btn.removeAttribute('data-ac-label');
+      btn.removeAttribute('aria-label');
+    }
+    relabelled = [];
+    parts.body.textContent = '';
+    if (typeof _restoreNativePaneAfterOverlay === 'function') {
+      _restoreNativePaneAfterOverlay(savedPane);
+    }
+    savedPane = null;
+    if (!restoreFocus) return;
+    // The dock is rebuilt on status changes, so the opener may be gone.
+    const back =
+      lastFocus && lastFocus.isConnected !== false
+        ? lastFocus
+        : document.querySelector('#dock-favorites .dock-item[data-skill-id="' + id + '"]');
+    back?.focus();
+  }
+
+  function showSuccess() {
+    if (successTimer !== null) return;
+    const id = current;
+    parts.body.hidden = true;
+    parts.foot.hidden = true;
+    parts.success.textContent = 'Connected. Opening ' + label(id) + '…';
+    successTimer = setTimeout(() => {
+      close({ restoreFocus: false });
+      selectSkill(id);
+    }, SUCCESS_MS);
+  }
+
+  // Returns true when it took over the click. Before the first status check nothing is known, so it stays out.
   function openForDock(id) {
-    if (!TARGETS[id] || isConnected(id)) return false;
-    openWizard(id, true);
+    if (!ready || !groupKey(id) || isConnected(id)) return false;
+    open(id);
     return true;
   }
 
   function decorateDock() {
+    if (!ready) return;
     document.querySelectorAll('#dock-favorites .dock-item[data-skill-id]').forEach((btn) => {
       const id = btn.dataset.skillId;
-      if (!TARGETS[id]) return;
+      if (!groupKey(id)) return;
       const on = isConnected(id);
       btn.classList.toggle('dock-needs-connect', !on);
       let green = btn.querySelector('.dock-connected');
@@ -301,28 +296,30 @@
   }
 
   function refresh() {
-    renderChecklist();
     decorateDock();
-    if (wizard && !wizard.classList.contains('hidden')) render(false);
+    if (isOpen() && isConnected(current)) showSuccess();
+  }
+
+  function statusReady() {
+    ready = true;
+    refresh();
   }
 
   function init() {
+    // Picking anything else in the dock dismisses the modal first.
     document
-      .getElementById('dock-connect-apps')
-      ?.addEventListener('click', () => openWizard(null, false));
-    refresh();
+      .getElementById('dock')
+      ?.addEventListener('click', () => close({ restoreFocus: false }), true);
   }
 
   window.gatorAppConnect = {
     refresh,
-    openWizard,
+    statusReady,
     openForDock,
-    orderSteps,
+    close,
+    isOpen,
     isConnected,
-    apps: APP_IDS,
-    anchorFor: (id) => TARGETS[id].anchor,
-    gapFor,
-    iconPath,
+    groups: GROUPS,
   };
 
   if (document.readyState === 'loading') {

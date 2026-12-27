@@ -542,7 +542,6 @@
           <div class="smodal-panel hidden" id="spanel-integrations">
             <div class="spanel-title">Apps</div>
             <div class="spanel-sub">Connect your work accounts.</div>
-            <div class="ac-checklist" id="ac-checklist"></div>
 
             <div class="srow">
               <div class="section-status" id="auth-dot"></div>
@@ -608,11 +607,11 @@
               <div class="srow-actions"></div>
             </div>
             <div class="sform-card" id="atlassian-entry">
-              <div class="key-hint" style="margin-bottom: 6px">
+              <div class="key-hint ac-settings-only" style="margin-bottom: 6px">
                 <strong>Direct site access</strong> — connect one known Jira and Confluence site.
               </div>
               <div class="key-hint" style="margin-bottom: 2px">
-                Same token works for both.
+                <span class="ac-settings-only">Same token works for both.</span>
                 <a
                   href="https://id.atlassian.com/manage-profile/security/api-tokens"
                   target="_blank"
@@ -681,11 +680,11 @@
                 <span id="atlassian-msg" class="field-msg"></span>
                 <button id="atlassian-save-btn" class="btn-primary">Save Direct API</button>
               </div>
-              <div class="key-hint" style="margin: 14px 0 6px">
+              <div class="key-hint ac-settings-only" style="margin: 14px 0 6px">
                 <strong>Optional MCP access</strong> — Atlassian MCP uses Atlassian SSO and lets you
                 choose a site.
               </div>
-              <div class="key-row connection-save-row">
+              <div class="key-row connection-save-row ac-settings-only">
                 <span class="atlassian-mcp-wrap">
                   <button
                     id="atlassian-add-site-btn"
@@ -886,7 +885,7 @@
                   </svg>
                 </button>
               </div>
-              <div class="site-section" id="google-ws-accounts">
+              <div class="site-section ac-settings-only" id="google-ws-accounts">
                 <div class="site-section-head">
                   <span class="site-section-title">Google accounts</span>
                   <button type="button" class="site-add-btn" id="google-ws-add-account">
@@ -897,7 +896,7 @@
               </div>
               <div class="key-row connection-save-row">
                 <span id="google-ws-cred-msg" class="field-msg"></span>
-                <button id="google-ws-disconnect-btn" class="btn-secondary hidden">
+                <button id="google-ws-disconnect-btn" class="btn-secondary hidden ac-settings-only">
                   Disconnect
                 </button>
                 <button id="google-ws-cred-save-btn" class="btn-primary">Save</button>
@@ -1622,26 +1621,6 @@
           </svg>
         </button>
         <div class="dock-spacer"></div>
-        <button
-          class="dock-item"
-          title="Connect apps"
-          aria-label="Connect apps"
-          id="dock-connect-apps"
-        >
-          <svg
-            width="18"
-            height="18"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-          </svg>
-        </button>
         <button class="dock-item" title="Settings" id="dock-settings">
           <svg
             width="18"
