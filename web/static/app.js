@@ -7418,9 +7418,7 @@ function _llmFillForm(profile) {
   if (el('llm-api-key')) {
     el('llm-api-key').value = profile.api_key || '';
   }
-  if (el('llm-key-header'))
-    el('llm-key-header').value =
-      profile.api_key_header || (profile.type === 'gateway' ? 'Ocp-Apim-Subscription-Key' : '');
+  if (el('llm-key-header')) el('llm-key-header').value = profile.api_key_header || '';
   if (el('llm-user-id')) el('llm-user-id').value = profile.user_id || '';
   // Populate fallback dropdown with other profiles (exclude self)
   _llmPopulateFallback(profile.id, profile.fallback_profile_id || '');
@@ -7738,7 +7736,10 @@ const _LLM_FORM_HTML =
   '</div>' +
   '<div class="si-row" id="llm-si-keyheader">' +
   '<span class="si-label">Key Header</span>' +
-  '<div class="si-field"><input type="text" id="llm-key-header" class="key-field" autocomplete="off" /></div>' +
+  '<div class="si-field">' +
+  '<input type="text" id="llm-key-header" class="key-field" autocomplete="off" placeholder="e.g. Ocp-Apim-Subscription-Key" />' +
+  '<div class="key-hint" style="margin-top:2px;font-size:.7rem;color:var(--text-dim)">Leave blank if your gateway takes a standard API key.</div>' +
+  '</div>' +
   '</div>' +
   '<div class="si-row" id="llm-si-userid">' +
   '<span class="si-label">User ID</span>' +
@@ -7804,7 +7805,7 @@ function _showLlmForm(mode, profile) {
     if (el('llm-base-url')) el('llm-base-url').value = _LLM_BASE_URLS['gateway'] || '';
     if (el('llm-anthropic-url')) el('llm-anthropic-url').value = '';
     if (el('llm-api-key')) el('llm-api-key').value = '';
-    if (el('llm-key-header')) el('llm-key-header').value = 'Ocp-Apim-Subscription-Key';
+    if (el('llm-key-header')) el('llm-key-header').value = '';
     if (el('llm-user-id')) el('llm-user-id').value = '';
     _llmPopulateFallback(null, '');
     _llmUpdateVisibility();
@@ -7825,8 +7826,6 @@ function _showLlmForm(mode, profile) {
     typeEl.addEventListener('change', () => {
       const preset = _LLM_BASE_URLS[typeEl.value];
       if (preset !== undefined && baseUrlEl) baseUrlEl.value = preset;
-      const kh = document.getElementById('llm-key-header');
-      if (kh && !kh.value && typeEl.value === 'gateway') kh.value = 'Ocp-Apim-Subscription-Key';
       _llmUpdateVisibility();
     });
   }

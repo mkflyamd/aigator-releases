@@ -1207,9 +1207,10 @@ def _fetch_profile_models(profile: dict) -> list[str]:
     except Exception as e:
         raise HTTPException(status_code=502, detail=str(e))
     if resp.status_code == 401:
-        raise HTTPException(
-            status_code=401, detail="Invalid API key — check your credentials"
-        )
+        detail = "Invalid API key — check your credentials"
+        if profile.get("type") == "gateway" and not profile.get("api_key_header"):
+            detail += ". If your gateway uses its own key header, fill in Key Header."
+        raise HTTPException(status_code=401, detail=detail)
     if resp.status_code == 404:
         raise HTTPException(
             status_code=404, detail="Endpoint not found — check the base URL"
