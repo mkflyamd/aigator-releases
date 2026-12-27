@@ -213,7 +213,7 @@ class SignInAttempts:
         except oauth.OAuthError as exc:
             state, error = _OUTCOMES.get(exc.code, ("failed", exc.code))
             if exc.code not in _OUTCOMES:
-                logger.warning("ChatGPT sign-in failed: %s", exc.code)
+                logger.warning("ChatGPT sign-in failed: %s %s", exc.code, exc.description)
         except tokens.SubscriptionStorageError:
             state = "refused"
         except Exception:

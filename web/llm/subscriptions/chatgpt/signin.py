@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 import time
@@ -12,6 +13,8 @@ from urllib.parse import parse_qs, urlparse
 
 import secure_store as _secure_store
 from llm.subscriptions.chatgpt import oauth, tokens
+
+logger = logging.getLogger(__name__)
 
 HOST_ID_NAME = "subscription/chatgpt/host"
 CALLBACK_PATH = "/auth/callback"
@@ -84,35 +87,48 @@ def sign_in(*, open_browser: Callable[[str], None], store: tokens.TokenStore, po
             get: Callable[[str], dict], host_id_value: str,
             client_id: str = oauth.REGISTRATION_CLIENT_ID, timeout: float = 300.0,
             cancel: threading.Event | None = None) -> str:
-    verifier, challenge = oauth.new_pkce()
-    state = oauth.new_state()
-    nonce = oauth.new_state()
-    listener = CallbackListener(state)
-    try:
-        url = oauth.build_authorize_url(
-            client_id=client_id,
-            redirect_uri=listener.redirect_uri,
-            host_id=host_id_value,
-            state=state,
-            nonce=nonce,
-            code_challenge=challenge,
-            agent_name_hint="AI Gator",
-        )
-        open_browser(url)
-        query = listener.wait(timeout, cancel)
-    finally:
-        listener.close()
+    def authorize(client: str) -> tuple[str, str, str, dict]:
+        verifier, challenge = oauth.new_pkce()
+        state = oauth.new_state()
+        nonce = oauth.new_state()
+        listener = CallbackListener(state)
+        try:
+            url = oauth.build_authorize_url(
+                client_id=client,
+                redirect_uri=listener.redirect_uri,
+                host_id=host_id_value,
+                state=state,
+                nonce=nonce,
+                code_challenge=challenge,
+                agent_name_hint="AI Gator",
+            )
+            open_browser(url)
+            query = listener.wait(timeout, cancel)
+        finally:
+            listener.close()
 
-    code = oauth.code_from_callback(query, expected_state=state)
-    exchange_client = query.get("client_id") or client_id
-    if exchange_client == oauth.REGISTRATION_CLIENT_ID:
-        raise oauth.OAuthError("registration_incomplete")
-    discovery = oauth.load_discovery(get)
-    issued = oauth.exchange_code(post, oauth.TOKEN_URL, client_id=exchange_client, code=code,
-                                 code_verifier=verifier, redirect_uri=listener.redirect_uri)
+        code = oauth.code_from_callback(query, expected_state=state)
+        exchange_client = query.get("client_id") or client
+        if exchange_client == oauth.REGISTRATION_CLIENT_ID:
+            raise oauth.OAuthError("registration_incomplete")
+        discovery = oauth.load_discovery(get)
+        request = {"client_id": exchange_client, "code": code, "code_verifier": verifier,
+                   "redirect_uri": listener.redirect_uri}
+        return exchange_client, nonce, discovery["jwks_uri"], request
+
+    exchange_client, nonce, jwks_uri, request = authorize(client_id)
+    try:
+        issued = oauth.exchange_code(post, oauth.TOKEN_URL, **request)
+    except oauth.OAuthError as exc:
+        if exc.code != "invalid_grant":
+            raise
+        # OpenAI's documented recovery: authorize once more with the client it just issued.
+        logger.warning("ChatGPT code exchange refused, authorizing again: %s %s", exc.code, exc.description)
+        exchange_client, nonce, jwks_uri, request = authorize(exchange_client)
+        issued = oauth.exchange_code(post, oauth.TOKEN_URL, **request)
     if not oauth.has_plan_scope(issued.get("scope", "")):
         raise oauth.OAuthError("plan_scope_missing")
-    claims = oauth.verify_id_token(issued["id_token"], get(discovery["jwks_uri"]),
+    claims = oauth.verify_id_token(issued["id_token"], get(jwks_uri),
                                    client_id=exchange_client, nonce=nonce)
 
     account = tokens.account_key(claims["sub"])

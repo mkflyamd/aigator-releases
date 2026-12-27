@@ -194,6 +194,16 @@
     return actions;
   }
 
+  function workspaceBlockedHelp() {
+    const help = el('div', 'llm-card-meta');
+    [
+      "Sign-in page shows 3p_delegated_access_policy_denied? Your ChatGPT workspace doesn't allow AI Gator yet.",
+      'If you are a ChatGPT global admin: go to admin.openai.com, then Tenant settings > External access, select AI Gator and set "Use ChatGPT plan" to Allowed.',
+      'If not: send your ChatGPT admin those steps and the request_id shown on the sign-in page.',
+    ].forEach((text) => help.appendChild(el('div', null, text)));
+    return help;
+  }
+
   function signInRow(plan) {
     const node = card('chatgpt', false);
     const head = header(node, TITLES.chatgpt);
@@ -203,6 +213,7 @@
     if (flow.phase === 'waiting') {
       head.appendChild(chip('Waiting', ''));
       body.appendChild(fixLine('Finish signing in in your browser.', button('Cancel', 'btn-ghost btn-sm', cancelSignIn)));
+      body.appendChild(workspaceBlockedHelp());
     } else if (flow.phase === 'adding') {
       head.appendChild(chip('Setting up', ''));
     } else if (flow.phase === 'cannot-reach') {
@@ -220,6 +231,7 @@
     } else {
       head.appendChild(chip('Sign in needed', 'byos-dot-warn'));
       body.appendChild(fixLine(SIGN_IN_FAILED_TEXT, button('Sign in', 'btn-ghost btn-sm', () => startChatGptSignIn())));
+      body.appendChild(workspaceBlockedHelp());
     }
     node.appendChild(el('div', 'llm-card-actions'));
     return node;

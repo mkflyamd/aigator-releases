@@ -54,7 +54,7 @@ def test_an_unclaimed_sign_in_is_discarded_only_once_it_is_stale():
 
 def test_a_failed_sign_in_logs_why_without_any_token(caplog):
     def run(cancel):
-        raise oauth.OAuthError("invalid_client", 401)
+        raise oauth.OAuthError("invalid_client", 401, "client is not registered")
 
     attempts = manager.SignInAttempts(run)
     attempt_id = attempts.start()
@@ -62,3 +62,4 @@ def test_a_failed_sign_in_logs_why_without_any_token(caplog):
     assert _wait_until(lambda: attempts.poll(attempt_id)["state"] == "failed")
     assert attempts.poll(attempt_id)["error"] == "invalid_client"
     assert "invalid_client" in caplog.text
+    assert "client is not registered" in caplog.text

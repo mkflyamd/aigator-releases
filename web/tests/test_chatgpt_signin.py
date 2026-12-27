@@ -344,3 +344,54 @@ def test_sign_in_saves_the_account_while_holding_its_refresh_lock(signing_key):
                    host_id_value="urn:uuid:11111111-2222-4333-8444-555555555555", timeout=5)
 
     assert vault.locked_during_save is True
+
+
+def _refused_exchange_run(signing_key, refusals):
+    store = tokens.TokenStore(vault=FakeVault())
+    authorizations, exchanges, nonce = [], [], {}
+
+    def open_browser(url):
+        query = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
+        authorizations.append(query)
+        nonce["value"] = query["nonce"]
+        _approve(query)
+
+    def post(url, data):
+        exchanges.append(data)
+        if len(exchanges) <= refusals:
+            return 400, {"error": "invalid_grant", "error_description": "code not valid"}
+        access = _unsigned_jwt({"client_id": ISSUED_CLIENT})
+        return 200, {"access_token": access, "refresh_token": "aigator-fake-api-key",
+                     "id_token": _id_token(signing_key, nonce["value"], ISSUED_CLIENT),
+                     "scope": oauth.PLAN_SCOPE, "expires_in": 3600}
+
+    def run():
+        return signin.sign_in(open_browser=open_browser, store=store, post=post,
+                              get=_get(_jwks(signing_key)), host_id_value="urn:uuid:h", timeout=5)
+
+    return run, authorizations, exchanges
+
+
+def test_a_refused_code_starts_one_new_authorization_with_the_issued_client(signing_key):
+    run, authorizations, exchanges = _refused_exchange_run(signing_key, refusals=1)
+
+    assert run()
+
+    first, second = authorizations
+    assert first["client_id"] == oauth.REGISTRATION_CLIENT_ID
+    assert second["client_id"] == ISSUED_CLIENT
+    assert "agent_name_hint" not in second
+    assert second["state"] != first["state"]
+    assert second["code_challenge"] != first["code_challenge"]
+    assert exchanges[1]["client_id"] == ISSUED_CLIENT
+
+
+def test_a_second_refused_code_ends_the_sign_in_with_openais_reason(signing_key):
+    run, authorizations, _ = _refused_exchange_run(signing_key, refusals=2)
+
+    with pytest.raises(oauth.OAuthError) as caught:
+        run()
+
+    assert caught.value.code == "invalid_grant"
+    assert caught.value.description == "code not valid"
+    assert len(authorizations) == 2

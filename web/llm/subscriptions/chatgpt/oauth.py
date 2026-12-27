@@ -23,10 +23,11 @@ Post = Callable[[str, dict], tuple[int, dict]]
 
 
 class OAuthError(Exception):
-    def __init__(self, code: str, status: int | None = None):
+    def __init__(self, code: str, status: int | None = None, description: str = ""):
         super().__init__(code)
         self.code = code
         self.status = status
+        self.description = description
 
 
 def _b64url(data: bytes) -> str:
@@ -112,7 +113,8 @@ def _token_response(post: Post, token_url: str, data: dict,
                     required: tuple[str, ...] = ("access_token", "refresh_token", "id_token")) -> dict:
     status, body = post(token_url, data)
     if status != 200 or "error" in body:
-        raise OAuthError(str(body.get("error", f"http_{status}")), status)
+        raise OAuthError(str(body.get("error", f"http_{status}")), status,
+                         str(body.get("error_description", ""))[:200])
     for field in required:
         if not body.get(field):
             raise OAuthError("incomplete_token_response", status)
