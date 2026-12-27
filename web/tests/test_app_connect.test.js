@@ -425,7 +425,34 @@ async function connectedFlags(responses) {
   return Object.fromEntries(registry.map((s) => [s.id, s.connected]));
 }
 
+// Clearing credentials reloads, so no app still looks connected.
+async function clearCredentials(ok) {
+  const start = appJs.indexOf('function _initClearCredentialsSettings()');
+  const end = appJs.indexOf('function _sandboxNoticeText', start);
+  assert.ok(start > 0 && end > start);
+  const calls = [];
+  let onClick;
+  const ctx = {
+    document: {
+      getElementById: (id) =>
+        id === 'clear-credentials-btn' ? { addEventListener: (_, fn) => (onClick = fn) } : null,
+    },
+    confirm: () => true,
+    alert: () => {},
+    closeDrawer: () => calls.push('closeDrawer'),
+    location: { reload: () => calls.push('reload') },
+    fetch: async () => ({ ok, status: ok ? 200 : 500 }),
+  };
+  ctx.window = ctx;
+  vm.runInNewContext(appJs.slice(start, end) + '_initClearCredentialsSettings();', ctx);
+  await onClick();
+  return calls;
+}
+
 (async () => {
+  assert.deepStrictEqual([...(await clearCredentials(true))], ['closeDrawer', 'reload']);
+  assert.deepStrictEqual([...(await clearCredentials(false))], []);
+
   const flags = await connectedFlags({
     '/api/auth/status': { authenticated: true, teams_token_ok: false },
     '/api/config/apikey/status': { configured: true },

@@ -23963,6 +23963,11 @@ function _initClearCredentialsSettings() {
         res = await post();
       }
       alert(res.ok ? 'Stored credentials cleared.' : 'Could not clear credentials.');
+      // Status flags and prefilled token fields are all stale now.
+      if (res.ok) {
+        closeDrawer();
+        window.location.reload();
+      }
     } catch (e) {
       alert('Could not clear credentials.');
     }
