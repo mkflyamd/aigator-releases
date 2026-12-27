@@ -27889,6 +27889,9 @@ body.tab-fullscreen {
 .byos-rows:empty {
   display: none;
 }
+.byos-rows button {
+  font-family: inherit;
+}
 .byos-rows .llm-profile-card {
   align-items: flex-start;
   position: relative;
@@ -27946,6 +27949,52 @@ body.tab-fullscreen {
   flex: 0 1 auto;
   min-width: 0;
   max-width: 60ch;
+}
+.byos-fix > .btn-ghost {
+  color: var(--text);
+  border-color: var(--border2);
+}
+.byos-account {
+  align-items: baseline;
+  gap: 4px 12px;
+  font-size: 0.76rem;
+  color: var(--text-dim);
+}
+.byos-blocked {
+  margin-top: 10px;
+  max-width: 62ch;
+  font-size: 0.8rem;
+  color: var(--text);
+}
+.byos-blocked .byos-fix {
+  margin-top: 12px;
+}
+.byos-lead {
+  margin: 0;
+  font-weight: 600;
+}
+.byos-ways {
+  margin: 6px 0 0;
+}
+.byos-ways dt {
+  margin-top: 8px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+.byos-ways dd {
+  margin: 1px 0 0;
+}
+.byos-ways a {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+.byos-link:focus-visible,
+.byos-ways a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .byos-rows .btn-primary.btn-sm {
   padding: 0.3rem 0.8rem;
@@ -28026,7 +28075,9 @@ body.tab-fullscreen {
   border: 0;
   padding: 0;
   color: var(--text);
-  font-size: 12px;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;

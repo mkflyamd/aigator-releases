@@ -8,10 +8,7 @@
   const INSTALL = SUBS + '/copilot/install';
   const COPILOT_SIGN_IN = SUBS + '/copilot/sign-in';
   const COPILOT_CHECK = SUBS + '/copilot/check';
-  const COPILOT_BLOCKED_TEXT =
-    'GitHub is blocking Copilot for this account. Your own plan: check it at github.com/settings/copilot. ' +
-    'Company account: ask a GitHub admin to allow Copilot CLI (Copilot policies for your enterprise or organization) ' +
-    'and to confirm you have a seat.';
+  const COPILOT_SETTINGS = 'github.com/settings/copilot';
   const POLL_MS = 1500;
   const NOTICE_PENDING = 'byos.firstUseNotice.pending';
   const NOTICE_DISMISSED = 'byos.firstUseNotice.dismissed';
@@ -120,14 +117,7 @@
       else head.appendChild(chip('Ready', 'byos-dot-ok'));
     } else if (plan.state === 'blocked') {
       head.appendChild(chip('Blocked by GitHub', 'byos-dot-err'));
-      body.appendChild(
-        fixLine(
-          COPILOT_BLOCKED_TEXT,
-          view.checkingCopilot
-            ? busyButton('Checking')
-            : button('Check again', 'btn-ghost btn-sm', checkCopilot),
-        ),
-      );
+      body.appendChild(copilotBlockedHelp());
     } else if (plan.state === 'cannot_reach') {
       head.appendChild(chip("Can't reach ChatGPT", 'byos-dot-err'));
       body.appendChild(
@@ -361,14 +351,51 @@
   }
 
   function accountLine(plan) {
-    return fixLine(
+    const line = fixLine(
       plan.email ? 'Signed in as ' + plan.email : 'Signed in',
       textLink('Use a different account', () => startCopilotSignIn(plan.id)),
     );
+    line.className += ' byos-account';
+    return line;
   }
 
-  function busyButton(text) {
-    const node = button(text, 'btn-primary btn-sm', () => {});
+  function copilotBlockedHelp() {
+    const link = el('a', null, COPILOT_SETTINGS);
+    link.href = 'https://' + COPILOT_SETTINGS;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    const own = el('dd');
+    own.appendChild(document.createTextNode('Check it at '));
+    own.appendChild(link);
+    own.appendChild(document.createTextNode('.'));
+    const ways = el('dl', 'byos-ways');
+    ways.appendChild(el('dt', null, 'Your own plan'));
+    ways.appendChild(own);
+    ways.appendChild(el('dt', null, 'Company account'));
+    ways.appendChild(
+      el(
+        'dd',
+        null,
+        'Ask a GitHub admin to allow Copilot CLI in your enterprise or organization Copilot policies, ' +
+          'and to confirm you have a seat.',
+      ),
+    );
+    const box = el('div', 'byos-blocked');
+    box.appendChild(el('p', 'byos-lead', 'GitHub is blocking Copilot for this account.'));
+    box.appendChild(ways);
+    box.appendChild(
+      fixLine(
+        null,
+        view.checkingCopilot
+          ? busyButton('Checking', 'btn-ghost')
+          : button('Check again', 'btn-ghost btn-sm', checkCopilot),
+      ),
+    );
+    return box;
+  }
+
+  function busyButton(text, kind = 'btn-primary') {
+    const node = button(text, kind + ' btn-sm', () => {});
     node.disabled = true;
     const dots = el('span', 'dots-anim', '...');
     dots.setAttribute('aria-hidden', 'true');

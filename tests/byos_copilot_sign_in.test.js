@@ -114,13 +114,34 @@ test('after installing the helper the sign-in starts', async () => {
   assert.deepStrictEqual(page.posts, [SUBS + '/copilot/install', SIGN_IN]);
 });
 
-test('a blocked plan says who can fix it and can be checked again', async () => {
+test('a blocked plan says who can fix it, one way per account kind, and can be checked again', async () => {
   const page = await load({ profiles: [{ id: 'p1', provider: 'copilot', state: 'blocked' }] });
   assert.strictEqual(page.rows.querySelector('.byos-chip').textContent, 'Blocked by GitHub');
-  const text = words(page).join(' ');
-  assert.match(text, /github\.com\/settings\/copilot/);
-  assert.match(text, /ask a GitHub admin to allow Copilot CLI/);
-  buttonNamed(page.rows, 'Check again').click();
+  const box = page.rows.querySelector('.byos-blocked');
+  assert.strictEqual(
+    box.querySelector('.byos-lead').textContent,
+    'GitHub is blocking Copilot for this account.',
+  );
+  assert.deepStrictEqual(
+    box.querySelectorAll('dt').map((n) => n.textContent),
+    ['Your own plan', 'Company account'],
+  );
+  const link = box.querySelector('a');
+  assert.deepStrictEqual(
+    [link.textContent, link.href, link.target, link.rel],
+    ['github.com/settings/copilot', 'https://github.com/settings/copilot', '_blank', 'noopener'],
+  );
+  assert.match(box.querySelectorAll('dd')[1].textContent, /ask a GitHub admin to allow Copilot CLI/i);
+  const check = buttonNamed(box, 'Check again');
+  assert.strictEqual(check.parent.children.length, 1);
+  check.click();
+  assert.strictEqual(buttonNamed(page.rows, 'Checking...').className, 'btn-ghost btn-sm');
   await flush();
   assert.deepStrictEqual(page.posts, [SUBS + '/copilot/check']);
+});
+
+test('the account line is marked as context, not as the problem', async () => {
+  const page = await load({ profiles: [{ id: 'p1', provider: 'copilot', state: 'blocked' }] });
+  const account = page.rows.querySelector('.byos-account');
+  assert.ok(buttonNamed(account, 'Use a different account'));
 });
