@@ -63,6 +63,10 @@ def answer_prompt(request_id, text):
         chunk("env " + ",".join(sorted(name for name in os.environ if "TOKEN" in name.upper())))
     elif "MCP" in text:
         chunk("mcp " + json.dumps(SERVERS))
+    elif "WHICHHOME" in text:
+        chunk("home " + os.environ.get("COPILOT_HOME", ""))
+    elif "ARGV" in text:
+        chunk("argv " + " ".join(sys.argv[1:]))
     elif "PARTIAL" in text:
         chunk(f"pid {os.getpid()}")
         while True:
@@ -71,6 +75,18 @@ def answer_prompt(request_id, text):
         chunk("Hello")
         chunk(" world")
     send({"jsonrpc": "2.0", "id": request_id, "result": {"stopReason": "end_turn"}})
+
+
+def session_result():
+    result = {"sessionId": "s-1"}
+    offered = [("claude-sonnet-5.5", "Claude Sonnet 5.5"), ("gpt-6-luna", "GPT-6 Luna")]
+    if "--offer-models" in sys.argv:
+        result["models"] = {"currentModelId": "gpt-6-luna",
+                            "availableModels": [{"modelId": i, "name": n} for i, n in offered]}
+    if "--offer-model-options" in sys.argv:
+        result["configOptions"] = [{"id": "model", "category": "model", "currentValue": "gpt-6-luna",
+                                    "options": [{"value": i, "name": n} for i, n in offered]}]
+    return result
 
 
 def main():
@@ -85,7 +101,11 @@ def main():
             send({"jsonrpc": "2.0", "id": request_id, "result": {"protocolVersion": 1, "agentCapabilities": capabilities}})
         elif method == "session/new":
             SERVERS[:] = message["params"].get("mcpServers", [])
-            send({"jsonrpc": "2.0", "id": request_id, "result": {"sessionId": "s-1"}})
+            if "nope-model" in sys.argv:
+                send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32603, "message":
+                      'Request session.create failed with message: Model "nope-model" is not available.'}})
+            else:
+                send({"jsonrpc": "2.0", "id": request_id, "result": session_result()})
         elif method == "session/prompt":
             answer_prompt(request_id, prompt_text(message["params"]))
 

@@ -10,7 +10,7 @@ from config import load_config, update_config
 from llm.registry import get_active_profile, load_profile
 from llm.subscriptions import manager, outcomes
 from llm.subscriptions.chatgpt import models, tokens
-from llm.subscriptions.copilot import installer
+from llm.subscriptions.copilot import installer, signin as copilot_signin
 from security import verify_csrf
 
 router = APIRouter()
@@ -33,6 +33,29 @@ _attempts = manager.SignInAttempts(lambda cancel: manager.sign_in_with_chatgpt(_
 _installs = installer.InstallAttempts()
 
 
+def _after_copilot_sign_in() -> None:
+    outcomes.clear("copilot")
+    listed = manager.copilot_models()
+    if not listed:
+        return
+    changed = []
+
+    def refresh(current):
+        for profile in manager.subscription_profiles(current):
+            if profile.get("provider") == "copilot":
+                manager.set_models(profile, listed)
+                changed.append(profile)
+        return current
+
+    update_config(refresh)
+    for profile in changed:
+        if get_active_profile().get("id") == profile.get("id"):
+            load_profile(profile)
+
+
+_copilot_attempts = copilot_signin.SignInAttempts(on_success=_after_copilot_sign_in)
+
+
 def _probe_chatgpt(account: str) -> None:
     manager.chatgpt_models(_store(), account, fresh=True)
 
@@ -52,7 +75,7 @@ class BackgroundConsent(BaseModel):
 def _describe(profile: dict, store: tokens.TokenStore, copilot_state: str) -> dict:
     if profile.get("provider") == "copilot":
         return {"id": profile["id"], "provider": "copilot", "name": profile["name"], "state": copilot_state,
-                "background_consent": bool(profile.get("background_consent"))}
+                "email": copilot_signin.login_name(), "background_consent": bool(profile.get("background_consent"))}
     record = store.load(profile["account"]) if profile.get("account") else None
     if record is None:
         return {"id": profile["id"], "provider": "chatgpt", "name": profile["name"],
@@ -93,8 +116,11 @@ def list_subscriptions():
 def add_subscription(req: AddSubscription):
     cfg = load_config()
     if req.provider == "copilot":
-        if manager.copilot_state()["state"] != manager.READY:
+        state = manager.copilot_state()["state"]
+        if state == manager.NOT_INSTALLED:
             raise HTTPException(status_code=409, detail="The GitHub Copilot CLI is not installed yet.")
+        if state != manager.READY:
+            raise HTTPException(status_code=409, detail="Sign in to GitHub Copilot first.")
         account = None
     else:
         account = _attempts.claim(req.attempt_id or "")
@@ -103,7 +129,7 @@ def add_subscription(req: AddSubscription):
     existing = _matching_profile(cfg, req.provider, account)
     if existing is not None:
         return existing
-    listed = _chatgpt_models(account) if req.provider == "chatgpt" else None
+    listed = _chatgpt_models(account) if req.provider == "chatgpt" else manager.copilot_models()
     profile = manager.new_profile(req.provider, account, listed)
     added = {}
 
@@ -142,7 +168,7 @@ def _chatgpt_models(account: str) -> list[dict]:
 def start_copilot_install():
     if not installer.supported(_PLATFORM):
         raise HTTPException(status_code=409, detail="Gator can't install the Copilot CLI here. Use the steps instead.")
-    if manager.copilot_state(_PLATFORM)["state"] == manager.READY:
+    if manager.copilot_state(_PLATFORM)["state"] != manager.NOT_INSTALLED:
         raise HTTPException(status_code=409, detail="The GitHub Copilot CLI is already installed.")
     try:
         return {"attempt_id": _installs.start(_PLATFORM)}
@@ -156,6 +182,28 @@ def poll_copilot_install(attempt_id: str):
     if attempt is None:
         raise HTTPException(status_code=404, detail="Install not found")
     return attempt
+
+
+@router.post("/api/config/subscriptions/copilot/sign-in", dependencies=[Depends(verify_csrf)])
+def start_copilot_sign_in():
+    if manager.copilot_state(_PLATFORM)["state"] == manager.NOT_INSTALLED:
+        raise HTTPException(status_code=409, detail="The GitHub Copilot CLI is not installed yet.")
+    return {"attempt_id": _copilot_attempts.start()}
+
+
+@router.get("/api/config/subscriptions/copilot/sign-in/{attempt_id}")
+def poll_copilot_sign_in(attempt_id: str):
+    attempt = _copilot_attempts.poll(attempt_id)
+    if attempt is None:
+        raise HTTPException(status_code=404, detail="Sign-in not found")
+    return attempt
+
+
+@router.post("/api/config/subscriptions/copilot/sign-in/{attempt_id}/cancel", dependencies=[Depends(verify_csrf)])
+def cancel_copilot_sign_in(attempt_id: str):
+    if not _copilot_attempts.cancel(attempt_id):
+        raise HTTPException(status_code=404, detail="Sign-in not found")
+    return {"ok": True}
 
 
 @router.post("/api/config/subscriptions/chatgpt/sign-in", dependencies=[Depends(verify_csrf)])
@@ -208,6 +256,9 @@ def remove_subscription(profile_id: str, sign_out: bool = False):
     if profile.get("account"):
         signed_out = manager.forget_chatgpt_account(_store(), profile["account"], sign_out=sign_out)
         _reach.forget(profile["account"])
+    if profile.get("provider") == "copilot":
+        copilot_signin.forget()
+        outcomes.clear("copilot")
     fallback = {}
 
     def drop(current):

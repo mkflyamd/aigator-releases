@@ -6181,10 +6181,17 @@ body.gator-chat-expanded .gator-expand-btn {
   flex-shrink: 0;
 }
 .guide-controls:has(.model-plan-label:not([hidden])) {
-  flex-wrap: wrap;
-  justify-content: flex-end;
   flex-shrink: 1;
   min-width: 0;
+}
+/* The model name gives way first; the plan line never wraps or truncates. */
+.guide-controls:has(.model-plan-label:not([hidden])) #model-selector {
+  min-width: 0;
+}
+#model-selector-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .guide-model-pill {
   position: relative;

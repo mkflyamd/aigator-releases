@@ -25,3 +25,12 @@ def test_only_the_chatgpt_label_offers_manage_usage():
 
     assert "active.provider !== 'chatgpt'" in script
     assert "https://chatgpt.com/settings/usage" in script
+
+
+def test_the_plan_line_stays_on_the_pill_row_and_the_model_name_truncates():
+    css = (STATIC / "style.css").read_text(encoding="utf-8")
+    row = css.split(".guide-controls:has(.model-plan-label:not([hidden])) {", 1)[1].split("}", 1)[0]
+    name = css.split("\n#model-selector-label {", 1)[1].split("}", 1)[0]
+
+    assert "flex-wrap" not in row
+    assert "text-overflow: ellipsis" in name

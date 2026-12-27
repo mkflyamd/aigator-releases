@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 from app import app
 from llm.subscriptions import manager, outcomes
 from llm.subscriptions.chatgpt import models, oauth, tokens
-from llm.subscriptions.copilot import install
+from llm.subscriptions.copilot import install, signin
 from routes import subscription_routes as routes
 from security import get_csrf_token
 
@@ -66,6 +66,8 @@ def vault(monkeypatch):
 @pytest.fixture
 def copilot_installed(monkeypatch):
     monkeypatch.setattr(install, "find_binary", lambda: "/opt/copilot")
+    monkeypatch.setattr(manager, "copilot_models", lambda: [])
+    signin.record()
 
 
 @pytest.fixture

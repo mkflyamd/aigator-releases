@@ -6,6 +6,7 @@
   const SUBS = '/api/config/subscriptions';
   const SIGN_IN = SUBS + '/chatgpt/sign-in';
   const INSTALL = SUBS + '/copilot/install';
+  const COPILOT_SIGN_IN = SUBS + '/copilot/sign-in';
   const POLL_MS = 1500;
   const NOTICE_PENDING = 'byos.firstUseNotice.pending';
   const NOTICE_DISMISSED = 'byos.firstUseNotice.dismissed';
@@ -24,6 +25,7 @@
     activeId: null,
     flow: null,
     copilotWanted: false,
+    copilotSignIn: null,
     stepsOpen: false,
     helpOpen: false,
     menu: null,
@@ -56,7 +58,7 @@
 
   function fixLine(text, ...controls) {
     const line = el('div', 'byos-fix');
-    line.appendChild(el('span', 'byos-txt', text));
+    if (text) line.appendChild(el('span', 'byos-txt', text));
     controls.forEach((control) => control && line.appendChild(control));
     return line;
   }
@@ -96,12 +98,14 @@
 
   function planRow(plan, isActive) {
     if (view.flow && view.flow.planId === plan.id) return signInRow(plan);
+    if (view.copilotSignIn && view.copilotSignIn.planId === plan.id) return copilotSignInRow(plan);
     const provider = plan.provider;
     const node = card(provider, isActive && (plan.state === 'signed_in' || plan.state === 'ready'));
     const head = header(node, TITLES[provider]);
     const body = node.querySelector('.llm-card-body');
     let canActivate = false;
-    body.appendChild(planMeta(provider, plan.email));
+    body.appendChild(planMeta(provider, provider === 'copilot' ? null : plan.email));
+    if (provider === 'copilot' && plan.state === 'ready') body.appendChild(accountLine(plan));
 
     if (plan.state === 'signed_in' || plan.state === 'ready') {
       if (isActive) head.appendChild(el('span', 'llm-card-badge', 'Active'));
@@ -133,6 +137,11 @@
           button('Choose another model', 'btn-ghost btn-sm', openAddDialog),
         ),
       );
+    } else if (plan.state === 'sign_in_required' && provider === 'copilot') {
+      head.appendChild(chip('Sign in needed', 'byos-dot-warn'));
+      body.appendChild(
+        copilotSignInLine('Sign in to GitHub to use your Copilot plan.', plan.id),
+      );
     } else if (plan.state === 'sign_in_required') {
       head.appendChild(chip('Sign in needed', 'byos-dot-warn'));
       body.appendChild(
@@ -142,10 +151,11 @@
         ),
       );
     } else if (plan.state === 'signed_out') {
-      head.appendChild(chip('Signed out', 'byos-dot-warn'));
+      head.appendChild(chip('Sign in needed', 'byos-dot-warn'));
       body.appendChild(
-        fixLine(
-          'Your GitHub Copilot sign-in ended. Sign in to Copilot in its CLI, then try again.',
+        copilotSignInLine(
+          'Your GitHub Copilot sign-in ended. Sign in again to keep using this model.',
+          plan.id,
         ),
       );
     } else if (plan.state === 'not_installed') {
@@ -323,6 +333,164 @@
     return node;
   }
 
+  function copilotSignInLine(text, planId) {
+    return fixLine(
+      text,
+      button('Sign in with GitHub \u2192', 'btn-primary btn-sm', () => startCopilotSignIn(planId)),
+    );
+  }
+
+  function accountLine(plan) {
+    return fixLine(
+      plan.email ? 'Signed in as ' + plan.email : 'Signed in',
+      textLink('Use a different account', () => startCopilotSignIn(plan.id)),
+    );
+  }
+
+  function busyButton(text) {
+    const node = button(text, 'btn-primary btn-sm', () => {});
+    node.disabled = true;
+    const dots = el('span', 'dots-anim', '...');
+    dots.setAttribute('aria-hidden', 'true');
+    node.appendChild(dots);
+    return node;
+  }
+
+  // Same box the Microsoft 365 device sign-in uses.
+  function codeBox(flow) {
+    const box = el('div', 'device-code-box');
+    box.appendChild(
+      el('div', 'device-code-label', 'Open this address in your browser and enter the code:'),
+    );
+    const link = el('a', 'device-url', flow.url);
+    link.href = flow.url;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    box.appendChild(link);
+    box.appendChild(el('div', 'device-code-value', flow.code));
+    box.appendChild(
+      el(
+        'div',
+        'device-code-hint',
+        "GitHub shows which account you're signed in to. Switch accounts there if it's the wrong one.",
+      ),
+    );
+    return box;
+  }
+
+  function copilotSignInRow(plan) {
+    const node = card('copilot', false);
+    node.dataset.byosFlow = '1';
+    const head = header(node, TITLES.copilot);
+    const body = node.querySelector('.llm-card-body');
+    const flow = view.copilotSignIn;
+    const cancel = () => button('Cancel', 'btn-ghost btn-sm', cancelCopilotSignIn);
+    if (plan) body.appendChild(planMeta('copilot'));
+    if (flow.phase === 'starting') {
+      head.appendChild(chip('Waiting', ''));
+      body.appendChild(fixLine('', busyButton('Getting a code'), cancel()));
+    } else if (flow.phase === 'waiting') {
+      head.appendChild(chip('Waiting', ''));
+      body.appendChild(fixLine('', busyButton('Waiting for GitHub'), cancel()));
+      body.appendChild(codeBox(flow));
+    } else if (flow.phase === 'adding') {
+      head.appendChild(chip('Setting up', ''));
+    } else {
+      const adding = flow.phase === 'add-failed';
+      if (adding) head.appendChild(chip("Couldn't add", 'byos-dot-warn'));
+      else if (plan && plan.state === 'ready') head.appendChild(chip('Ready', 'byos-dot-ok'));
+      else head.appendChild(chip('Sign in needed', 'byos-dot-warn'));
+      body.appendChild(
+        fixLine(
+          adding ? "Couldn't add GitHub Copilot." : SIGN_IN_FAILED_TEXT,
+          button('Try again', 'btn-primary btn-sm', () =>
+            adding ? retryAddCopilot() : startCopilotSignIn(flow.planId),
+          ),
+          cancel(),
+        ),
+      );
+    }
+    node.appendChild(
+      plan ? actionsFor(plan.id, false, () => openRemove(plan)) : el('div', 'llm-card-actions'),
+    );
+    return node;
+  }
+
+  function startCopilotSignIn(planId) {
+    closeDialog();
+    const flow = { phase: 'starting', planId: planId || null, attemptId: null };
+    view.copilotSignIn = flow;
+    render();
+    fetch(COPILOT_SIGN_IN, { method: 'POST' })
+      .then(async (res) => {
+        if (!res.ok) throw new Error('start');
+        flow.attemptId = (await res.json()).attempt_id;
+        if (view.copilotSignIn === flow) pollCopilotSignIn(flow);
+        else stopCopilotSignIn(flow.attemptId);
+      })
+      .catch(() => {
+        if (view.copilotSignIn !== flow) return;
+        flow.phase = 'failed';
+        render();
+      });
+  }
+
+  function pollCopilotSignIn(flow) {
+    setTimeout(async () => {
+      if (view.copilotSignIn !== flow) return;
+      let body;
+      try {
+        const res = await fetch(COPILOT_SIGN_IN + '/' + flow.attemptId);
+        if (!res.ok) throw new Error('poll');
+        body = await res.json();
+      } catch {
+        body = { state: 'failed' };
+      }
+      if (view.copilotSignIn !== flow) return;
+      if (body.state === 'waiting') {
+        if (body.code && body.code !== flow.code) {
+          Object.assign(flow, { phase: 'waiting', url: body.url, code: body.code });
+          render();
+        }
+        return pollCopilotSignIn(flow);
+      }
+      if (body.state === 'signed_in') return finishCopilotSignIn(flow);
+      if (body.state === 'cancelled') view.copilotSignIn = null;
+      else flow.phase = 'failed';
+      render();
+    }, POLL_MS);
+  }
+
+  async function finishCopilotSignIn(flow) {
+    if (!flow.planId) return addCopilot();
+    view.copilotSignIn = null;
+    await window.loadLlmProfiles();
+  }
+
+  function stopCopilotSignIn(attemptId) {
+    return fetch(COPILOT_SIGN_IN + '/' + attemptId + '/cancel', { method: 'POST' }).catch(() => {});
+  }
+
+  async function cancelCopilotSignIn() {
+    const flow = view.copilotSignIn;
+    view.copilotSignIn = null;
+    view.copilotWanted = false;
+    render();
+    if (flow && flow.attemptId) await stopCopilotSignIn(flow.attemptId);
+  }
+
+  function copilotNextStep() {
+    const state = view.copilot && view.copilot.state;
+    if (state === 'ready') addCopilot();
+    else if (state === 'sign_in_required' || state === 'signed_out') startCopilotSignIn();
+  }
+
+  async function retryAddCopilot() {
+    view.copilotSignIn = null;
+    await refresh();
+    copilotNextStep();
+  }
+
   function noticeStrip() {
     const strip = el('div', 'byos-notice');
     const text = el('div');
@@ -362,7 +530,15 @@
     if (noticeDue()) box.appendChild(noticeStrip());
     if (view.flow && !flowOnPlan()) box.appendChild(signInRow(null));
     view.plans.forEach((plan) => box.appendChild(planRow(plan, plan.id === view.activeId)));
-    if (view.copilotWanted && !view.plans.some((plan) => plan.provider === 'copilot')) {
+    const signIn = view.copilotSignIn;
+    const needsHelper = !view.copilot || view.copilot.state === 'not_installed' || view.install;
+    if (signIn && !view.plans.some((plan) => plan.id === signIn.planId)) {
+      box.appendChild(copilotSignInRow(null));
+    } else if (
+      view.copilotWanted &&
+      needsHelper &&
+      !view.plans.some((plan) => plan.provider === 'copilot')
+    ) {
       box.appendChild(copilotSetupRow());
     }
   }
@@ -605,18 +781,17 @@
     openOverlay('byos-add-title', panel, 'llm-add-profile-btn');
   }
 
-  function continueWithCopilot() {
+  async function continueWithCopilot() {
     closeDialog();
     view.copilotWanted = true;
-    if (view.copilot && view.copilot.state === 'ready') {
-      focusFlowRow();
-      addCopilot();
-      return;
-    }
-    refresh().then(focusFlowRow);
+    if (!view.copilot || view.copilot.state === 'not_installed') await refresh();
+    copilotNextStep();
+    focusFlowRow();
   }
 
   async function addCopilot() {
+    view.copilotSignIn = { phase: 'adding', planId: null };
+    render();
     const res = await fetch(SUBS, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -624,9 +799,11 @@
     }).catch(() => null);
     if (res && res.ok) {
       view.copilotWanted = false;
+      view.copilotSignIn = null;
       await window.loadLlmProfiles();
       return;
     }
+    view.copilotSignIn = { phase: 'add-failed', planId: null };
     await refresh();
   }
 
@@ -669,7 +846,7 @@
       if (body.state === 'installed') {
         view.install = null;
         await refresh();
-        if (view.copilotWanted) await addCopilot();
+        if (view.copilotWanted) copilotNextStep();
         return;
       }
       view.install = body.state === 'needs_restart' ? { phase: 'restart' } : { phase: 'failed' };

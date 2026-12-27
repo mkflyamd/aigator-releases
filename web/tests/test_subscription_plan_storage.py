@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from app import app
 from config import llm_profiles_with_plans
 from llm.subscriptions import manager
-from llm.subscriptions.copilot import install
+from llm.subscriptions.copilot import install, signin
 from routes import subscription_routes as routes
 from security import get_csrf_token
 
@@ -51,6 +51,8 @@ def test_adding_a_plan_leaves_the_old_profile_list_untouched(monkeypatch):
     monkeypatch.setattr(routes, "load_config", lambda: cfg)
     monkeypatch.setattr(routes, "update_config", lambda mutator: mutator(cfg) or cfg)
     monkeypatch.setattr(install, "find_binary", lambda: "/opt/copilot")
+    monkeypatch.setattr(manager, "copilot_models", lambda: [])
+    signin.record()
 
     response = TestClient(app).post(SUBS, json={"provider": "copilot"}, headers=HEADERS)
 

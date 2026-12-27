@@ -7,8 +7,15 @@ import signal
 import subprocess
 
 
+DEFAULT_MODEL = "GitHub Copilot (default)"
+
+
 def command(binary: str) -> list[str]:
     return [binary, "--acp"]
+
+
+def model_arguments(model: str) -> list[str]:
+    return [] if model in ("", DEFAULT_MODEL) else ["--model", model]
 
 
 def popen_kwargs() -> dict:

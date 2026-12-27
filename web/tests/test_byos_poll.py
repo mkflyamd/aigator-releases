@@ -16,4 +16,4 @@ def test_a_signed_out_copilot_plan_says_so_and_how_to_fix_it():
     script = (STATIC / "byos.js").read_text(encoding="utf-8")
 
     assert "plan.state === 'signed_out'" in script
-    assert "'Signed out'" in script
+    assert "Your GitHub Copilot sign-in ended. Sign in again" in script

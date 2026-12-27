@@ -18,7 +18,12 @@ Node.prototype.replaceChildren = function (...nodes) {
   this.append(...nodes);
 };
 
+// `server` may be changed by a test between steps; `tick` runs the timers the page set.
 async function load({ profiles = [], copilot = null, signIn } = {}) {
+  const server = { profiles, copilot, attempt: { state: 'waiting' }, install: { state: 'installing' } };
+  const timers = [];
+  const opened = [];
+  let reloads = 0;
   const doc = makeDoc();
   const byId = (node, id) =>
     node.id === id ? node : node.children.reduce((found, c) => found || byId(c, id), null);
@@ -36,7 +41,10 @@ async function load({ profiles = [], copilot = null, signIn } = {}) {
   const keys = [];
   const window = {
     innerWidth: 1200,
-    loadLlmProfiles: async () => {},
+    loadLlmProfiles: async () => {
+      reloads += 1;
+    },
+    open: (url) => opened.push(url),
     addEventListener(type, fn) {
       if (type === 'keydown') keys.push(fn);
     },
@@ -46,14 +54,19 @@ async function load({ profiles = [], copilot = null, signIn } = {}) {
     window,
     showLlmProfileForm: () => forms.push('create'),
     localStorage: { getItem: () => null, setItem() {} },
-    setTimeout: () => 0,
+    setTimeout: (fn) => timers.push(fn),
     clearTimeout() {},
     fetch: async (url, options) => {
       if (options && options.method === 'POST') {
         posts.push(url);
         return signIn || { ok: true, status: 200, json: async () => ({ attempt_id: 'a1' }) };
       }
-      return { ok: true, status: 200, json: async () => ({ profiles, copilot }) };
+      const body = url.includes('/sign-in/')
+        ? server.attempt
+        : url.includes('/install/')
+          ? server.install
+          : { profiles: server.profiles, copilot: server.copilot };
+      return { ok: true, status: 200, json: async () => body };
     },
   });
   await window.byosRefresh();
@@ -61,7 +74,11 @@ async function load({ profiles = [], copilot = null, signIn } = {}) {
     const event = { key, shiftKey, preventDefault() {}, stopPropagation() {} };
     keys.forEach((fn) => fn(event));
   };
-  return { doc, rows, add, posts, forms, press, window };
+  const tick = async () => {
+    timers.splice(0).forEach((fn) => fn());
+    await flush();
+  };
+  return { doc, rows, add, posts, forms, press, window, server, tick, opened, reloads: () => reloads };
 }
 
 const buttonNamed = (root, text) =>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
 import threading
@@ -14,12 +15,13 @@ import httpx
 
 from llm.subscriptions import outcomes
 from llm.subscriptions.chatgpt import models, oauth, signin, tokens
-from llm.subscriptions.copilot import install, installer
+from llm.subscriptions.copilot import install, installer, launch, provider as copilot_provider
+from llm.subscriptions.copilot import signin as copilot_signin
 
 logger = logging.getLogger(__name__)
 
 NAMES = {"chatgpt": "ChatGPT plan", "copilot": "GitHub Copilot"}
-COPILOT_MODEL = "GitHub Copilot (default)"
+COPILOT_MODEL = launch.DEFAULT_MODEL
 READY = "ready"
 NOT_INSTALLED = "not_installed"
 SIGNED_IN = "signed_in"
@@ -43,7 +45,7 @@ def copilot_state(platform: str = sys.platform) -> dict:
     if install.find_binary():
         if outcomes.current("copilot") == outcomes.SIGNED_OUT:
             return {"state": SIGNED_OUT}
-        return {"state": READY}
+        return {"state": READY if copilot_signin.signed_in() else SIGN_IN_REQUIRED}
     steps = [{"text": step.text, "command": step.command} for step in install.install_steps(platform)]
     return {"state": NOT_INSTALLED, "install_steps": steps, "can_install": installer.supported(platform)}
 
@@ -57,14 +59,27 @@ def new_profile(provider: str, account: str | None = None, listed: list[dict] | 
                "background_consent": False}
     if account is not None:
         profile["account"] = account
-    if provider == "copilot":
+    if listed:
+        set_models(profile, listed)
+    elif provider == "copilot":
         profile["models"] = [COPILOT_MODEL]
         profile["active_model"] = COPILOT_MODEL
-    elif listed:
-        profile["models"] = [model["id"] for model in listed]
-        profile["model_labels"] = {model["id"]: model["label"] for model in listed}
-        profile["active_model"] = profile["models"][0]
     return profile
+
+
+def set_models(profile: dict, listed: list[dict]) -> None:
+    profile["models"] = [model["id"] for model in listed]
+    profile["model_labels"] = {model["id"]: model["label"] for model in listed}
+    if profile.get("active_model") not in profile["models"]:
+        profile["active_model"] = profile["models"][0]
+
+
+def copilot_models() -> list[dict]:
+    try:
+        return asyncio.run(copilot_provider.list_models())
+    except Exception:
+        logger.warning("Could not list GitHub Copilot models", exc_info=True)
+        return []
 
 
 def chatgpt_models(store: tokens.TokenStore, account: str, fresh: bool = False) -> list[dict]:

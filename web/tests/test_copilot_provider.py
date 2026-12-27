@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from llm.subscriptions import make_subscription_provider, manager, outcomes, turn_tools
-from llm.subscriptions.copilot import acp, bridge, install
+from llm.subscriptions.copilot import acp, bridge, install, signin
 from llm.subscriptions.copilot import provider as copilot_provider
 from llm.subscriptions.copilot.provider import CopilotError, CopilotProvider
 
@@ -239,6 +239,7 @@ def test_a_sign_in_error_from_the_cli_asks_the_user_to_sign_in_again(tmp_path):
 def test_a_signed_out_cli_shows_signed_out_until_a_turn_works(tmp_path, monkeypatch):
     outcomes.reset()
     monkeypatch.setattr(install, "find_binary", lambda: "copilot")
+    signin.record()
 
     with pytest.raises(CopilotError):
         asyncio.run(_collect(_provider(tmp_path), [{"role": "user", "content": "SIGNIN"}]))

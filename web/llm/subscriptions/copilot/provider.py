@@ -14,8 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import AsyncIterator
 
 from llm.base import LLMProvider, StreamEvent, ToolCall
-from llm.subscriptions import outcomes, process, turn_tools
-from llm.subscriptions.copilot import acp, bridge, install, launch
+from llm.subscriptions import outcomes, turn_tools
+from llm.subscriptions.copilot import acp, bridge, install, launch, signin
 
 logger = logging.getLogger(__name__)
 
@@ -27,10 +27,15 @@ _IDLE_SECONDS = 300.0
 _STDERR_LINES = 20
 _STDERR_TAIL_CHARS = 2000
 _END = object()
+_INITIALIZE = {
+    "protocolVersion": _PROTOCOL_VERSION,
+    "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
+}
 _MESSAGES = {
     "failed": "GitHub Copilot couldn't finish this request. Try again; if it keeps failing, check the Copilot CLI.",
     "not_installed": "The GitHub Copilot CLI isn't installed. Install it in Settings > AI Model.",
-    "sign_in_required": "Your GitHub Copilot sign-in ended; sign in to Copilot in its CLI, then try again.",
+    "sign_in_required": "Sign in to GitHub Copilot in Settings > AI Model, then try again.",
+    "model_unavailable": "GitHub Copilot doesn't offer that model on your account. Pick another one.",
 }
 _SECRET = re.compile(r"(Bearer\s+)\S+|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]+|\bgithub_pat_[A-Za-z0-9_]+", re.IGNORECASE)
 _SIGN_IN_WORDS = ("auth", "sign in", "sign-in", "login", "log in")
@@ -43,7 +48,12 @@ class CopilotError(Exception):
 
 
 def _failure_kind(error: Exception) -> str:
-    if isinstance(error, acp.AcpError) and any(word in f"{error.code} {error}".lower() for word in _SIGN_IN_WORDS):
+    if not isinstance(error, acp.AcpError):
+        return "failed"
+    text = f"{error.code} {error}".lower()
+    if 'model "' in text and "is not available" in text:
+        return "model_unavailable"
+    if any(word in text for word in _SIGN_IN_WORDS):
         return "sign_in_required"
     return "failed"
 
@@ -116,6 +126,53 @@ async def _pump(stream, conn: acp.Connection) -> None:
         conn.close()
 
 
+def _models_in(created: dict) -> list[dict]:
+    """The models a new session offers, the current one first."""
+    models = created.get("models") or {}
+    current = models.get("currentModelId")
+    offered = [(m.get("modelId"), m.get("name")) for m in models.get("availableModels") or []]
+    if not offered:
+        option = next((o for o in created.get("configOptions") or []
+                       if "model" in (o.get("category"), o.get("id"))), {})
+        current = option.get("currentValue")
+        offered = [(o.get("value"), o.get("name")) for o in option.get("options") or [] if isinstance(o, dict)]
+    listed = [{"id": mid, "label": name or mid} for mid, name in offered if mid]
+    return sorted(listed, key=lambda model: model["id"] != current)
+
+
+async def list_models(argv: list[str] | None = None, cwd: str | None = None) -> list[dict]:
+    """The models the signed-in account offers; empty when the CLI names none."""
+    if argv is None:
+        binary = install.find_binary()
+        if binary is None or not signin.signed_in():
+            return []
+        argv = launch.command(binary)
+    proc = await asyncio.create_subprocess_exec(
+        *argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        env=signin.environment(os.environ), limit=_STREAM_LIMIT, **launch.popen_kwargs(),
+    )
+
+    async def send(message: dict) -> None:
+        proc.stdin.write(json.dumps(message).encode() + b"\n")
+        await proc.stdin.drain()
+
+    async def refuse(_tool_call: dict) -> bool:
+        return False
+
+    conn = acp.Connection(send=send, approve=refuse, on_notification=lambda *_: None)
+    reader = asyncio.ensure_future(_pump(proc.stdout, conn))
+    try:
+        await asyncio.wait_for(conn.request("initialize", _INITIALIZE), _HANDSHAKE_SECONDS)
+        created = await asyncio.wait_for(conn.request(
+            "session/new", {"cwd": cwd or os.path.expanduser("~"), "mcpServers": []}), _HANDSHAKE_SECONDS)
+        return _models_in(created)
+    finally:
+        reader.cancel()
+        if proc.returncode is None:
+            await asyncio.to_thread(launch.kill_tree, proc.pid)
+        await proc.wait()
+
+
 class CopilotProvider(LLMProvider):
     is_subscription = True
     supports_thinking = False
@@ -146,21 +203,26 @@ class CopilotProvider(LLMProvider):
                 return event["text"]
         return ""
 
-    def _command(self) -> list[str]:
+    def _command(self, model: str) -> list[str]:
+        # The caller's model counts only if this plan lists it; anything else means the plan's own choice.
+        if model not in self._profile.get("models", []):
+            model = self._profile.get("active_model", "")
         if self._argv is not None:
-            return self._argv
+            return [*self._argv, *launch.model_arguments(model)]
         binary = install.find_binary()
         if binary is None:
             raise CopilotError("not_installed")
-        return launch.command(binary)
+        if not signin.signed_in():
+            raise CopilotError("sign_in_required")
+        return [*launch.command(binary), *launch.model_arguments(model)]
 
     async def stream_turn(self, model, system, messages, tools, max_tokens=8192) -> AsyncIterator[StreamEvent]:
         proc = await asyncio.create_subprocess_exec(
-            *self._command(),
+            *self._command(model),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=process.child_environment(os.environ),
+            env=signin.environment(os.environ),
             limit=_STREAM_LIMIT,
             **launch.popen_kwargs(),
         )
@@ -192,10 +254,7 @@ class CopilotProvider(LLMProvider):
         token = None
         finished = False
         try:
-            initialized = await asyncio.wait_for(conn.request("initialize", {
-                "protocolVersion": _PROTOCOL_VERSION,
-                "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
-            }), _HANDSHAKE_SECONDS)
+            initialized = await asyncio.wait_for(conn.request("initialize", _INITIALIZE), _HANDSHAKE_SECONDS)
             servers: list[dict] = []
             if tools and _accepts_http_mcp(initialized):
                 token = bridge.issue(tools, run_tool)
