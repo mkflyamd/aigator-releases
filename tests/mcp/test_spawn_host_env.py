@@ -41,6 +41,9 @@ def _spawn(monkeypatch, tmp_path, platform, args=("--yes",)):
     return seen["env"]
 
 
+import pytest
+
+
 def test_host_start_does_not_preload_the_sandbox_node_shim(monkeypatch, tmp_path):
     env = _spawn(monkeypatch, tmp_path, "win32")
     assert "NODE_OPTIONS" not in env  # the shim file only exists inside a sandbox run, so --require of it kills Node
@@ -127,3 +130,12 @@ def test_host_start_replaces_an_older_google_sign_in(monkeypatch, tmp_path):
 
     assert (real / "user@example.com.json").read_text(encoding="utf-8") == '{"from": "new"}'
     assert not (stranded / "user@example.com.json").exists()
+
+
+@pytest.mark.parametrize("package", ["workspace-mcp@latest", "workspace-mcp==1.2.3"])
+def test_host_start_recognises_a_versioned_google_package(monkeypatch, tmp_path, package):
+    import google_accounts
+
+    monkeypatch.setenv("WORKSPACE_MCP_CREDENTIALS_DIR", str(tmp_path / "creds"))
+    env = google_accounts.host_start_env([package], tmp_path / "state")
+    assert env == {"WORKSPACE_MCP_CREDENTIALS_DIR": str(tmp_path / "creds")}

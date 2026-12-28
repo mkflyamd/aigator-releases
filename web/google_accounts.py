@@ -89,7 +89,7 @@ def forget_sign_ins() -> None:
 
 def host_start_env(args: list, state: pathlib.Path) -> dict[str, str]:
     """A host start moves the server's home into `state`, so workspace-mcp is told to use the folder we read."""
-    if "workspace-mcp" not in args:
+    if not any(re.split(r"[@=<>~]", str(a))[0] == "workspace-mcp" for a in args):
         return {}
     directory = credentials_dir()
     # Sign-ins that earlier starts left in the server's own home.

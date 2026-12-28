@@ -5,9 +5,9 @@
 
   const GROUPS = {
     m365: {
-      apps: ['email', 'calendar', 'teams', 'onedrive'],
+      apps: ['email', 'calendar', 'teams', 'onedrive', 'onenote'],
       title: 'Sign in to Microsoft 365',
-      sub: 'Also connects Calendar, Teams and OneDrive.',
+      sub: 'Also connects Calendar, Teams, OneDrive and OneNote.',
       // The code box sits above the status line.
       nodes: ['device-code-box', 'device-flow-entry'],
       primary: 'device-start-btn',

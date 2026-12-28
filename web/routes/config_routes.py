@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import re
 import urllib.error
@@ -32,6 +33,7 @@ import shared
 from mcp.manager import google_sign_in_url
 
 router = APIRouter()
+_log = logging.getLogger(__name__)
 
 # ── Pydantic models ───────────────────────────────────────────────────────────
 
@@ -893,6 +895,7 @@ def start_google_sign_in(req: GoogleSignInRequest):  # sync: the MCP client runs
     try:
         return {"url": google_sign_in_url(email)}
     except Exception as e:
+        _log.warning("Google sign-in did not start", exc_info=True)
         raise HTTPException(status_code=502, detail=f"Could not start Google sign-in: {e}")
 
 

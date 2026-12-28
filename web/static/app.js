@@ -2849,7 +2849,7 @@ async function checkSkillConnectionStatus() {
   const popups = Object.values(window.gatorAppConnect?.groups || {});
   const signsIn = new Set(popups.flatMap((g) => g.apps));
   SKILL_REGISTRY.forEach((s) => {
-    if (['email', 'calendar', 'onedrive', 'contacts', 'people'].includes(s.id))
+    if (['email', 'calendar', 'onedrive', 'onenote', 'contacts', 'people'].includes(s.id))
       s.connected = m365Ok;
     else if (s.id === 'teams') s.connected = m365Ok || teamsOk;
     else if (s.id === 'jira') s.connected = jiraOk;

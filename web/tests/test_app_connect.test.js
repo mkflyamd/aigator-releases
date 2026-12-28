@@ -220,7 +220,7 @@ function harness() {
   assert.strictEqual(h.api.openForDock('teams'), true);
   assert.ok(h.api.isOpen());
   assert.strictEqual(h.find('h2').textContent, 'Sign in to Microsoft 365');
-  assert.strictEqual(h.find('.ac-sub').textContent, 'Also connects Calendar, Teams and OneDrive.');
+  assert.strictEqual(h.find('.ac-sub').textContent, 'Also connects Calendar, Teams, OneDrive and OneNote.');
   assert.deepStrictEqual(
     h.find('.ac-body').children.map((c) => c.id),
     ['device-code-box', 'device-flow-entry'],
@@ -419,7 +419,6 @@ const NOT_SIGN_IN = {
   ppt: 'local Office file',
   excel: 'local Office file',
   docx: 'local Office file',
-  onenote: 'local Office file',
   code_agent: 'local tool',
   browser: 'local tool',
   'gator-demo-recorder': 'local tool',
@@ -801,5 +800,37 @@ async function signInErrors() {
   console.log('test_app_connect: all assertions passed');
 })().catch((err) => {
   console.error(err);
+  process.exit(1);
+});
+
+// A dock refresh must not turn a Google app green just because the server lists its tools.
+(async () => {
+  const start = appJs.indexOf('async function _refreshGoogleServiceConnected()');
+  const end = appJs.indexOf('const LAUNCHER_CATEGORIES', start);
+  assert.ok(start > 0 && end > start);
+  for (const signed_in of [true, false]) {
+    const responses = {
+      '/api/config/mcp': {
+        connections: [
+          { id: 'mcp-google-workspace', enabled: true, service_tool_counts: { 'g-gmail': 3 } },
+        ],
+      },
+      '/api/config/google/status': { signed_in },
+    };
+    const ctx = {
+      _GOOGLE_SERVICES: [{ id: 'g-gmail' }],
+      SKILL_MAP: { 'g-gmail': { connected: false } },
+      loadDockFavs: () => [],
+      saveDockFavs: () => {},
+      renderDock: () => {},
+      renderLauncher: () => {},
+      fetch: async (url) => ({ json: async () => responses[url] }),
+    };
+    vm.runInNewContext(appJs.slice(start, end), ctx);
+    await ctx._refreshGoogleServiceConnected();
+    assert.strictEqual(ctx.SKILL_MAP['g-gmail'].connected, signed_in);
+  }
+})().catch((e) => {
+  console.error(e);
   process.exit(1);
 });

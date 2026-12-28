@@ -249,3 +249,25 @@ def test_clear_scoped_keeps_key_file(client, csrf_headers):
     key_file.write_text("x", encoding="ascii")
     client.post("/api/auth/clear", json={"scope": "slack"}, headers=csrf_headers)
     assert key_file.exists()
+
+
+def test_failed_google_sign_in_start_is_logged(client, csrf_headers, monkeypatch, caplog):
+    from mcp import manager
+
+    monkeypatch.setattr(manager, "_load_connections", lambda: [])
+    client.post("/api/config/google/signin", json={"email": "a@example.test"}, headers=csrf_headers)
+    assert "Google sign-in did not start" in caplog.text
+
+
+def test_google_sign_in_without_a_link_from_the_server_says_so(client, csrf_headers, monkeypatch):
+    from mcp import manager
+
+    class _Client:
+        def call(self, tool, args):
+            return "see https://example.test/nothing"
+
+    monkeypatch.setattr(manager, "_load_connections", lambda: [{"name": "Google Workspace"}])
+    monkeypatch.setattr(manager, "_client_for", lambda conn: _Client())
+    r = client.post("/api/config/google/signin", json={"email": "a@example.test"}, headers=csrf_headers)
+    assert r.status_code == 502
+    assert "did not return a sign-in link" in r.json()["detail"]
