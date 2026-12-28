@@ -79,7 +79,7 @@
   }
   const CHANNEL_COPY = {
     teams: ['Teams', 'Your own chat'],
-    slack: ['Slack', 'Your own direct message'],
+    slack: ['Slack', 'Your own DM'],
   };
 
   const EYE =
