@@ -5523,7 +5523,7 @@ ipcMain.on('remote:popover-bottom', (e, px) => {
 });
 
 ipcMain.on('remote:open-settings', (e, tab) => {
-  if (!_isMainToolbar(e) || tab !== 'remote') return;
+  if (!_isMainToolbar(e) || (tab !== 'remote' && tab !== 'integrations')) return;
   if (!gatorVisible) {
     gatorVisible = true;
     layout();
@@ -5533,7 +5533,9 @@ ipcMain.on('remote:open-settings', (e, tab) => {
   try {
     gatorView.webContents.focus();
     gatorView.webContents
-      .executeJavaScript("window.openSettingsPanel && window.openSettingsPanel('remote')")
+      .executeJavaScript(
+        `window.openSettingsPanel && window.openSettingsPanel(${JSON.stringify(tab)})`,
+      )
       .catch(() => {});
   } catch {}
 });

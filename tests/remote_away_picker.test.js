@@ -11,8 +11,8 @@ const status = (over) => ({
   state: 'off',
   reason: null,
   channels: [
-    { name: 'teams', enabled: true, armed: false },
-    { name: 'slack', enabled: false, armed: false },
+    { name: 'teams', enabled: true, armed: false, link: 'ok' },
+    { name: 'slack', enabled: false, armed: false, link: 'checking' },
   ],
   armed_at: null,
   expires_at: null,
@@ -80,8 +80,8 @@ function setup(
             state: 'on',
             expires_at: 1000 + 12 * HOUR,
             channels: [
-              { name: 'teams', enabled: true, armed: true },
-              { name: 'slack', enabled: false, armed: false },
+              { name: 'teams', enabled: true, armed: true, link: 'ok' },
+              { name: 'slack', enabled: false, armed: false, link: 'checking' },
             ],
           });
         }

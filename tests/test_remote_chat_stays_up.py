@@ -174,7 +174,7 @@ async def test_a_lost_connection_shows_its_reason_in_the_pill_and_in_chat_once_b
     r.runner.connection_failed(RuntimeError("token expired"))
     snap = status.compute(r.state, r.clock, config)
     assert snap["state"] == "connection_failed"
-    assert "token expired" in snap["reason"]
+    assert snap["reason"] == "Messages from chat are not reaching this computer."
     r.channel.posted.clear()
     r.clock.now += 120
     await r.runner.connection_recovered()

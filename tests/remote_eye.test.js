@@ -171,8 +171,8 @@ assert(/remoteEye\.cleanCall\(req\)/.test(main));
 assert(!/ipcMain\.handle\('remote:call'[\s\S]{0,300}_backendRequest\(req/.test(main));
 // a missing CSRF token stops the request instead of sending it bare
 assert(/typeof csrf_token !== 'string' \|\| !csrf_token\) return \{ ok: false/.test(main));
-// the settings jump is limited to the Remote tab
-assert(/tab !== 'remote'/.test(main));
+// the settings jump is limited to the Remote tab and the Apps tab, where a chat is signed in
+assert(/tab !== 'remote' && tab !== 'integrations'/.test(main));
 // the toolbar view sits above the app while the popover is open, and the app starts below the banner
 assert(
   /addChildView\(toolbarView\)/.test(

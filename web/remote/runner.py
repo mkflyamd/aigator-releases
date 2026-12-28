@@ -148,6 +148,29 @@ class _Queued(str):
         return item
 
 
+SIGN_IN_ERRORS = (
+    "not authenticated",
+    "re-authenticate",
+    "not_authed",
+    "invalid_auth",
+    "invalid_token",
+    "token_revoked",
+    "token_expired",
+    "token expired",
+    "account_inactive",
+    "authentication failed",
+)
+
+
+def _signed_out(exc: Exception) -> bool:
+    """True when signing in again is what fixes it. A refused token refresh arrives as a bare HTTP 400."""
+    code = getattr(exc, "code", None)
+    if code == 401 or (code == 400 and "login.microsoftonline.com" in str(getattr(exc, "url", ""))):
+        return True
+    text = str(exc).lower()
+    return any(marker in text for marker in SIGN_IN_ERRORS)
+
+
 def _preview(text: str) -> str:
     flat = " ".join(str(text).split())
     return flat if len(flat) <= PREVIEW_CHARS else flat[: PREVIEW_CHARS - 3].rstrip() + "..."
@@ -262,6 +285,7 @@ class RemoteRunner:
                 self._state.set_disarmed(channel, False)
             self._window.close()
             self._drop_target()
+            self._forget_connected()
             self._switched_off = True
         self._enabled = enabled
         self._sync_guard()
@@ -387,7 +411,12 @@ class RemoteRunner:
             self._switched_off = False
             await self._notify_queued_peers_dropped()
 
+    def _forget_connected(self) -> None:
+        if self._state.channel_value(self._channel.name, "connected") is not None:
+            self._state.set_channel_value(self._channel.name, "connected", None)
+
     async def restore(self) -> None:
+        self._forget_connected()  # an earlier process's poll says nothing about this one
         await self._service.restore()
         states = [s.state for s in self._service.list()]
         lost = self._state.channel_value(self._channel.name, "lost_at_shutdown") or 0
@@ -401,9 +430,15 @@ class RemoteRunner:
         """Remembers why the chat cannot be reached, for the Remote control pill and for the line said once it is back."""
         reason = " ".join(str(exc).split())[:120] or type(exc).__name__
         record = self._state.channel_value(self._channel.name, "connection") or {"since": self._clock()}
-        self._state.set_channel_value(self._channel.name, "connection", {**record, "reason": reason})
+        self._state.set_channel_value(
+            self._channel.name, "connection", {**record, "reason": reason, "signed_out": _signed_out(exc)}
+        )
 
     async def connection_recovered(self) -> None:
+        """Called after every poll that worked."""
+        window = self._master.record() if self._master.active() else None
+        if window and self._state.channel_value(self._channel.name, "connected") != window["armed_at"]:
+            self._state.set_channel_value(self._channel.name, "connected", window["armed_at"])
         record = self._state.channel_value(self._channel.name, "connection")
         if not record:
             return

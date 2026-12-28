@@ -10,8 +10,8 @@ const status = (over) => ({
   state: 'off',
   reason: null,
   channels: [
-    { name: 'teams', enabled: true, armed: false },
-    { name: 'slack', enabled: false, armed: false },
+    { name: 'teams', enabled: true, armed: false, link: 'ok' },
+    { name: 'slack', enabled: false, armed: false, link: 'checking' },
   ],
   armed_at: null,
   expires_at: null,
@@ -76,7 +76,7 @@ const { makeDoc } = require('./fake_dom.js');
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-function setup(current, { seen = false, refuseArm = null, rows = [] } = {}) {
+function setup(current, { seen = false, refuseArm = null, rows = [], after } = {}) {
   const doc = makeDoc();
   const calls = [];
   const posted = [];
@@ -121,6 +121,7 @@ function setup(current, { seen = false, refuseArm = null, rows = [] } = {}) {
     innerWidth: () => 1200,
     onResize() {},
     every() {},
+    after,
     setBannerHeight() {},
     storage: { getItem: (k) => store.get(k) || null, setItem: (k, v) => store.set(k, v) },
     openSettings: (name) => opened.push(name),
@@ -331,8 +332,8 @@ const key = (doc, name) =>
       armed_at: 900,
       expires_at: 1000 + 12 * HOUR,
       channels: [
-        { name: 'teams', enabled: true, armed: true },
-        { name: 'slack', enabled: false, armed: false },
+        { name: 'teams', enabled: true, armed: true, link: 'ok' },
+        { name: 'slack', enabled: false, armed: false, link: 'checking' },
       ],
     });
     const model = viewModel(running, 0);
@@ -364,7 +365,7 @@ const key = (doc, name) =>
     viewModel(
       status({
         state: 'replies_off',
-        channels: [{ name: 'teams', enabled: true, armed: true }],
+        channels: [{ name: 'teams', enabled: true, armed: true, link: 'ok' }],
       }),
       0,
     ).live,
@@ -480,6 +481,50 @@ const key = (doc, name) =>
     find(pop, '.rc-pa .rc-btn-sm').click();
     assert.deepStrictEqual(t.opened, ['remote']);
     assert.strictEqual(t.doc.activeElement, t.tab);
+  }
+
+  // a signed-out chat has a "Sign in" link to Settings > Apps, and no hint line under a running window
+  {
+    const t = setup(
+      status({
+        state: 'connection_failed',
+        reason: 'Messages from chat are not reaching this computer.',
+        armed_at: 900,
+        expires_at: 1000 + 12 * HOUR,
+        channels: [{ name: 'teams', enabled: true, armed: true, link: 'signed_out' }],
+      }),
+    );
+    const pop = await t.open();
+    assert(pop.textContent.includes('Signed out · Sign in'));
+    assert.strictEqual(pop.dataset.t, 'warn');
+    assert.strictEqual(find(pop, '.rc-hint'), null);
+    find(pop, '.rc-chs .rc-link').click();
+    assert.deepStrictEqual(t.opened, ['integrations']);
+    assert.strictEqual(t.inst._state().popover, null);
+  }
+
+  // while nothing has answered, look again in a few seconds, one timer at a time
+  {
+    const waiting = [];
+    const running = (link) =>
+      status({
+        state: 'on',
+        armed_at: 900,
+        expires_at: 1000 + 12 * HOUR,
+        channels: [{ name: 'teams', enabled: true, armed: true, link }],
+      });
+    const t = setup(running('checking'), { after: (fn, ms) => waiting.push([fn, ms]) });
+    await t.inst.refresh();
+    await t.inst.refresh();
+    assert.deepStrictEqual(
+      waiting.map(([, ms]) => ms),
+      [3000],
+    );
+    t.setStatus(running('ok'));
+    waiting.pop()[0]();
+    await flush();
+    assert.strictEqual(waiting.length, 0);
+    assert.strictEqual(t.inst.viewModel().key, 'on');
   }
 
   console.log('remote_header_states ok');
