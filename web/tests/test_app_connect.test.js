@@ -220,7 +220,10 @@ function harness() {
   assert.strictEqual(h.api.openForDock('teams'), true);
   assert.ok(h.api.isOpen());
   assert.strictEqual(h.find('h2').textContent, 'Sign in to Microsoft 365');
-  assert.strictEqual(h.find('.ac-sub').textContent, 'Also connects Calendar, Teams, OneDrive and OneNote.');
+  assert.strictEqual(
+    h.find('.ac-sub').textContent,
+    'Also connects Calendar, Teams, OneDrive and OneNote.',
+  );
   assert.deepStrictEqual(
     h.find('.ac-body').children.map((c) => c.id),
     ['device-code-box', 'device-flow-entry'],
@@ -563,7 +566,11 @@ for (const text of ['Jira site', 'Confluence site', 'Google account email']) {
     input.dataset.acPlaceholder = short;
     return input;
   };
-  const email = field('atlassian-email-input', 'Atlassian email (e.g. you@company.com)', 'you@company.com');
+  const email = field(
+    'atlassian-email-input',
+    'Atlassian email (e.g. you@company.com)',
+    'you@company.com',
+  );
   const token = field('atlassian-token-input', 'API token', '');
   h.api.statusReady();
   h.api.openForDock('jira');
@@ -624,10 +631,7 @@ for (const [name, kind] of [
   assert.strictEqual(shortened, 1, name);
 }
 
-assert.strictEqual(
-  harness().api.groups.slack.relabel['slack-signin-btn'],
-  'Continue in Slack',
-);
+assert.strictEqual(harness().api.groups.slack.relabel['slack-signin-btn'], 'Continue in Slack');
 assert.ok(appJs.includes("'Client ID and client secret are both required.'"));
 assert.match(appJs, /link\.className = 'si-reopen'/);
 assert.match(read('style.css'), /\.si-reopen \{\s*display: block;/);
