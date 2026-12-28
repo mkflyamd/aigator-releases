@@ -129,6 +129,7 @@ def resolve_failover_consent(consent_id: str, allowed: bool, scope: str | None =
 def _open_failover_consent(context_id: str | None, fallback_model: str) -> tuple[str, dict]:
     """Register a pending consent; returns its id and the SSE payload for the card."""
     import permissions
+    from permissions import auto_approve
     consent_id = str(uuid.uuid4())
     _pending_failover_consents[consent_id] = (asyncio.Event(), [])
     payload = {"consent_id": consent_id, "fallback_model": fallback_model}
@@ -136,6 +137,9 @@ def _open_failover_consent(context_id: str | None, fallback_model: str) -> tuple
     if card:
         payload["category"] = "failover"
         payload["card"] = card
+    note = auto_approve.still_asking(context_id, "failover")
+    if note:
+        payload["auto_note"] = note
     return consent_id, payload
 
 
@@ -159,9 +163,10 @@ async def _await_failover_consent(consent_id: str, context_id: str | None) -> bo
 
 
 def _failover_allowed(context_id: str | None) -> bool:
-    """True when a saved "Always allow" rule or this tab's grant already covers switching to the fallback."""
+    """True when a saved rule, this tab's grant or auto-approve already covers switching to the fallback."""
     import permissions
-    return permissions.decision(context_id, "failover") == "allow"
+    from permissions import auto_approve
+    return permissions.decision(context_id, "failover") == "allow" or auto_approve.covers(context_id, "failover")
 
 
 # Substrings in provider error messages that indicate context-window overflow.

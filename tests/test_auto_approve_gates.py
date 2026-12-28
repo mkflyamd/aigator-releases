@@ -10,7 +10,7 @@ import pytest
 
 import app  # noqa: F401  (builds the tool registry)
 import data_sources as ds
-from agent_loop import _make_tool_runner
+from agent_loop import _failover_allowed, _make_tool_runner, _open_failover_consent
 from browser_agent import resolve_browser_confirm
 from permissions import auto_approve
 
@@ -172,3 +172,16 @@ def test_every_confirm_card_names_its_list_entry():
              if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "_request_browser_confirm"]
     assert calls
     assert [c.lineno for c in calls if "auto_kind" not in {k.arg for k in c.keywords}] == []
+
+
+def test_failover_switches_without_a_card_when_the_list_allows_it(on):
+    assert _failover_allowed(TAB)
+    assert not _failover_allowed("tab-b")
+    assert not _failover_allowed(None)
+
+
+def test_failover_card_says_why_it_still_asks(on):
+    auto_approve.set_setting("failover", "ask")
+    assert not _failover_allowed(TAB)
+    _, payload = _open_failover_consent(TAB, "fallback-model")
+    assert payload["auto_note"] == LIST_SAYS_ASK
