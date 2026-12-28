@@ -44,13 +44,15 @@
   const CHECKING_LINE = 'Checking your chats. This takes a few seconds.';
   const OFFLINE_LINE = 'Messages from chat are not reaching this computer.';
   const isDown = (c) => c.link === 'signed_out' || c.link === 'unreachable';
-  const PICK_TITLE = 'Pick sessions to start';
+  const PICK_TITLE = 'Choose sessions';
+  const STILL_OFF = 'Remote control is off until you turn it on below.';
   const NO_SESSIONS =
     'No sessions are open. Gator still answers in your chat. Open a session in AI Gator, or add one that is not running.';
   const PICK_FOOTER =
     'Lasts until you turn Remote off, or 12 hours. Keeps this computer awake while Remote control is on.';
   const IDLE_NEWEST = 20;
-  const NOT_RUNNING_NOTE = 'Not running sessions resume when you confirm.';
+  const NOT_RUNNING_NOTE = 'Not running sessions resume when you turn on.';
+  const SAVES_AS_YOU_TICK = 'Changes save as you tick.';
   const LOOKING = 'Looking for your sessions…';
   const LOOKING_IDLE = 'Looking for sessions that are not running…';
   const IDLE_FIRST = 8;
@@ -338,6 +340,7 @@
     let firstRun = false;
     let away = null;
     let picking = false;
+    let listOpen = false;
     let pick = freshPick();
     let idle = freshIdle();
     let awayLoad = null;
@@ -361,15 +364,7 @@
     const nowSeconds = () => env.now() / 1000;
     const suppressed = () => !!(env.suppressed && env.suppressed());
     const notifyDismissed = () => env.onDismissedChange && env.onDismissedChange([...dismissed]);
-    const model = () => {
-      const vm = viewModel(status, status ? nowSeconds() - fetchedAt : 0);
-      if (vm && picking && !vm.live) {
-        vm.eye = 'warn';
-        vm.dot = 'warn';
-        vm.tip = 'Remote control: ' + PICK_TITLE;
-      }
-      return vm;
-    };
+    const model = () => viewModel(status, status ? nowSeconds() - fetchedAt : 0);
 
     function el(tag, className, text) {
       const node = doc.createElement(tag);
@@ -530,12 +525,12 @@
     // The picker opens at once with a "looking" row; the sessions fill in when the server answers.
     async function startPicker() {
       if (picking) {
-        picking = false;
-        render();
+        cancelPick();
         return;
       }
       message = null;
       picking = true;
+      listOpen = false;
       const mine = (pick = { ...freshPick(), ticked: new Set(), known: new Set(), loading: true });
       idle = freshIdle();
       render();
@@ -550,6 +545,11 @@
         mine.showIdle = true;
         fetchIdle();
       }
+      render();
+    }
+
+    function cancelPick() {
+      picking = false;
       render();
     }
 
@@ -734,7 +734,7 @@
       const body = el('div', 'rc-pick-body');
       const runningIds = new Set(open.map((r) => r.session_id));
       const resumes = [...pick.ticked].filter((id) => !runningIds.has(id)).length;
-      panel.append(el('b', '', PICK_TITLE), body);
+      panel.append(el('b', '', PICK_TITLE), el('p', 'rc-note', STILL_OFF), body);
       if (pick.loading) {
         body.append(skeleton(LOOKING));
       } else {
@@ -745,7 +745,7 @@
           body.append(el('p', 'rc-note', NOT_RUNNING_NOTE));
       }
       const n = pick.ticked.size;
-      const label = n ? 'Confirm ' + sessionCount(n) : 'Turn on without sessions';
+      const label = n ? 'Turn on with ' + sessionCount(n) : 'Turn on without sessions';
       const confirm = button(label, 'rc-btn-sm pri', confirmPick);
       if (pick.loading) {
         confirm.disabled = true;
@@ -753,10 +753,30 @@
       }
       if (resumes)
         panel.append(
-          el('p', 'rc-note', 'Gator resumes ' + sessionCount(resumes) + ' when you confirm.'),
+          el('p', 'rc-note', 'Gator resumes ' + sessionCount(resumes) + ' when you turn on.'),
         );
-      panel.append(actions(confirm), el('p', 'rc-note', PICK_FOOTER));
+      panel.append(
+        actions(button('Cancel', 'rc-link', cancelPick), confirm),
+        el('p', 'rc-note', PICK_FOOTER),
+      );
       return panel;
+    }
+
+    // Once on, the list is one row; the checkboxes show only while it is being changed.
+    function listRow() {
+      const n = (away.sessions || []).filter((r) => r.chosen).length;
+      const text = (n ? sessionCount(n) : 'No sessions') + ' on your list';
+      const link = button(listOpen ? 'Done' : n ? 'Change' : 'Add', 'rc-link', () => {
+        listOpen = !listOpen;
+        idle.query = '';
+        paintPopover();
+        const again = popover.querySelector('.rc-listrow .rc-link');
+        if (again) again.focus();
+      });
+      link.setAttribute('aria-expanded', String(listOpen));
+      const row = el('div', 'rc-listrow');
+      row.append(el('span', '', text), link);
+      return row;
     }
 
     function awayPanel() {
@@ -818,14 +838,14 @@
       const pop = el('div', 'rc-pop');
       pop.setAttribute('role', 'dialog');
       pop.setAttribute('aria-label', 'Remote control');
-      if ((vm.key !== 'off' && vm.key !== 'on') || vm.replies || picking) pop.dataset.t = 'warn';
+      if ((vm.key !== 'off' && vm.key !== 'on') || vm.replies) pop.dataset.t = 'warn';
       if (vm.replies && vm.key === 'on') pop.dataset.bar = 'ok';
       if (firstRun && (vm.live || vm.setup.blocked)) firstRun = false;
       const head = el('div', 'rc-ph');
       const sw = el('button', 'rc-switch');
       sw.type = 'button';
       sw.setAttribute('role', 'switch');
-      sw.setAttribute('aria-checked', String(vm.live || picking));
+      sw.setAttribute('aria-checked', String(vm.live));
       sw.setAttribute('aria-label', 'Remote control');
       if (vm.setup && vm.setup.blocked) sw.setAttribute('aria-disabled', 'true');
       sw.addEventListener('click', () => {
@@ -941,7 +961,10 @@
           list.append(li);
         });
         pop.append(list);
-        if (away && away.confirmed) pop.append(awayPanel());
+        if (away && away.confirmed) {
+          pop.append(listRow());
+          if (listOpen) pop.append(el('p', 'rc-note', SAVES_AS_YOU_TICK), awayPanel());
+        }
         if (vm.activity.length) {
           pop.append(el('div', 'rc-pl', 'Recent activity'));
           const acts = el('ul', 'rc-act');
@@ -1089,6 +1112,7 @@
       closePopover(false);
       message = null;
       firstRun = false;
+      listOpen = false;
       if (vm.live) loadAway().then(paintPopover);
       anchor = b;
       popover = buildPopover(vm);

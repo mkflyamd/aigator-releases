@@ -440,7 +440,13 @@ const key = (doc, name) =>
     switchOf(plain.inst._state().popover).click();
     await flush();
     await confirmPicker(plain);
-    assert.strictEqual(find(plain.inst._state().popover, '.rc-link'), null);
+    assert.deepStrictEqual(
+      plain.inst
+        ._state()
+        .popover.querySelectorAll('.rc-link')
+        .map((b) => b.textContent),
+      ['Cancel'],
+    );
   }
 
   // the panel closes when a block arrives while it is open
