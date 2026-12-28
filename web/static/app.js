@@ -4304,7 +4304,8 @@ function saveHistory(hist) {
 const _SLACK_POISON =
   /go to (Settings|the Settings).*slack|refresh your (slack )?token|sign.?in to slack|reconnect slack|your slack session (has )?expired|re-authenticate (with )?slack/i;
 function _sanitizeHistory(hist) {
-  return hist.map((m) => {
+  // autoApproved is what the page lists under a reply; it never goes to the model.
+  return hist.map(({ autoApproved, ...m }) => {
     if (m.role !== 'assistant' || typeof m.content !== 'string') return m;
     if (!_SLACK_POISON.test(m.content)) return m;
     // Replace the poisoned Slack text with corrected info
@@ -4314,6 +4315,22 @@ function _sanitizeHistory(hist) {
     );
     return { ...m, content: cleaned };
   });
+}
+
+function _appendAutoApprovedLine(container, labels) {
+  const text = window.GatorAutoApprove?.savedLine(labels);
+  if (!text) return;
+  const foot = document.createElement('div');
+  foot.className = 'aa-foot';
+  foot.textContent = text;
+  container.appendChild(foot);
+}
+// Why a card still asks while auto-approve is on.
+function _autoNoteLine(text) {
+  const note = document.createElement('div');
+  note.className = 'aa-note';
+  note.textContent = text;
+  return note;
 }
 
 function clearHistory() {
@@ -4948,6 +4965,7 @@ function _initTabSystem() {
         prose.className = 'prose';
         prose.innerHTML = renderMarkdown(m.content || '');
         bubble.appendChild(prose);
+        _appendAutoApprovedLine(bubble, m.autoApproved);
       } else if (m.role === 'user') {
         bubble.innerHTML =
           _displayStore[_userTurnIdx] ||
@@ -5159,6 +5177,7 @@ function switchTab(tabId) {
         prose.className = 'prose';
         prose.innerHTML = renderMarkdown(m.content || '');
         bubble.appendChild(prose);
+        _appendAutoApprovedLine(bubble, m.autoApproved);
       } else if (m.role === 'user') {
         bubble.innerHTML =
           _displayStore[_userTurnIdx] ||
@@ -5484,6 +5503,7 @@ function _tabRevealInfo(scroll, el) {
 function _renderTabBar() {
   const bar = document.getElementById('topbar-tabs') || document.getElementById('tab-bar');
   if (!bar) return;
+  window.GatorAutoApprove?.render();
   // Preserve tab bar horizontal scroll position across re-renders
   const prevScroll = bar.querySelector('.tab-scroll');
   const savedScrollLeft = prevScroll ? prevScroll.scrollLeft : 0;
@@ -5530,6 +5550,14 @@ function _renderTabBar() {
     closeBtn.className = 'tab-item-close';
     closeBtn.title = 'Close tab';
     closeBtn.textContent = '\u00D7';
+    if (window.GatorAutoApprove?.isOn(tab.id)) {
+      const dot = document.createElement('span');
+      dot.className = 'aa-dot';
+      dot.title = 'Auto-approve is on';
+      dot.setAttribute('role', 'img');
+      dot.setAttribute('aria-label', 'Auto-approve is on');
+      el.appendChild(dot);
+    }
     el.appendChild(titleSpan);
     el.appendChild(closeBtn);
     el.addEventListener('click', (e) => {
@@ -14842,6 +14870,7 @@ function _showSandboxApproval(data, ownerTabId, reload) {
       'Always allow lets these programs reach any host on the network, not only the ones listed, when working in these folders. Programs such as git and npm run scripts stored in the project, so those scripts get the same access. You can remove it in Settings.';
     body.appendChild(risk);
   }
+  if (data.auto_note) body.appendChild(_autoNoteLine(data.auto_note));
 
   const actions = document.createElement('div');
   actions.className = 'gcc-actions';
@@ -18448,6 +18477,7 @@ form.addEventListener('submit', async (e) => {
 
   const requestTabId = _activeTabId || _tabs[0]?.id || 'default';
   const requestContextId = requestTabId || 'default';
+  window.GatorAutoApprove?.refresh();
   const _sendPin = _pinForSend(_getTabPin(requestTabId), finalText);
   const _sendPinFields = _sendPin
     ? {
@@ -18521,6 +18551,7 @@ form.addEventListener('submit', async (e) => {
   let toastLines = [];
   let autoSkills = [];
   let toolCallCards = [];
+  let autoLabels = new Set();
   let fileChipsDiv = null;
   let _streamExhausted = false;
   let _permissionCardShown = false;
@@ -18631,6 +18662,7 @@ form.addEventListener('submit', async (e) => {
     toastLines = [];
     autoSkills = [];
     toolCallCards = [];
+    autoLabels = new Set();
     _isStreaming = true;
     _streamOver = false;
     _streamTaskId = null;
@@ -18748,6 +18780,9 @@ form.addEventListener('submit', async (e) => {
             `<span class="tc-icon">${tcIcon}</span>` +
             `<span class="tc-name">${escapeHtml(tc.toolName)}</span>` +
             `${tcPreview}` +
+            (tc.autoApproved
+              ? '<span class="aa-tag" title="Ran without asking because auto-approve is on">Auto-approved</span>'
+              : '') +
             `<span class="tc-detail">${escapeHtml(tcDetail)}</span>` +
             `</div>`;
         }
@@ -19260,6 +19295,11 @@ form.addEventListener('submit', async (e) => {
                 _tc.result = msg.tool_result.summary;
               }
               _scheduleRender();
+            } else if (msg.auto_approved) {
+              const _tc = toolCallCards.find((c) => c.callId === msg.auto_approved.call_id);
+              if (_tc) _tc.autoApproved = true;
+              (msg.auto_approved.labels || []).forEach((label) => autoLabels.add(label));
+              _scheduleRender();
             } else if (msg.status) {
               // A "Still working..." heartbeat is liveness, not a new step. Do not append it (it
               // would become the timed line and bury the running step) and do not touch the clock,
@@ -19700,17 +19740,23 @@ form.addEventListener('submit', async (e) => {
         prose.appendChild(document.createElement('br'));
         prose.appendChild(fileChipsDiv);
       }
+      _appendAutoApprovedLine(prose, [...autoLabels]);
+      const _replyEntry = () => ({
+        role: 'assistant',
+        content: full,
+        ...(autoLabels.size ? { autoApproved: [...autoLabels] } : {}),
+      });
       // Save to the submitting tab's history, not whatever tab is active now
       if (full && !_streamIntegrityError) {
         if (_activeTabId === _tabKey) {
           // User is still on the submitting tab — use live history/state
-          history.push({ role: 'assistant', content: full });
+          history.push(_replyEntry());
           _saveActiveTabHistory();
           _autoTitleActiveTab();
         } else {
           // User switched tabs while waiting — write directly to the right tab's storage
           const _submittedHist = _loadTabHistory(_tabKey);
-          _submittedHist.push({ role: 'assistant', content: full });
+          _submittedHist.push(_replyEntry());
           _saveTabHistory(_tabKey, _submittedHist);
         }
         if (
@@ -22269,7 +22315,7 @@ async function _renderConfirmDiagram(box, diagram) {
 
 function _showBrowserConfirmCard(
   msgDiv,
-  { confirm_id, action, title, allow_label, deny_label, diagram, card: scopeOpts },
+  { confirm_id, action, title, allow_label, deny_label, diagram, auto_note, card: scopeOpts },
   ownerTabId,
 ) {
   const text = _confirmCardText({ title, allow_label, deny_label });
@@ -22320,6 +22366,7 @@ function _showBrowserConfirmCard(
   detail.textContent = action;
 
   textWrap.append(titleEl, detail);
+  if (auto_note) textWrap.append(_autoNoteLine(auto_note));
   if (diagram) {
     const diagramBox = document.createElement('div');
     diagramBox.dataset.confirmDiagram = '1';
@@ -22403,7 +22450,7 @@ function _showBrowserConfirmCard(
 
 function _showFailoverConfirmCard(
   msgDiv,
-  { consent_id, fallback_model, card: scopeOpts },
+  { consent_id, fallback_model, auto_note, card: scopeOpts },
   ownerTabId,
 ) {
   const existing = document.getElementById('failover-confirm-card');
@@ -22434,6 +22481,7 @@ function _showFailoverConfirmCard(
   detail.textContent = `The model stopped responding. Switch to ${fallback_model} to continue?`;
 
   textWrap.append(title, detail);
+  if (auto_note) textWrap.append(_autoNoteLine(auto_note));
 
   const btnWrap = document.createElement('div');
   btnWrap.style.cssText =
@@ -23734,6 +23782,7 @@ _loadMcpConnections();
     modelDrop.style.right = 'auto';
     modelDrop.style.bottom = 'auto';
     modelDrop.style.display = 'flex';
+    window.GatorAutoApprove?.reopen();
     _positionDrop();
     if (modelSearchInput) {
       modelSearchInput.value = '';
@@ -24261,7 +24310,10 @@ function _initPermissionSettings() {
     if (!confirm('Remove every Always allow setting? AI Gator will ask again next time.')) return;
     act('DELETE', '/api/permissions/rules');
   });
-  window._refreshPermissionSettings = refresh;
+  window._refreshPermissionSettings = () => {
+    window.GatorAutoApprove?.reopen();
+    return refresh();
+  };
   refresh();
 }
 
@@ -25827,3 +25879,16 @@ document.getElementById('demo-root-change')?.addEventListener('click', async () 
   if (picked && picked.ok) demoRootSet(picked.path);
 });
 document.getElementById('demo-root-reset')?.addEventListener('click', () => demoRootSet(null));
+
+window.GatorAutoApprove?.init({
+  activeTabId: () => _activeTabId || 'default',
+  onChange: () => _renderTabBar(),
+  openSettings: () => {
+    const menu = document.getElementById('model-dropdown');
+    if (menu) menu.style.display = 'none';
+    window.openSettingsPanel?.('permissions');
+    requestAnimationFrame(() =>
+      document.getElementById('aa-settings')?.scrollIntoView({ block: 'start' }),
+    );
+  },
+});

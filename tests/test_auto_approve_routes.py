@@ -62,6 +62,14 @@ def test_the_switch_is_per_chat(api):
     assert _state(api, "tab-a")["on"] is False
 
 
+def test_the_state_names_every_chat_that_has_it_on(api, monkeypatch):
+    api.post("/api/auto-approve/session", json={"context_id": "tab-b", "on": True})
+    api.post("/api/auto-approve/session", json={"context_id": "tab-a", "on": True})
+    assert _state(api, "tab-c")["on_chats"] == ["tab-a", "tab-b"]
+    _policy(monkeypatch, auto_approve="deny")
+    assert _state(api)["on_chats"] == []
+
+
 def test_the_switch_needs_a_chat(api):
     assert api.post("/api/auto-approve/session", json={"context_id": "", "on": True}).status_code == 422
     assert auto_approve.is_on("") is False

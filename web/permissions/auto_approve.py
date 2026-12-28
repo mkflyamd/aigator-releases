@@ -190,6 +190,10 @@ def is_on(context_id: str | None) -> bool:
     return context_id in _on and available()
 
 
+def chats_on() -> list[str]:
+    return sorted(_on) if available() else []
+
+
 def end_for_tab(context_id: str) -> None:
     turn_off(context_id)
     _read_private.discard(context_id)

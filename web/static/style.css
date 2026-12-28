@@ -6237,12 +6237,13 @@ body.gator-chat-expanded .gator-expand-btn {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  max-height: min(360px, calc(100vh - 120px));
+  max-height: min(540px, calc(100vh - 120px));
+  overflow-y: auto; /* short windows: Swarm and Approvals stay reachable */
 }
 .gmd-models-scroll {
   overflow-y: auto;
   flex: 1 1 auto;
-  min-height: 0; /* allow flex shrink below content size so scrollbar appears */
+  min-height: 72px; /* shrinks so a scrollbar appears, but never to nothing */
   scrollbar-width: thin;
   scrollbar-color: var(--border2, #475569) transparent;
 }
@@ -28715,4 +28716,143 @@ body.tab-fullscreen {
   font-size: 0.8rem;
   color: var(--text);
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
+}
+
+/* ── Auto-approve ─────────────────────────────────────── */
+.aa-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+  flex: none;
+}
+.aa-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--warn);
+  border-radius: 9px;
+  padding: 6px 10px;
+  margin: 0 0.85rem 6px;
+  font-size: 0.75rem;
+  color: var(--text);
+}
+.aa-strip[hidden],
+#aa-reset[hidden] {
+  display: none;
+}
+.aa-strip b {
+  font-weight: 650;
+  white-space: nowrap;
+}
+.aa-strip-sub {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-dim);
+}
+.aa-link {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.aa-menu-row {
+  display: flex;
+  align-items: center;
+  padding: 7px 14px 10px;
+  flex-shrink: 0;
+}
+.aa-switch {
+  width: 32px;
+  height: 18px;
+  padding: 0;
+  border-radius: 9px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  position: relative;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.aa-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  transition: left 0.2s;
+}
+.aa-switch[aria-checked='true'] {
+  background: var(--warn);
+  border-color: var(--warn);
+}
+.aa-switch[aria-checked='true']::after {
+  left: 16px;
+}
+.aa-switch:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.aa-error,
+.srow-sub.aa-error {
+  display: block;
+  color: var(--danger);
+}
+.aa-error[hidden] {
+  display: none;
+}
+.permission-mode-desc.aa-error,
+.aa-error {
+  font-size: 0.78rem;
+}
+.aa-value {
+  flex-shrink: 0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text);
+}
+#aa-settings .seg-btn {
+  min-width: 56px;
+}
+.aa-locked-head {
+  margin-top: 10px;
+  color: var(--text);
+}
+.aa-locked-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.aa-tag {
+  margin-left: auto;
+  flex: none;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  font-size: 0.68rem;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.tool-call-card .aa-tag + .tc-detail {
+  margin-left: 0;
+}
+.aa-foot {
+  margin-top: 0.6rem;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-size: 0.75rem;
+  color: var(--text-dim);
+}
+.aa-note {
+  margin-top: 6px;
+  font-size: 0.78rem;
+  color: var(--text);
 }
