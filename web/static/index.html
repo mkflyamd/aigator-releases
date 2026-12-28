@@ -542,6 +542,7 @@
           <div class="smodal-panel hidden" id="spanel-integrations">
             <div class="spanel-title">Apps</div>
             <div class="spanel-sub">Connect your work accounts.</div>
+            <div id="storage-level-notice" hidden></div>
 
             <div class="srow">
               <div class="section-status" id="auth-dot"></div>
@@ -974,17 +975,16 @@
             </div>
 
             <!-- ═══ Stored credentials ═══ -->
-            <div class="srow integration-row-sep">
+            <div class="srow integration-row-sep" id="stored-credentials-row">
               <div class="srow-info">
                 <div class="srow-label">Stored credentials</div>
                 <div class="srow-sub">
-                  Removes saved sign-in tokens and API tokens from this computer. You will need to
-                  sign in again.
+                  Signs you out of Microsoft 365, Slack, Google and MCP servers, and removes saved
+                  Jira, Confluence and GitHub tokens. Your AI model key and Web Apps logins stay.
                 </div>
-                <div class="srow-sub" id="storage-level-notice" hidden></div>
               </div>
               <div class="srow-actions">
-                <button id="clear-credentials-btn" class="btn-secondary">
+                <button id="clear-credentials-btn" class="btn-danger">
                   Clear stored credentials
                 </button>
               </div>
@@ -1411,11 +1411,7 @@
           <div class="smodal-panel hidden" id="spanel-permissions">
             <div class="spanel-title">Permissions</div>
             <div class="spanel-sub">
-              Choose what AI Gator may do without asking, for each app and kind of action: read,
-              save drafts and private changes, or change shared content that can be undone. Anything
-              that notifies someone or cannot be undone, such as sending a message, an invite, a
-              cancellation or a comment, or deleting for good, is always approved by you. Email,
-              Teams, Slack and Jira messages stay drafts until you approve them.
+              What AI Gator may do on this computer, and what it may do in your apps without asking.
             </div>
 
             <div class="spanel-divider">This computer</div>
@@ -1459,6 +1455,13 @@
                 <button id="permissions-clear" class="btn-secondary" disabled>
                   Reset all to Ask
                 </button>
+              </div>
+              <div class="srow-sub">
+                Set this for each app and kind of action: read, save drafts and private changes, or
+                change shared content that can be undone. Anything that notifies someone or cannot be
+                undone, such as sending a message, an invite, a cancellation or a comment, or
+                deleting for good, is always approved by you. Email, Teams, Slack and Jira messages
+                stay drafts until you approve them.
               </div>
               <div class="srow-sub" id="permissions-admin-note" hidden>
                 Your administrator has turned off Always allow.

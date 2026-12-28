@@ -26,3 +26,28 @@ for (const id of ['host-shell-row', 'sandbox-row']) {
 const clear = apps.indexOf('id="clear-credentials-btn"');
 assert.ok(clear > apps.indexOf('id="search-engine-row"'), 'stored credentials is last in Apps');
 assert.ok(!apps.slice(clear).includes('class="srow-label"'), 'no row follows stored credentials');
+
+const text = (s) => s.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+
+assert.ok(
+  text(access).includes(
+    'What AI Gator may do on this computer, and what it may do in your apps without asking.',
+  ),
+);
+const detail = access.indexOf('Set this for each app and kind of action');
+assert.ok(detail > access.indexOf('id="permissions-row"'), 'the Ask rules sit with their list');
+assert.ok(detail < access.indexOf('id="permissions-admin-note"'));
+
+assert.ok(
+  text(apps).includes(
+    'Signs you out of Microsoft 365, Slack, Google and MCP servers, and removes saved Jira, ' +
+      'Confluence and GitHub tokens. Your AI model key and Web Apps logins stay.',
+  ),
+);
+assert.match(apps, /id="clear-credentials-btn" class="btn-danger"/);
+assert.ok(
+  apps.indexOf('id="storage-level-notice"') < apps.indexOf('class="srow"'),
+  'the storage warning is at the top of the page',
+);
+const appJs = fs.readFileSync(path.join(__dirname, '..', 'web', 'static', 'app.js'), 'utf8');
+assert.ok(appJs.includes('use Clear stored credentials at the bottom of this page'));

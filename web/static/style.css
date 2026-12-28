@@ -2342,6 +2342,21 @@ details + .spanel-divider,
   gap: 8px;
   padding: 6px 0;
 }
+#permissions-row {
+  border-top: 1px solid var(--border);
+  margin-top: 14px;
+}
+#stored-credentials-row {
+  margin-top: 20px;
+}
+#storage-level-notice {
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin: -8px 0 14px;
+  font-size: 0.8rem;
+  color: var(--text);
+}
 .spanel-divider.perm-divider {
   display: flex;
   align-items: center;
