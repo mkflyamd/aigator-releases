@@ -46,7 +46,12 @@ def test_the_state_lists_every_entry_in_order(api):
     assert [k["id"] for k in state["kinds"]] == [k.id for k in auto_approve.KINDS]
     assert state["on"] is False and state["available"] is True and state["editable"] is True
     assert _kind(state, "read") == {"id": "read", "label": "Look things up in your apps", "setting": "allow",
-                                    "locked": False}
+                                    "default": "allow", "locked": False,
+                                    "description": "Search and read mail, files, tickets and pages."}
+    assert all(k["description"] for k in state["kinds"] if not k["locked"])
+    assert [k["label"] for k in state["kinds"] if k["locked"]] == [
+        "Sending messages and invites", "Jira changes", "Connected tools that may send", "Controlling the browser",
+        "Running outside the sandbox", "Connecting servers and extensions"]
     assert _kind(state, "messages")["locked"] is True and _kind(state, "messages")["setting"] == "ask"
 
 

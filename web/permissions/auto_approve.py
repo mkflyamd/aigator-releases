@@ -36,28 +36,29 @@ _read_private: set[str] = set()
 class Kind:
     id: str
     label: str
+    description: str = ""
     default: str = ASK
     locked: bool = False
 
 
 KINDS = (
-    Kind("read", "Look things up in your apps", ALLOW),
-    Kind("private", "Change things only you see", ALLOW),
-    Kind("websites", "Open websites", ALLOW),
-    Kind("python", "Run Python in the sandbox", ALLOW),
-    Kind("shell", "Run commands in the sandbox", ALLOW),
-    Kind("failover", "Switch models if one fails", ALLOW),
-    Kind("shared", "Change shared pages and files"),
-    Kind("access", "Give code more folders or network"),
-    Kind("each_time", "Changes that can't be undone"),
-    Kind("notifying", "GitHub and Confluence changes"),
-    Kind("schedule", "Schedule tasks"),
-    Kind("messages", "Messages and invites", locked=True),
+    Kind("read", "Look things up in your apps", "Search and read mail, files, tickets and pages.", ALLOW),
+    Kind("private", "Change things only you see", "Your own drafts, notes and files.", ALLOW),
+    Kind("websites", "Open websites", "Still asks after the chat has read private data.", ALLOW),
+    Kind("python", "Run Python in the sandbox", "Asks if the sandbox is off.", ALLOW),
+    Kind("shell", "Run commands in the sandbox", "Asks if the sandbox is off.", ALLOW),
+    Kind("failover", "Switch models if one fails", "Finishes the reply with another model.", ALLOW),
+    Kind("shared", "Change shared pages and files", "Others see it. Includes shared-folder uploads."),
+    Kind("access", "Give code more folders or network", "More than the sandbox normally has."),
+    Kind("each_time", "Changes that can't be undone", "Such as deleting for good. Asks even if other rows allow it."),
+    Kind("notifying", "GitHub and Confluence changes", "Includes comments. People watching are notified."),
+    Kind("schedule", "Schedule tasks", "They run later, while you are away."),
+    Kind("messages", "Sending messages and invites", locked=True),
     Kind("jira", "Jira changes", locked=True),
     Kind("mcp_other", "Connected tools that may send", locked=True),
-    Kind("browser", "Browser control", locked=True),
-    Kind("host", "Run outside the sandbox", locked=True),
-    Kind("setup", "Connect servers and extensions", locked=True),
+    Kind("browser", "Controlling the browser", locked=True),
+    Kind("host", "Running outside the sandbox", locked=True),
+    Kind("setup", "Connecting servers and extensions", locked=True),
 )
 _BY_ID = {kind.id: kind for kind in KINDS}
 

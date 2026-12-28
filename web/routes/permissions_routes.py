@@ -105,8 +105,8 @@ def auto_approve_state(context_id: str = ""):
         "available": auto_approve.available(),
         "on": auto_approve.is_on(context_id),
         "editable": auto_approve.editable(),
-        "kinds": [{"id": k.id, "label": k.label, "setting": auto_approve.setting(k.id), "locked": k.locked}
-                  for k in auto_approve.KINDS],
+        "kinds": [{"id": k.id, "label": k.label, "description": k.description, "default": k.default,
+                   "setting": auto_approve.setting(k.id), "locked": k.locked} for k in auto_approve.KINDS],
     }
 
 
