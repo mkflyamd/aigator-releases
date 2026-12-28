@@ -29,6 +29,7 @@ const pieces = [
 function load(extra = {}) {
   const renders = [];
   const ctx = {
+    window: {},
     _genAgentRenderTabs: (tabId) => renders.push(tabId),
     _ocXtermTheme: () => ({}),
     FitAddon: { FitAddon: class {} },
