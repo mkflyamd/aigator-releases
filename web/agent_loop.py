@@ -787,8 +787,10 @@ def _tool_event_sse(evt: dict) -> str | None:
     if kind == "browser_hitl":
         return f"data: {json.dumps({'browser_hitl': evt['state']})}\n\n"
     if kind == "browser_confirm":
-        card = {k: evt[k] for k in ("confirm_id", "action", "title", "allow_label", "deny_label", "diagram", "category", "card") if k in evt}
+        card = {k: evt[k] for k in ("confirm_id", "action", "title", "allow_label", "deny_label", "diagram", "category", "card", "auto_note") if k in evt}
         return f"data: {json.dumps({'browser_confirm': card})}\n\n"
+    if kind == "auto_approved":
+        return f"data: {json.dumps({'auto_approved': {'call_id': evt['call_id'], 'labels': evt['labels']}})}\n\n"
     if kind == "browser_confirm_expired":
         return f"data: {json.dumps({'browser_confirm_expired': evt['confirm_id']})}\n\n"
     if kind == "files":
@@ -823,6 +825,20 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         return True
 
     _SCOPE_NOTE = {"always": "always allowed (change it in Settings)", "tab": "allowed for this tab", "once": "allowed this time"}
+
+    def _note_ungranted_runner(tool_name: str) -> None:
+        """A runner can be offered before a turn without its card, so its use is named here."""
+        import shared as _shared
+        used = _auto_used.get()
+        if used is None:
+            return
+        for runner, label in auto_approve.RUNNER_LABELS.items():
+            category = f"capability:{runner}"
+            if (tool_name in _shared.SKILL_TOOLS_MAP.get(runner, ())
+                    and permissions.decision(context_id, category) != "allow"
+                    and auto_approve.covers(context_id, auto_approve.kind_for_category(category))
+                    and label not in used):
+                used.append(label)
 
     async def _request_browser_confirm(action: str, event_queue, *, title=None,
                                        allow_label=None, deny_label=None, diagram=None,
@@ -1180,7 +1196,8 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                         event_queue, title=f"Allow AI Gator to use {name}?",
                         allow_label="Allow for this tab", deny_label="Deny",
                         category=key,
-                        auto_kind=auto_approve.kind_for_category(key), auto_label=name,
+                        auto_kind=auto_approve.kind_for_category(key),
+                        auto_label=auto_approve.RUNNER_LABELS.get(runner, name),
                     )
                     if granted:
                         if granted != "auto":
@@ -1346,6 +1363,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         with tool_in_flight(context_id, tc.name, max_seconds=_max_s):
             result = await execute_tool(tc.name, tc.inputs)
         auto_approve.note_tool_result(context_id, tc.name)
+        _note_ungranted_runner(tc.name)
         if tc.name == "search_people":
             result = people_context.apply(str((tc.inputs or {}).get("query", "")), result, _people_seen)
         elif tc.name in people_context.TRUSTED_TOOLS:

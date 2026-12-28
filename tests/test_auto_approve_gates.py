@@ -1,5 +1,6 @@
 import ast
 import asyncio
+import json
 import pathlib
 import sys
 from types import SimpleNamespace
@@ -10,9 +11,10 @@ import pytest
 
 import app  # noqa: F401  (builds the tool registry)
 import data_sources as ds
-from agent_loop import _failover_allowed, _make_tool_runner, _open_failover_consent
+from agent_loop import _failover_allowed, _make_tool_runner, _open_failover_consent, _tool_event_sse
 from browser_agent import resolve_browser_confirm
 from permissions import auto_approve
+from routes.chat import ChatRequest, _ungranted_gated_deps
 
 TAB = "tab-a"
 LIST_SAYS_ASK = "Still asking: your auto-approve list says Ask for this."
@@ -185,3 +187,38 @@ def test_failover_card_says_why_it_still_asks(on):
     assert not _failover_allowed(TAB)
     _, payload = _open_failover_consent(TAB, "fallback-model")
     assert payload["auto_note"] == LIST_SAYS_ASK
+
+
+def _payload(sse):
+    return json.loads(sse[len("data: "):])
+
+
+def test_the_browser_is_told_what_ran_without_asking():
+    sse = _tool_event_sse({"kind": "auto_approved", "call_id": "c1", "labels": ["Python"]})
+    assert _payload(sse) == {"auto_approved": {"call_id": "c1", "labels": ["Python"]}}
+
+
+def test_the_browser_gets_the_reason_on_a_card():
+    sse = _tool_event_sse({"kind": "browser_confirm", "confirm_id": "bc-1", "action": "x", "auto_note": LIST_SAYS_ASK})
+    assert _payload(sse)["browser_confirm"]["auto_note"] == LIST_SAYS_ASK
+
+
+def test_a_covered_runner_does_not_hold_the_message_for_a_card():
+    req = ChatRequest(message="hi", context_id=TAB)
+    assert _ungranted_gated_deps(req) == ["code_runner", "shell_runner"]
+    auto_approve.turn_on(TAB)
+    assert _ungranted_gated_deps(req) == []
+    assert not ds.is_allowed(TAB, "capability:code_runner")
+    auto_approve.set_setting("shell", "ask")
+    assert _ungranted_gated_deps(req) == ["shell_runner"]
+
+
+async def test_a_runner_used_without_a_grant_is_named(on):
+    result, events = await _call("run_python", {"code": "1"})
+    assert {"kind": "auto_approved", "call_id": "c1", "labels": ["Python"]} in events
+
+
+async def test_a_runner_the_user_granted_is_not_named(on):
+    ds.allow(TAB, "capability:code_runner")
+    _, events = await _call("run_python", {"code": "1"})
+    assert [e for e in events if e["kind"] == "auto_approved"] == []

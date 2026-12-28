@@ -334,8 +334,13 @@ def _granted_runners(context_id: str | None) -> list[str]:
 
 
 def _ungranted_gated_deps(req) -> list[str]:
-    """Gated dependency skills the user has not approved in this tab (server-side grants only)."""
-    return sorted(_GATED_DEP_SKILLS - set(_granted_runners(getattr(req, "context_id", None))))
+    """Gated dependency skills that neither a server-side grant nor auto-approve covers for this tab."""
+    from permissions import auto_approve
+
+    context_id = getattr(req, "context_id", None)
+    ungranted = _GATED_DEP_SKILLS - set(_granted_runners(context_id))
+    return sorted(g for g in ungranted
+                  if not auto_approve.covers(context_id, auto_approve.kind_for_category(f"capability:{g}")))
 
 
 _PENDING_DEP_APPROVALS: dict[str, tuple[str, list[str], float]] = {}

@@ -67,6 +67,7 @@ _CATEGORY_KINDS = {
     "sandbox:shell": "access",
     "sandbox:python": "access",
 }
+RUNNER_LABELS = {"code_runner": "Python", "shell_runner": "Shell commands"}
 _ACTION_KINDS = {actions.READ: "read", actions.WRITE_PRIVATE: "private", actions.WRITE_PUBLIC: "shared"}
 
 # The tools that raise a card on every call. Listed one by one so that a new one asks until it is added.
