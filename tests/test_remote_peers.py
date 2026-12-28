@@ -497,8 +497,16 @@ async def test_a_refusal_is_said_and_does_not_count(pw):
 async def test_the_hourly_limit_stops_the_next_message_and_zero_lifts_it(tmp_path, audits):
     w = PeerWorld(tmp_path, entry("MergeBrain"), limit=2)
     await baselined(w)
-    for _ in range(3):
+    w.host.alive_ids.add("p-merg")
+
+    async def replied():
+        w.host.states["p-merg"] = {"state": "idle", "at": w.clock.now}
+        await w.runner.tick()
+
+    for _ in range(2):
         await w.say("@gator MergeBrain hi")
+        await replied()
+    await w.say("@gator MergeBrain hi")
     assert len(w.gateway.sent) == 2
     assert w.channel.posted[-1] == commands.peer_limit("MergeBrain", 2, 3600)
     assert [(a[0], a[1], a[2]) for a in audits] == [({"name": "Teams chat"}, "MergeBrain", "peer_limit")]

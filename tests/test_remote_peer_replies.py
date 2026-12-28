@@ -7,11 +7,12 @@ import pytest
 import generic_agent
 from remote import commands
 from remote.channel import InboundMessage
+from remote.runner import QUEUE_RETRY_SECONDS
 from remote.service import ADOPTED, RemoteError, RemoteService
 from remote.session_host import HostError, LocalPtyHost
 from routes import terminal
 from tests.test_remote_peers import PeerWorld, entry
-from tests.test_remote_runner import BUDGET, Clock, FakeHost, baselined
+from tests.test_remote_runner import BUDGET, Clock, FakeHost, baselined, settled
 
 PEER_PTY = "p-merg"
 
@@ -443,6 +444,8 @@ async def test_a_second_message_starts_a_fresh_wait_for_the_answer(pw):
     await sent(pw, "@gator MergeBrain one")
     first = pw.service.watched(ADOPTED)[0].awaiting_since
     pw.clock.now += 30
+    answer(pw, "idle", "Did one.")
+    await pw.runner.tick()
     await pw.say("@gator MergeBrain two")
     assert len(pw.service.watched(ADOPTED)) == 1
     assert pw.service.watched(ADOPTED)[0].awaiting_since == first + 30
@@ -699,6 +702,30 @@ async def test_a_prompt_that_cannot_be_answered_from_chat_is_not_typed_and_says_
     assert "that prompt cannot be answered from chat." in refusal and "Answer it in its terminal." in refusal
 
 
+def a_question(w):
+    from remote import prompts
+    from tests.test_remote_prompts import ASK_USER_QUESTION
+
+    return prompts.parse(ASK_USER_QUESTION, w.clock.now)
+
+
+@pytest.mark.parametrize("message", ["@gator/MergeBrain yellow", "@gator MergeBrain: yellow"])
+async def test_words_answer_the_question_of_the_terminal_the_peer_is_waiting_in(pw, message):
+    from remote import prompts
+
+    question = a_question(pw)
+    await waiting_in_its_terminal(pw, question)
+    await pw.say(message)
+    assert pw.host.typed == [(PEER_PTY, (*(prompts.DOWN,) * len(question.choices), "yellow", prompts.ENTER))]
+
+
+async def test_words_sent_before_the_question_appeared_are_not_typed(pw):
+    await waiting_in_its_terminal(pw, a_question(pw))
+    await pw.feed(pw.msg(900, "@gator/MergeBrain yellow", age=30))
+    assert pw.host.typed == []
+    assert "reply with a number from 1 to" in pw.channel.posted[-1]
+
+
 async def waiting_after_a_message_from_chat(w, text="@gator/MergeBrain hello"):
     """The agent was messaged from chat, so Remote watches it, and then it stops on a prompt."""
     from remote import prompts
@@ -731,3 +758,41 @@ async def test_other_text_for_that_agent_is_refused_with_the_numbers(pw):
     assert pw.host.typed == []
     [refusal] = pw.channel.posted
     assert "reply with a number from 1 to 2" in refusal
+
+
+async def later(w):
+    w.clock.now += QUEUE_RETRY_SECONDS
+    await w.runner.tick()
+    await settled(w.runner)
+
+
+async def test_a_second_message_waits_until_the_first_reply_has_come_back(pw):
+    await sent(pw, "@gator MergeBrain write a story")
+    await pw.say("@gator MergeBrain say 123")
+    assert [s[1] for s in pw.gateway.sent] == ["write a story"]
+    assert pw.channel.posted == [commands.peer_queued("MergeBrain")]
+
+    answer(pw, "working")
+    await later(pw)
+    assert [s[1] for s in pw.gateway.sent] == ["write a story"]
+
+    answer(pw, "idle", "Old Marlow.")
+    await later(pw)
+    assert [s[1] for s in pw.gateway.sent] == ["write a story", "say 123"]
+    assert pw.channel.posted[1:] == [
+        commands.peer_result("MergeBrain", "Budget", "Old Marlow.")[0],
+        commands.peer_sent("MergeBrain", False),
+    ]
+
+    answer(pw, "idle", "123")
+    await later(pw)
+    assert pw.channel.posted[-1] == commands.peer_result("MergeBrain", "Budget", "123")[0]
+
+
+async def test_a_reply_already_finished_but_not_yet_reported_is_not_lost_to_the_next_message(pw):
+    await sent(pw, "@gator MergeBrain write a story")
+    answer(pw, "idle", "Old Marlow.")
+    pw.clock.now += 2
+    await pw.say("@gator MergeBrain say 123")
+    await later(pw)
+    assert commands.peer_result("MergeBrain", "Budget", "Old Marlow.")[0] in pw.channel.posted

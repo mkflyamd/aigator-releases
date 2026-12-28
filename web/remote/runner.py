@@ -258,6 +258,7 @@ class RemoteRunner:
         self._target: _Target | None = None
         self._menu: _Menu | None = None
         self._opens_window = False
+        self._sent_at = 0.0
         self._peer_messages = self._load_peer_messages()
         self._parts_lock = asyncio.Lock()
         self._restart_said = False
@@ -607,7 +608,11 @@ class RemoteRunner:
             self._opens_window = False
         elif command.kind not in ("stop_all", "bye"):
             self._window.extend()
-        await self._run(dataclasses.replace(command, sent_at=message.created_at))
+        self._sent_at = message.created_at
+        try:
+            await self._run(dataclasses.replace(command, sent_at=message.created_at))
+        finally:
+            self._sent_at = 0.0
         if command.kind in OPENS_WINDOW and self._opens_window and not self._window.open(message.created_at):
             self._attachment_noticed = False
         return False
@@ -1129,6 +1134,9 @@ class RemoteRunner:
         if wait:
             await self._audit_refusal(peer.name, "peer_limit", "The hourly limit for that agent was reached.", text)
             raise Refusal(commands.peer_limit(peer.name, self._peers.limiter.limit, wait))
+        if self._service.owes_reply(peer.pty_id):
+            await self._queue(peer, text, project)
+            return
         if asleep:
             await self._post(commands.peer_waking(peer.display))
         try:
@@ -1213,6 +1221,8 @@ class RemoteRunner:
                 await self._audit_refusal(queued.peer.name, "peer_limit", "The hourly limit for that agent was reached.", queued.text)
                 await self._post(commands.peer_limit(queued.peer.name, self._peers.limiter.limit, wait))
                 return
+            if self._service.owes_reply(queued.peer.pty_id):
+                return
             try:
                 delivery = await self._peers.deliver(queued.peer, queued.text, f"{self._channel.name.title()} chat")
             except PeerRefused as exc:
@@ -1243,10 +1253,14 @@ class RemoteRunner:
 
     async def _answer_by_number(self, session: Session, text: str) -> None:
         """Answers a terminal Remote did not start by its prompt's number, through the same guards as any answer.
-        Anything else is not typed, and the refusal shows the prompt and its options."""
+        Words are typed only as a question's own answer, from a message sent after the question appeared. Anything
+        else is not typed, and the refusal shows the prompt and its options."""
         shown = session.prompt
         reply = prompts.by_number(shown, text)
         if reply is None:
+            if shown.kind == prompts.QUESTION and 0 < session.prompt_seen_at <= self._sent_at:
+                await self._answer(session, text, self._sent_at, free_text=True, expect=shown)
+                return
             raise Refusal(
                 prompts.number_refusal(session.short, session.project.name, shown, prefix=await self._prefix(session))
             )

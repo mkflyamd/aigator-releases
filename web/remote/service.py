@@ -202,6 +202,12 @@ class RemoteService:
         session.waiting = False
         return session
 
+    def owes_reply(self, pty_id: str) -> bool:
+        """True while a message typed into another agent's session has not been answered. Typing a second one then
+        would restart the watch and lose the first answer."""
+        session = self._sessions.get(f"pty:{pty_id}")
+        return session is not None and session.kind == ADOPTED and session.awaiting_since is not None
+
     def _short_for(self, project: Project) -> str:
         """`remote-1`, `remote-2`: a count per project that only goes up and skips names in use."""
         taken = {s.short for s in self._sessions.values()}
