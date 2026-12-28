@@ -90,6 +90,20 @@ async def test_a_message_still_busy_after_thirty_minutes_is_dropped_with_a_notic
     assert pw.runner._queued == {}
 
 
+async def test_switching_remote_off_while_a_message_waits_says_it_was_not_sent(pw):
+    await baselined(pw)
+    busy(pw)
+    await pw.say("@gator MergeBrain please rebase")
+    pw.runner.sync_enabled(False)
+    await tick(pw)
+    assert pw.channel.posted[-1] == commands.peer_switched_off("MergeBrain")
+    assert pw.runner._queued == {}
+
+    idle(pw)
+    await tick(pw)
+    assert pw.gateway.sent == []
+
+
 async def test_a_second_message_to_a_queued_agent_is_refused_and_the_first_still_goes(pw):
     await baselined(pw)
     busy(pw)

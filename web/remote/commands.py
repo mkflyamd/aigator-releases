@@ -863,6 +863,13 @@ def peer_hold_expired(name: str) -> str:
     )
 
 
+def peer_switched_off(name: str) -> str:
+    return system_reply(
+        f"Did not send to {peer_label(name)}. Remote was switched off before its turn ended.",
+        ["Send your message again once Remote is on."],
+    )
+
+
 def peer_limit(name: str, limit: int, wait_seconds: float) -> str:
     return system_reply(
         f"That is {limit} messages to {peer_label(name)} in the last hour, the most allowed. Not sent.",

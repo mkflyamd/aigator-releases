@@ -1135,8 +1135,16 @@ class RemoteRunner:
                 queued.next_try = now + QUEUE_RETRY_SECONDS
                 self._spawn(self._retry_queued(queued))
 
+    async def _notify_queued_peers_dropped(self) -> None:
+        dropped, self._queued = list(self._queued.values()), {}
+        for queued in dropped:
+            await self._audit_refusal(queued.peer.name, "switched_off", "Remote was switched off.", queued.text)
+            await self._post(commands.peer_switched_off(queued.peer.name))
+
     async def _retry_queued(self, queued: _PeerWait) -> None:
         try:
+            if self._queued.get(queued.session_id) is not queued:
+                return
             wait = self._peers.limiter.wait_seconds(queued.peer.session_id)
             if wait:
                 self._queued.pop(queued.session_id, None)
@@ -2143,7 +2151,7 @@ class RemoteRunner:
         else:
             self._app = {}
             self._restart_said = False
-            self._queued.clear()
+            await self._notify_queued_peers_dropped()
             self._drop_target()
 
     @property
