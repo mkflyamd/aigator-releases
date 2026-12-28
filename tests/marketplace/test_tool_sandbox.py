@@ -1,6 +1,7 @@
 import inspect
 import json
 import logging
+import sys
 import time
 from pathlib import Path
 
@@ -20,9 +21,20 @@ NOOP = (
     "TOOL_HANDLERS = {'noop': noop}\n"
 )
 
-needs_sandbox = pytest.mark.skipif(
+_sandbox_enforced = pytest.mark.skipif(
     sandbox.sandbox_level() != "enforced", reason="OS sandbox is not enforced on this machine"
 )
+
+
+@pytest.fixture
+def _isolated_windows_sandbox(request):
+    """On Windows a real-sandbox test runs against a temporary profile and a small interpreter copy."""
+    if sys.platform == "win32":
+        request.getfixturevalue("windows_container")
+
+
+def needs_sandbox(test):
+    return _sandbox_enforced(pytest.mark.usefixtures("_isolated_windows_sandbox")(test))
 
 
 @pytest.fixture(autouse=True)

@@ -1234,3 +1234,16 @@ def test_two_processes_adding_ledger_entries_lose_none(tmp_path):
     assert [p.wait(timeout=120) for p in procs] == [0, 0]
     entries = json.loads((tmp_path / "g.json").read_text())["per_run"]
     assert len(entries) == 50
+
+
+@pytest.mark.real_sandbox
+@pytest.mark.skipif(sys.platform != "win32", reason="AppContainer is Windows only")
+@pytest.mark.skipif(
+    os.environ.get("AIGATOR_TEST_REAL_PYTHON_ACL") != "1",
+    reason="grants the real Python install to a test profile (tens of thousands of files, minutes); "
+    "set AIGATOR_TEST_REAL_PYTHON_ACL=1",
+)
+def test_contained_run_on_the_real_interpreter_install(windows_container_real_python, layout):
+    r = _probe(windows_container_real_python, layout)
+    assert r["write_run_dir"].startswith("OK")
+    assert r["read_secret"].startswith("DENIED")
