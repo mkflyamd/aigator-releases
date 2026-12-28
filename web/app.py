@@ -1086,9 +1086,11 @@ def sweep_sandbox_leftovers() -> None:
     every server's state folder. Runs on a worker thread from the lifespan (see there)."""
     from marketplace import mcp_service
     from mcp.manager import _load_connections
+    from routes.mcp_routes import saved_preset_ids
 
     try:
         live = [c["id"] for c in _load_connections() if c.get("transport") == "stdio" and c.get("id")]
+        live += saved_preset_ids()  # preset servers are saved spawn specs, not connections; their folders are in use
     except Exception as exc:  # an unreadable store must never read as "no connections"
         logger.warning("Sandbox sweep skipped: %s", exc)
         return

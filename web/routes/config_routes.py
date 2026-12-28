@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import re
 import urllib.error
@@ -22,14 +23,17 @@ from config import (
 )
 from google_accounts import (
     configured_accounts,
+    has_sign_in,
     is_valid_email,
     normalize_accounts,
     probe_google_client,
     signed_in_accounts,
 )
 import shared
+from mcp.manager import google_sign_in_url
 
 router = APIRouter()
+_log = logging.getLogger(__name__)
 
 # ── Pydantic models ───────────────────────────────────────────────────────────
 
@@ -871,11 +875,28 @@ def google_workspace_credentials_status():
     return {
         "configured": configured,
         "client_id_preview": preview if configured else "",
+        "signed_in": has_sign_in(cfg),
         "accounts": [
             {"email": email, "default": i == 0, "signed_in": email in signed_in}
             for i, email in enumerate(configured_accounts(cfg))
         ],
     }
+
+
+class GoogleSignInRequest(BaseModel):
+    email: str
+
+
+@router.post("/api/config/google/signin", dependencies=[Depends(verify_csrf)])
+def start_google_sign_in(req: GoogleSignInRequest):  # sync: the MCP client runs its own event loop
+    email = req.email.strip().lower()
+    if not is_valid_email(email):
+        raise HTTPException(status_code=400, detail=f"Not a valid email address: {email}")
+    try:
+        return {"url": google_sign_in_url(email)}
+    except Exception as e:
+        _log.warning("Google sign-in did not start", exc_info=True)
+        raise HTTPException(status_code=502, detail=f"Could not start Google sign-in: {e}")
 
 
 @router.get("/api/config/github/status")
