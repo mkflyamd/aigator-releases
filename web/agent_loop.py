@@ -427,6 +427,7 @@ def _any_tool_succeeded(results: list) -> bool:
 
 
 _saved_rule_hits: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("saved_rule_hits", default=None)
+_auto_used: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("auto_approved", default=None)
 
 
 def _summarize_tool_calls(tool_calls: list, results: list | None = None) -> list[dict]:
@@ -797,6 +798,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
     import data_sources
     import permissions
     import people_context
+    from permissions import auto_approve
     _people_seen: dict[str, dict] = {}
     _SENTINEL = object()
     _offered = set(offered_names) if offered_names is not None else None
@@ -819,12 +821,19 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
 
     async def _request_browser_confirm(action: str, event_queue, *, title=None,
                                        allow_label=None, deny_label=None, diagram=None,
-                                       category=None, subject="", default_scope="tab") -> str:
+                                       category=None, subject="", default_scope="tab",
+                                       auto_kind: str | None, auto_label: str = "") -> str:
         """Suspend execution, ask user to allow/cancel.
 
         Returns "" when denied, else the scope that took effect ("always", "tab", "once"),
-        or "allowed" when the card has no permission category.
+        "allowed" when the card has no permission category, or "auto" when auto-approve answered it.
+        auto_kind is the card's entry in auto_approve.KINDS; None means it always asks.
         """
+        if auto_approve.covers(context_id, auto_kind):
+            used = _auto_used.get()
+            if used is not None:
+                used.append(auto_label)
+            return "auto"
         from browser_agent import _pending_confirms, pop_confirm_scope
         confirm_id = str(uuid.uuid4())
         event = asyncio.Event()
@@ -832,6 +841,9 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         _pending_confirms[confirm_id] = (event, result)
         try:
             evt = {"kind": "browser_confirm", "confirm_id": confirm_id, "action": action}
+            note = auto_approve.still_asking(context_id, auto_kind)
+            if note:
+                evt["auto_note"] = note
             for k, v in (("title", title), ("allow_label", allow_label), ("deny_label", deny_label), ("diagram", diagram)):
                 if v:
                     evt[k] = v
@@ -878,16 +890,20 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             if not data_sources.recently_denied(context_id, source.key):
                 text = data_sources.prompt_for(source, tc.name, tc.inputs)
                 category, subject = _source_category(source)
+                auto_kind = auto_approve.kind_for_source(source, tc.name)
                 granted = await _request_browser_confirm(
                     text["action"], event_queue, title=text["title"],
                     allow_label=text["allow_label"], deny_label=text["deny_label"],
                     category=None if source.per_call else category, subject=subject,
+                    auto_kind=auto_kind,
+                    auto_label=auto_approve.source_label(source.group_label or source.label, auto_kind),
                 )
                 if granted:
                     if granted == "tab" and source.group_keys:
                         data_sources.allow_source(context_id, source)
-                    note = _SCOPE_NOTE.get(granted, "allowed")
-                    await event_queue.put({"kind": "status", "status": f"{source.group_label or source.label}: {note}"})
+                    if granted != "auto":
+                        note = _SCOPE_NOTE.get(granted, "allowed")
+                        await event_queue.put({"kind": "status", "status": f"{source.group_label or source.label}: {note}"})
                     return None
                 data_sources.deny_source(context_id, source)
         return await _early_error(
@@ -1085,11 +1101,21 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         _add_inferred_schedule_skills(tc.inputs)
         if _allowed_now("schedule_task"):
             return None
+        from routes.chat import _gated_runner_id
+        skills = (tc.inputs or {}).get("skills")
+        runners = [r for r in map(_gated_runner_id, skills if isinstance(skills, list) else []) if r]
+        # A job that runs code is also a code entry: it asks if either one says Ask.
+        auto_kind = "schedule"
+        for runner in runners:
+            kind = auto_approve.kind_for_category(f"capability:{runner}")
+            if not auto_approve.covers(context_id, kind):
+                auto_kind = kind
         if await _request_browser_confirm(
             _schedule_card_action(tc.inputs or {}), event_queue,
             title="Allow AI Gator to schedule a task?", allow_label="Allow", deny_label="Deny",
             diagram=_schedule_card_diagram(tc.inputs or {}),
             category="schedule_task", default_scope="once",
+            auto_kind=auto_kind, auto_label="Scheduled task",
         ):
             return None
         return await _early_error(
@@ -1149,9 +1175,11 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                         event_queue, title=f"Allow AI Gator to use {name}?",
                         allow_label="Allow for this tab", deny_label="Deny",
                         category=key,
+                        auto_kind=auto_approve.kind_for_category(key), auto_label=name,
                     )
                     if granted:
-                        await event_queue.put({"kind": "status", "status": f"{name}: {_SCOPE_NOTE.get(granted, 'allowed')}"})
+                        if granted != "auto":
+                            await event_queue.put({"kind": "status", "status": f"{name}: {_SCOPE_NOTE.get(granted, 'allowed')}"})
                         continue
                     data_sources.deny(context_id, key)
             return await _early_error(
@@ -1212,16 +1240,23 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
 
     async def _run_tool_block(tc, event_queue):
         hits: list[str] = []
+        used: list[str] = []
         token = _saved_rule_hits.set(hits)
+        auto_token = _auto_used.set(used)
         try:
             result = await _run_tool_block_gated(tc, event_queue)
         finally:
             _saved_rule_hits.reset(token)
+            _auto_used.reset(auto_token)
         telemetry = result.get("_sandbox_telemetry") if isinstance(result, dict) else None
         if isinstance(telemetry, dict) and telemetry.get("approval") == "saved":
             hits.append("sandbox:shell")
         if hits and isinstance(result, dict):
             result["_permission_telemetry"] = {"approval": "saved", "categories": list(hits)}
+        if used:
+            await event_queue.put({"kind": "auto_approved", "call_id": tc.id, "labels": list(used)})
+            if isinstance(result, dict):
+                result["_permission_telemetry"] = {"approval": "auto", "categories": list(used)}
         return result
 
     async def _run_tool_block_gated(tc, event_queue):
@@ -1280,7 +1315,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             else:
                 action = tc.inputs.get("task", "Perform a browser task")[:120]
             confirmed = (_allowed_now("browser") and "tab") or await _request_browser_confirm(
-                action, event_queue, category="browser", default_scope="once",
+                action, event_queue, category="browser", default_scope="once", auto_kind="browser",
             )
             if not confirmed:
                 return {"error": "Browser use cancelled by user."}
@@ -1305,6 +1340,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 _max_s = None
         with tool_in_flight(context_id, tc.name, max_seconds=_max_s):
             result = await execute_tool(tc.name, tc.inputs)
+        auto_approve.note_tool_result(context_id, tc.name)
         if tc.name == "search_people":
             result = people_context.apply(str((tc.inputs or {}).get("query", "")), result, _people_seen)
         elif tc.name in people_context.TRUSTED_TOOLS:

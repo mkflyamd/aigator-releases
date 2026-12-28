@@ -202,6 +202,40 @@ def covers(context_id: str | None, kind_id: str | None) -> bool:
     return True
 
 
+# Tools whose result holds nothing of the user's. Anything else counts as private data, so a new tool fails safe.
+_NO_PRIVATE_DATA = frozenset({"fetch_webpage", "web_search", "read_skill", "request_skill", "ask_user",
+                              "list_schedules", "mcp_connection_status", "schedule_task"})
+
+
+def note_tool_result(context_id: str | None, tool_name: str) -> None:
+    if tool_name not in _NO_PRIVATE_DATA:
+        note_private_read(context_id)
+
+
+def still_asking(context_id: str | None, kind_id: str | None) -> str:
+    """Why a card is shown although the switch is on; "" when there is nothing to explain."""
+    kind = _BY_ID.get(kind_id)
+    if not is_on(context_id) or kind is None or kind.locked:
+        return ""
+    if setting(kind_id) == ASK:
+        return "Still asking: your auto-approve list says Ask for this."
+    if kind_id == "websites" and has_read_private(context_id):
+        return ("Still asking with auto-approve on: this chat has read your private data, "
+                "and a website could receive it.")
+    if kind_id in ("python", "shell") and not _sandbox_on():
+        return "Still asking with auto-approve on: the code sandbox is off."
+    return ""
+
+
+_SOURCE_WORDS = {"read": "read", "private": "private change", "shared": "change", "each_time": "change",
+                 "notifying": "change"}
+
+
+def source_label(label: str, kind_id: str | None) -> str:
+    word = _SOURCE_WORDS.get(kind_id)
+    return f"{label} ({word})" if word else label
+
+
 def _reset() -> None:
     _on.clear()
     _read_private.clear()
