@@ -52,7 +52,7 @@ def handle(name: str, session_id: str = "") -> str:
 
 
 def warning(mode: str | None) -> str:
-    if mode is None or mode in SAFE_MODES:
+    if mode in (None, agent_state.UNKNOWN_MODE) or mode in SAFE_MODES:
         return ""
     return WARN_EDITS if mode == "acceptEdits" else WARN_BYPASS
 
@@ -67,7 +67,7 @@ def _row(entry: dict, state: str, mode: str | None) -> dict:
         "state": state,
         "mode": mode,
         "warning": warning(mode),
-        "preticked": state in (OPEN, ASLEEP) and (mode is None or mode in SAFE_MODES),
+        "preticked": state in (OPEN, ASLEEP) and not warning(mode),
         "pty_id": entry.get("pty_id", ""),
     }
     if entry.get("last_active_at"):

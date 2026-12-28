@@ -153,12 +153,15 @@ class FakeGateway:
         self.refuse_code = "unsafe_mode"
         self.refuse_state = ""
         self.woke = False
+        self.unknown = False
 
     def entries(self):
         self.calls += 1
         return list(self.listed)
 
-    async def deliver(self, peer, text, sender_name):
+    async def deliver(self, peer, text, sender_name, *, allow_unknown=False):
+        if self.unknown and not allow_unknown:
+            raise PeerRefused("It has not reported its permission mode.", "unknown_mode")
         if self.refuse:
             raise PeerRefused(self.refuse, self.refuse_code, self.refuse_state)
         self.sent.append((peer.name, text, sender_name))
@@ -602,3 +605,77 @@ async def test_a_colon_still_reaches_the_agent_while_a_session_waits(pw):
 def test_colon_only_ignores_a_name_followed_by_a_space():
     assert resolve(peers_of("MergeBrain"), "MergeBrain hi", RESERVED, colon_only=True) is None
     assert resolve(peers_of("MergeBrain"), "MergeBrain: hi", RESERVED, colon_only=True).text == "hi"
+
+
+# ---------------------------------------------------------------- an unknown permission mode
+
+@pytest.mark.parametrize("mode", [None, "unknown"])
+async def test_an_unknown_mode_is_typed_into_only_when_the_person_said_so(monkeypatch, mode):
+    monkeypatch.setattr(peers_mod, "_read_mode", lambda pty: mode)
+    monkeypatch.setattr(peers_mod, "_screen_skips_prompts", lambda pty: False)
+    with pytest.raises(agent_wake.WakeRefused) as raised:
+        await WakeGateway()._check_permission_mode("p1")
+    assert raised.value.code == "unknown_mode"
+    await WakeGateway()._check_permission_mode("p1", allow_unknown=True)
+
+
+@pytest.mark.parametrize("mode, footer", [("acceptEdits", False), ("bypassPermissions", False), (None, True)])
+async def test_saying_send_anyway_never_reaches_a_session_that_skips_prompts(monkeypatch, mode, footer):
+    monkeypatch.setattr(peers_mod, "_read_mode", lambda pty: mode)
+    monkeypatch.setattr(peers_mod, "_screen_skips_prompts", lambda pty: footer)
+    with pytest.raises(agent_wake.WakeRefused) as raised:
+        await WakeGateway()._check_permission_mode("p1", allow_unknown=True)
+    assert raised.value.code == "unsafe_mode"
+
+
+async def test_a_new_tab_is_asked_about_and_one_sends_the_waiting_message(pw):
+    await baselined(pw)
+    pw.gateway.unknown = True
+    await pw.say("@gator/MergeBrain please rebase")
+    assert pw.gateway.sent == []
+    assert pw.channel.posted[-1] == commands.mode_unknown("MergeBrain", bare=True)
+    await pw.say("1")
+    assert pw.gateway.sent == [("MergeBrain", "please rebase", "Teams chat")]
+    assert pw.channel.posted[-1] == commands.peer_sent("MergeBrain", False)
+
+
+async def test_two_leaves_the_message_unsent(pw):
+    await baselined(pw)
+    pw.gateway.unknown = True
+    await pw.say("@gator/MergeBrain please rebase")
+    await pw.say("2")
+    assert pw.gateway.sent == []
+    assert pw.channel.posted[-1] == commands.mode_not_sent("MergeBrain")
+
+
+async def test_with_the_chat_closed_the_answer_is_asked_for_with_the_tag(pw):
+    await baselined(pw)
+    pw.gateway.unknown = True
+    await pw.say("@gator MergeBrain please rebase")
+    assert pw.channel.posted[-1] == commands.mode_unknown("MergeBrain", bare=False)
+    await pw.say("@gator 1")
+    assert pw.gateway.sent == [("MergeBrain", "please rebase", "Teams chat")]
+
+
+async def test_each_new_message_to_an_unknown_tab_is_asked_about_again(pw):
+    await baselined(pw)
+    pw.gateway.unknown = True
+    await pw.say("@gator/MergeBrain first")
+    await pw.say("2")
+    await pw.say("@gator/MergeBrain second")
+    assert pw.gateway.sent == []
+    assert pw.channel.posted[-1] == commands.mode_unknown("MergeBrain", bare=True)
+
+
+async def test_a_yes_to_a_busy_agent_is_kept_for_when_it_is_free(pw):
+    await baselined(pw)
+    pw.gateway.unknown = True
+    await pw.say("@gator/MergeBrain please rebase")
+    pw.gateway.refuse, pw.gateway.refuse_code, pw.gateway.refuse_state = "busy", "not_ready", "working"
+    await pw.say("1")
+    assert pw.channel.posted[-1] == commands.peer_queued("MergeBrain")
+    pw.gateway.refuse = None
+    pw.clock.now += 6
+    await pw.runner.tick()
+    await pw.settle()
+    assert pw.gateway.sent == [("MergeBrain", "please rebase", "Teams chat")]

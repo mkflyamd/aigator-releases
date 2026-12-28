@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+import agent_state
 import pty_client
 from pty_session import PtySession
 from pty_spawn import spawn_pty
@@ -613,6 +614,8 @@ async def agent_terminal_ws(ws: WebSocket, session_id: str, seq: int = 0):
                 if data:
                     entry.size_owner = ws
                     keystrokes.stamp(entry, data, answering=lambda: keystrokes.answering_a_prompt(session_id))
+                    if keystrokes.switches_mode(data):
+                        agent_state.forget_mode(session_id)
                     try:
                         entry.write(data)
                     except Exception:

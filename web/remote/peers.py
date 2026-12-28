@@ -110,7 +110,7 @@ class Resolved:
 
 class PeerGateway(Protocol):
     def entries(self) -> list[dict]: ...
-    async def deliver(self, peer: Peer, text: str, sender_name: str) -> Delivery: ...
+    async def deliver(self, peer: Peer, text: str, sender_name: str, *, allow_unknown: bool = False) -> Delivery: ...
 
 
 class WakeGateway:
@@ -126,8 +126,9 @@ class WakeGateway:
             if not e.get("remote_pinned") and not relay_settings.opted_out(f"pty:{e['pty_id']}")
         ]
 
-    async def deliver(self, peer: Peer, text: str, sender_name: str) -> Delivery:
-        """Raises PeerRefused when nothing was typed."""
+    async def deliver(self, peer: Peer, text: str, sender_name: str, *, allow_unknown: bool = False) -> Delivery:
+        """Raises PeerRefused when nothing was typed. `allow_unknown` is the person's yes to a session
+        whose permission mode is not known; one known to skip prompts is refused either way."""
         import agent_wake
 
         sender = {"name": sender_name}
@@ -135,12 +136,12 @@ class WakeGateway:
 
         async def before_type(pty_id: str) -> None:
             typed_into.append(pty_id)
-            await self._check_permission_mode(pty_id)
+            await self._check_permission_mode(pty_id, allow_unknown=allow_unknown)
 
         try:
             if peer.state == "suspended":
                 # Waking a session only to refuse it would leave it running for nobody.
-                _judge_mode(peer.entry.get("mode"))
+                _judge_mode(peer.entry.get("mode"), allow_unknown)
             result = await agent_wake.deliver_entry(
                 sender,
                 peer.entry,
@@ -157,12 +158,13 @@ class WakeGateway:
             ) from exc
         return Delivery(bool(result.get("woke")), typed_into[-1])
 
-    async def _check_permission_mode(self, pty_id: str) -> None:
+    async def _check_permission_mode(self, pty_id: str, *, allow_unknown: bool = False) -> None:
         """Only a session that asks before it acts is typed into: a person's chat message must not
-        be a way past the approval prompts. A mode that cannot be read is treated as unsafe."""
+        be a way past the approval prompts. A mode that is not known is refused until the person
+        says to send anyway."""
         import agent_wake
 
-        _judge_mode(await asyncio.to_thread(_read_mode, pty_id))
+        _judge_mode(await asyncio.to_thread(_read_mode, pty_id), allow_unknown)
         if await asyncio.to_thread(_screen_skips_prompts, pty_id):
             raise agent_wake.WakeRefused("unsafe_mode", _UNSAFE_REASON)
 
@@ -170,10 +172,13 @@ class WakeGateway:
 _UNSAFE_REASON = "It is set to run without asking for permission, so I will not message it."
 
 
-def _judge_mode(mode: str | None) -> None:
+def _judge_mode(mode: str | None, allow_unknown: bool = False) -> None:
+    import agent_state
     import agent_wake
 
-    if mode is None:
+    if mode in (None, agent_state.UNKNOWN_MODE):
+        if allow_unknown:
+            return
         raise agent_wake.WakeRefused(
             "unknown_mode",
             "It has not reported its permission mode, so I cannot tell whether it asks before acting. "
@@ -332,8 +337,8 @@ class PeerDirectory:
             self._cached = (now, await asyncio.to_thread(self._gateway.entries))
         return self._cached[1]
 
-    async def deliver(self, peer: Peer, text: str, sender_name: str) -> Delivery:
-        delivery = await self._gateway.deliver(peer, text, sender_name)
+    async def deliver(self, peer: Peer, text: str, sender_name: str, *, allow_unknown: bool = False) -> Delivery:
+        delivery = await self._gateway.deliver(peer, text, sender_name, allow_unknown=allow_unknown)
         self.limiter.record(peer.session_id)
         self._cached = None
         return delivery

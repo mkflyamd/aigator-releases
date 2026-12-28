@@ -842,6 +842,22 @@ def peer_refused(name: str, reason: str, permanent: bool = False) -> str:
     return system_reply(f"Did not send to {peer_label(name)}. {reason}", options)
 
 
+def mode_unknown(name: str, bare: bool) -> str:
+    """Asks before typing into a session whose permission mode is not known. `bare` when a plain digit will
+    be read, which needs the chat open."""
+    tag = "" if bare else f"@{gator_name()} "
+    return system_reply(
+        f"{peer_label(name)} has not said whether it asks before acting. If it doesn't, it will act without asking.\n"
+        "1. Send anyway\n2. Don't send\n"
+        f"Reply `{tag}1` or `{tag}2`.",
+        [],
+    )
+
+
+def mode_not_sent(name: str) -> str:
+    return system_reply(f"Did not send to {peer_label(name)}.", [])
+
+
 PEER_HOLD_SECONDS = 30 * 60
 
 

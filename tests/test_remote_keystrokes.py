@@ -152,3 +152,13 @@ def test_answering_a_prompt_reads_the_agent_state(monkeypatch, state, expected):
 
     monkeypatch.setattr(agent_state, "read_states", lambda ids: {i: {"state": state} for i in ids} if state else {})
     assert keystrokes.answering_a_prompt("p") is expected
+
+
+@pytest.mark.parametrize("data", ["[Z", "m", "[I[Z"])
+def test_the_keys_that_switch_the_mode_are_recognised(data):
+    assert keystrokes.switches_mode(data) is True
+
+
+@pytest.mark.parametrize("data", ["", "	", "m", "", "[A", "[200~[Z[201~"])
+def test_other_keys_and_pasted_text_do_not_switch_the_mode(data):
+    assert keystrokes.switches_mode(data) is False

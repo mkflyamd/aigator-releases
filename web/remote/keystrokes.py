@@ -24,6 +24,8 @@ _AUTOMATIC = re.compile(
 )
 _PASTE = re.compile(r"\x1b\[200~.*?\x1b\[201~", re.DOTALL)
 _NEUTRAL = frozenset("\x03\x1b")
+# Shift+Tab, and Alt+M which Claude Code uses on Windows terminals that cannot send it.
+_MODE_SWITCH = ("\x1b[Z", "\x1bm")
 
 
 def real_input(data: str) -> str:
@@ -33,6 +35,12 @@ def real_input(data: str) -> str:
 
 def is_keystroke(data: str) -> bool:
     return bool(real_input(data))
+
+
+def switches_mode(data: str) -> bool:
+    """Whether a person pressed a key that changes the agent's permission mode."""
+    typed = _PASTE.sub("", real_input(data))
+    return any(key in typed for key in _MODE_SWITCH)
 
 
 def _edits(text: str) -> bool:

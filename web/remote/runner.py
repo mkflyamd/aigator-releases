@@ -84,6 +84,7 @@ class _PeerWait:
     started: float
     next_try: float
     attempting: bool = False
+    allow_unknown: bool = False
     dropped: bool = False
 
 
@@ -598,6 +599,7 @@ class RemoteRunner:
             return False
         if message.created_at > 0 and self._clock() - message.created_at > limit(self._stale):
             return True
+        self._opens_window = False
         if command.kind == "open":
             self._already_open = self._window.open(message.created_at)
             if not self._already_open:
@@ -605,7 +607,6 @@ class RemoteRunner:
                 self._attachment_noticed = False
         elif command.kind in OPENS_WINDOW:
             self._window.extend()
-            self._opens_window = False
         elif command.kind not in ("stop_all", "bye"):
             self._window.extend()
         self._sent_at = message.created_at
@@ -1119,7 +1120,9 @@ class RemoteRunner:
         if chosen is not None and not any(e["session_id"] == peer.session_id for e in chosen):
             raise Refusal(commands.pick_not_chosen(peer.display) if pick else commands.peer_not_chosen(peer.display))
 
-    async def _message_peer(self, peer: Peer, text: str, project: Project | None = None) -> None:
+    async def _message_peer(
+        self, peer: Peer, text: str, project: Project | None = None, *, allow_unknown: bool = False
+    ) -> None:
         if not text:
             raise Refusal(commands.mention_needs_text(commands.peer_label(peer.name)))
         if peer.entry.get("ended"):
@@ -1135,19 +1138,23 @@ class RemoteRunner:
             await self._audit_refusal(peer.name, "peer_limit", "The hourly limit for that agent was reached.", text)
             raise Refusal(commands.peer_limit(peer.name, self._peers.limiter.limit, wait))
         if self._service.owes_reply(peer.pty_id):
-            await self._queue(peer, text, project)
+            await self._queue(peer, text, project, allow_unknown)
             return
         if asleep:
             await self._post(commands.peer_waking(peer.display))
         try:
-            delivery = await self._peers.deliver(peer, text, f"{self._channel.name.title()} chat")
+            delivery = await self._peers.deliver(
+                peer, text, f"{self._channel.name.title()} chat", allow_unknown=allow_unknown
+            )
         except PeerRefused as exc:
+            if exc.code == "unknown_mode" and await self._ask_unknown_mode(peer, text, project):
+                return
             if asleep and exc.code == "failed":
                 raise Refusal(commands.peer_wake_failed(peer.display, peer.spaceless)) from exc
             if asleep and exc.code == "not_ready":
                 raise Refusal(commands.peer_starting(peer.display)) from exc
             if exc.state == "working":
-                await self._queue(peer, text, project)
+                await self._queue(peer, text, project, allow_unknown)
                 return
             reason = f"{exc.reason}\n{exc.prompt}" if exc.prompt else exc.reason
             raise Refusal(
@@ -1164,11 +1171,33 @@ class RemoteRunner:
                 _log.warning("could not watch %s for its reply; the message was delivered", peer.name)
         await self._post(commands.peer_sent(peer.name, delivery.woke))
 
-    async def _queue(self, peer: Peer, text: str, project: Project | None) -> None:
+    async def _ask_unknown_mode(self, peer: Peer, text: str, project: Project | None) -> bool:
+        """Asks whether to send to a session whose permission mode is not known, keeping the message for
+        the answer. False while a prompt is showing, when a bare number would answer that instead."""
+        if self._prompt_showing():
+            return False
+        self._asked = ("unknown-mode", (peer, text, project), self._clock())
+        bare = self._window.is_open() or self._opens_window
+        await self._post(commands.mode_unknown(peer.name, bare))
+        return True
+
+    async def _send_unknown_mode(self, asked_about: Peer, text: str, project: Project | None) -> None:
+        """The person's yes. The agent is listed again, since one woken since has a new terminal, and it may
+        belong to another project than the default."""
+        peer, _ok = await self._find_peer(asked_about.session_id, refresh=True)
+        peer = peer or await self._peers.by_pty(asked_about.pty_id)
+        if peer is None or peer.session_id != asked_about.session_id:
+            raise Refusal(commands.summon_unreachable(asked_about.name))
+        await self._message_peer(peer, text, project, allow_unknown=True)
+
+    async def _queue(self, peer: Peer, text: str, project: Project | None, allow_unknown: bool = False) -> None:
         if peer.session_id in self._queued:
             raise Refusal(commands.peer_already_queued(peer.name))
         now = self._clock()
-        self._queued[peer.session_id] = _PeerWait(peer.session_id, peer, text, project, started=now, next_try=now + QUEUE_RETRY_SECONDS)
+        self._queued[peer.session_id] = _PeerWait(
+            peer.session_id, peer, text, project, started=now, next_try=now + QUEUE_RETRY_SECONDS,
+            allow_unknown=allow_unknown,
+        )
         await self._post(commands.peer_queued(peer.name))
 
     async def _tend_queued(self) -> None:
@@ -1224,7 +1253,9 @@ class RemoteRunner:
             if self._service.owes_reply(queued.peer.pty_id):
                 return
             try:
-                delivery = await self._peers.deliver(queued.peer, queued.text, f"{self._channel.name.title()} chat")
+                delivery = await self._peers.deliver(
+                    queued.peer, queued.text, f"{self._channel.name.title()} chat", allow_unknown=queued.allow_unknown
+                )
             except PeerRefused as exc:
                 if exc.state in QUEUE_STATES or exc.code == "busy":
                     if queued.dropped:
@@ -1232,6 +1263,8 @@ class RemoteRunner:
                         await self._announce_switched_off(queued)
                     return
                 self._queued.pop(queued.session_id, None)
+                if exc.code == "unknown_mode" and await self._ask_unknown_mode(queued.peer, queued.text, queued.project):
+                    return
                 await self._post(commands.peer_refused(queued.peer.name, exc.reason, permanent=exc.code not in TRANSIENT_REFUSALS))
                 return
             except Exception as exc:
@@ -1643,7 +1676,7 @@ class RemoteRunner:
         asked, digit = self._asked, text.strip().rstrip(".")
         if asked is None:
             return False
-        live_for = commands.HOLD_REMIND_SECONDS if asked[0] == "hold" else ASKED_SECONDS
+        live_for = commands.HOLD_REMIND_SECONDS if asked[0] in ("hold", "unknown-mode") else ASKED_SECONDS
         if digit not in ("1", "2") or self._clock() - asked[2] > live_for:
             self._asked = None
             return False
@@ -1652,6 +1685,13 @@ class RemoteRunner:
             return True
         kind, data, _ = asked
         self._asked = None
+        if kind == "unknown-mode":
+            peer, waiting_text, project = data
+            if digit == "1":
+                await self._send_unknown_mode(peer, waiting_text, project)
+            else:
+                await self._post(commands.mode_not_sent(peer.name))
+            return True
         if kind == "hold":
             box = self._outbox.get(data)
             waiting = self._waiting.get(data)

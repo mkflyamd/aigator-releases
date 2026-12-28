@@ -1159,3 +1159,7 @@ def test_confirming_over_the_route_remembers_the_choice_for_the_next_picker(clie
     assert body["confirmed"] is False
     assert {r["name"]: r["preticked"] for r in body["sessions"]} == {"One": False, "Two": True}
     assert state.last_away()["ids"] == ["s-2"]
+
+
+def test_a_mode_that_was_forgotten_carries_no_warning():
+    assert away.warning("unknown") == ""
