@@ -6,8 +6,10 @@ can ever skip it. Locked entries can each send a message or leave the sandbox.
 """
 from __future__ import annotations
 
+import contextvars
 import logging
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import secure_store
@@ -23,6 +25,8 @@ _NAME = "permissions/auto-approve"
 _VERSION = 1
 _LOCK = threading.Lock()
 _log = logging.getLogger(__name__)
+
+_used: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("auto_approved", default=None)
 
 _on: set[str] = set()
 _read_private: set[str] = set()
@@ -203,6 +207,48 @@ def covers(context_id: str | None, kind_id: str | None) -> bool:
     return True
 
 
+@contextmanager
+def collecting():
+    """The labels of what was answered for the user while one tool call ran."""
+    used: list[str] = []
+    token = _used.set(used)
+    try:
+        yield used
+    finally:
+        _used.reset(token)
+
+
+def record(label: str) -> None:
+    used = _used.get()
+    if used is not None and label not in used:
+        used.append(label)
+
+
+def answer(context_id: str | None, kind_id: str | None, label: str) -> bool:
+    """covers(), and the answer is recorded."""
+    if not covers(context_id, kind_id):
+        return False
+    record(label)
+    return True
+
+
+def _could_leak(context_id: str | None, read_paths, hosts) -> bool:
+    """Network access once private data is in reach: the same risk as opening a website."""
+    return bool(hosts) and (bool(read_paths) or has_read_private(context_id))
+
+
+def answer_access(context_id: str | None, read_paths, hosts) -> bool:
+    """answer() for code asking for more folders or network."""
+    return not _could_leak(context_id, read_paths, hosts) and answer(context_id, "access", "Extra folders or network")
+
+
+def access_note(context_id: str | None, read_paths, hosts) -> str:
+    note = still_asking(context_id, "access")
+    if note or not (is_on(context_id) and _could_leak(context_id, read_paths, hosts)):
+        return note
+    return _PRIVATE_DATA_NOTE
+
+
 # Tools whose result holds nothing of the user's. Anything else counts as private data, so a new tool fails safe.
 _NO_PRIVATE_DATA = frozenset({"fetch_webpage", "web_search", "read_skill", "request_skill", "ask_user",
                               "list_schedules", "mcp_connection_status", "schedule_task"})
@@ -213,6 +259,10 @@ def note_tool_result(context_id: str | None, tool_name: str) -> None:
         note_private_read(context_id)
 
 
+_PRIVATE_DATA_NOTE = ("Still asking with auto-approve on: this chat has read your private data, "
+                      "and a website could receive it.")
+
+
 def still_asking(context_id: str | None, kind_id: str | None) -> str:
     """Why a card is shown although the switch is on; "" when there is nothing to explain."""
     kind = _BY_ID.get(kind_id)
@@ -221,8 +271,7 @@ def still_asking(context_id: str | None, kind_id: str | None) -> str:
     if setting(kind_id) == ASK:
         return "Still asking: your auto-approve list says Ask for this."
     if kind_id == "websites" and has_read_private(context_id):
-        return ("Still asking with auto-approve on: this chat has read your private data, "
-                "and a website could receive it.")
+        return _PRIVATE_DATA_NOTE
     if kind_id in ("python", "shell") and not _sandbox_on():
         return "Still asking with auto-approve on: the code sandbox is off."
     return ""

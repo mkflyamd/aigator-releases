@@ -16,6 +16,7 @@ from uuid import uuid4
 import sandbox
 from sandbox import approvals as sandbox_approvals
 import permissions
+from permissions import auto_approve
 from runs.inline import RunRefused, launch_supervised, run_inline, with_run_fields
 from sandbox import host_requests, saved_permissions, task_grants
 from sandbox.command_programs import programs_in
@@ -712,6 +713,8 @@ def _shell_gate(cr, command, read_paths, write_paths, hosts, context_id, policy)
     saved_ok = policy.saved_permissions != "deny" and permissions.persistent_allowed()
     if saved_ok and saved_permissions.covers(read_s, write_s, hosts, programs):
         return "saved"
+    if auto_approve.answer_access(context_id, read_paths, hosts):
+        return "auto"
     if req is None:
         req = sandbox_approvals.create(
             tab, read_s, write_s, hosts, tool="run_shell", command=command,
@@ -725,6 +728,9 @@ def _shell_gate(cr, command, read_paths, write_paths, hosts, context_id, policy)
         "programs": list(req.programs or ()), "category": "sandbox:shell",
         "card": permissions.sandbox_card("run_shell", bool(req.saveable)),
     }
+    note = auto_approve.access_note(context_id, read_paths, hosts)
+    if note:
+        card["auto_note"] = note
     return {
         "approval_required": True, "request_id": req.id, "read_paths": card["read_paths"],
         "write_paths": card["write_paths"], "network_hosts": card["network_hosts"],

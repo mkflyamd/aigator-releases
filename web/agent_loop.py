@@ -432,7 +432,6 @@ def _any_tool_succeeded(results: list) -> bool:
 
 
 _saved_rule_hits: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("saved_rule_hits", default=None)
-_auto_used: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("auto_approved", default=None)
 
 
 def _summarize_tool_calls(tool_calls: list, results: list | None = None) -> list[dict]:
@@ -829,16 +828,12 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
     def _note_ungranted_runner(tool_name: str) -> None:
         """A runner can be offered before a turn without its card, so its use is named here."""
         import shared as _shared
-        used = _auto_used.get()
-        if used is None:
-            return
         for runner, label in auto_approve.RUNNER_LABELS.items():
             category = f"capability:{runner}"
             if (tool_name in _shared.SKILL_TOOLS_MAP.get(runner, ())
                     and permissions.decision(context_id, category) != "allow"
-                    and auto_approve.covers(context_id, auto_approve.kind_for_category(category))
-                    and label not in used):
-                used.append(label)
+                    and auto_approve.covers(context_id, auto_approve.kind_for_category(category))):
+                auto_approve.record(label)
 
     async def _request_browser_confirm(action: str, event_queue, *, title=None,
                                        allow_label=None, deny_label=None, diagram=None,
@@ -850,10 +845,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         "allowed" when the card has no permission category, or "auto" when auto-approve answered it.
         auto_kind is the card's entry in auto_approve.KINDS; None means it always asks.
         """
-        if auto_approve.covers(context_id, auto_kind):
-            used = _auto_used.get()
-            if used is not None:
-                used.append(auto_label)
+        if auto_approve.answer(context_id, auto_kind, auto_label):
             return "auto"
         from browser_agent import _pending_confirms, pop_confirm_scope
         confirm_id = str(uuid.uuid4())
@@ -1262,14 +1254,12 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
 
     async def _run_tool_block(tc, event_queue):
         hits: list[str] = []
-        used: list[str] = []
         token = _saved_rule_hits.set(hits)
-        auto_token = _auto_used.set(used)
         try:
-            result = await _run_tool_block_gated(tc, event_queue)
+            with auto_approve.collecting() as used:
+                result = await _run_tool_block_gated(tc, event_queue)
         finally:
             _saved_rule_hits.reset(token)
-            _auto_used.reset(auto_token)
         telemetry = result.get("_sandbox_telemetry") if isinstance(result, dict) else None
         if isinstance(telemetry, dict) and telemetry.get("approval") == "saved":
             hits.append("sandbox:shell")

@@ -15,6 +15,11 @@ from agent_loop import _failover_allowed, _make_tool_runner, _open_failover_cons
 from browser_agent import resolve_browser_confirm
 from permissions import auto_approve
 from routes.chat import ChatRequest, _ungranted_gated_deps
+from sandbox.policy import Policy
+from skills._files.local_access import require_local_read
+from skills.code_runner import tools as cr_tools
+from skills.code_runner.tools import _approval_gate
+from skills.shell_runner.tools import _shell_gate
 
 TAB = "tab-a"
 LIST_SAYS_ASK = "Still asking: your auto-approve list says Ask for this."
@@ -35,22 +40,22 @@ def on():
     auto_approve.turn_on(TAB)
 
 
-def _runner(calls, *, context_id=TAB, offered=None):
-    async def execute_tool(name, inputs):
+def _runner(calls, *, context_id=TAB, offered=None, execute_tool=None):
+    async def record_call(name, inputs):
         calls.append(name)
         return {"ok": True}
 
     run, _, _ = _make_tool_runner(
-        execute_tool, frozenset(), {}, lambda n, r: None, "safe",
+        execute_tool or record_call, frozenset(), {}, lambda n, r: None, "safe",
         context_id=context_id, offered_names=offered,
     )
     return run
 
 
-async def _call(name, inputs=None, *, calls=None, allow=False):
+async def _call(name, inputs=None, *, calls=None, allow=False, execute_tool=None):
     """(result, events) for one tool call; any card is answered with `allow`."""
     queue, events = asyncio.Queue(), []
-    run = _runner(calls if calls is not None else [])
+    run = _runner(calls if calls is not None else [], execute_tool=execute_tool)
     task = asyncio.ensure_future(run(SimpleNamespace(id="c1", name=name, inputs=inputs or {}), queue))
     while not (task.done() and queue.empty()):
         try:
@@ -222,3 +227,68 @@ async def test_a_runner_the_user_granted_is_not_named(on):
     ds.allow(TAB, "capability:code_runner")
     _, events = await _call("run_python", {"code": "1"})
     assert [e for e in events if e["kind"] == "auto_approved"] == []
+
+
+def _access(shell, *, read=(), hosts=(), context_id=TAB):
+    """The sandbox access gate of run_python or run_shell: its card, or how the access was approved."""
+    if shell:
+        out = _shell_gate(cr_tools, "curl x", list(read), [], list(hosts), context_id, Policy())
+        return out["_sandbox_approval"] if isinstance(out, dict) else out
+    out = _approval_gate(list(read), [], list(hosts), context_id, "code_runner")
+    return out["_sandbox_approval"] if isinstance(out, dict) else out[3]
+
+
+@pytest.mark.parametrize("shell", [False, True])
+def test_extra_access_asks_while_the_list_says_ask(on, tmp_path, shell):
+    assert _access(shell, read=[tmp_path])["auto_note"] == LIST_SAYS_ASK
+
+
+@pytest.mark.parametrize("shell", [False, True])
+def test_extra_access_runs_when_the_list_allows_it(on, tmp_path, shell):
+    auto_approve.set_setting("access", "allow")
+    with auto_approve.collecting() as used:
+        assert _access(shell, read=[tmp_path]) == "auto"
+    assert used == ["Extra folders or network"]
+
+
+@pytest.mark.parametrize("shell", [False, True])
+def test_a_scheduled_run_gets_no_extra_access(tmp_path, shell):
+    auto_approve.set_setting("access", "allow")
+    assert "request_id" in _access(shell, read=[tmp_path], context_id=None)
+
+
+@pytest.mark.parametrize("shell", [False, True])
+def test_network_access_asks_after_private_data_was_read(on, shell):
+    auto_approve.set_setting("access", "allow")
+    assert _access(shell, hosts=["example.com"]) == "auto"
+    auto_approve.note_private_read(TAB)
+    assert "read your private data" in _access(shell, hosts=["example.com"])["auto_note"]
+
+
+@pytest.mark.parametrize("shell", [False, True])
+def test_local_files_and_network_together_still_ask(on, tmp_path, shell):
+    auto_approve.set_setting("access", "allow")
+    card = _access(shell, read=[tmp_path], hosts=["example.com"])
+    assert "read your private data" in card["auto_note"]
+
+
+def test_uploading_a_local_file_follows_the_shared_entry(on, tmp_path):
+    source = tmp_path / "a.txt"
+    source.write_text("x", encoding="utf-8")
+    upload = lambda: require_local_read(TAB, str(source), "file_upload", "d/f", lambda: "Team folder")
+    assert upload()[1]["_sandbox_approval"]["auto_note"] == LIST_SAYS_ASK
+    auto_approve.set_setting("shared", "allow")
+    with auto_approve.collecting() as used:
+        assert upload()[1] is None
+    assert used == ["File upload (change)"]
+
+
+async def test_what_a_tool_answers_itself_is_reported(on):
+    async def execute_tool(name, inputs):
+        await asyncio.to_thread(auto_approve.record, "Extra folders or network")
+        return {"ok": True}
+
+    auto_approve.set_setting("shared", "allow")
+    result, events = await _call("update_onenote_page", {"page_id": "p"}, execute_tool=execute_tool)
+    assert {"kind": "auto_approved", "call_id": "c1",
+            "labels": ["OneNote (change)", "Extra folders or network"]} in events
