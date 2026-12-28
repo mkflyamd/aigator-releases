@@ -8,10 +8,10 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import permissions
-from permissions import registry
+from permissions import auto_approve, registry
 from security import verify_csrf
 
 router = APIRouter()
@@ -77,3 +77,57 @@ def remove_permission_rule(rule_id: str):
 def remove_all_permission_rules():
     permissions.remove_all_rules()
     return {"ok": True}
+
+
+class AutoApproveSwitch(BaseModel):
+    context_id: str = Field(min_length=1)
+    on: bool
+
+
+class AutoApproveEntry(BaseModel):
+    id: str
+    setting: Literal["ask", "allow"]
+
+
+def _change_list(change):
+    if not auto_approve.editable():
+        raise HTTPException(status_code=409, detail="Your administrator has locked this list.")
+    try:
+        change()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return {"ok": True}
+
+
+@router.get("/api/auto-approve", dependencies=[Depends(verify_csrf)])
+def auto_approve_state(context_id: str = ""):
+    return {
+        "available": auto_approve.available(),
+        "on": auto_approve.is_on(context_id),
+        "editable": auto_approve.editable(),
+        "kinds": [{"id": k.id, "label": k.label, "setting": auto_approve.setting(k.id), "locked": k.locked}
+                  for k in auto_approve.KINDS],
+    }
+
+
+@router.post("/api/auto-approve/session", dependencies=[Depends(verify_csrf)])
+def switch_auto_approve(body: AutoApproveSwitch):
+    if not body.on:
+        auto_approve.turn_off(body.context_id)
+    elif not auto_approve.available():
+        raise HTTPException(status_code=409, detail="Your administrator has turned off auto-approve.")
+    else:
+        auto_approve.turn_on(body.context_id)
+    return {"on": auto_approve.is_on(body.context_id)}
+
+
+@router.post("/api/auto-approve/kinds", dependencies=[Depends(verify_csrf)])
+def set_auto_approve_entry(body: AutoApproveEntry):
+    if not auto_approve.is_editable_kind(body.id):
+        raise HTTPException(status_code=404, detail="That entry cannot be changed.")
+    return _change_list(lambda: auto_approve.set_setting(body.id, body.setting))
+
+
+@router.delete("/api/auto-approve/kinds", dependencies=[Depends(verify_csrf)])
+def reset_auto_approve_list():
+    return _change_list(auto_approve.reset_settings)

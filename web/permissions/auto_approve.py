@@ -154,6 +154,18 @@ def set_setting(kind_id: str, value: str) -> None:
         secure_store.set_json(_NAME, {"version": _VERSION, "settings": {**stored, kind.id: value}})
 
 
+def reset_settings() -> None:
+    """Back to the defaults; also the way out of an unreadable list."""
+    if not editable():
+        raise ValueError("your administrator has locked this list")
+    with _LOCK:
+        secure_store.set_json(_NAME, {"version": _VERSION, "settings": {}})
+
+
+def is_editable_kind(kind_id: str) -> bool:
+    return kind_id in _BY_ID and not _BY_ID[kind_id].locked
+
+
 def available() -> bool:
     return load_policy().auto_approve != "deny"
 
