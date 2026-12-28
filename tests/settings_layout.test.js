@@ -41,8 +41,8 @@ assert.ok(detail < access.indexOf('id="permissions-admin-note"'));
 assert.ok(
   text(apps).includes(
     'Signs you out of Microsoft 365, Slack, Google and MCP servers, and removes saved Jira, ' +
-      'Confluence and GitHub tokens. Your AI model key, Web Apps logins and keys typed into ' +
-      'MCP settings stay.',
+      'Confluence and GitHub tokens. Your AI model key, ChatGPT and Copilot plan ' +
+      'sign-ins, Web Apps logins and keys typed into MCP settings stay.',
   ),
 );
 assert.match(apps, /id="clear-credentials-btn" class="btn-danger"/);
