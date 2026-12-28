@@ -19838,6 +19838,7 @@ form.addEventListener('submit', async (e) => {
           _abortCtrl = new AbortController();
           doSend();
         });
+        _appendAutoApprovedLine(prose, [...autoLabels]);
       }
     }
 
@@ -19889,6 +19890,7 @@ form.addEventListener('submit', async (e) => {
       _stoppedSpan.style.opacity = '.5';
       _stoppedSpan.textContent = 'Generation stopped.';
       prose.replaceChildren(_stoppedSpan);
+      _appendAutoApprovedLine(prose, [...autoLabels]);
     }
     msgDiv.classList.remove('typing');
     _setTabWorking(requestTabId, false);

@@ -360,6 +360,7 @@ test('a list the administrator locked is plain text with no reset', async () => 
   const p = await page({ editable: false });
   assert.equal(p.el('aa-reset').hidden, true);
   assert.equal(p.el('aa-settings-sub').textContent, 'Your administrator set this list.');
+  assert.equal(p.el('aa-menu-link').textContent, 'See the list');
   assert.equal(radios(rows(p)[0]).length, 0);
   assert.match(rows(p)[0].text, /Allow$/);
   assert.match(rows(p)[1].text, /Ask$/);

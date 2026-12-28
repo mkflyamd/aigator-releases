@@ -60,3 +60,53 @@ test('the app starts the script and keeps it up to date', () => {
   assert.match(source('_renderTabBar'), /GatorAutoApprove\?\.render\(\)/);
   assert.ok((APP.match(/GatorAutoApprove\?\.(refresh|reopen)\(\)/g) || []).length >= 3);
 });
+
+// Runs one inline block of the send handler against a reply that only records what is in it.
+function replyAfter(pattern, scope) {
+  const block = APP.match(pattern);
+  assert.ok(block, String(pattern));
+  const prose = {
+    children: [],
+    set innerHTML(html) {
+      this.children = [{ html }];
+    },
+    appendChild(node) {
+      this.children.push(node);
+    },
+    replaceChildren(...nodes) {
+      this.children = nodes;
+    },
+    querySelector: () => null,
+  };
+  vm.runInNewContext(`${source('_appendAutoApprovedLine')}\n${block[0]}`, {
+    window: {
+      GatorAutoApprove: {
+        savedLine: (labels) => (labels.length ? `Auto-approved: ${labels.join(', ')}` : ''),
+      },
+    },
+    document: { createElement: () => ({ style: {} }) },
+    escapeHtml: (text) => text,
+    autoLabels: new Set(['Python']),
+    full: '',
+    prose,
+    ...scope,
+  });
+  return prose.children.map((node) => node.textContent ?? node.html);
+}
+
+test('stopping before any text keeps the list of what already ran', () => {
+  const shown = replyAfter(/^    if \(_userStopped && !full\) \{[\s\S]*?^    \}$/m, {
+    _userStopped: true,
+  });
+  assert.deepEqual([...shown], ['Generation stopped.', 'Auto-approved: Python']);
+});
+
+test('a failed turn keeps the list of what already ran', () => {
+  const shown = replyAfter(
+    /^      if \(err\.name === 'AbortError'\) \{\n        \/\/ User[\s\S]*?^      \}$/m,
+    {
+      err: new Error('Stream connection failed'),
+    },
+  );
+  assert.equal(shown.at(-1), 'Auto-approved: Python');
+});

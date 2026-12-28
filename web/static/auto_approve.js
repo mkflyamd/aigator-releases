@@ -207,6 +207,7 @@
       toggle.disabled = !on && nothing;
     }
     write($('aa-menu-desc'), nothing ? NOTHING_TEXT : MENU_TEXT);
+    write($('aa-menu-link'), state.editable ? 'See or change the list' : 'See the list');
     write($('aa-menu-error'), 'Could not turn on auto-approve. Try again.');
     show($('aa-menu-error'), !on && turnOnFailed === tabId);
 
