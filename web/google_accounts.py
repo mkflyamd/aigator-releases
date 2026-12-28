@@ -5,6 +5,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -65,6 +66,20 @@ def has_sign_in(cfg: dict) -> bool:
 def forget_sign_ins() -> None:
     for path in _token_files():
         path.unlink(missing_ok=True)
+
+
+def host_start_env(args: list, state: pathlib.Path) -> dict[str, str]:
+    """A host start moves the server's home into `state`, so workspace-mcp is told to use the folder we read."""
+    if "workspace-mcp" not in args:
+        return {}
+    directory = credentials_dir()
+    # Sign-ins that earlier starts left in the server's own home.
+    for path in (state / ".google_workspace_mcp" / "credentials").glob("*.json"):
+        target = directory / path.name
+        if path.stem != "oauth_states" and not (target.exists() and target.stat().st_mtime >= path.stat().st_mtime):
+            directory.mkdir(parents=True, exist_ok=True)
+            shutil.move(path, target)
+    return {"WORKSPACE_MCP_CREDENTIALS_DIR": str(directory)}
 
 
 def auth_url_in(reply: str) -> str:
