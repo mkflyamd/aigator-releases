@@ -8,21 +8,41 @@ const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'static', 'app.
 const start = source.indexOf('let _googleSignInRun');
 const end = source.indexOf('async function _disconnectGoogleWorkspace');
 assert(start !== -1 && end > start, 'Google save/connect functions not found in app.js');
-const code = source.slice(start, end);
+const helpersStart = source.indexOf('function _setSignInMsg');
+const helpersEnd = source.indexOf('/* ── end sign-in messages');
+assert(helpersStart !== -1 && helpersEnd > helpersStart, 'sign-in message helper not found');
+const code = source.slice(helpersStart, helpersEnd) + source.slice(start, end);
 
 function el() {
   const classes = new Set();
+  const kids = [];
+  let text = '';
   return {
     value: '',
-    textContent: '',
+    get textContent() {
+      return text + kids.map((k) => k.textContent ?? k).join('');
+    },
+    set textContent(v) {
+      text = String(v);
+      kids.length = 0;
+    },
     className: '',
     disabled: false,
     style: {},
-    append(...kids) {
-      this.kids = kids;
+    append(...more) {
+      kids.push(...more);
     },
+    appendChild(kid) {
+      kids.push(kid);
+    },
+    addEventListener() {},
     setAttribute() {},
-    classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) },
+    removeAttribute() {},
+    classList: {
+      add: (...c) => c.forEach((x) => classes.add(x)),
+      remove: (...c) => c.forEach((x) => classes.delete(x)),
+      contains: (c) => classes.has(c),
+    },
   };
 }
 
@@ -86,10 +106,9 @@ test('a failed reconnect after a save says saved-but-reconnect-failed and keeps 
   const { context, els } = load({ ok: false, error: 'Port 8000 is in use by another program' });
   await context.save();
   const msg = els['google-ws-cred-msg'];
-  assert.match(msg.textContent, /Saved/);
-  assert.match(msg.textContent, /reconnecting to Google Workspace failed/);
+  assert.match(msg.textContent, /Saved, but Google Workspace didn't reconnect\. Try again\./);
   assert.match(msg.textContent, /Port 8000 is in use by another program/);
-  assert.strictEqual(msg.style.color, 'var(--warning)');
+  assert.ok(msg.classList.contains('si-msg--warn'));
 });
 
 test('a successful reconnect after a save clears the message', async () => {

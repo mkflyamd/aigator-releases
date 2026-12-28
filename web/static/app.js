@@ -131,6 +131,50 @@ function openExternal(url) {
   if (/^https:\/\//i.test(url)) window.open(url, '_blank');
 }
 
+/* ── Sign-in messages ──────────────────────────────────── */
+// The one message slot of each sign-in form, in Settings and in the sign-in modal.
+function _setSignInMsg(el, kind, text, raw) {
+  el.textContent = '';
+  if (el.style) el.style.color = '';
+  el.classList.remove('si-msg', 'si-msg--error', 'si-msg--warn', 'si-msg--ok', 'si-msg--progress');
+  el.removeAttribute('role');
+  if (!kind) return;
+  el.classList.add('si-msg', 'si-msg--' + kind);
+  el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+  const line = document.createElement('span');
+  line.textContent = text;
+  el.appendChild(line);
+  if (!raw) return;
+  const details = document.createElement('details');
+  details.className = 'si-tech';
+  const summary = document.createElement('summary');
+  summary.textContent = 'Technical details';
+  const body = document.createElement('div');
+  body.className = 'si-raw';
+  body.textContent = raw;
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'ac-link';
+  copy.textContent = 'Copy';
+  copy.addEventListener('click', () => {
+    navigator.clipboard.writeText(raw);
+    copy.textContent = 'Copied';
+  });
+  details.append(summary, body, copy);
+  el.appendChild(details);
+}
+
+function _m365Failure(error) {
+  if (/expired_token|AADSTS70020/i.test(error)) {
+    return { text: 'The code expired before sign-in finished.', button: 'Get a new code' };
+  }
+  if (/authorization_declined|access_denied/i.test(error)) {
+    return { text: 'Sign-in was cancelled.', button: 'Try again' };
+  }
+  return { text: "Microsoft sign-in didn't work.", button: 'Try again' };
+}
+/* ── end sign-in messages ──────────────────────────────── */
+
 function removeClosest(el, selector) {
   el.closest(selector)?.remove();
 }
@@ -8433,10 +8477,24 @@ const deviceUrlEl = document.getElementById('device-url');
 const deviceCodeVal = document.getElementById('device-code-value');
 let _devicePollTimer = null;
 
+document.getElementById('device-open-btn').addEventListener('click', () => {
+  navigator.clipboard.writeText(deviceCodeVal.textContent);
+  openExternal(document.getElementById('device-url-alt').href);
+});
+
+function _showDeviceFailure(error) {
+  const failure = _m365Failure(error);
+  deviceCodeBox.classList.add('hidden');
+  _setSignInMsg(deviceMsg, 'error', failure.text, error);
+  deviceStartBtn.textContent = failure.button;
+  deviceStartBtn.disabled = false;
+  deviceStartBtn.classList.remove('si-waiting');
+}
+
 deviceStartBtn.addEventListener('click', async () => {
   deviceStartBtn.disabled = true;
-  deviceMsg.textContent = 'Starting…';
-  deviceMsg.style.color = 'var(--text-dim)';
+  deviceStartBtn.textContent = 'Sign in with Microsoft';
+  _setSignInMsg(deviceMsg, 'progress', 'Starting…');
   deviceCodeBox.classList.add('hidden');
   try {
     const res = await fetch('/api/auth/device/start', { method: 'POST' });
@@ -8445,13 +8503,15 @@ deviceStartBtn.addEventListener('click', async () => {
     deviceUrlEl.href = d.url;
     deviceUrlEl.textContent = d.url;
     deviceCodeVal.textContent = d.user_code;
+    const altUrl = document.getElementById('device-url-alt');
+    altUrl.href = d.url;
+    altUrl.textContent = d.url.replace(/^https:\/\/(www\.)?/, '');
     deviceCodeBox.classList.remove('hidden');
-    deviceMsg.textContent = '';
+    deviceStartBtn.classList.add('si-waiting');
+    _setSignInMsg(deviceMsg, 'progress', 'Waiting for you to sign in…');
     _pollDeviceCode(d.device_code, d.url);
   } catch (err) {
-    deviceMsg.textContent = '✗ ' + err.message;
-    deviceMsg.style.color = 'var(--danger)';
-    deviceStartBtn.disabled = false;
+    _showDeviceFailure(err.message);
   }
 });
 
@@ -8469,24 +8529,21 @@ function _pollDeviceCode(deviceCode, url) {
       if (d.ok) {
         keepPolling = false;
         deviceCodeBox.classList.add('hidden');
-        deviceMsg.textContent = '✓ Signed in successfully';
-        deviceMsg.style.color = 'var(--success)';
+        _setSignInMsg(deviceMsg, 'ok', 'Signed in successfully');
         deviceStartBtn.disabled = false;
-        deviceStartBtn.textContent = 'Sign in again →';
+        deviceStartBtn.classList.remove('si-waiting');
+        deviceStartBtn.textContent = 'Sign in with Microsoft';
         checkAuthStatus();
         checkSkillConnectionStatus();
         setTimeout(() => {
-          deviceMsg.textContent = '';
+          _setSignInMsg(deviceMsg, '');
         }, 4000);
         if (!settingsDrawer.classList.contains('is-open') && !window.gatorAppConnect?.isOpen()) {
           _showConnectivityToast('Microsoft 365 sign-in successful', 'success');
         }
       } else if (!d.pending) {
         keepPolling = false;
-        deviceCodeBox.classList.add('hidden');
-        deviceMsg.textContent = '✗ ' + (d.error || 'Sign-in failed');
-        deviceMsg.style.color = 'var(--danger)';
-        deviceStartBtn.disabled = false;
+        _showDeviceFailure(d.error || 'Sign-in failed');
         if (!settingsDrawer.classList.contains('is-open') && !window.gatorAppConnect?.isOpen()) {
           _showConnectivityToast('Microsoft 365 sign-in failed', 'error');
         }
@@ -8508,7 +8565,7 @@ const slackAuthMsg = document.getElementById('slack-auth-msg');
 if (slackSigninBtn)
   slackSigninBtn.addEventListener('click', async () => {
     slackSigninBtn.disabled = true;
-    slackAuthMsg.textContent = '';
+    _setSignInMsg(slackAuthMsg, '');
     const _inShell = typeof window.gatorShell !== 'undefined' && !!window.gatorShell.isShell;
     let popup = null;
     let poll = null;
@@ -8527,15 +8584,13 @@ if (slackSigninBtn)
       cleanup();
       slackSigninBtn.disabled = false;
       if (ev.data.type === 'slack-auth-ok') {
-        slackAuthMsg.textContent = 'Connected!';
-        slackAuthMsg.style.color = 'var(--success)';
+        _setSignInMsg(slackAuthMsg, 'ok', 'Connected!');
         slackSigninBtn.textContent = 'Reconnect';
         setTimeout(() => {
-          slackAuthMsg.textContent = '';
+          _setSignInMsg(slackAuthMsg, '');
         }, 4000);
       } else {
-        slackAuthMsg.textContent = 'Slack authentication was not completed.';
-        slackAuthMsg.style.color = 'var(--danger)';
+        _setSignInMsg(slackAuthMsg, 'warn', "Slack sign-in didn't finish. Try again.");
       }
       checkSlackStatus();
       checkSkillConnectionStatus();
@@ -8546,9 +8601,11 @@ if (slackSigninBtn)
       if (!_inShell) {
         popup = window.open('about:blank', 'slack-auth', 'width=600,height=700');
         if (!popup) {
-          slackAuthMsg.textContent =
-            'Popup blocked — please allow popups for this site and try again.';
-          slackAuthMsg.style.color = 'var(--danger)';
+          _setSignInMsg(
+            slackAuthMsg,
+            'error',
+            'Popup blocked — please allow popups for this site and try again.',
+          );
           slackSigninBtn.disabled = false;
           return;
         }
@@ -8565,19 +8622,17 @@ if (slackSigninBtn)
         // (skips the Enterprise-Grid workspace picker). Not the pane — a standalone
         // window — so no pane hijacking or stray tabs. The backend callback server
         // saves the token; we just wait for the popup to finish.
-        slackAuthMsg.textContent = 'Approve in the Slack window…';
-        slackAuthMsg.style.color = 'var(--text-dim)';
+        _setSignInMsg(slackAuthMsg, 'progress', 'Approve Gator in the Slack window…');
         const result = await window.gatorShell.slackOAuthOpen(d.url);
         slackSigninBtn.disabled = false;
         if (result && result.ok) {
-          slackAuthMsg.textContent = 'Connected!';
-          slackAuthMsg.style.color = 'var(--success)';
+          _setSignInMsg(slackAuthMsg, 'ok', 'Connected!');
           slackSigninBtn.textContent = 'Reconnect';
           setTimeout(() => {
-            slackAuthMsg.textContent = '';
+            _setSignInMsg(slackAuthMsg, '');
           }, 4000);
         } else {
-          slackAuthMsg.textContent = '';
+          _setSignInMsg(slackAuthMsg, 'warn', "Slack sign-in didn't finish. Try again.");
         }
         // Re-check status regardless (covers manual-close after consent).
         setTimeout(() => {
@@ -8590,17 +8645,21 @@ if (slackSigninBtn)
       // Browser mode: navigate the synchronously opened popup after OAuth starts.
       if (!popup || popup.closed) {
         cleanup();
-        slackAuthMsg.textContent =
-          'Popup blocked — please allow popups for this site and try again.';
-        slackAuthMsg.style.color = 'var(--danger)';
+        _setSignInMsg(
+          slackAuthMsg,
+          'error',
+          'Popup blocked — please allow popups for this site and try again.',
+        );
         slackSigninBtn.disabled = false;
         return;
       }
       popup.location.href = d.url;
+      _setSignInMsg(slackAuthMsg, 'progress', 'Approve Gator in the Slack window…');
       window.addEventListener('message', handler);
       poll = setInterval(() => {
         if (popup.closed) {
           cleanup();
+          _setSignInMsg(slackAuthMsg, '');
           slackSigninBtn.disabled = false;
           setTimeout(() => {
             checkSlackStatus();
@@ -8611,8 +8670,7 @@ if (slackSigninBtn)
     } catch (err) {
       if (popup && !popup.closed) popup.close();
       cleanup();
-      slackAuthMsg.textContent = err.message || 'Failed to start auth';
-      slackAuthMsg.style.color = 'var(--danger)';
+      _setSignInMsg(slackAuthMsg, 'error', "Slack sign-in didn't start. Try again.", err.message);
       slackSigninBtn.disabled = false;
     }
   });
@@ -8664,6 +8722,11 @@ const ATLASSIAN_SITE_PLACEHOLDERS = {
   ],
 };
 
+const ATLASSIAN_SITE_EXAMPLES = {
+  jira: 'https://your-org.atlassian.net',
+  confluence: 'https://your-org.atlassian.net/wiki',
+};
+
 // First row is the primary site; any further rows share its email + token.
 function addAtlassianSiteRow(kind, value = '') {
   const list = atlassianSiteLists[kind];
@@ -8677,6 +8740,7 @@ function addAtlassianSiteRow(kind, value = '') {
   input.autocomplete = 'off';
   input.spellcheck = false;
   input.placeholder = ATLASSIAN_SITE_PLACEHOLDERS[kind][isPrimary ? 0 : 1];
+  if (isPrimary) input.dataset.acPlaceholder = ATLASSIAN_SITE_EXAMPLES[kind];
   input.value = value;
   row.appendChild(input);
   if (isPrimary) {
@@ -8695,6 +8759,7 @@ function addAtlassianSiteRow(kind, value = '') {
     row.appendChild(remove);
   }
   list.appendChild(row);
+  window.gatorAppConnect?.shortenPlaceholders();
   return input;
 }
 
@@ -8805,10 +8870,12 @@ atlassianSaveBtn.addEventListener('click', async () => {
   const [jiraUrl = '', ...jiraExtras] = atlassianSiteValues('jira');
   const [confUrl = '', ...confExtras] = atlassianSiteValues('confluence');
   if (!email || !token) {
-    atlassianMsg.textContent = 'Email and token are required.';
+    _setSignInMsg(atlassianMsg, 'error', 'Email and token are required.');
     return;
   }
-  atlassianMsg.textContent = 'Saving…';
+  atlassianSaveBtn.disabled = true;
+  _setSignInMsg(atlassianMsg, 'progress', 'Saving…');
+  const refused = "Atlassian didn't accept that email and token.";
   try {
     const [jr, cr] = await Promise.all([
       fetch('/api/config/jira', {
@@ -8832,24 +8899,32 @@ atlassianSaveBtn.addEventListener('click', async () => {
         if (err) failures.push(`${kind === 'jira' ? 'Jira' : 'Confluence'}: ${err}`);
       }
       if (failures.length) {
-        atlassianMsg.textContent = 'Saved, but additional sites failed: ' + failures.join(' | ');
+        _setSignInMsg(
+          atlassianMsg,
+          'warn',
+          'Saved, but some additional sites failed.',
+          failures.join(' | '),
+        );
+        atlassianSaveBtn.disabled = false;
         return;
       }
-      atlassianMsg.textContent = 'Direct API connected.';
+      _setSignInMsg(atlassianMsg, 'ok', 'Direct API connected.');
       atlassianDot.className = 'section-status st-ok';
       atlassianDetail.textContent = email;
       atlassianSaveBtn.textContent = 'Reconnect';
       if (typeof _loadMcpConnections === 'function') await _loadMcpConnections();
       if (typeof checkSkillConnectionStatus === 'function') await checkSkillConnectionStatus();
       setTimeout(() => {
-        atlassianMsg.textContent = '';
+        _setSignInMsg(atlassianMsg, '');
       }, 3000);
     } else {
-      atlassianMsg.textContent = jr.error || cr.error || 'Save failed.';
+      const why = jr.error || cr.error || jr.detail || cr.detail;
+      _setSignInMsg(atlassianMsg, 'error', refused, why);
     }
   } catch (err) {
-    atlassianMsg.textContent = 'Error: ' + err.message;
+    _setSignInMsg(atlassianMsg, 'error', "Couldn't save your Atlassian sign-in.", err.message);
   }
+  atlassianSaveBtn.disabled = false;
 });
 
 // Atlassian MCP is the explicit Atlassian SSO/site-selection path.
@@ -8864,6 +8939,7 @@ if (atlassianAddSiteBtn)
       'Connecting Atlassian MCP…',
       () => controller.abort(),
     );
+    _setSignInMsg(atlassianMsg, '');
     atlassianMsg.textContent = 'Opening Atlassian sign-in…';
     try {
       popup = window.open(
@@ -8970,18 +9046,15 @@ async function saveGithub() {
   if (url && !/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) url = `https://${url}`;
   const token = githubTokenInput.value.trim();
   if (!url) {
-    githubMsg.textContent = 'GitHub URL is required';
-    githubMsg.style.color = 'var(--danger)';
+    _setSignInMsg(githubMsg, 'error', 'GitHub URL is required.');
     return;
   }
   if (!token) {
-    githubMsg.textContent = 'Access token is required';
-    githubMsg.style.color = 'var(--danger)';
+    _setSignInMsg(githubMsg, 'error', 'Access token is required.');
     return;
   }
   githubSaveBtn.disabled = true;
-  githubMsg.textContent = 'Verifying…';
-  githubMsg.style.color = 'var(--text-sub)';
+  _setSignInMsg(githubMsg, 'progress', 'Checking your token…');
   try {
     const res = await fetch('/api/config/github', {
       method: 'POST',
@@ -8990,11 +9063,9 @@ async function saveGithub() {
     });
     const d = await res.json();
     if (!res.ok) {
-      githubMsg.textContent = '✗ ' + (d.detail || 'Failed');
-      githubMsg.style.color = 'var(--danger)';
+      _setSignInMsg(githubMsg, 'error', "GitHub didn't accept that token.", d.detail);
     } else {
-      githubMsg.textContent = `✓ Connected as ${d.user}`;
-      githubMsg.style.color = 'var(--success)';
+      _setSignInMsg(githubMsg, 'ok', `Connected as ${d.user}`);
       if (window.gatorShell && window.gatorShell.refreshGitHub) {
         window.gatorShell.refreshGitHub(d.base_url);
       }
@@ -9002,12 +9073,11 @@ async function saveGithub() {
       checkGithubStatus();
       checkSkillConnectionStatus();
       setTimeout(() => {
-        githubMsg.textContent = '';
+        _setSignInMsg(githubMsg, '');
       }, 5000);
     }
   } catch (err) {
-    githubMsg.textContent = '✗ ' + err.message;
-    githubMsg.style.color = 'var(--danger)';
+    _setSignInMsg(githubMsg, 'error', "Couldn't save your GitHub sign-in.", err.message);
   }
   githubSaveBtn.disabled = false;
 }
@@ -24221,6 +24291,7 @@ function addGoogleAccountRow(value = '', signedIn = null) {
   input.autocomplete = 'off';
   input.spellcheck = false;
   input.placeholder = isDefault ? 'Your Google email (e.g. you@gmail.com)' : 'Another Google email';
+  if (isDefault) input.dataset.acPlaceholder = 'you@gmail.com';
   input.value = value;
   row.appendChild(input);
   if (signedIn !== null) {
@@ -24245,6 +24316,7 @@ function addGoogleAccountRow(value = '', signedIn = null) {
     row.appendChild(remove);
   }
   list.appendChild(row);
+  window.gatorAppConnect?.shortenPlaceholders();
   return input;
 }
 
@@ -24285,13 +24357,16 @@ async function _refreshGoogleWsCredentials() {
     const msg = document.getElementById('google-ws-cred-msg');
     const clientId = cfg.google_oauth_client_id || '';
     const clientSecret = cfg.google_oauth_client_secret || '';
+    // The sign-in modal hides the client fields once a client is saved.
+    document
+      .getElementById('google-ws-entry')
+      ?.classList.toggle('si-saved-client', !!(clientId && clientSecret));
     if (clientId && clientSecret) {
       if (cidInput && !cidInput.value) cidInput.value = clientId;
       if (csecInput && !csecInput.value) csecInput.value = clientSecret;
       if (saveBtn) saveBtn.textContent = 'Update';
-      if (msg && !msg.textContent) {
-        msg.textContent = '✓ Credentials configured';
-        msg.style.color = 'var(--success)';
+      if (msg && !msg.textContent && !window.gatorAppConnect?.isOpen()) {
+        _setSignInMsg(msg, 'ok', 'Credentials configured');
       }
     }
   } catch {}
@@ -24302,8 +24377,7 @@ let _googleSignInRun = 0;
 // The Workspace server receives Google's callback, so all that is left here is to open the page and wait.
 async function _signInGoogle(email, msg) {
   const run = ++_googleSignInRun;
-  msg.textContent = 'Opening Google sign-in…';
-  msg.style.color = 'var(--text-sub)';
+  _setSignInMsg(msg, 'progress', 'Opening Google sign-in…');
   const res = await fetch('/api/config/google/signin', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -24311,8 +24385,7 @@ async function _signInGoogle(email, msg) {
   });
   const d = await res.json();
   if (!res.ok) {
-    msg.textContent = '✗ ' + (d.detail || 'Could not start Google sign-in');
-    msg.style.color = 'var(--danger)';
+    _setSignInMsg(msg, 'error', "Google sign-in didn't start. Try again.", d.detail);
     return;
   }
   openExternal(d.url);
@@ -24320,9 +24393,10 @@ async function _signInGoogle(email, msg) {
   link.href = d.url;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
+  link.className = 'si-reopen';
   link.textContent = 'Open the sign-in page again';
-  msg.textContent = '';
-  msg.append('Finish signing in with Google in your browser. ', link);
+  _setSignInMsg(msg, 'progress', 'Finish signing in with Google in your browser.');
+  msg.append(link);
   _awaitGoogleSignIn(run, email, msg);
 }
 
@@ -24334,14 +24408,13 @@ async function _awaitGoogleSignIn(run, email, msg) {
     try {
       const status = await (await fetch('/api/config/google/status')).json();
       if ((status.accounts || []).some((a) => a.email === email && a.signed_in)) {
-        msg.textContent = '';
+        _setSignInMsg(msg, '');
         await checkSkillConnectionStatus();
         return;
       }
     } catch {}
   }
-  msg.textContent = 'Google sign-in was not finished. Use Sign in with Google to try again.';
-  msg.style.color = 'var(--warning)';
+  _setSignInMsg(msg, 'warn', "Google sign-in didn't finish. Try again.");
 }
 
 async function _saveGoogleWsCredentials() {
@@ -24352,21 +24425,18 @@ async function _saveGoogleWsCredentials() {
   const clientId = cidInput.value.trim();
   const clientSecret = csecInput.value.trim();
   if (!clientId || !clientSecret) {
-    msg.textContent = 'Client ID and Client Secret are both required';
-    msg.style.color = 'var(--danger)';
+    _setSignInMsg(msg, 'error', 'Client ID and client secret are both required.');
     return;
   }
   // In the sign-in modal this button also signs the user in, which needs an account.
   const signInHere = window.gatorAppConnect?.isOpen() === true;
   const email = (googleAccountValues()[0] || '').toLowerCase();
   if (signInHere && !email) {
-    msg.textContent = 'Enter the Google account email to sign in with';
-    msg.style.color = 'var(--danger)';
+    _setSignInMsg(msg, 'error', 'Enter the Google account email to sign in with.');
     return;
   }
   saveBtn.disabled = true;
-  msg.textContent = 'Saving…';
-  msg.style.color = 'var(--text-sub)';
+  _setSignInMsg(msg, 'progress', 'Saving…');
   try {
     const res = await fetch('/api/config/google', {
       method: 'POST',
@@ -24379,15 +24449,13 @@ async function _saveGoogleWsCredentials() {
     });
     const d = await res.json();
     if (!res.ok) {
-      msg.textContent = '✗ ' + (d.detail || 'Failed to save');
-      msg.style.color = 'var(--danger)';
+      _setSignInMsg(msg, 'error', "Couldn't save your Google client.", d.detail);
       saveBtn.disabled = false;
       return;
     }
     saveBtn.textContent = 'Update';
     // Always reconnect: the running server only reads the client secret and
     // default account at launch, so a changed value must restart it.
-    msg.style.color = 'var(--text-sub)';
     saveBtn.textContent = 'Updating…';
     const stopProgress = _showGoogleWsProgress(msg);
     let connected = false;
@@ -24398,7 +24466,7 @@ async function _saveGoogleWsCredentials() {
       saveBtn.textContent = 'Update';
     }
     if (connected) {
-      msg.textContent = '';
+      _setSignInMsg(msg, '');
       if (signInHere) {
         const status = await (await fetch('/api/config/google/status')).json();
         const done = (status.accounts || []).some((a) => a.email === email && a.signed_in);
@@ -24407,16 +24475,11 @@ async function _saveGoogleWsCredentials() {
     } else {
       const detailText = document.getElementById('google-ws-detail')?.textContent || '';
       const why = detailText.replace(/^Failed:\s*/, '');
-      msg.textContent =
-        '✓ Saved — but reconnecting to Google Workspace failed' +
-        (why ? ': ' + why : '') +
-        '. Use Connect to try again.';
-      msg.style.color = 'var(--warning)';
+      _setSignInMsg(msg, 'warn', "Saved, but Google Workspace didn't reconnect. Try again.", why);
     }
     _refreshGoogleWsCredentials();
   } catch (err) {
-    msg.textContent = '✗ ' + err.message;
-    msg.style.color = 'var(--danger)';
+    _setSignInMsg(msg, 'error', "Google sign-in didn't work. Try again.", err.message);
   }
   saveBtn.disabled = false;
 }
@@ -24431,18 +24494,22 @@ function _showGoogleWsProgress(msg) {
   icon.textContent = '🐊';
   const label = document.createElement('span');
   label.setAttribute('role', 'status');
+  // Until the connect writes a stage, the row still holds its earlier status.
+  const before = document.getElementById('google-ws-detail')?.textContent;
   const paint = () => {
-    const stage = document.getElementById('google-ws-detail')?.textContent || '';
+    const now = document.getElementById('google-ws-detail')?.textContent;
+    const stage = now === before ? '' : now;
     const slow = Date.now() - started > 15000 ? ' The first start can take a minute.' : '';
     label.textContent = ' Saved. ' + (stage || 'Connecting…') + slow;
   };
+  _setSignInMsg(msg, 'progress', '');
   msg.textContent = '';
   msg.append(icon, label);
   paint();
   const timer = setInterval(paint, 500);
   return () => {
     clearInterval(timer);
-    msg.textContent = '';
+    _setSignInMsg(msg, '');
   };
 }
 
@@ -24776,6 +24843,10 @@ function _initGoogleWorkspaceSettings() {
   _refreshGoogleWsCredentials();
   const credSaveBtn = document.getElementById('google-ws-cred-save-btn');
   if (credSaveBtn) credSaveBtn.addEventListener('click', () => _saveGoogleWsCredentials());
+  document.getElementById('google-ws-change-client')?.addEventListener('click', () => {
+    document.getElementById('google-ws-entry')?.classList.remove('si-saved-client');
+    document.getElementById('google-ws-client-id-input')?.focus();
+  });
   document.getElementById('google-ws-add-account')?.addEventListener('click', () => {
     const input = addGoogleAccountRow();
     if (input) input.focus();

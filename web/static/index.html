@@ -550,16 +550,23 @@
                 <div class="srow-sub" id="auth-detail">Checking…</div>
               </div>
               <div class="srow-actions" id="device-flow-entry">
-                <button id="device-start-btn" class="btn-primary">Sign in with Microsoft →</button>
+                <button id="device-start-btn" class="btn-primary">Sign in with Microsoft</button>
                 <span id="device-msg" class="field-msg"></span>
               </div>
             </div>
             <div id="device-code-box" class="device-code-box hidden" style="margin-left: 22px">
-              <div class="device-code-label">Open this URL in your browser and enter the code:</div>
-              <a id="device-url" href="#" target="_blank" class="device-url"></a>
+              <div class="device-code-label ac-settings-only">
+                Open this URL in your browser and enter the code:
+              </div>
+              <a id="device-url" href="#" target="_blank" class="device-url ac-settings-only"></a>
+              <div class="device-code-label ac-only">Your sign-in code</div>
               <div class="device-code-value" id="device-code-value"></div>
-              <div class="device-code-hint">
-                Waiting for sign-in<span class="dots-anim">...</span>
+              <button type="button" class="btn-primary ac-only" id="device-open-btn">
+                Copy code and open Microsoft ↗
+              </button>
+              <div class="device-code-hint ac-only">
+                Or go to <a id="device-url-alt" href="#" target="_blank" rel="noopener"></a> and enter
+                the code.
               </div>
             </div>
 
@@ -610,26 +617,20 @@
               <div class="key-hint ac-settings-only" style="margin-bottom: 6px">
                 <strong>Direct site access</strong> — connect one known Jira and Confluence site.
               </div>
-              <div class="key-hint" style="margin-bottom: 2px">
-                <span class="ac-settings-only">Same token works for both.</span>
-                <a
-                  href="https://id.atlassian.com/manage-profile/security/api-tokens"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  >Create API token ↗</a
-                >
-                — use <strong>Create API token</strong> (not "with scopes").
-              </div>
+              <label class="ac-label ac-only" for="atlassian-email-input">Atlassian email</label>
               <input
                 id="atlassian-email-input"
+                data-ac-placeholder="you@company.com"
                 type="email"
                 class="key-field"
                 placeholder="Atlassian email (e.g. you@company.com)"
                 autocomplete="off"
               />
+              <label class="ac-label ac-only" for="atlassian-token-input">API token</label>
               <div class="si-secret">
                 <input
                   id="atlassian-token-input"
+                  data-ac-placeholder=""
                   type="password"
                   class="key-field"
                   placeholder="API token"
@@ -658,7 +659,18 @@
                   </svg>
                 </button>
               </div>
+              <div class="key-hint si-under">
+                <span class="ac-settings-only">Same token works for both.</span>
+                <a
+                  href="https://id.atlassian.com/manage-profile/security/api-tokens"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Create API token ↗</a
+                >
+                — choose <strong>Create API token</strong>, not "with scopes".
+              </div>
               <div class="site-section" id="atlassian-jira-sites" data-kind="jira">
+                <label class="ac-label ac-only">Jira site</label>
                 <div class="site-section-head">
                   <span class="site-section-title">Jira sites</span>
                   <button type="button" class="site-add-btn" data-add="jira">
@@ -668,6 +680,7 @@
                 <div class="site-list"></div>
               </div>
               <div class="site-section" id="atlassian-confluence-sites" data-kind="confluence">
+                <label class="ac-label ac-only">Confluence site</label>
                 <div class="site-section-head">
                   <span class="site-section-title">Confluence sites</span>
                   <button type="button" class="site-add-btn" data-add="confluence">
@@ -720,16 +733,19 @@
               <div class="srow-actions"></div>
             </div>
             <div class="sform-card" id="github-entry">
+              <label class="ac-label ac-only" for="github-url-input">GitHub URL</label>
               <input
                 id="github-url-input"
                 type="text"
                 class="key-field"
-                placeholder="GitHub URL — https://github.com or https://github.example.com"
+                placeholder="https://github.com"
                 autocomplete="off"
               />
+              <label class="ac-label ac-only" for="github-token-input">Personal access token</label>
               <div class="si-secret">
                 <input
                   id="github-token-input"
+                  data-ac-placeholder=""
                   type="password"
                   class="key-field"
                   placeholder="Personal Access Token"
@@ -758,8 +774,9 @@
                   </svg>
                 </button>
               </div>
-              <div class="key-hint">
-                Scopes: <strong>repo · read:user · read:org</strong> — use a classic token.
+              <div class="key-hint si-under">
+                Classic token with <strong>repo</strong>, <strong>read:user</strong> and
+                <strong>read:org</strong>.
                 <a
                   href="https://github.com/settings/tokens"
                   target="_blank"
@@ -847,16 +864,24 @@
                 — create a <strong>Web application</strong> client with redirect URI
                 <code id="google-ws-redirect-uri">http://localhost:8080/oauth2callback</code>.
               </div>
+              <label class="ac-label si-client-field ac-only" for="google-ws-client-id-input">
+                Client ID
+              </label>
               <input
                 id="google-ws-client-id-input"
+                data-ac-placeholder="1234567890-abc.apps.googleusercontent.com"
                 type="text"
-                class="key-field"
+                class="key-field si-client-field"
                 placeholder="Client ID (e.g. 1234567890-abc.apps.googleusercontent.com)"
                 autocomplete="off"
               />
-              <div class="si-secret">
+              <label class="ac-label si-client-field ac-only" for="google-ws-client-secret-input">
+                Client secret
+              </label>
+              <div class="si-secret si-client-field">
                 <input
                   id="google-ws-client-secret-input"
+                  data-ac-placeholder="GOCSPX-…"
                   type="password"
                   class="key-field"
                   placeholder="Client Secret (GOCSPX-…)"
@@ -886,6 +911,7 @@
                 </button>
               </div>
               <div class="site-section" id="google-ws-accounts">
+                <label class="ac-label ac-only">Google account email</label>
                 <div class="site-section-head">
                   <span class="site-section-title">Google accounts</span>
                   <button
@@ -897,6 +923,10 @@
                   </button>
                 </div>
                 <div class="site-list"></div>
+              </div>
+              <div class="key-hint si-saved-line ac-only">
+                Using your saved client ID.
+                <button type="button" class="ac-link" id="google-ws-change-client">Change</button>
               </div>
               <div class="key-row connection-save-row">
                 <span id="google-ws-cred-msg" class="field-msg"></span>

@@ -8,30 +8,38 @@
       apps: ['email', 'calendar', 'teams', 'onedrive'],
       title: 'Sign in to Microsoft 365',
       sub: 'Also connects Calendar, Teams and OneDrive.',
-      nodes: ['device-flow-entry', 'device-code-box'],
+      // The code box sits above the status line.
+      nodes: ['device-code-box', 'device-flow-entry'],
+      primary: 'device-start-btn',
+      idleText: 'Sign in with Microsoft',
+      msg: 'device-msg',
     },
     atlassian: {
       apps: ['jira', 'confluence'],
       title: 'Connect Jira & Confluence',
-      sub: 'Same Atlassian token works for both. Optional MCP access stays in Settings.',
+      sub: 'One API token connects both.',
       nodes: ['atlassian-entry'],
+      primary: 'atlassian-save-btn',
+      msg: 'atlassian-msg',
       relabel: { 'atlassian-save-btn': 'Connect' },
-      notNowBeside: 'atlassian-save-btn',
     },
     slack: {
       apps: ['slack'],
       title: 'Connect Slack',
       sub: "Sign in on Slack's own page. Gator never sees your password.",
       nodes: ['slack-auth-entry'],
-      relabel: { 'slack-signin-btn': 'Continue in Slack →' },
+      primary: 'slack-signin-btn',
+      msg: 'slack-auth-msg',
+      relabel: { 'slack-signin-btn': 'Continue in Slack' },
     },
     github: {
       apps: ['github'],
       title: 'Connect GitHub',
       sub: 'Uses a personal access token.',
       nodes: ['github-entry'],
+      primary: 'github-save-btn',
+      msg: 'github-msg',
       relabel: { 'github-save-btn': 'Connect' },
-      notNowBeside: 'github-save-btn',
     },
     google: {
       apps: [
@@ -51,8 +59,9 @@
       title: 'Connect Google',
       sub: 'Gmail, Drive, Calendar, Docs, Sheets and more.',
       nodes: ['google-ws-entry'],
+      primary: 'google-ws-cred-save-btn',
+      msg: 'google-ws-cred-msg',
       relabel: { 'google-ws-cred-save-btn': 'Sign in with Google' },
-      notNowBeside: 'google-ws-cred-save-btn',
     },
   };
 
@@ -77,6 +86,7 @@
   let current = null;
   let borrowed = [];
   let relabelled = [];
+  let shortened = [];
   let lastFocus = null;
   let savedPane = null;
   let successTimer = null;
@@ -114,7 +124,7 @@
     overlay.addEventListener('click', (e) => {
       if (e.target === overlay) close();
     });
-    parts = { title, sub, body, success, foot, notNow };
+    parts = { title, sub, body, success, foot };
     document.body.appendChild(overlay);
   }
 
@@ -133,6 +143,17 @@
       mark.parentNode.insertBefore(node, mark);
       mark.remove();
     }
+  }
+
+  // An old result is stale by the next open; a sign-in still in progress keeps its state.
+  function clearOldMessage(group) {
+    const msg = document.getElementById(group.msg);
+    if (!msg || msg.classList.contains('si-msg--progress')) return;
+    msg.textContent = '';
+    msg.classList.remove('si-msg', 'si-msg--error', 'si-msg--warn', 'si-msg--ok');
+    msg.removeAttribute('role');
+    const primary = document.getElementById(group.primary);
+    if (primary && group.idleText) primary.textContent = group.idleText;
   }
 
   function addGoogleHowto() {
@@ -164,10 +185,13 @@
     parts.success.textContent = '';
     parts.body.hidden = false;
     parts.foot.hidden = false;
+    clearOldMessage(group);
     for (const nodeId of group.nodes) {
       const node = document.getElementById(nodeId);
       if (node) borrow(node, parts.body);
     }
+    const primary = document.getElementById(group.primary);
+    if (primary) borrow(primary, parts.foot);
     for (const [btnId, text] of Object.entries(group.relabel || {})) {
       const btn = document.getElementById(btnId);
       if (!btn) continue;
@@ -181,23 +205,32 @@
       addGoogleHowto();
       if (typeof _refreshGoogleWsCredentials === 'function') _refreshGoogleWsCredentials();
     }
-    const primary = group.notNowBeside && document.getElementById(group.notNowBeside);
-    if (primary) {
-      primary.parentNode.insertBefore(parts.notNow, primary);
-      parts.foot.hidden = true;
-    }
-
+    shortenPlaceholders();
     overlay.classList.remove('hidden');
     document.addEventListener('keydown', onKeydown);
     focusFirst(id, key);
   }
 
+  // The modal labels its fields, so there a placeholder is only a short example.
+  function shortenPlaceholders() {
+    if (!isOpen()) return;
+    for (const input of overlay.querySelectorAll('input')) {
+      const short = input.dataset.acPlaceholder;
+      if (short === undefined || shortened.some(([node]) => node === input)) continue;
+      shortened.push([input, input.placeholder]);
+      input.placeholder = short;
+    }
+  }
+
   function focusFirst(id, key) {
+    const shown = focusable();
     const target =
       key === 'atlassian'
         ? document.getElementById('atlassian-' + id + '-sites')?.querySelector('input')
-        : parts.body.querySelector('input, button:not([hidden])');
-    (target || focusable()[0])?.focus();
+        : shown.find((n) => n.tagName === 'INPUT') ||
+          shown.find((n) => n.id === GROUPS[key].primary) ||
+          shown.find((n) => parts.body.contains(n));
+    (target || shown[0])?.focus();
   }
 
   function focusable() {
@@ -237,7 +270,6 @@
     successTimer = null;
     document.removeEventListener('keydown', onKeydown);
     overlay.classList.add('hidden');
-    parts.foot.appendChild(parts.notNow);
     returnBorrowed();
     for (const btn of relabelled) {
       btn.classList.remove('ac-relabel');
@@ -245,6 +277,8 @@
       btn.removeAttribute('aria-label');
     }
     relabelled = [];
+    for (const [input, long] of shortened) input.placeholder = long;
+    shortened = [];
     parts.body.textContent = '';
     if (typeof _restoreNativePaneAfterOverlay === 'function') {
       _restoreNativePaneAfterOverlay(savedPane);
@@ -319,6 +353,7 @@
     close,
     isOpen,
     isConnected,
+    shortenPlaceholders,
     groups: GROUPS,
   };
 

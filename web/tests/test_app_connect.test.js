@@ -210,6 +210,9 @@ function harness() {
   const start = h.make('button', 'device-start-btn', entry);
   const codeBox = h.make('div', 'device-code-box', panel);
   const after = h.make('div', 'atlassian-row', panel);
+  const msg = h.make('span', 'device-msg', entry);
+  msg.textContent = 'The code expired before sign-in finished.';
+  msg.classList.add('si-msg--error');
   const opener = h.make('button', '', h.dock);
   opener.focus();
   h.api.statusReady();
@@ -218,8 +221,16 @@ function harness() {
   assert.ok(h.api.isOpen());
   assert.strictEqual(h.find('h2').textContent, 'Sign in to Microsoft 365');
   assert.strictEqual(h.find('.ac-sub').textContent, 'Also connects Calendar, Teams and OneDrive.');
-  assert.ok(h.overlay().contains(entry) && h.overlay().contains(codeBox));
+  assert.deepStrictEqual(
+    h.find('.ac-body').children.map((c) => c.id),
+    ['device-code-box', 'device-flow-entry'],
+    'the status line sits under the code box',
+  );
+  assert.ok(h.find('.ac-foot').children[1] === start, 'the primary button sits beside Not now');
   assert.ok(h.doc.activeElement === start, 'the sign-in button takes focus');
+  assert.strictEqual(msg.textContent, '', 'an old error is gone on open');
+  assert.ok(!msg.classList.contains('si-msg--error'));
+  assert.strictEqual(start.textContent, 'Sign in with Microsoft');
   assert.strictEqual(h.hidden, 1, 'the native pane is hidden while the modal is open');
 
   h.button('Not now').click();
@@ -230,6 +241,10 @@ function harness() {
     ['device-flow-entry', 'device-code-box', 'atlassian-row'],
   );
   assert.ok(panel.children[2] === after);
+  assert.deepStrictEqual(
+    entry.children.filter((c) => c.id).map((c) => c.id),
+    ['device-start-btn', 'device-msg'],
+  );
   assert.ok(h.doc.activeElement === opener, 'focus returns to the dock icon');
   assert.deepStrictEqual(h.restored, ['slack'], 'the hidden pane is restored');
 }
@@ -250,16 +265,32 @@ function harness() {
   assert.strictEqual(save.attrs['data-ac-label'], 'Connect');
   assert.ok(save.classList.contains('ac-relabel'));
   const notNow = h.button('Not now');
-  assert.ok(entry.children[entry.children.indexOf(save) - 1] === notNow, 'beside Connect');
-  assert.ok(h.find('.ac-foot').hidden);
+  const foot = h.find('.ac-foot');
+  assert.ok(!foot.hidden);
+  assert.ok(foot.children[0] === notNow && foot.children[1] === save, 'Not now, then Connect');
 
   h.doc.fire('keydown', { key: 'Escape', preventDefault: () => {} });
   assert.ok(!h.api.isOpen(), 'Escape closes');
   assert.ok(!entry.contains(notNow), 'Settings gets no stray button');
-  assert.ok(h.find('.ac-foot').contains(notNow));
+  assert.ok(save.parentNode === entry, 'Connect goes back to the Settings form');
   assert.ok(!save.classList.contains('ac-relabel'));
   assert.strictEqual(save.attrs['data-ac-label'], undefined);
   assert.strictEqual((h.doc.listeners.keydown || []).length, 0);
+}
+
+// Reopening during a sign-in keeps its waiting state.
+{
+  const h = harness();
+  const panel = h.make('div', 'spanel-integrations');
+  const entry = h.make('div', 'device-flow-entry', panel);
+  const start = h.make('button', 'device-start-btn', entry);
+  start.textContent = 'Sign in with Microsoft';
+  const msg = h.make('span', 'device-msg', entry);
+  msg.textContent = 'Waiting for you to sign in…';
+  msg.classList.add('si-msg--progress');
+  h.api.statusReady();
+  h.api.openForDock('email');
+  assert.strictEqual(msg.textContent, 'Waiting for you to sign in…');
 }
 
 // Once connected: one success line, then close and open the clicked app.
@@ -365,7 +396,9 @@ function harness() {
 // Everything the modal borrows or relabels must exist in index.html.
 const { groups } = harness().api;
 for (const [key, group] of Object.entries(groups)) {
-  for (const id of [...group.nodes, ...Object.keys(group.relabel || {})]) {
+  assert.ok(group.primary && group.msg, `${key}: needs a primary button and a message slot`);
+  const ids = [...group.nodes, group.primary, group.msg, ...Object.keys(group.relabel || {})];
+  for (const id of ids) {
     assert.ok(indexHtml.includes(`id="${id}"`), `${key}: #${id} must exist in index.html`);
   }
 }
@@ -449,7 +482,220 @@ async function clearCredentials(ok) {
   return calls;
 }
 
+// Every text box the modal shows has a visible label there.
+for (const id of [
+  'atlassian-email-input',
+  'atlassian-token-input',
+  'github-url-input',
+  'github-token-input',
+  'google-ws-client-id-input',
+  'google-ws-client-secret-input',
+]) {
+  assert.match(indexHtml, new RegExp(`<label[^>]*\\bac-only\\b[^>]*for="${id}"`), id);
+}
+for (const text of ['Jira site', 'Confluence site', 'Google account email']) {
+  assert.match(indexHtml, new RegExp(`<label[^>]*\\bac-only\\b[^>]*>\\s*${text}\\s*<`), text);
+}
+
+// The modal's fields are labelled, so their placeholders are short examples; Settings keeps the long ones.
+{
+  const h = harness();
+  const entry = h.make('div', 'atlassian-entry', h.make('div', 'spanel-integrations'));
+  const field = (id, long, short) => {
+    const input = h.make('input', id, entry);
+    input.placeholder = long;
+    input.dataset.acPlaceholder = short;
+    return input;
+  };
+  const email = field('atlassian-email-input', 'Atlassian email (e.g. you@company.com)', 'you@company.com');
+  const token = field('atlassian-token-input', 'API token', '');
+  h.api.statusReady();
+  h.api.openForDock('jira');
+  assert.strictEqual(email.placeholder, 'you@company.com');
+  assert.strictEqual(token.placeholder, '');
+  // Site rows are rebuilt when the saved status arrives.
+  const row = field('', 'Primary Jira URL', 'https://your-org.atlassian.net');
+  h.api.shortenPlaceholders();
+  h.api.shortenPlaceholders();
+  assert.strictEqual(row.placeholder, 'https://your-org.atlassian.net');
+  h.api.close();
+  assert.strictEqual(email.placeholder, 'Atlassian email (e.g. you@company.com)');
+  assert.strictEqual(token.placeholder, 'API token');
+  assert.strictEqual(row.placeholder, 'Primary Jira URL');
+  h.api.shortenPlaceholders();
+  assert.strictEqual(row.placeholder, 'Primary Jira URL', 'Settings keeps the long text');
+}
+for (const [id, short] of [
+  ['atlassian-email-input', 'you@company.com'],
+  ['atlassian-token-input', ''],
+  ['github-token-input', ''],
+  ['google-ws-client-id-input', '1234567890-abc.apps.googleusercontent.com'],
+  ['google-ws-client-secret-input', 'GOCSPX-…'],
+]) {
+  const tag = indexHtml.match(new RegExp(`<input[^>]*id="${id}"[^>]*>`))[0];
+  assert.ok(tag.includes(`data-ac-placeholder="${short}"`), id);
+}
+for (const [name, kind] of [
+  ['addAtlassianSiteRow', 'jira'],
+  ['addAtlassianSiteRow', 'confluence'],
+  ['addGoogleAccountRow', ''],
+]) {
+  const h = harness();
+  const list = h.make('div', 'list');
+  let shortened = 0;
+  const ctx = {
+    document: { createElement: h.doc.createElement, querySelector: () => list },
+    atlassianSiteLists: { jira: list, confluence: list },
+    window: { gatorAppConnect: { shortenPlaceholders: () => (shortened += 1) } },
+  };
+  const from = appJs.indexOf(`function ${name}(`);
+  const to = appJs.indexOf('\n}\n', from) + 3;
+  const consts = appJs.indexOf('const ATLASSIAN_SITE_');
+  vm.runInNewContext(
+    appJs.slice(consts, appJs.indexOf('// First row is the primary site', consts)) +
+      appJs.slice(from, to),
+    ctx,
+  );
+  const input = kind ? ctx[name](kind) : ctx[name]();
+  assert.strictEqual(
+    input.dataset.acPlaceholder,
+    {
+      jira: 'https://your-org.atlassian.net',
+      confluence: 'https://your-org.atlassian.net/wiki',
+      '': 'you@gmail.com',
+    }[kind],
+  );
+  assert.strictEqual(shortened, 1, name);
+}
+
+assert.strictEqual(
+  harness().api.groups.slack.relabel['slack-signin-btn'],
+  'Continue in Slack',
+);
+assert.ok(appJs.includes("'Client ID and client secret are both required.'"));
+assert.match(appJs, /link\.className = 'si-reopen'/);
+assert.match(read('style.css'), /\.si-reopen \{\s*display: block;/);
+
+// The progress line shows connect stages, never the status the row had before the connect began.
+{
+  const h = harness();
+  const detail = h.make('div', 'google-ws-detail');
+  detail.textContent = 'Not connected';
+  const msg = h.make('p', 'progress-msg');
+  let paint;
+  const ctx = {
+    document: h.doc,
+    Date,
+    setInterval: (fn) => (paint = fn),
+    clearInterval: () => {},
+    _setSignInMsg: () => {},
+  };
+  vm.createContext(ctx);
+  const from = appJs.indexOf('function _showGoogleWsProgress');
+  const to = appJs.indexOf('// A local Workspace MCP server can need', from);
+  vm.runInContext(appJs.slice(from, to) + '; this.show = _showGoogleWsProgress;', ctx);
+  ctx.show(msg);
+  const label = msg.children[msg.children.length - 1];
+  assert.strictEqual(label.textContent, ' Saved. Connecting…');
+  detail.textContent = 'Resolving credentials…';
+  paint();
+  assert.strictEqual(label.textContent, ' Saved. Resolving credentials…');
+}
+assert.match(read('style.css'), /\.si-msg--progress \.gator-chomp \{\s*margin-right: 4px;/);
+
+// The real Microsoft device-flow code, driven to the end of one poll.
+async function deviceFlow(pollError, label) {
+  const h = harness();
+  const ids = ['start-btn', 'msg', 'code-box', 'url', 'code-value', 'url-alt', 'open-btn'];
+  for (const id of ids) h.make('div', 'device-' + id);
+  const byId = (id) => h.doc.getElementById(id);
+  const copied = [];
+  const opened = [];
+  const polls = [];
+  const ctx = {
+    document: h.doc,
+    navigator: { clipboard: { writeText: async (t) => copied.push(t) } },
+    openExternal: (u) => opened.push(u),
+    setTimeout: (fn) => polls.push(fn),
+    clearTimeout: () => {},
+    settingsDrawer: { classList: { contains: () => true } },
+    checkAuthStatus: () => {},
+    checkSkillConnectionStatus: () => {},
+    fetch: async (url) => ({
+      ok: true,
+      json: async () =>
+        url.endsWith('/start')
+          ? { ok: true, url: 'https://microsoft.com/devicelogin', user_code: 'ABCD-EFGH' }
+          : pollError
+            ? { ok: false, pending: false, error: pollError }
+            : { ok: true },
+    }),
+  };
+  ctx.window = ctx;
+  const part = (from, to) => {
+    const a = appJs.indexOf(from);
+    const b = appJs.indexOf(to, a);
+    assert.ok(a > 0 && b > a, from);
+    return appJs.slice(a, b);
+  };
+  vm.runInNewContext(
+    part('/* ── Sign-in messages', '/* ── end sign-in messages') +
+      part('/* ── OAuth device flow', '/* ── Slack OAuth Sign-in'),
+    ctx,
+  );
+  const start = byId('device-start-btn');
+  if (label) start.textContent = label;
+  await Promise.all(start.listeners.click.map((fn) => fn()));
+  const labelWhileWaiting = start.textContent;
+  const waiting = {
+    msg: byId('device-msg').textContent,
+    progress: byId('device-msg').classList.contains('si-msg--progress'),
+    buttonHidden: start.classList.contains('si-waiting'),
+    link: byId('device-url-alt').textContent,
+  };
+  byId('device-open-btn').click();
+  await polls.shift()();
+  return { waiting, labelWhileWaiting, copied, opened, start, msg: byId('device-msg') };
+}
+
+async function signInErrors() {
+  const raw = 'expired_token: AADSTS70020: device_code is not valid. Trace ID: f4ddc9ed';
+  const r = await deviceFlow(raw);
+  assert.deepStrictEqual(r.waiting, {
+    msg: 'Waiting for you to sign in…',
+    progress: true,
+    buttonHidden: true,
+    link: 'microsoft.com/devicelogin',
+  });
+  assert.deepStrictEqual(r.copied, ['ABCD-EFGH']);
+  assert.deepStrictEqual(r.opened, ['https://microsoft.com/devicelogin']);
+  const [line, details] = r.msg.children;
+  assert.strictEqual(line.textContent, 'The code expired before sign-in finished.');
+  assert.ok(r.msg.classList.contains('si-msg--error'));
+  assert.strictEqual(r.msg.attrs.role, 'alert');
+  assert.strictEqual(details.tagName, 'DETAILS');
+  assert.ok(!details.open, 'the raw error starts collapsed');
+  assert.ok(details.textContent.includes(raw));
+  details.querySelector('button').click();
+  assert.strictEqual(r.copied[1], raw);
+  assert.strictEqual(r.start.textContent, 'Get a new code');
+  assert.ok(!r.start.disabled && !r.start.classList.contains('si-waiting'));
+
+  for (const [error, text] of [
+    ['authorization_declined: AADSTS70018', 'Sign-in was cancelled.'],
+    ['invalid_grant: AADSTS50034', "Microsoft sign-in didn't work."],
+  ]) {
+    const f = await deviceFlow(error);
+    assert.strictEqual(f.msg.children[0].textContent, text);
+    assert.strictEqual(f.start.textContent, 'Try again');
+  }
+}
+
 (async () => {
+  await signInErrors();
+  const retried = await deviceFlow(null, 'Get a new code');
+  assert.strictEqual(retried.labelWhileWaiting, 'Sign in with Microsoft');
+  assert.strictEqual(retried.start.textContent, 'Sign in with Microsoft', 'after success too');
   assert.deepStrictEqual([...(await clearCredentials(true))], ['closeDrawer', 'reload']);
   assert.deepStrictEqual([...(await clearCredentials(false))], []);
 

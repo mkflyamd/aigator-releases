@@ -27720,22 +27720,25 @@ body.tab-fullscreen {
   background: var(--surface);
   border: 1px solid var(--border2);
   border-radius: 14px;
-  padding: 18px;
+  padding: 20px;
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
 }
 .ac-dialog h2 {
-  font-size: 0.98rem;
-  margin: 0 36px 4px 0;
+  font-size: 1rem;
+  margin: 0 36px 2px 0;
+}
+.ac-dialog button {
+  font-family: inherit;
 }
 .ac-sub {
   font-size: 0.78rem;
   color: var(--text-dim);
-  margin: 0 0 14px;
+  margin: 0;
 }
 .ac-x {
   position: absolute;
-  top: 12px;
-  right: 12px;
+  top: 14px;
+  right: 14px;
   width: 28px;
   height: 28px;
   border: 0;
@@ -27750,20 +27753,39 @@ body.tab-fullscreen {
   background: var(--surface2);
   color: var(--text);
 }
+.ac-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ac-body[hidden] {
+  display: none;
+}
+/* Spaces the first field from the subtitle, and adds almost nothing to an empty body. */
+.ac-body::before {
+  content: '';
+  height: 4px;
+}
 .ac-foot {
   display: flex;
   justify-content: flex-end;
-  margin-top: 14px;
+  align-items: center;
+  gap: 12px;
+  margin-top: 18px;
 }
 .ac-foot[hidden] {
   display: none;
+}
+.ac-dialog .ac-foot .btn-primary {
+  padding: 0.5rem 0.95rem;
+  border-radius: 8px;
 }
 .ac-link {
   background: none;
   border: 0;
   color: var(--text-dim);
   font-size: 0.8rem;
-  padding: 0.4rem 0.5rem;
+  padding: 0.4rem 0.25rem;
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
@@ -27772,43 +27794,232 @@ body.tab-fullscreen {
   color: var(--text);
 }
 .ac-success {
-  font-size: 0.8rem;
+  display: flex;
+  gap: 9px;
+  margin: 16px 0 0;
+  padding: 10px 12px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.78rem;
+  color: var(--text);
+}
+.ac-success::before {
+  content: '✓';
+  font-weight: 800;
   color: var(--success);
-  margin: 0;
 }
 .ac-success:empty {
   display: none;
 }
-.ac-howto {
-  margin: 0 0 10px;
-}
 .ac-howto summary {
-  font-size: 0.72rem;
-  color: var(--accent);
+  font-size: 0.74rem;
+  color: var(--text);
   cursor: pointer;
 }
 .ac-howto .key-hint {
   margin-top: 6px;
 }
+
+/* The message slot of a sign-in form, in Settings and in the modal. */
+.field-msg.si-msg {
+  flex: 1 1 100%;
+  overflow: visible;
+  white-space: normal;
+  color: var(--text);
+}
+.field-msg.si-msg--error,
+.field-msg.si-msg--warn,
+.field-msg.si-msg--ok {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 9px;
+  align-items: start;
+  text-align: left;
+}
+.si-msg--error::before,
+.si-msg--warn::before {
+  content: '!';
+  font-weight: 800;
+  color: var(--danger);
+}
+.si-msg--warn::before {
+  color: var(--warn);
+}
+.si-msg--ok::before {
+  content: '✓';
+  font-weight: 800;
+  color: var(--success);
+}
+.field-msg.si-msg--progress {
+  font-size: 0.76rem;
+  color: var(--text-dim);
+}
+.si-msg--progress .gator-chomp {
+  margin-right: 4px;
+}
+.si-reopen {
+  display: block;
+  width: fit-content;
+}
+.si-tech {
+  grid-column: 2;
+  margin-top: 4px;
+  font-size: 0.72rem;
+  color: var(--text-dim);
+}
+.si-tech summary {
+  cursor: pointer;
+}
+.si-raw {
+  margin: 6px 0;
+  font: 0.7rem/1.5 Consolas, Menlo, monospace;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.si-tech .ac-link {
+  padding: 0;
+  font-size: 0.72rem;
+}
+.srow-actions .si-msg {
+  max-width: 320px;
+}
+/* In Settings the message sits under its button, not beside it. */
+.srow-actions:has(> .si-msg:not(:empty)):not(.ac-dialog *) {
+  flex-direction: column;
+  align-items: flex-end;
+}
+
 /* The borrowed Settings nodes, laid out for the dialog. */
+.ac-only:not(.ac-dialog .ac-only) {
+  display: none;
+}
+.ac-dialog .ac-settings-only,
+.ac-dialog .si-waiting {
+  display: none;
+}
 .ac-dialog .sform-card {
   margin: 0;
   padding: 0;
+  gap: 12px;
   background: none;
   border: 0;
 }
 .ac-dialog .srow-actions {
-  flex-wrap: wrap;
   justify-content: flex-start;
 }
-.ac-dialog #device-code-box {
-  margin: 10px 0 0 !important;
+.ac-dialog .srow-actions .si-msg {
+  max-width: none;
 }
-.ac-dialog .field-msg {
-  white-space: normal;
-}
-.ac-dialog .ac-settings-only {
+.ac-dialog .srow-actions:not(:has(.field-msg:not(:empty))),
+.ac-dialog .connection-save-row:not(:has(.field-msg:not(:empty))),
+.ac-dialog .field-msg:empty {
   display: none;
+}
+.ac-dialog .field-msg.si-msg--error,
+.ac-dialog .field-msg.si-msg--warn,
+.ac-dialog .field-msg.si-msg--ok {
+  padding: 10px 12px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.78rem;
+}
+.ac-dialog .ac-label {
+  display: block;
+  margin-bottom: -8px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text);
+}
+.ac-dialog input.key-field {
+  font-family: inherit;
+}
+.ac-dialog input[type='password'],
+.ac-dialog #google-ws-client-id-input {
+  font-family: Consolas, Menlo, monospace;
+}
+.ac-dialog .key-hint:not(.ac-settings-only) {
+  color: var(--text-dim);
+  line-height: 1.5;
+  display: block;
+}
+.ac-dialog .key-hint.si-under {
+  margin-top: -8px;
+}
+.ac-dialog .key-hint a,
+.ac-dialog .device-code-hint a,
+.ac-dialog #google-ws-cred-msg a {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ac-dialog .key-hint .ac-link {
+  padding: 0;
+  font-size: inherit;
+  color: var(--text);
+}
+.ac-dialog .site-section {
+  margin: 0;
+  gap: 4px;
+}
+.ac-dialog .site-section .ac-label {
+  margin-bottom: 0;
+}
+.ac-dialog .site-section-head {
+  order: 2;
+  justify-content: flex-start;
+}
+.ac-dialog .site-row-tag,
+.ac-dialog .site-section-title,
+.ac-dialog #google-ws-accounts .site-section-head,
+.ac-dialog #google-ws-accounts .site-row > :not(input),
+.ac-dialog #google-ws-accounts .site-row:nth-child(n + 2) {
+  display: none;
+}
+.ac-dialog .site-add-btn {
+  font-size: 0;
+}
+.ac-dialog .site-add-btn::after {
+  content: '+ Add another';
+  font-size: 0.72rem;
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ac-dialog .si-saved-client .si-client-field,
+.ac-dialog #google-ws-entry:not(.si-saved-client) .si-saved-line,
+.ac-dialog .ac-body:has(.si-saved-client) .ac-howto {
+  display: none;
+}
+.ac-dialog #device-code-box {
+  margin: 0 !important;
+  padding: 14px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  text-align: center;
+}
+.ac-dialog #device-code-box.hidden {
+  display: none;
+}
+.ac-dialog #device-code-box .device-code-label {
+  margin: 0;
+  font-size: 0.74rem;
+}
+.ac-dialog #device-code-box .device-code-value {
+  margin: 4px 0 10px;
+  font: 700 1.6rem/1.3 Consolas, Menlo, monospace;
+  letter-spacing: 0.14em;
+  user-select: all;
+}
+.ac-dialog #device-open-btn {
+  width: 100%;
+}
+.ac-dialog #device-code-box .device-code-hint {
+  margin-top: 8px;
+  font-size: 0.72rem;
+  color: var(--text-dim);
 }
 .ac-dialog .ac-relabel {
   font-size: 0;
