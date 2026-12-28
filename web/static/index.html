@@ -790,57 +790,6 @@
               </div>
             </div>
 
-            <!-- ═══ Stored credentials ═══ -->
-            <div class="srow integration-row-sep">
-              <div class="srow-info">
-                <div class="srow-label">Stored credentials</div>
-                <div class="srow-sub">
-                  Removes saved sign-in tokens and API tokens from this computer. You will need to
-                  sign in again.
-                </div>
-                <div class="srow-sub" id="storage-level-notice" hidden></div>
-              </div>
-              <div class="srow-actions">
-                <button id="clear-credentials-btn" class="btn-secondary">
-                  Clear stored credentials
-                </button>
-              </div>
-            </div>
-
-            <!-- ═══ Code sandbox (shown only when the sandbox is unavailable) ═══ -->
-            <div class="srow integration-row-sep" id="sandbox-row" style="display: none">
-              <div class="srow-info">
-                <div class="srow-label">Code sandbox</div>
-                <div class="srow-sub" id="sandbox-notice"></div>
-                <label class="srow-sub" id="sandbox-optout-label" hidden>
-                  <input type="checkbox" id="sandbox-optout" />
-                  Allow code to run without a sandbox on this machine
-                </label>
-              </div>
-            </div>
-
-            <!-- ═══ Run commands on this computer ═══ -->
-            <div class="srow integration-row-sep" id="host-shell-row">
-              <div class="srow-info">
-                <div class="srow-label" id="host-shell-label">Run commands on this computer</div>
-                <div class="srow-sub" id="host-shell-desc">
-                  Let Gator run commands you approve, on this computer, outside the sandbox, with
-                  your own access to files, programs and network. You see each command before it
-                  runs. Off by default.
-                </div>
-                <div class="host-status" id="host-shell-status"></div>
-              </div>
-              <button
-                class="host-switch"
-                id="host-shell-switch"
-                type="button"
-                role="switch"
-                aria-checked="false"
-                aria-labelledby="host-shell-label"
-                aria-describedby="host-shell-desc"
-              ></button>
-            </div>
-
             <!-- ═══ Google Workspace ═══ -->
             <div class="srow integration-row-sep">
               <div class="section-status st-dim" id="google-ws-dot"></div>
@@ -1021,6 +970,23 @@
                   aria-label="Search engine"
                   style="padding: 0.45rem 0.6rem; font-size: 0.82rem; border-radius: 6px"
                 ></select>
+              </div>
+            </div>
+
+            <!-- ═══ Stored credentials ═══ -->
+            <div class="srow integration-row-sep">
+              <div class="srow-info">
+                <div class="srow-label">Stored credentials</div>
+                <div class="srow-sub">
+                  Removes saved sign-in tokens and API tokens from this computer. You will need to
+                  sign in again.
+                </div>
+                <div class="srow-sub" id="storage-level-notice" hidden></div>
+              </div>
+              <div class="srow-actions">
+                <button id="clear-credentials-btn" class="btn-secondary">
+                  Clear stored credentials
+                </button>
               </div>
             </div>
           </div>
@@ -1450,6 +1416,41 @@
               that notifies someone or cannot be undone, such as sending a message, an invite, a
               cancellation or a comment, or deleting for good, is always approved by you. Email,
               Teams, Slack and Jira messages stay drafts until you approve them.
+            </div>
+
+            <div class="spanel-divider">This computer</div>
+            <!-- ═══ Run commands on this computer ═══ -->
+            <div class="srow" id="host-shell-row">
+              <div class="srow-info">
+                <div class="srow-label" id="host-shell-label">Run commands on this computer</div>
+                <div class="srow-sub" id="host-shell-desc">
+                  Let Gator run commands you approve, on this computer, outside the sandbox, with
+                  your own access to files, programs and network. You see each command before it
+                  runs. Off by default.
+                </div>
+                <div class="host-status" id="host-shell-status"></div>
+              </div>
+              <button
+                class="host-switch"
+                id="host-shell-switch"
+                type="button"
+                role="switch"
+                aria-checked="false"
+                aria-labelledby="host-shell-label"
+                aria-describedby="host-shell-desc"
+              ></button>
+            </div>
+
+            <!-- ═══ Code sandbox (shown only when the sandbox is unavailable) ═══ -->
+            <div class="srow" id="sandbox-row" style="display: none">
+              <div class="srow-info">
+                <div class="srow-label">Code sandbox</div>
+                <div class="srow-sub" id="sandbox-notice"></div>
+                <label class="srow-sub" id="sandbox-optout-label" hidden>
+                  <input type="checkbox" id="sandbox-optout" />
+                  Allow code to run without a sandbox on this machine
+                </label>
+              </div>
             </div>
 
             <div id="permissions-row">
