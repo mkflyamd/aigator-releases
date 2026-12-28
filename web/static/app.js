@@ -2845,6 +2845,9 @@ async function checkSkillConnectionStatus() {
     window.GATOR_SLACK_WORKSPACE = { configured: false, team: 'Slack', team_id: '' };
   }
 
+  // An app with a sign-in pop-up needs its own rule below; the model key never stands in for it.
+  const popups = Object.values(window.gatorAppConnect?.groups || {});
+  const signsIn = new Set(popups.flatMap((g) => g.apps));
   SKILL_REGISTRY.forEach((s) => {
     if (['email', 'calendar', 'onedrive', 'contacts', 'people'].includes(s.id))
       s.connected = m365Ok;
@@ -2857,7 +2860,7 @@ async function checkSkillConnectionStatus() {
     else if (s.id === 'ado') s.connected = false;
     else if (s._googleService) {
       if (wsCounts) s.connected = googleSignedIn && wsCounts[s.id] > 0;
-    } else s.connected = apiOk;
+    } else s.connected = !signsIn.has(s.id) && apiOk;
   });
 
   document.querySelectorAll('.skill-icon-btn').forEach((btn) => {

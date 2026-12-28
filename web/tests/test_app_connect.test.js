@@ -433,22 +433,27 @@ for (const id of registryIds) {
   );
 }
 
+// The Google services are added in a loop, so the registry scan above does not see them.
+const googleIds = [...appJs.matchAll(/id: '(g-[a-z]+)'/g)].map((m) => m[1]);
+assert.deepStrictEqual(
+  [...new Set(googleIds)].sort(),
+  [...groups.google.apps].sort(),
+  'every Google service belongs to the Google sign-in pop-up, and only those',
+);
+
 // The connected flags the modal trusts, from the real status function.
-async function connectedFlags(responses) {
+async function connectedFlags(responses, { apps, popups = groups, githubOk = false } = {}) {
   const start = appJs.indexOf('async function checkSkillConnectionStatus()');
   const end = appJs.indexOf('/* ── Context window meter', start);
   assert.ok(start > 0 && end > start);
-  const registry = [
-    { id: 'email' },
-    { id: 'teams' },
-    { id: 'slack' },
-    { id: 'g-gmail', _googleService: true, connected: false },
-    { id: 'g-drive', _googleService: true, connected: false },
-  ];
+  const registry = (apps || ['email', 'teams', 'slack', 'g-gmail', 'g-drive']).map((id) =>
+    id.startsWith('g-') ? { id, _googleService: true, connected: false } : { id },
+  );
   const ctx = {
     SKILL_REGISTRY: registry,
     SKILL_MAP: {},
-    githubOk: false,
+    githubOk,
+    gatorAppConnect: { groups: popups, statusReady: () => {} },
     URL,
     document: { querySelectorAll: () => [] },
     fetch: async (url) => ({ json: async () => responses[url] || {} }),
@@ -466,6 +471,45 @@ async function connectedFlags(responses) {
   assert.strictEqual(flags.slack, true);
   const out = await connectedFlags({ [url]: { configured: false, error: 'token_revoked' } });
   assert.strictEqual(out.slack, false);
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
+
+// Each answer holds only the yes/no field, so a rule that asks for more than that fails here.
+const SIGNED_IN = {
+  '/api/auth/status': { authenticated: true },
+  '/api/config/jira/status': { configured: true },
+  '/api/config/confluence/status': { configured: true },
+  '/api/auth/slack/status': { configured: true },
+  '/api/config/google/status': { signed_in: true },
+  '/api/config/mcp': {
+    connections: [
+      {
+        id: 'mcp-google-workspace',
+        service_tool_counts: Object.fromEntries(groups.google.apps.map((id) => [id, 1])),
+      },
+    ],
+  },
+};
+const MODEL_KEY_ONLY = { '/api/config/apikey/status': { configured: true } };
+
+(async () => {
+  const connected = await connectedFlags(SIGNED_IN, { apps: signIn, githubOk: true });
+  const signedOut = await connectedFlags(MODEL_KEY_ONLY, { apps: signIn });
+  for (const id of signIn) {
+    assert.strictEqual(connected[id], true, `${id}: signed in, but not shown as connected`);
+    assert.strictEqual(signedOut[id], false, `${id}: not signed in, but shown as connected`);
+  }
+
+  // A new app with a pop-up and no rule of its own must ask to sign in.
+  const added = await connectedFlags(MODEL_KEY_ONLY, {
+    apps: ['newapp', 'my-skill'],
+    popups: { ...groups, newapp: { apps: ['newapp'] } },
+  });
+  assert.strictEqual(added.newapp, false);
+  // An app that needs no sign-in of its own follows the model key.
+  assert.strictEqual(added['my-skill'], true);
 })().catch((e) => {
   console.error(e);
   process.exit(1);
