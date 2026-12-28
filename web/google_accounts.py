@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import pathlib
 import re
@@ -13,6 +14,7 @@ import urllib.request
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _TOKEN_URL = "https://oauth2.googleapis.com/token"
 _REDIRECT_URI = "http://localhost:8080/oauth2callback"
+_log = logging.getLogger(__name__)
 
 
 class GoogleAccountError(Exception):
@@ -82,9 +84,15 @@ def has_sign_in(cfg: dict) -> bool:
 def forget_sign_ins() -> None:
     from mcp.containment import mcp_root
 
-    left = [path for state in mcp_root().glob("*/state") for path in _server_token_files(state)]
-    for path in [*_token_files(), *left]:
+    for path in _token_files():
         path.unlink(missing_ok=True)
+    # A server writes its own folder, so nothing in one may keep the other tokens from being cleared.
+    for state in mcp_root().glob("*/state"):
+        try:
+            for path in _server_token_files(state):
+                path.unlink(missing_ok=True)
+        except OSError:
+            _log.warning("Could not clear Google sign-ins in %s", state, exc_info=True)
 
 
 def host_start_env(args: list, state: pathlib.Path) -> dict[str, str]:

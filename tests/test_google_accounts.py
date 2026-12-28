@@ -193,3 +193,32 @@ def test_a_link_in_a_server_folder_is_not_followed(tmp_path, monkeypatch, plante
 
     assert victim.read_text(encoding="utf-8") == "keep"
     assert not (real / "settings.json").exists()
+
+
+@pytest.mark.parametrize("broken", ["unreadable folder", "entry that cannot be removed"])
+def test_one_broken_server_folder_does_not_keep_other_tokens(tmp_path, monkeypatch, broken):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "a@example.test.json").write_text("{}")
+    monkeypatch.setenv("WORKSPACE_MCP_CREDENTIALS_DIR", str(shared))
+    monkeypatch.setattr("mcp.containment.mcp_root", lambda: tmp_path / "mcp")
+    bad, good = (tmp_path / "mcp" / n / "state" / ".google_workspace_mcp" / "credentials" for n in ("a", "b"))
+    good.mkdir(parents=True)
+    (good / "b@example.test.json").write_text("{}")
+    bad.mkdir(parents=True)
+    if broken == "unreadable folder":
+        real_is_dir = pathlib.Path.is_dir
+
+        def is_dir(path):
+            if path == bad:
+                raise PermissionError(path)
+            return real_is_dir(path)
+
+        monkeypatch.setattr(pathlib.Path, "is_dir", is_dir)
+    else:
+        (bad / "c@example.test.json").mkdir()
+
+    ga.forget_sign_ins()
+
+    assert list(shared.iterdir()) == []
+    assert list(good.iterdir()) == []
