@@ -126,6 +126,60 @@ async def test_a_retry_still_in_flight_when_remote_switches_off_reports_its_own_
     assert pw.gateway.sent == []
 
 
+async def test_a_retry_spawned_before_remote_switches_off_does_not_send(pw):
+    await baselined(pw)
+    busy(pw)
+    await pw.say("@gator MergeBrain please rebase")
+    [queued] = pw.runner._queued.values()
+    idle(pw)
+    queued.attempting = True
+    retry = pw.runner._retry_queued(queued)
+    pw.runner.sync_enabled(False)
+    await retry
+    assert pw.gateway.sent == []
+    await tick(pw)
+    assert pw.channel.posted[-1] == commands.peer_switched_off("MergeBrain")
+    assert pw.runner._queued == {}
+
+
+async def test_a_retry_in_flight_when_remote_switches_off_reports_its_own_outcome(pw):
+    await baselined(pw)
+    busy(pw)
+    await pw.say("@gator MergeBrain please rebase")
+    [queued] = pw.runner._queued.values()
+    idle(pw)
+    deliver = pw.gateway.deliver
+
+    async def deliver_then_switch_off(peer, text, sender_name):
+        result = await deliver(peer, text, sender_name)
+        pw.runner.sync_enabled(False)
+        return result
+
+    pw.gateway.deliver = deliver_then_switch_off
+    queued.attempting = True
+    await pw.runner._retry_queued(queued)
+    assert pw.gateway.sent == [("MergeBrain", "please rebase", "Teams chat")]
+    assert pw.channel.posted[-1] == commands.peer_sent("MergeBrain", False)
+    assert pw.runner._queued == {}
+
+
+async def test_a_message_that_cannot_be_delivered_is_dropped_with_a_notice(pw):
+    await baselined(pw)
+    busy(pw)
+    await pw.say("@gator MergeBrain please rebase")
+    idle(pw)
+
+    async def broken(peer, text, sender_name):
+        raise OSError("pty closed")
+
+    pw.gateway.deliver = broken
+    await tick(pw)
+    assert pw.channel.posted[-1] == commands.peer_refused(
+        "MergeBrain", "The message could not be delivered.", permanent=True
+    )
+    assert pw.runner._queued == {}
+
+
 async def test_a_second_message_to_a_queued_agent_is_refused_and_the_first_still_goes(pw):
     await baselined(pw)
     busy(pw)

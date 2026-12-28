@@ -1144,7 +1144,7 @@ class RemoteRunner:
 
     async def _retry_queued(self, queued: _PeerWait) -> None:
         try:
-            if self._queued.get(queued.session_id) is not queued:
+            if not self._enabled or self._queued.get(queued.session_id) is not queued:
                 return
             wait = self._peers.limiter.wait_seconds(queued.peer.session_id)
             if wait:
@@ -1159,6 +1159,12 @@ class RemoteRunner:
                     return
                 self._queued.pop(queued.session_id, None)
                 await self._post(commands.peer_refused(queued.peer.name, exc.reason, permanent=exc.code not in TRANSIENT_REFUSALS))
+                return
+            except Exception as exc:
+                _log.warning("Remote control could not deliver a queued message: %s", type(exc).__name__)
+                self._queued.pop(queued.session_id, None)
+                await self._audit_refusal(queued.peer.name, "delivery_failed", "The message could not be delivered.", queued.text)
+                await self._post(commands.peer_refused(queued.peer.name, "The message could not be delivered.", permanent=True))
                 return
             self._queued.pop(queued.session_id, None)
             await self._delivered(queued.peer, delivery, queued.project)
