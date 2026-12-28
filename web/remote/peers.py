@@ -331,6 +331,14 @@ class PeerDirectory:
         """The reachable agent running in this terminal, from a fresh listing, whatever its project."""
         return next((Peer(e) for e in await self._entries(True) if e["pty_id"] == pty_id), None)
 
+    async def name_of(self, pty_id: str) -> str:
+        """The name of the agent in this terminal, or "". From the recent listing: the window asks often."""
+        entry = next((e for e in await self._entries(False) if e["pty_id"] == pty_id), None)
+        if entry is None:
+            return ""
+        peer = Peer(entry)
+        return "" if peer.name == peer.session_id else peer.name
+
     async def _entries(self, refresh: bool) -> list[dict]:
         now = self._clock()
         if refresh or self._cached is None or now - self._cached[0] >= self._cache_seconds:

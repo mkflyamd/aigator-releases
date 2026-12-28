@@ -63,7 +63,8 @@ vm = viewModel(
   0,
 );
 assert.strictEqual(vm.setup.reason, null);
-assert(vm.setup.body.startsWith('Message Gator from Teams and Slack'));
+assert.strictEqual(vm.setup.blocked, false);
+assert.strictEqual(vm.setup.body, null);
 // a state with no setup copy of its own keeps the server's reason
 vm = viewModel(status({ state: 'expiring', reason: 'The time is up.' }), 0);
 assert.strictEqual(vm.setup.reason, 'The time is up.');
@@ -76,7 +77,15 @@ const { makeDoc } = require('./fake_dom.js');
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-function setup(current, { seen = false, refuseArm = null, rows = [], after } = {}) {
+function setup(
+  current,
+  { seen = false, refuseArm = null, rows = [], after, failAway = false, holdConfirm = false } = {},
+) {
+  let awayFails = failAway;
+  let release = () => {};
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
   const doc = makeDoc();
   const calls = [];
   const posted = [];
@@ -93,7 +102,9 @@ function setup(current, { seen = false, refuseArm = null, rows = [], after } = {
         return { ok: true, json: async () => ({ sessions: idle }) };
       }
       if (url.endsWith('/away')) {
+        if (awayFails) return { ok: false, json: async () => ({}) };
         if (init && init.method === 'POST') {
+          if (holdConfirm) await gate;
           if (refuseArm) return { ok: false, json: async () => ({ detail: refuseArm }) };
           chosen = JSON.parse(init.body).session_ids;
           posted.push(chosen);
@@ -147,6 +158,11 @@ function setup(current, { seen = false, refuseArm = null, rows = [], after } = {
     store,
     opened,
     tab,
+    release: () => release(),
+    failAway(v) {
+      awayFails = v;
+    },
+    popover: () => inst._state().popover,
     setStatus(next) {
       live = next;
     },
@@ -167,29 +183,42 @@ const confirmPicker = async (t) => {
 const switchOf = (pop) => find(pop, '.rc-switch');
 const key = (doc, name) =>
   doc.listeners.keydown.forEach((fn) => fn({ key: name, stopPropagation() {} }));
+const posts = (t) => t.calls.filter((c) => c.startsWith('POST'));
+const cancelOf = (pop) => find(pop, '.rc-pick .rc-pa .rc-link');
+const openRow = {
+  session_id: 'a1',
+  project_id: 'Gator',
+  name: 'Memory leak',
+  state: 'open',
+  preticked: true,
+};
+const running = (link, over) =>
+  status({
+    state: 'on',
+    armed_at: 900,
+    expires_at: 1000 + 12 * HOUR,
+    channels: [{ name: 'teams', enabled: true, armed: true, link }],
+    ...over,
+  });
 
 (async () => {
-  // not set up: switch disabled, one secondary button that opens Settings > Remote
+  // not set up: no switch, one secondary button that opens Settings > Remote
   {
     const t = setup(status({ state: 'not_set_up' }));
     const pop = await t.open();
     assert(pop.textContent.includes('Connect Teams or Slack to use Remote control.'));
-    assert.strictEqual(switchOf(pop).getAttribute('aria-disabled'), 'true');
-    assert.strictEqual(switchOf(pop).getAttribute('aria-checked'), 'false');
+    assert.strictEqual(switchOf(pop), null);
+    assert.strictEqual(find(pop, '.rc-pick'), null);
+    assert(find(pop, '.rc-hint'));
     const btn = find(pop, '.rc-pa .rc-btn-sm');
     assert.strictEqual(btn.textContent, 'Open Settings > Remote');
     assert(!btn.classList.contains('pri'));
     assert.strictEqual(pop.querySelectorAll('.rc-btn-sm.pri').length, 0);
-    switchOf(pop).click();
-    await flush();
-    assert.deepStrictEqual(
-      t.calls.filter((c) => c.startsWith('POST')),
-      [],
-    );
-    assert.strictEqual(find(pop, '.rc-first'), null);
+    assert.strictEqual(t.doc.activeElement, btn);
+    assert.deepStrictEqual(posts(t), []);
     btn.click();
     assert.deepStrictEqual(t.opened, ['remote']);
-    assert.strictEqual(t.inst._state().popover, null);
+    assert.strictEqual(t.popover(), null);
   }
 
   // replies off: one reason line and a link, switch disabled
@@ -197,7 +226,7 @@ const key = (doc, name) =>
     const t = setup(status({ state: 'replies_off' }));
     const pop = await t.open();
     assert(pop.textContent.includes('Replies to your own chat are off'));
-    assert.strictEqual(switchOf(pop).getAttribute('aria-disabled'), 'true');
+    assert.strictEqual(switchOf(pop), null);
     const link = find(pop, '.rc-link');
     assert.strictEqual(link.textContent, 'Turn on in Settings > Remote');
     link.click();
@@ -209,84 +238,166 @@ const key = (doc, name) =>
     const t = setup(status({ state: 'replies_blocked_admin' }));
     const pop = await t.open();
     assert(pop.textContent.includes('Your admin has turned off replies from chat.'));
-    assert.strictEqual(switchOf(pop).getAttribute('aria-disabled'), 'true');
+    assert.strictEqual(switchOf(pop), null);
     assert.strictEqual(find(pop, '.rc-link'), null);
     assert.strictEqual(find(pop, '.rc-btn-sm'), null);
     assert.strictEqual(find(t.eye, '.rc-dot').className, 'rc-dot');
   }
 
-  // ended and stopped from chat: reason line, then the normal off copy, switch ready, no banner
+  // ended and stopped from chat: the reason sits above the picker, which opens with the popover
   for (const [state, line] of [
     ['expired', 'Ended after 12 h'],
     ['stopped_from_chat', 'Stopped from chat'],
   ]) {
     const t = setup(status({ state }), { seen: true });
     const pop = await t.open();
-    assert(pop.textContent.includes(line), state);
-    assert(pop.textContent.includes('Message Gator from Teams and Slack'), state);
-    assert.strictEqual(switchOf(pop).getAttribute('aria-disabled'), null, state);
+    assert.deepStrictEqual(
+      find(pop, '.rc-pick')
+        .children.slice(0, 2)
+        .map((c) => c.textContent),
+      [line, 'Choose sessions'],
+      state,
+    );
+    assert.strictEqual(switchOf(pop), null, state);
     assert.strictEqual(find(t.doc.body, '.rc-banner'), null, state);
-    switchOf(pop).click();
-    await flush();
-    assert(find(t.inst._state().popover, '.rc-pick'), state);
-    assert(!t.calls.includes('POST /api/remote/arm'), state);
+    assert.deepStrictEqual(posts(t), [], state);
     await confirmPicker(t);
     assert(t.calls.includes('POST /api/remote/away'), state);
+    assert(!t.calls.includes('POST /api/remote/arm'), state);
   }
 
-  // first run: the switch shows an inline panel instead of arming; Turn on arms and remembers
+  // off: the eye opens the picker, and the first time it says what Gator will not send on its own
   {
-    const t = setup(status({ state: 'off' }));
+    const t = setup(status({ state: 'off' }), { rows: [openRow] });
     const pop = await t.open();
-    switchOf(pop).click();
-    await flush();
-    const panel = find(t.inst._state().popover, '.rc-first');
-    assert(panel, 'first-run panel');
-    assert(panel.textContent.includes('only in your own Teams and Slack chat'));
-    assert(panel.textContent.includes('stays a draft'));
-    assert(panel.textContent.includes('Keeps this computer awake while Remote control is on.'));
-    assert(t.doc.body.contains(panel), 'inside the popover, not a modal');
-    assert.deepStrictEqual(
-      t.calls.filter((c) => c.startsWith('POST')),
-      [],
+    assert.strictEqual(switchOf(pop), null, 'nothing to switch while off');
+    const [intro, privacy] = find(pop, '.rc-pick').querySelectorAll('.rc-note');
+    assert.strictEqual(
+      intro.textContent,
+      'Remote control is off. Tick the sessions you can reach from Teams or Slack.',
     );
-    const primaries = panel.querySelectorAll('.rc-btn-sm.pri');
-    assert.strictEqual(primaries.length, 1);
-    assert.strictEqual(primaries[0].textContent, 'Turn on');
-    assert.strictEqual(t.doc.activeElement, primaries[0]);
-    primaries[0].click();
-    await flush();
-    assert.strictEqual(find(t.inst._state().popover, '.rc-first'), null);
-    assert(find(t.inst._state().popover, '.rc-pick'), 'Turn on opens the picker');
+    assert(privacy.textContent.includes('only in your own Teams and Slack chat'));
+    assert(privacy.textContent.includes('stays a draft'));
+    assert(privacy.classList.contains('w'), 'normal text colour');
+    assert(find(pop, '.rc-hint'));
+    assert.strictEqual(t.doc.activeElement, find(pop, '.rc-check'), 'never the Turn on button');
+    assert.deepStrictEqual(posts(t), []);
     assert.strictEqual(t.store.size, 0, 'remembered only once Remote is on');
     await confirmPicker(t);
-    assert(t.calls.includes('POST /api/remote/away'));
-    assert(!t.calls.includes('POST /api/remote/arm'));
     assert.strictEqual(t.store.get('gator.remote-pill.sheet-seen'), '1');
+
+    const again = setup(status({ state: 'off' }), { seen: true, rows: [openRow] });
+    assert(!(await again.open()).textContent.includes('stays a draft'), 'first time only');
   }
 
-  // Not now closes the panel without arming or remembering; Esc closes the popover and refocuses the eye
-  {
+  // Cancel and Esc close the popover, turn nothing on and give focus back to the eye
+  for (const leave of [(t) => cancelOf(t.popover()).click(), (t) => key(t.doc, 'Escape')]) {
     const t = setup(status({ state: 'off' }));
+    await t.open();
+    leave(t);
+    await flush();
+    assert.strictEqual(t.popover(), null);
+    assert.strictEqual(t.doc.activeElement, t.eye);
+    assert.strictEqual(t.store.size, 0);
+    assert.deepStrictEqual(posts(t), []);
+  }
+
+  // while the confirm is in flight both footer controls are off and focus stays in the popover
+  {
+    const t = setup(status({ state: 'off' }), { seen: true, rows: [openRow], holdConfirm: true });
+    await t.open();
+    const first = find(t.popover(), '.rc-pick .rc-btn-sm.pri');
+    first.focus();
+    first.click();
+    const go = find(t.popover(), '.rc-pick .rc-btn-sm.pri');
+    assert.strictEqual(go.textContent, 'Turning on…');
+    assert.strictEqual(go.disabled, true);
+    assert.strictEqual(cancelOf(t.popover()).disabled, true);
+    assert.strictEqual(t.doc.activeElement, t.popover());
+    go.click();
+    t.release();
+    await flush();
+    assert.strictEqual(t.posted.length, 1);
+    assert.strictEqual(find(t.popover(), '.rc-pick'), null);
+  }
+
+  // the list did not load: say that, offer Try again and Cancel only
+  {
+    const t = setup(status({ state: 'off' }), { seen: true, rows: [openRow], failAway: true });
     const pop = await t.open();
+    assert.deepStrictEqual(
+      find(pop, '.rc-pick').children.map((c) => c.textContent),
+      ['Choose sessions', 'Could not load your sessions', 'That did not work. Try again', 'Cancel'],
+    );
+    assert(!pop.textContent.includes('Could not turn on'));
+    assert.strictEqual(find(pop, '.rc-btn-sm'), null);
+    assert.strictEqual(find(pop, '.rc-hint'), null);
+    assert.strictEqual(t.doc.activeElement, find(pop, '.rc-retry'));
+    t.failAway(false);
+    find(pop, '.rc-retry').click();
+    await flush();
+    assert.strictEqual(t.doc.activeElement, find(t.popover(), '.rc-check'));
+  }
+
+  // turning off closes the popover, however it happened
+  {
+    const t = setup(running('ok'));
+    const pop = await t.open();
+    switchOf(pop).focus();
+    t.setStatus(status({ state: 'off' }));
     switchOf(pop).click();
     await flush();
-    const notNow = t.inst
-      ._state()
-      .popover.querySelectorAll('.rc-first .rc-btn-sm')
-      .find((b) => b.textContent === 'Not now');
-    notNow.click();
-    await flush();
-    assert.strictEqual(find(t.inst._state().popover, '.rc-first'), null);
-    assert.strictEqual(t.store.size, 0);
-    assert.deepStrictEqual(
-      t.calls.filter((c) => c.startsWith('POST')),
-      [],
-    );
-    assert.strictEqual(t.doc.activeElement, switchOf(t.inst._state().popover));
-    key(t.doc, 'Escape');
-    assert.strictEqual(t.inst._state().popover, null);
+    assert(t.calls.includes('POST /api/remote/disarm'));
+    assert.strictEqual(t.popover(), null);
     assert.strictEqual(t.doc.activeElement, t.eye);
+
+    const stopped = setup(running('ok'));
+    await stopped.open();
+    const elsewhere = stopped.doc.createElement('textarea');
+    stopped.doc.body.append(elsewhere);
+    elsewhere.focus();
+    stopped.setStatus(status({ state: 'stopped_from_chat' }));
+    await stopped.inst.refresh();
+    await flush();
+    assert.strictEqual(stopped.popover(), null);
+    assert.strictEqual(
+      stopped.doc.activeElement,
+      elsewhere,
+      'focus is not taken from the composer',
+    );
+  }
+
+  // nothing answered yet: a quiet "Connecting…", no warning colours, the eye still asleep
+  {
+    const t = setup(running('checking'));
+    const pop = await t.open();
+    assert.strictEqual(find(pop, '.rc-pst').textContent, 'Connecting…');
+    assert(!find(pop, '.rc-pst .rc-sdot').classList.contains('wait'));
+    assert(!pop.textContent.includes('Checking'));
+    assert.strictEqual(pop.dataset.t, undefined);
+    assert.strictEqual(pop.dataset.bar, 'quiet');
+    assert.strictEqual(switchOf(pop).getAttribute('aria-checked'), 'true');
+    assert.strictEqual(t.eye.querySelector('.gator-eye').getAttribute('data-state'), 'off');
+    assert.strictEqual(find(t.eye, '.rc-dot').className, 'rc-dot');
+    const css = fs.readFileSync(path.join(__dirname, '../web/static/remote-header.css'), 'utf8');
+    assert(/\.rc-pop\[data-bar='quiet'\] \.rc-bar i \{\s*background: var\(--border2\);/.test(css));
+  }
+
+  // the popover names sessions as the window does, never by the id typed in chat
+  for (const [over, text] of [
+    [
+      { needs_you: [{ id: 'a', short: 'peer-2c1851b3', name: 'Memory leak', waited: 120 }] },
+      'Memory leak has waited 2 min',
+    ],
+    [
+      { failed: [{ id: 'f', short: 'peer-2c1851b3', name: 'Memory leak' }] },
+      'Memory leak could not be woken',
+    ],
+  ]) {
+    const t = setup(running('ok', over));
+    const pop = await t.open();
+    assert(pop.textContent.includes(text), text);
+    assert(!t.doc.body.textContent.includes('peer-'), text);
   }
 
   // the Settings > Remote tab eye follows the state
@@ -353,7 +464,6 @@ const key = (doc, name) =>
     assert(find(line, '.rc-sdot').classList.contains('wait'), state);
     assert.strictEqual(pop.dataset.bar, 'ok', state);
     assert.strictEqual(!!find(pop, '.rc-link'), link, state);
-    assert.strictEqual(find(pop, '.rc-first'), null, state);
     switchOf(pop).click();
     await flush();
     assert(t.calls.includes('POST /api/remote/disarm'), state);
@@ -381,12 +491,10 @@ const key = (doc, name) =>
     assert.strictEqual(viewModel(ended, 0).setup.blocked, true, blockedBy);
     const t = setup(ended);
     const pop = await t.open();
-    assert.strictEqual(switchOf(pop).getAttribute('aria-disabled'), 'true', blockedBy);
+    assert.strictEqual(switchOf(pop), null, blockedBy);
+    assert.strictEqual(find(pop, '.rc-pick'), null, blockedBy);
     assert(pop.textContent.includes('Ended after 12 h'), blockedBy);
     assert(pop.textContent.includes(body), blockedBy);
-    switchOf(pop).click();
-    await flush();
-    assert.strictEqual(find(t.inst._state().popover, '.rc-first'), null, blockedBy);
     assert.deepStrictEqual(
       t.calls.filter((c) => c.startsWith('POST')),
       [],
@@ -399,30 +507,14 @@ const key = (doc, name) =>
     false,
   );
 
-  // a refused arm shows the server's reason and does not remember the first run
-  {
-    const t = setup(status({ state: 'off' }), { refuseArm: 'Replies to your own chat are off.' });
-    const pop = await t.open();
-    switchOf(pop).click();
-    await flush();
-    find(t.inst._state().popover, '.rc-first .rc-btn-sm.pri').click();
-    await flush();
-    await confirmPicker(t);
-    assert(t.calls.includes('POST /api/remote/away'));
-    assert(t.inst._state().popover.textContent.includes('Replies to your own chat are off.'));
-    assert.strictEqual(t.store.size, 0);
-  }
-
   // a refused arm leads with "Could not turn on", and the Settings words are a link to Settings > Remote
   {
     const t = setup(status({ state: 'off' }), {
-      seen: true,
       refuseArm: 'Replies to your own chat are off. Turn them on in Settings first.',
     });
-    const pop = await t.open();
-    switchOf(pop).click();
-    await flush();
+    await t.open();
     await confirmPicker(t);
+    assert.strictEqual(t.store.size, 0, 'the first run is not remembered');
     const open = t.inst._state().popover;
     const [lead, reason] = open.querySelectorAll('.rc-note');
     assert.strictEqual(lead.textContent, 'Could not turn on');
@@ -437,8 +529,6 @@ const key = (doc, name) =>
     // a reason without Settings in it is plain text
     const plain = setup(status({ state: 'off' }), { seen: true, refuseArm: 'Try again later.' });
     await plain.open();
-    switchOf(plain.inst._state().popover).click();
-    await flush();
     await confirmPicker(plain);
     assert.deepStrictEqual(
       plain.inst
@@ -449,35 +539,19 @@ const key = (doc, name) =>
     );
   }
 
-  // the panel closes when a block arrives while it is open
-  {
-    const t = setup(status({ state: 'off' }));
-    const pop = await t.open();
-    switchOf(pop).click();
-    await flush();
-    assert(find(t.inst._state().popover, '.rc-first'));
-    t.setStatus(status({ state: 'replies_off', blocked_by: 'replies_off' }));
+  // a block that arrives while choosing takes over; lifting it brings the picker back
+  for (const first of ['off', 'replies_off']) {
+    const blocked = status({ state: 'replies_off', blocked_by: 'replies_off' });
+    const t = setup(first === 'off' ? status({ state: 'off' }) : blocked);
+    await t.open();
+    t.setStatus(blocked);
     await t.inst.refresh();
-    assert.strictEqual(find(t.inst._state().popover, '.rc-first'), null);
+    assert.strictEqual(find(t.popover(), '.rc-pick'), null, first);
+    assert(t.popover().textContent.includes('Replies to your own chat are off'), first);
     t.setStatus(status({ state: 'off' }));
     await t.inst.refresh();
-    assert.strictEqual(find(t.inst._state().popover, '.rc-first'), null, 'does not come back');
-  }
-
-  // Esc inside the panel acts like Not now; a second Esc closes the popover
-  {
-    const t = setup(status({ state: 'off' }));
-    const pop = await t.open();
-    switchOf(pop).click();
     await flush();
-    key(t.doc, 'Escape');
-    assert(t.inst._state().popover, 'popover stays open');
-    assert.strictEqual(find(t.inst._state().popover, '.rc-first'), null);
-    assert.strictEqual(t.doc.activeElement, switchOf(t.inst._state().popover));
-    assert.strictEqual(t.store.size, 0);
-    key(t.doc, 'Escape');
-    assert.strictEqual(t.inst._state().popover, null);
-    assert.strictEqual(t.doc.activeElement, t.eye);
+    assert(find(t.popover(), '.rc-pick'), first);
   }
 
   // opening Settings from the popover leaves focus on the Remote tab, not nowhere
@@ -512,13 +586,6 @@ const key = (doc, name) =>
   // while nothing has answered, look again in a few seconds, one timer at a time
   {
     const waiting = [];
-    const running = (link) =>
-      status({
-        state: 'on',
-        armed_at: 900,
-        expires_at: 1000 + 12 * HOUR,
-        channels: [{ name: 'teams', enabled: true, armed: true, link }],
-      });
     const t = setup(running('checking'), { after: (fn, ms) => waiting.push([fn, ms]) });
     await t.inst.refresh();
     await t.inst.refresh();

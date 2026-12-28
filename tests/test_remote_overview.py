@@ -24,7 +24,7 @@ async def held(w):
 
 async def test_a_held_message_shows_a_short_preview_only(w):
     await held(w)
-    [item] = w.runner.overview()["held"]
+    [item] = (await w.runner.overview())["held"]
     assert item["session_id"] == "pty:pty-1"
     assert item["preview"].startswith("a long message") and item["preview"].endswith("...")
     assert len(item["preview"]) <= runner_module.PREVIEW_CHARS
@@ -33,7 +33,7 @@ async def test_a_held_message_shows_a_short_preview_only(w):
 async def test_nothing_is_held_when_the_message_went_through(w):
     await idle_session(w)
     await say(w, "next")
-    assert w.runner.overview()["held"] == []
+    assert (await w.runner.overview())["held"] == []
 
 
 async def test_send_anyway_from_the_window_is_the_same_as_the_chat_command(w):
@@ -44,7 +44,7 @@ async def test_send_anyway_from_the_window_is_the_same_as_the_chat_command(w):
     await w.settle()
     assert [text for _, text in w.host.delivered] == ["a long message " + "x" * 80]
     assert desk.forced == [True]
-    assert w.runner.overview()["held"] == []
+    assert (await w.runner.overview())["held"] == []
     assert w.channel.posted and w.channel.posted[0].endswith("Sent after the draft.")
 
 
@@ -56,7 +56,7 @@ async def test_drop_from_the_window_is_the_same_as_cancel(w):
     await w.settle()
     assert w.host.delivered == []
     assert w.runner._outbox == {}
-    assert w.runner.overview()["held"] == []
+    assert (await w.runner.overview())["held"] == []
     assert w.channel.posted and "Dropped. Nothing was sent." in w.channel.posted[0]
 
 
@@ -71,7 +71,7 @@ async def test_the_activity_keeps_the_last_three_newest_first(w):
     await idle_session(w)
     for text in ("one", "two", "three", "four"):
         await say(w, text)
-    texts = [item["text"] for item in w.runner.overview()["activity"]]
+    texts = [item["text"] for item in (await w.runner.overview())["activity"]]
     assert len(texts) == 3
     assert texts[0].startswith("Sent 'four'") and texts[2].startswith("Sent 'two'")
 
@@ -82,14 +82,14 @@ async def test_the_overview_merges_both_channels(w):
             self.over = over
             self.runner = self
 
-        def overview(self):
+        async def overview(self):
             return self.over
 
     one = {"needs_you": [], "failed": [], "held": [{"session_id": "a"}], "activity": [{"at": 1.0, "text": "a"}]}
     two = {"needs_you": [], "failed": [{"id": "f"}], "held": [], "activity": [{"at": 2.0, "text": "b"}]}
     loop_module._running[:] = [Stub(one), Stub(two)]
     try:
-        merged = loop_module.overview()
+        merged = await loop_module.overview()
     finally:
         loop_module._running[:] = []
     assert merged["held"] == [{"session_id": "a"}] and merged["failed"] == [{"id": "f"}]

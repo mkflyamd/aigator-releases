@@ -229,6 +229,9 @@
 .rc-pop[data-t='warn'][data-bar='ok'] .rc-bar i {
   background: var(--accent);
 }
+.rc-pop[data-bar='quiet'] .rc-bar i {
+  background: var(--border2);
+}
 .rc-note {
   margin: 0;
   font-size: 13px;
@@ -331,10 +334,6 @@
   background: var(--text-dim);
   transition: transform 0.15s;
 }
-.rc-switch[aria-disabled='true'] {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
 .rc-switch[aria-checked='true'] {
   background: var(--accent);
   border-color: var(--accent);
@@ -362,21 +361,12 @@
   text-underline-offset: 2px;
   cursor: pointer;
 }
+.rc-link:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 .rc-link:hover {
   color: var(--accent);
-}
-.rc-first {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface2);
-}
-.rc-first b {
-  font-size: 13px;
-  font-weight: 650;
 }
 .rc-pop > .rc-pa {
   align-self: flex-start;

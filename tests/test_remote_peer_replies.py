@@ -796,3 +796,20 @@ async def test_a_reply_already_finished_but_not_yet_reported_is_not_lost_to_the_
     await pw.say("@gator MergeBrain say 123")
     await later(pw)
     assert commands.peer_result("MergeBrain", "Budget", "Old Marlow.")[0] in pw.channel.posted
+
+
+async def test_the_window_names_the_agent_it_answered_never_its_short_id(pw):
+    from remote import prompts
+    from tests.test_remote_prompts import BASH_PERMISSION
+
+    await waiting_in_its_terminal(pw, prompts.parse(BASH_PERMISSION, pw.clock.now + 1.0))
+    await pw.say("@gator MergeBrain: 1")
+    texts = [item["text"] for item in (await pw.runner.overview())["activity"]]
+    assert "Answered a prompt for MergeBrain" in texts
+    assert not any("peer-" in text for text in texts)
+
+
+async def test_the_window_names_a_waiting_agent(pw):
+    await waiting_after_a_message_from_chat(pw)
+    [item] = (await pw.runner.overview())["needs_you"]
+    assert item["name"] == "MergeBrain"

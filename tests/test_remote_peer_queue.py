@@ -38,7 +38,7 @@ async def second_peer_delivering(two, announce_name):
     release = asyncio.Event()
     deliver = two.gateway.deliver
 
-    async def gated(peer, text, sender_name):
+    async def gated(peer, text, sender_name, *, allow_unknown=False):
         await release.wait()
         return await deliver(peer, text, sender_name)
 
@@ -189,7 +189,7 @@ async def test_a_retry_in_flight_when_remote_switches_off_reports_its_own_outcom
     idle(pw)
     deliver = pw.gateway.deliver
 
-    async def deliver_then_switch_off(peer, text, sender_name):
+    async def deliver_then_switch_off(peer, text, sender_name, *, allow_unknown=False):
         result = await deliver(peer, text, sender_name)
         pw.runner.sync_enabled(False)
         await pw.runner.tick()
@@ -240,7 +240,7 @@ async def test_a_delivery_that_fails_partway_is_reported_as_unconfirmed(pw):
     await pw.say("@gator MergeBrain please rebase")
     idle(pw)
 
-    async def broken(peer, text, sender_name):
+    async def broken(peer, text, sender_name, *, allow_unknown=False):
         raise OSError("pty closed")
 
     pw.gateway.deliver = broken

@@ -100,7 +100,9 @@ assert.strictEqual(
 
 // needs you
 vm = viewModel(
-  base({ needs_you: [{ id: 'a', short: 'Turn Issues', project: 'x', waited: 120 }] }),
+  base({
+    needs_you: [{ id: 'a', short: 'peer-1', name: 'Turn Issues', project: 'x', waited: 120 }],
+  }),
   0,
 );
 assert.strictEqual(vm.key, 'needs');
@@ -108,7 +110,10 @@ assert.strictEqual(vm.tip, 'Remote control: Needs attention. A session needs you
 assert.strictEqual(vm.banner, null);
 
 // failed lane
-vm = viewModel(base({ failed: [{ id: 'f1', short: 'Turn Issues', project: 'x' }] }), 0);
+vm = viewModel(
+  base({ failed: [{ id: 'f1', short: 'peer-1', name: 'Turn Issues', project: 'x' }] }),
+  0,
+);
 assert.strictEqual(vm.key, 'fail');
 assert.strictEqual(vm.tip, 'Remote control: Needs attention. A session could not be woken.');
 assert.strictEqual(vm.banner.id, 'fail:f1');
@@ -130,7 +135,7 @@ const both = (teams, slack, over) =>
 const rows = (v) => v.channels.map((c) => [c.text, c.dot, !!c.signIn]);
 assert.deepStrictEqual(rows(viewModel(both('ok', 'checking'), 0)), [
   ['Connected', 'ok', false],
-  ['Checking…', '', false],
+  ['Connecting…', '', false],
 ]);
 assert.deepStrictEqual(rows(viewModel(both('signed_out', 'unreachable'), 0)), [
   ['Signed out', 'wait', true],
@@ -143,14 +148,14 @@ assert.strictEqual(vm.line, 'Nothing else to do. Send @gator/hi in Teams or Slac
 assert.strictEqual(viewModel(base(), 0).line, 'Nothing else to do. Send @gator/hi in Teams.');
 assert.strictEqual(vm.tip, 'Gator on watch');
 
-// starting: nothing has answered yet
+// starting: nothing has answered yet, which is not a warning
 vm = viewModel(both('checking', 'checking'), 0);
 assert.strictEqual(vm.key, 'starting');
-assert.deepStrictEqual(vm.headline, ['wait', 'Starting…']);
-assert.strictEqual(vm.tip, 'Remote control: Starting');
-assert.strictEqual(vm.eye, 'warn');
-assert.strictEqual(vm.dot, 'warn');
-assert.strictEqual(vm.line, 'Checking your chats. This takes a few seconds.');
+assert.deepStrictEqual(vm.headline, ['', 'Connecting…']);
+assert.strictEqual(vm.tip, 'Remote control: Connecting');
+assert.strictEqual(vm.eye, 'off');
+assert.strictEqual(vm.dot, '');
+assert.strictEqual(vm.line, null);
 assert.strictEqual(vm.banner, null);
 
 // one channel down, the other working

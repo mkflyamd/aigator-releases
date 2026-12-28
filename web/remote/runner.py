@@ -57,6 +57,8 @@ PROMPT_ROUTE_SECONDS = 12 * 3600.0
 RETRY_POST_SECONDS = 60.0
 PROMPT_HOLD_SECONDS = 2 * 3600.0
 PART_PAUSE_SECONDS = 1.0
+# Delivery types one line, so messages sent together are told apart by words, not line breaks.
+BURST_SEPARATOR = " [next message] "
 DEFER_POLL_SECONDS = 2.0
 ACTIVITY_SHOWN = 3
 PREVIEW_CHARS = 40
@@ -414,8 +416,9 @@ class RemoteRunner:
             await self._notify_queued_peers_dropped()
 
     def _forget_connected(self) -> None:
-        if self._state.channel_value(self._channel.name, "connected") is not None:
-            self._state.set_channel_value(self._channel.name, "connected", None)
+        for key in ("connected", "polled_at"):
+            if self._state.channel_value(self._channel.name, key) is not None:
+                self._state.set_channel_value(self._channel.name, key, None)
 
     async def restore(self) -> None:
         self._forget_connected()  # an earlier process's poll says nothing about this one
@@ -438,6 +441,7 @@ class RemoteRunner:
 
     async def connection_recovered(self) -> None:
         """Called after every poll that worked."""
+        self._state.set_channel_value(self._channel.name, "polled_at", self._clock())
         window = self._master.record() if self._master.active() else None
         if window and self._state.channel_value(self._channel.name, "connected") != window["armed_at"]:
             self._state.set_channel_value(self._channel.name, "connected", window["armed_at"])
@@ -1625,21 +1629,22 @@ class RemoteRunner:
     def _note(self, text: str) -> None:
         self._activity.append((self._clock(), text))
 
-    def overview(self) -> dict:
+    async def overview(self) -> dict:
         """What the AI Gator window shows beside the switch: sessions that need the user, lanes that could not be
         woken, messages held for a draft, and the last few things done. Only a short preview of a held message."""
         now = self._clock()
         sessions = {s.id: s for s in [*self._service.list(), *self._watched_waiting()]}
-        needs = [
-            {"id": s.id, "short": s.short, "project": s.project.name, "waited": max(0, int(now - self._since(s)))}
-            for s in sessions.values()
-            if s.waiting and s.prompt is not None
-        ]
-        failed = [
-            {"id": s.id, "short": s.short, "project": s.project.name}
-            for s in self._service.list()
-            if s.state == commands.FAILED
-        ]
+        named = []
+        needs = []
+        for s in sessions.values():
+            if s.waiting and s.prompt is not None:
+                needs.append({"id": s.id, "short": s.short, "project": s.project.name, "waited": max(0, int(now - self._since(s)))})
+                named.append((needs[-1], s))
+        failed = []
+        for s in self._service.list():
+            if s.state == commands.FAILED:
+                failed.append({"id": s.id, "short": s.short, "project": s.project.name})
+                named.append((failed[-1], s))
         held = []
         for session_id, waiting in list(self._waiting.items()):
             box = self._outbox.get(session_id)
@@ -1654,7 +1659,12 @@ class RemoteRunner:
                     "preview": _preview(box[0]),
                 }
             )
+            if session:
+                named.append((held[-1], session))
         activity = [{"at": at, "text": text} for at, text in reversed(self._activity)]
+        # Names are read last: reading a title gives the loop a turn, and the lists above must not move under it.
+        for item, session in named:
+            item["name"] = await self._window_name(session)
         return {"needs_you": needs, "failed": failed, "held": held, "activity": activity}
 
     async def resolve_held(self, action: str, session_id: str) -> bool:
@@ -1830,7 +1840,7 @@ class RemoteRunner:
             self._state.clear_prompt_messages(self._channel.name, session.id)
             raise Refusal(prompts.confirmation(short, project, prompts.ALREADY_ANSWERED, prefix=prefix)) from exc
         self._state.clear_prompt_messages(self._channel.name, session.id)
-        self._note(f"Answered a prompt for {short}")
+        self._note(f"Answered a prompt for {await self._window_name(session)}")
         if session.id in self._app:
             self._answered[session.pty_id] = session.last_event_at
         elif not result.ends_turn and session.kind != ADOPTED:
@@ -1883,6 +1893,17 @@ class RemoteRunner:
         if self._titles is None or (session.kind == ADOPTED and session.id not in self._app):
             return ""
         return await self._titles.of(session)
+
+    async def _window_name(self, session: Session) -> str:
+        """What the AI Gator window calls a session. Short ids are for typing in chat."""
+        if session.kind == ADOPTED and session.id not in self._app:
+            name = "" if session.name == session.vendor_session_id else session.name
+        else:
+            name = ""
+            if session.id in self._app and self._peers is not None:
+                name = await self._peers.name_of(session.pty_id)
+            name = name or await self._title(session)
+        return commands.peer_label(name or session.project.name)
 
     async def _prefix(self, session: Session) -> str:
         """The label of a prompt message: Remote's own sessions use the session's title when it has one and
@@ -2072,29 +2093,25 @@ class RemoteRunner:
             await self._post(await self._lane_copy(commands.queued_not_sent, session, count))
 
     async def _after_elsewhere(self, session: Session, text: str, queued: list[str]) -> None:
-        """The session was opened in another terminal while it was waking: the same routing as before the wake,
-        for the message that woke it and then for each one that was queued behind it, in order."""
+        """The session was opened in another terminal while it was waking, so the message that woke it and
+        the ones queued behind it are routed there. They go as one: an agent owes one reply at a time, so
+        sent one by one all but two would be refused."""
         if session.stopping:
             return
-        pending = [text, *queued]
-        while pending:
-            try:
-                if await self._route_elsewhere(session, pending[0]):
-                    pending.pop(0)
-                    if session.state == commands.FAILED:
-                        await self._drop_queued(session, pending)
-                        return
-                    continue
-            except Refusal as exc:
-                await self._post(str(exc))
-            except RemoteError as exc:
-                await self._post(await self._lane_copy(commands.send_failed, session, str(exc), permanent=exc.permanent))
-            else:
-                await self._post(
-                    await self._lane_copy(commands.wake_failed, session, "The session changed while it was waking.")
-                )
-            break
-        await self._drop_queued(session, pending[1:])
+        try:
+            if await self._route_elsewhere(session, BURST_SEPARATOR.join([text, *queued])):
+                if session.state == commands.FAILED:
+                    await self._drop_queued(session, queued)
+                return
+        except Refusal as exc:
+            await self._post(str(exc))
+        except RemoteError as exc:
+            await self._post(await self._lane_copy(commands.send_failed, session, str(exc), permanent=exc.permanent))
+        else:
+            await self._post(
+                await self._lane_copy(commands.wake_failed, session, "The session changed while it was waking.")
+            )
+        await self._drop_queued(session, queued)
 
     def _begin(self, session: Session) -> None:
         now = self._clock()

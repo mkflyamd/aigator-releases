@@ -38,14 +38,31 @@ def slack_up(r):
     r.state.set_channel_value("slack", "connected", snapshot(r)["armed_at"])
 
 
-async def test_a_channel_is_checking_until_a_poll_of_this_window_worked(r):
+async def test_a_channel_is_checking_until_a_poll_worked(r):
     await opened(r)
     assert links(snapshot(r)) == {"teams": "checking", "slack": "checking"}
     await r.runner.connection_recovered()
     assert links(snapshot(r)) == {"teams": "ok", "slack": "checking"}
-    r.clock.now += 1
+    r.clock.now += status.RECENT_POLL_SECONDS + 1
     Master(r.state, r.clock).restart()
     assert links(snapshot(r))["teams"] == "checking"
+
+
+async def test_a_chat_that_answered_just_before_turning_on_is_already_connected(r):
+    Master(r.state, r.clock).disarm()
+    await r.runner.connection_recovered()
+    r.clock.now += status.RECENT_POLL_SECONDS - 1
+    Master(r.state, r.clock).arm()
+    assert links(snapshot(r)) == {"teams": "ok", "slack": "checking"}
+    r.clock.now += 2
+    assert links(snapshot(r))["teams"] == "checking"
+
+
+async def test_a_failure_wins_over_a_recent_good_poll(r):
+    await opened(r)
+    await r.runner.connection_recovered()
+    r.runner.connection_failed(TimeoutError("timed out"))
+    assert links(snapshot(r))["teams"] == "unreachable"
 
 
 async def test_a_restart_or_a_switch_off_forgets_that_the_channel_was_connected(r):

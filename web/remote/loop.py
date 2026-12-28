@@ -138,6 +138,7 @@ class RemoteLoop:
         live = self._runner.live
         if live and not self._was_live:
             self._need_online = True
+            self._last_poll = None  # check the chats now, not at the next interval
         self._was_live = live
         now = self._clock()
         if self._last_poll is not None and now - self._last_poll < self._poll_every:
@@ -214,11 +215,11 @@ def _sync_awake() -> None:
     _awake.want(any(loop.runner.live for loop in _running))
 
 
-def overview() -> dict:
+async def overview() -> dict:
     """What the window shows beside the switch, across both channels."""
     merged = {"needs_you": [], "failed": [], "held": [], "activity": []}
-    for loop in _running:
-        for key, items in loop.runner.overview().items():
+    for loop in list(_running):
+        for key, items in (await loop.runner.overview()).items():
             merged[key].extend(items)
     merged["activity"] = sorted(merged["activity"], key=lambda item: item["at"], reverse=True)[: runner_module.ACTIVITY_SHOWN]
     return {**merged, "keep_awake_held": _awake.held}
