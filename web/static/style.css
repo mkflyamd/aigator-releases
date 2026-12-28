@@ -27855,6 +27855,20 @@ body.tab-fullscreen {
   font-size: 0.76rem;
   color: var(--text-dim);
 }
+.ac-dialog .site-remove {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  align-self: center;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--text-dim);
+  font-size: 1rem;
+}
+.ac-dialog .site-remove:hover {
+  color: var(--danger);
+}
 .si-msg--progress .gator-chomp {
   margin-right: 4px;
 }

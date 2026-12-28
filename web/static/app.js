@@ -8874,7 +8874,7 @@ atlassianSaveBtn.addEventListener('click', async () => {
     return;
   }
   atlassianSaveBtn.disabled = true;
-  _setSignInMsg(atlassianMsg, 'progress', 'Saving…');
+  _setSignInMsg(atlassianMsg, 'progress', 'Checking your token…');
   const refused = "Atlassian didn't accept that email and token.";
   try {
     const [jr, cr] = await Promise.all([

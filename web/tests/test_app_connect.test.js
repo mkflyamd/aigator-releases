@@ -603,6 +603,14 @@ assert.match(read('style.css'), /\.si-reopen \{\s*display: block;/);
 }
 assert.match(read('style.css'), /\.si-msg--progress \.gator-chomp \{\s*margin-right: 4px;/);
 
+// Atlassian and GitHub word the check the same way; the modal's remove button is a quiet icon.
+assert.ok(appJs.includes("_setSignInMsg(atlassianMsg, 'progress', 'Checking your token…')"));
+assert.match(
+  read('style.css'),
+  /\.ac-dialog \.site-remove \{[^}]*width: 28px;[^}]*height: 28px;[^}]*border: 0;/,
+);
+assert.match(read('style.css'), /\.ac-dialog \.site-remove:hover \{\s*color: var\(--danger\);/);
+
 // The real Microsoft device-flow code, driven to the end of one poll.
 async function deviceFlow(pollError, label) {
   const h = harness();
