@@ -697,3 +697,37 @@ async def test_a_prompt_that_cannot_be_answered_from_chat_is_not_typed_and_says_
     assert pw.host.typed == []
     [refusal] = pw.channel.posted
     assert "that prompt cannot be answered from chat." in refusal and "Answer it in its terminal." in refusal
+
+
+async def waiting_after_a_message_from_chat(w, text="@gator/MergeBrain hello"):
+    """The agent was messaged from chat, so Remote watches it, and then it stops on a prompt."""
+    from remote import prompts
+    from tests.test_remote_app_terminals import Watch
+    from tests.test_remote_prompts import BASH_PERMISSION
+
+    await baselined(w)
+    await w.say(text)
+    w.runner._terminals = Watch()
+    w.host.prompts[PEER_PTY] = prompts.parse(BASH_PERMISSION, w.clock.now + 1.0)
+    answer(w, "asking")
+    await w.runner.tick()
+    w.host.typed.clear()
+    w.channel.posted.clear()
+
+
+@pytest.mark.parametrize("reply", ["1", "@gator/MergeBrain 1", "@gator MergeBrain: 1"])
+async def test_a_number_answers_the_prompt_of_an_agent_already_messaged_from_chat(pw, reply):
+    from remote import prompts
+
+    await waiting_after_a_message_from_chat(pw)
+    await pw.say(reply)
+    assert pw.host.typed == [(PEER_PTY, (prompts.ENTER,))]
+    assert not any("Did not send" in posted for posted in pw.channel.posted)
+
+
+async def test_other_text_for_that_agent_is_refused_with_the_numbers(pw):
+    await waiting_after_a_message_from_chat(pw)
+    await pw.say("go ahead")
+    assert pw.host.typed == []
+    [refusal] = pw.channel.posted
+    assert "reply with a number from 1 to 2" in refusal

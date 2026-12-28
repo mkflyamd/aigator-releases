@@ -1236,10 +1236,10 @@ class RemoteRunner:
             queued.attempting = False
 
     def _app_waiting(self, peer: Peer) -> Session | None:
-        """The terminal Remote did not start that the peer is, when it is waiting on a prompt."""
-        return next(
-            (s for s in self._app.values() if s.pty_id == peer.pty_id and s.waiting and s.prompt is not None), None
-        )
+        """The terminal Remote did not start that the peer is, when it is waiting on a prompt. One already
+        messaged from chat is watched by the service, and the terminal scan skips it."""
+        sessions = [*self._service.watched(ADOPTED), *self._app.values()]
+        return next((s for s in sessions if s.pty_id == peer.pty_id and s.waiting and s.prompt is not None), None)
 
     async def _answer_by_number(self, session: Session, text: str) -> None:
         """Answers a terminal Remote did not start by its prompt's number, through the same guards as any answer.
