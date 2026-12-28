@@ -57,6 +57,18 @@ def _token_files(directory: pathlib.Path | None = None) -> list[pathlib.Path]:
     return [p for p in directory.glob("*.json") if p.stem != "oauth_states"]
 
 
+def _server_token_files(state: pathlib.Path) -> list[pathlib.Path]:
+    # A contained server can write `state`: a link there would point us at files it has no access to.
+    directory = state / _SERVER_CREDENTIALS
+    if any(_is_link(part) for part in (state, directory.parent, directory)):
+        return []
+    return [path for path in _token_files(directory) if not _is_link(path)]
+
+
+def _is_link(path: pathlib.Path) -> bool:
+    return os.path.islink(path) or os.path.isjunction(path)
+
+
 def signed_in_accounts() -> list[str]:
     return sorted(urllib.parse.unquote(p.stem).lower() for p in _token_files())
 
@@ -70,10 +82,9 @@ def has_sign_in(cfg: dict) -> bool:
 def forget_sign_ins() -> None:
     from mcp.containment import mcp_root
 
-    left = mcp_root().glob("*/state")
-    for directory in [credentials_dir(), *(state / _SERVER_CREDENTIALS for state in left)]:
-        for path in _token_files(directory):
-            path.unlink(missing_ok=True)
+    left = [path for state in mcp_root().glob("*/state") for path in _server_token_files(state)]
+    for path in [*_token_files(), *left]:
+        path.unlink(missing_ok=True)
 
 
 def host_start_env(args: list, state: pathlib.Path) -> dict[str, str]:
@@ -82,7 +93,7 @@ def host_start_env(args: list, state: pathlib.Path) -> dict[str, str]:
         return {}
     directory = credentials_dir()
     # Sign-ins that earlier starts left in the server's own home.
-    for path in _token_files(state / _SERVER_CREDENTIALS):
+    for path in _server_token_files(state):
         target = directory / path.name
         if target.exists() and target.stat().st_mtime >= path.stat().st_mtime:
             path.unlink()  # a copy left behind would come back after Clear credentials

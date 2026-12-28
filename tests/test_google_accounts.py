@@ -1,4 +1,6 @@
+import os
 import pathlib
+import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "web"))
@@ -163,3 +165,31 @@ def test_auth_url_is_read_from_the_helper_reply(reply):
 def test_auth_url_ignores_other_hosts():
     assert ga.auth_url_in("https://accounts.google.com.example.test/o/oauth2/auth?x=1") == ""
     assert ga.auth_url_in("Already authenticated") == ""
+
+
+def _link_dir(link, target):
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
+# A contained server can write its state folder, so a link there must not reach files outside it.
+@pytest.mark.parametrize("planted", [(".google_workspace_mcp", "credentials"), (".google_workspace_mcp",)])
+def test_a_link_in_a_server_folder_is_not_followed(tmp_path, monkeypatch, planted):
+    outside = tmp_path / "outside"
+    victim = outside.joinpath(*(("credentials",) if len(planted) == 1 else ()), "settings.json")
+    victim.parent.mkdir(parents=True)
+    victim.write_text("keep", encoding="utf-8")
+    real = tmp_path / "real"
+    monkeypatch.setenv("WORKSPACE_MCP_CREDENTIALS_DIR", str(real))
+    monkeypatch.setattr("mcp.containment.mcp_root", lambda: tmp_path / "mcp")
+    state = tmp_path / "mcp" / "conn" / "state"
+    _link_dir(state.joinpath(*planted), outside)
+
+    ga.host_start_env(["workspace-mcp"], state)
+    ga.forget_sign_ins()
+
+    assert victim.read_text(encoding="utf-8") == "keep"
+    assert not (real / "settings.json").exists()

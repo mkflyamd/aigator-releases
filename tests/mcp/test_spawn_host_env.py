@@ -111,3 +111,19 @@ def test_host_start_does_not_replace_a_newer_google_sign_in(monkeypatch, tmp_pat
     _spawn(monkeypatch, tmp_path, "win32", GOOGLE_ARGS)
     assert (creds / "user@example.com.json").read_text(encoding="utf-8") == '{"from": "new"}'
     assert not (stranded / "user@example.com.json").exists()  # else it would come back after Clear credentials
+
+
+def test_host_start_replaces_an_older_google_sign_in(monkeypatch, tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    monkeypatch.setenv("WORKSPACE_MCP_CREDENTIALS_DIR", str(real))
+    stranded = tmp_path / "state" / ".google_workspace_mcp" / "credentials"
+    stranded.mkdir(parents=True)
+    (real / "user@example.com.json").write_text('{"from": "old"}', encoding="utf-8")
+    os.utime(real / "user@example.com.json", (1, 1))
+    (stranded / "user@example.com.json").write_text('{"from": "new"}', encoding="utf-8")
+
+    google_accounts.host_start_env(["workspace-mcp"], tmp_path / "state")
+
+    assert (real / "user@example.com.json").read_text(encoding="utf-8") == '{"from": "new"}'
+    assert not (stranded / "user@example.com.json").exists()
