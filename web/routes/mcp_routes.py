@@ -700,6 +700,11 @@ def _host_connection(command: str, args: list[str], env: dict[str, str], url: st
     return conn
 
 
+def saved_preset_ids() -> list[str]:
+    return [_host_connection(s.get("command", ""), s.get("args") or [], s.get("env") or {}, s.get("url", ""))["id"]
+            for s in _load_spawn_specs()]
+
+
 def _spec_key(command: str, args: list[str]) -> str:
     return f"{command}:{' '.join(args)}"
 

@@ -110,3 +110,4 @@ def test_host_start_does_not_replace_a_newer_google_sign_in(monkeypatch, tmp_pat
     os.utime(stranded / "user@example.com.json", (1, 1))
     _spawn(monkeypatch, tmp_path, "win32", GOOGLE_ARGS)
     assert (creds / "user@example.com.json").read_text(encoding="utf-8") == '{"from": "new"}'
+    assert not (stranded / "user@example.com.json").exists()  # else it would come back after Clear credentials

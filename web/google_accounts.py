@@ -45,8 +45,12 @@ def credentials_dir() -> pathlib.Path:
     return pathlib.Path.home() / ".google_workspace_mcp" / "credentials"
 
 
-def _token_files() -> list[pathlib.Path]:
-    directory = credentials_dir()
+# Where a host-started server keeps its sign-ins when it is not told otherwise, relative to its home.
+_SERVER_CREDENTIALS = pathlib.Path(".google_workspace_mcp", "credentials")
+
+
+def _token_files(directory: pathlib.Path | None = None) -> list[pathlib.Path]:
+    directory = directory or credentials_dir()
     if not directory.is_dir():
         return []
     # workspace-mcp keeps its pending sign-ins beside the per-account tokens.
@@ -64,8 +68,12 @@ def has_sign_in(cfg: dict) -> bool:
 
 
 def forget_sign_ins() -> None:
-    for path in _token_files():
-        path.unlink(missing_ok=True)
+    from mcp.containment import mcp_root
+
+    left = mcp_root().glob("*/state")
+    for directory in [credentials_dir(), *(state / _SERVER_CREDENTIALS for state in left)]:
+        for path in _token_files(directory):
+            path.unlink(missing_ok=True)
 
 
 def host_start_env(args: list, state: pathlib.Path) -> dict[str, str]:
@@ -74,9 +82,11 @@ def host_start_env(args: list, state: pathlib.Path) -> dict[str, str]:
         return {}
     directory = credentials_dir()
     # Sign-ins that earlier starts left in the server's own home.
-    for path in (state / ".google_workspace_mcp" / "credentials").glob("*.json"):
+    for path in _token_files(state / _SERVER_CREDENTIALS):
         target = directory / path.name
-        if path.stem != "oauth_states" and not (target.exists() and target.stat().st_mtime >= path.stat().st_mtime):
+        if target.exists() and target.stat().st_mtime >= path.stat().st_mtime:
+            path.unlink()  # a copy left behind would come back after Clear credentials
+        else:
             directory.mkdir(parents=True, exist_ok=True)
             shutil.move(path, target)
     return {"WORKSPACE_MCP_CREDENTIALS_DIR": str(directory)}

@@ -91,11 +91,28 @@ def test_app_sweeps_stale_grants_at_startup(monkeypatch):
     monkeypatch.setattr("mcp.manager._load_connections", lambda: [
         {"id": "a", "transport": "stdio"}, {"id": "b", "transport": "stdio"}, {"id": "h", "transport": "http"},
     ])
+    monkeypatch.setattr("config.load_config", lambda: {})
     monkeypatch.setattr("marketplace.mcp_service.sweep_orphans", lambda live: seen.append(list(live)))
 
     app.sweep_sandbox_leftovers()
 
     assert seen == [["a", "b"]]
+
+
+def test_the_startup_sweep_keeps_the_folders_of_saved_preset_servers(monkeypatch):
+    """A preset server (Google Workspace) is a saved spawn spec, not a stored connection; its folder is still in use."""
+    import app
+    from routes import mcp_routes
+
+    spec = {"command": "uvx", "args": ["workspace-mcp"], "env": {}, "url": "http://localhost:8080/mcp"}
+    seen = []
+    monkeypatch.setattr("mcp.manager._load_connections", lambda: [{"id": "a", "transport": "stdio"}])
+    monkeypatch.setattr("config.load_config", lambda: {"mcp_spawn_specs": {"uvx:workspace-mcp": spec}})
+    monkeypatch.setattr("marketplace.mcp_service.sweep_orphans", lambda live: seen.append(list(live)))
+
+    app.sweep_sandbox_leftovers()
+
+    assert seen == [["a", mcp_routes._host_connection("uvx", ["workspace-mcp"], {}, "")["id"]]]
 
 
 def test_an_unreadable_connection_store_skips_the_sweep(monkeypatch, caplog):

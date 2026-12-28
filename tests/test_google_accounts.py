@@ -141,6 +141,17 @@ def test_forget_sign_ins_removes_token_files_only(tmp_path, monkeypatch):
     assert [p.name for p in tmp_path.iterdir()] == ["oauth_states.json"]
 
 
+def test_forget_sign_ins_also_removes_tokens_left_in_a_server_folder(tmp_path, monkeypatch):
+    # The next host start would move such a token back and undo Clear credentials.
+    monkeypatch.setattr("mcp.containment.mcp_root", lambda: tmp_path / "mcp")
+    _token_dir(tmp_path, monkeypatch)
+    left = tmp_path / "mcp" / "abc" / "state" / ".google_workspace_mcp" / "credentials"
+    left.mkdir(parents=True)
+    (left / "a@example.test.json").write_text("{}")
+    ga.forget_sign_ins()
+    assert list(left.iterdir()) == []
+
+
 @pytest.mark.parametrize("reply", [
     "**ACTION REQUIRED**\nAuthorization URL: https://accounts.google.com/o/oauth2/auth?client_id=x&state=y\nThen retry.",
     "[Click here](https://accounts.google.com/o/oauth2/auth?client_id=x&state=y)",
