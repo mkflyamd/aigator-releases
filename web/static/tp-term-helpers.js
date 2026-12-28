@@ -47,6 +47,7 @@ function _ocSpawnTerm(sess) {
     // convertEol: true because it's designed for shell command output (bare
     // \n from a command should wrap); this terminal is for TUI apps.
     convertEol: false,
+    linkHandler: window.gatorTermLinkHandler,
   });
   sess.fitAddon = new FitAddon.FitAddon();
   sess.term.loadAddon(sess.fitAddon);

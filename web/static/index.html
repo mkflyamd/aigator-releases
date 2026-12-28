@@ -346,9 +346,10 @@
               class="spanel-divider"
               style="display: flex; align-items: center; justify-content: space-between"
             >
-              <span>Configured Providers</span>
-              <button class="btn-primary btn-sm" id="llm-add-profile-btn">+ Add Provider</button>
+              <span>Your models</span>
+              <button class="btn-primary btn-sm" id="llm-add-profile-btn">+ Add a model</button>
             </div>
+            <div id="byos-model-rows" class="byos-rows"></div>
             <div id="llm-profile-cards" class="llm-profile-cards"></div>
 
             <!-- Reload from disk — power-user action, subtle link placement -->
@@ -1961,6 +1962,12 @@
                     <span id="model-selector-label">Sonnet 4.6</span>
                     <span class="guide-caret">&#x25BE;</span>
                   </button>
+                  <span id="model-plan-label" class="model-plan-label" hidden>
+                    <span id="model-plan-text"></span>
+                    <button type="button" id="model-plan-usage" class="byos-link" hidden>
+                      Manage usage
+                    </button>
+                  </span>
                   <div id="model-dropdown" class="guide-model-dropdown" style="display: none">
                     <div class="gmd-section-header">Model</div>
                     <div class="gmd-search">
@@ -2298,6 +2305,7 @@
     <script src="/static/vendor/quill.min.js"></script>
     <script src="/static/vendor/xterm/xterm.js"></script>
     <script src="/static/vendor/xterm/addon-fit.js"></script>
+    <script src="/static/term-links.js"></script>
     <script src="/static/tab-a11y.js"></script>
     <script>
       var _tcb = '?t=' + Date.now();
@@ -2331,6 +2339,7 @@
       document.write('<scr' + 'ipt src="/static/agents-pane.js' + _cb + '"><\/scr' + 'ipt>');
     </script>
 
+    <script src="/static/byos.js"></script>
     <script src="/static/skill-sharing.js"></script>
     <script src="/static/marketplace-pane.js"></script>
     <script src="/static/web-pins.js"></script>
@@ -2354,6 +2363,7 @@
       document.write(
         '<scr' + 'ipt src="/static/agent-startup-stream.js' + _cacb + '"><\/scr' + 'ipt>',
       );
+      document.write('<scr' + 'ipt src="/static/tab-model-chip.js' + _cacb + '"><\/scr' + 'ipt>');
       document.write(
         '<scr' + 'ipt src="/static/tp-generic-agent-terminal.js' + _cacb + '"><\/scr' + 'ipt>',
       );

@@ -448,6 +448,11 @@ def update_config(mutator) -> dict:
         return updated
 
 
+def llm_profiles_with_plans(cfg: dict) -> list[dict]:
+    # Plans sit under their own key so a rolled-back build never reads one as an OpenAI profile.
+    return [*cfg.get("llm_profiles", []), *cfg.get("subscription_profiles", [])]
+
+
 def sync_active_llm_profile(cfg: dict) -> None:
     """Resolve the active LLM profile from *cfg* and load it into the runtime
     registry. Shared by startup (web/app.py) and the /api/config/reload-llm
@@ -483,9 +488,11 @@ def sync_active_llm_profile(cfg: dict) -> None:
         except Exception:
             pass  # best-effort — don't block startup if write fails
 
+    all_profiles = llm_profiles_with_plans(cfg)
     active_profile_id = cfg.get("llm_active_profile", "")
-    active_profile = next((p for p in profiles if p.get("id") == active_profile_id), None)
+    active_profile = next((p for p in all_profiles if p.get("id") == active_profile_id), None)
     if active_profile is None and profiles:
+        # Never a plan here: using one spends the user's subscription, so they have to pick it.
         active_profile = profiles[0]
     if not active_profile:
         return

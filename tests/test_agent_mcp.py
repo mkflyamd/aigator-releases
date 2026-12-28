@@ -17,6 +17,7 @@ from relay import settings as relay_settings
 from relay.core import Relay
 from relay.model import pty_endpoint
 from sandbox import policy as pol
+from llm.subscriptions.copilot import bridge as copilot_bridge
 
 TOKEN_HEADER = "Authorization"
 
@@ -164,14 +165,16 @@ def test_the_front_door_is_post_only_and_closed_to_websockets(door):
 # --- the only unprotected mutating surface --------------------------------------
 
 
-def test_the_door_is_the_only_mounted_sub_app_and_is_outside_the_route_table():
+def test_the_doors_are_the_only_mounted_sub_apps_and_are_outside_the_route_table():
     import app as gator
 
     mounts = {r.path: r for r in gator.app.routes if hasattr(r, "app") and hasattr(r, "path") and type(r).__name__ == "Mount"}
     assert agent_mcp.MOUNT_PATH in mounts
     assert mounts[agent_mcp.MOUNT_PATH].app is agent_mcp.app
-    assert set(mounts) == {"/static", agent_mcp.MOUNT_PATH}
-    assert not [p for p in gator.app.openapi()["paths"] if p.startswith(agent_mcp.MOUNT_PATH)]
+    assert set(mounts) == {"/static", agent_mcp.MOUNT_PATH, copilot_bridge.MOUNT_PATH}
+    paths = gator.app.openapi()["paths"]
+    assert not [p for p in paths if p.startswith(agent_mcp.MOUNT_PATH)]
+    assert not [p for p in paths if p.startswith(copilot_bridge.MOUNT_PATH)]
 
 
 def test_through_the_real_app_every_method_and_path_needs_the_token(tmp_path, monkeypatch):

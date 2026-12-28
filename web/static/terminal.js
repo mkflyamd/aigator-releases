@@ -469,6 +469,7 @@
       minimumContrastRatio: _xtermMinContrast(),
       scrollback: 5000,
       convertEol: true,
+      linkHandler: window.gatorTermLinkHandler,
     });
     sess.fitAddon = new FitAddon.FitAddon();
     sess.term.loadAddon(sess.fitAddon);

@@ -58,16 +58,17 @@ def choose(
     watched: set[str],
     unwatched_since: dict[str, float],
     now: float,
+    kept: frozenset[str] | set[str] = frozenset(),
 ) -> list[str]:
     """Terminals to suspend, oldest idle first: those idle and unwatched for
     IDLE_SUSPEND_SECONDS, then as many more of the least recently active idle ones
-    as it takes to get back to MAX_LIVE_AGENT_TERMINALS."""
+    as it takes to get back to MAX_LIVE_AGENT_TERMINALS. A kept session is never one."""
     suspendable = []
     for pty, meta in live.items():
         state = states.get(pty)
         if not _counts_as_agent(meta) or not meta.get("session_id"):
             continue
-        if not state or state["state"] != "idle" or pty in watched:
+        if not state or state["state"] != "idle" or pty in watched or meta["session_id"] in kept:
             continue
         suspendable.append((state["at"], pty))
     suspendable.sort()
@@ -123,6 +124,37 @@ def _save(records: dict[str, dict]) -> None:
         _write_targets(records)
     except (OSError, KeyError, TypeError, ValueError):
         logger.warning("could not write the wake targets file", exc_info=True)
+
+
+def _keep_open_file() -> Path:
+    return STATE_FILE.parent / "keep-open.json"
+
+
+def _load_keep_open() -> dict[str, bool]:
+    try:
+        data = json.loads(_keep_open_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def keep_open_sessions() -> set[str]:
+    with _file_lock:
+        return {k for k, v in _load_keep_open().items() if v is True}
+
+
+def is_kept(session_id: str) -> bool:
+    return session_id in keep_open_sessions()
+
+
+def set_keep_open(session_id: str, keep: bool) -> None:
+    with _file_lock:
+        kept = {k: True for k, v in _load_keep_open().items() if v is True}
+        if keep:
+            kept[session_id] = True
+        else:
+            kept.pop(session_id, None)
+        _write_atomic(_keep_open_file(), json.dumps(kept))
 
 
 def suspended_record(pty_id: str) -> dict | None:
@@ -226,7 +258,7 @@ def _suspend_claimed(pty_id: str, meta: dict, idle_at: float, now: float) -> boo
         return False
     # Last look before the kill: it was viewed, or the agent moved on, while the
     # lookup above ran.
-    if terminal.has_viewer(pty_id, VIEWED_GRACE_SECONDS):
+    if terminal.has_viewer(pty_id, VIEWED_GRACE_SECONDS) or is_kept(meta["session_id"]):
         return False
     state = agent_state.read_states([pty_id]).get(pty_id)
     if not state or state["state"] != "idle" or state["at"] != idle_at:
@@ -273,7 +305,8 @@ def sweep(now: float | None = None) -> list[str]:
         if pty not in watched:
             _unwatched_since.setdefault(pty, now)
     suspended = []
-    for pty in choose(live, states, watched, _unwatched_since, now):
+    kept = keep_open_sessions()
+    for pty in choose(live, states, watched, _unwatched_since, now, kept):
         if _suspend(pty, live[pty], states[pty]["at"], now):
             suspended.append(pty)
             _unwatched_since.pop(pty, None)

@@ -31,6 +31,9 @@ ROOT = Path(__file__).parent.parent
 _web_dir = str(Path(__file__).parent)
 if _web_dir not in sys.path:
     sys.path.insert(0, _web_dir)
+# `from app import ...` must get this module: running the file again under that
+# name re-applies the startup config and undoes a provider switch.
+sys.modules.setdefault("app", sys.modules[__name__])
 
 from logging_setup import configure_production_logging
 
@@ -79,6 +82,7 @@ from routes.actions import router as actions_router
 from routes.aigator import router as aigator_router
 from routes.usage_sharing import router as usage_sharing_router
 from routes.config_routes import router as config_router
+from routes.subscription_routes import router as subscription_router
 from routes.host_shell_routes import router as host_shell_router
 from routes.runs_routes import router as runs_router
 from routes.permissions_routes import router as permissions_router
@@ -114,6 +118,7 @@ from routes.dictation import router as dictation_router
 from routes.demo_clips import router as demo_clips_router
 from routes.demo_projects import router as demo_projects_router
 import agent_mcp
+from llm.subscriptions.copilot import bridge as copilot_bridge
 import updater as _updater
 
 # ── Apply config to environment ──────────────────────────────────────────────
@@ -1019,6 +1024,7 @@ app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), na
 # outside the CSRF inventory: CSRF guards browser calls made with ambient credentials, and this
 # door takes none. Every request needs the bearer token Gator issued to that one agent session.
 app.mount(agent_mcp.MOUNT_PATH, agent_mcp.app)
+app.mount(copilot_bridge.MOUNT_PATH, copilot_bridge.app)
 
 # ── Routers ──────────────────────────────────────────────────────────────────
 app.include_router(email_router)
@@ -1035,6 +1041,7 @@ app.include_router(actions_router)
 app.include_router(aigator_router)
 app.include_router(usage_sharing_router)
 app.include_router(config_router)
+app.include_router(subscription_router)
 app.include_router(auth_router)
 app.include_router(sandbox_router)
 app.include_router(host_shell_router)
