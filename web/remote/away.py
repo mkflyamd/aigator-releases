@@ -13,7 +13,8 @@ import time
 import agent_state
 import agent_suspend
 from remote.peers import SAFE_MODES, Peer, WakeGateway
-from remote.state import State
+from remote.master import Master
+from remote.state import State, shared
 
 _log = logging.getLogger(__name__)
 
@@ -385,6 +386,14 @@ def chosen(state: State) -> list[dict] | None:
     """The chosen sessions, or None when no list was ever confirmed (Remote started the old way)."""
     away = state.away()
     return None if away is None else list(away.get("sessions", []))
+
+
+def saved_mode(session_id: str) -> str | None:
+    """The last mode a chosen session reported, while Remote is on. Blocking."""
+    state = shared()
+    if not Master(state).active():
+        return None
+    return next((s.get("mode") for s in chosen(state) or [] if s["session_id"] == session_id), None)
 
 
 def find_chosen(entries: list[dict], word: str) -> list[dict]:

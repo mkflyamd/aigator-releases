@@ -379,6 +379,54 @@ def test_a_resume_from_the_desk_takes_no_mode_flag(real_command, env):
     assert real_command == []
 
 
+@pytest.fixture
+def remote_list(monkeypatch, tmp_path):
+    from remote import state as remote_state
+    from remote.master import Master
+
+    stored = remote_state.State(tmp_path / "remote.json")
+    monkeypatch.setattr(remote_state, "_shared", stored)
+
+    def put(mode, session_id="abc-1", on=True):
+        entry = {"session_id": session_id, "mode": mode}
+        stored.update_away(lambda _: {"set_at": 1.0, "seen": [], "sessions": [entry]})
+        Master(stored).arm() if on else Master(stored).disarm()
+
+    return put
+
+
+@pytest.mark.parametrize("saved, flag", [("default", "manual"), ("plan", "plan"), ("auto", "auto")])
+def test_a_session_on_the_remote_list_is_reopened_in_its_saved_mode(real_command, env, remote_list, saved, flag):
+    remote_list(saved)
+    pty_id = client().post("/api/generic-agent/terminal", json=BODY).json()["pty_session_id"]
+    command = env["spawn"][-1]["command"]
+    assert command[command.index("--permission-mode") + 1] == flag
+    assert real_command == [(pty_id, saved)]
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        {"mode": "bypassPermissions"},
+        {"mode": None},
+        {"mode": "default", "on": False},
+        {"mode": "default", "session_id": "someone-else"},
+    ],
+)
+def test_other_reopened_sessions_take_no_mode_flag(real_command, env, remote_list, listed):
+    remote_list(**listed)
+    client().post("/api/generic-agent/terminal", json=BODY)
+    assert "--permission-mode" not in env["spawn"][-1]["command"]
+    assert real_command == []
+
+
+async def test_the_mode_a_wake_saved_wins_over_the_remote_list(real_command, env, remote_list):
+    remote_list("auto")
+    req = generic_agent_routes.GenericAgentTerminalRequest(**BODY)
+    await generic_agent_routes.resume_suspended(req, OLD_PTY, "Teams chat", permission_mode="plan")
+    assert real_command == [(OLD_PTY, "plan")]
+
+
 LIVE_PROC = {
     "pid": 4242, "session_id": "abc-1", "name": "work", "started_at": 1.0, "created": 99.5,
     "source": "claude-registry",
