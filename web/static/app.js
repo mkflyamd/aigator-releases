@@ -2835,7 +2835,7 @@ async function checkSkillConnectionStatus() {
   } catch {}
   try {
     const d = await fetch('/api/auth/slack/status').then((r) => r.json());
-    slackOk = d.configured === true && !!d.user;
+    slackOk = d.configured === true;
     window.GATOR_SLACK_WORKSPACE = {
       configured: d.configured === true,
       team: d.team || 'Slack',

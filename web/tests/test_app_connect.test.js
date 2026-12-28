@@ -441,6 +441,7 @@ async function connectedFlags(responses) {
   const registry = [
     { id: 'email' },
     { id: 'teams' },
+    { id: 'slack' },
     { id: 'g-gmail', _googleService: true, connected: false },
     { id: 'g-drive', _googleService: true, connected: false },
   ];
@@ -457,6 +458,18 @@ async function connectedFlags(responses) {
   await ctx.checkSkillConnectionStatus();
   return Object.fromEntries(registry.map((s) => [s.id, s.connected]));
 }
+
+// Slack can save a sign-in without a user id; the status check has already tested the token with Slack.
+(async () => {
+  const url = '/api/auth/slack/status';
+  const flags = await connectedFlags({ [url]: { configured: true, user: '' } });
+  assert.strictEqual(flags.slack, true);
+  const out = await connectedFlags({ [url]: { configured: false, error: 'token_revoked' } });
+  assert.strictEqual(out.slack, false);
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
 
 // Clearing credentials reloads, so no app still looks connected.
 async function clearCredentials(ok) {
