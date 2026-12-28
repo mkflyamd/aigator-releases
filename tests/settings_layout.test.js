@@ -41,7 +41,8 @@ assert.ok(detail < access.indexOf('id="permissions-admin-note"'));
 assert.ok(
   text(apps).includes(
     'Signs you out of Microsoft 365, Slack, Google and MCP servers, and removes saved Jira, ' +
-      'Confluence and GitHub tokens. Your AI model key and Web Apps logins stay.',
+      'Confluence and GitHub tokens. Your AI model key, Web Apps logins and keys typed into ' +
+      'MCP settings stay.',
   ),
 );
 assert.match(apps, /id="clear-credentials-btn" class="btn-danger"/);
@@ -51,3 +52,4 @@ assert.ok(
 );
 const appJs = fs.readFileSync(path.join(__dirname, '..', 'web', 'static', 'app.js'), 'utf8');
 assert.ok(appJs.includes('use Clear stored credentials at the bottom of this page'));
+assert.ok(appJs.includes("'Remove stored sign-in tokens and API tokens from this computer?"));

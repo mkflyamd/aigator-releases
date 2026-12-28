@@ -24026,7 +24026,7 @@ function _initClearCredentialsSettings() {
   if (!btn) return;
   btn.addEventListener('click', async () => {
     const warning =
-      'Remove all stored sign-in tokens and API tokens from this computer? This also signs you out of Google, including other tools here that share the Google sign-in.';
+      'Remove stored sign-in tokens and API tokens from this computer? This also signs you out of Google, including other tools here that share the Google sign-in.';
     if (!confirm(warning)) return;
     const post = () =>
       fetch('/api/auth/clear', {
