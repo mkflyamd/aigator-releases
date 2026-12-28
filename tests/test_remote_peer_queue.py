@@ -99,6 +99,28 @@ async def test_switching_remote_off_while_a_message_waits_says_it_was_not_sent(p
     assert pw.channel.posted[-1] == commands.peer_switched_off("MergeBrain")
     assert pw.runner._queued == {}
 
+
+async def test_a_retry_still_in_flight_when_remote_switches_off_reports_its_own_outcome(pw):
+    await baselined(pw)
+    busy(pw)
+    await pw.say("@gator MergeBrain please rebase")
+    [queued] = pw.runner._queued.values()
+    queued.attempting = True
+    pw.runner.sync_enabled(False)
+    await tick(pw)
+    assert commands.peer_switched_off("MergeBrain") not in pw.channel.posted
+    assert list(pw.runner._queued.values()) == [queued]
+
+    pw.runner.sync_enabled(True)
+    await pw.say("@gator MergeBrain and also this")
+    assert pw.channel.posted[-1] == commands.peer_already_queued("MergeBrain")
+
+    queued.attempting = False
+    pw.runner.sync_enabled(False)
+    await tick(pw)
+    assert pw.channel.posted[-1] == commands.peer_switched_off("MergeBrain")
+    assert pw.runner._queued == {}
+
     idle(pw)
     await tick(pw)
     assert pw.gateway.sent == []
