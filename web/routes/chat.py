@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from config import load_config as _load_config
 from conversation_store import index_of_message
+from permissions import auto_approve
 from resume_note import resume_note
 import shared
 from security import verify_csrf
@@ -335,7 +336,6 @@ def _granted_runners(context_id: str | None) -> list[str]:
 
 def _ungranted_gated_deps(req) -> list[str]:
     """Gated dependency skills that neither a server-side grant nor auto-approve covers for this tab."""
-    from permissions import auto_approve
 
     context_id = getattr(req, "context_id", None)
     ungranted = _GATED_DEP_SKILLS - set(_granted_runners(context_id))
@@ -1756,6 +1756,8 @@ async def chat(req: ChatRequest):
     # Inject pinned context (universal — OneDrive, OneNote, etc.)
     from skills.context.state import get_pins as _get_pins
     _context_id = getattr(req, 'context_id', 'default') or 'default'
+    if isinstance(req.message, list) or req.image_paths or req.jira_attachment_uploads:
+        auto_approve.note_private_read(_context_id)
     _pins = _get_pins(_context_id)
     if _pins:
         _pin_lines = []
@@ -2547,6 +2549,7 @@ async def chat(req: ChatRequest):
             if direct.get("ok"):
                 # ONE LLM call with pre-fetched data, NO tools
                 import data_sources
+                auto_approve.note_tool_result(context_id, intent["tool"])
                 data_summary = _json.dumps(data_sources.mark_direct_data(intent["tool"], direct["data"]), default=str)
                 if len(data_summary) > 8000:
                     data_summary = data_summary[:8000] + "\n... (truncated)"

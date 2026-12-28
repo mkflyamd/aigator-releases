@@ -100,7 +100,7 @@ async def get_task_status(task_id: str):
     result = task.get("result") or ""
     prompt = task.get("prompt") or ""
     if ctx and result and not shared.conversation_store.has(ctx):
-        await shared.conversation_store.append(
+        await shared.conversation_store.append_outside(
             ctx,
             [
                 {"role": "user", "content": prompt},

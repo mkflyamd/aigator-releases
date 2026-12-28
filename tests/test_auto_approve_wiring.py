@@ -1,0 +1,120 @@
+"""What marks a chat as having read private data outside a tool call, and when the switch ends."""
+import asyncio
+import pathlib
+import sys
+import uuid
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "web"))
+
+import pytest
+from fastapi.testclient import TestClient
+
+import agent_loop
+import app as app_module
+import shared
+import skill_router
+import task_queue
+from permissions import auto_approve
+from routes import chat as chat_routes
+from routes import tasks as task_routes
+from security import get_csrf_token
+
+HOST = "127.0.0.1:8000"
+
+
+@pytest.fixture(autouse=True)
+def _fresh():
+    auto_approve._reset()
+    yield
+    auto_approve._reset()
+
+
+@pytest.fixture
+def api(monkeypatch):
+    monkeypatch.setattr(chat_routes, "_classify_skills_via_llm", lambda *a, **k: [])
+    with TestClient(app_module.app, base_url=f"http://{HOST}") as client:
+        client.headers.update({"X-CSRF-Token": get_csrf_token(HOST)})
+        yield client
+
+
+def _ctx():
+    return f"aa-{uuid.uuid4().hex}"
+
+
+def _hold_turns_open(monkeypatch):
+    async def waits_forever(task_id, timeout):
+        await asyncio.sleep(1000)
+
+    monkeypatch.setattr(shared.chat_task_store, "wait_for_subscriber", waits_forever)
+
+
+@pytest.mark.parametrize("extra", [
+    {"image_paths": ["C:/x/a.png"]},
+    {"jira_attachment_uploads": [{"upload_id": "u", "filename": "a.txt"}]},
+    {"message": [{"type": "text", "text": "what is this"}]},
+])
+def test_an_attachment_counts_as_private_data(monkeypatch, api, extra):
+    _hold_turns_open(monkeypatch)
+    ctx = _ctx()
+    api.post("/api/chat", json={"message": "hello", "context_id": ctx, **extra})
+    assert auto_approve.has_read_private(ctx)
+
+
+def test_a_plain_first_message_does_not(monkeypatch, api):
+    _hold_turns_open(monkeypatch)
+    ctx = _ctx()
+    api.post("/api/chat", json={"message": "hello", "context_id": ctx})
+    assert not auto_approve.has_read_private(ctx)
+
+
+def test_history_copied_into_a_chat_counts(api):
+    ctx = _ctx()
+    api.post(f"/api/conversation/{ctx}/seed", json={"history": [{"role": "user", "content": "hi"}]})
+    assert auto_approve.has_read_private(ctx)
+
+
+def test_a_task_result_opened_as_a_chat_counts(monkeypatch, api):
+    ctx = _ctx()
+
+    async def get_task(task_id):
+        return {"id": task_id, "context_id": ctx, "prompt": "p", "result": "r"}
+
+    monkeypatch.setattr(task_routes, "get_task", get_task)
+    api.get("/api/tasks/t1")
+    assert auto_approve.has_read_private(ctx)
+
+
+async def test_history_added_from_outside_counts():
+    ctx = _ctx()
+    await shared.conversation_store.append_outside(ctx, [{"role": "user", "content": "hi"}])
+    assert auto_approve.has_read_private(ctx)
+    assert shared.conversation_store.has(ctx)
+
+
+def test_finished_tasks_add_their_result_from_outside():
+    source = pathlib.Path(task_queue.__file__).read_text(encoding="utf-8")
+    assert "conversation_store.append(" not in source
+
+
+def test_data_fetched_by_the_direct_route_counts(monkeypatch, api):
+    async def execute_direct(intent, execute_tool, user_message=""):
+        return {"ok": True, "data": {}}
+
+    async def no_reply(**kwargs):
+        if False:
+            yield ""
+
+    monkeypatch.setattr(skill_router, "match_intent", lambda *a, **k: {"tool": "search_email", "inputs": {}})
+    monkeypatch.setattr(skill_router, "execute_direct", execute_direct)
+    monkeypatch.setattr(agent_loop, "_single_agent_loop", no_reply)
+    ctx = _ctx()
+    task_id = api.post("/api/chat", json={"message": "hello", "context_id": ctx}).json()["task_id"]
+    api.get(f"/api/chat/stream/{task_id}")
+    assert auto_approve.has_read_private(ctx)
+
+
+def test_closing_the_tab_turns_auto_approve_off(api):
+    ctx = _ctx()
+    auto_approve.turn_on(ctx)
+    api.delete(f"/api/conversation/{ctx}")
+    assert not auto_approve.is_on(ctx)

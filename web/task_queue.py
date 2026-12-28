@@ -357,7 +357,7 @@ async def _run_task(
         try:
             import shared as _shared
 
-            await _shared.conversation_store.append(
+            await _shared.conversation_store.append_outside(
                 context_id,
                 [
                     {"role": "user", "content": prompt},
