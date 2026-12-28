@@ -404,6 +404,8 @@ def wake_entry(entry: dict) -> dict:
     kept for it. Blocking."""
     for pty_id, record in agent_suspend.all_records().items():
         if record.get("session_id") == entry["session_id"]:
+            if entry.get("mode") and not record.get("mode"):
+                record = agent_suspend.set_mode(pty_id, entry["mode"]) or record
             return _as_entry(pty_id, record)
     record = {
         "agent": entry["agent"],
@@ -441,6 +443,8 @@ def sweep(state: State, now: float | None = None, entries: list[dict] | None = N
                 s["missing_since"] = None
                 continue
             if row is not None and row["state"] in (OPEN, ASLEEP):
+                # A reopened terminal reports none until a prompt, so the last one is kept to resume in.
+                s["mode"] = row["mode"] or s.get("mode")
                 if s.get("ended_at") or s.get("missing_since"):
                     s["ended_at"], s["missing_since"], s["notified"] = None, None, []
                     forget_ended(sid)

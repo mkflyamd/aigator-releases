@@ -176,7 +176,8 @@ def _judge_mode(mode: str | None) -> None:
     if mode is None:
         raise agent_wake.WakeRefused(
             "unknown_mode",
-            "It has not reported its permission mode, so I cannot tell whether it asks before acting.",
+            "It has not reported its permission mode, so I cannot tell whether it asks before acting. "
+            "Type anything in its tab first.",
         )
     if mode not in SAFE_MODES:
         raise agent_wake.WakeRefused("unsafe_mode", _UNSAFE_REASON)

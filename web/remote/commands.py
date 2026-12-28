@@ -16,6 +16,8 @@ from datetime import datetime
 from remote import settings
 
 TRIGGER_RE = re.compile(r"^\s*@gator(?:/(?P<word>.*)|(?P<old>@.*)|\s+(?P<rest>.*))?$", re.IGNORECASE | re.DOTALL)
+# Slack shows Gator's commands as code, and a pasted one keeps the backticks.
+_CODE_COMMAND_RE = re.compile(r"^\s*`+(@gator/[^`\n]*)`+", re.IGNORECASE)
 _ASKING_RE = re.compile(r"^what(?:'s|’s| is)\s+(?:the\s+)?", re.IGNORECASE)
 
 
@@ -228,6 +230,7 @@ def parse(message: str, quoted: bool = False) -> Command | None:
     a command when the whole message is one word (or a word and a name); `@gator list the files` is text for the
     agent, and so is `@gator /hi`. A quote-reply or forward is a command only as `@gator/word`; `@gator stop`
     quoted is text."""
+    message = _CODE_COMMAND_RE.sub(r"\1", message)
     match = TRIGGER_RE.match(normalise(message))
     if not match:
         return None
