@@ -218,19 +218,21 @@ def test_releasing_a_server_waits_for_its_child_processes(tmp_path, monkeypatch)
     assert child in waited
 
 
-def test_a_start_queued_behind_another_never_launches_a_removed_server(tmp_path, store, monkeypatch):
+@pytest.mark.parametrize("contained", [False, True], ids=["host", "sandboxed"])
+def test_a_start_queued_behind_another_never_launches_a_removed_server(tmp_path, store, monkeypatch, contained):
     folder = tmp_path / "skill"
     folder.mkdir()
-    conn = _conn(folder, NEVER_ANSWERS)
+    conn = _conn(folder, NEVER_ANSWERS, sandbox={"approval": {"digest": "sha256:approved"}})
     store.append(conn)
     monkeypatch.setattr(mcp_service, "_find", lambda cid: next((c for c in store if c["id"] == cid), None))
     monkeypatch.setattr(mcp_service, "ensure_prepared", lambda c: None)
     monkeypatch.setattr(mcp_service, "policy_error", lambda c: "")
-    monkeypatch.setattr(mcp_service, "effective", lambda c, name: SimpleNamespace(contained=False))
+    monkeypatch.setattr(mcp_service, "effective", lambda c, name: SimpleNamespace(contained=contained))
     monkeypatch.setattr(mcp_service, "has_host_consent", lambda c: True)
+    monkeypatch.setattr(mcp_service, "approval_is_current", lambda c: contained)
     launched, errors, waiting = [], [], []
 
-    def host_start(_conn):
+    def launch(_conn):
         launched.append(subprocess.Popen([sys.executable, "-c", NEVER_ANSWERS], cwd=folder, stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0))
         return sc.HostProcess(launched[-1])
@@ -241,7 +243,7 @@ def test_a_start_queued_behind_another_never_launches_a_removed_server(tmp_path,
         waiting.append(cfg)
         return real_acquire(cfg, process_factory=process_factory)
 
-    monkeypatch.setattr(mcp_service, "host_start", host_start)
+    monkeypatch.setattr(mcp_service, "spawn" if contained else "host_start", launch)
     monkeypatch.setattr(mcp_service, "acquire_pooled", acquire)
 
     def start():
