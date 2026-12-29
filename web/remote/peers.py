@@ -21,8 +21,11 @@ READY_SECONDS = 15.0
 CACHE_SECONDS = 15.0
 WINDOW_SECONDS = 3600.0
 SAFE_MODES = frozenset(("default", "plan", "auto"))
-SCREEN_TAIL_CHARS = 4000
-_SKIPS_PROMPTS = re.compile(r"bypass permissions on|accept edits on|auto-accept", re.IGNORECASE)
+SCREEN_TAIL_CHARS = 64000
+# The screen is read with all spaces removed: Claude Code places each word with the cursor.
+_SKIPS_PROMPTS = re.compile(r"bypasspermissionson|accepteditson|auto-accept", re.IGNORECASE)
+# The mode line under the input box. The newest one is current; older ones stay in the stream.
+_MODE_FOOTER = re.compile(r"(?:⏵⏵|⏸)(bypasspermissions|acceptedits|planmode|automode|manualmode)on")
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
 _SHORT_CHARS = 8
 UNTITLED = "Untitled"
@@ -164,9 +167,10 @@ class WakeGateway:
         says to send anyway."""
         import agent_wake
 
-        _judge_mode(await asyncio.to_thread(_read_mode, pty_id), allow_unknown)
+        # The screen first: a tab it shows as skipping prompts is refused, not asked about.
         if await asyncio.to_thread(_screen_skips_prompts, pty_id):
             raise agent_wake.WakeRefused("unsafe_mode", _UNSAFE_REASON)
+        _judge_mode(await asyncio.to_thread(_read_mode, pty_id), allow_unknown)
 
 
 _UNSAFE_REASON = "It is set to run without asking for permission, so I will not message it."
@@ -204,7 +208,11 @@ def _screen_skips_prompts(pty_id: str) -> bool:
         return False
     _, end = entry.read_from(1 << 60)
     text, _ = entry.read_from(max(0, end - SCREEN_TAIL_CHARS))
-    return bool(_SKIPS_PROMPTS.search(_ANSI.sub("", text)))
+    flat = "".join(_ANSI.sub("", text).split())
+    modes = _MODE_FOOTER.findall(flat)
+    if modes:
+        return modes[-1] in ("acceptedits", "bypasspermissions")
+    return bool(_SKIPS_PROMPTS.search(flat))
 
 
 def spaceless_matches(peers: list[Peer], word: str) -> list[Peer]:

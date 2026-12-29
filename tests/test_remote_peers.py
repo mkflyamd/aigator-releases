@@ -373,6 +373,13 @@ async def test_a_footer_showing_bypass_wins_over_a_stale_default_mode(monkeypatc
         ("auto-accept edits", True),
         (">> auto mode on", False),
         ("? for shortcuts", False),
+        # As Claude Code 2.1.283 draws them: each word placed by the cursor, and old footers still in the stream.
+        ("⏵⏵\x1b[6Gaccept\x1b[13Gedits\x1b[19Gon", True),
+        ("⏵⏵\x1b[6Gbypass\x1b[13Gpermissions\x1b[25Gon", True),
+        ("⏸ manual mode on\r\n⏵⏵\x1b[6Gaccept\x1b[13Gedits\x1b[19Gon", True),
+        ("⏵⏵ accept edits on\r\n⏸ plan mode on", False),
+        ("⏵⏵ accept edits on\r\n⏵⏵\x1b[6Gauto\x1b[11Gmode\x1b[16Gon", False),
+        ("⏵⏵ accept edits on\r\n⏸ manual mode on", False),
     ],
 )
 def test_the_screen_check_reads_the_footer_without_colour_codes(monkeypatch, footer, skips):
@@ -625,6 +632,14 @@ async def test_saying_send_anyway_never_reaches_a_session_that_skips_prompts(mon
     monkeypatch.setattr(peers_mod, "_screen_skips_prompts", lambda pty: footer)
     with pytest.raises(agent_wake.WakeRefused) as raised:
         await WakeGateway()._check_permission_mode("p1", allow_unknown=True)
+    assert raised.value.code == "unsafe_mode"
+
+
+async def test_a_screen_showing_accept_edits_is_refused_without_asking(monkeypatch):
+    monkeypatch.setattr(peers_mod, "_read_mode", lambda pty: "unknown")
+    monkeypatch.setattr(peers_mod, "_screen_skips_prompts", lambda pty: True)
+    with pytest.raises(agent_wake.WakeRefused) as raised:
+        await WakeGateway()._check_permission_mode("p1")
     assert raised.value.code == "unsafe_mode"
 
 
