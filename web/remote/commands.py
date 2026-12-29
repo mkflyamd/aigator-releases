@@ -847,8 +847,9 @@ def mode_unknown(name: str, bare: bool) -> str:
     be read, which needs the chat open."""
     tag = "" if bare else f"@{gator_name()} "
     return system_reply(
-        f"{peer_label(name)} has not said whether it asks before acting. If it doesn't, it will act without asking.\n"
-        "1. Send anyway\n2. Don't send\n"
+        f"Send to {peer_label(name)}? It might edit files or run commands without asking you. "
+        "I can't see its permission setting.\n\n"
+        "1. Send\n2. Don't send\n\n"
         f"Reply `{tag}1` or `{tag}2`.",
         [],
     )

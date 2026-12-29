@@ -245,7 +245,8 @@ def resolve(prompt: Prompt, text: str, free_text: bool = False) -> Answer | Refu
 
 
 _FOOTER = "Esctocancel"
-_FOOTER_TAIL = re.compile(r"(?:·Tabtoamend|·ctrl\+etoexplain)*")
+# A named session closes the dialog with a rule carrying its name. The input box starts with its own mark.
+_FOOTER_TAIL = re.compile(r"(?:·Tabtoamend|·ctrl\+etoexplain)*(?:─{8,}(?:(?![❯>!#])[^─]{1,80}─{1,3})?)?")
 
 
 _BOXES = re.compile(r"[\s─-╿]+")

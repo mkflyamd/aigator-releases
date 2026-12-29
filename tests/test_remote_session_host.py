@@ -287,6 +287,33 @@ async def test_typed_words_go_down_onto_the_other_row_of_a_real_question_screen(
     assert [key for _, key in typed] == list(keys)
 
 
+# What Claude Code 2.1.283 draws under a dialog's footer in a named session: a rule carrying the name, then
+# charset and keyboard-mode codes it repeats while it waits.
+NAMED_SESSION_END = (
+    "\r\n\x1b[38;2;136;136;136m" + "─" * 97 + "\x1b[99GTestSession\x1b[111G─\x1b[39m\r\n\x1b[14A\x1b[?2026l"
+    + "\x1b(B\x0f\x1b[?2004h\x1b[<u\x1b[>5u\x1b[>4;2m" * 5
+)
+
+
+async def test_typed_words_are_typed_into_a_question_in_a_named_session(typed, screen):
+    screen.text = _real_screen("two_options.txt").rstrip() + NAMED_SESSION_END
+    _show(_ask("Red", "Blue", question="Which color?"))
+    host = LocalPtyHost()
+    shown = await host.prompt(PTY)
+    keys = (prompts.DOWN, prompts.DOWN, "Purple", prompts.ENTER)
+    await host.answer(PTY, shown.id, keys)
+    assert [key for _, key in typed] == list(keys)
+
+
+async def test_a_permission_in_a_named_session_is_answered(typed, screen):
+    screen.text = BASH_DIALOG + NAMED_SESSION_END
+    _show(BASH)
+    host = LocalPtyHost()
+    shown = await host.prompt(PTY)
+    await host.answer(PTY, shown.id, (prompts.ENTER,))
+    assert typed == [(PTY, prompts.ENTER)]
+
+
 @pytest.mark.parametrize("name", ["with_previews.txt", "four_options.txt"])
 async def test_typed_words_are_refused_when_the_screen_has_no_row_for_them(typed, screen, name):
     screen.text = _real_screen(name)

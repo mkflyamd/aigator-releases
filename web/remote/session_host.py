@@ -22,7 +22,10 @@ _TRANSCRIPT_TRIES = 4
 _STEP_RECORDS: dict[tuple[str, str, str], dict] = {}
 _TRANSCRIPT_WAIT = 0.5
 SCREEN_TAIL_CHARS = 12000
-_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
+# The last two are charset switches and unprinted control bytes, which would otherwise read as screen text.
+_ANSI = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]|\x1b[()*+][0-~]|[\x00-\x08\x0e-\x1a]"
+)
 WOKEN_BY = "Remote control"
 PROMPT_CHECK_SECONDS = 3.0
 PROMPT_TAIL_CHARS = 2000
