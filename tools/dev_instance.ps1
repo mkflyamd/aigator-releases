@@ -23,11 +23,12 @@ function Lock-DevPort {
     return $null
 }
 
+# $WindowPort is the port in the window's title, which a window that fell back to another port does not change.
 function Enter-DevInstance {
-    param([int]$Port, [string]$ProjectDir)
+    param([int]$Port, [string]$ProjectDir, [int]$WindowPort = $Port)
     $mutex = Lock-DevPort $Port
     if ($mutex) {
-        @{ pid = $PID; started = (Get-Date -Format "HH:mm"); project = $ProjectDir } | ConvertTo-Json |
+        @{ pid = $PID; started = (Get-Date -Format "HH:mm"); project = $ProjectDir; window = $WindowPort } | ConvertTo-Json |
             Set-Content -Path (Get-DevRecordPath $Port) -Encoding UTF8
     }
     return $mutex
@@ -49,13 +50,26 @@ function Get-DevInstanceRecord {
 function Get-DevInstanceMessage {
     param([int]$Port)
     $r = Get-DevInstanceRecord $Port
-    $which = if ($r) { " (window 'AI Gator dev :$Port', PID $($r.pid), started $($r.started), from $($r.project))" } else { "" }
+    $which = if ($r) { " (window 'AI Gator dev :$($r.window)', PID $($r.pid), started $($r.started), from $($r.project))" } else { "" }
     "Port $Port already has a dev.ps1 running$which."
     "Close that window, or press Ctrl+C in it, then run this again."
     "To run a second copy beside it, pick another port: .\dev.ps1 -Port $($Port + 1)"
 }
 
-# For a restart: ends the dev.ps1 window that holds the port, and nothing when none does.
+# A window's own server processes: the cmd wrapper, uvicorn and its reload worker. Nothing else it started is
+# visited, so terminal hosts and agent sessions outlive a restart.
+function Get-DevServerProcessIds {
+    param([int]$ParentId, $Processes = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue))
+    foreach ($p in @($Processes | Where-Object { $_.ParentProcessId -eq $ParentId })) {
+        if (($p.Name -eq 'cmd.exe' -and $p.CommandLine -match 'aigator-uvicorn-\d+\.cmd') -or
+            ($p.Name -match '^python' -and $p.CommandLine -match 'uvicorn\s+web\.app:app|spawn_main\(parent_pid=')) {
+            $p.ProcessId
+            Get-DevServerProcessIds -ParentId $p.ProcessId -Processes $Processes
+        }
+    }
+}
+
+# For a restart: ends the dev.ps1 window that holds the port and its server, and nothing when none does.
 function Stop-DevInstance {
     param([int]$Port)
     $mutex = Lock-DevPort $Port
@@ -65,8 +79,14 @@ function Stop-DevInstance {
     $p = Get-Process -Id $r.pid -ErrorAction SilentlyContinue
     if ($p -and $p.ProcessName -match '^(powershell|pwsh)$') {
         Write-Host "  stopping the dev.ps1 window already on :$Port (PID $($p.Id))" -ForegroundColor DarkGray
+        $server = @(Get-DevServerProcessIds -ParentId $p.Id)
+        # The window goes first, or it restarts the server it loses.
         Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
         [void]$p.WaitForExit(5000)
+        if ($server.Count) {
+            Stop-Process -Id $server -Force -ErrorAction SilentlyContinue
+            Wait-Process -Id $server -Timeout 5 -ErrorAction SilentlyContinue
+        }
     }
 }
 

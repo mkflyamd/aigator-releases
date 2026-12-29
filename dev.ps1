@@ -40,7 +40,9 @@ if (-not $devLock) {
     exit 1
 }
 $devLocks = @($devLock)
+# The finally at the end frees the port also when startup stops early, because this terminal may stay open.
 $oldTitle = $Host.UI.RawUI.WindowTitle
+try {
 $Host.UI.RawUI.WindowTitle = "AI Gator dev :$basePort"
 
 # Stop the built-app tray only when running as the primary instance (port 8000).
@@ -80,7 +82,7 @@ if ($listener) {
         for ($p = $basePort + 1; $p -lt $basePort + 10; $p++) {
             $taken = Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue
             if ($taken) { continue }
-            $lock = Enter-DevInstance -Port $p -ProjectDir $projectDir
+            $lock = Enter-DevInstance -Port $p -ProjectDir $projectDir -WindowPort $basePort
             if ($lock) { $devLocks += $lock; $port = $p; break }
         }
     }
@@ -496,6 +498,8 @@ cd /d "$projectDir"
     Kill-UvicornProcs
     $logWriter.Dispose()
     if ($latestWriter) { $latestWriter.Dispose() }
+}
+} finally {
     $devLocks | ForEach-Object { Exit-DevInstance $_ }
     $Host.UI.RawUI.WindowTitle = $oldTitle
 }
