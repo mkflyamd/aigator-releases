@@ -1,0 +1,143 @@
+"""Removing a connection ends the process Gator started for it, pooled or still starting.
+
+The pool key carries the connection id (and approval digest, or "host"), so a release built without them matched
+nothing: the server kept running with its skill folder as working directory and Windows refused to delete or rename
+that folder until AI Gator was restarted.
+"""
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).parent.parent.parent / "web"))
+
+import pytest
+
+from marketplace import mcp_service
+from mcp import manager
+from mcp import stdio_client as sc
+
+ANSWERS_INITIALIZE = """
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" in msg:
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": "2024-11-05",
+              "capabilities": {}, "serverInfo": {"name": "fixture", "version": "1"}}}), flush=True)
+"""
+NEVER_ANSWERS = "import time; time.sleep(120)"
+
+
+@pytest.fixture(autouse=True)
+def _isolated(monkeypatch):
+    monkeypatch.setattr(sc, "_pool", {})
+    monkeypatch.setattr(sc, "_run_preflight", lambda cfg: None)
+    yield
+    for client in list(sc._pool.values()):
+        client.close()
+
+
+def _conn(folder: Path, script: str, **over) -> dict:
+    conn = {"id": "plugin:demo:server", "name": "server", "transport": "stdio", "command": sys.executable,
+            "args": ["-c", script], "env": {}, "cwd": str(folder), "enabled": True, "cached_tools": []}
+    conn.update(over)
+    return conn
+
+
+@pytest.fixture
+def store(monkeypatch):
+    rows: list[dict] = []
+    monkeypatch.setattr(manager, "_load_connections", lambda: list(rows))
+    monkeypatch.setattr(manager, "_save_connections", lambda conns: rows.__setitem__(slice(None), conns))
+    return rows
+
+
+@pytest.mark.parametrize("extra", [{}, {"approval_digest": "sha256:approved"}, {"host": True}])
+def test_remove_stops_the_pooled_server_so_its_folder_can_go(tmp_path, store, extra):
+    folder = tmp_path / "skill"
+    folder.mkdir()
+    conn = _conn(folder, ANSWERS_INITIALIZE)
+    store.append(conn)
+    client = sc.acquire_pooled({**mcp_service.service_cfg(conn), **extra})
+    proc = client._proc
+
+    assert manager.remove(conn["id"])["ok"] is True
+
+    assert proc.poll() is not None
+    assert sc._pool == {}
+    os.replace(folder, tmp_path / "gone")
+
+
+def test_remove_stops_a_server_that_is_still_starting(tmp_path, store):
+    folder = tmp_path / "skill"
+    folder.mkdir()
+    conn = _conn(folder, NEVER_ANSWERS)
+    store.append(conn)
+    errors: list[Exception] = []
+
+    def start():
+        try:
+            sc.acquire_pooled(mcp_service.service_cfg(conn))
+        except Exception as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=start, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not any(c._proc is not None for c in list(sc._starting)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+    manager.remove(conn["id"])
+    thread.join(timeout=10)
+
+    assert not thread.is_alive()
+    assert errors and sc._pool == {} and not sc._starting
+    os.replace(folder, tmp_path / "gone")
+
+
+def test_releasing_before_a_rebuild_leaves_a_starting_server_alone(tmp_path, store):
+    folder = tmp_path / "skill"
+    folder.mkdir()
+    conn = _conn(folder, NEVER_ANSWERS)
+
+    class Starting:
+        _cfg = mcp_service.service_cfg(conn)
+
+        @property
+        def _proc(self):
+            raise AssertionError("a plain release must not touch a server that is still starting")
+
+    starting = Starting()
+    sc._starting.add(starting)
+    try:
+        assert sc.release_all_for(conn["id"]) == 0
+    finally:
+        sc._starting.discard(starting)
+
+
+def test_a_start_that_finishes_after_the_removal_does_not_leave_a_process(tmp_path, store, monkeypatch):
+    folder = tmp_path / "skill"
+    folder.mkdir()
+    conn = _conn(folder, ANSWERS_INITIALIZE)
+    store.append(conn)
+    monkeypatch.setattr(mcp_service, "_find", lambda cid: next((c for c in store if c["id"] == cid), None))
+    monkeypatch.setattr(mcp_service, "ensure_prepared", lambda c: None)
+    monkeypatch.setattr(mcp_service, "policy_error", lambda c: "")
+    monkeypatch.setattr(mcp_service, "effective", lambda c, name: SimpleNamespace(contained=False))
+    monkeypatch.setattr(mcp_service, "has_host_consent", lambda c: True)
+    real_acquire = sc.acquire_pooled
+
+    def removed_mid_start(cfg, process_factory=None):
+        client = real_acquire(cfg)
+        store.clear()
+        return client
+
+    monkeypatch.setattr(mcp_service, "acquire_pooled", removed_mid_start)
+
+    with pytest.raises(mcp_service.StartRefused, match="removed while it was starting"):
+        mcp_service.start_client(conn, pooled=True)
+
+    assert sc._pool == {}
+    os.replace(folder, tmp_path / "gone")

@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 import shared
 from config import load_config as _load_config, save_config as _save_config, update_config as _update_config
 from mcp.generic_client import GenericMCPClient, OAuthRequiredError
-from mcp.stdio_client import StdioMCPClient, CommandNotFoundError, ConflictError, acquire_pooled, release_from_pool
+from mcp.stdio_client import StdioMCPClient, CommandNotFoundError, ConflictError, acquire_pooled, release_all_for, release_from_pool
 from runs.supervisor import McpAbandoned, McpDispatchRefused, get_supervisor
 from runs.turn import current_turn
 import timeouts
@@ -1970,7 +1970,8 @@ def remove(connection_id: str) -> dict:
         _unregister(connection_id)
     # Terminate the pooled stdio process (if any) outside the mutation lock.
     if removed and removed.get("transport") == "stdio":
-        release_from_pool(_stdio_cfg(removed))
+        release_all_for(connection_id, starting=True)  # started by the service, keyed with the connection id
+        release_from_pool(_stdio_cfg(removed))  # a first save pools its client before the record has an id
     # Wipe stored OAuth token/provider so a re-add re-authorizes fresh rather
     # than silently reusing a stale token (a frequent source of 401/403 after
     # the user "removed and re-added" a connection to fix auth).

@@ -1295,9 +1295,14 @@ def start_client(conn: dict, pooled: bool = True) -> StdioMCPClient:
         # A probe's server is not the user's; it answers one tool count and ends. It never joins the pool, so no tool
         # call and no later start can reuse it, and the pooled key cannot be poisoned by a two-minute-old snapshot.
         return StdioMCPClient(cfg, process_factory=factory)
-    if pooled:
-        return acquire_pooled(cfg, process_factory=factory)
-    return StdioMCPClient(cfg, process_factory=factory)
+    if not pooled:
+        return StdioMCPClient(cfg, process_factory=factory)
+    stored = bool(conn.get("id")) and _find(conn["id"]) is not None
+    client = acquire_pooled(cfg, process_factory=factory)
+    if stored and _find(conn["id"]) is None:
+        release_from_pool(cfg, client)
+        raise StartRefused("This server was removed while it was starting.")
+    return client
 
 
 def stop(conn: dict) -> None:

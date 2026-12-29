@@ -108,6 +108,34 @@ def _write_files_atomically(dest_dir: Path, files: dict[str, bytes]) -> None:
         os.replace(part, target)
 
 
+def _folder_in_use(name: str) -> str:
+    return (f"Something on this computer is still using the files of '{name}', so it was left as it is. "
+            "Close any window or program open in its folder, or restart AI Gator, then try again.")
+
+
+def _move_aside(folder: Path, aside: Path, name: str) -> None:
+    """Move a skill folder out of the way, or refuse before anything in it changes."""
+    from mcp.stdio_client import release_under
+
+    release_under(folder)  # only processes Gator started; anything else holding the folder is left alone
+    try:
+        os.replace(folder, aside)
+    except PermissionError as exc:
+        logger.warning("Skill folder %s is in use: %s", folder, exc)
+        raise ValueError(_folder_in_use(name)) from exc
+
+
+def _delete_folder(folder: Path, trash_root: Path, name: str) -> None:
+    """All or nothing: deleting in place would remove some files before it reached the one in use."""
+    trash_root.mkdir(parents=True, exist_ok=True)
+    aside = trash_root / uuid4().hex
+    _move_aside(folder, aside, name)
+    try:
+        shutil.rmtree(aside)
+    except OSError as exc:
+        logger.warning("Could not delete %s: %s", aside, exc)
+
+
 def _replace_plugin_bundle_directory(plugin_dir: Path, files: dict[str, bytes]) -> None:
     """Stage a complete bundle outside the scanned cache tree, then replace it.
 
@@ -132,7 +160,7 @@ def _replace_plugin_bundle_directory(plugin_dir: Path, files: dict[str, bytes]) 
             raise ValueError("No SKILL.md found in staged plugin bundle")
         with _BUNDLE_SWAP_LOCK:
             if plugin_dir.exists():
-                os.replace(plugin_dir, backup)
+                _move_aside(plugin_dir, backup, plugin_dir.parent.name)
                 moved_old = True
             try:
                 os.replace(staging, plugin_dir)
@@ -179,7 +207,7 @@ def _swap_skill_directory(skill_dir: Path, files: dict[str, bytes], replace: boo
         skill_dir.parent.mkdir(parents=True, exist_ok=True)
         with _BUNDLE_SWAP_LOCK:
             if had_old:
-                os.replace(skill_dir, backup)
+                _move_aside(skill_dir, backup, skill_dir.name)
                 moved_old = True
             os.replace(staging, skill_dir)
             swapped = True
@@ -617,7 +645,10 @@ def _uninstall_skill_unlocked(skill_id: str) -> dict:
     removed = False
     for d in [skill_dir, mine_dir]:
         if d.exists():
-            shutil.rmtree(d)
+            try:
+                _delete_folder(d, INSTALLED_SKILLS_DIR.parent / ".skill-backups", skill_id)
+            except ValueError as exc:
+                return {"ok": False, "busy": True, "error": str(exc)}
             removed = True
 
     # Plugin-bundle install (decision #3): also remove the versioned cache
@@ -638,7 +669,10 @@ def _uninstall_skill_unlocked(skill_id: str) -> dict:
         except ValueError:
             plugin_cache_dir = None
         if plugin_cache_dir is not None and plugin_cache_dir.exists():
-            shutil.rmtree(plugin_cache_dir)
+            try:
+                _delete_folder(plugin_cache_dir, PLUGINS_DIR / ".plugin-backups", skill_id)
+            except ValueError as exc:
+                return {"ok": False, "busy": True, "error": str(exc)}
             removed = True
 
     with _INSTALL_INDEX_LOCK:

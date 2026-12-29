@@ -599,7 +599,7 @@ def uninstall(skill_id: str):
     result = uninstall_skill(skill_id)
     if not result.get("ok"):
         error_msg = result.get("error", "")
-        status = 404 if "not found" in error_msg.lower() else 500
+        status = 409 if result.get("busy") else 404 if "not found" in error_msg.lower() else 500
         raise HTTPException(status_code=status, detail=error_msg or "Uninstall failed")
     load_installed_skill_prompts()  # remove skill from SKILL_PROMPTS without restart
     unload_skill_tools(skill_id)  # remove tools from TOOL_DISPATCH without restart
