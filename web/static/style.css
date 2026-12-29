@@ -6110,23 +6110,28 @@ body.gator-chat-expanded .gator-expand-btn {
    widths (skills 40px, people 63px, openfile 92px, pinref 82px, 5.6px gaps,
    24px padding) plus a small buffer, so hints only hide when they'd
    actually stop fitting. */
-@container (max-width: 320px) {
+@container (max-width: 400px) {
   .input-guide-bottom .guide-hint-openfile {
     display: none;
   }
 }
-@container (max-width: 230px) {
+@container (max-width: 310px) {
   .input-guide-bottom .guide-hint-people {
     display: none;
   }
 }
-@container (max-width: 160px) {
+@container (max-width: 240px) {
   .input-guide-bottom .guide-hint-skills {
     display: none;
   }
 }
-@container (max-width: 110px) {
+@container (max-width: 190px) {
   .input-guide-bottom .guide-hint-pinref {
+    display: none;
+  }
+}
+@container (max-width: 110px) {
+  .input-guide-bottom .guide-hint-mode {
     display: none;
   }
 }
@@ -6237,13 +6242,12 @@ body.gator-chat-expanded .gator-expand-btn {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  max-height: min(540px, calc(100vh - 120px));
-  overflow-y: auto; /* short windows: Swarm and Approvals stay reachable */
+  max-height: min(360px, calc(100vh - 120px));
 }
 .gmd-models-scroll {
   overflow-y: auto;
   flex: 1 1 auto;
-  min-height: 72px; /* shrinks so a scrollbar appears, but never to nothing */
+  min-height: 0; /* allow flex shrink below content size so scrollbar appears */
   scrollbar-width: thin;
   scrollbar-color: var(--border2, #475569) transparent;
 }
@@ -28718,88 +28722,90 @@ body.tab-fullscreen {
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
 }
 
-/* ── Auto-approve ─────────────────────────────────────── */
-.aa-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--warn);
-  flex: none;
-}
-.aa-strip {
-  display: flex;
+/* ── Auto approve ─────────────────────────────────────── */
+/* The mode switch: quiet text at the left of the composer's top row. */
+.aa-mode {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  border: 1px solid var(--warn);
-  border-radius: 9px;
-  padding: 6px 10px;
-  margin: 0 0.85rem 6px;
-  font-size: 0.75rem;
+  gap: 5px;
+  margin-right: auto;
+  padding: 1px 7px;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-dim);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.aa-mode:hover {
+  background: var(--surface2);
+  border-color: var(--border2);
   color: var(--text);
 }
-.aa-strip[hidden],
+.aa-mode svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.aa-mode .aa-icon-ask,
+.aa-mode.ask .aa-icon-auto {
+  display: none;
+}
+.aa-mode.ask .aa-icon-ask {
+  display: inline;
+}
+.aa-mode.off {
+  opacity: 0.55;
+}
+.aa-mode[hidden],
+#aa-hint[hidden],
 #aa-reset[hidden] {
   display: none;
 }
-.aa-strip b {
-  font-weight: 650;
-  white-space: nowrap;
-}
-.aa-strip-sub {
-  flex: 1;
-  min-width: 0;
-  color: var(--text-dim);
-}
-.aa-link {
-  background: none;
-  border: none;
-  padding: 0;
-  font: inherit;
-  color: var(--text);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.aa-menu-row {
-  display: flex;
-  align-items: center;
-  padding: 7px 14px 10px;
-  flex-shrink: 0;
-}
-.aa-switch {
-  width: 32px;
-  height: 18px;
-  padding: 0;
-  border-radius: 9px;
-  background: var(--surface2);
-  border: 1px solid var(--border);
+/* The approve button fills up while its card counts down. */
+.aa-count {
   position: relative;
-  flex-shrink: 0;
-  cursor: pointer;
+  overflow: hidden;
+  isolation: isolate;
+  min-width: 128px;
+  font-variant-numeric: tabular-nums;
+  border-color: var(--accent) !important;
+  background: transparent !important;
+  color: var(--text) !important;
 }
-.aa-switch::after {
+.aa-count::before {
   content: '';
   position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-  transition: left 0.2s;
+  inset: 0 auto 0 0;
+  width: var(--aa-p, 0%);
+  background: color-mix(in srgb, var(--accent) 38%, transparent);
+  z-index: -1;
+  transition: width 0.2s linear;
 }
-.aa-switch[aria-checked='true'] {
-  background: var(--warn);
-  border-color: var(--warn);
+@media (prefers-reduced-motion: reduce) {
+  .aa-count::before {
+    display: none;
+  }
 }
-.aa-switch[aria-checked='true']::after {
-  left: 16px;
+.aa-foot {
+  width: 100%;
+  margin-top: 0.6rem;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-size: 0.75rem;
+  color: var(--text-dim);
 }
-.aa-switch:disabled {
-  opacity: 0.45;
-  cursor: default;
+.aa-note {
+  margin-top: 6px;
+  font-size: 0.75rem;
+  color: var(--text-dim);
 }
 .aa-error,
 .srow-sub.aa-error {
@@ -28843,16 +28849,4 @@ body.tab-fullscreen {
 }
 .tool-call-card .aa-tag + .tc-detail {
   margin-left: 0;
-}
-.aa-foot {
-  margin-top: 0.6rem;
-  padding-top: 6px;
-  border-top: 1px solid var(--border);
-  font-size: 0.75rem;
-  color: var(--text-dim);
-}
-.aa-note {
-  margin-top: 6px;
-  font-size: 0.78rem;
-  color: var(--text);
 }

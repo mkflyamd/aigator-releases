@@ -16,6 +16,7 @@ const pick = (name) => {
 function setup(activeTabId) {
   const log = { toasts: [], expired: [], classed: [] };
   const ctx = {
+    window: {},
     _pendingTabCards: new Map(),
     _tabsWithUpdates: new Set(),
     _activeTabId: activeTabId,
@@ -98,7 +99,7 @@ test('the browser, source and failover cards are routed through the tab and draw
 
 test('a permission card from a turn in another tab flags that tab', () => {
   const i = app.indexOf("msg.type === 'permission_required'");
-  assert(/_routeCardToTab\(requestTabId, _permCardId/.test(app.slice(i, i + 4000)));
+  assert(/_routeCardToTab\(requestTabId, _permCardId/.test(app.slice(i, i + 6000)));
 });
 
 test('a card that re-sends the request when answered survives the end of its turn and is drawn on return', () => {

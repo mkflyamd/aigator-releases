@@ -1,4 +1,4 @@
-"""What marks a chat as having read private data outside a tool call, and when the switch ends."""
+"""What marks a chat as having read private data outside a tool call, and when that is forgotten."""
 import asyncio
 import pathlib
 import sys
@@ -113,8 +113,8 @@ def test_data_fetched_by_the_direct_route_counts(monkeypatch, api):
     assert auto_approve.has_read_private(ctx)
 
 
-def test_closing_the_tab_turns_auto_approve_off(api):
+def test_closing_the_tab_forgets_what_it_read(api):
     ctx = _ctx()
-    auto_approve.turn_on(ctx)
+    auto_approve.note_private_read(ctx)
     api.delete(f"/api/conversation/{ctx}")
-    assert not auto_approve.is_on(ctx)
+    assert not auto_approve.has_read_private(ctx)

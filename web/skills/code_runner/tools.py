@@ -440,8 +440,6 @@ def _approval_gate(read_paths, write_paths, hosts, context_id: str, skill_id: st
         return {"error": _EXPIRED_MSG, "_sandbox_telemetry": telemetry("expired")}
     if task_grants.covers(context_id, read_s, write_s, hosts):
         return read_paths, write_paths, hosts, "task_approved"
-    if auto_approve.answer_access(chat_id, read_paths, hosts):
-        return read_paths, write_paths, hosts, "auto"
     if req is None:
         req = sandbox_approvals.create(context_id, read_s, write_s, hosts)
     card = {
@@ -453,9 +451,9 @@ def _approval_gate(read_paths, write_paths, hosts, context_id: str, skill_id: st
         "category": "sandbox:python",
         "card": permissions.sandbox_card("run_python"),
     }
-    note = auto_approve.access_note(chat_id, read_paths, hosts)
-    if note:
-        card["auto_note"] = note
+    card.update(auto_approve.card_fields(
+        chat_id, "access", "Extra folders or network", auto_approve.access_countdown(chat_id, read_paths, hosts),
+        auto_approve.access_note(chat_id, read_paths, hosts)))
     return {
         "approval_required": True,
         "request_id": req.id,

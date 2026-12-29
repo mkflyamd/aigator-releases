@@ -181,6 +181,7 @@ function makeEnv(activeTab) {
     '_scopeLabel',
     '_scopeButtonSpecs',
     '_showSandboxApproval',
+    '_postSandboxAnswer',
     '_renderTabSandboxCards',
   ].forEach((n) => vm.runInContext(extract(n), ctx));
   return { ctx, messages, input, form, toasts, fetches, calls };

@@ -51,8 +51,6 @@ def require_local_read(
         return checked, {"error": _EXPIRED_MSG}
     # An upload puts the file where others may see it, so it follows the shared-changes entry.
     kind = "shared" if tool == "file_upload" else None
-    if auto_approve.answer(context_id, kind, "File upload (change)"):
-        return checked, None
     label = destination_label()
     if not label:
         return checked, {"error": "Could not identify the destination folder, so no approval was requested. "
@@ -64,9 +62,9 @@ def require_local_read(
         "network_hosts": [], "context_id": req.context_id, "tool": tool,
         "destination": label, "card": permissions.sandbox_card(tool),
     }
-    note = auto_approve.still_asking(context_id, kind)
-    if note:
-        card["auto_note"] = note
+    card.update(auto_approve.card_fields(
+        context_id, kind, "File upload (change)", auto_approve.countdown(context_id, kind),
+        auto_approve.still_asking(context_id, kind)))
     return checked, {
         "approval_required": True, "request_id": req.id, "read_paths": card["read_paths"],
         "message": _ASK_MSG.format(tool=tool), "_sandbox_approval": card,

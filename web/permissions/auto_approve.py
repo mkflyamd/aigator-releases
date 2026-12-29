@@ -1,15 +1,16 @@
-"""Auto-approve: a per-chat switch that answers some approval cards with "allow once".
+"""Auto-approve: which approval cards may count down and press their own Allow button.
 
-KINDS is the whole list of what a card can ask for. Each entry is Ask or Allow while the switch is on; the user can
-change the unlocked ones. Anything not listed asks, so a new kind of approval needs an entry here before the switch
-can ever skip it. Locked entries can each send a message or leave the sandbox.
+Nothing here approves anything. The server marks a card with a countdown; the chat page, when that chat is in Auto
+approve, clicks it. A chat with no page to draw the card (scheduled and background runs, phone chats) waits as before.
+
+KINDS is the whole list of what a card can ask for. Each entry is Ask or Allow; the user can change the unlocked
+ones. Anything not listed asks, so a new kind of approval needs an entry here before it can ever count down.
+Locked entries can each send a message or leave the sandbox.
 """
 from __future__ import annotations
 
-import contextvars
 import logging
 import threading
-from contextlib import contextmanager
 from dataclasses import dataclass
 
 import secure_store
@@ -23,12 +24,10 @@ ALLOW = "allow"
 
 _NAME = "permissions/auto-approve"
 _VERSION = 1
+SECONDS = 5
 _LOCK = threading.Lock()
 _log = logging.getLogger(__name__)
 
-_used: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("auto_approved", default=None)
-
-_on: set[str] = set()
 _read_private: set[str] = set()
 
 
@@ -171,36 +170,12 @@ def available() -> bool:
     return load_policy().auto_approve != "deny"
 
 
-def turn_on(context_id: str | None) -> None:
-    if not context_id:
-        raise ValueError("auto-approve is for a chat tab")
-    if not available():
-        raise ValueError("your administrator has turned off auto-approve")
-    _on.add(context_id)
-    _log.info("auto-approve on context=%s", context_id)
-
-
-def turn_off(context_id: str) -> None:
-    if context_id in _on:
-        _on.discard(context_id)
-        _log.info("auto-approve off context=%s", context_id)
-
-
-def is_on(context_id: str | None) -> bool:
-    return context_id in _on and available()
-
-
-def chats_on() -> list[str]:
-    return sorted(_on) if available() else []
-
-
 def end_for_tab(context_id: str) -> None:
-    turn_off(context_id)
     _read_private.discard(context_id)
 
 
 def note_private_read(context_id: str | None) -> None:
-    """Recorded whether or not the switch is on: it can be turned on after the read."""
+    """Recorded in every mode: the chat can be switched to Auto approve after the read."""
     if context_id:
         _read_private.add(context_id)
 
@@ -213,40 +188,28 @@ def _sandbox_on() -> bool:
     return sandbox_level() == "enforced"
 
 
-def covers(context_id: str | None, kind_id: str | None) -> bool:
-    """True when a card of this kind may be answered for the user in this chat."""
-    if not is_on(context_id) or setting(kind_id) != ALLOW:
-        return False
-    if kind_id == "websites" and has_read_private(context_id):
-        return False
-    if kind_id in ("python", "shell") and not _sandbox_on():
-        return False
-    return True
+# Reads and sandbox runners are approved for the tab, or every further call would wait the countdown again.
+# Anything that changes something is approved once.
+_FOR_THE_TAB = frozenset({"read", "python", "shell", "failover"})
 
 
-@contextmanager
-def collecting():
-    """The labels of what was answered for the user while one tool call ran."""
-    used: list[str] = []
-    token = _used.set(used)
-    try:
-        yield used
-    finally:
-        _used.reset(token)
+def countdown(context_id: str | None, kind_id: str | None) -> dict | None:
+    """How a card of this kind may approve itself in this chat; None when it must wait."""
+    if not context_id or not available() or setting(kind_id) != ALLOW or still_asking(context_id, kind_id):
+        return None
+    return {"seconds": SECONDS, "scope": "tab" if kind_id in _FOR_THE_TAB else "once"}
 
 
-def record(label: str) -> None:
-    used = _used.get()
-    if used is not None and label not in used:
-        used.append(label)
-
-
-def answer(context_id: str | None, kind_id: str | None, label: str) -> bool:
-    """covers(), and the answer is recorded."""
-    if not covers(context_id, kind_id):
-        return False
-    record(label)
-    return True
+def card_fields(context_id, kind_id, label: str, timer: dict | None, note: str, call_id: str = "") -> dict:
+    """What a card carries so the page can time it, or say why it will not."""
+    fields = {}
+    if timer:
+        fields = {"countdown": timer, "auto_label": label}
+    elif note:
+        fields = {"auto_note": note}
+    if call_id:
+        fields["call_id"] = call_id
+    return fields
 
 
 def _could_leak(context_id: str | None, read_paths, hosts) -> bool:
@@ -254,14 +217,14 @@ def _could_leak(context_id: str | None, read_paths, hosts) -> bool:
     return bool(hosts) and (bool(read_paths) or has_read_private(context_id))
 
 
-def answer_access(context_id: str | None, read_paths, hosts) -> bool:
-    """answer() for code asking for more folders or network."""
-    return not _could_leak(context_id, read_paths, hosts) and answer(context_id, "access", "Extra folders or network")
+def access_countdown(context_id: str | None, read_paths, hosts) -> dict | None:
+    """countdown() for code asking for more folders or network."""
+    return None if _could_leak(context_id, read_paths, hosts) else countdown(context_id, "access")
 
 
 def access_note(context_id: str | None, read_paths, hosts) -> str:
     note = still_asking(context_id, "access")
-    if note or not (is_on(context_id) and _could_leak(context_id, read_paths, hosts)):
+    if note or not (context_id and available() and _could_leak(context_id, read_paths, hosts)):
         return note
     return _PRIVATE_DATA_NOTE
 
@@ -276,21 +239,21 @@ def note_tool_result(context_id: str | None, tool_name: str) -> None:
         note_private_read(context_id)
 
 
-_PRIVATE_DATA_NOTE = ("Still asking with auto-approve on: this chat has read your private data, "
+_PRIVATE_DATA_NOTE = ("No countdown: this chat has read your private data, "
                       "and a website could receive it.")
 
 
 def still_asking(context_id: str | None, kind_id: str | None) -> str:
-    """Why a card is shown although the switch is on; "" when there is nothing to explain."""
+    """Why a card has no countdown; "" when there is nothing to explain."""
     kind = _BY_ID.get(kind_id)
-    if not is_on(context_id) or kind is None or kind.locked:
+    if not context_id or not available() or kind is None or kind.locked:
         return ""
     if setting(kind_id) == ASK:
-        return "Still asking: your auto-approve list says Ask for this."
+        return "No countdown: your list says Ask for this."
     if kind_id == "websites" and has_read_private(context_id):
         return _PRIVATE_DATA_NOTE
     if kind_id in ("python", "shell") and not _sandbox_on():
-        return "Still asking with auto-approve on: the code sandbox is off."
+        return "No countdown: the code sandbox is off."
     return ""
 
 
@@ -304,5 +267,4 @@ def source_label(label: str, kind_id: str | None) -> str:
 
 
 def _reset() -> None:
-    _on.clear()
     _read_private.clear()

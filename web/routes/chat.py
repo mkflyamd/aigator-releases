@@ -335,12 +335,8 @@ def _granted_runners(context_id: str | None) -> list[str]:
 
 
 def _ungranted_gated_deps(req) -> list[str]:
-    """Gated dependency skills that neither a server-side grant nor auto-approve covers for this tab."""
-
-    context_id = getattr(req, "context_id", None)
-    ungranted = _GATED_DEP_SKILLS - set(_granted_runners(context_id))
-    return sorted(g for g in ungranted
-                  if not auto_approve.covers(context_id, auto_approve.kind_for_category(f"capability:{g}")))
+    """Gated dependency skills the user has not approved in this tab (server-side grants only)."""
+    return sorted(_GATED_DEP_SKILLS - set(_granted_runners(getattr(req, "context_id", None))))
 
 
 _PENDING_DEP_APPROVALS: dict[str, tuple[str, list[str], float]] = {}
@@ -426,6 +422,15 @@ async def _take_queued_for_gate(queued_id: str, context_id: str):
     return None
 
 
+def _dep_countdown(context_id: str, dep_ids: list[str]) -> dict:
+    """The runner card counts down only when every runner it asks for may."""
+    kinds = [auto_approve.kind_for_category(f"capability:{d}") for d in dep_ids]
+    note = next((n for n in (auto_approve.still_asking(context_id, k) for k in kinds) if n), "")
+    timers = [auto_approve.countdown(context_id, k) for k in kinds]
+    label = ", ".join(auto_approve.RUNNER_LABELS.get(d, d) for d in dep_ids)
+    return auto_approve.card_fields(context_id, None, label, timers[0] if all(timers) else None, note)
+
+
 def _permission_gate_response(blocked: list[tuple[str, dict]], context_id: str):
     """Answer the chat POST with a permission_required event instead of running the turn."""
     import asyncio as _asyncio
@@ -456,6 +461,7 @@ def _permission_gate_response(blocked: list[tuple[str, dict]], context_id: str):
     }
     if card:
         payload["card"] = card
+    payload.update(_dep_countdown(context_id, [dep["id"] for _, dep in blocked]))
     chunk = f"data: {json.dumps(payload)}\n\n"
     task_id = str(_uuid.uuid4())
     shared.chat_task_store.create_task(task_id, context_id or "default")

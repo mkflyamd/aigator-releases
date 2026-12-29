@@ -34,8 +34,10 @@ test('a failed approval offers Ask again instead of a dead end', () => {
   const offsets = [...app.matchAll(/'Ask again'/g)].map((m) => m.index);
   assert(offsets.length > 0);
   const mine = offsets.filter((i) =>
-    app.slice(Math.max(0, i - 600), i + 300).includes('_permissionResendPayload'),
+    app.slice(Math.max(0, i - 600), i + 300).includes('_takeResend()'),
   );
+  // The card takes the saved payload through one helper, so it cannot be sent twice.
+  assert(/const _takeResend = \(\) => \{\s*const payload = _permissionResendPayload;/.test(app));
   assert(mine.length > 0, 'the permission card builds its own Ask again');
   assert(
     mine.some((i) => /doSend\(retryPayload\)/.test(app.slice(i, i + 300))),

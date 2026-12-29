@@ -1453,7 +1453,7 @@
 
             <div id="aa-settings" hidden>
               <div class="spanel-divider perm-divider">
-                <span>When auto-approve is on</span>
+                <span>Auto approve</span>
                 <button type="button" id="aa-reset" class="btn-secondary" disabled>
                   Reset to defaults
                 </button>
@@ -1929,13 +1929,6 @@
           <span class="aigator-drop-error hidden" id="aigator-drop-error" role="alert"></span>
           <div id="demo-media-panel" class="demo-media-panel hidden" aria-label="Demo clips"></div>
 
-          <div class="aa-strip" id="aa-strip" role="status" hidden>
-            <span class="aa-dot" aria-hidden="true"></span>
-            <b id="aa-strip-title"></b>
-            <span class="aa-strip-sub" id="aa-strip-sub"></span>
-            <button type="button" class="aa-link" id="aa-strip-action"></button>
-          </div>
-
           <div class="chat-input-row" id="chat-input-row">
             <input
               id="aigator-file-input"
@@ -1949,6 +1942,16 @@
             <div class="chat-input-box">
               <div class="compose-resize-handle" id="chat-resize-handle"></div>
               <div class="input-guide">
+                <button type="button" id="aa-mode" class="aa-mode" hidden>
+                  <svg class="aa-icon-auto" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M3 4l4 4-4 4M9 4l4 4-4 4" />
+                  </svg>
+                  <svg class="aa-icon-ask" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M5.5 4v8M10.5 4v8" />
+                  </svg>
+                  <span id="aa-mode-label">Auto approve</span>
+                </button>
+                <span class="visually-hidden" id="aa-announce" role="status"></span>
                 <span class="guide-controls" style="position: relative">
                   <button
                     type="button"
@@ -2030,38 +2033,6 @@
                       </div>
                       <div class="gmd-toggle" id="swarm-dropdown-toggle">
                         <div class="gmd-toggle-knob"></div>
-                      </div>
-                    </div>
-                    <div id="aa-menu" hidden>
-                      <div class="gmd-divider"></div>
-                      <div class="gmd-section-header">Approvals</div>
-                      <div class="aa-menu-row">
-                        <div class="gmd-swarm-left">
-                          <div class="gmd-opt-name">Auto-approve</div>
-                          <div class="gmd-opt-desc" id="aa-menu-desc"></div>
-                          <div class="gmd-opt-desc">
-                            <button type="button" class="aa-link" id="aa-menu-link">
-                              See or change the list
-                            </button>
-                          </div>
-                          <div class="gmd-opt-desc">
-                            This chat only. Off when you close it or restart Gator.
-                          </div>
-                          <div
-                            class="gmd-opt-desc aa-error"
-                            id="aa-menu-error"
-                            role="alert"
-                            hidden
-                          ></div>
-                        </div>
-                        <button
-                          type="button"
-                          class="aa-switch"
-                          id="aa-menu-switch"
-                          role="switch"
-                          aria-checked="false"
-                          aria-label="Auto-approve"
-                        ></button>
                       </div>
                     </div>
                   </div>
@@ -2207,6 +2178,10 @@
                   <span class="guide-hint guide-hint-pinref"
                     ><span class="guide-sep">·</span> <span class="guide-key">Shift+?</span> pin
                     ref</span
+                  >
+                  <span class="guide-hint guide-hint-mode" id="aa-hint" hidden
+                    ><span class="guide-sep">·</span>
+                    <span class="guide-key">Shift+Tab</span> mode</span
                   >
                 </span>
               </div>

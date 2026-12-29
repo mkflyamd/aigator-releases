@@ -1,24 +1,35 @@
-// Auto-approve: the composer strip, the model menu row and the Settings list.
-// Everything shown here is the server's answer; nothing is kept in the browser.
+// Auto approve: the composer switch, the countdown on approval cards and the Settings list.
+// The server only marks a card. This page presses Allow, and only while that chat is in Auto approve.
 (function () {
-  const MENU_TEXT =
-    'Gator skips prompts only for actions set to Allow. Messages, emails and invites always wait for you.';
-  const NOTHING_TEXT = 'Nothing is set to Allow, so there is nothing to skip.';
+  const AUTO_TITLE = 'Covered requests approve themselves after 5 seconds. Shift+Tab to switch.';
+  const ASK_TITLE = 'Cards wait for your answer. Shift+Tab to switch.';
+  const NONE_TITLE = 'Nothing is set to Allow. Click to choose in Settings.';
+  const AUTO_SPOKEN = 'Auto approve. Covered requests approve themselves after 5 seconds.';
+  const ASK_SPOKEN = 'Ask first. Cards wait for your answer.';
+  // The last button on every card is the one that refuses; cards word it differently.
+  const runningText = (refuse) => `Approves itself after 5 seconds. ${refuse.textContent} to stop.`;
+  const PAUSED_TEXT = 'Paused. It goes on when you leave this card.';
+  const DONE_TEXT = 'Approved automatically.';
   const LIST_TEXT =
-    'What Gator skips in chats where auto-approve is on. Ask keeps the usual prompt.';
+    'In Auto approve mode, a request set to Allow approves itself after 5 seconds. Ask waits for you.';
   const LOCKED_TEXT = 'Your administrator set this list.';
   const SAVE_FAILED = 'Could not save. Try again.';
+  const SCOPE_WORDS = { once: 'Allow once', tab: 'Allow in this tab' };
   const CHOICES = [
     ['ask', 'Ask'],
     ['allow', 'Allow'],
   ];
 
-  const state = { available: false, editable: true, kinds: [], on: new Set() };
-  let app = { activeTabId: () => 'default', onChange() {}, openSettings() {} };
+  const state = { available: false, editable: true, kinds: [] };
+  let app = { activeTabId: () => 'default', openSettings() {}, suggesting: () => false };
   let latest = 0;
-  let turnOnFailed = null;
-  let turnOffFailed = null;
   let saveFailed = null;
+
+  const timers = new Map(); // card id -> countdown
+  const taken = new Map(); // tab id -> labels approved since the reply last listed them
+  const approvedCalls = new Set();
+  const seen = new Set(); // card ids; a replayed event must not start a new countdown
+  const asking = new Map(); // tab id -> true for Ask first; also holds when storage is full
 
   const $ = (id) => document.getElementById(id);
   const make = (tag, className, text) => {
@@ -31,7 +42,7 @@
     if (el) el.hidden = !visible;
   };
   const write = (el, text) => {
-    if (el) el.textContent = text;
+    if (el && el.textContent !== text) el.textContent = text;
   };
 
   async function call(method, url, body) {
@@ -56,24 +67,224 @@
     return res.json();
   }
 
-  const isOn = (tabId) => state.available && state.on.has(tabId);
   const editableKinds = () => state.kinds.filter((k) => !k.locked);
+  const nothingAllowed = () => editableKinds().every((k) => k.setting !== 'allow');
 
-  function setOnChats(ids) {
-    const next = new Set(ids);
-    const changed = next.size !== state.on.size || [...next].some((id) => !state.on.has(id));
-    state.on = next;
-    if (changed) app.onChange();
+  const modeKey = (tabId) => `tab-mode-${tabId}`;
+
+  function asks(tabId) {
+    if (!asking.has(tabId)) asking.set(tabId, localStorage.getItem(modeKey(tabId)) === 'ask');
+    return asking.get(tabId);
   }
+
+  function setAsk(tabId, ask) {
+    asking.set(tabId, ask);
+    try {
+      if (ask) localStorage.setItem(modeKey(tabId), 'ask');
+      else localStorage.removeItem(modeKey(tabId));
+    } catch {
+      /* storage full: the mode still holds until the page is closed */
+    }
+  }
+
+  const isAuto = (tabId) => state.available && !nothingAllowed() && !asks(tabId);
+
+  function toggle() {
+    if (!state.available) return;
+    if (nothingAllowed()) {
+      app.openSettings();
+      return;
+    }
+    const tabId = app.activeTabId();
+    const ask = !asks(tabId);
+    setAsk(tabId, ask);
+    if (ask) stop(tabId);
+    renderMode();
+    write($('aa-announce'), ask ? ASK_SPOKEN : AUTO_SPOKEN);
+  }
+
+  function renderMode() {
+    show($('aa-hint'), state.available);
+    const button = $('aa-mode');
+    if (!button) return;
+    show(button, state.available);
+    const none = nothingAllowed();
+    const ask = none || asks(app.activeTabId());
+    button.classList.toggle('ask', ask);
+    button.classList.toggle('off', none);
+    write($('aa-mode-label'), ask ? 'Ask first' : 'Auto approve');
+    button.title = none ? NONE_TITLE : ask ? ASK_TITLE : AUTO_TITLE;
+  }
+
+  /* ── Countdown ─────────────────────────────────────── */
+
+  function countdown(cardId, tabId, data, approve) {
+    const timer = data?.countdown;
+    if (timers.has(cardId)) return true;
+    if (!timer || seen.has(cardId)) return false;
+    seen.add(cardId);
+    if (asks(tabId)) return false;
+    const entry = {
+      tabId,
+      approve,
+      scope: timer.scope,
+      total: timer.seconds * 1000,
+      left: timer.seconds * 1000,
+      label: data.auto_label,
+      callId: data.call_id,
+      at: Date.now(),
+      firing: false,
+      ui: null,
+    };
+    entry.interval = setInterval(() => tick(cardId, entry), 100);
+    timers.set(cardId, entry);
+    return true;
+  }
+
+  // A card that left the page cannot report that the pointer left it.
+  const paused = ({ ui }) => !!ui && ui.card.isConnected !== false && (ui.hover || ui.focus);
+
+  function tick(cardId, entry) {
+    const now = Date.now();
+    if (!paused(entry)) entry.left -= now - entry.at;
+    entry.at = now;
+    if (entry.left <= 0) fire(cardId);
+    else paint(entry);
+  }
+
+  function paint(entry) {
+    const { ui } = entry;
+    if (!ui) return;
+    const label = `${ui.base} · ${Math.ceil(entry.left / 1000)}s`;
+    write(ui.button, label);
+    ui.button.style.setProperty('--aa-p', `${Math.round(100 - (100 * entry.left) / entry.total)}%`);
+    write(ui.note, paused(entry) ? PAUSED_TEXT : runningText(ui.buttons.at(-1)));
+  }
+
+  function disable(ui, disabled) {
+    [...ui.buttons, ui.button].forEach((b) => (b.disabled = disabled));
+  }
+
+  function restore(ui) {
+    if (ui.added) ui.button.remove();
+    else {
+      ui.button.textContent = ui.own;
+      ui.button.classList.remove('aa-count');
+      ui.button.removeAttribute('aria-label');
+    }
+    ui.note.remove();
+  }
+
+  async function fire(cardId) {
+    const entry = timers.get(cardId);
+    if (!entry || entry.firing) return;
+    entry.firing = true;
+    clearInterval(entry.interval);
+    if (entry.ui) disable(entry.ui, true);
+    let ok = false;
+    try {
+      ok = await entry.approve(entry.scope);
+    } catch {
+      ok = false;
+    }
+    timers.delete(cardId);
+    if (!ok) {
+      if (entry.ui) {
+        disable(entry.ui, false);
+        restore(entry.ui);
+      }
+      return;
+    }
+    if (entry.callId) approvedCalls.add(entry.callId);
+    if (entry.label) {
+      if (!taken.has(entry.tabId)) taken.set(entry.tabId, new Set());
+      taken.get(entry.tabId).add(entry.label);
+    }
+    if (entry.ui) {
+      entry.ui.actions.remove();
+      entry.ui.also?.remove();
+      write(entry.ui.note, DONE_TEXT);
+    }
+  }
+
+  // Draws the countdown on a card: `buttons` are its Allow and Deny buttons, `actions` the row holding them,
+  // `also` a line that only makes sense while the card waits.
+  function attach(cardId, { card, buttons, actions, also }) {
+    const entry = timers.get(cardId);
+    if (!entry) return false;
+    let button = buttons.find((b) => b.dataset.scope === entry.scope);
+    const added = !button;
+    if (added) {
+      // Relabelling another button would leave a click on it granting more than it says.
+      button = make('button', buttons[0].className, SCOPE_WORDS[entry.scope]);
+      button.type = 'button';
+      button.style.cssText = buttons[0].style.cssText;
+      button.addEventListener('click', (e) => {
+        e.stopPropagation();
+        fire(cardId);
+      });
+      actions.prepend(button);
+    }
+    const note = make('div', 'aa-foot');
+    note.setAttribute('role', 'status');
+    card.appendChild(note);
+    const ui = { card, buttons, actions, also, button, added, note, own: button.textContent };
+    ui.base = ui.own;
+    entry.ui = ui;
+    card.addEventListener('pointerenter', () => (ui.hover = true));
+    card.addEventListener('pointerleave', () => (ui.hover = false));
+    card.addEventListener('focusin', () => (ui.focus = true));
+    card.addEventListener('focusout', (e) => {
+      ui.focus = !!e.relatedTarget && card.contains(e.relatedTarget);
+    });
+    buttons.forEach((b) => b.addEventListener('click', () => cancel(cardId)));
+    button.classList.add('aa-count');
+    button.setAttribute('aria-label', ui.base);
+    if (entry.firing) disable(ui, true);
+    paint(entry);
+    return true;
+  }
+
+  const isCounting = (cardId) => timers.has(cardId);
+
+  function cancel(cardId) {
+    const entry = timers.get(cardId);
+    if (!entry || entry.firing) return;
+    clearInterval(entry.interval);
+    timers.delete(cardId);
+    if (entry.ui) restore(entry.ui);
+  }
+
+  function stop(tabId) {
+    [...timers].forEach(([cardId, entry]) => {
+      if (entry.tabId === tabId) cancel(cardId);
+    });
+  }
+
+  function forgetTab(tabId) {
+    stop(tabId);
+    taken.delete(tabId);
+    setAsk(tabId, false);
+    asking.delete(tabId);
+  }
+
+  const note = (data, tabId) => (data?.auto_note && !asks(tabId) ? data.auto_note : '');
+
+  function take(tabId) {
+    const labels = [...(taken.get(tabId) || [])];
+    taken.delete(tabId);
+    return labels;
+  }
+
+  const wasApproved = (callId) => approvedCalls.has(callId);
+
+  /* ── Settings ──────────────────────────────────────── */
 
   async function refresh() {
     const mine = ++latest;
     let data;
     try {
-      data = await call(
-        'GET',
-        `/api/auto-approve?context_id=${encodeURIComponent(app.activeTabId())}`,
-      );
+      data = await call('GET', '/api/auto-approve');
     } catch {
       return;
     }
@@ -81,31 +292,14 @@
     state.available = !!data.available;
     state.editable = !!data.editable;
     state.kinds = data.kinds || [];
-    setOnChats(data.on_chats || []);
     render();
   }
 
-  // For the menu and Settings being opened: old failure notes do not carry over.
+  // Settings being opened: old failure notes do not carry over.
   function reopen() {
-    turnOnFailed = null;
     saveFailed = null;
     render();
     return refresh();
-  }
-
-  async function turn(tabId, on) {
-    turnOnFailed = null;
-    turnOffFailed = null;
-    try {
-      const res = await call('POST', '/api/auto-approve/session', { context_id: tabId, on });
-      latest += 1;
-      const ids = [...state.on].filter((id) => id !== tabId);
-      setOnChats(res.on ? [...ids, tabId] : ids);
-    } catch {
-      if (on) turnOnFailed = tabId;
-      else turnOffFailed = tabId;
-    }
-    render();
   }
 
   async function save(kindId, method, body) {
@@ -196,44 +390,22 @@
   }
 
   function render() {
-    const tabId = app.activeTabId();
-    const on = isOn(tabId);
-    const nothing = editableKinds().every((k) => k.setting !== 'allow');
-
-    show($('aa-menu'), state.available);
-    const toggle = $('aa-menu-switch');
-    if (toggle) {
-      toggle.setAttribute('aria-checked', String(on));
-      toggle.disabled = !on && nothing;
-    }
-    write($('aa-menu-desc'), nothing ? NOTHING_TEXT : MENU_TEXT);
-    write($('aa-menu-link'), state.editable ? 'See or change the list' : 'See the list');
-    write($('aa-menu-error'), 'Could not turn on auto-approve. Try again.');
-    show($('aa-menu-error'), !on && turnOnFailed === tabId);
-
-    const failed = turnOffFailed === tabId;
-    show($('aa-strip'), on);
-    write($('aa-strip-title'), failed ? 'Still on.' : 'Auto-approve is on');
-    write($('aa-strip-sub'), failed ? 'Could not turn it off.' : 'Messages still wait for you.');
-    write($('aa-strip-action'), failed ? 'Try again' : 'Turn off');
-
+    renderMode();
     renderSettings();
   }
 
   function init(hooks) {
     app = { ...app, ...hooks };
-    $('aa-menu-switch')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const tabId = app.activeTabId();
-      turn(tabId, !isOn(tabId));
-    });
-    $('aa-menu-link')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      app.openSettings();
-    });
-    $('aa-strip-action')?.addEventListener('click', (e) => {
+    $('aa-mode')?.addEventListener('click', (e) => {
       e.preventDefault();
-      turn(app.activeTabId(), false);
+      toggle();
+    });
+    $('chat-input')?.addEventListener('keydown', (e) => {
+      if (e.key !== 'Tab' || !e.shiftKey || e.defaultPrevented) return;
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      if (!state.available || nothingAllowed() || app.suggesting()) return;
+      e.preventDefault();
+      toggle();
     });
     $('aa-reset')?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -245,5 +417,22 @@
 
   const savedLine = (labels) => (labels?.length ? `Auto-approved: ${labels.join(', ')}` : '');
 
-  window.GatorAutoApprove = { init, refresh, reopen, render, isOn, savedLine };
+  window.GatorAutoApprove = {
+    init,
+    refresh,
+    reopen,
+    render,
+    isAuto,
+    toggle,
+    countdown,
+    attach,
+    isCounting,
+    cancel,
+    stop,
+    forgetTab,
+    note,
+    take,
+    wasApproved,
+    savedLine,
+  };
 })();

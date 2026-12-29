@@ -84,58 +84,72 @@ def test_admin_without_saved_permissions_keeps_the_defaults(monkeypatch):
         auto_approve.set_setting("shared", "allow")
 
 
-def test_off_by_default_and_per_chat():
-    assert not auto_approve.is_on(TAB)
-    assert not auto_approve.covers(TAB, "read")
-    auto_approve.turn_on(TAB)
-    assert auto_approve.covers(TAB, "read")
-    assert not auto_approve.covers(TAB, "shared")
-    assert not auto_approve.covers("tab-2", "read")
-    auto_approve.turn_off(TAB)
-    assert not auto_approve.covers(TAB, "read")
+ONCE = {"seconds": 5, "scope": "once"}
+THIS_TAB = {"seconds": 5, "scope": "tab"}
+
+
+def test_allowed_entries_count_down_without_any_switch():
+    assert auto_approve.countdown(TAB, "read") == THIS_TAB
+    assert auto_approve.countdown(TAB, "failover") == THIS_TAB
+    assert auto_approve.countdown(TAB, "private") == ONCE
+
+
+def test_ask_entries_and_locked_entries_never_count_down():
+    assert [k for k in DEFAULT_ASK + LOCKED if auto_approve.countdown(TAB, k)] == []
+    assert auto_approve.countdown(TAB, None) is None
+
+
+def test_a_change_the_user_allows_clicks_allow_once():
+    for kind in ("shared", "each_time", "schedule"):
+        auto_approve.set_setting(kind, "allow")
+        assert auto_approve.countdown(TAB, kind) == ONCE
+
+
+def test_the_server_cannot_approve_anything():
+    assert [n for n in ("turn_on", "answer", "answer_access", "covers") if hasattr(auto_approve, n)] == []
 
 
 @pytest.mark.parametrize("context_id", [None, ""])
-def test_an_unattended_run_is_never_covered(context_id):
-    with pytest.raises(ValueError):
-        auto_approve.turn_on(context_id)
-    assert not auto_approve.covers(context_id, "read")
+def test_a_run_with_no_chat_never_counts_down(context_id):
+    assert auto_approve.countdown(context_id, "read") is None
+    assert auto_approve.still_asking(context_id, "shared") == ""
 
 
-def test_admin_can_turn_the_mode_off(monkeypatch):
-    auto_approve.turn_on(TAB)
+def test_admin_can_turn_the_countdown_off(monkeypatch):
     _policy(monkeypatch, auto_approve="deny")
     assert not auto_approve.available()
-    assert not auto_approve.is_on(TAB)
-    assert not auto_approve.covers(TAB, "read")
-    with pytest.raises(ValueError):
-        auto_approve.turn_on("tab-2")
-
-
-def test_closing_the_chat_ends_the_mode():
-    auto_approve.turn_on(TAB)
-    auto_approve.end_for_tab(TAB)
-    assert not auto_approve.is_on(TAB)
+    assert auto_approve.countdown(TAB, "read") is None
+    assert auto_approve.still_asking(TAB, "shared") == ""
 
 
 def test_websites_ask_again_once_the_chat_read_private_data():
-    auto_approve.turn_on(TAB)
-    assert auto_approve.covers(TAB, "websites")
+    assert auto_approve.countdown(TAB, "websites") == ONCE
     auto_approve.note_private_read(TAB)
-    assert not auto_approve.covers(TAB, "websites")
-    assert auto_approve.covers(TAB, "read")
-    auto_approve.turn_off(TAB)
-    auto_approve.turn_on(TAB)
-    assert not auto_approve.covers(TAB, "websites")
+    assert auto_approve.countdown(TAB, "websites") is None
+    assert auto_approve.still_asking(TAB, "websites").startswith("No countdown: this chat has read your private data")
+    assert auto_approve.countdown(TAB, "read") == THIS_TAB
+    assert auto_approve.countdown("tab-2", "websites") == ONCE
+    auto_approve.end_for_tab(TAB)
+    assert auto_approve.countdown(TAB, "websites") == ONCE
 
 
 @pytest.mark.parametrize("kind", ["python", "shell"])
 def test_runners_ask_while_the_sandbox_is_off(monkeypatch, kind):
-    auto_approve.turn_on(TAB)
     monkeypatch.setattr(auto_approve, "_sandbox_on", lambda: True)
-    assert auto_approve.covers(TAB, kind)
+    assert auto_approve.countdown(TAB, kind) == THIS_TAB
     monkeypatch.setattr(auto_approve, "_sandbox_on", lambda: False)
-    assert not auto_approve.covers(TAB, kind)
+    assert auto_approve.countdown(TAB, kind) is None
+    assert auto_approve.still_asking(TAB, kind) == "No countdown: the code sandbox is off."
+
+
+def test_extra_access_counts_down_unless_data_could_leave():
+    auto_approve.set_setting("access", "allow")
+    assert auto_approve.access_countdown(TAB, ["f"], []) == ONCE
+    assert auto_approve.access_countdown(TAB, [], ["example.com"]) == ONCE
+    assert auto_approve.access_countdown(TAB, ["f"], ["example.com"]) is None
+    auto_approve.note_private_read(TAB)
+    assert auto_approve.access_countdown(TAB, [], ["example.com"]) is None
+    assert "read your private data" in auto_approve.access_note(TAB, [], ["example.com"])
 
 
 # A new kind of approval must be added to the list: these fail when one is missing.

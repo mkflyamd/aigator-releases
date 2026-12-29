@@ -1,5 +1,5 @@
-// The auto-approve strip, menu row and Settings list show only what the server says.
-// Runs the real shipped script against a small fake page.
+// The composer mode switch, the card countdown and the Settings list.
+// Runs the real shipped script against a small fake page and a fake clock.
 
 const test = require('node:test');
 const assert = require('assert');
@@ -17,14 +17,29 @@ class El {
     this.doc = doc;
     this.tag = tag;
     this.children = [];
+    this.parent = null;
     this.attrs = {};
     this.listeners = {};
     this.className = '';
     this.textContent = '';
+    this.title = '';
     this.hidden = false;
     this.disabled = false;
     this.tabIndex = 0;
     this.id = '';
+    this.dataset = {};
+    this.vars = {};
+    this.style = { setProperty: (name, value) => (this.vars[name] = value) };
+    const names = () => this.className.split(' ').filter(Boolean);
+    this.classList = {
+      contains: (c) => names().includes(c),
+      add: (c) => (this.className = [...new Set([...names(), c])].join(' ')),
+      remove: (c) =>
+        (this.className = names()
+          .filter((n) => n !== c)
+          .join(' ')),
+      toggle: (c, on) => (on ? this.classList.add(c) : this.classList.remove(c)),
+    };
   }
   setAttribute(name, value) {
     this.attrs[name] = String(value);
@@ -32,28 +47,52 @@ class El {
   getAttribute(name) {
     return name in this.attrs ? this.attrs[name] : null;
   }
+  removeAttribute(name) {
+    delete this.attrs[name];
+  }
   append(...nodes) {
-    this.children.push(...nodes);
+    nodes.forEach((n) => this.appendChild(n));
+  }
+  prepend(node) {
+    node.parent = this;
+    this.children.unshift(node);
   }
   appendChild(node) {
+    node.parent = this;
     this.children.push(node);
     return node;
   }
   replaceChildren(...nodes) {
-    this.children = nodes;
+    this.children = [];
+    this.append(...nodes);
+  }
+  remove() {
+    if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this);
+    this.parent = null;
   }
   addEventListener(type, fn) {
     (this.listeners[type] ||= []).push(fn);
   }
   fire(type, extra = {}) {
-    const event = { preventDefault() {}, stopPropagation() {}, ...extra };
+    const event = {
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+      stopPropagation() {},
+      ...extra,
+    };
     (this.listeners[type] || []).forEach((fn) => fn(event));
+    return event;
   }
   click() {
     if (!this.disabled) this.fire('click');
   }
   focus() {
     this.doc.activeElement = this;
+  }
+  contains(node) {
+    return this.all().includes(node);
   }
   all() {
     return [this, ...this.children.flatMap((c) => c.all())];
@@ -67,15 +106,11 @@ class El {
 }
 
 const IDS = [
-  'aa-menu',
-  'aa-menu-switch',
-  'aa-menu-desc',
-  'aa-menu-link',
-  'aa-menu-error',
-  'aa-strip',
-  'aa-strip-title',
-  'aa-strip-sub',
-  'aa-strip-action',
+  'chat-input',
+  'aa-mode',
+  'aa-mode-label',
+  'aa-hint',
+  'aa-announce',
   'aa-settings',
   'aa-settings-sub',
   'aa-settings-error',
@@ -115,17 +150,9 @@ const flush = async () => {
   for (let i = 0; i < 10; i += 1) await new Promise((r) => setImmediate(r));
 };
 
-async function page(overrides = {}) {
-  const server = {
-    available: true,
-    editable: true,
-    kinds: KINDS(),
-    on_chats: [],
-    fail: new Set(),
-    ...overrides,
-  };
+async function page({ storage = new Map(), ...overrides } = {}) {
+  const server = { available: true, editable: true, kinds: KINDS(), fail: new Set(), ...overrides };
   const calls = [];
-  const held = [];
   const byId = {};
   const windowListeners = {};
   const document = {
@@ -137,11 +164,11 @@ async function page(overrides = {}) {
     byId[id] = new El(document, 'div');
     byId[id].id = id;
   });
-  ['aa-menu', 'aa-menu-error', 'aa-strip', 'aa-settings', 'aa-settings-error'].forEach(
+  ['aa-mode', 'aa-hint', 'aa-settings', 'aa-settings-error'].forEach(
     (id) => (byId[id].hidden = true),
   );
   const answer = (method, url, body) => {
-    if (server.fail.has(`${method} ${url.split('?')[0]}`))
+    if (server.fail.has(`${method} ${url}`))
       return { ok: false, status: 500, json: async () => ({}) };
     let data = { ok: true };
     if (method === 'GET') {
@@ -149,12 +176,7 @@ async function page(overrides = {}) {
         available: server.available,
         editable: server.editable,
         kinds: server.kinds.map((k) => ({ ...k })),
-        on_chats: [...server.on_chats],
       };
-    } else if (url === '/api/auto-approve/session') {
-      server.on_chats = server.on_chats.filter((c) => c !== body.context_id);
-      if (body.on) server.on_chats.push(body.context_id);
-      data = { on: body.on };
     } else if (method === 'POST') {
       server.kinds.find((k) => k.id === body.id).setting = body.setting;
     } else {
@@ -162,151 +184,472 @@ async function page(overrides = {}) {
     }
     return { ok: true, status: 200, json: async () => data };
   };
-  const fetch = (url, options = {}) => {
+  const fetch = async (url, options = {}) => {
     const method = options.method || 'GET';
     const body = options.body ? JSON.parse(options.body) : undefined;
     calls.push({ method, url, body, headers: options.headers });
-    if (server.hold === method) {
-      const res = answer(method, url, body);
-      return new Promise((resolve) => held.push(() => resolve(res)));
-    }
-    return Promise.resolve(answer(method, url, body));
+    return answer(method, url, body);
   };
+  const clock = { now: 1000, timers: new Map(), next: 1 };
   const window = {
     __CSRF_TOKEN__: 'aigator-fake-api-key',
     addEventListener: (type, fn) => (windowListeners[type] ||= []).push(fn),
   };
-  vm.runInNewContext(SOURCE, { window, document, fetch });
-  const app = { tab: 'tab-a', changes: 0, opened: 0 };
-  window.GatorAutoApprove.init({
+  vm.runInNewContext(SOURCE, {
+    window,
+    document,
+    fetch,
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    Date: { now: () => clock.now },
+    setInterval: (fn) => {
+      clock.timers.set(clock.next, fn);
+      return clock.next++;
+    },
+    clearInterval: (id) => clock.timers.delete(id),
+  });
+  const app = { tab: 'tab-a', opened: 0, suggesting: false };
+  const api = window.GatorAutoApprove;
+  api.init({
     activeTabId: () => app.tab,
-    onChange: () => (app.changes += 1),
     openSettings: () => (app.opened += 1),
+    suggesting: () => app.suggesting,
   });
   await flush();
+
+  const advance = async (ms) => {
+    for (let left = ms; left > 0; left -= 100) {
+      clock.now += 100;
+      [...clock.timers.values()].forEach((fn) => fn());
+      await flush();
+    }
+  };
+
+  // A card as app.js draws one: an outer element, a row of buttons, Deny last.
+  const card = (scopes = ['once']) => {
+    const words = { always: 'Always allow', tab: 'Allow in this tab', once: 'Allow once' };
+    const el = new El(document, 'div');
+    const actions = el.appendChild(new El(document, 'div'));
+    const buttons = [...scopes, 'deny'].map((scope) => {
+      const b = actions.appendChild(new El(document, 'button'));
+      b.textContent = words[scope] || 'Deny';
+      if (words[scope]) b.dataset.scope = scope;
+      return b;
+    });
+    return { card: el, actions, buttons };
+  };
+  const foot = (c) => c.card.all().find((e) => e.getAttribute('role') === 'status')?.textContent;
+
+  // Registers a countdown the way a stream event does; `approved` records what was pressed for it.
+  const approved = [];
+  const start = (cardId, data = {}, tabId = app.tab, result = true) =>
+    api.countdown(
+      cardId,
+      tabId,
+      { countdown: { seconds: 5, scope: 'once' }, auto_label: 'Gmail (read)', ...data },
+      async (scope) => {
+        approved.push([cardId, scope]);
+        return typeof result === 'function' ? result() : result;
+      },
+    );
+
   return {
+    El,
     server,
     calls,
-    held,
     app,
-    api: window.GatorAutoApprove,
+    api,
+    storage,
     el: (id) => byId[id],
     windowListeners,
     document,
+    advance,
+    card,
+    foot,
+    start,
+    approved,
+    shiftTab: (extra = {}) =>
+      byId['chat-input'].fire('keydown', { key: 'Tab', shiftKey: true, ...extra }),
   };
 }
+
+const allAsk = () => KINDS().map((k) => ({ ...k, setting: 'ask' }));
+
+test('a chat starts in Auto approve, shown in the composer with its key hint', async () => {
+  const p = await page();
+  const mode = p.el('aa-mode');
+  assert.equal(mode.hidden, false);
+  assert.equal(p.el('aa-hint').hidden, false);
+  assert.equal(p.el('aa-mode-label').textContent, 'Auto approve');
+  assert.equal(mode.classList.contains('ask'), false);
+  assert.equal(
+    mode.title,
+    'Covered requests approve themselves after 5 seconds. Shift+Tab to switch.',
+  );
+  assert.equal(p.api.isAuto('tab-a'), true);
+});
+
+test('clicking the switch asks first in that chat only, and stays that way after a restart', async () => {
+  const p = await page();
+  p.el('aa-mode').click();
+  assert.equal(p.el('aa-mode-label').textContent, 'Ask first');
+  assert.equal(p.el('aa-mode').classList.contains('ask'), true);
+  assert.equal(p.el('aa-mode').title, 'Cards wait for your answer. Shift+Tab to switch.');
+  assert.equal(p.el('aa-announce').textContent, 'Ask first. Cards wait for your answer.');
+  assert.equal(p.api.isAuto('tab-a'), false);
+  assert.equal(p.api.isAuto('tab-b'), true);
+  p.app.tab = 'tab-b';
+  p.api.render();
+  assert.equal(p.el('aa-mode-label').textContent, 'Auto approve');
+
+  const again = await page({ storage: p.storage });
+  assert.equal(again.el('aa-mode-label').textContent, 'Ask first');
+  again.el('aa-mode').click();
+  assert.equal(
+    again.el('aa-announce').textContent,
+    'Auto approve. Covered requests approve themselves after 5 seconds.',
+  );
+  assert.equal(again.storage.size, 0);
+});
+
+test('Shift+Tab in the message box switches the mode', async () => {
+  const p = await page();
+  const event = p.shiftTab();
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(p.api.isAuto('tab-a'), false);
+  p.shiftTab();
+  assert.equal(p.api.isAuto('tab-a'), true);
+});
+
+test('Shift+Tab is left alone when something else wants the key', async () => {
+  const p = await page();
+  p.shiftTab({ ctrlKey: true });
+  p.shiftTab({ altKey: true });
+  p.shiftTab({ metaKey: true });
+  p.shiftTab({ defaultPrevented: true });
+  p.el('chat-input').fire('keydown', { key: 'Tab', shiftKey: false });
+  p.app.suggesting = true;
+  const event = p.shiftTab();
+  assert.equal(event.defaultPrevented, false);
+  assert.equal(p.api.isAuto('tab-a'), true);
+});
+
+test('with every entry set to Ask the switch is greyed and leads to Settings', async () => {
+  const p = await page({ kinds: allAsk() });
+  assert.equal(p.el('aa-mode-label').textContent, 'Ask first');
+  assert.equal(p.el('aa-mode').classList.contains('off'), true);
+  assert.equal(p.el('aa-mode').title, 'Nothing is set to Allow. Click to choose in Settings.');
+  assert.equal(p.api.isAuto('tab-a'), false);
+  p.el('aa-mode').click();
+  assert.equal(p.app.opened, 1);
+  assert.equal(p.storage.size, 0);
+  assert.equal(p.shiftTab().defaultPrevented, false);
+});
+
+test('an administrator who forbids auto-approve removes the switch, hint and settings', async () => {
+  const p = await page({ available: false });
+  assert.equal(p.el('aa-mode').hidden, true);
+  assert.equal(p.el('aa-hint').hidden, true);
+  assert.equal(p.el('aa-settings').hidden, true);
+  assert.equal(p.shiftTab().defaultPrevented, false);
+  assert.equal(p.api.isAuto('tab-a'), false);
+});
+
+test('the Allow button counts down five seconds and then presses itself', async () => {
+  const p = await page();
+  const c = p.card();
+  const [allow, deny] = c.buttons;
+  assert.equal(p.start('one', { call_id: 'call-1' }), true);
+  assert.equal(p.api.isCounting('one'), true);
+  assert.equal(p.api.attach('one', c), true);
+  assert.equal(allow.textContent, 'Allow once · 5s');
+  assert.equal(allow.getAttribute('aria-label'), 'Allow once');
+  assert.equal(allow.classList.contains('aa-count'), true);
+  assert.equal(deny.textContent, 'Deny');
+  assert.equal(p.foot(c), 'Approves itself after 5 seconds. Deny to stop.');
+  assert.equal(p.document.activeElement, null);
+  await p.advance(1000);
+  assert.equal(allow.textContent, 'Allow once · 4s');
+  assert.equal(allow.vars['--aa-p'], '20%');
+  await p.advance(3900);
+  assert.deepEqual(p.approved, []);
+  await p.advance(100);
+  assert.deepEqual(p.approved, [['one', 'once']]);
+  assert.equal(c.card.children.includes(c.actions), false);
+  assert.equal(p.foot(c), 'Approved automatically.');
+  assert.equal(p.api.isCounting('one'), false);
+  assert.equal(p.api.wasApproved('call-1'), true);
+  assert.deepEqual([...p.api.take('tab-a')], ['Gmail (read)']);
+  assert.deepEqual([...p.api.take('tab-a')], []);
+  await p.advance(6000);
+  assert.equal(p.approved.length, 1);
+});
+
+test('the server scope picks the button that counts down', async () => {
+  const p = await page();
+  const c = p.card(['always', 'tab']);
+  p.start('one', { countdown: { seconds: 5, scope: 'tab' } });
+  p.api.attach('one', c);
+  assert.equal(c.buttons[0].textContent, 'Always allow');
+  assert.equal(c.buttons[1].textContent, 'Allow in this tab · 5s');
+  await p.advance(5000);
+  assert.deepEqual(p.approved, [['one', 'tab']]);
+});
+
+test('a card with no Allow once button gets one, and the other buttons keep their meaning', async () => {
+  const p = await page();
+  const c = p.card(['always', 'tab']);
+  p.start('one');
+  p.api.attach('one', c);
+  assert.deepEqual(
+    c.actions.children.map((b) => b.textContent),
+    ['Allow once · 5s', 'Always allow', 'Allow in this tab', 'Deny'],
+  );
+  await p.advance(5000);
+  assert.deepEqual(p.approved, [['one', 'once']]);
+});
+
+test('pressing the added Allow once button approves at once', async () => {
+  const p = await page();
+  const c = p.card(['always', 'tab']);
+  p.start('one');
+  p.api.attach('one', c);
+  c.actions.children[0].click();
+  await flush();
+  assert.deepEqual(p.approved, [['one', 'once']]);
+  await p.advance(6000);
+  assert.equal(p.approved.length, 1);
+});
+
+test('the added button goes when the countdown is stopped', async () => {
+  const p = await page();
+  const c = p.card(['always', 'tab']);
+  p.start('one');
+  p.api.attach('one', c);
+  p.api.stop('tab-a');
+  assert.deepEqual(
+    c.actions.children.map((b) => b.textContent),
+    ['Always allow', 'Allow in this tab', 'Deny'],
+  );
+});
+
+test('nothing counts down in Ask first, or without the server marking the card', async () => {
+  const p = await page();
+  assert.equal(
+    p.api.countdown('none', 'tab-a', {}, async () => true),
+    false,
+  );
+  p.el('aa-mode').click();
+  const c = p.card();
+  assert.equal(p.start('one'), false);
+  assert.equal(p.api.attach('one', c), false);
+  assert.equal(c.buttons[0].textContent, 'Allow once');
+  assert.equal(p.foot(c), undefined);
+  await p.advance(6000);
+  assert.deepEqual(p.approved, []);
+});
+
+test('pressing any button on the card stops the countdown', async () => {
+  const p = await page();
+  const c = p.card();
+  p.start('one');
+  p.api.attach('one', c);
+  c.buttons[1].click();
+  assert.equal(c.buttons[0].textContent, 'Allow once');
+  assert.equal(c.buttons[0].getAttribute('aria-label'), null);
+  assert.equal(c.buttons[0].classList.contains('aa-count'), false);
+  assert.equal(p.foot(c), undefined);
+  await p.advance(6000);
+  assert.deepEqual(p.approved, []);
+});
+
+test('switching to Ask first stops every countdown in that chat and no other', async () => {
+  const p = await page();
+  const c = p.card();
+  p.start('one');
+  p.start('two');
+  p.start('other', {}, 'tab-b');
+  p.api.attach('one', c);
+  p.el('aa-mode').click();
+  assert.equal(c.buttons[0].textContent, 'Allow once');
+  p.el('aa-mode').click();
+  await p.advance(6000);
+  assert.deepEqual(p.approved, [['other', 'once']]);
+});
+
+test('the countdown waits while the pointer or the keyboard is on the card', async () => {
+  const p = await page();
+  const c = p.card();
+  p.start('one');
+  p.api.attach('one', c);
+  await p.advance(1000);
+  c.card.fire('pointerenter');
+  await p.advance(8000);
+  assert.equal(c.buttons[0].textContent, 'Allow once · 4s');
+  assert.equal(p.foot(c), 'Paused. It goes on when you leave this card.');
+  c.card.fire('focusin');
+  c.card.fire('pointerleave');
+  c.card.fire('focusout', { relatedTarget: c.buttons[1] });
+  await p.advance(8000);
+  assert.deepEqual(p.approved, []);
+  c.card.fire('focusout', { relatedTarget: null });
+  await p.advance(100);
+  assert.equal(p.foot(c), 'Approves itself after 5 seconds. Deny to stop.');
+  await p.advance(3900);
+  assert.equal(p.approved.length, 1);
+});
+
+test('a card not on screen keeps counting, and a redraw shows what is left', async () => {
+  const p = await page();
+  p.start('one', {}, 'tab-b');
+  await p.advance(2000);
+  const first = p.card();
+  p.api.attach('one', first);
+  assert.equal(first.buttons[0].textContent, 'Allow once · 3s');
+  first.card.fire('pointerenter');
+  const second = p.card();
+  p.api.attach('one', second);
+  await p.advance(3000);
+  assert.equal(p.approved.length, 1);
+  assert.equal(p.foot(second), 'Approved automatically.');
+  assert.deepEqual([...p.api.take('tab-a')], []);
+  assert.deepEqual([...p.api.take('tab-b')], ['Gmail (read)']);
+});
+
+test('a card taken off the page no longer counts as hovered', async () => {
+  const p = await page();
+  const c = p.card();
+  p.start('one');
+  p.api.attach('one', c);
+  c.card.fire('pointerenter');
+  c.card.isConnected = false;
+  await p.advance(5000);
+  assert.equal(p.approved.length, 1);
+});
+
+test('the same card registered twice approves once', async () => {
+  const p = await page();
+  p.start('one');
+  await p.advance(3000);
+  p.start('one');
+  await p.advance(6000);
+  assert.equal(p.approved.length, 1);
+});
+
+test('an event seen again does not restart a countdown that was stopped or used', async () => {
+  const p = await page();
+  p.start('stopped');
+  p.api.cancel('stopped');
+  p.start('used');
+  await p.advance(5000);
+  assert.equal(p.start('stopped'), false);
+  assert.equal(p.start('used'), false);
+  await p.advance(6000);
+  assert.deepEqual(p.approved, [['used', 'once']]);
+});
+
+test('stopping leaves alone a button the card itself turned off', async () => {
+  const p = await page();
+  const c = p.card();
+  p.start('one');
+  p.api.attach('one', c);
+  c.buttons.forEach((b) => b.addEventListener('click', () => (b.disabled = true)));
+  c.buttons[0].listeners.click.reverse();
+  c.buttons[0].click();
+  assert.equal(c.buttons[0].disabled, true);
+});
+
+test('lines that only made sense while waiting go once it approves', async () => {
+  const p = await page();
+  const c = p.card();
+  const also = c.card.appendChild(new p.El(p.document, 'div'));
+  p.start('one');
+  p.api.attach('one', { ...c, also });
+  await p.advance(5000);
+  assert.equal(c.card.children.includes(also), false);
+});
+
+test('buttons are off while approving, and a stop that comes too late changes nothing', async () => {
+  const p = await page();
+  const c = p.card();
+  let finish;
+  p.start('one', {}, 'tab-a', () => new Promise((resolve) => (finish = resolve)));
+  p.api.attach('one', c);
+  await p.advance(5000);
+  assert.deepEqual(
+    c.buttons.map((b) => b.disabled),
+    [true, true],
+  );
+  p.api.cancel('one');
+  p.api.stop('tab-a');
+  const redrawn = p.card();
+  p.api.attach('one', redrawn);
+  assert.equal(redrawn.buttons[0].disabled, true);
+  finish(true);
+  await flush();
+  assert.equal(p.foot(redrawn), 'Approved automatically.');
+  assert.deepEqual([...p.api.take('tab-a')], ['Gmail (read)']);
+});
+
+test('an approval that fails leaves the card to be answered by hand', async () => {
+  const p = await page();
+  const c = p.card();
+  p.start('one', { call_id: 'call-1' }, 'tab-a', () => Promise.reject(new Error('offline')));
+  p.api.attach('one', c);
+  await p.advance(5000);
+  assert.deepEqual(
+    c.buttons.map((b) => b.disabled),
+    [false, false],
+  );
+  assert.equal(c.buttons[0].textContent, 'Allow once');
+  assert.equal(p.foot(c), undefined);
+  assert.equal(p.api.wasApproved('call-1'), false);
+  assert.deepEqual([...p.api.take('tab-a')], []);
+});
+
+test('closing a chat stops its countdowns and forgets its mode', async () => {
+  const p = await page();
+  p.start('one');
+  p.api.forgetTab('tab-a');
+  await p.advance(6000);
+  assert.deepEqual(p.approved, []);
+  p.el('aa-mode').click();
+  p.api.forgetTab('tab-a');
+  assert.equal(p.storage.size, 0);
+});
+
+test('why a card is not counting down is shown only in Auto approve', async () => {
+  const p = await page();
+  const data = { auto_note: 'No countdown: your list says Ask for this.' };
+  assert.equal(p.api.note(data, 'tab-a'), data.auto_note);
+  assert.equal(p.api.note({}, 'tab-a'), '');
+  p.el('aa-mode').click();
+  assert.equal(p.api.note(data, 'tab-a'), '');
+});
+
+test('coming back to the window asks the server again', async () => {
+  const p = await page();
+  p.server.available = false;
+  p.windowListeners.focus.forEach((fn) => fn());
+  await flush();
+  assert.equal(p.el('aa-mode').hidden, true);
+});
 
 const rows = (p) => p.el('aa-settings-list').children;
 const radios = (row) => row.all().filter((e) => e.getAttribute('role') === 'radio');
 const checked = (row) =>
   radios(row).find((e) => e.getAttribute('aria-checked') === 'true').textContent;
 
-test('the strip and tab dot appear only once the server says the chat has it on', async () => {
-  const p = await page();
-  assert.equal(p.el('aa-menu').hidden, false);
-  assert.equal(p.el('aa-strip').hidden, true);
-  p.server.hold = 'POST';
-  p.el('aa-menu-switch').click();
-  await flush();
-  assert.equal(p.el('aa-strip').hidden, true);
-  assert.equal(p.api.isOn('tab-a'), false);
-  p.held.shift()();
-  await flush();
-  assert.equal(p.el('aa-strip').hidden, false);
-  assert.equal(p.el('aa-strip-title').textContent, 'Auto-approve is on');
-  assert.equal(p.el('aa-strip-sub').textContent, 'Messages still wait for you.');
-  assert.equal(p.el('aa-strip-action').textContent, 'Turn off');
-  assert.equal(p.el('aa-menu-switch').getAttribute('aria-checked'), 'true');
-  assert.equal(p.api.isOn('tab-a'), true);
-  assert.equal(p.app.changes, 1);
-  const post = p.calls.find((c) => c.method === 'POST');
-  assert.deepEqual(post.body, { context_id: 'tab-a', on: true });
-  assert.equal(post.headers['X-CSRF-Token'], 'aigator-fake-api-key');
-});
-
-test('a failed turn-on says so under the menu row and shows no strip', async () => {
-  const p = await page();
-  p.server.fail.add('POST /api/auto-approve/session');
-  p.el('aa-menu-switch').click();
-  await flush();
-  assert.equal(p.el('aa-menu-error').hidden, false);
-  assert.equal(p.el('aa-menu-error').textContent, 'Could not turn on auto-approve. Try again.');
-  assert.equal(p.el('aa-strip').hidden, true);
-});
-
-test('a failed turn-off keeps the strip and offers a retry', async () => {
-  const p = await page({ on_chats: ['tab-a'] });
-  p.server.fail.add('POST /api/auto-approve/session');
-  p.el('aa-strip-action').click();
-  await flush();
-  assert.equal(p.el('aa-strip').hidden, false);
-  assert.equal(p.el('aa-strip-title').textContent, 'Still on.');
-  assert.equal(p.el('aa-strip-sub').textContent, 'Could not turn it off.');
-  assert.equal(p.el('aa-strip-action').textContent, 'Try again');
-  p.server.fail.clear();
-  p.el('aa-strip-action').click();
-  await flush();
-  assert.equal(p.el('aa-strip').hidden, true);
-});
-
-test('the strip follows the open chat', async () => {
-  const p = await page({ on_chats: ['tab-b'] });
-  assert.equal(p.el('aa-strip').hidden, true);
-  p.app.tab = 'tab-b';
-  p.api.render();
-  assert.equal(p.el('aa-strip').hidden, false);
-  assert.equal(p.api.isOn('tab-b'), true);
-});
-
-test('coming back to the window asks the server again', async () => {
-  const p = await page({ on_chats: ['tab-a'] });
-  p.server.on_chats = [];
-  p.windowListeners.focus.forEach((fn) => fn());
-  await flush();
-  assert.equal(p.el('aa-strip').hidden, true);
-});
-
-test('an answer asked for before a turn-on does not undo it', async () => {
-  const p = await page();
-  p.server.hold = 'GET';
-  p.api.refresh();
-  p.server.hold = null;
-  p.el('aa-menu-switch').click();
-  await flush();
-  p.held.shift()();
-  await flush();
-  assert.equal(p.api.isOn('tab-a'), true);
-});
-
-test('with every entry set to Ask it cannot be turned on, but a chat already on can be turned off', async () => {
-  const kinds = KINDS().map((k) => ({ ...k, setting: 'ask' }));
-  const p = await page({ kinds });
-  assert.equal(p.el('aa-menu-switch').disabled, true);
-  assert.equal(
-    p.el('aa-menu-desc').textContent,
-    'Nothing is set to Allow, so there is nothing to skip.',
-  );
-  const on = await page({ kinds, on_chats: ['tab-a'] });
-  assert.equal(on.el('aa-menu-switch').disabled, false);
-  assert.equal(on.el('aa-strip').hidden, false);
-});
-
-test('an administrator who forbids auto-approve hides the menu and settings sections', async () => {
-  const p = await page({ available: false });
-  assert.equal(p.el('aa-menu').hidden, true);
-  assert.equal(p.el('aa-settings').hidden, true);
-  assert.equal(p.el('aa-strip').hidden, true);
-});
-
-test('the menu link opens the list in Settings', async () => {
-  const p = await page();
-  p.el('aa-menu-link').click();
-  assert.equal(p.app.opened, 1);
-});
-
 test('each editable entry is an Ask or Allow choice and locked ones are a plain list', async () => {
   const p = await page();
   assert.equal(p.el('aa-settings').hidden, false);
+  assert.equal(
+    p.el('aa-settings-sub').textContent,
+    'In Auto approve mode, a request set to Allow approves itself after 5 seconds. Ask waits for you.',
+  );
   assert.equal(rows(p).length, 2);
   const [read, shared] = rows(p);
   assert.match(read.text, /Look things up \| Search and read\./);
@@ -326,10 +669,9 @@ test('a choice saves on click and Reset puts the defaults back', async () => {
   assert.equal(p.el('aa-reset').disabled, true);
   radios(rows(p)[1])[1].click();
   await flush();
-  assert.deepEqual(p.calls.find((c) => c.method === 'POST').body, {
-    id: 'shared',
-    setting: 'allow',
-  });
+  const post = p.calls.find((c) => c.method === 'POST');
+  assert.deepEqual(post.body, { id: 'shared', setting: 'allow' });
+  assert.equal(post.headers['X-CSRF-Token'], 'aigator-fake-api-key');
   assert.equal(checked(rows(p)[1]), 'Allow');
   assert.equal(p.el('aa-reset').disabled, false);
   p.el('aa-reset').click();
@@ -360,7 +702,6 @@ test('a list the administrator locked is plain text with no reset', async () => 
   const p = await page({ editable: false });
   assert.equal(p.el('aa-reset').hidden, true);
   assert.equal(p.el('aa-settings-sub').textContent, 'Your administrator set this list.');
-  assert.equal(p.el('aa-menu-link').textContent, 'See the list');
   assert.equal(radios(rows(p)[0]).length, 0);
   assert.match(rows(p)[0].text, /Allow$/);
   assert.match(rows(p)[1].text, /Ask$/);
@@ -374,4 +715,13 @@ test('the saved line names what was approved', async () => {
   );
   assert.equal(p.api.savedLine([]), '');
   assert.equal(p.api.savedLine(undefined), '');
+});
+
+test('the footer names the button that really stops the countdown', async () => {
+  const p = await page();
+  const c = p.card();
+  c.buttons[1].textContent = 'Cancel';
+  p.start('one');
+  p.api.attach('one', c);
+  assert.equal(p.foot(c), 'Approves itself after 5 seconds. Cancel to stop.');
 });
