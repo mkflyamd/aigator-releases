@@ -208,3 +208,58 @@ def test_uninstall_deletes_read_only_files(installer):
 
     assert installer.uninstall_skill("held")["ok"] is True
     assert list((installer.INSTALLED_SKILLS_DIR.parent / ".skill-backups").iterdir()) == []
+
+
+def _reinstall_bundle(installer) -> dict:
+    return installer.install_github_url_plugin("https://github.com/owner/repo/tree/main/held", "held", True,
+                                               _files={"SKILL.md": SKILL_MD.encode()})
+
+
+def _bundle_folder(installer) -> Path:
+    folder = installer.PLUGINS_DIR / "cache" / "url" / "held" / "1.0"
+    folder.mkdir(parents=True)
+    (folder / "old.txt").write_text("old")
+    return folder
+
+
+@windows_only
+def test_a_plugin_reinstall_over_a_held_folder_keeps_it_and_answers_409(installer):
+    from routes.marketplace import _install_failure
+
+    folder = _bundle_folder(installer)
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import sys; print(1, flush=True); sys.stdin.read()"],
+        cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    )
+    proc.stdout.readline()
+    try:
+        result = _reinstall_bundle(installer)
+    finally:
+        proc.kill()
+        proc.wait()
+
+    assert _install_failure(result).status_code == 409
+    assert (folder / "old.txt").exists()
+
+
+def test_a_plugin_reinstall_stops_its_own_server_before_replacing_the_folder(installer, plugin, monkeypatch):
+    from mcp import manager
+
+    folder = _bundle_folder(installer)
+    released = []
+    monkeypatch.setattr(manager, "release_all_for",
+                        lambda cid, **kw: released.append((cid, (folder / "old.txt").exists())) or 1)
+
+    assert _reinstall_bundle(installer)["ok"] is True
+    assert released[0] == ("plugin:held:server", True)
+
+
+@windows_only
+def test_a_refused_uninstall_of_an_imported_skill_keeps_its_server(installer, holder):
+    installer.save_installed([{"id": "held", "inferred_mcp": {"kind": "pypi"},
+                               "mcp_connection_ids": ["plugin:held:server"]}])
+
+    with patch.object(installer, "_teardown_plugin_mcp") as teardown:
+        assert installer.uninstall_skill("held")["busy"] is True
+
+    teardown.assert_not_called()

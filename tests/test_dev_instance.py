@@ -246,3 +246,17 @@ def test_a_window_that_fell_back_to_another_port_is_named_by_its_title(tmp_path,
     assert f"window 'AI Gator dev :{port}'" in terminal.said
     assert f"Port {port} is held" in terminal.said
     assert f"Port {port + 1} is held" in terminal.said
+
+
+@windows_only
+def test_a_windows_server_is_the_wrapper_and_everything_python_under_it(env):
+    processes = """@(
+        [pscustomobject]@{ProcessId=11; ParentProcessId=10; Name='cmd.exe';    CommandLine='cmd /c aigator-uvicorn-8555.cmd'},
+        [pscustomobject]@{ProcessId=12; ParentProcessId=11; Name='python.exe'; CommandLine='python -u -m uvicorn web.app:app --port 8555'},
+        [pscustomobject]@{ProcessId=13; ParentProcessId=12; Name='python.exe'; CommandLine='python -c "spawn_main(parent_pid=12, pipe_handle=4)"'},
+        [pscustomobject]@{ProcessId=14; ParentProcessId=13; Name='python.exe'; CommandLine='python pty_host.py --key 8555'},
+        [pscustomobject]@{ProcessId=15; ParentProcessId=10; Name='cmd.exe';    CommandLine='cmd /c npm run watch'})"""
+
+    said = _ps(f"(Get-DevServerProcessIds -ParentId 10 -Processes {processes}) -join ','", env)
+
+    assert said == "11,12,13"

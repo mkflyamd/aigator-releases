@@ -216,3 +216,59 @@ def test_releasing_a_server_waits_for_its_child_processes(tmp_path, monkeypatch)
     sc.HostProcess.kill_tree(SimpleNamespace(_proc=proc, pid=proc.pid))
 
     assert child in waited
+
+
+def test_a_start_queued_behind_another_never_launches_a_removed_server(tmp_path, store, monkeypatch):
+    folder = tmp_path / "skill"
+    folder.mkdir()
+    conn = _conn(folder, NEVER_ANSWERS)
+    store.append(conn)
+    monkeypatch.setattr(mcp_service, "_find", lambda cid: next((c for c in store if c["id"] == cid), None))
+    monkeypatch.setattr(mcp_service, "ensure_prepared", lambda c: None)
+    monkeypatch.setattr(mcp_service, "policy_error", lambda c: "")
+    monkeypatch.setattr(mcp_service, "effective", lambda c, name: SimpleNamespace(contained=False))
+    monkeypatch.setattr(mcp_service, "has_host_consent", lambda c: True)
+    launched, errors, waiting = [], [], []
+
+    def host_start(_conn):
+        launched.append(subprocess.Popen([sys.executable, "-c", NEVER_ANSWERS], cwd=folder, stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0))
+        return sc.HostProcess(launched[-1])
+
+    real_acquire = sc.acquire_pooled
+
+    def acquire(cfg, process_factory=None):
+        waiting.append(cfg)
+        return real_acquire(cfg, process_factory=process_factory)
+
+    monkeypatch.setattr(mcp_service, "host_start", host_start)
+    monkeypatch.setattr(mcp_service, "acquire_pooled", acquire)
+
+    def start():
+        try:
+            mcp_service.start_client(conn)
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=start, daemon=True) for _ in range(2)]
+    deadline = time.monotonic() + 10
+    threads[0].start()
+    while not launched and time.monotonic() < deadline:
+        time.sleep(0.05)
+    threads[1].start()
+    while len(waiting) < 2 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    time.sleep(0.2)
+
+    try:
+        manager.remove(conn["id"])
+        for thread in threads:
+            thread.join(timeout=10)
+
+        assert not any(t.is_alive() for t in threads)
+        assert len(launched) == 1
+        assert len(errors) == 2 and sc._pool == {}
+    finally:
+        for proc in launched:
+            proc.kill()
+            proc.wait()

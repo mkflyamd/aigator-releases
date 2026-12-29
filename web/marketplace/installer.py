@@ -2230,6 +2230,8 @@ def install_github_url_plugin(
         ),
         None,
     )
+    from mcp.manager import release_plugin_mcp_processes
+    release_plugin_mcp_processes(plugin_id)  # its server may hold files in the folder being replaced
     try:
         _replace_plugin_bundle_directory(plugin_dir, files)
     except FolderInUse as exc:
