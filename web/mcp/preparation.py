@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Sequence
 
 from mcp.containment import server_home
-from proc_utils import no_window_kwargs
 from sandbox import SandboxRequest, SandboxUnavailable, build_env, launch_sandboxed
 
 _log = logging.getLogger(__name__)
@@ -166,7 +165,7 @@ def make_host_runnable(deps: Path) -> None:
     try:
         result = subprocess.run([icacls, str(deps), "/setintegritylevel", "M", "/T", "/Q"],
                                 capture_output=True, text=True, errors="replace", timeout=RELABEL_SECONDS,
-                                **no_window_kwargs())
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"{prefix}: icacls took too long.") from None
     if result.returncode != 0:
