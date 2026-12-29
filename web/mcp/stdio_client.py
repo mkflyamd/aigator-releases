@@ -221,6 +221,8 @@ def release_all_for(connection_id: str, starting: bool = False) -> int:
         keys = [key for key in _pool if connection_id and connection_id in key]
         clients = [_pool.pop(key) for key in keys]
         pending = [c for c in _starting if starting and connection_id and c._cfg.get("connection_id") == connection_id]
+        for client in pending:
+            client._released = True
     for client in pending:
         proc = client._proc
         if proc is not None:
@@ -246,6 +248,8 @@ def release_under(folder: "os.PathLike | str") -> int:
     with _pool_lock:
         clients = [_pool.pop(key) for key in [k for k, c in _pool.items() if inside(c)]]
         pending = [c for c in _starting if inside(c)]
+        for client in pending:
+            client._released = True
     for client in pending:
         proc = client._proc
         if proc is not None:
@@ -286,6 +290,7 @@ class StdioMCPClient:
         self._limit_error: str | None = None
         self._reader: threading.Thread | None = None
         self._id_lock = threading.Lock()
+        self._released = False  # set by a release that arrives while there is no process to close yet
         with _pool_lock:
             _starting.add(self)
         try:
@@ -555,6 +560,10 @@ class StdioMCPClient:
         _t_spawn = time.perf_counter_ns()
         self._proc = self._spawn()
         trace.record(_bucket, "connect_spawn", (time.perf_counter_ns() - _t_spawn) / 1e6)
+        with _pool_lock:
+            released = self._released
+        if released:
+            raise RuntimeError("This server was stopped while it was starting.")
         self._reader = threading.Thread(
             target=self._reader_loop, args=(self._proc.stdout,), daemon=True
         )
@@ -685,6 +694,7 @@ class HostProcess(SandboxProcess):
                     victim.kill()
                 except psutil.Error:
                     pass
+            psutil.wait_procs(victims, timeout=5)  # a child still exiting keeps its working directory busy
         else:
             try:
                 os.killpg(self._proc.pid, getattr(signal, "SIGKILL", 9))

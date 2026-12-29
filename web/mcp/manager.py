@@ -1956,6 +1956,24 @@ def add_or_update(entry: dict) -> dict:
     }
 
 
+def _release_processes(conn: dict) -> None:
+    if conn.get("transport") == "stdio":
+        release_all_for(conn["id"], starting=True)  # started by the service, keyed with the connection id
+        release_from_pool(_stdio_cfg(conn))  # a first save pools its client before the record has an id
+
+
+def _owned_by_plugin(plugin_id: str) -> list[dict]:
+    """Matched by the "plugin_id" field, falling back to the id-prefix convention for robustness."""
+    prefix = f"plugin:{_escape_id_part(plugin_id)}:"
+    return [c for c in _load_connections() if c.get("plugin_id") == plugin_id or c.get("id", "").startswith(prefix)]
+
+
+def release_plugin_mcp_processes(plugin_id: str) -> None:
+    """End a plugin's server processes and keep its connections, so a later call starts them again."""
+    for conn in _owned_by_plugin(plugin_id):
+        _release_processes(conn)
+
+
 def remove(connection_id: str) -> dict:
     """Remove a connection — unregisters tools, deletes from config, and wipes
     any stored OAuth credentials so a later re-add starts clean."""
@@ -1969,9 +1987,8 @@ def remove(connection_id: str) -> dict:
         _save_connections(updated)
         _unregister(connection_id)
     # Terminate the pooled stdio process (if any) outside the mutation lock.
-    if removed and removed.get("transport") == "stdio":
-        release_all_for(connection_id, starting=True)  # started by the service, keyed with the connection id
-        release_from_pool(_stdio_cfg(removed))  # a first save pools its client before the record has an id
+    if removed:
+        _release_processes(removed)
     # Wipe stored OAuth token/provider so a re-add re-authorizes fresh rather
     # than silently reusing a stale token (a frequent source of 401/403 after
     # the user "removed and re-added" a connection to fix auth).
@@ -2264,11 +2281,7 @@ def remove_plugin_mcp_servers(plugin_id: str) -> list[str]:
 
     Returns the list of connection ids that were actually removed (never
     includes ids that failed to remove)."""
-    prefix = f"plugin:{_escape_id_part(plugin_id)}:"
-    owned = [
-        c["id"] for c in _load_connections()
-        if c.get("plugin_id") == plugin_id or c.get("id", "").startswith(prefix)
-    ]
+    owned = [c["id"] for c in _owned_by_plugin(plugin_id)]
     removed: list[str] = []
     failed: list[tuple[str, str]] = []
     for conn_id in owned:

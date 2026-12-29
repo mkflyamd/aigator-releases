@@ -4,9 +4,11 @@ Windows refuses to rename or delete a folder a process runs in. Uninstall answer
 and reinstall failed the same way while moving the old folder aside.
 """
 import importlib
+import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / "web"))
@@ -135,3 +137,74 @@ def test_a_server_in_a_neighbouring_folder_keeps_running(installer, own_server):
 
     assert sc.release_under(installer.INSTALLED_SKILLS_DIR / "hel") == 0
     assert own_server.poll() is None
+
+
+def test_the_install_route_answers_409_for_a_held_folder(installer, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from routes.marketplace import _install_failure
+
+    def refuse(*_args, **_kwargs):
+        raise installer.FolderInUse("still using the files of 'held'")
+
+    monkeypatch.setattr(installer, "_swap_skill_directory", refuse)
+    result = installer.install_skill_md("held", SKILL_MD, "2.0", "Community")
+
+    assert _install_failure(result).status_code == 409
+
+
+@pytest.fixture
+def plugin(installer, monkeypatch):
+    """An installed plugin bundle with a command and an MCP connection, in its skill folder and cache folder."""
+    from marketplace import commands
+    from mcp import manager
+
+    cache = installer.PLUGINS_DIR / "cache" / "market" / "held"
+    cache.mkdir(parents=True)
+    (cache / "plugin.txt").write_text("cached")
+    installer.save_installed([{"id": "held", "source": "market", "skill_ids": ["held"], "command_ids": ["held-cmd"]}])
+    rows = [{"id": "plugin:held:server", "plugin_id": "held", "transport": "stdio", "command": "x", "args": []}]
+    monkeypatch.setattr(manager, "_load_connections", lambda: list(rows))
+    monkeypatch.setattr(manager, "_save_connections", lambda conns: rows.__setitem__(slice(None), conns))
+    monkeypatch.setitem(commands.COMMAND_REGISTRY, "held-cmd", object())
+    return SimpleNamespace(cache=cache, rows=rows, commands=commands.COMMAND_REGISTRY)
+
+
+@windows_only
+def test_a_refused_plugin_uninstall_keeps_its_folders_connections_and_commands(installer, plugin):
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import sys; print(1, flush=True); sys.stdin.read()"],
+        cwd=plugin.cache, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    )
+    proc.stdout.readline()
+    try:
+        result = installer.uninstall_skill("held")
+    finally:
+        proc.kill()
+        proc.wait()
+
+    assert result["busy"] is True
+    assert [row["id"] for row in plugin.rows] == ["plugin:held:server"]
+    assert "held-cmd" in plugin.commands
+    assert _files(installer) == ["SKILL.md", "extra.txt"]
+    assert (plugin.cache / "plugin.txt").exists()
+
+
+def test_a_plugin_server_is_stopped_even_when_it_runs_outside_the_folder(installer, plugin, monkeypatch):
+    """Its program or open files can be in the folder while its working directory is elsewhere."""
+    from mcp import manager
+
+    released = []
+    monkeypatch.setattr(manager, "release_all_for", lambda cid, **kw: released.append((cid, plugin.cache.exists())) or 1)
+
+    assert installer.uninstall_skill("held")["ok"] is True
+    assert released[0] == ("plugin:held:server", True)
+
+
+def test_uninstall_deletes_read_only_files(installer):
+    locked = installer.INSTALLED_SKILLS_DIR / "held" / "extra.txt"
+    locked.chmod(stat.S_IREAD)
+
+    assert installer.uninstall_skill("held")["ok"] is True
+    assert list((installer.INSTALLED_SKILLS_DIR.parent / ".skill-backups").iterdir()) == []

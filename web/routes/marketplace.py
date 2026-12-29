@@ -143,7 +143,7 @@ def _install_failure(result: dict) -> HTTPException:
                 "orphans": result.get("orphans", []),
             },
         )
-    return HTTPException(status_code=500, detail=error)
+    return HTTPException(status_code=409 if result.get("busy") else 500, detail=error)
 
 
 def _plain_consent(skill_id: str, summary: dict) -> dict:

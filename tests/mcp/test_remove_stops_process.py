@@ -5,6 +5,7 @@ nothing: the server kept running with its skill folder as working directory and 
 that folder until AI Gator was restarted.
 """
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -141,3 +142,77 @@ def test_a_start_that_finishes_after_the_removal_does_not_leave_a_process(tmp_pa
 
     assert sc._pool == {}
     os.replace(folder, tmp_path / "gone")
+
+
+def test_remove_during_the_launch_ends_the_server_before_it_is_waited_on(tmp_path, store):
+    """Launching can take long (relabeling packages), and there is no process to close yet."""
+    folder = tmp_path / "skill"
+    folder.mkdir()
+    conn = _conn(folder, NEVER_ANSWERS)
+    store.append(conn)
+    launching, launch = threading.Event(), threading.Event()
+    spawned, errors = [], []
+
+    def slow_factory(cfg):
+        launching.set()
+        launch.wait(10)
+        spawned.append(subprocess.Popen([sys.executable, "-c", NEVER_ANSWERS], cwd=folder, stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0))
+        return sc.HostProcess(spawned[0])
+
+    def start():
+        try:
+            sc.acquire_pooled(mcp_service.service_cfg(conn), process_factory=slow_factory)
+        except Exception as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=start, daemon=True)
+    thread.start()
+    assert launching.wait(10)
+
+    manager.remove(conn["id"])
+    launch.set()
+    thread.join(timeout=10)
+
+    try:
+        assert not thread.is_alive()
+        assert spawned[0].poll() is not None
+        assert errors and sc._pool == {}
+    finally:
+        spawned[0].kill()
+        spawned[0].wait()
+
+
+def test_a_server_removed_during_the_start_checks_is_never_launched(tmp_path, store, monkeypatch):
+    folder = tmp_path / "skill"
+    folder.mkdir()
+    conn = _conn(folder, ANSWERS_INITIALIZE)
+    store.append(conn)
+    monkeypatch.setattr(mcp_service, "_find", lambda cid: next((c for c in store if c["id"] == cid), None))
+    monkeypatch.setattr(mcp_service, "ensure_prepared", lambda c: store.clear())
+    monkeypatch.setattr(mcp_service, "policy_error", lambda c: "")
+    monkeypatch.setattr(mcp_service, "effective", lambda c, name: SimpleNamespace(contained=False))
+    monkeypatch.setattr(mcp_service, "has_host_consent", lambda c: True)
+    launched = []
+    monkeypatch.setattr(mcp_service, "acquire_pooled", lambda cfg, process_factory=None: launched.append(cfg))
+
+    with pytest.raises(mcp_service.StartRefused, match="removed while it was starting"):
+        mcp_service.start_client(conn, pooled=True)
+
+    assert launched == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows locks a folder a process runs in")
+def test_releasing_a_server_waits_for_its_child_processes(tmp_path, monkeypatch):
+    """A child that is still exiting keeps the folder busy."""
+    psutil = pytest.importorskip("psutil")
+    waited: list[int] = []
+    monkeypatch.setattr(psutil, "wait_procs", lambda procs, timeout=None: waited.extend(p.pid for p in procs))
+    proc = subprocess.Popen([sys.executable, "-c", "import subprocess, sys; "
+                             "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+                             "print(c.pid, flush=True); c.wait()"], stdout=subprocess.PIPE, text=True)
+    child = int(proc.stdout.readline())
+
+    sc.HostProcess.kill_tree(SimpleNamespace(_proc=proc, pid=proc.pid))
+
+    assert child in waited

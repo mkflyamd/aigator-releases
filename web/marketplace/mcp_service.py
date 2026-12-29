@@ -1241,10 +1241,13 @@ def host_start(conn: dict) -> SandboxProcess:
 def start_client(conn: dict, pooled: bool = True) -> StdioMCPClient:
     """The one way a stdio server is started. Refusals raise StartRefused before anything runs; preparation happens
     first and outside the pool lock, because it can take minutes."""
+    stored = False
     if conn.get("id"):
         # The approval and the host consent are read from the stored record, never from the caller's copy of it: a tool
         # handler holds the record as it was when the tool was registered, and the user may have stored the review since.
-        conn = _find(conn["id"]) or conn
+        record = _find(conn["id"])
+        stored = record is not None
+        conn = record or conn
     blocked = policy_error(conn)
     if blocked:
         raise StartRefused(blocked, policy_blocked=True)
@@ -1297,10 +1300,13 @@ def start_client(conn: dict, pooled: bool = True) -> StdioMCPClient:
         return StdioMCPClient(cfg, process_factory=factory)
     if not pooled:
         return StdioMCPClient(cfg, process_factory=factory)
-    stored = bool(conn.get("id")) and _find(conn["id"]) is not None
-    client = acquire_pooled(cfg, process_factory=factory)
-    if stored and _find(conn["id"]) is None:
-        release_from_pool(cfg, client)
+    def removed() -> bool:
+        return stored and _find(conn["id"]) is None
+
+    client = None if removed() else acquire_pooled(cfg, process_factory=factory)
+    if removed():
+        if client is not None:
+            release_from_pool(cfg, client)
         raise StartRefused("This server was removed while it was starting.")
     return client
 
