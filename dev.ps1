@@ -15,6 +15,34 @@ Write-Host ""
 $instanceLabel = if ($basePort -eq 8000) { "AI Gator Dev Server" } else { "AI Gator Dev Server (workbench :$basePort)" }
 Write-Host "=== $instanceLabel ===" -ForegroundColor Cyan
 
+# The dev server needs the project's dependencies (uvicorn, fastapi, ...) which
+# live in .venv. Never fall back to a bare "python": on Windows that resolves to
+# the Microsoft Store app-execution-alias stub (which just prints an install
+# message and exits) or a system interpreter without our deps - either way the
+# server fails confusingly. Require .venv and point at the setup script instead.
+$venvPython = Join-Path $projectDir ".venv\Scripts\python.exe"
+if (-not (Test-Path $venvPython)) {
+    Write-Host ""
+    Write-Host "No .venv found at:" -ForegroundColor Red
+    Write-Host "  $venvPython" -ForegroundColor Red
+    Write-Host ""
+    Write-Host "Run the setup script first, then re-run dev.ps1:" -ForegroundColor Yellow
+    Write-Host "  .\WakeGator.ps1" -ForegroundColor Cyan
+    exit 1
+}
+
+# Refuse a second copy on this port before stopping anything: two copies kill each other's server until both give up.
+. (Join-Path $projectDir "tools\dev_instance.ps1")
+$devLock = Enter-DevInstance -Port $basePort -ProjectDir $projectDir
+if (-not $devLock) {
+    Write-Host ""
+    Get-DevInstanceMessage -Port $basePort | ForEach-Object { Write-Host $_ -ForegroundColor Red }
+    exit 1
+}
+$devLocks = @($devLock)
+$oldTitle = $Host.UI.RawUI.WindowTitle
+$Host.UI.RawUI.WindowTitle = "AI Gator dev :$basePort"
+
 # Stop the built-app tray only when running as the primary instance (port 8000).
 # The workbench instance (any other port) leaves the primary alone.
 if ($basePort -eq 8000) {
@@ -46,10 +74,14 @@ if ($listener) {
     # If port is still stuck (ghost PID), find next free port
     $still = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
     if ($still) {
+        $owners = @($still.OwningProcess | Sort-Object -Unique | Where-Object { $_ -gt 0 })
+        Get-PortHolderHint -Port $port -OwnerPids $owners | ForEach-Object { Write-Host $_ -ForegroundColor Yellow }
         Write-Host "Port $port held by dead process - finding next free port..." -ForegroundColor Yellow
         for ($p = $basePort + 1; $p -lt $basePort + 10; $p++) {
             $taken = Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue
-            if (-not $taken) { $port = $p; break }
+            if ($taken) { continue }
+            $lock = Enter-DevInstance -Port $p -ProjectDir $projectDir
+            if ($lock) { $devLocks += $lock; $port = $p; break }
         }
     }
 }
@@ -73,21 +105,6 @@ Write-Host ""
 
 Set-Location $projectDir
 
-# The dev server needs the project's dependencies (uvicorn, fastapi, ...) which
-# live in .venv. Never fall back to a bare "python": on Windows that resolves to
-# the Microsoft Store app-execution-alias stub (which just prints an install
-# message and exits) or a system interpreter without our deps - either way the
-# server fails confusingly. Require .venv and point at the setup script instead.
-$venvPython = Join-Path $projectDir ".venv\Scripts\python.exe"
-if (-not (Test-Path $venvPython)) {
-    Write-Host ""
-    Write-Host "No .venv found at:" -ForegroundColor Red
-    Write-Host "  $venvPython" -ForegroundColor Red
-    Write-Host ""
-    Write-Host "Run the setup script first, then re-run dev.ps1:" -ForegroundColor Yellow
-    Write-Host "  .\WakeGator.ps1" -ForegroundColor Cyan
-    exit 1
-}
 $python = $venvPython
 Write-Host "  Python: $python" -ForegroundColor DarkGray
 
@@ -257,9 +274,10 @@ function Kill-UvicornProcs {
     # port clearing is handled separately, before this instance owns anything.
     $stillHeld = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue |
         Select-Object -ExpandProperty OwningProcess | Sort-Object -Unique | Where-Object { $_ -gt 0 })
-    foreach ($id in $stillHeld) {
-        if ($targets -contains $id) { continue }
-        Write-Host "  Port $port still held by PID $id - not ours, leaving it alone" -ForegroundColor DarkGray
+    $others = @($stillHeld | Where-Object { $targets -notcontains $_ })
+    if ($others.Count -gt 0) {
+        Write-Host "  Not started by this window, so left running:" -ForegroundColor Yellow
+        Get-PortHolderHint -Port $port -OwnerPids $others | ForEach-Object { Write-Host "  $_" -ForegroundColor Yellow }
     }
 }
 
@@ -478,4 +496,6 @@ cd /d "$projectDir"
     Kill-UvicornProcs
     $logWriter.Dispose()
     if ($latestWriter) { $latestWriter.Dispose() }
+    $devLocks | ForEach-Object { Exit-DevInstance $_ }
+    $Host.UI.RawUI.WindowTitle = $oldTitle
 }
