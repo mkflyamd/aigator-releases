@@ -7,7 +7,8 @@
   const AUTO_SPOKEN = 'Auto approve. Covered requests approve themselves after 5 seconds.';
   const ASK_SPOKEN = 'Ask first. Cards wait for your answer.';
   // The last button on every card is the one that refuses; cards word it differently.
-  const runningText = (refuse) => `Approves itself after 5 seconds. ${refuse.textContent} to stop.`;
+  const runningText = (scope, refuse) =>
+    `Approves itself${scope === 'tab' ? ' for this tab' : ''} after 5 seconds. ${refuse.textContent} to stop.`;
   const PAUSED_TEXT = 'Paused. It goes on when you leave this card.';
   const DONE_TEXT = 'Approved automatically.';
   const LIST_TEXT =
@@ -158,7 +159,7 @@
     const label = `${ui.base} · ${Math.ceil(entry.left / 1000)}s`;
     write(ui.button, label);
     ui.button.style.setProperty('--aa-p', `${Math.round(100 - (100 * entry.left) / entry.total)}%`);
-    write(ui.note, paused(entry) ? PAUSED_TEXT : runningText(ui.buttons.at(-1)));
+    write(ui.note, paused(entry) ? PAUSED_TEXT : runningText(entry.scope, ui.buttons.at(-1)));
   }
 
   function disable(ui, disabled) {

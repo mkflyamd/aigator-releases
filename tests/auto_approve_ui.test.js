@@ -725,3 +725,11 @@ test('the footer names the button that really stops the countdown', async () => 
   p.api.attach('one', c);
   assert.equal(p.foot(c), 'Approves itself after 5 seconds. Cancel to stop.');
 });
+
+test('the footer says when the countdown grants the whole tab', async () => {
+  const p = await page();
+  const c = p.card();
+  p.start('one', { countdown: { seconds: 5, scope: 'tab' } });
+  p.api.attach('one', c);
+  assert.equal(p.foot(c), 'Approves itself for this tab after 5 seconds. Deny to stop.');
+});
