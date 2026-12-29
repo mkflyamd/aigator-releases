@@ -16,6 +16,8 @@ import time
 import uuid
 from pathlib import Path
 
+from proc_utils import no_window_kwargs
+
 STATE_DIR = Path.home() / ".gator" / "agent-state"
 HOOKS_DIR = Path.home() / ".gator" / "agent-hooks"
 WORDS = ("working", "asking", "idle")
@@ -164,7 +166,8 @@ _crush_hooks_cache: dict[str, bool] = {}
 
 def _run_version(exe: str) -> str:
     try:
-        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=5)  # noqa: S603
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=5,  # noqa: S603
+                             **no_window_kwargs())
     except (OSError, subprocess.SubprocessError):
         return ""
     return out.stdout or ""
