@@ -551,29 +551,25 @@ def test_the_dialog_on_screen_must_show_the_tool_call_the_prompt_describes(promp
     assert prompts.permission_dialog_showing(tail, prompt) is showing
 
 
-def _described(command, description):
-    return parsed({"tool_name": "Bash", "cwd": CWD, "tool_input": {"command": command, "description": description}})
-
-
-def _screen(command, description=""):
-    return f"● Running\nBash command\n{command}\n\n{description}\n\n{DIALOG}"
-
-
-_LONG = "cd /a/very/long/folder/that/fills/the/first/sixty/characters/of/the/command && "
+def _captured_permission(name):
+    """A real Bash permission dialog from Claude Code 2.1.283 (ANSI stripped). It repaints only the cells that
+    changed, so "to" in a description can read "t"."""
+    return (Path(__file__).parent / "fixtures" / "bash_permission" / name).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
-    "prompt, tail, showing",
+    "name, command, description, showing",
     [
-        (_bash(_LONG + "ls"), _screen(_LONG + "rm -rf build"), False),
-        (_bash(_LONG + "ls"), _screen(_LONG + "ls"), True),
-        (_described("git push", "Push"), _screen("git push", "Push"), True),
-        (_described("git push", "Push"), _screen("git push --force", "Force push"), False),
-        (_described("echo a\necho b", "Say a and b"), _screen("echo a\n│ echo b", "Say a and b"), True),
+        ("with_description.txt", "echo one > a.txt", 'Write "one" to a.txt', True),
+        ("second_of_two.txt", "echo two > b.txt", 'Write "two" to b.txt', True),
+        ("without_description.txt", "echo three > c.txt", "", True),
+        ("second_of_two.txt", "echo one > a.txt", 'Write "one" to a.txt', False),
     ],
 )
-def test_the_whole_command_and_its_description_tell_one_dialog_from_another(prompt, tail, showing):
-    assert prompts.permission_dialog_showing(tail, prompt) is showing
+def test_a_real_bash_dialog_is_recognised_though_it_is_not_repainted_in_full(name, command, description, showing):
+    tool_input = {"command": command, "description": description}
+    prompt = parsed({"tool_name": "Bash", "cwd": CWD, "tool_input": tool_input})
+    assert prompts.permission_dialog_showing(_captured_permission(name), prompt) is showing
 
 
 URL = "https://example.com/docs/guide/"

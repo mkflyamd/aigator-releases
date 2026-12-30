@@ -91,6 +91,35 @@ class _PeerWait:
     sent_at: float = 0.0
 
 
+class _Queue(dict):
+    """The messages queued for other agents, with how many are still untyped kept on disk: a backend that is
+    killed runs no shutdown, and the next one still has to say they were not sent."""
+
+    def __init__(self, record: Callable[[int], None]):
+        super().__init__()
+        self._record = record
+
+    def save(self) -> None:
+        self._record(sum(not queued.typing for queued in self.values()))
+
+    def __setitem__(self, key, value) -> None:
+        super().__setitem__(key, value)
+        self.save()
+
+    def __delitem__(self, key) -> None:
+        super().__delitem__(key)
+        self.save()
+
+    def pop(self, key, *default):
+        value = super().pop(key, *default)
+        self.save()
+        return value
+
+    def clear(self) -> None:
+        super().clear()
+        self.save()
+
+
 @dataclass
 class _Turn:
     """One request being worked on. `acked` means the user has been told it is taking a while."""
@@ -243,7 +272,8 @@ class RemoteRunner:
         self._answered: dict[str, float] = {}
         self._turns: dict[str, _Turn] = {}
         self._holds: dict[str, tuple[str, float]] = {}
-        self._queued: dict[str, _PeerWait] = {}
+        self._queued = _Queue(lambda n: state.set_channel_value(channel.name, "queued_unsent", n or None))
+        self._stopping = False
         self._enabled = False
         self._switched_off = False
         self._stop_failure_logged: float | None = None
@@ -442,6 +472,11 @@ class RemoteRunner:
         await self._service.restore()
         states = [s.state for s in self._service.list()]
         lost = self._state.channel_value(self._channel.name, "lost_at_shutdown") or 0
+        killed_with = self._state.channel_value(self._channel.name, "queued_unsent") or 0
+        if killed_with:
+            lost += killed_with
+            self._state.set_channel_value(self._channel.name, "lost_at_shutdown", lost)
+            self._state.set_channel_value(self._channel.name, "queued_unsent", None)
         if self.live and (LIVE in states or SLEEPING in states or lost):
             if lost:
                 self._state.set_channel_value(self._channel.name, "lost_at_shutdown", None)
@@ -859,24 +894,28 @@ class RemoteRunner:
         return self._channel.name != "teams"
 
     async def _stop_all(self) -> None:
-        stopped, failed = await self._service.stop_all()
-        if failed:
-            await self._post(
-                commands.stop_all_failed(
-                    ", ".join(s.short for s in failed), ", ".join(s.short for s in stopped)
+        self._stopping = True  # nothing queued is typed while the sessions are being stopped
+        try:
+            stopped, failed = await self._service.stop_all()
+            if failed:
+                await self._post(
+                    commands.stop_all_failed(
+                        ", ".join(s.short for s in failed), ", ".join(s.short for s in stopped)
+                    )
                 )
+                return
+            self._guard.stop_all()
+            self._state.set_disarmed(self._channel.name, True)
+            self._window.close()
+            back = self._drop_target()
+            asleep, waiting = _left_behind(stopped)
+            await self._post(
+                commands.stopped(len(stopped), asleep=asleep, waiting=waiting, back=back)
+                if stopped
+                else commands.no_sessions(back=back)
             )
-            return
-        self._guard.stop_all()
-        self._state.set_disarmed(self._channel.name, True)
-        self._window.close()
-        back = self._drop_target()
-        asleep, waiting = _left_behind(stopped)
-        await self._post(
-            commands.stopped(len(stopped), asleep=asleep, waiting=waiting, back=back)
-            if stopped
-            else commands.no_sessions(back=back)
-        )
+        finally:
+            self._stopping = False
 
     def _pick(self, name: str | None, required: bool = False) -> list[Session]:
         if name:
@@ -1075,6 +1114,8 @@ class RemoteRunner:
         word = text.strip().rstrip(".!?,;:")
         if not word or len(word.split()) != 1:
             self._menu = None
+            return False
+        if not word.isdigit() and self._answers_a_prompt(word):
             return False
         if menu.text:
             self._sent_at = menu.sent_at  # what gets delivered was written before this pick
@@ -1338,10 +1379,12 @@ class RemoteRunner:
                 queued.typing = (
                     self._queued.get(queued.session_id) is queued
                     and not queued.dropped
+                    and not self._stopping
                     and self.live
                     and same_run()
                     and self._chosen(queued.peer)
                 )
+                self._queued.save()
                 return queued.typing
 
             try:
@@ -1382,6 +1425,7 @@ class RemoteRunner:
             await self._delivered(queued.peer, delivery, queued.project)
         finally:
             queued.attempting = queued.typing = False
+            self._queued.save()
 
     async def _drop_unchosen(self, queued: _PeerWait) -> None:
         """It was taken off the away list while its message waited."""
@@ -1810,6 +1854,13 @@ class RemoteRunner:
     def _prompt_showing(self) -> bool:
         return any(s.waiting and s.prompt is not None for s in [*self._service.list(), *self._watched_waiting()])
 
+    def _answers_a_prompt(self, word: str) -> bool:
+        """True when `word` is an answer to a prompt that is showing, so it is not a pick from a list."""
+        return any(
+            s.waiting and s.prompt is not None and isinstance(prompts.resolve(s.prompt, word), prompts.Answer)
+            for s in [*self._service.list(), *self._watched_waiting()]
+        )
+
     async def _answer_asked(self, text: str) -> bool:
         """A bare 1 or 2 answers the question Gator asked last, only while that question is live and no session
         is showing a prompt. Anything else, and a number with nothing asked, is an ordinary message and ends the
@@ -1843,11 +1894,10 @@ class RemoteRunner:
         names = data if isinstance(data, list) else []
         name = names[int(digit) - 1] if int(digit) <= len(names) else ""
         session = self._service.resolve(name) if name else None
-        if kind == "cancel" and (session is None or session.id not in self._outbox):
-            queued = [q.session_id for q in self._queued.values() if q.peer.spaceless == name]
-            if queued:
-                await self._cancel_queued(queued)
-                return True
+        if kind == "cancel" and name and (session is None or session.id not in self._outbox):
+            # None left means it was typed since the question, and "1" must not reach an agent as a message.
+            await self._cancel_queued([q.session_id for q in self._queued.values() if q.peer.spaceless == name])
+            return True
         if session is None:
             return False
         if kind == "stop":
@@ -2081,7 +2131,10 @@ class RemoteRunner:
         message_id = await self._try_post(text)
         if message_id is None:
             return False
-        self._menu = None  # a number sent now answers this prompt, not an older list
+        if prompt.answerable and (prompts.numbered_options(prompt) or prompt.parts):
+            menu, self._menu = self._menu, None  # a number sent now answers this prompt, not an older list
+            if menu is not None and menu.text and now - menu.at <= commands.PICK_SECONDS:
+                await self._post(commands.pick_closed())
         # Posted but the channel gave no id: remember it as sent so it is never posted twice; no reply can route to it.
         route_id = message_id or f"{UNROUTED_PREFIX}{prompt.id}"
         try:

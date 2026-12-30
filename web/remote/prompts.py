@@ -89,7 +89,6 @@ class Prompt:
     why_app: str = ""
     multi: bool = False
     parts: tuple[Part, ...] = ()  # set only when the dialog asks several questions
-    about: str = ""  # a command's description, printed under it in the dialog; used only to recognise the dialog
 
     @property
     def answerable(self) -> bool:
@@ -226,9 +225,8 @@ def parse(payload: dict, at: float, redact: Callable[[str], str] = str) -> Promp
     if _is_draft_tool(tool):
         return Prompt(pid, DRAFT, tool=shown_tool, at=at)
     cwd = str(payload.get("cwd") or "")
-    command, command_cut, about = "", False, ""
+    command, command_cut = "", False
     if tool == "Bash":
-        about = redact(str(tool_input.get("description") or ""))
         raw = str(tool_input.get("command") or "")
         command, command_cut = _command(raw, redact)
     path, path_cut, label = "", False, "Path"
@@ -251,7 +249,6 @@ def parse(payload: dict, at: float, redact: Callable[[str], str] = str) -> Promp
         path_label=label,
         command=command,
         cut=command_cut or path_cut,
-        about=about,
     )
 
 
@@ -400,17 +397,13 @@ def _on_screen(text: str) -> str:
 
 
 def _identity(prompt: Prompt) -> str:
-    """The text that must be on screen for a permission to be this one. An allowable command is all of it and the
-    start of the description under it, so neither a command that begins the same way nor a longer one that begins
-    with it matches; an allowable URL is all of it. A file is its name (the dialog may show the path relative to
-    somewhere else). A cut prompt can only be denied, so the start of what chat could show of it is enough."""
+    """The part of a permission that must be on screen for it to be this one: the start of its command, its URL,
+    or the name of its file (the dialog may show the path relative to somewhere else). Claude Code repaints only
+    the cells that changed, so a longer text is often not in the tail in full and would refuse a real dialog."""
     url = prompt.path_label == "URL"
     shown = prompt.command or (prompt.path if url else prompt.path.replace("\\", "/").rsplit("/", 1)[-1])
-    if prompt.cut:
-        return _on_screen(shown.split("[REDACTED]")[0].rstrip(ELLIPSIS))[:CHUNK_CHARS]
-    if prompt.command:
-        return _on_screen(shown) + _on_screen(prompt.about.split("[REDACTED]")[0])[:CHUNK_CHARS]
-    return _on_screen(shown)
+    identity = _on_screen(shown.split("[REDACTED]")[0].rstrip(ELLIPSIS))
+    return identity if url and not prompt.cut else identity[:CHUNK_CHARS]
 
 
 def permission_dialog_showing(tail: str, prompt: Prompt | None = None) -> bool:

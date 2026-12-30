@@ -5,11 +5,13 @@ import asyncio
 import pytest
 
 import agent_wake
-from remote import commands
+from remote import commands, prompts
 from remote.peers import Peer, PeerRefused, WakeGateway
 from remote.loop import RemoteLoop
 from remote.runner import QUEUE_RETRY_SECONDS
 from tests.test_remote_peers import PeerWorld, entry
+from tests.test_remote_prompt_flow import show
+from tests.test_remote_prompts import BASH_PERMISSION
 from tests.test_remote_runner import baselined, settled
 
 BUSY = "The agent is busy with a turn."
@@ -586,3 +588,119 @@ async def test_a_yes_for_an_agent_that_has_gone_types_nothing(pw):
     await pw.say("@gator 1")
     assert pw.gateway.sent == []
     assert pw.channel.posted[-1] == commands.summon_unreachable("MergeBrain")
+
+
+# ---------------------------------------------------------------- what else can happen while a message waits
+
+
+async def test_a_cancel_number_for_a_message_already_sent_reaches_no_agent(two):
+    await baselined(two)
+    busy(two)
+    await two.say("@gator MergeBrain please rebase")
+    await two.say("@gator Reviewer please look")
+    await two.say("@gator/cancel")
+    idle(two)
+    await tick(two)
+    sent = list(two.gateway.sent)
+    await two.say("@gator 1")
+    assert two.channel.posted[-1] == commands.nothing_waiting()
+    assert two.gateway.sent == sent and two.host.delivered == []
+
+
+async def test_a_queued_message_lost_to_a_killed_backend_is_counted(pw):
+    await queued_message(pw)
+    after = PeerWorld(pw.tmp, entry("MergeBrain"))
+    await after.runner.restore()
+    assert commands.restarted(0, 0, lost=1) in after.channel.posted
+    assert after.state.channel_value(after.channel.name, "queued_unsent") is None
+
+
+async def test_a_queued_message_lost_to_a_shutdown_is_not_counted_twice(pw):
+    await queued_message(pw)
+    await pw.runner.shutdown()
+    after = PeerWorld(pw.tmp, entry("MergeBrain"))
+    await after.runner.restore()
+    assert commands.restarted(0, 0, lost=1) in after.channel.posted
+
+
+async def test_nothing_queued_is_typed_while_stop_all_is_still_stopping(pw):
+    queued = await queued_message(pw)
+    release = asyncio.Event()
+    stop_all = pw.service.stop_all
+    stopping = []
+
+    async def slow_stop_all():
+        await release.wait()
+        return await stop_all()
+
+    async def start_stopping():
+        stopping.append(asyncio.ensure_future(pw.runner._stop_all()))
+        await asyncio.sleep(0)
+
+    pw.service.stop_all = slow_stop_all
+    slow_delivery(pw, start_stopping)
+    await retry(pw, queued)
+    release.set()
+    await stopping[0]
+    assert pw.gateway.sent == []
+
+
+async def test_taking_an_agent_off_the_away_list_while_a_retry_waits_keeps_it_from_being_typed(pw):
+    queued = await queued_message(pw)
+
+    async def unchoose():
+        pw.runner._chosen = lambda peer: False
+
+    slow_delivery(pw, unchoose)
+    await retry(pw, queued)
+    assert pw.gateway.sent == []
+    assert pw.channel.posted[-1] == commands.peer_not_chosen("MergeBrain")
+
+
+async def test_a_yes_types_nothing_when_the_agents_terminal_now_belongs_to_another(pw):
+    await baselined(pw)
+    pw.gateway.unknown = True
+    await pw.say("@gator MergeBrain please rebase")
+    pw.gateway.listed = [{**entry("Other"), "pty_id": entry("MergeBrain")["pty_id"]}]
+    await pw.say("@gator 1")
+    assert pw.gateway.sent == []
+    assert pw.channel.posted[-1] == commands.summon_unreachable("MergeBrain")
+
+
+# ---------------------------------------------------------------- a list of agents and a prompt both take replies
+
+
+async def twins_with_a_session(tmp_path):
+    twins = PeerWorld(tmp_path, entry("Twin", session_id="sid-a", pty="aa"), entry("Twin", session_id="sid-b", pty="bb"))
+    await baselined(twins)
+    await twins.say("@gator run the tests")
+    await twins.settle()
+    return twins
+
+
+async def test_a_numbered_prompt_closes_a_list_holding_a_message_and_says_it_was_not_sent(tmp_path):
+    twins = await twins_with_a_session(tmp_path)
+    await twins.say("@gator/Twin please rebase")
+    await show(twins, "pty-1", BASH_PERMISSION)
+    assert twins.channel.posted[-1] == commands.pick_closed()
+    await twins.say("1")
+    assert twins.host.typed == [("pty-1", (prompts.ENTER,))]
+    assert twins.gateway.sent == []
+
+
+async def test_a_prompt_with_no_numbers_leaves_the_list_open(tmp_path):
+    twins = await twins_with_a_session(tmp_path)
+    await twins.say("@gator/Twin please rebase")
+    await show(twins, "pty-1", {"tool_name": "mcp__tracker__create", "tool_input": {}})
+    assert commands.pick_closed() not in twins.channel.posted
+    await twins.say("2")
+    assert [sent[1] for sent in twins.gateway.sent] == ["please rebase"]
+
+
+async def test_allow_answers_the_prompt_while_a_list_is_open(tmp_path):
+    twins = await twins_with_a_session(tmp_path)
+    await show(twins, "pty-1", BASH_PERMISSION)
+    await twins.say("@gator/summon")
+    await twins.say("allow")
+    assert twins.host.typed == [("pty-1", (prompts.ENTER,))]
+    assert commands.summon_no_match("allow") not in twins.channel.posted

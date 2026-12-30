@@ -690,6 +690,12 @@ def summon_back() -> str:
     return system_reply(back_with_gator(), [])
 
 
+def pick_closed() -> str:
+    return system_reply(
+        "Your earlier message was not sent: a prompt came up first.", ["Answer it, then send the message again."]
+    )
+
+
 def summon_back_unsent() -> str:
     return system_reply(f"{back_with_gator()} Your message was not sent.", [])
 
