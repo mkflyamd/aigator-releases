@@ -108,6 +108,10 @@ class NotSubmitted(HostError):
     """The message was typed, but the user typed too before Enter, so it was not sent."""
 
 
+class Unproven(HostError):
+    """The permission is still showing but not the whole of what it would run, so Yes was not pressed."""
+
+
 class NoTypedAnswer(HostError):
     """The question is still showing but its screen has no row that takes typed words, so nothing was typed."""
 
@@ -648,6 +652,8 @@ class LocalPtyHost:
             if shown.kind == prompts.PERMISSION:
                 if not prompts.permission_dialog_showing(tail, shown):
                     raise StalePrompt("The terminal is no longer showing that permission.")
+                if keys == (prompts.ENTER,) and not prompts.whole_call_showing(tail, shown):
+                    raise Unproven("The terminal does not show the whole of that call.")
             elif not prompts.escape_footer_showing(tail):
                 raise StalePrompt("The terminal is no longer showing that question.")
             elif needs_row and not prompts.other_row_showing(tail, shown.question, len(shown.choices), shown.multi):

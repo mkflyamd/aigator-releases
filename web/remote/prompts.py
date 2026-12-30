@@ -430,6 +430,19 @@ def permission_dialog_showing(tail: str, prompt: Prompt | None = None) -> bool:
     return bool(identity) and identity in _BOXES.sub("", flat[call:])
 
 
+def whole_call_showing(tail: str, prompt: Prompt) -> bool:
+    """True when the dialog shows all of what Yes would run: the whole command, or a URL's whole line. The start
+    alone would also match another call that begins the same way. A file is known by its name."""
+    flat = re.sub(r"\s+", "", tail)
+    start = flat.rfind("Doyouwantto")
+    if prompt.path_label == "URL":
+        shown = _on_screen(flat[:start])
+        heading = shown.rfind("Fetchurl:")
+        return heading >= 0 and shown.startswith(f"Fetchurl:{_on_screen(prompt.path)}prompt:", heading)
+    call = max(flat.rfind("●", 0, start), 0)
+    return _on_screen(prompt.command) in _BOXES.sub("", flat[call:])
+
+
 def escape_footer_showing(tail: str) -> bool:
     """True when the newest thing on the terminal (ANSI already stripped) is a dialog whose footer offers Esc to
     cancel, so an Escape typed now cancels that dialog and not something painted after it."""
@@ -445,6 +458,12 @@ def no_typed_answer(prompt: Prompt) -> str:
             "Reply again to retry, or `@gator/esc` to cancel them."
         )
     return f"{NO_TYPED_ANSWER} Pick {_digits(len(prompt.choices))}, or `@gator/esc` to cancel it."
+
+
+UNPROVEN = (
+    "chat cannot check that the terminal shows exactly this, so it was not allowed. "
+    "Reply `2` to deny, then send what you want done instead."
+)
 
 
 def types_text(keys: tuple[str, ...]) -> bool:

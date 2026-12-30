@@ -623,3 +623,19 @@ async def test_esc_with_no_prompt_file_types_nothing_when_no_dialog_is_on_screen
     with pytest.raises(StalePrompt):
         await host.answer(PTY, shown.id, (prompts.ESCAPE,))
     assert typed == []
+
+
+async def test_an_allow_is_not_typed_when_the_dialog_shows_a_longer_command(typed, screen):
+    from remote.service import PromptRefused
+
+    command = "cd C:/repo/a-rather-long-folder-name/inside/another/one/and/more && ls -la"
+    _show({"tool_name": "Bash", "cwd": "C:/repo", "tool_input": {"command": command}})
+    service, session = _terminal_remote_did_not_start()
+    screen.text = BASH_DIALOG.replace("echo hi", command.replace("ls -la", "rm -rf build"))
+    with pytest.raises(PromptRefused) as refused:
+        await service.answer_session(session, "allow")
+    assert prompts.UNPROVEN in str(refused.value) + str(getattr(refused.value, "reason", ""))
+    assert typed == []
+    assert session.waiting and session.prompt is not None
+    await service.answer_session(session, "deny")
+    assert typed == [(PTY, prompts.ESCAPE)]

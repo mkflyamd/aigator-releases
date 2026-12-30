@@ -1,5 +1,6 @@
 """A chat message to an agent that is mid-turn waits for it to finish, instead of being refused."""
 
+from types import SimpleNamespace
 import asyncio
 
 import pytest
@@ -704,3 +705,24 @@ async def test_allow_answers_the_prompt_while_a_list_is_open(tmp_path):
     await twins.say("allow")
     assert twins.host.typed == [("pty-1", (prompts.ENTER,))]
     assert commands.summon_no_match("allow") not in twins.channel.posted
+
+
+async def test_a_failed_stop_all_does_not_hold_queued_messages_for_good(pw):
+    queued = await queued_message(pw)
+
+    async def stop_all():
+        return [], [SimpleNamespace(short="budget")]
+
+    pw.service.stop_all = stop_all
+    await pw.runner._stop_all()
+    await retry(pw, queued)
+    assert len(pw.gateway.sent) == 1
+
+
+async def test_a_queued_message_is_still_held_when_its_count_cannot_be_saved(pw):
+    def full_disk(count):
+        raise OSError("no space left")
+
+    pw.runner._queued._record = full_disk
+    queued = await queued_message(pw)
+    assert list(pw.runner._queued.values()) == [queued]

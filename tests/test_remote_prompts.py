@@ -572,6 +572,28 @@ def test_a_real_bash_dialog_is_recognised_though_it_is_not_repainted_in_full(nam
     assert prompts.permission_dialog_showing(_captured_permission(name), prompt) is showing
 
 
+def test_a_dialog_for_a_longer_command_does_not_show_the_one_chat_described():
+    shared = "cd C:/Users/me/projects/a-rather-long-folder-name/inside/another/one && "
+    prompt = parsed({"tool_name": "Bash", "cwd": CWD, "tool_input": {"command": shared + "ls -la"}})
+    lines = (f"● Bash({shared}rm -rf build)", "Bash command", f"{shared}rm -rf build", "Do you want to proceed?")
+    tail = "\n".join((*lines, "❯ 1. Yes", "2. No", "Esc to cancel · Tab to amend"))
+    assert prompts.permission_dialog_showing(tail, prompt)  # the start alone cannot tell them apart
+    assert not prompts.whole_call_showing(tail, prompt)
+
+
+@pytest.mark.parametrize(
+    "name, command",
+    [
+        ("with_description.txt", "echo one > a.txt"),
+        ("second_of_two.txt", "echo two > b.txt"),
+        ("without_description.txt", "echo three > c.txt"),
+    ],
+)
+def test_a_real_bash_dialog_shows_its_whole_command(name, command):
+    prompt = parsed({"tool_name": "Bash", "cwd": CWD, "tool_input": {"command": command}})
+    assert prompts.whole_call_showing(_captured_permission(name), prompt)
+
+
 URL = "https://example.com/docs/guide/"
 # Claude Code 2.1.283's WebFetch dialog: no "Esc to cancel" footer, the last option carries the hint.
 FETCH_DIALOG = (
@@ -596,6 +618,19 @@ def _fetch(url):
 )
 def test_a_webfetch_dialog_ends_at_its_last_option_and_shows_its_whole_url(prompt, tail, showing):
     assert prompts.permission_dialog_showing(tail, prompt) is showing
+
+
+@pytest.mark.parametrize(
+    "asked, showing",
+    [(URL, True), (URL[:-1], False), ("https://example.com/", False)],
+)
+def test_only_the_whole_url_line_proves_a_fetch(asked, showing):
+    assert prompts.whole_call_showing(FETCH_DIALOG, _fetch(asked)) is showing
+
+
+def test_a_url_inside_the_fetch_prompt_does_not_prove_it():
+    dialog = FETCH_DIALOG.replace("Return the page.", f"Compare with url: https://other.example/x prompt: it")
+    assert not prompts.whole_call_showing(dialog, _fetch("https://other.example/x"))
 
 
 def test_a_cut_permission_keeps_2_for_deny():

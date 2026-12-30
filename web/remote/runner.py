@@ -100,7 +100,10 @@ class _Queue(dict):
         self._record = record
 
     def save(self) -> None:
-        self._record(sum(not queued.typing for queued in self.values()))
+        try:
+            self._record(sum(not queued.typing for queued in self.values()))
+        except OSError:  # the queue still has to change, and the chat still has to hear about it
+            _log.warning("could not save the count of queued messages", exc_info=True)
 
     def __setitem__(self, key, value) -> None:
         super().__setitem__(key, value)
