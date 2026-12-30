@@ -42,8 +42,8 @@ async def test_a_permission_is_posted_with_the_agent_name_the_command_and_number
     await show(w, "pty-1", BASH_PERMISSION)
     assert w.channel.posted == [
         "[\U0001F40A Claude · remote-1 · Budget] Needs you: permission.\n"
-        "Tool: Bash\nCommand: echo hi > out.txt\n\n"
-        "Next:\n• `allow` to allow once.\n• `deny` to deny."
+        "Tool: Bash\nCommand:\n```\necho hi > out.txt\n```\n\n"
+        "Next:\n• `1` to allow once.\n• `2` to deny."
     ]
     await w.runner.tick()
     assert len(w.channel.posted) == 1
@@ -104,13 +104,25 @@ async def test_a_number_picks_that_menu_row(w):
     assert w.channel.posted[-1] == "[\U0001F40A Claude · remote-1 · Budget] Got it: Blue."
 
 
-async def test_an_untagged_note_is_never_typed_as_a_free_text_answer(w):
+async def test_a_plain_message_sent_after_the_question_is_typed_as_its_own_answer(w):
     await opened(w)
     await say(w, "run the tests")
     await show(w, "pty-1", ASK_USER_QUESTION)
+    w.clock.now += 10
     await say(w, "green please")
-    assert w.host.typed == [] and w.host.delivered == [("pty-1", "run the tests")]
-    assert "reply to this message or start with `@gator`" in w.channel.posted[-1]
+    assert w.host.typed == [("pty-1", (prompts.DOWN, prompts.DOWN, "green please", prompts.ENTER))]
+    assert w.host.delivered == [("pty-1", "run the tests")]
+
+
+async def test_a_plain_message_sent_before_the_question_is_not_typed_into_it(w):
+    await opened(w)
+    await say(w, "run the tests")
+    w.clock.now += 30
+    await show(w, "pty-1", ASK_USER_QUESTION)
+    w.channel.posted.clear()
+    await say(w, "green please", age=20)
+    assert w.host.typed == []
+    assert "you sent that before this appeared, so send your answer again." in w.channel.posted[-1]
     assert w.service.list()[0].waiting
 
 
@@ -157,8 +169,11 @@ async def test_a_reply_that_is_not_an_answer_to_a_permission_says_what_is_asked_
     await say(w, "sure, go ahead and do it")
     assert w.host.typed == [] and w.host.delivered == [("pty-1", "run the tests")]
     out = w.channel.posted[-1]
-    assert out.startswith("[\U0001F40A Claude · remote-1 · Budget] Not sent: this session is waiting on a permission.\nTool: Bash\n")
-    assert out.endswith("Next:\n• `allow` to allow once.\n• `deny` to deny.")
+    assert out.startswith(
+        "[\U0001F40A Claude · remote-1 · Budget] Not sent: this session is waiting on a permission. "
+        "Reply `1` to allow once or `2` to deny.\nTool: Bash\n"
+    )
+    assert out.endswith("Next:\n• `1` to allow once.\n• `2` to deny.")
     assert len(routed(w)) == 1
     await say(w, "allow")
     assert w.host.typed == [("pty-1", (prompts.ENTER,))]
@@ -170,7 +185,7 @@ async def test_an_out_of_range_number_says_what_to_pick_and_still_waits(w):
     await show(w, "pty-1", ASK_USER_QUESTION)
     await say(w, "5")
     assert w.host.typed == []
-    assert "Not sent: pick 1 or 2, or answer it in AI Gator." in w.channel.posted[-1]
+    assert "Not sent: pick 1 or 2, or `@gator/esc` to cancel it." in w.channel.posted[-1]
     assert w.service.list()[0].waiting
 
 
@@ -311,7 +326,7 @@ async def test_help_while_the_chat_is_open_does_not_reprint_the_greeting(w):
     await opened(w)
     await say(w, "@gator/help")
     out = w.channel.posted[-1]
-    assert out.startswith("[\U0001F40A Gator] Here is what you can type.\n\nNext:\n")
+    assert out.startswith("[\U0001F40A Gator] Here is what you can type.\n\nEvery day:\n")
     assert "Gator on watch" not in out and out.count(commands.CROC) == 1
     assert "Everything you type here goes to the agent." not in out
     assert "30 minutes" not in out
@@ -431,9 +446,10 @@ async def test_a_reply_before_the_tick_has_seen_the_prompt_shows_it_and_types_no
     w.channel.posted.clear()
     await say(w, "is it done yet")
     assert w.channel.posted == [
-        "[\U0001F40A Claude · remote-1 · Budget] Not sent: this session is waiting on a permission.\n"
-        "Tool: Bash\nCommand: echo hi > out.txt\n\n"
-        "Next:\n• `allow` to allow once.\n• `deny` to deny."
+        "[\U0001F40A Claude · remote-1 · Budget] Not sent: this session is waiting on a permission. "
+        "Reply `1` to allow once or `2` to deny.\n"
+        "Tool: Bash\nCommand:\n```\necho hi > out.txt\n```\n\n"
+        "Next:\n• `1` to allow once.\n• `2` to deny."
     ]
     assert w.host.delivered == [("pty-1", "run the tests")] and w.host.typed == []
 
@@ -447,7 +463,7 @@ async def test_a_reply_while_the_agent_asks_with_no_prompt_file_points_to_the_ap
     await say(w, "is it done yet")
     [out] = w.channel.posted
     assert "waiting for the user" not in out
-    assert prompts.OPEN_APP_QUESTION in out and "Not sent:" in out
+    assert "`@gator/esc`" in out and "Not sent:" in out and "AI Gator" not in out
     assert w.host.typed == []
 
 
@@ -469,7 +485,7 @@ async def test_an_ask_with_no_prompt_file_and_no_transcript_is_an_app_only_messa
     w.clock.now += PROMPT_GRACE_SECONDS
     await w.runner.tick()
     [out] = w.channel.posted
-    assert "No text came back" not in out and prompts.OPEN_APP_QUESTION in out
+    assert "No text came back" not in out and "`@gator/esc`" in out
     w.clock.now += WINDOW + 1
     await w.runner.tick()
     assert window_of(w) is not None
@@ -486,7 +502,7 @@ async def test_the_asking_state_rewritten_for_the_same_prompt_is_posted_once(w):
         await w.runner.tick()
     assert w.channel.posted == []
     await show(w, "pty-1", {**BASH_PERMISSION, "tool_input": {"command": "ls"}}, at=30)
-    assert len(w.channel.posted) == 1 and "Command: ls" in w.channel.posted[0]
+    assert len(w.channel.posted) == 1 and "Command:\n```\nls\n```" in w.channel.posted[0]
 
 
 RM_BUILD = {**BASH_PERMISSION, "tool_input": {"command": "rm -rf build"}}
@@ -501,8 +517,8 @@ async def test_a_reply_written_before_the_current_question_was_seen_is_not_typed
     w.channel.posted.clear()
     await say(w, "allow", age=20)
     assert w.host.typed == []
-    assert w.channel.posted[-1].startswith("[\U0001F40A Claude · remote-1 · Budget] Not sent: that was for an earlier question.")
-    assert "Command: rm -rf build" in w.channel.posted[-1]
+    assert w.channel.posted[-1].startswith("[\U0001F40A Claude · remote-1 · Budget] Not sent: you sent that before this appeared, so send your answer again.")
+    assert "Command:\n```\nrm -rf build\n```" in w.channel.posted[-1]
     assert w.service.list()[0].waiting
 
 

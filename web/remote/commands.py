@@ -16,6 +16,8 @@ from datetime import datetime
 from remote import settings
 
 TRIGGER_RE = re.compile(r"^\s*@gator(?:/(?P<word>.*)|(?P<old>@.*)|\s+(?P<rest>.*))?$", re.IGNORECASE | re.DOTALL)
+# Slack shows Gator's commands as code, and a pasted one keeps the backticks.
+_CODE_COMMAND_RE = re.compile(r"^\s*`+(@gator/[^`\n]*)`+", re.IGNORECASE)
 _ASKING_RE = re.compile(r"^what(?:'s|’s| is)\s+(?:the\s+)?", re.IGNORECASE)
 
 
@@ -27,6 +29,13 @@ class Spec:
     takes_name: bool = False
     at_only_name: bool = False  # the name is taken only as `@gator/word name`, never as `@gator word name`
     purpose_open: str = ""  # what the line says while the chat is already open
+    group: str = ""  # the heading it sits under in `help`; "" keeps it out of that list
+
+
+EVERY_DAY = "Every day"
+HELD = "Held messages"
+LESS_OFTEN = "Less often"
+HELP_GROUPS = (EVERY_DAY, HELD, LESS_OFTEN)
 
 
 # The one table of commands. The parser, the reserved names and the lists in the `hi` and `help` replies all read it.
@@ -37,19 +46,19 @@ SPECS = (
         aliases=("hello", "hey", "start"),
         purpose_open="keep this chat open, no @gator needed",
     ),
-    Spec("list", "see what is running"),
-    Spec("summon", "pick which agent you talk to"),
-    Spec("summonall", "see every agent, asleep ones too"),
-    Spec("status", "see what each session is doing", takes_name=True),
-    Spec("stop", "stop one session", takes_name=True),
-    Spec("stopall", "stop everything and turn Remote control off"),
-    Spec("cancel", "drop a message that is waiting", takes_name=True, at_only_name=True),
-    Spec("resume", "bring a session on your away list back", takes_name=True, at_only_name=True),
-    Spec("send-anyway", "send a held message after the draft", takes_name=True, at_only_name=True),
-    Spec("esc", "cancel a prompt a session is waiting on", aliases=("escape",), takes_name=True),
-    Spec("say", "send text that looks like a command"),
+    Spec("list", "see what is running", group=EVERY_DAY),
+    Spec("summon", "pick which agent you talk to", group=EVERY_DAY),
+    Spec("summonall", "see every agent, asleep ones too", group=LESS_OFTEN),
+    Spec("status", "see what each session is doing", takes_name=True, group=EVERY_DAY),
+    Spec("stop", "stop one session", takes_name=True, group=EVERY_DAY),
+    Spec("stopall", "stop everything and turn Remote control off", group=LESS_OFTEN),
+    Spec("cancel", "drop a message that is waiting", takes_name=True, at_only_name=True, group=HELD),
+    Spec("resume", "bring a session on your away list back", takes_name=True, at_only_name=True, group=LESS_OFTEN),
+    Spec("send-anyway", "send a held message after the draft", takes_name=True, at_only_name=True, group=HELD),
+    Spec("esc", "cancel a prompt a session is waiting on", aliases=("escape",), takes_name=True, group=HELD),
+    Spec("say", "send text that looks like a command", group=LESS_OFTEN),
     Spec("help", "see this list"),
-    Spec("bye", "close this chat"),
+    Spec("bye", "close this chat", group=EVERY_DAY),
 )
 _BY_WORD = {w: spec for spec in SPECS for w in (spec.word, *spec.aliases)}
 GREETING_WORDS = ("hi", *SPECS[0].aliases)
@@ -228,6 +237,7 @@ def parse(message: str, quoted: bool = False) -> Command | None:
     a command when the whole message is one word (or a word and a name); `@gator list the files` is text for the
     agent, and so is `@gator /hi`. A quote-reply or forward is a command only as `@gator/word`; `@gator stop`
     quoted is text."""
+    message = _CODE_COMMAND_RE.sub(r"\1", message)
     match = TRIGGER_RE.match(normalise(message))
     if not match:
         return None
@@ -332,25 +342,33 @@ def clock_time(epoch: float) -> str:
     return datetime.fromtimestamp(epoch).strftime("%H:%M")
 
 
+def _word(word: str, ticks: bool) -> str:
+    return f"`@gator/{word}`" if ticks else f"@gator/{word}"
+
+
+def _command_item(spec: Spec, ticks: bool = True, chat_open: bool = False) -> str:
+    return f"{_word(spec.word, ticks)} to {spec.purpose_open if chat_open and spec.purpose_open else spec.purpose}."
+
+
 def _command_items(ticks: bool = True, chat_open: bool = False) -> list[str]:
     """One line per command in the table. `hi` says to open the chat only while it is closed."""
-    return [
-        f"{f'`@gator/{s.word}`' if ticks else f'@gator/{s.word}'} to "
-        f"{s.purpose_open if chat_open and s.purpose_open else s.purpose}."
-        for s in SPECS
-    ]
+    return [_command_item(spec, ticks, chat_open) for spec in SPECS]
 
 
-def command_lines(ticks: bool = True, chat_open: bool = False) -> list[str]:
-    """Every command in the table, one per line with its purpose: what the `hi` and `help` replies teach."""
-    return [f"{BULLET} {item}" for item in _command_items(ticks, chat_open)]
+GREETING_LINES = (
+    ("summon", "pick someone else"),
+    ("status", "see what each session is doing"),
+    ("stop", "stop one session"),
+    ("bye", "close this chat"),
+    ("help", "see every command"),
+)
 
 
-def greeting(ticks: bool = True) -> str:
-    lines = "\n".join(command_lines(ticks, chat_open=True))
+def greeting(ticks: bool = True, rows: Sequence[PeerRow] = (), more: int = 0) -> str:
+    also = "\n".join(f"{BULLET} {_word(word, ticks)} to {purpose}." for word, purpose in GREETING_LINES)
     return _tidy(
-        f"{app_prefix()} On watch. Type a request, no @gator needed.\n\n{lines}\n\n"
-        f"It closes after {in_words(WINDOW_SECONDS)} of quiet."
+        f"{app_prefix()} On watch. Type a request, no @gator needed.\n\n{pick_text(rows, more)}\n\n"
+        f"Also:\n{also}\n\nIt closes after {in_words(WINDOW_SECONDS)} of quiet."
     )
 
 
@@ -362,19 +380,31 @@ def attachment_not_sent() -> str:
     return system_reply(ATTACHMENT_BODY, [ATTACHMENT_OPTION])
 
 
+def _help_groups(ticks: bool) -> str:
+    blocks = []
+    for group in HELP_GROUPS:
+        lines = [f"{BULLET} {_command_item(spec, ticks)}" for spec in SPECS if spec.group == group]
+        blocks.append("\n".join([f"{group}:", *lines]))
+    return "\n\n".join(blocks)
+
+
 def help_text(chat_open: bool = True, ticks: bool = True) -> str:
-    items = _command_items(ticks, chat_open)
+    groups = _help_groups(ticks)
     if chat_open:
-        return system_reply("Here is what you can type.", items)
+        return _tidy(f"{app_prefix()} Here is what you can type.\n\n{groups}")
     request = "`@gator <request>`" if ticks else "@gator <request>"
-    return system_reply(
-        "This chat is closed, so start each message with @gator.",
-        [items[0], f"{request} runs it in your Claude session.", *items[1:]],
+    return _tidy(
+        f"{app_prefix()} This chat is closed, so start each message with @gator.\n\n"
+        f"{BULLET} {_command_item(SPECS[0], ticks)}\n"
+        f"{BULLET} {request} runs it in your Claude session.\n\n{groups}"
     )
 
 
-def already_open() -> str:
-    return system_reply("This chat is already open.", ["Type a request to run it.", "`@gator/help` to see all options."])
+def already_open(rows: Sequence[PeerRow] = (), more: int = 0) -> str:
+    return system_reply(
+        f"This chat is already open.\n\n{pick_text(rows, more)}",
+        ["Type a request to run it.", "`@gator/help` to see all options."],
+    )
 
 
 def back_with_gator() -> str:
@@ -387,7 +417,17 @@ def _back(back: bool) -> str:
 
 def chat_closed_quiet(back: bool = False) -> str:
     return system_reply(
-        f"Chat closed after {in_words(WINDOW_SECONDS)} of quiet.{_back(back)}", ["`@gator/hi` to open it again."]
+        f"Chat closed after {in_words(WINDOW_SECONDS)} of quiet. Start messages with @gator until you reopen it."
+        f"{_back(back)}",
+        ["`@gator/hi` to open it again."],
+    )
+
+
+def chat_closed_hint(ticks: bool = True) -> str:
+    request = "`@gator <request>`" if ticks else "@gator <request>"
+    return system_reply(
+        "This chat is closed, so I did not run that.",
+        [f"{_word('hi', ticks)} to open it and pick an agent.", f"{request} to run it once in your Claude session."],
     )
 
 
@@ -595,12 +635,18 @@ def summon_empty() -> str:
     )
 
 
-def summon_list(rows: Sequence[PeerRow], more: int = 0) -> str:
-    """Gator is 1; the agents Remote can reach follow. Numbers work for PICK_SECONDS."""
+def pick_text(rows: Sequence[PeerRow], more: int = 0) -> str:
+    """Gator is 1, then the agents Remote can reach. With nobody else running, one line says so instead."""
+    if not rows:
+        return f"No other agents are running. You are talking to {settings.agent_name()}."
     lines = [f"1. {gator_row()}", *_numbered(rows)]
     if more:
         lines.append(f"+ {more} more. @gator/summonall to see them.")
-    return system_reply("Who do you want to talk to?\n" + "\n".join(lines) + f"\n\n{SUMMON_FOOTER}", [])
+    return "Who do you want to talk to?\n" + "\n".join(lines) + f"\n\n{SUMMON_FOOTER}"
+
+
+def summon_list(rows: Sequence[PeerRow], more: int = 0) -> str:
+    return system_reply(pick_text(rows, more), [])
 
 
 def summon_all(live: Sequence[PeerRow], asleep: Sequence[PeerRow], older: int = 0) -> str:
@@ -642,6 +688,12 @@ def summon_now_talking(name: str) -> str:
 
 def summon_back() -> str:
     return system_reply(back_with_gator(), [])
+
+
+def pick_closed() -> str:
+    return system_reply(
+        "Your earlier message was not sent: a prompt came up first.", ["Answer it, then send the message again."]
+    )
 
 
 def summon_back_unsent() -> str:
@@ -846,6 +898,61 @@ def peer_refused(name: str, reason: str, permanent: bool = False) -> str:
     return system_reply(f"Did not send to {peer_label(name)}. {reason}", options)
 
 
+def mode_unknown(name: str, bare: bool) -> str:
+    """Asks before typing into a session whose permission mode is not known. `bare` when a plain digit will
+    be read, which needs the chat open."""
+    tag = "" if bare else f"@{gator_name()} "
+    return system_reply(
+        f"Send to {peer_label(name)}? It might edit files or run commands without asking you. "
+        "I can't see its permission setting.\n\n"
+        "1. Send\n2. Don't send\n\n"
+        f"Reply `{tag}1` or `{tag}2`.",
+        [],
+    )
+
+
+def mode_not_sent(name: str) -> str:
+    return system_reply(f"Did not send to {peer_label(name)}.", [])
+
+
+PEER_HOLD_SECONDS = 30 * 60
+
+
+def peer_queued(name: str) -> str:
+    return system_reply(
+        f"Queued for {peer_label(name)}, which is busy. I will send it when its turn ends, for up to {PEER_HOLD_SECONDS // 60} minutes.",
+        [],
+    )
+
+
+def peer_already_queued(name: str) -> str:
+    return system_reply(
+        f"Did not send to {peer_label(name)}. A message to them is already waiting for its turn to end.",
+        ["Wait for it to go, or @gator/cancel to drop it."],
+    )
+
+
+def peer_hold_expired(name: str) -> str:
+    return system_reply(
+        f"Did not send to {peer_label(name)}. It was still busy after {PEER_HOLD_SECONDS // 60} minutes.",
+        ["Send your message again to retry."],
+    )
+
+
+def peer_switched_off(name: str) -> str:
+    return system_reply(
+        f"Did not send to {peer_label(name)}. Remote was switched off before its turn ended.",
+        ["Send your message again once Remote is on."],
+    )
+
+
+def peer_delivery_uncertain(name: str) -> str:
+    return system_reply(
+        f"Could not confirm the message reached {peer_label(name)}.",
+        ["Check that agent before sending it again.", "`@gator/list` to see the agents you can message."],
+    )
+
+
 def peer_limit(name: str, limit: int, wait_seconds: float) -> str:
     return system_reply(
         f"That is {limit} messages to {peer_label(name)} in the last hour, the most allowed. Not sent.",
@@ -985,13 +1092,23 @@ HOLD_REMIND_SECONDS = 600.0
 QUEUE_TTL_SECONDS = 3600.0
 
 
-def which_waiting(word: str, names: list[str], *, digits: bool = True) -> str:
-    """Several sessions have messages waiting and `@gator/cancel` or `@gator/send-anyway` named none: a numbered choice."""
+def which_waiting(
+    word: str, names: list[str], *, digits: bool = True, previews: list[str] | None = None, bare: bool = True
+) -> str:
+    """Several sessions have messages waiting and `@gator/cancel` or `@gator/send-anyway` named none, or a shared name:
+    a numbered choice. `previews` tells apart sessions that share a name, which a typed name cannot; their numbers
+    then need the `@gator` tag unless `bare`, which needs the chat open."""
     verb = "be dropped" if word == "cancel" else "go in after the draft"
-    return system_reply(
-        f"Several sessions have messages waiting. Which one should {verb}?\n" + _typed_choices(word, names, digits),
-        [],
-    )
+    if not previews:
+        choices = _typed_choices(word, names, digits)
+    elif digits:
+        rows = [f"{i}. {peer_label(name)}: “{text}”" for i, (name, text) in enumerate(zip(names, previews), 1)]
+        tag = "" if bare else f"@{gator_name()} "
+        replies = " or ".join(f"`{tag}{i}`" for i in range(1, len(rows) + 1))
+        choices = "\n".join(rows) + f"\nReply {replies}."
+    else:
+        choices = f"Some share a name. Answer the open prompt first, then send `@gator/{word}` again."
+    return system_reply(f"Several sessions have messages waiting. Which one should {verb}?\n" + choices, [])
 
 
 def queue_expired(session: str, count: int, *, project: str | None = None, several: bool = False) -> str:

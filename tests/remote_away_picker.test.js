@@ -11,8 +11,8 @@ const status = (over) => ({
   state: 'off',
   reason: null,
   channels: [
-    { name: 'teams', enabled: true, armed: false },
-    { name: 'slack', enabled: false, armed: false },
+    { name: 'teams', enabled: true, armed: false, link: 'ok' },
+    { name: 'slack', enabled: false, armed: false, link: 'checking' },
   ],
   armed_at: null,
   expires_at: null,
@@ -80,8 +80,8 @@ function setup(
             state: 'on',
             expires_at: 1000 + 12 * HOUR,
             channels: [
-              { name: 'teams', enabled: true, armed: true },
-              { name: 'slack', enabled: false, armed: false },
+              { name: 'teams', enabled: true, armed: true, link: 'ok' },
+              { name: 'slack', enabled: false, armed: false, link: 'checking' },
             ],
           });
         }
@@ -134,11 +134,6 @@ function setup(
       eye.click();
       await flush();
     },
-    async startPicking() {
-      await this.open();
-      find(this.popover(), '.rc-switch').click();
-      await flush();
-    },
   };
 }
 
@@ -149,9 +144,11 @@ const ticked = (node) => rowsIn(node).filter((r) => checkOf(r).checked);
 const confirmButton = (t) => find(t.popover(), '.rc-pick .rc-btn-sm.pri');
 const rowNamed = (node, name) =>
   rowsIn(node).find((r) => find(r, '.rc-ainfo b').textContent === name);
+const listRow = (t) => find(t.popover(), '.rc-listrow');
+const openList = (t) => find(t.popover(), '.rc-listrow .rc-link').click();
 
 (async () => {
-  // the switch opens the picker: nothing is armed, the eye is amber, asking sessions are ticked
+  // the eye opens the picker: nothing is armed and nothing looks on, asking sessions are ticked
   {
     const t = setup([
       row('a1', 'Memory leak', 'open'),
@@ -167,24 +164,20 @@ const rowNamed = (node, name) =>
         preticked: false,
       }),
     ]);
-    await t.startPicking();
+    await t.open();
     assert(find(t.popover(), '.rc-pick'), 'picker is showing');
     assert.deepStrictEqual(
       t.calls.filter((c) => c.startsWith('POST')),
       [],
       'nothing is turned on yet',
     );
-    assert.strictEqual(find(t.eye, '.gator-eye').getAttribute('data-state'), 'warn');
-    assert.strictEqual(
-      find(t.eye, '.rc-tip').textContent,
-      'Remote control: Pick sessions to start',
-    );
-    assert(t.popover().textContent.includes('Pick sessions to start'));
-    assert.strictEqual(
-      find(t.popover(), '.rc-switch').getAttribute('aria-checked'),
-      'true',
-      'the switch shows on while the picker is open',
-    );
+    assert.strictEqual(find(t.eye, '.gator-eye').getAttribute('data-state'), 'off');
+    assert.strictEqual(find(t.eye, '.rc-tip').textContent, 'Gator off duty');
+    assert(t.popover().textContent.includes('Choose sessions'));
+    assert(t.popover().textContent.includes('Remote control is off. Tick the sessions'));
+    assert.strictEqual(find(t.popover(), '.rc-switch'), null, 'the button is the only turn-on');
+    assert.strictEqual(t.popover().dataset.t, undefined, 'no amber border while choosing');
+    assert.strictEqual(find(t.popover(), '.rc-pick .rc-pa .rc-link').textContent, 'Cancel');
     assert.strictEqual(
       find(rowNamed(t.popover(), 'Design Head'), '.rc-aname b').title,
       'Design Head',
@@ -214,7 +207,7 @@ const rowNamed = (node, name) =>
     );
     assert.strictEqual(find(rowNamed(t.popover(), 'Memory leak'), '.rc-awarn'), null);
     assert(find(t.popover(), '.rc-away'), 'the scrolling list');
-    assert.strictEqual(confirmButton(t).textContent, 'Confirm 2 sessions');
+    assert.strictEqual(confirmButton(t).textContent, 'Turn on with 2 sessions');
     assert(
       t
         .popover()
@@ -225,21 +218,24 @@ const rowNamed = (node, name) =>
 
     // a warned session can be ticked by hand
     checkOf(rowNamed(t.popover(), 'Wild one')).click();
-    assert.strictEqual(confirmButton(t).textContent, 'Confirm 3 sessions');
+    assert.strictEqual(confirmButton(t).textContent, 'Turn on with 3 sessions');
     checkOf(rowNamed(t.popover(), 'Wild one')).click();
     // one ticked reads in the singular, none turns Remote on without sessions
     checkOf(rowNamed(t.popover(), 'Design Head')).click();
-    assert.strictEqual(confirmButton(t).textContent, 'Confirm 1 session');
+    assert.strictEqual(confirmButton(t).textContent, 'Turn on with 1 session');
     checkOf(rowNamed(t.popover(), 'Memory leak')).click();
     assert.strictEqual(confirmButton(t).textContent, 'Turn on without sessions');
     checkOf(rowNamed(t.popover(), 'Memory leak')).click();
 
-    // Confirm sends the ticked ids; the eye turns on
+    // Turn on sends the ticked ids; the eye turns on and the list closes to one row
     confirmButton(t).click();
     await flush();
     assert.deepStrictEqual(t.posted, [['a1']]);
     assert(!find(t.popover(), '.rc-pick'), 'the picker is gone');
     assert.strictEqual(find(t.eye, '.gator-eye').getAttribute('data-state'), 'on');
+    assert.strictEqual(rowsIn(t.popover()).length, 0, 'no checkboxes once it is on');
+    assert(listRow(t).textContent.startsWith('1 session on your list'));
+    assert.strictEqual(find(listRow(t), '.rc-link').textContent, 'Change');
   }
 
   // sessions that are not running: a second list, never pre-ticked, resumed on confirm
@@ -249,7 +245,7 @@ const rowNamed = (node, name) =>
       row('n1', 'Old one', 'not_running', { project_id: 'Site' }),
       row('n2', 'Older one', 'not_running'),
     ]);
-    await t.startPicking();
+    await t.open();
     assert.deepStrictEqual(names(t.popover()), ['Memory leak']);
     const link = find(t.popover(), '.rc-link');
     assert.strictEqual(link.textContent, 'Add a session that is not running (2)');
@@ -266,25 +262,25 @@ const rowNamed = (node, name) =>
     assert.strictEqual(find(old, '.rc-astat').textContent, 'Not running');
     assert.strictEqual(
       find(old, '.rc-astat').getAttribute('title'),
-      'Not running sessions resume when you confirm.',
+      'Not running sessions resume when you turn on.',
     );
-    assert(t.popover().textContent.includes('Not running sessions resume when you confirm.'));
+    assert(t.popover().textContent.includes('Not running sessions resume when you turn on.'));
     assert.strictEqual(checkOf(old).checked, false);
     assert(!t.popover().textContent.includes('Gator resumes'));
     checkOf(old).click();
-    assert(t.popover().textContent.includes('Gator resumes 1 session when you confirm.'));
+    assert(t.popover().textContent.includes('Gator resumes 1 session when you turn on.'));
     assert(
-      !t.popover().textContent.includes('Not running sessions resume when you confirm.'),
+      !t.popover().textContent.includes('Not running sessions resume when you turn on.'),
       'only one note shows while a not-running session is ticked',
     );
     checkOf(old).click();
-    assert(t.popover().textContent.includes('Not running sessions resume when you confirm.'));
+    assert(t.popover().textContent.includes('Not running sessions resume when you turn on.'));
     assert(!t.popover().textContent.includes('Gator resumes'));
     checkOf(old).click();
-    assert.strictEqual(confirmButton(t).textContent, 'Confirm 2 sessions');
+    assert.strictEqual(confirmButton(t).textContent, 'Turn on with 2 sessions');
     checkOf(rowNamed(t.popover(), 'Older one')).click();
-    assert(t.popover().textContent.includes('Gator resumes 2 sessions when you confirm.'));
-    assert.strictEqual(confirmButton(t).textContent, 'Confirm 3 sessions');
+    assert(t.popover().textContent.includes('Gator resumes 2 sessions when you turn on.'));
+    assert.strictEqual(confirmButton(t).textContent, 'Turn on with 3 sessions');
     checkOf(rowNamed(t.popover(), 'Older one')).click();
     confirmButton(t).click();
     await flush();
@@ -294,7 +290,7 @@ const rowNamed = (node, name) =>
   // nothing is open: the empty state, the second list opens itself, Turn on without sessions
   {
     const t = setup([row('n1', 'Old one', 'not_running')]);
-    await t.startPicking();
+    await t.open();
     await flush();
     assert(
       t
@@ -314,24 +310,24 @@ const rowNamed = (node, name) =>
   // closing the popover abandons the pick: the eye is back to off and nothing was sent
   {
     const t = setup([row('a1', 'Memory leak', 'open')]);
-    await t.startPicking();
+    await t.open();
     key(t.doc, 'Escape');
     assert.strictEqual(t.popover(), null);
     assert.strictEqual(find(t.eye, '.gator-eye').getAttribute('data-state'), 'off');
     assert.deepStrictEqual(t.posted, []);
     t.eye.click();
     await flush();
-    assert(!find(t.popover(), '.rc-pick'), 'reopening starts from the switch again');
+    assert.strictEqual(ticked(t.popover()).length, 1, 'reopening starts a fresh pick');
   }
 
-  // after Confirm the list stays: untick removes at once, a new session waits under Not on your list
+  // once on, Change opens the list: untick removes at once, a new session waits under Not on your list
   {
     const t = setup([
       row('a1', 'Memory leak', 'open'),
       row('a2', 'Design Head', 'asleep'),
       row('e1', 'Gone one', 'ended'),
     ]);
-    await t.startPicking();
+    await t.open();
     // an ended row that was kept as a wake target is not offered before Confirm as running
     assert.deepStrictEqual(names(t.popover()), ['Memory leak', 'Design Head']);
     confirmButton(t).click();
@@ -345,7 +341,11 @@ const rowNamed = (node, name) =>
       row('a9', 'Fresh one', 'open', { new: true }),
     ]);
     await t.inst.refresh();
+    assert(!t.popover().textContent.includes('Changes save as you tick.'));
+    openList(t);
     const pop = t.popover();
+    assert.strictEqual(find(listRow(t), '.rc-link').textContent, 'Done');
+    assert(pop.textContent.includes('Changes save as you tick.'));
     assert(pop.textContent.includes('On your list'));
     assert(pop.textContent.includes('Not on your list'));
     assert(pop.textContent.includes('New sessions aren’t added automatically.'));
@@ -374,11 +374,12 @@ const rowNamed = (node, name) =>
   // an ended chosen session stays on the list with its status text until it is unticked
   {
     const t = setup([row('a1', 'Memory leak', 'open'), row('a2', 'Opus', 'open')]);
-    await t.startPicking();
+    await t.open();
     confirmButton(t).click();
     await flush();
     t.setRows([row('a1', 'Memory leak', 'open'), row('a2', 'Opus', 'ended')]);
     await t.inst.refresh();
+    openList(t);
     const opus = rowNamed(t.popover(), 'Opus');
     assert(opus.textContent.includes('Ended, restart from chat'));
     assert.strictEqual(checkOf(opus).checked, true);
@@ -391,9 +392,8 @@ const rowNamed = (node, name) =>
   {
     const t = setup([row('a1', 'Memory leak', 'open')], { hold: ['/api/remote/away'] });
     await t.open();
-    find(t.popover(), '.rc-switch').click();
-    await flush();
     assert(find(t.popover(), '.rc-pick'), 'the picker is open before the list answered');
+    assert.strictEqual(t.doc.activeElement, t.popover(), 'focus waits on the popover');
     assert(find(t.popover(), '.rc-skel').textContent.includes('Looking for your sessions'));
     assert.strictEqual(rowsIn(t.popover()).length, 0);
     assert(confirmButton(t).disabled, 'Confirm waits for the list');
@@ -404,23 +404,66 @@ const rowNamed = (node, name) =>
     await flush();
     assert.strictEqual(find(t.popover(), '.rc-skel'), null);
     assert.deepStrictEqual(names(t.popover()), ['Memory leak']);
-    assert.strictEqual(confirmButton(t).textContent, 'Confirm 1 session');
+    assert.strictEqual(confirmButton(t).textContent, 'Turn on with 1 session');
     assert(!confirmButton(t).disabled);
+    assert.strictEqual(t.doc.activeElement, find(t.popover(), '.rc-check'));
   }
 
-  // cancelling the picker puts the switch back off and arms nothing
+  // the list row counts the sessions, and is closed again every time the popover opens
   {
-    const t = setup([row('a1', 'Memory leak', 'open')]);
-    await t.startPicking();
-    assert.strictEqual(find(t.popover(), '.rc-switch').getAttribute('aria-checked'), 'true');
+    const t = setup([row('a1', 'Memory leak', 'open'), row('a2', 'Opus', 'open')]);
+    await t.open();
+    confirmButton(t).click();
+    await flush();
+    assert(listRow(t).textContent.startsWith('2 sessions on your list'));
+    openList(t);
+    assert.strictEqual(rowsIn(t.popover()).length, 2);
+    openList(t);
+    assert.strictEqual(rowsIn(t.popover()).length, 0, 'Done closes it');
+    assert.strictEqual(find(listRow(t), '.rc-link').textContent, 'Change');
+    openList(t);
+    key(t.doc, 'Escape');
+    t.eye.click();
+    await flush();
+    assert.strictEqual(rowsIn(t.popover()).length, 0, 'closed again on reopening');
+
+    // turned off and on again: closed
+    openList(t);
     find(t.popover(), '.rc-switch').click();
     await flush();
-    assert.strictEqual(find(t.popover(), '.rc-pick'), null, 'the picker closed');
-    assert.strictEqual(find(t.popover(), '.rc-switch').getAttribute('aria-checked'), 'false');
+    assert.strictEqual(t.popover(), null, 'turning off closes the popover');
+    t.eye.click();
+    await flush();
+    confirmButton(t).click();
+    await flush();
+    assert.strictEqual(rowsIn(t.popover()).length, 0);
+  }
+
+  // nothing on the list: the row says so and offers Add
+  {
+    const t = setup([row('a1', 'Memory leak', 'open')]);
+    await t.open();
+    checkOf(rowNamed(t.popover(), 'Memory leak')).click();
+    confirmButton(t).click();
+    await flush();
+    assert(listRow(t).textContent.startsWith('No sessions on your list'));
+    assert.strictEqual(find(listRow(t), '.rc-link').textContent, 'Add');
+    openList(t);
+    assert.strictEqual(find(listRow(t), '.rc-link').textContent, 'Done');
+    assert.deepStrictEqual(names(t.popover()), ['Memory leak']);
+  }
+
+  // Cancel closes the popover without turning anything on
+  {
+    const t = setup([row('a1', 'Memory leak', 'open')]);
+    await t.open();
+    find(t.popover(), '.rc-pick .rc-pa .rc-link').click();
+    await flush();
+    assert.strictEqual(t.popover(), null);
+    assert.strictEqual(t.doc.activeElement, t.eye);
     assert.deepStrictEqual(
       t.calls.filter((c) => c.startsWith('POST')),
       [],
-      'nothing was armed',
     );
   }
 
@@ -435,25 +478,25 @@ const rowNamed = (node, name) =>
       ],
       { remembered: ['n1'] },
     );
-    await t.startPicking();
+    await t.open();
     await flush();
     const note = () => {
       const kids = find(t.popover(), '.rc-pick').children;
       const at = kids.findIndex((k) => k.textContent.startsWith('Gator resumes'));
       return at < 0 ? null : { text: kids[at].textContent, before: kids[at + 1] };
     };
-    assert.strictEqual(note().text, 'Gator resumes 1 session when you confirm.');
+    assert.strictEqual(note().text, 'Gator resumes 1 session when you turn on.');
     assert(find(note().before, '.pri'), 'it is directly above Confirm, outside the scrolling body');
     find(t.popover(), '.rc-link').click();
     await flush();
-    assert.strictEqual(note().text, 'Gator resumes 1 session when you confirm.', 'collapsed');
+    assert.strictEqual(note().text, 'Gator resumes 1 session when you turn on.', 'collapsed');
     find(t.popover(), '.rc-link').click();
     await flush();
     find(t.popover(), '.rc-search').value = 'other';
     find(t.popover(), '.rc-search').listeners.input[0]();
-    assert.strictEqual(note().text, 'Gator resumes 1 session when you confirm.', 'filtered');
+    assert.strictEqual(note().text, 'Gator resumes 1 session when you turn on.', 'filtered');
     rowsIn(t.popover())[1].querySelector('.rc-check').click();
-    assert.strictEqual(note().text, 'Gator resumes 2 sessions when you confirm.');
+    assert.strictEqual(note().text, 'Gator resumes 2 sessions when you turn on.');
     rowsIn(t.popover())[1].querySelector('.rc-check').click();
     key(t.doc, 'Escape');
     rowsIn(t.popover())[1].querySelector('.rc-check').click();
@@ -463,7 +506,7 @@ const rowNamed = (node, name) =>
   // the lists keep their height cap only while the popover body does not scroll
   {
     const t = setup([row('a1', 'Memory leak', 'open')]);
-    await t.startPicking();
+    await t.open();
     assert(t.popover().classList.contains('rc-capped'), 'it fits, so the caps stay');
     const body = find(t.popover(), '.rc-pick-body');
     body.scrollHeight = 500;
@@ -490,6 +533,7 @@ const rowNamed = (node, name) =>
     await flush();
     assert(t.calls.includes('POST /api/remote/disarm'));
     assert.strictEqual(find(t.eye, '.gator-eye').getAttribute('data-state'), 'off');
+    assert.strictEqual(t.popover(), null);
     t.release();
     await flush();
   }
@@ -498,7 +542,7 @@ const rowNamed = (node, name) =>
   {
     const many = Array.from({ length: 12 }, (_, i) => row('n' + i, 'Old ' + i, 'not_running'));
     const t = setup([row('a1', 'Memory leak', 'open'), ...many], { cold: true });
-    await t.startPicking();
+    await t.open();
     const link = find(t.popover(), '.rc-link');
     assert.strictEqual(link.textContent, 'Add a session that is not running');
     link.click();
@@ -519,7 +563,7 @@ const rowNamed = (node, name) =>
   // a failed lookup says so and can be retried
   {
     const t = setup([row('a1', 'Memory leak', 'open'), row('n1', 'Old one', 'not_running')]);
-    await t.startPicking();
+    await t.open();
     t.failIdle(true);
     find(t.popover(), '.rc-link').click();
     await flush();
@@ -538,7 +582,7 @@ const rowNamed = (node, name) =>
     const many = Array.from({ length: 12 }, (_, i) => row('n' + i, 'Old ' + i, 'not_running'));
     many.push(row('x1', 'Billing report', 'not_running'));
     const t = setup([row('a1', 'Memory leak', 'open'), ...many]);
-    await t.startPicking();
+    await t.open();
     find(t.popover(), '.rc-link').click();
     await flush();
     const search = () => find(t.popover(), '.rc-search');
@@ -585,7 +629,7 @@ const rowNamed = (node, name) =>
     const heading = (more) => 'Add a session that is not running (' + (more ? '20+' : '20') + ')';
     for (const more of [true, false]) {
       const t = setup([row('a1', 'Memory leak', 'open'), ...many], { more });
-      await t.startPicking();
+      await t.open();
       assert.strictEqual(link(t), heading(more));
       find(t.popover(), '.rc-link').click();
       await flush();
@@ -615,7 +659,7 @@ const rowNamed = (node, name) =>
       ],
       { nowMs: noon },
     );
-    await t.startPicking();
+    await t.open();
     find(t.popover(), '.rc-link').click();
     await flush();
     const line = (name) =>
@@ -645,7 +689,7 @@ const rowNamed = (node, name) =>
       ],
       { remembered: ['n1'] },
     );
-    await t.startPicking();
+    await t.open();
     await flush();
     const checks = () =>
       rowsIn(t.popover()).map((r) => [
@@ -666,7 +710,7 @@ const rowNamed = (node, name) =>
   // the popover fits a short window: it is capped to the space under the eye and the list scrolls
   {
     const t = setup([row('a1', 'Memory leak', 'open')], { height: 600 });
-    await t.startPicking();
+    await t.open();
     const pop = t.popover();
     const max = parseInt(pop.style.maxHeight, 10);
     assert(max >= 160 && max <= 600, 'max-height ' + pop.style.maxHeight);
@@ -687,6 +731,7 @@ const rowNamed = (node, name) =>
     assert(/\.rc-pick-body::-webkit-scrollbar-thumb/.test(css));
     assert(/\.rc-capped \.rc-away \{[^}]*max-height/.test(css));
     assert(!/^\.rc-away \{[^}]*max-height/m.test(css), 'no cap unless capped');
+    assert(/\.rc-listrow \{[^}]*justify-content: space-between;/.test(css));
     assert(/\.rc-search \{[^}]*var\(--surface\);[^}]*1px solid var\(--border\);/.test(css));
     assert(/\.rc-search:focus-visible \{[^}]*outline: 2px solid/.test(css));
     assert(/\[data-theme='light'\] \.rc-pop \{\s*--rc-thumb: color-mix/.test(css));

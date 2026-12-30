@@ -30,6 +30,7 @@ import claude_model_picker
 import generic_agent
 from llm import gateway
 from llm import registry as llm_registry
+from remote import away
 from security import verify_csrf
 
 logger = logging.getLogger(__name__)
@@ -476,6 +477,9 @@ async def _open_terminal(
             await asyncio.to_thread(gateway.check_claude_format, llm_registry.get_active_profile())
         binding = generic_agent.effective_binding(req.agent)
         extra = binding[0] if binding else ()
+        if resume is not None and permission_mode is None and req.agent == "claude":
+            # A tab reopened at the desk has to stay reachable from chat.
+            permission_mode = await asyncio.to_thread(away.saved_mode, resume["id"])
         mode_flag = agent_state.RESUME_MODE_FLAGS.get(permission_mode or "") if resume is not None else None
         if mode_flag and req.agent == "claude":
             extra = (*extra, "--permission-mode", mode_flag)

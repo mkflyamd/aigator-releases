@@ -34,7 +34,10 @@ def _own_user_id() -> str:
     stored = _load_token().get("user") or ""
     if stored:
         return stored
-    return str(_api("auth.test").get("user_id") or "")
+    who = _api("auth.test")
+    if who.get("error"):  # say Slack's own code (not_authed), or "signed out" reads as a missing user id
+        raise RuntimeError(f"Slack did not accept the sign-in: {who['error']}")
+    return str(who.get("user_id") or "")
 
 
 def _unescape(text: str) -> str:

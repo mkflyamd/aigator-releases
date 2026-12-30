@@ -13,7 +13,8 @@ import time
 import agent_state
 import agent_suspend
 from remote.peers import SAFE_MODES, Peer, WakeGateway
-from remote.state import State
+from remote.master import Master
+from remote.state import State, shared
 
 _log = logging.getLogger(__name__)
 
@@ -51,9 +52,12 @@ def handle(name: str, session_id: str = "") -> str:
 
 
 def warning(mode: str | None) -> str:
-    if mode is None or mode in SAFE_MODES:
+    # Chat may message an accept-edits tab, but its file edits go unasked, so the away list still says so.
+    if mode == "acceptEdits":
+        return WARN_EDITS
+    if mode in (None, agent_state.UNKNOWN_MODE) or mode in SAFE_MODES:
         return ""
-    return WARN_EDITS if mode == "acceptEdits" else WARN_BYPASS
+    return WARN_BYPASS
 
 
 def _row(entry: dict, state: str, mode: str | None) -> dict:
@@ -66,7 +70,7 @@ def _row(entry: dict, state: str, mode: str | None) -> dict:
         "state": state,
         "mode": mode,
         "warning": warning(mode),
-        "preticked": state in (OPEN, ASLEEP) and (mode is None or mode in SAFE_MODES),
+        "preticked": state in (OPEN, ASLEEP) and not warning(mode),
         "pty_id": entry.get("pty_id", ""),
     }
     if entry.get("last_active_at"):
@@ -387,6 +391,14 @@ def chosen(state: State) -> list[dict] | None:
     return None if away is None else list(away.get("sessions", []))
 
 
+def saved_mode(session_id: str) -> str | None:
+    """The last mode a chosen session reported, while Remote is on. Blocking."""
+    state = shared()
+    if not Master(state).active():
+        return None
+    return next((s.get("mode") for s in chosen(state) or [] if s["session_id"] == session_id), None)
+
+
 def find_chosen(entries: list[dict], word: str) -> list[dict]:
     """Chosen sessions that a typed name, session id or its first eight characters picks."""
     word = word.casefold()
@@ -404,6 +416,8 @@ def wake_entry(entry: dict) -> dict:
     kept for it. Blocking."""
     for pty_id, record in agent_suspend.all_records().items():
         if record.get("session_id") == entry["session_id"]:
+            if entry.get("mode") and not record.get("mode"):
+                record = agent_suspend.set_mode(pty_id, entry["mode"]) or record
             return _as_entry(pty_id, record)
     record = {
         "agent": entry["agent"],
@@ -441,6 +455,8 @@ def sweep(state: State, now: float | None = None, entries: list[dict] | None = N
                 s["missing_since"] = None
                 continue
             if row is not None and row["state"] in (OPEN, ASLEEP):
+                # A reopened terminal reports none until a prompt, so the last one is kept to resume in.
+                s["mode"] = row["mode"] or s.get("mode")
                 if s.get("ended_at") or s.get("missing_since"):
                     s["ended_at"], s["missing_since"], s["notified"] = None, None, []
                     forget_ended(sid)

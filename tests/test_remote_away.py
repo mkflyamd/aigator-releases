@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 import agent_state
 import agent_suspend
 import agent_wake
-from remote import away, commands, status
+from remote import away, commands, peers, status
 from remote.commands import parse
 from remote.master import ARM_SECONDS, Master
 from remote.state import State
@@ -295,6 +295,42 @@ def test_a_session_being_resumed_is_not_called_ended(tmp_path):
     assert state.away()["sessions"][0]["ended_at"] is None
     away.end_resume("s-1")
     assert away.resuming("s-1") is False
+
+
+def test_the_last_reported_mode_is_remembered_and_a_blank_one_does_not_erase_it(tmp_path, monkeypatch):
+    state = State(tmp_path / "s.json")
+    set_list(state, chosen_entry("s-1", mode=None))
+    reported = {"mode": "default"}
+    monkeypatch.setattr(agent_state, "read_mode", lambda pty: reported["mode"])
+
+    def saved_after_a_sweep(mode):
+        reported["mode"] = mode
+        away.sweep(state, 100.0, entries=[entry("Chosen", session_id="s-1")])
+        return state.away()["sessions"][0]["mode"]
+
+    assert saved_after_a_sweep("default") == "default"
+    assert saved_after_a_sweep(None) == "default", "a reopened terminal has not reported one yet"
+    assert saved_after_a_sweep("acceptEdits") == "acceptEdits", "the latest reported mode wins"
+
+
+def test_the_wake_entry_gives_a_record_without_a_mode_the_remembered_one(tmp_path):
+    record = {"agent": "claude", "project_id": "budget", "session_id": "s-1", "title": "One", "at": 5.0}
+    agent_suspend._remember("old-pty", record, 5.0)
+    assert away.wake_entry(chosen_entry("s-1", mode="plan"))["mode"] == "plan"
+    assert agent_suspend.suspended_record("old-pty") == {**record, "mode": "plan"}
+
+
+def test_the_wake_entry_keeps_the_mode_a_record_already_has(tmp_path):
+    record = {"agent": "claude", "project_id": "budget", "session_id": "s-1", "title": "One", "mode": "default", "at": 5.0}
+    agent_suspend._remember("old-pty", record, 5.0)
+    away.wake_entry(chosen_entry("s-1", mode="auto"))
+    assert agent_suspend.suspended_record("old-pty")["mode"] == "default"
+
+
+def test_an_agent_with_no_reported_mode_is_refused_with_what_to_do():
+    with pytest.raises(agent_wake.WakeRefused) as raised:
+        peers._judge_mode(None)
+    assert raised.value.code == "unknown_mode" and raised.value.reason.endswith("Type anything in its tab first.")
 
 
 def test_each_channel_hears_of_an_ended_session_once(tmp_path):
@@ -1123,3 +1159,7 @@ def test_confirming_over_the_route_remembers_the_choice_for_the_next_picker(clie
     assert body["confirmed"] is False
     assert {r["name"]: r["preticked"] for r in body["sessions"]} == {"One": False, "Two": True}
     assert state.last_away()["ids"] == ["s-2"]
+
+
+def test_a_mode_that_was_forgotten_carries_no_warning():
+    assert away.warning("unknown") == ""

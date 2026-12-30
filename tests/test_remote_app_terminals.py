@@ -10,6 +10,7 @@ import agent_handoff
 import agent_state
 from remote import prompts
 from remote.master import Master
+from remote.runner import _Menu
 from remote.bystanders import LocalTerminalWatch, Seen
 from routes import terminal
 from tests.test_remote_chat_window import opened, say
@@ -54,8 +55,8 @@ def w(tmp_path):
 
 PERMISSION = (
     "[🐊 Claude · Budget] Needs you: permission.\n"
-    "Tool: Bash\nCommand: echo hi > out.txt\n\n"
-    "Next:\n• `allow` to allow once.\n• `deny` to deny."
+    "Tool: Bash\nCommand:\n```\necho hi > out.txt\n```\n\n"
+    "Next:\n• `1` to allow once.\n• `2` to deny."
 )
 
 
@@ -93,22 +94,21 @@ async def test_a_terminal_already_waiting_says_how_long_from_one_minute(w, secon
 @pytest.mark.parametrize(
     "payload",
     [
-        ask(question(multi=True)),
-        ask(question(), question("Second?")),
+        ask(question(), question("Second?", labels=())),
         {"tool_name": "ExitPlanMode", "tool_input": {"plan": "x"}},
         {"tool_name": "mcp__x__y", "tool_input": {}},
     ],
 )
-async def test_what_cannot_be_answered_in_chat_is_posted_and_says_to_open_the_app(w, payload):
+async def test_what_cannot_be_answered_in_chat_is_posted_with_a_way_on_from_chat(w, payload):
     await opened(w)
     w.channel.posted.clear()
     await waiting_terminal(w, payload=payload)
     [message] = w.channel.posted
-    assert message.startswith("[🐊 Claude · Budget] Needs you:") and "Open AI Gator" in message
+    assert message.startswith("[🐊 Claude · Budget] Needs you:") and "`@gator/esc`" in message
     [record] = routed(w)
     await quote_reply(w, record["message_id"], "allow")
     assert w.host.typed == []
-    assert "AI Gator" in w.channel.posted[-1]
+    assert "`@gator/esc` cancels it." in w.channel.posted[-1]
 
 
 async def test_a_question_is_posted_with_its_text_and_numbered_options_and_a_number_answers_it(w):
@@ -208,7 +208,7 @@ async def test_a_reply_written_before_the_terminal_prompt_was_first_seen_is_not_
     w.channel.posted.clear()
     await say(w, "allow", age=200)
     assert w.host.typed == []
-    assert w.channel.posted[-1].startswith("[🐊 Claude · Budget] Not sent: that was for an earlier question.")
+    assert w.channel.posted[-1].startswith("[🐊 Claude · Budget] Not sent: you sent that before this appeared, so send your answer again.")
 
 
 async def test_a_quote_reply_to_an_earlier_prompt_of_the_terminal_is_not_typed_into_the_current_one(w):
@@ -321,11 +321,11 @@ def test_the_real_watch_reports_a_question_with_its_text_and_options(terminals):
     assert [c.label for c in seen.prompt.choices] == ["Red", "Blue"]
 
 
-def test_the_real_watch_keeps_an_app_only_prompt_app_only(terminals):
+def test_the_real_watch_reports_a_multi_select_question_as_answerable(terminals):
     terminals[T1] = {"project_id": "Budget"}
     hook_files(T1, ask(question(multi=True)))
     [seen] = LocalTerminalWatch().waiting(set())
-    assert seen.prompt.kind == prompts.APP_ONLY and not seen.prompt.answerable
+    assert seen.prompt.kind == prompts.QUESTION and seen.prompt.answerable and seen.prompt.multi
 
 
 def test_the_real_watch_shows_a_terminal_that_wrote_no_prompt_as_app_only(terminals):
@@ -357,3 +357,61 @@ def test_the_real_watch_skips_a_terminal_the_user_typed_in_after_the_prompt(term
     assert LocalTerminalWatch().waiting(set()) == []
     typed.last_user_input = at - 5
     assert len(LocalTerminalWatch().waiting(set())) == 1
+
+
+async def test_a_tagged_answer_in_own_words_reaches_the_one_waiting_app_terminal(w):
+    await opened(w)
+    await waiting_terminal(w, payload=ask(question()))
+    await say(w, "@gator a third way")
+    assert w.host.typed == [("term-1", (prompts.DOWN, prompts.DOWN, "a third way", prompts.ENTER))]
+
+
+async def test_plain_words_answer_the_one_waiting_app_terminal_question(w):
+    await opened(w)
+    await waiting_terminal(w, payload=ask(question()))
+    w.clock.now += 10
+    await say(w, "a third way")
+    assert [pty for pty, _keys in w.host.typed] == ["term-1"]
+    assert "a third way" in w.host.typed[0][1]
+
+
+async def test_plain_words_sent_before_the_app_terminal_question_are_not_typed_into_it(w):
+    await opened(w)
+    w.clock.now += 100
+    await waiting_terminal(w, payload=ask(question()))
+    await say(w, "remember to buy milk", age=200)
+    assert w.host.typed == []
+
+
+async def test_plain_words_with_a_started_question_and_a_terminal_question_ask_which_one(w):
+    await opened(w)
+    await say(w, "run the tests")
+    w.host.states["pty-1"] = {"state": "asking", "at": w.clock.now + 5}
+    w.host.prompts["pty-1"] = prompts.parse(ask(question()), w.clock.now + 5)
+    await w.runner.tick()
+    await waiting_terminal(w, "term-1", PROJECTS[1], ask(question()))
+    w.clock.now += 30
+    w.channel.posted.clear()
+    await say(w, "a third way")
+    assert w.host.typed == []
+    assert "Which one?" in w.channel.posted[-1]
+
+
+async def test_tagged_words_with_two_waiting_questions_ask_which_one(w):
+    await opened(w)
+    w.terminals.add("term-1", BUDGET, ask(question()), at=w.clock.now)
+    w.terminals.add("term-2", PROJECTS[1], ask(question()), at=w.clock.now)
+    await w.runner.tick()
+    await waited(w)
+    w.channel.posted.clear()
+    await say(w, "@gator a third way")
+    assert w.host.typed == []
+    assert "Which one?" in w.channel.posted[-1]
+
+
+async def test_a_number_sent_after_a_new_prompt_answers_it_and_not_an_older_list(w):
+    await opened(w)
+    w.runner._menu = _Menu(w.clock(), {1: None, 2: None})
+    await waiting_terminal(w, payload=ask(question("Pick the colour", ("Red", "Blue"))))
+    await say(w, "2")
+    assert [pty for pty, _ in w.host.typed] == ["term-1"]

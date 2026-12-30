@@ -274,7 +274,7 @@ async def test_a_quote_reply_to_a_draft_is_refused_and_types_nothing(w):
 async def test_a_quote_reply_to_a_long_command_only_accepts_deny(w):
     await opened(w)
     await say(w, "run the tests")
-    await show(w, "pty-1", {**BASH_PERMISSION, "tool_input": {"command": "echo " + "x" * 400}})
+    await show(w, "pty-1", {**BASH_PERMISSION, "tool_input": {"command": "echo " + "x" * prompts.COMMAND_MAX_CHARS}})
     posted = routed(w)[0]["message_id"]
     await quote_reply(w, posted, "allow")
     assert w.host.typed == []
@@ -330,10 +330,10 @@ async def test_a_quote_reply_types_nothing_when_the_user_typed_at_the_terminal_a
 
 
 async def test_a_quote_reply_allow_for_a_tool_outside_bash_edit_and_write_is_refused(real):
-    posted = await real_prompt(real, {"tool_name": "WebFetch", "tool_input": {"url": "https://example.com"}})
+    posted = await real_prompt(real, {"tool_name": "WebSearch", "tool_input": {"query": "gators"}})
     await quote_reply(real, posted, "allow")
     assert real.keys == []
-    assert "Not sent: this one has to be answered in AI Gator." in real.channel.posted[-1]
+    assert "Not sent: chat cannot answer this one. `@gator/esc` cancels it." in real.channel.posted[-1]
     assert "`allow`" not in real.channel.posted[-1]
 
 

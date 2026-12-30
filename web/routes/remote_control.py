@@ -27,14 +27,14 @@ class AwayRequest(BaseModel):
 
 @router.get("/api/remote/status")
 async def remote_status():
-    return {**status.compute(shared()), **loop.overview()}
+    return {**status.compute(shared()), **await loop.overview()}
 
 
 @router.post("/api/remote/held/{action}", dependencies=[Depends(verify_csrf)])
 async def remote_held(action: Literal["send-anyway", "cancel"], body: HeldRequest):
     if not await loop.resolve_held(action, body.session_id):
         raise HTTPException(status_code=409, detail="Nothing is waiting to send for that chat.")
-    return {**status.compute(shared()), **loop.overview()}
+    return {**status.compute(shared()), **await loop.overview()}
 
 
 @router.post("/api/remote/arm", dependencies=[Depends(verify_csrf)])

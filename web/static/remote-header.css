@@ -229,6 +229,9 @@
 .rc-pop[data-t='warn'][data-bar='ok'] .rc-bar i {
   background: var(--accent);
 }
+.rc-pop[data-bar='quiet'] .rc-bar i {
+  background: var(--border2);
+}
 .rc-note {
   margin: 0;
   font-size: 13px;
@@ -271,6 +274,7 @@
   display: inline-flex;
   gap: 6px;
   align-items: center;
+  white-space: nowrap;
 }
 .rc-pl {
   font-size: 11px;
@@ -330,10 +334,6 @@
   background: var(--text-dim);
   transition: transform 0.15s;
 }
-.rc-switch[aria-disabled='true'] {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
 .rc-switch[aria-checked='true'] {
   background: var(--accent);
   border-color: var(--accent);
@@ -361,21 +361,12 @@
   text-underline-offset: 2px;
   cursor: pointer;
 }
+.rc-link:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 .rc-link:hover {
   color: var(--accent);
-}
-.rc-first {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface2);
-}
-.rc-first b {
-  font-size: 13px;
-  font-weight: 650;
 }
 .rc-pop > .rc-pa {
   align-self: flex-start;
@@ -657,6 +648,24 @@
   .rc-skel-bar {
     animation: none;
   }
+}
+.rc-pick .rc-pa {
+  justify-content: flex-end;
+  align-items: center;
+  gap: 16px;
+}
+.rc-pick .rc-pa .rc-link,
+.rc-listrow .rc-link {
+  align-self: center;
+}
+.rc-listrow {
+  flex: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
 }
 .rc-btn-sm:disabled {
   opacity: 0.5;

@@ -18,7 +18,7 @@ from typing import Awaitable, Callable
 
 from remote import commands, prompts
 from remote.guard import limit
-from remote.session_host import DraftHeld as HostDraftHeld, Declined, HostError, InUse as HostInUse, NoTypedAnswer, NotSubmitted as HostNotSubmitted, OpenElsewhere, Project, RestoredSession, SessionHost, StalePrompt
+from remote.session_host import DraftHeld as HostDraftHeld, Declined, HostError, InUse as HostInUse, NoTypedAnswer, NotSubmitted as HostNotSubmitted, OpenElsewhere, Project, RestoredSession, SessionHost, StalePrompt, Unproven
 from remote.state import State
 
 _log = logging.getLogger(__name__)
@@ -201,6 +201,12 @@ class RemoteService:
         session.last_activity = session.awaiting_since = now
         session.waiting = False
         return session
+
+    def owes_reply(self, pty_id: str) -> bool:
+        """True while a message typed into another agent's session has not been answered. Typing a second one then
+        would restart the watch and lose the first answer."""
+        session = self._sessions.get(f"pty:{pty_id}")
+        return session is not None and session.kind == ADOPTED and session.awaiting_since is not None
 
     def _short_for(self, project: Project) -> str:
         """`remote-1`, `remote-2`: a count per project that only goes up and skips names in use."""
@@ -455,17 +461,27 @@ class RemoteService:
         return await self.answer_session(self.get(session_id), text, sent_at)
 
     async def answer_session(
-        self, session: Session, text: str, sent_at: float = 0.0, *, interrupt: bool = False, free_text: bool = False
+        self,
+        session: Session,
+        text: str,
+        sent_at: float = 0.0,
+        *,
+        interrupt: bool = False,
+        free_text: bool = False,
+        expect: prompts.Prompt | None = None,
     ) -> prompts.Answer:
         """Types the reply into the prompt the session is showing, for a session Remote started, one it watches
         after messaging it, or a terminal it only looks at. A reply written before that prompt was first seen
         was meant for an earlier one, and is not typed; the host types nothing unless the same prompt is
-        still the one on screen. `interrupt` cancels the prompt with Escape instead of answering it."""
+        still the one on screen. `expect` is the prompt the reply was worked out from; another one is not typed
+        into. `interrupt` cancels the prompt with Escape instead of answering it."""
         shown = session.prompt
         if shown is None:
             raise RemoteError("That session is not waiting on a prompt.")
-        if 0 < sent_at < session.prompt_seen_at:
+        if expect is not None and shown.id != expect.id:
             raise PromptRefused(shown, "that was for an earlier question.")
+        if 0 < sent_at < session.prompt_seen_at:
+            raise PromptRefused(shown, "you sent that before this appeared, so send your answer again.")
         result = prompts.interrupt(shown) if interrupt else prompts.resolve(shown, text, free_text)
         if isinstance(result, prompts.Refused):
             raise PromptRefused(shown, result.reason)
@@ -474,6 +490,8 @@ class RemoteService:
         except StalePrompt as exc:
             session.waiting, session.prompt, session.asking_since = False, None, None
             raise PromptGone(str(exc)) from exc
+        except Unproven as exc:
+            raise PromptRefused(shown, prompts.UNPROVEN) from exc
         except NoTypedAnswer as exc:
             raise PromptRefused(shown, prompts.no_typed_answer(shown)) from exc
         except HostError as exc:

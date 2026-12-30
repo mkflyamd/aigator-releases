@@ -294,3 +294,15 @@ async def test_switching_off_and_on_again_does_not_say_online_a_second_time(s):
     s.enabled = True
     await s.loop.step()
     assert s.channel.posted.count(commands.online()) == 1
+
+
+async def test_turning_on_polls_at_the_next_step_not_after_the_poll_interval(s):
+    s.enabled = True
+    await s.loop.step()
+    polls = s.channel.polls
+    s.clock.now += 3
+    await s.loop.step()
+    assert s.channel.polls == polls
+    s.master.arm()
+    await s.loop.step()
+    assert s.channel.polls == polls + 1

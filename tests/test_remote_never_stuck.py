@@ -104,7 +104,7 @@ async def test_esc_after_the_prompt_changed_types_nothing(w):
 async def test_an_app_only_permission_offers_esc(w):
     await opened(w)
     await say(w, "run the tests")
-    await show(w, "pty-1", {"tool_name": "WebFetch", "tool_input": {"url": "https://example.com"}})
+    await show(w, "pty-1", {"tool_name": "WebSearch", "tool_input": {"query": "gators"}})
     assert prompts.ESC_OPTION in w.channel.posted[-1]
 
 
@@ -114,7 +114,7 @@ async def test_a_reply_that_is_not_an_answer_to_a_permission_shows_the_options_a
     await show(w, "pty-1", BASH_PERMISSION)
     await say(w, "hmm, not sure")
     assert w.host.typed == []
-    assert w.channel.posted[-1].endswith("Next:\n• `allow` to allow once.\n• `deny` to deny.")
+    assert w.channel.posted[-1].endswith("Next:\n• `1` to allow once.\n• `2` to deny.")
 
 
 async def test_a_typed_answer_to_a_question_is_offered_and_typed_as_its_own_answer(w):

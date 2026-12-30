@@ -7,8 +7,8 @@ const base = (over) => ({
   state: 'on',
   reason: null,
   channels: [
-    { name: 'teams', enabled: true, armed: true },
-    { name: 'slack', enabled: false, armed: false },
+    { name: 'teams', enabled: true, armed: true, link: 'ok' },
+    { name: 'slack', enabled: false, armed: false, link: 'checking' },
   ],
   armed_at: 1000,
   expires_at: 1000 + 12 * HOUR,
@@ -100,7 +100,9 @@ assert.strictEqual(
 
 // needs you
 vm = viewModel(
-  base({ needs_you: [{ id: 'a', short: 'Turn Issues', project: 'x', waited: 120 }] }),
+  base({
+    needs_you: [{ id: 'a', short: 'peer-1', name: 'Turn Issues', project: 'x', waited: 120 }],
+  }),
   0,
 );
 assert.strictEqual(vm.key, 'needs');
@@ -108,7 +110,10 @@ assert.strictEqual(vm.tip, 'Remote control: Needs attention. A session needs you
 assert.strictEqual(vm.banner, null);
 
 // failed lane
-vm = viewModel(base({ failed: [{ id: 'f1', short: 'Turn Issues', project: 'x' }] }), 0);
+vm = viewModel(
+  base({ failed: [{ id: 'f1', short: 'peer-1', name: 'Turn Issues', project: 'x' }] }),
+  0,
+);
 assert.strictEqual(vm.key, 'fail');
 assert.strictEqual(vm.tip, 'Remote control: Needs attention. A session could not be woken.');
 assert.strictEqual(vm.banner.id, 'fail:f1');
@@ -118,11 +123,94 @@ assert.strictEqual(
 );
 assert.deepStrictEqual(vm.banner.actions, []);
 
-// a channel that cannot connect reads as a failure too
-vm = viewModel(base({ state: 'connection_failed', reason: 'Cannot reach Teams: offline' }), 0);
-assert.strictEqual(vm.key, 'fail');
-assert.strictEqual(vm.channels[0].text, 'Cannot connect');
-assert.strictEqual(vm.banner.text, 'Remote control: Cannot reach Teams: offline');
+// each row says what its own link is; "Connected" only after a poll that worked
+const both = (teams, slack, over) =>
+  base({
+    channels: [
+      { name: 'teams', enabled: true, armed: true, link: teams },
+      { name: 'slack', enabled: true, armed: true, link: slack },
+    ],
+    ...over,
+  });
+const rows = (v) => v.channels.map((c) => [c.text, c.dot, !!c.signIn]);
+assert.deepStrictEqual(rows(viewModel(both('ok', 'checking'), 0)), [
+  ['Connected', 'ok', false],
+  ['Connecting…', '', false],
+]);
+assert.deepStrictEqual(rows(viewModel(both('signed_out', 'unreachable'), 0)), [
+  ['Signed out', 'wait', true],
+  ['Can’t reach', 'wait', false],
+]);
+
+// on: one line says there is nothing else to do, naming only the channels that are on
+vm = viewModel(both('ok', 'ok'), 0);
+assert.strictEqual(vm.line, 'Nothing else to do. Send @gator/hi in Teams or Slack.');
+assert.strictEqual(viewModel(base(), 0).line, 'Nothing else to do. Send @gator/hi in Teams.');
+assert.strictEqual(vm.tip, 'Gator on watch');
+
+// starting: nothing has answered yet, which is not a warning
+vm = viewModel(both('checking', 'checking'), 0);
+assert.strictEqual(vm.key, 'starting');
+assert.deepStrictEqual(vm.headline, ['', 'Connecting…']);
+assert.strictEqual(vm.tip, 'Remote control: Connecting');
+assert.strictEqual(vm.eye, 'off');
+assert.strictEqual(vm.dot, '');
+assert.strictEqual(vm.line, null);
+assert.strictEqual(vm.banner, null);
+
+// one channel down, the other working
+vm = viewModel(
+  both('signed_out', 'ok', {
+    state: 'connection_failed',
+    reason: 'Teams is signed out. Slack still works.',
+  }),
+  0,
+);
+assert.strictEqual(vm.key, 'partial');
+assert.deepStrictEqual(vm.headline, ['wait', 'On, Slack only']);
+assert.strictEqual(vm.tip, 'Remote control: On, Slack only');
+assert.strictEqual(vm.eye, 'warn');
+assert.strictEqual(vm.line, 'Teams is signed out. It rejoins on its own once you sign in.');
+assert.strictEqual(vm.banner.text, 'Remote control: Teams is signed out. Slack still works.');
+vm = viewModel(
+  both('ok', 'unreachable', { state: 'connection_failed', reason: 'Gator can’t reach Slack.' }),
+  0,
+);
+assert.deepStrictEqual(vm.headline, ['wait', 'On, Teams only']);
+assert.strictEqual(vm.line, 'Gator can’t reach Slack. It keeps trying.');
+
+// every channel that is on is down
+const offline = 'Messages from chat are not reaching this computer.';
+vm = viewModel(
+  both('signed_out', 'unreachable', { state: 'connection_failed', reason: offline }),
+  0,
+);
+assert.strictEqual(vm.key, 'offline');
+assert.deepStrictEqual(vm.headline, ['wait', 'Not connected']);
+assert.strictEqual(vm.tip, 'Remote control: Not connected');
+assert.strictEqual(vm.line, offline + ' Sign in below and it reconnects on its own.');
+assert.strictEqual(vm.banner.text, 'Remote control: ' + offline);
+vm = viewModel(
+  both('unreachable', 'unreachable', { state: 'connection_failed', reason: offline }),
+  0,
+);
+assert.strictEqual(vm.line, offline + ' Gator keeps trying.');
+
+// a sign-in problem is never called a session that could not be woken
+assert.ok(!/woken/.test(vm.tip + vm.headline[1] + vm.banner.text));
+
+// not connected beats a failed session, which beats the rest
+const lost = [{ id: 'f', short: 's', project: 'p' }];
+assert.strictEqual(viewModel(both('signed_out', 'signed_out', { failed: lost }), 0).key, 'offline');
+assert.strictEqual(viewModel(both('signed_out', 'ok', { failed: lost }), 0).key, 'fail');
+// low time still ranks above a partial outage, although the server then says connection_failed
+assert.strictEqual(
+  viewModel(
+    both('signed_out', 'ok', { state: 'connection_failed', now: 1000 + 12 * HOUR - 600 }),
+    0,
+  ).key,
+  'low',
+);
 
 // held message: Send anyway first, Drop second
 vm = viewModel(

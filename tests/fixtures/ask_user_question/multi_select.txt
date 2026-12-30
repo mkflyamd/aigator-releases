@@ -1,0 +1,16 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+←  ☐ Cars  ✔ Submit  →
+Which cars do you like?
+
+❯ 1. [ ] Toyota Supra
+       Toyota'ssports coupe
+2.[]Porsche911
+Porsche'srear-enginesportscar
+3.[]FordMustang
+Ford'sponycar
+4.[]Typesomething
+Submit
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+5.Chataboutthis
+
+Entertoselect·↑/↓tonavigate·Esctocancel

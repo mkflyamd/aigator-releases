@@ -187,6 +187,18 @@ def clear_failed(pty_id: str) -> None:
             _save(records)
 
 
+def set_mode(pty_id: str, mode: str) -> dict | None:
+    """Gives a record the permission mode to resume in. None when the record is gone."""
+    with _file_lock:
+        records = _load()
+        record = records.get(pty_id)
+        if not isinstance(record, dict):
+            return None
+        record["mode"] = mode
+        _save(records)
+    return record
+
+
 def forget(pty_id: str) -> None:
     with _file_lock:
         records = _load()

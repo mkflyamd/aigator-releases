@@ -233,8 +233,8 @@ def test_the_status_walks_off_on_warnings_and_expired(tmp_path, rc_config):
     assert snap["state"] == "on" and snap["reason"] is None
     assert snap["expires_at"] - snap["armed_at"] == 12 * HOUR and snap["now"] == clock.now
     assert snap["channels"] == [
-        {"name": "teams", "enabled": True, "armed": True},
-        {"name": "slack", "enabled": False, "armed": False},
+        {"name": "teams", "enabled": True, "armed": True, "link": "checking"},
+        {"name": "slack", "enabled": False, "armed": False, "link": "checking"},
     ]
     clock.now += 11 * HOUR + 1
     assert status.compute(state, clock)["state"] == "warn_1h"
