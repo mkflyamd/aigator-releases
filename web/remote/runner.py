@@ -173,7 +173,6 @@ class RemoteRunner:
         branch_of: Callable[[str], str | None] = current_branch,
         peers: PeerDirectory | None = None,
         terminals: TerminalWatch | None = None,
-        away: Callable[[], bool] = lambda: False,
         titles: SessionTitles | None = None,
     ):
         self._channel = channel
@@ -187,7 +186,6 @@ class RemoteRunner:
         self._branch_of = branch_of
         self._peers = peers
         self._terminals = terminals
-        self._away = away
         self._titles = titles
         self._app: dict[str, Session] = {}
         self._answered: dict[str, float] = {}
@@ -308,6 +306,10 @@ class RemoteRunner:
     @property
     def window_open(self) -> bool:
         return self._master.active()
+
+    @property
+    def chat_open(self) -> bool:
+        return self._window.is_open()
 
     async def announce_switched_off(self) -> None:
         await self._post(commands.listening_stopped())

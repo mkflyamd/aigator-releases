@@ -2,6 +2,7 @@ import pytest
 from remote import commands
 
 from remote import loop as remote_loop
+from remote.channel import InboundMessage
 from remote.guard import Guard
 from remote.master import Master
 from remote.loop import RemoteLoop
@@ -144,22 +145,43 @@ async def test_turning_the_switch_off_disarms(s):
     assert s.guard.armed is False
 
 
-async def test_switching_the_channel_off_with_a_chat_open_says_it_stopped_listening_once(s):
+async def say(s, number, text):
+    await s.runner.process([InboundMessage(id=str(number), text=text, created_at=s.clock.now)])
+
+
+async def armed_and_on(s):
     s.master.arm()
     s.enabled = True
     await s.loop.step()
+
+
+async def switch_off(s):
     s.channel.posted.clear()
     s.enabled = False
     await s.loop.step()
     await s.loop.step()
+
+
+async def test_switching_the_channel_off_with_a_chat_open_says_it_stopped_listening_once(s):
+    await armed_and_on(s)
+    await say(s, 1, "@gator hi")
+    await switch_off(s)
     assert s.channel.posted == [commands.listening_stopped()]
 
 
-async def test_switching_off_with_no_chat_open_says_nothing(s):
+@pytest.mark.parametrize("said", [[], ["@gator hi", "@gator bye"], ["@gator hi", "@gator stopall"]])
+async def test_switching_off_with_remote_control_on_but_no_chat_open_says_nothing(s, said):
+    await armed_and_on(s)
+    for number, text in enumerate(said, 1):
+        await say(s, number, text)
+    await switch_off(s)
+    assert s.channel.posted == []
+
+
+async def test_switching_off_with_remote_control_never_turned_on_says_nothing(s):
     s.enabled = True
     await s.loop.step()
-    s.enabled = False
-    await s.loop.step()
+    await switch_off(s)
     assert s.channel.posted == []
 
 
