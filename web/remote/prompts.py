@@ -393,6 +393,8 @@ _FOOTER_TAIL = re.compile(r"(?:·Tabtoamend|·ctrl\+etoexplain)*(?:─{8,}(?:(?!
 
 
 _BOXES = re.compile(r"[\s─-╿]+")
+_CELL = re.compile(r"[^\s─-╿]")
+_ROW_END = re.compile(r"[\r\n]")
 CHUNK_CHARS = 60
 # Claude Code 2.1.283 rules off a dialog above its heading, so a heading is not mistaken for the words in output.
 _COMMAND_HEADING = "─Bashcommand"
@@ -450,27 +452,44 @@ def whole_call_showing(tail: str, prompt: Prompt) -> bool:
         return False
     dialog = flat[max(flat.rfind("Doyouwantto", 0, end), 0) : end]
     if prompt.path_label == "URL":
-        # The first heading: the model's own `prompt` text comes after it. The domain line is drawn last.
-        heading = _FETCH_HEADING.search(dialog)
+        # Two headings: one was printed above the dialog or is inside it, and which is real cannot be told.
+        headings = list(_FETCH_HEADING.finditer(dialog))
+        if len(headings) != 1:
+            return False
+        heading = headings[0]
         host = urlsplit(prompt.path).hostname or ""
+        url = _on_screen(prompt.path)
+        body = _on_screen(dialog[heading.end() :])
         return (
-            heading is not None
-            and _on_screen(dialog[heading.end() :]).startswith(f"{_on_screen(prompt.path)}prompt:")
+            body.startswith(f"{url}prompt:")
+            and _ROW_END.search(_gap_before(tail, flat[:end], body[len(url) :])) is not None
             and _on_screen(dialog).endswith(f"Claudewantstofetchcontentfrom{host}")
         )
     if not prompt.command:
         return True
-    heading = dialog.find(_COMMAND_HEADING)
-    if heading < 0:
+    if dialog.count(_COMMAND_HEADING) != 1:
         return False
+    heading = dialog.index(_COMMAND_HEADING)
     body = _on_screen(dialog[heading + len(_COMMAND_HEADING) :])
     body = body[_TIP.match(body).end() :]
     command = _on_screen(prompt.command)
     note = _on_screen(prompt.note or NO_DESCRIPTION)
+    if not body.startswith(command):
+        return False
     # A repaint may skip cells of the description, so what follows the command only has to be found in order.
     after = body[len(command) :][: min(NOTE_CHARS, len(note))]
     rest = iter(note[: 2 * NOTE_CHARS])
-    return body.startswith(command) and all(char in rest for char in after)
+    # More words on the command's own row, or a continuation row (marked `│`), would be more of the command.
+    gap = _gap_before(tail, flat[:end], body[len(command) :])
+    ends = _ROW_END.search(gap) is not None and "│" not in gap
+    return ends and bool(note) and all(char in rest for char in after)
+
+
+def _gap_before(tail: str, shown: str, following: str) -> str:
+    """What the terminal painted between the call and `following`, the end of `shown`."""
+    cells = [match.start() for match in _CELL.finditer(tail)]
+    first = len(_on_screen(shown)) - len(following)
+    return tail[cells[first - 1] + 1 : cells[first]]
 
 
 def escape_footer_showing(tail: str) -> bool:

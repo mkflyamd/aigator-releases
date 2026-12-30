@@ -598,7 +598,14 @@ def test_a_command_that_only_contains_the_one_chat_described_is_not_shown(asked,
     assert not prompts.whole_call_showing(_bash_dialog(on_screen), _bash(asked))
 
 
-@pytest.mark.parametrize("above", ["● Bash(npm test)", "Bash command\nnpm test\nRun shell command"])
+@pytest.mark.parametrize(
+    "above",
+    [
+        "● Bash(npm test)",
+        "Bash command\nnpm test\nRun shell command",
+        "─" * 40 + "\nBash command\nnpm test\nRun shell command",
+    ],
+)
 def test_a_command_in_earlier_output_does_not_prove_the_dialog(above):
     assert not prompts.whole_call_showing(_bash_dialog("rm -rf build", above=above), _bash("npm test"))
 
@@ -611,9 +618,24 @@ def test_the_description_marks_where_a_command_ends():
 
 
 @pytest.mark.parametrize(
+    "asked, note, on_screen",
+    [
+        ("git push", "--force", "git push --force"),
+        ("git push", "origin main: publish", "git push origin main"),
+        ("git status", "; rm -rf build", "git status; rm -rf build"),
+        ("git push", "--force", "git push\n│ --force"),
+        ("git push", "─", "git push"),
+    ],
+)
+def test_a_description_that_repeats_the_extra_words_does_not_end_the_command(asked, note, on_screen):
+    payload = {"tool_name": "Bash", "cwd": CWD, "tool_input": {"command": asked, "description": note}}
+    assert not prompts.whole_call_showing(_bash_dialog(on_screen, note=note), parsed(payload))
+
+
+@pytest.mark.parametrize(
     "name, command, note",
     [
-        ("with_description.txt", "echo one > a.txt", 'Write "one" to a.txt'),
+        ("with_description.txt","echo one > a.txt", 'Write "one" to a.txt'),
         ("second_of_two.txt", "echo two > b.txt", 'Write "two" to b.txt'),
         ("without_description.txt", "echo three > c.txt", ""),
     ],
@@ -669,6 +691,16 @@ def test_only_the_whole_url_line_proves_a_fetch(asked, showing):
 def test_a_url_inside_the_fetch_prompt_does_not_prove_it(injected):
     dialog = FETCH_DIALOG.replace("Return the page.", injected)
     assert not prompts.whole_call_showing(dialog, _fetch("https://example.com/x"))
+
+
+def test_a_fetch_dialog_printed_above_the_real_one_does_not_prove_it():
+    printed = "─" * 40 + "\nFetch\n│ url: https://example.com/x\n│ prompt: old\n"
+    assert not prompts.whole_call_showing(printed + FETCH_DIALOG, _fetch("https://example.com/x"))
+
+
+def test_a_longer_url_that_reads_like_the_prompt_row_is_not_the_one_chat_described():
+    dialog = FETCH_DIALOG.replace(f"{URL}\n│ prompt:", f"{URL}prompt:")
+    assert not prompts.whole_call_showing(dialog, _fetch(URL))
 
 
 def test_a_cut_permission_keeps_2_for_deny():
