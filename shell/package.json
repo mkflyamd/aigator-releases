@@ -24,7 +24,7 @@
     "electron-builder": "^26.0.12"
   },
   "overrides": {
-    "tar": "^8.0.5"
+    "tar": "^8.1.5"
   },
   "build": {
     "appId": "com.amd.aigator",
