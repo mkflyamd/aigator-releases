@@ -104,13 +104,25 @@ async def test_a_number_picks_that_menu_row(w):
     assert w.channel.posted[-1] == "[\U0001F40A Claude · remote-1 · Budget] Got it: Blue."
 
 
-async def test_an_untagged_note_is_never_typed_as_a_free_text_answer(w):
+async def test_a_plain_message_sent_after_the_question_is_typed_as_its_own_answer(w):
     await opened(w)
     await say(w, "run the tests")
     await show(w, "pty-1", ASK_USER_QUESTION)
+    w.clock.now += 10
     await say(w, "green please")
-    assert w.host.typed == [] and w.host.delivered == [("pty-1", "run the tests")]
-    assert "reply to this message or start with `@gator`" in w.channel.posted[-1]
+    assert w.host.typed == [("pty-1", (prompts.DOWN, prompts.DOWN, "green please", prompts.ENTER))]
+    assert w.host.delivered == [("pty-1", "run the tests")]
+
+
+async def test_a_plain_message_sent_before_the_question_is_not_typed_into_it(w):
+    await opened(w)
+    await say(w, "run the tests")
+    w.clock.now += 30
+    await show(w, "pty-1", ASK_USER_QUESTION)
+    w.channel.posted.clear()
+    await say(w, "green please", age=20)
+    assert w.host.typed == []
+    assert "you sent that before this appeared, so send your answer again." in w.channel.posted[-1]
     assert w.service.list()[0].waiting
 
 
@@ -505,7 +517,7 @@ async def test_a_reply_written_before_the_current_question_was_seen_is_not_typed
     w.channel.posted.clear()
     await say(w, "allow", age=20)
     assert w.host.typed == []
-    assert w.channel.posted[-1].startswith("[\U0001F40A Claude · remote-1 · Budget] Not sent: that was for an earlier question.")
+    assert w.channel.posted[-1].startswith("[\U0001F40A Claude · remote-1 · Budget] Not sent: you sent that before this appeared, so send your answer again.")
     assert "Command: rm -rf build" in w.channel.posted[-1]
     assert w.service.list()[0].waiting
 

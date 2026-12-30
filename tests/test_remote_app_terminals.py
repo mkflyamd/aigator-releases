@@ -207,7 +207,7 @@ async def test_a_reply_written_before_the_terminal_prompt_was_first_seen_is_not_
     w.channel.posted.clear()
     await say(w, "allow", age=200)
     assert w.host.typed == []
-    assert w.channel.posted[-1].startswith("[🐊 Claude · Budget] Not sent: that was for an earlier question.")
+    assert w.channel.posted[-1].startswith("[🐊 Claude · Budget] Not sent: you sent that before this appeared, so send your answer again.")
 
 
 async def test_a_quote_reply_to_an_earlier_prompt_of_the_terminal_is_not_typed_into_the_current_one(w):
@@ -365,11 +365,35 @@ async def test_a_tagged_answer_in_own_words_reaches_the_one_waiting_app_terminal
     assert w.host.typed == [("term-1", (prompts.DOWN, prompts.DOWN, "a third way", prompts.ENTER))]
 
 
-async def test_an_untagged_note_is_still_not_typed_into_a_waiting_app_terminal(w):
+async def test_plain_words_answer_the_one_waiting_app_terminal_question(w):
     await opened(w)
     await waiting_terminal(w, payload=ask(question()))
-    await say(w, "remember to buy milk")
+    w.clock.now += 10
+    await say(w, "a third way")
+    assert [pty for pty, _keys in w.host.typed] == ["term-1"]
+    assert "a third way" in w.host.typed[0][1]
+
+
+async def test_plain_words_sent_before_the_app_terminal_question_are_not_typed_into_it(w):
+    await opened(w)
+    w.clock.now += 100
+    await waiting_terminal(w, payload=ask(question()))
+    await say(w, "remember to buy milk", age=200)
     assert w.host.typed == []
+
+
+async def test_plain_words_with_a_started_question_and_a_terminal_question_ask_which_one(w):
+    await opened(w)
+    await say(w, "run the tests")
+    w.host.states["pty-1"] = {"state": "asking", "at": w.clock.now + 5}
+    w.host.prompts["pty-1"] = prompts.parse(ask(question()), w.clock.now + 5)
+    await w.runner.tick()
+    await waiting_terminal(w, "term-1", PROJECTS[1], ask(question()))
+    w.clock.now += 30
+    w.channel.posted.clear()
+    await say(w, "a third way")
+    assert w.host.typed == []
+    assert "Which one?" in w.channel.posted[-1]
 
 
 async def test_tagged_words_with_two_waiting_questions_ask_which_one(w):

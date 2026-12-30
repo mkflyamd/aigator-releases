@@ -53,7 +53,7 @@ CUT_WHY = "Not all of it is shown here, so chat cannot allow it. After denying, 
 OPEN_APP_DRAFT = "Open AI Gator to review it and send."
 ESC_OPTION = "`@gator/esc` to cancel it. The session keeps running."
 NO_TYPED_ANSWER = "that question's screen has no row to type your own words into."
-TYPE_OPTION = "Your own answer: start it with `@gator`, or quote-reply this message."
+TYPE_OPTION = "Or just reply with your own answer."
 
 
 @dataclass(frozen=True)
@@ -249,7 +249,7 @@ def interrupt(prompt: Prompt) -> Answer:
 def resolve(prompt: Prompt, text: str, free_text: bool = False) -> Answer | Refused:
     """The keys that answer `prompt` with the user's reply, or why the reply is not an answer. With `free_text`,
     a reply to a question that is not one of its choices is typed as the question's own "other" answer: only for a
-    quote-reply to the question or a tagged message, never for a note that merely arrived while it waited.
+    quote-reply to the question, a tagged message, or one sent after the question appeared.
     Whatever is typed is plain text: control characters and escape sequences never reach the terminal."""
     reply = agent_wake.clean(text)
     if prompt.kind == PERMISSION:
@@ -322,7 +322,7 @@ def _one(part: Part, reply: str, free_text: bool, give_up: str) -> tuple[tuple[s
         # On a pick-several list Enter would untick the typed row, so Down moves on to Submit first.
         return (*(DOWN,) * count, reply, *((DOWN,) if part.multi else ()), ENTER), ""
     if reply:
-        return Refused(f"{pick}. To answer in your own words, reply to this message or start with `@gator`.")
+        return Refused(f"{pick}. To answer in your own words, reply to this message.")
     return Refused(pick + give_up)
 
 
@@ -481,7 +481,7 @@ def _options(prompt: Prompt, typing: bool = True) -> list[str]:
     if prompt.parts:
         return [
             f"One answer per question, split by `;`, like `{_example(prompt.parts)}`.",
-            "Your own words can replace a number: start with `@gator`, or quote-reply this message.",
+            "Your own words can replace any of the numbers.",
             ESC_OPTION,
         ]
     if prompt.kind == QUESTION:

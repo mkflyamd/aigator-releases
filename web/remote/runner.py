@@ -194,6 +194,11 @@ def _left_behind(stopped: list[Session]) -> tuple[list[str], list[str]]:
 
 
 
+def _sent_after_prompt(session: Session, sent_at: float) -> bool:
+    """False when either time is unknown: words that only may have followed the prompt are not typed."""
+    return 0 < session.prompt_seen_at <= sent_at
+
+
 class NotifyOutcome(str, Enum):
     """How one chat took an agent's update."""
 
@@ -1317,7 +1322,8 @@ class RemoteRunner:
                 self._queued.pop(queued.session_id, None)
                 if exc.code == "unknown_mode" and await self._ask_unknown_mode(queued.peer, queued.text, queued.project):
                     return
-                await self._post(commands.peer_refused(queued.peer.name, exc.reason, permanent=exc.code not in TRANSIENT_REFUSALS))
+                reason = f"{exc.reason}\n{exc.prompt}" if exc.prompt else exc.reason
+                await self._post(commands.peer_refused(queued.peer.name, reason, permanent=exc.code not in TRANSIENT_REFUSALS))
                 return
             except Exception as exc:
                 _log.warning("Remote control could not confirm a queued message was delivered: %s", type(exc).__name__)
@@ -1337,19 +1343,19 @@ class RemoteRunner:
         return next((s for s in sessions if s.pty_id == peer.pty_id and s.waiting and s.prompt is not None), None)
 
     async def _answer_by_number(self, session: Session, text: str) -> None:
-        """Answers a terminal Remote did not start by its prompt's number, through the same guards as any answer.
-        Words are typed only as a question's own answer, from a message sent after the question appeared. Anything
-        else is not typed, and the refusal shows the prompt and its options."""
+        """Answers a terminal Remote did not start by its prompt's number, or a question in the user's own words,
+        through the same guards as any answer, so nothing sent before the prompt appeared is typed. Anything else
+        is not typed, and the refusal shows the prompt and its options."""
         shown = session.prompt
         reply = prompts.by_number(shown, text)
         if reply is None:
-            if shown.kind == prompts.QUESTION and 0 < session.prompt_seen_at <= self._sent_at:
+            if shown.kind == prompts.QUESTION and session.prompt_seen_at > 0 and self._sent_at > 0:
                 await self._answer(session, text, self._sent_at, free_text=True, expect=shown)
                 return
             raise Refusal(
                 prompts.number_refusal(session.short, session.project.name, shown, prefix=await self._prefix(session))
             )
-        await self._answer(session, reply, expect=shown)
+        await self._answer(session, reply, self._sent_at, expect=shown)
 
     async def _resume_chosen(self, word: str | None) -> None:
         """`@gator/resume name`: brings a session of the away list back, typing nothing into it."""
@@ -1486,13 +1492,18 @@ class RemoteRunner:
                 raise Refusal(commands.which_prompt())
             await self._answer(watched[0], text, sent_at)
             return
-        # Tagged words are how chat is told to type its own answer, also into a tab Remote did not start.
-        if tagged and not waiting and any(s.prompt.kind == prompts.QUESTION for s in watched):
+        # Words answer a question in a tab Remote did not start too: tagged, or sent after it appeared.
+        if not waiting and any(
+            s.prompt.kind == prompts.QUESTION and (tagged or _sent_after_prompt(s, sent_at)) for s in watched
+        ):
             if len(watched) > 1:
                 raise Refusal(commands.which_prompt())
             await self._answer(watched[0], text, sent_at, free_text=True)
             return
         if len(waiting) == 1:
+            # Untagged words could be meant for either prompt, so neither gets them.
+            if watched and not tagged and not isinstance(prompts.resolve(waiting[0].prompt, text), prompts.Answer):
+                raise Refusal(commands.which_prompt())
             await self._deliver(waiting[0], text, sent_at, tagged)
         elif len(sessions) == 1:
             await self._deliver(sessions[0], text, sent_at, tagged)
@@ -1513,7 +1524,7 @@ class RemoteRunner:
             return
         await self._service.refresh(session.id)
         if session.waiting and session.prompt is not None:
-            await self._answer(session, text, sent_at, free_text=tagged)
+            await self._answer(session, text, sent_at, free_text=tagged or _sent_after_prompt(session, sent_at))
             return
         waiting = self._waiting.get(session.id)
         if waiting is not None and self._outbox.get(session.id):

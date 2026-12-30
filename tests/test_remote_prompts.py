@@ -57,7 +57,7 @@ def test_the_captured_ask_user_question_is_a_numbered_question():
         "[\U0001F40A Claude · budget · Budget] Needs you: a question.\n"
         "Which color do you prefer?\n\n"
         "Next:\n• `1` Red: Choose red\n• `2` Blue: Choose blue\n"
-        "• Your own answer: start it with `@gator`, or quote-reply this message."
+        "• Or just reply with your own answer."
     )
 
 
@@ -235,7 +235,7 @@ def test_a_multi_select_question_is_answered_with_several_numbers():
         "Which?\n\n"
         "Next:\n• `1` A\n• `2` B\n• `3` C\n"
         "• Reply with the numbers, like `1 3`, to pick several.\n"
-        "• Your own answer: start it with `@gator`, or quote-reply this message.\n"
+        "• Or just reply with your own answer.\n"
         "• `@gator/esc` to cancel it. The session keeps running."
     )
 
@@ -334,7 +334,7 @@ def test_a_number_out_of_range_types_nothing_and_says_what_to_pick():
 def test_free_text_is_not_typed_unless_the_reply_is_a_quote_or_tagged(reply):
     out = prompts.resolve(parsed(ASK_USER_QUESTION), reply)
     assert out == prompts.Refused(
-        "pick 1 or 2. To answer in your own words, reply to this message or start with `@gator`."
+        "pick 1 or 2. To answer in your own words, reply to this message."
     )
 
 
@@ -528,7 +528,7 @@ def test_own_words_on_a_pick_several_question_go_into_its_type_row_then_submit(r
 def test_own_words_on_a_pick_several_question_say_how_to_send_them_when_not_tagged():
     out = prompts.resolve(_cars(), "fiat")
     assert out == prompts.Refused(
-        "pick 1 to 3, like `1 3`. To answer in your own words, reply to this message or start with `@gator`."
+        "pick 1 to 3, like `1 3`. To answer in your own words, reply to this message."
     )
 
 
@@ -559,7 +559,7 @@ def test_several_questions_are_shown_numbered_and_answerable():
         "1 of 2. Which color?\n`1` Red\n`2` Blue\n\n"
         "2 of 2. Which size? Pick as many as you want.\n`1` Small\n`2` Large\n\n"
         "Next:\n• One answer per question, split by `;`, like `2; 1 2`.\n"
-        "• Your own words can replace a number: start with `@gator`, or quote-reply this message.\n"
+        "• Your own words can replace any of the numbers.\n"
         "• `@gator/esc` to cancel it. The session keeps running."
     )
     assert prompts.numbered_options(prompt) == [] and prompts.by_number(prompt, "1") is None

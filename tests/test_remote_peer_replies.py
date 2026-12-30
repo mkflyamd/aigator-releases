@@ -559,7 +559,7 @@ async def test_a_reply_written_before_the_peers_prompt_was_seen_is_not_typed(pw)
     pw.seq = getattr(pw, "seq", 100) + 1
     await pw.feed(pw.msg(pw.seq, "@gator allow", age=40))
     assert pw.host.typed == []
-    assert "that was for an earlier question" in pw.channel.posted[-1]
+    assert "you sent that before this appeared" in pw.channel.posted[-1]
 
 
 async def test_an_answer_is_typed_into_an_adopted_sessions_prompt_through_the_service_guards(svc):
@@ -735,7 +735,14 @@ async def test_words_sent_before_the_question_appeared_are_not_typed(pw):
     await waiting_in_its_terminal(pw, a_question(pw))
     await pw.feed(pw.msg(900, "@gator/MergeBrain yellow", age=30))
     assert pw.host.typed == []
-    assert "reply with a number from 1 to" in pw.channel.posted[-1]
+    assert "you sent that before this appeared, so send your answer again." in pw.channel.posted[-1]
+
+
+async def test_a_number_sent_to_a_named_agent_before_its_question_appeared_is_not_typed(pw):
+    await waiting_in_its_terminal(pw, a_question(pw))
+    await pw.feed(pw.msg(900, "@gator/MergeBrain 1", age=30))
+    assert pw.host.typed == []
+    assert "you sent that before this appeared" in pw.channel.posted[-1]
 
 
 async def waiting_after_a_message_from_chat(w, text="@gator/MergeBrain hello"):

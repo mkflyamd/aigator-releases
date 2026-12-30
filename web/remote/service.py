@@ -481,7 +481,7 @@ class RemoteService:
         if expect is not None and shown.id != expect.id:
             raise PromptRefused(shown, "that was for an earlier question.")
         if 0 < sent_at < session.prompt_seen_at:
-            raise PromptRefused(shown, "that was for an earlier question.")
+            raise PromptRefused(shown, "you sent that before this appeared, so send your answer again.")
         result = prompts.interrupt(shown) if interrupt else prompts.resolve(shown, text, free_text)
         if isinstance(result, prompts.Refused):
             raise PromptRefused(shown, result.reason)
