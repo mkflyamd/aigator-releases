@@ -635,7 +635,7 @@ def test_a_description_that_repeats_the_extra_words_does_not_end_the_command(ask
 @pytest.mark.parametrize(
     "name, command, note",
     [
-        ("with_description.txt","echo one > a.txt", 'Write "one" to a.txt'),
+        ("with_description.txt", "echo one > a.txt", 'Write "one" to a.txt'),
         ("second_of_two.txt", "echo two > b.txt", 'Write "two" to b.txt'),
         ("without_description.txt", "echo three > c.txt", ""),
     ],
@@ -701,6 +701,18 @@ def test_a_fetch_dialog_printed_above_the_real_one_does_not_prove_it():
 def test_a_longer_url_that_reads_like_the_prompt_row_is_not_the_one_chat_described():
     dialog = FETCH_DIALOG.replace(f"{URL}\n│ prompt:", f"{URL}prompt:")
     assert not prompts.whole_call_showing(dialog, _fetch(URL))
+
+
+def test_a_fetch_dialog_naming_another_host_is_not_the_one_chat_described():
+    dialog = FETCH_DIALOG.replace("content from example.com", "content from evil.test")
+    assert not prompts.whole_call_showing(dialog, _fetch(URL))
+
+
+def test_a_matching_edit_dialog_can_be_allowed():
+    prompt = parsed({"tool_name": "Edit", "cwd": CWD, "tool_input": {"file_path": f"{CWD}/notes.txt"}})
+    lines = ("─" * 40, "Edit file", "notes.txt", "Do you want to make this edit to notes.txt?", "❯ 1. Yes", "2. No")
+    tail = "\n".join((*lines, "Esc to cancel · Tab to amend"))
+    assert prompts.permission_dialog_showing(tail, prompt) and prompts.whole_call_showing(tail, prompt)
 
 
 def test_a_cut_permission_keeps_2_for_deny():

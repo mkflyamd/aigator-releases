@@ -753,3 +753,15 @@ async def test_a_number_drops_only_one_of_two_agents_that_share_a_name(tmp_path,
     await twins.say("@gator 2")
     assert list(twins.runner._queued) == [queued["please rebase"]]
     assert twins.channel.posted[-1] == commands.dropped(1, held=False)
+
+
+async def test_shared_names_leave_no_number_to_pick_while_a_prompt_is_showing(tmp_path):
+    twins, queued = await two_twins_queued(tmp_path)
+    twins.runner._prompt_showing = lambda: True
+    await twins.say("@gator/cancel")
+    assert twins.channel.posted[-1] == commands.which_waiting(
+        "cancel", ["Twin", "Twin"], digits=False, previews=["please rebase", "run the tests"]
+    )
+    twins.runner._prompt_showing = lambda: False
+    await twins.say("1")
+    assert sorted(twins.runner._queued) == sorted(queued.values())
