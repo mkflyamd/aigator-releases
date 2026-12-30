@@ -53,7 +53,7 @@ def w(tmp_path):
 
 
 PERMISSION = (
-    "[🐊 Claude · Budget] Needs you: permission, waiting 2 min.\n"
+    "[🐊 Claude · Budget] Needs you: permission.\n"
     "Tool: Bash\nCommand: echo hi > out.txt\n\n"
     "Next:\n• `allow` to allow once.\n• `deny` to deny."
 )
@@ -75,9 +75,19 @@ async def test_a_waiting_app_terminal_is_posted_with_its_real_prompt_at_once(w):
     w.channel.posted.clear()
     w.terminals.add("term-1", BUDGET, at=w.clock.now)
     await w.runner.tick()
-    assert len(w.channel.posted) == 1 and w.channel.posted[0].startswith("[🐊 Claude · Budget] Needs you: permission")
+    assert w.channel.posted == [PERMISSION]
     await waited(w, 30)
     assert len(w.channel.posted) == 1
+
+
+@pytest.mark.parametrize("seconds, said", [(59, "permission."), (60, "permission, waiting 1 min.")])
+async def test_a_terminal_already_waiting_says_how_long_from_one_minute(w, seconds, said):
+    await opened(w)
+    w.channel.posted.clear()
+    w.terminals.add("term-1", BUDGET, at=w.clock.now - seconds)
+    await w.runner.tick()
+    [text] = w.channel.posted
+    assert text.splitlines()[0].endswith(f"Needs you: {said}")
 
 
 @pytest.mark.parametrize(
