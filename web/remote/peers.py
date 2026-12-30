@@ -20,10 +20,10 @@ from remote.commands import peer_label
 READY_SECONDS = 15.0
 CACHE_SECONDS = 15.0
 WINDOW_SECONDS = 3600.0
-SAFE_MODES = frozenset(("default", "plan", "auto"))
+SAFE_MODES = frozenset(("default", "plan", "auto", "acceptEdits"))
 SCREEN_TAIL_CHARS = 64000
 # The screen is read with all spaces removed: Claude Code places each word with the cursor.
-_SKIPS_PROMPTS = re.compile(r"bypasspermissionson|accepteditson|auto-accept", re.IGNORECASE)
+_SKIPS_PROMPTS = re.compile(r"bypasspermissionson", re.IGNORECASE)
 # The mode line under the input box. The newest one is current; older ones stay in the stream.
 _MODE_FOOTER = re.compile(r"(?:⏵⏵|⏸)(bypasspermissions|acceptedits|planmode|automode|manualmode)on")
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
@@ -162,9 +162,9 @@ class WakeGateway:
         return Delivery(bool(result.get("woke")), typed_into[-1])
 
     async def _check_permission_mode(self, pty_id: str, *, allow_unknown: bool = False) -> None:
-        """Only a session that asks before it acts is typed into: a person's chat message must not
-        be a way past the approval prompts. A mode that is not known is refused until the person
-        says to send anyway."""
+        """Only a session that still checks what it does is typed into: a person's chat message must
+        not be a way to act with no checks at all. A mode that is not known is refused until the
+        person says to send anyway."""
         import agent_wake
 
         # The screen first: a tab it shows as skipping prompts is refused, not asked about.
@@ -211,7 +211,7 @@ def _screen_skips_prompts(pty_id: str) -> bool:
     flat = "".join(_ANSI.sub("", text).split())
     modes = _MODE_FOOTER.findall(flat)
     if modes:
-        return modes[-1] in ("acceptedits", "bypasspermissions")
+        return modes[-1] == "bypasspermissions"
     return bool(_SKIPS_PROMPTS.search(flat))
 
 

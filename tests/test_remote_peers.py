@@ -328,7 +328,7 @@ async def test_a_suspended_session_with_a_saved_safe_mode_is_woken(monkeypatch):
 
 @pytest.mark.parametrize(
     "mode, code",
-    [(None, "unknown_mode"), ("bypassPermissions", "unsafe_mode"), ("acceptEdits", "unsafe_mode"), ("dontAsk", "unsafe_mode")],
+    [(None, "unknown_mode"), ("bypassPermissions", "unsafe_mode"), ("dontAsk", "unsafe_mode")],
 )
 async def test_a_suspended_session_that_cannot_be_trusted_is_refused_before_it_is_woken(monkeypatch, audits, mode, code):
     async def deliver_entry(*a, **kw):
@@ -342,14 +342,14 @@ async def test_a_suspended_session_that_cannot_be_trusted_is_refused_before_it_i
     assert audits and audits[0][2] == code
 
 
-@pytest.mark.parametrize("mode", ["default", "plan", "auto"])
-async def test_a_session_that_asks_before_acting_may_be_typed_into(monkeypatch, mode):
+@pytest.mark.parametrize("mode", ["default", "plan", "auto", "acceptEdits"])
+async def test_a_session_that_still_checks_what_it_does_may_be_typed_into(monkeypatch, mode):
     monkeypatch.setattr(peers_mod, "_read_mode", lambda pty: mode)
     monkeypatch.setattr(peers_mod, "_screen_skips_prompts", lambda pty: False)
     await WakeGateway()._check_permission_mode("p1")
 
 
-@pytest.mark.parametrize("mode", ["bypassPermissions", "acceptEdits", "dontAsk", None])
+@pytest.mark.parametrize("mode", ["bypassPermissions", "dontAsk", None])
 async def test_any_other_or_unknown_mode_is_refused(monkeypatch, mode):
     monkeypatch.setattr(peers_mod, "_read_mode", lambda pty: mode)
     monkeypatch.setattr(peers_mod, "_screen_skips_prompts", lambda pty: False)
@@ -369,17 +369,16 @@ async def test_a_footer_showing_bypass_wins_over_a_stale_default_mode(monkeypatc
     "footer, skips",
     [
         ("\x1b[1m>> bypass permissions on\x1b[0m (shift+tab to cycle)", True),
-        (">> accept edits on", True),
-        ("auto-accept edits", True),
+        (">> accept edits on", False),
+        ("auto-accept edits", False),
         (">> auto mode on", False),
         ("? for shortcuts", False),
         # As Claude Code 2.1.283 draws them: each word placed by the cursor, and old footers still in the stream.
-        ("⏵⏵\x1b[6Gaccept\x1b[13Gedits\x1b[19Gon", True),
+        ("⏵⏵\x1b[6Gaccept\x1b[13Gedits\x1b[19Gon", False),
         ("⏵⏵\x1b[6Gbypass\x1b[13Gpermissions\x1b[25Gon", True),
-        ("⏸ manual mode on\r\n⏵⏵\x1b[6Gaccept\x1b[13Gedits\x1b[19Gon", True),
-        ("⏵⏵ accept edits on\r\n⏸ plan mode on", False),
-        ("⏵⏵ accept edits on\r\n⏵⏵\x1b[6Gauto\x1b[11Gmode\x1b[16Gon", False),
-        ("⏵⏵ accept edits on\r\n⏸ manual mode on", False),
+        ("⏸ manual mode on\r\n⏵⏵\x1b[6Gbypass\x1b[13Gpermissions\x1b[25Gon", True),
+        ("⏵⏵ bypass permissions on\r\n⏸ plan mode on", False),
+        ("⏵⏵ bypass permissions on\r\n⏵⏵\x1b[6Gaccept\x1b[13Gedits\x1b[19Gon", False),
     ],
 )
 def test_the_screen_check_reads_the_footer_without_colour_codes(monkeypatch, footer, skips):
@@ -626,7 +625,7 @@ async def test_an_unknown_mode_is_typed_into_only_when_the_person_said_so(monkey
     await WakeGateway()._check_permission_mode("p1", allow_unknown=True)
 
 
-@pytest.mark.parametrize("mode, footer", [("acceptEdits", False), ("bypassPermissions", False), (None, True)])
+@pytest.mark.parametrize("mode, footer", [("bypassPermissions", False), (None, True)])
 async def test_saying_send_anyway_never_reaches_a_session_that_skips_prompts(monkeypatch, mode, footer):
     monkeypatch.setattr(peers_mod, "_read_mode", lambda pty: mode)
     monkeypatch.setattr(peers_mod, "_screen_skips_prompts", lambda pty: footer)
@@ -635,7 +634,7 @@ async def test_saying_send_anyway_never_reaches_a_session_that_skips_prompts(mon
     assert raised.value.code == "unsafe_mode"
 
 
-async def test_a_screen_showing_accept_edits_is_refused_without_asking(monkeypatch):
+async def test_a_screen_showing_bypass_is_refused_without_asking(monkeypatch):
     monkeypatch.setattr(peers_mod, "_read_mode", lambda pty: "unknown")
     monkeypatch.setattr(peers_mod, "_screen_skips_prompts", lambda pty: True)
     with pytest.raises(agent_wake.WakeRefused) as raised:

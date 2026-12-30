@@ -52,9 +52,12 @@ def handle(name: str, session_id: str = "") -> str:
 
 
 def warning(mode: str | None) -> str:
+    # Chat may message an accept-edits tab, but its file edits go unasked, so the away list still says so.
+    if mode == "acceptEdits":
+        return WARN_EDITS
     if mode in (None, agent_state.UNKNOWN_MODE) or mode in SAFE_MODES:
         return ""
-    return WARN_EDITS if mode == "acceptEdits" else WARN_BYPASS
+    return WARN_BYPASS
 
 
 def _row(entry: dict, state: str, mode: str | None) -> dict:
