@@ -1,4 +1,4 @@
-"""A waiting session reaches chat after a wait when it was started in AI Gator, at most three at a time, and a
+"""A waiting session reaches chat at once, at most three at a time, and a
 reply to one prompt message answers that prompt and no other."""
 
 import pytest
@@ -49,35 +49,17 @@ async def quote_reply(w, message_id, text):
     await w.runner.process([quoted(w, message_id, text)])
 
 
-async def test_a_session_started_in_the_app_is_not_posted_until_it_has_waited_two_minutes(w):
+async def test_a_session_started_in_the_app_is_posted_at_once(w):
     await opened(w)
     await app_session(w)
     w.channel.posted.clear()
     await show(w, "pty-1", BASH_PERMISSION)
-    assert w.channel.posted == []
-    w.clock.now += 119
-    await w.runner.tick()
-    assert w.channel.posted == []
-    w.clock.now += 20
-    await w.runner.tick()
     [text] = w.channel.posted
-    assert text.startswith("[🐊 Claude · remote-1 · Budget] Needs you: permission, waiting 2 min.\n")
+    assert text.startswith("[🐊 Claude · remote-1 · Budget] Needs you: permission")
     assert len(routed(w)) == 1
+    assert "waiting" not in text.splitlines()[0]
     await w.runner.tick()
     assert len(w.channel.posted) == 1
-
-
-async def test_an_app_session_answered_in_the_app_before_the_wait_is_never_posted(w):
-    await opened(w)
-    await app_session(w)
-    w.channel.posted.clear()
-    await show(w, "pty-1", BASH_PERMISSION)
-    w.clock.now += 100
-    w.host.states["pty-1"] = {"state": "working", "at": w.clock.now}
-    await w.runner.tick()
-    w.clock.now += 100
-    await w.runner.tick()
-    assert w.channel.posted == []
 
 
 async def test_a_session_started_in_chat_is_posted_at_once_without_a_wait(w):
@@ -390,40 +372,3 @@ async def test_a_prompt_whose_record_cannot_be_saved_is_still_posted_only_once(w
         w.clock.now += 61
         await w.runner.tick()
     assert len([t for t in w.channel.posted if "Needs you" in t]) == 1
-
-
-async def test_a_prompt_is_posted_at_once_when_the_user_is_away(w):
-    await opened(w)
-    await app_session(w)
-    w.channel.posted.clear()
-    w.runner._away = lambda: True
-    await show(w, "pty-1", BASH_PERMISSION)
-    [text] = w.channel.posted
-    assert text.startswith("[🐊 Claude · remote-1 · Budget] Needs you: permission")
-    assert len(routed(w)) == 1
-
-
-async def test_a_prompt_that_waits_while_the_user_is_at_the_machine_goes_out_the_moment_they_leave(w):
-    await opened(w)
-    await app_session(w)
-    w.channel.posted.clear()
-    await show(w, "pty-1", BASH_PERMISSION)
-    w.clock.now += 30
-    await w.runner.tick()
-    assert w.channel.posted == []
-    w.runner._away = lambda: True
-    await w.runner.tick()
-    assert len(w.channel.posted) == 1
-    await w.runner.tick()
-    assert len(w.channel.posted) == 1
-
-
-async def test_away_still_holds_to_three_messages_and_a_summary_line(w):
-    await several(w, 4)
-    for session in w.service.list():
-        session.from_chat = False
-    w.runner._away = lambda: True
-    for n in range(1, 5):
-        await show(w, f"pty-{n}", BASH_PERMISSION)
-    assert len(routed(w)) == 3
-    assert any("more" in p or "also" in p.lower() for p in w.channel.posted)

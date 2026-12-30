@@ -173,7 +173,6 @@ class RemoteRunner:
         branch_of: Callable[[str], str | None] = current_branch,
         peers: PeerDirectory | None = None,
         terminals: TerminalWatch | None = None,
-        away: Callable[[], bool] = lambda: False,
         titles: SessionTitles | None = None,
     ):
         self._channel = channel
@@ -187,7 +186,6 @@ class RemoteRunner:
         self._branch_of = branch_of
         self._peers = peers
         self._terminals = terminals
-        self._away = away
         self._titles = titles
         self._app: dict[str, Session] = {}
         self._answered: dict[str, float] = {}
@@ -308,6 +306,13 @@ class RemoteRunner:
     @property
     def window_open(self) -> bool:
         return self._master.active()
+
+    @property
+    def chat_open(self) -> bool:
+        return self._window.is_open()
+
+    async def announce_switched_off(self) -> None:
+        await self._post(commands.listening_stopped())
 
     @property
     def channel_name(self) -> str:
@@ -1681,9 +1686,10 @@ class RemoteRunner:
 
     async def _post_prompt(self, session: Session, prompt: prompts.Prompt) -> bool:
         """One message for this session, remembered by its message id with the prompt and an expiry. A session
-        started outside chat says how long it has waited."""
+        started outside chat says how long it has waited, once that is a minute or more."""
         now = self._clock()
-        waited = None if session.from_chat else now - self._since(session)
+        elapsed = now - self._since(session)
+        waited = None if session.from_chat or elapsed < 60 else elapsed
         text = prompts.waiting_message(
             session.short, session.project.name, prompt, waited=waited, prefix=await self._prefix(session)
         )
@@ -1753,8 +1759,6 @@ class RemoteRunner:
             [s for s in sessions if (s.id, s.prompt.id if s.prompt else "") not in self._unsent],
             posted,
             self._since,
-            now,
-            self._away(),
         )
         for session in due.send:
             if not await self._post_prompt(session, session.prompt):
