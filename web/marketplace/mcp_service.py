@@ -33,6 +33,7 @@ _log = logging.getLogger(__name__)
 PACKAGE_LAUNCHERS = ("npx", "uvx", "uv", "pipx")
 RESERVED_ENV_PREFIX = "AIGATOR_"
 _PROBE_ONLY_MSG = "This server needs your approval before it can start."
+_REMOVED_MSG = "This server was removed while it was starting."
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SCRIPT_SUFFIXES = {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".rb", ".pl", ".ps1"}
 
@@ -1241,10 +1242,13 @@ def host_start(conn: dict) -> SandboxProcess:
 def start_client(conn: dict, pooled: bool = True) -> StdioMCPClient:
     """The one way a stdio server is started. Refusals raise StartRefused before anything runs; preparation happens
     first and outside the pool lock, because it can take minutes."""
+    stored = False
     if conn.get("id"):
         # The approval and the host consent are read from the stored record, never from the caller's copy of it: a tool
         # handler holds the record as it was when the tool was registered, and the user may have stored the review since.
-        conn = _find(conn["id"]) or conn
+        record = _find(conn["id"])
+        stored = record is not None
+        conn = record or conn
     blocked = policy_error(conn)
     if blocked:
         raise StartRefused(blocked, policy_blocked=True)
@@ -1270,18 +1274,25 @@ def start_client(conn: dict, pooled: bool = True) -> StdioMCPClient:
         conn = _find(conn["id"]) or conn  # preparation stores the baseline the start checks
     cfg = service_cfg(conn)
 
+    def removed() -> bool:
+        return stored and _find(conn["id"]) is None
+
     if not contained:
         # A host start is gated by the native-dialog consent (host_start), not the contained approval: the first
         # connect of a host-only server has no contained approval and must not be refused for that.
         cfg["host"] = True  # a host client never shares a pool entry with a contained one
 
         def host_factory(cfg2: dict) -> SandboxProcess:
+            if removed():  # a start queued behind another one launches much later
+                raise StartRefused(_REMOVED_MSG)
             # The current record, not the caller's snapshot: a consent stored since the probe must be the one checked.
             return host_start(_find(cfg2.get("connection_id", "")) or conn)
 
         factory = host_factory
     else:
         def factory(_cfg: dict) -> SandboxProcess:
+            if removed():
+                raise StartRefused(_REMOVED_MSG)
             try:
                 return spawn(_find(conn.get("id", "")) or conn if conn.get("id") else conn)
             except StartRefused as exc:
@@ -1295,9 +1306,14 @@ def start_client(conn: dict, pooled: bool = True) -> StdioMCPClient:
         # A probe's server is not the user's; it answers one tool count and ends. It never joins the pool, so no tool
         # call and no later start can reuse it, and the pooled key cannot be poisoned by a two-minute-old snapshot.
         return StdioMCPClient(cfg, process_factory=factory)
-    if pooled:
-        return acquire_pooled(cfg, process_factory=factory)
-    return StdioMCPClient(cfg, process_factory=factory)
+    if not pooled:
+        return StdioMCPClient(cfg, process_factory=factory)
+    client = None if removed() else acquire_pooled(cfg, process_factory=factory)
+    if removed():
+        if client is not None:
+            release_from_pool(cfg, client)
+        raise StartRefused(_REMOVED_MSG)
+    return client
 
 
 def stop(conn: dict) -> None:

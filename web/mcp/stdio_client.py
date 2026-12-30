@@ -114,6 +114,7 @@ def _run_preflight(cfg: dict) -> None:
 _pool: dict[tuple, "StdioMCPClient"] = {}
 _pool_lock = threading.Lock()
 _key_locks: dict[tuple, threading.Lock] = {}
+_starting: set["StdioMCPClient"] = set()  # waiting for `initialize`, so not in the pool yet
 
 
 def _pool_key(cfg: dict) -> tuple:
@@ -206,25 +207,61 @@ def release_from_pool(cfg: dict, client: "StdioMCPClient | None" = None) -> None
         _log.info("[stdio-pool] released %r", cfg.get("name") or cfg.get("command"))
 
 
-def release_all_for(connection_id: str) -> int:
+def release_all_for(connection_id: str, starting: bool = False) -> int:
     """Close and evict every pooled process for one connection, whatever its approval digest. Returns how many.
 
     The pool key includes the approval digest, so re-approving a server leaves its earlier process running under the
     old key. Rebuilding its packages (`deps/`) then fails with WinError 183 because that process holds files in the
     old `deps/venv`: Windows refuses to delete a directory whose contents are open. Preparing a server must therefore
     end its processes first; the next start spawns a fresh one under the new digest.
+
+    With `starting`, also end a process still waiting for `initialize` (a browser sign-in can hold it for minutes).
     """
     with _pool_lock:
         keys = [key for key in _pool if connection_id and connection_id in key]
         clients = [_pool.pop(key) for key in keys]
+        pending = [c for c in _starting if starting and connection_id and c._cfg.get("connection_id") == connection_id]
+        for client in pending:
+            client._released = True
+    for client in pending:
+        proc = client._proc
+        if proc is not None:
+            proc.close()  # the thread waiting on `initialize` sees EOF and closes the client itself
     for client in clients:
         try:
             client.close()
         except Exception:
             pass
     if clients:
-        _log.info("[stdio-pool] released %d process(es) for %s before preparing it", len(clients), connection_id)
-    return len(clients)
+        _log.info("[stdio-pool] released %d process(es) for %s", len(clients), connection_id)
+    return len(clients) + len(pending)
+
+
+def release_under(folder: "os.PathLike | str") -> int:
+    """End the servers Gator started inside `folder`, so it can be moved or deleted. A later call starts them again."""
+    root = os.path.normcase(os.path.abspath(folder))
+
+    def inside(client) -> bool:
+        cwd = getattr(client, "_cfg", {}).get("cwd")
+        return bool(cwd) and (os.path.normcase(os.path.abspath(cwd)) + os.sep).startswith(root + os.sep)
+
+    with _pool_lock:
+        clients = [_pool.pop(key) for key in [k for k, c in _pool.items() if inside(c)]]
+        pending = [c for c in _starting if inside(c)]
+        for client in pending:
+            client._released = True
+    for client in pending:
+        proc = client._proc
+        if proc is not None:
+            proc.close()
+    for client in clients:
+        try:
+            client.close()
+        except Exception:
+            pass
+    if clients or pending:
+        _log.info("[stdio-pool] released %d process(es) running in %s", len(clients) + len(pending), folder)
+    return len(clients) + len(pending)
 
 
 # A server that signs the user in through a browser (mcp-remote) answers `initialize` only after the sign-in finishes.
@@ -253,11 +290,17 @@ class StdioMCPClient:
         self._limit_error: str | None = None
         self._reader: threading.Thread | None = None
         self._id_lock = threading.Lock()
+        self._released = False  # set by a release that arrives while there is no process to close yet
+        with _pool_lock:
+            _starting.add(self)
         try:
             self._connect()
         except Exception:
             self.close()
             raise
+        finally:
+            with _pool_lock:
+                _starting.discard(self)
 
     def _resolve_command(self) -> str:
         command = self._cfg["command"]
@@ -517,6 +560,10 @@ class StdioMCPClient:
         _t_spawn = time.perf_counter_ns()
         self._proc = self._spawn()
         trace.record(_bucket, "connect_spawn", (time.perf_counter_ns() - _t_spawn) / 1e6)
+        with _pool_lock:
+            released = self._released
+        if released:
+            raise RuntimeError("This server was stopped while it was starting.")
         self._reader = threading.Thread(
             target=self._reader_loop, args=(self._proc.stdout,), daemon=True
         )
@@ -647,6 +694,7 @@ class HostProcess(SandboxProcess):
                     victim.kill()
                 except psutil.Error:
                     pass
+            psutil.wait_procs(victims, timeout=5)  # a child still exiting keeps its working directory busy
         else:
             try:
                 os.killpg(self._proc.pid, getattr(signal, "SIGKILL", 9))

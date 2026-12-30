@@ -143,7 +143,7 @@ def _install_failure(result: dict) -> HTTPException:
                 "orphans": result.get("orphans", []),
             },
         )
-    return HTTPException(status_code=500, detail=error)
+    return HTTPException(status_code=409 if result.get("busy") else 500, detail=error)
 
 
 def _plain_consent(skill_id: str, summary: dict) -> dict:
@@ -599,7 +599,7 @@ def uninstall(skill_id: str):
     result = uninstall_skill(skill_id)
     if not result.get("ok"):
         error_msg = result.get("error", "")
-        status = 404 if "not found" in error_msg.lower() else 500
+        status = 409 if result.get("busy") else 404 if "not found" in error_msg.lower() else 500
         raise HTTPException(status_code=status, detail=error_msg or "Uninstall failed")
     load_installed_skill_prompts()  # remove skill from SKILL_PROMPTS without restart
     unload_skill_tools(skill_id)  # remove tools from TOOL_DISPATCH without restart
@@ -757,7 +757,7 @@ def install_local(req: LocalInstallRequest):
         expected_digest=req.digest,
     )
     if not result.get("ok"):
-        if result.get("error") in ("content_changed", "digest_not_approved"):
+        if result.get("busy") or result.get("error") in ("content_changed", "digest_not_approved"):
             raise _install_failure(result)
         raise HTTPException(status_code=400, detail=result.get("error", "Install failed"))
 

@@ -406,7 +406,7 @@ def test_uninstall_removes_plugin_mcp_connections_stops_process_deregisters_tool
     # removed from config.json:mcp_connections, pooled process released,
     # namespaced tools deregistered from shared dispatch.
     assert not any(c["id"] == "plugin:amd-skills:filesystem" for c in store.connections)
-    mock_release.assert_called_once()
+    mock_release.assert_called()
     assert runtime_alias not in shared.TOOL_DISPATCH
 
 
