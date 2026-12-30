@@ -93,22 +93,21 @@ async def test_a_terminal_already_waiting_says_how_long_from_one_minute(w, secon
 @pytest.mark.parametrize(
     "payload",
     [
-        ask(question(multi=True)),
-        ask(question(), question("Second?")),
+        ask(question(), question("Second?", labels=())),
         {"tool_name": "ExitPlanMode", "tool_input": {"plan": "x"}},
         {"tool_name": "mcp__x__y", "tool_input": {}},
     ],
 )
-async def test_what_cannot_be_answered_in_chat_is_posted_and_says_to_open_the_app(w, payload):
+async def test_what_cannot_be_answered_in_chat_is_posted_with_a_way_on_from_chat(w, payload):
     await opened(w)
     w.channel.posted.clear()
     await waiting_terminal(w, payload=payload)
     [message] = w.channel.posted
-    assert message.startswith("[🐊 Claude · Budget] Needs you:") and "Open AI Gator" in message
+    assert message.startswith("[🐊 Claude · Budget] Needs you:") and "`@gator/esc`" in message
     [record] = routed(w)
     await quote_reply(w, record["message_id"], "allow")
     assert w.host.typed == []
-    assert "AI Gator" in w.channel.posted[-1]
+    assert "`@gator/esc` cancels it." in w.channel.posted[-1]
 
 
 async def test_a_question_is_posted_with_its_text_and_numbered_options_and_a_number_answers_it(w):
@@ -357,3 +356,29 @@ def test_the_real_watch_skips_a_terminal_the_user_typed_in_after_the_prompt(term
     assert LocalTerminalWatch().waiting(set()) == []
     typed.last_user_input = at - 5
     assert len(LocalTerminalWatch().waiting(set())) == 1
+
+
+async def test_a_tagged_answer_in_own_words_reaches_the_one_waiting_app_terminal(w):
+    await opened(w)
+    await waiting_terminal(w, payload=ask(question()))
+    await say(w, "@gator a third way")
+    assert w.host.typed == [("term-1", (prompts.DOWN, prompts.DOWN, "a third way", prompts.ENTER))]
+
+
+async def test_an_untagged_note_is_still_not_typed_into_a_waiting_app_terminal(w):
+    await opened(w)
+    await waiting_terminal(w, payload=ask(question()))
+    await say(w, "remember to buy milk")
+    assert w.host.typed == []
+
+
+async def test_tagged_words_with_two_waiting_questions_ask_which_one(w):
+    await opened(w)
+    w.terminals.add("term-1", BUDGET, ask(question()), at=w.clock.now)
+    w.terminals.add("term-2", PROJECTS[1], ask(question()), at=w.clock.now)
+    await w.runner.tick()
+    await waited(w)
+    w.channel.posted.clear()
+    await say(w, "@gator a third way")
+    assert w.host.typed == []
+    assert "Which one?" in w.channel.posted[-1]

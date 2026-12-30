@@ -711,7 +711,7 @@ async def test_a_prompt_that_cannot_be_answered_from_chat_is_not_typed_and_says_
     await pw.say("@gator MergeBrain: 1")
     assert pw.host.typed == []
     [refusal] = pw.channel.posted
-    assert "that prompt cannot be answered from chat." in refusal and "Answer it in its terminal." in refusal
+    assert "that prompt cannot be answered from chat." in refusal and "`@gator/esc` cancels it." in refusal
 
 
 def a_question(w):

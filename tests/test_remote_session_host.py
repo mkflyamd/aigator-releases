@@ -336,6 +336,46 @@ async def test_typed_words_are_refused_when_an_older_plain_dialog_has_the_same_c
     assert typed == []
 
 
+async def test_typed_words_go_onto_the_other_row_of_a_pick_several_screen(typed, screen):
+    screen.text = _real_screen("multi_select.txt")
+    payload = _ask("Toyota Supra", "Porsche 911", "Ford Mustang", question="Which cars do you like?")
+    payload["tool_input"]["questions"][0]["multiSelect"] = True
+    _show(payload)
+    host = LocalPtyHost()
+    shown = await host.prompt(PTY)
+    keys = prompts.resolve(shown, "a Fiat", free_text=True).keys
+    await host.answer(PTY, shown.id, keys)
+    assert [key for _, key in typed] == list(keys)
+
+
+def _ask_two():
+    payload = _ask("Red", "Blue", question="Which color?")
+    payload["tool_input"]["questions"] += _ask("Small", "Large", question="Which size?")["tool_input"]["questions"]
+    return payload
+
+
+async def test_several_questions_are_typed_into_their_real_first_tab(typed, screen):
+    screen.text = _real_screen("tabbed_two.txt")
+    _show(_ask_two())
+    host = LocalPtyHost()
+    shown = await host.prompt(PTY)
+    keys = prompts.resolve(shown, "2; 1").keys
+    await host.answer(PTY, shown.id, keys)
+    assert [key for _, key in typed] == list(keys)
+
+
+async def test_several_questions_type_nothing_when_their_first_tab_is_not_on_screen(typed, screen):
+    screen.text = _real_screen("two_options.txt").replace("Which color?", "Which fruit?")
+    _show(_ask_two())
+    host = LocalPtyHost()
+    shown = await host.prompt(PTY)
+    with pytest.raises(NoTypedAnswer):
+        await host.answer(PTY, shown.id, prompts.resolve(shown, "2; 1").keys)
+    assert typed == [] and agent_state.read_prompt(PTY) is not None
+    reason = prompts.no_typed_answer(shown)
+    assert "Reply again" in reason and "`@gator/esc`" in reason
+
+
 async def test_a_numbered_pick_does_not_need_the_other_row(typed, screen):
     screen.text = _real_screen("with_previews.txt")
     _show(_ask("Compact", "Roomy"))
@@ -493,7 +533,7 @@ async def test_an_oversize_prompt_file_is_an_app_only_prompt_that_cannot_be_answ
     shown = await LocalPtyHost().prompt(PTY)
     assert shown.kind == prompts.APP_ONLY and not shown.answerable
     message = prompts.waiting_message("a", "p", shown)
-    assert "it is too large to show here" in message and prompts.OPEN_APP_QUESTION in message
+    assert "it is too large to show here" in message and "`@gator/esc`" in message
     assert isinstance(prompts.resolve(shown, "allow"), prompts.Refused)
 
 
@@ -564,4 +604,22 @@ async def test_an_allow_for_a_terminal_remote_did_not_start_is_not_typed_after_i
     screen.last_user_input = session.prompt.at + 1
     with pytest.raises(PromptGone):
         await service.answer_session(session, "allow")
+    assert typed == []
+
+
+async def test_esc_cancels_a_dialog_that_left_no_prompt_file(typed):
+    agent_state.set_state(PTY, "asking")
+    host = LocalPtyHost()
+    shown = prompts.unreadable((await host.state(PTY))["at"], prompts.UNSEEN_WHY)
+    await host.answer(PTY, shown.id, (prompts.ESCAPE,), ends_turn=True)
+    assert typed == [(PTY, prompts.ESCAPE)]
+
+
+async def test_esc_with_no_prompt_file_types_nothing_when_no_dialog_is_on_screen(typed, screen):
+    screen.text = "? for shortcuts"
+    agent_state.set_state(PTY, "asking")
+    host = LocalPtyHost()
+    shown = prompts.unreadable((await host.state(PTY))["at"], prompts.UNSEEN_WHY)
+    with pytest.raises(StalePrompt):
+        await host.answer(PTY, shown.id, (prompts.ESCAPE,))
     assert typed == []

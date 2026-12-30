@@ -1,0 +1,13 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+←  ☐ Color  ☐ Size  ✔ Submit  →
+Which color?
+
+❯ 1. Red
+   Choose red
+2.Blue
+Chooseblue
+3.Typesomething.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+4.Chataboutthis
+
+Entertoselect·Tab/Arrowkeystonavigate·Esctocancel

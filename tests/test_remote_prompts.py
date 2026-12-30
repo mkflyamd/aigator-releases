@@ -56,7 +56,8 @@ def test_the_captured_ask_user_question_is_a_numbered_question():
     assert prompts.waiting_message("budget", "Budget", prompt) == (
         "[\U0001F40A Claude · budget · Budget] Needs you: a question.\n"
         "Which color do you prefer?\n\n"
-        "Next:\n• `1` Red: Choose red\n• `2` Blue: Choose blue\n• Or type your own answer."
+        "Next:\n• `1` Red: Choose red\n• `2` Blue: Choose blue\n"
+        "• Your own answer: start it with `@gator`, or quote-reply this message."
     )
 
 
@@ -97,9 +98,14 @@ def test_a_long_command_is_cut_with_an_ellipsis_and_only_deny_is_offered():
     message = prompts.waiting_message("a", "p", prompt)
     assert prompt.cut and prompt.command.endswith("…") and len(prompt.command) <= prompts.COMMAND_MAX_CHARS + 1
     assert "• `2` to deny." in message and "`1`" not in message
-    assert prompts.OPEN_APP_COMMAND in message
+    assert prompts.CUT_WHY in message and "Open AI Gator" not in message
     assert isinstance(prompts.resolve(prompt, "allow"), prompts.Refused)
-    assert isinstance(prompts.resolve(prompt, "1"), prompts.Refused)
+    refused = prompts.resolve(prompt, "1")
+    assert isinstance(refused, prompts.Refused) and "`1`" not in refused.reason
+    other = prompts.resolve(prompt, "hi")
+    assert isinstance(other, prompts.Refused) and "`1`" not in other.reason and "`2`" in other.reason
+    assert "AI Gator" not in other.reason and "AI Gator" not in refused.reason
+    assert "send what you want done instead" in other.reason
     assert prompts.resolve(prompt, "deny").keys == (prompts.ESCAPE,)
     assert prompts.resolve(prompt, "2").keys == (prompts.ESCAPE,)
 
@@ -173,12 +179,13 @@ def test_any_other_tool_is_app_only_so_a_chat_allow_cannot_pick_an_unseen_option
     assert "`allow`" not in message and "`deny`" not in message and "to allow once" not in message
 
 
-def test_an_app_only_permission_still_shows_what_it_is_and_points_to_the_app():
+def test_an_app_only_permission_still_shows_what_it_is_and_offers_a_way_on_from_chat():
     prompt = parsed({"tool_name": "WebSearch", "tool_input": {"query": "anything"}})
     assert prompts.waiting_message("a", "p", prompt) == (
         "[\U0001F40A Claude · a · p] Needs you: permission.\n"
-        "Tool: WebSearch\n\n"
-        "Next:\n• Open AI Gator to review and answer this permission.\n• `@gator/esc` to cancel it. The session keeps running."
+        "Tool: WebSearch\n"
+        "This one cannot be allowed from chat.\n\n"
+        "Next:\n• `@gator/esc` to cancel it. The session keeps running.\n• Then send what you want done instead."
     )
 
 
@@ -228,6 +235,7 @@ def test_a_multi_select_question_is_answered_with_several_numbers():
         "Which?\n\n"
         "Next:\n• `1` A\n• `2` B\n• `3` C\n"
         "• Reply with the numbers, like `1 3`, to pick several.\n"
+        "• Your own answer: start it with `@gator`, or quote-reply this message.\n"
         "• `@gator/esc` to cancel it. The session keeps running."
     )
 
@@ -241,17 +249,33 @@ def test_the_picks_of_a_multi_select_toggle_each_row_then_submit():
     assert prompts.resolve(prompt, "2") == prompts.Answer((D, E, D, D, D, E, E), "Got it: B.")
 
 
-@pytest.mark.parametrize("reply", ["", "0 1", "1 4", "red", "1 and 3", "1 2 3 4", "-1"])
+@pytest.mark.parametrize("reply", ["", "0 1", "1 4", "red", "1 2 3 4", "-1"])
 def test_a_multi_select_reply_that_is_not_numbers_in_range_is_refused(reply):
     prompt = parsed(ask(question(labels=("A", "B", "C"), multi=True)))
     assert isinstance(prompts.resolve(prompt, reply), prompts.Refused)
 
 
-def test_a_multi_question_menu_is_refused_to_the_app():
-    prompt = parsed(ask(question("One?"), question("Two?")))
+@pytest.mark.parametrize(
+    "second, why",
+    [
+        (question("Two?", labels=()), "one of its questions could not be read"),
+        (question("", labels=("A", "B")), "one of its questions could not be read"),
+        ({"question": "Two?", "options": [{"label": "A", "preview": "x"}, {"label": "B"}]}, "its options have previews"),
+        ("x", "one of its questions could not be read"),
+    ],
+)
+def test_several_questions_that_cannot_be_typed_safely_offer_a_way_on_from_chat(second, why):
+    prompt = parsed(ask(question("One?"), second))
     assert prompt.kind == prompts.APP_ONLY
-    assert "it has several questions" in prompts.waiting_message("a", "p", prompt)
-    assert isinstance(prompts.resolve(prompt, "1"), prompts.Refused)
+    message = prompts.waiting_message("a", "p", prompt)
+    assert why in message and "`@gator/esc`" in message and "send your answer as a message" in message
+    assert "AI Gator" not in message
+    refused = prompts.resolve(prompt, "1")
+    assert isinstance(refused, prompts.Refused) and "`@gator/esc`" in refused.reason
+
+
+def test_more_than_four_questions_are_not_answered_from_chat():
+    assert parsed(ask(*[question(f"Q{i}?") for i in range(5)])).kind == prompts.APP_ONLY
 
 
 @pytest.mark.parametrize("bad", [{}, {"questions": []}, {"questions": ["x"]}, {"questions": [question(labels=())]}])
@@ -302,7 +326,7 @@ def test_a_label_typed_exactly_picks_that_option():
 
 def test_a_number_out_of_range_types_nothing_and_says_what_to_pick():
     out = prompts.resolve(parsed(ASK_USER_QUESTION), "3")
-    assert out == prompts.Refused("pick 1 or 2, or answer it in AI Gator.")
+    assert out == prompts.Refused("pick 1 or 2, or `@gator/esc` to cancel it.")
     assert prompts.resolve(parsed(ASK_USER_QUESTION), "0") == out
 
 
@@ -477,3 +501,129 @@ def _edit(path):
 )
 def test_the_dialog_on_screen_must_show_the_tool_call_the_prompt_describes(prompt, tail, showing):
     assert prompts.permission_dialog_showing(tail, prompt) is showing
+
+
+# ---------------------------------------------------------------- pick-several in the user's own words
+
+
+def _cars():
+    return parsed(ask(question("Which cars do you like?", ("Toyota Supra", "Porsche 911", "Ford Mustang"), multi=True)))
+
+
+@pytest.mark.parametrize(
+    "reply", ["1,3", "1 and 3", "1 & 3", "1+3", "toyota supra, ford mustang", "Toyota Supra and Ford Mustang"]
+)
+def test_the_usual_ways_of_writing_several_picks_are_all_picks(reply):
+    out = prompts.resolve(_cars(), reply, free_text=True)
+    assert out == prompts.resolve(_cars(), "1 3")
+    assert out.done == "Got it: Toyota Supra, Ford Mustang."
+
+
+@pytest.mark.parametrize("reply", ["i like Fiat", "fiat", "911 turbo", "1 and also a Fiat"])
+def test_own_words_on_a_pick_several_question_go_into_its_type_row_then_submit(reply):
+    E, D = prompts.ENTER, prompts.DOWN
+    assert prompts.resolve(_cars(), reply, free_text=True) == prompts.Answer((D, D, D, reply, D, E, E), "Sent your answer.")
+
+
+def test_own_words_on_a_pick_several_question_say_how_to_send_them_when_not_tagged():
+    out = prompts.resolve(_cars(), "fiat")
+    assert out == prompts.Refused(
+        "pick 1 to 3, like `1 3`. To answer in your own words, reply to this message or start with `@gator`."
+    )
+
+
+def test_numbers_out_of_range_are_never_typed_as_words():
+    for reply in ("4", "1 4", "0"):
+        assert isinstance(prompts.resolve(_cars(), reply, free_text=True), prompts.Refused)
+
+
+def test_over_long_words_on_a_pick_several_question_are_refused():
+    out = prompts.resolve(_cars(), "x" * 501, free_text=True)
+    assert isinstance(out, prompts.Refused) and "Shorten it and send it again." in out.reason
+
+
+# ---------------------------------------------------------------- several questions at once
+
+
+def _two(second_multi=False):
+    return parsed(
+        ask(question("Which color?", ("Red", "Blue")), question("Which size?", ("Small", "Large"), multi=second_multi))
+    )
+
+
+def test_several_questions_are_shown_numbered_and_answerable():
+    prompt = _two(second_multi=True)
+    assert prompt.kind == prompts.QUESTION and prompt.answerable and len(prompt.parts) == 2
+    assert prompts.waiting_message("a", "p", prompt) == (
+        "[\U0001F40A Claude · a · p] Needs you: 2 questions.\n"
+        "1 of 2. Which color?\n`1` Red\n`2` Blue\n\n"
+        "2 of 2. Which size? Pick as many as you want.\n`1` Small\n`2` Large\n\n"
+        "Next:\n• One answer per question, split by `;`, like `2; 1 2`.\n"
+        "• Your own words can replace a number: start with `@gator`, or quote-reply this message.\n"
+        "• `@gator/esc` to cancel it. The session keeps running."
+    )
+    assert prompts.numbered_options(prompt) == [] and prompts.by_number(prompt, "1") is None
+    assert prompts.answer_word(prompt) == "your answers"
+
+
+def test_each_question_is_answered_on_its_own_tab_then_the_review_is_submitted():
+    E, D = prompts.ENTER, prompts.DOWN
+    assert prompts.resolve(_two(), "2; 1") == prompts.Answer((D, E, E, E), "Got it: Blue; Small.")
+    assert prompts.resolve(_two(), "2 1") == prompts.resolve(_two(), "2; 1")
+    assert prompts.resolve(_two(), "blue\nsmall") == prompts.resolve(_two(), "2; 1")
+    mixed = prompts.resolve(_two(second_multi=True), "1; 1 2")
+    assert mixed == prompts.Answer((E, E, D, E, D, D, E, E), "Got it: Red; Small, Large.")
+
+
+def test_own_words_can_answer_any_of_several_questions():
+    E, D = prompts.ENTER, prompts.DOWN
+    out = prompts.resolve(_two(), "2; tiny, like XS", free_text=True)
+    assert out == prompts.Answer((D, E, D, D, "tiny, like XS", E, E), "Sent your answers.")
+    out = prompts.resolve(_two(second_multi=True), "teal; huge", free_text=True)
+    assert out.keys == (D, D, "teal", E, D, D, "huge", D, E, E)
+
+
+@pytest.mark.parametrize(
+    "reply, free_text, says",
+    [
+        ("1", True, "send 2 answers"),
+        ("red", True, "send 2 answers"),
+        ("1; 2; 1", True, "send 2 answers"),
+        ("3; 1", True, "question 1: pick 1 or 2."),
+        ("1; 5", True, "question 2: pick 1 or 2."),
+        ("1; teal", False, "question 2: pick 1 or 2. To answer in your own words"),
+        ("1; " + "x" * 501, True, "Shorten it"),
+        ("", True, "send 2 answers"),
+    ],
+)
+def test_a_reply_that_does_not_answer_every_question_types_nothing(reply, free_text, says):
+    out = prompts.resolve(_two(), reply, free_text=free_text)
+    assert isinstance(out, prompts.Refused) and says in out.reason and "AI Gator" not in out.reason
+
+
+def test_a_bare_number_at_several_questions_from_another_terminal_shows_them_again():
+    text = prompts.number_refusal("a", "p", _two())
+    assert "send one answer per question" in text and "1 of 2. Which color?" in text and "from 1 to 0" not in text
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [{"tool_name": "WebSearch", "tool_input": {"query": "x"}}, ask(question(), question(labels=()))],
+)
+def test_a_number_refusal_for_an_unanswerable_prompt_never_sends_the_user_to_the_terminal(payload):
+    text = prompts.number_refusal("a", "p", parsed(payload))
+    assert "`@gator/esc`" in text and "terminal" not in text and "AI Gator" not in text
+
+
+@pytest.mark.parametrize(
+    "name, question_text, choices, multi, showing",
+    [
+        ("multi_select.txt", "Which cars do you like?", 3, True, True),
+        ("multi_select.txt", "Which cars do you like?", 3, False, False),
+        ("multi_select.txt", "Which cars do you like?", 2, True, False),
+        ("two_options.txt", "Which color?", 2, True, False),
+        ("tabbed_two.txt", "Which color?", 2, False, True),
+    ],
+)
+def test_the_type_row_is_found_on_pick_several_and_tabbed_screens(name, question_text, choices, multi, showing):
+    assert prompts.other_row_showing(_captured(name), question_text, choices, multi) is showing

@@ -23,6 +23,7 @@ QUESTION_MAX_CHARS = 600
 LABEL_MAX_CHARS = 60
 DESCRIPTION_MAX_CHARS = 80
 CHOICES_MAX = 9
+QUESTIONS_MAX = 4
 ELLIPSIS = "…"
 
 ENTER, DOWN, ESCAPE = "\r", "\x1b[B", "\x1b"
@@ -39,6 +40,8 @@ _DRAFT_WORDS = {"send", "post", "reply", "draft", "forward", "compose", "publish
 _NUMBER_RE = re.compile(r"^\s*(\d{1,2})\s*[.)]?\s*$")
 _SEVERAL_RE = re.compile(r"^\s*\d{1,2}(?:[\s,]+\d{1,2})*\s*[.)]?\s*$")
 _SPLIT_RE = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z])(?=[A-Z])")
+_AND_RE = re.compile(r"\band\b|[&+]", re.IGNORECASE)
+_PIECE_RE = re.compile(r"\s*(?:,|&|\+|\band\b)\s*", re.IGNORECASE)
 
 ALLOW, DENY = "allow", "deny"
 ALLOWED, DENIED = "Allowed once.", "Denied."
@@ -46,19 +49,26 @@ CANCELLED = "Cancelled. The session is still running."
 ANSWER_SENT = "Sent your answer."
 ANSWER_MAX_CHARS = 500
 ALREADY_ANSWERED = "That was already answered in AI Gator."
-OPEN_APP_COMMAND = "Open AI Gator to review the whole command before allowing it."
+CUT_WHY = "Not all of it is shown here, so chat cannot allow it. After denying, send what you want done instead."
 OPEN_APP_DRAFT = "Open AI Gator to review it and send."
-OPEN_APP_QUESTION = "Open AI Gator to answer this one."
-OPEN_APP_PERMISSION = "Open AI Gator to review and answer this permission."
 ESC_OPTION = "`@gator/esc` to cancel it. The session keeps running."
 NO_TYPED_ANSWER = "that question's screen has no row to type your own words into."
-TYPE_OPTION = "Or type your own answer."
+TYPE_OPTION = "Your own answer: start it with `@gator`, or quote-reply this message."
 
 
 @dataclass(frozen=True)
 class Choice:
     label: str
     description: str = ""
+
+
+@dataclass(frozen=True)
+class Part:
+    """One question of a dialog."""
+
+    question: str
+    choices: tuple[Choice, ...] = ()
+    multi: bool = False
 
 
 @dataclass(frozen=True)
@@ -75,6 +85,7 @@ class Prompt:
     choices: tuple[Choice, ...] = ()
     why_app: str = ""
     multi: bool = False
+    parts: tuple[Part, ...] = ()  # set only when the dialog asks several questions
 
     @property
     def answerable(self) -> bool:
@@ -82,6 +93,8 @@ class Prompt:
 
     @property
     def lead(self) -> str:
+        if self.parts:
+            return f"{len(self.parts)} questions"
         return {
             PERMISSION: "permission",
             PERMISSION_APP: "permission",
@@ -128,14 +141,11 @@ def _shown_path(raw: str, cwd: str) -> str:
     return path
 
 
-def _question(tool_input: dict, redact: Callable[[str], str]) -> tuple[str, tuple[Choice, ...], str, bool]:
-    """(question, choices, why_app, multi). `why_app` is set when the menu cannot be answered by number."""
-    questions = tool_input.get("questions")
-    if not isinstance(questions, list) or not questions or not isinstance(questions[0], dict):
-        return "", (), "it could not be read", False
-    first = questions[0]
-    text, _ = _plain(first.get("question"), QUESTION_MAX_CHARS, redact)
-    options = first.get("options")
+def _part(entry: object, redact: Callable[[str], str]) -> Part:
+    if not isinstance(entry, dict):
+        return Part("")
+    text, _ = _plain(entry.get("question"), QUESTION_MAX_CHARS, redact)
+    options = entry.get("options")
     choices: list[Choice] = []
     for option in options if isinstance(options, list) else []:
         if not isinstance(option, dict):
@@ -144,12 +154,33 @@ def _question(tool_input: dict, redact: Callable[[str], str]) -> tuple[str, tupl
         description, _ = _plain(option.get("description"), DESCRIPTION_MAX_CHARS, redact)
         if label:
             choices.append(Choice(label, description if description.lower() != label.lower() else ""))
-    multi = first.get("multiSelect") is True
-    if len(questions) > 1:
-        return text, tuple(choices), "it has several questions", multi
-    if not choices or len(choices) > CHOICES_MAX:
-        return text, tuple(choices), "its options could not be read", multi
-    return text, tuple(choices), "", multi
+    return Part(text, tuple(choices), entry.get("multiSelect") is True)
+
+
+def _usable(part: Part) -> bool:
+    return 0 < len(part.choices) <= CHOICES_MAX
+
+
+def _has_preview(entry: dict) -> bool:
+    return any(isinstance(option, dict) and option.get("preview") for option in entry.get("options") or [])
+
+
+def _question(tool_input: dict, redact: Callable[[str], str]) -> tuple[Part, tuple[Part, ...], str]:
+    """(first question, every question when there are several, why_app). `why_app` is set when chat cannot answer."""
+    questions = tool_input.get("questions")
+    if not isinstance(questions, list) or not questions or not isinstance(questions[0], dict):
+        return Part(""), (), "it could not be read"
+    parts = tuple(_part(entry, redact) for entry in questions[:QUESTIONS_MAX])
+    if len(questions) == 1:
+        return parts[0], (), "" if _usable(parts[0]) else "its options could not be read"
+    why = ""
+    if len(questions) > QUESTIONS_MAX:
+        why = f"it has more than {QUESTIONS_MAX} questions"
+    elif not all(part.question and _usable(part) for part in parts):
+        why = "one of its questions could not be read"
+    elif any(_has_preview(entry) for entry in questions):
+        why = "its options have previews"
+    return parts[0], () if why else parts, why
 
 
 def parse(payload: dict, at: float, redact: Callable[[str], str] = str) -> Prompt | None:
@@ -163,9 +194,18 @@ def parse(payload: dict, at: float, redact: Callable[[str], str] = str) -> Promp
     pid = hashlib.sha256(digest).hexdigest()[:12]
     shown_tool, _ = _plain(tool, TOOL_MAX_CHARS, redact)
     if tool == "AskUserQuestion":
-        text, choices, why, multi = _question(tool_input, redact)
-        kind = APP_ONLY if why else QUESTION
-        return Prompt(pid, kind, tool=shown_tool, at=at, question=text, choices=choices, why_app=why, multi=multi)
+        first, parts, why = _question(tool_input, redact)
+        return Prompt(
+            pid,
+            APP_ONLY if why else QUESTION,
+            tool=shown_tool,
+            at=at,
+            question=first.question,
+            choices=first.choices,
+            why_app=why,
+            multi=first.multi,
+            parts=parts,
+        )
     if _is_draft_tool(tool):
         return Prompt(pid, DRAFT, tool=shown_tool, at=at)
     cwd = str(payload.get("cwd") or "")
@@ -218,33 +258,104 @@ def resolve(prompt: Prompt, text: str, free_text: bool = False) -> Answer | Refu
             return Answer((ENTER,), ALLOWED)
         if word in (DENY, "2"):
             return Answer((ESCAPE,), DENIED, ends_turn=True)
-        return Refused("this session is waiting on a permission. Reply `1` to allow once or `2` to deny.")
-    if prompt.kind != QUESTION:
+        if not prompt.cut:
+            return Refused("this session is waiting on a permission. Reply `1` to allow once or `2` to deny.")
+        why = (
+            "not all of it is shown here, so chat cannot allow it"
+            if word in (ALLOW, "1")
+            else "this session is waiting on a permission"
+        )
+        return Refused(f"{why}. Reply `2` to deny, then send what you want done instead.")
+    if prompt.kind == DRAFT:
         return Refused("this one has to be answered in AI Gator.")
-    if prompt.multi:
-        return _several(prompt, reply)
-    match = _NUMBER_RE.match(reply)
-    if match:
-        number = int(match.group(1))
-        if not 1 <= number <= len(prompt.choices):
-            return Refused(f"pick {_digits(len(prompt.choices))}, or answer it in AI Gator.")
-        return _pick(prompt, number)
-    for number, choice in enumerate(prompt.choices, 1):
-        if reply.lower() == choice.label.lower():
-            return _pick(prompt, number)
+    if prompt.kind != QUESTION:
+        return Refused("chat cannot answer this one. `@gator/esc` cancels it.")
+    if prompt.parts:
+        return _each(prompt.parts, text, free_text)
+    part = Part(prompt.question, prompt.choices, prompt.multi)
+    out = _one(part, reply, free_text, ", or `@gator/esc` to cancel it.")
+    if isinstance(out, Refused):
+        return out
+    keys, said = out
+    if part.multi:
+        keys = (*keys, ENTER)  # a pick-several question ends on a review screen
+    return Answer(keys, f"Got it: {said}." if said else ANSWER_SENT)
+
+
+def _picks(part: Part, reply: str) -> list[int] | None:
+    """The choice numbers `reply` names, or None when it is words of the user's own."""
+    labels = {choice.label.lower(): number for number, choice in enumerate(part.choices, 1)}
+    if not part.multi:
+        match = _NUMBER_RE.match(reply)
+        if match:
+            return [int(match.group(1))]
+        return [labels[reply.lower()]] if reply.lower() in labels else None
+    numbers = _AND_RE.sub(" ", reply)
+    if _SEVERAL_RE.match(numbers):
+        return sorted({int(n) for n in re.findall(r"\d+", numbers)})
+    if reply.lower() in labels:
+        return [labels[reply.lower()]]
+    pieces = [piece.lower() for piece in _PIECE_RE.split(reply) if piece]
+    if pieces and all(piece in labels for piece in pieces):
+        return sorted({labels[piece] for piece in pieces})
+    return None
+
+
+def _one(part: Part, reply: str, free_text: bool, give_up: str) -> tuple[tuple[str, ...], str] | Refused:
+    """The keys that answer one question, and the labels picked ("" when the reply is typed as words)."""
+    count = len(part.choices)
+    pick = f"pick {_digits(count)}" + (", like `1 3`" if part.multi else "")
+    picks = _picks(part, reply)
+    if picks is not None:
+        if not all(1 <= number <= count for number in picks):
+            return Refused(pick + give_up)
+        said = ", ".join(part.choices[number - 1].label for number in picks)
+        if part.multi:
+            return _several_keys(count, picks), said
+        return (*(DOWN,) * (picks[0] - 1), ENTER), said
     if free_text and reply:
         if len(reply) > ANSWER_MAX_CHARS:
             return Refused(
                 f"that answer is {len(reply)} characters and the limit is {ANSWER_MAX_CHARS}. "
-                "Shorten it and send it again, or answer it in AI Gator."
+                "Shorten it and send it again."
             )
-        return Answer((*(DOWN,) * len(prompt.choices), reply, ENTER), ANSWER_SENT)
+        # On a pick-several list Enter would untick the typed row, so Down moves on to Submit first.
+        return (*(DOWN,) * count, reply, *((DOWN,) if part.multi else ()), ENTER), ""
     if reply:
-        return Refused(
-            f"pick {_digits(len(prompt.choices))}. To answer in your own words, reply to this message "
-            "or start with `@gator`."
-        )
-    return Refused(f"pick {_digits(len(prompt.choices))}, or answer it in AI Gator.")
+        return Refused(f"{pick}. To answer in your own words, reply to this message or start with `@gator`.")
+    return Refused(pick + give_up)
+
+
+def _example(parts: tuple[Part, ...]) -> str:
+    answers = []
+    for index, part in enumerate(parts):
+        if part.multi:
+            answers.append("1 2" if len(part.choices) > 1 else "1")
+        else:
+            answers.append("2" if index == 0 and len(part.choices) > 1 else "1")
+    return "; ".join(answers)
+
+
+def _each(parts: tuple[Part, ...], text: str, free_text: bool) -> Answer | Refused:
+    """One answer per question, split by `;` or a new line. Each is typed on its own tab, then the review is
+    confirmed."""
+    total = len(parts)
+    pieces = [cleaned for piece in re.split(r"[;\r\n]", text) if (cleaned := agent_wake.clean(piece))]
+    if len(pieces) == 1 and not any(part.multi for part in parts) and _SEVERAL_RE.match(pieces[0]):
+        numbers = re.findall(r"\d+", pieces[0])
+        if len(numbers) == total:
+            pieces = numbers
+    if len(pieces) != total:
+        return Refused(f"there are {total} questions, so send {total} answers split by `;`, like `{_example(parts)}`.")
+    keys: list[str] = []
+    said: list[str] = []
+    for number, (part, piece) in enumerate(zip(parts, pieces), 1):
+        out = _one(part, piece, free_text, ".")
+        if isinstance(out, Refused):
+            return Refused(f"question {number}: {out.reason}")
+        keys += out[0]
+        said.append(out[1])
+    return Answer((*keys, ENTER), f"Got it: {'; '.join(said)}." if all(said) else "Sent your answers.")
 
 
 _FOOTER = "Esctocancel"
@@ -294,6 +405,11 @@ def escape_footer_showing(tail: str) -> bool:
 
 
 def no_typed_answer(prompt: Prompt) -> str:
+    if prompt.parts:
+        return (
+            "these questions could not be found on the session's screen, so nothing was typed. "
+            "Reply again to retry, or `@gator/esc` to cancel them."
+        )
     return f"{NO_TYPED_ANSWER} Pick {_digits(len(prompt.choices))}, or `@gator/esc` to cancel it."
 
 
@@ -302,7 +418,7 @@ def types_text(keys: tuple[str, ...]) -> bool:
     return any(key not in (ENTER, DOWN, ESCAPE) for key in keys)
 
 
-def other_row_showing(tail: str, question: str, choices: int) -> bool:
+def other_row_showing(tail: str, question: str, choices: int, multi: bool = False) -> bool:
     """True when the newest thing on the terminal (ANSI already stripped) is this question's dialog with `choices`
     options followed by its "Type something." row and its "Chat about this" row, so `choices` Down presses land
     on the row that takes typed words. A question with previews has no such row. The tail is a repaint stream,
@@ -317,32 +433,19 @@ def other_row_showing(tail: str, question: str, choices: int) -> bool:
     if cut < start or _FOOTER_TAIL.fullmatch(flat[cut + len(_FOOTER) :]) is None:
         return False
     chat = flat.rfind(f"{choices + 2}.Chataboutthis", start, cut)
-    return chat >= 0 and flat.rfind(f"{choices + 1}.Typesomething.", start, chat) >= 0
-
-
-def _pick(prompt: Prompt, number: int) -> Answer:
-    return Answer((*(DOWN,) * (number - 1), ENTER), f"Got it: {prompt.choices[number - 1].label}.")
+    row = f"{choices + 1}.[]Typesomething" if multi else f"{choices + 1}.Typesomething."
+    return chat >= 0 and flat.rfind(row, start, chat) >= 0
 
 
 def _several_keys(count: int, picks: list[int]) -> tuple[str, ...]:
     """Live-checked on a multi-select list: Enter ticks the row under the cursor, and Submit is two rows below the
-    last choice. Submit opens a review, and a second Enter confirms it."""
+    last choice."""
     keys: list[str] = []
     cursor = 1
     for number in picks:
         keys += [DOWN] * (number - cursor) + [ENTER]
         cursor = number
-    return (*keys, *(DOWN,) * (count + 2 - cursor), ENTER, ENTER)
-
-
-def _several(prompt: Prompt, reply: str) -> Answer | Refused:
-    if _SEVERAL_RE.match(reply) is None:
-        return Refused(f"pick {_digits(len(prompt.choices))}, like `1 3`, or answer it in AI Gator.")
-    picks = sorted({int(n) for n in re.findall(r"\d+", reply)})
-    if picks[0] < 1 or picks[-1] > len(prompt.choices):
-        return Refused(f"pick {_digits(len(prompt.choices))}, like `1 3`, or answer it in AI Gator.")
-    labels = ", ".join(prompt.choices[number - 1].label for number in picks)
-    return Answer(_several_keys(len(prompt.choices), picks), f"Got it: {labels}.")
+    return (*keys, *(DOWN,) * (count + 2 - cursor), ENTER)
 
 
 def _facts(prompt: Prompt) -> list[str]:
@@ -354,21 +457,42 @@ def _facts(prompt: Prompt) -> list[str]:
     return lines
 
 
+def _listed(choices: tuple[Choice, ...]) -> list[str]:
+    return [
+        f"`{number}` {choice.label}" + (f": {choice.description}" if choice.description else "")
+        for number, choice in enumerate(choices, 1)
+    ]
+
+
+def _blocks(prompt: Prompt) -> str:
+    """Each of several questions with its own numbered choices."""
+    blocks = []
+    for number, part in enumerate(prompt.parts, 1):
+        head = f"{number} of {len(prompt.parts)}. {part.question}" + (" Pick as many as you want." if part.multi else "")
+        blocks.append("\n".join([head, *_listed(part.choices)]))
+    return "\n\n".join(blocks)
+
+
 def _options(prompt: Prompt, typing: bool = True) -> list[str]:
     if prompt.kind == PERMISSION:
         if prompt.cut:
-            return ["`2` to deny.", OPEN_APP_COMMAND]
+            return ["`2` to deny.", CUT_WHY]
         return ["`1` to allow once.", "`2` to deny."]
+    if prompt.parts:
+        return [
+            f"One answer per question, split by `;`, like `{_example(prompt.parts)}`.",
+            "Your own words can replace a number: start with `@gator`, or quote-reply this message.",
+            ESC_OPTION,
+        ]
     if prompt.kind == QUESTION:
-        out = []
-        for number, choice in enumerate(prompt.choices, 1):
-            out.append(f"`{number}` {choice.label}" + (f": {choice.description}" if choice.description else ""))
+        out = _listed(prompt.choices)
         if prompt.multi:
-            return [*out, "Reply with the numbers, like `1 3`, to pick several.", ESC_OPTION]
+            several = "Reply with the numbers, like `1 3`, to pick several."
+            return [*out, several, *([TYPE_OPTION] if typing else []), ESC_OPTION]
         return [*out, TYPE_OPTION] if typing else [*out, ESC_OPTION]
     if prompt.kind == PERMISSION_APP:
-        return [OPEN_APP_PERMISSION, ESC_OPTION]
-    return [OPEN_APP_QUESTION, ESC_OPTION]
+        return [ESC_OPTION, "Then send what you want done instead."]
+    return [ESC_OPTION, "Then send your answer as a message."]
 
 
 def numbered_options(prompt: Prompt) -> list[str]:
@@ -376,7 +500,7 @@ def numbered_options(prompt: Prompt) -> list[str]:
     (no allow when it cannot be allowed from chat), or a question's choices."""
     if prompt.kind == PERMISSION:
         return ([] if prompt.cut else [ALLOW]) + [DENY]
-    if prompt.kind == QUESTION:
+    if prompt.kind == QUESTION and not prompt.parts:
         return [choice.label for choice in prompt.choices]
     return []
 
@@ -393,8 +517,10 @@ def by_number(prompt: Prompt, text: str) -> str | None:
     return options[number - 1] if prompt.kind == PERMISSION else str(number)
 
 
-def describe(prompt: Prompt) -> str:
+def describe(prompt: Prompt, closing: str = "Answer it in its terminal.") -> str:
     """The prompt as plain text for a refusal: what it asks, then its numbered options."""
+    if prompt.parts:
+        return _blocks(prompt)
     if prompt.kind in (PERMISSION, PERMISSION_APP):
         lines = _facts(prompt)
     else:
@@ -402,18 +528,20 @@ def describe(prompt: Prompt) -> str:
     options = numbered_options(prompt)
     lines += [f"{number}. {text}" for number, text in enumerate(options, 1)]
     if not options:
-        lines.append("Answer it in its terminal.")
+        lines.append(closing)
     return "\n".join(lines)
 
 
 def number_refusal(session: str, project: str, prompt: Prompt, *, prefix: str = "") -> str:
     """Why a message that was not one of the prompt's numbers was not sent, with the prompt and its options."""
     tag = prefix or label(session, project)
-    if prompt.answerable:
+    if prompt.parts:
+        refused = "send one answer per question."
+    elif prompt.answerable:
         refused = f"reply with a number from 1 to {len(numbered_options(prompt))}."
     else:
         refused = "that prompt cannot be answered from chat."
-    return f"{tag} Not sent: {refused}\n{describe(prompt)}"
+    return f"{tag} Not sent: {refused}\n{describe(prompt, closing='`@gator/esc` cancels it.')}"
 
 
 def label(session: str, project: str) -> str:
@@ -438,7 +566,14 @@ def waiting_message(
     head = f"Not sent: {refused}" if refused else f"Needs you: {prompt.lead}{after}."
     if prompt.kind == DRAFT:
         return _tidy(f"{tag} {head}\n\n{next_block([OPEN_APP_DRAFT, ESC_OPTION])}")
-    body = _facts(prompt) if prompt.kind in (PERMISSION, PERMISSION_APP) else ([prompt.question] if prompt.question else [])
+    if prompt.kind in (PERMISSION, PERMISSION_APP):
+        body = _facts(prompt)
+    elif prompt.parts:
+        body = [_blocks(prompt)]
+    else:
+        body = [prompt.question] if prompt.question else []
+    if prompt.kind == PERMISSION_APP:
+        body.append("This one cannot be allowed from chat.")
     if prompt.kind == APP_ONLY and prompt.why_app:
         body.append(f"This one cannot be answered here: {prompt.why_app}.")
     typing = not refused.startswith(NO_TYPED_ANSWER)
@@ -460,4 +595,6 @@ def answer_word(prompt: Prompt | None) -> str:
     """What `list` suggests typing after `{session}: `."""
     if prompt is not None and prompt.kind == PERMISSION and not prompt.cut:
         return ALLOW
-    return "a number" if prompt is not None and prompt.kind == QUESTION else "your answer"
+    if prompt is None or prompt.kind != QUESTION:
+        return "your answer"
+    return "your answers" if prompt.parts else "a number"

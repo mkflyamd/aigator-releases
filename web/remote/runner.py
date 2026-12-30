@@ -1486,6 +1486,12 @@ class RemoteRunner:
                 raise Refusal(commands.which_prompt())
             await self._answer(watched[0], text, sent_at)
             return
+        # Tagged words are how chat is told to type its own answer, also into a tab Remote did not start.
+        if tagged and not waiting and any(s.prompt.kind == prompts.QUESTION for s in watched):
+            if len(watched) > 1:
+                raise Refusal(commands.which_prompt())
+            await self._answer(watched[0], text, sent_at, free_text=True)
+            return
         if len(waiting) == 1:
             await self._deliver(waiting[0], text, sent_at, tagged)
         elif len(sessions) == 1:

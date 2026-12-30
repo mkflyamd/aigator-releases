@@ -626,6 +626,8 @@ class LocalPtyHost:
 
         shown = await self.prompt(pty_id)
         state = await self.state(pty_id)
+        if shown is None and keys == (prompts.ESCAPE,) and state and state["state"] == "asking":
+            shown = prompts.unreadable(state["at"])  # no prompt file at all: Esc is still the way out
         if shown is None or shown.id != prompt_id or not state or state["state"] != "asking":
             raise StalePrompt("That prompt is no longer showing.")
         entry = await asyncio.to_thread(terminal.get_pty_session, pty_id)
@@ -633,8 +635,13 @@ class LocalPtyHost:
             raise HostError("That session is no longer running.")
         if entry.last_user_input > shown.at:
             raise StalePrompt("It was answered at the terminal.")
-        typed = shown.kind == prompts.QUESTION and prompts.types_text(keys)
-        if shown.kind == prompts.PERMISSION or keys == (prompts.ESCAPE,) or typed:
+        # Typed words, and answers to several tabs, go in only when this question's own screen is read.
+        needs_row = (
+            shown.kind == prompts.QUESTION
+            and keys != (prompts.ESCAPE,)
+            and (prompts.types_text(keys) or bool(shown.parts))
+        )
+        if shown.kind == prompts.PERMISSION or keys == (prompts.ESCAPE,) or needs_row:
             _, end = entry.read_from(10**12)
             tail, _ = entry.read_from(max(0, end - SCREEN_TAIL_CHARS))
             tail = _ANSI.sub("", tail)
@@ -643,7 +650,7 @@ class LocalPtyHost:
                     raise StalePrompt("The terminal is no longer showing that permission.")
             elif not prompts.escape_footer_showing(tail):
                 raise StalePrompt("The terminal is no longer showing that question.")
-            elif typed and not prompts.other_row_showing(tail, shown.question, len(shown.choices)):
+            elif needs_row and not prompts.other_row_showing(tail, shown.question, len(shown.choices), shown.multi):
                 raise NoTypedAnswer("The terminal's question has no row for typed words.")
         for index, key in enumerate(keys):
             if index:

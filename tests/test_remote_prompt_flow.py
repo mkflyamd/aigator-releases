@@ -173,7 +173,7 @@ async def test_an_out_of_range_number_says_what_to_pick_and_still_waits(w):
     await show(w, "pty-1", ASK_USER_QUESTION)
     await say(w, "5")
     assert w.host.typed == []
-    assert "Not sent: pick 1 or 2, or answer it in AI Gator." in w.channel.posted[-1]
+    assert "Not sent: pick 1 or 2, or `@gator/esc` to cancel it." in w.channel.posted[-1]
     assert w.service.list()[0].waiting
 
 
@@ -451,7 +451,7 @@ async def test_a_reply_while_the_agent_asks_with_no_prompt_file_points_to_the_ap
     await say(w, "is it done yet")
     [out] = w.channel.posted
     assert "waiting for the user" not in out
-    assert prompts.OPEN_APP_QUESTION in out and "Not sent:" in out
+    assert "`@gator/esc`" in out and "Not sent:" in out and "AI Gator" not in out
     assert w.host.typed == []
 
 
@@ -473,7 +473,7 @@ async def test_an_ask_with_no_prompt_file_and_no_transcript_is_an_app_only_messa
     w.clock.now += PROMPT_GRACE_SECONDS
     await w.runner.tick()
     [out] = w.channel.posted
-    assert "No text came back" not in out and prompts.OPEN_APP_QUESTION in out
+    assert "No text came back" not in out and "`@gator/esc`" in out
     w.clock.now += WINDOW + 1
     await w.runner.tick()
     assert window_of(w) is not None
