@@ -54,7 +54,7 @@ def w(tmp_path):
 
 PERMISSION = (
     "[🐊 Claude · Budget] Needs you: permission.\n"
-    "Tool: Bash\nCommand: echo hi > out.txt\n\n"
+    "Tool: Bash\nCommand:\n```\necho hi > out.txt\n```\n\n"
     "Next:\n• `allow` to allow once.\n• `deny` to deny."
 )
 

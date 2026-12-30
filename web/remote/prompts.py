@@ -16,7 +16,7 @@ import agent_wake
 
 from remote.commands import _tidy, agent_prefix, elapsed_words, next_block, system_reply
 
-COMMAND_MAX_CHARS = 150
+COMMAND_MAX_CHARS = 2000
 PATH_MAX_CHARS = 200
 TOOL_MAX_CHARS = 80
 QUESTION_MAX_CHARS = 600
@@ -49,7 +49,10 @@ CANCELLED = "Cancelled. The session is still running."
 ANSWER_SENT = "Sent your answer."
 ANSWER_MAX_CHARS = 500
 ALREADY_ANSWERED = "That was already answered in AI Gator."
-CUT_WHY = "Not all of it is shown here, so chat cannot allow it. After denying, send what you want done instead."
+CUT_WHY = (
+    "Chat cannot show it exactly as it would run, so it cannot be allowed here. "
+    "After denying, send what you want done instead."
+)
 OPEN_APP_DRAFT = "Open AI Gator to review it and send."
 ESC_OPTION = "`@gator/esc` to cancel it. The session keeps running."
 NO_TYPED_ANSWER = "that question's screen has no row to type your own words into."
@@ -124,6 +127,19 @@ def _plain(text: object, limit: int, redact: Callable[[str], str]) -> tuple[str,
     if len(one) <= limit:
         return one, one != raw
     return one[:limit].rstrip() + ELLIPSIS, True
+
+
+def _command(text: object, redact: Callable[[str], str]) -> tuple[str, bool]:
+    """A shell command as chat shows it in a code block, lines and spacing kept. The flag says chat would not show
+    exactly what runs (hidden secret, invisible character, too long, or something the message itself changes), so
+    it cannot be allowed from there."""
+    raw = str(text or "").replace("\r\n", "\n").strip()
+    shown = "".join(ch for ch in redact(raw) if ch.isprintable() or ch in "\n\t")
+    # Three backticks would close the code block; `_tidy` is what the posted message goes through.
+    shown = _tidy(shown.replace("```", "` ` `"))
+    if len(shown) <= COMMAND_MAX_CHARS:
+        return shown, shown != raw
+    return shown[:COMMAND_MAX_CHARS].rstrip() + ELLIPSIS, True
 
 
 def _is_draft_tool(tool: str) -> bool:
@@ -212,7 +228,7 @@ def parse(payload: dict, at: float, redact: Callable[[str], str] = str) -> Promp
     command, command_cut = "", False
     if tool == "Bash":
         raw = str(tool_input.get("command") or "")
-        command, command_cut = _plain(raw, COMMAND_MAX_CHARS, redact)
+        command, command_cut = _command(raw, redact)
     path, path_cut, label = "", False, "Path"
     for key in _PATH_KEYS:
         if tool_input.get(key):
@@ -261,7 +277,7 @@ def resolve(prompt: Prompt, text: str, free_text: bool = False) -> Answer | Refu
         if not prompt.cut:
             return Refused("this session is waiting on a permission. Reply `1` to allow once or `2` to deny.")
         why = (
-            "not all of it is shown here, so chat cannot allow it"
+            "chat cannot show it exactly as it would run, so it cannot be allowed here"
             if word in (ALLOW, "1")
             else "this session is waiting on a permission"
         )
@@ -451,7 +467,7 @@ def _several_keys(count: int, picks: list[int]) -> tuple[str, ...]:
 def _facts(prompt: Prompt) -> list[str]:
     lines = [f"Tool: {prompt.tool}"]
     if prompt.command:
-        lines.append(f"Command: {prompt.command}")
+        lines += ["Command:", "```", prompt.command, "```"]
     if prompt.path:
         lines.append(f"{prompt.path_label}: {prompt.path}")
     return lines

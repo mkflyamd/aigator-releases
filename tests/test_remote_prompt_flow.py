@@ -42,7 +42,7 @@ async def test_a_permission_is_posted_with_the_agent_name_the_command_and_number
     await show(w, "pty-1", BASH_PERMISSION)
     assert w.channel.posted == [
         "[\U0001F40A Claude · remote-1 · Budget] Needs you: permission.\n"
-        "Tool: Bash\nCommand: echo hi > out.txt\n\n"
+        "Tool: Bash\nCommand:\n```\necho hi > out.txt\n```\n\n"
         "Next:\n• `1` to allow once.\n• `2` to deny."
     ]
     await w.runner.tick()
@@ -448,7 +448,7 @@ async def test_a_reply_before_the_tick_has_seen_the_prompt_shows_it_and_types_no
     assert w.channel.posted == [
         "[\U0001F40A Claude · remote-1 · Budget] Not sent: this session is waiting on a permission. "
         "Reply `1` to allow once or `2` to deny.\n"
-        "Tool: Bash\nCommand: echo hi > out.txt\n\n"
+        "Tool: Bash\nCommand:\n```\necho hi > out.txt\n```\n\n"
         "Next:\n• `1` to allow once.\n• `2` to deny."
     ]
     assert w.host.delivered == [("pty-1", "run the tests")] and w.host.typed == []
@@ -502,7 +502,7 @@ async def test_the_asking_state_rewritten_for_the_same_prompt_is_posted_once(w):
         await w.runner.tick()
     assert w.channel.posted == []
     await show(w, "pty-1", {**BASH_PERMISSION, "tool_input": {"command": "ls"}}, at=30)
-    assert len(w.channel.posted) == 1 and "Command: ls" in w.channel.posted[0]
+    assert len(w.channel.posted) == 1 and "Command:\n```\nls\n```" in w.channel.posted[0]
 
 
 RM_BUILD = {**BASH_PERMISSION, "tool_input": {"command": "rm -rf build"}}
@@ -518,7 +518,7 @@ async def test_a_reply_written_before_the_current_question_was_seen_is_not_typed
     await say(w, "allow", age=20)
     assert w.host.typed == []
     assert w.channel.posted[-1].startswith("[\U0001F40A Claude · remote-1 · Budget] Not sent: you sent that before this appeared, so send your answer again.")
-    assert "Command: rm -rf build" in w.channel.posted[-1]
+    assert "Command:\n```\nrm -rf build\n```" in w.channel.posted[-1]
     assert w.service.list()[0].waiting
 
 

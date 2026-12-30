@@ -274,7 +274,7 @@ async def test_a_quote_reply_to_a_draft_is_refused_and_types_nothing(w):
 async def test_a_quote_reply_to_a_long_command_only_accepts_deny(w):
     await opened(w)
     await say(w, "run the tests")
-    await show(w, "pty-1", {**BASH_PERMISSION, "tool_input": {"command": "echo " + "x" * 400}})
+    await show(w, "pty-1", {**BASH_PERMISSION, "tool_input": {"command": "echo " + "x" * prompts.COMMAND_MAX_CHARS}})
     posted = routed(w)[0]["message_id"]
     await quote_reply(w, posted, "allow")
     assert w.host.typed == []

@@ -537,7 +537,7 @@ async def test_a_peers_permission_prompt_carries_the_real_prompt_and_allow_answe
     await pw.runner.tick()
     [reply] = pw.channel.posted
     assert reply.startswith(commands.peer_prefix("MergeBrain", "Budget"))
-    assert "Tool: Bash" in reply and "Command: echo hi > out.txt" in reply and "`allow`" in reply
+    assert "Tool: Bash" in reply and "Command:\n```\necho hi > out.txt\n```" in reply and "`allow`" in reply
     assert "Run echo?" not in reply
     assert pw.service.watched(ADOPTED)[0].prompt.kind == prompts.PERMISSION
     pw.channel.posted.clear()
@@ -605,7 +605,7 @@ async def test_a_peer_that_reaches_a_prompt_gets_one_message_with_the_prompt_and
     answer(pw, "asking", "I will now run rm -rf build")
     await pw.runner.tick()
     [reply] = pw.channel.posted
-    assert reply.startswith(commands.peer_prefix("MergeBrain", "Budget")) and "Command: echo hi" in reply
+    assert reply.startswith(commands.peer_prefix("MergeBrain", "Budget")) and "Command:\n```\necho hi" in reply
     assert "rm -rf" not in reply
     assert PEER_PTY in watch.skipped
 
@@ -669,7 +669,7 @@ async def test_a_message_that_is_not_a_number_is_not_typed_and_shows_the_prompt_
     assert pw.host.typed == []
     [refusal] = pw.channel.posted
     assert "reply with a number from 1 to 2" in refusal
-    assert "Command: echo hi > out.txt" in refusal and "1. allow" in refusal and "2. deny" in refusal
+    assert "Command:\n```\necho hi > out.txt\n```" in refusal and "1. allow" in refusal and "2. deny" in refusal
 
 
 async def test_a_number_past_the_options_is_not_typed(pw):

@@ -4,9 +4,12 @@ Claude Code's PermissionRequest hook wrote when captured live (ids and paths mad
 import json
 from pathlib import Path
 
+import html
+
 import pytest
 
 from remote import commands, prompts
+from remote.channel import slack_mrkdwn, teams_html
 
 CWD = "C:\\Users\\someone\\code\\repo"
 
@@ -66,7 +69,7 @@ def test_a_bash_permission_shows_the_tool_and_command_and_offers_allow_once_and_
     assert prompt.kind == prompts.PERMISSION
     assert prompts.waiting_message("budget", "Budget", prompt) == (
         "[\U0001F40A Claude · budget · Budget] Needs you: permission.\n"
-        "Tool: Bash\nCommand: echo hi > out.txt\n\n"
+        "Tool: Bash\nCommand:\n```\necho hi > out.txt\n```\n\n"
         "Next:\n• `1` to allow once.\n• `2` to deny."
     )
 
@@ -94,7 +97,7 @@ def test_a_fetch_shows_its_url():
 
 
 def test_a_long_command_is_cut_with_an_ellipsis_and_only_deny_is_offered():
-    prompt = parsed({"tool_name": "Bash", "tool_input": {"command": "echo " + "x" * 400}})
+    prompt = parsed({"tool_name": "Bash", "tool_input": {"command": "echo " + "x" * prompts.COMMAND_MAX_CHARS}})
     message = prompts.waiting_message("a", "p", prompt)
     assert prompt.cut and prompt.command.endswith("…") and len(prompt.command) <= prompts.COMMAND_MAX_CHARS + 1
     assert "• `2` to deny." in message and "`1`" not in message
@@ -115,10 +118,56 @@ def test_a_command_of_exactly_the_cap_is_not_cut():
     assert not prompt.cut
 
 
-def test_a_multi_line_command_cannot_be_allowed_from_chat():
-    prompt = parsed({"tool_name": "Bash", "tool_input": {"command": "echo a\nrm -rf /tmp/x"}})
-    assert prompt.cut
+def bash(command, redact=str):
+    return parsed({"tool_name": "Bash", "tool_input": {"command": command}}, redact=redact)
+
+
+EXACT = """cd /srv && rm -rf build/*.tmp __cache__
+  for f in "a  b" `ls`; do
+\techo "<$f>" &amp; ~x~ :) @here https://example.com/a_b?q=*
+  done"""
+
+
+@pytest.mark.parametrize("command", ["echo " + "x" * 400, "echo a\nrm -rf /tmp/x", 'rm "a  b"', EXACT])
+def test_a_command_chat_shows_exactly_is_shown_in_full_and_can_be_allowed(command):
+    prompt = bash(command)
+    assert not prompt.cut and prompt.command == command
+    message = prompts.waiting_message("a", "p", prompt)
+    assert f"Command:\n```\n{command}\n```\n" in message
+    assert "• `1` to allow once." in message
+    assert prompts.resolve(prompt, "1").keys == (prompts.ENTER,)
+
+
+def test_windows_line_endings_do_not_stop_a_command_from_being_allowed():
+    prompt = bash("echo a\r\necho b")
+    assert not prompt.cut and prompt.command == "echo a\necho b"
+
+
+@pytest.mark.parametrize("channel", [teams_html, slack_mrkdwn])
+def test_both_chats_receive_every_character_of_the_command(channel):
+    sent = html.unescape(channel(prompts.waiting_message("a", "p", bash(EXACT))))
+    assert EXACT in sent
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo safe\u202egpj.exe",  # reorders what is read
+        "echo a\u200bb",  # invisible
+        "echo a\rrm -rf /",  # a lone return hides what came before it
+        "rm x \\ \nnext",  # chat drops the space, which changes what the line does
+        "echo a\n\n\n\nb",  # chat folds the blank lines
+        "echo '```'\nrm -rf /",  # would close the code block
+        "echo ````",
+    ],
+)
+def test_a_command_chat_would_show_differently_is_deny_only(command):
+    prompt = bash(command)
+    message = prompts.waiting_message("a", "p", prompt)
+    assert prompt.cut and "```" not in prompt.command
+    assert "`1`" not in message and prompts.CUT_WHY in message
     assert isinstance(prompts.resolve(prompt, "allow"), prompts.Refused)
+    assert prompts.resolve(prompt, "2").keys == (prompts.ESCAPE,)
 
 
 def test_the_command_is_redacted_before_it_is_shown():
@@ -204,12 +253,6 @@ def test_a_fetch_can_be_allowed_once_or_denied_from_chat():
 @pytest.mark.parametrize("payload", [{"tool_name": "Bash", "tool_input": {}}, {"tool_name": "Edit", "tool_input": {}}])
 def test_a_permission_that_shows_nothing_to_approve_is_app_only(payload):
     assert parsed(payload).kind == prompts.PERMISSION_APP
-
-
-def test_a_command_with_runs_of_spaces_is_not_allowed_from_chat_because_the_shown_text_differs():
-    prompt = parsed({"tool_name": "Bash", "tool_input": {"command": 'rm "a  b"'}})
-    assert prompt.command == 'rm "a b"' and prompt.cut
-    assert isinstance(prompts.resolve(prompt, "allow"), prompts.Refused)
 
 
 def test_a_command_whose_secret_was_redacted_is_not_allowed_from_chat():

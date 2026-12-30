@@ -1248,4 +1248,4 @@ async def test_a_wait_on_an_agent_asking_a_prompt_is_refused_with_the_prompt_and
         await agent_wake._wait_ready("pty-1", 0.01)
     assert exc.value.code == "not_ready"
     assert exc.value.reason == "The agent is waiting for the user to answer a prompt in its terminal."
-    assert exc.value.extra["prompt"] == "Tool: Bash\nCommand: rm build\n1. allow\n2. deny"
+    assert exc.value.extra["prompt"] == "Tool: Bash\nCommand:\n```\nrm build\n```\n1. allow\n2. deny"
