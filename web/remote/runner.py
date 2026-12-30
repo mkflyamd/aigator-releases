@@ -1684,9 +1684,10 @@ class RemoteRunner:
 
     async def _post_prompt(self, session: Session, prompt: prompts.Prompt) -> bool:
         """One message for this session, remembered by its message id with the prompt and an expiry. A session
-        started outside chat says how long it has waited."""
+        started outside chat says how long it has waited, once that is a minute or more."""
         now = self._clock()
-        waited = None if session.from_chat else now - self._since(session)
+        elapsed = now - self._since(session)
+        waited = None if session.from_chat or elapsed < 60 else elapsed
         text = prompts.waiting_message(
             session.short, session.project.name, prompt, waited=waited, prefix=await self._prefix(session)
         )

@@ -57,6 +57,7 @@ async def test_a_session_started_in_the_app_is_posted_at_once(w):
     [text] = w.channel.posted
     assert text.startswith("[🐊 Claude · remote-1 · Budget] Needs you: permission")
     assert len(routed(w)) == 1
+    assert "waiting" not in text.splitlines()[0]
     await w.runner.tick()
     assert len(w.channel.posted) == 1
 
