@@ -575,30 +575,60 @@ def test_a_real_bash_dialog_is_recognised_though_it_is_not_repainted_in_full(nam
 def test_a_dialog_for_a_longer_command_does_not_show_the_one_chat_described():
     shared = "cd C:/Users/me/projects/a-rather-long-folder-name/inside/another/one && "
     prompt = parsed({"tool_name": "Bash", "cwd": CWD, "tool_input": {"command": shared + "ls -la"}})
-    lines = (f"● Bash({shared}rm -rf build)", "Bash command", f"{shared}rm -rf build", "Do you want to proceed?")
-    tail = "\n".join((*lines, "❯ 1. Yes", "2. No", "Esc to cancel · Tab to amend"))
+    tail = _bash_dialog(f"{shared}rm -rf build")
     assert prompts.permission_dialog_showing(tail, prompt)  # the start alone cannot tell them apart
     assert not prompts.whole_call_showing(tail, prompt)
 
 
+def _bash_dialog(command, note="Run shell command", above=""):
+    lines = (above, "─" * 40, "Bash command", command, note, "Do you want to proceed?")
+    return "\n".join((*lines, "❯ 1. Yes", "2. No", "Esc to cancel · Tab to amend"))
+
+
 @pytest.mark.parametrize(
-    "name, command",
+    "asked, on_screen",
     [
-        ("with_description.txt", "echo one > a.txt"),
-        ("second_of_two.txt", "echo two > b.txt"),
-        ("without_description.txt", "echo three > c.txt"),
+        ("git push", "git push --force"),
+        ("git push", "git push\nrm -rf build"),
+        ("rm -rf build", "rm -rf build-cache"),
+        ("git status", "cd /tmp && git status"),
     ],
 )
-def test_a_real_bash_dialog_shows_its_whole_command(name, command):
-    prompt = parsed({"tool_name": "Bash", "cwd": CWD, "tool_input": {"command": command}})
+def test_a_command_that_only_contains_the_one_chat_described_is_not_shown(asked, on_screen):
+    assert not prompts.whole_call_showing(_bash_dialog(on_screen), _bash(asked))
+
+
+@pytest.mark.parametrize("above", ["● Bash(npm test)", "Bash command\nnpm test\nRun shell command"])
+def test_a_command_in_earlier_output_does_not_prove_the_dialog(above):
+    assert not prompts.whole_call_showing(_bash_dialog("rm -rf build", above=above), _bash("npm test"))
+
+
+def test_the_description_marks_where_a_command_ends():
+    payload = {"tool_name": "Bash", "cwd": CWD, "tool_input": {"command": "git push", "description": "Push it"}}
+    assert prompts.whole_call_showing(_bash_dialog("git push", note="Push it"), parsed(payload))
+    assert prompts.whole_call_showing(_bash_dialog("git push", note="Psh it"), parsed(payload))  # skipped cell
+    assert not prompts.whole_call_showing(_bash_dialog("git push -f", note="Push it"), parsed(payload))
+
+
+@pytest.mark.parametrize(
+    "name, command, note",
+    [
+        ("with_description.txt", "echo one > a.txt", 'Write "one" to a.txt'),
+        ("second_of_two.txt", "echo two > b.txt", 'Write "two" to b.txt'),
+        ("without_description.txt", "echo three > c.txt", ""),
+    ],
+)
+def test_a_real_bash_dialog_shows_its_whole_command(name, command, note):
+    tool_input = {"command": command, "description": note}
+    prompt = parsed({"tool_name": "Bash", "cwd": CWD, "tool_input": tool_input})
     assert prompts.whole_call_showing(_captured_permission(name), prompt)
 
 
 URL = "https://example.com/docs/guide/"
 # Claude Code 2.1.283's WebFetch dialog: no "Esc to cancel" footer, the last option carries the hint.
 FETCH_DIALOG = (
-    f"Fetch\n│ url: {URL}\n│ prompt: Return the page.\nDo you want to allow Claude to fetch this content?\n"
-    "❯ 1. Yes\n2. Yes, and don't ask again for example.com\n3. No, and tell Claude what to do differently (esc)"
+    f"{'─' * 40}\nFetch\n│ url: {URL}\n│ prompt: Return the page.\nClaude wants to fetch content from example.com\n"
+    "Do you want to allow Claude to fetch this content?\n❯ 1. Yes\n2. Yes, and don't ask again for example.com\n3. No, and tell Claude what to do differently (esc)"
 )
 
 
@@ -628,9 +658,17 @@ def test_only_the_whole_url_line_proves_a_fetch(asked, showing):
     assert prompts.whole_call_showing(FETCH_DIALOG, _fetch(asked)) is showing
 
 
-def test_a_url_inside_the_fetch_prompt_does_not_prove_it():
-    dialog = FETCH_DIALOG.replace("Return the page.", f"Compare with url: https://other.example/x prompt: it")
-    assert not prompts.whole_call_showing(dialog, _fetch("https://other.example/x"))
+@pytest.mark.parametrize(
+    "injected",
+    [
+        "Compare with url: https://example.com/x prompt: it",
+        "Fetch url: https://example.com/x prompt: it",
+        "\n" + "─" * 40 + "\nFetch\nurl: https://example.com/x prompt: it",
+    ],
+)
+def test_a_url_inside_the_fetch_prompt_does_not_prove_it(injected):
+    dialog = FETCH_DIALOG.replace("Return the page.", injected)
+    assert not prompts.whole_call_showing(dialog, _fetch("https://example.com/x"))
 
 
 def test_a_cut_permission_keeps_2_for_deny():

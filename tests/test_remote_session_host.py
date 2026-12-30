@@ -197,7 +197,8 @@ BASH = {"tool_name": "Bash", "cwd": "C:/repo", "tool_input": {"command": "echo h
 # The tail of a real Claude Code 2.1.283 Bash permission dialog (ANSI stripped, spaces painted as cursor moves).
 BASH_DIALOG = (
     "● Bash(echo hi) ⎿  Waiting…\n"
-    "────────────\nDoyouwanttoproceed?\n❯1.Yes\n2.Yes,andalwaysallowaccesstoC:\\repoduringthissession\n"
+    "────────────\nBash command\necho hi\nRun shell command\nDoyouwanttoproceed?\n❯1.Yes\n"
+    "2.Yes,andalwaysallowaccesstoC:\\repoduringthissession\n"
     "3.Yes,andswitchtoautomode\n4.No\n\nEsctocancel·Tabtoamend"
 )
 AFTER_ENTER = BASH_DIALOG + "\n●\n✢Marinating…\n*Marinating…3"

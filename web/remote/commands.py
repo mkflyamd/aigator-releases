@@ -1092,13 +1092,23 @@ HOLD_REMIND_SECONDS = 600.0
 QUEUE_TTL_SECONDS = 3600.0
 
 
-def which_waiting(word: str, names: list[str], *, digits: bool = True) -> str:
-    """Several sessions have messages waiting and `@gator/cancel` or `@gator/send-anyway` named none: a numbered choice."""
+def which_waiting(
+    word: str, names: list[str], *, digits: bool = True, previews: list[str] | None = None, bare: bool = True
+) -> str:
+    """Several sessions have messages waiting and `@gator/cancel` or `@gator/send-anyway` named none, or a shared name:
+    a numbered choice. `previews` tells apart sessions that share a name, which a typed name cannot; their numbers
+    then need the `@gator` tag unless `bare`, which needs the chat open."""
     verb = "be dropped" if word == "cancel" else "go in after the draft"
-    return system_reply(
-        f"Several sessions have messages waiting. Which one should {verb}?\n" + _typed_choices(word, names, digits),
-        [],
-    )
+    if not previews:
+        choices = _typed_choices(word, names, digits)
+    elif digits:
+        rows = [f"{i}. {peer_label(name)}: “{text}”" for i, (name, text) in enumerate(zip(names, previews), 1)]
+        tag = "" if bare else f"@{gator_name()} "
+        replies = " or ".join(f"`{tag}{i}`" for i in range(1, len(rows) + 1))
+        choices = "\n".join(rows) + f"\nReply {replies}."
+    else:
+        choices = f"Some share a name. Answer the open prompt first, then send `@gator/{word}` again."
+    return system_reply(f"Several sessions have messages waiting. Which one should {verb}?\n" + choices, [])
 
 
 def queue_expired(session: str, count: int, *, project: str | None = None, several: bool = False) -> str:

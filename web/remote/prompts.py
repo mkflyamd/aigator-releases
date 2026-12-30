@@ -11,6 +11,7 @@ import json
 import re
 from dataclasses import dataclass
 from typing import Callable
+from urllib.parse import urlsplit
 
 import agent_wake
 
@@ -89,6 +90,7 @@ class Prompt:
     why_app: str = ""
     multi: bool = False
     parts: tuple[Part, ...] = ()  # set only when the dialog asks several questions
+    note: str = ""  # a Bash call's description; never posted, it only marks on screen where the command ends
 
     @property
     def answerable(self) -> bool:
@@ -225,10 +227,11 @@ def parse(payload: dict, at: float, redact: Callable[[str], str] = str) -> Promp
     if _is_draft_tool(tool):
         return Prompt(pid, DRAFT, tool=shown_tool, at=at)
     cwd = str(payload.get("cwd") or "")
-    command, command_cut = "", False
+    command, command_cut, note = "", False, ""
     if tool == "Bash":
         raw = str(tool_input.get("command") or "")
         command, command_cut = _command(raw, redact)
+        note, _ = _plain(tool_input.get("description"), LABEL_MAX_CHARS, redact)
     path, path_cut, label = "", False, "Path"
     for key in _PATH_KEYS:
         if tool_input.get(key):
@@ -249,6 +252,7 @@ def parse(payload: dict, at: float, redact: Callable[[str], str] = str) -> Promp
         path_label=label,
         command=command,
         cut=command_cut or path_cut,
+        note=note,
     )
 
 
@@ -390,6 +394,12 @@ _FOOTER_TAIL = re.compile(r"(?:·Tabtoamend|·ctrl\+etoexplain)*(?:─{8,}(?:(?!
 
 _BOXES = re.compile(r"[\s─-╿]+")
 CHUNK_CHARS = 60
+# Claude Code 2.1.283 rules off a dialog above its heading, so a heading is not mistaken for the words in output.
+_COMMAND_HEADING = "─Bashcommand"
+_FETCH_HEADING = re.compile(r"─Fetch│?url:")
+_TIP = re.compile(r"(?:Tip:automodehandles.{0,80}?below)?")
+NO_DESCRIPTION = "Run shell command"
+NOTE_CHARS = 6
 
 
 def _on_screen(text: str) -> str:
@@ -431,16 +441,36 @@ def permission_dialog_showing(tail: str, prompt: Prompt | None = None) -> bool:
 
 
 def whole_call_showing(tail: str, prompt: Prompt) -> bool:
-    """True when the dialog shows all of what Yes would run: the whole command, or a URL's whole line. The start
-    alone would also match another call that begins the same way. A file is known by its name."""
+    """True when the newest dialog shows exactly what Yes would run: from its heading, the command up to its
+    description, or the URL's whole line. Finding the text anywhere would also match a longer command or an earlier
+    line of output. A file is known by its name, which `permission_dialog_showing` checks."""
     flat = re.sub(r"\s+", "", tail)
-    start = flat.rfind("Doyouwantto")
+    end = flat.rfind("Doyouwantto")
+    if end < 0:
+        return False
+    dialog = flat[max(flat.rfind("Doyouwantto", 0, end), 0) : end]
     if prompt.path_label == "URL":
-        shown = _on_screen(flat[:start])
-        heading = shown.rfind("Fetchurl:")
-        return heading >= 0 and shown.startswith(f"Fetchurl:{_on_screen(prompt.path)}prompt:", heading)
-    call = max(flat.rfind("●", 0, start), 0)
-    return _on_screen(prompt.command) in _BOXES.sub("", flat[call:])
+        # The first heading: the model's own `prompt` text comes after it. The domain line is drawn last.
+        heading = _FETCH_HEADING.search(dialog)
+        host = urlsplit(prompt.path).hostname or ""
+        return (
+            heading is not None
+            and _on_screen(dialog[heading.end() :]).startswith(f"{_on_screen(prompt.path)}prompt:")
+            and _on_screen(dialog).endswith(f"Claudewantstofetchcontentfrom{host}")
+        )
+    if not prompt.command:
+        return True
+    heading = dialog.find(_COMMAND_HEADING)
+    if heading < 0:
+        return False
+    body = _on_screen(dialog[heading + len(_COMMAND_HEADING) :])
+    body = body[_TIP.match(body).end() :]
+    command = _on_screen(prompt.command)
+    note = _on_screen(prompt.note or NO_DESCRIPTION)
+    # A repaint may skip cells of the description, so what follows the command only has to be found in order.
+    after = body[len(command) :][: min(NOTE_CHARS, len(note))]
+    rest = iter(note[: 2 * NOTE_CHARS])
+    return body.startswith(command) and all(char in rest for char in after)
 
 
 def escape_footer_showing(tail: str) -> bool:

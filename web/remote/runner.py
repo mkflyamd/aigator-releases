@@ -14,7 +14,7 @@ import threading
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import Callable
+from typing import Callable, NoReturn
 
 from remote import away, commands, needs_you, prompts
 from remote.bystanders import TerminalWatch
@@ -1746,6 +1746,8 @@ class RemoteRunner:
             if session is not None and session.id in pending:
                 return [session.id]
             named = [sid for sid, handle in queued.items() if handle.casefold() == name.casefold()]
+            if len(named) > 1:
+                self._ask_unsent(word, named, queued)
             if named:
                 return named
             if session is None:
@@ -1754,10 +1756,24 @@ class RemoteRunner:
         pending += list(queued)
         if len(pending) <= 1:
             return pending
+        self._ask_unsent(word, pending, queued)
+
+    def _ask_unsent(self, word: str, session_ids: list[str], queued: dict[str, str]) -> NoReturn:
+        """A numbered choice that keeps the session behind each number, since two agents can share a name."""
         shorts = {**queued, **{s.id: s.short for s in self._service.list()}}
-        names = [shorts.get(sid, sid) for sid in pending][: commands.CHOICES_SHOWN]
-        self._asked = (word, names, self._clock())
-        raise Refusal(commands.which_waiting(word, names, digits=not self._prompt_showing()))
+        names = [shorts.get(sid, sid) for sid in session_ids]
+        shown = session_ids[: commands.CHOICES_SHOWN]
+        previews = None
+        if len({name.casefold() for name in names}) < len(names):
+            previews = [_preview(self._queued[sid].text if sid in queued else self._outbox[sid][-1]) for sid in shown]
+        digits = not self._prompt_showing()
+        # With shared names and no digits on offer, nothing was numbered for a later bare number to mean.
+        self._asked = None if previews and not digits else (word, shown, self._clock())
+        raise Refusal(
+            commands.which_waiting(
+                word, names[: commands.CHOICES_SHOWN], digits=digits, previews=previews, bare=self._window.is_open()
+            )
+        )
 
     async def _cancel_queued(self, session_ids: list[str]) -> None:
         """`@gator/cancel` drops what is waiting to be typed in those sessions, or queued for those agents. A message
@@ -1894,23 +1910,18 @@ class RemoteRunner:
                 return False
             await (self._send_anyway([data]) if digit == "1" else self._cancel_queued([data]))
             return True
-        names = data if isinstance(data, list) else []
-        name = names[int(digit) - 1] if int(digit) <= len(names) else ""
-        session = self._service.resolve(name) if name else None
-        if kind == "cancel" and name and (session is None or session.id not in self._outbox):
-            # None left means it was typed since the question, and "1" must not reach an agent as a message.
-            await self._cancel_queued([q.session_id for q in self._queued.values() if q.peer.spaceless == name])
+        picks = data if isinstance(data, list) else []
+        pick = picks[int(digit) - 1] if int(digit) <= len(picks) else ""
+        if not pick:
+            return False
+        if kind in ("cancel", "send-anyway"):
+            # A pick typed since the question says so: its number must not reach an agent as a message.
+            await (self._cancel_queued if kind == "cancel" else self._send_anyway)([pick])
             return True
-        if session is None:
+        session = self._service.resolve(pick)
+        if session is None or kind != "stop":
             return False
-        if kind == "stop":
-            await self._service.stop(session.id)
-        elif kind == "cancel":
-            await self._cancel_queued([session.id])
-        elif kind == "send-anyway":
-            await self._send_anyway([session.id])
-        else:
-            return False
+        await self._service.stop(session.id)
         return True
 
     async def _send_one(

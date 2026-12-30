@@ -715,6 +715,11 @@ async def test_a_failed_stop_all_does_not_hold_queued_messages_for_good(pw):
 
     pw.service.stop_all = stop_all
     await pw.runner._stop_all()
+
+    async def nothing():
+        pass
+
+    slow_delivery(pw, nothing)
     await retry(pw, queued)
     assert len(pw.gateway.sent) == 1
 
@@ -726,3 +731,25 @@ async def test_a_queued_message_is_still_held_when_its_count_cannot_be_saved(pw)
     pw.runner._queued._record = full_disk
     queued = await queued_message(pw)
     assert list(pw.runner._queued.values()) == [queued]
+    assert pw.channel.posted[-1] == commands.peer_queued("MergeBrain")
+
+
+async def two_twins_queued(tmp_path):
+    twins = PeerWorld(tmp_path, entry("Twin", session_id="sid-a", pty="aa"), entry("Twin", session_id="sid-b", pty="bb"))
+    await baselined(twins)
+    peers = twins.runner._ordered(await twins.runner._peer_list(refresh=True))
+    for peer, text in zip(peers, ("please rebase", "run the tests")):
+        await twins.runner._queue(peer, text, "project")
+    return twins, {queued.text: sid for sid, queued in twins.runner._queued.items()}
+
+
+@pytest.mark.parametrize("command", ["@gator/cancel", "@gator/cancel Twin"])
+async def test_a_number_drops_only_one_of_two_agents_that_share_a_name(tmp_path, command):
+    twins, queued = await two_twins_queued(tmp_path)
+    await twins.say(command)
+    assert twins.channel.posted[-1] == commands.which_waiting(
+        "cancel", ["Twin", "Twin"], previews=["please rebase", "run the tests"], bare=False
+    )
+    await twins.say("@gator 2")
+    assert list(twins.runner._queued) == [queued["please rebase"]]
+    assert twins.channel.posted[-1] == commands.dropped(1, held=False)
