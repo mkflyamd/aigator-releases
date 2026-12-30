@@ -757,7 +757,7 @@ def install_local(req: LocalInstallRequest):
         expected_digest=req.digest,
     )
     if not result.get("ok"):
-        if result.get("error") in ("content_changed", "digest_not_approved"):
+        if result.get("busy") or result.get("error") in ("content_changed", "digest_not_approved"):
             raise _install_failure(result)
         raise HTTPException(status_code=400, detail=result.get("error", "Install failed"))
 

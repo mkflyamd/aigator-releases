@@ -98,6 +98,32 @@ def test_remove_stops_a_server_that_is_still_starting(tmp_path, store):
     os.replace(folder, tmp_path / "gone")
 
 
+def test_releasing_a_folder_stops_a_server_in_it_that_is_still_starting(tmp_path, store):
+    folder = tmp_path / "skill"
+    folder.mkdir()
+    conn = _conn(folder, NEVER_ANSWERS)
+    errors: list[Exception] = []
+
+    def start():
+        try:
+            sc.acquire_pooled(mcp_service.service_cfg(conn))
+        except Exception as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=start, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not any(c._proc is not None for c in list(sc._starting)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+    sc.release_under(folder)
+    thread.join(timeout=10)
+
+    assert not thread.is_alive()
+    assert errors and sc._pool == {} and not sc._starting
+    os.replace(folder, tmp_path / "gone")
+
+
 def test_releasing_before_a_rebuild_leaves_a_starting_server_alone(tmp_path, store):
     folder = tmp_path / "skill"
     folder.mkdir()

@@ -157,8 +157,11 @@ def test_a_port_nothing_can_be_matched_to_suggests_another_port(env):
 
 def test_launch_dev_stops_the_old_window_before_it_clears_the_port():
     # Otherwise the old window restarts its server and the new one is refused.
-    text = (ROOT / "launch-dev.ps1").read_text(encoding="utf-8")
-    assert 0 < text.find("Stop-DevInstance -Port $Port") < text.find("$stalePids =")
+    lines = [line.strip() for line in (ROOT / "launch-dev.ps1").read_text(encoding="utf-8").splitlines()]
+    loaded = lines.index('. (Join-Path $projectDir "tools\\dev_instance.ps1")')
+    stopped = lines.index("Stop-DevInstance -Port $Port")
+    cleared = next(i for i, line in enumerate(lines) if line.startswith("$stalePids ="))
+    assert loaded < stopped < cleared
 
 
 LISTENS = """import socket, sys, time

@@ -3,6 +3,7 @@
 Windows refuses to rename or delete a folder a process runs in. Uninstall answered 500 with the raw PermissionError,
 and reinstall failed the same way while moving the old folder aside.
 """
+import base64
 import importlib
 import stat
 import subprocess
@@ -14,6 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / "web"))
 
 import pytest
+from fastapi import HTTPException
 
 SKILL_MD = "---\nname: held\n---\nfirst version"
 
@@ -78,6 +80,38 @@ def test_reinstall_over_a_held_folder_keeps_the_old_one_and_says_what_to_do(inst
     assert result["ok"] is False
     assert "restart AI Gator" in result["error"] and "WinError" not in result["error"]
     assert "first version" in (installer.INSTALLED_SKILLS_DIR / "held" / "SKILL.md").read_text()
+
+
+@windows_only
+@pytest.mark.parametrize("held", ["SKILL.md", "extra.txt"], ids=["a-replaced-file", "a-removed-file"])
+def test_a_url_reinstall_with_a_file_held_open_changes_nothing_and_answers_409(installer, held):
+    from routes.marketplace import _install_failure
+
+    skill = installer.INSTALLED_SKILLS_DIR / "held"
+    with open(skill / held):
+        result = installer._install_github_folder("https://github.com/owner/repo/tree/main/held", "held",
+                                                  orphan_resolution="delete", _files={"SKILL.md": b"second version"})
+
+    assert _install_failure(result).status_code == 409
+    assert "restart AI Gator" in result["error"] and "WinError" not in result["error"]
+    assert "first version" in (skill / "SKILL.md").read_text()
+    assert _files(installer) == ["SKILL.md", "extra.txt"]
+
+
+@windows_only
+def test_reimporting_a_local_zip_over_a_held_folder_answers_409(installer, holder, monkeypatch):
+    from routes import marketplace as route
+
+    monkeypatch.setattr(route, "_enforce_tier", lambda *_: None)
+    monkeypatch.setattr(route, "_require_digest", lambda _: None)
+    monkeypatch.setattr(route, "install_skill_md",
+                        lambda **_: installer.install_skill_md("held", SKILL_MD, "2.0", "Community"))
+    zipped = base64.b64encode(b"PK\x03\x04").decode()
+
+    with pytest.raises(HTTPException) as refused:
+        route.install_local(route.LocalInstallRequest(kind="zip", name="held", b64=zipped, consent=True, digest="d"))
+
+    assert refused.value.status_code == 409
 
 
 def test_the_uninstall_route_answers_409_for_a_held_folder():

@@ -531,27 +531,20 @@ def _install_github_folder(
             "orphans": orphans,
         }
 
-    created_now = not skill_dir.exists()
+    def commit() -> None:
+        if orphans and orphan_resolution == "delete":
+            delete_orphans(skill_dir, orphans)
+        _upsert_installed_entry(skill_id, version, "Community", "url", install_url, "tools.py" in files)
+
     try:
-        skill_dir.mkdir(parents=True, exist_ok=True)
-        _write_files_atomically(skill_dir, files)
+        _swap_skill_directory(skill_dir, files, False, commit)
+    except FolderInUse as exc:
+        return {"ok": False, "busy": True, "error": str(exc)}
     except ValueError as exc:
-        if created_now:
-            shutil.rmtree(skill_dir, ignore_errors=True)
         return {"ok": False, "error": str(exc)}
     except Exception as exc:
-        if created_now:
-            shutil.rmtree(skill_dir, ignore_errors=True)
         logger.warning("Codeload install write failed: %s", exc)
         return {"ok": False, "error": f"Install failed: {exc}"}
-
-    if orphans and orphan_resolution == "delete":
-        delete_orphans(skill_dir, orphans)
-
-    has_tools = "tools.py" in files
-    _upsert_installed_entry(
-        skill_id, version, "Community", "url", install_url, has_tools
-    )
     return {"ok": True, "skill_id": skill_id}
 
 
