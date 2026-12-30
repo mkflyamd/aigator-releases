@@ -537,7 +537,7 @@ async def test_a_peers_permission_prompt_carries_the_real_prompt_and_allow_answe
     await pw.runner.tick()
     [reply] = pw.channel.posted
     assert reply.startswith(commands.peer_prefix("MergeBrain", "Budget"))
-    assert "Tool: Bash" in reply and "Command:\n```\necho hi > out.txt\n```" in reply and "`allow`" in reply
+    assert "Tool: Bash" in reply and "Command:\n```\necho hi > out.txt\n```" in reply and "`1` to allow once" in reply
     assert "Run echo?" not in reply
     assert pw.service.watched(ADOPTED)[0].prompt.kind == prompts.PERMISSION
     pw.channel.posted.clear()

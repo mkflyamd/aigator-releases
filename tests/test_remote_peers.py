@@ -152,6 +152,7 @@ class FakeGateway:
         self.refuse = None
         self.refuse_code = "unsafe_mode"
         self.refuse_state = ""
+        self.refuse_prompt = ""
         self.woke = False
         self.unknown = False
 
@@ -163,7 +164,7 @@ class FakeGateway:
         if self.unknown and not allow_unknown:
             raise PeerRefused("It has not reported its permission mode.", "unknown_mode")
         if self.refuse:
-            raise PeerRefused(self.refuse, self.refuse_code, self.refuse_state)
+            raise PeerRefused(self.refuse, self.refuse_code, self.refuse_state, prompt=self.refuse_prompt)
         self.sent.append((peer.name, text, sender_name))
         return Delivery(self.woke, peer.pty_id)
 

@@ -55,7 +55,7 @@ def w(tmp_path):
 PERMISSION = (
     "[🐊 Claude · Budget] Needs you: permission.\n"
     "Tool: Bash\nCommand:\n```\necho hi > out.txt\n```\n\n"
-    "Next:\n• `allow` to allow once.\n• `deny` to deny."
+    "Next:\n• `1` to allow once.\n• `2` to deny."
 )
 
 
@@ -320,11 +320,11 @@ def test_the_real_watch_reports_a_question_with_its_text_and_options(terminals):
     assert [c.label for c in seen.prompt.choices] == ["Red", "Blue"]
 
 
-def test_the_real_watch_keeps_an_app_only_prompt_app_only(terminals):
+def test_the_real_watch_reports_a_multi_select_question_as_answerable(terminals):
     terminals[T1] = {"project_id": "Budget"}
     hook_files(T1, ask(question(multi=True)))
     [seen] = LocalTerminalWatch().waiting(set())
-    assert seen.prompt.kind == prompts.APP_ONLY and not seen.prompt.answerable
+    assert seen.prompt.kind == prompts.QUESTION and seen.prompt.answerable and seen.prompt.multi
 
 
 def test_the_real_watch_shows_a_terminal_that_wrote_no_prompt_as_app_only(terminals):

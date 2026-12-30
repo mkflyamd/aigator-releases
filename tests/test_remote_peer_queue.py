@@ -107,6 +107,17 @@ async def test_an_agent_waiting_on_a_permission_prompt_is_refused_not_queued(pw)
     assert pw.runner._queued == {}
 
 
+async def test_a_queued_refusal_shows_the_prompt_that_blocks_it(pw):
+    await baselined(pw)
+    busy(pw)
+    await pw.say("@gator MergeBrain please rebase")
+    busy(pw, state="asking", reason=ASKING)
+    pw.gateway.refuse_prompt = "Command: rm build"
+    await tick(pw)
+    assert pw.channel.posted[-1] == commands.peer_refused("MergeBrain", ASKING + chr(10) + "Command: rm build")
+    assert pw.runner._queued == {}
+
+
 async def test_a_prompt_that_appears_while_queued_refuses_and_drops_the_message(pw):
     await baselined(pw)
     busy(pw)
