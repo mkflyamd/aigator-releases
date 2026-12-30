@@ -10,6 +10,7 @@ import agent_handoff
 import agent_state
 from remote import prompts
 from remote.master import Master
+from remote.runner import _Menu
 from remote.bystanders import LocalTerminalWatch, Seen
 from routes import terminal
 from tests.test_remote_chat_window import opened, say
@@ -406,3 +407,11 @@ async def test_tagged_words_with_two_waiting_questions_ask_which_one(w):
     await say(w, "@gator a third way")
     assert w.host.typed == []
     assert "Which one?" in w.channel.posted[-1]
+
+
+async def test_a_number_sent_after_a_new_prompt_answers_it_and_not_an_older_list(w):
+    await opened(w)
+    w.runner._menu = _Menu(w.clock(), {1: None, 2: None})
+    await waiting_terminal(w, payload=ask(question("Pick the colour", ("Red", "Blue"))))
+    await say(w, "2")
+    assert [pty for pty, _ in w.host.typed] == ["term-1"]

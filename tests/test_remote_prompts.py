@@ -524,6 +524,11 @@ def _bash(command):
     return parsed({"tool_name": "Bash", "cwd": CWD, "tool_input": {"command": command}})
 
 
+def _hidden(command):
+    payload = {"tool_name": "Bash", "cwd": CWD, "tool_input": {"command": command}}
+    return prompts.parse(payload, 1.0, lambda text: text.replace("secret", "[REDACTED]"))
+
+
 def _edit(path):
     return parsed({"tool_name": "Edit", "cwd": CWD, "tool_input": {"file_path": path}})
 
@@ -538,12 +543,71 @@ def _edit(path):
         (_bash("echo a && echo b"), "●Bash(echo a &&\n│ echo b)\n" + DIALOG, True),
         (_edit(CWD + "/src/app.py"), "● Update(src/app.py)\n" + DIALOG, True),
         (_edit(CWD + "/src/app.py"), "● Update(src/other.py)\n" + DIALOG, False),
-        (_bash("echo [REDACTED]"), "● Bash(echo secret)\n" + DIALOG, True),
+        (_hidden("echo secret"), "● Bash(echo secret)\n" + DIALOG, True),
         (_bash("[REDACTED]"), "● Bash(echo secret)\n" + DIALOG, False),
     ],
 )
 def test_the_dialog_on_screen_must_show_the_tool_call_the_prompt_describes(prompt, tail, showing):
     assert prompts.permission_dialog_showing(tail, prompt) is showing
+
+
+def _described(command, description):
+    return parsed({"tool_name": "Bash", "cwd": CWD, "tool_input": {"command": command, "description": description}})
+
+
+def _screen(command, description=""):
+    return f"● Running\nBash command\n{command}\n\n{description}\n\n{DIALOG}"
+
+
+_LONG = "cd /a/very/long/folder/that/fills/the/first/sixty/characters/of/the/command && "
+
+
+@pytest.mark.parametrize(
+    "prompt, tail, showing",
+    [
+        (_bash(_LONG + "ls"), _screen(_LONG + "rm -rf build"), False),
+        (_bash(_LONG + "ls"), _screen(_LONG + "ls"), True),
+        (_described("git push", "Push"), _screen("git push", "Push"), True),
+        (_described("git push", "Push"), _screen("git push --force", "Force push"), False),
+        (_described("echo a\necho b", "Say a and b"), _screen("echo a\n│ echo b", "Say a and b"), True),
+    ],
+)
+def test_the_whole_command_and_its_description_tell_one_dialog_from_another(prompt, tail, showing):
+    assert prompts.permission_dialog_showing(tail, prompt) is showing
+
+
+URL = "https://example.com/docs/guide/"
+# Claude Code 2.1.283's WebFetch dialog: no "Esc to cancel" footer, the last option carries the hint.
+FETCH_DIALOG = (
+    f"Fetch\n│ url: {URL}\n│ prompt: Return the page.\nDo you want to allow Claude to fetch this content?\n"
+    "❯ 1. Yes\n2. Yes, and don't ask again for example.com\n3. No, and tell Claude what to do differently (esc)"
+)
+
+
+def _fetch(url):
+    return parsed({"tool_name": "WebFetch", "cwd": CWD, "tool_input": {"url": url, "prompt": "Return the page."}})
+
+
+@pytest.mark.parametrize(
+    "prompt, tail, showing",
+    [
+        (_fetch(URL), FETCH_DIALOG, True),
+        (_fetch(URL), FETCH_DIALOG + "\n" + "─" * 40, True),
+        (_fetch(URL), FETCH_DIALOG + "\n✢Marinating…", False),
+        (_fetch("https://example.com/other/guide/"), FETCH_DIALOG, False),
+        (_bash("echo hi"), "● Bash(echo hi)\n" + FETCH_DIALOG, False),
+    ],
+)
+def test_a_webfetch_dialog_ends_at_its_last_option_and_shows_its_whole_url(prompt, tail, showing):
+    assert prompts.permission_dialog_showing(tail, prompt) is showing
+
+
+def test_a_cut_permission_keeps_2_for_deny():
+    prompt = _hidden("curl -H secret https://example.com")
+    assert prompt.cut and prompts.numbered_options(prompt) == {2: prompts.DENY}
+    assert prompts.by_number(prompt, "1") is None and prompts.by_number(prompt, "2") == prompts.DENY
+    text = prompts.number_refusal("a", "p", prompt)
+    assert "Reply `2` to deny." in text and "2. deny" in text and "1. allow" not in text
 
 
 # ---------------------------------------------------------------- pick-several in the user's own words
@@ -605,7 +669,7 @@ def test_several_questions_are_shown_numbered_and_answerable():
         "• Your own words can replace any of the numbers.\n"
         "• `@gator/esc` to cancel it. The session keeps running."
     )
-    assert prompts.numbered_options(prompt) == [] and prompts.by_number(prompt, "1") is None
+    assert prompts.numbered_options(prompt) == {} and prompts.by_number(prompt, "1") is None
     assert prompts.answer_word(prompt) == "your answers"
 
 

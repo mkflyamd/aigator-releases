@@ -38,7 +38,7 @@ async def second_peer_delivering(two, announce_name):
     release = asyncio.Event()
     deliver = two.gateway.deliver
 
-    async def gated(peer, text, sender_name, *, allow_unknown=False):
+    async def gated(peer, text, sender_name, *, allow_unknown=False, still_wanted=None):
         await release.wait()
         return await deliver(peer, text, sender_name)
 
@@ -200,7 +200,7 @@ async def test_a_retry_in_flight_when_remote_switches_off_reports_its_own_outcom
     idle(pw)
     deliver = pw.gateway.deliver
 
-    async def deliver_then_switch_off(peer, text, sender_name, *, allow_unknown=False):
+    async def deliver_then_switch_off(peer, text, sender_name, *, allow_unknown=False, still_wanted=None):
         result = await deliver(peer, text, sender_name)
         pw.runner.sync_enabled(False)
         await pw.runner.tick()
@@ -251,7 +251,7 @@ async def test_a_delivery_that_fails_partway_is_reported_as_unconfirmed(pw):
     await pw.say("@gator MergeBrain please rebase")
     idle(pw)
 
-    async def broken(peer, text, sender_name, *, allow_unknown=False):
+    async def broken(peer, text, sender_name, *, allow_unknown=False, still_wanted=None):
         raise OSError("pty closed")
 
     pw.gateway.deliver = broken
@@ -359,3 +359,230 @@ async def test_a_retry_that_hits_a_momentary_claim_collision_keeps_waiting(pw):
     await tick(pw)
     assert pw.gateway.sent == [("MergeBrain", "please rebase", "Teams chat")]
     assert pw.runner._queued == {}
+
+
+# ---------------------------------------------------------------- nothing is typed once it is no longer wanted
+
+
+def slow_delivery(pw, meanwhile):
+    """A delivery that waits, as for an agent to be ready, then asks whether the message is still wanted."""
+    deliver = pw.gateway.deliver
+
+    async def waiting(peer, text, sender_name, *, allow_unknown=False, still_wanted=None):
+        await meanwhile()
+        if not still_wanted():
+            raise PeerRefused("The message was withdrawn.", "withdrawn")
+        return await deliver(peer, text, sender_name)
+
+    pw.gateway.deliver = waiting
+
+
+async def queued_message(pw):
+    await baselined(pw)
+    busy(pw)
+    await pw.say("@gator MergeBrain please rebase")
+    [queued] = pw.runner._queued.values()
+    idle(pw)
+    return queued
+
+
+async def retry(pw, queued):
+    queued.attempting = True
+    await pw.runner._retry_queued(queued)
+
+
+async def test_stop_all_while_a_retry_waits_keeps_it_from_being_typed(pw):
+    queued = await queued_message(pw)
+
+    async def stop_all():
+        pw.guard.disarm()
+
+    slow_delivery(pw, stop_all)
+    await retry(pw, queued)
+    assert pw.gateway.sent == []
+
+
+@pytest.mark.parametrize("back_on", [False, True])
+async def test_switching_remote_off_while_a_retry_waits_keeps_it_from_being_typed(pw, back_on):
+    queued = await queued_message(pw)
+
+    async def switch():
+        pw.runner.sync_enabled(False)
+        if back_on:
+            pw.runner.sync_enabled(True)
+
+    slow_delivery(pw, switch)
+    await retry(pw, queued)
+    assert pw.gateway.sent == []
+    assert pw.channel.posted[-1] == commands.peer_switched_off("MergeBrain")
+    assert pw.runner._queued == {}
+
+
+async def test_cancel_drops_a_queued_message_even_while_its_retry_waits(pw):
+    queued = await queued_message(pw)
+
+    async def cancel():
+        await pw.say("@gator/cancel MergeBrain")
+
+    slow_delivery(pw, cancel)
+    await retry(pw, queued)
+    assert pw.gateway.sent == []
+    assert pw.channel.posted[-1] == commands.dropped(1, held=False)
+    assert pw.runner._queued == {}
+
+
+async def test_cancel_with_no_name_drops_the_only_queued_message(pw):
+    await queued_message(pw)
+    await pw.say("@gator/cancel")
+    assert pw.channel.posted[-1] == commands.dropped(1, held=False)
+    await tick(pw)
+    assert pw.gateway.sent == []
+
+
+async def test_cancel_asks_which_of_two_queued_messages_and_takes_a_number(two):
+    await baselined(two)
+    busy(two)
+    await two.say("@gator MergeBrain please rebase")
+    await two.say("@gator Reviewer please look")
+    await two.say("@gator/cancel")
+    assert two.channel.posted[-1] == commands.which_waiting("cancel", ["MergeBrain", "Reviewer"], digits=True)
+
+    await two.say("@gator 2")
+    assert two.channel.posted[-1] == commands.dropped(1, held=False)
+    idle(two)
+    await tick(two)
+    assert [s[1] for s in two.gateway.sent] == ["please rebase"]
+
+
+async def test_a_second_message_does_not_overtake_a_queued_one_once_the_agent_is_idle(pw):
+    await queued_message(pw)
+    await pw.say("@gator MergeBrain and also this")
+    assert pw.channel.posted[-1] == commands.peer_already_queued("MergeBrain")
+    assert pw.gateway.sent == []
+
+
+async def test_a_queued_message_lost_to_a_restart_is_counted(pw):
+    await queued_message(pw)
+    await pw.runner.shutdown()
+    assert pw.state.channel_value(pw.channel.name, "lost_at_shutdown") == 1
+    assert pw.gateway.sent == []
+
+
+async def test_a_queued_message_is_not_sent_to_an_agent_taken_off_the_away_list(pw):
+    await queued_message(pw)
+    pw.runner._chosen = lambda peer: False
+    await tick(pw)
+    assert pw.gateway.sent == []
+    assert pw.channel.posted[-1] == commands.peer_not_chosen("MergeBrain")
+    assert pw.runner._queued == {}
+
+
+async def test_a_retry_over_the_hourly_limit_is_dropped_with_a_notice(pw):
+    queued = await queued_message(pw)
+    pw.limit[0] = 1
+    pw.runner._peers.limiter.record(queued.session_id)
+    await tick(pw)
+    assert pw.gateway.sent == []
+    assert pw.runner._queued == {}
+    assert "MergeBrain" in pw.channel.posted[-1]
+
+
+async def test_a_retry_that_finds_the_mode_unknown_asks_before_sending(pw):
+    await queued_message(pw)
+    pw.gateway.unknown = True
+    await tick(pw)
+    assert pw.gateway.sent == []
+    assert pw.channel.posted[-1].startswith(commands.mode_unknown("MergeBrain", False).split(".")[0])
+    assert pw.runner._queued == {}
+
+
+# ---------------------------------------------------------------- an older message cannot answer a newer prompt
+
+
+async def test_a_message_held_for_a_yes_keeps_the_time_it_was_written(pw):
+    await baselined(pw)
+    pw.gateway.unknown = True
+    await pw.say("@gator MergeBrain yes")
+    written = pw.runner._asked[1][3]
+    seen = []
+    real = pw.runner._message_peer
+
+    async def message(*args, **kwargs):
+        seen.append(pw.runner._sent_at)
+        await real(*args, **kwargs)
+
+    pw.runner._message_peer = message
+    pw.clock.now += 30
+    await pw.say("@gator 1")
+    assert seen == [written]
+
+
+async def test_a_message_held_for_a_pick_keeps_the_time_it_was_written(tmp_path):
+    twins = PeerWorld(tmp_path, entry("Twin", session_id="sid-a", pty="aa"), entry("Twin", session_id="sid-b", pty="bb"))
+    await baselined(twins)
+    await twins.say("@gator/Twin yes")
+    written = twins.runner._menu.sent_at
+    seen = []
+
+    async def pick(peer, text=""):
+        seen.append((text, twins.runner._sent_at))
+
+    twins.runner._pick_peer = pick
+    twins.clock.now += 30
+    await twins.say("2")
+    assert seen == [("yes", written)]
+
+
+# ---------------------------------------------------------------- the wake audit keeps its delivery records
+
+
+@pytest.mark.parametrize(
+    "code, state, retrying, audited",
+    [
+        ("not_ready", "working", True, 0),
+        ("busy", "", True, 0),
+        ("not_ready", "working", False, 1),
+        ("not_ready", "asking", True, 1),
+        ("withdrawn", "", True, 0),
+    ],
+)
+async def test_only_a_refusal_that_ends_a_retry_is_audited(monkeypatch, code, state, retrying, audited):
+    async def refuse(*args, **kwargs):
+        raise agent_wake.WakeRefused(code, BUSY, state=state)
+
+    lines = []
+    monkeypatch.setattr(agent_wake, "deliver_entry", refuse)
+    monkeypatch.setattr(agent_wake, "audit_refusal", lambda *args: lines.append(args))
+    with pytest.raises(PeerRefused):
+        await WakeGateway().deliver(
+            Peer(entry("MergeBrain")), "hi", "Teams chat", still_wanted=(lambda: True) if retrying else None
+        )
+    assert len(lines) == audited
+
+
+async def test_the_wake_gateway_asks_whether_the_message_is_still_wanted_before_typing(monkeypatch):
+    typed = []
+
+    async def deliver_entry(sender, e, message, **kw):
+        await kw["before_type"]("p1")
+        typed.append(message)
+        return {"woke": False}
+
+    async def checked(self, pty_id, *, allow_unknown=False):
+        return None
+
+    monkeypatch.setattr(agent_wake, "deliver_entry", deliver_entry)
+    monkeypatch.setattr(WakeGateway, "_check_permission_mode", checked)
+    with pytest.raises(PeerRefused) as raised:
+        await WakeGateway().deliver(Peer(entry("MergeBrain")), "hi", "Teams chat", still_wanted=lambda: False)
+    assert raised.value.code == "withdrawn" and typed == []
+
+
+async def test_a_yes_for_an_agent_that_has_gone_types_nothing(pw):
+    await baselined(pw)
+    pw.gateway.unknown = True
+    await pw.say("@gator MergeBrain please rebase")
+    pw.gateway.listed = [entry("Other")]
+    await pw.say("@gator 1")
+    assert pw.gateway.sent == []
+    assert pw.channel.posted[-1] == commands.summon_unreachable("MergeBrain")

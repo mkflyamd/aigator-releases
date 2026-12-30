@@ -160,7 +160,7 @@ class FakeGateway:
         self.calls += 1
         return list(self.listed)
 
-    async def deliver(self, peer, text, sender_name, *, allow_unknown=False):
+    async def deliver(self, peer, text, sender_name, *, allow_unknown=False, still_wanted=None):
         if self.unknown and not allow_unknown:
             raise PeerRefused("It has not reported its permission mode.", "unknown_mode")
         if self.refuse:

@@ -922,7 +922,7 @@ def peer_queued(name: str) -> str:
 def peer_already_queued(name: str) -> str:
     return system_reply(
         f"Did not send to {peer_label(name)}. A message to them is already waiting for its turn to end.",
-        [f"Wait for it to go, or for {PEER_HOLD_SECONDS // 60} minutes to pass."],
+        ["Wait for it to go, or @gator/cancel to drop it."],
     )
 
 

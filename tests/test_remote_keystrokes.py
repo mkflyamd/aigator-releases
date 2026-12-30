@@ -1,8 +1,15 @@
+import asyncio
+import json
+import threading
 import types
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+import agent_state
 from remote import keystrokes
+from routes import terminal
 
 AUTOMATIC = [
     "\x1b[I",
@@ -162,3 +169,36 @@ def test_the_keys_that_switch_the_mode_are_recognised(data):
 @pytest.mark.parametrize("data", ["", "	", "m", "", "[A", "[200~[Z[201~"])
 def test_other_keys_and_pasted_text_do_not_switch_the_mode(data):
     assert keystrokes.switches_mode(data) is False
+
+
+@pytest.mark.parametrize("data, forgotten", [("\x1b[Z", True), ("m", False)])
+def test_shift_tab_typed_in_a_tab_forgets_the_saved_permission_mode(monkeypatch, data, forgotten):
+    class Entry:
+        done, meta, first_offset, ws_clients, size_owner, ws_disconnected_at = False, None, 0, 0, None, None
+        ws_hidden: set = set()
+
+        def __init__(self):
+            self.written, self.wrote = [], threading.Event()
+
+        def subscribe(self, loop):
+            return asyncio.Event()
+
+        def unsubscribe(self, wake):
+            pass
+
+        def read_from(self, seq):
+            return "", 0
+
+        def write(self, text):
+            self.written.append(text)
+            self.wrote.set()
+
+    entry, calls = Entry(), []
+    monkeypatch.setattr(terminal, "get_pty_session", lambda pty: entry)
+    monkeypatch.setattr(agent_state, "forget_mode", calls.append)
+    app = FastAPI()
+    app.include_router(terminal.router)
+    with TestClient(app).websocket_connect("/api/terminal/agent?session_id=p1") as ws:
+        ws.send_text(json.dumps({"type": "input", "data": data}))
+        assert entry.wrote.wait(5)
+    assert entry.written == [data] and calls == (["p1"] if forgotten else [])

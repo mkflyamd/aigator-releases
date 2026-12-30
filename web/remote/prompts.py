@@ -89,6 +89,7 @@ class Prompt:
     why_app: str = ""
     multi: bool = False
     parts: tuple[Part, ...] = ()  # set only when the dialog asks several questions
+    about: str = ""  # a command's description, printed under it in the dialog; used only to recognise the dialog
 
     @property
     def answerable(self) -> bool:
@@ -225,8 +226,9 @@ def parse(payload: dict, at: float, redact: Callable[[str], str] = str) -> Promp
     if _is_draft_tool(tool):
         return Prompt(pid, DRAFT, tool=shown_tool, at=at)
     cwd = str(payload.get("cwd") or "")
-    command, command_cut = "", False
+    command, command_cut, about = "", False, ""
     if tool == "Bash":
+        about = redact(str(tool_input.get("description") or ""))
         raw = str(tool_input.get("command") or "")
         command, command_cut = _command(raw, redact)
     path, path_cut, label = "", False, "Path"
@@ -241,7 +243,15 @@ def parse(payload: dict, at: float, redact: Callable[[str], str] = str) -> Promp
     shown = bool(command) if tool == "Bash" else bool(path)
     kind = PERMISSION if tool in ENTER_ALLOW_TOOLS and shown else PERMISSION_APP
     return Prompt(
-        pid, kind, tool=shown_tool, at=at, path=path, path_label=label, command=command, cut=command_cut or path_cut
+        pid,
+        kind,
+        tool=shown_tool,
+        at=at,
+        path=path,
+        path_label=label,
+        command=command,
+        cut=command_cut or path_cut,
+        about=about,
     )
 
 
@@ -375,6 +385,8 @@ def _each(parts: tuple[Part, ...], text: str, free_text: bool) -> Answer | Refus
 
 
 _FOOTER = "Esctocancel"
+# WebFetch's dialog has no footer line: its last option carries the Esc hint.
+_FETCH_FOOTER = "whattododifferently(esc)"
 # A named session closes the dialog with a rule carrying its name. The input box starts with its own mark.
 _FOOTER_TAIL = re.compile(r"(?:·Tabtoamend|·ctrl\+etoexplain)*(?:─{8,}(?:(?![❯>!#])[^─]{1,80}─{1,3})?)?")
 
@@ -383,16 +395,27 @@ _BOXES = re.compile(r"[\s─-╿]+")
 CHUNK_CHARS = 60
 
 
+def _on_screen(text: str) -> str:
+    return _BOXES.sub("", text)
+
+
 def _identity(prompt: Prompt) -> str:
-    """The part of a permission that must be on screen for it to be this one: the start of its command, or the name
-    of its file (the dialog may show the path relative to somewhere else)."""
-    shown = prompt.command or prompt.path.replace("\\", "/").rsplit("/", 1)[-1]
-    return _BOXES.sub("", shown.split("[REDACTED]")[0].rstrip(ELLIPSIS))[:CHUNK_CHARS]
+    """The text that must be on screen for a permission to be this one. An allowable command is all of it and the
+    start of the description under it, so neither a command that begins the same way nor a longer one that begins
+    with it matches; an allowable URL is all of it. A file is its name (the dialog may show the path relative to
+    somewhere else). A cut prompt can only be denied, so the start of what chat could show of it is enough."""
+    url = prompt.path_label == "URL"
+    shown = prompt.command or (prompt.path if url else prompt.path.replace("\\", "/").rsplit("/", 1)[-1])
+    if prompt.cut:
+        return _on_screen(shown.split("[REDACTED]")[0].rstrip(ELLIPSIS))[:CHUNK_CHARS]
+    if prompt.command:
+        return _on_screen(shown) + _on_screen(prompt.about.split("[REDACTED]")[0])[:CHUNK_CHARS]
+    return _on_screen(shown)
 
 
 def permission_dialog_showing(tail: str, prompt: Prompt | None = None) -> bool:
     """True when the newest thing on the terminal (ANSI already stripped) is a permission dialog with a plain
-    "1. Yes" and nothing after its footer. Whitespace is dropped because the terminal paints spaces as cursor moves.
+    "1. Yes" and nothing after its footer (for a URL, after its last option). Whitespace is dropped because the terminal paints spaces as cursor moves.
     With `prompt`, the tool call shown for that dialog must also be the one the prompt describes: two permissions
     asked back to back leave the first one's dialog on screen while the hook file already describes the second."""
     flat = re.sub(r"\s+", "", tail)
@@ -400,10 +423,12 @@ def permission_dialog_showing(tail: str, prompt: Prompt | None = None) -> bool:
     if start < 0:
         return False
     dialog = flat[start:]
-    cut = dialog.rfind(_FOOTER)
+    fetch = prompt is not None and prompt.path_label == "URL"
+    footers = (_FOOTER, _FETCH_FOOTER) if fetch else (_FOOTER,)
+    cut, footer = max((dialog.rfind(one), one) for one in footers)
     if cut < 0 or "1.Yes" not in dialog[:cut]:
         return False
-    if _FOOTER_TAIL.fullmatch(dialog[cut + len(_FOOTER) :]) is None:
+    if _FOOTER_TAIL.fullmatch(dialog[cut + len(footer) :]) is None:
         return False
     if prompt is None:
         return True
@@ -511,14 +536,14 @@ def _options(prompt: Prompt, typing: bool = True) -> list[str]:
     return [ESC_OPTION, "Then send your answer as a message."]
 
 
-def numbered_options(prompt: Prompt) -> list[str]:
-    """The reply each number stands for, in the order the terminal shows them: a permission's allow then deny
-    (no allow when it cannot be allowed from chat), or a question's choices."""
+def numbered_options(prompt: Prompt) -> dict[int, str]:
+    """What each reply number stands for, numbered as the message lists them: 1 allows and 2 denies a permission
+    (one that cannot be allowed from chat keeps only its 2), and a question's numbers are its choices."""
     if prompt.kind == PERMISSION:
-        return ([] if prompt.cut else [ALLOW]) + [DENY]
+        return {2: DENY} if prompt.cut else {1: ALLOW, 2: DENY}
     if prompt.kind == QUESTION and not prompt.parts:
-        return [choice.label for choice in prompt.choices]
-    return []
+        return {number: choice.label for number, choice in enumerate(prompt.choices, 1)}
+    return {}
 
 
 def by_number(prompt: Prompt, text: str) -> str | None:
@@ -528,9 +553,9 @@ def by_number(prompt: Prompt, text: str) -> str | None:
         return None
     number = int(match.group(1))
     options = numbered_options(prompt)
-    if not 1 <= number <= len(options):
+    if number not in options:
         return None
-    return options[number - 1] if prompt.kind == PERMISSION else str(number)
+    return options[number] if prompt.kind == PERMISSION else str(number)
 
 
 def describe(prompt: Prompt, closing: str = "Answer it in its terminal.") -> str:
@@ -542,7 +567,7 @@ def describe(prompt: Prompt, closing: str = "Answer it in its terminal.") -> str
     else:
         lines = [prompt.question] if prompt.question else []
     options = numbered_options(prompt)
-    lines += [f"{number}. {text}" for number, text in enumerate(options, 1)]
+    lines += [f"{number}. {text}" for number, text in options.items()]
     if not options:
         lines.append(closing)
     return "\n".join(lines)
@@ -553,6 +578,8 @@ def number_refusal(session: str, project: str, prompt: Prompt, *, prefix: str = 
     tag = prefix or label(session, project)
     if prompt.parts:
         refused = "send one answer per question."
+    elif prompt.kind == PERMISSION and prompt.cut:
+        refused = "this one cannot be allowed from chat. Reply `2` to deny."
     elif prompt.answerable:
         refused = f"reply with a number from 1 to {len(numbered_options(prompt))}."
     else:

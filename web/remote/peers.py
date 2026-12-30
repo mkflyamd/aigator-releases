@@ -111,9 +111,21 @@ class Resolved:
     candidates: tuple[Peer, ...] = ()
 
 
+# What an agent is doing when a queued message keeps waiting for it; anything else is refused at once.
+QUEUE_STATES = frozenset(("working", "typing"))
+
+
 class PeerGateway(Protocol):
     def entries(self) -> list[dict]: ...
-    async def deliver(self, peer: Peer, text: str, sender_name: str, *, allow_unknown: bool = False) -> Delivery: ...
+    async def deliver(
+        self,
+        peer: Peer,
+        text: str,
+        sender_name: str,
+        *,
+        allow_unknown: bool = False,
+        still_wanted: Callable[[], bool] | None = None,
+    ) -> Delivery: ...
 
 
 class WakeGateway:
@@ -129,9 +141,19 @@ class WakeGateway:
             if not e.get("remote_pinned") and not relay_settings.opted_out(f"pty:{e['pty_id']}")
         ]
 
-    async def deliver(self, peer: Peer, text: str, sender_name: str, *, allow_unknown: bool = False) -> Delivery:
+    async def deliver(
+        self,
+        peer: Peer,
+        text: str,
+        sender_name: str,
+        *,
+        allow_unknown: bool = False,
+        still_wanted: Callable[[], bool] | None = None,
+    ) -> Delivery:
         """Raises PeerRefused when nothing was typed. `allow_unknown` is the person's yes to a session
-        whose permission mode is not known; one known to skip prompts is refused either way."""
+        whose permission mode is not known; one known to skip prompts is refused either way. `still_wanted`
+        marks a retry of a queued message: it is asked last, just before typing, and a refusal that only keeps
+        the message queued is not audited again, so retries do not push delivery records out of the audit."""
         import agent_wake
 
         sender = {"name": sender_name}
@@ -140,6 +162,8 @@ class WakeGateway:
         async def before_type(pty_id: str) -> None:
             typed_into.append(pty_id)
             await self._check_permission_mode(pty_id, allow_unknown=allow_unknown)
+            if still_wanted is not None and not still_wanted():
+                raise agent_wake.WakeRefused("withdrawn", "The message was withdrawn before it could be typed.")
 
         try:
             if peer.state == "suspended":
@@ -155,10 +179,14 @@ class WakeGateway:
                 live_wait=READY_SECONDS,
             )
         except agent_wake.WakeRefused as exc:
-            await asyncio.to_thread(agent_wake.audit_refusal, sender, peer.name, exc.code, exc.reason, text)
-            raise PeerRefused(
-                exc.reason, exc.code, state=exc.extra.get("state", ""), prompt=exc.extra.get("prompt", "")
-            ) from exc
+            state = exc.extra.get("state", "")
+            # Whoever withdrew it records why; a retry that stays queued was already recorded.
+            silent = exc.code == "withdrawn" or (
+                still_wanted is not None and (exc.code == "busy" or state in QUEUE_STATES)
+            )
+            if not silent:
+                await asyncio.to_thread(agent_wake.audit_refusal, sender, peer.name, exc.code, exc.reason, text)
+            raise PeerRefused(exc.reason, exc.code, state=state, prompt=exc.extra.get("prompt", "")) from exc
         return Delivery(bool(result.get("woke")), typed_into[-1])
 
     async def _check_permission_mode(self, pty_id: str, *, allow_unknown: bool = False) -> None:
@@ -353,8 +381,18 @@ class PeerDirectory:
             self._cached = (now, await asyncio.to_thread(self._gateway.entries))
         return self._cached[1]
 
-    async def deliver(self, peer: Peer, text: str, sender_name: str, *, allow_unknown: bool = False) -> Delivery:
-        delivery = await self._gateway.deliver(peer, text, sender_name, allow_unknown=allow_unknown)
+    async def deliver(
+        self,
+        peer: Peer,
+        text: str,
+        sender_name: str,
+        *,
+        allow_unknown: bool = False,
+        still_wanted: Callable[[], bool] | None = None,
+    ) -> Delivery:
+        delivery = await self._gateway.deliver(
+            peer, text, sender_name, allow_unknown=allow_unknown, still_wanted=still_wanted
+        )
         self.limiter.record(peer.session_id)
         self._cached = None
         return delivery

@@ -1303,3 +1303,12 @@ async def test_slack_reads_the_users_own_message(tmp_path, slack):
     hi = await _window_on(runner, slack, clock)
     await _history(runner, slack, slack.say(2, "run the tests", clock.now), hi)
     assert host.delivered == [("pty-1", "run the tests")]
+
+
+async def test_progress_notes_do_not_keep_a_stuck_turns_chat_open_for_good(w):
+    await opened(w)
+    await say(w, "go")
+    for _ in range(3 * 12):
+        w.clock.now += 5 * MINUTE
+        await w.runner.tick()
+    assert window_of(w) is None
