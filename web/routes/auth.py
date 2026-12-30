@@ -569,4 +569,8 @@ def clear_credentials(body: dict | None = None):  # sync: runs in the threadpool
         from skills._m365.helpers import reset_graph_client
 
         reset_graph_client()
+    if scope == "all":
+        from google_accounts import forget_sign_ins
+
+        forget_sign_ins()
     return {"cleared": sorted(set(names)), "revoked": revoked}

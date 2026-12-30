@@ -91,11 +91,28 @@ def test_app_sweeps_stale_grants_at_startup(monkeypatch):
     monkeypatch.setattr("mcp.manager._load_connections", lambda: [
         {"id": "a", "transport": "stdio"}, {"id": "b", "transport": "stdio"}, {"id": "h", "transport": "http"},
     ])
+    monkeypatch.setattr("config.load_config", lambda: {})
     monkeypatch.setattr("marketplace.mcp_service.sweep_orphans", lambda live: seen.append(list(live)))
 
     app.sweep_sandbox_leftovers()
 
     assert seen == [["a", "b"]]
+
+
+def test_the_startup_sweep_keeps_the_folders_of_saved_preset_servers(monkeypatch):
+    """A preset server (Google Workspace) is a saved spawn spec, not a stored connection; its folder is still in use."""
+    import app
+    from routes import mcp_routes
+
+    spec = {"command": "uvx", "args": ["workspace-mcp"], "env": {}, "url": "http://localhost:8080/mcp"}
+    seen = []
+    monkeypatch.setattr("mcp.manager._load_connections", lambda: [{"id": "a", "transport": "stdio"}])
+    monkeypatch.setattr("config.load_config", lambda: {"mcp_spawn_specs": {"uvx:workspace-mcp": spec}})
+    monkeypatch.setattr("marketplace.mcp_service.sweep_orphans", lambda live: seen.append(list(live)))
+
+    app.sweep_sandbox_leftovers()
+
+    assert seen == [["a", mcp_routes._host_connection("uvx", ["workspace-mcp"], {}, "")["id"]]]
 
 
 def test_an_unreadable_connection_store_skips_the_sweep(monkeypatch, caplog):
@@ -1234,3 +1251,16 @@ def test_two_processes_adding_ledger_entries_lose_none(tmp_path):
     assert [p.wait(timeout=120) for p in procs] == [0, 0]
     entries = json.loads((tmp_path / "g.json").read_text())["per_run"]
     assert len(entries) == 50
+
+
+@pytest.mark.real_sandbox
+@pytest.mark.skipif(sys.platform != "win32", reason="AppContainer is Windows only")
+@pytest.mark.skipif(
+    os.environ.get("AIGATOR_TEST_REAL_PYTHON_ACL") != "1",
+    reason="grants the real Python install to a test profile (tens of thousands of files, minutes); "
+    "set AIGATOR_TEST_REAL_PYTHON_ACL=1",
+)
+def test_contained_run_on_the_real_interpreter_install(windows_container_real_python, layout):
+    r = _probe(windows_container_real_python, layout)
+    assert r["write_run_dir"].startswith("OK")
+    assert r["read_secret"].startswith("DENIED")

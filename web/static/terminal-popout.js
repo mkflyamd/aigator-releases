@@ -28,6 +28,7 @@
     theme: xtermTheme(),
     scrollback: 5000,
     convertEol: false,
+    linkHandler: window.gatorTermLinkHandler,
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);

@@ -5132,7 +5132,10 @@ ipcMain.handle('terminal:pop-out', (e, sessionId, label) => {
       gatorView.webContents.send('terminal:popout-closed', sessionId);
     }
   });
-  popout.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  popout.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
+    return { action: 'deny' };
+  });
   popout.webContents.on('will-navigate', (event) => event.preventDefault());
   const url = new URL(GATOR_URL.replace(/\/$/, '') + '/static/terminal-popout.html');
   url.searchParams.set('session_id', sessionId);

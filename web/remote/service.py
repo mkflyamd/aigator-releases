@@ -98,7 +98,7 @@ class Session:
     last_event_at: float = 0.0
     stopping: bool = False
     prompt: prompts.Prompt | None = None
-    from_chat: bool = True  # False for a session someone started in AI Gator: its prompts go to chat after a wait
+    from_chat: bool = True  # False for a session someone started in AI Gator
     asking_since: float | None = None
     prompt_seen_at: float = 0.0
     state: str = LIVE

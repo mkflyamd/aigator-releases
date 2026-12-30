@@ -5,24 +5,44 @@ const test = require('node:test');
 const vm = require('vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'web', 'static', 'app.js'), 'utf8');
-const start = source.indexOf('async function _saveGoogleWsCredentials');
+const start = source.indexOf('let _googleSignInRun');
 const end = source.indexOf('async function _disconnectGoogleWorkspace');
 assert(start !== -1 && end > start, 'Google save/connect functions not found in app.js');
-const code = source.slice(start, end);
+const helpersStart = source.indexOf('function _setSignInMsg');
+const helpersEnd = source.indexOf('/* ── end sign-in messages');
+assert(helpersStart !== -1 && helpersEnd > helpersStart, 'sign-in message helper not found');
+const code = source.slice(helpersStart, helpersEnd) + source.slice(start, end);
 
 function el() {
   const classes = new Set();
+  const kids = [];
+  let text = '';
   return {
     value: '',
-    textContent: '',
+    get textContent() {
+      return text + kids.map((k) => k.textContent ?? k).join('');
+    },
+    set textContent(v) {
+      text = String(v);
+      kids.length = 0;
+    },
     className: '',
     disabled: false,
     style: {},
-    append(...kids) {
-      this.kids = kids;
+    append(...more) {
+      kids.push(...more);
     },
+    appendChild(kid) {
+      kids.push(kid);
+    },
+    addEventListener() {},
     setAttribute() {},
-    classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) },
+    removeAttribute() {},
+    classList: {
+      add: (...c) => c.forEach((x) => classes.add(x)),
+      remove: (...c) => c.forEach((x) => classes.delete(x)),
+      contains: (c) => classes.has(c),
+    },
   };
 }
 
@@ -56,9 +76,14 @@ function load(spawnReply, extra = {}) {
     clearInterval: () => {},
     window: extra.window || {},
     setTimeout: (fn) => fn(),
-    googleAccountValues: () => ['a@example.com'],
+    googleAccountValues: extra.accounts || (() => ['a@example.com']),
+    openExternal: (url) => extra.opened?.push(url),
+    checkSkillConnectionStatus: async () => extra.refreshed?.push(true),
     _refreshGoogleWsCredentials: () => {},
     fetch: (url) => {
+      if (url === '/api/config/google/signin')
+        return json({ url: 'https://accounts.google.com/x' });
+      if (url === '/api/config/google/status') return json(extra.statuses.shift());
       if (url === '/api/config/google') return json({ ok: true });
       if (url === '/api/config/mcp/presets/google') return json({ servers: [server] });
       if (url === '/api/config/mcp/presets/resolve')
@@ -81,10 +106,9 @@ test('a failed reconnect after a save says saved-but-reconnect-failed and keeps 
   const { context, els } = load({ ok: false, error: 'Port 8000 is in use by another program' });
   await context.save();
   const msg = els['google-ws-cred-msg'];
-  assert.match(msg.textContent, /Saved/);
-  assert.match(msg.textContent, /reconnecting to Google Workspace failed/);
+  assert.match(msg.textContent, /Saved, but Google Workspace didn't reconnect\. Try again\./);
   assert.match(msg.textContent, /Port 8000 is in use by another program/);
-  assert.strictEqual(msg.style.color, 'var(--warning)');
+  assert.ok(msg.classList.contains('si-msg--warn'));
 });
 
 test('a successful reconnect after a save clears the message', async () => {
@@ -207,4 +231,46 @@ test('without host consent availability, the wizard does not call the desktop br
   // The wizard states the missing channel itself; it does not repeat the backend's description of the server.
   assert.match(els['google-ws-detail'].textContent, /started without its consent channel/);
   assert.doesNotMatch(els['google-ws-detail'].textContent, /local server on a port/);
+});
+
+const modal = { window: { gatorAppConnect: { isOpen: () => true } } };
+const account = (signedIn) => ({ accounts: [{ email: 'a@example.com', signed_in: signedIn }] });
+
+test('the sign-in modal opens Google after connecting and waits until the account is signed in', async () => {
+  const opened = [];
+  const refreshed = [];
+  const statuses = [account(false), account(false), account(true)];
+  const { context, els } = load(
+    { ok: true, ready: true },
+    { ...modal, opened, refreshed, statuses },
+  );
+  await context.save();
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(opened, ['https://accounts.google.com/x']);
+  assert.strictEqual(statuses.length, 0);
+  assert.strictEqual(refreshed.length, 2, 'once after connecting, once after signing in');
+  assert.strictEqual(els['google-ws-cred-msg'].textContent, '');
+});
+
+test('an account that is already signed in does not open Google again', async () => {
+  const opened = [];
+  const { context } = load(
+    { ok: true, ready: true },
+    { ...modal, opened, statuses: [account(true)] },
+  );
+  await context.save();
+  assert.deepStrictEqual(opened, []);
+});
+
+test('the sign-in modal asks for the account before saving', async () => {
+  const { context, els } = load({ ok: true, ready: true }, { ...modal, accounts: () => [] });
+  await context.save();
+  assert.match(els['google-ws-cred-msg'].textContent, /account email/);
+});
+
+test('saving from Settings does not start a sign-in', async () => {
+  const opened = [];
+  const { context } = load({ ok: true, ready: true }, { opened });
+  await context.save();
+  assert.deepStrictEqual(opened, []);
 });
