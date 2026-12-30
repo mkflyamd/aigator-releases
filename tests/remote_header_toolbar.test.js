@@ -8,7 +8,7 @@ const HOUR = 3600;
 const status = (over) => ({
   state: 'on',
   reason: null,
-  channels: [{ name: 'teams', enabled: true, armed: true }],
+  channels: [{ name: 'teams', enabled: true, armed: true, link: 'ok' }],
   armed_at: 1000,
   expires_at: 1000 + 12 * HOUR,
   now: 1000 + 60,

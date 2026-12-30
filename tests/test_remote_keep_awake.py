@@ -85,13 +85,13 @@ async def test_it_is_held_from_turn_on_and_released_on_every_way_out(s, awake):
     await s.loop.step()
     remote_loop._sync_awake()
     assert wait_for(lambda: awake.held)
-    assert remote_loop.overview()["keep_awake_held"] is True
+    assert (await remote_loop.overview())["keep_awake_held"] is True
 
     s.enabled = False
     await s.loop.step()
     remote_loop._sync_awake()
     assert wait_for(lambda: not awake.held)
-    assert remote_loop.overview()["keep_awake_held"] is False
+    assert (await remote_loop.overview())["keep_awake_held"] is False
 
 
 async def test_stopall_releases_it(s, awake):

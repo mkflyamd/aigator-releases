@@ -151,15 +151,20 @@ class FakeGateway:
         self.sent = []
         self.refuse = None
         self.refuse_code = "unsafe_mode"
+        self.refuse_state = ""
+        self.refuse_prompt = ""
         self.woke = False
+        self.unknown = False
 
     def entries(self):
         self.calls += 1
         return list(self.listed)
 
-    async def deliver(self, peer, text, sender_name):
+    async def deliver(self, peer, text, sender_name, *, allow_unknown=False, still_wanted=None):
+        if self.unknown and not allow_unknown:
+            raise PeerRefused("It has not reported its permission mode.", "unknown_mode")
         if self.refuse:
-            raise PeerRefused(self.refuse, self.refuse_code)
+            raise PeerRefused(self.refuse, self.refuse_code, self.refuse_state, prompt=self.refuse_prompt)
         self.sent.append((peer.name, text, sender_name))
         return Delivery(self.woke, peer.pty_id)
 
@@ -294,6 +299,18 @@ async def test_a_refusal_from_the_wake_path_is_audited_and_surfaced(monkeypatch)
     assert audited and audited[0][2] == "typing"
 
 
+async def test_a_waiting_agents_prompt_reaches_the_chat_refusal_but_not_its_reason(monkeypatch):
+    async def deliver_entry(*a, **kw):
+        raise agent_wake.WakeRefused("not_ready", "The agent is waiting.", prompt="Command: rm build\n1. allow")
+
+    monkeypatch.setattr(agent_wake, "deliver_entry", deliver_entry)
+    monkeypatch.setattr(agent_wake, "audit_refusal", lambda *a: None)
+    with pytest.raises(PeerRefused) as raised:
+        await WakeGateway().deliver(Peer(entry("Mine")), "hi", "Teams chat")
+    assert raised.value.reason == "The agent is waiting."
+    assert raised.value.prompt == "Command: rm build\n1. allow"
+
+
 async def test_a_suspended_session_with_a_saved_safe_mode_is_woken(monkeypatch):
     woken = []
 
@@ -312,7 +329,7 @@ async def test_a_suspended_session_with_a_saved_safe_mode_is_woken(monkeypatch):
 
 @pytest.mark.parametrize(
     "mode, code",
-    [(None, "unknown_mode"), ("bypassPermissions", "unsafe_mode"), ("acceptEdits", "unsafe_mode"), ("dontAsk", "unsafe_mode")],
+    [(None, "unknown_mode"), ("bypassPermissions", "unsafe_mode"), ("dontAsk", "unsafe_mode")],
 )
 async def test_a_suspended_session_that_cannot_be_trusted_is_refused_before_it_is_woken(monkeypatch, audits, mode, code):
     async def deliver_entry(*a, **kw):
@@ -326,14 +343,14 @@ async def test_a_suspended_session_that_cannot_be_trusted_is_refused_before_it_i
     assert audits and audits[0][2] == code
 
 
-@pytest.mark.parametrize("mode", ["default", "plan", "auto"])
-async def test_a_session_that_asks_before_acting_may_be_typed_into(monkeypatch, mode):
+@pytest.mark.parametrize("mode", ["default", "plan", "auto", "acceptEdits"])
+async def test_a_session_that_still_checks_what_it_does_may_be_typed_into(monkeypatch, mode):
     monkeypatch.setattr(peers_mod, "_read_mode", lambda pty: mode)
     monkeypatch.setattr(peers_mod, "_screen_skips_prompts", lambda pty: False)
     await WakeGateway()._check_permission_mode("p1")
 
 
-@pytest.mark.parametrize("mode", ["bypassPermissions", "acceptEdits", "dontAsk", None])
+@pytest.mark.parametrize("mode", ["bypassPermissions", "dontAsk", None])
 async def test_any_other_or_unknown_mode_is_refused(monkeypatch, mode):
     monkeypatch.setattr(peers_mod, "_read_mode", lambda pty: mode)
     monkeypatch.setattr(peers_mod, "_screen_skips_prompts", lambda pty: False)
@@ -353,10 +370,16 @@ async def test_a_footer_showing_bypass_wins_over_a_stale_default_mode(monkeypatc
     "footer, skips",
     [
         ("\x1b[1m>> bypass permissions on\x1b[0m (shift+tab to cycle)", True),
-        (">> accept edits on", True),
-        ("auto-accept edits", True),
+        (">> accept edits on", False),
+        ("auto-accept edits", False),
         (">> auto mode on", False),
         ("? for shortcuts", False),
+        # As Claude Code 2.1.283 draws them: each word placed by the cursor, and old footers still in the stream.
+        ("⏵⏵\x1b[6Gaccept\x1b[13Gedits\x1b[19Gon", False),
+        ("⏵⏵\x1b[6Gbypass\x1b[13Gpermissions\x1b[25Gon", True),
+        ("⏸ manual mode on\r\n⏵⏵\x1b[6Gbypass\x1b[13Gpermissions\x1b[25Gon", True),
+        ("⏵⏵ bypass permissions on\r\n⏸ plan mode on", False),
+        ("⏵⏵ bypass permissions on\r\n⏵⏵\x1b[6Gaccept\x1b[13Gedits\x1b[19Gon", False),
     ],
 )
 def test_the_screen_check_reads_the_footer_without_colour_codes(monkeypatch, footer, skips):
@@ -484,8 +507,16 @@ async def test_a_refusal_is_said_and_does_not_count(pw):
 async def test_the_hourly_limit_stops_the_next_message_and_zero_lifts_it(tmp_path, audits):
     w = PeerWorld(tmp_path, entry("MergeBrain"), limit=2)
     await baselined(w)
-    for _ in range(3):
+    w.host.alive_ids.add("p-merg")
+
+    async def replied():
+        w.host.states["p-merg"] = {"state": "idle", "at": w.clock.now}
+        await w.runner.tick()
+
+    for _ in range(2):
         await w.say("@gator MergeBrain hi")
+        await replied()
+    await w.say("@gator MergeBrain hi")
     assert len(w.gateway.sent) == 2
     assert w.channel.posted[-1] == commands.peer_limit("MergeBrain", 2, 3600)
     assert [(a[0], a[1], a[2]) for a in audits] == [({"name": "Teams chat"}, "MergeBrain", "peer_limit")]
@@ -581,3 +612,85 @@ async def test_a_colon_still_reaches_the_agent_while_a_session_waits(pw):
 def test_colon_only_ignores_a_name_followed_by_a_space():
     assert resolve(peers_of("MergeBrain"), "MergeBrain hi", RESERVED, colon_only=True) is None
     assert resolve(peers_of("MergeBrain"), "MergeBrain: hi", RESERVED, colon_only=True).text == "hi"
+
+
+# ---------------------------------------------------------------- an unknown permission mode
+
+@pytest.mark.parametrize("mode", [None, "unknown"])
+async def test_an_unknown_mode_is_typed_into_only_when_the_person_said_so(monkeypatch, mode):
+    monkeypatch.setattr(peers_mod, "_read_mode", lambda pty: mode)
+    monkeypatch.setattr(peers_mod, "_screen_skips_prompts", lambda pty: False)
+    with pytest.raises(agent_wake.WakeRefused) as raised:
+        await WakeGateway()._check_permission_mode("p1")
+    assert raised.value.code == "unknown_mode"
+    await WakeGateway()._check_permission_mode("p1", allow_unknown=True)
+
+
+@pytest.mark.parametrize("mode, footer", [("bypassPermissions", False), (None, True)])
+async def test_saying_send_anyway_never_reaches_a_session_that_skips_prompts(monkeypatch, mode, footer):
+    monkeypatch.setattr(peers_mod, "_read_mode", lambda pty: mode)
+    monkeypatch.setattr(peers_mod, "_screen_skips_prompts", lambda pty: footer)
+    with pytest.raises(agent_wake.WakeRefused) as raised:
+        await WakeGateway()._check_permission_mode("p1", allow_unknown=True)
+    assert raised.value.code == "unsafe_mode"
+
+
+async def test_a_screen_showing_bypass_is_refused_without_asking(monkeypatch):
+    monkeypatch.setattr(peers_mod, "_read_mode", lambda pty: "unknown")
+    monkeypatch.setattr(peers_mod, "_screen_skips_prompts", lambda pty: True)
+    with pytest.raises(agent_wake.WakeRefused) as raised:
+        await WakeGateway()._check_permission_mode("p1")
+    assert raised.value.code == "unsafe_mode"
+
+
+async def test_a_new_tab_is_asked_about_and_one_sends_the_waiting_message(pw):
+    await baselined(pw)
+    pw.gateway.unknown = True
+    await pw.say("@gator/MergeBrain please rebase")
+    assert pw.gateway.sent == []
+    assert pw.channel.posted[-1] == commands.mode_unknown("MergeBrain", bare=True)
+    await pw.say("1")
+    assert pw.gateway.sent == [("MergeBrain", "please rebase", "Teams chat")]
+    assert pw.channel.posted[-1] == commands.peer_sent("MergeBrain", False)
+
+
+async def test_two_leaves_the_message_unsent(pw):
+    await baselined(pw)
+    pw.gateway.unknown = True
+    await pw.say("@gator/MergeBrain please rebase")
+    await pw.say("2")
+    assert pw.gateway.sent == []
+    assert pw.channel.posted[-1] == commands.mode_not_sent("MergeBrain")
+
+
+async def test_with_the_chat_closed_the_answer_is_asked_for_with_the_tag(pw):
+    await baselined(pw)
+    pw.gateway.unknown = True
+    await pw.say("@gator MergeBrain please rebase")
+    assert pw.channel.posted[-1] == commands.mode_unknown("MergeBrain", bare=False)
+    await pw.say("@gator 1")
+    assert pw.gateway.sent == [("MergeBrain", "please rebase", "Teams chat")]
+
+
+async def test_each_new_message_to_an_unknown_tab_is_asked_about_again(pw):
+    await baselined(pw)
+    pw.gateway.unknown = True
+    await pw.say("@gator/MergeBrain first")
+    await pw.say("2")
+    await pw.say("@gator/MergeBrain second")
+    assert pw.gateway.sent == []
+    assert pw.channel.posted[-1] == commands.mode_unknown("MergeBrain", bare=True)
+
+
+async def test_a_yes_to_a_busy_agent_is_kept_for_when_it_is_free(pw):
+    await baselined(pw)
+    pw.gateway.unknown = True
+    await pw.say("@gator/MergeBrain please rebase")
+    pw.gateway.refuse, pw.gateway.refuse_code, pw.gateway.refuse_state = "busy", "not_ready", "working"
+    await pw.say("1")
+    assert pw.channel.posted[-1] == commands.peer_queued("MergeBrain")
+    pw.gateway.refuse = None
+    pw.clock.now += 6
+    await pw.runner.tick()
+    await pw.settle()
+    assert pw.gateway.sent == [("MergeBrain", "please rebase", "Teams chat")]

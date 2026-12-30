@@ -224,13 +224,13 @@ async def test_a_closed_chat_window_does_not_stop_it_and_a_post_does_not_open_it
     assert desk.runner._asked is None and desk.runner._menu is None
 
 
-async def test_an_open_chat_window_is_not_extended(desk):
+async def test_an_open_chat_window_is_extended_by_a_notify_post(desk):
     await desk.baselined()
     desk.runner._window.open(desk.clock.now)
-    before = desk.state.window("teams")
     desk.clock.now += 300
-    await desk.notifier.notify(sender(), "Done.")
-    assert desk.state.window("teams") == before
+    result = await desk.notifier.notify(sender(), "Done.")
+    assert result.channels == {"teams": "posted"}
+    assert desk.state.window("teams")[1] == pytest.approx(desk.clock.now + 30 * 60)
 
 
 async def test_the_real_adapter_still_checks_the_gate_and_the_recipient(tmp_path, monkeypatch, autosend_gate):

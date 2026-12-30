@@ -27,6 +27,7 @@ CRUSH_HOOKS_MIN = (0, 99)
 # ask-first mode is `default` in hook output but `manual` on the command line. A mode with no entry
 # here is never passed as a flag.
 RESUME_MODE_FLAGS = {"default": "manual", "plan": "plan", "auto": "auto"}
+UNKNOWN_MODE = "unknown"
 OPENCODE_PLUGIN_MIN_MAJOR = 2
 OPENCODE_DIR = Path.home() / ".gator" / "opencode" / "relay-plugin"
 
@@ -331,6 +332,18 @@ def read_mode(pty_id: str) -> str | None:
     except (ValueError, OSError):
         return None
     return mode if re.fullmatch(r"[A-Za-z]{1,40}", mode) else None
+
+
+def forget_mode(pty_id: str) -> None:
+    """The person switched modes at the keyboard. A word is written, not the file removed, so that a
+    mode saved earlier is not brought back."""
+    try:
+        uuid.UUID(pty_id)
+        path = STATE_DIR / f"{pty_id}.mode"
+        if path.exists() or (STATE_DIR / pty_id).exists():
+            path.write_text(UNKNOWN_MODE, encoding="utf-8")
+    except (ValueError, OSError):
+        pass
 
 
 def record_launch_mode(pty_id: str, mode: str) -> None:

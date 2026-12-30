@@ -4,15 +4,14 @@
   'use strict';
 
   const POLL_MS = 15000;
+  const RECHECK_MS = 3000;
   const POPOVER_SHADOW = 16;
   const POPOVER_MARGIN = 12;
   const WINDOW_SECONDS = 12 * 3600;
   const HINT = ['In Teams or Slack, send ', '@gator/hi', ' to see commands.'];
-  const OFF_COPY = 'Message Gator from Teams and Slack. It turns itself off after 12 hours.';
   const FIRST_RUN_KEY = 'gator.remote-pill.sheet-seen';
   const FIRST_RUN_COPY =
     'Gator replies only in your own Teams and Slack chat. Everything else it would send stays a draft until you approve it.';
-  const AWAKE_COPY = 'Keeps this computer awake while Remote control is on.';
   const SETTINGS_LINK = 'Open Settings > Remote';
   const LIVE = ['on', 'warn_1h', 'warn_15m', 'connection_failed'];
   const TIPS = {
@@ -20,6 +19,8 @@
     needs: 'Remote control: Needs attention. A session needs you.',
     fail: 'Remote control: Needs attention. A session could not be woken.',
     held: 'Remote control: Needs attention. A message is held.',
+    offline: 'Remote control: Not connected',
+    starting: 'Remote control: Connecting',
   };
   const HEADLINES = {
     on: ['ok', 'On'],
@@ -27,14 +28,28 @@
     needs: ['wait', 'A session needs you'],
     fail: ['wait', 'A session could not be woken'],
     held: ['wait', 'A message is held'],
+    offline: ['wait', 'Not connected'],
+    starting: ['', 'Connecting…'],
   };
-  const PICK_TITLE = 'Pick sessions to start';
+  const LINK_WORDS = {
+    off: ['Off', ''],
+    stopped: ['Stopped', 'wait'],
+    checking: ['Connecting…', ''],
+    ok: ['Connected', 'ok'],
+    signed_out: ['Signed out', 'wait'],
+    unreachable: ['Can’t reach', 'wait'],
+  };
+  const OFFLINE_LINE = 'Messages from chat are not reaching this computer.';
+  const isDown = (c) => c.link === 'signed_out' || c.link === 'unreachable';
+  const PICK_TITLE = 'Choose sessions';
+  const PICK_INTRO = 'Remote control is off. Tick the sessions you can reach from Teams or Slack.';
   const NO_SESSIONS =
     'No sessions are open. Gator still answers in your chat. Open a session in AI Gator, or add one that is not running.';
   const PICK_FOOTER =
     'Lasts until you turn Remote off, or 12 hours. Keeps this computer awake while Remote control is on.';
   const IDLE_NEWEST = 20;
-  const NOT_RUNNING_NOTE = 'Not running sessions resume when you confirm.';
+  const NOT_RUNNING_NOTE = 'Not running sessions resume when you turn on.';
+  const SAVES_AS_YOU_TICK = 'Changes save as you tick.';
   const LOOKING = 'Looking for your sessions…';
   const LOOKING_IDLE = 'Looking for sessions that are not running…';
   const IDLE_FIRST = 8;
@@ -61,7 +76,7 @@
   }
   const CHANNEL_COPY = {
     teams: ['Teams', 'Your own chat'],
-    slack: ['Slack', 'Your own direct message'],
+    slack: ['Slack', 'Your own DM'],
   };
 
   const EYE =
@@ -130,23 +145,43 @@
           action: null,
         };
       case 'expired':
-        return { blocked: false, reason: 'Ended after 12 h', body: OFF_COPY, action: null };
+        return { blocked: false, reason: 'Ended after 12 h', body: null, action: null };
       case 'stopped_from_chat':
-        return { blocked: false, reason: 'Stopped from chat', body: OFF_COPY, action: null };
+        return { blocked: false, reason: 'Stopped from chat', body: null, action: null };
       case 'off':
-        return { blocked: false, reason: null, body: OFF_COPY, action: null };
+        return { blocked: false, reason: null, body: null, action: null };
       default:
-        return {
-          blocked: false,
-          reason: reason || null,
-          body: reason ? null : OFF_COPY,
-          action: null,
-        };
+        return { blocked: false, reason: reason || null, body: null, action: null };
     }
   }
 
   function waited(seconds) {
     return Math.max(1, Math.round(seconds / 60)) + ' min';
+  }
+
+  const channelName = (c) => (CHANNEL_COPY[c.name] || [c.name])[0];
+
+  // The sentence under the headline, for the states where the chat link is the whole story.
+  function linkLine(key, armed) {
+    const down = armed.filter(isDown);
+    if (key === 'on')
+      return 'Nothing else to do. Send @gator/hi in ' + armed.map(channelName).join(' or ') + '.';
+    if (key === 'offline')
+      return (
+        OFFLINE_LINE +
+        (down.some((c) => c.link === 'signed_out')
+          ? ' Sign in below and it reconnects on its own.'
+          : ' Gator keeps trying.')
+      );
+    if (key === 'partial')
+      return down
+        .map((c) =>
+          c.link === 'signed_out'
+            ? channelName(c) + ' is signed out. It rejoins on its own once you sign in.'
+            : 'Gator can’t reach ' + channelName(c) + '. It keeps trying.',
+        )
+        .join(' ');
+    return null;
   }
 
   // `elapsed` is how many seconds passed since the status was fetched.
@@ -158,28 +193,47 @@
     const held = status.held || [];
     const failed = status.failed || [];
     const needs = status.needs_you || [];
-    const down = status.state === 'connection_failed';
-    const low = status.state === 'warn_1h' || status.state === 'warn_15m';
     const remaining =
       live && status.expires_at ? Math.max(0, status.expires_at - status.now - (elapsed || 0)) : 0;
+    const low =
+      status.state === 'warn_1h' ||
+      status.state === 'warn_15m' ||
+      (status.state === 'connection_failed' && remaining <= 3600);
+    const armed = live ? (status.channels || []).filter((c) => c.armed) : [];
+    // With replies blocked that is the headline; the rows still say what each link is.
+    const links = replies ? [] : armed;
+    const up = links.filter((c) => c.link === 'ok');
+    const offline = links.length > 0 && links.every(isDown);
+    const partial = !offline && up.length > 0 && links.some(isDown);
+    const starting = links.length > 0 && !offline && !up.length;
     let key = 'off';
     if (live)
       key = held.length
         ? 'held'
-        : failed.length || down
-          ? 'fail'
-          : needs.length
-            ? 'needs'
-            : low
-              ? 'low'
-              : 'on';
+        : offline
+          ? 'offline'
+          : failed.length
+            ? 'fail'
+            : needs.length
+              ? 'needs'
+              : low
+                ? 'low'
+                : partial
+                  ? 'partial'
+                  : starting
+                    ? 'starting'
+                    : 'on';
+    const headline =
+      key === 'partial' ? ['wait', 'On, ' + channelName(up[0]) + ' only'] : HEADLINES[key];
     const left = minutesLeft(remaining);
     const awake = live && status.keep_awake_held === true;
+    // Waiting for the first answer from a chat is not a warning.
+    const asleep = key === 'off' || key === 'starting';
     const vm = {
       key,
       live,
-      eye: key === 'off' ? 'off' : key === 'on' ? 'on' : 'warn',
-      dot: key === 'off' ? '' : key === 'on' && !replies ? 'ok' : 'warn',
+      eye: asleep ? 'off' : key === 'on' ? 'on' : 'warn',
+      dot: asleep ? '' : key === 'on' && !replies ? 'ok' : 'warn',
       tip:
         (key === 'off'
           ? TIPS.off
@@ -191,10 +245,13 @@
                 ', ' +
                 left +
                 ' left'
-              : TIPS[key]) +
+              : key === 'partial'
+                ? 'Remote control: ' + headline[1]
+                : TIPS[key]) +
         (replies ? (key === 'on' || key === 'low' ? '. ' : ' ') + replies.tip : ''),
       replies,
-      headline: replies && key === 'on' ? ['wait', replies.headline] : HEADLINES[key],
+      headline: replies && key === 'on' ? ['wait', replies.headline] : headline,
+      line: live && !replies ? linkLine(key, armed) : null,
       left: left + ' left',
       pct: Math.min(100, Math.max(0, Math.round((remaining / WINDOW_SECONDS) * 100))),
       reason: status.reason || null,
@@ -203,24 +260,14 @@
       held: held[0] || null,
       failed: failed[0] || null,
       needs: needs[0] || null,
-      down: down ? status.reason : null,
       channels: live
         ? (status.channels || []).map((c) => {
             const copy = CHANNEL_COPY[c.name] || [c.name, ''];
-            const broken = down && status.reason && status.reason.includes(copy[0]);
-            const text = !c.enabled
-              ? 'Off'
-              : !c.armed
-                ? 'Stopped'
-                : broken
-                  ? 'Cannot connect'
-                  : 'Connected';
-            return {
-              label: copy[0],
-              sub: copy[1],
-              text,
-              dot: !c.enabled ? '' : c.armed && !broken ? 'ok' : 'wait',
-            };
+            const link = !c.enabled ? 'off' : !c.armed ? 'stopped' : c.link;
+            const [text, dot] = LINK_WORDS[link];
+            const row = { label: copy[0], sub: copy[1], text, dot };
+            if (link === 'signed_out') row.signIn = true;
+            return row;
           })
         : [],
       awake: awake
@@ -242,23 +289,25 @@
           '. A half-written message is waiting in that session.',
         actions: ['send', 'drop'],
       };
+    } else if (offline) {
+      vm.banner = { id: 'fail:offline', text: 'Remote control: ' + status.reason, actions: [] };
     } else if (vm.failed) {
       vm.banner = {
         id: 'fail:' + vm.failed.id,
         text:
           'Remote control: ' +
-          vm.failed.short +
+          vm.failed.name +
           ' could not be woken, so nothing sent to it arrives.',
         actions: [],
       };
-    } else if (down) {
-      vm.banner = { id: 'fail:connection', text: 'Remote control: ' + status.reason, actions: [] };
     } else if (low) {
       vm.banner = {
         id: 'low',
         text: 'Remote control turns off in ' + left + '. Sessions stop when the time is up.',
         actions: ['restart'],
       };
+    } else if (links.some(isDown)) {
+      vm.banner = { id: 'fail:connection', text: 'Remote control: ' + status.reason, actions: [] };
     }
     return vm;
   }
@@ -281,16 +330,18 @@
     let banner = null;
     let message = null;
     let busy = false;
-    let firstRun = false;
+    let shownLive = false;
     let away = null;
     let picking = false;
+    let listOpen = false;
     let pick = freshPick();
     let idle = freshIdle();
     let awayLoad = null;
+    let rechecking = false;
     const dismissed = new Set();
 
     function freshPick() {
-      return { ticked: null, known: null, showIdle: false, loading: false };
+      return { ticked: null, known: null, showIdle: false, loading: false, failed: false };
     }
     function freshIdle() {
       return {
@@ -306,15 +357,7 @@
     const nowSeconds = () => env.now() / 1000;
     const suppressed = () => !!(env.suppressed && env.suppressed());
     const notifyDismissed = () => env.onDismissedChange && env.onDismissedChange([...dismissed]);
-    const model = () => {
-      const vm = viewModel(status, status ? nowSeconds() - fetchedAt : 0);
-      if (vm && picking && !vm.live) {
-        vm.eye = 'warn';
-        vm.dot = 'warn';
-        vm.tip = 'Remote control: ' + PICK_TITLE;
-      }
-      return vm;
-    };
+    const model = () => viewModel(status, status ? nowSeconds() - fetchedAt : 0);
 
     function el(tag, className, text) {
       const node = doc.createElement(tag);
@@ -353,11 +396,23 @@
         return;
       }
       render();
+      recheck();
       const vm = model();
       if (popover && vm && vm.live) {
         await loadAway();
         paintPopover();
       }
+    }
+
+    // The first answer from a chat takes seconds; do not sit on "Connecting…" until the next poll.
+    function recheck() {
+      const vm = model();
+      if (!env.after || rechecking || !vm || vm.key !== 'starting' || suppressed()) return;
+      rechecking = true;
+      env.after(() => {
+        rechecking = false;
+        refresh();
+      }, RECHECK_MS);
     }
 
     // One request at a time: a poll that lands while the list is loading shares that request.
@@ -454,43 +509,43 @@
       return !message;
     }
 
-    const toggle = (vm) =>
-      vm.live
-        ? act('POST', '/api/remote/disarm')
-        : act('POST', '/api/remote/arm', undefined, 'Could not turn on');
+    const turnOff = () => act('POST', '/api/remote/disarm');
     const restart = () => act('POST', '/api/remote/restart');
 
     // The picker opens at once with a "looking" row; the sessions fill in when the server answers.
     async function startPicker() {
-      if (picking) {
-        picking = false;
-        render();
-        return;
-      }
       message = null;
       picking = true;
+      listOpen = false;
       const mine = (pick = { ...freshPick(), ticked: new Set(), known: new Set(), loading: true });
       idle = freshIdle();
-      render();
+      paintPopover();
       const ok = await loadAway();
       if (pick !== mine) return;
       mine.loading = false;
-      if (!ok) {
-        picking = false;
-        pick = freshPick();
-        message = { lead: 'Could not turn on', text: 'That did not work. Try again.' };
-      } else if (!(away.sessions || []).some(isRunning) || (away.idle_remembered || []).length) {
+      if (!ok) mine.failed = true;
+      else if (!(away.sessions || []).some(isRunning) || (away.idle_remembered || []).length) {
         mine.showIdle = true;
         fetchIdle();
       }
-      render();
+      paintPopover();
+      focusPicker();
+    }
+
+    // Focus waits on the popover while the list loads, and never lands on the Turn on button.
+    function focusPicker() {
+      if (!popover || doc.activeElement !== popover) return;
+      const target = ['.rc-retry', '.rc-check', '.rc-cancel']
+        .map((selector) => popover.querySelector(selector))
+        .find(Boolean);
+      if (target) target.focus();
     }
 
     function rememberFirstRun() {
       try {
         if (env.storage) env.storage.setItem(FIRST_RUN_KEY, '1');
       } catch (_) {
-        /* the panel just shows again next time */
+        /* the note just shows again next time */
       }
     }
 
@@ -500,19 +555,22 @@
     }
 
     function confirmPick() {
-      if (pick.loading) return undefined;
+      if (pick.loading || busy) return undefined;
       const known = new Set([
         ...[...(away.sessions || []), ...(idle.rows || [])].map((r) => r.session_id),
         ...(away.idle_remembered || []),
       ]);
       const ids = [...pick.ticked].filter((id) => known.has(id));
-      return act('POST', '/api/remote/away', { session_ids: ids }, 'Could not turn on', (data) => {
+      const lead = 'Could not turn on';
+      const sent = act('POST', '/api/remote/away', { session_ids: ids }, lead, (data) => {
         away = data.away || null;
         pruneIdle();
         picking = false;
         pick = freshPick();
         rememberFirstRun();
       });
+      paintPopover();
+      return sent;
     }
 
     function toggleAway(row) {
@@ -659,15 +717,26 @@
       return nodes;
     }
 
-    function pickerPanel() {
+    function pickerPanel(reason) {
+      const panel = el('div', 'rc-pick');
+      if (reason) panel.append(el('p', 'rc-note w', reason));
+      panel.append(el('b', '', PICK_TITLE));
+      const cancel = button('Cancel', 'rc-link rc-cancel', () => closePopover(true));
+      if (pick.failed) {
+        const again = el('p', 'rc-note', 'That did not work. ');
+        again.append(button('Try again', 'rc-link rc-retry', startPicker));
+        panel.append(el('p', 'rc-note w', 'Could not load your sessions'), again, actions(cancel));
+        return panel;
+      }
       const rows = (away && away.sessions) || [];
       const open = rows.filter(isRunning);
       const ticked = (r) => pick.ticked.has(r.session_id);
-      const panel = el('div', 'rc-pick');
       const body = el('div', 'rc-pick-body');
       const runningIds = new Set(open.map((r) => r.session_id));
       const resumes = [...pick.ticked].filter((id) => !runningIds.has(id)).length;
-      panel.append(el('b', '', PICK_TITLE), body);
+      panel.append(el('p', 'rc-note', PICK_INTRO));
+      if (!firstRunSeen()) panel.append(el('p', 'rc-note w', FIRST_RUN_COPY));
+      panel.append(body);
       if (pick.loading) {
         body.append(skeleton(LOOKING));
       } else {
@@ -678,18 +747,37 @@
           body.append(el('p', 'rc-note', NOT_RUNNING_NOTE));
       }
       const n = pick.ticked.size;
-      const label = n ? 'Confirm ' + sessionCount(n) : 'Turn on without sessions';
+      let label = n ? 'Turn on with ' + sessionCount(n) : 'Turn on without sessions';
+      if (busy) label = 'Turning on…';
       const confirm = button(label, 'rc-btn-sm pri', confirmPick);
-      if (pick.loading) {
+      if (pick.loading || busy) {
         confirm.disabled = true;
         confirm.setAttribute('aria-disabled', 'true');
       }
+      cancel.disabled = busy;
       if (resumes)
         panel.append(
-          el('p', 'rc-note', 'Gator resumes ' + sessionCount(resumes) + ' when you confirm.'),
+          el('p', 'rc-note', 'Gator resumes ' + sessionCount(resumes) + ' when you turn on.'),
         );
-      panel.append(actions(confirm), el('p', 'rc-note', PICK_FOOTER));
+      panel.append(actions(cancel, confirm), el('p', 'rc-note', PICK_FOOTER));
       return panel;
+    }
+
+    // Once on, the list is one row; the checkboxes show only while it is being changed.
+    function listRow() {
+      const n = (away.sessions || []).filter((r) => r.chosen).length;
+      const text = (n ? sessionCount(n) : 'No sessions') + ' on your list';
+      const link = button(listOpen ? 'Done' : n ? 'Change' : 'Add', 'rc-link', () => {
+        listOpen = !listOpen;
+        idle.query = '';
+        paintPopover();
+        const again = popover.querySelector('.rc-listrow .rc-link');
+        if (again) again.focus();
+      });
+      link.setAttribute('aria-expanded', String(listOpen));
+      const row = el('div', 'rc-listrow');
+      row.append(el('span', '', text), link);
+      return row;
     }
 
     function awayPanel() {
@@ -751,29 +839,24 @@
       const pop = el('div', 'rc-pop');
       pop.setAttribute('role', 'dialog');
       pop.setAttribute('aria-label', 'Remote control');
-      if ((vm.key !== 'off' && vm.key !== 'on') || vm.replies || picking) pop.dataset.t = 'warn';
+      pop.setAttribute('tabindex', '-1');
+      shownLive = vm.live;
+      const calm = vm.key === 'off' || vm.key === 'on' || vm.key === 'starting';
+      if (!calm || vm.replies) pop.dataset.t = 'warn';
+      if (vm.key === 'starting') pop.dataset.bar = 'quiet';
       if (vm.replies && vm.key === 'on') pop.dataset.bar = 'ok';
-      if (firstRun && (vm.live || vm.setup.blocked)) firstRun = false;
       const head = el('div', 'rc-ph');
-      const sw = el('button', 'rc-switch');
-      sw.type = 'button';
-      sw.setAttribute('role', 'switch');
-      sw.setAttribute('aria-checked', String(vm.live || picking));
-      sw.setAttribute('aria-label', 'Remote control');
-      if (vm.setup && vm.setup.blocked) sw.setAttribute('aria-disabled', 'true');
-      sw.addEventListener('click', () => {
-        if (vm.setup && vm.setup.blocked) return;
-        if (!vm.live && !firstRunSeen()) {
-          firstRun = true;
-          paintPopover();
-          const go = popover && popover.querySelector('.rc-first .pri');
-          if (go) go.focus();
-          return;
-        }
-        if (vm.live) toggle(vm);
-        else startPicker();
-      });
-      head.append(eyeIcon(vm.eye), el('b', '', 'Remote control'), sw);
+      head.append(eyeIcon(vm.eye), el('b', '', 'Remote control'));
+      // While off there is nothing to switch: the picker's button is the only way on.
+      if (vm.live) {
+        const sw = el('button', 'rc-switch');
+        sw.type = 'button';
+        sw.setAttribute('role', 'switch');
+        sw.setAttribute('aria-checked', 'true');
+        sw.setAttribute('aria-label', 'Remote control');
+        sw.addEventListener('click', turnOff);
+        head.append(sw);
+      }
       pop.append(head);
       if (message) {
         if (message.lead) pop.append(el('p', 'rc-note w', message.lead));
@@ -781,10 +864,8 @@
       }
       if (!vm.live) {
         const setup = vm.setup;
-        if (picking) {
-          pop.append(pickerPanel());
-        } else if (firstRun) {
-          pop.append(firstRunPanel());
+        if (!setup.blocked) {
+          if (picking) pop.append(pickerPanel(setup.reason));
         } else {
           if (setup.reason) pop.append(el('p', 'rc-note w', setup.reason));
           if (setup.body) pop.append(el('p', 'rc-note', setup.body));
@@ -805,6 +886,9 @@
         fill.style.width = vm.pct + '%';
         bar.append(fill);
         pop.append(state, bar);
+        if (vm.line) {
+          pop.append(gatorText('p', vm.key === 'on' ? 'rc-note' : 'rc-note w', vm.line));
+        }
         if (vm.replies) {
           pop.append(el('p', 'rc-note w', vm.replies.note));
           if (vm.replies.link) pop.append(button(vm.replies.link, 'rc-link', openSettings));
@@ -824,7 +908,7 @@
             el(
               'p',
               'rc-note',
-              vm.needs.short +
+              vm.needs.name +
                 ' has waited ' +
                 waited(vm.needs.waited) +
                 '. Answer in AI Gator or in your chat.',
@@ -836,10 +920,8 @@
             el(
               'p',
               'rc-note w',
-              vm.failed
-                ? vm.failed.short +
-                    ' could not be woken, so nothing sent to it arrives. Restart it in AI Gator.'
-                : vm.down,
+              vm.failed.name +
+                ' could not be woken, so nothing sent to it arrives. Restart it in AI Gator.',
             ),
           );
         }
@@ -867,11 +949,15 @@
           const li = el('li');
           const status = el('em');
           status.append(el('i', 'rc-sdot ' + c.dot), c.text);
+          if (c.signIn) status.append(' · ', button('Sign in', 'rc-link', openSignIn));
           li.append(el('b', '', c.label), el('span', '', c.sub), status);
           list.append(li);
         });
         pop.append(list);
-        if (away && away.confirmed) pop.append(awayPanel());
+        if (away && away.confirmed) {
+          pop.append(listRow());
+          if (listOpen) pop.append(el('p', 'rc-note', SAVES_AS_YOU_TICK), awayPanel());
+        }
         if (vm.activity.length) {
           pop.append(el('div', 'rc-pl', 'Recent activity'));
           const acts = el('ul', 'rc-act');
@@ -883,12 +969,23 @@
           pop.append(acts);
         }
       }
-      const hint = el('p', 'rc-hint');
-      HINT.forEach((part, i) =>
-        hint.append(i % 2 ? el('code', '', part) : doc.createTextNode(part)),
-      );
-      pop.append(hint);
+      if (!vm.live && !(picking && pick.failed && !vm.setup.blocked)) {
+        const hint = el('p', 'rc-hint');
+        HINT.forEach((part, i) =>
+          hint.append(i % 2 ? el('code', '', part) : doc.createTextNode(part)),
+        );
+        pop.append(hint);
+      }
       return pop;
+    }
+
+    // The command is set as code wherever a sentence names it.
+    function gatorText(tag, className, text) {
+      const node = el(tag, className);
+      text.split(/(@gator\/hi)/).forEach((part, i) => {
+        if (part) node.append(i % 2 ? el('code', '', part) : doc.createTextNode(part));
+      });
+      return node;
     }
 
     function messageText(text) {
@@ -914,36 +1011,15 @@
       }
     }
 
-    function firstRunPanel() {
-      const panel = el('div', 'rc-first');
-      panel.append(
-        el('b', '', 'Before you turn this on'),
-        el('p', 'rc-note', FIRST_RUN_COPY),
-        el('p', 'rc-note', AWAKE_COPY),
-        actions(
-          button('Turn on', 'rc-btn-sm pri', () => {
-            firstRun = false;
-            startPicker();
-          }),
-          button('Not now', 'rc-btn-sm', dismissFirstRun),
-        ),
-      );
-      return panel;
-    }
-
-    function dismissFirstRun() {
-      firstRun = false;
-      paintPopover();
-      const sw = popover && popover.querySelector('.rc-switch');
-      if (sw) sw.focus();
-    }
-
-    function openSettings() {
+    function openTab(name) {
       closePopover(false);
-      if (env.openSettings) env.openSettings('remote');
-      const tab = doc.querySelector('.smodal-tab[data-tab="remote"]');
+      if (env.openSettings) env.openSettings(name);
+      const tab = doc.querySelector('.smodal-tab[data-tab="' + name + '"]');
       if (tab) tab.focus();
     }
+    const openSettings = () => openTab('remote');
+    // Settings > Apps is where Teams and Slack are signed in.
+    const openSignIn = () => openTab('integrations');
 
     function actions(...nodes) {
       const row = el('div', 'rc-pa');
@@ -979,9 +1055,15 @@
     function paintPopover() {
       const vm = model();
       if (!popover || !vm) return;
+      // Turned off, here or from chat: the popover closes rather than turning into the picker.
+      if (shownLive && !vm.live) {
+        closePopover(popover.contains(doc.activeElement));
+        return;
+      }
       const active =
         doc.activeElement && popover.contains(doc.activeElement) ? doc.activeElement : null;
-      const focused = active && (active.getAttribute('aria-label') || active.textContent);
+      const focused =
+        active && active !== popover && (active.getAttribute('aria-label') || active.textContent);
       const scrollers = '.rc-pick-body, .rc-away';
       const scrolled = [...popover.querySelectorAll(scrollers)].map((list) => list.scrollTop);
       const next = buildPopover(vm);
@@ -991,11 +1073,12 @@
         if (scrolled[i]) list.scrollTop = scrolled[i];
       });
       place();
-      if (focused) {
+      if (active) {
         const again = [...popover.querySelectorAll('button, input')].find(
           (b) => (b.getAttribute('aria-label') || b.textContent) === focused,
         );
         if (again && !again.disabled) again.focus();
+        else popover.focus();
       }
     }
 
@@ -1004,21 +1087,22 @@
       if (!vm) return;
       closePopover(false);
       message = null;
-      firstRun = false;
+      listOpen = false;
       if (vm.live) loadAway().then(paintPopover);
       anchor = b;
       popover = buildPopover(vm);
       doc.body.append(popover);
       place();
       buttons.forEach((x) => paintButton(x, vm));
-      popover.querySelector('.rc-switch').focus();
+      const choosing = !vm.live && !vm.setup.blocked;
+      ((!choosing && popover.querySelector('button')) || popover).focus();
+      if (choosing) startPicker();
       refresh();
     }
 
     function closePopover(restoreFocus) {
       if (!popover) return;
       const was = anchor;
-      firstRun = false;
       picking = false;
       pick = freshPick();
       idle = freshIdle();
@@ -1073,6 +1157,8 @@
       });
       if (popover && (!vm || suppressed() || !anchor || !anchor.isConnected)) closePopover(false);
       else paintPopover();
+      // A block that lifts while the popover is open brings the picker.
+      if (popover && vm && !vm.live && !vm.setup.blocked && !picking) startPicker();
       // Only the instance that is showing prunes and reports; a hidden one may hold an older status.
       if (vm && !suppressed()) {
         const before = dismissed.size;
@@ -1090,8 +1176,7 @@
         if (idle.query) {
           idle.query = '';
           paintPopover();
-        } else if (firstRun) dismissFirstRun();
-        else closePopover(true);
+        } else closePopover(true);
       }
     });
     doc.addEventListener('mousedown', (e) => {
@@ -1114,6 +1199,7 @@
     function ingest(data) {
       take(data);
       render();
+      recheck();
     }
 
     // Dismissals made in another window of the same app; they are not sent back.
@@ -1154,6 +1240,7 @@
         innerHeight: () => root.innerHeight,
         onResize: (fn) => root.addEventListener('resize', fn),
         every: (fn, ms) => setInterval(() => !document.hidden && fn(), ms),
+        after: (fn, ms) => setTimeout(fn, ms),
         storage: (() => {
           try {
             return root.localStorage;

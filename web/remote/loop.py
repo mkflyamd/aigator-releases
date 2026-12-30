@@ -19,7 +19,6 @@ from remote.guard import Guard, NotifyLimiter
 from remote.peers import PeerDirectory, WakeGateway
 from remote.master import Master
 from remote.owner import ChannelOwner
-from remote.presence import is_away
 from remote import runner as runner_module
 from remote.runner import NotifyOutcome, RemoteRunner
 from remote.service import RemoteError, RemoteService
@@ -77,6 +76,7 @@ class RemoteLoop:
         self._need_online = True
         self._poll_failing = False
         self._was_live = False
+        self._was_enabled = False
         self._restored = False
         self._restore_failing = False
         self._last_end: float | None = None
@@ -119,10 +119,15 @@ class RemoteLoop:
         enabled = self._enabled()
         if enabled and self._owner is not None and not self._owner.acquire():
             return
+        was_enabled, self._was_enabled = self._was_enabled, enabled
+        chat_was_open = self._runner.chat_open
         self._runner.sync_enabled(enabled)
         if gap is not None:
             self._runner.note_sleep(*gap)
         if not enabled:
+            if was_enabled and chat_was_open:
+                await self._runner.announce_switched_off()
+            await self._runner.report_queued_after_switch_off()
             if self._owner is not None and not self._runner.deadline_pending:
                 self._owner.release()
             if not self._runner.window_open:
@@ -137,6 +142,7 @@ class RemoteLoop:
         live = self._runner.live
         if live and not self._was_live:
             self._need_online = True
+            self._last_poll = None  # check the chats now, not at the next interval
         self._was_live = live
         now = self._clock()
         if self._last_poll is not None and now - self._last_poll < self._poll_every:
@@ -176,7 +182,6 @@ def _build_loop(channel, state: State, enabled: Callable[[], bool]) -> RemoteLoo
         first_prompt_hint=commands.BREVITY_HINT,
         peers=PeerDirectory(WakeGateway(), settings.peer_messages_per_hour),
         terminals=LocalTerminalWatch(),
-        away=is_away,
         titles=SessionTitles(),
     )
     return RemoteLoop(runner, enabled, owner=ChannelOwner(channel.name))
@@ -213,11 +218,11 @@ def _sync_awake() -> None:
     _awake.want(any(loop.runner.live for loop in _running))
 
 
-def overview() -> dict:
+async def overview() -> dict:
     """What the window shows beside the switch, across both channels."""
     merged = {"needs_you": [], "failed": [], "held": [], "activity": []}
-    for loop in _running:
-        for key, items in loop.runner.overview().items():
+    for loop in list(_running):
+        for key, items in (await loop.runner.overview()).items():
             merged[key].extend(items)
     merged["activity"] = sorted(merged["activity"], key=lambda item: item["at"], reverse=True)[: runner_module.ACTIVITY_SHOWN]
     return {**merged, "keep_awake_held": _awake.held}
