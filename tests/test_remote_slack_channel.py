@@ -4,14 +4,14 @@ import time
 import pytest
 
 from remote import commands, slack_channel
-from remote.channel import ChannelRefused, InboundMessage
+from remote.channel import ChannelRefused, InboundMessage, PostUncertain
 from remote.guard import Guard
 from remote.master import Master
 from remote.runner import RemoteRunner
 from remote.service import RemoteService
 from remote.slack_channel import SlackSelfDM
 from remote.state import State
-from tests.test_remote_runner import BUDGET, Clock, FakeChannel, FakeHost
+from tests.test_remote_runner import BUDGET, Clock, FakeChannel, FakeHost, settled
 
 ME = "U111"
 SELF_DM = "D111"
@@ -66,6 +66,18 @@ def test_post_to_the_own_self_dm_sends_and_records_the_ts(tmp_path, slack):
     assert ts == "1700000000.000001"
     assert slack.posts() == [("chat.postMessage", {"channel": SELF_DM, "text": "[\U0001F40A Gator] Online"}, "POST")]
     assert state.is_own_post("slack", "1700000000.000001")
+
+
+@pytest.mark.parametrize(
+    "error, uncertain",
+    [("ratelimited", False), ("not_authed", False), ("The read operation timed out", True), ("<urlopen error x>", True)],
+)
+def test_only_a_post_slack_never_answered_may_be_in_the_chat(tmp_path, slack, error, uncertain):
+    slack.fail_post = error
+    channel = SlackSelfDM(state=State(tmp_path / "s.json"))
+    with pytest.raises(ChannelRefused) as caught:
+        channel.post("[🐊 Gator] hello")
+    assert isinstance(caught.value, PostUncertain) is uncertain
 
 
 def test_post_to_any_other_dm_is_refused_and_logged(tmp_path, slack, caplog):
@@ -142,7 +154,7 @@ def test_the_ownership_check_is_cached_after_it_passes(tmp_path, slack):
 
 def test_post_that_could_form_a_command_is_refused(tmp_path, slack):
     channel = SlackSelfDM(state=State(tmp_path / "s.json"))
-    for text in ("@gator stop all", "hello", "  @GATOR x", "[todo] x"):
+    for text in ("@gator/stopall", "hello", "  @GATOR x", "[todo] x"):
         with pytest.raises(ChannelRefused):
             channel.post(text)
     assert slack.posts() == []
@@ -224,6 +236,9 @@ class SlackWorld:
         self.slack.history = list(newest_first)
         await self.runner.poll()
 
+    async def settle(self):
+        await settled(self.runner)
+
 
 async def test_slack_command_runs_and_the_reply_is_posted_to_the_self_dm(tmp_path, slack):
     w = SlackWorld(tmp_path, slack)
@@ -236,7 +251,7 @@ async def test_slack_command_runs_and_the_reply_is_posted_to_the_self_dm(tmp_pat
     await w.runner.tick()
     (post,) = slack.posts()
     assert post[1]["channel"] == SELF_DM
-    assert post[1]["text"] == "[\U0001F40A Gator - Budget] Two files are open."
+    assert post[1]["text"] == "[\U0001F40A Claude · Budget] Two files are open."
 
 
 async def test_gator_own_posts_are_never_read_back_as_commands(tmp_path, slack):
@@ -258,7 +273,7 @@ async def test_a_recorded_own_ts_is_ignored_even_if_its_text_looks_like_a_comman
     w = SlackWorld(tmp_path, slack)
     await w.deliver()
     w.state.record_post("slack", w.ts(seq=99))
-    await w.deliver(w.say(w.ts(seq=99), "@gator stop all"))
+    await w.deliver(w.say(w.ts(seq=99), "@gator/stopall"))
     assert w.host.killed == []
     assert w.host.delivered == []
 
@@ -271,6 +286,7 @@ async def test_ts_ordering_uses_history_position_not_number_comparison(tmp_path,
     third = w.say(f"{now + 1}.000100", "@gator three")
     await w.deliver(first)
     await w.deliver(third, second, first)
+    await w.settle()
     assert [t for _, t in w.host.delivered] == ["two", "three"]
     await w.deliver(third, second, first)
     assert len(w.host.delivered) == 2
@@ -302,8 +318,8 @@ async def test_list_and_stop_all_work_over_slack(tmp_path, slack):
     await w.deliver(a)
     b = w.say(w.ts(seq=2), "@gator list")
     await w.deliver(b, a)
-    assert "1. budget \u00b7 " in slack.posts()[-1][1]["text"]
-    c = w.say(w.ts(seq=3), "@gator stop all")
+    assert "1. remote-1 \u00b7 " in slack.posts()[-1][1]["text"]
+    c = w.say(w.ts(seq=3), "@gator/stopall")
     await w.deliver(c, b, a)
     assert w.host.killed == ["pty-1"]
     assert slack.posts()[-1][1]["text"] == commands.stopped(1)
@@ -342,7 +358,7 @@ async def test_stop_all_on_slack_leaves_teams_armed_and_its_sessions_running(tmp
     assert len(slack_service.list()) == 1
 
     slack.history = [
-        {"ts": f"{now}.000002", "user": ME, "text": "@gator stop all"},
+        {"ts": f"{now}.000002", "user": ME, "text": "@gator/stopall"},
         {"ts": f"{now}.000001", "user": ME, "text": "@gator say ok"},
     ]
     await slack_runner.poll()

@@ -1,6 +1,8 @@
 import json
 import sqlite3
+from pathlib import Path
 
+import agent_session_stores as stores
 import agent_sessions as ags
 import generic_agent
 
@@ -130,6 +132,51 @@ def test_opencode_missing_or_corrupt_database_is_empty(tmp_path):
     db.parent.mkdir(parents=True)
     db.write_bytes(b"not a database")
     assert scan("opencode-bare", tmp_path, tmp_path) == []
+
+
+def _unreadable(bad_names):
+    """A Path class whose stat fails like a corrupt NTFS record: not missing, unreadable.
+
+    Path.is_file() swallows ENOENT but re-raises anything else, so WinError 1392 ("the file
+    or directory is corrupted and unreadable") escapes it — that is the real production case
+    a scanner must survive. Path joins keep the subclass, so the whole chain from the root
+    stays unreadable-aware.
+    """
+
+    class _Path(type(Path())):
+        def stat(self, **kwargs):
+            if self.name in bad_names:
+                raise OSError(1392, "The file or directory is corrupted and unreadable", str(self))
+            return super().stat(**kwargs)
+
+    return _Path
+
+
+def test_crush_unreadable_database_does_not_raise(tmp_path, monkeypatch):
+    path_cls = _unreadable({"crush.db"})
+    monkeypatch.setattr(stores, "Path", path_cls)
+    db = path_cls(str(tmp_path)) / ".crush" / "crush.db"
+    db.parent.mkdir()
+    db.write_bytes(b"not a database")
+    assert stores.scan_crush(tmp_path, str(tmp_path), lambda a, b: a == b) == []
+
+
+def test_opencode_unreadable_database_does_not_raise(tmp_path, monkeypatch):
+    path_cls = _unreadable({"opencode.db"})
+    home = path_cls(str(tmp_path))
+    db = home / ".local" / "share" / "opencode" / "opencode.db"
+    db.parent.mkdir(parents=True)
+    db.write_bytes(b"not a database")
+    assert stores.scan_opencode(home, str(tmp_path), lambda a, b: a == b) == []
+
+
+def test_latest_crush_session_unreadable_database_is_none(tmp_path, monkeypatch):
+    path_cls = _unreadable({"crush.db"})
+    monkeypatch.setattr(stores, "Path", path_cls)
+    db = path_cls(str(tmp_path)) / ".crush" / "crush.db"
+    db.parent.mkdir()
+    db.write_bytes(b"not a database")
+    assert stores.latest_crush_session(str(tmp_path), 0) is None
 
 
 def test_scan_project_includes_store_agents_and_worktrees(tmp_path):

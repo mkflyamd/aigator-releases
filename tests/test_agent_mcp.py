@@ -17,6 +17,7 @@ from relay import settings as relay_settings
 from relay.core import Relay
 from relay.model import pty_endpoint
 from sandbox import policy as pol
+from llm.subscriptions.copilot import bridge as copilot_bridge
 
 TOKEN_HEADER = "Authorization"
 
@@ -164,14 +165,16 @@ def test_the_front_door_is_post_only_and_closed_to_websockets(door):
 # --- the only unprotected mutating surface --------------------------------------
 
 
-def test_the_door_is_the_only_mounted_sub_app_and_is_outside_the_route_table():
+def test_the_doors_are_the_only_mounted_sub_apps_and_are_outside_the_route_table():
     import app as gator
 
     mounts = {r.path: r for r in gator.app.routes if hasattr(r, "app") and hasattr(r, "path") and type(r).__name__ == "Mount"}
     assert agent_mcp.MOUNT_PATH in mounts
     assert mounts[agent_mcp.MOUNT_PATH].app is agent_mcp.app
-    assert set(mounts) == {"/static", agent_mcp.MOUNT_PATH}
-    assert not [p for p in gator.app.openapi()["paths"] if p.startswith(agent_mcp.MOUNT_PATH)]
+    assert set(mounts) == {"/static", agent_mcp.MOUNT_PATH, copilot_bridge.MOUNT_PATH}
+    paths = gator.app.openapi()["paths"]
+    assert not [p for p in paths if p.startswith(agent_mcp.MOUNT_PATH)]
+    assert not [p for p in paths if p.startswith(copilot_bridge.MOUNT_PATH)]
 
 
 def test_through_the_real_app_every_method_and_path_needs_the_token(tmp_path, monkeypatch):
@@ -230,12 +233,12 @@ def test_an_unknown_protocol_version_gets_the_newest_one_we_speak(door):
     assert resp.json()["result"]["protocolVersion"] == agent_mcp.PROTOCOLS[0]
 
 
-def test_tools_list_offers_exactly_one_tool_that_takes_a_name_and_a_message(door):
+def test_tools_list_offers_the_two_tools_and_message_agent_takes_a_name_and_a_message(door):
     _, token = launch(door, "sess-a")
     tools = door["client"].post("/", json=rpc("tools/list"), headers=bearer(token)).json()["result"]["tools"]
-    assert [t["name"] for t in tools] == ["message_agent"]
+    assert [t["name"] for t in tools] == ["message_agent", "notify_chat"]
     assert tools[0]["inputSchema"]["required"] == ["to", "message"]
-    assert set(tools[0]["inputSchema"]["properties"]) == {"to", "message"}
+    assert set(tools[0]["inputSchema"]["properties"]) == {"to", "message", "message_id"}
 
 
 def test_notifications_are_accepted_without_a_reply(door):
@@ -265,6 +268,24 @@ def test_a_tool_call_returns_the_delivery_result_as_text(door):
     body = json.loads(result["content"][0]["text"])
     assert body["status"] == "delivered" and body["woke"] is True
     assert body["target"]["name"] == "Design head" and body["task_id"]
+
+
+def test_a_retry_with_the_same_message_id_is_delivered_once(door):
+    _, token = launch(door, "sess-a")
+    first = door["client"].post("/", json=tool_call(message_id="retry-1"), headers=bearer(token)).json()["result"]
+    again = door["client"].post("/", json=tool_call(message_id="retry-1"), headers=bearer(token)).json()["result"]
+    assert json.loads(first["content"][0]["text"])["task_id"] == json.loads(again["content"][0]["text"])["task_id"]
+    assert len(door["calls"]) == 1
+
+
+def test_a_message_id_at_the_cap_is_delivered_and_one_longer_is_refused(door):
+    _, token = launch(door, "sess-a")
+    longest = door["client"].post("/", json=tool_call(message_id="x" * 128), headers=bearer(token)).json()["result"]
+    assert longest["isError"] is False
+    too_long = door["client"].post("/", json=tool_call(message_id="x" * 129), headers=bearer(token)).json()["result"]
+    assert too_long["isError"] is True
+    assert "at most 128 characters" in too_long["content"][0]["text"]
+    assert len(door["calls"]) == 1
 
 
 def test_the_admin_lock_turns_the_tool_into_a_refusal(door, tmp_path):

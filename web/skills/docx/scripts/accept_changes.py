@@ -3,6 +3,8 @@
 Requires LibreOffice (soffice) to be installed.
 """
 
+# Modified by the AI Gator project: runs the macro through run_basic_macro with a private profile, reports a missing LibreOffice and a timeout as errors, adds a sys.path bootstrap.
+
 import argparse
 import shutil
 import subprocess
@@ -67,9 +69,9 @@ def accept_changes(
     except SofficeNotFound:
         return None, f"Error: {NOT_INSTALLED_MESSAGE}"
     except subprocess.TimeoutExpired:
-        return (
-            None,
-            f"Successfully accepted all tracked changes: {input_file} -> {output_file}",
+        return None, (
+            "Error: LibreOffice timed out before it finished, so it is not known whether the tracked "
+            f"changes were accepted or saved. {output_file} may still contain tracked changes."
         )
     except OSError as e:
         return None, f"Error: LibreOffice could not be started: {e}"

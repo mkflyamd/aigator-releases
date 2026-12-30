@@ -14,6 +14,25 @@ from .base import LLMProvider, StreamEvent, ToolCall, TurnResult
 from .gateway import LLM_GATEWAY_URL, gateway_headers, profile_headers
 from tool_pipeline import parse_tool_definition_error, project_json_schema
 
+# The API only accepts these image types and rejects images over ~5 MB; one bad
+# image in a stored tool result would otherwise 400 every later turn.
+_IMAGE_MEDIA_TYPES = frozenset({"image/jpeg", "image/png", "image/gif", "image/webp"})
+_MAX_IMAGE_B64_CHARS = 5 * 1024 * 1024
+
+
+def _usable_images(images: Any) -> tuple[list[dict], int]:
+    """Split tool images into (acceptable to the API, number dropped)."""
+    if not isinstance(images, list):
+        return [], 0
+    ok = [
+        img for img in images
+        if isinstance(img, dict)
+        and isinstance(img.get("base64"), str)
+        and img.get("media_type", "image/png") in _IMAGE_MEDIA_TYPES
+        and len(img["base64"]) <= _MAX_IMAGE_B64_CHARS
+    ]
+    return ok, len(images) - len(ok)
+
 logger = logging.getLogger(__name__)
 
 LLM_GATEWAY = LLM_GATEWAY_URL  # re-export for config_routes compatibility
@@ -81,11 +100,42 @@ def _cacheable_block_index(content: list) -> int | None:
     return None
 
 
+_THINKING_TYPES = ("thinking", "redacted_thinking")
+_EMPTY_TURN_PLACEHOLDER = "(no response)"
+
+
+def _sanitize_history_for_send(messages: list[dict]) -> list[dict]:
+    """Return a copy of `messages` the API will accept.
+
+    Assistant list content must not end in a thinking block and must not be
+    empty. Empty text blocks are dropped, trailing thinking blocks are stripped
+    (thinking that precedes text or tool_use is kept), and a message left with
+    nothing becomes a short text placeholder. Inputs are never mutated.
+    """
+    out: list[dict] = []
+    for msg in messages:
+        content = msg.get("content")
+        if msg.get("role") != "assistant" or not isinstance(content, list):
+            out.append(msg)
+            continue
+        blocks = [b for b in content if not _is_empty_text_block(b)]
+        while blocks and isinstance(blocks[-1], dict) and blocks[-1].get("type") in _THINKING_TYPES:
+            blocks.pop()
+        if not blocks:
+            blocks = [{"type": "text", "text": _EMPTY_TURN_PLACEHOLDER}]
+        if blocks == content:
+            out.append(msg)
+        else:
+            out.append({**msg, "content": blocks})
+    return out
+
+
 class AnthropicProvider(LLMProvider):
     """LLM provider for Claude models via Anthropic API or a compatible gateway."""
 
     supports_thinking = False  # enabled per-model at call time
     supports_vision = True
+    receives_tool_images = True
 
     def __init__(self) -> None:
         self._client: anthropic.Anthropic | None = None
@@ -184,7 +234,7 @@ class AnthropicProvider(LLMProvider):
                 )
 
         # Cache breakpoint 3: last prior history message (moves forward each turn)
-        cached_messages = list(messages)
+        cached_messages = _sanitize_history_for_send(messages)
         if shared.PROMPT_CACHING_ENABLED and len(cached_messages) >= 2:
             idx = len(cached_messages) - 2
             msg = dict(cached_messages[idx])
@@ -332,9 +382,9 @@ class AnthropicProvider(LLMProvider):
             )
             partial_raw = _done_event.get("raw_content", [])
             if partial_raw:
-                kwargs["messages"] = list(kwargs["messages"]) + [
-                    {"role": "assistant", "content": partial_raw}
-                ]
+                kwargs["messages"] = _sanitize_history_for_send(
+                    list(kwargs["messages"]) + [{"role": "assistant", "content": partial_raw}]
+                )
 
     async def _stream_with_sdk(self, kwargs: dict) -> AsyncIterator[StreamEvent]:
         """Use the Anthropic SDK streaming API.
@@ -648,11 +698,17 @@ class AnthropicProvider(LLMProvider):
         total_chars = 0
         for tc, result in zip(tool_calls, results):
             result = compress_tool_result(tc.name, result, total_chars)
+            counted = (
+                {k: v for k, v in result.items() if k != "_images"}
+                if isinstance(result, dict)
+                else result
+            )
             total_chars += len(
-                result if isinstance(result, str) else json.dumps(result, default=str)
+                counted if isinstance(counted, str) else json.dumps(counted, default=str)
             )
             if isinstance(result, dict) and "_images" in result:
-                images = result["_images"]
+                # A non-list _images (e.g. None) means no images.
+                images, omitted = _usable_images(result["_images"])
                 result_without_images = {
                     k: v for k, v in result.items() if k != "_images"
                 }
@@ -676,11 +732,18 @@ class AnthropicProvider(LLMProvider):
                             "text": f"[Embedded image: {img.get('name', 'image')}]",
                         }
                     )
+                if omitted:
+                    blocks.append(
+                        {
+                            "type": "text",
+                            "text": f"[{omitted} image(s) omitted: unsupported type or too large]",
+                        }
+                    )
                 content.append(
                     {
                         "type": "tool_result",
                         "tool_use_id": tc.id,
-                        "content": blocks,
+                        "content": blocks if images or omitted else blocks[0]["text"],
                     }
                 )
             else:
@@ -727,6 +790,25 @@ class AnthropicProvider(LLMProvider):
             model=model or get_active_model() or "Claude-Haiku-4.5",
             max_tokens=max_tokens,
             messages=[{"role": "user", "content": prompt}],
+        )
+        return "".join(b.text for b in response.content if hasattr(b, "text")).strip()
+
+    def describe_image(
+        self, image: bytes, prompt: str, model: str | None = None, max_tokens: int = 700
+    ) -> str:
+        import base64
+        from llm.registry import get_active_model
+        client = self._client.with_options(timeout=_SIMPLE_TIMEOUT, max_retries=0)
+        response = client.messages.create(
+            model=model or get_active_model() or "Claude-Haiku-4.5",
+            max_tokens=max_tokens,
+            messages=[{"role": "user", "content": [
+                {"type": "image", "source": {
+                    "type": "base64", "media_type": "image/png",
+                    "data": base64.b64encode(image).decode("ascii"),
+                }},
+                {"type": "text", "text": prompt},
+            ]}],
         )
         return "".join(b.text for b in response.content if hasattr(b, "text")).strip()
 

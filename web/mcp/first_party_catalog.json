@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "note": "First-party MCP servers AI Gator names, each pinned to an exact version. A match changes dialog wording only; the native host-consent dialog still runs. Tests recompute every launch_digest.",
+  "entries": [
+    {
+      "id": "chrome-devtools-mcp",
+      "package": "chrome-devtools-mcp",
+      "version": "1.14.0",
+      "command": "npx",
+      "args": ["-y", "chrome-devtools-mcp@1.14.0"],
+      "launch_digest": "sha256:148097ee9b1361460729c73234e63be6e35b8cf0c4d623d0b433c57789a02291"
+    },
+    {
+      "id": "@playwright/mcp",
+      "package": "@playwright/mcp",
+      "version": "0.0.86",
+      "command": "npx",
+      "args": ["-y", "@playwright/mcp@0.0.86"],
+      "launch_digest": "sha256:68d3a9a389fe51dbf7432a096e93164237cd5895f0a4a3c4a8b62c624203f097"
+    }
+  ]
+}

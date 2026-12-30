@@ -17,6 +17,8 @@ PROMPT_MESSAGES_KEEP = 50
 UNROUTED_PREFIX = "unrouted:"  # the id kept for a prompt message the channel gave no id for: no reply can route to it
 LANE_STATES = ("live", "sleeping", "failed")
 MASTER_KEY = "master"
+AWAY_KEY = "away"
+LAST_AWAY_KEY = "away_last"
 READ_TRIES = 4
 READ_RETRY_SECONDS = 0.05
 
@@ -108,6 +110,38 @@ class State:
                 data[MASTER_KEY] = record
             self._save(data)
 
+    def away(self) -> dict | None:
+        """The away list the user confirmed: {"sessions": [...]}. None when none was confirmed."""
+        with self._lock:
+            value = self._peek().get(AWAY_KEY)
+        return value if isinstance(value, dict) else None
+
+    def update_away(self, change) -> dict | None:
+        """Applies `change(current or None)` to the away list under the lock and saves what it returns
+        (None removes the list). Returns the saved list."""
+        with self._lock:
+            data = self._load()
+            current = data.get(AWAY_KEY)
+            updated = change(current if isinstance(current, dict) else None)
+            if updated is None:
+                data.pop(AWAY_KEY, None)
+            else:
+                data[AWAY_KEY] = updated
+            self._save(data)
+            return updated
+
+    def last_away(self) -> dict | None:
+        """The sessions chosen the last time a list was confirmed. It outlives the list and the window."""
+        with self._lock:
+            value = self._peek().get(LAST_AWAY_KEY)
+        return value if isinstance(value, dict) else None
+
+    def set_last_away(self, record: dict) -> None:
+        with self._lock:
+            data = self._load()
+            data[LAST_AWAY_KEY] = record
+            self._save(data)
+
     def mark_master_seen(self, armed_at: float, now: float) -> None:
         """Records the latest clock reading on the window that was armed at `armed_at`; a window
         that was closed or replaced in the meantime is left alone."""
@@ -184,19 +218,20 @@ class State:
             entry["prompt_messages"] = kept[-PROMPT_MESSAGES_KEEP:]
             self._save(data)
 
-    def clear_prompt_messages(self, channel: str, session_id: str) -> None:
+    def clear_prompt_messages(self, channel: str, session_id: str, keep_prompt_id: str = "") -> None:
+        """Forgets the prompt messages of a session, except the one for `keep_prompt_id`."""
         with self._lock:
             data = self._load()
             entry = self._channel(data, channel)
             before = entry.get("prompt_messages", [])
-            after = [m for m in before if not (isinstance(m, dict) and m.get("session_id") == session_id)]
+
+            def gone_one(m) -> bool:
+                return isinstance(m, dict) and m.get("session_id") == session_id and m.get("prompt_id") != keep_prompt_id
+
+            after = [m for m in before if not gone_one(m)]
             if len(after) != len(before):
                 closed_at = time.time()
-                gone = [
-                    {**m, "closed_at": closed_at}
-                    for m in before
-                    if isinstance(m, dict) and m.get("session_id") == session_id
-                ]
+                gone = [{**m, "closed_at": closed_at} for m in before if gone_one(m)]
                 entry["prompt_messages"] = after
                 entry["prompt_closed"] = [*entry.get("prompt_closed", []), *gone][-PROMPT_MESSAGES_KEEP:]
                 self._save(data)

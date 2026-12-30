@@ -23,14 +23,17 @@ class ModelEntry:
     # concurrency ceiling than cloud-autoscaled ones - confirmed directly:
     # GLM-5.2-FP8 (fingerprint vllm-0.24.0-tp8) returned 403 under 2+
     # concurrent requests, with a ~15s cooldown penalty, while cloud models
-    # on the same key at the same instant were unaffected. See
-    # docs/internal/OpenCodeIntegrationPlan.md §3. The real fix for
+    # on the same key at the same instant were unaffected.
+    # The real fix for
     # OpenCode's coding-agent (pinning its explore subagent to a reliable
     # cloud model regardless of the main model) doesn't depend on this flag -
     # it's applied unconditionally, every project. This flag is purely
     # informational: it lets a UI surface a note for other multi-request
     # patterns this doesn't cover, without blocking model selection.
     low_concurrency: bool = False
+    # Whether the model accepts images. Only a profile's `model_vision` map ({model_id: bool}) says so, filled from
+    # the endpoint's model metadata or set by hand; a model it does not list is treated as not seeing images.
+    supports_vision: bool = False
 
 
 # Runtime state — populated by load_profile()
@@ -59,6 +62,18 @@ _LOW_CONCURRENCY_PATTERNS = ("glm-", "-distill-", "llama-4-", "qwen")
 def _is_low_concurrency_model(model_id: str) -> bool:
     lower = model_id.lower()
     return any(pattern in lower for pattern in _LOW_CONCURRENCY_PATTERNS)
+
+
+def _supports_vision(model_id: str, vision: dict[str, bool]) -> bool:
+    return vision.get(model_id) is True
+
+
+def _provider_for_profile_type(profile_type: str | None) -> str:
+    if profile_type == "anthropic":
+        return "anthropic"
+    if profile_type == "subscription":
+        return "subscription"
+    return "openai"
 
 
 def get_active_model() -> str:
@@ -98,6 +113,33 @@ def model_supports_thinking(model_id: str) -> bool:
     return entry.supports_thinking if entry else False
 
 
+def model_supports_vision(model_id: str) -> bool:
+    with _lock:
+        entry = MODEL_REGISTRY.get(model_id)
+    return entry.supports_vision if entry else False
+
+
+def vision_known(model_id: str) -> bool:
+    """True when the active profile's model_vision map says yes or no for this model (metadata, hand-set or probed)."""
+    with _lock:
+        vision = _active_profile.get("model_vision")
+    return isinstance(vision, dict) and isinstance(vision.get(model_id), bool)
+
+
+def record_vision(model_id: str, value: bool) -> None:
+    """Remember a probed answer for the running app. An existing entry is never overwritten."""
+    with _lock:
+        vision = _active_profile.get("model_vision")
+        vision = dict(vision) if isinstance(vision, dict) else {}
+        if isinstance(vision.get(model_id), bool):
+            return
+        vision[model_id] = value
+        _active_profile["model_vision"] = vision
+        entry = MODEL_REGISTRY.get(model_id)
+        if entry:
+            entry.supports_vision = value
+
+
 def is_low_concurrency_model(model_id: str) -> bool:
     with _lock:
         entry = MODEL_REGISTRY.get(model_id)
@@ -116,7 +158,7 @@ def load_profile(profile: dict) -> None:
         _fallback_model = ""
         _fallback_provider_cache.clear()
 
-        base_provider = "anthropic" if profile.get("type") == "anthropic" else "openai"
+        base_provider = _provider_for_profile_type(profile.get("type"))
         anthropic_url = profile.get("anthropic_url", "")
         # Normalize context windows to positive integers — guards against
         # hand-edited config.json with strings, zero, negatives, or a non-dict
@@ -131,6 +173,12 @@ def load_profile(profile: dict) -> None:
                         ctx_windows[_k] = _i
                 except (TypeError, ValueError):
                     pass
+        _raw_vision = profile.get("model_vision")
+        vision_map = (
+            {k: v for k, v in _raw_vision.items() if isinstance(k, str) and isinstance(v, bool)}
+            if isinstance(_raw_vision, dict)
+            else {}
+        )
         MODEL_REGISTRY.clear()
         for mid in profile.get("models", []):
             # Route Claude models through AnthropicProvider when anthropic_url is set
@@ -145,6 +193,7 @@ def load_profile(profile: dict) -> None:
                 display_name=mid,
                 supports_thinking=False,
                 low_concurrency=_is_low_concurrency_model(mid),
+                supports_vision=_supports_vision(mid, vision_map),
             )
 
         active = profile.get("active_model", "")
@@ -164,6 +213,7 @@ def load_profile(profile: dict) -> None:
                     display_name=active,
                     supports_thinking=False,
                     low_concurrency=_is_low_concurrency_model(active),
+                    supports_vision=_supports_vision(active, vision_map),
                 )
             _active_model = active
         elif MODEL_REGISTRY:
@@ -180,9 +230,7 @@ def get_provider(model_id: str | None = None) -> "LLMProvider":
         provider_name = (
             entry.provider
             if entry
-            else (
-                "anthropic" if _active_profile.get("type") == "anthropic" else "openai"
-            )
+            else _provider_for_profile_type(_active_profile.get("type"))
         )
         profile_snapshot = dict(_active_profile)
 
@@ -191,6 +239,10 @@ def get_provider(model_id: str | None = None) -> "LLMProvider":
                 from .anthropic_provider import AnthropicProvider
 
                 _provider_cache[provider_name] = AnthropicProvider()
+            elif provider_name == "subscription":
+                from .subscriptions import make_subscription_provider
+
+                _provider_cache[provider_name] = make_subscription_provider(profile_snapshot)
             else:
                 from .openai_provider import OpenAIProvider
 
@@ -234,6 +286,10 @@ def get_fallback_provider() -> tuple["LLMProvider", str] | None:
         fallback_id = _active_profile.get("fallback_profile_id", "")
         if not fallback_id:
             return None
+        # A subscription run never hands a turn to another profile: plan limits and
+        # sign-in errors must stop the turn, not silently switch to a paid key.
+        if _active_profile.get("type") == "subscription":
+            return None
 
         # Load config to find the fallback profile by id — the registry only
         # holds the active profile, so we read config.json directly.
@@ -245,10 +301,14 @@ def get_fallback_provider() -> tuple["LLMProvider", str] | None:
         except Exception:
             return None
 
-        profiles = cfg.get("llm_profiles", [])
-        fb_profile = next((p for p in profiles if p.get("id") == fallback_id), None)
+        from config import llm_profiles_with_plans
+        fb_profile = next((p for p in llm_profiles_with_plans(cfg) if p.get("id") == fallback_id), None)
         if fb_profile is None:
             logger.warning("[fallback] fallback_profile_id=%r not found in config", fallback_id)
+            return None
+
+        if fb_profile.get("type") == "subscription":
+            logger.warning("[fallback] fallback_profile_id=%r is a subscription profile — ignoring", fallback_id)
             return None
 
         # Reject self-referential fallback — the same provider that just stalled
@@ -268,7 +328,7 @@ def get_fallback_provider() -> tuple["LLMProvider", str] | None:
             return None
 
         # Build the provider — same logic as get_provider() but for the fallback profile
-        base_provider = "anthropic" if fb_profile.get("type") == "anthropic" else "openai"
+        base_provider = _provider_for_profile_type(fb_profile.get("type"))
         anthropic_url = fb_profile.get("anthropic_url", "")
         if anthropic_url and fb_model.lower().startswith("claude"):
             provider_name = "anthropic"

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import re
 import urllib.error
@@ -18,10 +19,21 @@ from config import (
     update_config as _update_config,
     CONFIG_FILE,
     PATCHABLE_CONFIG_KEYS,
+    llm_profiles_with_plans,
+)
+from google_accounts import (
+    configured_accounts,
+    has_sign_in,
+    is_valid_email,
+    normalize_accounts,
+    probe_google_client,
+    signed_in_accounts,
 )
 import shared
+from mcp.manager import google_sign_in_url
 
 router = APIRouter()
+_log = logging.getLogger(__name__)
 
 # ── Pydantic models ───────────────────────────────────────────────────────────
 
@@ -55,6 +67,7 @@ class GithubConfigRequest(BaseModel):
 class GoogleWorkspaceConfigRequest(BaseModel):
     client_id: str
     client_secret: str
+    accounts: list[str] | None = None
 
 
 class UsernameRequest(BaseModel):
@@ -314,7 +327,7 @@ async def set_model(req: ModelRequest):
         updated = dict(profile)
         updated["models"] = live
         load_profile(updated)
-        _persist_profile_models(profile.get("id", ""), live, updated.get("model_context_windows"))
+        _persist_profile_models(profile.get("id", ""), live, updated.get("model_context_windows"), updated.get("model_vision"))
         _model_list_cache["models"] = live
         import time as _time
 
@@ -324,7 +337,7 @@ async def set_model(req: ModelRequest):
     cfg["model"] = req.model
     # Also persist into the active profile so it survives restarts
     active_id = cfg.get("llm_active_profile", "")
-    for p in cfg.get("llm_profiles", []):
+    for p in llm_profiles_with_plans(cfg):
         if p.get("id") == active_id:
             p["active_model"] = req.model
             break
@@ -393,7 +406,7 @@ async def model_status():
                     updated = dict(profile)
                     updated["models"] = live
                     load_profile(updated)
-                    _persist_profile_models(profile.get("id", ""), live, updated.get("model_context_windows"))
+                    _persist_profile_models(profile.get("id", ""), live, updated.get("model_context_windows"), updated.get("model_vision"))
             except Exception:
                 pass  # network/auth failure — serve stale list
 
@@ -805,14 +818,39 @@ def save_google_workspace(req: GoogleWorkspaceConfigRequest):
         raise HTTPException(status_code=400, detail="Client ID is required")
     if not client_secret:
         raise HTTPException(status_code=400, detail="Client Secret is required")
+    if not client_id.endswith(".apps.googleusercontent.com"):
+        raise HTTPException(
+            status_code=400,
+            detail="Client ID must end with .apps.googleusercontent.com",
+        )
+    if any(ch.isspace() for ch in client_secret):
+        raise HTTPException(status_code=400, detail="Client Secret must not contain spaces or line breaks")
+    accounts = None
+    if req.accounts is not None:
+        accounts = normalize_accounts(req.accounts)
+        for email in accounts:
+            if not is_valid_email(email):
+                raise HTTPException(status_code=400, detail=f"Not a valid email address: {email}")
+    if probe_google_client(client_id, client_secret) == "invalid_client":
+        raise HTTPException(
+            status_code=400,
+            detail="Google rejected this Client ID / secret pair — the client secret is wrong. Copy it again from Google Cloud Console.",
+        )
 
     def _mutate(cfg: dict):
         cfg["google_oauth_client_id"] = client_id
         cfg["google_oauth_client_secret"] = client_secret
+        if accounts is not None:
+            cfg["google_accounts"] = accounts
+            cfg["google_user_email"] = accounts[0] if accounts else ""
         return cfg
 
     _update_config(_mutate)
-    return {"ok": True, "client_id": client_id}
+    return {
+        "ok": True,
+        "client_id": client_id,
+        "accounts": accounts if accounts is not None else configured_accounts(_load_config()),
+    }
 
 
 @router.get("/api/config/google/status")
@@ -833,7 +871,32 @@ def google_workspace_credentials_status():
     )
     configured = bool(client_id and client_secret)
     preview = f"{client_id[:16]}…" if configured and len(client_id) > 20 else client_id
-    return {"configured": configured, "client_id_preview": preview if configured else ""}
+    signed_in = set(signed_in_accounts())
+    return {
+        "configured": configured,
+        "client_id_preview": preview if configured else "",
+        "signed_in": has_sign_in(cfg),
+        "accounts": [
+            {"email": email, "default": i == 0, "signed_in": email in signed_in}
+            for i, email in enumerate(configured_accounts(cfg))
+        ],
+    }
+
+
+class GoogleSignInRequest(BaseModel):
+    email: str
+
+
+@router.post("/api/config/google/signin", dependencies=[Depends(verify_csrf)])
+def start_google_sign_in(req: GoogleSignInRequest):  # sync: the MCP client runs its own event loop
+    email = req.email.strip().lower()
+    if not is_valid_email(email):
+        raise HTTPException(status_code=400, detail=f"Not a valid email address: {email}")
+    try:
+        return {"url": google_sign_in_url(email)}
+    except Exception as e:
+        _log.warning("Google sign-in did not start", exc_info=True)
+        raise HTTPException(status_code=502, detail=f"Could not start Google sign-in: {e}")
 
 
 @router.get("/api/config/github/status")
@@ -1109,11 +1172,35 @@ async def save_user_profile(req: UserProfileRequest):
 
 import uuid as _uuid
 
+_KEY_HEADER_TYPES = ("gateway", "openai-compatible")  # mirrors app.js showHeader
 _PROFILE_CHECK_DEADLINE = 6  # seconds; covers DNS stalls httpx timeouts don't
 _UNREACHABLE_WARNING = (
     "Saved, but the endpoint could not be reached yet — check your network/VPN. "
     "Models will load once it is reachable."
 )
+
+
+def _vision_from_model_item(item: dict) -> bool | None:
+    """True/False when the endpoint's own model metadata says whether the model accepts images, else None."""
+    for key in ("supports_vision", "vision"):
+        if isinstance(item.get(key), bool):
+            return item[key]
+    caps = item.get("capabilities")
+    if isinstance(caps, dict) and isinstance(caps.get("vision"), bool):
+        return caps["vision"]
+    if isinstance(caps, list) and caps:
+        return "vision" in caps
+    arch = item.get("architecture")
+    for modalities in (
+        item.get("input_modalities"),
+        item.get("modalities"),
+        arch.get("input_modalities") if isinstance(arch, dict) else None,
+    ):
+        if isinstance(modalities, list) and modalities:
+            return "image" in modalities
+    if item.get("type") in ("vlm", "llm"):
+        return item["type"] == "vlm"
+    return None
 
 
 def _fetch_profile_models(profile: dict) -> list[str]:
@@ -1141,9 +1228,10 @@ def _fetch_profile_models(profile: dict) -> list[str]:
     except Exception as e:
         raise HTTPException(status_code=502, detail=str(e))
     if resp.status_code == 401:
-        raise HTTPException(
-            status_code=401, detail="Invalid API key — check your credentials"
-        )
+        detail = "Invalid API key — check your credentials"
+        if profile.get("type") == "gateway" and not profile.get("api_key_header"):
+            detail += ". If your gateway uses its own key header, fill in Key Header."
+        raise HTTPException(status_code=401, detail=detail)
     if resp.status_code == 404:
         raise HTTPException(
             status_code=404, detail="Endpoint not found — check the base URL"
@@ -1184,6 +1272,8 @@ def _fetch_profile_models(profile: dict) -> list[str]:
     _existing = profile.get("model_context_windows")
     ctx_map: dict[str, int] = _existing if isinstance(_existing, dict) else {}
 
+    discovered_vision: dict[str, bool] = {}
+
     # Pull context sizes from the standard /v1/models items (some providers
     # include context_window or context_length directly in the model object).
     for m in items:
@@ -1196,6 +1286,9 @@ def _fetch_profile_models(profile: dict) -> list[str]:
         parsed_ctx = _safe_ctx(ctx)
         if parsed_ctx is not None:
             ctx_map[mid] = parsed_ctx
+        seen_vision = _vision_from_model_item(m)
+        if seen_vision is not None:
+            discovered_vision[mid] = seen_vision
 
     # LM Studio exposes richer metadata (including loaded_context_length) on a
     # non-standard endpoint at /api/v0/models — relative to the server origin,
@@ -1222,6 +1315,9 @@ def _fetch_profile_models(profile: dict) -> list[str]:
                     ctx_map[mid] = loaded_ctx
                 elif maximum_ctx is not None:
                     ctx_map[mid] = maximum_ctx
+                lms_vision = _vision_from_model_item(m)
+                if lms_vision is not None:
+                    discovered_vision[mid] = lms_vision
     except Exception:
         pass
 
@@ -1268,15 +1364,25 @@ def _fetch_profile_models(profile: dict) -> list[str]:
     profile["model_context_windows"] = {
         k: v for k, v in ((k, _safe_ctx(v)) for k, v in ctx_map.items()) if v is not None
     }
+    # What the endpoint reports fills gaps only: a hand-set model_vision entry always wins.
+    _vision_existing = profile.get("model_vision")
+    _hand_set = (
+        {k: v for k, v in _vision_existing.items() if isinstance(k, str) and isinstance(v, bool)}
+        if isinstance(_vision_existing, dict)
+        else {}
+    )
+    profile["model_vision"] = {**discovered_vision, **_hand_set}
     return chat_ids
 
 
-def _persist_profile_models(profile_id: str, models: list[str], ctx_windows: dict | None = None) -> None:
+def _persist_profile_models(
+    profile_id: str, models: list[str], ctx_windows: dict | None = None, vision: dict | None = None
+) -> None:
     """Write a freshly-fetched model list (and context windows) back into the profile on disk."""
     if not profile_id:
         return
     cfg = _load_config()
-    for p in cfg.get("llm_profiles", []):
+    for p in llm_profiles_with_plans(cfg):
         if p.get("id") == profile_id:
             changed = False
             if p.get("models") != models:
@@ -1284,6 +1390,9 @@ def _persist_profile_models(profile_id: str, models: list[str], ctx_windows: dic
                 changed = True
             if ctx_windows and p.get("model_context_windows") != ctx_windows:
                 p["model_context_windows"] = ctx_windows
+                changed = True
+            if vision and p.get("model_vision") != vision:
+                p["model_vision"] = vision
                 changed = True
             if changed:
                 _save_config(cfg)
@@ -1294,7 +1403,7 @@ def _persist_profile_models(profile_id: str, models: list[str], ctx_windows: dic
 async def list_llm_profiles():
     cfg = _load_config()
     return {
-        "profiles": cfg.get("llm_profiles", []),
+        "profiles": llm_profiles_with_plans(cfg),
         "active": cfg.get("llm_active_profile", ""),
     }
 
@@ -1310,6 +1419,11 @@ async def create_or_update_llm_profile(req: dict = Body(...)):
     profile = dict(req)
     if not profile.get("id"):
         profile["id"] = str(_uuid.uuid4())
+
+    # The form hides the key-header field for direct providers but still submits
+    # its gateway default; honoring it sends the key in the wrong header.
+    if profile.get("type") not in _KEY_HEADER_TYPES:
+        profile["api_key_header"] = ""
 
     # Reject loopback URLs for non-temporary profiles — prevents test configs
     # (e.g. a local vLLM on 127.0.0.1) from leaking into production config.json
@@ -1359,8 +1473,8 @@ async def create_or_update_llm_profile(req: dict = Body(...)):
     else:
         profiles.append(profile)
 
-    # Auto-activate when this is the very first profile ever added
-    if is_new and len(profiles) == 1:
+    # Auto-activate when this is the very first profile ever added, plans included
+    if is_new and len(llm_profiles_with_plans(cfg)) == 1:
         cfg["llm_active_profile"] = profile["id"]
         _save_config(cfg)
         load_profile(profile)
@@ -1373,9 +1487,13 @@ async def create_or_update_llm_profile(req: dict = Body(...)):
 @router.delete("/api/config/llm/profiles/{profile_id}", dependencies=[Depends(verify_csrf)])
 async def delete_llm_profile(profile_id: str):
     cfg = _load_config()
+    profiles: list = cfg.get("llm_profiles", [])
+    target = next((p for p in llm_profiles_with_plans(cfg) if p.get("id") == profile_id), None)
+    if target is not None and target.get("type") == "subscription":
+        raise HTTPException(status_code=409,
+                            detail="Remove this plan from Subscriptions, where its sign-in is also cleared")
     if cfg.get("llm_active_profile") == profile_id:
         raise HTTPException(status_code=400, detail="Cannot delete the active profile")
-    profiles: list = cfg.get("llm_profiles", [])
     updated = [p for p in profiles if p.get("id") != profile_id]
     if len(updated) == len(profiles):
         raise HTTPException(status_code=404, detail="Profile not found")
@@ -1390,8 +1508,7 @@ async def activate_llm_profile(profile_id: str):
     from llm.registry import load_profile
 
     cfg = _load_config()
-    profiles: list = cfg.get("llm_profiles", [])
-    profile = next((p for p in profiles if p.get("id") == profile_id), None)
+    profile = next((p for p in llm_profiles_with_plans(cfg) if p.get("id") == profile_id), None)
     if profile is None:
         raise HTTPException(status_code=404, detail="Profile not found")
     cfg["llm_active_profile"] = profile_id
@@ -1399,13 +1516,16 @@ async def activate_llm_profile(profile_id: str):
 
     # Refresh model list + context windows from the live endpoint so the
     # registry has accurate context sizes immediately on activation.
+    _model_list_cache["models"] = []  # the previous profile's list must not outlive the switch
     try:
         live = await asyncio.wait_for(
             asyncio.to_thread(_fetch_profile_models, profile), _PROFILE_CHECK_DEADLINE
         )
         if live:
             profile["models"] = live
-            _persist_profile_models(profile_id, live, profile.get("model_context_windows"))
+            _persist_profile_models(
+                profile_id, live, profile.get("model_context_windows"), profile.get("model_vision")
+            )
             _model_list_cache["models"] = live
     except Exception:
         pass  # endpoint unreachable — use whatever is stored
@@ -1419,8 +1539,7 @@ async def activate_llm_profile(profile_id: str):
 @router.get("/api/config/llm/profiles/{profile_id}/models")
 def get_llm_profile_models(profile_id: str):
     cfg = _load_config()
-    profiles: list = cfg.get("llm_profiles", [])
-    profile = next((p for p in profiles if p.get("id") == profile_id), None)
+    profile = next((p for p in llm_profiles_with_plans(cfg) if p.get("id") == profile_id), None)
     if profile is None:
         raise HTTPException(status_code=404, detail="Profile not found")
     models = _fetch_profile_models(profile)

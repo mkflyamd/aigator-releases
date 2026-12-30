@@ -35,6 +35,26 @@ def _seed():
 
 
 @pytest.fixture(autouse=True)
+def _restore_pat_state(monkeypatch):
+    # /api/auth/clear pops the PAT env vars and in-memory config keys for the
+    # whole process, so put them back or later tests lose them.
+    import os
+
+    import shared
+    from config import _PAT_KEYS
+    from routes.auth import _PAT_ENV
+
+    for var in _PAT_ENV:
+        if var in os.environ:
+            monkeypatch.setenv(var, os.environ[var])
+    saved = {k: shared.cfg[k] for k in _PAT_KEYS if k in shared.cfg}
+    yield
+    for k in _PAT_KEYS:
+        shared.cfg.pop(k, None)
+    shared.cfg.update(saved)
+
+
+@pytest.fixture(autouse=True)
 def _no_network(monkeypatch):
     import routes.auth as auth
 
@@ -53,6 +73,50 @@ def test_clear_all(client, csrf_headers):
     r = client.post("/api/auth/clear", json={"scope": "all"}, headers=csrf_headers)
     assert r.status_code == 200
     assert secure_store.list_names() == []
+
+
+def _google_token(tmp_path, monkeypatch):
+    monkeypatch.setenv("WORKSPACE_MCP_CREDENTIALS_DIR", str(tmp_path / "google"))
+    (tmp_path / "google").mkdir()
+    token = tmp_path / "google" / "a@example.test.json"
+    token.write_text("{}")
+    return token
+
+
+def test_clear_all_signs_out_of_google(client, csrf_headers, tmp_path, monkeypatch):
+    token = _google_token(tmp_path, monkeypatch)
+    client.post("/api/auth/clear", json={"scope": "all"}, headers=csrf_headers)
+    assert not token.exists()
+
+
+def test_clear_other_scope_keeps_google_sign_in(client, csrf_headers, tmp_path, monkeypatch):
+    token = _google_token(tmp_path, monkeypatch)
+    client.post("/api/auth/clear", json={"scope": "slack"}, headers=csrf_headers)
+    assert token.exists()
+
+
+def test_google_sign_in_requires_csrf(client):
+    assert client.post("/api/config/google/signin", json={"email": "a@example.test"}).status_code == 403
+
+
+def test_google_sign_in_returns_the_helper_url(client, csrf_headers, monkeypatch):
+    import routes.config_routes as routes
+
+    asked = []
+    monkeypatch.setattr(routes, "google_sign_in_url", lambda email: asked.append(email) or "https://accounts.google.com/o/oauth2/auth?a=1")
+    r = client.post("/api/config/google/signin", json={"email": " A@Example.test "}, headers=csrf_headers)
+    assert r.json() == {"url": "https://accounts.google.com/o/oauth2/auth?a=1"}
+    assert asked == ["a@example.test"]
+    assert client.post("/api/config/google/signin", json={"email": "nope"}, headers=csrf_headers).status_code == 400
+
+
+def test_google_sign_in_without_a_connection_says_so(client, csrf_headers, monkeypatch):
+    from mcp import manager
+
+    monkeypatch.setattr(manager, "_load_connections", lambda: [])
+    r = client.post("/api/config/google/signin", json={"email": "a@example.test"}, headers=csrf_headers)
+    assert r.status_code == 502
+    assert "not connected" in r.json()["detail"]
 
 
 def test_clear_single_scope_leaves_others(client, csrf_headers):
@@ -185,3 +249,25 @@ def test_clear_scoped_keeps_key_file(client, csrf_headers):
     key_file.write_text("x", encoding="ascii")
     client.post("/api/auth/clear", json={"scope": "slack"}, headers=csrf_headers)
     assert key_file.exists()
+
+
+def test_failed_google_sign_in_start_is_logged(client, csrf_headers, monkeypatch, caplog):
+    from mcp import manager
+
+    monkeypatch.setattr(manager, "_load_connections", lambda: [])
+    client.post("/api/config/google/signin", json={"email": "a@example.test"}, headers=csrf_headers)
+    assert "Google sign-in did not start" in caplog.text
+
+
+def test_google_sign_in_without_a_link_from_the_server_says_so(client, csrf_headers, monkeypatch):
+    from mcp import manager
+
+    class _Client:
+        def call(self, tool, args):
+            return "see https://example.test/nothing"
+
+    monkeypatch.setattr(manager, "_load_connections", lambda: [{"name": "Google Workspace"}])
+    monkeypatch.setattr(manager, "_client_for", lambda conn: _Client())
+    r = client.post("/api/config/google/signin", json={"email": "a@example.test"}, headers=csrf_headers)
+    assert r.status_code == 502
+    assert "did not return a sign-in link" in r.json()["detail"]

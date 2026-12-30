@@ -29,6 +29,9 @@
     </style>
     <script>
       document.write('<link rel="stylesheet" href="/static/style.css?t=' + Date.now() + '" />');
+      document.write(
+        '<link rel="stylesheet" href="/static/remote-header.css?t=' + Date.now() + '" />',
+      );
     </script>
     <link rel="stylesheet" href="/static/vendor/quill.snow.css" />
     <link rel="stylesheet" href="/static/vendor/xterm/xterm.css" />
@@ -257,11 +260,51 @@
                 </svg> </span
               >Tools
             </button>
+            <button class="smodal-tab" data-tab="permissions" title="Permissions">
+              <span class="tab-icon tab-icon-svg">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                </svg> </span
+              >Access
+            </button>
             <button class="smodal-tab" data-tab="general">
               <span class="tab-icon">⊞</span>General
             </button>
             <button class="smodal-tab" data-tab="remote">
-              <span class="tab-icon">⇄</span>Remote control
+              <span class="tab-icon tab-icon-svg"
+                ><svg
+                  class="gator-eye"
+                  data-state="off"
+                  width="16"
+                  height="16"
+                  viewBox="2 4 20 20"
+                  aria-hidden="true"
+                  focusable="false"
+                >
+                  <path
+                    d="M3.5 16.5V13.5C3.5 11.4 5 10 7 10C7.2 8 8.6 6.5 10.5 6.5C12.4 6.5 13.8 8 14 10C15.2 10.5 16.5 10.4 17.4 10.1C17.6 9 18.4 8.4 19.3 8.4C20.2 8.4 20.9 9 21 10V12.6C21 13.8 20.4 14.5 19.5 14.5H12.5L11.5 16.5Z M7.6 9.2a2.9 2.9 0 1 0 5.8 0a2.9 2.9 0 1 0 -5.8 0Z"
+                    fill="currentColor"
+                    fill-rule="evenodd"
+                  />
+                  <circle class="pupil" cx="10.5" cy="9.2" r="1.8" />
+                  <circle class="lid" cx="10.5" cy="9.2" r="2.95" fill="currentColor" />
+                  <path
+                    d="M2 19h20"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.3"
+                    stroke-linecap="round"
+                  /></svg></span
+              >Remote control
             </button>
           </nav>
           <div class="smodal-sidebar-footer">
@@ -303,9 +346,10 @@
               class="spanel-divider"
               style="display: flex; align-items: center; justify-content: space-between"
             >
-              <span>Configured Providers</span>
-              <button class="btn-primary btn-sm" id="llm-add-profile-btn">+ Add Provider</button>
+              <span>Your models</span>
+              <button class="btn-primary btn-sm" id="llm-add-profile-btn">+ Add a model</button>
             </div>
+            <div id="byos-model-rows" class="byos-rows"></div>
             <div id="llm-profile-cards" class="llm-profile-cards"></div>
 
             <!-- Reload from disk — power-user action, subtle link placement -->
@@ -499,6 +543,7 @@
           <div class="smodal-panel hidden" id="spanel-integrations">
             <div class="spanel-title">Apps</div>
             <div class="spanel-sub">Connect your work accounts.</div>
+            <div id="storage-level-notice" hidden></div>
 
             <div class="srow">
               <div class="section-status" id="auth-dot"></div>
@@ -507,16 +552,23 @@
                 <div class="srow-sub" id="auth-detail">Checking…</div>
               </div>
               <div class="srow-actions" id="device-flow-entry">
-                <button id="device-start-btn" class="btn-primary">Sign in with Microsoft →</button>
+                <button id="device-start-btn" class="btn-primary">Sign in with Microsoft</button>
                 <span id="device-msg" class="field-msg"></span>
               </div>
             </div>
             <div id="device-code-box" class="device-code-box hidden" style="margin-left: 22px">
-              <div class="device-code-label">Open this URL in your browser and enter the code:</div>
-              <a id="device-url" href="#" target="_blank" class="device-url"></a>
+              <div class="device-code-label ac-settings-only">
+                Open this URL in your browser and enter the code:
+              </div>
+              <a id="device-url" href="#" target="_blank" class="device-url ac-settings-only"></a>
+              <div class="device-code-label ac-only">Your sign-in code</div>
               <div class="device-code-value" id="device-code-value"></div>
-              <div class="device-code-hint">
-                Waiting for sign-in<span class="dots-anim">...</span>
+              <button type="button" class="btn-primary ac-only" id="device-open-btn">
+                Copy code and open Microsoft ↗
+              </button>
+              <div class="device-code-hint ac-only">
+                Or go to <a id="device-url-alt" href="#" target="_blank" rel="noopener"></a> and
+                enter the code.
               </div>
             </div>
 
@@ -564,29 +616,23 @@
               <div class="srow-actions"></div>
             </div>
             <div class="sform-card" id="atlassian-entry">
-              <div class="key-hint" style="margin-bottom: 6px">
+              <div class="key-hint ac-settings-only" style="margin-bottom: 6px">
                 <strong>Direct site access</strong> — connect one known Jira and Confluence site.
               </div>
-              <div class="key-hint" style="margin-bottom: 2px">
-                Same token works for both.
-                <a
-                  href="https://id.atlassian.com/manage-profile/security/api-tokens"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  >Create API token ↗</a
-                >
-                — use <strong>Create API token</strong> (not "with scopes").
-              </div>
+              <label class="ac-label ac-only" for="atlassian-email-input">Atlassian email</label>
               <input
                 id="atlassian-email-input"
+                data-ac-placeholder="you@company.com"
                 type="email"
                 class="key-field"
                 placeholder="Atlassian email (e.g. you@company.com)"
                 autocomplete="off"
               />
+              <label class="ac-label ac-only" for="atlassian-token-input">API token</label>
               <div class="si-secret">
                 <input
                   id="atlassian-token-input"
+                  data-ac-placeholder=""
                   type="password"
                   class="key-field"
                   placeholder="API token"
@@ -615,7 +661,18 @@
                   </svg>
                 </button>
               </div>
+              <div class="key-hint si-under">
+                <span class="ac-settings-only">Same token works for both.</span>
+                <a
+                  href="https://id.atlassian.com/manage-profile/security/api-tokens"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Create API token ↗</a
+                >
+                — choose <strong>Create API token</strong>, not "with scopes".
+              </div>
               <div class="site-section" id="atlassian-jira-sites" data-kind="jira">
+                <label class="ac-label ac-only">Jira site</label>
                 <div class="site-section-head">
                   <span class="site-section-title">Jira sites</span>
                   <button type="button" class="site-add-btn" data-add="jira">
@@ -625,6 +682,7 @@
                 <div class="site-list"></div>
               </div>
               <div class="site-section" id="atlassian-confluence-sites" data-kind="confluence">
+                <label class="ac-label ac-only">Confluence site</label>
                 <div class="site-section-head">
                   <span class="site-section-title">Confluence sites</span>
                   <button type="button" class="site-add-btn" data-add="confluence">
@@ -637,11 +695,11 @@
                 <span id="atlassian-msg" class="field-msg"></span>
                 <button id="atlassian-save-btn" class="btn-primary">Save Direct API</button>
               </div>
-              <div class="key-hint" style="margin: 14px 0 6px">
+              <div class="key-hint ac-settings-only" style="margin: 14px 0 6px">
                 <strong>Optional MCP access</strong> — Atlassian MCP uses Atlassian SSO and lets you
                 choose a site.
               </div>
-              <div class="key-row connection-save-row">
+              <div class="key-row connection-save-row ac-settings-only">
                 <span class="atlassian-mcp-wrap">
                   <button
                     id="atlassian-add-site-btn"
@@ -677,16 +735,19 @@
               <div class="srow-actions"></div>
             </div>
             <div class="sform-card" id="github-entry">
+              <label class="ac-label ac-only" for="github-url-input">GitHub URL</label>
               <input
                 id="github-url-input"
                 type="text"
                 class="key-field"
-                placeholder="GitHub URL — https://github.com or https://github.example.com"
+                placeholder="https://github.com"
                 autocomplete="off"
               />
+              <label class="ac-label ac-only" for="github-token-input">Personal access token</label>
               <div class="si-secret">
                 <input
                   id="github-token-input"
+                  data-ac-placeholder=""
                   type="password"
                   class="key-field"
                   placeholder="Personal Access Token"
@@ -715,8 +776,9 @@
                   </svg>
                 </button>
               </div>
-              <div class="key-hint">
-                Scopes: <strong>repo · read:user · read:org</strong> — use a classic token.
+              <div class="key-hint si-under">
+                Classic token with <strong>repo</strong>, <strong>read:user</strong> and
+                <strong>read:org</strong>.
                 <a
                   href="https://github.com/settings/tokens"
                   target="_blank"
@@ -727,51 +789,6 @@
               <div class="key-row connection-save-row">
                 <span id="github-msg" class="field-msg"></span>
                 <button id="github-save-btn" class="btn-primary">Save</button>
-              </div>
-            </div>
-
-            <!-- ═══ Stored credentials ═══ -->
-            <div class="srow integration-row-sep">
-              <div class="srow-info">
-                <div class="srow-label">Stored credentials</div>
-                <div class="srow-sub">
-                  Removes saved sign-in tokens and API tokens from this computer. You will need to
-                  sign in again.
-                </div>
-                <div class="srow-sub" id="storage-level-notice" hidden></div>
-              </div>
-              <div class="srow-actions">
-                <button id="clear-credentials-btn" class="btn-secondary">
-                  Clear stored credentials
-                </button>
-              </div>
-            </div>
-
-            <!-- ═══ Code sandbox (shown only when the sandbox is unavailable) ═══ -->
-            <div class="srow integration-row-sep" id="sandbox-row" style="display: none">
-              <div class="srow-info">
-                <div class="srow-label">Code sandbox</div>
-                <div class="srow-sub" id="sandbox-notice"></div>
-                <label class="srow-sub" id="sandbox-optout-label" hidden>
-                  <input type="checkbox" id="sandbox-optout" />
-                  Allow code to run without a sandbox on this machine
-                </label>
-              </div>
-            </div>
-
-            <!-- ═══ Saved command permissions ═══ -->
-            <div class="srow integration-row-sep" id="saved-permissions-row">
-              <div class="srow-info">
-                <div class="srow-label">Saved permissions</div>
-                <div class="srow-sub">
-                  Commands you chose "Always allow this" for. Remove one and AI Gator asks again.
-                </div>
-                <div id="saved-permissions-list"></div>
-              </div>
-              <div class="srow-actions">
-                <button id="saved-permissions-clear" class="btn-secondary" hidden>
-                  Remove all
-                </button>
               </div>
             </div>
 
@@ -796,18 +813,26 @@
                   >Open Google Cloud Console ↗</a
                 >
                 — create a <strong>Web application</strong> client with redirect URI
-                <code id="google-ws-redirect-uri">http://127.0.0.1:8000/oauth/callback</code>.
+                <code id="google-ws-redirect-uri">http://localhost:8080/oauth2callback</code>.
               </div>
+              <label class="ac-label si-client-field ac-only" for="google-ws-client-id-input">
+                Client ID
+              </label>
               <input
                 id="google-ws-client-id-input"
+                data-ac-placeholder="1234567890-abc.apps.googleusercontent.com"
                 type="text"
-                class="key-field"
+                class="key-field si-client-field"
                 placeholder="Client ID (e.g. 1234567890-abc.apps.googleusercontent.com)"
                 autocomplete="off"
               />
-              <div class="si-secret">
+              <label class="ac-label si-client-field ac-only" for="google-ws-client-secret-input">
+                Client secret
+              </label>
+              <div class="si-secret si-client-field">
                 <input
                   id="google-ws-client-secret-input"
+                  data-ac-placeholder="GOCSPX-…"
                   type="password"
                   class="key-field"
                   placeholder="Client Secret (GOCSPX-…)"
@@ -836,9 +861,27 @@
                   </svg>
                 </button>
               </div>
+              <div class="site-section" id="google-ws-accounts">
+                <label class="ac-label ac-only">Google account email</label>
+                <div class="site-section-head">
+                  <span class="site-section-title">Google accounts</span>
+                  <button
+                    type="button"
+                    class="site-add-btn ac-settings-only"
+                    id="google-ws-add-account"
+                  >
+                    + Add account
+                  </button>
+                </div>
+                <div class="site-list"></div>
+              </div>
+              <div class="key-hint si-saved-line ac-only">
+                Using your saved client ID.
+                <button type="button" class="ac-link" id="google-ws-change-client">Change</button>
+              </div>
               <div class="key-row connection-save-row">
                 <span id="google-ws-cred-msg" class="field-msg"></span>
-                <button id="google-ws-disconnect-btn" class="btn-secondary hidden">
+                <button id="google-ws-disconnect-btn" class="btn-secondary hidden ac-settings-only">
                   Disconnect
                 </button>
                 <button id="google-ws-cred-save-btn" class="btn-primary">Save</button>
@@ -890,8 +933,8 @@
             <div class="srow integration-row-sep">
               <div class="section-status st-dim" id="custom-apps-dot"></div>
               <div class="srow-info">
-                <div class="srow-label">Custom Apps</div>
-                <div class="srow-sub">Add any web app as a native pane.</div>
+                <div class="srow-label">Web Apps</div>
+                <div class="srow-sub">Sites you've added to Gator</div>
               </div>
             </div>
             <div class="sform-card" id="custom-apps-section">
@@ -916,31 +959,64 @@
                 <button id="custom-app-add-btn" class="btn-primary custom-app-add-btn">Add</button>
               </div>
             </div>
+            <div class="srow hidden" id="search-engine-row">
+              <div class="section-status st-dim"></div>
+              <div class="srow-info">
+                <div class="srow-label">Search engine</div>
+                <div class="srow-sub">Used by the Browser and every address bar</div>
+              </div>
+              <div class="srow-actions">
+                <select
+                  id="search-engine-select"
+                  class="key-field"
+                  aria-label="Search engine"
+                  style="padding: 0.45rem 0.6rem; font-size: 0.82rem; border-radius: 6px"
+                ></select>
+              </div>
+            </div>
+
+            <!-- ═══ Stored credentials ═══ -->
+            <div class="srow integration-row-sep" id="stored-credentials-row">
+              <div class="srow-info">
+                <div class="srow-label">Stored credentials</div>
+                <div class="srow-sub">
+                  Signs you out of Microsoft 365, Slack, Google and MCP servers, and removes saved
+                  Jira, Confluence and GitHub tokens. Your AI model key, ChatGPT and Copilot plan
+                  sign-ins, Web Apps logins and keys typed into MCP settings stay.
+                </div>
+              </div>
+              <div class="srow-actions">
+                <button id="clear-credentials-btn" class="btn-danger">
+                  Clear stored credentials
+                </button>
+              </div>
+            </div>
           </div>
 
           <!-- ═══ MCP Panel ═══ -->
           <div class="smodal-panel hidden" id="spanel-mcp">
-            <div class="spanel-title">MCP Servers</div>
-            <div class="spanel-sub">Connect any MCP-compatible tool to AI Gator.</div>
-
-            <div class="spanel-divider mcp-divider">
-              <span>Connected</span>
+            <div class="mcp-page-head">
+              <div class="mcp-page-head-text">
+                <div class="spanel-title">MCP Servers</div>
+                <div class="spanel-sub">Connect any MCP-compatible tool to AI Gator.</div>
+              </div>
               <button
                 id="mcp-add-btn"
-                class="mcp-add-pill"
+                class="btn-primary mcp-connect-btn"
                 title="Connect an MCP server"
                 aria-label="Connect an MCP server"
               >
                 <svg
                   xmlns="http://www.w3.org/2000/svg"
-                  width="11"
-                  height="11"
+                  width="13"
+                  height="13"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
-                  stroke-width="3"
+                  stroke-width="2.4"
                   stroke-linecap="round"
                   stroke-linejoin="round"
+                  aria-hidden="true"
                 >
                   <line x1="12" y1="5" x2="12" y2="19" />
                   <line x1="5" y1="12" x2="19" y2="12" />
@@ -951,9 +1027,6 @@
 
             <!-- Existing connections render here -->
             <div id="mcp-connections-list"></div>
-
-            <!-- Modal mount point (populated by mcp_add_modal.js) -->
-            <div id="mcp-modal-root"></div>
           </div>
 
           <!-- ═══ Skills Panel ═══ -->
@@ -1086,86 +1159,91 @@
               </div>
             </div>
 
-            <!-- Browser Engine -->
-            <div class="spanel-divider">Browser Engine</div>
-            <div class="srow">
-              <div class="section-status st-dim"></div>
-              <div class="srow-info">
-                <div class="srow-label">Engine</div>
-                <div class="srow-sub" id="browser-engine-sub">Chrome / Edge</div>
-              </div>
-              <div class="srow-actions">
-                <div class="seg-group">
-                  <button class="seg-btn browser-engine-opt active" data-val="true" id="be-native">
-                    Chrome / Edge
-                  </button>
-                  <button
-                    class="seg-btn browser-engine-opt"
-                    data-val="false"
-                    id="be-playwright"
-                    title="Advanced — downloads a ~150 MB browser on first use"
-                  >
-                    Playwright
-                  </button>
+            <!-- Privacy: shown only when an admin makes usage reporting available -->
+            <div id="usage-sharing-section" hidden>
+              <div class="spanel-divider">Privacy</div>
+              <div class="srow">
+                <div class="srow-info">
+                  <div class="srow-label" id="usage-sharing-label">
+                    Share usage analytics
+                    <span class="hint-tooltip-wrap usage-tip-wrap" id="usage-sharing-tip-wrap">
+                      <button
+                        type="button"
+                        class="hint-info-btn"
+                        id="usage-sharing-info"
+                        aria-label="What is sent"
+                        aria-describedby="usage-sharing-tip"
+                      >
+                        i
+                      </button>
+                      <div class="hint-tooltip usage-tip" id="usage-sharing-tip" role="tooltip">
+                        <strong>What is sent</strong>
+                        <ul>
+                          <li>Account info</li>
+                          <li>A random ID for this install</li>
+                          <li>Your operating system and AI Gator version</li>
+                          <li>
+                            Counts of messages, tokens, errors, and the features, tools and AI model
+                            families you use
+                          </li>
+                        </ul>
+                        <p><strong>Never sent</strong> Your messages, prompts, files or paths.</p>
+                      </div>
+                    </span>
+                  </div>
+                  <div class="srow-sub" id="usage-sharing-desc">
+                    Usage counts and version info. Never your messages or files.
+                  </div>
+                  <div class="srow-sub" id="usage-sharing-status" role="status"></div>
+                </div>
+                <div class="srow-actions">
+                  <label class="toggle-switch" style="margin: 0">
+                    <input
+                      type="checkbox"
+                      id="usage-sharing-toggle"
+                      checked
+                      aria-labelledby="usage-sharing-label"
+                      aria-describedby="usage-sharing-desc usage-sharing-status"
+                    />
+                    <span class="toggle-track"></span>
+                  </label>
                 </div>
               </div>
             </div>
-            <details class="adv-details" id="browser-advanced-details">
-              <summary class="adv-summary">Advanced options</summary>
-              <div class="sform-card" style="margin-top: 8px">
-                <div id="browser-prefer-row" class="adv-row" style="display: none">
-                  <span class="adv-label">Prefer</span>
-                  <div class="seg-group seg-sm">
-                    <button class="seg-btn browser-prefer-opt active" data-val="auto" id="bp-auto">
-                      Auto
-                    </button>
-                    <button class="seg-btn browser-prefer-opt" data-val="chrome" id="bp-chrome">
+
+            <!-- Browser use -->
+            <div class="spanel-divider">Browser use</div>
+            <div class="browser-use-options">
+              <div class="srow">
+                <div class="srow-info">
+                  <div class="srow-label">Browser</div>
+                  <div class="srow-sub" id="browser-engine-sub">Chrome</div>
+                </div>
+                <div class="srow-actions">
+                  <div class="seg-group" role="group" aria-label="Browser">
+                    <button class="seg-btn browser-engine-opt" data-val="chrome" id="be-chrome">
                       Chrome
                     </button>
-                    <button class="seg-btn browser-prefer-opt" data-val="edge" id="bp-edge">
+                    <button class="seg-btn browser-engine-opt" data-val="edge" id="be-edge">
                       Edge
                     </button>
-                  </div>
-                </div>
-                <div id="browser-profile-row" class="adv-row" style="display: none">
-                  <span class="adv-label">Profile</span>
-                  <div class="seg-group seg-sm">
                     <button
-                      class="seg-btn browser-profile-opt active"
-                      data-val="gator"
-                      id="bpr-gator"
+                      class="seg-btn browser-engine-opt"
+                      data-val="pw"
+                      id="be-pw"
+                      title="Playwright downloads its own browser (~150 MB) on first use"
                     >
-                      Gator (isolated)
-                    </button>
-                    <button
-                      class="seg-btn browser-profile-opt"
-                      data-val="personal"
-                      id="bpr-personal"
-                      title="Use your existing Chrome logins and cookies"
-                    >
-                      Personal
+                      Playwright
                     </button>
                   </div>
-                </div>
-                <div id="browser-profile-name-row" class="adv-row" style="display: none">
-                  <span class="adv-label">Chrome profile</span>
-                  <input
-                    id="browser-profile-name-input"
-                    type="text"
-                    class="key-field"
-                    placeholder="Default"
-                    style="width: 120px; font-size: 0.82rem; padding: 5px 10px"
-                  />
-                  <button
-                    id="browser-profile-name-save"
-                    class="btn-ghost"
-                    style="font-size: 0.78rem"
-                  >
-                    Save
-                  </button>
                 </div>
               </div>
-            </details>
+              <div class="srow-note" id="browser-use-note">
+                Gator opens its own window with a separate profile, so your everyday browser and
+                tabs are left alone. Sign in once inside that window and it is remembered for next
+                time.
+              </div>
+            </div>
 
             <!-- Server -->
             <div class="spanel-divider" style="margin-top: 8px">Server</div>
@@ -1248,9 +1326,13 @@
             <div class="srow-note">
               Type <code>@gator</code> and a request in your Teams "Chat with yourself" or your
               Slack direct message to yourself, and it runs in a Claude session on this device.
-              <code>@gator list</code> shows the running sessions and
-              <code>@gator &lt;name&gt; &lt;text&gt;</code> picks one. Only your own self-chat is
-              read, and sessions keep running if Gator restarts.
+              <code>@gator/hi</code> shows the commands and
+              <code>@gator &lt;name&gt; &lt;text&gt;</code> picks a session. Only your own self-chat
+              is read, and sessions keep running if Gator restarts.
+            </div>
+            <div class="srow-note">
+              Remote control keeps this computer awake while it is on. Closing the lid still puts a
+              laptop to sleep, unless Windows is set to do nothing when the lid closes.
             </div>
             <div class="srow">
               <div class="section-status st-dim"></div>
@@ -1327,6 +1409,70 @@
           </div>
           <!-- /spanel-remote -->
 
+          <!-- Permissions panel -->
+          <div class="smodal-panel hidden" id="spanel-permissions">
+            <div class="spanel-title">Permissions</div>
+            <div class="spanel-sub">
+              What AI Gator may do on this computer, and what it may do in your apps without asking.
+            </div>
+
+            <div class="spanel-divider">This computer</div>
+            <!-- ═══ Run commands on this computer ═══ -->
+            <div class="srow" id="host-shell-row">
+              <div class="srow-info">
+                <div class="srow-label" id="host-shell-label">Run commands on this computer</div>
+                <div class="srow-sub" id="host-shell-desc">
+                  Let Gator run commands you approve, on this computer, outside the sandbox, with
+                  your own access to files, programs and network. You see each command before it
+                  runs. Off by default.
+                </div>
+                <div class="host-status" id="host-shell-status"></div>
+              </div>
+              <button
+                class="host-switch"
+                id="host-shell-switch"
+                type="button"
+                role="switch"
+                aria-checked="false"
+                aria-labelledby="host-shell-label"
+                aria-describedby="host-shell-desc"
+              ></button>
+            </div>
+
+            <!-- ═══ Code sandbox (shown only when the sandbox is unavailable) ═══ -->
+            <div class="srow" id="sandbox-row" style="display: none">
+              <div class="srow-info">
+                <div class="srow-label">Code sandbox</div>
+                <div class="srow-sub" id="sandbox-notice"></div>
+                <label class="srow-sub" id="sandbox-optout-label" hidden>
+                  <input type="checkbox" id="sandbox-optout" />
+                  Allow code to run without a sandbox on this machine
+                </label>
+              </div>
+            </div>
+
+            <div id="permissions-row">
+              <div class="spanel-divider perm-divider">
+                <span>Allowed without asking</span>
+                <button id="permissions-clear" class="btn-secondary" disabled>
+                  Reset all to Ask
+                </button>
+              </div>
+              <div class="srow-sub">
+                Set this for each app and kind of action: read, save drafts and private changes, or
+                change shared content that can be undone. Anything that notifies someone or cannot
+                be undone, such as sending a message, an invite, a cancellation or a comment, or
+                deleting for good, is always approved by you. Email, Teams, Slack and Jira messages
+                stay drafts until you approve them.
+              </div>
+              <div class="srow-sub" id="permissions-admin-note" hidden>
+                Your administrator has turned off Always allow.
+              </div>
+              <div id="permissions-list" class="permission-list"></div>
+              <div id="permissions-rules-list"></div>
+            </div>
+          </div>
+
           <!-- Tools panel -->
           <div class="smodal-panel hidden" id="spanel-tools">
             <div class="spanel-title">Tools</div>
@@ -1374,6 +1520,13 @@
         id="about-version"
         style="font-size: 0.75rem; color: var(--text-muted); margin-top: 0.2rem"
       ></div>
+      <div
+        id="about-usage-note"
+        class="hidden"
+        style="font-size: 0.7rem; color: var(--text-muted); margin-top: 0.5rem"
+      >
+        May collect issues and usage to improve AI Gator.
+      </div>
       <div class="about-divider"></div>
       <button
         id="about-restart-tour"
@@ -1430,6 +1583,7 @@
     <!-- Main layout -->
     <div class="layout">
       <!-- Smart Dock -->
+      <div class="visually-hidden" id="rail-badge-live" role="status" aria-live="polite"></div>
       <div class="dock" id="dock">
         <button class="dock-item active dock-home" title="Gator" data-dock="home" id="dock-home">
           <div class="gator-logo" id="gator-logo">
@@ -1716,10 +1870,14 @@
 
         <div class="chat-body">
           <!-- Pin Orb -->
-          <button class="pin-orb" id="pin-orb" title="Pinned context">
-            <span class="pin-orb-icon">&#x1F4CC;</span>
-            <span class="pin-orb-badge hidden" id="pin-orb-badge">0</span>
-          </button>
+          <div class="chat-strip">
+            <div class="host-chip-slot" id="host-chip-slot"></div>
+            <span class="visually-hidden" role="status" id="host-chip-sr"></span>
+            <button class="pin-orb" id="pin-orb" title="Pinned context">
+              <span class="pin-orb-icon">&#x1F4CC;</span>
+              <span class="pin-orb-badge hidden" id="pin-orb-badge">0</span>
+            </button>
+          </div>
           <div id="messages" class="messages">
             <div class="message assistant">
               <div class="bubble">
@@ -1744,6 +1902,7 @@
         <!-- /chat-body -->
 
         <form id="chat-form" class="chat-form">
+          <div class="chat-queue-row" id="chat-queue-row" hidden></div>
           <div class="chat-chip-row" id="chat-chip-row"></div>
 
           <!-- Attachment thumbnail strip — zero height when empty -->
@@ -1803,6 +1962,12 @@
                     <span id="model-selector-label">Sonnet 4.6</span>
                     <span class="guide-caret">&#x25BE;</span>
                   </button>
+                  <span id="model-plan-label" class="model-plan-label" hidden>
+                    <span id="model-plan-text"></span>
+                    <button type="button" id="model-plan-usage" class="byos-link" hidden>
+                      Manage usage
+                    </button>
+                  </span>
                   <div id="model-dropdown" class="guide-model-dropdown" style="display: none">
                     <div class="gmd-section-header">Model</div>
                     <div class="gmd-search">
@@ -1879,6 +2044,25 @@
                   aria-multiline="true"
                   data-placeholder="Type a message…"
                 ></div>
+                <button
+                  type="button"
+                  id="composer-stop-btn"
+                  class="chat-stop-btn"
+                  title="Stop reply"
+                  aria-label="Stop reply"
+                  hidden
+                >
+                  <svg
+                    width="11"
+                    height="11"
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                    aria-hidden="true"
+                  >
+                    <rect x="3" y="3" width="18" height="18" rx="3" />
+                  </svg>
+                  <span class="stop-label">Stop</span>
+                </button>
                 <div id="chat-send-slot">
                   <button
                     type="button"
@@ -1932,6 +2116,21 @@
                     >
                       <rect x="3" y="3" width="18" height="18" rx="3" />
                     </svg>
+                    <svg
+                      class="queue-icon"
+                      width="15"
+                      height="15"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M4 6h11M4 12h7M4 18h7M17 14v6M14 17h6" />
+                    </svg>
+                    <span class="queue-label">Queue</span>
                   </button>
                 </div>
                 <!-- /#chat-send-slot -->
@@ -1953,7 +2152,7 @@
                     file</span
                   >
                   <span class="guide-hint guide-hint-pinref"
-                    ><span class="guide-sep">·</span> <span class="guide-key">Shift+{</span> pin
+                    ><span class="guide-sep">·</span> <span class="guide-key">Shift+?</span> pin
                     ref</span
                   >
                 </span>
@@ -2001,7 +2200,7 @@
             <button
               class="ap-toolbar-btn ap-toolbar-btn-new"
               id="ap-new-btn"
-              title="Schedule a new task"
+              title="Schedule a new task (workflow builder)"
             >
               <svg
                 width="14"
@@ -2106,6 +2305,8 @@
     <script src="/static/vendor/quill.min.js"></script>
     <script src="/static/vendor/xterm/xterm.js"></script>
     <script src="/static/vendor/xterm/addon-fit.js"></script>
+    <script src="/static/term-links.js"></script>
+    <script src="/static/tab-a11y.js"></script>
     <script>
       var _tcb = '?t=' + Date.now();
       var s = document.createElement('script');
@@ -2119,6 +2320,13 @@
       document.head.appendChild(_ms);
     </script>
     <script>
+      // The MCP setup stepper. Loaded after mcp_add_modal.js so it can reuse that file's modal chrome helpers.
+      var _ssb = '?t=' + Date.now();
+      var _ss = document.createElement('script');
+      _ss.src = '/static/mcp_setup_stepper.js' + _ssb;
+      document.head.appendChild(_ss);
+    </script>
+    <script>
       var _cb = '?t=' + Date.now();
       document.write('<scr' + 'ipt src="/static/gator-empty-state.js' + _cb + '"><\/scr' + 'ipt>');
       document.write('<scr' + 'ipt src="/static/onboarding.js' + _cb + '"><\/scr' + 'ipt>');
@@ -2126,14 +2334,25 @@
       document.write('<scr' + 'ipt src="/static/speech.js' + _cb + '"><\/scr' + 'ipt>');
       document.write('<scr' + 'ipt src="/static/demo-media.js' + _cb + '"><\/scr' + 'ipt>');
       document.write('<scr' + 'ipt src="/static/app.js' + _cb + '"><\/scr' + 'ipt>');
+      document.write('<scr' + 'ipt src="/static/usage-sharing.js' + _cb + '"><\/scr' + 'ipt>');
       document.write('<scr' + 'ipt src="/static/third-pane.js' + _cb + '"><\/scr' + 'ipt>');
       document.write('<scr' + 'ipt src="/static/agents-pane.js' + _cb + '"><\/scr' + 'ipt>');
     </script>
 
+    <script src="/static/byos.js"></script>
+    <script src="/static/skill-sharing.js"></script>
     <script src="/static/marketplace-pane.js"></script>
+    <script src="/static/web-pins.js"></script>
+    <script src="/static/custom-app-star.js"></script>
     <script src="/static/relay-settings.js"></script>
+    <script src="/static/remote-header.js"></script>
+    <script src="/static/app-connect.js"></script>
     <script>
       var _cacb = '?t=' + Date.now();
+      document.write(
+        '<scr' + 'ipt src="/static/code-picker-helpers.js' + _cacb + '"><\/scr' + 'ipt>',
+        '<scr' + 'ipt src="/static/code-branch-helpers.js' + _cacb + '"><\/scr' + 'ipt>',
+      );
       document.write('<scr' + 'ipt src="/static/tp-code-agent.js' + _cacb + '"><\/scr' + 'ipt>');
       document.write('<scr' + 'ipt src="/static/tp-term-helpers.js' + _cacb + '"><\/scr' + 'ipt>');
       document.write(
@@ -2141,6 +2360,10 @@
       );
       document.write('<scr' + 'ipt src="/static/agent-handoff.js' + _cacb + '"><\/scr' + 'ipt>');
       document.write('<scr' + 'ipt src="/static/agent-history.js' + _cacb + '"><\/scr' + 'ipt>');
+      document.write(
+        '<scr' + 'ipt src="/static/agent-startup-stream.js' + _cacb + '"><\/scr' + 'ipt>',
+      );
+      document.write('<scr' + 'ipt src="/static/tab-model-chip.js' + _cacb + '"><\/scr' + 'ipt>');
       document.write(
         '<scr' + 'ipt src="/static/tp-generic-agent-terminal.js' + _cacb + '"><\/scr' + 'ipt>',
       );
@@ -2180,5 +2403,8 @@
         </div>
       </div>
     </div>
+    <!-- MCP dialog mount point (populated by mcp_add_modal.js and mcp_setup_stepper.js). Kept outside the settings
+         panels so a dialog opened from another tab (a skill install) is visible, not hidden with the MCP panel. -->
+    <div id="mcp-modal-root"></div>
   </body>
 </html>

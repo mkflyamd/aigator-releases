@@ -35,7 +35,7 @@ from pty_spawn import spawn_pty
 
 logger = logging.getLogger("pty_host")
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2  # 2: "list" reports each session's child pid, which session takeover relies on
 _OUT_PIECE_CHARS = 64 * 1024
 _LINE_LIMIT = 8 * 1024 * 1024
 _REAP_INTERVAL = 30.0
@@ -98,6 +98,7 @@ class PtyHost:
         self._attached: dict[str, int] = {}
         self._done_since: dict[str, float] = {}
         self._meta: dict[str, dict[str, str]] = {}
+        self._pending: dict[str, object] = {}
         self._last_connection = time.time()
 
     def reap(self, now: float, orphan_timeout: float, done_ttl: float) -> bool:
@@ -125,6 +126,7 @@ class PtyHost:
                 logger.exception("closing a session failed")
         self.sessions.clear()
         self._meta.clear()
+        self._pending.clear()
 
     async def handle(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -166,7 +168,7 @@ class PtyHost:
                         logger.exception("pty write failed")
                 elif op == "resize" and attached is not None:
                     try:
-                        attached.resize(int(msg["cols"]), int(msg["rows"]))
+                        await asyncio.to_thread(attached.resize, int(msg["cols"]), int(msg["rows"]))
                     except Exception:
                         logger.exception("pty resize failed")
                 elif op == "attach":
@@ -181,7 +183,7 @@ class PtyHost:
                     self._attached[attached_id] = self._attached.get(attached_id, 0) + 1
                     pump = await self._attach(session, msg, writer)
                 else:
-                    reply = await self._request(op, msg, attached)
+                    reply = await self._request(op, msg, attached, reader.at_eof)
                     await self._send(writer, reply)
         except (ConnectionError, asyncio.IncompleteReadError):
             pass
@@ -207,27 +209,41 @@ class PtyHost:
         else:
             self._attached.pop(sid, None)
 
-    async def _request(self, op, msg: dict, attached) -> dict:
+    async def _request(self, op, msg: dict, attached, gone=lambda: False) -> dict:
         loop = asyncio.get_running_loop()
         sid = str(msg.get("id", ""))
         if op == "create":
-            if sid in self.sessions:
+            if sid in self.sessions or sid in self._pending:
                 return {"ok": False, "error": "exists"}
+            cols = int(msg.get("cols", 220))
+            rows = int(msg.get("rows", 24))
+            token = object()
+            self._pending[sid] = token
             try:
                 pty = await loop.run_in_executor(
                     None,
                     lambda: self._spawn(
-                        cols=int(msg.get("cols", 220)),
-                        rows=int(msg.get("rows", 24)),
+                        cols=cols,
+                        rows=rows,
                         command=msg.get("command"),
                         env=msg.get("env"),
                         cwd=msg.get("cwd"),
                     ),
                 )
             except Exception as exc:
+                if self._pending.get(sid) is token:
+                    del self._pending[sid]
                 logger.exception("spawn failed")
                 return {"ok": False, "error": f"spawn failed: {exc}"}
-            self.sessions[sid] = PtySession(pty)
+            # A close that arrived while the spawn was running, or a caller that
+            # gave up and hung up, means nobody will own this process.
+            owned = self._pending.get(sid) is token and not gone()
+            if self._pending.get(sid) is token:
+                del self._pending[sid]
+            if not owned:
+                await loop.run_in_executor(None, pty.close)
+                return {"ok": False, "error": "cancelled"}
+            self.sessions[sid] = PtySession(pty, initial_size=(cols, rows))
             meta = _clean_meta(msg.get("meta"))
             if meta:
                 self._meta[sid] = meta
@@ -239,17 +255,26 @@ class PtyHost:
                 "exists": session is not None,
                 "alive": bool(session and not session.done and session.isalive()),
                 "done": bool(session and session.done),
+                "pid": session.pid if session else None,
+                "created_at": session.created_at if session else None,
             }
         if op == "list":
             return {
                 "ok": True,
                 # Creation order, so a caller can take the newest match.
                 "sessions": [
-                    {"id": k, "done": s.done, "meta": self._meta.get(k)}
+                    {
+                        "id": k,
+                        "done": s.done,
+                        "pid": s.pid,
+                        "created_at": s.created_at,
+                        "meta": self._meta.get(k),
+                    }
                     for k, s in self.sessions.items()
                 ],
             }
         if op == "close":
+            self._pending.pop(sid, None)
             session = self.sessions.pop(sid, None)
             self._meta.pop(sid, None)
             if session is not None:
@@ -270,14 +295,16 @@ class PtyHost:
         return asyncio.create_task(self._pump(session, wake, data, end, writer))
 
     async def _pump(self, session, wake, data, end, writer) -> None:
+        sent_n = 0
         try:
             while True:
+                sent_n = await self._send_sizes(writer, session, sent_n)
                 await self._send_output(writer, end - len(data), data)
                 wake.clear()
                 finished = session.done
                 data, new_end = session.read_from(end)
                 end = new_end
-                if not data:
+                if not data and not session.sizes_after(sent_n):
                     if finished:
                         break
                     await wake.wait()
@@ -286,6 +313,15 @@ class PtyHost:
             pass
         finally:
             session.unsubscribe(wake)
+
+    async def _send_sizes(self, writer, session, sent_n: int) -> int:
+        """Tell the backend each size the PTY has had, so its mirror can replay the output at them."""
+        for n, off, cols, rows in session.sizes_after(sent_n):
+            await self._send(
+                writer, {"t": "size", "n": n, "off": off, "cols": cols, "rows": rows}
+            )
+            sent_n = n
+        return sent_n
 
     async def _send_output(self, writer, offset: int, data: str) -> None:
         for i in range(0, len(data), _OUT_PIECE_CHARS):

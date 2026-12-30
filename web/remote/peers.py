@@ -20,11 +20,12 @@ from remote.commands import peer_label
 READY_SECONDS = 15.0
 CACHE_SECONDS = 15.0
 WINDOW_SECONDS = 3600.0
-SAFE_MODES = frozenset(("default", "plan"))
+SAFE_MODES = frozenset(("default", "plan", "auto"))
 SCREEN_TAIL_CHARS = 4000
-_SKIPS_PROMPTS = re.compile(r"bypass permissions on|accept edits on|auto-accept|auto mode on", re.IGNORECASE)
+_SKIPS_PROMPTS = re.compile(r"bypass permissions on|accept edits on|auto-accept", re.IGNORECASE)
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
 _SHORT_CHARS = 8
+UNTITLED = "Untitled"
 
 
 class PeerRefused(Exception):
@@ -53,12 +54,39 @@ class Peer:
         return self.entry["state"]
 
     @property
+    def title(self) -> str:
+        return " ".join((self.entry.get("title") or "").split())
+
+    @property
+    def remote_short(self) -> str:
+        return " ".join((self.entry.get("remote_short") or "").split())
+
+    @property
     def name(self) -> str:
-        return " ".join((self.entry.get("title") or "").split()) or self.session_id
+        """A lane another chat started is known by its `remote-N` name; its prompt is only a snippet."""
+        return self.remote_short or self.title or self.session_id
+
+    @property
+    def snippet(self) -> str:
+        return self.title if self.remote_short else ""
+
+    @property
+    def display(self) -> str:
+        return self.name if self.name != self.session_id else UNTITLED
+
+    @property
+    def spaceless(self) -> str:
+        """The handle typed after `@gator/`: spaces gone, and no `/` since that would end the word."""
+        return "".join(self.name.split()).replace("/", "-")
 
     @property
     def short(self) -> str:
         return self.session_id[:_SHORT_CHARS]
+
+    @property
+    def at(self) -> float | None:
+        value = self.entry.get("at")
+        return float(value) if isinstance(value, (int, float)) else None
 
 
 @dataclass(frozen=True)
@@ -108,6 +136,9 @@ class WakeGateway:
             await self._check_permission_mode(pty_id)
 
         try:
+            if peer.state == "suspended":
+                # Waking a session only to refuse it would leave it running for nobody.
+                _judge_mode(peer.entry.get("mode"))
             result = await agent_wake.deliver_entry(
                 sender,
                 peer.entry,
@@ -127,16 +158,24 @@ class WakeGateway:
         be a way past the approval prompts. A mode that cannot be read is treated as unsafe."""
         import agent_wake
 
-        mode = await asyncio.to_thread(_read_mode, pty_id)
-        if mode is None:
-            raise agent_wake.WakeRefused(
-                "unknown_mode",
-                "It has not reported its permission mode, so I cannot tell whether it asks before acting.",
-            )
-        if mode not in SAFE_MODES or await asyncio.to_thread(_screen_skips_prompts, pty_id):
-            raise agent_wake.WakeRefused(
-                "unsafe_mode", "It is set to run without asking for permission, so I will not message it."
-            )
+        _judge_mode(await asyncio.to_thread(_read_mode, pty_id))
+        if await asyncio.to_thread(_screen_skips_prompts, pty_id):
+            raise agent_wake.WakeRefused("unsafe_mode", _UNSAFE_REASON)
+
+
+_UNSAFE_REASON = "It is set to run without asking for permission, so I will not message it."
+
+
+def _judge_mode(mode: str | None) -> None:
+    import agent_wake
+
+    if mode is None:
+        raise agent_wake.WakeRefused(
+            "unknown_mode",
+            "It has not reported its permission mode, so I cannot tell whether it asks before acting.",
+        )
+    if mode not in SAFE_MODES:
+        raise agent_wake.WakeRefused("unsafe_mode", _UNSAFE_REASON)
 
 
 def _read_mode(pty_id: str) -> str | None:
@@ -156,6 +195,12 @@ def _screen_skips_prompts(pty_id: str) -> bool:
     _, end = entry.read_from(1 << 60)
     text, _ = entry.read_from(max(0, end - SCREEN_TAIL_CHARS))
     return bool(_SKIPS_PROMPTS.search(_ANSI.sub("", text)))
+
+
+def spaceless_matches(peers: list[Peer], word: str) -> list[Peer]:
+    """Every peer whose name, spaces removed, is exactly `word` (case aside)."""
+    word = word.casefold()
+    return [p for p in peers if p.name != p.session_id and p.spaceless.casefold() == word]
 
 
 def addressable(peer: Peer, reserved: frozenset[str]) -> bool:
@@ -232,6 +277,16 @@ class PeerLimiter:
         return self._limit()
 
 
+def _newer(candidate: dict, seen: dict) -> bool:
+    """A session that slept more than once has several records, only the latest with a title: a live one wins,
+    else the most recently suspended."""
+    def rank(e: dict) -> tuple[bool, float]:
+        at = e.get("at")
+        return e["state"] == "live", at if isinstance(at, (int, float)) else 0.0
+
+    return rank(candidate) > rank(seen)
+
+
 class PeerDirectory:
     def __init__(
         self,
@@ -249,15 +304,28 @@ class PeerDirectory:
     async def peers(self, project_id: str, exclude_pty: set[str], *, refresh: bool = False) -> list[Peer]:
         """Live ones first, then suspended, each by name. The listing reads session titles from disk,
         so it is reused for a few seconds unless a fresh one is asked for."""
+        entries = await self._entries(refresh)
+        found: dict[str, Peer] = {}
+        for e in entries:
+            if e.get("project_id") != project_id or e["pty_id"] in exclude_pty:
+                continue
+            seen = found.get(e["session_id"])
+            if seen is None or _newer(e, seen.entry):
+                found[e["session_id"]] = Peer(e)
+        return sorted(found.values(), key=lambda p: (p.state != "live", p.name.casefold(), p.session_id))
+
+    def forget(self) -> None:
+        self._cached = None
+
+    async def by_pty(self, pty_id: str) -> Peer | None:
+        """The reachable agent running in this terminal, from a fresh listing, whatever its project."""
+        return next((Peer(e) for e in await self._entries(True) if e["pty_id"] == pty_id), None)
+
+    async def _entries(self, refresh: bool) -> list[dict]:
         now = self._clock()
         if refresh or self._cached is None or now - self._cached[0] >= self._cache_seconds:
             self._cached = (now, await asyncio.to_thread(self._gateway.entries))
-        peers = [
-            Peer(e)
-            for e in self._cached[1]
-            if e.get("project_id") == project_id and e["pty_id"] not in exclude_pty
-        ]
-        return sorted(peers, key=lambda p: (p.state != "live", p.name.casefold(), p.session_id))
+        return self._cached[1]
 
     async def deliver(self, peer: Peer, text: str, sender_name: str) -> Delivery:
         delivery = await self._gateway.deliver(peer, text, sender_name)

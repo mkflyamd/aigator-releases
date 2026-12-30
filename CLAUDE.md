@@ -4,6 +4,7 @@
 
 All LLM calls must go through `llm.gateway` — never construct headers or URLs inline.
 Configure your gateway in `config.json` (see `docs/gateway-setup.md`).
+Subscription plans (`web/llm/subscriptions/`) are the exception: they call the ChatGPT and GitHub Copilot vendors directly with the user's own sign-in.
 
 ### How to add a new LLM call site
 

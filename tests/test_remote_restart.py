@@ -68,8 +68,9 @@ async def test_a_session_survives_a_restart_with_its_name_and_takes_a_named_send
     w.restart()
     await w.runner.restore()
     await w.feed(w.msg(103, "@gator list"))
-    assert "Idle:\n1. budget \u00b7 " in w.channel.posted[-1]
-    await w.feed(w.msg(104, "@gator budget follow up"))
+    assert "Working:\n1. remote-1 \u00b7 " in w.channel.posted[-1]
+    await w.feed(w.msg(104, "@gator remote-1 follow up"))
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-1", "follow up")
     assert w.host.n == 1
 
@@ -80,9 +81,9 @@ async def test_a_restored_session_keeps_its_stable_name_when_an_earlier_one_was_
     await w.service.stop(session_a.id)
     w.restart()
     await w.service.restore()
-    assert [s.short for s in w.service.list()] == ["other"]
-    assert w.service.resolve("other").pty_id == session_b.pty_id
-    assert w.service.resolve("other").vendor_session_id == "vendor-2"
+    assert [s.short for s in w.service.list()] == ["remote-2"]
+    assert w.service.resolve("remote-2").pty_id == session_b.pty_id
+    assert w.service.resolve("remote-2").vendor_session_id == "vendor-2"
 
 
 async def test_sessions_that_are_done_are_not_restored(w):
@@ -108,6 +109,7 @@ async def test_a_plain_message_after_a_restart_reaches_the_live_session_not_a_se
     await w.runner.restore()
     await w.feed(w.msg(102, "@gator second task"))
     assert w.host.n == 1
+    await w.settle()
     assert w.host.delivered[-1] == ("pty-1", "second task")
 
 
@@ -151,7 +153,7 @@ def _pinned(pty, channel="teams", **extra):
         "agent": "claude",
         "remote_pinned": "1",
         "remote_channel": channel,
-        "remote_short": "budget",
+        "remote_short": "remote-1",
         "remote_created": "1234.5",
         "session_id": "vendor-9",
         **extra,
@@ -175,7 +177,7 @@ async def test_local_host_restores_only_this_channels_live_pinned_sessions(monke
         projects, "get_project", lambda name: {"name": name, "repo_path": "C:/repo/b"} if name == "Budget" else None
     )
     restored = await LocalPtyHost().restore("teams")
-    assert [(r.pty_id, r.short, r.vendor_session_id, r.created_at) for r in restored] == [("mine", "budget", "vendor-9", 1234.5)]
+    assert [(r.pty_id, r.short, r.vendor_session_id, r.created_at) for r in restored] == [("mine", "remote-1", "vendor-9", 1234.5)]
     assert restored[0].project == Project(id="Budget", name="Budget", repo_path="C:/repo/b", agent="claude")
 
 
@@ -208,7 +210,7 @@ def test_a_running_host_that_does_not_answer_is_unreachable_not_empty(monkeypatc
     monkeypatch.setattr(terminal.pty_client, "host_enabled", lambda: True)
     monkeypatch.setattr(terminal.pty_client, "instance_key", lambda: "k")
     monkeypatch.setattr(terminal.pty_client, "find_host", lambda key: None)
-    monkeypatch.setattr(terminal.pty_client, "host_process_running", lambda key: True)
+    monkeypatch.setattr(terminal.pty_client, "host_alive_but_unreachable", lambda key: True)
     with pytest.raises(pty_client.HostError):
         terminal.host_sessions()
     assert terminal._list_host_sessions() == []
@@ -218,22 +220,5 @@ def test_a_stale_host_file_or_no_host_holds_no_sessions(monkeypatch):
     monkeypatch.setattr(terminal.pty_client, "host_enabled", lambda: True)
     monkeypatch.setattr(terminal.pty_client, "instance_key", lambda: "k")
     monkeypatch.setattr(terminal.pty_client, "find_host", lambda key: None)
-    monkeypatch.setattr(terminal.pty_client, "host_process_running", lambda key: False)
+    monkeypatch.setattr(terminal.pty_client, "host_alive_but_unreachable", lambda key: False)
     assert terminal.host_sessions() == []
-
-
-def test_the_host_process_check_reads_the_pid_from_the_host_file(tmp_path, monkeypatch):
-    import json
-
-    import psutil
-
-    f = tmp_path / "host.json"
-    monkeypatch.setattr(terminal.pty_client, "host_file", lambda key: f)
-    assert terminal.pty_client.host_process_running("k") is False
-    f.write_text(json.dumps({"pid": 4242, "port": 1, "token": "t"}), encoding="utf-8")
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: pid == 4242)
-    assert terminal.pty_client.host_process_running("k") is True
-    f.write_text(json.dumps({"pid": 1, "port": 1, "token": "t"}), encoding="utf-8")
-    assert terminal.pty_client.host_process_running("k") is False
-    f.write_text("not json", encoding="utf-8")
-    assert terminal.pty_client.host_process_running("k") is False

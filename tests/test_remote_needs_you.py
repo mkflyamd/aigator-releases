@@ -55,7 +55,7 @@ async def test_a_session_started_in_the_app_is_posted_at_once(w):
     w.channel.posted.clear()
     await show(w, "pty-1", BASH_PERMISSION)
     [text] = w.channel.posted
-    assert text.startswith("[🐊 Gator - budget - Budget] Needs you: permission")
+    assert text.startswith("[🐊 Claude · remote-1 · Budget] Needs you: permission")
     assert len(routed(w)) == 1
     await w.runner.tick()
     assert len(w.channel.posted) == 1
@@ -76,11 +76,11 @@ async def test_only_three_messages_go_out_and_one_line_names_the_rest(w):
         await show(w, f"pty-{n}", BASH_PERMISSION, at=n)
     assert len(routed(w)) == 3
     assert [t.split("]")[0] for t in w.channel.posted[:3]] == [
-        "[🐊 Gator - budget - Budget",
-        "[🐊 Gator - other - Other",
-        "[🐊 Gator - third - Third",
+        "[🐊 Claude · remote-1 · Budget",
+        "[🐊 Claude · remote-2 · Other",
+        "[🐊 Claude · remote-3 · Third",
     ]
-    assert w.channel.posted[3] == prompts.more_waiting([("fourth", 1)])
+    assert w.channel.posted[3] == prompts.more_waiting([("remote-4", 1)])
     await w.runner.tick()
     await w.runner.tick()
     assert len(w.channel.posted) == 4
@@ -95,8 +95,8 @@ async def test_the_next_waiting_session_is_posted_once_an_answer_frees_a_place(w
     await quote_reply(w, first, "allow")
     assert w.host.typed == [("pty-1", (prompts.ENTER,))]
     after = w.channel.posted[before:]
-    assert after[0] == "[🐊 Gator - budget - Budget] Allowed once."
-    assert after[1].startswith("[🐊 Gator - fourth - Fourth] Needs you: permission.")
+    assert after[0] == "[🐊 Claude · remote-1 · Budget] Allowed once."
+    assert after[1].startswith("[🐊 Claude · remote-4 · Fourth] Needs you: permission.")
     assert len(after) == 2
     assert len(routed(w)) == 3
 
@@ -107,12 +107,12 @@ async def test_a_quote_reply_answers_the_quoted_session_even_when_the_chat_is_cl
     await w.service.start(OTHER, "second")
     await show(w, "pty-1", BASH_PERMISSION)
     await show(w, "pty-2", ASK_USER_QUESTION)
-    second = next(m for m in routed(w) if m["session_id"] == w.service.resolve("other").id)
+    second = next(m for m in routed(w) if m["session_id"] == w.service.resolve("remote-2").id)
     w.runner._window.close()
     await quote_reply(w, second["message_id"], "2")
     assert w.host.typed == [("pty-2", (prompts.DOWN, prompts.ENTER))]
-    assert w.channel.posted[-1] == "[🐊 Gator - other - Other] Got it: Blue."
-    assert [m["session_id"] for m in routed(w)] == [w.service.resolve("budget").id]
+    assert w.channel.posted[-1] == "[🐊 Claude · remote-2 · Other] Got it: Blue."
+    assert [m["session_id"] for m in routed(w)] == [w.service.resolve("remote-1").id]
 
 
 async def test_a_quote_reply_to_the_other_session_does_not_answer_the_first(w):
@@ -121,7 +121,7 @@ async def test_a_quote_reply_to_the_other_session_does_not_answer_the_first(w):
     await w.service.start(OTHER, "second")
     await show(w, "pty-1", BASH_PERMISSION)
     await show(w, "pty-2", BASH_PERMISSION)
-    first = next(m for m in routed(w) if m["session_id"] == w.service.resolve("budget").id)
+    first = next(m for m in routed(w) if m["session_id"] == w.service.resolve("remote-1").id)
     await quote_reply(w, first["message_id"], "deny")
     assert w.host.typed == [("pty-1", (prompts.ESCAPE,))]
 
@@ -137,7 +137,7 @@ async def test_a_late_quote_reply_to_an_answered_prompt_types_nothing_and_does_n
     w.channel.posted.clear()
     await quote_reply(w, old, "allow")
     assert w.host.typed == []
-    assert w.channel.posted == [f"[🐊 Gator - budget - Budget] {prompts.ALREADY_ANSWERED}"]
+    assert w.channel.posted == [f"[🐊 Claude · remote-1 · Budget] {prompts.ALREADY_ANSWERED}"]
     assert len(routed(w)) == 1
 
 
@@ -151,7 +151,7 @@ async def test_a_quote_reply_to_a_prompt_answered_in_the_app_says_so(w):
     w.channel.posted.clear()
     await quote_reply(w, posted, "allow")
     assert w.host.typed == []
-    assert w.channel.posted == [f"[🐊 Gator - budget - Budget] {prompts.ALREADY_ANSWERED}"]
+    assert w.channel.posted == [f"[🐊 Claude · remote-1 · Budget] {prompts.ALREADY_ANSWERED}"]
 
 
 async def test_a_quote_reply_to_a_message_gator_never_posted_is_an_ordinary_message(w):
@@ -173,12 +173,22 @@ async def test_a_quote_reply_that_is_not_an_answer_is_refused_and_the_prompt_sti
     assert len(routed(w)) == 1
 
 
-async def test_a_quote_reply_with_a_command_in_it_runs_that_command(w):
+async def test_a_quote_reply_without_a_slash_is_text_not_a_command(w):
     await opened(w)
     await say(w, "run the tests")
     await show(w, "pty-1", BASH_PERMISSION)
     await quote_reply(w, routed(w)[0]["message_id"], "@gator list")
-    assert w.channel.posted[-1].startswith("[🐊 Gator] 1 session running:")
+    assert "1 session running" not in w.channel.posted[-1]
+    assert "Not sent: this session is waiting on a permission." in w.channel.posted[-1]
+    assert w.host.typed == []
+
+
+async def test_a_quote_reply_with_an_explicit_slash_runs_the_command(w):
+    await opened(w)
+    await say(w, "run the tests")
+    await show(w, "pty-1", BASH_PERMISSION)
+    await quote_reply(w, routed(w)[0]["message_id"], "@gator/list")
+    assert "Not sent: this session is waiting on a permission." not in w.channel.posted[-1]
     assert w.host.typed == []
 
 
@@ -211,7 +221,7 @@ async def test_replies_the_channel_lists_apart_are_answered_in_order_and_once(w)
     assert w.host.typed == [("pty-1", (prompts.DOWN, prompts.ENTER))]
     await w.runner.process_replies([quoted(w, posted, "1")])
     assert len(w.host.typed) == 1
-    assert w.channel.posted[-1] == f"[🐊 Gator - budget - Budget] {prompts.ALREADY_ANSWERED}"
+    assert w.channel.posted[-1] == f"[🐊 Claude · remote-1 · Budget] {prompts.ALREADY_ANSWERED}"
 
 
 async def test_a_prompt_answered_in_the_app_frees_its_place_for_the_next_waiting_session(w):
@@ -222,8 +232,8 @@ async def test_a_prompt_answered_in_the_app_frees_its_place_for_the_next_waiting
     w.host.states["pty-1"] = {"state": "working", "at": w.clock.now + 50}
     await w.runner.tick()
     [text] = w.channel.posted[before:]
-    assert text.startswith("[🐊 Gator - fourth - Fourth] Needs you: permission.")
-    assert all(m["session_id"] != w.service.resolve("budget").id for m in routed(w))
+    assert text.startswith("[🐊 Claude · remote-4 · Fourth] Needs you: permission.")
+    assert all(m["session_id"] != w.service.resolve("remote-1").id for m in routed(w))
 
 
 async def test_a_post_that_failed_holds_no_place_and_is_tried_again_after_a_minute(w):
@@ -234,7 +244,7 @@ async def test_a_post_that_failed_holds_no_place_and_is_tried_again_after_a_minu
     assert routed(w) == []
     w.channel.own = True
     await show(w, "pty-4", BASH_PERMISSION, at=4)
-    assert [m["session_id"] for m in routed(w)] == [w.service.resolve("fourth").id]
+    assert [m["session_id"] for m in routed(w)] == [w.service.resolve("remote-4").id]
     w.clock.now += 61
     await w.runner.tick()
     assert len(routed(w)) == 3
@@ -248,7 +258,7 @@ async def test_a_quote_reply_goes_through_the_stale_screen_check_before_anything
     w.host.states["pty-1"] = {"state": "working", "at": w.clock.now + 9}
     await quote_reply(w, posted, "allow")
     assert w.host.typed == []
-    assert w.channel.posted[-1] == f"[🐊 Gator - budget - Budget] {prompts.ALREADY_ANSWERED}"
+    assert w.channel.posted[-1] == f"[🐊 Claude · remote-1 · Budget] {prompts.ALREADY_ANSWERED}"
 
 
 async def test_a_quote_reply_to_a_draft_is_refused_and_types_nothing(w):
@@ -315,7 +325,7 @@ async def test_a_quote_reply_types_nothing_when_the_user_typed_at_the_terminal_a
     real.screen.last_user_input = real.service.list()[0].prompt.at + 1
     await quote_reply(real, posted, "allow")
     assert real.keys == []
-    assert real.channel.posted[-1] == f"[🐊 Gator - budget - Budget] {prompts.ALREADY_ANSWERED}"
+    assert real.channel.posted[-1] == f"[🐊 Claude · budget · Budget] {prompts.ALREADY_ANSWERED}"
 
 
 async def test_a_quote_reply_allow_for_a_tool_outside_bash_edit_and_write_is_refused(real):
@@ -361,3 +371,25 @@ async def test_a_prompt_whose_record_cannot_be_saved_is_still_posted_only_once(w
         w.clock.now += 61
         await w.runner.tick()
     assert len([t for t in w.channel.posted if "Needs you" in t]) == 1
+
+
+async def test_a_prompt_is_posted_at_once_when_the_user_is_away(w):
+    await opened(w)
+    await app_session(w)
+    w.channel.posted.clear()
+    w.runner._away = lambda: True
+    await show(w, "pty-1", BASH_PERMISSION)
+    [text] = w.channel.posted
+    assert text.startswith("[🐊 Claude · remote-1 · Budget] Needs you: permission")
+    assert len(routed(w)) == 1
+
+
+async def test_away_still_holds_to_three_messages_and_a_summary_line(w):
+    await several(w, 4)
+    for session in w.service.list():
+        session.from_chat = False
+    w.runner._away = lambda: True
+    for n in range(1, 5):
+        await show(w, f"pty-{n}", BASH_PERMISSION)
+    assert len(routed(w)) == 3
+    assert any("more" in p or "also" in p.lower() for p in w.channel.posted)

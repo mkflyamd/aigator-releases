@@ -1,6 +1,7 @@
 import inspect
 import json
 import logging
+import sys
 import time
 from pathlib import Path
 
@@ -20,9 +21,20 @@ NOOP = (
     "TOOL_HANDLERS = {'noop': noop}\n"
 )
 
-needs_sandbox = pytest.mark.skipif(
+_sandbox_enforced = pytest.mark.skipif(
     sandbox.sandbox_level() != "enforced", reason="OS sandbox is not enforced on this machine"
 )
+
+
+@pytest.fixture
+def _isolated_windows_sandbox(request):
+    """On Windows a real-sandbox test runs against a temporary profile and a small interpreter copy."""
+    if sys.platform == "win32":
+        request.getfixturevalue("windows_container")
+
+
+def needs_sandbox(test):
+    return _sandbox_enforced(pytest.mark.usefixtures("_isolated_windows_sandbox")(test))
 
 
 @pytest.fixture(autouse=True)
@@ -90,6 +102,11 @@ def test_timeouts_come_from_config_by_tier(monkeypatch):
     monkeypatch.setattr(config, "load_config", lambda: {"code_runner_timeout_community": 7})
     assert T._timeout_for("Community") == 7
     assert T._timeout_for("Verified") == 60
+
+
+def test_a_configured_timeout_is_capped_at_the_longest_sandbox_run(monkeypatch):
+    monkeypatch.setattr(config, "load_config", lambda: {"code_runner_timeout_verified": 10**6})
+    assert T._timeout_for("Verified") == sandbox.MAX_RUN_SECONDS
 
 
 def test_the_run_folder_is_removed_after_every_call(passthrough_sandbox, make_skill_dir):

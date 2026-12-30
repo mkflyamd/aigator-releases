@@ -82,6 +82,10 @@ See the [development and build guide](docs/BUILD_INSTRUCTIONS.md) for the author
 - automated releases
 - signing and troubleshooting
 
+### Embeddable sidebar
+
+The context sidebar (connected apps, browse and search, pinned items) is also available as a React component for other web apps, in [`sidebar/`](sidebar/README.md). The host application supplies the data and keeps the pins. The desktop app does not use it yet.
+
 ---
 
 ## Contributing
@@ -93,3 +97,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 ## License
 
 Apache 2.0, see [LICENSE](LICENSE).
+
+---
+
+## Trademarks
+
+The AI Gator name and logos are not covered by the Apache license, and AI Gator is not affiliated with Microsoft, Slack, Atlassian, GitHub, Anthropic or AMD. See [TRADEMARKS.md](TRADEMARKS.md).

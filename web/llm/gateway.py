@@ -11,6 +11,9 @@ reads config and sets the env vars this module reads.
 from __future__ import annotations
 
 import os
+import time
+
+import httpx
 
 # Backward-compatible constant — use get_gateway_url() for dynamic access.
 # This reflects the value at import time; callers that need the live value
@@ -87,6 +90,63 @@ def profile_headers(profile: dict) -> dict:
     if user_id:
         headers["user"] = user_id
     return headers
+
+
+_CLAUDE_FORMAT_RETRY_SECONDS = 300
+_claude_format_yes: set[tuple[str, str, str]] = set()
+_claude_format_no_until: dict[tuple[str, str, str], float] = {}
+
+
+def claude_format_root(url: str) -> str:
+    """The base URL for Claude clients, which append ``/v1/messages`` themselves."""
+    return (url or "").strip().rstrip("/").removesuffix("/v1")
+
+
+def claude_format_key(profile: dict) -> str:
+    """The key to send; a local server has none, but Claude clients require one."""
+    return profile.get("api_key") or ("local" if profile.get("type") == "local" else "")
+
+
+def _claude_format_request(profile: dict) -> tuple[str, str, str] | None:
+    """(root, key, model) to check, or None when there is nothing to find out."""
+    if profile.get("type") in ("gateway", "subscription") or profile.get("anthropic_url"):
+        return None
+    root = claude_format_root(profile.get("base_url"))
+    key = claude_format_key(profile)
+    model = profile.get("active_model") or next(iter(profile.get("models") or []), "")
+    return (root, key, model) if root and key and model else None
+
+
+def check_claude_format(profile: dict) -> bool:
+    """Ask the provider for one token in Claude's format. Blocks; a no is asked again later."""
+    request = _claude_format_request(profile)
+    if not request:
+        return False
+    if request in _claude_format_yes:
+        return True
+    if _claude_format_no_until.get(request, 0.0) > time.monotonic():
+        return False
+    root, key, model = request
+    try:
+        response = httpx.post(
+            f"{root}/v1/messages",
+            headers={**profile_headers(profile), "x-api-key": key, "anthropic-version": "2023-06-01"},
+            json={"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]},
+            timeout=10,
+        )
+        accepted = response.status_code == 200 and response.json().get("type") == "message"
+    except Exception:
+        accepted = False
+    if accepted:
+        _claude_format_yes.add(request)
+    else:
+        _claude_format_no_until[request] = time.monotonic() + _CLAUDE_FORMAT_RETRY_SECONDS
+    return accepted
+
+
+def speaks_claude_format(profile: dict) -> bool:
+    """The answer check_claude_format already got; never touches the network."""
+    return _claude_format_request(profile) in _claude_format_yes
 
 
 def is_gateway_url(url: str) -> bool:

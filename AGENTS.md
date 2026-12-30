@@ -5,7 +5,7 @@ High-signal guidance for agents working in the **AI Gator** repo. Supplement to 
 ## Project rules (from CLAUDE.md — non-negotiable)
 
 - **Name**: "AI Gator" — never "POC".
-- **LLM gateway**: every LLM call goes through `web/llm/gateway.py` (`from llm.gateway import ...` works because `web/` is on `sys.path`). Never construct gateway headers/URLs inline. See `docs/gateway-setup.md`.
+- **LLM gateway**: every LLM call goes through `web/llm/gateway.py` (`from llm.gateway import ...` works because `web/` is on `sys.path`). Never construct gateway headers/URLs inline. See `docs/gateway-setup.md`. Subscription plans (`web/llm/subscriptions/`) are the exception: they call the ChatGPT and GitHub Copilot vendors directly with the user's own sign-in.
 - **Commits**: no `Co-Authored-By` lines.
 - **Git verification**: never use `--no-verify` or otherwise bypass, disable, skip, or suppress Git hooks when committing or pushing code, under any circumstances. If a hook fails, fix the failure before continuing.
 - **Human-in-the-loop**: email, Teams, and Slack messages are **draft-only** — never auto-send.
@@ -16,6 +16,8 @@ Two runtime components, run separately in dev:
 
 - `web/` — FastAPI backend. Entrypoint `web.app:app` (uvicorn). `web/app.py` injects `truststore` into SSL **before** any TLS module loads (corporate MITM roots) and runs config migration (`~/.config/teamspoc` → `~/.gator`) before importing `shared`.
 - `shell/` — Electron desktop app (`shell/main.js`). No browser; the UI is the Electron shell. Receives `GATOR_URL` to attach to a dev backend instead of spawning its packaged sidecar.
+
+A third, separate piece is `sidebar/`: the context sidebar as a React + TypeScript package (`aigator-sidebar`) for embedding in other web apps. It has its own `package.json`, takes all data and pins from the host through props, and must not reference `window.gatorShell`, `app.js` globals or `/api/*` outside `sidebar/src/adapters/`. The desktop app does not load it; `web/static/third-pane.js` is still the desktop sidebar. See `sidebar/README.md`.
 
 Mutable shared state lives in `web/shared.py` (`shared.cfg`, `shared.TOOLS`, `shared.TOOL_DISPATCH`, …). Route modules under `web/routes/` import `shared` to avoid circular deps with `app.py`.
 
@@ -69,6 +71,7 @@ Reload behavior: `web/*.py` → uvicorn hot-reloads; `web/static/` → Ctrl+R in
 uv run pytest -q                                    # whole suite
 uv run pytest tests/<area>/test_x.py::test_y -v     # single test
 uv run pytest -q tests/test_desktop_packaging.py    # pre-release packaging checks
+npm --prefix sidebar ci && npm --prefix sidebar run typecheck && npm --prefix sidebar test   # sidebar package
 ```
 
 - `pytest.ini`: `asyncio_mode = auto` (async tests need no marker).
@@ -106,16 +109,18 @@ npm --prefix shell run dist -- --win --x64 --publish never   # or --mac/--linux
 
 `npm run dist` auto-runs `packaging/sync_version.py` (syncs `version.txt` → `shell/package.json`). Output: `dist/installers/`. Packages are unsigned locally. Publishing a GitHub release triggers `.github/workflows/release-desktop.yml` (Win x64, macOS x64/arm64, Linux x64).
 
+A local `npm run dist` needs `uv run python tools/generate_third_party_notices.py` run first (it writes `dist/THIRD_PARTY_NOTICES.txt`), or `extraResources` fails.
+
 ## OpenCode integration
 
-OpenCode runs as a bare PTY process (`opencode-bare` in `web/generic_agent.py`), resolved on PATH like claude/codex/crush and routed through the gateway via injected config. AI Gator does not bundle or pin it; users install it with `npm install -g opencode-ai`.
+`web/skills/opencode_agent/instance_manager.py` owns one `opencode serve` subprocess per project (ports 8100–8200, idle-reaped after 30 min). Per-project spawn locks prevent duplicate servers. The explore subagent is hardcoded to `gator-gateway/gpt-4.1` regardless of the project's main model. This Gator instance's identity = its uvicorn `--port` (derived from argv, not an env var).
 
 ## Microsoft Graph API rules
 
 - **Never use `$filter` on the `id` property** — Graph does not support it. Always fetch a resource by ID using its direct path (e.g. `/me/messages/{id}`), not a filter query.
 - **Percent-encode IDs used as path segments** — Graph immutable IDs contain `/`, `+`, `=` which must be encoded (use `safe=""` in `urllib.parse.quote`) so Graph receives them as a single opaque segment, not split path components.
-- **Distinguish ID types before fetching** — Graph immutable IDs are ~170 chars. Short IDs (~40 chars) are OWA/EWS format and will fail direct Graph path lookups. If a stored ID is short/wrong-format, the bug is upstream in whatever stored it, not in the fetch code.
-- **Fallback order for unknown ID types**: direct path first → conversationId filter second (`$filter=conversationId eq '...'` IS supported) → surface a clear error. Do not silently swallow 400s and retry the same broken approach.
+- **Distinguish ID types before fetching** — Graph immutable IDs are ~170 chars. Short IDs (~40 chars) are OWA/EWS format and will fail direct Graph path lookups. Resolve them with `translateExchangeIds` (see the fallback order below) before fetching, and store the resolved restId so a later approve or handoff does not re-fail.
+- **Fallback order for unknown ID types**: direct path first → `translateExchangeIds` second (restImmutableEntryId → restId) → conversationId filter third (`$filter=conversationId eq '...'` IS supported) → surface a clear error. This lives in one place: `resolve_graph_message_id` in `web/skills/_m365/helpers.py`. On a send path, do not fall back to a conversationId — replying to whichever message is newest in the thread addresses a recipient the approval card never showed; pass `allow_conversation=False` to refuse it. Do not silently swallow 400s and retry the same broken approach.
 - **`GraphClient.get()` leaves `/` unencoded** — it uses `safe="/:..."` so a `/` inside an ID is NOT encoded and splits the path. Always pre-encode IDs with `urllib.parse.quote(id, safe="")` before interpolating into any Graph path, including GETs.
 - **`GraphClient.post()` / `patch()` / `delete()` do no encoding at all** — never interpolate a raw Graph ID into these paths. Pre-encode with `urllib.parse.quote(id, safe="")` every time.
 - **Non-Graph integrations (Slack, Jira, Confluence, GitHub) are safe** — their IDs are alphanumeric and never need encoding. These rules apply only to Microsoft Graph.

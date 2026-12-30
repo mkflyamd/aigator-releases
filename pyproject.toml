@@ -14,7 +14,7 @@ dependencies = [
   "ddgs>=9.0.0",
   "faster-whisper==1.2.1",
   "fastapi",
-  "filelock>=4.2.1",
+  "filelock>=4.3.0",
   "httpx",
   "jsonschema",
   "lxml>=5.0.0",
@@ -27,7 +27,7 @@ dependencies = [
   "playwright-stealth",
   "plyer",
   "psutil>=5.9",
-  "pypdf>=6.16.1",
+  "pypdf>=7.2.0",
   "python-docx",
   "python-multipart",
   "python-pptx",
@@ -39,7 +39,7 @@ dependencies = [
   "pywin32; sys_platform == 'win32'",
   "pywinpty; sys_platform == 'win32'",
   "keyring>=25; sys_platform != 'win32'",
-  "cryptography; sys_platform != 'win32'",
+  "cryptography",
 ]
 
 [dependency-groups]
@@ -50,6 +50,10 @@ dev = [
   "pytest",
   "pytest-asyncio",
   "pytest-httpserver",
+]
+usage-sync = [
+  "cryptography",
+  "pymysql>=1.1",
 ]
 
 [tool.uv]

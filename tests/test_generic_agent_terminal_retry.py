@@ -38,10 +38,8 @@ def test_restart_waits_for_backend_cleanup_before_spawning_replacement():
     )[0]
     assert "const cleanedUp = await _genAgentCloseBackendSession(state, sess);" in restart
     assert "_genAgentCloseSession(tabId, ptyId, true);" in restart
-    assert (
-        "_genAgentStart(tabId, sess.agent || state.agent, state.projectId, state.repoPath"
-        in restart
-    )
+    assert "sess.agent || state.agent," in restart
+    assert "sess.cwd || _genAgentFolder(state)" in restart
     assert restart.index("await _genAgentCloseBackendSession") < restart.index("_genAgentStart")
 
 
@@ -57,7 +55,7 @@ def test_suspended_terminal_offers_resume_and_restart_resumes_the_stored_session
     )[0]
     assert "sess._dead = true;" in handler
     assert "sess._resumeId = msg.session_id || null;" in handler
-    assert "_genAgentShowRestartOverlay(sess, msg.data || 'Suspended - click to resume');" in handler
+    assert "_genAgentShowRestartOverlay(sess, msg.data || 'Suspended - click to resume', true);" in handler
     restart = SOURCE.split("async function _genAgentRestartSession", 1)[1].split(
         "function _genAgentShowStartPrompt", 1
     )[0]
@@ -75,7 +73,7 @@ def test_a_failed_resume_offers_a_resume_retry_not_a_fresh_start():
     )[0]
     assert "errMsg, resumeId) {" in SOURCE
     assert "resumeId ? 'Resume' : 'Start'" in prompt
-    assert "_genAgentStart(tabId, agent, projectId, repoPath, resumeId ? { resumeId } : undefined)" in " ".join(
+    assert "_genAgentStart(tabId, agent, projectId, folder, resumeId ? { resumeId } : undefined)" in " ".join(
         prompt.split()
     )
 

@@ -37,6 +37,7 @@ function _ocSpawnTerm(sess) {
     fontSize: 13,
     cursorBlink: true,
     theme: _ocXtermTheme(),
+    minimumContrastRatio: typeof _caXtermMinContrast === 'function' ? _caXtermMinContrast() : 1,
     scrollback: 5000,
     // convertEol: false — TUI apps (Crush, Claude Code, OpenCode) send raw
     // ANSI escape sequences with precise cursor positioning and their own \r\n
@@ -46,10 +47,12 @@ function _ocSpawnTerm(sess) {
     // convertEol: true because it's designed for shell command output (bare
     // \n from a command should wrap); this terminal is for TUI apps.
     convertEol: false,
+    linkHandler: window.gatorTermLinkHandler,
   });
   sess.fitAddon = new FitAddon.FitAddon();
   sess.term.loadAddon(sess.fitAddon);
   sess.term.open(sess.container);
+  sess.term.onTitleChange((title) => _ocFollowProgramTitle(sess, title));
 
   sess.container.addEventListener(
     'paste',
@@ -106,20 +109,46 @@ function _ocSpawnTerm(sess) {
       }
     }
     _ocNoteEcho(sess);
+    globalThis.agentStartup?.noteInput(sess, data);
     sess.ws.send(JSON.stringify({ type: 'input', data }));
   });
 }
 
+// Every real size change makes the agent repaint its whole screen and leave a ghost copy, so a
+// resize frame goes out only when the size differs from the last one sent for this session.
+function _ocSendSize(sess) {
+  if (!sess.term || !sess.ws || sess.ws.readyState !== WebSocket.OPEN) return false;
+  const { cols, rows } = sess.term;
+  const last = sess._sentSize;
+  if (last && last.cols === cols && last.rows === rows) return false;
+  sess._sentSize = { cols, rows };
+  sess.ws.send(JSON.stringify({ type: 'resize', cols, rows }));
+  return true;
+}
+
+// A pane squeezed below a few rows is mid-layout, not a size worth telling the agent about.
+const _OC_MIN_FIT_HEIGHT = 60;
+
 function _ocFit(sess) {
   if (!sess || !sess.fitAddon || !sess.term || sess._parked) return;
+  if (sess._replayingSizes && sess._replayWs === sess.ws) return;
   const el = sess.container;
-  if (!el || !el.offsetParent || el.clientWidth < 40) return;
+  if (!el || !el.offsetParent || el.clientWidth < 40 || el.clientHeight < _OC_MIN_FIT_HEIGHT) {
+    return;
+  }
   const prevCols = sess.term.cols;
   const prevRows = sess.term.rows;
   try {
     sess.fitAddon.fit();
+    sess._ocFitted = true;
   } catch (_) {
     /* not visible yet */
+  }
+  // Output written while hidden leaves xterm's scroll area a screen short; fit() no-ops at the same size.
+  try {
+    sess.term._core?.viewport?.syncScrollArea?.(true);
+  } catch (_) {
+    /* xterm internals changed */
   }
   // Only send resize + clear if dimensions actually changed. Sending a
   // resize when nothing changed makes TUI apps redraw needlessly; clearing
@@ -132,16 +161,65 @@ function _ocFit(sess) {
   // before the session has produced visible output; after that, let the PTY's
   // resize notification drive the application's normal redraw.
   if (!sess._hasOutput) sess.term.reset();
-  if (sess.ws && sess.ws.readyState === WebSocket.OPEN) {
+  // A frame that never reached the agent gets no repaint, so there is no ghost to trim.
+  if (_ocSendSize(sess)) {
     _ocNoteEcho(sess);
-    sess.ws.send(
-      JSON.stringify({
-        type: 'resize',
-        cols: sess.term.cols,
-        rows: sess.term.rows,
-      }),
-    );
+    if (sess._hasOutput) {
+      sess._trimArmed = true;
+      _ocTrimSoon(sess);
+    }
   }
+}
+
+// The agent repaints its whole screen on a real resize and xterm's reflow wraps the old one
+// differently, so a screenful of ghost lands in scrollback. Once the repaint has gone quiet, drop
+// the scrollback in xterm only (nothing goes to the PTY; History keeps the full session). Skipped
+// while the user has scrolled up or the alternate buffer is showing.
+const _OC_TRIM_QUIET_MS = 300;
+
+function _ocTrimSoon(sess) {
+  clearTimeout(sess._trimTimer);
+  sess._trimTimer = setTimeout(() => {
+    const term = sess.term;
+    if (!sess._trimArmed || !term || sess._closing) return;
+    sess._trimArmed = false;
+    term.write('', () => {
+      const buf = term.buffer.active;
+      if (buf.type !== 'normal' || buf.viewportY !== buf.baseY) return;
+      term.write('\x1b[3J');
+    });
+  }, _OC_TRIM_QUIET_MS);
+}
+
+// A reconnect replays the buffered output together with the sizes the agent drew it at, so it lays
+// out as drawn. xterm queues writes but resizes at once, so each resize waits behind the output
+// written before it. The pane's own size comes back when the replay ends; nothing goes to the PTY.
+function _ocReplaySize(sess, cols, rows) {
+  const term = sess.term;
+  if (!term || !Number.isInteger(cols) || !Number.isInteger(rows) || cols < 2 || rows < 1) return;
+  if (!sess._replayingSizes || sess._replayWs !== sess.ws) {
+    sess._replayingSizes = true;
+    sess._replayWs = sess.ws;
+    sess._replayPane = { cols: term.cols, rows: term.rows };
+  }
+  term.write('', () => term.resize(cols, rows));
+}
+
+function _ocReplayEnd(sess) {
+  const term = sess.term;
+  if (!term || !sess._replayingSizes) return;
+  term.write('', () => {
+    sess._replayingSizes = false;
+    let size = null;
+    try {
+      size = sess.fitAddon && sess.fitAddon.proposeDimensions();
+    } catch (_) {
+      /* not visible yet */
+    }
+    if (!size || !(size.cols > 0) || !(size.rows > 0)) size = sess._replayPane;
+    if (size.cols !== term.cols || size.rows !== term.rows) term.resize(size.cols, size.rows);
+    _ocSendSize(sess);
+  });
 }
 
 function _ocGuardSize(sess) {
@@ -154,6 +232,51 @@ function _ocGuardSize(sess) {
   });
   observer.observe(sess.container);
   sess._sizeObserver = observer;
+}
+
+const _OC_GENERIC_TITLES = new Set(['claude', 'claude code', 'opencode', 'crush', 'codex']);
+const _OC_TITLE_MAX = 40;
+
+// Claude Code prefixes its title with a status glyph that animates while it works (✳ idle, ◐/◑ busy).
+function _ocCleanProgramTitle(raw) {
+  let t = String(raw == null ? '' : raw)
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/^[\p{So}\p{Sk}\p{Z}\s*·•]+/u, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (_OC_GENERIC_TITLES.has(t.toLowerCase())) return '';
+  if (t.length > _OC_TITLE_MAX) t = t.slice(0, _OC_TITLE_MAX - 1).trimEnd() + '…';
+  return t;
+}
+
+// A manual rename sets sess._manualRename, which ends the following for good.
+function _ocFollowProgramTitle(sess, raw) {
+  if (sess.agent === 'terminal' || sess._closing || sess._manualRename) return;
+  const title = _ocCleanProgramTitle(raw);
+  if (!title || title === sess.label) return;
+  if (typeof _genAgentEditing !== 'undefined' && _genAgentEditing) {
+    // Re-rendering now would destroy the open rename input. xterm does not replay
+    // title events, so keep the latest one and apply it when editing ends.
+    sess._pendingTitle = title;
+    return;
+  }
+  sess.label = title;
+  if (typeof _genAgentRenderTabs === 'function') _genAgentRenderTabs(sess.tabId);
+}
+
+// Applies titles held back during a rename; returns true if any label changed.
+function _ocApplyPendingTitles(state) {
+  let changed = false;
+  state.order.forEach((id) => {
+    const sess = state.sessions[id];
+    if (!sess || !sess._pendingTitle) return;
+    const title = sess._pendingTitle;
+    sess._pendingTitle = null;
+    if (sess._manualRename || sess._closing || title === sess.label) return;
+    sess.label = title;
+    changed = true;
+  });
+  return changed;
 }
 
 function _ocHeaderTabStripId() {

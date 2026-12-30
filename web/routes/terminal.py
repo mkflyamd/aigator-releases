@@ -20,6 +20,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 import pty_client
 from pty_session import PtySession
 from pty_spawn import spawn_pty
+from remote import keystrokes
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -98,6 +99,10 @@ def _adopt_pty_session(session_id: str) -> PtySession | None:
             logger.exception("could not adopt PTY session %s from the host", session_id)
             return None
         entry = PtySession(remote, start_offset=remote.start_offset)
+        # The wrapper was just built, but the session began when the host spawned it.
+        created_at = status.get("created_at")
+        if isinstance(created_at, (int, float)):
+            entry.created_at = created_at
         # The host replays its retained output into the new buffer on a reader
         # thread. A client resuming at its last seq must not see a short stream
         # end and mistake it for a different stream, so wait for the replay. If
@@ -124,7 +129,7 @@ def _list_host_sessions(strict: bool = False) -> list[dict]:
     key = pty_client.instance_key()
     info = pty_client.find_host(key)
     if info is None:
-        if strict and pty_client.host_process_running(key):
+        if strict and pty_client.host_alive_but_unreachable(key):
             raise pty_client.HostError("the PTY host did not answer")
         return []
     try:
@@ -132,7 +137,7 @@ def _list_host_sessions(strict: bool = False) -> list[dict]:
     except pty_client.HostError:
         logger.warning("could not ask the PTY host for sessions", exc_info=True)
         if strict:
-            raise pty_client.HostError("the PTY host did not answer") from None
+            raise
         return []
 
 
@@ -154,7 +159,7 @@ def session_owner(session_id: str, strict: bool = False) -> dict[str, str] | Non
     """The project and agent labels a session was created with, or None when they
     are unknown. A session this backend created carries them; one adopted from the
     PTY host after a restart is looked up there. With `strict`, a host that does
-    not answer raises pty_client.HostError instead of reading as "no labels".
+    not answer raises HostError instead of reading as "no labels".
     Blocking (loopback socket)."""
     meta = getattr(_pty_sessions.get(session_id), "meta", None)
     return meta or host_session_labels(session_id, strict) or None
@@ -173,6 +178,37 @@ def find_host_session(owner: dict[str, str]) -> str | None:
         and all((s.get("meta") or {}).get(k) == v for k, v in owner.items())
     ]
     return mine[-1] if mine else None
+
+
+def pty_pid_map(strict: bool = False) -> dict[int, str]:
+    """Child pid -> PTY id for every live PTY, including ones the PTY host still
+    holds that this backend has not adopted yet (after a restart). Blocking.
+    When the host cannot be listed, return what this process knows, or raise
+    HostError if strict."""
+    owners = {}
+    for sid, entry in list(_pty_sessions.items()):
+        if entry.pid and not entry.done:
+            owners[entry.pid] = sid
+    if pty_client.host_enabled():
+        info = pty_client.find_host(pty_client.instance_key())
+        if info is not None:
+            try:
+                sessions = pty_client.host_request(info, {"op": "list"}).get("sessions", [])
+            except pty_client.HostError as exc:
+                if strict:
+                    raise
+                logger.warning("pty_pid_map: PTY host list failed, owners incomplete: %s", exc)
+                return owners
+            for s in sessions:
+                if strict and "pid" not in s:
+                    raise pty_client.HostError("PTY host did not report session pids")
+                if s.get("pid") and not s.get("done"):
+                    owners.setdefault(s["pid"], s["id"])
+        elif pty_client.host_alive_but_unreachable(pty_client.instance_key()):
+            if strict:
+                raise pty_client.HostError("PTY host is running but did not answer")
+            logger.warning("pty_pid_map: PTY host did not answer, owners incomplete")
+    return owners
 
 
 def _create_remote_pty_session(
@@ -242,7 +278,7 @@ def create_pty_session(
         )
     if entry is None:
         pty = spawn_pty(cols=cols, rows=rows, command=command, env=env, cwd=cwd)
-        entry = PtySession(pty)
+        entry = PtySession(pty, initial_size=(cols, rows))
     entry.meta = dict(meta) if meta else None
     _pty_sessions[session_id] = entry
     return entry
@@ -252,11 +288,21 @@ def live_pty_labels(strict: bool = False) -> dict[str, dict]:
     """id -> labels for every live PTY: those the PTY host holds (including ones
     this backend has not adopted since a restart) and in-process ones. With `strict`,
     a host that does not answer raises pty_client.HostError instead of reading as "none".
+    An agent that learns its session id after launch has it filled in once a hook recorded it.
     Blocking."""
+    import agent_capabilities
+    import agent_mcp
+
     found = {s["id"]: s.get("meta") or {} for s in _list_host_sessions(strict) if not s.get("done")}
     for session_id, entry in list(_pty_sessions.items()):
         if not entry.done and session_id not in found:
             found[session_id] = entry.meta or {}
+    launched = dict(found)
+    for pty_id, meta in launched.items():
+        if not meta.get("session_id") and agent_capabilities.session_from_hook(meta.get("agent")):
+            recorded = agent_mcp.recorded_session(pty_id, meta.get("agent"), launched)
+            if recorded:
+                found[pty_id] = {**meta, "session_id": recorded}
     return found
 
 
@@ -385,6 +431,36 @@ def _suspended_payload(record: dict) -> dict:
     return payload
 
 
+async def _send_replay(ws: WebSocket, entry: PtySession, data: str, end: int, fresh: bool) -> None:
+    """Send the buffered output a (re)connecting client missed, with the terminal sizes it was
+    drawn at in between, so the client lays it out the way the agent did."""
+    start = end - len(data)
+    events = entry.size_events(start if fresh else start - 1, end)
+    initial = entry.size_at(start) if fresh else None
+    if initial is None and not events:
+        await ws.send_text(json.dumps({"type": "output", "data": data, "seq": end}))
+        return
+    if initial:
+        await ws.send_text(
+            json.dumps({"type": "replay_size", "cols": initial[0], "rows": initial[1]})
+        )
+    pos = start
+    for i, (off, cols, rows) in enumerate(events):
+        if i + 1 < len(events) and events[i + 1][0] == off:
+            continue  # two resizes with no output between: only the last one shows
+        if off > pos:
+            await ws.send_text(
+                json.dumps({"type": "output", "data": data[pos - start : off - start], "seq": off})
+            )
+            pos = off
+        await ws.send_text(json.dumps({"type": "replay_size", "cols": cols, "rows": rows}))
+    if end > pos:
+        await ws.send_text(
+            json.dumps({"type": "output", "data": data[pos - start :], "seq": end})
+        )
+    await ws.send_text(json.dumps({"type": "replay_end"}))
+
+
 @router.websocket("/api/terminal/agent")
 async def agent_terminal_ws(ws: WebSocket, session_id: str, seq: int = 0):
     """Named PTY WebSocket for coding agent sessions.
@@ -452,6 +528,9 @@ async def agent_terminal_ws(ws: WebSocket, session_id: str, seq: int = 0):
             seq = end
         else:
             seq = start_seq if start_seq <= end else 0
+        # A replay of a fresh terminal (or one that must repaint) starts from the oldest
+        # retained output, whatever the client's seq was.
+        fresh = seq <= entry.first_offset
         # The replay begins mid-stream when the buffer has already dropped what
         # this client would have seen next; tell it so it can repaint.
         if seq < entry.first_offset:
@@ -461,17 +540,22 @@ async def agent_terminal_ws(ws: WebSocket, session_id: str, seq: int = 0):
                 entry.unsubscribe(wake)
                 return
         try:
+            replaying = True
             while not stop.is_set():
                 wake.clear()
                 finished = entry.done
                 data, seq = entry.read_from(seq)
                 if data:
                     try:
-                        await ws.send_text(
-                            json.dumps({"type": "output", "data": data, "seq": seq})
-                        )
+                        if replaying:
+                            await _send_replay(ws, entry, data, seq, fresh)
+                        else:
+                            await ws.send_text(
+                                json.dumps({"type": "output", "data": data, "seq": seq})
+                            )
                     except Exception:
                         return
+                replaying = False
                 if finished:
                     break
                 await wake.wait()
@@ -528,7 +612,7 @@ async def agent_terminal_ws(ws: WebSocket, session_id: str, seq: int = 0):
                 data = msg.get("data", "")
                 if data:
                     entry.size_owner = ws
-                    entry.last_user_input = time.time()
+                    keystrokes.stamp(entry, data, answering=lambda: keystrokes.answering_a_prompt(session_id))
                     try:
                         entry.write(data)
                     except Exception:
@@ -543,7 +627,9 @@ async def agent_terminal_ws(ws: WebSocket, session_id: str, seq: int = 0):
             elif mtype == "resize" and entry.size_owner in (None, ws):
                 entry.size_owner = ws
                 try:
-                    entry.resize(int(msg.get("cols", 80)), int(msg.get("rows", 24)))
+                    await asyncio.to_thread(
+                        entry.resize, int(msg.get("cols", 80)), int(msg.get("rows", 24))
+                    )
                 except Exception:
                     pass
     except WebSocketDisconnect:
@@ -627,7 +713,7 @@ async def terminal_ws(ws: WebSocket):
                 cols = int(msg.get("cols", 80))
                 rows = int(msg.get("rows", 24))
                 try:
-                    pty.resize(cols, rows)
+                    await asyncio.to_thread(pty.resize, cols, rows)
                 except Exception:
                     pass
     except WebSocketDisconnect:

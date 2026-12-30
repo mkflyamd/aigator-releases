@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 from PIL import Image
@@ -407,3 +408,25 @@ def test_linux_deb_depends_on_bubblewrap_and_docs_explain_it():
     from web.sandbox.launcher_linux import BWRAP_BLOCKED
 
     assert "Linux: bubblewrap" in BWRAP_BLOCKED
+
+
+def test_shell_files_required_at_startup_are_bundled():
+    shell = ROOT / "shell"
+    build = json.loads((shell / "package.json").read_text(encoding="utf-8"))["build"]
+    bundled = set(build["files"])
+    missing, seen = set(), set()
+
+    def walk(name):
+        if name in seen:
+            return
+        seen.add(name)
+        source = (shell / name).read_text(encoding="utf-8")
+        for target in re.findall(r"require\(['\"]\./([^'\"]+)['\"]\)", source):
+            dep = target if target.endswith(".js") else target + ".js"
+            if dep not in bundled:
+                missing.add(dep)
+            if (shell / dep).is_file():
+                walk(dep)
+
+    walk("main.js")
+    assert missing == set()

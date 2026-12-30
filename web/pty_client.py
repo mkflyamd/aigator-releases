@@ -15,6 +15,8 @@ import threading
 import time
 from pathlib import Path
 
+import psutil
+
 from pty_host import (
     PROTOCOL_VERSION,
     host_command,
@@ -70,16 +72,15 @@ def find_host(key: str) -> dict | None:
     return probe(key)
 
 
-def host_process_running(key: str) -> bool:
-    """True if the host file names a process that is still running. With a host that
-    did not answer, this tells a hung host from a stale file left by one that died."""
+def host_alive_but_unreachable(key: str) -> bool:
+    """True when the host file names a running process that find_host could not reach
+    (slow hello, other protocol version). Its terminals exist but cannot be listed.
+    A missing or stale host file means there is no host holding anything."""
     try:
         pid = int(json.loads(host_file(key).read_text(encoding="utf-8"))["pid"])
-        import psutil
-
-        return psutil.pid_exists(pid)
     except (OSError, ValueError, KeyError, TypeError):
         return False
+    return psutil.pid_exists(pid)
 
 
 def _launch_host(key: str) -> None:
@@ -126,6 +127,7 @@ def ensure_host(key: str) -> dict | None:
 
 def _connect(info: dict, timeout: float = _CONNECT_TIMEOUT):
     sock = socket.create_connection(("127.0.0.1", int(info["port"])), timeout)
+    reader = None
     try:
         sock.settimeout(timeout)
         reader = sock.makefile("rb")
@@ -135,6 +137,8 @@ def _connect(info: dict, timeout: float = _CONNECT_TIMEOUT):
             raise HostError(f"host refused connection: {reply.get('error')}")
         return sock, reader
     except BaseException:
+        if reader is not None:
+            reader.close()
         sock.close()
         raise
 
@@ -162,6 +166,9 @@ def host_request(info: dict, msg: dict, timeout: float = _CONNECT_TIMEOUT) -> di
     except (OSError, ValueError) as exc:
         raise HostError(f"PTY host request failed: {exc}") from exc
     finally:
+        # makefile() keeps the fd open until the reader is closed too; a timed-out
+        # create must actually hang up so the host sees the caller is gone.
+        reader.close()
         sock.close()
 
 
@@ -186,6 +193,15 @@ class RemotePty:
         self.start_offset = int(reply["start"])
         self.end_offset = int(reply.get("end", self.start_offset))
         self._sock.settimeout(None)
+        self._size_listener = None
+
+    def set_size_listener(self, listener) -> None:
+        """listener(offset, cols, rows) is called, from read(), for each size the host reports."""
+        self._size_listener = listener
+
+    def wait_readable(self, timeout: float) -> bool:
+        # The host sends sizes in-band with output, so a mirror never needs to poll.
+        return True
 
     def read(self, n: int = 4096) -> str:
         while True:
@@ -200,6 +216,10 @@ class RemotePty:
             kind = msg.get("t")
             if kind == "out":
                 return msg["data"]
+            if kind == "size":
+                if self._size_listener:
+                    self._size_listener(int(msg["off"]), int(msg["cols"]), int(msg["rows"]))
+                continue
             if kind == "exit":
                 self._alive = False
                 raise EOFError

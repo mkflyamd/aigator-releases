@@ -55,6 +55,7 @@ class ChatTaskStore:
             "chunks": [],
             "done": False,
             "cancelled": False,
+            "errored": False,
             "context_id": context_id,
             "created_at": time.monotonic(),
             "subscribers": [],
@@ -78,6 +79,16 @@ class ChatTaskStore:
             return
         task["done"] = True
         self._notify_subscribers(task)
+
+    def mark_error(self, task_id: str) -> None:
+        """The turn emitted an error event (LLM error, stall, step limit). The message queue pauses behind it."""
+        task = self._store.get(task_id)
+        if task is not None:
+            task["errored"] = True
+
+    def had_error(self, task_id: str) -> bool:
+        task = self._store.get(task_id)
+        return bool(task and task["errored"])
 
     def cancel(self, task_id: str) -> bool:
         task = self._store.get(task_id)
@@ -148,6 +159,40 @@ class ChatTaskStore:
         if task is None:
             return []
         return task["chunks"][from_seq:to_seq]
+
+    def context_of(self, task_id: str) -> str | None:
+        task = self._store.get(task_id)
+        return task["context_id"] if task else None
+
+    def active_task_for(self, context_id: str) -> str | None:
+        """Return the id of a turn still alive on this context, else None.
+
+        A reply that finished on its own (`done`, never stopped) is not live: the
+        per-context turn lock serializes the next turn behind its unwinding. A
+        stopped turn stays live until its asyncio task ends, because the next turn
+        must not register while it still holds the lock.
+        """
+        for task_id, task in self._store.items():
+            if task["context_id"] != context_id:
+                continue
+            if task["done"] and not task["cancelled"]:
+                continue
+            asyncio_task = task.get("asyncio_task")
+            if asyncio_task is not None:
+                if not asyncio_task.done():
+                    return task_id
+            elif not task["done"] and not task["cancelled"]:
+                return task_id
+        return None
+
+    async def wait_for_task_end(self, task_id: str, timeout: float) -> bool:
+        """Wait for a turn's asyncio task to finish. True if it has ended."""
+        task = self._store.get(task_id)
+        asyncio_task = task.get("asyncio_task") if task else None
+        if asyncio_task is None or asyncio_task.done():
+            return True
+        await asyncio.wait({asyncio_task}, timeout=timeout)
+        return asyncio_task.done()
 
     def get_context_id(self, task_id: str) -> str | None:
         task = self._store.get(task_id)

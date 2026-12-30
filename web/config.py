@@ -7,6 +7,7 @@ import uuid
 import os
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import secure_store
@@ -95,8 +96,8 @@ PATCHABLE_CONFIG_KEYS = frozenset({
     "privacy_mode",     # true = logs and telemetry omit tool names, file paths and error detail
     "browser_native",   # true → use installed Chrome/Edge via CDP instead of Playwright Chromium
     "browser_prefer",   # chrome | edge | auto (used when browser_native=true)
-    "browser_profile",        # gator | personal (used when browser_native=true)
-    "browser_profile_name",   # Chrome profile directory name e.g. "Default", "Profile 1" (personal mode)
+    "browser_profile",        # legacy: gator | personal — personal no longer opens CDP
+    "browser_profile_name",   # legacy Chrome profile directory name; no longer used
     # LLM Gateway
     "llm_gateway_url",
     "llm_gateway_key_header",
@@ -210,6 +211,18 @@ def _read_config_file() -> dict:
         except Exception:
             pass
     return {}
+
+
+def config_is_readable() -> bool:
+    """True when there is no config file yet, or the file parses as an object. False means the file exists but is
+    corrupt: `load_config` treats that as empty, which is right for reading but wrong for anything that deletes what
+    the config fails to mention. A caller that would delete based on an empty list must check this first."""
+    if not CONFIG_FILE.exists():
+        return True
+    try:
+        return isinstance(json.loads(CONFIG_FILE.read_text()), dict)
+    except Exception:
+        return False
 
 
 def _scrub_config_copies() -> None:
@@ -359,6 +372,22 @@ def _refresh_backup(target: Path) -> None:
         _log.warning("Could not refresh config backup: %s", exc)
 
 
+# Windows refuses to replace a file that another handle (a reader, an indexer, antivirus) holds open for a moment.
+_REPLACE_ATTEMPTS = 8
+_REPLACE_BACKOFF_SECONDS = 0.05
+
+
+def _replace_with_retry(src, dst) -> None:
+    for attempt in range(_REPLACE_ATTEMPTS):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == _REPLACE_ATTEMPTS - 1:
+                raise
+            time.sleep(_REPLACE_BACKOFF_SECONDS * (attempt + 1))
+
+
 def _atomic_write_json(data: dict, target: Path) -> None:
     fd, tmp_name = tempfile.mkstemp(prefix="config.", suffix=".tmp", dir=target.parent)
     try:
@@ -366,7 +395,7 @@ def _atomic_write_json(data: dict, target: Path) -> None:
             json.dump(data, handle, indent=2)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_name, target)
+        _replace_with_retry(tmp_name, target)
     finally:
         try:
             if os.path.exists(tmp_name):
@@ -419,6 +448,11 @@ def update_config(mutator) -> dict:
         return updated
 
 
+def llm_profiles_with_plans(cfg: dict) -> list[dict]:
+    # Plans sit under their own key so a rolled-back build never reads one as an OpenAI profile.
+    return [*cfg.get("llm_profiles", []), *cfg.get("subscription_profiles", [])]
+
+
 def sync_active_llm_profile(cfg: dict) -> None:
     """Resolve the active LLM profile from *cfg* and load it into the runtime
     registry. Shared by startup (web/app.py) and the /api/config/reload-llm
@@ -454,9 +488,11 @@ def sync_active_llm_profile(cfg: dict) -> None:
         except Exception:
             pass  # best-effort — don't block startup if write fails
 
+    all_profiles = llm_profiles_with_plans(cfg)
     active_profile_id = cfg.get("llm_active_profile", "")
-    active_profile = next((p for p in profiles if p.get("id") == active_profile_id), None)
+    active_profile = next((p for p in all_profiles if p.get("id") == active_profile_id), None)
     if active_profile is None and profiles:
+        # Never a plan here: using one spends the user's subscription, so they have to pick it.
         active_profile = profiles[0]
     if not active_profile:
         return

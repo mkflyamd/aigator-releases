@@ -1,0 +1,39 @@
+{
+  "connections": [
+    {
+      "id": "img",
+      "url": "https://images.example/mcp",
+      "transport": "http",
+      "cached_tools": [{ "name": "txt2img" }]
+    },
+    {
+      "id": "no-tools",
+      "url": "https://no-tools.example/mcp",
+      "transport": "http",
+      "cached_tools": []
+    },
+    { "id": "explicit-443", "url": "https://explicit.example:443/mcp", "transport": "http" },
+    { "id": "alt-port", "url": "https://internal.example:8443/mcp", "transport": "http" },
+    { "id": "off", "url": "https://off.example/mcp", "transport": "http", "enabled": false },
+    { "id": "plain", "url": "http://plain.example/mcp", "transport": "http" },
+    { "id": "local", "url": "https://local.example/mcp", "transport": "stdio", "command": "npx" },
+    { "id": "blank", "url": "", "transport": "http" }
+  ],
+  "hosts": ["explicit.example", "images.example", "no-tools.example"],
+  "urls": [
+    { "url": "https://images.example/mcp/a.png?token=abc", "allowed": true },
+    { "url": "https://images.example:443/a.png", "allowed": true },
+    { "url": "https://no-tools.example/a.png", "allowed": true },
+    { "url": "https://explicit.example/a.png", "allowed": true },
+    { "url": "https://images.example:8443/a.png", "allowed": false },
+    { "url": "https://internal.example/a.png", "allowed": false },
+    { "url": "https://internal.example:8443/a.png", "allowed": false },
+    { "url": "https://off.example/a.png", "allowed": false },
+    { "url": "https://plain.example/a.png", "allowed": false },
+    { "url": "http://images.example/a.png", "allowed": false },
+    { "url": "https://local.example/a.png", "allowed": false },
+    { "url": "https://user@images.example/a.png", "allowed": false },
+    { "url": "https://images.example@evil.example/a.png", "allowed": false },
+    { "url": "https://images.example.evil.example/a.png", "allowed": false }
+  ]
+}

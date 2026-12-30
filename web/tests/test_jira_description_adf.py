@@ -25,11 +25,10 @@ def test_multiline_becomes_separate_paragraphs():
     assert doc["content"][0]["content"][0]["text"] == "Context"
 
 
-def test_empty_line_yields_empty_text_node_not_crash():
+def test_empty_line_yields_contentless_paragraph():
     doc = _build_adf_doc("a\n\nb")
-    # blank line still produces a paragraph with an empty text node (valid ADF)
     assert len(doc["content"]) == 3
-    assert doc["content"][1]["content"][0]["text"] == ""
+    assert doc["content"][1] == {"type": "paragraph"}
 
 
 def test_doc_builder_is_the_general_comment_builder():

@@ -19,6 +19,19 @@ def _open(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=_BUSY_TIMEOUT_SECONDS)
 
 
+def _readable_file(db: Path) -> bool:
+    """True only when db can actually be looked at; an unreadable path counts as absent.
+
+    Path.is_file() swallows a missing file but re-raises anything else — a corrupt NTFS
+    record (WinError 1392) does that. One broken vendor database must not take down the
+    whole History panel for every agent.
+    """
+    try:
+        return db.is_file()
+    except OSError:
+        return False
+
+
 def _text_parts(parts) -> str:
     """Joined text of one Crush message's parts, ignoring tool calls, results and pasted files."""
     try:
@@ -40,7 +53,7 @@ def _crush_db(cwd: str) -> Path:
 def scan_crush(home: Path, cwd: str, same_dir: Callable[[str, str], bool]) -> list[dict]:
     """Crush keeps one database per project folder, so the folder is the match."""
     db = _crush_db(cwd)
-    if not db.is_file():
+    if not _readable_file(db):
         return []
     try:
         with _open(db) as con:
@@ -72,7 +85,7 @@ def _opencode_db(home: Path) -> Path:
 def scan_opencode(home: Path, cwd: str, same_dir: Callable[[str, str], bool]) -> list[dict]:
     """OpenCode keeps every project in one database; a session's folder is its directory column."""
     db = _opencode_db(home)
-    if not db.is_file():
+    if not _readable_file(db):
         return []
     try:
         with _open(db) as con:
@@ -143,7 +156,7 @@ def latest_crush_session(cwd: str, since: float | None, known_id: str | None = N
     was touched since this terminal started.
     """
     db = _crush_db(cwd)
-    if not db.is_file():
+    if not _readable_file(db):
         return None
     floor = 0 if since is None else since - SESSION_START_SLACK_SECONDS
     try:

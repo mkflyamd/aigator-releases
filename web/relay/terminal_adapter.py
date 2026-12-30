@@ -16,7 +16,7 @@ _PERMANENT = {"admin_denied", "switched_off", "opted_out", "invalid"}
 
 
 def _endpoint(entry: dict) -> Endpoint:
-    return pty_endpoint(entry["pty_id"], entry["title"] or entry["session_id"], entry["project_id"])
+    return pty_endpoint(entry["pty_id"], entry["title"] or entry["session_id"], entry["project_id"], entry.get("session_id", ""))
 
 
 class TerminalAdapter:
