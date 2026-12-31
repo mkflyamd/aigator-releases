@@ -121,6 +121,29 @@ def test_stop_worker_returns_while_a_task_is_running(tq):
     assert stopped_in_time and worker_stopped, "stop_worker() never returned"
 
 
+def test_stop_worker_cancels_and_finishes_the_running_task(tq):
+    """Stopping the worker must not leave its task running behind it."""
+
+    async def _scenario():
+        await tq.init_db()
+        task_id = await tq.enqueue("do something slow")
+        started = asyncio.Event()
+        await tq.start_worker(_make_hanging_run_fn(started, []))
+        await asyncio.wait_for(started.wait(), timeout=3)
+        running = tq._RUNNING_TASKS[task_id]
+        await tq.stop_worker()
+        finished = running.done()
+        row = await tq.get_task(task_id)
+        if not finished:
+            running.cancel()
+            await asyncio.wait({running})
+        return finished, row
+
+    finished, row = _run(_scenario())
+    assert finished, "the task outlived the worker"
+    assert row["status"] == "cancelled"
+
+
 def test_cancel_still_works_for_a_still_pending_task(tq):
     """Preserves the original, already-correct behavior: a task that
     hasn't started running yet can still be cancelled before the worker
