@@ -184,7 +184,11 @@ const ok = (body) => ({ ok: true, json: async () => body });
   });
   t.byClass('approval-actions')[0].children[0].listeners.click();
   await tick();
-  assert.strictEqual(t.card.dataset.state, 'open', 'nothing was used up, so it can be approved later');
+  assert.strictEqual(
+    t.card.dataset.state,
+    'open',
+    'nothing was used up, so it can be approved later',
+  );
   assert.strictEqual(
     t.byClass('approval-status')[0].children[0].textContent,
     'Gator could not check the file just now.',

@@ -6837,6 +6837,8 @@ function _buildApprovalCard(a) {
     }
     if (link && link.url) status.appendChild(_approvalLink(link.url, link.text));
     status.hidden = !status.firstChild;
+    // What went wrong reads before what to do about it.
+    card.insertBefore(status, state === 'failed' ? note : null);
   };
 
   const decide = async (action) => {

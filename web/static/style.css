@@ -22789,6 +22789,14 @@ a.approval-target {
 .ap-split-btn.is-attention .ap-split-btn-main:hover {
   background: #d97706;
 }
+.ap-split-btn.is-attention {
+  border-color: #f59e0b;
+}
+.ap-split-btn.is-attention .ap-split-btn-dest:not(.is-new-tab) {
+  background: color-mix(in srgb, var(--warn) 15%, transparent);
+  color: color-mix(in srgb, var(--warn) 65%, var(--text));
+  border-left-color: #f59e0b;
+}
 
 /* â”€â”€ Phase 4 setup wizard â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 @keyframes ext-modal-in {
