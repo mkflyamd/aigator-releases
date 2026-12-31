@@ -15,8 +15,8 @@ import run_outcome
 import scheduler
 import task_approvals
 import task_queue
-from routes import tasks as task_routes
 from agent_loop import _make_tool_runner, _single_agent_loop
+from routes import tasks as task_routes
 
 
 def sse(obj):
@@ -346,9 +346,9 @@ async def waiting_run(queue, *tools, answer="Saved a copy for you."):
 
 async def state(queue, task_id):
     task = await queue.get_task(task_id)
-    async with aiosqlite.connect(scheduler.DB_PATH) as db:
-        async with db.execute("SELECT status FROM job_history WHERE task_id=?", (task_id,)) as cur:
-            history = (await cur.fetchone())[0]
+    query = "SELECT status FROM job_history WHERE task_id=?"
+    async with aiosqlite.connect(scheduler.DB_PATH) as db, db.execute(query, (task_id,)) as cur:
+        history = (await cur.fetchone())[0]
     assert history == task["status"], "the job's run line does not follow the task"
     return task["status"], task["reason"]
 
@@ -393,7 +393,7 @@ async def test_an_approved_action_that_breaks_fails_the_run(queue, monkeypatch, 
 
 
 async def test_an_expired_approval_fails_the_run_when_the_list_is_read(queue):
-    task_id, (only,) = await waiting_run(queue)
+    task_id, _ = await waiting_run(queue)
     async with aiosqlite.connect(task_approvals.DB_PATH) as db:
         await db.execute("UPDATE task_approvals SET created_at='2020-01-01T00:00:00+00:00'")
         await db.commit()
