@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import AsyncIterator, Awaitable, Callable
 
 import scheduler as sched
+import task_approvals
 from workflow_runner import (
     OFFICE_SKILLS,
     PlanNode,
@@ -197,15 +198,22 @@ def make_graph_run_fn(bg_run_fn: BgRunFn, judge_call: JudgeCall):
         async def run_step(node: PlanNode, upstream: str, memory: str) -> str:
             if not step_task(node):
                 return upstream
-            collected = await collect_final_text(
-                bg_run_fn(
-                    build_step_prompt(node, upstream, memory, pins_prefix),
-                    skills=step_skills(node, pin_skills),
-                    model=model,
-                ),
-                on_signal=lambda chunk: queue.put_nowait(("chunk", chunk)),
-            )
+            saved: list[str] = []
+            token = task_approvals.saved_in_step.set(saved)
+            try:
+                collected = await collect_final_text(
+                    bg_run_fn(
+                        build_step_prompt(node, upstream, memory, pins_prefix),
+                        skills=step_skills(node, pin_skills),
+                        model=model,
+                    ),
+                    on_signal=lambda chunk: queue.put_nowait(("chunk", chunk)),
+                )
+            finally:
+                task_approvals.saved_in_step.reset(token)
             stats[node.id] = collected
+            if saved:
+                raise RuntimeError("Waiting for your approval, so the steps that depend on this one did not run.")
             if collected.exhausted is not None:
                 raise RuntimeError(f"Stopped at the {collected.exhausted}-step limit before finishing.")
             first_line = collected.text.strip().splitlines()[0:1]

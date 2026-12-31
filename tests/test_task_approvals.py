@@ -272,7 +272,7 @@ async def test_a_name_the_card_cannot_show_as_it_is_is_not_saved(new_name):
 def test_the_card_names_the_current_file_and_the_destination_owner(monkeypatch):
     from skills.onedrive import tools
 
-    names = {"i": "Budget‮.xlsx", "f": "Q3"}
+    names = {"p1": "root", "i": "Budget‮.xlsx", "f": "Q3"}
     monkeypatch.setattr(tools, "_tool_get_onedrive_item", lambda drive, item: {"name": names[item]})
     monkeypatch.setattr(tools, "_od_provider", lambda: SimpleNamespace(
         owner_label=lambda drive, folder: f"{drive}/{folder} owner"))
@@ -281,6 +281,8 @@ def test_the_card_names_the_current_file_and_the_destination_owner(monkeypatch):
     assert out["title"] == "Move Budget.xlsx"
     assert out["renamed_to"] == "Final.xlsx"
     assert out["owner"] == "site/f owner"
+    assert out["source_folder_name"] == "the top folder"
+    assert out["source_owner"] == "teams/p1 owner"
     assert out["source_version"] == SEEN
 
 
@@ -289,7 +291,7 @@ def test_the_card_names_the_file_from_its_version_when_the_item_read_fails(monke
 
     monkeypatch.setattr(tools, "_tool_get_onedrive_item", lambda drive, item: {"error": "throttled"})
     monkeypatch.setattr(ta, "current_version", lambda inputs: {**SEEN, "name": "Budget.xlsx"})
-    monkeypatch.setattr(ta, "_owner_of_destination", lambda inputs: "")
+    monkeypatch.setattr(ta, "_owner_of", lambda drive, folder: "")
     assert REAL_DESCRIBE("file_transfer", {**MOVE, "mode": "move"})["title"] == "Move Budget.xlsx"
 
 
@@ -411,3 +413,39 @@ async def test_a_background_run_saves_its_refused_call_against_its_own_task(queu
 
     await queue._run_task("bg", "p", run_fn)
     assert [a["status"] for a in await ta.list_for_task("bg")] == ["pending"]
+
+
+async def test_a_closed_approval_cannot_be_skipped():
+    await _table()
+    approval_id = await ta.record("t1", "file_transfer", MOVE, DETAILS)
+    assert await ta.claim(approval_id)
+    await ta.finish(approval_id, "approved", {"message": "Moved."})
+    with pytest.raises(HTTPException) as refused:
+        await task_routes.skip_saved_action(approval_id)
+    assert refused.value.status_code == 409
+    assert (await ta.get(approval_id))["status"] == "approved"
+
+
+async def test_an_action_that_cannot_be_saved_is_refused(monkeypatch):
+    await _table()
+    ta.current_task_id.set("task-1")
+
+    async def record(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ta, "record", record)
+    calls = []
+    res = await _unattended(calls)(_tc("file_transfer", MOVE), asyncio.Queue())
+    assert res["error"] == "irreversible_not_allowed_unattended" and calls == []
+    assert await ta.list_for_task("task-1") == []
+
+
+async def test_a_rerun_refreshes_only_what_is_still_waiting():
+    await _table()
+    approval_id = await ta.record("t1", "file_transfer", MOVE, {"title": "old"})
+    assert await ta.record("t1", "file_transfer", MOVE, {"title": "new"}) == approval_id
+    assert (await ta.list_for_task("t1"))[0]["details"] == {"title": "new"}
+    await ta.skip(approval_id)
+    assert await ta.record("t1", "file_transfer", MOVE, {"title": "later"}) == approval_id
+    row = (await ta.list_for_task("t1"))[0]
+    assert (row["status"], row["details"]) == ("skipped", {"title": "new"})

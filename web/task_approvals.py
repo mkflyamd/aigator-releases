@@ -30,6 +30,8 @@ SKIPPED = "skipped"
 FAILED = "failed"
 
 current_task_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("current_task_id", default=None)
+# Set by a workflow step, which must not count as done while one of its actions waits.
+saved_in_step: contextvars.ContextVar[list | None] = contextvars.ContextVar("saved_in_step", default=None)
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS task_approvals (
@@ -116,11 +118,11 @@ def current_version(inputs: dict) -> dict | None:
         return None
 
 
-def _owner_of_destination(inputs: dict) -> str:
+def _owner_of(drive_id: str, folder_id: str) -> str:
     try:
         from skills.onedrive.tools import _od_provider
 
-        return _od_provider().owner_label(inputs["dest_drive_id"], inputs["dest_folder_id"])
+        return _od_provider().owner_label(drive_id, folder_id)
     except Exception:
         return ""
 
@@ -169,7 +171,9 @@ def describe_call(tool: str, inputs: dict) -> dict:
     """What the review card shows, and what the file looked like then. Never raises."""
     inputs = inputs if isinstance(inputs, dict) else {}
     mode = inputs.get("mode") or "move"
-    source, folder = {}, {}
+    source, folder, source_folder = {}, {}, {}
+    version = current_version(inputs)
+    parent_id = (version or {}).get("parent") or ""
     try:
         from skills.onedrive.tools import _tool_get_onedrive_item
 
@@ -177,12 +181,15 @@ def describe_call(tool: str, inputs: dict) -> dict:
             source = _tool_get_onedrive_item(inputs["source_drive_id"], inputs["source_item_id"])
         if inputs.get("dest_drive_id") and inputs.get("dest_folder_id"):
             folder = _tool_get_onedrive_item(inputs["dest_drive_id"], inputs["dest_folder_id"])
+        if parent_id:
+            source_folder = _tool_get_onedrive_item(inputs["source_drive_id"], parent_id)
     except Exception:
-        pass
-    version = current_version(inputs)
+        _log.warning("could not describe the saved action", exc_info=True)
     file_name = _plain(_name_of(source, "") or (version or {}).get("name") or "a file")
     new_name = _plain(inputs.get("new_name") or "")
     folder_name = _plain(_name_of(folder, "the destination folder"))
+    source_name = _plain(_name_of(source_folder, ""))
+    source_name = "the top folder" if source_name == "root" else source_name
     verb = "Copy" if mode == "copy" else "Move"
     return {
         "mode": mode,
@@ -190,24 +197,33 @@ def describe_call(tool: str, inputs: dict) -> dict:
         "file_name": file_name,
         "renamed_to": "" if new_name == file_name else new_name,
         "file_url": source.get("web_url", "") if isinstance(source, dict) else "",
+        "source_folder_name": source_name,
+        "source_folder_url": source_folder.get("web_url", ""),
+        "source_owner": _plain(_owner_of(inputs.get("source_drive_id"), parent_id)) if parent_id else "",
         "folder_name": folder_name,
         "folder_url": folder.get("web_url", "") if isinstance(folder, dict) else "",
-        "owner": _plain(_owner_of_destination(inputs)),
+        "owner": _plain(_owner_of(inputs.get("dest_drive_id"), inputs.get("dest_folder_id"))),
         "source_version": version,
         "irreversible": mode != "copy",
     }
 
 
 async def record(task_id: str, tool: str, inputs: dict, details: dict) -> str:
-    """Save a refused call against its task. Saving the same call twice returns the first id."""
+    """Save a refused call against its task. Saving the same call twice returns the first id.
+
+    A rerun of the task refreshes what is still waiting, so it is compared with the file as it is now.
+    """
     fingerprint = _fingerprint(tool, inputs)
     approval_id = str(uuid.uuid4())
     now = _now()
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
-            "INSERT OR IGNORE INTO task_approvals "
+            "INSERT INTO task_approvals "
             "(approval_id, task_id, tool, inputs, details, fingerprint, status, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?) "
+            "ON CONFLICT(task_id, fingerprint) DO UPDATE SET details=excluded.details, "
+            "created_at=excluded.created_at, updated_at=excluded.updated_at "
+            "WHERE task_approvals.status='pending'",
             (approval_id, task_id, tool, json.dumps(inputs), json.dumps(details), fingerprint, now, now),
         )
         await db.commit()
@@ -215,6 +231,9 @@ async def record(task_id: str, tool: str, inputs: dict, details: dict) -> str:
             "SELECT approval_id FROM task_approvals WHERE task_id=? AND fingerprint=?", (task_id, fingerprint)
         ) as cur:
             row = await cur.fetchone()
+    waiting = saved_in_step.get()
+    if waiting is not None:
+        waiting.append(tool)
     return row[0] if row else approval_id
 
 

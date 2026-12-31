@@ -92,7 +92,7 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 function build(approval, reply) {
   const calls = [];
   const context = {
-    document: { createElement: (t) => new El(t) },
+    document: { createElement: (t) => new El(t), getElementById: () => null },
     fetch: async (url, opts) => {
       calls.push([url, opts && opts.method]);
       return reply;
@@ -130,7 +130,7 @@ const ok = (body) => ({ ok: true, json: async () => body });
     'Move <b>Budget</b>.xlsx',
     'text only',
   );
-  const link = t.byClass('approval-target')[0];
+  const link = t.byClass('approval-target')[1];
   assert.strictEqual(link.href, 'https://contoso.sharepoint.com/q3');
   assert.strictEqual(link.rel, 'noopener noreferrer');
   const [approve, skip] = t.byClass('approval-actions')[0].children;
@@ -202,10 +202,10 @@ const ok = (body) => ({ ok: true, json: async () => body });
     { ...open, details: { ...open.details, owner: "Priya Shah's OneDrive" } },
     ok({}),
   );
-  assert.strictEqual(owned.byClass('approval-owner')[0].textContent, "in Priya Shah's OneDrive");
+  assert.strictEqual(owned.byClass('approval-owner')[1].textContent, "in Priya Shah's OneDrive");
   t = build(open, ok({}));
   assert.strictEqual(
-    t.byClass('approval-owner')[0].textContent,
+    t.byClass('approval-owner')[1].textContent,
     '(Microsoft 365 did not say whose folder this is)',
   );
 
@@ -222,7 +222,11 @@ const ok = (body) => ({ ok: true, json: async () => body });
   });
   t.byClass('approval-actions')[0].children[0].listeners.click();
   await tick();
-  assert.strictEqual(t.card.dataset.state, 'closed', 'handled elsewhere is not the same as expired');
+  assert.strictEqual(
+    t.card.dataset.state,
+    'closed',
+    'handled elsewhere is not the same as expired',
+  );
   assert.strictEqual(t.byClass('approval-kicker')[0].textContent, 'No longer open');
 
   const kickerAfter = async (reply, button = 0, approval = open) => {
@@ -293,11 +297,19 @@ const ok = (body) => ({ ok: true, json: async () => body });
   assert.strictEqual(t.byClass('approval-kicker')[0].textContent, 'Not confirmed');
 
   // An answer that used nothing up leaves the card open.
-  t = await kickerAfter({ ok: false, status: 403, json: async () => ({ detail: 'Reload Gator.' }) });
+  t = await kickerAfter({
+    ok: false,
+    status: 403,
+    json: async () => ({ detail: 'Reload Gator.' }),
+  });
   assert.strictEqual(t.card.dataset.state, 'open');
   assert.strictEqual(t.said, 'Reload Gator.');
   t = await kickerAfter(null, 1);
-  assert.strictEqual(t.card.dataset.state, 'open', 'a skip that did not get through can be repeated');
+  assert.strictEqual(
+    t.card.dataset.state,
+    'open',
+    'a skip that did not get through can be repeated',
+  );
 
   assert.strictEqual(build(open, ok({})).byClass('approval-renamed')[0].hidden, true);
   t = build({ ...open, details: { ...open.details, renamed_to: 'Final.xlsx' } }, ok({}));
@@ -320,7 +332,10 @@ const ok = (body) => ({ ok: true, json: async () => body });
   // A file left behind in Downloads is named on the card.
   t = build(
     open,
-    ok({ status: 'failed', result: { message: 'Upload failed.', local_copy: 'C:/Downloads/a.txt' } }),
+    ok({
+      status: 'failed',
+      result: { message: 'Upload failed.', local_copy: 'C:/Downloads/a.txt' },
+    }),
   );
   t.byClass('approval-actions')[0].children[0].listeners.click();
   await tick();
@@ -343,7 +358,10 @@ const ok = (body) => ({ ok: true, json: async () => body });
   ]) {
     const rows = new El('div');
     vm.runInNewContext(
-      paneSource + '\n' + pull(read('agents-pane.js'), ['_renderStatus']) + '\n_renderStatus(rows);',
+      paneSource +
+        '\n' +
+        pull(read('agents-pane.js'), ['_renderStatus']) +
+        '\n_renderStatus(rows);',
       {
         rows: [{ task_id: 't', status, prompt: 'Tidy', pending_approvals: 1 }],
         document: {
@@ -356,7 +374,9 @@ const ok = (body) => ({ ok: true, json: async () => body });
       },
     );
     assert.strictEqual(rows.find((c) => c.className === 'ap-attn-label')[0].textContent, label);
-    assert(rows.find((c) => c.tag === 'button').some((b) => b.textContent === 'Review and approve'));
+    assert(
+      rows.find((c) => c.tag === 'button').some((b) => b.textContent === 'Review and approve'),
+    );
   }
 
   // A waiting task is listed however old it is.
@@ -364,7 +384,8 @@ const ok = (body) => ({ ok: true, json: async () => body });
   const many = Array.from({ length: 20 }, (_, i) => ({ task_id: 't' + i, status: 'done' }));
   many.push({ task_id: 'old', status: 'failed', pending_approvals: 1 });
   const quiet = () => {};
-  const refresh = paneSource + '\n' + pull(read('agents-pane.js'), ['_apRefresh']) + '\n_apRefresh();';
+  const refresh =
+    paneSource + '\n' + pull(read('agents-pane.js'), ['_apRefresh']) + '\n_apRefresh();';
   await vm.runInNewContext(refresh, {
     _apNewFormOpen: false,
     _apSelectedJobId: null,
@@ -382,7 +403,8 @@ const ok = (body) => ({ ok: true, json: async () => body });
 
   // Many waiting tasks do not push a running one off the list.
   many.length = 0;
-  for (let i = 0; i < 16; i++) many.push({ task_id: 'w' + i, status: 'done', pending_approvals: 1 });
+  for (let i = 0; i < 16; i++)
+    many.push({ task_id: 'w' + i, status: 'done', pending_approvals: 1 });
   many.push({ task_id: 'busy', status: 'running' });
   await vm.runInNewContext(refresh, {
     _apNewFormOpen: false,
@@ -492,6 +514,93 @@ const ok = (body) => ({ ok: true, json: async () => body });
     'closing the pane refreshes the badge without finished tasks',
   );
   assert(read('agents-pane.js').includes('Tasks waiting for your approval are kept.'));
+  // The card says where the file is taken from, and links to it.
+  const texts = (card) => card.find(() => true).map((el) => el.textContent);
+  const finance = build(
+    {
+      ...open,
+      details: {
+        ...open.details,
+        title: 'Move Budget.xlsx',
+        file_name: 'Budget.xlsx',
+        file_url: 'https://contoso.sharepoint.com/finance/Budget.xlsx',
+        source_folder_name: 'Payroll',
+        source_folder_url: 'https://contoso.sharepoint.com/finance/Payroll',
+        source_owner: 'the Finance site',
+      },
+    },
+    ok({}),
+  );
+  assert(texts(finance.card).includes('in the Finance site'), 'a Finance source is never left out');
+  assert.deepStrictEqual(
+    finance.byClass('approval-route-word').map((el) => el.textContent),
+    ['from', 'to'],
+  );
+  const [fileLink, fromLink] = finance.byClass('approval-target');
+  assert.strictEqual(fileLink.href, 'https://contoso.sharepoint.com/finance/Budget.xlsx');
+  assert.strictEqual(fileLink.textContent, 'Budget.xlsx');
+  assert.strictEqual(finance.byClass('approval-title')[0].textContent, 'Move ');
+  assert.strictEqual(fromLink.textContent, 'Payroll');
+  assert.strictEqual(
+    build(open, ok({})).byClass('approval-target')[0].textContent,
+    'its current folder',
+  );
+
+  // A decision made with the pane closed does not bring finished tasks back to the dock.
+  const dock = new El('span');
+  const decided = {
+    document: {
+      createElement: (tag) => new El(tag),
+      getElementById: (id) => (id === 'dock-agents-badge' ? dock : null),
+    },
+    fetch: async (url) =>
+      url.includes('/approve')
+        ? ok({ status: 'approved', result: { message: 'Moved.' } })
+        : ok(url.includes('tasks') ? [{ status: 'done' }, { status: 'done' }] : []),
+    _apNewFormOpen: false,
+    _apSelectedJobId: null,
+    _rebuildSections: () => {},
+    _renderScheduled: () => {},
+    _renderBackgroundProcs: () => {},
+    _renderStatus: () => {},
+    _apRenderAttentionChips: () => {},
+    console,
+    __approval: open,
+  };
+  vm.createContext(decided);
+  vm.runInContext(
+    appSource + paneSource + pull(read('agents-pane.js'), ['_apRefresh', '_apRefreshBadge']),
+    decided,
+  );
+  const last = vm.runInContext('_buildApprovalCard(__approval)', decided);
+  last.find((el) => el.className === 'approval-actions')[0].children[0].listeners.click();
+  for (let i = 0; i < 10; i++) await tick();
+  assert.strictEqual(last.dataset.state, 'approved');
+  assert(dock.classList.contains('hidden'), 'finished tasks stay seen');
+
+  // A clear that did not happen says so.
+  const completed = new El('div');
+  let confirmClear;
+  vm.runInNewContext(
+    paneSource + '\n' + pull(read('agents-pane.js'), ['_renderStatus']) + '\n_renderStatus(rows);',
+    {
+      rows: [{ task_id: 't1', status: 'done', prompt: 'Tidy' }],
+      document: {
+        createElement: (tag) => new El(tag),
+        getElementById: (id) => (id === 'ap-status-list' ? completed : null),
+      },
+      _truncate: (s) => s,
+      _timeAgo: () => 'now',
+      _fmtTokens: () => '0',
+      _showConfirmModal: (...args) => (confirmClear = args[3]),
+      fetch: async () => ({ ok: false, status: 503 }),
+      console: { warn: () => {} },
+    },
+  );
+  const clear = completed.find((c) => c.textContent === 'Clear completed')[0];
+  clear.listeners.click();
+  await confirmClear();
+  assert.strictEqual(clear.textContent, 'Could not clear. Try again');
   console.log('task approval card: ok');
 })().catch((err) => {
   console.error(err);

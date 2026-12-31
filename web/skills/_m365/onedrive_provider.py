@@ -69,7 +69,10 @@ class OneDriveProvider:
                 params={"$select": "name,size,cTag,lastModifiedDateTime,parentReference"},
             )
         except Exception as e:
-            return {"missing": True} if http_status(e) == 404 else None
+            if http_status(e) == 404:
+                return {"missing": True}
+            _log.warning("could not read the source file", exc_info=True)
+            return None
         return {
             "content": item.get("cTag") or f"{item.get('lastModifiedDateTime')}|{item.get('size')}",
             "name": item.get("name", ""),
@@ -83,6 +86,7 @@ class OneDriveProvider:
             try:
                 return self._client().get(path, params={"$select": select}) or {}
             except Exception:
+                _log.warning("could not read whose folder this is", exc_info=True)
                 return {}
 
         drive = read(f"/drives/{_q(drive_id)}", "id,driveType,owner")

@@ -6769,27 +6769,45 @@ function _buildApprovalCard(a) {
 
   const title = document.createElement('div');
   title.className = 'approval-title';
-  title.textContent = details.title || 'Saved action';
+  const heading = details.title || 'Saved action';
+  const fileName = details.file_name || '';
+  if (details.file_url && fileName && heading.endsWith(fileName)) {
+    title.textContent = heading.slice(0, -fileName.length);
+    title.appendChild(_approvalLink(details.file_url, fileName));
+  } else {
+    title.textContent = heading;
+  }
 
   const renamed = document.createElement('div');
   renamed.className = 'approval-renamed';
   renamed.textContent = details.renamed_to ? 'New name: ' + details.renamed_to : '';
   renamed.hidden = !details.renamed_to;
 
-  const route = document.createElement('div');
-  route.className = 'approval-route';
-  const to = document.createElement('span');
-  to.className = 'approval-route-word';
-  to.textContent = 'to';
-  const owner = document.createElement('span');
-  owner.className = 'approval-owner';
-  owner.textContent = details.owner
-    ? 'in ' + details.owner
-    : '(Microsoft 365 did not say whose folder this is)';
-  route.append(
-    to,
-    _approvalLink(details.folder_url, details.folder_name || 'the destination folder'),
-    owner,
+  const routeLine = (word, url, folder, ownedBy) => {
+    const line = document.createElement('div');
+    line.className = 'approval-route';
+    const lead = document.createElement('span');
+    lead.className = 'approval-route-word';
+    lead.textContent = word;
+    const owner = document.createElement('span');
+    owner.className = 'approval-owner';
+    owner.textContent = ownedBy
+      ? 'in ' + ownedBy
+      : '(Microsoft 365 did not say whose folder this is)';
+    line.append(lead, _approvalLink(url, folder), owner);
+    return line;
+  };
+  const source = routeLine(
+    'from',
+    details.source_folder_url,
+    details.source_folder_name || 'its current folder',
+    details.source_owner,
+  );
+  const route = routeLine(
+    'to',
+    details.folder_url,
+    details.folder_name || 'the destination folder',
+    details.owner,
   );
 
   const note = document.createElement('div');
@@ -6812,7 +6830,7 @@ function _buildApprovalCard(a) {
   status.setAttribute('role', 'status');
   status.setAttribute('aria-live', 'polite');
 
-  card.append(head, title, renamed, route, note, actions, status);
+  card.append(head, title, renamed, source, route, note, actions, status);
 
   let done = verbs.done;
   const setState = (state, message, link) => {
@@ -6912,7 +6930,9 @@ function _buildApprovalCard(a) {
     }
     // Finished tasks were already seen; only the approvals left can have changed.
     if (typeof _apRefreshBadge === 'function') _apRefreshBadge(false);
-    if (typeof _apRefresh === 'function') _apRefresh();
+    // A closed pane's refresh would count the finished tasks on the dock again.
+    const paneOpen = document.getElementById('agents-pane')?.classList.contains('is-open');
+    if (paneOpen && typeof _apRefresh === 'function') _apRefresh();
   };
   approve.addEventListener('click', () => decide('approve'));
   skip.addEventListener('click', () => decide('skip'));

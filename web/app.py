@@ -714,7 +714,7 @@ async def lifespan(app):
             import task_approvals
             waiting = (await task_approvals.pending_counts()).get(task_id, 0)
         except Exception:
-            pass
+            logger.warning("could not count the waiting approvals of task %s", task_id, exc_info=True)
         msg["pending_approvals"] = waiting
         shared.notify_all(msg)
         if shared.cfg.get("notifications_enabled"):

@@ -160,6 +160,7 @@ async def get_task_status(task_id: str):
 
         task["approvals"] = await task_approvals.list_for_task(task_id)
     except Exception:
+        _log.warning("could not list the saved approvals of task %s", task_id, exc_info=True)
         task["approvals"] = []
     return task
 

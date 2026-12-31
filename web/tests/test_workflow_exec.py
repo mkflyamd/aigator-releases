@@ -544,3 +544,24 @@ async def test_run_route_lists_node_rows(dbs):
     with pytest.raises(HTTPException) as exc:
         await rw.get_workflow_run("nope")
     assert exc.value.status_code == 404
+
+
+async def test_a_step_waiting_for_approval_does_not_let_its_dependents_run(dbs, monkeypatch):
+    import task_approvals as ta
+
+    monkeypatch.setattr(ta, "DB_PATH", dbs / "approvals.db")
+    await ta.init_table()
+    await add_job("j", citrus_graph())
+    prompts = []
+
+    async def saving(prompt, skills=None, model=None):
+        prompts.append(prompt)
+        await ta.record("task-1", "file_transfer", {"source_item_id": "i"}, {})
+        yield sse({"token": "Saved for you to approve."})
+
+    _, error = await run("j", saving, FakeJudge("Yes"))
+    assert "Waiting for your approval" in error
+    assert len(prompts) == 1
+    r = await rows()
+    assert r["a"]["status"] == "failed" and r["c"]["status"] == "blocked"
+    assert ta.saved_in_step.get() is None
