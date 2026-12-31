@@ -169,10 +169,37 @@ const ok = (body) => ({ ok: true, json: async () => body });
   assert.strictEqual(t.byClass('approval-kicker')[0].textContent, "Didn't go through");
   assert.strictEqual(
     t.byClass('approval-actions')[0].hidden,
-    false,
-    'a failed action can be retried',
+    true,
+    'a failed action is not run again: it may already have happened',
   );
-  assert.strictEqual(t.byClass('approval-actions')[0].children[0].textContent, 'Try again');
+  assert(t.byClass('approval-note')[0].textContent.includes('check the destination folder'));
+
+  t = build({ ...open, status: 'failed', result: { message: 'Gator closed.' } }, ok({}));
+  assert.strictEqual(t.byClass('approval-actions')[0].hidden, true);
+
+  t = build(open, {
+    ok: false,
+    status: 503,
+    json: async () => ({ detail: 'Gator could not check the file just now.' }),
+  });
+  t.byClass('approval-actions')[0].children[0].listeners.click();
+  await tick();
+  assert.strictEqual(t.card.dataset.state, 'open', 'nothing was used up, so it can be approved later');
+  assert.strictEqual(
+    t.byClass('approval-status')[0].children[0].textContent,
+    'Gator could not check the file just now.',
+  );
+
+  const owned = build(
+    { ...open, details: { ...open.details, owner: "Priya Shah's OneDrive" } },
+    ok({}),
+  );
+  assert.strictEqual(owned.byClass('approval-owner')[0].textContent, "in Priya Shah's OneDrive");
+  t = build(open, ok({}));
+  assert.strictEqual(
+    t.byClass('approval-owner')[0].textContent,
+    '(Microsoft 365 did not say whose folder this is)',
+  );
 
   t = build(open, ok({ status: 'skipped' }));
   t.byClass('approval-actions')[0].children[1].listeners.click();

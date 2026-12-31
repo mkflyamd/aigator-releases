@@ -6772,9 +6772,15 @@ function _buildApprovalCard(a) {
   const to = document.createElement('span');
   to.className = 'approval-route-word';
   to.textContent = 'to';
+  const owner = document.createElement('span');
+  owner.className = 'approval-owner';
+  owner.textContent = details.owner
+    ? 'in ' + details.owner
+    : '(Microsoft 365 did not say whose folder this is)';
   route.append(
     to,
     _approvalLink(details.folder_url, details.folder_name || 'the destination folder'),
+    owner,
   );
 
   const note = document.createElement('div');
@@ -6801,7 +6807,7 @@ function _buildApprovalCard(a) {
 
   const setState = (state, message, link) => {
     card.dataset.state = state;
-    const open = state === 'open' || state === 'failed';
+    const open = state === 'open';
     const busy = state === 'running';
     kicker.textContent =
       {
@@ -6813,13 +6819,16 @@ function _buildApprovalCard(a) {
         expired: 'Expired',
       }[state] || 'Saved action';
     actions.hidden = !open && !busy;
-    note.hidden = !open && !busy;
+    note.hidden = !open && !busy && state !== 'failed';
+    // No second run after a failure: the change may already have happened.
+    note.textContent =
+      state === 'failed'
+        ? 'If you still want this, check the destination folder, then run the task again.'
+        : verbs.note;
     approve.disabled = !open;
     skip.disabled = !open;
     approve.classList.toggle('is-busy', busy);
-    approve.textContent = busy ? verbs.busy : state === 'failed' ? 'Try again' : verbs.approve;
-    if (state === 'failed') card.insertBefore(status, actions);
-    else card.appendChild(status);
+    approve.textContent = busy ? verbs.busy : verbs.approve;
     status.textContent = '';
     if (message) {
       const text = document.createElement('span');
@@ -6838,7 +6847,9 @@ function _buildApprovalCard(a) {
         method: 'POST',
       });
       const body = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
+      if (resp.status === 503) {
+        setState('open', body.detail);
+      } else if (!resp.ok) {
         setState('expired', body.detail || 'This request is no longer open.');
       } else if (action === 'skip') {
         setState('skipped', 'Nothing was changed.');
@@ -6849,7 +6860,7 @@ function _buildApprovalCard(a) {
         setState('approved', r.message || 'Done.', { url: r.dest_url, text: 'Open the file' });
       }
     } catch {
-      setState('failed', 'Could not reach Gator. Check your connection and try again.');
+      setState('failed', 'Gator did not answer, so this may or may not have happened.');
     }
     if (typeof _apRefreshBadge === 'function') _apRefreshBadge();
     if (typeof _apRefresh === 'function') _apRefresh();

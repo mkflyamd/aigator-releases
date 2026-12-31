@@ -18,6 +18,8 @@ from agent_loop import _make_tool_runner
 from routes import tasks as task_routes
 
 MOVE = {"source_drive_id": "teams", "source_item_id": "i", "dest_drive_id": "site", "dest_folder_id": "f"}
+SEEN = {"content": "c1", "name": "Budget.xlsx", "parent": "p1"}
+DETAILS = {"source_version": SEEN}
 
 
 @pytest.fixture(autouse=True)
@@ -29,6 +31,7 @@ def _fresh(tmp_path, monkeypatch):
         lambda tool, inputs: {"mode": inputs.get("mode", "move"), "title": "Move Budget.xlsx", "file_name": "Budget.xlsx",
                               "folder_name": "Q3", "irreversible": True},
     )
+    monkeypatch.setattr(ta, "current_version", lambda inputs: dict(SEEN), raising=False)
     yield
     ds._reset()
     ta.current_task_id.set(None)
@@ -97,7 +100,7 @@ async def test_pending_counts_cover_open_approvals_only():
 
 async def test_approving_runs_the_saved_call_once(monkeypatch):
     await _table()
-    approval_id = await ta.record("t1", "file_transfer", MOVE, {})
+    approval_id = await ta.record("t1", "file_transfer", MOVE, DETAILS)
     ran = []
 
     async def execute_tool(name, inputs, **kwargs):
@@ -113,25 +116,64 @@ async def test_approving_runs_the_saved_call_once(monkeypatch):
     assert again.value.status_code == 409 and len(ran) == 1
 
 
-async def test_a_failed_approval_can_be_tried_again(monkeypatch):
+async def _must_not_run(*args, **kwargs):
+    raise AssertionError("this action must not run")
+
+
+async def test_a_failed_approval_is_not_run_again(monkeypatch):
     await _table()
-    approval_id = await ta.record("t1", "file_transfer", MOVE, {})
-    results = [{"status": "failed", "error": "locked", "message": "The file was not transferred: locked"},
-               {"status": "moved", "message": "Moved."}]
+    approval_id = await ta.record("t1", "file_transfer", MOVE, DETAILS)
 
     async def execute_tool(name, inputs, **kwargs):
-        return results.pop(0)
+        return {"status": "failed", "error": "locked", "message": "The file was not transferred: locked"}
 
     monkeypatch.setattr(app, "execute_tool", execute_tool)
     first = await task_routes.approve_saved_action(approval_id)
     assert first["status"] == "failed" and "locked" in first["result"]["message"]
-    second = await task_routes.approve_saved_action(approval_id)
-    assert second["status"] == "approved"
+    monkeypatch.setattr(app, "execute_tool", _must_not_run)
+    with pytest.raises(HTTPException) as again:
+        await task_routes.approve_saved_action(approval_id)
+    assert again.value.status_code == 409
+
+
+@pytest.mark.parametrize("now", [
+    {**SEEN, "content": "c2"},
+    {**SEEN, "name": "Budget v2.xlsx"},
+    {**SEEN, "parent": "p2"},
+    {"missing": True},
+])
+async def test_a_file_that_changed_since_it_was_saved_is_left_alone(monkeypatch, now):
+    await _table()
+    approval_id = await ta.record("t1", "file_transfer", MOVE, DETAILS)
+    monkeypatch.setattr(ta, "current_version", lambda inputs: now)
+    monkeypatch.setattr(app, "execute_tool", _must_not_run)
+    out = await task_routes.approve_saved_action(approval_id)
+    assert out["status"] == "failed" and "nothing was done" in out["result"]["message"]
+    assert (await ta.list_for_task("t1"))[0]["status"] == "failed"
+
+
+async def test_a_file_that_was_never_read_cannot_be_checked_so_it_is_left_alone(monkeypatch):
+    await _table()
+    approval_id = await ta.record("t1", "file_transfer", MOVE, {})
+    monkeypatch.setattr(app, "execute_tool", _must_not_run)
+    out = await task_routes.approve_saved_action(approval_id)
+    assert out["status"] == "failed" and "nothing was done" in out["result"]["message"]
+
+
+async def test_an_approval_stays_open_when_the_file_cannot_be_checked_right_now(monkeypatch):
+    await _table()
+    approval_id = await ta.record("t1", "file_transfer", MOVE, DETAILS)
+    monkeypatch.setattr(ta, "current_version", lambda inputs: None)
+    monkeypatch.setattr(app, "execute_tool", _must_not_run)
+    with pytest.raises(HTTPException) as err:
+        await task_routes.approve_saved_action(approval_id)
+    assert err.value.status_code == 503
+    assert (await ta.list_for_task("t1"))[0]["status"] == "pending"
 
 
 async def test_skipping_closes_an_approval_without_running_it(monkeypatch):
     await _table()
-    approval_id = await ta.record("t1", "file_transfer", MOVE, {})
+    approval_id = await ta.record("t1", "file_transfer", MOVE, DETAILS)
 
     async def execute_tool(*args, **kwargs):
         raise AssertionError("a skipped action must not run")
@@ -144,7 +186,7 @@ async def test_skipping_closes_an_approval_without_running_it(monkeypatch):
 
 async def test_an_expired_approval_cannot_be_approved(monkeypatch):
     await _table()
-    approval_id = await ta.record("t1", "file_transfer", MOVE, {})
+    approval_id = await ta.record("t1", "file_transfer", MOVE, DETAILS)
     old = (datetime.now(timezone.utc) - timedelta(seconds=ta.APPROVAL_TTL_SECONDS + 5)).isoformat()
     import aiosqlite
 
@@ -159,11 +201,12 @@ async def test_an_expired_approval_cannot_be_approved(monkeypatch):
 
 async def test_an_approval_left_running_by_a_crash_comes_back_as_failed():
     await _table()
-    approval_id = await ta.record("t1", "file_transfer", MOVE, {})
+    approval_id = await ta.record("t1", "file_transfer", MOVE, DETAILS)
     assert await ta.claim(approval_id)
     await ta.init_table()
     row = (await ta.list_for_task("t1"))[0]
-    assert row["status"] == "failed" and "Check the destination" in row["result"]["message"]
+    assert row["status"] == "failed" and "may or may not have happened" in row["result"]["message"]
+    assert await ta.claim(approval_id) is None
 
 
 def test_the_result_summary_reports_failures_and_pending_copies():

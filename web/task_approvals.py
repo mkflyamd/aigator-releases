@@ -45,8 +45,12 @@ CREATE TABLE IF NOT EXISTS task_approvals (
 """
 
 _INTERRUPTED = {
-    "message": "Gator closed while this was running. Check the destination folder before trying again.",
+    "message": "Gator closed while this was running, so it may or may not have happened.",
 }
+
+
+class SourceUnreadable(Exception):
+    """The file cannot be read right now, so it cannot be compared with what the user was shown."""
 
 
 def _now() -> str:
@@ -73,7 +77,7 @@ def _public(row: dict) -> dict:
         "details": json.loads(row["details"]),
         "status": row["status"],
         "result": json.loads(row["result"]) if row["result"] else None,
-        "expired": row["status"] in (PENDING, FAILED) and _expired(row["created_at"]),
+        "expired": row["status"] == PENDING and _expired(row["created_at"]),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -95,8 +99,44 @@ def _name_of(item: dict, fallback: str) -> str:
     return name or fallback
 
 
+def current_version(inputs: dict) -> dict | None:
+    """The source file as it is now, or None when it cannot be read. Never raises."""
+    try:
+        from skills.onedrive.tools import _od_provider
+
+        return _od_provider().version(
+            {"drive_id": inputs["source_drive_id"], "item_id": inputs["source_item_id"]}
+        )
+    except Exception:
+        return None
+
+
+def _owner_of_destination(inputs: dict) -> str:
+    try:
+        from skills.onedrive.tools import _od_provider
+
+        return _od_provider().owner_label(inputs["dest_drive_id"], inputs["dest_folder_id"])
+    except Exception:
+        return ""
+
+
+def source_problem(row: dict) -> str:
+    """Why a claimed call must not run: the file is no longer the one the user was shown. "" when it is."""
+    saved = json.loads(row["details"]).get("source_version")
+    if not saved or saved.get("missing"):
+        return "Gator could not read this file when it saved the request, so nothing was done."
+    now = current_version(row["inputs"])
+    if now is None:
+        raise SourceUnreadable()
+    if now.get("missing"):
+        return "The file has been moved or deleted since Gator saved this request, so nothing was done."
+    if now != saved:
+        return "The file has changed since Gator saved this request, so nothing was done."
+    return ""
+
+
 def describe_call(tool: str, inputs: dict) -> dict:
-    """Plain-language details for the review card. Looks up file and folder names, and never raises."""
+    """What the review card shows, and what the file looked like then. Never raises."""
     inputs = inputs if isinstance(inputs, dict) else {}
     mode = inputs.get("mode") or ("copy" if tool == "copy_onedrive_file" else "move")
     source, folder = {}, {}
@@ -119,6 +159,8 @@ def describe_call(tool: str, inputs: dict) -> dict:
         "file_url": source.get("web_url", "") if isinstance(source, dict) else "",
         "folder_name": folder_name,
         "folder_url": folder.get("web_url", "") if isinstance(folder, dict) else "",
+        "owner": _owner_of_destination(inputs),
+        "source_version": current_version(inputs),
         "irreversible": mode != "copy",
     }
 
@@ -174,20 +216,34 @@ async def get(approval_id: str) -> dict | None:
 
 
 async def claim(approval_id: str) -> dict | None:
-    """Take the one shot at running an approval. Returns None when it is gone, taken or expired."""
+    """Take the one shot at running an approval. Returns None when it is gone, taken or expired.
+
+    A failed one is not offered again: the change may already have happened, and running it twice
+    can leave two copies.
+    """
     row = await get(approval_id)
-    if row is None or row["status"] not in (PENDING, FAILED) or _expired(row["created_at"]):
+    if row is None or row["status"] != PENDING or _expired(row["created_at"]):
         return None
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute(
-            "UPDATE task_approvals SET status=?, updated_at=? WHERE approval_id=? AND status IN (?, ?)",
-            (RUNNING, _now(), approval_id, PENDING, FAILED),
+            "UPDATE task_approvals SET status=?, updated_at=? WHERE approval_id=? AND status=?",
+            (RUNNING, _now(), approval_id, PENDING),
         )
         await db.commit()
         if cur.rowcount == 0:
             return None
     row["inputs"] = json.loads(row["inputs"])
     return row
+
+
+async def release(approval_id: str) -> None:
+    """Give back a claim whose action was never started."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE task_approvals SET status=?, updated_at=? WHERE approval_id=? AND status=?",
+            (PENDING, _now(), approval_id, RUNNING),
+        )
+        await db.commit()
 
 
 async def finish(approval_id: str, status: str, result: dict) -> None:
@@ -202,8 +258,8 @@ async def finish(approval_id: str, status: str, result: dict) -> None:
 async def skip(approval_id: str) -> bool:
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute(
-            "UPDATE task_approvals SET status=?, updated_at=? WHERE approval_id=? AND status IN (?, ?)",
-            (SKIPPED, _now(), approval_id, PENDING, FAILED),
+            "UPDATE task_approvals SET status=?, updated_at=? WHERE approval_id=? AND status=?",
+            (SKIPPED, _now(), approval_id, PENDING),
         )
         await db.commit()
         return cur.rowcount > 0

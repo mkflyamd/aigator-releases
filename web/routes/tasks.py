@@ -143,9 +143,18 @@ async def approve_saved_action(approval_id: str):
     if row is None:
         raise HTTPException(409, "This approval is no longer open. It may have been handled or expired.")
     try:
+        problem = await _asyncio.to_thread(task_approvals.source_problem, row)
+    except task_approvals.SourceUnreadable:
+        await task_approvals.release(approval_id)
+        raise HTTPException(503, "Gator could not check the file just now, so nothing was done. Try again.")
+    try:
         from app import execute_tool
 
-        result = await execute_tool(row["tool"], row["inputs"], task_id=row["task_id"])
+        result = (
+            {"error": problem}
+            if problem
+            else await execute_tool(row["tool"], row["inputs"], task_id=row["task_id"])
+        )
     except Exception as exc:
         result = {"error": str(exc)}
     outcome = task_approvals.outcome_of(result)
