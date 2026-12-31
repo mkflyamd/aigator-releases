@@ -4,7 +4,6 @@ import asyncio
 import json
 import logging
 import os
-from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Request
@@ -1567,10 +1566,7 @@ async def chat(req: ChatRequest):
             "message": slash_cmd["message"],
         })
 
-    _now = datetime.now()
-    system = shared.get_system_prompt().replace("{date}", _now.strftime("%B %d, %Y")).replace(
-        "{unix_ts}", str(int(_now.timestamp()))
-    )
+    system = shared.get_system_prompt_now()
 
     # Prepend active persona prompt
     _persona_prompt = _get_active_persona_prompt()

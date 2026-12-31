@@ -21,7 +21,6 @@ import logging
 import os
 import sys
 import time
-from datetime import datetime
 from pathlib import Path
 
 from concurrent.futures import ThreadPoolExecutor
@@ -776,10 +775,7 @@ async def lifespan(app):
             model = None
         provider = get_provider(model)
         model = model or get_active_model()
-        _now = datetime.now()
-        system = shared.get_system_prompt().replace("{date}", _now.strftime("%B %d, %Y")).replace(
-            "{unix_ts}", str(int(_now.timestamp()))
-        )
+        system = shared.get_system_prompt_now()
 
         # ── Skill Router: try direct dispatch first ──────────────
         _nonbuiltin_in_play = _background_has_nonbuiltin_skills(skills)

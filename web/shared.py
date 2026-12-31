@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import re
+from datetime import datetime
 from pathlib import Path
 
 log = logging.getLogger("notify")
@@ -340,6 +341,16 @@ _AIGATOR_SKILL_PATH = _WEB_DIR / "skills" / "aigator" / "SKILL.md"
 def get_system_prompt() -> str:
     """Load the system prompt fresh from disk on every call so edits take effect without restart."""
     return _load_skill_prompt(_AIGATOR_SKILL_PATH)
+
+
+def get_system_prompt_now(now: datetime | None = None) -> str:
+    """The system prompt with the user's local date, clock time and time zone filled in."""
+    now = now or datetime.now().astimezone()
+    offset = now.strftime("%z")
+    local_time = f"{now:%H:%M} ({now.tzname()}, UTC{offset[:3]}:{offset[3:5]})"
+    return (get_system_prompt().replace("{date}", now.strftime("%B %d, %Y"))
+            .replace("{local_time}", local_time)
+            .replace("{unix_ts}", str(int(now.timestamp()))))
 
 
 # Keep SYSTEM_PROMPT as a module-level alias for backwards compatibility — callers
