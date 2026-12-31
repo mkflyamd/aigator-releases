@@ -108,17 +108,53 @@ def test_stop_worker_returns_while_a_task_is_running(tq):
         worker_task = tq._worker_task
         await asyncio.wait_for(started.wait(), timeout=3)
 
-        # Not wait_for: stop_worker() would absorb its timeout cancel and pass.
-        stopping = asyncio.create_task(tq.stop_worker())
-        done, _ = await asyncio.wait({stopping}, timeout=5)
-        worker_stopped = worker_task.done()
-        if not worker_stopped:
-            worker_task.cancel()
-            await asyncio.wait({stopping}, timeout=5)
-        return bool(done), worker_stopped
+        return await _stop_worker_within_5s(tq, worker_task)
 
-    stopped_in_time, worker_stopped = _run(_scenario())
-    assert stopped_in_time and worker_stopped, "stop_worker() never returned"
+    assert _run(_scenario()), "stop_worker() never returned"
+
+
+async def _stop_worker_within_5s(tq, worker_task) -> bool:
+    """stop_worker() that fails in place of hanging when the worker ignores its cancel."""
+    # Not wait_for: stop_worker() would absorb its timeout cancel and pass.
+    stopping = asyncio.create_task(tq.stop_worker())
+    done, _ = await asyncio.wait({stopping}, timeout=5)
+    stopped = bool(done) and worker_task.done()
+    if not stopped:
+        worker_task.cancel()
+        await asyncio.wait({stopping}, timeout=5)
+    return stopped
+
+
+def test_a_failing_run_makes_the_worker_back_off(tq, monkeypatch):
+    """An exception out of _run_task must reach the worker's backoff, not restart the task at once."""
+    real_sleep = asyncio.sleep
+    runs: list = []
+
+    async def _scenario():
+        backed_off = asyncio.Event()
+
+        async def _sleep(seconds, *args):
+            if seconds == 5:
+                backed_off.set()
+                seconds = 100  # hold the worker in its backoff
+            await real_sleep(seconds, *args)
+
+        async def _failing_run_task(task_id, *args, **kwargs):
+            runs.append(task_id)
+            raise RuntimeError("database is locked")
+
+        await tq.init_db()
+        await tq.enqueue("fails")
+        monkeypatch.setattr(tq, "_run_task", _failing_run_task)
+        monkeypatch.setattr(asyncio, "sleep", _sleep)
+        await tq.start_worker(None)
+        worker_task = tq._worker_task
+        done, _ = await asyncio.wait({asyncio.ensure_future(backed_off.wait())}, timeout=3)
+        await _stop_worker_within_5s(tq, worker_task)
+        return bool(done)
+
+    assert _run(_scenario()), "the worker did not back off"
+    assert len(runs) == 1
 
 
 def test_stop_worker_cancels_and_finishes_the_running_task(tq):
@@ -131,7 +167,7 @@ def test_stop_worker_cancels_and_finishes_the_running_task(tq):
         await tq.start_worker(_make_hanging_run_fn(started, []))
         await asyncio.wait_for(started.wait(), timeout=3)
         running = tq._RUNNING_TASKS[task_id]
-        await tq.stop_worker()
+        await _stop_worker_within_5s(tq, tq._worker_task)
         finished = running.done()
         row = await tq.get_task(task_id)
         if not finished:

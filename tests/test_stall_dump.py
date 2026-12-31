@@ -1,14 +1,87 @@
 """A stalled teardown must say which coroutine never finished."""
 
 import asyncio
+import contextlib
 import io
 import time
+import weakref
 
 from .stall_dump import StallWatch, dump_pending_tasks
 
 
 async def _never_set(event):
     await event.wait()
+
+
+async def _stuck_in_shutdown():
+    await asyncio.Event().wait()
+
+
+async def _stuck_in_error_handling():
+    await asyncio.Event().wait()
+
+
+async def _stuck_in_a_step():
+    await asyncio.Event().wait()
+
+
+def test_the_dump_walks_through_context_manager_exits_and_async_for():
+    """The app's shutdown runs in the exit of an @asynccontextmanager, so the report must see past it."""
+
+    @contextlib.asynccontextmanager
+    async def lifespan():
+        try:
+            yield
+        except ValueError:
+            await _stuck_in_error_handling()
+        await _stuck_in_shutdown()
+
+    async def steps():
+        await _stuck_in_a_step()
+        yield
+
+    async def normal_exit():
+        async with lifespan():
+            pass
+
+    async def error_exit():
+        async with lifespan():
+            raise ValueError
+
+    async def loop_over():
+        async for _ in steps():
+            pass
+
+    async def main():
+        tasks = [asyncio.create_task(f()) for f in (normal_exit, error_exit, loop_over)]
+        await asyncio.sleep(0)
+        out = io.StringIO()
+        dump_pending_tasks(out)
+        for task in tasks:
+            task.cancel()
+        return out.getvalue()
+
+    text = asyncio.run(main())
+
+    for name in ("_stuck_in_shutdown", "_stuck_in_error_handling", "_stuck_in_a_step"):
+        assert name in text
+
+
+def test_a_dead_weak_proxy_does_not_lose_the_report():
+    class Gone:
+        pass
+
+    async def main():
+        task = asyncio.create_task(_never_set(asyncio.Event()), name="stuck-task")
+        await asyncio.sleep(0)
+        dead = weakref.proxy(Gone())  # its object is freed at once
+        out = io.StringIO()
+        dump_pending_tasks(out)
+        del dead
+        task.cancel()
+        return out.getvalue()
+
+    assert "stuck-task" in asyncio.run(main())
 
 
 def test_the_dump_names_every_frame_a_pending_task_is_waiting_in():
