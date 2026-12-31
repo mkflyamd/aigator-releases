@@ -1,6 +1,7 @@
 """Actions a background run could not take alone are saved for the user to approve later."""
 
 import asyncio
+import json
 import pathlib
 import sys
 from datetime import datetime, timedelta, timezone
@@ -8,6 +9,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "web"))
 
+import aiosqlite
 import pytest
 from fastapi import HTTPException
 
@@ -20,6 +22,7 @@ from routes import tasks as task_routes
 MOVE = {"source_drive_id": "teams", "source_item_id": "i", "dest_drive_id": "site", "dest_folder_id": "f"}
 SEEN = {"content": "c1", "name": "Budget.xlsx", "parent": "p1"}
 DETAILS = {"source_version": SEEN}
+REAL_DESCRIBE = ta.describe_call
 
 
 @pytest.fixture(autouse=True)
@@ -29,7 +32,7 @@ def _fresh(tmp_path, monkeypatch):
     monkeypatch.setattr(
         ta, "describe_call",
         lambda tool, inputs: {"mode": inputs.get("mode", "move"), "title": "Move Budget.xlsx", "file_name": "Budget.xlsx",
-                              "folder_name": "Q3", "irreversible": True},
+                              "folder_name": "Q3", "irreversible": True, "source_version": dict(SEEN)},
     )
     monkeypatch.setattr(ta, "current_version", lambda inputs: dict(SEEN), raising=False)
     yield
@@ -188,7 +191,6 @@ async def test_an_expired_approval_cannot_be_approved(monkeypatch):
     await _table()
     approval_id = await ta.record("t1", "file_transfer", MOVE, DETAILS)
     old = (datetime.now(timezone.utc) - timedelta(seconds=ta.APPROVAL_TTL_SECONDS + 5)).isoformat()
-    import aiosqlite
 
     async with aiosqlite.connect(ta.DB_PATH) as db:
         await db.execute("UPDATE task_approvals SET created_at=?", (old,))
@@ -199,17 +201,166 @@ async def test_an_expired_approval_cannot_be_approved(monkeypatch):
         await task_routes.approve_saved_action(approval_id)
 
 
-async def test_an_approval_left_running_by_a_crash_comes_back_as_failed():
+async def test_an_approval_left_running_by_a_crash_comes_back_unconfirmed():
     await _table()
     approval_id = await ta.record("t1", "file_transfer", MOVE, DETAILS)
     assert await ta.claim(approval_id)
     await ta.init_table()
     row = (await ta.list_for_task("t1"))[0]
     assert row["status"] == "failed" and "may or may not have happened" in row["result"]["message"]
+    assert row["result"]["unconfirmed"] is True
     assert await ta.claim(approval_id) is None
 
 
-def test_the_result_summary_reports_failures_and_pending_copies():
+def test_the_result_summary_keeps_the_transfer_status():
     assert ta.outcome_of({"status": "failed", "error": "nope"})["outcome"] == "failed"
-    pending = ta.outcome_of({"status": "pending", "message": "Still running"})
-    assert pending["outcome"] == "approved" and pending["pending"] is True
+    for status in ("moved", "copied", "pending"):
+        out = ta.outcome_of({"status": status, "message": "x"})
+        assert (out["outcome"], out["status"], out["unconfirmed"]) == ("approved", status, False)
+
+
+@pytest.mark.parametrize("result", [
+    {"status": "pending", "error": "timed out", "message": "The copy may have finished."},
+    {"error": "no answer", "ambiguous": True},
+])
+def test_a_result_nobody_can_confirm_is_marked_as_unconfirmed(result):
+    assert ta.outcome_of(result)["unconfirmed"] is True
+
+
+@pytest.mark.parametrize("tool,mode", [("move_onedrive_file", "move"), ("copy_onedrive_file", "copy")])
+async def test_the_older_file_tools_are_saved_as_the_transfer_the_card_describes(tool, mode):
+    await _table()
+    ta.current_task_id.set("task-1")
+    res = await _unattended([])(_tc(tool, {**MOVE, "new_name": "B.xlsx"}), asyncio.Queue())
+    assert res["error"] == "saved_for_approval"
+    row = await ta.get((await ta.list_for_task("task-1"))[0]["approval_id"])
+    assert row["tool"] == "file_transfer"
+    assert json.loads(row["inputs"]) == {**MOVE, "new_name": "B.xlsx", "mode": mode}
+
+
+async def test_a_call_that_could_not_run_is_not_saved():
+    await _table()
+    ta.current_task_id.set("task-1")
+    res = await _unattended([])(_tc("file_transfer", {"source_drive_id": "teams"}), asyncio.Queue())
+    assert res["error"] == "irreversible_not_allowed_unattended"
+    assert await ta.list_for_task("task-1") == []
+
+
+@pytest.mark.parametrize("version", [None, {"missing": True}])
+async def test_a_file_that_cannot_be_read_is_not_offered_for_approval(monkeypatch, version):
+    await _table()
+    ta.current_task_id.set("task-1")
+    monkeypatch.setattr(ta, "describe_call", lambda tool, inputs: {"source_version": version})
+    res = await _unattended([])(_tc("file_transfer", MOVE), asyncio.Queue())
+    assert res["error"] == "irreversible_not_allowed_unattended"
+    assert await ta.list_for_task("task-1") == []
+
+
+def test_the_card_names_the_current_file_and_the_destination_owner(monkeypatch):
+    from skills.onedrive import tools
+
+    names = {"i": "Budget‮.xlsx", "f": "Q3"}
+    monkeypatch.setattr(tools, "_tool_get_onedrive_item", lambda drive, item: {"name": names[item]})
+    monkeypatch.setattr(tools, "_od_provider", lambda: SimpleNamespace(
+        owner_label=lambda drive, folder: f"{drive}/{folder} owner"))
+    monkeypatch.setattr(ta, "current_version", lambda inputs: dict(SEEN))
+    out = REAL_DESCRIBE("file_transfer", {**MOVE, "new_name": "Final.xlsx", "mode": "move"})
+    assert out["title"] == "Move Budget.xlsx"
+    assert out["renamed_to"] == "Final.xlsx"
+    assert out["owner"] == "site/f owner"
+    assert out["source_version"] == SEEN
+
+
+async def test_a_run_that_breaks_while_approved_is_not_confirmed(monkeypatch):
+    await _table()
+    approval_id = await ta.record("t1", "file_transfer", MOVE, DETAILS)
+
+    async def execute_tool(*args, **kwargs):
+        raise RuntimeError("connection reset")
+
+    monkeypatch.setattr(app, "execute_tool", execute_tool)
+    out = await task_routes.approve_saved_action(approval_id)
+    assert out["status"] == "failed" and out["result"]["unconfirmed"] is True
+
+
+async def test_the_answer_is_still_given_when_saving_it_fails(monkeypatch):
+    await _table()
+    approval_id = await ta.record("t1", "file_transfer", MOVE, DETAILS)
+
+    async def execute_tool(*args, **kwargs):
+        return {"status": "moved", "message": "Moved."}
+
+    async def finish(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(app, "execute_tool", execute_tool)
+    monkeypatch.setattr(ta, "finish", finish)
+    out = await task_routes.approve_saved_action(approval_id)
+    assert out["status"] == "approved" and out["result"]["message"] == "Moved."
+
+
+async def test_two_claims_at_once_get_one_run():
+    await _table()
+    approval_id = await ta.record("t1", "file_transfer", MOVE, DETAILS)
+    claims = await asyncio.gather(ta.claim(approval_id), ta.claim(approval_id))
+    assert sum(c is not None for c in claims) == 1
+
+
+@pytest.fixture
+async def queue(tmp_path, monkeypatch):
+    import scheduler
+    import task_queue
+
+    async def delete_run_nodes(ids):
+        return None
+
+    monkeypatch.setattr(task_queue, "DB_PATH", tmp_path / "tasks.db")
+    monkeypatch.setattr(scheduler, "delete_run_nodes", delete_run_nodes)
+    await task_queue.init_db()
+    await _table()
+    return task_queue
+
+
+async def _add_task(queue, task_id, created_at, status="done"):
+    async with aiosqlite.connect(queue.DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO tasks (task_id, prompt, status, created_at) VALUES (?, 'p', ?, ?)",
+            (task_id, status, created_at),
+        )
+        await db.commit()
+
+
+async def test_clearing_completed_tasks_keeps_those_still_waiting(queue):
+    await _add_task(queue, "waiting", "2026-01-01")
+    await _add_task(queue, "finished", "2026-01-02")
+    await ta.record("waiting", "file_transfer", MOVE, DETAILS)
+    assert (await task_routes.clear_completed_tasks())["deleted"] == 1
+    assert await queue.get_task("waiting") and not await queue.get_task("finished")
+
+
+async def test_deleting_a_task_cancels_its_saved_actions(queue):
+    await _add_task(queue, "t1", "2026-01-01")
+    await ta.record("t1", "file_transfer", MOVE, DETAILS)
+    await task_routes.delete_task("t1")
+    assert await ta.list_for_task("t1") == []
+
+
+async def test_the_task_list_keeps_an_old_task_that_is_still_waiting(queue):
+    await _add_task(queue, "old", "2026-01-01")
+    for n in range(50):
+        await _add_task(queue, f"t{n}", f"2026-02-01T00:00:{n:02d}")
+    await ta.record("old", "file_transfer", MOVE, DETAILS)
+    listed = {t["task_id"]: t for t in await task_routes.get_tasks_endpoint()}
+    assert listed["old"]["pending_approvals"] == 1
+    assert (await task_routes.get_task_status("old"))["approvals"][0]["status"] == "pending"
+
+
+async def test_a_background_run_saves_its_refused_call_against_its_own_task(queue):
+    await _add_task(queue, "bg", "2026-01-01", "pending")
+
+    async def run_fn(prompt, skills=None, model=None):
+        await _unattended([])(_tc("file_transfer", MOVE), asyncio.Queue())
+        yield "data: [DONE]"
+
+    await queue._run_task("bg", "p", run_fn)
+    assert [a["status"] for a in await ta.list_for_task("bg")] == ["pending"]

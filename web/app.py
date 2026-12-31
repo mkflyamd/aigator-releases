@@ -718,7 +718,7 @@ async def lifespan(app):
         msg["pending_approvals"] = waiting
         shared.notify_all(msg)
         if shared.cfg.get("notifications_enabled"):
-            if waiting and status == "done":
+            if waiting and status in ("done", "failed"):
                 what = "1 action needs" if waiting == 1 else f"{waiting} actions need"
                 send_desktop_notification(f"Gator task {label}", f"{what} your approval")
             else:

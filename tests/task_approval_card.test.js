@@ -11,7 +11,7 @@ const pull = (source, names) =>
   names
     .map((name) => {
       const match = source.match(
-        new RegExp('\\nfunction ' + name + '\\([^)]*\\)\\s*\\{[\\s\\S]*?\\n\\}'),
+        new RegExp('\\n(?:async )?function ' + name + '\\([^)]*\\)\\s*\\{[\\s\\S]*?\\n\\}'),
       );
       assert(match, name + ' not found');
       return match[0];
@@ -36,6 +36,7 @@ class El {
     this.className = '';
     this.hidden = false;
     this.disabled = false;
+    this.style = {};
     this._text = '';
     const classes = new Set();
     this.classList = {
@@ -213,11 +214,127 @@ const ok = (body) => ({ ok: true, json: async () => body });
 
   t = build(open, {
     ok: false,
+    status: 409,
     json: async () => ({ detail: 'This approval is no longer open.' }),
   });
   t.byClass('approval-actions')[0].children[0].listeners.click();
   await tick();
   assert.strictEqual(t.card.dataset.state, 'expired');
+
+  const kickerAfter = async (reply, button = 0, approval = open) => {
+    const card = build(approval, reply);
+    card.byClass('approval-actions')[0].children[button].listeners.click();
+    await tick();
+    return {
+      ...card,
+      kicker: card.byClass('approval-kicker')[0].textContent,
+      said: card.byClass('approval-status')[0].children[0]?.textContent,
+    };
+  };
+
+  // The heading says what happened, not what was asked for.
+  t = await kickerAfter(ok({ status: 'approved', result: { status: 'copied', message: 'Copied.' } }));
+  assert.strictEqual(t.kicker, 'Copied');
+  t = await kickerAfter(
+    ok({ status: 'approved', result: { status: 'pending', message: 'Accepted.' } }),
+  );
+  assert.strictEqual(t.kicker, 'Still copying');
+  assert.strictEqual(t.said, 'The copy is still running. Check the destination folder shortly.');
+  assert.strictEqual(t.card.dataset.state, 'copying');
+
+  // Nobody can say whether it happened: never "failed", and nothing to press.
+  const unsure = [
+    ok({ status: 'failed', result: { unconfirmed: true, message: 'timed out' } }),
+    { ok: false, status: 500, json: async () => ({}) },
+    null, // the connection is lost: reading resp.status throws
+  ];
+  for (const reply of unsure) {
+    t = await kickerAfter(reply);
+    assert.strictEqual(t.kicker, 'Not confirmed');
+    assert.strictEqual(t.said, 'Check the destination folder before you try again.');
+    assert.strictEqual(t.byClass('approval-actions')[0].hidden, true);
+    assert.strictEqual(t.byClass('approval-note')[0].hidden, true);
+  }
+  t = build({ ...open, status: 'failed', result: { unconfirmed: true } }, ok({}));
+  assert.strictEqual(t.byClass('approval-kicker')[0].textContent, 'Not confirmed');
+
+  // An answer that used nothing up leaves the card open.
+  t = await kickerAfter({ ok: false, status: 403, json: async () => ({ detail: 'Reload Gator.' }) });
+  assert.strictEqual(t.card.dataset.state, 'open');
+  assert.strictEqual(t.said, 'Reload Gator.');
+  t = await kickerAfter(null, 1);
+  assert.strictEqual(t.card.dataset.state, 'open', 'a skip that did not get through can be repeated');
+
+  assert.strictEqual(build(open, ok({})).byClass('approval-renamed')[0].hidden, true);
+  t = build({ ...open, details: { ...open.details, renamed_to: 'Final.xlsx' } }, ok({}));
+  assert.strictEqual(t.byClass('approval-renamed')[0].textContent, 'Renamed to Final.xlsx');
+  assert.strictEqual(t.byClass('approval-renamed')[0].hidden, false);
+
+  // Asking again for a card that is already in the chat still takes the user to it.
+  const existing = new El('section');
+  existing.scrollIntoView = () => (existing.scrolled = true);
+  vm.runInNewContext(
+    pull(read('app.js'), ['_renderTaskApprovals']) +
+      "\n_renderTaskApprovals([{ approval_id: 'a1' }], { focus: true });",
+    {
+      document: { getElementById: () => new El('div'), querySelector: () => existing },
+      window: {},
+    },
+  );
+  assert(existing.scrolled && existing.focused);
+
+  // A waiting task is listed however old it is.
+  let shown;
+  const many = Array.from({ length: 20 }, (_, i) => ({ task_id: 't' + i, status: 'done' }));
+  many.push({ task_id: 'old', status: 'failed', pending_approvals: 1 });
+  const quiet = () => {};
+  const refresh = paneSource + '\n' + pull(read('agents-pane.js'), ['_apRefresh']) + '\n_apRefresh();';
+  await vm.runInNewContext(refresh, {
+    _apNewFormOpen: false,
+    _apSelectedJobId: null,
+    _rebuildSections: quiet,
+    _renderScheduled: quiet,
+    _renderBackgroundProcs: quiet,
+    _apRenderAttentionChips: quiet,
+    _renderStatus: (rows) => (shown = rows),
+    document: { getElementById: () => null },
+    fetch: async (url) => ({ ok: true, json: async () => (url.includes('tasks') ? many : []) }),
+    console,
+  });
+  assert.strictEqual(shown.length, 15);
+  assert.strictEqual(shown[0].task_id, 'old');
+
+  // Deleting a task with actions waiting asks first; clearing leaves it alone.
+  const list = new El('div');
+  let asked;
+  const sent = [];
+  vm.runInNewContext(
+    paneSource + '\n' + pull(read('agents-pane.js'), ['_renderStatus']) + '\n_renderStatus(rows);',
+    {
+      rows: [{ task_id: 't1', status: 'failed', prompt: 'Tidy', pending_approvals: 3 }],
+      document: {
+        createElement: (tag) => new El(tag),
+        getElementById: (id) => (id === 'ap-status-list' ? list : null),
+      },
+      _truncate: (s) => s,
+      _timeAgo: () => 'now',
+      _fmtTokens: () => '0',
+      _showConfirmModal: (...args) => (asked = args),
+      fetch: async (...args) => sent.push(args),
+    },
+  );
+  const buttons = list.find((c) => c.tag === 'button');
+  assert(!buttons.some((b) => b.textContent === 'Clear completed'));
+  assert(buttons.some((b) => b.textContent === 'Review and approve'));
+  buttons.find((b) => b.textContent === 'Delete').listeners.click({ stopPropagation: quiet });
+  assert.strictEqual(asked[0], 'Delete this task?');
+  assert.strictEqual(
+    asked[1],
+    '3 actions are waiting for your approval. Deleting the task cancels them.',
+  );
+  assert.strictEqual(asked[2], 'Delete task');
+  assert.strictEqual(asked[4].danger, true);
+  assert.strictEqual(sent.length, 0, 'nothing is deleted before the answer');
 
   t = build({ ...open, expired: true }, ok({}));
   assert.strictEqual(t.card.dataset.state, 'expired');
@@ -259,7 +376,7 @@ const ok = (body) => ({ ok: true, json: async () => body });
     'JSON.stringify(_apBadgeCounts(' + JSON.stringify(tasks) + ', 1))',
     ctx,
   );
-  assert.deepStrictEqual(JSON.parse(counts), { count: 4, approvals: 2 });
+  assert.deepStrictEqual(JSON.parse(counts), { count: 4, approvals: 5 });
   console.log('task approval card: ok');
 })().catch((err) => {
   console.error(err);

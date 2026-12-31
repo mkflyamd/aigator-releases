@@ -154,13 +154,14 @@ async function _apRefresh() {
     ]);
     const bgProcs = bgData.processes || [];
 
-    // Sort: running first, then pending, then done/failed by recency
-    const statusTasks = tasks
-      .filter((t) => ['running', 'pending', 'done', 'failed'].includes(t.status))
-      .slice(0, 15);
+    // Sort: waiting on the user, then running, pending, and done/failed by recency
     const rank = (t) =>
       _apNeedsApproval(t) ? -1 : ({ running: 0, pending: 1, done: 2, failed: 2 }[t.status] ?? 3);
-    statusTasks.sort((a, b) => rank(a) - rank(b));
+    const ordered = tasks
+      .filter((t) => ['running', 'pending', 'done', 'failed'].includes(t.status))
+      .sort((a, b) => rank(a) - rank(b));
+    // Never cut off a task that is waiting on the user.
+    const statusTasks = ordered.slice(0, Math.max(15, ordered.filter(_apNeedsApproval).length));
 
     // If a job detail is open, refresh it — but not while the schedule editor is expanded
     if (_apSelectedJobId) {
@@ -265,7 +266,9 @@ function _renderStatus(tasks) {
   if (count) count.textContent = String(tasks.length);
 
   // Clear all button (only when there are completed/failed items)
-  const doneCount = tasks.filter((t) => t.status === 'done' || t.status === 'failed').length;
+  const doneCount = tasks.filter(
+    (t) => (t.status === 'done' || t.status === 'failed') && !t.pending_approvals,
+  ).length;
   if (doneCount > 0) {
     const clearBtn = document.createElement('button');
     clearBtn.className = 'ap-card-btn';
@@ -321,8 +324,8 @@ function _renderStatus(tasks) {
     const waiting = task.pending_approvals || 0;
     if (needsApproval) {
       card.classList.add('ap-card-attention');
-      statusIcons.done = '';
-      statusLabels.done = 'Needs your approval';
+      statusIcons[task.status] = '';
+      statusLabels[task.status] = 'Needs your approval';
     }
     title.textContent =
       (statusIcons[task.status] || '') + _truncate(task.prompt || task.task_id, 50);
@@ -335,7 +338,9 @@ function _renderStatus(tasks) {
     statusSpan.textContent = statusLabels[task.status] || task.status;
     statusSpan.style.fontWeight = '600';
     if (task.status === 'running') statusSpan.style.color = 'var(--accent)';
-    if (task.status === 'failed') statusSpan.style.color = 'var(--error, #f87171)';
+    if (task.status === 'failed' && !needsApproval) {
+      statusSpan.style.color = 'var(--error, #f87171)';
+    }
     if (needsApproval) statusSpan.className = 'ap-attn-label';
     meta.appendChild(statusSpan);
 
@@ -419,16 +424,30 @@ function _renderStatus(tasks) {
       const delBtn = document.createElement('button');
       delBtn.className = 'ap-card-btn danger';
       delBtn.textContent = 'Delete';
-      delBtn.addEventListener('click', async (e) => {
-        e.stopPropagation();
+      const remove = async () => {
         try {
-          await fetch('/api/tasks/' + task.task_id, { method: 'DELETE' });
+          const resp = await fetch('/api/tasks/' + task.task_id, { method: 'DELETE' });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           card.remove();
           const remaining = list.querySelectorAll('.ap-card').length;
           if (count) count.textContent = String(remaining);
+          if (waiting) await _apRefresh();
         } catch (err) {
           console.warn('Delete failed:', err);
         }
+      };
+      delBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!waiting) return remove();
+        _showConfirmModal(
+          'Delete this task?',
+          waiting === 1
+            ? '1 action is waiting for your approval. Deleting the task cancels it.'
+            : waiting + ' actions are waiting for your approval. Deleting the task cancels them.',
+          'Delete task',
+          remove,
+          { cancelFirst: true, danger: true },
+        );
       });
 
       const btnRow = document.createElement('div');
@@ -1339,7 +1358,7 @@ function _updateAgentsBadge(count, approvals = 0) {
 }
 
 function _apNeedsApproval(task) {
-  return task.status === 'done' && (task.pending_approvals || 0) > 0;
+  return (task.status === 'done' || task.status === 'failed') && (task.pending_approvals || 0) > 0;
 }
 
 function _apApprovalTotal(tasks) {

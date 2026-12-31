@@ -22645,6 +22645,7 @@ body.gator-terminal-vertical .main-resize {
   outline-offset: 2px;
 }
 .approval-card[data-state='approved'],
+.approval-card[data-state='copying'],
 .approval-card[data-state='skipped'],
 .approval-card[data-state='expired'] {
   border-color: var(--border);
@@ -22671,6 +22672,7 @@ body.gator-terminal-vertical .main-resize {
 .approval-card[data-state='approved'] .approval-head {
   color: color-mix(in srgb, var(--success) 65%, var(--text));
 }
+.approval-card[data-state='copying'] .approval-head,
 .approval-card[data-state='skipped'] .approval-head,
 .approval-card[data-state='expired'] .approval-head {
   color: var(--text-dim);
@@ -22682,6 +22684,10 @@ body.gator-terminal-vertical .main-resize {
   font-size: 1rem;
   font-weight: 600;
   margin-top: 0.35rem;
+}
+.approval-renamed {
+  font-size: 0.85rem;
+  margin-top: 0.25rem;
 }
 .approval-route {
   display: flex;
@@ -22722,6 +22728,7 @@ a.approval-target {
   gap: 0.75rem;
   margin-top: 0.75rem;
 }
+.approval-renamed[hidden],
 .approval-actions[hidden],
 .approval-status[hidden],
 .approval-note[hidden] {

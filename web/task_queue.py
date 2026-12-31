@@ -99,7 +99,7 @@ async def init_db():
         import task_approvals
         await task_approvals.init_table()
     except Exception:
-        pass
+        _log.warning("could not prepare the saved approvals table", exc_info=True)
 
 
 async def enqueue(

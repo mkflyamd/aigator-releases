@@ -1216,11 +1216,19 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         task_id = task_approvals.current_task_id.get()
         if not task_id or tc.name not in task_approvals.DEFERRABLE_TOOLS:
             return False
+        if _input_rejection(tc.name, tc.inputs):
+            return False
         try:
-            details = await asyncio.to_thread(task_approvals.describe_call, tc.name, tc.inputs)
-            await task_approvals.record(task_id, tc.name, dict(tc.inputs or {}), details)
+            tool, inputs = task_approvals.as_transfer(tc.name, tc.inputs)
+            details = await asyncio.to_thread(task_approvals.describe_call, tool, inputs)
+            version = details.get("source_version")
+            if not version or version.get("missing"):
+                _log.warning("not saving %s for approval: the file could not be read", tc.name)
+                return False
+            await task_approvals.record(task_id, tool, inputs, details)
             return True
         except Exception:
+            _log.exception("could not save %s for approval", tc.name)
             return False
 
     async def _run_tool_block(tc, event_queue):

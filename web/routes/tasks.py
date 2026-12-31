@@ -2,6 +2,7 @@
 
 import asyncio as _asyncio
 import json
+import logging
 
 from fastapi import APIRouter, HTTPException, Request, Depends
 from security import verify_csrf
@@ -14,6 +15,27 @@ import scheduler as sched
 import shared
 
 router = APIRouter()
+_log = logging.getLogger(__name__)
+
+
+async def _waiting_approvals() -> dict[str, int]:
+    try:
+        import task_approvals
+
+        return await task_approvals.pending_counts()
+    except Exception:
+        _log.warning("could not count the waiting approvals", exc_info=True)
+        return {}
+
+
+async def _discard_approvals(task_ids: list[str]) -> None:
+    try:
+        import task_approvals
+
+        for task_id in task_ids:
+            await task_approvals.discard_for_task(task_id)
+    except Exception:
+        _log.warning("could not discard saved approvals", exc_info=True)
 
 
 class ConfirmScope(BaseModel):
@@ -71,12 +93,12 @@ async def tasks_summary():
 @router.get("/api/tasks")
 async def get_tasks_endpoint():
     tasks = await list_tasks()
-    try:
-        import task_approvals
-
-        counts = await task_approvals.pending_counts()
-    except Exception:
-        counts = {}
+    counts = await _waiting_approvals()
+    # A task still waiting on the user stays listed however many newer ones there are.
+    for task_id in counts.keys() - {t["task_id"] for t in tasks}:
+        older = await get_task(task_id)
+        if older:
+            tasks.append(older)
     for task in tasks:
         task["pending_approvals"] = counts.get(task["task_id"], 0)
     return tasks
@@ -84,18 +106,19 @@ async def get_tasks_endpoint():
 
 @router.delete("/api/tasks/completed", dependencies=[Depends(verify_csrf)])
 async def clear_completed_tasks():
-    """Delete all completed (done/failed) tasks from the database."""
+    """Delete completed (done/failed) tasks, keeping those with an approval still waiting."""
     import aiosqlite
     from task_queue import DB_PATH
 
+    waiting = await _waiting_approvals()
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute("SELECT task_id FROM tasks WHERE status IN ('done', 'failed')") as rows:
-            ids = [r[0] for r in await rows.fetchall()]
-        cur = await db.execute("DELETE FROM tasks WHERE status IN ('done', 'failed')")
+            ids = [r[0] for r in await rows.fetchall() if r[0] not in waiting]
+        await db.executemany("DELETE FROM tasks WHERE task_id = ?", [(i,) for i in ids])
         await db.commit()
-        deleted = cur.rowcount
+    await _discard_approvals(ids)
     await sched.delete_run_nodes(ids)
-    return {"deleted": deleted}
+    return {"deleted": len(ids)}
 
 
 @router.get("/api/tasks/{task_id}")
@@ -156,9 +179,14 @@ async def approve_saved_action(approval_id: str):
             else await execute_tool(row["tool"], row["inputs"], task_id=row["task_id"])
         )
     except Exception as exc:
-        result = {"error": str(exc)}
+        # The call may have reached Microsoft 365 before it broke.
+        _log.exception("saved action %s did not return", approval_id)
+        result = {"error": str(exc), "ambiguous": True}
     outcome = task_approvals.outcome_of(result)
-    await task_approvals.finish(approval_id, outcome["outcome"], outcome)
+    try:
+        await task_approvals.finish(approval_id, outcome["outcome"], outcome)
+    except Exception:
+        _log.exception("could not save the outcome of approval %s", approval_id)
     return {"approval_id": approval_id, "status": outcome["outcome"], "result": outcome}
 
 
@@ -187,6 +215,7 @@ async def delete_task(task_id: str):
         await db.commit()
         if cur.rowcount == 0:
             raise HTTPException(404, "task not found")
+    await _discard_approvals([task_id])
     await sched.delete_run_nodes([task_id])
     return {"deleted": True}
 

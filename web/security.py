@@ -132,6 +132,8 @@ SENSITIVE_ROUTES: frozenset[str] = frozenset({
     "POST /api/tasks",
     "DELETE /api/tasks/completed",
     "DELETE /api/tasks/{task_id}",
+    "POST /api/approvals/{approval_id}/approve",
+    "POST /api/approvals/{approval_id}/skip",
     "POST /api/teams/channels",
     "POST /api/teams/channels/{team_id}/{channel_id}/send",
     "POST /api/teams/chats/new",

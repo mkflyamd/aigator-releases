@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS task_approvals (
 
 _INTERRUPTED = {
     "message": "Gator closed while this was running, so it may or may not have happened.",
+    "unconfirmed": True,
 }
 
 
@@ -135,10 +136,30 @@ def source_problem(row: dict) -> str:
     return ""
 
 
+def as_transfer(tool: str, inputs: dict) -> tuple[str, dict]:
+    """The file_transfer call that does what the card will say.
+
+    The older move and copy tools differ from it: their move cannot cross drives or fall back to a copy.
+    """
+    inputs = inputs if isinstance(inputs, dict) else {}
+    keys = ("source_drive_id", "source_item_id", "dest_drive_id", "dest_folder_id", "new_name")
+    call = {k: inputs[k] for k in keys if k in inputs}
+    mode = {"move_onedrive_file": "move", "copy_onedrive_file": "copy"}.get(tool)
+    call["mode"] = mode or inputs.get("mode") or "move"
+    return "file_transfer", call
+
+
+def _plain(name: str) -> str:
+    """A name from the server without control or direction-override characters."""
+    from data_sources import _CONTROL_CHARS
+
+    return _CONTROL_CHARS.sub("", str(name))
+
+
 def describe_call(tool: str, inputs: dict) -> dict:
     """What the review card shows, and what the file looked like then. Never raises."""
     inputs = inputs if isinstance(inputs, dict) else {}
-    mode = inputs.get("mode") or ("copy" if tool == "copy_onedrive_file" else "move")
+    mode = inputs.get("mode") or "move"
     source, folder = {}, {}
     try:
         from skills.onedrive.tools import _tool_get_onedrive_item
@@ -149,17 +170,19 @@ def describe_call(tool: str, inputs: dict) -> dict:
             folder = _tool_get_onedrive_item(inputs["dest_drive_id"], inputs["dest_folder_id"])
     except Exception:
         pass
-    file_name = inputs.get("new_name") or _name_of(source, "a file")
-    folder_name = _name_of(folder, "the destination folder")
+    file_name = _plain(_name_of(source, "a file"))
+    new_name = _plain(inputs.get("new_name") or "")
+    folder_name = _plain(_name_of(folder, "the destination folder"))
     verb = "Copy" if mode == "copy" else "Move"
     return {
         "mode": mode,
         "title": f"{verb} {file_name}",
         "file_name": file_name,
+        "renamed_to": "" if new_name == file_name else new_name,
         "file_url": source.get("web_url", "") if isinstance(source, dict) else "",
         "folder_name": folder_name,
         "folder_url": folder.get("web_url", "") if isinstance(folder, dict) else "",
-        "owner": _owner_of_destination(inputs),
+        "owner": _plain(_owner_of_destination(inputs)),
         "source_version": current_version(inputs),
         "irreversible": mode != "copy",
     }
@@ -255,6 +278,13 @@ async def finish(approval_id: str, status: str, result: dict) -> None:
         await db.commit()
 
 
+async def discard_for_task(task_id: str) -> None:
+    """Forget a deleted task's saved actions, except one that is running right now."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM task_approvals WHERE task_id=? AND status != ?", (task_id, RUNNING))
+        await db.commit()
+
+
 async def skip(approval_id: str) -> bool:
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute(
@@ -269,11 +299,14 @@ def outcome_of(result: dict) -> dict:
     """Reduce a tool result to what the card shows: did it work, a sentence, and where the file is."""
     result = result if isinstance(result, dict) else {}
     dest = result.get("dest") if isinstance(result.get("dest"), dict) else {}
-    failed = bool(result.get("error")) or result.get("status") == "failed"
+    status = str(result.get("status") or "")
+    unconfirmed = bool(result.get("ambiguous") or (status == "pending" and result.get("error")))
+    failed = unconfirmed or bool(result.get("error")) or status == "failed"
     message = result.get("message") or result.get("error") or ("Done." if not failed else "It did not go through.")
     return {
         "outcome": FAILED if failed else APPROVED,
-        "pending": result.get("status") == "pending",
+        "status": status,
+        "unconfirmed": unconfirmed,
         "message": str(message),
         "dest_name": dest.get("name", ""),
         "dest_url": dest.get("web_url", ""),

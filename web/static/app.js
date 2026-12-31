@@ -6701,14 +6701,18 @@ function _renderTaskApprovals(approvals, { focus = false } = {}) {
   const messages = document.getElementById('messages');
   if (!messages) return;
   let first = null;
+  let added = false;
   for (const a of approvals) {
-    if (document.querySelector(`[data-approval-id="${a.approval_id}"]`)) continue;
-    const card = _buildApprovalCard(a);
-    messages.appendChild(card);
+    let card = document.querySelector(`[data-approval-id="${a.approval_id}"]`);
+    if (!card) {
+      card = _buildApprovalCard(a);
+      messages.appendChild(card);
+      added = true;
+    }
     if (!first) first = card;
   }
   if (!first) return;
-  messages.scrollTop = messages.scrollHeight;
+  if (added) messages.scrollTop = messages.scrollHeight;
   if (focus) {
     const calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     first.scrollIntoView({ block: 'nearest', behavior: calm ? 'auto' : 'smooth' });
@@ -6767,6 +6771,11 @@ function _buildApprovalCard(a) {
   title.className = 'approval-title';
   title.textContent = details.title || 'Saved action';
 
+  const renamed = document.createElement('div');
+  renamed.className = 'approval-renamed';
+  renamed.textContent = details.renamed_to ? 'Renamed to ' + details.renamed_to : '';
+  renamed.hidden = !details.renamed_to;
+
   const route = document.createElement('div');
   route.className = 'approval-route';
   const to = document.createElement('span');
@@ -6803,8 +6812,9 @@ function _buildApprovalCard(a) {
   status.setAttribute('role', 'status');
   status.setAttribute('aria-live', 'polite');
 
-  card.append(head, title, route, note, actions, status);
+  card.append(head, title, renamed, route, note, actions, status);
 
+  let done = verbs.done;
   const setState = (state, message, link) => {
     card.dataset.state = state;
     const open = state === 'open';
@@ -6814,7 +6824,9 @@ function _buildApprovalCard(a) {
         open: 'Needs your approval',
         failed: "Didn't go through",
         running: verbs.busy.replace('\u2026', ''),
-        approved: verbs.done,
+        approved: done,
+        copying: 'Still copying',
+        unconfirmed: 'Not confirmed',
         skipped: 'Skipped',
         expired: 'Expired',
       }[state] || 'Saved action';
@@ -6841,6 +6853,20 @@ function _buildApprovalCard(a) {
     card.insertBefore(status, state === 'failed' ? note : null);
   };
 
+  // What Microsoft 365 says happened, which is not always what was asked for.
+  const showResult = (outcome, r) => {
+    if (r.unconfirmed) {
+      setState('unconfirmed', 'Check the destination folder before you try again.');
+    } else if (outcome === 'failed') {
+      setState('failed', r.message || 'It did not go through.');
+    } else if (r.status === 'pending') {
+      setState('copying', 'The copy is still running. Check the destination folder shortly.');
+    } else {
+      done = { copied: 'Copied', moved: 'Moved' }[r.status] || verbs.done;
+      setState('approved', r.message || 'Done.', { url: r.dest_url, text: 'Open the file' });
+    }
+  };
+
   const decide = async (action) => {
     setState('running', '');
     card.focus({ preventScroll: true });
@@ -6849,20 +6875,20 @@ function _buildApprovalCard(a) {
         method: 'POST',
       });
       const body = await resp.json().catch(() => ({}));
-      if (resp.status === 503) {
-        setState('open', body.detail);
-      } else if (!resp.ok) {
+      if (resp.status === 409) {
         setState('expired', body.detail || 'This request is no longer open.');
+      } else if (action === 'approve' && resp.status >= 500 && resp.status !== 503) {
+        showResult('failed', { unconfirmed: true });
+      } else if (!resp.ok) {
+        setState('open', body.detail || 'That did not work. Try again.');
       } else if (action === 'skip') {
         setState('skipped', 'Nothing was changed.');
-      } else if (body.status === 'failed') {
-        setState('failed', body.result?.message || 'It did not go through.');
       } else {
-        const r = body.result || {};
-        setState('approved', r.message || 'Done.', { url: r.dest_url, text: 'Open the file' });
+        showResult(body.status, body.result || {});
       }
     } catch {
-      setState('failed', 'Gator did not answer, so this may or may not have happened.');
+      if (action === 'skip') setState('open', 'Gator did not answer. Try again.');
+      else showResult('failed', { unconfirmed: true });
     }
     if (typeof _apRefreshBadge === 'function') _apRefreshBadge();
     if (typeof _apRefresh === 'function') _apRefresh();
@@ -6872,10 +6898,7 @@ function _buildApprovalCard(a) {
 
   const prior = a.result || null;
   if (a.status === 'approved') {
-    setState('approved', prior?.message || 'Done.', {
-      url: prior?.dest_url,
-      text: 'Open the file',
-    });
+    showResult(a.status, prior || {});
   } else if (a.status === 'skipped') {
     setState('skipped', 'Nothing was changed.');
   } else if (a.status === 'running') {
@@ -6886,7 +6909,7 @@ function _buildApprovalCard(a) {
       'This request expired. Ask Gator to run the task again if you still want it.',
     );
   } else if (a.status === 'failed') {
-    setState('failed', prior?.message || 'It did not go through.');
+    showResult(a.status, prior || {});
   } else {
     setState('open');
   }
@@ -20345,6 +20368,7 @@ function _dismissOverlay(existing) {
 }
 
 // opts.cancelFirst: start on Cancel instead of the confirm button (destructive actions).
+// opts.danger: draw the confirm button as a destructive one.
 function _showConfirmModal(title, body, confirmLabel, onConfirm, opts) {
   const existing = document.getElementById('confirm-modal-overlay');
   _dismissOverlay(existing);
@@ -20382,7 +20406,7 @@ function _showConfirmModal(title, body, confirmLabel, onConfirm, opts) {
   cancelBtn.textContent = 'Cancel';
   const okBtn = document.createElement('button');
   okBtn.type = 'button';
-  okBtn.className = 'btn-primary confirm-modal-ok';
+  okBtn.className = (opts && opts.danger ? 'btn-danger' : 'btn-primary') + ' confirm-modal-ok';
   okBtn.textContent = confirmLabel;
   actions.append(cancelBtn, okBtn);
   box.append(titleEl, bodyEl, actions);
@@ -21413,21 +21437,8 @@ function _initNotificationStream() {
         _refreshUsageBar();
         // Refresh agents pane so run history + token counts update after task completes
         if (typeof _apRefresh === 'function') _apRefresh();
-        // Update agents badge — but not if pane is open (user sees the list directly)
-        if (typeof _updateAgentsBadge === 'function') {
-          const paneOpen = document.getElementById('agents-pane')?.classList.contains('is-open');
-          if (!paneOpen) {
-            fetch('/api/tasks?limit=10')
-              .then((r) => (r.ok ? r.json() : []))
-              .then((tasks) => {
-                const completed = tasks.filter(
-                  (t) => t.status === 'done' || t.status === 'failed',
-                ).length;
-                _updateAgentsBadge(completed);
-              })
-              .catch(() => {});
-          }
-        }
+        // The pane skips its refresh while its new-task form is open; the badge must not.
+        if (typeof _apRefreshBadge === 'function') _apRefreshBadge();
       }
     } catch {}
   };
