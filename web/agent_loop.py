@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, AsyncIterator, Callable
 if TYPE_CHECKING:
     from llm.subscriptions.turn_tools import TurnTools
 
+import run_outcome
 from tool_pipeline import (
     ToolCompatibilityError,
     ToolDefinitionError,
@@ -1244,6 +1245,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             result = await _run_tool_block_gated(tc, event_queue)
         finally:
             _saved_rule_hits.reset(token)
+        run_outcome.note_tool_result(tc.name, result)
         telemetry = result.get("_sandbox_telemetry") if isinstance(result, dict) else None
         if isinstance(telemetry, dict) and telemetry.get("approval") == "saved":
             hits.append("sandbox:shell")
@@ -1313,6 +1315,17 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             if blocked is not None:
                 return blocked
         is_browser = tc.name in _BROWSER_TOOLS
+        if is_browser and not context_id and not _allowed_now("browser"):
+            return await _early_error(
+                tc, event_queue,
+                {
+                    "error": "browser_not_allowed_unattended",
+                    "tool": tc.name,
+                    "hint": ("Nobody is here to allow browser use. Do not retry it. Carry on with anything else, or "
+                             "finish with a first line 'NEEDS YOUR INPUT: <what needs the browser>'."),
+                },
+                "Browser use needs a person and is not allowed in an unattended run",
+            )
         if is_browser:
             if tc.name == "browser_navigate":
                 action = f"Navigate to {tc.inputs.get('url', 'a website')}"
@@ -1577,6 +1590,7 @@ async def _single_agent_loop(
     _total_output = 0
     _last_round_errors: list[str] = []  # failures from the most recent tool round
     _last_round_had_success = False     # did any tool in that round succeed?
+    _last_round_refusal_only = False    # did every failure in it only need a person?
     _bad_tool_streak = 0  # consecutive rounds where ALL tool calls were non-retryable errors
     _last_rejections: list[dict] = []  # {tool, fields} per failed call in the latest all-bad round
     _doom_loop_history: list[tuple[str, str]] = []  # (tool_name, args_json) for doom loop detection
@@ -1698,7 +1712,7 @@ async def _single_agent_loop(
                     continue
                 if isinstance(exc, ToolCompatibilityError):
                     _log.error("[agent] tool compatibility failure: %s", exc)
-                    yield f"data: {json.dumps({'text': f'Tool configuration error: {exc}'})}\n\n"
+                    yield f"data: {json.dumps({'text': f'Tool configuration error: {exc}', 'run_error': run_outcome.TOOL_SETUP})}\n\n"
                     await _log_turn_end_safe(
                         _turn_id, context_id, task_id, _, "single", model,
                         type(provider).__name__, "tool_configuration_error", None,
@@ -1779,7 +1793,7 @@ async def _single_agent_loop(
                             _retry_count = 0  # reset retries for fallback
                             continue
                         else:
-                            yield f"data: {json.dumps({'text': 'LLM stream stalled — failover declined.'})}\n\n"
+                            yield f"data: {json.dumps({'text': 'LLM stream stalled — failover declined.', 'run_error': run_outcome.NO_REPLY})}\n\n"
                             if _bad_tool_streak:
                                 yield stalled_chunk(_last_rejections)
                             await _log_turn_end_safe(
@@ -1798,9 +1812,9 @@ async def _single_agent_loop(
                 _log.exception("[agent] LLM error during stream_turn: %s", exc)
                 print(f"[agent] LLM error during stream_turn: {exc}", flush=True)
                 if _any_text_streamed:
-                    yield f"data: {json.dumps({'text': f'\n\n*(LLM error after partial output — {exc})*'})}\n\n"
+                    yield f"data: {json.dumps({'text': f'\n\n*(LLM error after partial output — {exc})*', 'run_error': run_outcome.MODEL_ERROR})}\n\n"
                 else:
-                    yield f"data: {json.dumps({'text': f'LLM error: {exc}'})}\n\n"
+                    yield f"data: {json.dumps({'text': f'LLM error: {exc}', 'run_error': run_outcome.MODEL_ERROR})}\n\n"
                 if _bad_tool_streak:
                     yield stalled_chunk(_last_rejections)
                 await _log_turn_end_safe(
@@ -1816,7 +1830,7 @@ async def _single_agent_loop(
                 return
 
         if turn is None:
-            yield f"data: {json.dumps({'text': 'No response from model.'})}\n\n"
+            yield f"data: {json.dumps({'text': 'No response from model.', 'run_error': run_outcome.NO_REPLY})}\n\n"
             if _bad_tool_streak:
                 yield stalled_chunk(_last_rejections)
             await _log_turn_end_safe(
@@ -1870,7 +1884,7 @@ async def _single_agent_loop(
         if turn["stop_reason"] != "tool_use":
             yield f"data: {json.dumps({'usage': {'input_tokens': _total_input, 'output_tokens': _total_output}})}\n\n"
             if turn["stop_reason"] == "refusal" and not turn.get("text"):
-                yield f"data: {json.dumps({'token': 'The model declined to answer this request (its own safety filter refused it, so no tool was run). Try rephrasing it, or start a new chat if earlier messages in this one triggered it.'})}\n\n"
+                yield f"data: {json.dumps({'token': 'The model declined to answer this request (its own safety filter refused it, so no tool was run). Try rephrasing it, or start a new chat if earlier messages in this one triggered it.', 'run_error': run_outcome.MODEL_DECLINED})}\n\n"
             # Show the failure banner only when a tool failed AND the model
             # produced no text response — meaning it silently gave up without
             # answering. If the model produced any text it answered the user
@@ -1892,7 +1906,7 @@ async def _single_agent_loop(
                 _detail = _last_round_errors[0]
                 if len(_detail) > 160:
                     _detail = _detail[:160] + "…"
-                yield f"data: {json.dumps({'stalled': True, 'message': f'Gator stopped after a step failed: {_detail} — click Continue to pick up where it left off.'})}\n\n"
+                yield f"data: {json.dumps({'stalled': True, 'refusal_only': _last_round_refusal_only, 'message': f'Gator stopped after a step failed: {_detail} — click Continue to pick up where it left off.'})}\n\n"
             await _log_turn_end_safe(
                 _turn_id, context_id, task_id, _, "single", model,
                 type(provider).__name__, _outcome, turn["stop_reason"],
@@ -1908,7 +1922,7 @@ async def _single_agent_loop(
         tool_calls = turn["tool_calls"]
         _turn_tool_calls = _summarize_tool_calls(tool_calls)  # update for next iteration's telemetry + narration cap
         if not tool_calls:
-            yield f"data: {json.dumps({'text': 'Model requested tool use with no tool calls.'})}\n\n"
+            yield f"data: {json.dumps({'text': 'Model requested tool use with no tool calls.', 'run_error': run_outcome.NO_REPLY})}\n\n"
             await _log_turn_end_safe(
                 _turn_id, context_id, task_id, _, "single", model,
                 type(provider).__name__, "empty_tool_use", turn["stop_reason"],
@@ -1933,7 +1947,7 @@ async def _single_agent_loop(
             _recent = _doom_loop_history[-_DOOM_LOOP_THRESHOLD:]
             if len(set(_recent)) == 1 and _recent[0][0]:
                 _doom_name = _recent[0][0]
-                yield f"data: {json.dumps({'text': f'Gator called {_doom_name} {_DOOM_LOOP_THRESHOLD} times with the same arguments — it appears to be stuck in a loop. Try rephrasing your request or providing more context.'})}\n\n"
+                yield f"data: {json.dumps({'text': f'Gator called {_doom_name} {_DOOM_LOOP_THRESHOLD} times with the same arguments — it appears to be stuck in a loop. Try rephrasing your request or providing more context.', 'run_error': run_outcome.REPEATING})}\n\n"
                 await _log_turn_end_safe(
                     _turn_id, context_id, task_id, _, "single", model,
                     type(provider).__name__, "circuit_breaker", turn["stop_reason"],
@@ -1965,6 +1979,8 @@ async def _single_agent_loop(
                 gather_task.cancel()
         _last_round_errors = _failed_tool_results(results)
         _last_round_had_success = _any_tool_succeeded(results)
+        _failures = [r for r in results if isinstance(r, dict) and r.get("error")]
+        _last_round_refusal_only = bool(_failures) and all(run_outcome.is_refusal(r) for r in _failures)
 
         # Stop only when every result failed and at least one carries a terminal
         # outcome. Mixed parallel rounds may still contain useful results that
@@ -1979,6 +1995,7 @@ async def _single_agent_loop(
             if _terminal_failure:
                 _flag_turn_error(task_id)
                 yield f"data: {json.dumps({'text': _terminal_failure['user_message']})}\n\n"
+            yield f"data: {json.dumps({'run_error': run_outcome.STEP_FAILED})}\n\n"
             yield f"data: {json.dumps({'usage': {'input_tokens': _total_input, 'output_tokens': _total_output}})}\n\n"
             await _log_turn_end_safe(
                 _turn_id, context_id, task_id, _, "single", model,

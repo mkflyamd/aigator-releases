@@ -569,3 +569,113 @@ async def test_a_step_waiting_for_approval_does_not_let_its_dependents_run(dbs, 
     r = await rows()
     assert r["a"]["status"] == "failed" and r["c"]["status"] == "blocked"
     assert ta.saved_in_step.get() is None
+
+
+# ── how a run ends ───────────────────────────────────────────────────────────
+
+
+async def raised(job_id, agent, judge=None):
+    try:
+        async for _ in wx.make_graph_run_fn(agent, judge or FakeJudge("Yes"))(job_id, "task-1"):
+            pass
+    except RuntimeError as exc:
+        return exc
+    return None
+
+
+def fork_graph():
+    return stamped(
+        [
+            n("t", "trigger", label="Fruit", type="interval", minutes="30"),
+            n("a", "skill", id="web", instruction="List apples"),
+            n("b", "skill", id="web", instruction="List pears"),
+            n("m", "merge", mode="all"),
+            n("o", "output"),
+        ],
+        [e("t", "a"), e("t", "b"), e("a", "m"), e("b", "m"), e("m", "o")],
+    )
+
+
+async def test_a_model_error_fails_the_step_and_its_dependents_do_not_run(dbs):
+    await add_job("j", citrus_graph())
+    prompts = []
+
+    async def broken(prompt, skills=None, model=None):
+        prompts.append(prompt)
+        yield sse({"text": "LLM error: 529", "run_error": "The AI model returned an error."})
+
+    exc = await raised("j", broken)
+    assert exc.run_reason == '"web" failed: The AI model returned an error.'
+    assert len(prompts) == 1
+    r = await rows()
+    assert r["a"]["status"] == "failed" and r["c"]["status"] == "blocked"
+
+
+async def test_a_failed_model_call_is_not_read_as_yes_or_no():
+    chunks = stream(sse({"text": "LLM error: no", "run_error": "The AI model returned an error."}))
+    with pytest.raises(RuntimeError, match="The AI model returned an error."):
+        await wx.collect_judge_reply(chunks)
+
+
+async def test_a_step_that_asks_for_input_needs_you(dbs):
+    await add_job("j", citrus_graph())
+    exc = await raised("j", FakeAgent({"List three fruits": "NEEDS YOUR INPUT: which market?"}))
+    assert isinstance(exc, wx.run_outcome.NeedsYou) and exc.reason == "which market?"
+
+
+async def test_a_step_with_a_saved_approval_needs_you(dbs, monkeypatch):
+    import task_approvals as ta
+
+    monkeypatch.setattr(ta, "DB_PATH", dbs / "approvals.db")
+    await ta.init_table()
+    await add_job("j", citrus_graph())
+
+    async def saving(prompt, skills=None, model=None):
+        await ta.record("task-1", "file_transfer", {"source_item_id": "i"}, {})
+        yield sse({"token": "Saved for you to approve."})
+
+    exc = await raised("j", saving)
+    assert isinstance(exc, wx.run_outcome.NeedsYou) and exc.reason == wx.run_outcome.APPROVAL_WAITING
+
+
+async def test_a_real_failure_beats_a_question_in_another_branch(dbs):
+    await add_job("j", fork_graph())
+    agent = FakeAgent({"List apples": "NEEDS YOUR INPUT: which?", "List pears": RuntimeError("provider down")})
+    exc = await raised("j", agent)
+    assert exc.run_reason == '"web" failed: provider down'
+
+
+async def test_a_refusal_in_one_step_is_not_cleared_by_another(dbs):
+    await add_job("j", citrus_graph())
+
+    async def acting(prompt, skills=None, model=None):
+        first = "List three fruits" in prompt
+        result = {"error": "irreversible_not_allowed_unattended"} if first else {"ok": True}
+        wx.run_outcome.note_tool_result("send_email", result)
+        yield sse({"token": "ok"})
+
+    refused = {}
+    token = wx.run_outcome.refused_in_run.set(refused)
+    try:
+        assert await raised("j", acting) is None
+    finally:
+        wx.run_outcome.refused_in_run.reset(token)
+    assert refused == {"send_email": wx.run_outcome.REFUSED_CHANGE}
+
+
+async def test_a_question_in_another_branch_is_still_asked_after_the_approval(dbs, monkeypatch):
+    import task_approvals as ta
+
+    monkeypatch.setattr(ta, "DB_PATH", dbs / "approvals.db")
+    await ta.init_table()
+    await add_job("j", fork_graph())
+
+    async def acting(prompt, skills=None, model=None):
+        if "List apples" in prompt:
+            yield sse({"token": "NEEDS YOUR INPUT: which?"})
+            return
+        await ta.record("task-1", "file_transfer", {"source_item_id": "i"}, {})
+        yield sse({"token": "Saved for you to approve."})
+
+    exc = await raised("j", acting)
+    assert (exc.reason, exc.later) == (wx.run_outcome.APPROVAL_WAITING, "which?")

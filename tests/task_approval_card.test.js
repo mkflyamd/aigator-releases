@@ -21,6 +21,7 @@ const pull = (source, names) =>
 const appSource = pull(read('app.js'), ['_approvalLink', '_buildApprovalCard']);
 const paneSource = pull(read('agents-pane.js'), [
   '_updateAgentsBadge',
+  '_apStatusTasks',
   '_apNeedsApproval',
   '_apApprovalTotal',
   '_apBadgeCounts',
@@ -512,7 +513,7 @@ const ok = (body) => ({ ok: true, json: async () => body });
     read('agents-pane.js').includes('setTimeout(() => _apRefreshBadge(false), 320)'),
     'closing the pane refreshes the badge without finished tasks',
   );
-  assert(read('agents-pane.js').includes('Tasks waiting for your approval are kept.'));
+  assert(read('agents-pane.js').includes('Tasks that need you are kept.'));
   // The card says where the file is taken from, and links to it.
   const texts = (card) => card.find(() => true).map((el) => el.textContent);
   const finance = build(

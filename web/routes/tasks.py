@@ -10,7 +10,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from typing import Literal
 
-from task_queue import enqueue, get_task, list_tasks, cancel_task, get_usage_summary
+from task_queue import enqueue, get_task, list_tasks, cancel_task, get_usage_summary, settle_decided_runs
 import scheduler as sched
 import shared
 
@@ -26,6 +26,13 @@ async def _waiting_approvals() -> dict[str, int]:
     except Exception:
         _log.warning("could not count the waiting approvals", exc_info=True)
         return {}
+
+
+async def _settle_decided_runs() -> None:
+    try:
+        await settle_decided_runs()
+    except Exception:
+        _log.warning("could not update the runs whose approvals were decided", exc_info=True)
 
 
 async def _discard_approvals(task_ids: list[str]) -> None:
@@ -75,7 +82,7 @@ async def create_task_endpoint(request: Request):
 async def tasks_summary():
     tasks = await list_tasks(limit=20)
     running = [t for t in tasks if t["status"] == "running"]
-    recent_done = [t for t in tasks if t["status"] in ("done", "failed")][:5]
+    recent_done = [t for t in tasks if t["status"] in ("done", "failed", "needs_you")][:5]
     return {
         "running_count": len(running),
         "recent": [
@@ -92,6 +99,7 @@ async def tasks_summary():
 
 @router.get("/api/tasks")
 async def get_tasks_endpoint():
+    await _settle_decided_runs()  # also covers approvals that expired since the last read
     tasks = await list_tasks()
     counts = await _waiting_approvals()
     # A task still waiting on the user stays listed however many newer ones there are.
@@ -106,7 +114,10 @@ async def get_tasks_endpoint():
 
 @router.delete("/api/tasks/completed", dependencies=[Depends(verify_csrf)])
 async def clear_completed_tasks():
-    """Delete completed (done/failed) tasks, keeping those with an approval still waiting."""
+    """Clear completed (done/failed) tasks, keeping those with an approval still waiting.
+
+    A scheduled run is only hidden, so its result stays openable from its job.
+    """
     import aiosqlite
     from task_queue import DB_PATH
 
@@ -119,12 +130,17 @@ async def clear_completed_tasks():
         _log.warning("could not count the waiting approvals", exc_info=True)
         raise HTTPException(503, "Gator could not check for waiting approvals. Nothing was cleared.")
     async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute("SELECT task_id FROM tasks WHERE status IN ('done', 'failed')") as rows:
+        query = "SELECT task_id FROM tasks WHERE status IN ('done', 'failed') AND cleared IS NOT 1"
+        async with db.execute(query) as rows:
             ids = [r[0] for r in await rows.fetchall() if r[0] not in waiting]
-        await db.executemany("DELETE FROM tasks WHERE task_id = ?", [(i,) for i in ids])
+        scheduled = await sched.scheduled_task_ids()
+        kept = [i for i in ids if i in scheduled]
+        removed = [i for i in ids if i not in scheduled]
+        await db.executemany("UPDATE tasks SET cleared = 1 WHERE task_id = ?", [(i,) for i in kept])
+        await db.executemany("DELETE FROM tasks WHERE task_id = ?", [(i,) for i in removed])
         await db.commit()
-    await _discard_approvals(ids)
-    await sched.delete_run_nodes(ids)
+    await _discard_approvals(removed)
+    await sched.delete_run_nodes(removed)
     return {"deleted": len(ids)}
 
 
@@ -195,6 +211,7 @@ async def approve_saved_action(approval_id: str):
         await task_approvals.finish(approval_id, outcome["outcome"], outcome)
     except Exception:
         _log.exception("could not save the outcome of approval %s", approval_id)
+    await _settle_decided_runs()
     return {"approval_id": approval_id, "status": outcome["outcome"], "result": outcome}
 
 
@@ -204,6 +221,7 @@ async def skip_saved_action(approval_id: str):
 
     if not await task_approvals.skip(approval_id):
         raise HTTPException(409, "This request is no longer open. It was already handled, or it expired.")
+    await _settle_decided_runs()
     return {"approval_id": approval_id, "status": task_approvals.SKIPPED}
 
 

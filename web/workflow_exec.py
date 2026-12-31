@@ -14,6 +14,7 @@ import logging
 from dataclasses import dataclass
 from typing import AsyncIterator, Awaitable, Callable
 
+import run_outcome
 import scheduler as sched
 import task_approvals
 from workflow_runner import (
@@ -29,7 +30,6 @@ _log = logging.getLogger(__name__)
 MEMORY_MAX = 3000
 UPSTREAM_MAX = 12000
 RESULT_STORE_MAX = 20000
-NEEDS_INPUT = "NEEDS YOUR INPUT"
 
 BgRunFn = Callable[..., AsyncIterator[str]]
 JudgeCall = Callable[..., Awaitable[str]]
@@ -41,6 +41,7 @@ class Collected:
     input_tokens: int = 0
     output_tokens: int = 0
     exhausted: int | None = None
+    failure: str | None = None
 
 
 async def collect_final_text(chunks, on_signal: Callable[[str], None] | None = None) -> Collected:
@@ -63,6 +64,7 @@ async def collect_final_text(chunks, on_signal: Callable[[str], None] | None = N
             continue
         if msg.get("phase") == "tool_round":
             parts = []
+        out.failure = out.failure or run_outcome.stream_failure(msg)
         if msg.get("exhausted"):
             out.exhausted = msg.get("iterations") or 0
         if "token" in msg:
@@ -76,6 +78,14 @@ async def collect_final_text(chunks, on_signal: Callable[[str], None] | None = N
             on_signal(chunk)
     out.text = "".join(parts)
     return out
+
+
+async def collect_judge_reply(chunks) -> str:
+    """The If step's answer; a failed call must not be read as Yes or No."""
+    collected = await collect_final_text(chunks)
+    if collected.failure:
+        raise RuntimeError(collected.failure)
+    return collected.text
 
 
 def _sse(obj: dict) -> str:
@@ -196,6 +206,7 @@ def make_graph_run_fn(bg_run_fn: BgRunFn, judge_call: JudgeCall):
         stats: dict[str, Collected] = {}
         texts: dict[str, str] = {}
         running: set[str] = set()
+        waiting: dict[str, str] = {}  # node id -> why it needs the user (not a failure)
 
         async def step_fn(node: PlanNode, upstream: str, memory: str) -> str:
             texts[node.id] = await run_step(node, upstream, memory)
@@ -205,7 +216,10 @@ def make_graph_run_fn(bg_run_fn: BgRunFn, judge_call: JudgeCall):
             if not step_task(node):
                 return upstream
             saved: list[str] = []
+            refused: dict[str, str] = {}
+            run_refused = run_outcome.refused_in_run.get()
             token = task_approvals.saved_in_step.set(saved)
+            refused_token = run_outcome.refused_in_run.set(refused)
             try:
                 collected = await collect_final_text(
                     bg_run_fn(
@@ -217,14 +231,21 @@ def make_graph_run_fn(bg_run_fn: BgRunFn, judge_call: JudgeCall):
                 )
             finally:
                 task_approvals.saved_in_step.reset(token)
+                run_outcome.refused_in_run.reset(refused_token)
+                if run_refused is not None:
+                    run_refused.update(refused)
             stats[node.id] = collected
-            if saved:
-                raise RuntimeError(APPROVAL_WAIT)
             if collected.exhausted is not None:
                 raise RuntimeError(f"Stopped at the {collected.exhausted}-step limit before finishing.")
-            first_line = collected.text.strip().splitlines()[0:1]
-            if first_line and first_line[0].upper().startswith(NEEDS_INPUT):
-                raise RuntimeError(first_line[0].strip())
+            if collected.failure:
+                raise RuntimeError(collected.failure)
+            if saved:
+                waiting[node.id] = run_outcome.APPROVAL_WAITING
+                raise RuntimeError(APPROVAL_WAIT)
+            question = run_outcome.question_in(collected.text)
+            if question:
+                waiting[node.id] = question
+                raise RuntimeError(collected.text.strip().splitlines()[0])
             return collected.text
 
         async def judge_fn(question: str, context: str, strict: bool = False) -> str:
@@ -302,7 +323,22 @@ def make_graph_run_fn(bg_run_fn: BgRunFn, judge_call: JudgeCall):
             await record(nid, state, result.errors.get(nid), result.outputs)
 
         if result.status != "ok":
-            raise RuntimeError(failure_message(plan, result))
+            message = failure_message(plan, result)
+            if result.status == "timeout":
+                raise run_outcome.RunFailed(message, "The workflow ran out of time.")
+            failed = [nid for nid in result.errors if nid not in waiting and nid in plan.nodes]
+            if failed:
+                first = failed[0]
+                raise run_outcome.RunFailed(
+                    message, run_outcome.short(f'"{node_label(plan.nodes[first])}" failed: {result.errors[first]}')
+                )
+            if waiting:
+                asks = list(waiting.values())
+                approval = run_outcome.APPROVAL_WAITING if run_outcome.APPROVAL_WAITING in asks else None
+                refused = (run_outcome.refused_in_run.get() or {}).values()
+                other = next((a for a in asks if a != run_outcome.APPROVAL_WAITING), None) or next(iter(refused), None)
+                raise run_outcome.NeedsYou(message, approval or other, later=other if approval else None)
+            raise RuntimeError(message)
         yield _sse({"phase": "final"})
         yield _sse({"token": result.text or "The workflow finished with nothing to report."})
         yield _sse(

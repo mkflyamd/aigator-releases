@@ -679,6 +679,7 @@ async def lifespan(app):
     from task_queue import start_worker, stop_worker, set_notify_callback
     from notifications import send_desktop_notification
     import scheduler as sched
+    import run_outcome
 
     async def _on_task_done(task_id: str, result_summary: str, status: str,
                             in_tok: int = 0, out_tok: int = 0):
@@ -686,7 +687,7 @@ async def lifespan(app):
         await sched.update_history_for_task(task_id, status, in_tok, out_tok)
         job_info = await sched.get_job_for_task(task_id)
         if job_info:
-            label = f"{job_info['name']} {'completed' if status == 'done' else 'failed'}"
+            label = f"{job_info['name']} {run_outcome.finished_word(status)}"
             msg["job_name"] = job_info["name"]
 
             # Feed completed task into temporal memory (fire-and-forget)
@@ -708,7 +709,7 @@ async def lifespan(app):
                 except Exception:
                     logger.exception("Memory ingest failed for task %s", task_id)
         else:
-            label = "complete" if status == "done" else "failed"
+            label = "complete" if status == "done" else run_outcome.finished_word(status)
         waiting = 0
         try:
             import task_approvals
@@ -718,7 +719,7 @@ async def lifespan(app):
         msg["pending_approvals"] = waiting
         shared.notify_all(msg)
         if shared.cfg.get("notifications_enabled"):
-            if waiting and status in ("done", "failed"):
+            if waiting and status in ("done", "failed", "needs_you"):
                 what = "1 action needs" if waiting == 1 else f"{waiting} actions need"
                 send_desktop_notification(f"Gator task {label}", f"{what} your approval")
             else:
@@ -854,7 +855,7 @@ async def lifespan(app):
     ) -> str:
         """The If step: a no-tools Yes/No call (same shape as the skill-router branch above)."""
         from agent_loop import _single_agent_loop
-        from workflow_exec import collect_final_text
+        from workflow_exec import collect_judge_reply
 
         if model and model not in available_models():
             model = None
@@ -866,7 +867,7 @@ async def lifespan(app):
         )
         if strict:
             system += " Your whole reply must be exactly one word: Yes or No. No punctuation, no explanation."
-        collected = await collect_final_text(
+        return await collect_judge_reply(
             _single_agent_loop(
                 provider=provider, model=model, system=system,
                 msgs=[{"role": "user", "content": f"Question: {question}\n\nText to judge:\n{context}"}],
@@ -876,7 +877,6 @@ async def lifespan(app):
                 _SLACK_SAFE_MSG=shared._SLACK_SAFE_MSG,
             )
         )
-        return collected.text
 
     from workflow_exec import make_graph_run_fn
 

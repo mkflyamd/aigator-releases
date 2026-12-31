@@ -5531,6 +5531,9 @@ body.gator-chat-expanded .gator-expand-btn {
 .system-card-failed {
   border-color: var(--error, #f87171);
 }
+.system-card-needs-you {
+  border-color: var(--warn);
+}
 .system-card-icon {
   font-size: 1.1rem;
   flex-shrink: 0;
@@ -18221,6 +18224,12 @@ body.gator-terminal-pushing .dock {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+}
+.ap-card-reason {
+  font-size: 0.72rem;
+  color: var(--text-sub);
+  margin-top: 4px;
+  overflow-wrap: anywhere;
 }
 .ap-card-actions {
   display: flex;

@@ -154,16 +154,7 @@ async function _apRefresh() {
     ]);
     const bgProcs = bgData.processes || [];
 
-    // Sort: waiting on the user, then running, pending, and done/failed by recency
-    const rank = (t) =>
-      _apNeedsApproval(t) ? -1 : ({ running: 0, pending: 1, done: 2, failed: 2 }[t.status] ?? 3);
-    const ordered = tasks
-      .filter((t) => ['running', 'pending', 'done', 'failed'].includes(t.status) || _apNeedsApproval(t))
-      .sort((a, b) => rank(a) - rank(b));
-    // Never cut off a task that is waiting on the user, or one still running or queued.
-    const live = ordered.filter((t) => rank(t) < 2).length;
-    // One more than the live ones, so a finished task and "Clear completed" stay reachable.
-    const statusTasks = ordered.slice(0, Math.max(15, live + 1));
+    const statusTasks = _apStatusTasks(tasks);
 
     // If a job detail is open, refresh it — but not while the schedule editor is expanded
     if (_apSelectedJobId) {
@@ -196,6 +187,19 @@ async function _apRefresh() {
 }
 
 /* ── Section renderers ───────────────────────────────── */
+
+// Waiting on the user, then running, pending, and done/failed by recency.
+function _apStatusTasks(tasks) {
+  const rank = (t) =>
+    _apNeedsApproval(t) || t.status === 'needs_you'
+      ? -1
+      : ({ running: 0, pending: 1, done: 2, failed: 2 }[t.status] ?? 3);
+  const ordered = tasks.filter((t) => rank(t) < 3).sort((a, b) => rank(a) - rank(b));
+  // Never cut off a task that is waiting on the user, or one still running or queued.
+  const live = ordered.filter((t) => rank(t) < 2).length;
+  // One more than the live ones, so a finished task and "Clear completed" stay reachable.
+  return ordered.slice(0, Math.max(15, live + 1));
+}
 
 function _renderBackgroundProcs(procs) {
   const list = document.getElementById('ap-bg-list');
@@ -279,7 +283,7 @@ function _renderStatus(tasks) {
     clearBtn.addEventListener('click', () => {
       _showConfirmModal(
         'Clear completed',
-        'Remove all completed and failed tasks? Tasks waiting for your approval are kept.',
+        'Remove all completed and failed tasks? Tasks that need you are kept.',
         'Clear',
         async () => {
           try {
@@ -316,17 +320,20 @@ function _renderStatus(tasks) {
       pending: '\u23F3 ',
       done: '\u2705 ',
       failed: '\u26A0\uFE0F ',
+      needs_you: '',
     };
     const statusLabels = {
       running: 'Running',
       pending: 'Queued',
       done: 'Completed',
       failed: 'Failed',
+      needs_you: 'Needs you',
     };
+    const needsYou = task.status === 'needs_you';
     const needsApproval = _apNeedsApproval(task);
     const waiting = task.pending_approvals || 0;
+    if (needsApproval || needsYou) card.classList.add('ap-card-attention');
     if (needsApproval) {
-      card.classList.add('ap-card-attention');
       statusIcons[task.status] = '';
       const ended = { failed: 'Failed', cancelled: 'Cancelled' }[task.status];
       statusLabels[task.status] = ended
@@ -347,14 +354,14 @@ function _renderStatus(tasks) {
     if (task.status === 'failed' && !needsApproval) {
       statusSpan.style.color = 'var(--error, #f87171)';
     }
-    if (needsApproval) statusSpan.className = 'ap-attn-label';
+    if (needsApproval || needsYou) statusSpan.className = 'ap-attn-label';
     meta.appendChild(statusSpan);
 
     if (needsApproval) {
       const waitingSpan = document.createElement('span');
       waitingSpan.textContent = waiting === 1 ? '1 action waiting' : waiting + ' actions waiting';
       meta.appendChild(waitingSpan);
-    } else if (task.status === 'done' || task.status === 'failed') {
+    } else if (['done', 'failed', 'needs_you'].includes(task.status)) {
       const tokensSpan = document.createElement('span');
       tokensSpan.textContent = _fmtTokens(task) + ' tokens';
       meta.appendChild(tokensSpan);
@@ -363,6 +370,13 @@ function _renderStatus(tasks) {
     timeSpan.textContent = _timeAgo(task.completed_at || task.created_at);
     meta.appendChild(timeSpan);
     card.appendChild(meta);
+
+    if (task.reason && (task.status === 'failed' || (needsYou && !needsApproval))) {
+      const reason = document.createElement('div');
+      reason.className = 'ap-card-reason';
+      reason.textContent = task.reason;
+      card.appendChild(reason);
+    }
 
     // Actions based on status
     const actions = document.createElement('div');
@@ -379,7 +393,7 @@ function _renderStatus(tasks) {
       actions.appendChild(cancelBtn);
     }
 
-    if (task.status === 'done' || task.status === 'failed' || needsApproval) {
+    if (['done', 'failed', 'needs_you'].includes(task.status) || needsApproval) {
       let _viewInNewTab = false;
 
       // Split button: [View in this chat | ⇅]
@@ -1215,13 +1229,11 @@ function _openJobDetail(job) {
     histSection.appendChild(runningRow);
   } else if (job.last_run) {
     const run = job.last_run;
-    const runIcon = run.status === 'done' ? '\u2705' : '\u26A0\uFE0F';
 
     const lr = document.createElement('div');
     lr.style.cssText =
       'font-size: 0.78rem; color: var(--text-dim); line-height: 1.6; margin-bottom: 8px;';
-    lr.textContent =
-      runIcon + ' ' + _fmtDate(run.completed_at) + ' \u00B7 ' + _fmtTokens(run) + ' tokens';
+    lr.textContent = _apRunLine(run);
     histSection.appendChild(lr);
 
     // View split button — same as in the status list
@@ -1363,8 +1375,15 @@ function _updateAgentsBadge(count, approvals = 0) {
   }
 }
 
+// How a job's last run ended, when and at what cost.
+function _apRunLine(run) {
+  const word = { failed: 'Failed', needs_you: 'Needs you', cancelled: 'Cancelled' }[run.status];
+  const parts = [word, _fmtDate(run.completed_at), _fmtTokens(run) + ' tokens'].filter(Boolean);
+  return (run.status === 'done' ? '\u2705 ' : '\u26A0\uFE0F ') + parts.join(' \u00B7 ');
+}
+
 function _apNeedsApproval(task) {
-  const ended = ['done', 'failed', 'cancelled'].includes(task.status);
+  const ended = ['done', 'failed', 'needs_you', 'cancelled'].includes(task.status);
   return ended && (task.pending_approvals || 0) > 0;
 }
 
@@ -1374,7 +1393,8 @@ function _apApprovalTotal(tasks) {
 
 function _apBadgeCounts(tasks, runningBg = 0) {
   return {
-    count: runningBg + tasks.filter((t) => t.status === 'done' || t.status === 'failed').length,
+    count:
+      runningBg + tasks.filter((t) => ['done', 'failed', 'needs_you'].includes(t.status)).length,
     approvals: _apApprovalTotal(tasks),
   };
 }
@@ -1387,7 +1407,10 @@ function _apRefreshBadge(countFinished = true) {
     .then((tasks) => {
       const paneOpen = document.getElementById('agents-pane')?.classList.contains('is-open');
       const badge = _apBadgeCounts(tasks);
-      _updateAgentsBadge(paneOpen || !countFinished ? 0 : badge.count, paneOpen ? 0 : badge.approvals);
+      _updateAgentsBadge(
+        paneOpen || !countFinished ? 0 : badge.count,
+        paneOpen ? 0 : badge.approvals,
+      );
       _apRenderAttentionChips(_apApprovalTotal(tasks));
     })
     .catch(() => {});

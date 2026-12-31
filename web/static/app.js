@@ -6639,7 +6639,12 @@ async function _openTaskResult(taskId, inNewTab, opts = {}) {
   if (!taskId) return;
   const tabTitle = opts.tabTitle || 'Task Result';
   try {
-    const t = await fetch('/api/tasks/' + taskId).then((r) => r.json());
+    const response = await fetch('/api/tasks/' + taskId);
+    if (response.status === 404) {
+      _showConnectivityToast("This run's result is no longer saved.", 'warn');
+      return;
+    }
+    const t = await response.json();
     const result = t.result || '(no result)';
     if (t.pane_data) {
       try {
@@ -6985,9 +6990,17 @@ function _renderTaskDraft(d) {
   messages.scrollTop = messages.scrollHeight;
 }
 
+function _taskDoneTitle(jobName, status) {
+  const word = { done: 'completed', needs_you: 'needs you', cancelled: 'cancelled' }[status];
+  if (jobName) return jobName + ' ' + (word || 'failed');
+  if (status === 'done') return 'Background task complete';
+  return 'Task ' + (word || 'failed');
+}
+
 function _showSystemCard(opts) {
   const card = document.createElement('div');
-  card.className = 'system-card' + (opts.status === 'failed' ? ' system-card-failed' : '');
+  const tone = { failed: ' system-card-failed', needs_you: ' system-card-needs-you' };
+  card.className = 'system-card' + (tone[opts.status] || '');
   if (opts.taskId) card.dataset.taskId = opts.taskId;
 
   const iconEl = document.createElement('span');
@@ -7011,9 +7024,8 @@ function _showSystemCard(opts) {
   actions.className = 'system-card-actions';
 
   // If we have a taskId, offer open-in-this-tab / open-in-new-tab actions.
-  // Otherwise fall back to a single Dismiss button (e.g., failed-task case
-  // where there's no useful result to render).
-  if (opts.taskId && opts.status !== 'failed') {
+  // A cancelled run has no result to render, so it only gets Dismiss.
+  if (opts.taskId && opts.status !== 'cancelled') {
     const openHere = document.createElement('button');
     openHere.className = 'system-card-btn';
     openHere.textContent = 'Open in this tab';
@@ -7043,7 +7055,8 @@ function _showSystemCard(opts) {
     messages.appendChild(card);
     messages.scrollTop = messages.scrollHeight;
   }
-  if (opts.status !== 'failed')
+  // What needs the person stays until they handle it.
+  if (!tone[opts.status])
     setTimeout(() => {
       if (document.contains(card)) card.remove();
     }, 30000);
@@ -21455,13 +21468,7 @@ function _initNotificationStream() {
       if (msg.type === 'task_done') {
         _showSystemCard({
           icon: msg.status === 'done' ? '\u26A1' : '\u26A0\uFE0F',
-          title: msg.job_name
-            ? msg.status === 'done'
-              ? msg.job_name + ' completed'
-              : msg.job_name + ' failed'
-            : msg.status === 'done'
-              ? 'Background task complete'
-              : 'Task failed',
+          title: _taskDoneTitle(msg.job_name, msg.status),
           subtitle: msg.summary || '',
           taskId: msg.task_id,
           status: msg.status,

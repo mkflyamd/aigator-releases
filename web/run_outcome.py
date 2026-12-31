@@ -1,0 +1,109 @@
+"""How a background run ends: done, failed, needs_you or cancelled, with a short plain reason.
+
+Failures travel as structured fields on the run's stream (run_error, stalled, exhausted),
+never as wording. Refused actions are collected per run through `refused_in_run`.
+"""
+
+from __future__ import annotations
+
+import contextvars
+
+MODEL_ERROR = "The AI model returned an error."
+NO_REPLY = "The AI model sent no reply."
+MODEL_DECLINED = "The AI model declined to answer."
+TOOL_SETUP = "A tool is not set up correctly."
+STEP_FAILED = "A step failed and the run could not carry on."
+REPEATING = "It kept repeating the same step."
+UNEXPECTED = "Something went wrong during the run."
+CANCELLED = "It was cancelled."
+APPROVAL_WAITING = "An action is waiting for your approval."
+HAS_QUESTION = "It has a question for you."
+REFUSED_CHANGE = "It could not make a change that needs your approval."
+REFUSED_BROWSER = "It could not use the browser without you."
+REFUSED_SCHEDULE = "It could not create a schedule without you."
+REFUSED_COMMAND = "It could not run a command that needs your click."
+APPROVAL_EXPIRED = "Its approval expired, so that change was not made."
+ACTION_FAILED = "An approved action did not go through."
+ACTION_UNCONFIRMED = "An approved action could not be confirmed."
+STEPS_NOT_RUN = "Some steps did not run."
+
+NEEDS_INPUT = "NEEDS YOUR INPUT"
+_REASON_MAX = 160
+
+_REFUSALS = {
+    "irreversible_not_allowed_unattended": REFUSED_CHANGE,
+    "browser_not_allowed_unattended": REFUSED_BROWSER,
+    "schedule_not_allowed_unattended": REFUSED_SCHEDULE,
+}
+
+# {tool name: reason} for the actions this run tried and was refused because nobody was there.
+refused_in_run: contextvars.ContextVar[dict | None] = contextvars.ContextVar("refused_in_run", default=None)
+
+
+class NeedsYou(RuntimeError):
+    def __init__(self, message: str, reason: str, later: str | None = None):
+        super().__init__(message)
+        self.reason = reason
+        self.later = later  # what still needs the user once the saved actions are decided
+
+
+class RunFailed(RuntimeError):
+    def __init__(self, message: str, reason: str):
+        super().__init__(message)
+        self.run_reason = reason
+
+
+def step_limit(iterations) -> str:
+    return f"It stopped at the {iterations or 0}-step limit."
+
+
+def short(text: str) -> str:
+    return text if len(text) <= _REASON_MAX else text[: _REASON_MAX - 1] + "…"
+
+
+def stream_failure(msg: dict) -> str | None:
+    """The reason this chunk fails the run, or None."""
+    if msg.get("run_error"):
+        return msg["run_error"]
+    if msg.get("exhausted"):
+        return step_limit(msg.get("iterations"))
+    if msg.get("stalled") and not msg.get("refusal_only"):
+        return STEP_FAILED
+    return None
+
+
+def question_in(text: str) -> str | None:
+    """The question of an answer whose first line says it needs input, else None."""
+    lines = (text or "").strip().splitlines()
+    if not lines:
+        return None
+    first = lines[0].lstrip("#>*_ ")
+    if not first.upper().startswith(NEEDS_INPUT):
+        return None
+    return short(first[len(NEEDS_INPUT):].strip(" :*_-")) or HAS_QUESTION
+
+
+def is_refusal(result) -> bool:
+    """True for a tool result that only says a person was needed."""
+    if not isinstance(result, dict):
+        return False
+    error = str(result.get("error"))
+    return bool(result.get("needs_person")) or error in _REFUSALS or error == "saved_for_approval"
+
+
+def note_tool_result(tool: str, result) -> None:
+    """Remember a refusal; a later success of the same tool means the run did not need it."""
+    refused = refused_in_run.get()
+    if refused is None:
+        return
+    error = result.get("error") if isinstance(result, dict) else None
+    if not error:
+        refused.pop(tool, None)
+        return
+    reason = REFUSED_COMMAND if result.get("needs_person") else _REFUSALS.get(str(error))
+    if reason:
+        refused[tool] = reason
+
+
+def finished_word(status: str) -> str:
+    return {"done": "completed", "needs_you": "needs you", "cancelled": "cancelled"}.get(status, "failed")

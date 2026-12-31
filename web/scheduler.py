@@ -810,6 +810,22 @@ async def get_job_for_task(task_id: str) -> dict | None:
             return dict(row) if row else None
 
 
+async def scheduled_task_ids() -> set[str]:
+    """The tasks that were runs of a scheduled job."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(_DDL_JOB_HISTORY)
+        async with db.execute("SELECT task_id FROM job_history") as cur:
+            return {r[0] for r in await cur.fetchall()}
+
+
+async def set_history_status(task_id: str, status: str) -> None:
+    """Change how a finished run ended, keeping when it ended and what it cost."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(_DDL_JOB_HISTORY)
+        await db.execute("UPDATE job_history SET status = ? WHERE task_id = ?", (status, task_id))
+        await db.commit()
+
+
 async def update_history_for_task(
     task_id: str, status: str, input_tokens: int, output_tokens: int
 ) -> None:
