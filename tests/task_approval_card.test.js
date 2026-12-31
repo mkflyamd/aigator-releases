@@ -138,7 +138,7 @@ const ok = (body) => ({ ok: true, json: async () => body });
   assert.strictEqual(skip.textContent, "Don't copy");
   assert.strictEqual(
     t.byClass('approval-note')[0].textContent,
-    'A copy is made and the original stays where it is.',
+    'A task that runs on its own can only copy. The original stays where it is.',
   );
 
   approve.listeners.click();

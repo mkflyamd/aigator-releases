@@ -486,7 +486,7 @@ async def _run_task(
             _summary = (
                 result_text.strip()[-200:] if len(result_text) > 200 else result_text
             )
-            if status in ("failed", "needs_you"):
+            if status in ("failed", "needs_you", "cancelled"):
                 _summary = reason
             await _notify_callback(task_id, _summary, status, in_tok, out_tok)
         except Exception:

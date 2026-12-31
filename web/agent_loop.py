@@ -1324,7 +1324,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                     "hint": ("Nobody is here to allow browser use. Do not retry it. Carry on with anything else, or "
                              "finish with a first line 'NEEDS YOUR INPUT: <what needs the browser>'."),
                 },
-                "Browser use needs a person and is not allowed in an unattended run",
+                "Skipped the browser: it needs you there",
             )
         if is_browser:
             if tc.name == "browser_navigate":

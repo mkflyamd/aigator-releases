@@ -50,11 +50,16 @@ class El {
     if (value === '') this.children = [];
   }
   appendChild(c) {
+    c.parent = this;
     this.children.push(c);
     return c;
   }
   append(...cs) {
+    cs.forEach((c) => (c.parent = this));
     this.children.push(...cs);
+  }
+  remove() {
+    this.parent.children = this.parent.children.filter((c) => c !== this);
   }
   addEventListener(name, fn) {
     this.listeners[name] = fn;
@@ -205,6 +210,23 @@ for (const [status, stays] of [
   if (status === 'needs_you') {
     assert(messages.children[0].className.includes('system-card-needs-you'));
   }
+}
+
+// A card that stays can also be put away without opening it.
+for (const status of ['needs_you', 'failed']) {
+  const { context, messages } = app();
+  context._showSystemCard({ taskId: 't', status, title: status });
+  const [dismiss] = messages.find((c) => c.textContent === 'Dismiss');
+  assert(dismiss, status + ' cannot be dismissed');
+  assert(messages.texts().includes('Open in new tab'), status + ' lost its open buttons');
+  dismiss.listeners.click();
+  assert.strictEqual(messages.children.length, 0, status + ' card still there');
+}
+
+{
+  const { context, messages } = app();
+  context._showSystemCard({ taskId: 't', status: 'done', title: 'done' });
+  assert(!messages.texts().includes('Dismiss'), 'a done card goes by itself');
 }
 
 // A result that is gone says so.

@@ -6749,7 +6749,7 @@ function _buildApprovalCard(a) {
     skip: "Don't copy",
     busy: 'Copying\u2026',
     done: 'Copied',
-    note: 'A copy is made and the original stays where it is.',
+    note: 'A task that runs on its own can only copy. The original stays where it is.',
   };
   const card = document.createElement('section');
   card.className = 'approval-card';
@@ -7025,7 +7025,8 @@ function _showSystemCard(opts) {
 
   // If we have a taskId, offer open-in-this-tab / open-in-new-tab actions.
   // A cancelled run has no result to render, so it only gets Dismiss.
-  if (opts.taskId && opts.status !== 'cancelled') {
+  const opens = opts.taskId && opts.status !== 'cancelled';
+  if (opens) {
     const openHere = document.createElement('button');
     openHere.className = 'system-card-btn';
     openHere.textContent = 'Open in this tab';
@@ -7041,7 +7042,9 @@ function _showSystemCard(opts) {
       card.remove();
     });
     actions.append(openHere, openNew);
-  } else {
+  }
+  // A card that stays can be put away without opening it.
+  if (!opens || tone[opts.status]) {
     const btn = document.createElement('button');
     btn.className = 'system-card-btn';
     btn.textContent = 'Dismiss';

@@ -624,3 +624,44 @@ async def test_a_run_with_a_waiting_action_is_announced_as_such(monkeypatch):
 
     assert notices == [("Gator task needs you", "1 action needs your approval")]
     assert events[0]["pending_approvals"] == 1
+
+
+async def test_the_notice_of_a_cancelled_run_uses_the_plain_sentence(queue, monkeypatch):
+    seen = []
+
+    async def notify(task_id, summary, status, in_tok, out_tok):
+        seen.append((summary, status))
+
+    monkeypatch.setattr(task_queue, "_notify_callback", notify)
+    await run(queue, raises=asyncio.CancelledError())
+    assert seen == [("It was cancelled.", "cancelled")]
+
+
+def test_the_reasons_are_worded_as_approved():
+    assert (run_outcome.REFUSED_CHANGE, run_outcome.REFUSED_APPROVAL, run_outcome.REFUSED_COMMAND) == (
+        "It skipped a change it can only make with you there.",
+        "It skipped a step it can only do with you there.",
+        "It skipped a command it can only run with you there.",
+    )
+    assert (run_outcome.APPROVAL_EXPIRED, run_outcome.ACTION_FAILED, run_outcome.ACTION_UNCONFIRMED,
+            run_outcome.STEPS_NOT_RUN) == (
+        "An approval expired, so that copy was not made.",
+        "A copy you approved did not go through.",
+        "A copy you approved could not be confirmed.",
+        "The steps that were waiting did not run.",
+    )
+
+
+async def test_the_refused_browser_step_is_named_plainly(monkeypatch):
+    import permissions
+
+    monkeypatch.setattr(permissions, "decision", lambda *a, **k: "ask")
+
+    async def execute(name, args):
+        return {"ok": True}
+
+    run_tool, _, _ = _make_tool_runner(execute, frozenset(), {}, lambda n, r: None, "safe", context_id=None)
+    events = asyncio.Queue()
+    await asyncio.wait_for(run_tool(call("browser_navigate", {"url": "https://example.com"}), events), 5)
+    summaries = [events.get_nowait()["summary"] for _ in range(events.qsize())]
+    assert "Skipped the browser: it needs you there" in summaries
