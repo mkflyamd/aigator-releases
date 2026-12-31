@@ -95,6 +95,32 @@ def task_id_not_leaked_in_running_tasks(tq) -> bool:
     return len(tq._RUNNING_TASKS) == 0
 
 
+def test_stop_worker_returns_while_a_task_is_running(tq):
+    """A swallowed cancel in _run_task must not keep the worker looping, or
+    app shutdown waits on it forever."""
+
+    async def _scenario():
+        await tq.init_db()
+        await tq.enqueue("do something slow")
+
+        started = asyncio.Event()
+        await tq.start_worker(_make_hanging_run_fn(started, []))
+        worker_task = tq._worker_task
+        await asyncio.wait_for(started.wait(), timeout=3)
+
+        # Not wait_for: stop_worker() would absorb its timeout cancel and pass.
+        stopping = asyncio.create_task(tq.stop_worker())
+        done, _ = await asyncio.wait({stopping}, timeout=5)
+        worker_stopped = worker_task.done()
+        if not worker_stopped:
+            worker_task.cancel()
+            await asyncio.wait({stopping}, timeout=5)
+        return bool(done), worker_stopped
+
+    stopped_in_time, worker_stopped = _run(_scenario())
+    assert stopped_in_time and worker_stopped, "stop_worker() never returned"
+
+
 def test_cancel_still_works_for_a_still_pending_task(tq):
     """Preserves the original, already-correct behavior: a task that
     hasn't started running yet can still be cancelled before the worker

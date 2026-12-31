@@ -443,7 +443,16 @@ async def worker(run_fn, graph_run_fn=None):
                 )
                 _RUNNING_TASKS[task_id] = running
                 try:
-                    await running
+                    # Not `await running`: that forwards the worker's own cancel
+                    # into _run_task, which swallows it, and the loop never ends.
+                    try:
+                        await asyncio.wait({running})
+                    except asyncio.CancelledError:
+                        running.cancel()
+                        await asyncio.wait({running})
+                        raise
+                    if not running.cancelled():
+                        running.result()
                 finally:
                     _RUNNING_TASKS.pop(task_id, None)
             else:
