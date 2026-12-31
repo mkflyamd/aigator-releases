@@ -277,3 +277,114 @@ def test_tool_contract():
     from skills._skill_utils import validate_tool_contract
 
     assert validate_tool_contract(mod, "file_ops") is True
+
+
+# ── append_file ──────────────────────────────────────────────────────────────
+
+
+def _append(path, content, **kwargs):
+    from skills.file_ops.tools import TOOL_HANDLERS
+
+    return TOOL_HANDLERS["append_file"](path=str(path), content=content, **kwargs)
+
+
+def test_append_adds_to_the_end_and_keeps_what_was_there(tmp_path):
+    f = tmp_path / "journal.md"
+    f.write_bytes(b"# Journal\nWeek 51: planned.\n")
+
+    result = _append(f, "Week 52: shipped.\n")
+
+    assert result["ok"] and result["size_bytes"] == f.stat().st_size
+    assert f.read_bytes() == b"# Journal\nWeek 51: planned.\nWeek 52: shipped.\n"
+
+
+def test_append_starts_on_a_new_line_and_keeps_windows_line_endings(tmp_path):
+    f = tmp_path / "log.txt"
+    f.write_bytes(b"one\r\ntwo")
+
+    _append(f, "three\nfour")
+    _append(f, "five")
+
+    assert f.read_bytes() == b"one\r\ntwo\r\nthree\r\nfour\r\nfive"
+
+
+def test_append_creates_a_missing_file_and_its_folder(tmp_path):
+    f = tmp_path / "notes" / "new.txt"
+
+    assert _append(f, "first")["created"] is True
+    assert f.read_text(encoding="utf-8") == "first"
+
+
+def test_append_keeps_a_utf16_file_readable(tmp_path):
+    f = tmp_path / "excel-export.csv"
+    f.write_text("a,b\n", encoding="utf-16")
+
+    _append(f, "café,2\n")
+
+    assert f.read_text(encoding="utf-16") == "a,b\ncafé,2\n"
+
+
+@pytest.mark.parametrize("name,data", [
+    ("deck.pptx", b"PK\x03\x04rest"),
+    ("report.PDF", b"%PDF-1.7"),
+    ("photo.bin", b"\x00\x01\x02"),
+    ("legacy.txt", "café".encode("latin-1")),
+])
+def test_append_refuses_a_file_that_is_not_utf8_text(tmp_path, name, data):
+    f = tmp_path / name
+    f.write_bytes(data)
+
+    assert "error" in _append(f, "more")
+    assert f.read_bytes() == data
+
+
+@pytest.mark.parametrize("name", ["new.docx", "new.xlsx"])
+def test_append_does_not_create_a_broken_office_file(tmp_path, name):
+    assert "error" in _append(tmp_path / name, "text")
+    assert not (tmp_path / name).exists()
+
+
+@pytest.mark.parametrize("name", ["page.html", "data.json", "feed.xml"])
+def test_append_sends_structured_files_to_edit_file(tmp_path, name):
+    f = tmp_path / name
+    f.write_text("<a></a>", encoding="utf-8")
+
+    assert "edit_file" in _append(f, "more")["error"]
+    assert f.read_text(encoding="utf-8") == "<a></a>"
+
+
+def test_append_leaves_the_file_alone_when_the_text_does_not_fit_its_encoding(tmp_path):
+    f = tmp_path / "old.txt"
+    f.write_bytes("café\n".encode("latin-1"))
+
+    assert "error" in _append(f, "€", encoding="latin-1")
+    assert f.read_bytes() == "café\n".encode("latin-1")
+
+
+def test_append_refuses_a_secrets_file(tmp_path, monkeypatch):
+    from skills.file_ops import tools
+
+    monkeypatch.setattr(tools, "is_secrets_path", lambda p: True)
+
+    assert _append(tmp_path / "x.txt", "text")["error"] == tools.PROTECTED_MSG
+    assert not (tmp_path / "x.txt").exists()
+
+
+def test_append_tells_the_model_where_the_work_onedrive_is():
+    from skills.file_ops.tools import _append_description
+
+    assert r"C:\Users\me\OneDrive - Contoso" in _append_description(r"C:\Users\me\OneDrive - Contoso")
+    assert "OneDrive" not in _append_description("")
+
+
+def test_a_request_to_append_loads_the_file_tools():
+    from routes.chat import _infer_skills_from_message
+
+    assert "file_ops" in _infer_skills_from_message("Append a new entry each run")
+
+
+def test_the_onedrive_upload_tool_points_to_append_for_an_existing_file():
+    from skills.onedrive.tools import TOOL_DEFS
+
+    upload = next(d for d in TOOL_DEFS if d["name"] == "file_upload")
+    assert "append_file" in upload["description"] and "file_ops" in upload["description"]

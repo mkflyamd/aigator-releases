@@ -694,6 +694,7 @@ _SKILL_KEYWORDS = {
         "list files", "list folder", "list directory",
         "what files", "what's in", "find files", "search files",
         "grep", "glob", "file contents", "local file", "local folder",
+        "append to", "append a ", "append the ", "append each",
     ],
 }
 

@@ -1,6 +1,6 @@
 ---
 name: File Ops
-description: Read, write, list, search, and find local files and directories on the user's machine
+description: Read, write, append to, list, search, and find local files and directories on the user's machine
 version: '1.0'
 ---
 
@@ -14,6 +14,7 @@ Use this skill for local file operations — reading, writing, listing, and sear
 | ----------------------------- | ---------- |
 | Read a file's content         | read_file  |
 | Write or create a file        | write_file |
+| Add to the end of a text file | append_file |
 | List what's in a folder       | list_dir   |
 | Find files by name pattern    | glob_files |
 | Search file contents for text | grep_files |

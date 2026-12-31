@@ -564,7 +564,9 @@ TOOL_DEFS.extend([
         "description": (
             "Upload a local file into a OneDrive/SharePoint folder identified by drive_id and folder item ID. "
             "Never overwrites: if the name is taken the upload is renamed. Handles large files. "
-            "Returns item_id, drive_id, name, web_url, size. Use list_onedrive_files to find folder IDs."
+            "Returns item_id, drive_id, name, web_url, size. Use list_onedrive_files to find folder IDs. "
+            "To add to or change an existing text file that is synced to this computer, do not upload a new "
+            "copy: use append_file or edit_file (skill file_ops) on its local path."
         ),
         "input_schema": {
             "type": "object",
