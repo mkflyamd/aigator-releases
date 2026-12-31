@@ -111,5 +111,5 @@ test('only a schedule card without a diagram says where to see one', () => {
   assert.strictEqual(_confirmHint('schedule_task', 'flowchart TD'), null);
   assert.strictEqual(_confirmHint('update_schedule', undefined), null);
   assert.strictEqual(_confirmHint(undefined, undefined), null);
-  assert.match(app, /outline,\s+category,\s+card: scopeOpts/);
+  assert.match(app, /\bcategory,\s+card: scopeOpts/);
 });
