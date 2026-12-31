@@ -143,15 +143,15 @@ def source_problem(row: dict) -> str:
 
 
 def as_transfer(tool: str, inputs: dict) -> tuple[str, dict]:
-    """The file_transfer call that does what the card will say.
+    """The call an approval runs: always a copy, so one click never takes a file away from anyone.
 
-    The older move and copy tools differ from it: their move cannot cross drives or fall back to a copy.
+    A requested move is saved as a copy too. The older move and copy tools become file_transfer
+    because their move cannot cross drives.
     """
     inputs = inputs if isinstance(inputs, dict) else {}
     keys = ("source_drive_id", "source_item_id", "dest_drive_id", "dest_folder_id", "new_name")
     call = {k: inputs[k] for k in keys if k in inputs}
-    mode = {"move_onedrive_file": "move", "copy_onedrive_file": "copy"}.get(tool)
-    call["mode"] = mode or inputs.get("mode") or "move"
+    call["mode"] = "copy"
     return "file_transfer", call
 
 
@@ -170,7 +170,6 @@ def has_hidden_characters(name: str) -> bool:
 def describe_call(tool: str, inputs: dict) -> dict:
     """What the review card shows, and what the file looked like then. Never raises."""
     inputs = inputs if isinstance(inputs, dict) else {}
-    mode = inputs.get("mode") or "move"
     source, folder, source_folder = {}, {}, {}
     version = current_version(inputs)
     parent_id = (version or {}).get("parent") or ""
@@ -192,10 +191,8 @@ def describe_call(tool: str, inputs: dict) -> dict:
     folder_name, source_name = (
         "the top folder" if name == "root" else name for name in (folder_name, source_name)
     )
-    verb = "Copy" if mode == "copy" else "Move"
     return {
-        "mode": mode,
-        "title": f"{verb} {file_name}",
+        "title": f"Copy {file_name}",
         "file_name": file_name,
         "renamed_to": "" if new_name == file_name else new_name,
         "file_url": source.get("web_url", "") if isinstance(source, dict) else "",
@@ -206,7 +203,6 @@ def describe_call(tool: str, inputs: dict) -> dict:
         "folder_url": folder.get("web_url", "") if isinstance(folder, dict) else "",
         "owner": _plain(_owner_of(inputs.get("dest_drive_id"), inputs.get("dest_folder_id"))),
         "source_version": version,
-        "irreversible": mode != "copy",
     }
 
 

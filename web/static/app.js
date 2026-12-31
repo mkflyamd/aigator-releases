@@ -6720,19 +6720,6 @@ function _renderTaskApprovals(approvals, { focus = false } = {}) {
   }
 }
 
-function _approvalVerbs(details) {
-  const copy = details.mode === 'copy';
-  return {
-    approve: copy ? 'Approve copy' : 'Approve move',
-    skip: copy ? "Don't copy" : "Don't move",
-    busy: copy ? 'Copying\u2026' : 'Moving\u2026',
-    done: copy ? 'Copied' : 'Moved',
-    note: copy
-      ? 'A copy is made and the original stays where it is.'
-      : "The file will be moved, even out of a team or site library. Gator copies it instead, and leaves the original, if it is locked, in another person's OneDrive, or its owner cannot be checked.",
-  };
-}
-
 function _approvalLink(url, text) {
   if (!url) {
     const span = document.createElement('span');
@@ -6751,7 +6738,14 @@ function _approvalLink(url, text) {
 
 function _buildApprovalCard(a) {
   const details = a.details || {};
-  const verbs = _approvalVerbs(details);
+  // A saved file action only ever copies.
+  const verbs = {
+    approve: 'Approve copy',
+    skip: "Don't copy",
+    busy: 'Copying\u2026',
+    done: 'Copied',
+    note: 'A copy is made and the original stays where it is.',
+  };
   const card = document.createElement('section');
   card.className = 'approval-card';
   card.dataset.approvalId = a.approval_id;
@@ -6832,7 +6826,6 @@ function _buildApprovalCard(a) {
 
   card.append(head, title, renamed, source, route, note, actions, status);
 
-  let done = verbs.done;
   const setState = (state, message, link) => {
     card.dataset.state = state;
     const open = state === 'open';
@@ -6842,7 +6835,7 @@ function _buildApprovalCard(a) {
         open: 'Needs your approval',
         failed: "Didn't go through",
         running: verbs.busy.replace('\u2026', ''),
-        approved: done,
+        approved: verbs.done,
         copying: 'Copy started',
         unconfirmed: 'Not confirmed',
         skipped: 'Skipped',
@@ -6895,7 +6888,6 @@ function _buildApprovalCard(a) {
           'The original is still there.',
       );
     } else {
-      done = { copied: 'Copied', moved: 'Moved' }[r.status] || verbs.done;
       // The tool's own "copied" message is written for the model, not for this card.
       const message =
         r.status === 'copied'

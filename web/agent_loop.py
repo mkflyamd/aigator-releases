@@ -1290,9 +1290,10 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                         {
                             "error": "saved_for_approval",
                             "tool": tc.name,
-                            "hint": ("Nobody is here to approve this, so it was saved for the user to review and approve "
-                                     "later. It has NOT happened yet. Do not retry it. Carry on with anything else, "
-                                     "and in your report say it is waiting for their approval."),
+                            "hint": ("Nobody is here to approve this, so it was saved as a copy for the user to review "
+                                     "and approve later; the original stays where it is. It has NOT happened yet. Do not "
+                                     "retry it. Carry on with anything else, and in your report say a copy is waiting for "
+                                     "their approval and the original stays."),
                         },
                         f"{tc.name} is waiting for the user's approval",
                     )

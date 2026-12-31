@@ -231,15 +231,22 @@ def test_a_result_nobody_can_confirm_is_marked_as_unconfirmed(result):
     assert ta.outcome_of(result)["unconfirmed"] is True
 
 
-@pytest.mark.parametrize("tool,mode", [("move_onedrive_file", "move"), ("copy_onedrive_file", "copy")])
-async def test_the_older_file_tools_are_saved_as_the_transfer_the_card_describes(tool, mode):
+@pytest.mark.parametrize("tool,asked", [
+    ("file_transfer", {"mode": "move"}),
+    ("file_transfer", {}),
+    ("move_onedrive_file", {}),
+    ("copy_onedrive_file", {}),
+])
+async def test_every_saved_file_action_is_a_copy_so_the_original_stays(tool, asked):
     await _table()
     ta.current_task_id.set("task-1")
-    res = await _unattended([])(_tc(tool, {**MOVE, "new_name": "B.xlsx"}), asyncio.Queue())
+    base = {k: v for k, v in MOVE.items() if k != "mode"}
+    res = await _unattended([])(_tc(tool, {**base, **asked, "new_name": "B.xlsx"}), asyncio.Queue())
     assert res["error"] == "saved_for_approval"
+    assert "copy" in res["hint"] and "original stays" in res["hint"]
     row = await ta.get((await ta.list_for_task("task-1"))[0]["approval_id"])
     assert row["tool"] == "file_transfer"
-    assert json.loads(row["inputs"]) == {**MOVE, "new_name": "B.xlsx", "mode": mode}
+    assert json.loads(row["inputs"]) == {**base, "new_name": "B.xlsx", "mode": "copy"}
 
 
 async def test_a_call_that_could_not_run_is_not_saved():
@@ -293,8 +300,8 @@ def test_the_card_names_the_current_file_and_the_destination_owner(monkeypatch):
     monkeypatch.setattr(tools, "_od_provider", lambda: SimpleNamespace(
         owner_label=lambda drive, folder: f"{drive}/{folder} owner"))
     monkeypatch.setattr(ta, "current_version", lambda inputs: dict(SEEN))
-    out = REAL_DESCRIBE("file_transfer", {**MOVE, "new_name": "Final.xlsx", "mode": "move"})
-    assert out["title"] == "Move Budget.xlsx"
+    out = REAL_DESCRIBE("file_transfer", {**MOVE, "new_name": "Final.xlsx", "mode": "copy"})
+    assert out["title"] == "Copy Budget.xlsx"
     assert out["renamed_to"] == "Final.xlsx"
     assert out["owner"] == "site/f owner"
     assert out["source_folder_name"] == "the top folder"
@@ -317,7 +324,7 @@ def test_the_card_names_the_file_from_its_version_when_the_item_read_fails(monke
     monkeypatch.setattr(tools, "_tool_get_onedrive_item", lambda drive, item: {"error": "throttled"})
     monkeypatch.setattr(ta, "current_version", lambda inputs: {**SEEN, "name": "Budget.xlsx"})
     monkeypatch.setattr(ta, "_owner_of", lambda drive, folder: "")
-    assert REAL_DESCRIBE("file_transfer", {**MOVE, "mode": "move"})["title"] == "Move Budget.xlsx"
+    assert REAL_DESCRIBE("file_transfer", {**MOVE, "mode": "copy"})["title"] == "Copy Budget.xlsx"
 
 
 async def test_a_run_that_breaks_while_approved_is_not_confirmed(monkeypatch):

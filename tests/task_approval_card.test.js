@@ -18,7 +18,7 @@ const pull = (source, names) =>
     })
     .join('\n');
 
-const appSource = pull(read('app.js'), ['_approvalVerbs', '_approvalLink', '_buildApprovalCard']);
+const appSource = pull(read('app.js'), ['_approvalLink', '_buildApprovalCard']);
 const paneSource = pull(read('agents-pane.js'), [
   '_updateAgentsBadge',
   '_apNeedsApproval',
@@ -112,8 +112,7 @@ const open = {
   status: 'pending',
   expired: false,
   details: {
-    mode: 'move',
-    title: 'Move <b>Budget</b>.xlsx',
+    title: 'Copy <b>Budget</b>.xlsx',
     folder_name: 'Q3 Reports',
     folder_url: 'https://contoso.sharepoint.com/q3',
   },
@@ -127,15 +126,19 @@ const ok = (body) => ({ ok: true, json: async () => body });
   assert.strictEqual(t.byClass('approval-kicker')[0].textContent, 'Needs your approval');
   assert.strictEqual(
     t.byClass('approval-title')[0].textContent,
-    'Move <b>Budget</b>.xlsx',
+    'Copy <b>Budget</b>.xlsx',
     'text only',
   );
   const link = t.byClass('approval-target')[1];
   assert.strictEqual(link.href, 'https://contoso.sharepoint.com/q3');
   assert.strictEqual(link.rel, 'noopener noreferrer');
   const [approve, skip] = t.byClass('approval-actions')[0].children;
-  assert.strictEqual(approve.textContent, 'Approve move');
-  assert.strictEqual(skip.textContent, "Don't move");
+  assert.strictEqual(approve.textContent, 'Approve copy');
+  assert.strictEqual(skip.textContent, "Don't copy");
+  assert.strictEqual(
+    t.byClass('approval-note')[0].textContent,
+    'A copy is made and the original stays where it is.',
+  );
 
   approve.listeners.click();
   assert.strictEqual(t.card.dataset.state, 'running');
@@ -143,12 +146,15 @@ const ok = (body) => ({ ok: true, json: async () => body });
   assert.deepStrictEqual(t.calls[0], ['/api/approvals/a1/approve', 'POST']);
   t = build(
     open,
-    ok({ status: 'approved', result: { message: 'Moved.', dest_url: 'https://x/y' } }),
+    ok({ status: 'approved', result: { status: 'copied', dest_url: 'https://x/y' } }),
   );
   t.byClass('approval-actions')[0].children[0].listeners.click();
   await tick();
   assert.strictEqual(t.card.dataset.state, 'approved');
-  assert.strictEqual(t.byClass('approval-kicker')[0].textContent, 'Moved');
+  assert.strictEqual(t.byClass('approval-kicker')[0].textContent, 'Copied');
+  assert(
+    t.byClass('approval-status')[0].children[0].textContent.includes('original is still there'),
+  );
   assert.strictEqual(t.byClass('approval-actions')[0].hidden, true);
   assert.strictEqual(
     t.byClass('approval-status')[0].children.length,
@@ -159,10 +165,6 @@ const ok = (body) => ({ ok: true, json: async () => body });
     t.calls.some((c) => c[0] === 'badge' && c[1] === false),
     'a decision refreshes the dock badge without bringing back finished tasks',
   );
-  assert(
-    build(open, ok({})).byClass('approval-note')[0].textContent.includes('owner cannot be checked'),
-  );
-
   t = build(
     open,
     ok({ status: 'failed', result: { message: 'The file was not transferred: locked' } }),
@@ -463,9 +465,6 @@ const ok = (body) => ({ ok: true, json: async () => body });
   t = build({ ...open, status: 'approved', result: { message: 'Moved.' } }, ok({}));
   assert.strictEqual(t.card.dataset.state, 'approved');
 
-  const copy = build({ ...open, details: { ...open.details, mode: 'copy' } }, ok({}));
-  assert.strictEqual(copy.byClass('approval-actions')[0].children[0].textContent, 'Approve copy');
-
   const badge = new El('span');
   badge.classList.add('hidden');
   const ctx = { document: { getElementById: () => badge }, console };
@@ -521,7 +520,7 @@ const ok = (body) => ({ ok: true, json: async () => body });
       ...open,
       details: {
         ...open.details,
-        title: 'Move Budget.xlsx',
+        title: 'Copy Budget.xlsx',
         file_name: 'Budget.xlsx',
         file_url: 'https://contoso.sharepoint.com/finance/Budget.xlsx',
         source_folder_name: 'Payroll',
@@ -539,7 +538,7 @@ const ok = (body) => ({ ok: true, json: async () => body });
   const [fileLink, fromLink] = finance.byClass('approval-target');
   assert.strictEqual(fileLink.href, 'https://contoso.sharepoint.com/finance/Budget.xlsx');
   assert.strictEqual(fileLink.textContent, 'Budget.xlsx');
-  assert.strictEqual(finance.byClass('approval-title')[0].textContent, 'Move ');
+  assert.strictEqual(finance.byClass('approval-title')[0].textContent, 'Copy ');
   assert.strictEqual(fromLink.textContent, 'Payroll');
   assert.strictEqual(
     build(open, ok({})).byClass('approval-target')[0].textContent,
