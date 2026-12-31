@@ -306,6 +306,7 @@ def outcome_of(result: dict) -> dict:
     return {
         "outcome": FAILED if failed else APPROVED,
         "status": status,
+        "reason": str(result.get("reason") or ""),
         "unconfirmed": unconfirmed,
         "message": str(message),
         "dest_name": dest.get("name", ""),

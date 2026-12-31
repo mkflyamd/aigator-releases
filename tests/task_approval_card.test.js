@@ -233,8 +233,18 @@ const ok = (body) => ({ ok: true, json: async () => body });
   };
 
   // The heading says what happened, not what was asked for.
-  t = await kickerAfter(ok({ status: 'approved', result: { status: 'copied', message: 'Copied.' } }));
-  assert.strictEqual(t.kicker, 'Copied');
+  const still = 'The original is still there.';
+  for (const [reason, sentence] of [
+    ['', still],
+    ['locked', 'The file was open or locked, so Gator copied it. ' + still],
+    ['not_owner', "The file is in another person's OneDrive, so Gator copied it. " + still],
+  ]) {
+    t = await kickerAfter(
+      ok({ status: 'approved', result: { status: 'copied', reason, message: 'for the model' } }),
+    );
+    assert.strictEqual(t.kicker, 'Copied');
+    assert.strictEqual(t.said, sentence);
+  }
   t = await kickerAfter(
     ok({ status: 'approved', result: { status: 'pending', message: 'Accepted.' } }),
   );
@@ -267,7 +277,7 @@ const ok = (body) => ({ ok: true, json: async () => body });
 
   assert.strictEqual(build(open, ok({})).byClass('approval-renamed')[0].hidden, true);
   t = build({ ...open, details: { ...open.details, renamed_to: 'Final.xlsx' } }, ok({}));
-  assert.strictEqual(t.byClass('approval-renamed')[0].textContent, 'Renamed to Final.xlsx');
+  assert.strictEqual(t.byClass('approval-renamed')[0].textContent, 'New name: Final.xlsx');
   assert.strictEqual(t.byClass('approval-renamed')[0].hidden, false);
 
   // Asking again for a card that is already in the chat still takes the user to it.

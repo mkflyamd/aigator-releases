@@ -217,6 +217,9 @@ def test_the_result_summary_keeps_the_transfer_status():
     for status in ("moved", "copied", "pending"):
         out = ta.outcome_of({"status": status, "message": "x"})
         assert (out["outcome"], out["status"], out["unconfirmed"]) == ("approved", status, False)
+    # The card words a copy by why it was a copy.
+    assert ta.outcome_of({"status": "copied", "reason": "locked"})["reason"] == "locked"
+    assert ta.outcome_of({"status": "copied", "reason": None})["reason"] == ""
 
 
 @pytest.mark.parametrize("result", [

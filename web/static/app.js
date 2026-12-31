@@ -6773,7 +6773,7 @@ function _buildApprovalCard(a) {
 
   const renamed = document.createElement('div');
   renamed.className = 'approval-renamed';
-  renamed.textContent = details.renamed_to ? 'Renamed to ' + details.renamed_to : '';
+  renamed.textContent = details.renamed_to ? 'New name: ' + details.renamed_to : '';
   renamed.hidden = !details.renamed_to;
 
   const route = document.createElement('div');
@@ -6863,7 +6863,16 @@ function _buildApprovalCard(a) {
       setState('copying', 'The copy is still running. Check the destination folder shortly.');
     } else {
       done = { copied: 'Copied', moved: 'Moved' }[r.status] || verbs.done;
-      setState('approved', r.message || 'Done.', { url: r.dest_url, text: 'Open the file' });
+      // The tool's own "copied" message is written for the model, not for this card.
+      const why = {
+        locked: 'The file was open or locked, so Gator copied it. ',
+        not_owner: "The file is in another person's OneDrive, so Gator copied it. ",
+      };
+      const message =
+        r.status === 'copied'
+          ? (why[r.reason] || '') + 'The original is still there.'
+          : r.message || 'Done.';
+      setState('approved', message, { url: r.dest_url, text: 'Open the file' });
     }
   };
 
