@@ -1368,7 +1368,7 @@ def test_test_button_runs_the_saved_workflow_and_follows_it(harness_edit):
     assert t["calls"][1:] == ["/api/workflow/run/tk1 GET "]
     assert t["node"] == {"state": "running", "detail": None} and t["status"] == "running"
     assert harness_edit["testRunCleared"] is True
-    assert harness_edit["testRunNeedsYou"] == {"active": False, "toast": "Test run needs you. See it in Tasks."}
+    assert harness_edit["testRunNeedsYou"] == {"active": False, "toast": "Test run needs you. See it in Agents."}
 
 
 def test_tidy_lays_branches_side_by_side(harness):

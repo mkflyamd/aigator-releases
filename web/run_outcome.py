@@ -23,6 +23,7 @@ REFUSED_CHANGE = "It could not make a change that needs your approval."
 REFUSED_BROWSER = "It could not use the browser without you."
 REFUSED_SCHEDULE = "It could not create a schedule without you."
 REFUSED_COMMAND = "It could not run a command that needs your click."
+REFUSED_APPROVAL = "It could not do a step that needs your approval."
 APPROVAL_EXPIRED = "Its approval expired, so that change was not made."
 ACTION_FAILED = "An approved action did not go through."
 ACTION_UNCONFIRMED = "An approved action could not be confirmed."
@@ -99,9 +100,10 @@ def note_tool_result(tool: str, result, inputs: dict | None = None) -> None:
         return
     call = f"{tool} {json.dumps(inputs, sort_keys=True, default=str)}" if inputs else tool
     answer = result if isinstance(result, dict) else {}
-    # A card asking to approve a command reaches nobody in a background run.
-    if answer.get("needs_person") or answer.get("approval_required"):
+    if answer.get("needs_person"):
         refused[call] = REFUSED_COMMAND
+    elif answer.get("approval_required"):  # a card (command or file access) that reaches nobody
+        refused[call] = REFUSED_APPROVAL
     elif not answer.get("error"):
         refused.pop(call, None)
     elif reason := _REFUSALS.get(str(answer["error"])):

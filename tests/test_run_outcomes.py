@@ -175,7 +175,7 @@ async def test_the_notice_of_an_unfinished_run_carries_its_reason(queue, monkeyp
         ({"error": "ask_user_not_allowed_unattended"}, None),
         ({"error": "tool_not_offered"}, None),
         ({"error": "Jira returned 500"}, None),
-        ({"approval_required": True, "tool": "run_command"}, run_outcome.REFUSED_COMMAND),
+        ({"approval_required": True, "tool": "file_upload"}, run_outcome.REFUSED_APPROVAL),
     ],
 )
 def test_which_refusals_count(result, reason):
@@ -581,3 +581,46 @@ async def test_the_end_of_a_scheduled_run_is_remembered_and_announced(monkeypatc
     assert ingested == (["the answer"] if remembered else [])
     assert notices == [(f"Gator task Brief {run_outcome.finished_word(status)}", "why")]
     assert events[0]["status"] == status and events[0]["job_name"] == "Brief"
+
+
+async def test_a_declined_failover_is_marked(monkeypatch):
+    import agent_loop
+    from llm import registry
+
+    async def declined(consent_id, context_id):
+        return False
+
+    monkeypatch.setattr(agent_loop, "_RETRY_MAX_ATTEMPTS", 0)  # go straight to the failover
+    monkeypatch.setattr(registry, "get_fallback_provider", lambda: (Provider(), "fallback"))
+    monkeypatch.setattr(agent_loop, "_failover_allowed", lambda context_id: False)
+    monkeypatch.setattr(agent_loop, "_open_failover_consent", lambda context_id, model: ("c1", {}))
+    monkeypatch.setattr(agent_loop, "_await_failover_consent", declined)
+    chunks = await stream_of(Provider(TimeoutError()))
+    assert any("failover_confirm" in c for c in chunks)
+    assert errors_in(chunks) == [run_outcome.NO_REPLY]
+
+
+async def test_a_run_with_a_waiting_action_is_announced_as_such(monkeypatch):
+    import app
+    import notifications
+    import shared
+
+    notices, events = [], []
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    async def one(**kwargs):
+        return {"t1": 1}
+
+    monkeypatch.setattr(scheduler, "update_history_for_task", nothing)
+    monkeypatch.setattr(scheduler, "get_job_for_task", nothing)
+    monkeypatch.setattr(task_approvals, "pending_counts", one)
+    monkeypatch.setattr(shared, "notify_all", events.append)
+    monkeypatch.setitem(shared.cfg, "notifications_enabled", True)
+    monkeypatch.setattr(notifications, "send_desktop_notification", lambda title, body: notices.append((title, body)))
+
+    await app._on_task_done("t1", "why", "needs_you")
+
+    assert notices == [("Gator task needs you", "1 action needs your approval")]
+    assert events[0]["pending_approvals"] == 1
