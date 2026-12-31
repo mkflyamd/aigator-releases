@@ -158,11 +158,12 @@ async function _apRefresh() {
     const rank = (t) =>
       _apNeedsApproval(t) ? -1 : ({ running: 0, pending: 1, done: 2, failed: 2 }[t.status] ?? 3);
     const ordered = tasks
-      .filter((t) => ['running', 'pending', 'done', 'failed'].includes(t.status))
+      .filter((t) => ['running', 'pending', 'done', 'failed'].includes(t.status) || _apNeedsApproval(t))
       .sort((a, b) => rank(a) - rank(b));
     // Never cut off a task that is waiting on the user, or one still running or queued.
     const live = ordered.filter((t) => rank(t) < 2).length;
-    const statusTasks = ordered.slice(0, Math.max(15, live));
+    // One more than the live ones, so a finished task and "Clear completed" stay reachable.
+    const statusTasks = ordered.slice(0, Math.max(15, live + 1));
 
     // If a job detail is open, refresh it — but not while the schedule editor is expanded
     if (_apSelectedJobId) {
@@ -287,6 +288,7 @@ function _renderStatus(tasks) {
             await _apRefresh();
           } catch (e) {
             console.warn('Clear failed:', e);
+            clearBtn.textContent = 'Could not clear. Try again';
           }
         },
       );
@@ -326,7 +328,10 @@ function _renderStatus(tasks) {
     if (needsApproval) {
       card.classList.add('ap-card-attention');
       statusIcons[task.status] = '';
-      statusLabels[task.status] = 'Needs your approval';
+      const ended = { failed: 'Failed', cancelled: 'Cancelled' }[task.status];
+      statusLabels[task.status] = ended
+        ? ended + ' \u00B7 needs your approval'
+        : 'Needs your approval';
     }
     title.textContent =
       (statusIcons[task.status] || '') + _truncate(task.prompt || task.task_id, 50);
@@ -374,7 +379,7 @@ function _renderStatus(tasks) {
       actions.appendChild(cancelBtn);
     }
 
-    if (task.status === 'done' || task.status === 'failed') {
+    if (task.status === 'done' || task.status === 'failed' || needsApproval) {
       let _viewInNewTab = false;
 
       // Split button: [View in this chat | ⇅]
@@ -1359,7 +1364,8 @@ function _updateAgentsBadge(count, approvals = 0) {
 }
 
 function _apNeedsApproval(task) {
-  return (task.status === 'done' || task.status === 'failed') && (task.pending_approvals || 0) > 0;
+  const ended = ['done', 'failed', 'cancelled'].includes(task.status);
+  return ended && (task.pending_approvals || 0) > 0;
 }
 
 function _apApprovalTotal(tasks) {

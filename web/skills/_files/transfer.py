@@ -123,6 +123,14 @@ def transfer(provider, source, dest_folder, mode="move", new_name="", sleep=time
             moved = _move_with_lock_retry(provider, source, dest_folder, new_name, sleep)
             if "error" not in moved:
                 return _result("moved", "native_move", False, None, _dest(moved), message="Moved. The file is now only at the destination.")
+            if moved.get("ambiguous"):
+                return _result(
+                    "pending",
+                    "native_move",
+                    None,
+                    error=moved["error"],
+                    message="The move may have finished in OneDrive. Check both folders; do not retry the transfer.",
+                )
             if moved.get("error_code") != "locked":
                 return _failed(moved["error"], moved.get("error_code", "unknown"))
             reason = "locked"

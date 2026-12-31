@@ -1551,7 +1551,7 @@ def _tool_move_onedrive_file(source_drive_id: str, source_item_id: str,
                               new_name: str = "") -> dict:
     """Move a file to a different drive/folder using Graph's native PATCH with parentReference."""
     from .._m365.helpers import get_skill_client
-    from .._files.errors import classify_graph_error
+    from .._files.errors import classify_graph_error, http_status, may_have_happened
     gc = get_skill_client(ONEDRIVE_SKILLS_DIR)
     patch_body: dict = {
         "parentReference": {
@@ -1567,7 +1567,10 @@ def _tool_move_onedrive_file(source_drive_id: str, source_item_id: str,
             patch_body,
         )
     except Exception as e:
-        return {"error": f"Move failed: {e}", "error_code": classify_graph_error(e)}
+        out = {"error": f"Move failed: {e}", "error_code": classify_graph_error(e)}
+        if may_have_happened(http_status(e)):
+            out["ambiguous"] = True  # no answer or a 5xx: the file may already have moved
+        return out
     pr = result.get("parentReference") or {}
     return {
         "item_id": result.get("id", source_item_id),

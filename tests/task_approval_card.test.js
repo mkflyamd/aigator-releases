@@ -219,7 +219,8 @@ const ok = (body) => ({ ok: true, json: async () => body });
   });
   t.byClass('approval-actions')[0].children[0].listeners.click();
   await tick();
-  assert.strictEqual(t.card.dataset.state, 'expired');
+  assert.strictEqual(t.card.dataset.state, 'closed', 'handled elsewhere is not the same as expired');
+  assert.strictEqual(t.byClass('approval-kicker')[0].textContent, 'No longer open');
 
   const kickerAfter = async (reply, button = 0, approval = open) => {
     const card = build(approval, reply);
@@ -248,9 +249,28 @@ const ok = (body) => ({ ok: true, json: async () => body });
   t = await kickerAfter(
     ok({ status: 'approved', result: { status: 'pending', message: 'Accepted.' } }),
   );
-  assert.strictEqual(t.kicker, 'Still copying');
-  assert.strictEqual(t.said, 'The copy is still running. Check the destination folder shortly.');
+  const unfinished =
+    'The copy had not finished when Gator last checked. Check the destination folder. ' + still;
+  assert.strictEqual(t.kicker, 'Copy started');
+  assert.strictEqual(t.said, unfinished);
   assert.strictEqual(t.card.dataset.state, 'copying');
+  // Reopened later, a saved answer says the same and keeps why it was copied.
+  t = build(
+    { ...open, status: 'approved', result: { status: 'pending', reason: 'locked' } },
+    ok({}),
+  );
+  assert.strictEqual(
+    t.byClass('approval-status')[0].children[0].textContent,
+    'The file was open or locked, so Gator started a copy. ' + unfinished,
+  );
+  t = build(
+    { ...open, status: 'failed', result: { message: 'Not allowed', local_copy: 'C:/a.txt' } },
+    ok({}),
+  );
+  assert.strictEqual(
+    t.byClass('approval-status')[0].children[0].textContent,
+    'Not allowed. A downloaded copy was left at C:/a.txt',
+  );
 
   // Nobody can say whether it happened: never "failed", and nothing to press.
   const unsure = [
@@ -304,6 +324,36 @@ const ok = (body) => ({ ok: true, json: async () => body });
     t.byClass('approval-status')[0].children[0].textContent,
     'Upload failed. A downloaded copy was left at C:/Downloads/a.txt',
   );
+
+  // Opening a task's result brings its saved actions with it.
+  assert(
+    pull(read('app.js'), ['_openTaskResult']).includes('_renderTaskApprovals(t.approvals'),
+    'the result view renders the approval cards',
+  );
+
+  // A failed or cancelled run says so as well as asking.
+  for (const [status, label] of [
+    ['done', 'Needs your approval'],
+    ['failed', 'Failed \u00B7 needs your approval'],
+    ['cancelled', 'Cancelled \u00B7 needs your approval'],
+  ]) {
+    const rows = new El('div');
+    vm.runInNewContext(
+      paneSource + '\n' + pull(read('agents-pane.js'), ['_renderStatus']) + '\n_renderStatus(rows);',
+      {
+        rows: [{ task_id: 't', status, prompt: 'Tidy', pending_approvals: 1 }],
+        document: {
+          createElement: (tag) => new El(tag),
+          getElementById: (id) => (id === 'ap-status-list' ? rows : null),
+        },
+        _truncate: (s) => s,
+        _timeAgo: () => 'now',
+        _fmtTokens: () => '0',
+      },
+    );
+    assert.strictEqual(rows.find((c) => c.className === 'ap-attn-label')[0].textContent, label);
+    assert(rows.find((c) => c.tag === 'button').some((b) => b.textContent === 'Review and approve'));
+  }
 
   // A waiting task is listed however old it is.
   let shown;

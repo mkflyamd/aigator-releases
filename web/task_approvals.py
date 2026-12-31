@@ -10,12 +10,15 @@ DEFERRABLE_TOOLS can be saved this way.
 import contextvars
 import hashlib
 import json
+import logging
 import uuid
 from datetime import datetime, timezone
 
 import aiosqlite
 
 from config import TASKS_DB as DB_PATH
+
+_log = logging.getLogger(__name__)
 
 DEFERRABLE_TOOLS = frozenset({"file_transfer", "move_onedrive_file", "copy_onedrive_file"})
 APPROVAL_TTL_SECONDS = 7 * 24 * 3600
@@ -109,6 +112,7 @@ def current_version(inputs: dict) -> dict | None:
             {"drive_id": inputs["source_drive_id"], "item_id": inputs["source_item_id"]}
         )
     except Exception:
+        _log.warning("could not read the source file", exc_info=True)
         return None
 
 

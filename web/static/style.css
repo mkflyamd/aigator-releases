@@ -22647,7 +22647,8 @@ body.gator-terminal-vertical .main-resize {
 .approval-card[data-state='approved'],
 .approval-card[data-state='copying'],
 .approval-card[data-state='skipped'],
-.approval-card[data-state='expired'] {
+.approval-card[data-state='expired'],
+.approval-card[data-state='closed'] {
   border-color: var(--border);
   background: var(--surface1);
 }
@@ -22674,7 +22675,8 @@ body.gator-terminal-vertical .main-resize {
 }
 .approval-card[data-state='copying'] .approval-head,
 .approval-card[data-state='skipped'] .approval-head,
-.approval-card[data-state='expired'] .approval-head {
+.approval-card[data-state='expired'] .approval-head,
+.approval-card[data-state='closed'] .approval-head {
   color: var(--text-dim);
 }
 .approval-card[data-state='failed'] .approval-head {

@@ -6825,10 +6825,11 @@ function _buildApprovalCard(a) {
         failed: "Didn't go through",
         running: verbs.busy.replace('\u2026', ''),
         approved: done,
-        copying: 'Still copying',
+        copying: 'Copy started',
         unconfirmed: 'Not confirmed',
         skipped: 'Skipped',
         expired: 'Expired',
+        closed: 'No longer open',
       }[state] || 'Saved action';
     actions.hidden = !open && !busy;
     note.hidden = !open && !busy && state !== 'failed';
@@ -6856,22 +6857,30 @@ function _buildApprovalCard(a) {
   // What Microsoft 365 says happened, which is not always what was asked for.
   const showResult = (outcome, r) => {
     const leftover = r.local_copy ? ' A downloaded copy was left at ' + r.local_copy : '';
+    const sentence = (text) => (/[.!?]$/.test(text) ? text : text + '.');
+    const why = {
+      locked: 'The file was open or locked',
+      not_owner: "The file is in another person's OneDrive",
+    }[r.reason];
     if (r.unconfirmed) {
       setState('unconfirmed', 'Check the destination folder before you try again.' + leftover);
     } else if (outcome === 'failed') {
-      setState('failed', (r.message || 'It did not go through.') + leftover);
+      const said = r.message || 'It did not go through.';
+      setState('failed', leftover ? sentence(said) + leftover : said);
     } else if (r.status === 'pending') {
-      setState('copying', 'The copy is still running. Check the destination folder shortly.');
+      // A reopened card shows a saved answer, so it cannot claim the copy is still running.
+      setState(
+        'copying',
+        (why ? why + ', so Gator started a copy. ' : '') +
+          'The copy had not finished when Gator last checked. Check the destination folder. ' +
+          'The original is still there.',
+      );
     } else {
       done = { copied: 'Copied', moved: 'Moved' }[r.status] || verbs.done;
       // The tool's own "copied" message is written for the model, not for this card.
-      const why = {
-        locked: 'The file was open or locked, so Gator copied it. ',
-        not_owner: "The file is in another person's OneDrive, so Gator copied it. ",
-      };
       const message =
         r.status === 'copied'
-          ? (why[r.reason] || '') + 'The original is still there.'
+          ? (why ? why + ', so Gator copied it. ' : '') + 'The original is still there.'
           : r.message || 'Done.';
       setState('approved', message, { url: r.dest_url, text: 'Open the file' });
     }
@@ -6886,7 +6895,7 @@ function _buildApprovalCard(a) {
       });
       const body = await resp.json().catch(() => ({}));
       if (resp.status === 409) {
-        setState('expired', body.detail || 'This request is no longer open.');
+        setState('closed', body.detail || 'This request is no longer open.');
       } else if (action === 'approve' && resp.status >= 500 && resp.status !== 503) {
         showResult('failed', { unconfirmed: true });
       } else if (!resp.ok) {
