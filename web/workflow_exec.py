@@ -17,6 +17,7 @@ from typing import AsyncIterator, Awaitable, Callable
 import run_outcome
 import scheduler as sched
 import task_approvals
+from workflow_compiler import node_tool_skills
 from workflow_runner import (
     OFFICE_SKILLS,
     PlanNode,
@@ -119,7 +120,7 @@ def step_skills(node: PlanNode, pin_skills: list[str]) -> list[str]:
 
         # What the skill's own steps need, as a flat schedule gets; a runner is only ever chosen, never implied.
         skills += [d for d in _skill_requires(node.skill_id) if d not in skills and not _is_gated_runner(d)]
-    for sid in pin_skills:
+    for sid in (*node_tool_skills(node.data), *pin_skills):
         if sid not in skills:
             skills.append(sid)
     if "browser" not in skills and sched.wants_browser(step_task(node)):

@@ -946,6 +946,15 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         import shared as _shared
         return skill_id in _shared.SKILL_TOOLS_MAP or skill_id in _shared.SKILL_PROMPTS
 
+    def _real_skill_name(name):
+        """The installed skill a name like "pptx" means; any other name is left for the card to flag."""
+        if not isinstance(name, str) or _skill_known(name):
+            return name
+        from routes.chat import _SKILL_KEYWORDS
+        wanted = name.strip().lower()
+        return next((sid for sid, words in _SKILL_KEYWORDS.items()
+                     if _skill_known(sid) and (wanted in words or f".{wanted}" in words)), name)
+
     def _schedule_skill_view(inputs: dict, tree: list | None = None):
         """(skills the job has, how many more were cut, [(skill left out, trigger word)]) - all cleaned."""
         from routes.chat import _SKILL_KEYWORDS, _infer_skills_from_message, _without_email_addresses
@@ -975,6 +984,10 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         from routes.chat import (
             _GATED_DEP_SKILLS, _installed_skill_ids_from_message, _is_gated_runner, _skill_requires,
         )
+        if skills:
+            fixed = [_real_skill_name(s) for s in skills]
+            if fixed != skills:
+                inputs["skills"] = skills = list(dict.fromkeys(fixed))
         have = list(skills or [])
         _, _, left_out = _schedule_skill_view({**inputs, "skills": have})
         named = [sid for sid in _installed_skill_ids_from_message(str(inputs.get("prompt") or ""))

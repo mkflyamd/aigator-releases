@@ -752,6 +752,14 @@ def test_a_step_gets_the_skills_its_skill_requires_but_no_runner(monkeypatch):
     assert wx.step_skills(node, []) == ["email", "calendar"]
 
 
+def test_a_step_that_carries_tools_runs_with_them():
+    from workflow_runner import PlanNode
+
+    node = PlanNode(id="a", type="skill", data={"id": "", "skills": ["onedrive", "ppt"]}, rank=0)
+    node.skill_id, node.instruction = "", "Add the next count."
+    assert wx.step_skills(node, []) == ["onedrive", "ppt"]
+
+
 async def test_a_background_run_told_not_to_infer_picks_no_skills():
     import app
 

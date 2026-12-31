@@ -307,6 +307,12 @@ def _job_kwargs(name: str, prompt: str, trigger: dict, skills: list[str], memory
     }
 
 
+def node_tool_skills(data: dict) -> list[str]:
+    """Tools a step carries without being one skill's step (a chat job with several skills)."""
+    extra = data.get("skills")
+    return [s for s in extra if isinstance(s, str) and s] if isinstance(extra, list) else []
+
+
 def _compile_branching(graph: dict) -> dict:
     """Job kwargs for a graph that needs the runner.
 
@@ -326,8 +332,9 @@ def _compile_branching(graph: dict) -> dict:
         if node.type != "skill":
             continue
         sid, instr = node.skill_id, node.instruction
-        if sid and sid not in skills:
-            skills.append(sid)
+        for tool in (sid, *node_tool_skills(node.data)):
+            if tool and tool not in skills:
+                skills.append(tool)
         text = instr if not sid else f"Use {sid} to: {instr}" if instr else f"Run the {sid} skill"
         if text:
             n += 1
@@ -400,6 +407,7 @@ def compile_workflow(graph: dict | str, *, flow_enabled: bool = True) -> dict | 
             instr = ndata.get("instruction", "")
             if sid:
                 skills.append(sid)
+            skills.extend(s for s in node_tool_skills(ndata) if s not in skills)
             if instr:
                 # A skill node with no id is a prompt holder (from chat-job
                 # synthesis) — keep its text verbatim so the job's prompt
@@ -479,18 +487,16 @@ def workflow_graph_from_job(job: dict) -> dict | None:
 
     seq = 2
     skill_ids = [s for s in skills if s]
-    if not skill_ids:
-        # No skill steps — one id-less node carries the whole prompt so
-        # editing + save can't silently drop it.
-        skill_ids = [""]
-    for i, sid in enumerate(skill_ids):
-        instruction = prompt if i == 0 else ""
-        nodes.append({"id": f"n{seq}", "type": "skill",
-                      "position": {"x": 80 + seq * 240, "y": 180},
-                      "data": {"id": sid, "instruction": instruction}})
-        edges.append({"id": f"e{len(edges)}", "source": f"n{seq - 1}", "target": f"n{seq}",
-                      "sourceHandle": "out", "targetHandle": "in"})
-        seq += 1
+    # A job is one instruction and the tools it may use, not one step per tool.
+    if len(skill_ids) == 1:
+        step = {"id": skill_ids[0], "instruction": prompt}
+    else:
+        step = {"id": "", "instruction": prompt, **({"skills": skill_ids} if skill_ids else {})}
+    nodes.append({"id": f"n{seq}", "type": "skill",
+                  "position": {"x": 80 + seq * 240, "y": 180}, "data": step})
+    edges.append({"id": "e0", "source": f"n{seq - 1}", "target": f"n{seq}",
+                  "sourceHandle": "out", "targetHandle": "in"})
+    seq += 1
 
     if memory_enabled:
         nodes.append({"id": f"n{seq}", "type": "memory",

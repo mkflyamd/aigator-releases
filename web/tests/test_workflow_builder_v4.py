@@ -533,6 +533,17 @@ out.holderReady = { empty: t.isReady() };
 t.S.sel = t.S.steps[0].uid; t.render();
 t.onInspInput(inp('ins', 'do the thing', { 'data-uid': t.S.steps[0].uid }));
 out.holderReady.typed = t.isReady();
+const kept = { id: 'n2', type: 'skill', data: { id: '', instruction: 'count', skills: ['onedrive', 'ppt'] } };
+const toolsTrig = { id: 'n1', type: 'trigger', data: { type: 'interval', minutes: 2 } };
+t.hydrate({ nodes: [toolsTrig, kept], edges: [{ source: 'n1', target: 'n2' }] });
+out.stepTools = { chain: t.emitGraph().nodes[1].data };
+t.S.sel = t.S.steps[0].uid; t.duplicate();
+out.stepTools.copy = t.emitGraph().nodes.filter(n => n.type === 'skill').map(n => n.data.skills);
+t.setFlow(true);
+t.hydrate({ nodes: [toolsTrig, kept, { id: 'n3', type: 'skill', data: { id: 'email', instruction: 'tell' } }],
+            edges: [{ source: 'n1', target: 'n2' }, { source: 'n1', target: 'n3' }] });
+out.stepTools.graph = t.emitGraph().nodes.filter(n => n.type === 'skill').map(n => n.data.skills || null);
+t.setFlow(false);
 t.hydrate(g1({ type: 'interval', minutes: 30 }));
 out.holderReady.skillStep = t.isReady();                  // a skill step needs no text
 
@@ -834,6 +845,13 @@ def test_emit_graph_memory_node_gated_on_toggle(harness):
     g = harness["memOff"]
     assert [n["id"] for n in g["nodes"]] == ["n1", "s2"]
     assert g["edges"] == [{"id": "e0", "source": "n1", "target": "s2"}]
+
+
+def test_a_step_keeps_the_tools_it_carries_when_saved_and_copied(harness):
+    tools = ["onedrive", "ppt"]
+    assert harness["stepTools"]["chain"] == {"id": "", "instruction": "count", "skills": tools}
+    assert harness["stepTools"]["copy"] == [tools, tools]
+    assert harness["stepTools"]["graph"] == [tools, None]
 
 
 def test_hydrate_walks_edges_keeps_orphans_and_holders(harness):

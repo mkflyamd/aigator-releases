@@ -2360,6 +2360,7 @@
             if (s.type === 'unsupported') return;
             commit(function () {
               var c = { uid: nu, id: s.id, ins: s.ins, holder: s.holder, noSkill: s.noSkill };
+              if (s.tools) c.tools = s.tools;
               if (s.type) c.type = s.type;
               if (s.q !== undefined) c.q = s.q;
               S.steps.splice(i + 1, 0, c);
@@ -4827,6 +4828,7 @@
         function skillData(s) {
           var data = { id: s.id, instruction: s.ins };
           if (s.noSkill && !s.id) data.skill_free = true;
+          if (s.tools) data.skills = s.tools; // tools a chat job carries on its one step
           return data;
         }
         function emitGraph() {
@@ -5042,6 +5044,7 @@
                   ins: d.instruction || '',
                   holder: !d.id,
                   noSkill: d.skill_free === true,
+                  tools: d.skills,
                 };
               else if (t === 'if')
                 st = { type: 'if', q: typeof d.question === 'string' ? d.question : '' };
@@ -5162,6 +5165,7 @@
                 ins: (n.data && n.data.instruction) || '',
                 holder: !(n.data && n.data.id),
                 noSkill: !!(n.data && n.data.skill_free === true),
+                tools: n.data && n.data.skills,
               }); // id-less prompt holder (chat jobs)
               if (validPos(n.position)) saved[su] = asPos(n.position);
               else okPos = false;

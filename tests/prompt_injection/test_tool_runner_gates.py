@@ -325,6 +325,21 @@ async def test_schedule_card_lists_each_skill_with_what_it_does():
     assert "not an installed skill" not in action
 
 
+async def test_a_skill_name_made_from_a_file_type_is_corrected_before_the_job_is_made():
+    inputs = {**_SCHED, "skills": ["pptx"], "prompt": "Update the deck"}
+    action = await _schedule_card(inputs)
+    assert inputs["skills"] == ["ppt"]
+    assert "  - ppt:" in action and "  - pptx" not in action and "not an installed skill" not in action
+
+
+async def test_everyday_wording_does_not_add_word_to_a_job():
+    inputs = {**_SCHED, "skills": ["onedrive"],
+              "prompt": "Add a line in the form 'Count: 2' to the table on the last slide of deck.pptx"}
+    action = await _schedule_card(inputs)
+    assert "docx" not in inputs["skills"] and "docx" not in action
+    assert "ppt" in inputs["skills"]
+
+
 async def test_a_skill_the_instructions_name_is_added_to_the_job_and_shown_on_the_card():
     # A job runs unattended and cannot request a skill later, so it must start with every skill it needs.
     inputs = dict(_TRANSCRIPT_SCHED)

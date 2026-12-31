@@ -619,8 +619,7 @@ def _append_google_account_context(system: str, active_skill_ids: list[str], acc
 _SKILL_KEYWORDS = {
     "docx": ["word doc", "word document", ".docx", "write a doc", "create a doc",
              "open word", "in word", "to word", "into word",
-             "fill out", "fill in", "fill this", "skills chart", "perm chart",
-             "the form", "the template", "the table"],
+             "fill out", "fill in", "fill this", "skills chart", "perm chart"],
     "excel": ["excel", "spreadsheet", ".xlsx", "workbook", "worksheet",
               "open excel", "in excel", "to excel", "into excel"],
     "ppt": ["powerpoint", "presentation", ".pptx", "slide deck",
