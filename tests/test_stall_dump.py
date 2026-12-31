@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import io
+import threading
 import time
 import weakref
 
@@ -22,6 +23,10 @@ async def _stuck_in_error_handling():
 
 
 async def _stuck_in_a_step():
+    await asyncio.Event().wait()
+
+
+async def _stuck_in_a_custom_await():
     await asyncio.Event().wait()
 
 
@@ -102,13 +107,55 @@ def test_the_dump_names_every_frame_a_pending_task_is_waiting_in():
     assert "outer" in text and "_never_set" in text and "test_stall_dump.py" in text
 
 
+def test_the_dump_walks_through_a_custom_await():
+    """aiosqlite.connect and others run their coroutine behind __await__."""
+
+    class Connection:
+        def __await__(self):
+            return _stuck_in_a_custom_await().__await__()
+
+    async def main():
+        async def use():
+            await Connection()
+
+        task = asyncio.create_task(use())
+        await asyncio.sleep(0)
+        out = io.StringIO()
+        dump_pending_tasks(out)
+        task.cancel()
+        return out.getvalue()
+
+    assert "_stuck_in_a_custom_await" in asyncio.run(main())
+
+
 def test_the_watch_writes_only_when_the_block_outlasts_it():
     quick, slow = io.StringIO(), io.StringIO()
+    loop = asyncio.new_event_loop()
+    task = loop.create_task(_never_set(asyncio.Event()), name="held-task")
+    loop.run_until_complete(asyncio.sleep(0))
 
     with StallWatch("quick-test", quick, seconds=5):
         pass
     with StallWatch("slow-test", slow, seconds=0.05):
         time.sleep(0.5)
 
+    task.cancel()
+    loop.run_until_complete(asyncio.wait({task}))
+    loop.close()
     assert quick.getvalue() == ""
-    assert "slow-test" in slow.getvalue()
+    assert "slow-test" in slow.getvalue() and "held-task" in slow.getvalue()
+
+
+def test_a_watch_that_cannot_start_its_timer_does_not_break_the_teardown(monkeypatch):
+    """A failed test can leave Thread.start patched when its teardown begins."""
+
+    def refuse(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", refuse)
+    ran = []
+
+    with StallWatch("any-test", io.StringIO(), seconds=5):
+        ran.append(True)
+
+    assert ran

@@ -9,12 +9,14 @@ import gc
 import inspect
 import threading
 
+_WRAPPERS = ("async_generator_asend", "async_generator_athrow", "coroutine_wrapper")
+
 
 def _awaited(coro):
     awaited = getattr(coro, "cr_await", None) or getattr(coro, "gi_yieldfrom", None) or getattr(coro, "ag_await", None)
-    if awaited is None and type(coro).__name__ in ("async_generator_asend", "async_generator_athrow"):
-        # A context manager exit or `async for` step. It names its generator in no attribute; only gc reaches it.
-        awaited = next((o for o in gc.get_referents(coro) if inspect.isasyncgen(o)), None)
+    if awaited is None and type(coro).__name__ in _WRAPPERS:
+        # A context manager exit, an `async for` step or a custom __await__. Only gc reaches what these run.
+        awaited = next((o for o in gc.get_referents(coro) if inspect.isasyncgen(o) or inspect.iscoroutine(o)), None)
     return awaited
 
 
@@ -56,10 +58,14 @@ class StallWatch:
         dump_pending_tasks(out)
 
     def __enter__(self):
-        self._timer.start()
+        try:
+            self._timer.start()
+        except RuntimeError:  # Thread.start still patched by a failed test: run without the watch
+            pass
         return self
 
     def __exit__(self, *exc):
         self._timer.cancel()
-        self._timer.join()
+        if self._timer.is_alive():
+            self._timer.join()
         return False

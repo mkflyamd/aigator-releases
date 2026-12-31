@@ -157,6 +157,42 @@ def test_a_failing_run_makes_the_worker_back_off(tq, monkeypatch):
     assert len(runs) == 1
 
 
+def test_a_cancel_during_the_completion_writes_does_not_stop_the_worker(tq, monkeypatch):
+    """A cancel that lands after the run ends the task as cancelled. Reading its result would then end the worker."""
+
+    async def _run_fn(prompt, skills=None, model=None):
+        yield f"data: {json.dumps({'text': 'done'})}\n\n"
+        yield "data: [DONE]\n\n"
+
+    async def _scenario():
+        await tq.init_db()
+        first = await tq.enqueue("first")
+        second = await tq.enqueue("second")
+        notifying = asyncio.Event()
+
+        async def _notify(task_id, *args):
+            if task_id == first:
+                notifying.set()
+                await asyncio.sleep(100)
+
+        monkeypatch.setattr(tq, "_notify_callback", _notify)
+        await tq.start_worker(_run_fn)
+        worker_task = tq._worker_task
+        try:
+            await asyncio.wait_for(notifying.wait(), timeout=3)
+            await tq.cancel_task(first)
+            for _ in range(150):
+                row = await tq.get_task(second)
+                if row["status"] == "done":
+                    break
+                await asyncio.sleep(0.02)
+            return row["status"]
+        finally:
+            await _stop_worker_within_5s(tq, worker_task)
+
+    assert _run(_scenario()) == "done", "the worker stopped after the cancel"
+
+
 def test_stop_worker_cancels_and_finishes_the_running_task(tq):
     """Stopping the worker must not leave its task running behind it."""
 
