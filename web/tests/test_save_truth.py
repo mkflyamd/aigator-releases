@@ -341,3 +341,30 @@ def test_the_loop_checks_the_upload_after_a_tool_writes(tmp_path, synced, refuse
 
     assert "has not uploaded note.txt" in json.dumps(msgs)
     assert list(refused.values()) == ["Saved on this computer only: OneDrive has not uploaded note.txt."]
+
+
+@pytest.mark.parametrize("tool, key", [
+    ("update_pptx", "file_path"), ("update_docx", "file_path"), ("edit_file", "path"), ("append_file", "path"),
+])
+def test_a_run_remembers_a_failed_edit_until_that_file_is_edited(refused, tool, key):
+    run_outcome.note_tool_result(tool, {"error": "'13' was not found. Nothing was changed."}, {key: "d.pptx", "n": 1})
+    run_outcome.note_tool_result(tool, {"ok": True}, {key: "other.pptx"})
+    assert list(refused.values()) == ["Not changed: '13' was not found. Nothing was changed."]
+
+    run_outcome.note_tool_result(tool, {"ok": True}, {key: "d.pptx", "n": 2})
+    assert refused == {}
+
+
+def test_a_refused_save_is_forgotten_once_a_retry_saves_that_file(refused):
+    locked = {"error": "e", "not_saved": "Not saved: deck.pptx is open somewhere."}
+    run_outcome.note_tool_result("update_pptx", locked, {"file_path": "onedrive://A", "n": 1})
+    assert list(refused.values()) == ["Not saved: deck.pptx is open somewhere."]
+
+    run_outcome.note_tool_result("update_pptx", {"ok": True}, {"file_path": "onedrive://A", "n": 2})
+    assert refused == {}
+
+
+def test_a_failed_read_does_not_mark_the_run(refused):
+    run_outcome.note_tool_result("read_file", {"error": "missing"}, {"path": "d.txt"})
+
+    assert refused == {}

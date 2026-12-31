@@ -97,6 +97,10 @@ def is_refusal(result) -> bool:
     return bool(result.get("needs_person")) or error in _REFUSALS or error == "saved_for_approval"
 
 
+# Tools that edit a file: a failed edit stays on the run until that file is edited, whatever the other inputs.
+_FILE_EDITS = frozenset({"update_pptx", "update_docx", "update_excel", "edit_file", "write_file", "append_file"})
+
+
 def note_tool_result(tool: str, result, inputs: dict | None = None) -> None:
     """Remember a refusal; only the same call succeeding later means the run did not need it."""
     refused = refused_in_run.get()
@@ -110,6 +114,14 @@ def note_tool_result(tool: str, result, inputs: dict | None = None) -> None:
             refused.pop(f"upload {upload.get('file')}", None)
         else:
             refused[f"upload {upload.get('file')}"] = short(upload["reason"])
+    if tool in _FILE_EDITS:
+        target = (inputs or {}).get("file_path") or (inputs or {}).get("path") or "open"
+        edit = f"edit {target}"
+        if not answer.get("error"):
+            refused.pop(edit, None)
+        elif not (is_refusal(answer) or answer.get("approval_required")):
+            refused[edit] = short(answer.get("not_saved") or f"Not changed: {answer['error']}")
+            return
     if answer.get("not_saved"):
         refused[call] = short(answer["not_saved"])
     elif answer.get("needs_person"):
