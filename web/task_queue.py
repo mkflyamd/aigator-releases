@@ -3,7 +3,7 @@
 Schema (tasks.db):
   task_id       TEXT PRIMARY KEY
   prompt        TEXT NOT NULL
-  status        TEXT NOT NULL  -- pending | running | done | failed | cancelled
+  status        TEXT NOT NULL  -- pending | running | done | failed | needs_you | cancelled
   created_at    TEXT NOT NULL  -- ISO8601
   completed_at  TEXT
   result        TEXT
@@ -220,8 +220,8 @@ async def cancel_task(task_id: str) -> bool:
     """
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute(
-            "UPDATE tasks SET status='cancelled' WHERE task_id=? AND status='pending'",
-            (task_id,),
+            "UPDATE tasks SET status='cancelled', reason=? WHERE task_id=? AND status='pending'",
+            (run_outcome.CANCELLED, task_id),
         )
         await db.commit()
         if cur.rowcount > 0:
@@ -233,7 +233,7 @@ async def cancel_task(task_id: str) -> bool:
     return False
 
 
-async def _waiting_reason(task_id: str) -> str | None:
+async def _waiting_reason(task_id: str, saved: list) -> str | None:
     try:
         import task_approvals
 
@@ -241,6 +241,8 @@ async def _waiting_reason(task_id: str) -> str | None:
             return run_outcome.APPROVAL_WAITING
     except Exception:
         _log.warning("could not count the waiting approvals of task %s", task_id, exc_info=True)
+        if saved:  # this run saved one, so it must not be reported as Done
+            return run_outcome.APPROVAL_WAITING
     return None
 
 
@@ -281,13 +283,14 @@ async def settle_decided_runs() -> None:
             continue
         nodes = await sched.list_run_nodes(task_id) if task["graph_job_id"] else []
         status, reason = _outcome_once_decided(rows, nodes, task["later_reason"])
+        # History first: if it fails, the task is still waiting and the next read tries both again.
+        await sched.set_history_status(task_id, status)
         async with aiosqlite.connect(DB_PATH) as db:
             await db.execute(
                 "UPDATE tasks SET status=?, reason=?, later_reason=NULL WHERE task_id=? AND status='needs_you'",
                 (status, reason, task_id),
             )
             await db.commit()
-        await sched.set_history_status(task_id, status)
 
 
 async def _run_task(
@@ -305,10 +308,12 @@ async def _run_task(
     failure = None
     later_reason = None
     refused: dict[str, str] = {}
+    saved: list[str] = []
     try:
         import task_approvals
 
         task_approvals.current_task_id.set(task_id)
+        task_approvals.saved_in_step.set(saved)
         run_outcome.refused_in_run.set(refused)
         # Deliberately the FIRST thing inside this try (not before it): a
         # cancel() landing in this narrow window, before the try/except
@@ -437,7 +442,7 @@ async def _run_task(
         if failure:
             status, reason = "failed", failure
         else:
-            waiting = await _waiting_reason(task_id)
+            waiting = await _waiting_reason(task_id, saved)
             other = run_outcome.question_in(result_text) or next(iter(refused.values()), None)
             reason = waiting or other
             later_reason = other if waiting else None

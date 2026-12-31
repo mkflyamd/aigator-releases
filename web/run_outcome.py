@@ -7,6 +7,7 @@ never as wording. Refused actions are collected per run through `refused_in_run`
 from __future__ import annotations
 
 import contextvars
+import json
 
 MODEL_ERROR = "The AI model returned an error."
 NO_REPLY = "The AI model sent no reply."
@@ -36,7 +37,7 @@ _REFUSALS = {
     "schedule_not_allowed_unattended": REFUSED_SCHEDULE,
 }
 
-# {tool name: reason} for the actions this run tried and was refused because nobody was there.
+# {call: reason} for the actions this run tried and was refused because nobody was there.
 refused_in_run: contextvars.ContextVar[dict | None] = contextvars.ContextVar("refused_in_run", default=None)
 
 
@@ -91,18 +92,20 @@ def is_refusal(result) -> bool:
     return bool(result.get("needs_person")) or error in _REFUSALS or error == "saved_for_approval"
 
 
-def note_tool_result(tool: str, result) -> None:
-    """Remember a refusal; a later success of the same tool means the run did not need it."""
+def note_tool_result(tool: str, result, inputs: dict | None = None) -> None:
+    """Remember a refusal; only the same call succeeding later means the run did not need it."""
     refused = refused_in_run.get()
     if refused is None:
         return
-    error = result.get("error") if isinstance(result, dict) else None
-    if not error:
-        refused.pop(tool, None)
-        return
-    reason = REFUSED_COMMAND if result.get("needs_person") else _REFUSALS.get(str(error))
-    if reason:
-        refused[tool] = reason
+    call = f"{tool} {json.dumps(inputs, sort_keys=True, default=str)}" if inputs else tool
+    answer = result if isinstance(result, dict) else {}
+    # A card asking to approve a command reaches nobody in a background run.
+    if answer.get("needs_person") or answer.get("approval_required"):
+        refused[call] = REFUSED_COMMAND
+    elif not answer.get("error"):
+        refused.pop(call, None)
+    elif reason := _REFUSALS.get(str(answer["error"])):
+        refused[call] = reason
 
 
 def finished_word(status: str) -> str:

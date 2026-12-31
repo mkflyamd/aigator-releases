@@ -4726,7 +4726,7 @@
               if (S.run !== run) return;
               run.nodes = runRows(d.nodes);
               run.status = d.status;
-              var over = d.status === 'done' || d.status === 'failed' || d.status === 'cancelled';
+              var over = ['done', 'failed', 'needs_you', 'cancelled'].indexOf(d.status) !== -1;
               if (over || ++run.polls > 1300) {
                 run.active = false;
                 setToast(
@@ -4734,10 +4734,12 @@
                     ? 'Test run finished.'
                     : d.status === 'failed'
                       ? 'Test run failed. See the step marked Failed.'
-                      : d.status === 'cancelled'
-                        ? 'Test run was cancelled.'
-                        : 'Stopped waiting for the test run.',
-                  d.status === 'done' ? 'ok' : 'err',
+                      : d.status === 'needs_you'
+                        ? 'Test run needs you. See it in Tasks.'
+                        : d.status === 'cancelled'
+                          ? 'Test run was cancelled.'
+                          : 'Stopped waiting for the test run.',
+                  d.status === 'done' ? 'ok' : d.status === 'needs_you' ? 'warn' : 'err',
                 );
               } else setToast('Test run in progress…');
               render();

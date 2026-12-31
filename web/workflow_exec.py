@@ -207,6 +207,7 @@ def make_graph_run_fn(bg_run_fn: BgRunFn, judge_call: JudgeCall):
         texts: dict[str, str] = {}
         running: set[str] = set()
         waiting: dict[str, str] = {}  # node id -> why it needs the user (not a failure)
+        questions: list[str] = []  # kept apart: a step can save an approval and ask as well
 
         async def step_fn(node: PlanNode, upstream: str, memory: str) -> str:
             texts[node.id] = await run_step(node, upstream, memory)
@@ -218,6 +219,7 @@ def make_graph_run_fn(bg_run_fn: BgRunFn, judge_call: JudgeCall):
             saved: list[str] = []
             refused: dict[str, str] = {}
             run_refused = run_outcome.refused_in_run.get()
+            run_saved = task_approvals.saved_in_step.get()
             token = task_approvals.saved_in_step.set(saved)
             refused_token = run_outcome.refused_in_run.set(refused)
             try:
@@ -234,15 +236,19 @@ def make_graph_run_fn(bg_run_fn: BgRunFn, judge_call: JudgeCall):
                 run_outcome.refused_in_run.reset(refused_token)
                 if run_refused is not None:
                     run_refused.update(refused)
+                if run_saved is not None:
+                    run_saved.extend(saved)
             stats[node.id] = collected
             if collected.exhausted is not None:
                 raise RuntimeError(f"Stopped at the {collected.exhausted}-step limit before finishing.")
             if collected.failure:
                 raise RuntimeError(collected.failure)
+            question = run_outcome.question_in(collected.text)
+            if question:
+                questions.append(question)
             if saved:
                 waiting[node.id] = run_outcome.APPROVAL_WAITING
                 raise RuntimeError(APPROVAL_WAIT)
-            question = run_outcome.question_in(collected.text)
             if question:
                 waiting[node.id] = question
                 raise RuntimeError(collected.text.strip().splitlines()[0])
@@ -336,7 +342,7 @@ def make_graph_run_fn(bg_run_fn: BgRunFn, judge_call: JudgeCall):
                 asks = list(waiting.values())
                 approval = run_outcome.APPROVAL_WAITING if run_outcome.APPROVAL_WAITING in asks else None
                 refused = (run_outcome.refused_in_run.get() or {}).values()
-                other = next((a for a in asks if a != run_outcome.APPROVAL_WAITING), None) or next(iter(refused), None)
+                other = next(iter(questions), None) or next(iter(refused), None)
                 raise run_outcome.NeedsYou(message, approval or other, later=other if approval else None)
             raise RuntimeError(message)
         yield _sse({"phase": "final"})

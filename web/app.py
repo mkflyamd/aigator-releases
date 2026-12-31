@@ -657,6 +657,56 @@ def _tool_toast(name: str, result: object) -> dict[str, str] | None:
 
 # ── Lifespan ─────────────────────────────────────────────────────────────────
 
+async def _on_task_done(task_id: str, result_summary: str, status: str,
+                        in_tok: int = 0, out_tok: int = 0):
+    """Record, remember and announce a background run that just ended."""
+    import run_outcome
+    import scheduler as sched
+    from notifications import send_desktop_notification
+
+    msg = {"type": "task_done", "task_id": task_id, "status": status, "summary": result_summary}
+    await sched.update_history_for_task(task_id, status, in_tok, out_tok)
+    job_info = await sched.get_job_for_task(task_id)
+    if job_info:
+        label = f"{job_info['name']} {run_outcome.finished_word(status)}"
+        msg["job_name"] = job_info["name"]
+
+        # Feed completed task into temporal memory (fire-and-forget)
+        if job_info.get("memory_enabled") and status in ("done", "needs_you"):
+            try:
+                from task_queue import get_task as _get_task
+                task_row = await _get_task(task_id)
+                if task_row:
+                    import graphiti_memory as _gm
+                    engine = _gm.get_memory_engine()
+                    engine.toggle(True)
+                    asyncio.create_task(
+                        engine.ingest_turn(
+                            job_id=job_info["job_id"],
+                            prompt=task_row.get("prompt", ""),
+                            result_text=task_row.get("result", ""),
+                        )
+                    )
+            except Exception:
+                logger.exception("Memory ingest failed for task %s", task_id)
+    else:
+        label = "complete" if status == "done" else run_outcome.finished_word(status)
+    waiting = 0
+    try:
+        import task_approvals
+        waiting = (await task_approvals.pending_counts()).get(task_id, 0)
+    except Exception:
+        logger.warning("could not count the waiting approvals of task %s", task_id, exc_info=True)
+    msg["pending_approvals"] = waiting
+    shared.notify_all(msg)
+    if shared.cfg.get("notifications_enabled"):
+        if waiting and status in ("done", "failed", "needs_you"):
+            what = "1 action needs" if waiting == 1 else f"{waiting} actions need"
+            send_desktop_notification(f"Gator task {label}", f"{what} your approval")
+        else:
+            send_desktop_notification(f"Gator task {label}", result_summary[:80])
+
+
 @asynccontextmanager
 async def lifespan(app):
     # asyncio.to_thread (Graph calls, agent tools, prefetch) shares one default executor that is only
@@ -677,53 +727,7 @@ async def lifespan(app):
     # Migration runs at module import (above `import shared`) — it must happen
     # before shared.cfg is populated by load_config().
     from task_queue import start_worker, stop_worker, set_notify_callback
-    from notifications import send_desktop_notification
     import scheduler as sched
-    import run_outcome
-
-    async def _on_task_done(task_id: str, result_summary: str, status: str,
-                            in_tok: int = 0, out_tok: int = 0):
-        msg = {"type": "task_done", "task_id": task_id, "status": status, "summary": result_summary}
-        await sched.update_history_for_task(task_id, status, in_tok, out_tok)
-        job_info = await sched.get_job_for_task(task_id)
-        if job_info:
-            label = f"{job_info['name']} {run_outcome.finished_word(status)}"
-            msg["job_name"] = job_info["name"]
-
-            # Feed completed task into temporal memory (fire-and-forget)
-            if job_info.get("memory_enabled") and status == "done":
-                try:
-                    from task_queue import get_task as _get_task
-                    task_row = await _get_task(task_id)
-                    if task_row:
-                        import graphiti_memory as _gm
-                        engine = _gm.get_memory_engine()
-                        engine.toggle(True)
-                        asyncio.create_task(
-                            engine.ingest_turn(
-                                job_id=job_info["job_id"],
-                                prompt=task_row.get("prompt", ""),
-                                result_text=task_row.get("result", ""),
-                            )
-                        )
-                except Exception:
-                    logger.exception("Memory ingest failed for task %s", task_id)
-        else:
-            label = "complete" if status == "done" else run_outcome.finished_word(status)
-        waiting = 0
-        try:
-            import task_approvals
-            waiting = (await task_approvals.pending_counts()).get(task_id, 0)
-        except Exception:
-            logger.warning("could not count the waiting approvals of task %s", task_id, exc_info=True)
-        msg["pending_approvals"] = waiting
-        shared.notify_all(msg)
-        if shared.cfg.get("notifications_enabled"):
-            if waiting and status in ("done", "failed", "needs_you"):
-                what = "1 action needs" if waiting == 1 else f"{waiting} actions need"
-                send_desktop_notification(f"Gator task {label}", f"{what} your approval")
-            else:
-                send_desktop_notification(f"Gator task {label}", result_summary[:80])
 
     set_notify_callback(_on_task_done)
 

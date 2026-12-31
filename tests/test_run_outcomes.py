@@ -175,6 +175,7 @@ async def test_the_notice_of_an_unfinished_run_carries_its_reason(queue, monkeyp
         ({"error": "ask_user_not_allowed_unattended"}, None),
         ({"error": "tool_not_offered"}, None),
         ({"error": "Jira returned 500"}, None),
+        ({"approval_required": True, "tool": "run_command"}, run_outcome.REFUSED_COMMAND),
     ],
 )
 def test_which_refusals_count(result, reason):
@@ -313,7 +314,7 @@ async def test_an_unattended_browser_call_is_refused_at_once(monkeypatch):
     monkeypatch.setattr(permissions, "decision", lambda *a, **k: "ask")
     result, ran, refused = await _unattended("browser_navigate", {"url": "https://example.com"})
     assert result["error"] == "browser_not_allowed_unattended" and ran == []
-    assert refused == {"browser_navigate": run_outcome.REFUSED_BROWSER}
+    assert list(refused.values()) == [run_outcome.REFUSED_BROWSER]
 
 
 def test_an_unattended_host_command_says_it_needs_a_person():
@@ -430,3 +431,153 @@ async def test_workflow_steps_that_never_ran_fail_the_run_after_the_approval(que
         await db.commit()
     await task_routes.skip_saved_action(only)
     assert await state(queue, task_id) == ("failed", run_outcome.STEPS_NOT_RUN)
+
+
+# ── Found in review ──
+
+
+async def test_the_loop_clears_a_refusal_only_when_the_same_call_succeeds(monkeypatch):
+    import permissions
+
+    monkeypatch.setattr(permissions, "decision", lambda *a, **k: "allow")
+    answers = [{"error": "irreversible_not_allowed_unattended"}, {"ok": True}, {"ok": True}]
+
+    async def execute(name, args):
+        return answers.pop(0)
+
+    run_tool, _, _ = _make_tool_runner(execute, frozenset(), {}, lambda n, r: None, "safe", context_id=None)
+    refused = {}
+    token = run_outcome.refused_in_run.set(refused)
+    try:
+        await run_tool(call("run_command", {"command": "gh pr merge 1"}), asyncio.Queue())
+        await run_tool(call("run_command", {"command": "gh pr view 1"}), asyncio.Queue())
+        assert list(refused.values()) == [run_outcome.REFUSED_CHANGE]
+        await run_tool(call("run_command", {"command": "gh pr merge 1"}), asyncio.Queue())
+        assert refused == {}
+    finally:
+        run_outcome.refused_in_run.reset(token)
+
+
+async def test_an_allowed_browser_call_still_runs_unattended(monkeypatch):
+    import permissions
+
+    monkeypatch.setattr(permissions, "decision", lambda *a, **k: "allow")
+    _, ran, refused = await _unattended("browser_navigate", {"url": "https://example.com"})
+    assert ran == ["browser_navigate"] and refused == {}
+
+
+class NoReply(Provider):
+    async def stream_turn(self, model, system, msgs, tools):
+        for piece in ():
+            yield piece
+
+
+class CutOff(Provider):
+    async def stream_turn(self, model, system, msgs, tools):
+        yield {"type": "text_delta", "text": "Half an"}
+        raise ValueError("boom")
+
+
+async def test_a_stream_with_no_reply_is_marked():
+    assert errors_in(await stream_of(NoReply())) == [run_outcome.NO_REPLY]
+
+
+async def test_an_error_after_part_of_an_answer_is_marked():
+    assert errors_in(await stream_of(CutOff())) == [run_outcome.MODEL_ERROR]
+
+
+async def test_a_tool_that_cannot_be_offered_is_marked():
+    from tool_pipeline import ToolCompatibilityError
+
+    chunks = await stream_of(Provider(ToolCompatibilityError("bad schema")))
+    assert errors_in(chunks) == [run_outcome.TOOL_SETUP]
+
+
+async def test_a_tool_failure_that_ends_the_run_is_marked():
+    async def execute(name, inputs):
+        return {"error": "team_access_not_granted"}
+
+    chunks = await stream_of(
+        Provider({"stop_reason": "tool_use", "tool_calls": [call("slack_search_users")]}),
+        tools=["slack_search_users"], execute=execute,
+    )
+    assert errors_in(chunks) == [run_outcome.STEP_FAILED]
+
+
+async def test_a_run_whose_approvals_cannot_be_counted_is_not_done(queue, monkeypatch):
+    async def save():
+        await task_approvals.record(task_approvals.current_task_id.get(), "file_transfer", {"source_item_id": "i"}, {})
+
+    async def broken(**kwargs):
+        raise OSError("database is locked")
+
+    monkeypatch.setattr(task_approvals, "pending_counts", broken)
+    task = await run(queue, {"token": "Saved."}, before=save)
+    assert (task["status"], task["reason"]) == ("needs_you", run_outcome.APPROVAL_WAITING)
+
+
+async def test_cancelling_a_queued_run_says_so(queue):
+    task_id = await queue.enqueue("do it")
+    assert await queue.cancel_task(task_id)
+    task = await queue.get_task(task_id)
+    assert (task["status"], task["reason"]) == ("cancelled", run_outcome.CANCELLED)
+
+
+async def test_a_history_write_that_fails_is_tried_again(queue, monkeypatch):
+    task_id, (only,) = await waiting_run(queue)
+    real, calls = scheduler.set_history_status, []
+
+    async def flaky(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise OSError("database is locked")
+        await real(*args)
+
+    monkeypatch.setattr(scheduler, "set_history_status", flaky)
+    assert await task_approvals.skip(only)
+    with pytest.raises(OSError):
+        await task_queue.settle_decided_runs()
+    await task_queue.settle_decided_runs()
+    assert await state(queue, task_id) == ("done", None)
+
+
+@pytest.mark.parametrize("status, remembered", [("done", True), ("needs_you", True),
+                                                ("failed", False), ("cancelled", False)])
+async def test_the_end_of_a_scheduled_run_is_remembered_and_announced(monkeypatch, status, remembered):
+    import app
+    import notifications
+    import shared
+
+    notices, ingested, events = [], [], []
+
+    async def job(task_id):
+        return {"job_id": "j1", "name": "Brief", "memory_enabled": True}
+
+    async def nothing(*args, **kwargs):
+        return {}
+
+    class Engine:
+        def toggle(self, on):
+            pass
+
+        async def ingest_turn(self, **kwargs):
+            ingested.append(kwargs["result_text"])
+
+    async def get_task(task_id):
+        return {"prompt": "do it", "result": "the answer"}
+
+    monkeypatch.setattr(scheduler, "update_history_for_task", nothing)
+    monkeypatch.setattr(scheduler, "get_job_for_task", job)
+    monkeypatch.setattr(task_queue, "get_task", get_task)
+    monkeypatch.setattr(task_approvals, "pending_counts", nothing)
+    monkeypatch.setitem(sys.modules, "graphiti_memory", SimpleNamespace(get_memory_engine=Engine))
+    monkeypatch.setattr(shared, "notify_all", events.append)
+    monkeypatch.setitem(shared.cfg, "notifications_enabled", True)
+    monkeypatch.setattr(notifications, "send_desktop_notification", lambda title, body: notices.append((title, body)))
+
+    await app._on_task_done("t1", "why", status)
+    await asyncio.sleep(0)
+
+    assert ingested == (["the answer"] if remembered else [])
+    assert notices == [(f"Gator task Brief {run_outcome.finished_word(status)}", "why")]
+    assert events[0]["status"] == status and events[0]["job_name"] == "Brief"

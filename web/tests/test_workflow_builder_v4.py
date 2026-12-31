@@ -772,6 +772,15 @@ out.holderReady.skillStep = t.isReady();                  // a skill step needs 
   t.S.dirty = false; t.S.sel = t.S.steps[0].uid; t.act('del');
   out.testRunCleared = t.S.run === null;
 
+  // a run that stops for the person ends the test run too
+  global.fetch = (url) => Promise.resolve({ ok: true, json: () => Promise.resolve(
+    /run-now$/.test(url) ? { task_id: 'tk2' } : { task_id: 'tk2', status: 'needs_you', nodes: [] }) });
+  t.hydrate(FL()); t.render();
+  stubs['btn-test'].onclick();
+  await tick(); await tick(); await tick();
+  const needsToast = toasts[toasts.length - 1] || {};
+  out.testRunNeedsYou = { active: !!(t.S.run && t.S.run.active), toast: needsToast.innerHTML };
+
   process.stdout.write(JSON.stringify(out), () => process.exit(0));   // toast timers must not hold the process
 })();
 """
@@ -1359,6 +1368,7 @@ def test_test_button_runs_the_saved_workflow_and_follows_it(harness_edit):
     assert t["calls"][1:] == ["/api/workflow/run/tk1 GET "]
     assert t["node"] == {"state": "running", "detail": None} and t["status"] == "running"
     assert harness_edit["testRunCleared"] is True
+    assert harness_edit["testRunNeedsYou"] == {"active": False, "toast": "Test run needs you. See it in Tasks."}
 
 
 def test_tidy_lays_branches_side_by_side(harness):

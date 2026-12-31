@@ -679,3 +679,37 @@ async def test_a_question_in_another_branch_is_still_asked_after_the_approval(db
 
     exc = await raised("j", acting)
     assert (exc.reason, exc.later) == (wx.run_outcome.APPROVAL_WAITING, "which?")
+
+
+async def test_a_step_that_saves_and_asks_keeps_the_question(dbs, monkeypatch):
+    import task_approvals as ta
+
+    monkeypatch.setattr(ta, "DB_PATH", dbs / "approvals.db")
+    await ta.init_table()
+    await add_job("j", citrus_graph())
+
+    async def acting(prompt, skills=None, model=None):
+        await ta.record("task-1", "file_transfer", {"source_item_id": "i"}, {})
+        yield sse({"token": "NEEDS YOUR INPUT: which market?"})
+
+    saved = []
+    token = ta.saved_in_step.set(saved)
+    try:
+        exc = await raised("j", acting)
+    finally:
+        ta.saved_in_step.reset(token)
+    assert (exc.reason, exc.later) == (wx.run_outcome.APPROVAL_WAITING, "which market?")
+    assert saved == ["file_transfer"]  # the run as a whole still knows that it saved one
+
+
+async def test_a_workflow_that_runs_out_of_time_says_so(dbs, monkeypatch):
+    real = wx.run_plan
+    monkeypatch.setattr(wx, "run_plan", lambda plan, **kw: real(plan, run_timeout=0.05, **kw))
+    await add_job("j", citrus_graph())
+
+    async def slow(prompt, skills=None, model=None):
+        await asyncio.sleep(5)
+        yield sse({"token": "late"})
+
+    exc = await raised("j", slow)
+    assert exc.run_reason == "The workflow ran out of time."

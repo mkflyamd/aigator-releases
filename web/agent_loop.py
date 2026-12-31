@@ -1245,7 +1245,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             result = await _run_tool_block_gated(tc, event_queue)
         finally:
             _saved_rule_hits.reset(token)
-        run_outcome.note_tool_result(tc.name, result)
+        run_outcome.note_tool_result(tc.name, result, tc.inputs)
         telemetry = result.get("_sandbox_telemetry") if isinstance(result, dict) else None
         if isinstance(telemetry, dict) and telemetry.get("approval") == "saved":
             hits.append("sandbox:shell")
