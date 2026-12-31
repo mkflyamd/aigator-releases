@@ -18248,9 +18248,7 @@ body.gator-terminal-pushing .dock {
 .ap-card:hover {
   background: var(--surface2);
 }
-/* a paused card dims its text, not its Edit button, which would then look disabled */
-.ap-card-paused > :not(.ap-card-title-row),
-.ap-card-paused .ap-card-title {
+.ap-card-paused {
   opacity: 0.7;
 }
 .ap-card-title {
@@ -18608,8 +18606,7 @@ body.gator-terminal-pushing .dock {
   display: flex;
   gap: 8px;
 }
-.ap-job-actions .ap-card-btn,
-.ap-card-title-row .ap-card-edit {
+.ap-job-actions .ap-card-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -18618,8 +18615,7 @@ body.gator-terminal-pushing .dock {
   padding: 0 10px;
   font-size: 0.75rem;
 }
-.ap-job-actions .ap-card-btn:not(.primary, .danger),
-.ap-card-title-row .ap-card-edit {
+.ap-job-actions .ap-card-btn:not(.primary, .danger) {
   color: var(--text);
 }
 .ap-run-group {
@@ -18637,19 +18633,6 @@ body.gator-terminal-pushing .dock {
 }
 .ap-job-actions .ap-job-edit {
   flex: 1;
-}
-.ap-card-title-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.ap-card-title-row .ap-card-title {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.ap-card-title-row .ap-card-edit {
-  flex-shrink: 0;
 }
 
 .marketplace-search-row {

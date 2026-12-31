@@ -46,6 +46,9 @@ class El {
     cs.forEach((c) => (c.parent = this));
     this.children.push(...cs);
   }
+  appendChild(c) {
+    this.append(c);
+  }
   prepend(c) {
     c.parent = this;
     this.children.unshift(c);
@@ -220,4 +223,26 @@ test('the job detail offers Edit in builder and Edit in chat side by side', () =
   );
   row.children[1].listeners.click();
   assert.deepStrictEqual(calls, [['close'], ['chat', 'job-1', 'Morning brief']]);
+});
+
+test('a scheduled card has no button of its own: opening it offers both kinds of edit', () => {
+  const list = new El('div');
+  const opened = [];
+  const { _renderScheduled } = load(read('agents-pane.js'), ['_renderScheduled'], {
+    document: {
+      createElement: (tag) => Object.assign(new El(tag), { style: {} }),
+      getElementById: (id) => (id === 'ap-scheduled-list' ? list : null),
+    },
+    _humanSchedule: () => 'Every day at 8:00',
+    _fmtDate: (d) => d,
+    _openJobDetail: (job) => opened.push(job.job_id),
+  });
+  _renderScheduled([SCHEDULE]);
+  const all = (node) => [node, ...node.children.flatMap(all)];
+  assert.deepStrictEqual(
+    all(list.children[0]).filter((n) => n.tag === 'button'),
+    [],
+  );
+  list.children[0].listeners.click();
+  assert.deepStrictEqual(opened, ['job-1']);
 });

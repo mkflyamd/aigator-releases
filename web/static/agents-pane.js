@@ -559,19 +559,7 @@ function _renderScheduled(jobs) {
       job.last_run && (job.last_run.status === 'running' || job.last_run.status === 'pending');
     const cardPrefix = job.paused ? '\u23F8 ' : isCardRunning ? '\uD83C\uDFC3 ' : '';
     title.textContent = cardPrefix + (job.name || job.job_id);
-    const editBtn = document.createElement('button');
-    editBtn.type = 'button';
-    editBtn.className = 'ap-card-btn ap-card-edit';
-    editBtn.textContent = 'Edit';
-    editBtn.setAttribute('aria-label', 'Edit ' + (job.name || job.job_id));
-    editBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      _openWorkflowBuilder('?job_id=' + encodeURIComponent(job.job_id));
-    });
-    const titleRow = document.createElement('div');
-    titleRow.className = 'ap-card-title-row';
-    titleRow.append(title, editBtn);
-    card.appendChild(titleRow);
+    card.appendChild(title);
 
     // Meta: schedule + next run (compact, no action buttons)
     const meta = document.createElement('div');
