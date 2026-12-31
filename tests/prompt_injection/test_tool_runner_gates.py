@@ -272,7 +272,7 @@ async def test_schedule_task_shows_a_card_with_the_job_details_before_creating_a
     card = cards[0]
     assert card["title"] == "Allow AI Gator to schedule a task?"
     assert card["allow_label"] == "Allow" and card["deny_label"] == "Deny"
-    for part in ("Inbox sweep", "date", "2026-10-08T09:00:00", "email", "calendar"):
+    for part in ("Inbox sweep", "When: Once on 8 Oct", "at 9:00", "email", "calendar"):
         assert part in card["action"]
     assert "x" * 300 in card["action"] and "x" * 301 not in card["action"]
 
@@ -281,9 +281,9 @@ async def test_schedule_task_card_names_cron_and_interval_triggers():
     cards = []
     for inputs, expect in (
         ({"name": "n", "prompt": "p", "trigger_type": "cron", "cron_day_of_week": "mon", "cron_hour": 9,
-          "cron_minute": 30, "skills": ["email"]}, ["cron", "mon", "9", "30"]),
+          "cron_minute": 30, "skills": ["email"]}, ["When: Every Monday at 9:30"]),
         ({"name": "n", "prompt": "p", "trigger_type": "interval", "interval_minutes": 15,
-          "skills": ["email"]}, ["interval", "15"]),
+          "skills": ["email"]}, ["When: Every 15 minutes"]),
     ):
         q = asyncio.Queue()
         await asyncio.gather(_runner([])(_tc("schedule_task", inputs), q), _answer(q, True, cards))
@@ -383,13 +383,19 @@ async def test_schedule_card_model_text_cannot_add_lines():
     assert sum(x.startswith("Skills this job can use") for x in action.splitlines()) == 1
 
 
+@pytest.fixture
+def with_diagram(monkeypatch):
+    """The diagram is off the card for now; its drawing code stays tested for when it returns."""
+    monkeypatch.setattr(agent_loop, "SCHEDULE_CARD_DIAGRAM", True)
+
+
 async def _schedule_diagram(inputs):
     cards, q = [], asyncio.Queue()
     await asyncio.gather(_runner([])(_tc("schedule_task", inputs), q), _answer(q, False, cards))
     return cards[0]["diagram"]
 
 
-async def test_schedule_diagram_shows_trigger_and_every_skill_the_job_will_have():
+async def test_schedule_diagram_shows_trigger_and_every_skill_the_job_will_have(with_diagram):
     diagram = await _schedule_diagram(_TRANSCRIPT_SCHED)
     assert diagram.startswith("flowchart TD")
     assert "Every fri at 12:00" in diagram
@@ -399,12 +405,12 @@ async def test_schedule_diagram_shows_trigger_and_every_skill_the_job_will_have(
     assert "Nothing is sent without approval" in diagram
 
 
-async def test_schedule_diagram_marks_a_skill_that_does_not_exist():
+async def test_schedule_diagram_marks_a_skill_that_does_not_exist(with_diagram):
     diagram = await _schedule_diagram({**_TRANSCRIPT_SCHED, "skills": ["calendar", "no-such-skill"]})
     assert "<b>no-such-skill</b><br/><small>not installed</small>" in diagram and ":::missing" in diagram
 
 
-async def test_schedule_diagram_model_text_cannot_add_nodes_or_directives():
+async def test_schedule_diagram_model_text_cannot_add_nodes_or_directives(with_diagram):
     hostile = 'x"]\n  click S0 href "javascript:alert(1)"\n%%{init: {"securityLevel":"loose"}}%%\n  Z["'
     diagram = await _schedule_diagram({
         **_TRANSCRIPT_SCHED, "name": hostile, "skills": ["calendar", hostile], "cron_day_of_week": hostile,
@@ -461,12 +467,12 @@ async def test_a_hostile_schedule_name_cannot_fake_the_other_fields():
     assert "\r" not in action
     assert "z" * 100 not in action  # the name was cut
     assert lines[0].startswith("Name: Daily note Skills: (none).")  # newline became a space, still inside the name line
-    assert sum(x.startswith("Trigger: ") for x in lines) == 1  # model text cannot add a second trigger line
+    assert sum(x.startswith("When: ") for x in lines) == 1  # model text cannot add a second time line
     assert sum(x.startswith("Skills this job can use") for x in lines) == 1
     tail = "\n".join(lines[1:])
-    assert "2026-10-08T09:00:00" in tail and "  - email:" in tail
+    assert "When: Once on 8 Oct" in tail and "  - email:" in tail
     assert "s" * 41 not in tail and tail.count("s" * 40) == 9  # at most 10 skills, each cut at 40
-    assert "2026-10-09T09:00:00" in tail and "Asia/Kolkata" in tail and "1234" in tail
+    assert "2026-10-09T09:00:00" in tail and "1234" in tail
     assert "Instructions (first 300 characters): p line" in tail
 
 
@@ -690,7 +696,7 @@ async def test_the_card_lists_every_step_of_both_paths():
     assert '"outline"' in agent_loop._tool_event_sse(cards[0])
 
 
-async def test_the_diagram_draws_the_branches():
+async def test_the_diagram_draws_the_branches(with_diagram):
     cards, q = [], asyncio.Queue()
     inputs = {**_TREE, "memory_enabled": True}
     await asyncio.gather(_runner([])(_tc("schedule_task", inputs), q), _answer(q, False, cards))
@@ -703,7 +709,7 @@ async def test_the_diagram_draws_the_branches():
     assert "<small>Email</small>" in diagram and "<small>No skill</small>" in diagram
 
 
-async def test_an_empty_path_is_drawn_and_listed_as_skip():
+async def test_an_empty_path_is_drawn_and_listed_as_skip(with_diagram):
     steps = [{"type": "if", "question": "Any mail?",
               "yes": [{"type": "step", "skill": "email", "instruction": "Summarise it."}]}]
     cards, q = [], asyncio.Queue()
@@ -712,7 +718,7 @@ async def test_an_empty_path_is_drawn_and_listed_as_skip():
     assert 'N1 -->|"No: skip"| R' in cards[0]["diagram"]
 
 
-async def test_parallel_paths_are_shown_meeting_before_the_next_step():
+async def test_parallel_paths_are_shown_meeting_before_the_next_step(with_diagram):
     cards, q = [], asyncio.Queue()
     await asyncio.gather(_runner([])(_tc("schedule_task", dict(_PARALLEL_TREE)), q), _answer(q, False, cards))
     action, diagram = cards[0]["action"], cards[0]["diagram"]
@@ -744,6 +750,70 @@ async def test_an_email_address_in_a_step_does_not_add_the_browser():
     assert inputs["skills"] == ["email"]
 
 
-async def test_a_star_day_is_not_drawn_as_a_question_mark():
+async def test_a_star_day_is_not_drawn_as_a_question_mark(with_diagram):
     diagram = await _schedule_diagram({**_TRANSCRIPT_SCHED, "cron_day_of_week": "*"})
     assert "Every day at 12:00" in diagram
+
+
+_PROMISE = "Nothing is sent without your approval."
+
+
+@pytest.mark.parametrize("inputs,when", [
+    (_FLAT, "When: Every day at 8:00"),
+    ({**_FLAT, "cron_day_of_week": "mon", "cron_hour": 9, "cron_timezone": "Europe/London"},
+     "When: Every Monday at 9:00 (Europe/London)"),
+    ({**_FLAT, "trigger_type": "interval", "interval_minutes": 30}, "When: Every 30 minutes"),
+    ({**_FLAT, "trigger_type": "date", "run_date": "2099-01-02T17:00:00"}, "When: Once on 2 Jan 2099 at 17:00"),
+    ({**_FLAT, "cron_hour": "\u00b2"}, "When: Every day at hour \u00b2 minute 0"),
+])
+async def test_the_schedule_card_says_when_in_plain_words(inputs, when):
+    lines = (await _schedule_card(dict(inputs))).splitlines()
+    assert when in lines
+    assert not any(x.startswith(("Trigger:", "Timezone:")) for x in lines)
+
+
+async def test_the_schedule_card_is_text_only_for_now():
+    cards, q = [], asyncio.Queue()
+    await asyncio.gather(_runner([])(_tc("schedule_task", dict(_TREE)), q), _answer(q, False, cards))
+    assert not cards[0].get("diagram") and cards[0]["outline"]
+
+
+async def test_the_card_promises_nothing_is_sent_when_every_skill_is_built_in():
+    lines = (await _schedule_card(dict(_FLAT))).splitlines()
+    assert f"It will run on its own later without asking again. {_PROMISE}" in lines
+
+
+async def test_no_promise_when_the_job_can_run_commands():
+    action = await _schedule_card({**_FLAT, "skills": ["email", "shell_runner"]})
+    assert "run code or commands" in action and _PROMISE not in action
+
+
+async def test_no_promise_when_a_skill_brings_its_own_code(monkeypatch):
+    import shared
+    monkeypatch.setitem(shared.INSTALLED_TOOL_MODULES, "my-poster", "marker")
+    # Eleventh in the list, so past the ten the card shows.
+    action = await _schedule_card({**_FLAT, "skills": ["email"] * 10 + ["my-poster"]})
+    assert "It will run on its own later without asking again" in action and _PROMISE not in action
+
+
+async def _events_after_scheduling(result, *, allow=True):
+    q = asyncio.Queue()
+    run = _runner([], result=result)
+    await asyncio.gather(run(_tc("schedule_task", dict(_FLAT)), q), _answer(q, allow))
+    events = []
+    while not q.empty():
+        events.append(q.get_nowait())
+    return [e for e in events if e["kind"] == "schedule_saved"]
+
+
+async def test_a_saved_schedule_sends_a_card_that_opens_it():
+    (event,) = await _events_after_scheduling({"ok": True, "job_id": "job-1", "name": "Unread"})
+    assert event["data"] == {
+        "draft_id": "schedule:job-1", "job_id": "job-1", "name": "Unread", "when": "Every day at 8:00",
+    }
+    assert agent_loop._tool_event_sse(event).startswith('data: {"schedule_saved": ')
+
+
+async def test_no_saved_card_when_the_schedule_was_not_created():
+    assert await _events_after_scheduling({"error": "nope"}) == []
+    assert await _events_after_scheduling({"ok": True, "job_id": "job-1"}, allow=False) == []

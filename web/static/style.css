@@ -5632,6 +5632,25 @@ body.gator-chat-expanded .gator-expand-btn {
   margin: 0;
   padding-left: 14px;
 }
+.confirm-card-hint {
+  margin-top: 8px;
+  font-size: 0.78rem;
+  color: var(--text-dim);
+}
+.schedule-saved-line {
+  margin-top: 0.15rem;
+  font-size: 0.8rem;
+  color: var(--text-sub);
+}
+.schedule-saved-edit {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
 .confirm-card-actions {
   grid-column: 1 / -1;
   display: flex;

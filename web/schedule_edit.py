@@ -44,17 +44,30 @@ def _days_text(day: str) -> str:
     return f"Every {day}"
 
 
+def _date_text(raw: str) -> str:
+    """"Once on 2 Jan at 17:00" in local time, with the year only when it is past or over a year away."""
+    try:
+        at = datetime.fromisoformat(raw)
+        if at.tzinfo:
+            at = at.astimezone().replace(tzinfo=None)
+    except (ValueError, OverflowError, OSError):
+        return f"Once at {raw.replace('T', ' ')}"
+    year = "" if 0 <= (at - datetime.now()).days < 365 else f" {at.year}"
+    return f"Once on {at.day} {at:%b}{year} at {at.hour}:{at:%M}"
+
+
 def when_text(trigger_type: str, args: dict) -> str:
     if trigger_type == "interval":
-        return f"Every {args.get('minutes', '?')} minutes"
+        minutes = args.get("minutes", "?")
+        return "Every minute" if str(minutes) == "1" else f"Every {minutes} minutes"
     if trigger_type == "date":
-        return f"Once at {str(args.get('run_date') or '').replace('T', ' ')}"
+        return _date_text(str(args.get("run_date") or ""))
     day = args.get("day_of_week") or "*"
     hour, minute = str(args.get("hour", "*")), str(args.get("minute", 0))
     days = _days_text(str(day))
-    if hour.isdigit() and minute.isdigit():
-        time = f"at {int(hour):02d}:{int(minute):02d}"
-    elif hour == "*" and minute.isdigit():
+    if hour.isdecimal() and minute.isdecimal():
+        time = f"at {int(hour)}:{int(minute):02d}"
+    elif hour == "*" and minute.isdecimal():
         days = "Every hour" if day == "*" else f"Every hour on {day}"
         time = f"at minute {int(minute):02d}"
     else:

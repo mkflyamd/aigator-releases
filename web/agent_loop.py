@@ -772,7 +772,31 @@ async def _stream_with_turn_tools(stream, run_tool_block):
         yield event
 
 
-_CARD_DATA_KINDS = ("jira_target_selection", "availability_grid", "sandbox_approval", "github_sso", "ask_user")
+_CARD_DATA_KINDS = (
+    "jira_target_selection", "availability_grid", "sandbox_approval", "github_sso", "ask_user", "schedule_saved",
+)
+
+# Off while the chat card and the workflow builder draw schedules differently; the card links to the builder.
+SCHEDULE_CARD_DIAGRAM = False
+
+
+def _schedule_when(inputs: dict) -> str:
+    """The time of a requested schedule in plain words. The values are model text, so the result is cleaned."""
+    import schedule_edit
+
+    trigger = str(inputs.get("trigger_type") or "")
+    if trigger not in ("cron", "interval", "date"):
+        return _clean_card_text(trigger, 20) or "(not given)"
+    hour, minute = inputs.get("cron_hour"), inputs.get("cron_minute")
+    args = {
+        "day_of_week": inputs.get("cron_day_of_week"),
+        "hour": "*" if hour is None else hour,
+        "minute": 0 if minute is None else minute,
+        "timezone": inputs.get("cron_timezone"),
+        "minutes": inputs.get("interval_minutes", "?"),
+        "run_date": inputs.get("run_date") or "(not given)",
+    }
+    return _clean_card_text(schedule_edit.when_text(trigger, args), 90)
 
 
 def _tool_event_sse(evt: dict) -> str | None:
@@ -981,20 +1005,10 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         control characters and "|", and shown in a fixed order so a long name cannot fake the rest."""
         clean = _clean_card_text
 
-        trigger = clean(inputs.get("trigger_type", ""), 20)
-        if trigger == "date":
-            when = f"date, runs at {clean(inputs.get('run_date') or '(not given)', 40)}"
-        elif trigger == "interval":
-            when = f"interval, every {clean(inputs.get('interval_minutes', '?'), 10)} minutes"
-        elif trigger == "cron":
-            when = (f"cron, day {clean(inputs.get('cron_day_of_week') or '*', 30)} "
-                    f"at hour {clean(inputs.get('cron_hour', '*'), 5)} minute {clean(inputs.get('cron_minute', 0), 5)}")
-        else:
-            when = trigger or "(not given)"
         import shared as _shared
 
         chosen, extra, left_out = _schedule_skill_view(inputs, tree)
-        lines = [f"Name: {clean(inputs.get('name', ''), 80)}", f"Trigger: {when}"]
+        lines = [f"Name: {clean(inputs.get('name', ''), 80)}", f"When: {_schedule_when(inputs)}"]
         if chosen:
             lines.append("Skills this job can use (it gets only these tools):")
             for sid in chosen:
@@ -1027,8 +1041,6 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             )
         if inputs.get("end_date"):
             lines.append(f"Ends: {clean(inputs['end_date'], 40)}")
-        if inputs.get("cron_timezone"):
-            lines.append(f"Timezone: {clean(inputs['cron_timezone'], 40)}")
         if inputs.get("token_budget") is not None:
             lines.append(f"Token budget: {clean(inputs['token_budget'], 10)}")
         memory = inputs.get("memory_enabled")
@@ -1037,7 +1049,12 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 "\U0001f9e0 Memory: enabled — facts from each run are "
                 "stored in a knowledge graph and recalled on future runs"
             )
-        lines.append("It will run on its own later without asking again")
+        # The promise holds for built-in and MCP tools, which wait for approval; not for code or commands.
+        wanted = inputs.get("skills") if isinstance(inputs.get("skills"), list) else []
+        own_code = {*_shared.INSTALLED_TOOL_MODULES, *_shared.FAILED_SKILLS}
+        promise = not any(_gated_runner_id(str(s)) or str(s) in own_code for s in wanted)
+        lines.append("It will run on its own later without asking again"
+                     + (". Nothing is sent without your approval." if promise else ""))
         if tree:
             outline = schedule_steps.card_outline(tree, clean=clean, name_of=_skill_name)
             lines += ["Steps:", schedule_steps.outline_text(outline)]
@@ -1142,7 +1159,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         if await _request_browser_confirm(
             _schedule_card_action(inputs, tree), event_queue,
             title="Allow AI Gator to schedule a task?", allow_label="Allow", deny_label="Deny",
-            diagram=_schedule_card_diagram(inputs, tree),
+            diagram=_schedule_card_diagram(inputs, tree) if SCHEDULE_CARD_DIAGRAM else None,
             outline=schedule_steps.card_outline(tree, clean=_clean_card_text, name_of=_skill_name) if tree else None,
             category="schedule_task", default_scope="once",
         ):
@@ -1602,6 +1619,11 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             if _read is not None and _read.flow_id:
                 _sources_read.add(_read.label)
                 _source_ids.add(_read.flow_id)
+        if tc.name == "schedule_task" and isinstance(result, dict) and result.get("job_id") and not _is_error:
+            await event_queue.put({"kind": "schedule_saved", "data": {
+                "draft_id": f"schedule:{result['job_id']}", "job_id": result["job_id"],
+                "name": _clean_card_text(tc.inputs.get("name", ""), 80), "when": _schedule_when(tc.inputs),
+            }})
         if isinstance(result, dict) and "_jira_target_selection" in result:
             await event_queue.put({"kind": "jira_target_selection", "data": result["_jira_target_selection"]})
         if isinstance(result, dict) and "_availability_grid" in result:

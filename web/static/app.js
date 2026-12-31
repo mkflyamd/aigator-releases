@@ -4636,10 +4636,40 @@ function _placeTabDrafts(tabId, hist) {
   return { byIndex, rest };
 }
 
+// What the approval card turned into: kept with the tab's drafts so it survives a tab switch.
+function _showScheduleSaved({ draft_id, job_id, name, when }, scroll) {
+  const card = document.createElement('div');
+  card.className = 'system-card';
+  card.dataset.draftId = draft_id;
+  const body = document.createElement('div');
+  body.className = 'system-card-body';
+  const title = document.createElement('div');
+  title.className = 'system-card-title';
+  title.textContent = '✓ Scheduled: ' + name;
+  const line = document.createElement('div');
+  line.className = 'schedule-saved-line';
+  const edit = document.createElement('button');
+  edit.type = 'button';
+  edit.className = 'schedule-saved-edit';
+  edit.textContent = 'Edit in builder';
+  edit.addEventListener('click', () => {
+    _openWorkflowBuilder('?job_id=' + encodeURIComponent(job_id));
+  });
+  line.append(when + ' · ', edit);
+  body.append(title, line);
+  card.append(body);
+  document.getElementById('messages')?.append(card);
+  if (scroll) card.scrollIntoView?.({ block: 'nearest' });
+}
+
 function _renderDraftItems(tabId, items, scroll) {
   items.forEach((item) => {
     const draftId = item.data?.draft_id;
     if (!draftId || document.querySelector(`[data-draft-id="${draftId}"]`)) return;
+    if (item.draft === 'schedule-saved') {
+      _showScheduleSaved(item.data, scroll);
+      return;
+    }
     _injectDraftApprovalCard(item.draft, item.data, {
       ownerTabId: tabId,
       persist: false,
@@ -19763,6 +19793,8 @@ form.addEventListener('submit', async (e) => {
               _handlePaneSignal(msg.pane, msg.paneData || {});
             } else if (msg.draft) {
               _routeDraftToTab(requestTabId, msg.draft, msg.draftData || {});
+            } else if (msg.schedule_saved) {
+              _routeDraftToTab(requestTabId, 'schedule-saved', msg.schedule_saved);
             } else if (msg.jira_target_selection) {
               _showJiraTargetSelection(msg.jira_target_selection, requestTabId);
             } else if (msg.availability_grid) {
@@ -22713,9 +22745,28 @@ function _confirmSteps(action, outline) {
   };
 }
 
+// Page only: a chat on Teams or Slack has no builder to open, so this is not part of the card text.
+function _confirmHint(category, diagram) {
+  if (category !== 'schedule_task' || diagram) return null;
+  const hint = document.createElement('div');
+  hint.className = 'confirm-card-hint';
+  hint.textContent = 'After you allow it, you can see it as a diagram in the builder.';
+  return hint;
+}
+
 function _showBrowserConfirmCard(
   msgDiv,
-  { confirm_id, action, title, allow_label, deny_label, diagram, outline, card: scopeOpts },
+  {
+    confirm_id,
+    action,
+    title,
+    allow_label,
+    deny_label,
+    diagram,
+    outline,
+    category,
+    card: scopeOpts,
+  },
   ownerTabId,
 ) {
   const text = _confirmCardText({ title, allow_label, deny_label });
@@ -22768,6 +22819,8 @@ function _showBrowserConfirmCard(
 
   textWrap.append(titleEl, detail);
   if (steps.list) textWrap.append(steps.list);
+  const hint = _confirmHint(category, diagram);
+  if (hint) textWrap.append(hint);
   if (diagram) {
     const diagramBox = document.createElement('div');
     diagramBox.dataset.confirmDiagram = '1';
