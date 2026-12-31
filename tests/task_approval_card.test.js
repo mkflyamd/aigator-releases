@@ -293,6 +293,18 @@ const ok = (body) => ({ ok: true, json: async () => body });
   );
   assert(existing.scrolled && existing.focused);
 
+  // A file left behind in Downloads is named on the card.
+  t = build(
+    open,
+    ok({ status: 'failed', result: { message: 'Upload failed.', local_copy: 'C:/Downloads/a.txt' } }),
+  );
+  t.byClass('approval-actions')[0].children[0].listeners.click();
+  await tick();
+  assert.strictEqual(
+    t.byClass('approval-status')[0].children[0].textContent,
+    'Upload failed. A downloaded copy was left at C:/Downloads/a.txt',
+  );
+
   // A waiting task is listed however old it is.
   let shown;
   const many = Array.from({ length: 20 }, (_, i) => ({ task_id: 't' + i, status: 'done' }));
@@ -313,6 +325,24 @@ const ok = (body) => ({ ok: true, json: async () => body });
   });
   assert.strictEqual(shown.length, 15);
   assert.strictEqual(shown[0].task_id, 'old');
+
+  // Many waiting tasks do not push a running one off the list.
+  many.length = 0;
+  for (let i = 0; i < 16; i++) many.push({ task_id: 'w' + i, status: 'done', pending_approvals: 1 });
+  many.push({ task_id: 'busy', status: 'running' });
+  await vm.runInNewContext(refresh, {
+    _apNewFormOpen: false,
+    _apSelectedJobId: null,
+    _rebuildSections: quiet,
+    _renderScheduled: quiet,
+    _renderBackgroundProcs: quiet,
+    _apRenderAttentionChips: quiet,
+    _renderStatus: (rows) => (shown = rows),
+    document: { getElementById: () => null },
+    fetch: async (url) => ({ ok: true, json: async () => (url.includes('tasks') ? many : []) }),
+    console,
+  });
+  assert(shown.some((row) => row.task_id === 'busy'));
 
   // Deleting a task with actions waiting asks first; clearing leaves it alone.
   const list = new El('div');

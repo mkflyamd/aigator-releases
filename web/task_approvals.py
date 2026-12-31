@@ -170,7 +170,8 @@ def describe_call(tool: str, inputs: dict) -> dict:
             folder = _tool_get_onedrive_item(inputs["dest_drive_id"], inputs["dest_folder_id"])
     except Exception:
         pass
-    file_name = _plain(_name_of(source, "a file"))
+    version = current_version(inputs)
+    file_name = _plain(_name_of(source, "") or (version or {}).get("name") or "a file")
     new_name = _plain(inputs.get("new_name") or "")
     folder_name = _plain(_name_of(folder, "the destination folder"))
     verb = "Copy" if mode == "copy" else "Move"
@@ -183,7 +184,7 @@ def describe_call(tool: str, inputs: dict) -> dict:
         "folder_name": folder_name,
         "folder_url": folder.get("web_url", "") if isinstance(folder, dict) else "",
         "owner": _plain(_owner_of_destination(inputs)),
-        "source_version": current_version(inputs),
+        "source_version": version,
         "irreversible": mode != "copy",
     }
 
@@ -311,4 +312,5 @@ def outcome_of(result: dict) -> dict:
         "message": str(message),
         "dest_name": dest.get("name", ""),
         "dest_url": dest.get("web_url", ""),
+        "local_copy": str(result.get("local_copy") or ""),
     }

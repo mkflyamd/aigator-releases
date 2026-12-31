@@ -6855,10 +6855,11 @@ function _buildApprovalCard(a) {
 
   // What Microsoft 365 says happened, which is not always what was asked for.
   const showResult = (outcome, r) => {
+    const leftover = r.local_copy ? ' A downloaded copy was left at ' + r.local_copy : '';
     if (r.unconfirmed) {
-      setState('unconfirmed', 'Check the destination folder before you try again.');
+      setState('unconfirmed', 'Check the destination folder before you try again.' + leftover);
     } else if (outcome === 'failed') {
-      setState('failed', r.message || 'It did not go through.');
+      setState('failed', (r.message || 'It did not go through.') + leftover);
     } else if (r.status === 'pending') {
       setState('copying', 'The copy is still running. Check the destination folder shortly.');
     } else {

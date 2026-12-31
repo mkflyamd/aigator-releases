@@ -110,7 +110,14 @@ async def clear_completed_tasks():
     import aiosqlite
     from task_queue import DB_PATH
 
-    waiting = await _waiting_approvals()
+    # Not _waiting_approvals: an unreadable count must stop the delete, not read as "none waiting".
+    try:
+        import task_approvals
+
+        waiting = await task_approvals.pending_counts()
+    except Exception:
+        _log.warning("could not count the waiting approvals", exc_info=True)
+        raise HTTPException(503, "Gator could not check for waiting approvals. Nothing was cleared.")
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute("SELECT task_id FROM tasks WHERE status IN ('done', 'failed')") as rows:
             ids = [r[0] for r in await rows.fetchall() if r[0] not in waiting]

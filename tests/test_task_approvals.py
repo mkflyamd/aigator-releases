@@ -220,6 +220,7 @@ def test_the_result_summary_keeps_the_transfer_status():
     # The card words a copy by why it was a copy.
     assert ta.outcome_of({"status": "copied", "reason": "locked"})["reason"] == "locked"
     assert ta.outcome_of({"status": "copied", "reason": None})["reason"] == ""
+    assert ta.outcome_of({"status": "failed", "error": "x", "local_copy": "C:/d/a.txt"})["local_copy"] == "C:/d/a.txt"
 
 
 @pytest.mark.parametrize("result", [
@@ -272,6 +273,15 @@ def test_the_card_names_the_current_file_and_the_destination_owner(monkeypatch):
     assert out["renamed_to"] == "Final.xlsx"
     assert out["owner"] == "site/f owner"
     assert out["source_version"] == SEEN
+
+
+def test_the_card_names_the_file_from_its_version_when_the_item_read_fails(monkeypatch):
+    from skills.onedrive import tools
+
+    monkeypatch.setattr(tools, "_tool_get_onedrive_item", lambda drive, item: {"error": "throttled"})
+    monkeypatch.setattr(ta, "current_version", lambda inputs: {**SEEN, "name": "Budget.xlsx"})
+    monkeypatch.setattr(ta, "_owner_of_destination", lambda inputs: "")
+    assert REAL_DESCRIBE("file_transfer", {**MOVE, "mode": "move"})["title"] == "Move Budget.xlsx"
 
 
 async def test_a_run_that_breaks_while_approved_is_not_confirmed(monkeypatch):
@@ -339,6 +349,21 @@ async def test_clearing_completed_tasks_keeps_those_still_waiting(queue):
     await ta.record("waiting", "file_transfer", MOVE, DETAILS)
     assert (await task_routes.clear_completed_tasks())["deleted"] == 1
     assert await queue.get_task("waiting") and not await queue.get_task("finished")
+
+
+async def test_clearing_deletes_nothing_when_the_waiting_approvals_cannot_be_counted(queue, monkeypatch):
+    await _add_task(queue, "waiting", "2026-01-01")
+    await ta.record("waiting", "file_transfer", MOVE, DETAILS)
+
+    async def _broken():
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(ta, "pending_counts", _broken)
+    with pytest.raises(HTTPException) as refused:
+        await task_routes.clear_completed_tasks()
+    assert refused.value.status_code == 503
+    assert await queue.get_task("waiting")
+    assert len(await ta.list_for_task("waiting")) == 1
 
 
 async def test_deleting_a_task_cancels_its_saved_actions(queue):

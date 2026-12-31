@@ -160,8 +160,9 @@ async function _apRefresh() {
     const ordered = tasks
       .filter((t) => ['running', 'pending', 'done', 'failed'].includes(t.status))
       .sort((a, b) => rank(a) - rank(b));
-    // Never cut off a task that is waiting on the user.
-    const statusTasks = ordered.slice(0, Math.max(15, ordered.filter(_apNeedsApproval).length));
+    // Never cut off a task that is waiting on the user, or one still running or queued.
+    const live = ordered.filter((t) => rank(t) < 2).length;
+    const statusTasks = ordered.slice(0, Math.max(15, live));
 
     // If a job detail is open, refresh it — but not while the schedule editor is expanded
     if (_apSelectedJobId) {
