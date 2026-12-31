@@ -51,7 +51,7 @@ function closeAgentsPane() {
   const backBtn = document.getElementById('ap-back-btn');
   if (closeBtn) closeBtn.style.display = '';
   if (backBtn) backBtn.style.display = 'none';
-  setTimeout(_apRefreshBadge, 320);
+  setTimeout(() => _apRefreshBadge(false), 320);
 }
 
 /* ── Data fetching ───────────────────────────────────── */
@@ -279,7 +279,7 @@ function _renderStatus(tasks) {
     clearBtn.addEventListener('click', () => {
       _showConfirmModal(
         'Clear completed',
-        'Remove all completed and failed tasks?',
+        'Remove all completed and failed tasks? Tasks waiting for your approval are kept.',
         'Clear',
         async () => {
           try {
@@ -1381,13 +1381,13 @@ function _apBadgeCounts(tasks, runningBg = 0) {
 
 // Recompute the dock badge from the server. The badge stays hidden while the pane is open,
 // because the list itself is the notification.
-function _apRefreshBadge() {
+function _apRefreshBadge(countFinished = true) {
   return fetch('/api/tasks?limit=30')
     .then((r) => (r.ok ? r.json() : []))
     .then((tasks) => {
       const paneOpen = document.getElementById('agents-pane')?.classList.contains('is-open');
       const badge = _apBadgeCounts(tasks);
-      _updateAgentsBadge(paneOpen ? 0 : badge.count, paneOpen ? 0 : badge.approvals);
+      _updateAgentsBadge(paneOpen || !countFinished ? 0 : badge.count, paneOpen ? 0 : badge.approvals);
       _apRenderAttentionChips(_apApprovalTotal(tasks));
     })
     .catch(() => {});

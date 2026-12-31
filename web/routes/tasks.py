@@ -114,7 +114,7 @@ async def clear_completed_tasks():
     try:
         import task_approvals
 
-        waiting = await task_approvals.pending_counts()
+        waiting = await task_approvals.pending_counts(include_running=True)
     except Exception:
         _log.warning("could not count the waiting approvals", exc_info=True)
         raise HTTPException(503, "Gator could not check for waiting approvals. Nothing was cleared.")

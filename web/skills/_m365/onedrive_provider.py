@@ -6,12 +6,15 @@ result dict, never raises: failures carry ``error`` and an ``error_code``. Nothi
 deletes anything, locally or in OneDrive.
 """
 
+import logging
 import os
 from pathlib import Path
 from urllib.parse import quote
 
 from .._files.errors import classify_graph_error, http_status, may_have_happened
 from . import file_transfer as ft
+
+_log = logging.getLogger(__name__)
 
 
 def _q(value: str) -> str:
@@ -44,13 +47,14 @@ class OneDriveProvider:
             return _failure("Could not get the file", e)
 
     def is_foreign_owner(self, ref):
-        """True when the file sits in another person's OneDrive, or that cannot be checked."""
+        """True when the file sits in another person's OneDrive, None when that cannot be checked."""
         try:
             gc = self._client()
             drive = gc.get(f"/drives/{_q(ref['drive_id'])}", params={"$select": "id,driveType"})
             mine = gc.get("/me/drive", params={"$select": "id"})
         except Exception:
-            return True
+            _log.warning("could not check whose drive the file is in", exc_info=True)
+            return None
         from permissions import actions
 
         actions.note_own_drive(mine.get("id", ""))

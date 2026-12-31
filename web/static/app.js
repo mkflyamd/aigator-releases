@@ -6729,7 +6729,7 @@ function _approvalVerbs(details) {
     done: copy ? 'Copied' : 'Moved',
     note: copy
       ? 'A copy is made and the original stays where it is.'
-      : 'If the file is locked or belongs to someone else, Gator copies it instead and leaves the original.',
+      : "Gator copies instead of moving if the file is locked, is in another person's OneDrive, or its owner cannot be checked. Otherwise the file is moved, also out of a team or site library.",
   };
 }
 
@@ -6861,6 +6861,7 @@ function _buildApprovalCard(a) {
     const why = {
       locked: 'The file was open or locked',
       not_owner: "The file is in another person's OneDrive",
+      owner_unchecked: 'Gator could not check whose file this is',
     }[r.reason];
     if (r.unconfirmed) {
       setState('unconfirmed', 'Check the destination folder before you try again.' + leftover);
@@ -6909,7 +6910,8 @@ function _buildApprovalCard(a) {
       if (action === 'skip') setState('open', 'Gator did not answer. Try again.');
       else showResult('failed', { unconfirmed: true });
     }
-    if (typeof _apRefreshBadge === 'function') _apRefreshBadge();
+    // Finished tasks were already seen; only the approvals left can have changed.
+    if (typeof _apRefreshBadge === 'function') _apRefreshBadge(false);
     if (typeof _apRefresh === 'function') _apRefresh();
   };
   approve.addEventListener('click', () => decide('approve'));

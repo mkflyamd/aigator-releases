@@ -127,6 +127,14 @@ def test_foreign_owner_copies_instead_of_moving():
     assert out["original_remains"] is True and "move" not in p.calls
 
 
+def test_an_unchecked_owner_copies_and_does_not_claim_it_is_someone_elses():
+    p = FakeProvider(foreign=None, copy=DONE)
+    out, _ = run(p)
+    assert (out["status"], out["reason"]) == ("copied", "owner_unchecked")
+    assert "move" not in p.calls and "another person" not in out["message"]
+    assert "could not check" in out["message"]
+
+
 def test_copy_mode_skips_owner_check_and_move():
     p = FakeProvider(copy=DONE)
     out, _ = run(p, mode="copy")

@@ -160,6 +160,11 @@ def _plain(name: str) -> str:
     return _CONTROL_CHARS.sub("", str(name))
 
 
+def has_hidden_characters(name: str) -> bool:
+    """True when the card would show a different name from the one the call uses."""
+    return _plain(name) != str(name)
+
+
 def describe_call(tool: str, inputs: dict) -> dict:
     """What the review card shows, and what the file looked like then. Never raises."""
     inputs = inputs if isinstance(inputs, dict) else {}
@@ -222,15 +227,15 @@ async def list_for_task(task_id: str) -> list[dict]:
             return [_public(dict(r)) for r in await cur.fetchall()]
 
 
-async def pending_counts() -> dict[str, int]:
-    """Open approvals per task, ignoring ones past their expiry."""
+async def pending_counts(include_running: bool = False) -> dict[str, int]:
+    """Approvals still waiting per task. With include_running, also the ones being run right now."""
     counts: dict[str, int] = {}
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
-            "SELECT task_id, created_at FROM task_approvals WHERE status IN (?, ?)", (PENDING, RUNNING)
+            "SELECT task_id, created_at, status FROM task_approvals WHERE status IN (?, ?)", (PENDING, RUNNING)
         ) as cur:
-            for task_id, created_at in await cur.fetchall():
-                if not _expired(created_at):
+            for task_id, created_at, status in await cur.fetchall():
+                if (include_running) if status == RUNNING else not _expired(created_at):
                     counts[task_id] = counts.get(task_id, 0) + 1
     return counts
 

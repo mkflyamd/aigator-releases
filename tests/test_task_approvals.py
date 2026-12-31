@@ -260,6 +260,15 @@ async def test_a_file_that_cannot_be_read_is_not_offered_for_approval(monkeypatc
     assert await ta.list_for_task("task-1") == []
 
 
+@pytest.mark.parametrize("new_name", ["Budget.xlsx​", "Budget‮xslx.exe"])
+async def test_a_name_the_card_cannot_show_as_it_is_is_not_saved(new_name):
+    await _table()
+    ta.current_task_id.set("task-1")
+    res = await _unattended([])(_tc("file_transfer", {**MOVE, "new_name": new_name}), asyncio.Queue())
+    assert res["error"] == "irreversible_not_allowed_unattended"
+    assert await ta.list_for_task("task-1") == []
+
+
 def test_the_card_names_the_current_file_and_the_destination_owner(monkeypatch):
     from skills.onedrive import tools
 
@@ -355,7 +364,7 @@ async def test_clearing_deletes_nothing_when_the_waiting_approvals_cannot_be_cou
     await _add_task(queue, "waiting", "2026-01-01")
     await ta.record("waiting", "file_transfer", MOVE, DETAILS)
 
-    async def _broken():
+    async def _broken(**kwargs):
         raise RuntimeError("database is locked")
 
     monkeypatch.setattr(ta, "pending_counts", _broken)
@@ -371,6 +380,16 @@ async def test_deleting_a_task_cancels_its_saved_actions(queue):
     await ta.record("t1", "file_transfer", MOVE, DETAILS)
     await task_routes.delete_task("t1")
     assert await ta.list_for_task("t1") == []
+
+
+async def test_a_running_action_is_not_reported_as_waiting_but_keeps_its_task(queue):
+    await _add_task(queue, "busy", "2026-01-01")
+    approval_id = await ta.record("busy", "file_transfer", MOVE, DETAILS)
+    assert await ta.claim(approval_id)
+    assert await ta.pending_counts() == {}
+    assert (await task_routes.get_tasks_endpoint())[0]["pending_approvals"] == 0
+    assert (await task_routes.clear_completed_tasks())["deleted"] == 0
+    assert await queue.get_task("busy")
 
 
 async def test_the_task_list_keeps_an_old_task_that_is_still_waiting(queue):

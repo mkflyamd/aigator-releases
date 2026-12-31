@@ -1218,6 +1218,9 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             return False
         if _input_rejection(tc.name, tc.inputs):
             return False
+        if task_approvals.has_hidden_characters(tc.inputs.get("new_name") or ""):
+            _log.warning("not saving %s for approval: the new name has hidden characters", tc.name)
+            return False
         try:
             tool, inputs = task_approvals.as_transfer(tc.name, tc.inputs)
             details = await asyncio.to_thread(task_approvals.describe_call, tool, inputs)

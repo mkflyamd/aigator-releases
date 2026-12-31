@@ -49,6 +49,7 @@ def _copied_message(reason):
     why = {
         "locked": "the file is open or locked, so it could not be moved",
         "not_owner": "the file is in another person's OneDrive, so it was copied rather than moved",
+        "owner_unchecked": "Gator could not check whose OneDrive the file is in, so it was copied rather than moved",
     }.get(reason)
     head = f"Copied to the destination because {why}." if why else "Copied to the destination."
     return head + " The original is still in place. Gator never deletes files, so the user can remove it themselves."
@@ -117,7 +118,10 @@ def transfer(provider, source, dest_folder, mode="move", new_name="", sleep=time
 
     reason = None
     if mode == "move":
-        if provider.is_foreign_owner(source):
+        foreign = provider.is_foreign_owner(source)
+        if foreign is None:
+            reason = "owner_unchecked"
+        elif foreign:
             reason = "not_owner"
         else:
             moved = _move_with_lock_retry(provider, source, dest_folder, new_name, sleep)

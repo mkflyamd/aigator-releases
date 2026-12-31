@@ -97,7 +97,7 @@ function build(approval, reply) {
       calls.push([url, opts && opts.method]);
       return reply;
     },
-    _apRefreshBadge: () => calls.push(['badge']),
+    _apRefreshBadge: (countFinished) => calls.push(['badge', countFinished]),
     _apRefresh: () => calls.push(['refresh']),
     console,
     __approval: approval,
@@ -156,8 +156,11 @@ const ok = (body) => ({ ok: true, json: async () => body });
     'message plus a link to the file',
   );
   assert(
-    t.calls.some((c) => c[0] === 'badge'),
-    'the dock badge is refreshed after a decision',
+    t.calls.some((c) => c[0] === 'badge' && c[1] === false),
+    'a decision refreshes the dock badge without bringing back finished tasks',
+  );
+  assert(
+    build(open, ok({})).byClass('approval-note')[0].textContent.includes('owner cannot be checked'),
   );
 
   t = build(
@@ -239,6 +242,7 @@ const ok = (body) => ({ ok: true, json: async () => body });
     ['', still],
     ['locked', 'The file was open or locked, so Gator copied it. ' + still],
     ['not_owner', "The file is in another person's OneDrive, so Gator copied it. " + still],
+    ['owner_unchecked', 'Gator could not check whose file this is, so Gator copied it. ' + still],
   ]) {
     t = await kickerAfter(
       ok({ status: 'approved', result: { status: 'copied', reason, message: 'for the model' } }),
@@ -467,6 +471,27 @@ const ok = (body) => ({ ok: true, json: async () => body });
     ctx,
   );
   assert.deepStrictEqual(JSON.parse(counts), { count: 4, approvals: 5 });
+
+  // Closing the pane means the finished tasks were seen; only approvals stay on the dock.
+  const painted = [];
+  const afterClose = {
+    document: { getElementById: () => null },
+    fetch: async () => ok([{ status: 'done' }, { status: 'done', pending_approvals: 2 }]),
+    console,
+  };
+  vm.createContext(afterClose);
+  vm.runInContext(paneSource + pull(read('agents-pane.js'), ['_apRefreshBadge']), afterClose);
+  afterClose._updateAgentsBadge = (count, approvals) => painted.push([count, approvals]);
+  afterClose._apRenderAttentionChips = () => {};
+  await vm.runInContext('_apRefreshBadge(false)', afterClose);
+  assert.deepStrictEqual(painted.pop(), [0, 2]);
+  await vm.runInContext('_apRefreshBadge()', afterClose);
+  assert.deepStrictEqual(painted.pop(), [2, 2]);
+  assert(
+    read('agents-pane.js').includes('setTimeout(() => _apRefreshBadge(false), 320)'),
+    'closing the pane refreshes the badge without finished tasks',
+  );
+  assert(read('agents-pane.js').includes('Tasks waiting for your approval are kept.'));
   console.log('task approval card: ok');
 })().catch((err) => {
   console.error(err);
