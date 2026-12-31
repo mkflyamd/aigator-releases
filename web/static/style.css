@@ -5542,6 +5542,7 @@ body.gator-chat-expanded .gator-expand-btn {
 .system-card-body {
   flex: 1;
   min-width: 120px;
+  overflow-wrap: anywhere;
 }
 .system-card-title {
   font-weight: 600;
@@ -5556,8 +5557,13 @@ body.gator-chat-expanded .gator-expand-btn {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+/* a needs-you / failed / cancelled reason is read whole, from its first word */
+.system-card-reason {
+  display: block;
+  overflow-wrap: anywhere;
+}
 .system-card-actions {
-  flex-shrink: 0;
+  max-width: 100%;
   display: flex;
   gap: 0.35rem;
   flex-wrap: wrap;
@@ -5574,6 +5580,13 @@ body.gator-chat-expanded .gator-expand-btn {
 .system-card-btn:hover {
   background: var(--surface3, #334155);
   color: var(--text);
+}
+/* putting a card away is the quiet choice */
+.system-card-dismiss,
+.system-card-dismiss:hover {
+  border-color: transparent;
+  background: transparent;
+  text-decoration: underline;
 }
 
 /* Browser / website / source approval card */

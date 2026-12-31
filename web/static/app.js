@@ -6607,7 +6607,7 @@ function _showConnectivityToast(message, type = 'success') {
   }, 4000);
 }
 
-function _cleanSubtitleText(s) {
+function _cleanSubtitleText(s, whole) {
   if (!s) return '';
   // Strip markdown noise that shows up raw in the card subtitle.
   let t = s
@@ -6616,7 +6616,7 @@ function _cleanSubtitleText(s) {
     .replace(/[-*_\s|]+$/, '');
   // Take last ~140 chars so we surface the conclusion, not the plan; trim to
   // a word boundary so we don't slice mid-word.
-  if (t.length > 140) {
+  if (!whole && t.length > 140) {
     t = t.slice(-140);
     const sp = t.indexOf(' ');
     if (sp > 0 && sp < 30) t = '\u2026' + t.slice(sp + 1);
@@ -7015,8 +7015,10 @@ function _showSystemCard(opts) {
   body.appendChild(titleEl);
   if (opts.subtitle) {
     const sub = document.createElement('div');
-    sub.className = 'system-card-sub';
-    sub.textContent = _cleanSubtitleText(opts.subtitle);
+    // A finished run shows its conclusion (the tail); a run that did not finish shows why.
+    const isReason = !!tone[opts.status] || opts.status === 'cancelled';
+    sub.className = 'system-card-sub' + (isReason ? ' system-card-reason' : '');
+    sub.textContent = _cleanSubtitleText(opts.subtitle, isReason);
     body.appendChild(sub);
   }
 
@@ -7046,7 +7048,7 @@ function _showSystemCard(opts) {
   // A card that stays can be put away without opening it.
   if (!opens || tone[opts.status]) {
     const btn = document.createElement('button');
-    btn.className = 'system-card-btn';
+    btn.className = 'system-card-btn system-card-dismiss';
     btn.textContent = 'Dismiss';
     btn.addEventListener('click', () => card.remove());
     actions.appendChild(btn);

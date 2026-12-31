@@ -762,6 +762,14 @@ def _ensure_image_fetch_skill(message: str, inferred: list[str], available: set[
     return result
 
 
+_EMAIL_ADDRESS_RE = _re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def _without_email_addresses(text: str) -> str:
+    """An address names a person, not a web page: its ".com" must not count as a keyword."""
+    return _EMAIL_ADDRESS_RE.sub(" ", text)
+
+
 def _infer_skills_from_message(message: str) -> list[str]:
     """Scan user message for keywords AND structural patterns to auto-activate skills.
 
@@ -769,7 +777,7 @@ def _infer_skills_from_message(message: str) -> list[str]:
     handles bare issue keys (ABC-123) and Atlassian URLs that carry no keyword.
     MCP connections and installed skills are routed by the LLM classifier.
     """
-    msg_lower = message.lower()
+    msg_lower = _without_email_addresses(message.lower())
     found = [skill_id for skill_id, keywords in _SKILL_KEYWORDS.items()
              if any(kw in msg_lower for kw in keywords)]
 
@@ -984,7 +992,13 @@ def _installed_skill_ids_from_message(message: str) -> list[str]:
     Only matches skills that are in SKILL_PROMPTS (installed and loaded).
     """
     from marketplace.installer import load_installed
-    msg_lower = message.lower()
+    msg_lower = _without_email_addresses(message.lower())
+    slashed = set(_SKILL_SLASH_IN_TEXT.findall(msg_lower))
+
+    def named(token: str) -> bool:
+        # Whole words only: a skill called "review" is not named by "preview".
+        return bool(_re.search(rf"(?<![\w-]){_re.escape(token)}(?![\w-])", msg_lower))
+
     # Display names live in installed-skills.json; plugin-cache skills have none.
     # Build the lookup once, then iterate ALL loaded non-builtin skills (which
     # includes plugin-cache skills absent from installed-skills.json) so a plain
@@ -999,8 +1013,10 @@ def _installed_skill_ids_from_message(message: str) -> list[str]:
             # code_runner) must never be self-granted by name.
             if sid.startswith("_") or "-" not in sid:
                 continue
-            if sid in msg_lower or sid.replace("-", " ") in msg_lower:
+            if named(sid) or named(sid.replace("-", " ")):
                 matched.append(sid)
+            continue
+        if sid in shared.SKILL_NO_AUTO_INVOKE and sid not in slashed:
             continue
         # Match by skill ID and its human-readable variants. Plugin ids are
         # namespaced ("amd-skills__local-ai-use"); also match the bare last
@@ -1011,7 +1027,7 @@ def _installed_skill_ids_from_message(message: str) -> list[str]:
         display = _display.get(sid, "")
         if display:
             tokens.add(display.lower())
-        if any(t in msg_lower for t in tokens):
+        if any(named(t) for t in tokens):
             matched.append(sid)
     return matched
 

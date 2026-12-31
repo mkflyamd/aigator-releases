@@ -910,13 +910,13 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
 
     def _schedule_skill_view(inputs: dict):
         """(skills the job has, how many more were cut, [(skill left out, trigger word)]) - all cleaned."""
-        from routes.chat import _SKILL_KEYWORDS, _infer_skills_from_message
+        from routes.chat import _SKILL_KEYWORDS, _infer_skills_from_message, _without_email_addresses
         skills = inputs.get("skills") or []
         chosen = [_clean_card_text(x, 40) for x in skills[:10]] if isinstance(skills, list) else []
         extra = max(len(skills) - 10, 0) if isinstance(skills, list) else 0
         # The model picks skills; keywords in the instructions can show one it left out.
         prompt_text = str(inputs.get("prompt") or "")
-        lowered = prompt_text.lower()
+        lowered = _without_email_addresses(prompt_text.lower())
         left_out = []
         for sid in _infer_skills_from_message(prompt_text):
             if sid in chosen or not _skill_known(sid):

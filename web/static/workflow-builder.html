@@ -3920,10 +3920,10 @@
           }
         }
         canvasEl.addEventListener('pointerup', syncNoteSizes);
-        canvasEl.addEventListener(
+        document.addEventListener(
           'error',
           function (e) {
-            // error events do not bubble: capture phase
+            // error events do not bubble: capture phase; the inspector and pickers sit outside the canvas
             var im = e.target;
             if (
               !im ||
