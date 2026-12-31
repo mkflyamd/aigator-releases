@@ -6,6 +6,7 @@ import os
 import re
 import tempfile
 import contextlib
+import save_check
 
 SKILL_ID = "docx"
 SKILL_ALIASES = ["docx_skill"]
@@ -627,7 +628,8 @@ def _onedrive_docx_context(item_id: str, readonly: bool = False):
 
             if resp.status_code == 423:
                 raise _OneDriveLocked(name)
-            resp.raise_for_status()
+            if not resp.is_success:
+                raise save_check.SaveRefused(name, resp.status_code, sent=True)
     finally:
         try:
             os.unlink(local_path)
@@ -1106,14 +1108,11 @@ def _tool_update_docx(
             except Exception:
                 word_available = False
 
+            refused = save_check.failed_result(
+                save_check.SaveRefused(locked.filename, 423), "OneDrive update failed"
+            )
             if not word_available:
-                return {
-                    "error": (
-                        f"'{locked.filename}' is exclusively checked out in Word by someone — "
-                        "the upload session could not acquire a lock. "
-                        "Ask the other user to close the file, or try again in a few minutes."
-                    )
-                }
+                return refused
 
             result = _tool_update_docx(
                 f"open:{locked.filename}",
@@ -1128,11 +1127,12 @@ def _tool_update_docx(
             )
             if result.get("ok"):
                 result["_via"] = (
-                    "COM fallback (file open in Word — OneDrive will sync automatically)"
+                    "Edited the copy open in Word; OneDrive has not confirmed the upload. Do not say OneDrive is updated."
                 )
-            return result
+                return result
+            return refused
         except Exception as ex:
-            return {"error": f"OneDrive update failed: {ex}"}
+            return save_check.failed_result(ex, "OneDrive update failed")
     try:
         if action == "batch":
             if not operations:

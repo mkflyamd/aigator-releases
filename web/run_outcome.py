@@ -104,7 +104,15 @@ def note_tool_result(tool: str, result, inputs: dict | None = None) -> None:
         return
     call = f"{tool} {json.dumps(inputs, sort_keys=True, default=str)}" if inputs else tool
     answer = result if isinstance(result, dict) else {}
-    if answer.get("needs_person"):
+    upload = answer.get("upload")
+    if isinstance(upload, dict) and "confirmed" in upload:  # keyed by file: any later confirmed save clears it
+        if upload["confirmed"]:
+            refused.pop(f"upload {upload.get('file')}", None)
+        else:
+            refused[f"upload {upload.get('file')}"] = short(upload["reason"])
+    if answer.get("not_saved"):
+        refused[call] = short(answer["not_saved"])
+    elif answer.get("needs_person"):
         refused[call] = REFUSED_COMMAND
     elif answer.get("approval_required"):  # a card (command or file access) that reaches nobody
         refused[call] = REFUSED_APPROVAL

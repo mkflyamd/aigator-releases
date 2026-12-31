@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from llm.subscriptions.turn_tools import TurnTools
 
 import run_outcome
+import save_check
 from tool_pipeline import (
     ToolCompatibilityError,
     ToolDefinitionError,
@@ -1399,10 +1400,12 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
     async def _run_tool_block(tc, event_queue):
         hits: list[str] = []
         token = _saved_rule_hits.set(hits)
+        since = save_check.started()
         try:
             result = await _run_tool_block_gated(tc, event_queue)
         finally:
             _saved_rule_hits.reset(token)
+        result = await save_check.confirm_upload(result, tc.inputs or {}, since)
         run_outcome.note_tool_result(tc.name, result, tc.inputs)
         telemetry = result.get("_sandbox_telemetry") if isinstance(result, dict) else None
         if isinstance(telemetry, dict) and telemetry.get("approval") == "saved":

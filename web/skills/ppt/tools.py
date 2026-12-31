@@ -4,6 +4,7 @@ from sandbox.paths import PROTECTED_MSG, is_secrets_path
 from skills._skill_utils import ensure_parent_dir, guard_path_args
 import os
 import contextlib
+import save_check
 import tempfile
 
 SKILL_ID = "ppt"
@@ -144,13 +145,13 @@ TOOL_DEFS = [
     },
     {
         "name": "update_pptx",
-        "description": "Update PowerPoint slides. Supports single slide updates or batch mode for multiple slides in one call. ALWAYS use batch mode when updating more than one slide. Use file_path='open' for COM, or provide a full file path.",
+        "description": "Update PowerPoint slides. To change part of the text (a number, a date, one line) ALWAYS use update_type 'replace': it keeps formatting. 'title', 'body' and 'shape' overwrite the whole text box. Use batch mode when updating more than one slide. Use file_path='open' for COM, a full file path, or a OneDrive item ID.",
         "input_schema": {
             "type": "object",
             "properties": {
                 "file_path": {
                     "type": "string",
-                    "description": "Full path to .pptx file, or 'open' for the active presentation via COM, or 'open:Deck.pptx' for a specific open presentation. Defaults to 'open'.",
+                    "description": "Full path to .pptx file, a OneDrive item ID, 'open' for the active presentation via COM, or 'open:Deck.pptx'. Defaults to 'open'. For a file the user says is on OneDrive, pass its item ID rather than the locally synced path, so a refused save is reported.",
                     "default": "open",
                 },
                 "slide_number": {
@@ -159,12 +160,16 @@ TOOL_DEFS = [
                 },
                 "update_type": {
                     "type": "string",
-                    "enum": ["title", "body", "shape", "batch"],
+                    "enum": ["replace", "title", "body", "shape", "batch"],
                     "description": "What to update. Use 'batch' to update multiple slides in one call.",
                 },
                 "new_text": {
                     "type": "string",
                     "description": "New text content to set (for single operation)",
+                },
+                "find_text": {
+                    "type": "string",
+                    "description": "For 'replace': the exact text to change. It must appear exactly once on the slide, within one line.",
                 },
                 "shape_index": {
                     "type": "integer",
@@ -180,9 +185,10 @@ TOOL_DEFS = [
                             "slide_number": {"type": "integer"},
                             "update_type": {
                                 "type": "string",
-                                "enum": ["title", "body", "shape"],
+                                "enum": ["replace", "title", "body", "shape"],
                             },
                             "new_text": {"type": "string"},
+                            "find_text": {"type": "string"},
                             "shape_index": {"type": "integer", "default": 0},
                         },
                         "required": ["slide_number", "update_type", "new_text"],
@@ -661,12 +667,14 @@ def _onedrive_pptx_context(item_id: str, drive_id: str = "", readonly: bool = Fa
                         },
                         content=updated,
                     )
+                except httpx.HTTPError as ex:
+                    raise save_check.SaveRefused(name, 0, sent=True) from ex
                 finally:
                     up_client.close()
+                if resp.status_code not in (200, 201):
+                    raise save_check.SaveRefused(name, resp.status_code, sent=True)
             else:
-                raise RuntimeError(
-                    f"Upload session creation failed: {sess_resp.status_code} {sess_resp.text[:200]}"
-                )
+                raise save_check.SaveRefused(name, sess_resp.status_code)
     finally:
         try:
             os.unlink(local_path)
@@ -687,7 +695,7 @@ def _tool_get_pptx_info(file_path: str) -> dict:
                 result["file"] = f"OneDrive: {name}"
                 return result
         except Exception as ex:
-            return {"error": f"OneDrive download failed: {ex}"}
+            return save_check.failed_result(ex, "OneDrive download failed")
     try:
         if file_path.startswith("open"):
             from skills._office_com import get_ppt_app, get_ppt_presentation
@@ -748,7 +756,7 @@ def _tool_read_pptx(file_path: str, slide_number: int = None) -> dict:
                 result["file"] = f"OneDrive: {name}"
                 return result
         except Exception as ex:
-            return {"error": f"OneDrive download failed: {ex}"}
+            return save_check.failed_result(ex, "OneDrive download failed")
     try:
         if file_path.startswith("open"):
             from skills._office_com import get_ppt_app, get_ppt_presentation
@@ -897,6 +905,100 @@ def _tool_create_pptx(file_path: str, slides: list, author: str = "") -> dict:
         return {"error": str(e)}
 
 
+def _edit_span(old: str, new: str) -> tuple[int, int, str]:
+    """(start, length, text): the smallest edit of `old` that gives `new`."""
+    shortest = min(len(old), len(new))
+    head = 0
+    while head < shortest and old[head] == new[head]:
+        head += 1
+    tail = 0
+    while tail < shortest - head and old[-1 - tail] == new[-1 - tail]:
+        tail += 1
+    if head + tail == len(old):  # a pure insertion: keep one old character inside the edit
+        if head:
+            head -= 1
+        else:
+            tail -= 1
+    return head, len(old) - head - tail, new[head : len(new) - tail]
+
+
+def _not_one_match(find_text: str, count: int, slide_number: int) -> dict:
+    found = "was not found" if not count else f"appears {count} times"
+    return {"error": f"'{find_text}' {found} on slide {slide_number}. Nothing was changed."}
+
+
+def _text_frames(shapes):
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    for shape in shapes:
+        if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+            yield from _text_frames(shape.shapes)
+        elif getattr(shape, "has_table", False):
+            for cell in shape.table.iter_cells():
+                yield cell.text_frame
+        elif shape.has_text_frame:
+            yield shape.text_frame
+
+
+def _run_groups(shapes):
+    """Runs that read as one stretch of text: split at line breaks and fields."""
+    for frame in _text_frames(shapes):
+        for paragraph in frame.paragraphs:
+            group = []
+            for run in paragraph.runs:
+                before = run._r.getprevious()
+                if group and before is not None and before.tag.endswith(("}br", "}fld")):
+                    yield group
+                    group = []
+                group.append(run)
+            if group:
+                yield group
+
+
+def _replace_on_slide(slide, slide_number: int, find_text: str, new_text: str) -> dict | None:
+    """Change the one occurrence inside its runs; an error dict when there is not exactly one."""
+    groups = [(runs, "".join(r.text for r in runs)) for runs in _run_groups(slide.shapes)]
+    count = sum(text.count(find_text) for _, text in groups)
+    if count != 1:
+        return _not_one_match(find_text, count, slide_number)
+    runs, text = next(g for g in groups if find_text in g[1])
+    head, length, middle = _edit_span(find_text, new_text)
+    start = text.index(find_text) + head
+    end, position = start + length, 0
+    for run in runs:
+        old = run.text
+        first, last = position, position + len(old)
+        position = last
+        if last <= start or first >= end:
+            continue
+        run.text = old[: max(start - first, 0)] + (middle if first <= start else "") + old[end - first :]
+    return None
+
+
+def _com_text_ranges(shapes):
+    for shape in shapes:
+        if shape.Type == 6:  # msoGroup
+            yield from _com_text_ranges(shape.GroupItems)
+        elif shape.HasTable:
+            table = shape.Table
+            for row in range(1, table.Rows.Count + 1):
+                for column in range(1, table.Columns.Count + 1):
+                    yield table.Cell(row, column).Shape.TextFrame.TextRange
+        elif shape.HasTextFrame:
+            yield shape.TextFrame.TextRange
+
+
+def _replace_on_com_slide(slide, slide_number: int, find_text: str, new_text: str) -> dict | None:
+    ranges = [(r, r.Text) for r in _com_text_ranges(slide.Shapes)]
+    count = sum(text.count(find_text) for _, text in ranges)
+    if count != 1:
+        return _not_one_match(find_text, count, slide_number)
+    text_range, text = next(r for r in ranges if find_text in r[1])
+    head, length, middle = _edit_span(find_text, new_text)
+    text_range.Characters(text.index(find_text) + head + 1, length).Text = middle
+    return None
+
+
 def _tool_update_pptx(
     update_type: str,
     slide_number: int = None,
@@ -904,6 +1006,7 @@ def _tool_update_pptx(
     file_path: str = "open",
     shape_index: int = 0,
     operations: list = None,
+    find_text: str = "",
 ) -> dict:
     if _is_onedrive_ref(file_path):
         try:
@@ -917,11 +1020,12 @@ def _tool_update_pptx(
                     file_path=local,
                     shape_index=shape_index,
                     operations=operations,
+                    find_text=find_text,
                 )
                 result["file"] = f"OneDrive: {name}"
                 return result
         except Exception as ex:
-            return {"error": f"OneDrive download/upload failed: {ex}"}
+            return save_check.failed_result(ex, "OneDrive download/upload failed")
     try:
         if update_type == "batch":
             if not operations:
@@ -934,11 +1038,18 @@ def _tool_update_pptx(
                     update_type=op.get("update_type", "title"),
                     new_text=op.get("new_text", ""),
                     shape_index=op.get("shape_index", 0),
+                    find_text=op.get("find_text", ""),
                 )
                 results.append({"op": i + 1, **r})
                 if r.get("error"):
                     break
             succeeded = sum(1 for r in results if r.get("ok"))
+            if succeeded < len(operations):
+                return {
+                    "error": f"Only {succeeded} of {len(operations)} changes were made. "
+                    f"Operation {results[-1]['op']}: {results[-1].get('error')}",
+                    "results": results,
+                }
             return {
                 "ok": True,
                 "message": f"Batch: {succeeded}/{len(operations)} slides updated",
@@ -947,6 +1058,8 @@ def _tool_update_pptx(
 
         if not slide_number:
             return {"error": "slide_number is required"}
+        if update_type == "replace" and not find_text:
+            return {"error": "find_text is required for replace"}
 
         if file_path.startswith("open"):
             from skills._office_com import (
@@ -964,7 +1077,11 @@ def _tool_update_pptx(
                 return {"error": err}
             finfo = get_file_info(pres, "ppt")
             slide = pres.Slides(slide_number)
-            if update_type == "title":
+            if update_type == "replace":
+                error = _replace_on_com_slide(slide, slide_number, find_text, new_text)
+                if error:
+                    return error
+            elif update_type == "title":
                 slide.Shapes.Title.TextFrame.TextRange.Text = new_text
             else:
                 shape = slide.Shapes(shape_index + 1)
@@ -980,15 +1097,25 @@ def _tool_update_pptx(
 
             prs = Presentation(file_path)
             slide = prs.slides[slide_number - 1]
-            if update_type == "title" and slide.shapes.title:
-                slide.shapes.title.text = new_text
-            elif update_type == "body":
-                for ph in slide.placeholders:
-                    if ph.placeholder_format.idx != 0:
-                        ph.text = new_text
-                        break
-            elif update_type == "shape":
-                slide.shapes[shape_index].text_frame.text = new_text
+            if update_type == "replace":
+                error = _replace_on_slide(slide, slide_number, find_text, new_text)
+                if error:
+                    return error
+            else:
+                target = None
+                if update_type == "title":
+                    target = slide.shapes.title
+                elif update_type == "body":
+                    target = next(
+                        (ph for ph in slide.placeholders if ph.placeholder_format.idx != 0), None
+                    )
+                elif update_type == "shape":
+                    target = slide.shapes[shape_index]
+                if target is None or not target.has_text_frame:
+                    return {
+                        "error": f"Slide {slide_number} has no {update_type} text to write to. Nothing was changed."
+                    }
+                target.text_frame.text = new_text
             prs.save(file_path)
             return {"ok": True, "message": f"Saved {file_path}"}
     except Exception as e:
@@ -1176,7 +1303,7 @@ def _tool_list_shapes(file_path: str, slide_locator) -> dict:
                 result["file"] = f"OneDrive: {name}"
                 return result
         except Exception as ex:
-            return {"error": f"OneDrive download failed: {ex}"}
+            return save_check.failed_result(ex, "OneDrive download failed")
     try:
         from pptx import Presentation
 
@@ -1216,7 +1343,7 @@ def _tool_read_table(file_path: str, slide_locator, table_locator) -> dict:
                 result["file"] = f"OneDrive: {name}"
                 return result
         except Exception as ex:
-            return {"error": f"OneDrive download failed: {ex}"}
+            return save_check.failed_result(ex, "OneDrive download failed")
     try:
         from pptx import Presentation
 
@@ -1283,7 +1410,7 @@ def _tool_write_table_cell(
                 result["file"] = f"OneDrive: {name}"
                 return result
         except Exception as ex:
-            return {"error": f"OneDrive download/upload failed: {ex}"}
+            return save_check.failed_result(ex, "OneDrive download/upload failed")
     try:
         from pptx import Presentation
 
@@ -1317,7 +1444,7 @@ def _tool_add_table_row(
                 result["file"] = f"OneDrive: {name}"
                 return result
         except Exception as ex:
-            return {"error": f"OneDrive download/upload failed: {ex}"}
+            return save_check.failed_result(ex, "OneDrive download/upload failed")
     try:
         import copy as _copy
         from pptx import Presentation
@@ -1367,7 +1494,7 @@ def _tool_replace_picture(
                 result["file"] = f"OneDrive: {name}"
                 return result
         except Exception as ex:
-            return {"error": f"OneDrive download/upload failed: {ex}"}
+            return save_check.failed_result(ex, "OneDrive download/upload failed")
     try:
         from pptx import Presentation
 
@@ -1419,7 +1546,7 @@ def _tool_add_autoshape(
                 result["file"] = f"OneDrive: {name}"
                 return result
         except Exception as ex:
-            return {"error": f"OneDrive download/upload failed: {ex}"}
+            return save_check.failed_result(ex, "OneDrive download/upload failed")
     try:
         from pptx import Presentation
         from pptx.util import Inches
@@ -1492,7 +1619,7 @@ def _tool_set_shape(
                 result["file"] = f"OneDrive: {name}"
                 return result
         except Exception as ex:
-            return {"error": f"OneDrive download/upload failed: {ex}"}
+            return save_check.failed_result(ex, "OneDrive download/upload failed")
     try:
         from pptx import Presentation
         from pptx.util import Inches
@@ -1563,7 +1690,7 @@ def _tool_add_hyperlink(
                 result["file"] = f"OneDrive: {name}"
                 return result
         except Exception as ex:
-            return {"error": f"OneDrive download/upload failed: {ex}"}
+            return save_check.failed_result(ex, "OneDrive download/upload failed")
     try:
         from pptx import Presentation
         from pptx.dml.color import RGBColor
@@ -1759,7 +1886,7 @@ def _tool_apply_theme(
                     result["file"] = f"OneDrive: {name}"
                 return result
         except Exception as ex:
-            return {"error": f"OneDrive download/upload failed: {ex}"}
+            return save_check.failed_result(ex, "OneDrive download/upload failed")
     try:
         from pptx import Presentation
         from pptx.dml.color import RGBColor

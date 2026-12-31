@@ -1,0 +1,343 @@
+"""A change that did not reach the file is never reported as saved."""
+
+import asyncio
+import json
+import os
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from pptx import Presentation
+from pptx.util import Inches
+
+import agent_loop
+import app  # noqa: F401 — populates registries
+import run_outcome
+import save_check
+from llm.base import ToolCall
+from skills.docx import tools as docx_tools
+from skills.ppt import tools as ppt_tools
+
+
+def _deck(path, lines=("Gator Status Count: 13 (updated 15:20 PST)", "Second bullet")):
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[1])
+    slide.shapes.title.text = "Status"
+    frame = slide.placeholders[1].text_frame
+    frame.text = lines[0]
+    for line in lines[1:]:
+        frame.add_paragraph().text = line
+    prs.save(path)
+    return str(path)
+
+
+def _body(path):
+    return Presentation(path).slides[0].placeholders[1].text_frame
+
+
+# ── OneDrive upload ──────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def onedrive(tmp_path, monkeypatch):
+    """A fake Graph for one deck; set `.put_status` / `.session_status` to refuse."""
+    raw = open(_deck(tmp_path / "cloud.pptx"), "rb").read()
+    fake = SimpleNamespace(put_status=200, session_status=200, uploaded=[])
+
+    class Client:
+        def __init__(self, *a, **k):
+            pass
+
+        def close(self):
+            pass
+
+        def get(self, url, **k):
+            return httpx.Response(200, content=raw, request=httpx.Request("GET", url))
+
+        def post(self, url, **k):
+            return httpx.Response(
+                fake.session_status, json={"uploadUrl": "https://upload.invalid/1"},
+                request=httpx.Request("POST", url))
+
+        def put(self, url, content=b"", **k):
+            fake.uploaded.append(content)
+            return httpx.Response(fake.put_status, request=httpx.Request("PUT", url))
+
+    monkeypatch.setattr(httpx, "Client", Client)
+    import skills._m365.helpers as helpers
+    import skills.onedrive.tools as od
+    monkeypatch.setattr(helpers, "get_skill_client",
+                        lambda _dir: SimpleNamespace(get_token=lambda: "aigator-fake-api-key"))
+    monkeypatch.setattr(od, "_try_direct_lookup_with_download_url",
+                        lambda *a: {"meta": {"id": "ITEM", "name": "deck.pptx"}, "drive_id": "D"})
+    return fake
+
+
+def _update_cloud(**kw):
+    kw.setdefault("update_type", "title")
+    kw.setdefault("new_text", "New")
+    return ppt_tools._tool_update_pptx(slide_number=1, file_path="onedrive://ITEM", **kw)
+
+
+@pytest.mark.parametrize("where", ["put_status", "session_status"])
+def test_a_locked_onedrive_deck_is_reported_as_open(onedrive, where):
+    setattr(onedrive, where, 423)
+
+    result = _update_cloud()
+
+    assert "ok" not in result
+    assert "deck.pptx is open somewhere" in result["error"]
+    assert result["not_saved"] == "Not saved: deck.pptx is open somewhere. Close it and run this again."
+
+
+def test_any_other_refused_upload_is_not_a_save(onedrive):
+    onedrive.put_status = 500
+
+    result = _update_cloud()
+
+    assert "ok" not in result
+    assert result["not_saved"] == "Not confirmed: check deck.pptx, OneDrive did not confirm the save."
+
+
+def test_an_accepted_upload_is_a_save(onedrive):
+    result = _update_cloud()
+
+    assert result["ok"] and onedrive.uploaded
+    assert "not_saved" not in result
+
+
+def test_a_locked_word_file_that_word_cannot_edit_is_not_saved(monkeypatch):
+    def locked(*a, **k):
+        raise docx_tools._OneDriveLocked("plan.docx")
+
+    import skills._office_com as com
+    monkeypatch.setattr(docx_tools, "_onedrive_docx_context", locked)
+    monkeypatch.setattr(com, "get_word_app", lambda: (object(), None))
+    monkeypatch.setattr(com, "get_word_document", lambda *a: (None, "not open here"))
+
+    result = docx_tools._tool_update_docx("onedrive://ITEM", "find_replace", find_text="a", replace_text="b")
+
+    assert "plan.docx is open somewhere" in result["error"]
+    assert result["not_saved"].startswith("Not saved: plan.docx is open somewhere")
+
+
+# ── Updates that change nothing ──────────────────────────────────────────────
+
+
+def test_an_update_that_matches_no_shape_is_an_error(tmp_path):
+    path = tmp_path / "blank.pptx"
+    prs = Presentation()
+    prs.slides.add_slide(prs.slide_layouts[6])
+    prs.save(path)
+
+    result = ppt_tools._tool_update_pptx("title", slide_number=1, new_text="x", file_path=str(path))
+
+    assert "ok" not in result and "Nothing was changed" in result["error"]
+
+
+def test_a_batch_with_a_failed_operation_is_an_error(tmp_path):
+    path = _deck(tmp_path / "d.pptx")
+
+    result = ppt_tools._tool_update_pptx("batch", file_path=path, operations=[
+        {"slide_number": 1, "update_type": "title", "new_text": "A"},
+        {"slide_number": 9, "update_type": "title", "new_text": "B"},
+    ])
+
+    assert "ok" not in result
+    assert result["error"].startswith("Only 1 of 2 changes were made.")
+
+
+# ── Find and replace ─────────────────────────────────────────────────────────
+
+
+def _replace(path, find, new):
+    return ppt_tools._tool_update_pptx(
+        "replace", slide_number=1, find_text=find, new_text=new, file_path=path)
+
+
+def test_replace_changes_only_the_text_and_keeps_formatting(tmp_path):
+    path = _deck(tmp_path / "d.pptx")
+    prs = Presentation(path)
+    paragraph = prs.slides[0].placeholders[1].text_frame.paragraphs[0]
+    paragraph.runs[0].text = "Gator Status Count: "
+    paragraph.runs[0].font.bold = True
+    for part in ("1", "3 (updated 15:20 PST)"):
+        paragraph.add_run().text = part
+    prs.save(path)
+
+    result = _replace(path, "Count: 13", "Count: 14")
+
+    assert result["ok"]
+    runs = _body(path).paragraphs[0].runs
+    assert [r.text for r in runs] == ["Gator Status Count: ", "1", "4 (updated 15:20 PST)"]
+    assert runs[0].font.bold is True and runs[1].font.bold is None
+    assert _body(path).paragraphs[1].text == "Second bullet"
+
+
+@pytest.mark.parametrize("find, new, expected", [
+    ("Second", "Second new", "Second new bullet"),   # insertion only
+    ("Second bullet", "Bullet", "Bullet"),
+    ("Second ", "", "bullet"),
+])
+def test_replace_handles_insertions_and_removals(tmp_path, find, new, expected):
+    path = _deck(tmp_path / "d.pptx")
+
+    assert _replace(path, find, new)["ok"]
+    assert _body(path).paragraphs[1].text == expected
+
+
+def test_replace_reaches_table_cells(tmp_path):
+    path = tmp_path / "t.pptx"
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    table = slide.shapes.add_table(1, 1, Inches(1), Inches(1), Inches(3), Inches(1)).table
+    table.cell(0, 0).text = "Open: 4"
+    prs.save(path)
+
+    assert _replace(str(path), "Open: 4", "Open: 5")["ok"]
+    assert Presentation(str(path)).slides[0].shapes[0].table.cell(0, 0).text == "Open: 5"
+
+
+@pytest.mark.parametrize("find, says", [("Count: 99", "was not found"), ("t", "appears")])
+def test_replace_changes_nothing_unless_there_is_exactly_one_match(tmp_path, find, says):
+    path = _deck(tmp_path / "d.pptx")
+    before = open(path, "rb").read()
+
+    result = _replace(path, find, "z")
+
+    assert says in result["error"] and "Nothing was changed" in result["error"]
+    assert open(path, "rb").read() == before
+
+
+# ── Saved on this computer but not uploaded ──────────────────────────────────
+
+
+@pytest.fixture
+def synced(tmp_path, monkeypatch):
+    """`.state` is what Windows reports for every file; None means not cloud-synced."""
+    fake = SimpleNamespace(state=2)
+    monkeypatch.setattr(save_check, "_provider_state", lambda _path: fake.state)
+    monkeypatch.setattr(save_check, "WAIT_SECONDS", 0)
+    return fake
+
+
+def _confirm(inputs, result=None, write=True):
+    async def go():
+        started = save_check.started()
+        if write:
+            with open(inputs["file_path"], "w") as fh:
+                fh.write("x")
+        return await save_check.confirm_upload(result or {"ok": True}, inputs, started)
+
+    return asyncio.run(go())
+
+
+def test_a_save_that_onedrive_has_not_uploaded_says_so(tmp_path, synced):
+    synced.state = 4
+    path = str(tmp_path / "deck.pptx")
+
+    result = _confirm({"file_path": path})
+
+    assert result["upload"] == {
+        "file": os.path.normcase(path),
+        "confirmed": False,
+        "reason": "Saved on this computer only: OneDrive has not uploaded deck.pptx.",
+    }
+    assert "may be open somewhere else" in result["warning"]
+
+
+@pytest.mark.parametrize("state", [1, 2, 3])
+def test_an_uploaded_save_is_confirmed(tmp_path, synced, state):
+    synced.state = state
+
+    result = _confirm({"file_path": str(tmp_path / "deck.pptx")})
+
+    assert result["upload"]["confirmed"] is True and "warning" not in result
+
+
+@pytest.mark.parametrize("case", ["read_only", "not_synced", "failed"])
+def test_nothing_is_claimed_about_other_calls(tmp_path, synced, case):
+    synced.state = 4
+    path = tmp_path / "deck.pptx"
+    if case == "read_only":
+        path.write_text("x")
+        os.utime(path, (1, 1))
+    if case == "not_synced":
+        synced.state = None
+    result = {"error": "no"} if case == "failed" else {"ok": True}
+
+    assert "upload" not in _confirm({"file_path": str(path)}, result, write=case != "read_only")
+
+
+@pytest.fixture
+def refused():
+    token = run_outcome.refused_in_run.set({})
+    yield run_outcome.refused_in_run.get()
+    run_outcome.refused_in_run.reset(token)
+
+
+def test_a_run_remembers_an_unsaved_change_until_that_file_is_confirmed(refused):
+    pending = {"ok": True, "upload": {"file": "d.pptx", "confirmed": False, "reason": "not uploaded"}}
+    run_outcome.note_tool_result("update_pptx", pending, {"n": 1})
+    run_outcome.note_tool_result("read_pptx", {"ok": True}, {"file_path": "d.pptx"})
+    assert list(refused.values()) == ["not uploaded"]
+
+    run_outcome.note_tool_result("update_pptx", {"ok": True, "upload": {"file": "d.pptx", "confirmed": True}}, {"n": 2})
+    assert refused == {}
+
+
+def test_a_run_remembers_a_refused_save(refused):
+    run_outcome.note_tool_result("update_pptx", {"error": "e", "not_saved": "Not saved: open."}, {"n": 1})
+
+    assert list(refused.values()) == ["Not saved: open."]
+
+
+class _OneCallProvider:
+    is_subscription = False
+
+    def __init__(self, path):
+        self.path = path
+        self.calls = 0
+
+    async def stream_turn(self, model, system, msgs, tools):
+        self.calls += 1
+        first = self.calls == 1
+        yield {
+            "type": "done", "stop_reason": "tool_use" if first else "end_turn", "text": "" if first else "ok",
+            "thinking": "", "usage": {},
+            "raw_content": [],
+            "tool_calls": [ToolCall("t1", "save_note", {"file_path": self.path})] if first else [],
+        }
+
+    def normalize_tool_schema(self, tool):
+        return tool
+
+    def build_assistant_message(self, raw_content):
+        return {"role": "assistant", "content": raw_content}
+
+    def build_tool_result_message(self, tool_calls, results):
+        return {"role": "user", "content": json.dumps(results)}
+
+
+def test_the_loop_checks_the_upload_after_a_tool_writes(tmp_path, synced, refused):
+    synced.state = 4
+    path = str(tmp_path / "note.txt")
+    tool = {"name": "save_note", "description": "save", "input_schema": {"type": "object", "properties": {}}}
+    msgs = [{"role": "user", "content": "save it"}]
+
+    async def execute(name, inputs):
+        with open(inputs["file_path"], "w") as fh:
+            fh.write("x")
+        return {"ok": True}
+
+    async def go():
+        async for _ in agent_loop._single_agent_loop(
+            _OneCallProvider(path), "m", "sys", msgs, [tool], execute, set(), {},
+            lambda *a, **k: None, "safe", context_id="tab-1",
+        ):
+            pass
+
+    asyncio.run(go())
+
+    assert "has not uploaded note.txt" in json.dumps(msgs)
+    assert list(refused.values()) == ["Saved on this computer only: OneDrive has not uploaded note.txt."]
