@@ -1928,12 +1928,14 @@ function _updatePlaceholder() {
   const inp = document.getElementById('chat-input');
   if (!inp || inp.contentEditable === 'false') return;
   // Guide div handles all education — placeholder is empty, except while a reply or command runs or a card waits: Enter queues.
-  inp.dataset.placeholder = _composerView(
+  const { placeholder } = _composerView(
     !!document.getElementById('send-btn')?.classList.contains('is-streaming'),
     false,
     _commandRunning(_activeTabId),
     _queueCardHold(_activeTabId),
-  ).placeholder;
+  );
+  const editing = _tabs.find((t) => t.id === _activeTabId)?.editingSchedule;
+  inp.dataset.placeholder = placeholder || (editing ? 'What should change?' : '');
 }
 
 function _setRailActive(id) {
@@ -4371,6 +4373,7 @@ function _saveTabs() {
         title: t.title,
         createdAt: t.createdAt,
         editingWidget: t.editingWidget,
+        editingSchedule: t.editingSchedule,
       })),
     ),
   );
@@ -4385,7 +4388,16 @@ function _newTabRecord(id, opts) {
   if (target && typeof target.widget_id === 'string' && target.widget_id) {
     tab.editingWidget = { widget_id: target.widget_id, name: String(target.name || '') };
   }
+  const job = opts && opts.editingSchedule;
+  if (job && typeof job.job_id === 'string' && job.job_id) {
+    tab.editingSchedule = { job_id: job.job_id, name: String(job.name || '') };
+  }
   return tab;
+}
+
+function _scheduleEditFields(tabId) {
+  const jobId = _tabs.find((t) => t.id === tabId)?.editingSchedule?.job_id;
+  return jobId ? { editing_schedule: jobId } : {};
 }
 
 function _activeEditingWidget() {
@@ -4795,6 +4807,7 @@ function _renderPinChip(tabId) {
   const chipRow = document.getElementById('chat-chip-row');
   if (!chipRow) return;
   chipRow.querySelectorAll('.skill-pin-chip').forEach((el) => el.remove());
+  _renderScheduleChip(tabId, chipRow);
   const pin = _getTabPin(tabId);
   if (!pin) return;
   const label = _pinLabel(pin.skill);
@@ -4812,6 +4825,17 @@ function _renderPinChip(tabId) {
     _setTabPin(tabId, null);
   });
   chip.append(text, remove);
+  chipRow.prepend(chip);
+  chipRow.classList.remove('hidden');
+}
+
+function _renderScheduleChip(tabId, chipRow) {
+  chipRow.querySelectorAll('.schedule-chip').forEach((el) => el.remove());
+  const job = _tabs.find((t) => t.id === tabId)?.editingSchedule;
+  if (!job) return;
+  const chip = document.createElement('span');
+  chip.className = 'skill-pin-chip schedule-chip';
+  chip.textContent = `Schedule: ${job.name}`;
   chipRow.prepend(chip);
   chipRow.classList.remove('hidden');
 }
@@ -5025,6 +5049,7 @@ function createTab(opts) {
   _showChatOrOnboarding();
   _refreshPinOrb();
   _renderPinChip(_activeTabId);
+  _updatePlaceholder();
   if (typeof _switchPinContext === 'function') _switchPinContext();
   _remountCodeAgentTerminalForTab(_activeTabId);
 }
@@ -5046,6 +5071,7 @@ function createTabWithId(id, title) {
   _showChatOrOnboarding();
   _refreshPinOrb();
   _renderPinChip(_activeTabId);
+  _updatePlaceholder();
   if (typeof _switchPinContext === 'function') _switchPinContext();
   _remountCodeAgentTerminalForTab(_activeTabId);
 }
@@ -19258,6 +19284,7 @@ form.addEventListener('submit', async (e) => {
             model: window._currentModel || '',
             ...(_wSuffix ? { system_prompt_suffix: _wSuffix } : {}),
             ..._sendPinFields,
+            ..._scheduleEditFields(requestContextId),
             ...(queuedSendId ? { queued_id: queuedSendId } : {}),
           };
       // A re-send after an approval must not carry the id: the server removed the queued message when it answered with a turn or a permission card.
@@ -21262,7 +21289,7 @@ function _initNotificationStream() {
   es.onmessage = (e) => {
     try {
       const msg = JSON.parse(e.data);
-      if (msg.type === 'job_created') {
+      if (msg.type === 'job_created' || msg.type === 'job_updated') {
         if (typeof _apRefresh === 'function') _apRefresh();
         return;
       }
@@ -22386,6 +22413,12 @@ function _confirmCardText({ title, allow_label, deny_label } = {}) {
   };
 }
 
+// "Not now" is a soft decline, drawn as a link beside the one real button.
+function _confirmCancelClass(denyLabel, hasScopes) {
+  if (hasScopes) return 'confirm-card-btn confirm-card-btn-ghost';
+  return denyLabel === 'Not now' ? 'confirm-card-btn confirm-card-btn-link' : 'confirm-card-btn';
+}
+
 // A confirm id the server no longer holds (card expired after 60 s, or already answered).
 function _confirmReplyExpired(resp, data) {
   return !resp || !resp.ok || Boolean(data && (data.expired || data.ok === false));
@@ -22619,9 +22652,7 @@ function _showBrowserConfirmCard(
 
   const cancelBtn = document.createElement('button');
   cancelBtn.textContent = scopeSpecs.length ? deny_label || 'Deny' : text.denyLabel;
-  cancelBtn.className = scopeSpecs.length
-    ? 'confirm-card-btn confirm-card-btn-ghost'
-    : 'confirm-card-btn';
+  cancelBtn.className = _confirmCancelClass(deny_label, scopeSpecs.length > 0);
 
   const allowBtns = scopeSpecs.map((spec) => {
     const btn = document.createElement('button');
@@ -25709,6 +25740,28 @@ function gatorWidgetEditWithGator(widgetId, name) {
   const selection = window.getSelection();
   selection.removeAllRanges();
   selection.addRange(range);
+}
+
+// "Edit in chat" on a schedule. Nothing is sent: the user says what should change.
+function gatorScheduleEditInChat(jobId, name) {
+  const unused = _tabs.find(
+    (t) => t.editingSchedule?.job_id === jobId && !(_loadTabHistory(t.id) || []).length,
+  );
+  const input = document.getElementById('chat-input');
+  if (unused) {
+    switchTab(unused.id);
+  } else {
+    // createTab leaves the box as it is, so park what was typed with its own chat first.
+    const typed = input?.textContent || '';
+    if (typed.trim()) localStorage.setItem('tab-draft-' + _activeTabId, typed);
+    else localStorage.removeItem('tab-draft-' + _activeTabId);
+    if (input) input.textContent = '';
+    createTab({
+      title: 'Edit: ' + (name.length > 24 ? name.slice(0, 23) + '…' : name),
+      editingSchedule: { job_id: jobId, name },
+    });
+  }
+  input?.focus();
 }
 
 function _parseNarrationApproval(text) {

@@ -272,6 +272,7 @@ class ChatRequest(BaseModel):
     context_id: str = "default"  # tab-scoped context for pins
     model: str = ""  # model selected in prompt bar; sent explicitly so server never relies on global state
     system_prompt_suffix: str | None = None   # extra rules appended to system prompt (e.g. wizard scope)
+    editing_schedule: str | None = None       # job_id of an "Edit in chat" tab
     scoped_skill: str | None = None           # skill ID injected into active_skills for this request
     pinned_skill: str | None = None           # per-tab skill pin (client); activates and locks skill selection
     pinned_project_id: str | None = None      # project the pinned skill is working on
@@ -1501,6 +1502,7 @@ async def chat(req: ChatRequest):
     import asyncio as _asyncio
     from fastapi.responses import JSONResponse
     from llm import get_provider, get_active_model
+    import schedule_edit
     from routes.config_routes import (
         _get_active_persona_prompt,
         _get_user_profile_prompt,
@@ -2365,6 +2367,8 @@ async def chat(req: ChatRequest):
     # Append wizard/scoped suffix (e.g. extra rules injected by setup wizard)
     if getattr(req, "system_prompt_suffix", None):
         system = system + "\n\n---\n\n" + req.system_prompt_suffix
+    if req.editing_schedule:
+        system = system + "\n\n" + await schedule_edit.chat_context(req.editing_schedule)
 
     context_id = getattr(req, "context_id", None) or "default"
     # Bind context_id into execute_tool so handlers that opt-in by accepting

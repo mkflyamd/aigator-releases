@@ -595,6 +595,25 @@ function _renderScheduled(jobs) {
 
 /* ── Job Detail View (replaces list when a scheduled job is clicked) ── */
 
+// Every job can be reopened in the builder: graphed jobs hydrate their saved canvas; chat jobs get
+// a graph synthesized from name/skills/prompt (GET /api/workflow/graph). First save persists it.
+function _apEditRow(job, actionBtn) {
+  const builderBtn = actionBtn('ap-card-btn ap-job-edit', 'Edit in builder');
+  builderBtn.addEventListener('click', () => {
+    _openWorkflowBuilder('?job_id=' + encodeURIComponent(job.job_id));
+  });
+  const chatBtn = actionBtn('ap-card-btn ap-job-edit', 'Edit in chat');
+  chatBtn.addEventListener('click', () => {
+    // The pane lies over the chat.
+    closeAgentsPane();
+    gatorScheduleEditInChat(job.job_id, job.name || job.job_id);
+  });
+  const row = document.createElement('div');
+  row.className = 'ap-job-actions-row';
+  row.append(builderBtn, chatBtn);
+  return row;
+}
+
 function _openJobDetail(job) {
   const body = document.getElementById('ap-body');
   if (!body) return;
@@ -654,21 +673,10 @@ function _openJobDetail(job) {
   const delBtn = actionBtn('ap-card-btn danger ap-job-delete', 'Delete');
   delBtn.addEventListener('click', () => _apDelete(job.job_id));
 
-  // Every job can be reopened in the builder: graphed jobs hydrate their
-  // saved canvas; chat jobs get a graph synthesized from name/skills/prompt
-  // (GET /api/workflow/graph). First save persists it.
-  const editBtn = actionBtn('ap-card-btn ap-job-edit', 'Edit in builder');
-  editBtn.addEventListener('click', () => {
-    _openWorkflowBuilder('?job_id=' + encodeURIComponent(job.job_id));
-  });
-
   const runRow = document.createElement('div');
   runRow.className = 'ap-job-actions-row';
   runRow.append(runGroup, delBtn);
-  const editRow = document.createElement('div');
-  editRow.className = 'ap-job-actions-row';
-  editRow.append(editBtn);
-  actions.append(runRow, editRow);
+  actions.append(runRow, _apEditRow(job, actionBtn));
   body.appendChild(actions);
 
   // Job header

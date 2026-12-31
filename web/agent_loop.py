@@ -809,6 +809,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
     import data_sources
     import permissions
     import people_context
+    import schedule_edit
     import schedule_steps
     _people_seen: dict[str, dict] = {}
     _SENTINEL = object()
@@ -1157,6 +1158,68 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             "Scheduling was not approved",
         )
 
+    async def _gate_update_schedule(tc, event_queue):
+        """Returns None when the user clicked Save changes, else the error result. Asked every time."""
+        if not context_id:
+            return await _early_error(
+                tc, event_queue,
+                {
+                    "error": "schedule_change_not_allowed_unattended",
+                    "hint": ("An unattended run cannot change schedules without a human. "
+                             "Tell the user to ask for this in a chat tab."),
+                },
+                "Changing a schedule is not allowed in an unattended run",
+            )
+        inputs = tc.inputs if isinstance(tc.inputs, dict) else {}
+        try:
+            change = await schedule_edit.plan(inputs, user_text=user_text, add_skills=_add_inferred_schedule_skills)
+        except schedule_edit.EditError as e:
+            return await _early_error(
+                tc, event_queue,
+                {"error": "schedule_not_changed", "hint": f"{e} Nothing was saved."},
+                "The schedule could not be changed",
+            )
+        if change["skills"]:
+            inputs["skills"] = change["skills"][1]
+        if await _request_browser_confirm(
+            _schedule_change_card(change), event_queue,
+            title="Save changes to this schedule?", allow_label="Save changes", deny_label="Not now",
+        ):
+            return None
+        return await _early_error(
+            tc, event_queue,
+            {
+                "error": "schedule_change_not_approved",
+                "hint": ("The user chose Not now, so nothing was saved. Do not retry the same change. "
+                         "Tell them nothing changed and ask what they would like instead."),
+            },
+            "The change was not saved",
+        )
+
+    def _schedule_change_card(change: dict) -> str:
+        """One line per change, old → new. Model and job text is cleaned, so it cannot add a line."""
+        clean = _clean_card_text
+        lines = [f"Schedule: {clean(change['name'], 80)}"]
+        if change["new_name"]:
+            lines.append(f"Name: {clean(change['name'], 80)} → {clean(change['new_name'], 80)}")
+        if change["time"]:
+            old, new = change["time"]
+            lines.append(f"Time: {clean(old, 80)} → {clean(new, 80)}")
+        if change["instructions"]:
+            old, new = change["instructions"]
+            was = clean(old, schedule_steps.INSTRUCTION_MAX)
+            if len(was) > schedule_steps.SHOWN_MAX:
+                was = was[:schedule_steps.SHOWN_MAX] + "... (rest not shown)"
+            lines.append(f"Instructions (now): {was}")
+            # The new text is what the user approves, so all of it is shown.
+            lines.append(f"Instructions (new): {clean(new, schedule_steps.INSTRUCTION_MAX)}")
+        if change["skills"]:
+            old, new = (", ".join(_skill_name(s) for s in ids) or "none" for ids in change["skills"])
+            lines.append(f"Skills (it gets only these tools): {old} → {new}")
+        if change["paused"]:
+            lines.append("This job is paused and stays paused.")
+        return "\n".join(lines)
+
     async def _grant_requested_skill(tc, event_queue):
         """request_skill: ask the user for a runner, then offer the skill's tools for the rest of the turn."""
         import shared as _shared
@@ -1365,6 +1428,10 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 )
         if tc.name == "schedule_task":
             blocked = await _gate_schedule_task(tc, event_queue)
+            if blocked is not None:
+                return blocked
+        if tc.name == "update_schedule":
+            blocked = await _gate_update_schedule(tc, event_queue)
             if blocked is not None:
                 return blocked
         is_browser = tc.name in _BROWSER_TOOLS

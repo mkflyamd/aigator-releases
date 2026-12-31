@@ -42,7 +42,7 @@ def test_the_action_table_names_only_tools_that_exist():
 # Built-in tools outside the data-source apps. None asks through a data-source card: shell, code, browser, file and
 # Office tools have their own capability or sandbox cards; the rest act only on local state or fetch a public page.
 NO_GATE = frozenset("""
-read_skill list_schedules fetch_webpage web_search analyze_mcp_server schedule_task ask_user
+read_skill list_schedules update_schedule fetch_webpage web_search analyze_mcp_server schedule_task ask_user
 request_skill describe_images mcp_connection_status
 browser_navigate browser_task browser_search
 get_code_changes run_python run_shell stop_shell_process check_shell_process run_on_host host_command_result probe_local_url

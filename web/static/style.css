@@ -5663,6 +5663,12 @@ body.gator-chat-expanded .gator-expand-btn {
   color: var(--text-muted);
   border: 1px solid var(--border, #374151);
 }
+.confirm-card-btn-link {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  text-decoration: underline;
+}
 @container (max-width: 440px) {
   .confirm-card-actions {
     flex-direction: column;

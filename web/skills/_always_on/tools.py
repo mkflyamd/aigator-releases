@@ -162,6 +162,27 @@ TOOL_DEFS = [
         },
     },
     {
+        "name": "update_schedule",
+        "description": "Change an existing schedule's name, time or instructions. Use when the user asks to rename, move, retime or reword a schedule they already have (find its job_id with list_schedules). Pass job_id and ONLY the fields that change. Gator shows the user each old and new value and saves only if they click Save changes. A schedule with steps (conditions or parallel paths, or anything saved in the workflow builder) can only have its name and time changed here: for its steps tell the user \"To change the steps, use Edit in builder.\" Do not delete and recreate a schedule to change it.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "The schedule to change."},
+                "name": {"type": "string", "description": "New name."},
+                "prompt": {"type": "string", "description": "New full instructions, replacing the old ones. Write them as for schedule_task: self-contained, since the run is unattended."},
+                "trigger_type": {"type": "string", "enum": ["cron", "interval", "date"], "description": "Only when the kind of schedule changes."},
+                "cron_day_of_week": {"type": "string", "description": "For cron: day(s) of week, e.g. 'mon', 'mon-fri', '*'."},
+                "cron_hour": {"type": "integer", "description": "For cron: hour (0-23)"},
+                "cron_minute": {"type": "integer", "description": "For cron: minute (0-59)"},
+                "cron_timezone": {"type": "string", "description": "For cron: IANA timezone name."},
+                "interval_minutes": {"type": "integer", "description": "For interval: minutes between runs"},
+                "run_date": {"type": "string", "description": "For date (one-shot): ISO8601 datetime"},
+                "skills": {"type": "array", "items": {"type": "string"}, "description": "Only when new instructions need different skills: the full list of skill ids the job needs."},
+            },
+            "required": ["job_id"],
+        },
+    },
+    {
         "name": "list_schedules",
         "description": "List all currently scheduled tasks with their next run times and last run status. Use when the user asks 'what's scheduled?', 'show my schedules', 'what agents are running?'.",
         "input_schema": {"type": "object", "properties": {}, "required": []},
@@ -1106,6 +1127,17 @@ async def _tool_schedule_task(name, prompt="", trigger_type="", **kwargs):
             "message": f"Scheduled '{name}' successfully{end_note}. View in the Agents pane."}
 
 
+async def _tool_update_schedule(**kwargs):
+    """Save a change the agent loop has already had approved."""
+    import schedule_edit
+
+    try:
+        await schedule_edit.apply(await schedule_edit.plan(kwargs))
+    except schedule_edit.EditError as e:
+        return {"error": f"{e} Nothing was saved."}
+    return {"ok": True, "message": "Saved. View it in the Agents pane."}
+
+
 async def _tool_list_schedules():
     """List all scheduled jobs."""
     import scheduler as sched
@@ -1357,6 +1389,7 @@ TOOL_HANDLERS = {
     "read_skill": _tool_read_skill,
     "schedule_task": _tool_schedule_task,
     "list_schedules": _tool_list_schedules,
+    "update_schedule": _tool_update_schedule,
     "analyze_mcp_server": _tool_analyze_mcp_server,
     "connect_mcp_server": _tool_connect_mcp_server,
     "mcp_connection_status": _tool_mcp_connection_status,
