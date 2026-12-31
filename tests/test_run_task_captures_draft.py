@@ -108,7 +108,7 @@ def test_run_task_still_produces_result_text_alongside_draft(env):
 
     task = _run_coro(_run())
     assert task["result"] == "Here's the draft."
-    assert task["status"] == "done"
+    assert task["status"] == "needs_you"  # the draft still waits to be sent
 
 
 def test_multiple_drafts_from_one_task_both_persisted(env):

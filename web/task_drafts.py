@@ -42,6 +42,9 @@ from config import TASKS_DB as DB_PATH
 # assumes an interactive session where the user is still at the keyboard.
 TASK_DRAFT_TTL_SECONDS = 7 * 24 * 3600  # 7 days
 
+# The statuses in which a draft still needs the user; "sent", "handed_off" and "skipped" do not.
+OPEN_STATUSES = ("pending", "sending", "handing_off")
+
 _DDL_TASK_DRAFTS = """
 CREATE TABLE IF NOT EXISTS task_drafts (
     draft_id    TEXT PRIMARY KEY,
@@ -142,6 +145,27 @@ async def list_for_task(task_id: str) -> list[dict]:
         r["expired"] = _is_expired(r["created_at"])
         out.append(r)
     return out
+
+
+async def pending_counts() -> dict[str, int]:
+    """Per task: the drafts still waiting on the user."""
+    marks = ",".join("?" * len(OPEN_STATUSES))
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            f"SELECT task_id, created_at FROM task_drafts WHERE status IN ({marks})", OPEN_STATUSES
+        ) as cur:
+            rows = await cur.fetchall()
+    counts: dict[str, int] = {}
+    for task_id, created_at in rows:
+        if not _is_expired(created_at):
+            counts[task_id] = counts.get(task_id, 0) + 1
+    return counts
+
+
+async def discard_for_task(task_id: str) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM task_drafts WHERE task_id=?", (task_id,))
+        await db.commit()
 
 
 async def get_for_rehydrate(draft_id: str) -> dict | None:

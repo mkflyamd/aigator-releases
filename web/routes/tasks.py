@@ -22,7 +22,7 @@ async def _waiting_approvals() -> dict[str, int]:
     try:
         import task_approvals
 
-        return await task_approvals.pending_counts()
+        return await task_approvals.waiting_counts()
     except Exception:
         _log.warning("could not count the waiting approvals", exc_info=True)
         return {}
@@ -38,9 +38,11 @@ async def _settle_decided_runs() -> None:
 async def _discard_approvals(task_ids: list[str]) -> None:
     try:
         import task_approvals
+        import task_drafts
 
         for task_id in task_ids:
             await task_approvals.discard_for_task(task_id)
+            await task_drafts.discard_for_task(task_id)
     except Exception:
         _log.warning("could not discard saved approvals", exc_info=True)
 
@@ -125,7 +127,7 @@ async def clear_completed_tasks():
     try:
         import task_approvals
 
-        waiting = await task_approvals.pending_counts(include_running=True)
+        waiting = await task_approvals.waiting_counts(include_running=True)
     except Exception:
         _log.warning("could not count the waiting approvals", exc_info=True)
         raise HTTPException(503, "Gator could not check for waiting approvals. Nothing was cleared.")

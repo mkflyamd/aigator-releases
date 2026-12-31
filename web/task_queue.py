@@ -237,7 +237,7 @@ async def _waiting_reason(task_id: str, saved: list) -> str | None:
     try:
         import task_approvals
 
-        if (await task_approvals.pending_counts(include_running=True)).get(task_id):
+        if (await task_approvals.waiting_counts(include_running=True)).get(task_id):
             return run_outcome.APPROVAL_WAITING
     except Exception:
         _log.warning("could not count the waiting approvals of task %s", task_id, exc_info=True)
@@ -247,8 +247,10 @@ async def _waiting_reason(task_id: str, saved: list) -> str | None:
 
 
 def _outcome_once_decided(rows: list[dict], nodes: list[dict], later_reason: str | None) -> tuple[str, str | None]:
-    if any(r["expired"] for r in rows):
-        return "failed", run_outcome.APPROVAL_EXPIRED
+    expired = [r for r in rows if r["expired"]]
+    if expired:
+        drafts_only = all("draft_id" in r for r in expired)
+        return "failed", run_outcome.DRAFT_EXPIRED if drafts_only else run_outcome.APPROVAL_EXPIRED
     broken = [r["result"] or {} for r in rows if r["status"] == "failed"]
     if any(b.get("unconfirmed") for b in broken):
         return "failed", run_outcome.ACTION_UNCONFIRMED
@@ -272,13 +274,19 @@ async def settle_decided_runs() -> None:
         return
     import scheduler as sched
     import task_approvals
+    import task_drafts
 
-    still_open = await task_approvals.pending_counts(include_running=True)
+    still_open = await task_approvals.waiting_counts(include_running=True)
     for task in tasks:
         task_id = task["task_id"]
         if task_id in still_open:
             continue
         rows = await task_approvals.list_for_task(task_id)
+        # A sent draft also ages past its limit; only an open one can have expired.
+        rows += [
+            {**d, "expired": d["expired"] and d["status"] in task_drafts.OPEN_STATUSES}
+            for d in await task_drafts.list_for_task(task_id)
+        ]
         if not rows:
             continue
         nodes = await sched.list_run_nodes(task_id) if task["graph_job_id"] else []

@@ -6951,11 +6951,7 @@ function _buildApprovalCard(a) {
       if (action === 'skip') setState('open', 'Gator did not answer. Try again.');
       else showResult('failed', { unconfirmed: true });
     }
-    // Finished tasks were already seen; only the approvals left can have changed.
-    if (typeof _apRefreshBadge === 'function') _apRefreshBadge(false);
-    // A closed pane's refresh would count the finished tasks on the dock again.
-    const paneOpen = document.getElementById('agents-pane')?.classList.contains('is-open');
-    if (paneOpen && typeof _apRefresh === 'function') _apRefresh();
+    _refreshWaitingApprovals();
   };
   approve.addEventListener('click', () => decide('approve'));
   skip.addEventListener('click', () => decide('skip'));
@@ -6980,9 +6976,58 @@ function _buildApprovalCard(a) {
   return card;
 }
 
+function _refreshWaitingApprovals() {
+  // Finished tasks were already seen; only the approvals left can have changed.
+  if (typeof _apRefreshBadge === 'function') _apRefreshBadge(false);
+  // A closed pane's refresh would count the finished tasks on the dock again.
+  const paneOpen = document.getElementById('agents-pane')?.classList.contains('is-open');
+  if (paneOpen && typeof _apRefresh === 'function') _apRefresh();
+}
+
+// A draft from a background run waits on the user until it is sent, handed off or skipped.
+function _closeWaitingDraft(card, data) {
+  if (!data.task_draft) return;
+  card.querySelector('.gcc-skip-btn')?.remove();
+  _refreshWaitingApprovals();
+}
+
+function _wireDraftSkip(card, draftId, ownerTabId) {
+  const skip = card.querySelector('.gcc-skip-btn');
+  if (!skip) return;
+  const approve = card.querySelector('.gcc-approve-btn');
+  skip.addEventListener('click', async () => {
+    skip.disabled = true;
+    approve.disabled = true;
+    let problem = 'Gator did not answer. Try again.';
+    try {
+      const res = await fetch('/api/drafts/' + draftId + '/skip', {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': window.__CSRF_TOKEN__ || '' },
+      });
+      if (res.ok) {
+        approve.textContent = 'Skipped';
+        skip.remove();
+        const refine = card.querySelector('.gcc-refine');
+        if (refine) refine.textContent = 'Nothing was sent.';
+        _removeTabDraft(ownerTabId, draftId);
+        _refreshWaitingApprovals();
+        return;
+      }
+      const body = await res.json().catch(() => ({}));
+      problem = body.detail || 'That did not work. Try again.';
+    } catch {
+      // the message above says what happened
+    }
+    skip.disabled = false;
+    approve.disabled = false;
+    _showConnectivityToast(problem, 'warn');
+  });
+}
+
 function _renderTaskDraft(d) {
   if (!d || !d.draft_data) return;
   if (d.status === 'pending' && !d.expired) {
+    d.draft_data.task_draft = true;
     // Still awaiting approval and within the durable TTL — render the exact
     // same approval card an interactive chat draft gets. persist:true so it
     // survives a subsequent tab switch (_restoreTabDrafts), same as any
@@ -6998,6 +7043,7 @@ function _renderTaskDraft(d) {
     {
       sent: '\u2705 This draft was already sent.',
       handed_off: '\u2709\uFE0F This draft was opened in Outlook - finish or discard it there.',
+      skipped: 'You skipped this draft. Nothing was sent.',
       sending: '\u23F3 This draft is currently being sent - check back in a moment.',
       handing_off:
         '\u23F3 A native Outlook draft is being created for this message - check back in a moment.',
@@ -16413,6 +16459,7 @@ function _injectDraftApprovalCard(
         <div class="gcc-actions">
           <button class="gcc-approve-btn" data-draft-id="${draftId}">${config.sendLabel || 'Send'}</button>
           ${config.openButton ? `<button class="gcc-open-outlook-btn" data-draft-id="${draftId}">${config.openLabel}</button>` : ''}
+          ${data.task_draft ? '<button type="button" class="gcc-skip-btn">Skip</button>' : ''}
           ${config.showSchedule ? `<button class="gcc-schedule-btn" disabled title="Scheduling \u2014 coming soon">\u23F0</button>` : ''}
           ${
             !config.hideEditLink && config.viewAvailable !== false && canOpenNativeApp
@@ -16449,6 +16496,8 @@ function _injectDraftApprovalCard(
     if (subjectInput) subjectInput.disabled = locked;
   };
   const approveBtn = card.querySelector('.gcc-approve-btn');
+  const skipBtn = card.querySelector('.gcc-skip-btn');
+  _wireDraftSkip(card, draftId, ownerTabId);
   const editLink = card.querySelector('.gcc-edit-link');
   const editArea = card.querySelector('.gcc-edit-area');
   const inlineMentionEditor = editArea?.classList.contains('gcc-mention-editor');
@@ -16554,6 +16603,7 @@ function _injectDraftApprovalCard(
         const { url } = await res.json();
         handedOffUrl = url;
         _removeTabDraft(ownerTabId, draftId);
+        _closeWaitingDraft(card, data);
         jiraEditFields.forEach((el) => (el.disabled = true));
         approveBtn.disabled = true;
         approveBtn.classList.add('gcc-handed-off');
@@ -16575,6 +16625,7 @@ function _injectDraftApprovalCard(
 
   approveBtn?.addEventListener('click', async () => {
     approveBtn.disabled = true;
+    if (skipBtn) skipBtn.disabled = true;
     lockHeader();
     if (openCalendarBtn) openCalendarBtn.disabled = true;
     approveBtn.textContent =
@@ -16691,6 +16742,7 @@ function _injectDraftApprovalCard(
         .querySelectorAll('.gcc-draft-error, .gcc-tell-gator-btn, .gcc-finish-jira')
         .forEach((el) => el.remove());
       _removeTabDraft(ownerTabId, draftId);
+      _closeWaitingDraft(card, data);
       if (editLink) editLink.style.display = 'none';
       // Post-approval navigation: switch to the relevant native app and
       // inject a 'View in [App]' link so the user can get back easily.
@@ -16707,6 +16759,7 @@ function _injectDraftApprovalCard(
       const repairFields = e && e.message ? _repairFieldsFromDetail(e.message) : [];
       approveBtn.textContent = repairFields.length ? 'Add and create' : 'Failed \u2014 retry?';
       approveBtn.disabled = false;
+      if (skipBtn) skipBtn.disabled = false;
       lockHeader(false);
       if (openCalendarBtn) openCalendarBtn.disabled = false;
       if (!repairFields.length) approveBtn.classList.add('gcc-failed');
@@ -16843,6 +16896,7 @@ function _injectDraftApprovalCard(
           approveBtn.disabled = true;
           approveBtn.textContent = 'Sent from Outlook instead';
           approveBtn.classList.add('gcc-handed-off');
+          _closeWaitingDraft(card, data);
         } else if (config.service === 'teams') {
           if (!data.chat_id || !window.gatorShell?.navigateTeamsPin)
             throw new Error('No Teams conversation');

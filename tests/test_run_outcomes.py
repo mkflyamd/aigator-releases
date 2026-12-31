@@ -615,7 +615,7 @@ async def test_a_run_with_a_waiting_action_is_announced_as_such(monkeypatch):
 
     monkeypatch.setattr(scheduler, "update_history_for_task", nothing)
     monkeypatch.setattr(scheduler, "get_job_for_task", nothing)
-    monkeypatch.setattr(task_approvals, "pending_counts", one)
+    monkeypatch.setattr(task_approvals, "waiting_counts", one)
     monkeypatch.setattr(shared, "notify_all", events.append)
     monkeypatch.setitem(shared.cfg, "notifications_enabled", True)
     monkeypatch.setattr(notifications, "send_desktop_notification", lambda title, body: notices.append((title, body)))

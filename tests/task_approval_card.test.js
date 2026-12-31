@@ -18,7 +18,11 @@ const pull = (source, names) =>
     })
     .join('\n');
 
-const appSource = pull(read('app.js'), ['_approvalLink', '_buildApprovalCard']);
+const appSource = pull(read('app.js'), [
+  '_approvalLink',
+  '_refreshWaitingApprovals',
+  '_buildApprovalCard',
+]);
 const paneSource = pull(read('agents-pane.js'), [
   '_updateAgentsBadge',
   '_apStatusTasks',

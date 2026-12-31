@@ -7005,6 +7005,22 @@ body.gator-chat-expanded .gator-expand-btn {
   opacity: 0.6;
   cursor: not-allowed;
 }
+.gcc-skip-btn {
+  background: transparent;
+  color: var(--text-sub, #999);
+  border: 1px solid var(--border2, #444);
+  border-radius: 8px;
+  padding: 7px 17px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.gcc-skip-btn:hover:not(:disabled) {
+  background: var(--surface2, #333);
+}
+.gcc-skip-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
 .gcc-open-outlook-btn.gcc-handed-off:disabled {
   color: var(--accent, #22c55e);
   border-color: var(--accent, #22c55e);

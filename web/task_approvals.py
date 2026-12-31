@@ -257,6 +257,16 @@ async def pending_counts(include_running: bool = False) -> dict[str, int]:
     return counts
 
 
+async def waiting_counts(include_running: bool = False) -> dict[str, int]:
+    """Per task: everything waiting on the user, saved actions and prepared drafts."""
+    import task_drafts
+
+    counts = await pending_counts(include_running=include_running)
+    for task_id, n in (await task_drafts.pending_counts()).items():
+        counts[task_id] = counts.get(task_id, 0) + n
+    return counts
+
+
 async def get(approval_id: str) -> dict | None:
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
