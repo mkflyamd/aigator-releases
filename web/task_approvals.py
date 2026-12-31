@@ -235,7 +235,7 @@ async def pending_counts(include_running: bool = False) -> dict[str, int]:
             "SELECT task_id, created_at, status FROM task_approvals WHERE status IN (?, ?)", (PENDING, RUNNING)
         ) as cur:
             for task_id, created_at, status in await cur.fetchall():
-                if (include_running) if status == RUNNING else not _expired(created_at):
+                if (include_running if status == RUNNING else not _expired(created_at)):
                     counts[task_id] = counts.get(task_id, 0) + 1
     return counts
 
