@@ -18214,7 +18214,9 @@ body.gator-terminal-pushing .dock {
 .ap-card:hover {
   background: var(--surface2);
 }
-.ap-card-paused {
+/* a paused card dims its text, not its Edit button, which would then look disabled */
+.ap-card-paused > :not(.ap-card-title-row),
+.ap-card-paused .ap-card-title {
   opacity: 0.7;
 }
 .ap-card-title {
@@ -18326,15 +18328,10 @@ body.gator-terminal-pushing .dock {
 .ap-prompt-read:hover {
   border-color: var(--border-hover, rgba(255, 255, 255, 0.15));
 }
-.ap-prompt-read:hover .ap-prompt-pencil {
-  opacity: 1;
-}
 .ap-prompt-pencil {
   position: absolute;
   top: 6px;
   right: 6px;
-  opacity: 0;
-  transition: opacity 0.15s;
   background: transparent;
   border: none;
   cursor: pointer;
@@ -18542,17 +18539,83 @@ body.gator-terminal-pushing .dock {
 
 /* Back button in toolbar (detail view) */
 .ap-toolbar-btn-back {
-  gap: 3px;
+  display: none;
+  gap: 4px;
   width: auto;
-  padding: 0 8px;
+  padding: 0 8px 0 4px;
   color: var(--text);
+  font-family: inherit;
+  font-size: 0.9rem;
   font-weight: 600;
-  border: 1px solid var(--border);
-  background: var(--surface2);
 }
-.ap-toolbar-btn-back:hover {
-  background: var(--surface3) !important;
-  color: var(--text) !important;
+.ap-title-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* detail view and new-task form: Back takes the title's place, X stays where it is */
+.agents-pane.ap-subview .ap-toolbar-btn-back {
+  display: flex;
+}
+.agents-pane.ap-subview .ap-title-brand,
+.agents-pane.ap-subview .ap-toolbar-btn-new {
+  display: none;
+}
+
+/* job detail actions: run/pause and delete, then the ways to edit */
+.ap-job-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 16px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.ap-job-actions-row {
+  display: flex;
+  gap: 8px;
+}
+.ap-job-actions .ap-card-btn,
+.ap-card-title-row .ap-card-edit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 0.75rem;
+}
+.ap-job-actions .ap-card-btn:not(.primary, .danger),
+.ap-card-title-row .ap-card-edit {
+  color: var(--text);
+}
+.ap-run-group {
+  display: flex;
+}
+.ap-run-group .ap-card-btn:first-child {
+  border-radius: 5px 0 0 5px;
+}
+.ap-run-group .ap-card-btn:last-child {
+  border-left: 0;
+  border-radius: 0 5px 5px 0;
+}
+.ap-job-actions .ap-job-delete {
+  margin-left: auto;
+}
+.ap-job-actions .ap-job-edit {
+  flex: 1;
+}
+.ap-card-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ap-card-title-row .ap-card-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ap-card-title-row .ap-card-edit {
+  flex-shrink: 0;
 }
 
 .marketplace-search-row {

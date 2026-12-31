@@ -46,12 +46,13 @@ function closeAgentsPane() {
   _apSchedEditorOpen = false;
   _apNewFormOpen = false;
   document.getElementById('ap-flowchart')?.classList.add('hidden');
-  // Reset toolbar to default state
-  const closeBtn = document.getElementById('ap-close-btn');
-  const backBtn = document.getElementById('ap-back-btn');
-  if (closeBtn) closeBtn.style.display = '';
-  if (backBtn) backBtn.style.display = 'none';
+  _apSetSubview(false);
   setTimeout(() => _apRefreshBadge(false), 320);
+}
+
+/* A sub-view (job detail, new task) swaps the pane's title for a Back button; X never moves. */
+function _apSetSubview(on) {
+  document.getElementById('agents-pane')?.classList.toggle('ap-subview', on);
 }
 
 /* ── Data fetching ───────────────────────────────────── */
@@ -163,6 +164,7 @@ async function _apRefresh() {
         if (!_apSchedEditorOpen) _openJobDetail(selectedJob);
       } else {
         _apSelectedJobId = null;
+        _apSetSubview(false);
         _rebuildSections();
         _renderScheduled(jobs);
         _renderStatus(statusTasks);
@@ -557,7 +559,19 @@ function _renderScheduled(jobs) {
       job.last_run && (job.last_run.status === 'running' || job.last_run.status === 'pending');
     const cardPrefix = job.paused ? '\u23F8 ' : isCardRunning ? '\uD83C\uDFC3 ' : '';
     title.textContent = cardPrefix + (job.name || job.job_id);
-    card.appendChild(title);
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'ap-card-btn ap-card-edit';
+    editBtn.textContent = 'Edit';
+    editBtn.setAttribute('aria-label', 'Edit ' + (job.name || job.job_id));
+    editBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      _openWorkflowBuilder('?job_id=' + encodeURIComponent(job.job_id));
+    });
+    const titleRow = document.createElement('div');
+    titleRow.className = 'ap-card-title-row';
+    titleRow.append(title, editBtn);
+    card.appendChild(titleRow);
 
     // Meta: schedule + next run (compact, no action buttons)
     const meta = document.createElement('div');
@@ -588,58 +602,73 @@ function _openJobDetail(job) {
 
   body.textContent = '';
 
-  // Back button
-  // Swap toolbar close button → back button while in detail view
-  const closeBtn = document.getElementById('ap-close-btn');
-  const backBtn = document.getElementById('ap-back-btn');
-  if (closeBtn) closeBtn.style.display = 'none';
-  if (backBtn) backBtn.style.display = 'flex';
-
   const _exitDetail = () => {
-    if (closeBtn) closeBtn.style.display = '';
-    if (backBtn) backBtn.style.display = 'none';
+    _apSetSubview(false);
     _apSelectedJobId = null;
     _apSchedEditorOpen = false;
     _apRefresh();
   };
-  if (backBtn) {
-    backBtn._exitDetail = _exitDetail; // update handler for this job
-  }
+  _apSetSubview(true);
+  const backBtn = document.getElementById('ap-back-btn');
+  if (backBtn) backBtn._exitDetail = _exitDetail; // update handler for this job
 
   // Primary actions — FIRST thing in the detail view, above the job name,
   // per user feedback ("move run, resume, edit, delete all the way up").
   const actions = document.createElement('div');
-  actions.style.cssText =
-    'padding: 4px 16px 10px; border-bottom: 1px solid var(--border); display: flex; gap: 8px;';
+  actions.className = 'ap-job-actions';
 
-  const runBtn = document.createElement('button');
-  runBtn.className = 'ap-card-btn primary';
-  runBtn.textContent = 'Run now';
+  const icon = (paths) =>
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    paths +
+    '</svg>';
+  const actionBtn = (cls, label, svg) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = cls;
+    if (svg) btn.innerHTML = svg;
+    btn.append(label);
+    return btn;
+  };
+
+  // Two buttons drawn as one control: Run now runs once, Pause stops the future runs.
+  const runBtn = actionBtn(
+    'ap-card-btn primary',
+    'Run now',
+    icon('<polygon points="6 4 20 12 6 20 6 4"/>'),
+  );
   runBtn.addEventListener('click', () => _apRunNow(job.job_id));
 
-  const pauseBtn = document.createElement('button');
-  pauseBtn.className = 'ap-card-btn';
-  pauseBtn.textContent = job.paused ? 'Resume' : 'Pause';
+  const pauseBtn = actionBtn(
+    'ap-card-btn',
+    job.paused ? 'Resume' : 'Pause',
+    job.paused
+      ? icon('<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>')
+      : icon('<path d="M9 5v14M15 5v14"/>'),
+  );
   pauseBtn.addEventListener('click', () => _apTogglePause(job.job_id, job.paused));
 
-  const delBtn = document.createElement('button');
-  delBtn.className = 'ap-card-btn danger';
-  delBtn.style.marginLeft = 'auto';
-  delBtn.textContent = 'Delete';
+  const runGroup = document.createElement('div');
+  runGroup.className = 'ap-run-group';
+  runGroup.append(runBtn, pauseBtn);
+
+  const delBtn = actionBtn('ap-card-btn danger ap-job-delete', 'Delete');
   delBtn.addEventListener('click', () => _apDelete(job.job_id));
 
-  actions.append(runBtn, pauseBtn);
   // Every job can be reopened in the builder: graphed jobs hydrate their
   // saved canvas; chat jobs get a graph synthesized from name/skills/prompt
   // (GET /api/workflow/graph). First save persists it.
-  const editBtn = document.createElement('button');
-  editBtn.className = 'ap-card-btn';
-  editBtn.textContent = 'Edit in Builder';
+  const editBtn = actionBtn('ap-card-btn ap-job-edit', 'Edit in builder');
   editBtn.addEventListener('click', () => {
     _openWorkflowBuilder('?job_id=' + encodeURIComponent(job.job_id));
   });
-  actions.append(editBtn);
-  actions.append(delBtn);
+
+  const runRow = document.createElement('div');
+  runRow.className = 'ap-job-actions-row';
+  runRow.append(runGroup, delBtn);
+  const editRow = document.createElement('div');
+  editRow.className = 'ap-job-actions-row';
+  editRow.append(editBtn);
+  actions.append(runRow, editRow);
   body.appendChild(actions);
 
   // Job header
@@ -682,7 +711,8 @@ function _openJobDetail(job) {
     pencilBtn.innerHTML =
       '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>';
     promptReadView.appendChild(promptText);
-    promptReadView.appendChild(pencilBtn);
+    // A job with a saved graph runs the graph, so text saved here would never run.
+    if (!job.graph) promptReadView.appendChild(pencilBtn);
     promptWrap.appendChild(promptReadView);
 
     // Edit view: textarea + save/cancel (hidden by default)
@@ -796,7 +826,7 @@ function _openJobDetail(job) {
   const triggerEditBtn = document.createElement('button');
   triggerEditBtn.className = 'ap-card-btn';
   triggerEditBtn.style.cssText = 'font-size: 0.68rem; padding: 2px 8px;';
-  triggerEditBtn.textContent = 'Edit';
+  triggerEditBtn.textContent = 'Change time';
   triggerLabelRow.append(triggerLabel, triggerEditBtn);
   const triggerSub = document.createElement('div');
   triggerSub.style.cssText = 'font-size: 0.72rem; color: var(--text-dim);';
@@ -1145,7 +1175,7 @@ function _openJobDetail(job) {
           schedSaveBtn.textContent = 'Save schedule';
           schedSaveBtn.disabled = false;
           schedEditor.style.display = 'none';
-          triggerEditBtn.textContent = 'Edit';
+          triggerEditBtn.textContent = 'Change time';
           _apSchedEditorOpen = false;
         }, 1200);
       } else {
@@ -1164,7 +1194,7 @@ function _openJobDetail(job) {
     e.stopPropagation();
     const isOpen = schedEditor.style.display !== 'none';
     schedEditor.style.display = isOpen ? 'none' : 'block';
-    triggerEditBtn.textContent = isOpen ? 'Edit' : 'Cancel';
+    triggerEditBtn.textContent = isOpen ? 'Change time' : 'Cancel';
     _apSchedEditorOpen = !isOpen;
   });
 
@@ -1333,6 +1363,7 @@ function _apDelete(jobId) {
     () => {
       // Optimistic: go back to list immediately
       _apSelectedJobId = null;
+      _apSetSubview(false);
       _rebuildSections();
       // Fire-and-forget the API call, refresh after
       fetch('/api/scheduler/jobs/' + jobId, { method: 'DELETE' })
@@ -1543,20 +1574,14 @@ function _apOpenNewScheduleModal(prefill = '') {
   _apNewFormOpen = true;
   apBody.textContent = '';
 
-  // Swap toolbar close button → back button while the form is open (mirrors
-  // _openJobDetail), so the form is scoped within the panel and dismissible.
-  const apCloseBtn = document.getElementById('ap-close-btn');
-  const apBackBtn = document.getElementById('ap-back-btn');
-  if (apCloseBtn) apCloseBtn.style.display = 'none';
-  if (apBackBtn) apBackBtn.style.display = 'flex';
-
   const _exitForm = () => {
-    if (apCloseBtn) apCloseBtn.style.display = '';
-    if (apBackBtn) apBackBtn.style.display = 'none';
+    _apSetSubview(false);
     document.removeEventListener('keydown', _keydown);
     _apNewFormOpen = false;
     _apRefresh();
   };
+  _apSetSubview(true);
+  const apBackBtn = document.getElementById('ap-back-btn');
   if (apBackBtn) apBackBtn._exitDetail = _exitForm;
 
   // Inline section container (matches the dark pane surface).
@@ -1568,7 +1593,7 @@ function _apOpenNewScheduleModal(prefill = '') {
   hdr.className = 'ap-new-sched-hdr';
   const title = document.createElement('div');
   title.className = 'ap-new-sched-title';
-  title.textContent = 'New Scheduled Task';
+  title.textContent = 'New scheduled task';
   hdr.append(title);
   section.appendChild(hdr);
 
@@ -1869,6 +1894,11 @@ function _apOpenNewScheduleModal(prefill = '') {
 
   // Esc to close the inline form (back to the list)
   const _keydown = (e) => {
+    // X can close the pane with the form still open; its Escape handler goes with it.
+    if (!_apNewFormOpen || !section.isConnected) {
+      document.removeEventListener('keydown', _keydown);
+      return;
+    }
     if (e.key === 'Escape') {
       e.preventDefault();
       _exitForm();
