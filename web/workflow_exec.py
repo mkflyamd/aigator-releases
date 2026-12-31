@@ -114,6 +114,11 @@ def build_step_prompt(node: PlanNode, upstream: str, memory: str, pins_prefix: s
 
 def step_skills(node: PlanNode, pin_skills: list[str]) -> list[str]:
     skills = [node.skill_id] if node.skill_id else []
+    if node.skill_id:
+        from routes.chat import _is_gated_runner, _skill_requires
+
+        # What the skill's own steps need, as a flat schedule gets; a runner is only ever chosen, never implied.
+        skills += [d for d in _skill_requires(node.skill_id) if d not in skills and not _is_gated_runner(d)]
     for sid in pin_skills:
         if sid not in skills:
             skills.append(sid)
@@ -222,12 +227,16 @@ def make_graph_run_fn(bg_run_fn: BgRunFn, judge_call: JudgeCall):
             run_saved = task_approvals.saved_in_step.get()
             token = task_approvals.saved_in_step.set(saved)
             refused_token = run_outcome.refused_in_run.set(refused)
+            skills = step_skills(node, pin_skills)
+            # Approved from chat as "no skill": the run must not work some out from the text.
+            pinned = {"infer_skills": False} if not skills and node.data.get("skill_free") else {}
             try:
                 collected = await collect_final_text(
                     bg_run_fn(
                         build_step_prompt(node, upstream, memory, pins_prefix),
-                        skills=step_skills(node, pin_skills),
+                        skills=skills,
                         model=model,
+                        **pinned,
                     ),
                     on_signal=lambda chunk: queue.put_nowait(("chunk", chunk)),
                 )

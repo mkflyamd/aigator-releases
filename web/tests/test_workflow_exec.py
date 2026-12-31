@@ -713,3 +713,52 @@ async def test_a_workflow_that_runs_out_of_time_says_so(dbs, monkeypatch):
 
     exc = await raised("j", slow)
     assert exc.run_reason == "The workflow ran out of time."
+
+
+# ── steps approved from chat run with the skills the card showed, no others ──
+
+
+async def test_a_step_approved_with_no_skill_does_not_get_skills_inferred(dbs):
+    seen = []
+
+    async def agent(prompt, skills=None, model=None, **kwargs):
+        seen.append((list(skills or []), kwargs))
+        yield sse({"token": "ok"})
+
+    graph = stamped(
+        [
+            n("t", "trigger", label="Fruit", type="interval", minutes="30"),
+            n("i", "if", question="Is there a citrus fruit?"),
+            n("a", "skill", id="", instruction="Say the calendar is quiet", skill_free=True),
+            n("b", "skill", id="", instruction="Read the calendar"),
+        ],
+        [e("t", "i"), e("i", "a", "yes"), e("i", "b", "no")],
+    )
+    await add_job("j", graph)
+    for task_id, answer in (("task-yes", "Yes"), ("task-no", "No")):
+        _, error = await run("j", agent, FakeJudge(answer), task_id=task_id)
+        assert error is None
+    # A builder step with no skill keeps today's behaviour; only the approved one is pinned to none.
+    assert seen == [([], {"infer_skills": False}), ([], {})]
+
+
+def test_a_step_gets_the_skills_its_skill_requires_but_no_runner(monkeypatch):
+    import shared
+    from workflow_runner import PlanNode
+
+    monkeypatch.setitem(shared.SKILL_REQUIRES, "email", ["calendar", "code_runner"])
+    node = PlanNode(id="a", type="skill", data={}, rank=0)
+    node.skill_id, node.instruction = "email", "Summarise it."
+    assert wx.step_skills(node, []) == ["email", "calendar"]
+
+
+async def test_a_background_run_told_not_to_infer_picks_no_skills():
+    import app
+
+    prompt = "Read my unread email"
+    assert await app._background_inferred_skills(prompt, [], infer_skills=False) == []
+    assert "email" in await app._background_inferred_skills(prompt, [])
+    assert await app._background_inferred_skills(prompt, ["calendar"]) == ["calendar"]
+    intent = {"skill": "email", "tool": "search_email"}
+    assert not app._direct_intent_in_approved_skills(intent, [], prompt, infer_skills=False)
+    assert app._direct_intent_in_approved_skills(intent, [], prompt)

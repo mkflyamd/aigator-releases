@@ -383,11 +383,26 @@ def _background_has_nonbuiltin_skills(skills: list[str] | None) -> bool:
     )
 
 
-def _direct_intent_in_approved_skills(intent: dict, skills: list[str] | None, prompt: str) -> bool:
+async def _background_inferred_skills(prompt: str, skills: list[str] | None, infer_skills: bool = True) -> list[str]:
+    """The skills a background run loads: the ones it was given, else worked out from the prompt."""
+    if skills:
+        return list(skills)
+    if not infer_skills:
+        return []
+    from routes.chat import _classify_skills_via_llm, _infer_skills_from_message
+
+    inferred = _infer_skills_from_message(prompt)
+    if not inferred and prompt.strip():
+        inferred = await asyncio.to_thread(_classify_skills_via_llm, prompt) or []
+    return inferred
+
+
+def _direct_intent_in_approved_skills(intent: dict, skills: list[str] | None, prompt: str,
+                                      infer_skills: bool = True) -> bool:
     """A scheduled run may dispatch a direct intent only for a skill the job was approved with."""
     from routes.chat import _infer_skills_from_message
 
-    approved = list(skills) if skills else _infer_skills_from_message(prompt)
+    approved = list(skills or []) or (_infer_skills_from_message(prompt) if infer_skills else [])
     allowed = set(shared._ALWAYS_ON_TOOLS)
     for skill_id in approved:
         allowed |= shared.SKILL_TOOLS_MAP.get(skill_id, set())
@@ -741,13 +756,12 @@ async def lifespan(app):
     loop_watchdog.start(asyncio.get_running_loop())
 
     async def _bg_run_fn(
-        prompt: str, skills: list[str] | None = None, model: str | None = None
+        prompt: str, skills: list[str] | None = None, model: str | None = None, infer_skills: bool = True
     ):
         import json as _json
         from agent_loop import _single_agent_loop
         from routes.chat import (
             _GATED_DEP_SKILLS, _append_google_account_context, _filter_tools, _gated_runner_id,
-            _infer_skills_from_message,
         )
         from skill_router import match_intent, execute_direct
         from tool_pipeline import expand_google_umbrella, select_tools_with_budget
@@ -770,7 +784,7 @@ async def lifespan(app):
         # ── Skill Router: try direct dispatch first ──────────────
         _nonbuiltin_in_play = _background_has_nonbuiltin_skills(skills)
         intent = None if _nonbuiltin_in_play else match_intent(prompt)
-        if intent and not _direct_intent_in_approved_skills(intent, skills, prompt):
+        if intent and not _direct_intent_in_approved_skills(intent, skills, prompt, infer_skills):
             intent = None
         if intent:
             direct = await execute_direct(intent, execute_tool, user_message=prompt)
@@ -793,13 +807,7 @@ async def lifespan(app):
 
         # ── Standard path: filtered tools ────────────────────────
         # Use pre-captured skills from scheduler if available; fall back to inference
-        if skills:
-            inferred = list(skills)
-        else:
-            inferred = _infer_skills_from_message(prompt)
-            if not inferred and prompt.strip():
-                from routes.chat import _classify_skills_via_llm
-                inferred = await asyncio.to_thread(_classify_skills_via_llm, prompt) or []
+        inferred = await _background_inferred_skills(prompt, skills, infer_skills)
         # Always filter — never fall back to ALL tools
         # A runner (Python or shell) runs only if the schedule approval named it; nobody is here to approve one now.
         _approved_runners = {_gated_runner_id(s) for s in (skills or [])}

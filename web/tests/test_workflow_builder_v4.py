@@ -1388,3 +1388,48 @@ def test_wiring_marks_every_node_and_read_only_hides_the_insert_buttons():
     assert re.search(r"S\.wire\.moved && S\.wire\.k !== k\)\s*o\.cls =", SRC)
     assert re.search(r"\.rf-node\.nodrop\s*\{[^}]*opacity:\s*0?\.5", SRC)
     assert re.search(r"#canvas\.ro \.eb\s*\{\s*display:\s*none", SRC)
+
+
+@pytest.mark.parametrize("memory", [False, True])
+@pytest.mark.parametrize("branching", [True, False])
+def test_a_schedule_built_from_chat_reopens_with_the_same_nodes(tmp_path, branching, memory):
+    import json
+
+    import schedule_steps
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    plain = {"type": "step", "instruction": "Say nothing new."}
+    mail = {"type": "step", "skill": "email", "instruction": "List unread mail."}
+    steps = [mail, plain]
+    if branching:
+        steps = [mail, {"type": "if", "question": "Any mail?",
+                        "yes": [{"type": "parallel", "branches": [[mail], [plain]]}], "no": [plain]}]
+    graph = schedule_steps.to_graph("Unread", {"type": "cron", "hour": "8", "minute": 0},
+                                    schedule_steps.check(steps), memory)
+    script = _RUNNER.split("// 1. legacy")[0] + (
+        "t.setFlow(true); t.hydrate(input.G);\n"
+        "const g = t.emitGraph();\n"
+        "const report = { graph: g, health: t.healthIssues(), issues: t.validateGraph(g, true) };\n"
+        "process.stdout.write(JSON.stringify(report), () => process.exit(0));\n"
+    )
+    (tmp_path / "runner.js").write_text(script, encoding="utf-8")
+    (tmp_path / "input.json").write_text(json.dumps({"script": _inline_scripts()[-1], "G": graph}), encoding="utf-8")
+    r = subprocess.run([node, str(tmp_path / "runner.js"), str(tmp_path / "input.json")],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 0, r.stderr
+    report = json.loads(r.stdout.strip().splitlines()[-1])
+    saved = report["graph"]
+    # The builder must accept it as it is, or Schedule is greyed out until the user rewires it.
+    assert report["health"] == [] and report["issues"] == []
+
+    def shape(g):
+        steps = [n for n in g["nodes"] if n["type"] in ("skill", "if", "parallel", "merge")]
+        return ([(n["type"], (n.get("data") or {}).get("instruction"), (n.get("data") or {}).get("question"),
+                  bool((n.get("data") or {}).get("skill_free"))) for n in steps], len(g["edges"]))
+
+    assert shape(saved)[0] == shape(graph)[0]
+    assert any(n["type"] == "memory" for n in saved["nodes"]) is memory
+    if branching:
+        assert shape(saved)[1] == shape(graph)[1]

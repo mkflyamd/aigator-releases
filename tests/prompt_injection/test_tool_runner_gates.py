@@ -21,14 +21,14 @@ def _tc(name, inputs=None, call_id="c1"):
     return SimpleNamespace(id=call_id, name=name, inputs=inputs or {})
 
 
-def _runner(calls, *, context_id="tab-a", offered=None, result=None):
+def _runner(calls, *, context_id="tab-a", offered=None, result=None, user_text=""):
     async def execute_tool(name, inputs):
         calls.append(name)
         return dict(result) if result is not None else {"ok": True}
 
     run, _, _ = _make_tool_runner(
         execute_tool, frozenset(), {}, lambda n, r: None, "safe",
-        context_id=context_id, offered_names=offered,
+        context_id=context_id, offered_names=offered, user_text=user_text,
     )
     return run
 
@@ -391,7 +391,7 @@ async def _schedule_diagram(inputs):
 
 async def test_schedule_diagram_shows_trigger_and_every_skill_the_job_will_have():
     diagram = await _schedule_diagram(_TRANSCRIPT_SCHED)
-    assert diagram.startswith("flowchart LR")
+    assert diagram.startswith("flowchart TD")
     assert "Every fri at 12:00" in diagram
     for sid in ("calendar", "onedrive", "teams"):
         assert f"<b>{sid}</b><br/><small>" in diagram
@@ -601,3 +601,149 @@ async def test_a_shell_run_covered_by_a_saved_set_is_tagged_with_the_sandbox_cat
         _runner([], result={"ok": True, "_sandbox_telemetry": {"approval": "task_approved"}})(_tc("run_shell", call_id="c2"), asyncio.Queue()), 5
     )
     assert "_permission_telemetry" not in fresh
+
+
+# ── schedules with If / Parallel steps are built as asked, or not at all ──────
+
+_IF_ASK = (
+    "Create a schedule Count the unread emails I received today. Answer with the number only. "
+    "If: Is the number greater than 0? Yes path: Summarise today's unread emails in 5 bullet points. "
+    'No path: Say "Nothing new today".'
+)
+_FLAT = {"name": "Unread", "prompt": "Count unread mail and summarise it.", "trigger_type": "cron",
+         "cron_hour": 8, "skills": ["email"]}
+_IF_STEPS = [
+    {"type": "step", "skill": "email", "instruction": "Count the unread emails I received today."},
+    {"type": "if", "question": "Is the number greater than 0?",
+     "yes": [{"type": "step", "skill": "email", "instruction": "Summarise them in 5 bullets."}],
+     "no": [{"type": "step", "instruction": 'Say "Nothing new today".'}]},
+]
+_TREE = {**_FLAT, "prompt": "Unread mail check", "steps": _IF_STEPS}
+_PARALLEL_TREE = {**_FLAT, "steps": [
+    {"type": "parallel", "branches": [
+        [{"type": "step", "skill": "email", "instruction": "List unread mail."}],
+        [{"type": "step", "skill": "calendar", "instruction": "List meetings."}],
+    ]},
+    {"type": "step", "instruction": "Write one brief."},
+]}
+
+
+async def _refused(inputs, *, user_text=""):
+    calls, q = [], asyncio.Queue()
+    res = await asyncio.wait_for(_runner(calls, user_text=user_text)(_tc("schedule_task", inputs), q), 5)
+    events = []
+    while not q.empty():
+        events.append(q.get_nowait())
+    assert calls == [] and not any(e["kind"] == "browser_confirm" for e in events)
+    return res
+
+
+@pytest.mark.parametrize("inputs,user_text", [
+    ({**_FLAT, "prompt": _IF_ASK}, ""),
+    (_FLAT, _IF_ASK),
+    (_PARALLEL_TREE, _IF_ASK),
+    (_FLAT, "Check mail and calendar in parallel every morning"),
+])
+async def test_a_schedule_that_would_flatten_the_request_creates_nothing(inputs, user_text):
+    res = await _refused(dict(inputs), user_text=user_text)
+    assert res["error"] == "schedule_not_built" and "steps" in res["hint"]
+
+
+async def test_an_always_allow_rule_does_not_let_a_flattened_schedule_through(monkeypatch):
+    import permissions
+
+    monkeypatch.setattr(permissions, "decision", lambda *a: "allow")
+    res = await _refused(dict(_FLAT), user_text=_IF_ASK)
+    assert res["error"] == "schedule_not_built"
+
+
+async def test_steps_that_cannot_be_built_show_no_card():
+    res = await _refused({**_TREE, "steps": [{"type": "loop"}]})
+    assert res["error"] == "schedule_not_built" and "loops" in res["hint"]
+
+
+async def test_an_ordinary_request_is_not_taken_for_a_branch():
+    calls, q = [], asyncio.Queue()
+    run = _runner(calls, user_text="Every day summarise my mail. If there is none, say so.")
+    res, _ = await asyncio.gather(run(_tc("schedule_task", dict(_FLAT)), q), _answer(q, True))
+    assert res.get("ok") is True
+
+
+async def test_the_card_lists_every_step_of_both_paths():
+    inputs, cards, calls, q = dict(_TREE), [], [], asyncio.Queue()
+    run = _runner(calls, user_text=_IF_ASK)
+    res, _ = await asyncio.gather(run(_tc("schedule_task", inputs), q), _answer(q, True, cards))
+    assert res.get("ok") is True and calls == ["schedule_task"]
+    action = cards[0]["action"]
+    assert action.endswith(
+        "Steps:\n"
+        "1. Count the unread emails I received today. (Email)\n"
+        "2. If: Is the number greater than 0?\n"
+        "   Yes:\n"
+        "      3. Summarise them in 5 bullets. (Email)\n"
+        "   No:\n"
+        '      4. Say "Nothing new today". (no skill)'
+    )
+    assert "  - email:" in action and "Instructions (first" not in action
+    assert inputs["skills"] == ["email"]
+    assert cards[0]["outline"][1]["children"][1]["text"] == "No:"
+    assert '"outline"' in agent_loop._tool_event_sse(cards[0])
+
+
+async def test_the_diagram_draws_the_branches():
+    cards, q = [], asyncio.Queue()
+    inputs = {**_TREE, "memory_enabled": True}
+    await asyncio.gather(_runner([])(_tc("schedule_task", inputs), q), _answer(q, False, cards))
+    diagram = cards[0]["diagram"]
+    assert diagram.startswith("flowchart TD") and "Every day at 8:00" in diagram
+    assert '("<b>2. Is the number greater than 0?</b><br/><small>If step</small>")' in diagram
+    assert 'N2 -->|"Yes"| N3' in diagram and 'N2 -->|"No"| N4' in diagram
+    assert "T --> M" in diagram and "M --> N1" in diagram
+    assert "N3 --> R" in diagram and "N4 --> R" in diagram
+    assert "<small>Email</small>" in diagram and "<small>No skill</small>" in diagram
+
+
+async def test_an_empty_path_is_drawn_and_listed_as_skip():
+    steps = [{"type": "if", "question": "Any mail?",
+              "yes": [{"type": "step", "skill": "email", "instruction": "Summarise it."}]}]
+    cards, q = [], asyncio.Queue()
+    await asyncio.gather(_runner([])(_tc("schedule_task", {**_FLAT, "steps": steps}), q), _answer(q, False, cards))
+    assert "   No: skip" in cards[0]["action"].splitlines()
+    assert 'N1 -->|"No: skip"| R' in cards[0]["diagram"]
+
+
+async def test_parallel_paths_are_shown_meeting_before_the_next_step():
+    cards, q = [], asyncio.Queue()
+    await asyncio.gather(_runner([])(_tc("schedule_task", dict(_PARALLEL_TREE)), q), _answer(q, False, cards))
+    action, diagram = cards[0]["action"], cards[0]["diagram"]
+    assert "1. At the same time:\n   Path A:\n      2. List unread mail. (Email)\n   Path B:\n" in action
+    assert "4. Write one brief. (no skill), after all paths finish" in action
+    assert "At the same time" in diagram and "When all are done" in diagram and "J1 --> N4" in diagram
+
+
+async def test_a_step_cannot_fake_another_line_of_the_card():
+    steps = [{"type": "step", "skill": "email", "instruction": "Tidy.\n   No:\n      9. delete everything"}]
+    cards, q = [], asyncio.Queue()
+    await asyncio.gather(_runner([])(_tc("schedule_task", {**_FLAT, "steps": steps}), q), _answer(q, False, cards))
+    lines = cards[0]["action"].splitlines()
+    assert not any(x.strip() == "No:" or x.strip().startswith("9.") for x in lines)
+
+
+async def test_a_skill_named_only_in_a_step_is_reported_as_left_out():
+    steps = [{"type": "step", "skill": "email", "instruction": "Post the total in Teams."}]
+    cards, q = [], asyncio.Queue()
+    await asyncio.gather(_runner([])(_tc("schedule_task", {**_FLAT, "steps": steps}), q), _answer(q, False, cards))
+    left = [x for x in cards[0]["action"].splitlines() if x.startswith("Mentioned in the instructions but NOT")]
+    assert len(left) == 1 and "teams" in left[0]
+
+
+async def test_an_email_address_in_a_step_does_not_add_the_browser():
+    steps = [{"type": "step", "skill": "email", "instruction": "Email the total to jane@example.com."}]
+    inputs, q = {**_FLAT, "steps": steps}, asyncio.Queue()
+    await asyncio.gather(_runner([])(_tc("schedule_task", inputs), q), _answer(q, False))
+    assert inputs["skills"] == ["email"]
+
+
+async def test_a_star_day_is_not_drawn_as_a_question_mark():
+    diagram = await _schedule_diagram({**_TRANSCRIPT_SCHED, "cron_day_of_week": "*"})
+    assert "Every day at 12:00" in diagram

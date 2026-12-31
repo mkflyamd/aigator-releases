@@ -175,6 +175,8 @@ Parse their natural language into structured parameters:
 
 A scheduled job runs unattended and cannot ask anything. Settle every open choice (notebook, folder, account, scope) with the user BEFORE calling `schedule_task`, using `ask_user`, and write the chosen values into the job prompt. End the job prompt with: "This run is unattended: never ask questions; use the values above; if you cannot continue, make the first line of your reply 'NEEDS YOUR INPUT: <question>'."
 
+A request with a condition ("if ..., otherwise ...", "Yes path / No path") or with work done in parallel needs `steps`, so the saved job has real If and parallel nodes. Never fold the branches into `prompt`. If `steps` cannot express what was asked (loops, for-each, retries, waiting for a reply, approvals), say that chat cannot build it yet and that the workflow builder is the place, and create nothing.
+
 After creating a schedule, confirm with the schedule name, frequency in plain English, token budget, and mention the Agents pane.
 
 When the user asks "what's scheduled?" or "show my agents", use the `list_schedules` tool.

@@ -22518,15 +22518,40 @@ async function _renderConfirmDiagram(box, diagram) {
     );
     box.innerHTML = svg;
     box.style.display = 'block';
+    // A wide flow scrolls sideways; below 80% its text stops being readable.
+    const drawn = box.querySelector?.('svg');
+    const width = drawn?.viewBox?.baseVal?.width;
+    if (width) drawn.style.minWidth = `${Math.round(width * 0.8)}px`;
   } catch (e) {
     console.warn('Confirm card diagram not shown:', e);
     box.remove();
   }
 }
 
+// Branching schedules list their steps nested; `action` carries the same list as flat text.
+function _confirmSteps(action, outline) {
+  if (!outline?.length) return { detail: action, list: null };
+  const build = (items) => {
+    const list = document.createElement('ul');
+    list.className = 'confirm-card-steps';
+    for (const item of items) {
+      const row = document.createElement('li');
+      row.textContent = item.text;
+      if (item.children?.length) row.append(build(item.children));
+      list.append(row);
+    }
+    return list;
+  };
+  const at = action.indexOf('\nSteps:\n');
+  return {
+    detail: at < 0 ? action : action.slice(0, at + '\nSteps:'.length),
+    list: build(outline),
+  };
+}
+
 function _showBrowserConfirmCard(
   msgDiv,
-  { confirm_id, action, title, allow_label, deny_label, diagram, card: scopeOpts },
+  { confirm_id, action, title, allow_label, deny_label, diagram, outline, card: scopeOpts },
   ownerTabId,
 ) {
   const text = _confirmCardText({ title, allow_label, deny_label });
@@ -22574,9 +22599,11 @@ function _showBrowserConfirmCard(
 
   const detail = document.createElement('div');
   detail.className = 'confirm-card-detail';
-  detail.textContent = action;
+  const steps = _confirmSteps(action, outline);
+  detail.textContent = steps.detail;
 
   textWrap.append(titleEl, detail);
+  if (steps.list) textWrap.append(steps.list);
   if (diagram) {
     const diagramBox = document.createElement('div');
     diagramBox.dataset.confirmDiagram = '1';

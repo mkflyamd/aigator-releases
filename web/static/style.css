@@ -5620,6 +5620,18 @@ body.gator-chat-expanded .gator-expand-btn {
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
+.confirm-card-steps {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.confirm-card-steps .confirm-card-steps {
+  margin: 0;
+  padding-left: 14px;
+}
 .confirm-card-actions {
   grid-column: 1 / -1;
   display: flex;
@@ -27272,6 +27284,12 @@ body.tab-fullscreen {
   color: var(--text-muted) !important;
   font-size: 0.82em;
   font-weight: 400;
+}
+.confirm-diagram .edgeLabel,
+.confirm-diagram .edgeLabel p,
+.confirm-diagram .labelBkg {
+  background: var(--surface2) !important;
+  color: var(--text) !important;
 }
 .confirm-diagram .flowchart-link {
   stroke: var(--text-muted) !important;

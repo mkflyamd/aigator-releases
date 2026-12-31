@@ -2359,7 +2359,7 @@
               nu = 'u' + ++uidSeq;
             if (s.type === 'unsupported') return;
             commit(function () {
-              var c = { uid: nu, id: s.id, ins: s.ins, holder: s.holder };
+              var c = { uid: nu, id: s.id, ins: s.ins, holder: s.holder, noSkill: s.noSkill };
               if (s.type) c.type = s.type;
               if (s.q !== undefined) c.q = s.q;
               S.steps.splice(i + 1, 0, c);
@@ -4786,7 +4786,7 @@
                 position: pos,
                 data:
                   t === 'skill'
-                    ? { id: s.id, instruction: s.ins }
+                    ? skillData(s)
                     : t === 'if'
                       ? { question: s.q || '' }
                       : t === 'merge'
@@ -4823,6 +4823,12 @@
           }
           return g;
         }
+        // A step approved in chat as "no skill" stays that way until a skill is picked for it.
+        function skillData(s) {
+          var data = { id: s.id, instruction: s.ins };
+          if (s.noSkill && !s.id) data.skill_free = true;
+          return data;
+        }
         function emitGraph() {
           if (S.edges) return emitFlowGraph();
           var nodes = [],
@@ -4840,7 +4846,7 @@
               id: id,
               type: 'skill',
               position: nodePos(s.uid, i + 1),
-              data: { id: s.id, instruction: s.ins },
+              data: skillData(s),
             });
             edges.push({ id: 'e' + i, source: prev, target: id });
             prev = id;
@@ -5031,7 +5037,12 @@
             } else {
               var st;
               if (t === 'skill' || t === 'step')
-                st = { id: d.id || '', ins: d.instruction || '', holder: !d.id };
+                st = {
+                  id: d.id || '',
+                  ins: d.instruction || '',
+                  holder: !d.id,
+                  noSkill: d.skill_free === true,
+                };
               else if (t === 'if')
                 st = { type: 'if', q: typeof d.question === 'string' ? d.question : '' };
               else if (t === 'parallel') st = { type: 'parallel' };
@@ -5150,6 +5161,7 @@
                 id: (n.data && n.data.id) || '',
                 ins: (n.data && n.data.instruction) || '',
                 holder: !(n.data && n.data.id),
+                noSkill: !!(n.data && n.data.skill_free === true),
               }); // id-less prompt holder (chat jobs)
               if (validPos(n.position)) saved[su] = asPos(n.position);
               else okPos = false;

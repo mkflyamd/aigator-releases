@@ -672,6 +672,16 @@ def _clean_card_text(value, limit: int) -> str:
     return text[:limit] + "..." if len(text) > limit else text
 
 
+def _message_text(msg) -> str:
+    content = (msg or {}).get("content")
+    if isinstance(content, list):
+        content = "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return content if isinstance(content, str) else ""
+
+
+_NO_FLAT_SCHEDULE = ("If what the user asked cannot be expressed as `step`, `if` and `parallel` items, tell them "
+                     "chat cannot build it yet and the workflow builder can. Never schedule a flattened version.")
+
 _ASK_USER_MAX_OPTIONS = 4
 
 _RUNNER_CARD_NAMES = {"code_runner": "the Python code runner", "shell_runner": "the shell runner"}
@@ -782,7 +792,7 @@ def _tool_event_sse(evt: dict) -> str | None:
     if kind == "browser_hitl":
         return f"data: {json.dumps({'browser_hitl': evt['state']})}\n\n"
     if kind == "browser_confirm":
-        card = {k: evt[k] for k in ("confirm_id", "action", "title", "allow_label", "deny_label", "diagram", "category", "card") if k in evt}
+        card = {k: evt[k] for k in ("confirm_id", "action", "title", "allow_label", "deny_label", "diagram", "outline", "category", "card") if k in evt}
         return f"data: {json.dumps({'browser_confirm': card})}\n\n"
     if kind == "browser_confirm_expired":
         return f"data: {json.dumps({'browser_confirm_expired': evt['confirm_id']})}\n\n"
@@ -792,12 +802,14 @@ def _tool_event_sse(evt: dict) -> str | None:
 
 
 def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _SLACK_SAFE_MSG,
-                      *, context_id: str | None = None, offered_names: frozenset[str] | None = None):
+                      *, context_id: str | None = None, offered_names: frozenset[str] | None = None,
+                      user_text: str = ""):
     """Returns (_run_tool_block, _run_all_into_queue, _SENTINEL) closures."""
     import content_guard
     import data_sources
     import permissions
     import people_context
+    import schedule_steps
     _people_seen: dict[str, dict] = {}
     _SENTINEL = object()
     _offered = set(offered_names) if offered_names is not None else None
@@ -820,7 +832,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
 
     async def _request_browser_confirm(action: str, event_queue, *, title=None,
                                        allow_label=None, deny_label=None, diagram=None,
-                                       category=None, subject="", default_scope="tab") -> str:
+                                       category=None, subject="", default_scope="tab", outline=None) -> str:
         """Suspend execution, ask user to allow/cancel.
 
         Returns "" when denied, else the scope that took effect ("always", "tab", "once"),
@@ -833,7 +845,8 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         _pending_confirms[confirm_id] = (event, result)
         try:
             evt = {"kind": "browser_confirm", "confirm_id": confirm_id, "action": action}
-            for k, v in (("title", title), ("allow_label", allow_label), ("deny_label", deny_label), ("diagram", diagram)):
+            for k, v in (("title", title), ("allow_label", allow_label), ("deny_label", deny_label),
+                         ("diagram", diagram), ("outline", outline)):
                 if v:
                     evt[k] = v
             card = permissions.card_options(category) if category and context_id else None
@@ -908,14 +921,14 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         import shared as _shared
         return skill_id in _shared.SKILL_TOOLS_MAP or skill_id in _shared.SKILL_PROMPTS
 
-    def _schedule_skill_view(inputs: dict):
+    def _schedule_skill_view(inputs: dict, tree: list | None = None):
         """(skills the job has, how many more were cut, [(skill left out, trigger word)]) - all cleaned."""
         from routes.chat import _SKILL_KEYWORDS, _infer_skills_from_message, _without_email_addresses
         skills = inputs.get("skills") or []
         chosen = [_clean_card_text(x, 40) for x in skills[:10]] if isinstance(skills, list) else []
         extra = max(len(skills) - 10, 0) if isinstance(skills, list) else 0
         # The model picks skills; keywords in the instructions can show one it left out.
-        prompt_text = str(inputs.get("prompt") or "")
+        prompt_text = schedule_steps.all_text(tree) if tree else str(inputs.get("prompt") or "")
         lowered = _without_email_addresses(prompt_text.lower())
         left_out = []
         for sid in _infer_skills_from_message(prompt_text):
@@ -958,7 +971,11 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         if any(sid not in have for sid in chosen):
             inputs["skills"] = chosen
 
-    def _schedule_card_action(inputs: dict) -> str:
+    def _skill_name(skill_id: str) -> str:
+        from routes.workflow import _PALETTE_LABELS
+        return _clean_card_text(_PALETTE_LABELS.get(skill_id, skill_id.replace("_", " ").title()), 40)
+
+    def _schedule_card_action(inputs: dict, tree: list | None = None) -> str:
         """Card text for a schedule. Every field is model-controlled: each one is cut, stripped of
         control characters and "|", and shown in a fixed order so a long name cannot fake the rest."""
         clean = _clean_card_text
@@ -975,7 +992,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             when = trigger or "(not given)"
         import shared as _shared
 
-        chosen, extra, left_out = _schedule_skill_view(inputs)
+        chosen, extra, left_out = _schedule_skill_view(inputs, tree)
         lines = [f"Name: {clean(inputs.get('name', ''), 80)}", f"Trigger: {when}"]
         if chosen:
             lines.append("Skills this job can use (it gets only these tools):")
@@ -1020,10 +1037,14 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 "stored in a knowledge graph and recalled on future runs"
             )
         lines.append("It will run on its own later without asking again")
-        lines.append(f"Instructions (first 300 characters): {clean(inputs.get('prompt') or '', 300)}")
+        if tree:
+            outline = schedule_steps.card_outline(tree, clean=clean, name_of=_skill_name)
+            lines += ["Steps:", schedule_steps.outline_text(outline)]
+        else:
+            lines.append(f"Instructions (first 300 characters): {clean(inputs.get('prompt') or '', 300)}")
         return "\n".join(lines)
 
-    def _schedule_card_diagram(inputs: dict) -> str:
+    def _schedule_card_diagram(inputs: dict, tree: list | None = None) -> str:
         """Mermaid text for the schedule card. Only labels from cleaned, allow-listed characters are used and
         node ids are generated here, so model text cannot add nodes, links or directives."""
         import shared as _shared
@@ -1033,7 +1054,8 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
 
         when = "when: " + label(inputs.get("trigger_type") or "not given", 20)
         if inputs.get("trigger_type") == "cron":
-            when = (f"Every {label(inputs.get('cron_day_of_week') or 'day', 30)} at "
+            day = inputs.get("cron_day_of_week")
+            when = (f"Every {label(day if day and day != '*' else 'day', 30)} at "
                     f"{label(inputs.get('cron_hour', '*'), 5)}:{label(str(inputs.get('cron_minute', 0)).zfill(2), 5)}")
         elif inputs.get("trigger_type") == "interval":
             when = f"Every {label(inputs.get('interval_minutes', '?'), 10)} minutes"
@@ -1045,9 +1067,12 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             text = f"<b>{title}</b>" + (f"<br/><small>{sub}</small>" if sub else "")
             return f'  {node_id}("{text}"):::{kind}'
 
-        chosen, extra, left_out = _schedule_skill_view(inputs)
         memory = inputs.get("memory_enabled") is True
-        out = ["flowchart LR", node("trigger", "T", when, "Starts the job")]
+        if tree:
+            return schedule_steps.card_diagram(tree, when=when, memory=memory, clean=_clean_card_text,
+                                               name_of=_skill_name, known=_skill_known)
+        chosen, extra, left_out = _schedule_skill_view(inputs)
+        out = ["flowchart TD", node("trigger", "T", when, "Starts the job")]
         if memory:
             out += [
                 node("memory", "M", "\U0001f9e0 Memory",
@@ -1083,13 +1108,41 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 },
                 "Scheduling is not allowed in an unattended run",
             )
-        _add_inferred_schedule_skills(tc.inputs)
+        inputs = tc.inputs if isinstance(tc.inputs, dict) else {}
+        # Checked before any card or saved rule: what cannot be built as asked is not created at all.
+        tree, steps = None, inputs.get("steps")
+        if steps not in (None, []):
+            try:
+                tree = schedule_steps.check(steps)
+            except schedule_steps.StepsError as e:
+                return await _early_error(
+                    tc, event_queue,
+                    {"error": "schedule_not_built",
+                     "hint": f"{e} Nothing was scheduled. Fix `steps` and call again. {_NO_FLAT_SCHEDULE}"},
+                    "The schedule could not be built",
+                )
+        asked = schedule_steps.asked_flow(f"{inputs.get('prompt') or ''}\n{user_text}")
+        missing = asked - (schedule_steps.kinds_in(tree) if tree else set())
+        if missing:
+            kinds = " and ".join(f"`{kind}`" for kind in sorted(missing))
+            return await _early_error(
+                tc, event_queue,
+                {"error": "schedule_not_built",
+                 "hint": (f"The user asked for {kinds} steps and this call has none, so nothing was created. Call "
+                          f"schedule_task again with `steps` that include {kinds}. {_NO_FLAT_SCHEDULE}")},
+                "The schedule was missing the branches asked for",
+            )
+        if tree:
+            inputs["skills"] = schedule_steps.job_skills(tree)
+        else:
+            _add_inferred_schedule_skills(tc.inputs)
         if _allowed_now("schedule_task"):
             return None
         if await _request_browser_confirm(
-            _schedule_card_action(tc.inputs or {}), event_queue,
+            _schedule_card_action(inputs, tree), event_queue,
             title="Allow AI Gator to schedule a task?", allow_label="Allow", deny_label="Deny",
-            diagram=_schedule_card_diagram(tc.inputs or {}),
+            diagram=_schedule_card_diagram(inputs, tree),
+            outline=schedule_steps.card_outline(tree, clean=_clean_card_text, name_of=_skill_name) if tree else None,
             category="schedule_task", default_scope="once",
         ):
             return None
@@ -1585,6 +1638,7 @@ async def _single_agent_loop(
     _run_tool_block, _run_all_into_queue, _SENTINEL = _make_tool_runner(
         execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _SLACK_SAFE_MSG,
         context_id=context_id, offered_names=_offered_tool_names(normalized_tools),
+        user_text=_message_text(turn_user_msg),
     )
     _total_input = 0
     _total_output = 0
@@ -2236,6 +2290,7 @@ async def run_three_agent_loop(
     _run_tool_block, _run_all_into_queue, _SENTINEL = _make_tool_runner(
         execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _SLACK_SAFE_MSG,
         context_id=context_id, offered_names=_offered_tool_names(normalized_tools),
+        user_text=_message_text(turn_user_msg),
     )
 
     def _budget_ok():
