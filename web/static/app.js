@@ -6729,7 +6729,7 @@ function _approvalVerbs(details) {
     done: copy ? 'Copied' : 'Moved',
     note: copy
       ? 'A copy is made and the original stays where it is.'
-      : "Gator copies instead of moving if the file is locked, is in another person's OneDrive, or its owner cannot be checked. Otherwise the file is moved, also out of a team or site library.",
+      : "The file will be moved, even out of a team or site library. Gator copies it instead, and leaves the original, if it is locked, in another person's OneDrive, or its owner cannot be checked.",
   };
 }
 
@@ -6879,7 +6879,7 @@ function _buildApprovalCard(a) {
     const why = {
       locked: 'The file was open or locked',
       not_owner: "The file is in another person's OneDrive",
-      owner_unchecked: 'Gator could not check whose file this is',
+      owner_unchecked: "The file's owner could not be checked",
     }[r.reason];
     if (r.unconfirmed) {
       setState('unconfirmed', 'Check the destination folder before you try again.' + leftover);

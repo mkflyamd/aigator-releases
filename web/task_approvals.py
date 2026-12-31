@@ -189,7 +189,9 @@ def describe_call(tool: str, inputs: dict) -> dict:
     new_name = _plain(inputs.get("new_name") or "")
     folder_name = _plain(_name_of(folder, ""))
     source_name = _plain(_name_of(source_folder, ""))
-    source_name = "the top folder" if source_name == "root" else source_name
+    folder_name, source_name = (
+        "the top folder" if name == "root" else name for name in (folder_name, source_name)
+    )
     verb = "Copy" if mode == "copy" else "Move"
     return {
         "mode": mode,

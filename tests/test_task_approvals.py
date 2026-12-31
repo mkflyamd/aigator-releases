@@ -302,6 +302,15 @@ def test_the_card_names_the_current_file_and_the_destination_owner(monkeypatch):
     assert out["source_version"] == SEEN
 
 
+def test_a_move_to_the_top_of_a_drive_names_the_top_folder(monkeypatch):
+    from skills.onedrive import tools
+
+    monkeypatch.setattr(tools, "_tool_get_onedrive_item", lambda drive, item: {"name": "root"})
+    monkeypatch.setattr(ta, "current_version", lambda inputs: dict(SEEN))
+    monkeypatch.setattr(ta, "_owner_of", lambda drive, folder: "")
+    assert REAL_DESCRIBE("file_transfer", {**MOVE, "mode": "move"})["folder_name"] == "the top folder"
+
+
 def test_the_card_names_the_file_from_its_version_when_the_item_read_fails(monkeypatch):
     from skills.onedrive import tools
 

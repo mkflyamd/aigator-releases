@@ -123,12 +123,18 @@ def node_label(node: PlanNode) -> str:
     return node.type.title()
 
 
+APPROVAL_WAIT = (
+    "Waiting for your approval. The steps that depend on this one did not run, "
+    "and approving will not start them."
+)
+
+
 def failure_message(plan, result) -> str:
     if result.status == "timeout":
         head = "The workflow ran out of time."
     else:
         failed = [
-            f'"{node_label(plan.nodes[nid])}" failed: {err}'
+            f'"{node_label(plan.nodes[nid])}"{":" if err == APPROVAL_WAIT else " failed:"} {err}'
             for nid, err in result.errors.items()
             if nid in plan.nodes
         ]
@@ -213,7 +219,7 @@ def make_graph_run_fn(bg_run_fn: BgRunFn, judge_call: JudgeCall):
                 task_approvals.saved_in_step.reset(token)
             stats[node.id] = collected
             if saved:
-                raise RuntimeError("Waiting for your approval, so the steps that depend on this one did not run.")
+                raise RuntimeError(APPROVAL_WAIT)
             if collected.exhausted is not None:
                 raise RuntimeError(f"Stopped at the {collected.exhausted}-step limit before finishing.")
             first_line = collected.text.strip().splitlines()[0:1]

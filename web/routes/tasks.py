@@ -172,7 +172,7 @@ async def approve_saved_action(approval_id: str):
 
     row = await task_approvals.claim(approval_id)
     if row is None:
-        raise HTTPException(409, "This approval is no longer open. It may have been handled or expired.")
+        raise HTTPException(409, "This request is no longer open. It was already handled, or it expired.")
     try:
         problem = await _asyncio.to_thread(task_approvals.source_problem, row)
     except task_approvals.SourceUnreadable:
@@ -203,7 +203,7 @@ async def skip_saved_action(approval_id: str):
     import task_approvals
 
     if not await task_approvals.skip(approval_id):
-        raise HTTPException(409, "This approval is no longer open.")
+        raise HTTPException(409, "This request is no longer open. It was already handled, or it expired.")
     return {"approval_id": approval_id, "status": task_approvals.SKIPPED}
 
 

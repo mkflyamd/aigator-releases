@@ -560,7 +560,11 @@ async def test_a_step_waiting_for_approval_does_not_let_its_dependents_run(dbs, 
         yield sse({"token": "Saved for you to approve."})
 
     _, error = await run("j", saving, FakeJudge("Yes"))
-    assert "Waiting for your approval" in error
+    assert (
+        '": Waiting for your approval. The steps that depend on this one did not run, '
+        "and approving will not start them."
+    ) in error
+    assert "failed:" not in error
     assert len(prompts) == 1
     r = await rows()
     assert r["a"]["status"] == "failed" and r["c"]["status"] == "blocked"

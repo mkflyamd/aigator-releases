@@ -246,7 +246,7 @@ const ok = (body) => ({ ok: true, json: async () => body });
     ['', still],
     ['locked', 'The file was open or locked, so Gator copied it. ' + still],
     ['not_owner', "The file is in another person's OneDrive, so Gator copied it. " + still],
-    ['owner_unchecked', 'Gator could not check whose file this is, so Gator copied it. ' + still],
+    ['owner_unchecked', "The file's owner could not be checked, so Gator copied it. " + still],
   ]) {
     t = await kickerAfter(
       ok({ status: 'approved', result: { status: 'copied', reason, message: 'for the model' } }),
