@@ -1228,6 +1228,9 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             if not version or version.get("missing"):
                 _log.warning("not saving %s for approval: the file could not be read", tc.name)
                 return False
+            if not details.get("folder_name"):
+                _log.warning("not saving %s for approval: the destination folder could not be read", tc.name)
+                return False
             await task_approvals.record(task_id, tool, inputs, details)
             return True
         except Exception:

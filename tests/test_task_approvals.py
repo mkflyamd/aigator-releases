@@ -260,6 +260,22 @@ async def test_a_file_that_cannot_be_read_is_not_offered_for_approval(monkeypatc
     assert await ta.list_for_task("task-1") == []
 
 
+async def test_a_move_to_a_folder_that_cannot_be_read_is_not_saved(monkeypatch):
+    from skills.onedrive import tools
+
+    await _table()
+    ta.current_task_id.set("task-1")
+    monkeypatch.setattr(ta, "describe_call", REAL_DESCRIBE)
+    monkeypatch.setattr(ta, "_owner_of", lambda drive, folder: "")
+    monkeypatch.setattr(
+        tools, "_tool_get_onedrive_item",
+        lambda drive, item: {"error": "throttled"} if item == MOVE["dest_folder_id"] else {"name": "Budget.xlsx"},
+    )
+    res = await _unattended([])(_tc("file_transfer", MOVE), asyncio.Queue())
+    assert res["error"] == "irreversible_not_allowed_unattended"
+    assert await ta.list_for_task("task-1") == []
+
+
 @pytest.mark.parametrize("new_name", ["Budget.xlsx​", "Budget‮xslx.exe"])
 async def test_a_name_the_card_cannot_show_as_it_is_is_not_saved(new_name):
     await _table()

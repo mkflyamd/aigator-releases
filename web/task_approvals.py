@@ -187,7 +187,7 @@ def describe_call(tool: str, inputs: dict) -> dict:
         _log.warning("could not describe the saved action", exc_info=True)
     file_name = _plain(_name_of(source, "") or (version or {}).get("name") or "a file")
     new_name = _plain(inputs.get("new_name") or "")
-    folder_name = _plain(_name_of(folder, "the destination folder"))
+    folder_name = _plain(_name_of(folder, ""))
     source_name = _plain(_name_of(source_folder, ""))
     source_name = "the top folder" if source_name == "root" else source_name
     verb = "Copy" if mode == "copy" else "Move"
