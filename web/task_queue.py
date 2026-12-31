@@ -246,16 +246,22 @@ async def _waiting_reason(task_id: str, saved: list) -> str | None:
     return None
 
 
+def _only_pages(rows: list[dict]) -> bool:
+    return all((r.get("details") or {}).get("kind") == "page" for r in rows)
+
+
 def _outcome_once_decided(rows: list[dict], nodes: list[dict], later_reason: str | None) -> tuple[str, str | None]:
     expired = [r for r in rows if r["expired"]]
     if expired:
-        drafts_only = all("draft_id" in r for r in expired)
-        return "failed", run_outcome.DRAFT_EXPIRED if drafts_only else run_outcome.APPROVAL_EXPIRED
-    broken = [r["result"] or {} for r in rows if r["status"] == "failed"]
-    if any(b.get("unconfirmed") for b in broken):
-        return "failed", run_outcome.ACTION_UNCONFIRMED
+        if all("draft_id" in r for r in expired):
+            return "failed", run_outcome.DRAFT_EXPIRED
+        return "failed", run_outcome.PAGE_EXPIRED if _only_pages(expired) else run_outcome.APPROVAL_EXPIRED
+    broken = [r for r in rows if r["status"] == "failed"]
+    unconfirmed = [r for r in broken if (r["result"] or {}).get("unconfirmed")]
+    if unconfirmed:
+        return "failed", run_outcome.PAGE_UNCONFIRMED if _only_pages(unconfirmed) else run_outcome.ACTION_UNCONFIRMED
     if broken:
-        return "failed", run_outcome.ACTION_FAILED
+        return "failed", run_outcome.PAGE_FAILED if _only_pages(broken) else run_outcome.ACTION_FAILED
     if any(n["status"] == "blocked" for n in nodes):
         return "failed", run_outcome.STEPS_NOT_RUN
     return ("needs_you", later_reason) if later_reason else ("done", None)

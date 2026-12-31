@@ -20,7 +20,10 @@ from config import TASKS_DB as DB_PATH
 
 _log = logging.getLogger(__name__)
 
-DEFERRABLE_TOOLS = frozenset({"file_transfer", "move_onedrive_file", "copy_onedrive_file"})
+DEFERRABLE_TOOLS = frozenset({
+    "file_transfer", "move_onedrive_file", "copy_onedrive_file",
+    "create_confluence_page", "update_confluence_page", "patch_confluence_page",
+})
 APPROVAL_TTL_SECONDS = 7 * 24 * 3600
 
 PENDING = "pending"
@@ -56,7 +59,7 @@ _INTERRUPTED = {
 
 
 class SourceUnreadable(Exception):
-    """The file cannot be read right now, so it cannot be compared with what the user was shown."""
+    """The file or page cannot be read right now, so it cannot be compared with what the user was shown."""
 
 
 def _now() -> str:
@@ -128,7 +131,11 @@ def _owner_of(drive_id: str, folder_id: str) -> str:
 
 
 def source_problem(row: dict) -> str:
-    """Why a claimed call must not run: the file is no longer the one the user was shown. "" when it is."""
+    """Why a claimed call must not run: what it changes is no longer what the user was shown. "" when it is."""
+    import page_approvals
+
+    if row["tool"] in page_approvals.PAGE_TOOLS:
+        return page_approvals.problem(row)
     saved = json.loads(row["details"]).get("source_version")
     if not saved or saved.get("missing"):
         return "Gator could not read this file when it saved the request, so nothing was done."
@@ -338,7 +345,8 @@ def outcome_of(result: dict) -> dict:
     dest = result.get("dest") if isinstance(result.get("dest"), dict) else {}
     status = str(result.get("status") or "")
     unconfirmed = bool(result.get("ambiguous") or (status == "pending" and result.get("error")))
-    failed = unconfirmed or bool(result.get("error")) or status == "failed"
+    failed = (unconfirmed or bool(result.get("error")) or status == "failed"
+              or result.get("patch_applied") is False)
     message = result.get("message") or result.get("error") or ("Done." if not failed else "It did not go through.")
     return {
         "outcome": FAILED if failed else APPROVED,
@@ -347,6 +355,6 @@ def outcome_of(result: dict) -> dict:
         "unconfirmed": unconfirmed,
         "message": str(message),
         "dest_name": dest.get("name", ""),
-        "dest_url": dest.get("web_url", ""),
+        "dest_url": dest.get("web_url", "") or str(result.get("url") or ""),
         "local_copy": str(result.get("local_copy") or ""),
     }

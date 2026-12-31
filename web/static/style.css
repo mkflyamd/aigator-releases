@@ -22827,6 +22827,46 @@ body.gator-terminal-vertical .main-resize {
 .approval-target {
   color: var(--text);
 }
+.approval-changes {
+  max-height: 14rem;
+  overflow: auto;
+  margin-top: 0.5rem;
+  border: 1px solid var(--border2);
+  border-radius: 6px;
+  font-size: 0.8rem;
+}
+.approval-change {
+  padding: 0.15rem 0.6rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.approval-change-add {
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+}
+.approval-change-remove {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+.approval-change-context,
+.approval-more {
+  color: var(--text-dim);
+}
+.approval-more,
+.approval-link,
+.approval-full {
+  margin-top: 0.4rem;
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+.approval-full summary {
+  cursor: pointer;
+}
+.approval-source {
+  max-height: 14rem;
+  overflow: auto;
+  margin: 0.4rem 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 a.approval-target {
   text-decoration: underline;
   text-underline-offset: 2px;

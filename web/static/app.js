@@ -6767,16 +6767,73 @@ function _approvalLink(url, text) {
   return link;
 }
 
+// What a saved page change would do. Page text is only ever set as text, never as markup.
+function _approvalPageChange(details) {
+  const box = document.createElement('div');
+  box.className = 'approval-page';
+  const add = (parent, tag, cls, text) => {
+    const el = document.createElement(tag);
+    el.className = cls;
+    el.textContent = text;
+    parent.appendChild(el);
+    return el;
+  };
+  add(box, 'div', 'approval-route', details.space ? 'in space ' + details.space : '');
+  const changes = details.changes || [];
+  if (changes.length) {
+    const list = add(box, 'div', 'approval-changes', '');
+    const lead = { add: '+ ', remove: '\u2212 ', context: 'After: ' };
+    changes.forEach((c) => {
+      add(list, 'div', 'approval-change approval-change-' + c.op, (lead[c.op] || '') + c.text);
+    });
+  } else {
+    add(
+      box,
+      'div',
+      'approval-more',
+      'Only formatting, links or macros change. Open the full source below to see it.',
+    );
+  }
+  if (details.more_changes) {
+    add(
+      box,
+      'div',
+      'approval-more',
+      details.more_changes + ' more lines not shown. They are in the full source below.',
+    );
+  }
+  if ((details.links || []).length) {
+    add(box, 'div', 'approval-more', 'Links and images added:');
+    details.links.forEach((url) => add(box, 'div', 'approval-link', url));
+  }
+  const full = add(box, 'details', 'approval-full', '');
+  add(full, 'summary', '', 'Show exactly what will be saved');
+  add(full, 'pre', 'approval-source', details.source || '');
+  return box;
+}
+
 function _buildApprovalCard(a) {
   const details = a.details || {};
+  const page = details.kind === 'page';
   // A saved file action only ever copies.
-  const verbs = {
-    approve: 'Approve copy',
-    skip: "Don't copy",
-    busy: 'Copying\u2026',
-    done: 'Copied',
-    note: 'A task that runs on its own can only copy. The original stays where it is.',
-  };
+  const verbs = page
+    ? {
+        approve: details.action === 'create' ? 'Approve page' : 'Approve change',
+        skip: 'Skip',
+        busy: 'Saving\u2026',
+        done: 'Saved',
+        note: 'A task that runs on its own cannot change a page without you. Nothing has changed yet.',
+        failedNote: 'If you still want this, check the page, then run the task again.',
+      }
+    : {
+        approve: 'Approve copy',
+        skip: "Don't copy",
+        busy: 'Copying\u2026',
+        done: 'Copied',
+        note: 'A task that runs on its own can only copy. The original stays where it is.',
+        failedNote:
+          'If you still want this, check the destination folder, then run the task again.',
+      };
   const card = document.createElement('section');
   card.className = 'approval-card';
   card.dataset.approvalId = a.approval_id;
@@ -6795,18 +6852,23 @@ function _buildApprovalCard(a) {
   const title = document.createElement('div');
   title.className = 'approval-title';
   const heading = details.title || 'Saved action';
-  const fileName = details.file_name || '';
-  if (details.file_url && fileName && heading.endsWith(fileName)) {
-    title.textContent = heading.slice(0, -fileName.length);
-    title.appendChild(_approvalLink(details.file_url, fileName));
+  const linkName = (page ? details.page_title : details.file_name) || '';
+  const linkUrl = page ? details.page_url : details.file_url;
+  if (linkUrl && linkName && heading.endsWith(linkName)) {
+    title.textContent = heading.slice(0, -linkName.length);
+    title.appendChild(_approvalLink(linkUrl, linkName));
   } else {
     title.textContent = heading;
   }
 
   const renamed = document.createElement('div');
   renamed.className = 'approval-renamed';
-  renamed.textContent = details.renamed_to ? 'New name: ' + details.renamed_to : '';
-  renamed.hidden = !details.renamed_to;
+  renamed.textContent = details.renamed_to
+    ? 'New name: ' + details.renamed_to
+    : details.new_title
+      ? 'New title: ' + details.new_title
+      : '';
+  renamed.hidden = !renamed.textContent;
 
   const routeLine = (word, url, folder, ownedBy) => {
     const line = document.createElement('div');
@@ -6822,18 +6884,22 @@ function _buildApprovalCard(a) {
     line.append(lead, _approvalLink(url, folder), owner);
     return line;
   };
-  const source = routeLine(
-    'from',
-    details.source_folder_url,
-    details.source_folder_name || 'its current folder',
-    details.source_owner,
-  );
-  const route = routeLine(
-    'to',
-    details.folder_url,
-    details.folder_name || 'the destination folder',
-    details.owner,
-  );
+  const what = page
+    ? [_approvalPageChange(details)]
+    : [
+        routeLine(
+          'from',
+          details.source_folder_url,
+          details.source_folder_name || 'its current folder',
+          details.source_owner,
+        ),
+        routeLine(
+          'to',
+          details.folder_url,
+          details.folder_name || 'the destination folder',
+          details.owner,
+        ),
+      ];
 
   const note = document.createElement('div');
   note.className = 'approval-note';
@@ -6855,7 +6921,7 @@ function _buildApprovalCard(a) {
   status.setAttribute('role', 'status');
   status.setAttribute('aria-live', 'polite');
 
-  card.append(head, title, renamed, source, route, note, actions, status);
+  card.append(head, title, renamed, ...what, note, actions, status);
 
   const setState = (state, message, link) => {
     card.dataset.state = state;
@@ -6876,10 +6942,7 @@ function _buildApprovalCard(a) {
     actions.hidden = !open && !busy;
     note.hidden = !open && !busy && state !== 'failed';
     // No second run after a failure: the change may already have happened.
-    note.textContent =
-      state === 'failed'
-        ? 'If you still want this, check the destination folder, then run the task again.'
-        : verbs.note;
+    note.textContent = state === 'failed' ? verbs.failedNote : verbs.note;
     approve.disabled = !open;
     skip.disabled = !open;
     approve.classList.toggle('is-busy', busy);
@@ -6898,6 +6961,20 @@ function _buildApprovalCard(a) {
 
   // What Microsoft 365 says happened, which is not always what was asked for.
   const showResult = (outcome, r) => {
+    if (page) {
+      if (r.unconfirmed) {
+        setState('unconfirmed', 'Check the page before you try again.');
+      } else if (outcome === 'failed') {
+        setState('failed', r.message || 'It did not go through.');
+      } else {
+        const said = details.action === 'create' ? 'created' : 'updated';
+        setState('approved', 'The page was ' + said + '.', {
+          url: r.dest_url,
+          text: 'Open the page',
+        });
+      }
+      return;
+    }
     const leftover = r.local_copy ? ' A downloaded copy was left at ' + r.local_copy : '';
     const sentence = (text) => (/[.!?]$/.test(text) ? text : text + '.');
     const why = {

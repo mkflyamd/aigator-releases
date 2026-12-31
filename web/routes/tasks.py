@@ -188,6 +188,8 @@ async def approve_saved_action(approval_id: str):
     """Run an action a background run saved for approval. The user's click is the approval."""
     import task_approvals
 
+    import page_approvals
+
     row = await task_approvals.claim(approval_id)
     if row is None:
         raise HTTPException(409, "This request is no longer open. It was already handled, or it expired.")
@@ -195,7 +197,8 @@ async def approve_saved_action(approval_id: str):
         problem = await _asyncio.to_thread(task_approvals.source_problem, row)
     except task_approvals.SourceUnreadable:
         await task_approvals.release(approval_id)
-        raise HTTPException(503, "Gator could not check the file just now, so nothing was done. Try again.")
+        thing = "page" if row["tool"] in page_approvals.PAGE_TOOLS else "file"
+        raise HTTPException(503, f"Gator could not check the {thing} just now, so nothing was done. Try again.")
     try:
         from app import execute_tool
 

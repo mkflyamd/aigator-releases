@@ -1327,7 +1327,9 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         await event_queue.put({"kind": "tool_result", "call_id": tc.id, "status": "success", "summary": "Waiting for your answer"})
         return {"asked": True, "_await_answer": card}
 
-    async def _save_for_approval(tc) -> bool:
+    async def _save_for_approval(tc) -> bool | dict:
+        """True once saved, or an answer for the model when the call would not change anything."""
+        import page_approvals
         import task_approvals
 
         task_id = task_approvals.current_task_id.get()
@@ -1335,6 +1337,16 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             return False
         if _input_rejection(tc.name, tc.inputs):
             return False
+        if tc.name in page_approvals.PAGE_TOOLS:
+            try:
+                details, answer = await asyncio.to_thread(page_approvals.prepare, tc.name, tc.inputs)
+                if details is None:
+                    return answer or False
+                await task_approvals.record(task_id, tc.name, tc.inputs, details)
+                return True
+            except Exception:
+                _log.exception("could not save %s for approval", tc.name)
+                return False
         if task_approvals.has_hidden_characters(tc.inputs.get("new_name") or ""):
             _log.warning("not saving %s for approval: the new name has hidden characters", tc.name)
             return False
@@ -1402,17 +1414,23 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             source = data_sources.source_for_call(tc.name, tc.inputs)
             if source is not None and source.per_call:
                 saved = await _save_for_approval(tc)
+                if isinstance(saved, dict):
+                    return await _early_error(tc, event_queue, saved, "Checked the page change; nothing was written")
                 if saved:
+                    import page_approvals
+                    hint = (
+                        "Nobody is here to approve this, so the page change was saved for the user to review and "
+                        "approve later. It has NOT happened yet. Do not retry it. Carry on with anything else, and "
+                        "in your report say a page change is waiting for their approval."
+                        if tc.name in page_approvals.PAGE_TOOLS else
+                        "Nobody is here to approve this, so it was saved as a copy for the user to review "
+                        "and approve later; the original stays where it is. It has NOT happened yet. Do not "
+                        "retry it. Carry on with anything else, and in your report say a copy is waiting for "
+                        "their approval and the original stays."
+                    )
                     return await _early_error(
                         tc, event_queue,
-                        {
-                            "error": "saved_for_approval",
-                            "tool": tc.name,
-                            "hint": ("Nobody is here to approve this, so it was saved as a copy for the user to review "
-                                     "and approve later; the original stays where it is. It has NOT happened yet. Do not "
-                                     "retry it. Carry on with anything else, and in your report say a copy is waiting for "
-                                     "their approval and the original stays."),
-                        },
+                        {"error": "saved_for_approval", "tool": tc.name, "hint": hint},
                         f"{tc.name} is waiting for the user's approval",
                     )
                 return await _early_error(

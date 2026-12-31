@@ -21,6 +21,7 @@ const pull = (source, names) =>
 const appSource = pull(read('app.js'), [
   '_approvalLink',
   '_refreshWaitingApprovals',
+  '_approvalPageChange',
   '_buildApprovalCard',
 ]);
 const paneSource = pull(read('agents-pane.js'), [
@@ -605,6 +606,76 @@ const ok = (body) => ({ ok: true, json: async () => body });
   clear.listeners.click();
   await confirmClear();
   assert.strictEqual(clear.textContent, 'Could not clear. Try again');
+  // A saved page change shows what it removes and adds, as text, before anything is approved.
+  const pageChange = {
+    approval_id: 'p1',
+    status: 'pending',
+    expired: false,
+    details: {
+      kind: 'page',
+      action: 'update',
+      title: 'Update Team status',
+      page_title: 'Team status',
+      page_url: 'https://wiki.example.test/wiki/spaces/ENG/pages/101',
+      space: 'Engineering',
+      new_title: '',
+      changes: [
+        { op: 'context', text: 'Status' },
+        { op: 'remove', text: 'Build is green.' },
+        { op: 'add', text: '<img src=x onerror=alert(1)>' },
+      ],
+      more_changes: 3,
+      links: ['https://other.example.test/x'],
+      source: '<p>&lt;img src=x onerror=alert(1)&gt;</p>',
+    },
+  };
+  const lines = (card, cls) =>
+    card.find((c) => c.className.split(' ').includes(cls)).map((c) => c.textContent);
+  t = build(pageChange, ok({}));
+  assert.strictEqual(t.byClass('approval-title')[0].textContent, 'Update ');
+  assert.strictEqual(t.byClass('approval-target')[0].href, pageChange.details.page_url);
+  assert.deepStrictEqual(lines(t.card, 'approval-change-remove'), ['\u2212 Build is green.']);
+  assert.deepStrictEqual(lines(t.card, 'approval-change-add'), ['+ <img src=x onerror=alert(1)>']);
+  assert.deepStrictEqual(lines(t.card, 'approval-change-context'), ['After: Status']);
+  assert.deepStrictEqual(lines(t.card, 'approval-link'), ['https://other.example.test/x']);
+  assert.strictEqual(t.byClass('approval-source')[0].textContent, pageChange.details.source);
+  assert(lines(t.card, 'approval-more')[0].startsWith('3 more lines'));
+  assert.strictEqual(t.byClass('approval-route').length, 1, 'no from/to folders for a page');
+  const [change, leave] = t.byClass('approval-actions')[0].children;
+  assert.strictEqual(change.textContent, 'Approve change');
+  assert.strictEqual(leave.textContent, 'Skip');
+  assert(t.byClass('approval-note')[0].textContent.includes('Nothing has changed yet'));
+
+  t = build(
+    pageChange,
+    ok({ status: 'approved', result: { dest_url: pageChange.details.page_url } }),
+  );
+  t.byClass('approval-actions')[0].children[0].listeners.click();
+  await tick();
+  assert.strictEqual(t.byClass('approval-kicker')[0].textContent, 'Saved');
+  assert.strictEqual(
+    t.byClass('approval-status')[0].children[0].textContent,
+    'The page was updated.',
+  );
+  assert.strictEqual(t.byClass('approval-status')[0].children[1].textContent, 'Open the page');
+
+  t = build(
+    pageChange,
+    ok({ status: 'failed', result: { message: 'The page has changed since.' } }),
+  );
+  t.byClass('approval-actions')[0].children[0].listeners.click();
+  await tick();
+  assert(t.byClass('approval-note')[0].textContent.includes('check the page'));
+
+  t = build(
+    {
+      ...pageChange,
+      details: { ...pageChange.details, action: 'create', page_url: '', changes: [], links: [] },
+    },
+    ok({}),
+  );
+  assert.strictEqual(t.byClass('approval-actions')[0].children[0].textContent, 'Approve page');
+  assert(lines(t.card, 'approval-more').some((s) => s.startsWith('Only formatting')));
   console.log('task approval card: ok');
 })().catch((err) => {
   console.error(err);
