@@ -377,3 +377,29 @@ async def test_save_drops_key_header_for_types_without_header_field(ptype, monke
     assert sent["headers"].get("Authorization") == "Bearer aigator-fake-api-key"
     assert "Ocp-Apim-Subscription-Key" not in sent["headers"]
     assert cfg["llm_profiles"][0]["api_key_header"] == ""
+
+
+@pytest.mark.parametrize("ptype, header, asks_for_header", [
+    ("gateway", "", True),
+    ("gateway", "api-key", False),
+    ("openai-compatible", "", False),
+])
+async def test_rejected_key_points_at_a_blank_gateway_key_header(
+    ptype, header, asks_for_header, monkeypatch
+):
+    _stub_config(monkeypatch)
+    monkeypatch.setattr(cr, "_fetch_profile_models", _REAL_FETCH)
+    with patch("httpx.get", return_value=_make_httpx_response(401, {})):
+        with pytest.raises(HTTPException) as exc:
+            await cr.create_or_update_llm_profile({
+                "type": ptype,
+                "base_url": "https://gateway.example.com",
+                "api_key": "aigator-fake-api-key",  # pragma: allowlist secret
+                "api_key_header": header,
+                "name": "gw",
+            })
+
+    expected = "Invalid API key — check your credentials"
+    if asks_for_header:
+        expected += ". If your gateway uses its own key header, fill in Key Header."
+    assert exc.value.detail == expected

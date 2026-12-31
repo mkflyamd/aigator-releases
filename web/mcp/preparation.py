@@ -164,7 +164,8 @@ def make_host_runnable(deps: Path) -> None:
     prefix = "Could not make the prepared packages runnable on this computer"
     try:
         result = subprocess.run([icacls, str(deps), "/setintegritylevel", "M", "/T", "/Q"],
-                                capture_output=True, text=True, errors="replace", timeout=RELABEL_SECONDS)
+                                capture_output=True, text=True, errors="replace", timeout=RELABEL_SECONDS,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"{prefix}: icacls took too long.") from None
     if result.returncode != 0:

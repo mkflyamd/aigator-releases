@@ -19,6 +19,7 @@ class El {
     this.children = [];
     this.parent = null;
     this.attrs = {};
+    this.dataset = {};
     this.listeners = {};
   }
   appendChild(child) {
@@ -54,6 +55,7 @@ class El {
 function load() {
   const list = new El('div');
   const context = {
+    window: {},
     document: {
       querySelector: (sel) => (sel === '#google-ws-accounts .site-list' ? list : null),
       createElement: (tag) => new El(tag),

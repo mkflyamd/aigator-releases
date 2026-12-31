@@ -90,7 +90,8 @@ def test_status(client, cfg, monkeypatch):
                    "saved_permissions": "allow", "host_shell": "allow", "marketplace_allowed_tiers": ["Native", "Verified", "Community", "Mine"],
                    "require_pinned_installs": False, "approved_digests": None, "blocked_data_flows": [],
                    "block_bundle_stdio_mcp": False, "persistent_permissions": "allow",
-                   "host_mcp_user_consent": True, "host_mcp_exceptions": []},
+                   "host_mcp_user_consent": True, "host_mcp_exceptions": [],
+                   "agent_messaging": "allow", "self_chat_autosend": "allow"},
     }
 
 

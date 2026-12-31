@@ -299,6 +299,7 @@ def host_records():
 def spawn_host(conn: dict, binary: Path, argv: list[str] | None = None) -> HostProcess:
     """Start a server outside the sandbox with the minimal environment and the same process limits as a contained
     start. Only called by the service, only after a verifying consent record was found under the start lock."""
+    import google_accounts
     from proc_utils import no_window_kwargs
     from sandbox import build_env
 
@@ -311,6 +312,7 @@ def spawn_host(conn: dict, binary: Path, argv: list[str] | None = None) -> HostP
             env[name] = value
     env["UV_NATIVE_TLS"] = "1"  # same as preparation: behind TLS inspection the issuing root is only in the OS store
     env["UV_SYSTEM_CERTS"] = "true"
+    env.update(google_accounts.host_start_env(conn.get("args", []), state))
     declared = conn.get("env") or {}
     for name, value in declared.items():
         if not str(name).upper().startswith("AIGATOR_"):

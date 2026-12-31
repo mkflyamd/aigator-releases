@@ -24,6 +24,7 @@ const helperSource = between(
   'async function loadAtlassianStatus',
 );
 const handlerSource = between('if (atlassianAddSiteBtn)\n', '/* ── GitHub');
+const messageSource = between('function _setSignInMsg', '/* ── end sign-in messages');
 
 function makeElement(parent = null) {
   const el = {
@@ -64,7 +65,7 @@ function makeEnv(fetchImpl) {
   button.textContent = 'Connect Atlassian MCP';
   const ctx = {
     atlassianAddSiteBtn: button,
-    atlassianMsg: { textContent: '' },
+    atlassianMsg: { textContent: '', classList: { remove() {} }, removeAttribute() {} },
     document: { createElement: () => makeElement() },
     window: { open: () => ({ closed: false, close() {}, location: {} }), __CSRF_TOKEN__: '' },
     fetch: fetchImpl,
@@ -81,6 +82,7 @@ function makeEnv(fetchImpl) {
     button,
   };
   vm.createContext(ctx);
+  vm.runInContext(messageSource, ctx);
   vm.runInContext(helperSource, ctx);
   vm.runInContext(handlerSource, ctx);
   return ctx;

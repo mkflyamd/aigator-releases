@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Callable, Mapping
 
 from mcp.stdio_client import matches_not_containable
+from proc_utils import no_window_kwargs
 from sandbox import SandboxRequest, build_env, launch_sandboxed
 from sandbox.paths import protects_app
 
@@ -249,7 +250,7 @@ def _contained_node_can_start_node(exe: Path) -> bool:
 
 def _node_version(exe: Path) -> str | None:
     try:
-        out = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=20)
+        out = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=20, **no_window_kwargs())
     except (OSError, subprocess.TimeoutExpired):
         return None
     text = out.stdout.strip()

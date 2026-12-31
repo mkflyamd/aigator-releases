@@ -207,11 +207,43 @@ def test_offered_names_reads_both_tool_shapes():
     assert agent_loop._offered_tool_names([]) == frozenset()
 
 
-def test_both_loops_hand_the_runner_the_tab_and_the_offered_tools():
-    import inspect
-    src = inspect.getsource(agent_loop)
-    assert src.count('("confirm_id", "action", "title", "allow_label", "deny_label", "diagram", "category", "card")') == 2
-    assert src.count("context_id=context_id, offered_names=_offered_tool_names(normalized_tools)") == 2
+class _EndTurnProvider:
+    context_window = 200_000
+
+    async def stream_turn(self, model, system, msgs, tools):
+        yield {"type": "done", "stop_reason": "end_turn", "text": "", "thinking": "", "usage": {},
+               "raw_content": [], "tool_calls": []}
+
+    def normalize_tool_schema(self, tool):
+        return tool
+
+    def build_assistant_message(self, raw_content):
+        return {"role": "assistant", "content": raw_content}
+
+    def build_tool_result_message(self, tool_calls, results):
+        return {"role": "user", "content": []}
+
+
+@pytest.mark.parametrize("loop", [agent_loop._single_agent_loop, agent_loop.run_three_agent_loop],
+                         ids=["single-agent", "three-agent"])
+async def test_both_loops_hand_the_runner_the_tab_and_the_offered_tools(loop, monkeypatch):
+    seen = []
+    real_make_runner = agent_loop._make_tool_runner
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs)
+        return real_make_runner(*args, **kwargs)
+
+    monkeypatch.setattr(agent_loop, "_make_tool_runner", spy)
+    tools = [{"name": "read_note", "description": "", "input_schema": {"type": "object", "properties": {}}}]
+
+    async for _ in loop(_EndTurnProvider(), "m", "s", [{"role": "user", "content": "hi"}], tools,
+                        lambda *a, **k: None, set(), {}, lambda *a, **k: None, "safe", context_id="tab-1"):
+        pass
+
+    assert seen
+    assert {kw["context_id"] for kw in seen} == {"tab-1"}
+    assert {kw["offered_names"] for kw in seen} == {frozenset({"read_note"})}
 
 
 # ── schedule_task needs a per-call card, and is refused in unattended runs ────

@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -26,6 +28,9 @@ import agent_state
 import agent_suspend
 import claude_model_picker
 import generic_agent
+from llm import gateway
+from llm import registry as llm_registry
+from remote import away
 from security import verify_csrf
 
 logger = logging.getLogger(__name__)
@@ -90,8 +95,25 @@ async def close_generic_agent_terminal(req: GenericAgentTerminalCloseRequest):
     projects, but the per-session close button means the user is done with
     this PTY. Remove it from both registries so it cannot reappear on a later
     pane mount.
+
+    A terminal started by remote control is pinned and only detaches here: it
+    ends on `@gator/stop`, process exit or the remote idle limit, never because
+    a Code tab was closed.
     """
-    from routes.terminal import close_pty_session
+    import pty_client
+    from routes.terminal import close_pty_session, session_owner
+
+    try:
+        owner = await asyncio.to_thread(session_owner, req.pty_session_id, True)
+    except pty_client.HostError:
+        raise HTTPException(
+            status_code=503,
+            detail="Could not check whether this terminal is a remote-control session, so it was left open. Try again.",
+        ) from None
+    if (owner or {}).get("remote_pinned"):
+        if generic_agent.get_active_session(req.project_id, req.agent) == req.pty_session_id:
+            generic_agent.clear_active_session(req.project_id, req.agent)
+        return {"ok": True, "detached": True}
 
     await asyncio.to_thread(close_pty_session, req.pty_session_id)
     try:
@@ -202,12 +224,40 @@ async def generic_agent_terminal(req: GenericAgentTerminalRequest):
         return await _open_terminal(req)
 
 
-async def resume_suspended(req: GenericAgentTerminalRequest, pty_id: str, woken_by: str, woken_preview: str = "") -> dict:
+async def resume_suspended(
+    req: GenericAgentTerminalRequest,
+    pty_id: str,
+    woken_by: str,
+    woken_preview: str = "",
+    labels: dict[str, str] | None = None,
+    guard: Callable[[], Awaitable[None]] | None = None,
+    permission_mode: str | None = None,
+) -> dict:
     """Resume a suspended session under its old terminal id, so a tab still holding
     that id reattaches. Returns the terminal, or the live one when the session is
-    already running."""
+    already running (`created` is False then). `labels` makes the terminal a pinned
+    remote-control one again, with the labels it was started with. `guard` runs once the
+    resume lock is held, so what it checks cannot change before the spawn; it refuses by
+    raising. `permission_mode` is the mode it had when it was suspended."""
     async with _resume_lock:
-        return await _open_terminal(req, reuse_pty_id=pty_id, woken_by=woken_by, woken_preview=woken_preview)
+        if guard is not None:
+            await guard()
+        return await _open_terminal(
+            req,
+            reuse_pty_id=pty_id,
+            woken_by=woken_by,
+            woken_preview=woken_preview,
+            pinned=labels is not None,
+            extra_labels=labels,
+            permission_mode=permission_mode,
+        )
+
+
+async def open_pinned_terminal(req: GenericAgentTerminalRequest, labels: dict[str, str] | None = None) -> dict:
+    """A new terminal for remote control: a Code tab closing never ends it, and it is never the
+    project's tracked session, so a local cold open does not reattach to it.
+    `labels` are kept by the PTY host beside the session, so a restarted backend can find it."""
+    return await _open_terminal(req, pinned=True, extra_labels=labels)
 
 
 async def _open_terminal(
@@ -216,6 +266,9 @@ async def _open_terminal(
     reuse_pty_id: str | None = None,
     woken_by: str | None = None,
     woken_preview: str = "",
+    pinned: bool = False,
+    extra_labels: dict[str, str] | None = None,
+    permission_mode: str | None = None,
 ):
     """Reattach this project's live session if one exists, else spawn fresh.
 
@@ -310,9 +363,13 @@ async def _open_terminal(
     force_new = req.force_new or handoff is not None or resume is not None
 
     owner = {"project_id": req.project_id, "agent": req.agent}
+    if pinned:
+        owner["remote_pinned"] = "1"
+        owner.update(extra_labels or {})
     if woken_by:
         owner["woken_by"] = woken_by
         owner["woken_preview"] = woken_preview
+        owner["woken_at"] = str(int(time.time() * 1000))
     # The folder this Start targets. A worktree-selected terminal passes its
     # path; without it, fall back to the project folder so older callers still
     # match their own agent.
@@ -371,6 +428,7 @@ async def _open_terminal(
 
     env = None
     saved_model = None
+    tab_settings = None
     if generic_agent.is_bare_terminal(req.agent):
         command = None  # deliberate - _spawn_pty's bare-shell path, not an error
     elif generic_agent.is_opencode_bare(req.agent):
@@ -414,8 +472,19 @@ async def _open_terminal(
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=str(exc))
     else:
+        if req.agent == "claude":
+            # Whether the active provider accepts Claude's format decides the binding.
+            await asyncio.to_thread(gateway.check_claude_format, llm_registry.get_active_profile())
         binding = generic_agent.effective_binding(req.agent)
         extra = binding[0] if binding else ()
+        if resume is not None and permission_mode is None and req.agent == "claude":
+            # A tab reopened at the desk has to stay reachable from chat.
+            permission_mode = await asyncio.to_thread(away.saved_mode, resume["id"])
+        mode_flag = agent_state.RESUME_MODE_FLAGS.get(permission_mode or "") if resume is not None else None
+        if mode_flag and req.agent == "claude":
+            extra = (*extra, "--permission-mode", mode_flag)
+        else:
+            permission_mode = None
         if resume is not None:
             command = generic_agent.build_resume_command(
                 req.agent,
@@ -448,17 +517,14 @@ async def _open_terminal(
         if req.agent == "claude":
             # Claude reads settings at start, so refresh its /model list now.
             claude_model_picker.sync_model_picker()
+            tab_settings = claude_model_picker.tab_settings(binding[1] if binding else None)
             # Pass the model saved by /model as argv --model. The env pin in
             # settings/env would otherwise win, so a restarted tab would come
             # back on a different model than the user picked.
-            saved_model = claude_model_picker.saved_model()
-            if saved_model:
-                command = generic_agent.build_command(
-                    req.agent,
-                    req.repo_path,
-                    binding[0] if binding else (),
-                    saved_model,
-                ) or command
+            model = claude_model_picker.launch_model(tab_settings["env"] if tab_settings else None)
+            if model:
+                command = generic_agent.with_model(command, model)
+            saved_model = model if model == claude_model_picker.saved_model() else None
         # No gateway config for the profile -> launch on the user's own setup.
         env = generic_agent.with_wsl_env(command, binding[1] if binding else None)
 
@@ -473,7 +539,7 @@ async def _open_terminal(
             command = generic_agent.pin_session(req.agent, command, pty_session_id)
     if not agent_state.is_wsl_command(command):
         env = {**(env or {}), **agent_state.launch_env(pty_session_id)}
-        command = agent_state.with_claude_hooks(req.agent, command)
+        command = agent_state.with_claude_hooks(req.agent, command, tab_settings)
         env.update(agent_mcp.launch_env(req.agent, command, pty_session_id, req.project_id))
         command = agent_mcp.with_gator_mcp(req.agent, command)
     # Use the frontend's measured dimensions if provided (non-zero), so TUI
@@ -501,7 +567,10 @@ async def _open_terminal(
         meta=owner,
         **size,
     )
-    generic_agent.set_active_session(req.project_id, req.agent, pty_session_id)
+    if permission_mode and "--permission-mode" in (command or []):
+        await asyncio.to_thread(agent_state.record_launch_mode, pty_session_id, permission_mode)
+    if not pinned:
+        generic_agent.set_active_session(req.project_id, req.agent, pty_session_id)
     generic_agent.remember_session_cwd(pty_session_id, spawn_cwd)
     # Same normalized folder the reattach path reports, so a client can compare
     # the cwd of a fresh spawn and a reused terminal directly.
@@ -512,12 +581,14 @@ async def _open_terminal(
         # process it describes, not in Gator chat.
         if saved_model:
             result["saved_model"] = saved_model
+        elif tab_settings:
+            result["provider_model"] = model
         else:
             # Nothing saved in /model yet, so the env pin decided. (With a saved
             # choice, --model outranks the pin, so the pin is not the reason.)
-            pinned = claude_model_picker.pinned_model()
-            if pinned:
-                result["pinned_model"] = pinned
+            env_pinned = claude_model_picker.pinned_model()
+            if env_pinned:
+                result["pinned_model"] = env_pinned
     if handoff is not None:
         agent_handoff.log_event(
             "launched",

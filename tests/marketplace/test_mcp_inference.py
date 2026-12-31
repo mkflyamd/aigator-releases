@@ -326,15 +326,17 @@ def test_uninstalling_stops_the_server_before_deleting_its_folder(installer):
     skill_dir = installer.INSTALLED_SKILLS_DIR / skill_id
     seen = {}
 
-    def teardown(plugin_id):
+    def stop(plugin_id):
         seen["id"] = plugin_id
         seen["folder_still_there"] = skill_dir.exists()
 
-    with patch("marketplace.installer._teardown_plugin_mcp", side_effect=teardown):
+    with patch("mcp.manager.release_plugin_mcp_processes", side_effect=stop), \
+            patch("marketplace.installer._teardown_plugin_mcp") as teardown:
         result = installer.uninstall_skill(skill_id)
 
     assert result["ok"] is True
     assert seen == {"id": skill_id, "folder_still_there": True}
+    teardown.assert_called_once_with(skill_id)
     assert not skill_dir.exists()
 
 

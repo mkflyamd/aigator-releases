@@ -131,6 +131,50 @@ function openExternal(url) {
   if (/^https:\/\//i.test(url)) window.open(url, '_blank');
 }
 
+/* ── Sign-in messages ──────────────────────────────────── */
+// The one message slot of each sign-in form, in Settings and in the sign-in modal.
+function _setSignInMsg(el, kind, text, raw) {
+  el.textContent = '';
+  if (el.style) el.style.color = '';
+  el.classList.remove('si-msg', 'si-msg--error', 'si-msg--warn', 'si-msg--ok', 'si-msg--progress');
+  el.removeAttribute('role');
+  if (!kind) return;
+  el.classList.add('si-msg', 'si-msg--' + kind);
+  el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+  const line = document.createElement('span');
+  line.textContent = text;
+  el.appendChild(line);
+  if (!raw) return;
+  const details = document.createElement('details');
+  details.className = 'si-tech';
+  const summary = document.createElement('summary');
+  summary.textContent = 'Technical details';
+  const body = document.createElement('div');
+  body.className = 'si-raw';
+  body.textContent = raw;
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'ac-link';
+  copy.textContent = 'Copy';
+  copy.addEventListener('click', () => {
+    navigator.clipboard.writeText(raw);
+    copy.textContent = 'Copied';
+  });
+  details.append(summary, body, copy);
+  el.appendChild(details);
+}
+
+function _m365Failure(error) {
+  if (/expired_token|AADSTS70020/i.test(error)) {
+    return { text: 'The code expired before sign-in finished.', button: 'Get a new code' };
+  }
+  if (/authorization_declined|access_denied/i.test(error)) {
+    return { text: 'Sign-in was cancelled.', button: 'Try again' };
+  }
+  return { text: "Microsoft sign-in didn't work.", button: 'Try again' };
+}
+/* ── end sign-in messages ──────────────────────────────── */
+
 function removeClosest(el, selector) {
   el.closest(selector)?.remove();
 }
@@ -860,6 +904,7 @@ if (_wsMcp && window.__MCP_SKILLS__) {
       if (!SKILL_MAP[svc.id]) return;
       SKILL_MAP[svc.id].connected = (wsConn.service_tool_counts || {})[svc.id] > 0;
     });
+    window.gatorAppConnect?.refresh();
   }
 }
 
@@ -980,12 +1025,15 @@ async function _refreshGoogleServiceConnected() {
       (c) => c.id === 'mcp-google-workspace' || (c.name && /workspace/i.test(c.name)),
     );
     if (!wsConn || !wsConn.enabled) return;
+    const status = await (await fetch('/api/config/google/status')).json();
+    const counts = wsConn.service_tool_counts || {};
     _GOOGLE_SERVICES.forEach((svc) => {
       if (!SKILL_MAP[svc.id]) return;
-      SKILL_MAP[svc.id].connected = (wsConn.service_tool_counts || {})[svc.id] > 0;
+      SKILL_MAP[svc.id].connected = status.signed_in === true && counts[svc.id] > 0;
     });
     const favs = loadDockFavs();
-    if (!favs.includes('g-gmail') && SKILL_MAP['g-gmail']?.connected) {
+    // Pinned before sign-in too: the icon is where the user signs in.
+    if (!favs.includes('g-gmail') && counts['g-gmail'] > 0) {
       favs.push('g-gmail');
       saveDockFavs(favs);
     }
@@ -1148,7 +1196,10 @@ function renderDock() {
     grip.textContent = '\u22EE\u22EE';
     btn.appendChild(grip);
 
-    btn.addEventListener('click', () => selectSkill(skill.id));
+    btn.addEventListener('click', () => {
+      if (window.gatorAppConnect?.openForDock(skill.id)) return;
+      selectSkill(skill.id);
+    });
     btn.addEventListener('dragstart', (e) => {
       btn.classList.add('dragging');
       e.dataTransfer.effectAllowed = 'move';
@@ -1216,6 +1267,7 @@ function renderDock() {
       container.appendChild(overflowBtn);
     }
   }
+  window.gatorAppConnect?.refresh();
 }
 
 function _toggleDockOverflow(hiddenSkills, anchorBtn) {
@@ -1249,6 +1301,7 @@ function _toggleDockOverflow(hiddenSkills, anchorBtn) {
     item.appendChild(label);
     item.addEventListener('click', () => {
       popover.remove();
+      if (window.gatorAppConnect?.openForDock(skill.id)) return;
       selectSkill(skill.id);
     });
     popover.appendChild(item);
@@ -1330,7 +1383,13 @@ function renderLauncher() {
       app.setAttribute('aria-label', skill.label);
       app.appendChild(badge);
 
-      app.addEventListener('click', () => selectSkill(skill.id));
+      app.addEventListener('click', () => {
+        if (window.gatorAppConnect?.openForDock(skill.id)) {
+          document.getElementById('launcher-backdrop')?.classList.remove('open');
+          return;
+        }
+        selectSkill(skill.id);
+      });
 
       const pinBtn = document.createElement('button');
       pinBtn.className = 'launcher-app-pin';
@@ -2724,6 +2783,7 @@ async function checkSkillConnectionStatus() {
     m365Ok = d.authenticated === true;
     teamsOk = d.teams_token_ok === true;
   } catch {}
+  let wsCounts = null;
   try {
     const d = await fetch('/api/config/apikey/status').then((r) => r.json());
     apiOk = d.configured === true;
@@ -2752,16 +2812,30 @@ async function checkSkillConnectionStatus() {
       } catch {}
     }
     window.GATOR_JIRA_INSTANCES = Array.from(bases);
+    window.GATOR_ATLASSIAN_MCP = (mcp.connections || []).some(
+      (c) =>
+        c.enabled !== false && /atlassian|jira|confluence/i.test(`${c.name || ''} ${c.url || ''}`),
+    );
+    const ws = (mcp.connections || []).find(
+      (c) => c.id === 'mcp-google-workspace' || /workspace/i.test(c.name || ''),
+    );
+    wsCounts = ws && ws.enabled !== false ? ws.service_tool_counts || {} : {};
   } catch {
     window.GATOR_JIRA_INSTANCES = window.GATOR_JIRA_URL ? [window.GATOR_JIRA_URL] : [];
   }
+  // The Google server lists its tools before anyone has signed in.
+  let googleSignedIn = false;
+  try {
+    const d = await fetch('/api/config/google/status').then((r) => r.json());
+    googleSignedIn = d.signed_in === true;
+  } catch {}
   try {
     const d = await fetch('/api/config/confluence/status').then((r) => r.json());
     confluenceOk = d.configured === true && !d.error;
   } catch {}
   try {
     const d = await fetch('/api/auth/slack/status').then((r) => r.json());
-    slackOk = d.configured === true && !!d.user;
+    slackOk = d.configured === true;
     window.GATOR_SLACK_WORKSPACE = {
       configured: d.configured === true,
       team: d.team || 'Slack',
@@ -2771,17 +2845,22 @@ async function checkSkillConnectionStatus() {
     window.GATOR_SLACK_WORKSPACE = { configured: false, team: 'Slack', team_id: '' };
   }
 
+  // An app with a sign-in pop-up needs its own rule below; the model key never stands in for it.
+  const popups = Object.values(window.gatorAppConnect?.groups || {});
+  const signsIn = new Set(popups.flatMap((g) => g.apps));
   SKILL_REGISTRY.forEach((s) => {
-    if (['email', 'calendar', 'onedrive', 'contacts', 'people'].includes(s.id))
+    if (['email', 'calendar', 'onedrive', 'onenote', 'contacts', 'people'].includes(s.id))
       s.connected = m365Ok;
-    else if (s.id === 'teams') s.connected = teamsOk;
+    else if (s.id === 'teams') s.connected = m365Ok || teamsOk;
     else if (s.id === 'jira') s.connected = jiraOk;
     else if (s.id === 'confluence') s.connected = confluenceOk;
     else if (s.id === 'slack') s.connected = slackOk;
     else if (s.id === 'gator') s.connected = apiOk;
     else if (s.id === 'github') s.connected = githubOk;
     else if (s.id === 'ado') s.connected = false;
-    else s.connected = apiOk;
+    else if (s._googleService) {
+      if (wsCounts) s.connected = googleSignedIn && wsCounts[s.id] > 0;
+    } else s.connected = !signsIn.has(s.id) && apiOk;
   });
 
   document.querySelectorAll('.skill-icon-btn').forEach((btn) => {
@@ -2791,6 +2870,7 @@ async function checkSkillConnectionStatus() {
     if (dot)
       dot.className = `skill-status-dot ${skill.connected ? 'dot-connected' : 'dot-disconnected'}`;
   });
+  window.gatorAppConnect?.statusReady();
 }
 
 /* ── Context window meter ────────────────────────────── */
@@ -6397,12 +6477,12 @@ const settingsDrawer = document.getElementById('settings-drawer');
 const settingsBackdrop = document.getElementById('settings-backdrop');
 const drawerClose = document.getElementById('drawer-close');
 
-function openDrawer() {
-  if (typeof window._refreshPermissionSettings === 'function') window._refreshPermissionSettings();
-  // Shell mode: if a native WebContentsView is tiled beside Gator, hide it so
-  // Settings gets the full window. Restore on close. Use tpState.type
-  // SYNCHRONOUSLY (not getActiveApp().then()) — the async version raced with
-  // fast open/close, causing the saved app to be set after closeDrawer ran.
+// Shell mode: a native WebContentsView tiled beside Gator draws over the DOM, so
+// overlays hide it and restore it on close. Returns what was hidden. Reads
+// tpState.type SYNCHRONOUSLY (not getActiveApp().then()) — the async version
+// raced with fast open/close and saved the app after the close had run.
+function _hideNativePaneForOverlay() {
+  let saved = null;
   if (typeof window.gatorShell !== 'undefined' && window.gatorShell.isShell) {
     const t = typeof tpState !== 'undefined' ? tpState.type : null;
     if (t) {
@@ -6412,13 +6492,13 @@ function openDrawer() {
       const skill = typeof SKILL_MAP !== 'undefined' ? SKILL_MAP[t] : null;
       const isCustomPane = _isShellWebPaneSkill(skill) || t === 'code_agent';
       if (isCustomPane && window.gatorShell.hideCustomApp) {
-        window._settingsSavedApp = t;
+        saved = t;
         window.gatorShell.hideCustomApp(t);
       } else if (t === 'slack' && window.gatorShell.hideSlack) {
-        window._settingsSavedApp = 'slack';
+        saved = 'slack';
         window.gatorShell.hideSlack();
       } else if (t === 'teams' && window.gatorShell.hideTeams) {
-        window._settingsSavedApp = 'teams';
+        saved = 'teams';
         window.gatorShell.hideTeams();
       } else if (
         t === 'email' &&
@@ -6426,7 +6506,7 @@ function openDrawer() {
         _outlookNativeEnabled() &&
         window.gatorShell.hideOutlook
       ) {
-        window._settingsSavedApp = 'outlook';
+        saved = 'outlook';
         window.gatorShell.hideOutlook();
       } else if (
         t === 'onedrive' &&
@@ -6434,7 +6514,7 @@ function openDrawer() {
         _onedriveNativeEnabled() &&
         window.gatorShell.hideOneDrive
       ) {
-        window._settingsSavedApp = 'onedrive';
+        saved = 'onedrive';
         window.gatorShell.hideOneDrive();
       } else if (
         t === 'onenote' &&
@@ -6442,7 +6522,7 @@ function openDrawer() {
         _onenoteNativeEnabled() &&
         window.gatorShell.hideOneNote
       ) {
-        window._settingsSavedApp = 'onenote';
+        saved = 'onenote';
         window.gatorShell.hideOneNote();
       } else if (
         t === 'confluence' &&
@@ -6450,7 +6530,7 @@ function openDrawer() {
         _confluenceNativeEnabled() &&
         window.gatorShell.hideConfluence
       ) {
-        window._settingsSavedApp = 'confluence';
+        saved = 'confluence';
         window.gatorShell.hideConfluence();
       } else if (
         t === 'jira' &&
@@ -6458,7 +6538,7 @@ function openDrawer() {
         _jiraNativeEnabled() &&
         window.gatorShell.hideJira
       ) {
-        window._settingsSavedApp = 'jira';
+        saved = 'jira';
         window.gatorShell.hideJira();
       } else if (
         t === 'github' &&
@@ -6466,11 +6546,19 @@ function openDrawer() {
         _githubNativeEnabled() &&
         window.gatorShell.hideGitHub
       ) {
-        window._settingsSavedApp = 'github';
+        saved = 'github';
         window.gatorShell.hideGitHub();
       }
     }
   }
+  return saved;
+}
+
+function openDrawer() {
+  if (typeof window._refreshPermissionSettings === 'function') window._refreshPermissionSettings();
+  window.gatorAppConnect?.close();
+  const saved = _hideNativePaneForOverlay();
+  if (saved) window._settingsSavedApp = saved;
   settingsBackdrop.classList.remove('hidden');
   settingsDrawer.classList.remove('hidden');
   // Next frame: add is-open so CSS transition fires from the initial transform/opacity
@@ -7034,19 +7122,9 @@ function _showMcpHostConsentCard(connectionId, connectionName) {
   card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
-function closeDrawer() {
-  _stopMcpPoll(); // no MCP list is visible now; cancel any pending reload
-  settingsDrawer.classList.remove('is-open');
-  // Wait for transition to finish before hiding
-  setTimeout(() => {
-    settingsDrawer.classList.add('hidden');
-    settingsBackdrop.classList.add('hidden');
-  }, 200);
-  // Shell mode: restore the external app that was hidden when Settings opened —
-  // BUT only if the user didn't switch to a different pane while Settings was
-  // open. If they navigated to OneDrive/Jira/etc. (a classic pane), restoring
-  // the native app would layer it on top of the classic pane.
-  const app = window._settingsSavedApp;
+// Restore only if the user didn't switch to a different pane while the overlay was
+// open: after navigating to a classic pane, the native app would layer on top of it.
+function _restoreNativePaneAfterOverlay(app) {
   if (app && typeof window.gatorShell !== 'undefined' && window.gatorShell.isShell) {
     const currentType = typeof tpState !== 'undefined' ? tpState.type : null;
     const nativeTypes = [
@@ -7079,8 +7157,19 @@ function closeDrawer() {
       else if (app === 'jira' && window.gatorShell.showJira) window.gatorShell.showJira();
       else if (app === 'github' && window.gatorShell.showGitHub) window.gatorShell.showGitHub();
     }
-    window._settingsSavedApp = null;
   }
+}
+
+function closeDrawer() {
+  _stopMcpPoll(); // no MCP list is visible now; cancel any pending reload
+  settingsDrawer.classList.remove('is-open');
+  // Wait for transition to finish before hiding
+  setTimeout(() => {
+    settingsDrawer.classList.add('hidden');
+    settingsBackdrop.classList.add('hidden');
+  }, 200);
+  _restoreNativePaneAfterOverlay(window._settingsSavedApp);
+  window._settingsSavedApp = null;
 }
 // Exposed so flows that finish inside the drawer (e.g. Share when the draft card
 // lands in the chat) can dismiss it and reveal what they produced.
@@ -7507,14 +7596,31 @@ const _LLM_PROVIDER_LABELS = {
   local: 'Local',
   'openai-compatible': 'OpenAI-Compatible',
 };
-const _LLM_PROVIDER_ICONS = {
-  gateway: '\u2302',
-  anthropic: 'A',
-  openai: 'AI',
-  gemini: 'G',
-  local: '\u2981',
-  'openai-compatible': '\u2295',
+const _LLM_PROVIDER_ICONS = { anthropic: 'A', openai: 'AI', gemini: 'G' };
+const _LLM_PROVIDER_DRAWINGS = {
+  // Three linked nodes, a monitor, a plug.
+  gateway:
+    'M2.5 12a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M16.5 6a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M16.5 18a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M7.3 11l9.4-4M7.3 13l9.4 4',
+  local: 'M5 4h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM8 20h8M12 16v4',
+  'openai-compatible': 'M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4',
 };
+function _llmIconBox(type) {
+  const box = document.createElement('div');
+  box.className = 'llm-card-icon';
+  const drawing = _LLM_PROVIDER_DRAWINGS[type];
+  if (!drawing) {
+    box.textContent = _LLM_PROVIDER_ICONS[type] || '?';
+    return box;
+  }
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', drawing);
+  svg.appendChild(path);
+  box.appendChild(svg);
+  return box;
+}
 
 // Delegated eye toggle — covers LLM + all connector fields
 (function _initEyeToggles() {
@@ -7589,9 +7695,7 @@ function _llmFillForm(profile) {
   if (el('llm-api-key')) {
     el('llm-api-key').value = profile.api_key || '';
   }
-  if (el('llm-key-header'))
-    el('llm-key-header').value =
-      profile.api_key_header || (profile.type === 'gateway' ? 'Ocp-Apim-Subscription-Key' : '');
+  if (el('llm-key-header')) el('llm-key-header').value = profile.api_key_header || '';
   if (el('llm-user-id')) el('llm-user-id').value = profile.user_id || '';
   // Populate fallback dropdown with other profiles (exclude self)
   _llmPopulateFallback(profile.id, profile.fallback_profile_id || '');
@@ -7605,7 +7709,8 @@ function _llmPopulateFallback(excludeId, selectedId) {
   if (!sel) return;
   sel.innerHTML = '<option value="">None (no fallback)</option>';
   _llmProfiles.forEach((p) => {
-    if (p.id === excludeId) return;
+    // The registry ignores a plan as a fallback, so don't offer one.
+    if (p.id === excludeId || p.type === 'subscription') return;
     const opt = document.createElement('option');
     opt.value = p.id;
     opt.textContent = p.name + ' (' + (p.active_model || p.models?.[0] || 'no model') + ')';
@@ -7623,6 +7728,7 @@ async function loadLlmProfiles() {
     _llmActiveId = d.active || d.active_id || null;
     // Render the card list
     renderLlmProfileList(_llmProfiles, _llmActiveId);
+    if (typeof window.byosRefresh === 'function') window.byosRefresh(_llmActiveId);
     // setup gate
     const hasActive = !!_llmActiveId;
     if (setupGate) setupGate.classList.toggle('hidden', hasActive || _setupGateDismissed);
@@ -7635,18 +7741,34 @@ async function loadLlmProfiles() {
   }
 }
 
+// The server refuses to delete the active profile, so Remove is greyed out on it.
+function _llmCardMenuItems(id, isActive) {
+  return [
+    { label: 'Set as active', disabled: isActive, run: () => activateLlmProfile(id) },
+    { label: 'Edit', run: () => editLlmProfile(id) },
+    {
+      label: 'Remove',
+      danger: true,
+      disabled: isActive,
+      title: isActive ? 'Set another model as active first' : '',
+      run: () => deleteLlmProfile(id),
+    },
+  ];
+}
+
 // Render profile cards
-function renderLlmProfileList(profiles, activeId) {
+function renderLlmProfileList(allProfiles, activeId) {
   const container = document.getElementById('llm-profile-cards');
   if (!container) return;
   container.innerHTML = '';
+  const profiles = (allProfiles || []).filter((p) => p.type !== 'subscription');
 
-  if (!profiles || profiles.length === 0) {
+  if ((allProfiles || []).length === 0) {
     const empty = document.createElement('div');
     empty.className = 'llm-card-empty';
     empty.textContent = 'No providers configured. Click ';
     const strong = document.createElement('strong');
-    strong.textContent = '+ Add Provider';
+    strong.textContent = '+ Add a model';
     empty.appendChild(strong);
     empty.appendChild(document.createTextNode(' to get started.'));
     container.appendChild(empty);
@@ -7656,7 +7778,6 @@ function renderLlmProfileList(profiles, activeId) {
   profiles.forEach((p) => {
     const isActive = p.id === activeId;
     const label = _LLM_PROVIDER_LABELS[p.type] || p.type || 'Unknown';
-    const icon = _LLM_PROVIDER_ICONS[p.type] || '?';
     const modelCount = (p.models || []).length;
     const activeModel = p.active_model || (modelCount > 0 ? p.models[0] : '—');
 
@@ -7672,10 +7793,7 @@ function renderLlmProfileList(profiles, activeId) {
     card.className = 'llm-profile-card' + (isActive ? ' active' : '');
     card.dataset.profileId = p.id;
 
-    const iconEl = document.createElement('div');
-    iconEl.className = 'llm-card-icon';
-    iconEl.textContent = icon;
-    card.appendChild(iconEl);
+    card.appendChild(_llmIconBox(p.type));
 
     const body = document.createElement('div');
     body.className = 'llm-card-body';
@@ -7734,28 +7852,14 @@ function renderLlmProfileList(profiles, activeId) {
 
     const actions = document.createElement('div');
     actions.className = 'llm-card-actions';
-    if (!isActive) {
-      const actBtn = document.createElement('button');
-      actBtn.className = 'llm-card-btn llm-card-activate';
-      actBtn.dataset.action = 'activate';
-      actBtn.title = 'Set as active provider';
-      actBtn.textContent = 'Activate';
-      actions.appendChild(actBtn);
-    }
-    const editBtn = document.createElement('button');
-    editBtn.className = 'llm-card-btn llm-card-edit';
-    editBtn.dataset.action = 'edit';
-    editBtn.title = 'Edit provider settings';
-    editBtn.textContent = 'Edit';
-    actions.appendChild(editBtn);
-    if (!isActive) {
-      const delBtn = document.createElement('button');
-      delBtn.className = 'llm-card-btn llm-card-delete';
-      delBtn.dataset.action = 'delete';
-      delBtn.title = 'Delete provider';
-      delBtn.textContent = 'Delete';
-      actions.appendChild(delBtn);
-    }
+    const menuBtn = document.createElement('button');
+    menuBtn.type = 'button';
+    menuBtn.className = 'byos-kebab';
+    menuBtn.dataset.action = 'menu';
+    menuBtn.textContent = '\u22EE';
+    menuBtn.setAttribute('aria-haspopup', 'menu');
+    menuBtn.setAttribute('aria-label', 'More actions');
+    actions.appendChild(menuBtn);
     card.appendChild(actions);
 
     container.appendChild(card);
@@ -7910,7 +8014,10 @@ const _LLM_FORM_HTML =
   '</div>' +
   '<div class="si-row" id="llm-si-keyheader">' +
   '<span class="si-label">Key Header</span>' +
-  '<div class="si-field"><input type="text" id="llm-key-header" class="key-field" autocomplete="off" /></div>' +
+  '<div class="si-field">' +
+  '<input type="text" id="llm-key-header" class="key-field" autocomplete="off" placeholder="e.g. Ocp-Apim-Subscription-Key" />' +
+  '<div class="key-hint" style="margin-top:2px;font-size:.7rem;color:var(--text-dim)">Leave blank if your gateway takes a standard API key.</div>' +
+  '</div>' +
   '</div>' +
   '<div class="si-row" id="llm-si-userid">' +
   '<span class="si-label">User ID</span>' +
@@ -7976,7 +8083,7 @@ function _showLlmForm(mode, profile) {
     if (el('llm-base-url')) el('llm-base-url').value = _LLM_BASE_URLS['gateway'] || '';
     if (el('llm-anthropic-url')) el('llm-anthropic-url').value = '';
     if (el('llm-api-key')) el('llm-api-key').value = '';
-    if (el('llm-key-header')) el('llm-key-header').value = 'Ocp-Apim-Subscription-Key';
+    if (el('llm-key-header')) el('llm-key-header').value = '';
     if (el('llm-user-id')) el('llm-user-id').value = '';
     _llmPopulateFallback(null, '');
     _llmUpdateVisibility();
@@ -7997,8 +8104,6 @@ function _showLlmForm(mode, profile) {
     typeEl.addEventListener('change', () => {
       const preset = _LLM_BASE_URLS[typeEl.value];
       if (preset !== undefined && baseUrlEl) baseUrlEl.value = preset;
-      const kh = document.getElementById('llm-key-header');
-      if (kh && !kh.value && typeEl.value === 'gateway') kh.value = 'Ocp-Apim-Subscription-Key';
       _llmUpdateVisibility();
     });
   }
@@ -8029,7 +8134,7 @@ async function activateLlmProfile(id) {
   if (!id || _llmBusy) return;
   _llmBusy = true;
   // Disable all card buttons to prevent double-clicks
-  document.querySelectorAll('.llm-card-btn').forEach((b) => (b.disabled = true));
+  document.querySelectorAll('#llm-profile-cards .byos-kebab').forEach((b) => (b.disabled = true));
   try {
     const res = await fetch('/api/config/llm/profiles/' + id + '/activate', { method: 'POST' });
     if (!res.ok) {
@@ -8041,21 +8146,23 @@ async function activateLlmProfile(id) {
     _llmShowCardError('Activation failed: ' + err.message);
   } finally {
     _llmBusy = false;
-    document.querySelectorAll('.llm-card-btn').forEach((b) => (b.disabled = false));
+    document
+      .querySelectorAll('#llm-profile-cards .byos-kebab')
+      .forEach((b) => (b.disabled = false));
   }
 }
 async function deleteLlmProfile(id) {
   if (!id || _llmBusy) return;
   const p = _llmProfiles.find((x) => x.id === id);
   const name = p ? p.name || 'this provider' : 'this provider';
-  if (!confirm('Delete "' + name + '"? This cannot be undone.')) return;
+  if (!confirm('Remove "' + name + '"? This cannot be undone.')) return;
   _llmBusy = true;
-  document.querySelectorAll('.llm-card-btn').forEach((b) => (b.disabled = true));
+  document.querySelectorAll('#llm-profile-cards .byos-kebab').forEach((b) => (b.disabled = true));
   try {
     const res = await fetch('/api/config/llm/profiles/' + id, { method: 'DELETE' });
     if (!res.ok) {
       const d = await res.json().catch(() => ({}));
-      _llmShowCardError(d.detail || 'Delete failed');
+      _llmShowCardError(d.detail || 'Remove failed');
       return;
     }
     await loadLlmProfiles();
@@ -8063,7 +8170,9 @@ async function deleteLlmProfile(id) {
     _llmShowCardError(err.message);
   } finally {
     _llmBusy = false;
-    document.querySelectorAll('.llm-card-btn').forEach((b) => (b.disabled = false));
+    document
+      .querySelectorAll('#llm-profile-cards .byos-kebab')
+      .forEach((b) => (b.disabled = false));
   }
 }
 
@@ -8097,20 +8206,18 @@ async function _reloadLlmConfigFromDisk() {
 
 (function _initLlmInlineForm() {
   const reloadBtn = document.getElementById('llm-reload-btn');
-  const addBtn = document.getElementById('llm-add-profile-btn');
   if (reloadBtn) reloadBtn.addEventListener('click', _reloadLlmConfigFromDisk);
-  if (addBtn) addBtn.addEventListener('click', () => _showLlmForm('create'));
-  // Delegated card actions (activate / edit / delete)
+  // Delegated card menu
   document.getElementById('llm-profile-cards')?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
     const card = btn.closest('.llm-profile-card');
     if (!card) return;
     const id = card.dataset.profileId;
-    const action = btn.dataset.action;
-    if (action === 'activate') activateLlmProfile(id);
-    else if (action === 'edit') editLlmProfile(id);
-    else if (action === 'delete') deleteLlmProfile(id);
+    if (btn.dataset.action !== 'menu') return;
+    // The menu closes on the next click that reaches the document.
+    e.stopPropagation();
+    window.byosMenu?.(btn, _llmCardMenuItems(id, id === _llmActiveId));
   });
 })();
 
@@ -8579,10 +8686,24 @@ const deviceUrlEl = document.getElementById('device-url');
 const deviceCodeVal = document.getElementById('device-code-value');
 let _devicePollTimer = null;
 
+document.getElementById('device-open-btn').addEventListener('click', () => {
+  navigator.clipboard.writeText(deviceCodeVal.textContent);
+  openExternal(document.getElementById('device-url-alt').href);
+});
+
+function _showDeviceFailure(error) {
+  const failure = _m365Failure(error);
+  deviceCodeBox.classList.add('hidden');
+  _setSignInMsg(deviceMsg, 'error', failure.text, error);
+  deviceStartBtn.textContent = failure.button;
+  deviceStartBtn.disabled = false;
+  deviceStartBtn.classList.remove('si-waiting');
+}
+
 deviceStartBtn.addEventListener('click', async () => {
   deviceStartBtn.disabled = true;
-  deviceMsg.textContent = 'Starting…';
-  deviceMsg.style.color = 'var(--text-dim)';
+  deviceStartBtn.textContent = 'Sign in with Microsoft';
+  _setSignInMsg(deviceMsg, 'progress', 'Starting…');
   deviceCodeBox.classList.add('hidden');
   try {
     const res = await fetch('/api/auth/device/start', { method: 'POST' });
@@ -8591,13 +8712,15 @@ deviceStartBtn.addEventListener('click', async () => {
     deviceUrlEl.href = d.url;
     deviceUrlEl.textContent = d.url;
     deviceCodeVal.textContent = d.user_code;
+    const altUrl = document.getElementById('device-url-alt');
+    altUrl.href = d.url;
+    altUrl.textContent = d.url.replace(/^https:\/\/(www\.)?/, '');
     deviceCodeBox.classList.remove('hidden');
-    deviceMsg.textContent = '';
+    deviceStartBtn.classList.add('si-waiting');
+    _setSignInMsg(deviceMsg, 'progress', 'Waiting for you to sign in…');
     _pollDeviceCode(d.device_code, d.url);
   } catch (err) {
-    deviceMsg.textContent = '✗ ' + err.message;
-    deviceMsg.style.color = 'var(--danger)';
-    deviceStartBtn.disabled = false;
+    _showDeviceFailure(err.message);
   }
 });
 
@@ -8615,25 +8738,22 @@ function _pollDeviceCode(deviceCode, url) {
       if (d.ok) {
         keepPolling = false;
         deviceCodeBox.classList.add('hidden');
-        deviceMsg.textContent = '✓ Signed in successfully';
-        deviceMsg.style.color = 'var(--success)';
+        _setSignInMsg(deviceMsg, 'ok', 'Signed in successfully');
         deviceStartBtn.disabled = false;
-        deviceStartBtn.textContent = 'Sign in again →';
+        deviceStartBtn.classList.remove('si-waiting');
+        deviceStartBtn.textContent = 'Sign in with Microsoft';
         checkAuthStatus();
         checkSkillConnectionStatus();
         setTimeout(() => {
-          deviceMsg.textContent = '';
+          _setSignInMsg(deviceMsg, '');
         }, 4000);
-        if (!settingsDrawer.classList.contains('is-open')) {
+        if (!settingsDrawer.classList.contains('is-open') && !window.gatorAppConnect?.isOpen()) {
           _showConnectivityToast('Microsoft 365 sign-in successful', 'success');
         }
       } else if (!d.pending) {
         keepPolling = false;
-        deviceCodeBox.classList.add('hidden');
-        deviceMsg.textContent = '✗ ' + (d.error || 'Sign-in failed');
-        deviceMsg.style.color = 'var(--danger)';
-        deviceStartBtn.disabled = false;
-        if (!settingsDrawer.classList.contains('is-open')) {
+        _showDeviceFailure(d.error || 'Sign-in failed');
+        if (!settingsDrawer.classList.contains('is-open') && !window.gatorAppConnect?.isOpen()) {
           _showConnectivityToast('Microsoft 365 sign-in failed', 'error');
         }
       }
@@ -8654,7 +8774,7 @@ const slackAuthMsg = document.getElementById('slack-auth-msg');
 if (slackSigninBtn)
   slackSigninBtn.addEventListener('click', async () => {
     slackSigninBtn.disabled = true;
-    slackAuthMsg.textContent = '';
+    _setSignInMsg(slackAuthMsg, '');
     const _inShell = typeof window.gatorShell !== 'undefined' && !!window.gatorShell.isShell;
     let popup = null;
     let poll = null;
@@ -8673,15 +8793,13 @@ if (slackSigninBtn)
       cleanup();
       slackSigninBtn.disabled = false;
       if (ev.data.type === 'slack-auth-ok') {
-        slackAuthMsg.textContent = 'Connected!';
-        slackAuthMsg.style.color = 'var(--success)';
+        _setSignInMsg(slackAuthMsg, 'ok', 'Connected!');
         slackSigninBtn.textContent = 'Reconnect';
         setTimeout(() => {
-          slackAuthMsg.textContent = '';
+          _setSignInMsg(slackAuthMsg, '');
         }, 4000);
       } else {
-        slackAuthMsg.textContent = 'Slack authentication was not completed.';
-        slackAuthMsg.style.color = 'var(--danger)';
+        _setSignInMsg(slackAuthMsg, 'warn', "Slack sign-in didn't finish. Try again.");
       }
       checkSlackStatus();
       checkSkillConnectionStatus();
@@ -8692,9 +8810,11 @@ if (slackSigninBtn)
       if (!_inShell) {
         popup = window.open('about:blank', 'slack-auth', 'width=600,height=700');
         if (!popup) {
-          slackAuthMsg.textContent =
-            'Popup blocked — please allow popups for this site and try again.';
-          slackAuthMsg.style.color = 'var(--danger)';
+          _setSignInMsg(
+            slackAuthMsg,
+            'error',
+            'Popup blocked — please allow popups for this site and try again.',
+          );
           slackSigninBtn.disabled = false;
           return;
         }
@@ -8711,19 +8831,17 @@ if (slackSigninBtn)
         // (skips the Enterprise-Grid workspace picker). Not the pane — a standalone
         // window — so no pane hijacking or stray tabs. The backend callback server
         // saves the token; we just wait for the popup to finish.
-        slackAuthMsg.textContent = 'Approve in the Slack window…';
-        slackAuthMsg.style.color = 'var(--text-dim)';
+        _setSignInMsg(slackAuthMsg, 'progress', 'Approve Gator in the Slack window…');
         const result = await window.gatorShell.slackOAuthOpen(d.url);
         slackSigninBtn.disabled = false;
         if (result && result.ok) {
-          slackAuthMsg.textContent = 'Connected!';
-          slackAuthMsg.style.color = 'var(--success)';
+          _setSignInMsg(slackAuthMsg, 'ok', 'Connected!');
           slackSigninBtn.textContent = 'Reconnect';
           setTimeout(() => {
-            slackAuthMsg.textContent = '';
+            _setSignInMsg(slackAuthMsg, '');
           }, 4000);
         } else {
-          slackAuthMsg.textContent = '';
+          _setSignInMsg(slackAuthMsg, 'warn', "Slack sign-in didn't finish. Try again.");
         }
         // Re-check status regardless (covers manual-close after consent).
         setTimeout(() => {
@@ -8736,17 +8854,21 @@ if (slackSigninBtn)
       // Browser mode: navigate the synchronously opened popup after OAuth starts.
       if (!popup || popup.closed) {
         cleanup();
-        slackAuthMsg.textContent =
-          'Popup blocked — please allow popups for this site and try again.';
-        slackAuthMsg.style.color = 'var(--danger)';
+        _setSignInMsg(
+          slackAuthMsg,
+          'error',
+          'Popup blocked — please allow popups for this site and try again.',
+        );
         slackSigninBtn.disabled = false;
         return;
       }
       popup.location.href = d.url;
+      _setSignInMsg(slackAuthMsg, 'progress', 'Approve Gator in the Slack window…');
       window.addEventListener('message', handler);
       poll = setInterval(() => {
         if (popup.closed) {
           cleanup();
+          _setSignInMsg(slackAuthMsg, '');
           slackSigninBtn.disabled = false;
           setTimeout(() => {
             checkSlackStatus();
@@ -8757,8 +8879,7 @@ if (slackSigninBtn)
     } catch (err) {
       if (popup && !popup.closed) popup.close();
       cleanup();
-      slackAuthMsg.textContent = err.message || 'Failed to start auth';
-      slackAuthMsg.style.color = 'var(--danger)';
+      _setSignInMsg(slackAuthMsg, 'error', "Slack sign-in didn't start. Try again.", err.message);
       slackSigninBtn.disabled = false;
     }
   });
@@ -8773,6 +8894,7 @@ async function checkSlackStatus() {
       if (slackSigninBtn) slackSigninBtn.textContent = 'Reconnect';
       const skill = SKILL_MAP['slack'];
       if (skill) skill.connected = true;
+      window.gatorAppConnect?.refresh();
     } else if (d.error) {
       // Token exists but live check failed — show degraded state, not "not signed in"
       slackDot.className = 'section-status st-warn';
@@ -8809,6 +8931,11 @@ const ATLASSIAN_SITE_PLACEHOLDERS = {
   ],
 };
 
+const ATLASSIAN_SITE_EXAMPLES = {
+  jira: 'https://your-org.atlassian.net',
+  confluence: 'https://your-org.atlassian.net/wiki',
+};
+
 // First row is the primary site; any further rows share its email + token.
 function addAtlassianSiteRow(kind, value = '') {
   const list = atlassianSiteLists[kind];
@@ -8822,6 +8949,7 @@ function addAtlassianSiteRow(kind, value = '') {
   input.autocomplete = 'off';
   input.spellcheck = false;
   input.placeholder = ATLASSIAN_SITE_PLACEHOLDERS[kind][isPrimary ? 0 : 1];
+  if (isPrimary) input.dataset.acPlaceholder = ATLASSIAN_SITE_EXAMPLES[kind];
   input.value = value;
   row.appendChild(input);
   if (isPrimary) {
@@ -8840,6 +8968,7 @@ function addAtlassianSiteRow(kind, value = '') {
     row.appendChild(remove);
   }
   list.appendChild(row);
+  window.gatorAppConnect?.shortenPlaceholders();
   return input;
 }
 
@@ -8950,10 +9079,12 @@ atlassianSaveBtn.addEventListener('click', async () => {
   const [jiraUrl = '', ...jiraExtras] = atlassianSiteValues('jira');
   const [confUrl = '', ...confExtras] = atlassianSiteValues('confluence');
   if (!email || !token) {
-    atlassianMsg.textContent = 'Email and token are required.';
+    _setSignInMsg(atlassianMsg, 'error', 'Email and token are required.');
     return;
   }
-  atlassianMsg.textContent = 'Saving…';
+  atlassianSaveBtn.disabled = true;
+  _setSignInMsg(atlassianMsg, 'progress', 'Checking your token…');
+  const refused = "Atlassian didn't accept that email and token.";
   try {
     const [jr, cr] = await Promise.all([
       fetch('/api/config/jira', {
@@ -8977,24 +9108,32 @@ atlassianSaveBtn.addEventListener('click', async () => {
         if (err) failures.push(`${kind === 'jira' ? 'Jira' : 'Confluence'}: ${err}`);
       }
       if (failures.length) {
-        atlassianMsg.textContent = 'Saved, but additional sites failed: ' + failures.join(' | ');
+        _setSignInMsg(
+          atlassianMsg,
+          'warn',
+          'Saved, but some additional sites failed.',
+          failures.join(' | '),
+        );
+        atlassianSaveBtn.disabled = false;
         return;
       }
-      atlassianMsg.textContent = 'Direct API connected.';
+      _setSignInMsg(atlassianMsg, 'ok', 'Direct API connected.');
       atlassianDot.className = 'section-status st-ok';
       atlassianDetail.textContent = email;
       atlassianSaveBtn.textContent = 'Reconnect';
       if (typeof _loadMcpConnections === 'function') await _loadMcpConnections();
       if (typeof checkSkillConnectionStatus === 'function') await checkSkillConnectionStatus();
       setTimeout(() => {
-        atlassianMsg.textContent = '';
+        _setSignInMsg(atlassianMsg, '');
       }, 3000);
     } else {
-      atlassianMsg.textContent = jr.error || cr.error || 'Save failed.';
+      const why = jr.error || cr.error || jr.detail || cr.detail;
+      _setSignInMsg(atlassianMsg, 'error', refused, why);
     }
   } catch (err) {
-    atlassianMsg.textContent = 'Error: ' + err.message;
+    _setSignInMsg(atlassianMsg, 'error', "Couldn't save your Atlassian sign-in.", err.message);
   }
+  atlassianSaveBtn.disabled = false;
 });
 
 // Atlassian MCP is the explicit Atlassian SSO/site-selection path.
@@ -9009,6 +9148,7 @@ if (atlassianAddSiteBtn)
       'Connecting Atlassian MCP…',
       () => controller.abort(),
     );
+    _setSignInMsg(atlassianMsg, '');
     atlassianMsg.textContent = 'Opening Atlassian sign-in…';
     try {
       popup = window.open(
@@ -9115,18 +9255,15 @@ async function saveGithub() {
   if (url && !/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) url = `https://${url}`;
   const token = githubTokenInput.value.trim();
   if (!url) {
-    githubMsg.textContent = 'GitHub URL is required';
-    githubMsg.style.color = 'var(--danger)';
+    _setSignInMsg(githubMsg, 'error', 'GitHub URL is required.');
     return;
   }
   if (!token) {
-    githubMsg.textContent = 'Access token is required';
-    githubMsg.style.color = 'var(--danger)';
+    _setSignInMsg(githubMsg, 'error', 'Access token is required.');
     return;
   }
   githubSaveBtn.disabled = true;
-  githubMsg.textContent = 'Verifying…';
-  githubMsg.style.color = 'var(--text-sub)';
+  _setSignInMsg(githubMsg, 'progress', 'Checking your token…');
   try {
     const res = await fetch('/api/config/github', {
       method: 'POST',
@@ -9135,11 +9272,9 @@ async function saveGithub() {
     });
     const d = await res.json();
     if (!res.ok) {
-      githubMsg.textContent = '✗ ' + (d.detail || 'Failed');
-      githubMsg.style.color = 'var(--danger)';
+      _setSignInMsg(githubMsg, 'error', "GitHub didn't accept that token.", d.detail);
     } else {
-      githubMsg.textContent = `✓ Connected as ${d.user}`;
-      githubMsg.style.color = 'var(--success)';
+      _setSignInMsg(githubMsg, 'ok', `Connected as ${d.user}`);
       if (window.gatorShell && window.gatorShell.refreshGitHub) {
         window.gatorShell.refreshGitHub(d.base_url);
       }
@@ -9147,12 +9282,11 @@ async function saveGithub() {
       checkGithubStatus();
       checkSkillConnectionStatus();
       setTimeout(() => {
-        githubMsg.textContent = '';
+        _setSignInMsg(githubMsg, '');
       }, 5000);
     }
   } catch (err) {
-    githubMsg.textContent = '✗ ' + err.message;
-    githubMsg.style.color = 'var(--danger)';
+    _setSignInMsg(githubMsg, 'error', "Couldn't save your GitHub sign-in.", err.message);
   }
   githubSaveBtn.disabled = false;
 }
@@ -9173,6 +9307,7 @@ async function checkGithubStatus() {
       githubOk = true;
       const s = SKILL_MAP['github'];
       if (s) s.connected = true;
+      window.gatorAppConnect?.refresh();
       if (githubSaveBtn) githubSaveBtn.textContent = 'Reconnect';
     } else {
       githubDot.className = 'section-status st-err';
@@ -10766,6 +10901,14 @@ function _adfToPlainText(node) {
 }
 
 const _JIRA_MARKDOWN_FIELDS = new Set(['description', 'comment', 'body']);
+const _JIRA_FMT_ACTIONS = [
+  { name: 'bold', label: 'B', title: 'Bold (Ctrl+B)', wrap: ['**', '**', 'bold'] },
+  { name: 'italic', label: 'I', title: 'Italic (Ctrl+I)', wrap: ['_', '_', 'italic'] },
+  { name: 'heading', label: 'H', title: 'Heading', line: '# ' },
+  { name: 'bullets', label: '•', title: 'Bullet list', line: '- ' },
+  { name: 'link', label: 'Link', title: 'Link', link: true },
+  { name: 'code', label: '<>', title: 'Code', wrap: ['`', '`', 'code'] },
+];
 const _JIRA_EDITABLE_NOTE = 'Edit the fields above or just tell me here for changes.';
 
 function _renderJiraFieldValue(key, value) {
@@ -10778,10 +10921,9 @@ function _renderJiraFieldValue(key, value) {
   } else {
     text = String(value ?? '');
   }
-  if (isMarkdownField && typeof marked !== 'undefined') {
-    const raw = marked.parse(text);
+  if (isMarkdownField) {
     const tmp = document.createElement('div');
-    tmp.innerHTML = raw;
+    tmp.innerHTML = renderMarkdown(text);
     tmp
       .querySelectorAll('script,iframe,object,embed,form,input,button,style,link')
       .forEach((el) => el.remove());
@@ -10806,6 +10948,166 @@ function _renderJiraFieldValue(key, value) {
     html: escapeHtml(text.slice(0, 300)) + (text.length > 300 ? '\u2026' : ''),
     block: false,
   };
+}
+
+// Renders the ADF that the create path sends, so the card's Preview shows what Jira will receive.
+function _adfToHtml(node) {
+  if (!node || typeof node !== 'object') return '';
+  const kids = () => (node.content || []).map(_adfToHtml).join('');
+  const marked = (text, marks) =>
+    (marks || []).reduce((html, mark) => {
+      if (mark.type === 'strong') return `<strong>${html}</strong>`;
+      if (mark.type === 'em') return `<em>${html}</em>`;
+      if (mark.type === 'code') return `<code>${html}</code>`;
+      const href = mark.attrs?.href || '';
+      if (mark.type === 'link' && /^https?:\/\//i.test(href)) {
+        return `<a href="${escapeHtml(href).replace(/"/g, '&quot;')}" target="_blank" rel="noopener noreferrer">${html}</a>`;
+      }
+      return html;
+    }, escapeHtml(text));
+  switch (node.type) {
+    case 'doc':
+      return kids();
+    case 'paragraph':
+      return `<p>${kids() || '<br>'}</p>`;
+    case 'heading': {
+      const level = Math.min(6, Math.max(1, Number(node.attrs?.level) || 1));
+      return `<h${level}>${kids()}</h${level}>`;
+    }
+    case 'bulletList':
+      return `<ul>${kids()}</ul>`;
+    case 'orderedList':
+      return `<ol>${kids()}</ol>`;
+    case 'listItem':
+      return `<li>${kids()}</li>`;
+    case 'blockquote':
+      return `<blockquote>${kids()}</blockquote>`;
+    case 'codeBlock':
+      return `<pre><code>${kids()}</code></pre>`;
+    case 'table':
+      return `<table>${kids()}</table>`;
+    case 'tableRow':
+      return `<tr>${kids()}</tr>`;
+    case 'tableHeader':
+      return `<th>${kids()}</th>`;
+    case 'tableCell':
+      return `<td>${kids()}</td>`;
+    case 'mention':
+      return `<span class="gcc-mention">${escapeHtml(node.attrs?.text || '')}</span>`;
+    case 'text':
+      return marked(node.text || '', node.marks);
+    default:
+      return kids();
+  }
+}
+
+function _jiraApplyFormat(el, action) {
+  const { value, selectionStart: start, selectionEnd: end } = el;
+  let from = start;
+  let to = end;
+  let insert;
+  let selectFrom;
+  let selectTo;
+  if (action.line) {
+    from = start === 0 ? 0 : value.lastIndexOf('\n', start - 1) + 1;
+    const lineEnd = value.indexOf('\n', end);
+    to = lineEnd === -1 ? value.length : lineEnd;
+    insert = value
+      .slice(from, to)
+      .split('\n')
+      .map((line) => action.line + line)
+      .join('\n');
+    selectFrom = from;
+    selectTo = from + insert.length;
+  } else if (action.link) {
+    const text = value.slice(start, end) || 'link text';
+    insert = `[${text}](https://)`;
+    selectFrom = start + text.length + 3;
+    selectTo = selectFrom + 'https://'.length;
+  } else {
+    const [open, close, placeholder] = action.wrap;
+    const text = value.slice(start, end) || placeholder;
+    insert = open + text + close;
+    selectFrom = start + open.length;
+    selectTo = selectFrom + text.length;
+  }
+  el.focus();
+  el.setRangeText(insert, from, to, 'preserve');
+  el.setSelectionRange(selectFrom, selectTo);
+  el.dispatchEvent(new Event('input'));
+}
+
+async function _jiraMarkdownPreviewHtml(text) {
+  const res = await fetch('/api/jira/adf-preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+  });
+  if (!res.ok) throw new Error(`adf preview failed: ${res.status}`);
+  return _adfToHtml((await res.json()).adf);
+}
+
+function _wireJiraMarkdownField(el) {
+  const toolbar = document.createElement('div');
+  toolbar.className = 'gcc-field-fmt';
+  toolbar.setAttribute('role', 'toolbar');
+  toolbar.setAttribute('aria-label', 'Formatting');
+  toolbar.hidden = true;
+  _JIRA_FMT_ACTIONS.forEach((action) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'gcc-field-fmt-btn';
+    btn.textContent = action.label;
+    btn.title = action.title;
+    btn.setAttribute('aria-label', action.title);
+    btn.addEventListener('mousedown', (event) => event.preventDefault());
+    btn.addEventListener('click', () => _jiraApplyFormat(el, action));
+    toolbar.appendChild(btn);
+  });
+  const label = document.createElement('div');
+  label.className = 'gcc-field-preview-label';
+  label.textContent = 'Preview';
+  const preview = document.createElement('div');
+  preview.className = 'gcc-field-markdown gcc-field-preview';
+  el.before(toolbar);
+  el.after(label, preview);
+
+  el.addEventListener('focus', () => {
+    toolbar.hidden = false;
+  });
+  const hideUnlessFocused = (event) => {
+    const next = event.relatedTarget;
+    if (next !== el && !toolbar.contains(next)) toolbar.hidden = true;
+  };
+  el.addEventListener('blur', hideUnlessFocused);
+  toolbar.addEventListener('focusout', hideUnlessFocused);
+  el.addEventListener('keydown', (event) => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+    const name = { b: 'bold', i: 'italic' }[event.key.toLowerCase()];
+    if (!name) return;
+    event.preventDefault();
+    _jiraApplyFormat(
+      el,
+      _JIRA_FMT_ACTIONS.find((action) => action.name === name),
+    );
+  });
+
+  let timer = null;
+  let latest = 0;
+  const paint = async () => {
+    const seq = ++latest;
+    try {
+      const html = await _jiraMarkdownPreviewHtml(el.value);
+      if (seq === latest) preview.innerHTML = html;
+    } catch (_) {
+      if (seq === latest) preview.textContent = 'Preview unavailable.';
+    }
+  };
+  el.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(paint, 200);
+  });
+  paint();
 }
 
 // Plain-text seed for an editable Jira field (descriptions may arrive as ADF).
@@ -11106,6 +11408,13 @@ function _buildJiraFieldRows(data, editable = {}) {
         ]);
         return;
       }
+      // A field resolved from editmeta shows its human name and value, never the id or the JSON sent.
+      const shownName = data.field_names && data.field_names[key];
+      const shownText = data.field_display && data.field_display[key];
+      if (shownName && typeof shownText === 'string') {
+        rows.push([shownName, escapeHtml(shownText)]);
+        return;
+      }
       const { html, block } = _renderJiraFieldValue(key, value);
       rows.push([key, html, block]);
     });
@@ -11121,10 +11430,46 @@ function _buildJiraFieldRows(data, editable = {}) {
     .join('');
 }
 
+// A created ticket with fields Jira's screen would not take: the green button stays, one calm row says what is left.
+function _showOneThingLeft(approveBtn, result) {
+  const left = result.not_set.map((n) => String(n));
+  const row = document.createElement('div');
+  row.className = 'gcc-left-row';
+  row.setAttribute('role', 'status');
+  const title = document.createElement('strong');
+  title.textContent = left.length === 1 ? 'One thing left' : 'A few things left';
+  const text = document.createElement('span');
+  text.textContent =
+    left.join(', ') + (left.length === 1 ? " wasn't" : " weren't") + ' set. Set it in Jira.';
+  row.appendChild(title);
+  row.appendChild(text);
+  if (typeof result.issue_url === 'string' && result.issue_url.startsWith('https://')) {
+    const link = document.createElement('a');
+    link.className = 'btn-secondary';
+    link.href = result.issue_url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = 'Open ' + result.issue_key + ' in Jira ↗';
+    row.appendChild(link);
+  }
+  approveBtn.parentNode.insertBefore(row, approveBtn.nextSibling);
+}
+
 function _showApprovalWarning(approveBtn, result) {
   const partial = !!result && result.ok === 'partial';
   const fallback = !!result && !!result.fallback ? result.fallback : null;
   if (!partial && !fallback) return false;
+  if (
+    partial &&
+    !fallback &&
+    result.issue_key &&
+    Array.isArray(result.not_set) &&
+    result.not_set.length &&
+    !(Array.isArray(result.warnings) && result.warnings.length > result.not_set.length)
+  ) {
+    _showOneThingLeft(approveBtn, result);
+    return true;
+  }
   const lines = [];
   if (fallback) {
     lines.push(
@@ -11147,7 +11492,8 @@ function _showApprovalWarning(approveBtn, result) {
         'Applied, but Jira did not confirm every change. Check the issue.',
     );
   }
-  approveBtn.textContent = partial ? 'Applied with a warning' : 'Applied via Atlassian MCP';
+  if (!partial) approveBtn.textContent = 'Applied via Atlassian MCP';
+  else if (!result.issue_key) approveBtn.textContent = 'Applied with a warning';
   const note = document.createElement('div');
   note.className = 'gcc-draft-warning';
   note.style.cssText = 'font-size:0.82em;margin-top:6px;white-space:pre-wrap;';
@@ -11176,10 +11522,10 @@ function _approveFailureMessage(status, rawDetail) {
 }
 
 // When Jira's complaint cannot become an input, the user can still finish in Jira with the text copied.
-function _makeTellGatorButton(message) {
+function _makeTellGatorButton(message, label = 'Tell Gator →') {
   const btn = document.createElement('button');
   btn.className = 'gcc-tell-gator-btn btn-secondary';
-  btn.textContent = 'Tell Gator →';
+  btn.textContent = label;
   btn.addEventListener('click', () => {
     const chatInput = document.getElementById('chat-input');
     const chatForm = document.getElementById('chat-form');
@@ -11192,13 +11538,26 @@ function _makeTellGatorButton(message) {
   return btn;
 }
 
-function _renderFinishInJira(card, anchor, finishUrl, copyText) {
+// The text is read on click, so edits made to the card after the rejection are what gets copied.
+function _jiraDraftCopyText(card, data) {
+  const field = (name) => card.querySelector(`[data-jira-edit="${name}"]`);
+  const summary = field('summary');
+  const description = field('description');
+  return [
+    summary ? summary.value : data.summary,
+    description ? description.value : data.description,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+function _renderFinishInJira(card, anchor, finishUrl, draftText, primary) {
   card.querySelectorAll('.gcc-finish-jira').forEach((el) => el.remove());
   if (typeof finishUrl !== 'string' || !finishUrl.startsWith('https://')) return;
   const box = document.createElement('div');
   box.className = 'gcc-finish-jira';
   const link = document.createElement('a');
-  link.className = 'btn-secondary';
+  link.className = primary ? 'btn-primary' : 'btn-secondary';
   link.href = finishUrl;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
@@ -11208,7 +11567,7 @@ function _renderFinishInJira(card, anchor, finishUrl, copyText) {
   status.setAttribute('role', 'status');
   link.addEventListener('click', () => {
     Promise.resolve()
-      .then(() => navigator.clipboard.writeText(copyText))
+      .then(() => navigator.clipboard.writeText(draftText()))
       .then(() => 'Copied summary and description.')
       .catch(() => "Couldn't copy. Select the text on the card instead.")
       .then((text) => {
@@ -11241,7 +11600,121 @@ function _repairHint(field) {
   return message;
 }
 
+// Hidden with the lookup button above.
+// function _repairLookupRequest(fields) {
+//   const parts = fields.map((f) => {
+//     const name = f.name || f.id;
+//     const choices = (Array.isArray(f.allowed) ? f.allowed : []).map((a) => a.name);
+//     if (!choices.length) return name;
+//     const more = choices.length > 12 ? ', and ' + (choices.length - 12) + ' more' : '';
+//     return name + ' (Jira accepts: ' + choices.slice(0, 12).join(', ') + more + ')';
+//   });
+//   return (
+//     'Jira needs a value for ' +
+//     parts.join('; ') +
+//     '. Please look up the right value, then redraft this ticket with it.'
+//   );
+// }
+
 let _jiraRepairSeq = 0;
+
+function _isPeopleField(f) {
+  const noChoices = !(Array.isArray(f.allowed) && f.allowed.length);
+  return noChoices && (f.type === 'user' || (f.type === 'array' && f.items === 'user'));
+}
+
+// The visible box searches Jira for a person; the hidden input holds the id the card sends.
+function _buildPeoplePicker(controlId, tabId) {
+  const wrap = document.createElement('div');
+  wrap.className = 'gcc-people';
+  const search = document.createElement('input');
+  search.type = 'text';
+  search.className = 'gcc-field-edit';
+  search.id = controlId;
+  search.placeholder = 'Search by name or email';
+  search.autocomplete = 'off';
+  search.setAttribute('role', 'combobox');
+  search.setAttribute('aria-autocomplete', 'list');
+  search.setAttribute('aria-expanded', 'false');
+  const hidden = document.createElement('input');
+  hidden.type = 'hidden';
+  hidden._search = search;
+  const list = document.createElement('div');
+  list.className = 'jira-user-dropdown hidden';
+  list.setAttribute('role', 'listbox');
+  const close = () => {
+    list.classList.add('hidden');
+    search.setAttribute('aria-expanded', 'false');
+  };
+  const pick = (user) => {
+    latest += 1;
+    clearTimeout(timer);
+    hidden.value = user.mention_id || user.account_id || user.username || '';
+    hidden.dataset.label = user.display_name || hidden.value;
+    search.value = hidden.dataset.label;
+    close();
+  };
+  let timer = null;
+  let latest = 0;
+  search.addEventListener('input', () => {
+    hidden.value = '';
+    hidden.dataset.label = '';
+    clearTimeout(timer);
+    const q = search.value.trim();
+    const mine = ++latest;
+    list._users = [];
+    if (q.length < 2) return close();
+    timer = setTimeout(async () => {
+      let users = [];
+      try {
+        const ctx = encodeURIComponent(tabId || _activeTabId || 'default');
+        const r = await fetch(
+          '/api/jira/user-search?q=' + encodeURIComponent(q) + '&context_id=' + ctx,
+        );
+        const data = await r.json();
+        users = Array.isArray(data.users) ? data.users : [];
+      } catch (_) {}
+      if (mine !== latest) return;
+      list.replaceChildren();
+      if (!users.length) {
+        const none = document.createElement('div');
+        none.className = 'jira-user-option gcc-people-none';
+        none.textContent = 'No one found';
+        list.appendChild(none);
+      }
+      users.forEach((u) => {
+        const opt = document.createElement('div');
+        opt.className = 'jira-user-option';
+        opt.setAttribute('role', 'option');
+        opt.textContent = (u.display_name || '') + (u.email ? ' (' + u.email + ')' : '');
+        opt.addEventListener('mousedown', (ev) => {
+          ev.preventDefault();
+          pick(u);
+        });
+        list.appendChild(opt);
+      });
+      list._users = users;
+      list.classList.remove('hidden');
+      search.setAttribute('aria-expanded', 'true');
+    }, 300);
+  });
+  search.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') close();
+    if (ev.key === 'Enter' && !list.classList.contains('hidden') && list._users?.length) {
+      ev.preventDefault();
+      pick(list._users[0]);
+    }
+  });
+  search.addEventListener('blur', () => {
+    latest += 1;
+    clearTimeout(timer);
+    setTimeout(close, 200);
+  });
+  wrap.appendChild(search);
+  wrap.appendChild(list);
+  wrap.appendChild(hidden);
+  return { wrap, search, hidden };
+}
 
 // A dropdown's menu lives on document.body, so it has to be torn down with its box.
 function _removeJiraRepairBox(card) {
@@ -11252,7 +11725,11 @@ function _removeJiraRepairBox(card) {
 // One input per field Jira rejected, above the row holding the Create button. Values typed earlier survive a rebuild.
 function _renderJiraRepairFields(card, approveBtn, fields) {
   const kept = {};
-  card.querySelectorAll('[data-repair-id]').forEach((el) => (kept[el.dataset.repairId] = el.value));
+  const keptLabels = {};
+  card.querySelectorAll('[data-repair-id]').forEach((el) => {
+    kept[el.dataset.repairId] = el.value;
+    if (el.dataset.label) keptLabels[el.dataset.repairId] = el.dataset.label;
+  });
   _removeJiraRepairBox(card);
   const box = document.createElement('div');
   box.className = 'gcc-repair';
@@ -11275,6 +11752,7 @@ function _renderJiraRepairFields(card, approveBtn, fields) {
     row.appendChild(label);
     const allowed = Array.isArray(f.allowed) ? f.allowed : [];
     let input;
+    let people = null;
     if (allowed.length) {
       input = document.createElement('select');
       const blank = document.createElement('option');
@@ -11288,6 +11766,9 @@ function _renderJiraRepairFields(card, approveBtn, fields) {
         input.appendChild(opt);
       });
       selects.push(input);
+    } else if (_isPeopleField(f)) {
+      people = _buildPeoplePicker(controlId, card.dataset.ownerTabId);
+      input = people.hidden;
     } else {
       input = document.createElement('input');
       input.type = f.type === 'date' ? 'date' : f.type === 'number' ? 'number' : 'text';
@@ -11299,25 +11780,34 @@ function _renderJiraRepairFields(card, approveBtn, fields) {
         }
       });
     }
-    input.id = controlId;
     input.dataset.repairId = f.id;
-    input.setAttribute('aria-required', 'true');
-    row.appendChild(input);
+    const control = people ? people.search : input;
+    control.id = controlId;
+    control.setAttribute('aria-required', 'true');
+    row.appendChild(people ? people.wrap : input);
     const hintText = _repairHint(f);
     if (hintText) {
       const hint = document.createElement('div');
       hint.className = 'gcc-repair-hint';
       hint.id = controlId + '-hint';
       hint.textContent = hintText;
-      input.setAttribute('aria-describedby', hint.id);
+      control.setAttribute('aria-describedby', hint.id);
       row.appendChild(hint);
     }
     box.appendChild(row);
   });
+  // Hidden for now; restore with the helper _repairLookupRequest and its tests.
+  // const lookup = _makeTellGatorButton(_repairLookupRequest(fields), 'Have Gator look it up →');
+  // lookup.className = 'gcc-repair-lookup btn-secondary';
+  // box.appendChild(lookup);
   approveBtn.parentNode.before(box);
   selects.forEach((select) => _replaceSelectWithDropdown(select));
   box.querySelectorAll('[data-repair-id]').forEach((el) => {
     if (kept[el.dataset.repairId]) el.value = kept[el.dataset.repairId];
+    if (el._search && keptLabels[el.dataset.repairId]) {
+      el.dataset.label = keptLabels[el.dataset.repairId];
+      el._search.value = el.dataset.label;
+    }
   });
   box.querySelectorAll('.mcp-dropdown-trigger').forEach((trigger) => {
     const sel = trigger.closest('.gcc-repair-field')?.querySelector('[data-repair-id]');
@@ -11326,10 +11816,13 @@ function _renderJiraRepairFields(card, approveBtn, fields) {
   const empty =
     Array.from(box.querySelectorAll('[data-repair-id]')).find((el) => !el.value) ||
     box.querySelector('[data-repair-id]');
-  const target =
-    empty && empty.tagName === 'SELECT'
-      ? empty.parentNode.querySelector('.mcp-dropdown-trigger')
-      : empty;
+  const target = !empty
+    ? null
+    : empty._search
+      ? empty._search
+      : empty.tagName === 'SELECT'
+        ? empty.parentNode.querySelector('.mcp-dropdown-trigger')
+        : empty;
   target?.focus({ preventScroll: false });
 }
 
@@ -15872,6 +16365,12 @@ function _injectDraftApprovalCard(
   jiraEditFields.forEach((el) => {
     el.dataset.orig = el.value;
   });
+  if (config.service === 'jira') {
+    jiraEditFields.forEach((el) => {
+      if (el.tagName !== 'TEXTAREA' || !_JIRA_MARKDOWN_FIELDS.has(el.dataset.jiraEdit)) return;
+      _wireJiraMarkdownField(el);
+    });
+  }
 
   const openCalendarBtn = card.querySelector('.gcc-open-outlook-btn');
   const _applyWording =
@@ -16026,9 +16525,18 @@ function _injectDraftApprovalCard(
             'info',
           );
         }
-        const rawDetail =
-          typeof err.detail === 'object' ? JSON.stringify(err.detail) : err.detail || '';
-        throw new Error(_approveFailureMessage(res.status, rawDetail));
+        const note =
+          err.detail && typeof err.detail === 'object' && typeof err.detail.message === 'string'
+            ? err.detail
+            : null;
+        const rawDetail = note
+          ? note.message
+          : typeof err.detail === 'object'
+            ? JSON.stringify(err.detail)
+            : err.detail || '';
+        const failure = new Error(_approveFailureMessage(res.status, rawDetail));
+        if (note && typeof note.finish_url === 'string') failure.finishUrl = note.finish_url;
+        throw failure;
       }
       const _json = await res.json().catch(() => ({}));
       approveBtn.textContent =
@@ -16038,6 +16546,11 @@ function _injectDraftApprovalCard(
       approveBtn.classList.add('gcc-approved');
       approveBtn.classList.remove('gcc-failed');
       if (config.service === 'jira' && _json.issue_key) {
+        const titleEl = card.querySelector('.gcc-title');
+        if (titleEl) {
+          titleEl.textContent =
+            'Created ' + _json.issue_key + (_json.ok === 'partial' ? ' with a warning' : '');
+        }
         const fieldsEl = card.querySelector('.gcc-fields');
         if (fieldsEl) {
           const label = ['Created ' + _json.issue_key];
@@ -16099,9 +16612,13 @@ function _injectDraftApprovalCard(
         // Parse structured field errors from 422 responses (e.g. missing required Jira fields)
         let displayMsg = e.message;
         let tellGatorMsg = null;
+        let finishUrl = e.finishUrl;
+        let blocked = false;
+        const draftText = () => _jiraDraftCopyText(card, data);
         card.querySelectorAll('[data-repair-id]').forEach((el) => (el.disabled = false));
         try {
           const parsed = JSON.parse(e.message);
+          if (parsed && typeof parsed.finish_url === 'string') finishUrl = parsed.finish_url;
           if (repairFields.length) {
             card
               .querySelectorAll('.gcc-draft-error, .gcc-tell-gator-btn, .gcc-finish-jira')
@@ -16114,15 +16631,17 @@ function _injectDraftApprovalCard(
               ? parsed.messages
               : ['Jira could not create this ticket.'];
             displayMsg = lines.join('\n');
-            const summaryEl = jiraEditFields.find((el) => el.dataset.jiraEdit === 'summary');
-            const descEl = jiraEditFields.find((el) => el.dataset.jiraEdit === 'description');
-            const copyText = [
-              summaryEl ? summaryEl.value : data.summary,
-              descEl ? descEl.value : data.description,
-            ]
-              .filter(Boolean)
-              .join('\n\n');
-            _renderFinishInJira(card, errDiv, parsed.finish_url, copyText);
+            // No form could succeed, so there is no Create button; finishing in Jira is the one action.
+            // Without a usable link the button stays, so the card never dead-ends.
+            blocked =
+              parsed.blocked === true &&
+              typeof finishUrl === 'string' &&
+              finishUrl.startsWith('https://');
+            if (blocked) {
+              errDiv.classList.add('gcc-draft-note');
+              approveBtn.classList.remove('gcc-failed');
+              approveBtn.style.display = 'none';
+            }
           } else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             const lines = Object.entries(parsed).map(([f, m]) => `• ${f}: ${m}`);
             displayMsg = 'Required fields missing:\n' + lines.join('\n');
@@ -16139,6 +16658,13 @@ function _injectDraftApprovalCard(
           tellBtn.style.cssText = 'margin-top:6px;font-size:0.82em;';
           (errDiv || approveBtn.parentNode).after(tellBtn);
         }
+        _renderFinishInJira(
+          card,
+          repairFields.length ? approveBtn : errDiv,
+          finishUrl,
+          draftText,
+          blocked,
+        );
       }
     }
   });
@@ -20125,36 +20651,196 @@ fetch('/api/teams/chats')
       }).catch(() => {});
     });
 
-  // ── Teams remote control toggle (persisted to server config) ──
-  const _trcToggle = document.getElementById('teams-remote-control-toggle');
-  const _trcDot = document.getElementById('teams-remote-control-dot');
-  const _trcSub = document.getElementById('teams-remote-control-sub');
-  let _trcEnabled = false;
+  // ── Remote control settings (persisted to server config) ──
+  const _rcSwitches = [
+    {
+      key: 'teams_remote_control_enabled',
+      toggle: 'teams-remote-control-toggle',
+      dot: 'teams-remote-control-dot',
+      sub: 'teams-remote-control-sub',
+    },
+    {
+      key: 'slack_remote_control_enabled',
+      toggle: 'slack-remote-control-toggle',
+      dot: 'slack-remote-control-dot',
+      sub: 'slack-remote-control-sub',
+    },
+  ];
+  const _rcNumbers = [
+    { key: 'remote_session_idle_hours', input: 'remote-session-idle-hours', fallback: 8 },
+    { key: 'remote_stale_minutes', input: 'remote-stale-minutes', fallback: 15 },
+    { key: 'remote_peer_messages_per_hour', input: 'remote-peer-messages-per-hour', fallback: 30 },
+  ];
+  const _rcError = document.getElementById('remote-settings-error');
+  let _rcProjectDrop = null;
 
-  function _syncTrcUI() {
-    if (_trcToggle) _trcToggle.checked = _trcEnabled;
-    if (_trcDot) _trcDot.className = 'section-status ' + (_trcEnabled ? 'st-ok' : 'st-dim');
-    if (_trcSub) _trcSub.textContent = _trcEnabled ? 'On' : 'Off';
+  function _rcShowError(message) {
+    if (!_rcError) return;
+    _rcError.textContent = message || '';
+    _rcError.style.display = message ? '' : 'none';
   }
 
-  fetch('/api/config')
-    .then((r) => r.json())
-    .then((cfg) => {
-      _trcEnabled = !!cfg.teams_remote_control_enabled;
-      _syncTrcUI();
-    })
-    .catch(() => {});
-
-  if (_trcToggle)
-    _trcToggle.addEventListener('change', async () => {
-      _trcEnabled = _trcToggle.checked;
-      _syncTrcUI();
-      await fetch('/api/config', {
+  async function _rcSave(patch) {
+    try {
+      const r = await fetch('/api/config', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ teams_remote_control_enabled: _trcEnabled }),
-      }).catch(() => {});
+        body: JSON.stringify(patch),
+      });
+      if (r.ok) {
+        _rcShowError('');
+        return true;
+      }
+      let detail = 'Could not save this setting.';
+      try {
+        detail = (await r.json()).detail || detail;
+      } catch (_) {}
+      _rcShowError(detail);
+    } catch (_) {
+      _rcShowError('Could not reach Gator to save this setting.');
+    }
+    return false;
+  }
+
+  function _rcSyncSwitch(sw, on) {
+    const toggle = document.getElementById(sw.toggle);
+    const dot = document.getElementById(sw.dot);
+    const sub = document.getElementById(sw.sub);
+    if (toggle) toggle.checked = on;
+    if (dot) dot.className = 'section-status ' + (on ? 'st-ok' : 'st-dim');
+    if (sub) sub.textContent = on ? 'On' : 'Off';
+  }
+
+  function _rcBuildProjectDropdown(names, chosen) {
+    const slot = document.getElementById('remote-default-project-slot');
+    const sub = document.getElementById('remote-default-project-sub');
+    if (!slot || !window.buildDropdown) return;
+    if (_rcProjectDrop) _rcProjectDrop.destroy();
+    slot.textContent = '';
+    const options = [{ value: '', label: 'Active project' }];
+    names.forEach((n) => options.push({ value: n, label: n }));
+    if (chosen && !names.includes(chosen)) {
+      options.push({ value: chosen, label: chosen + ' (missing)' });
+    }
+    if (sub) sub.textContent = chosen || 'Active project';
+    _rcProjectDrop = window.buildDropdown(options, chosen || '', async (value) => {
+      if (await _rcSave({ remote_default_project: value })) {
+        if (sub) sub.textContent = value || 'Active project';
+      } else {
+        _rcLoad();
+      }
     });
+    slot.appendChild(_rcProjectDrop.el);
+  }
+
+  const _rcAutosendOff = 'Replies to your own Teams and Slack chat are off until you turn this on.';
+
+  async function _rcRelayCall(method, url, body) {
+    const send = () =>
+      fetch(url, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': window.__CSRF_TOKEN__ || '',
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    let r = await send();
+    if (r.status === 403) {
+      const fresh = await fetch('/api/csrf')
+        .then((c) => (c.ok ? c.json() : null))
+        .catch(() => null);
+      if (fresh?.csrf_token) window.__CSRF_TOKEN__ = fresh.csrf_token;
+      r = await send();
+    }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }
+
+  function _rcSyncAutosend(found) {
+    const toggle = document.getElementById('rc-autosend-toggle');
+    const dot = document.getElementById('rc-autosend-dot');
+    const sub = document.getElementById('rc-autosend-sub');
+    const on = !!(found && found.admin && found.on);
+    if (toggle) {
+      toggle.checked = on;
+      toggle.disabled = !found || !found.admin;
+    }
+    if (dot) dot.className = 'section-status ' + (on ? 'st-ok' : 'st-dim');
+    if (!sub) return;
+    if (!found) sub.textContent = 'Could not load this setting.';
+    else if (!found.admin) sub.textContent = 'Your administrator has turned this off.';
+    else sub.textContent = on ? 'Gator replies in your own Teams and Slack chat.' : _rcAutosendOff;
+  }
+
+  async function _rcLoadAutosend() {
+    try {
+      const state = await _rcRelayCall('GET', '/api/relay');
+      _rcSyncAutosend({ admin: !!state.self_chat_admin_allows, on: !!state.self_chat_autosend });
+    } catch (_) {
+      _rcSyncAutosend(null);
+    }
+  }
+
+  async function _rcLoad() {
+    _rcLoadAutosend();
+    try {
+      const [cfg, projects] = await Promise.all([
+        fetch('/api/config').then((r) => r.json()),
+        fetch('/api/code_agent/projects')
+          .then((r) => (r.ok ? r.json() : { projects: [] }))
+          .catch(() => ({ projects: [] })),
+      ]);
+      _rcSwitches.forEach((sw) => _rcSyncSwitch(sw, !!cfg[sw.key]));
+      _rcNumbers.forEach((n) => {
+        const input = document.getElementById(n.input);
+        if (input) input.value = cfg[n.key] ?? n.fallback;
+      });
+      _rcBuildProjectDropdown(
+        (projects.projects || []).map((p) => p.name),
+        cfg.remote_default_project || '',
+      );
+    } catch (_) {}
+  }
+
+  _rcSwitches.forEach((sw) => {
+    const toggle = document.getElementById(sw.toggle);
+    if (!toggle) return;
+    toggle.addEventListener('change', async () => {
+      const on = toggle.checked;
+      _rcSyncSwitch(sw, on);
+      if (!(await _rcSave({ [sw.key]: on }))) _rcSyncSwitch(sw, !on);
+    });
+  });
+
+  document.getElementById('rc-autosend-toggle')?.addEventListener('change', async (e) => {
+    const on = e.target.checked;
+    try {
+      await _rcRelayCall('POST', '/api/relay/self-chat-autosend', { enabled: on });
+      _rcShowError('');
+      window.dispatchEvent(
+        new CustomEvent('gator:self-chat-autosend', { detail: { source: 'remote' } }),
+      );
+    } catch (_) {
+      _rcShowError('Could not save this setting.');
+    }
+    _rcLoadAutosend();
+  });
+  window.addEventListener('gator:self-chat-autosend', (e) => {
+    if (e.detail?.source !== 'remote') _rcLoadAutosend();
+  });
+
+  _rcNumbers.forEach((n) => {
+    const input = document.getElementById(n.input);
+    if (!input) return;
+    input.addEventListener('change', async () => {
+      const value = input.value.trim() === '' ? NaN : Number(input.value);
+      if (!(await _rcSave({ [n.key]: value }))) _rcLoad();
+    });
+  });
+
+  document.getElementById('settings-trigger')?.addEventListener('click', _rcLoad);
+  _rcLoad();
 
   // ── Browser use ──────────────────────────────────────────────────────────
   // One question: which browser. Chrome and Edge always run in Gator's own
@@ -20877,7 +21563,14 @@ function _initDock() {
     _toggleLauncher();
   });
   document.getElementById('dock-agents')?.addEventListener('click', () => {
-    if (typeof openAgentsPane === 'function') openAgentsPane();
+    // Toggle: the pane no longer auto-closes on outside clicks, so the dock
+    // icon is one of the two ways to dismiss it (the other is the ✕ button).
+    const pane = document.getElementById('agents-pane');
+    if (pane && pane.classList.contains('is-open') && typeof closeAgentsPane === 'function') {
+      closeAgentsPane();
+    } else if (typeof openAgentsPane === 'function') {
+      openAgentsPane();
+    }
   });
   document.getElementById('dock-settings')?.addEventListener('click', () => {
     document.getElementById('settings-trigger')?.click();
@@ -22457,6 +23150,7 @@ if (mcpAddBtn) {
         } else if (data && data.id) {
           SKILL_MAP[data.id].connected = true;
         }
+        window.gatorAppConnect?.refresh();
         _loadMcpConnections();
       },
     });
@@ -22764,6 +23458,7 @@ function _renderMcpConnections(connections) {
       dot.className = 'section-status ' + launchDot;
       const entry = SKILL_MAP[c.id];
       if (entry) entry.connected = launchDot === 'st-ok';
+      window.gatorAppConnect?.refresh();
     } else {
       if (launchDot) dot.className = 'section-status ' + launchDot;
       _checkMcpHealth(c.id, dot);
@@ -22786,6 +23481,7 @@ async function _checkMcpHealth(id, dotEl) {
     const entry = SKILL_MAP[id];
     if (entry) entry.connected = false;
   }
+  window.gatorAppConnect?.refresh();
 }
 
 // Load and render connections — called on Settings open + after add/delete
@@ -23523,7 +24219,7 @@ function _initClearCredentialsSettings() {
           'key-file':
             'Linux keyring not found — credentials are protected at a reduced level (key stored in a user-only file). Install or unlock gnome-keyring or KWallet, then restart AI Gator to upgrade.',
           unavailable:
-            'Secure credential storage is unavailable, so sign-in tokens cannot be saved. Unlock the system keychain or keyring and restart AI Gator. If the keyring was reset or removed, use Clear stored credentials below (you will need to sign in again).',
+            'Secure credential storage is unavailable, so sign-in tokens cannot be saved. Unlock the system keychain or keyring and restart AI Gator. If the keyring was reset or removed, use Clear stored credentials at the bottom of this page (you will need to sign in again).',
         }[d && d.level];
         if (msg) {
           notice.textContent = msg;
@@ -23535,7 +24231,9 @@ function _initClearCredentialsSettings() {
   const btn = document.getElementById('clear-credentials-btn');
   if (!btn) return;
   btn.addEventListener('click', async () => {
-    if (!confirm('Remove all stored sign-in tokens and API tokens from this computer?')) return;
+    const warning =
+      'Remove stored sign-in tokens and API tokens from this computer? This also signs you out of Google, including other tools here that share the Google sign-in.';
+    if (!confirm(warning)) return;
     const post = () =>
       fetch('/api/auth/clear', {
         method: 'POST',
@@ -23555,6 +24253,11 @@ function _initClearCredentialsSettings() {
         res = await post();
       }
       alert(res.ok ? 'Stored credentials cleared.' : 'Could not clear credentials.');
+      // Status flags and prefilled token fields are all stale now.
+      if (res.ok) {
+        closeDrawer();
+        window.location.reload();
+      }
     } catch (e) {
       alert('Could not clear credentials.');
     }
@@ -23797,6 +24500,7 @@ function addGoogleAccountRow(value = '', signedIn = null) {
   input.autocomplete = 'off';
   input.spellcheck = false;
   input.placeholder = isDefault ? 'Your Google email (e.g. you@gmail.com)' : 'Another Google email';
+  if (isDefault) input.dataset.acPlaceholder = 'you@gmail.com';
   input.value = value;
   row.appendChild(input);
   if (signedIn !== null) {
@@ -23821,6 +24525,7 @@ function addGoogleAccountRow(value = '', signedIn = null) {
     row.appendChild(remove);
   }
   list.appendChild(row);
+  window.gatorAppConnect?.shortenPlaceholders();
   return input;
 }
 
@@ -23851,23 +24556,74 @@ async function _refreshGoogleWsCredentials() {
     const cfg = await cfgRes.json();
     if (statusRes.ok) setGoogleAccounts((await statusRes.json()).accounts || []);
     const redirectEl = document.getElementById('google-ws-redirect-uri');
-    if (redirectEl && preset.redirect_uri) redirectEl.textContent = preset.redirect_uri;
+    // Google redirects to the Workspace server, not to Gator's own OAuth callback.
+    const redirectUri =
+      preset.servers?.[0]?.env_defaults?.GOOGLE_OAUTH_REDIRECT_URI || preset.redirect_uri;
+    if (redirectEl && redirectUri) redirectEl.textContent = redirectUri;
     const cidInput = document.getElementById('google-ws-client-id-input');
     const csecInput = document.getElementById('google-ws-client-secret-input');
     const saveBtn = document.getElementById('google-ws-cred-save-btn');
     const msg = document.getElementById('google-ws-cred-msg');
     const clientId = cfg.google_oauth_client_id || '';
     const clientSecret = cfg.google_oauth_client_secret || '';
+    // The sign-in modal hides the client fields once a client is saved.
+    document
+      .getElementById('google-ws-entry')
+      ?.classList.toggle('si-saved-client', !!(clientId && clientSecret));
     if (clientId && clientSecret) {
       if (cidInput && !cidInput.value) cidInput.value = clientId;
       if (csecInput && !csecInput.value) csecInput.value = clientSecret;
       if (saveBtn) saveBtn.textContent = 'Update';
-      if (msg && !msg.textContent) {
-        msg.textContent = '✓ Credentials configured';
-        msg.style.color = 'var(--success)';
+      if (msg && !msg.textContent && !window.gatorAppConnect?.isOpen()) {
+        _setSignInMsg(msg, 'ok', 'Credentials configured');
       }
     }
   } catch {}
+}
+
+let _googleSignInRun = 0;
+
+// The Workspace server receives Google's callback, so all that is left here is to open the page and wait.
+async function _signInGoogle(email, msg) {
+  const run = ++_googleSignInRun;
+  _setSignInMsg(msg, 'progress', 'Opening Google sign-in…');
+  const res = await fetch('/api/config/google/signin', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email }),
+  });
+  const d = await res.json();
+  if (!res.ok) {
+    _setSignInMsg(msg, 'error', "Google sign-in didn't start. Try again.", d.detail);
+    return;
+  }
+  openExternal(d.url);
+  const link = document.createElement('a');
+  link.href = d.url;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.className = 'si-reopen';
+  link.textContent = 'Open the sign-in page again';
+  _setSignInMsg(msg, 'progress', 'Finish signing in with Google in your browser.');
+  msg.append(link);
+  _awaitGoogleSignIn(run, email, msg);
+}
+
+// Keeps going if the modal is closed, so the dock still turns green.
+async function _awaitGoogleSignIn(run, email, msg) {
+  for (let i = 0; i < 150; i++) {
+    await new Promise((r) => setTimeout(r, 2000));
+    if (run !== _googleSignInRun) return;
+    try {
+      const status = await (await fetch('/api/config/google/status')).json();
+      if ((status.accounts || []).some((a) => a.email === email && a.signed_in)) {
+        _setSignInMsg(msg, '');
+        await checkSkillConnectionStatus();
+        return;
+      }
+    } catch {}
+  }
+  _setSignInMsg(msg, 'warn', "Google sign-in didn't finish. Try again.");
 }
 
 async function _saveGoogleWsCredentials() {
@@ -23878,13 +24634,18 @@ async function _saveGoogleWsCredentials() {
   const clientId = cidInput.value.trim();
   const clientSecret = csecInput.value.trim();
   if (!clientId || !clientSecret) {
-    msg.textContent = 'Client ID and Client Secret are both required';
-    msg.style.color = 'var(--danger)';
+    _setSignInMsg(msg, 'error', 'Client ID and client secret are both required.');
+    return;
+  }
+  // In the sign-in modal this button also signs the user in, which needs an account.
+  const signInHere = window.gatorAppConnect?.isOpen() === true;
+  const email = (googleAccountValues()[0] || '').toLowerCase();
+  if (signInHere && !email) {
+    _setSignInMsg(msg, 'error', 'Enter the Google account email to sign in with.');
     return;
   }
   saveBtn.disabled = true;
-  msg.textContent = 'Saving…';
-  msg.style.color = 'var(--text-sub)';
+  _setSignInMsg(msg, 'progress', 'Saving…');
   try {
     const res = await fetch('/api/config/google', {
       method: 'POST',
@@ -23897,15 +24658,13 @@ async function _saveGoogleWsCredentials() {
     });
     const d = await res.json();
     if (!res.ok) {
-      msg.textContent = '✗ ' + (d.detail || 'Failed to save');
-      msg.style.color = 'var(--danger)';
+      _setSignInMsg(msg, 'error', "Couldn't save your Google client.", d.detail);
       saveBtn.disabled = false;
       return;
     }
     saveBtn.textContent = 'Update';
     // Always reconnect: the running server only reads the client secret and
     // default account at launch, so a changed value must restart it.
-    msg.style.color = 'var(--text-sub)';
     saveBtn.textContent = 'Updating…';
     const stopProgress = _showGoogleWsProgress(msg);
     let connected = false;
@@ -23916,20 +24675,20 @@ async function _saveGoogleWsCredentials() {
       saveBtn.textContent = 'Update';
     }
     if (connected) {
-      msg.textContent = '';
+      _setSignInMsg(msg, '');
+      if (signInHere) {
+        const status = await (await fetch('/api/config/google/status')).json();
+        const done = (status.accounts || []).some((a) => a.email === email && a.signed_in);
+        if (!done) await _signInGoogle(email, msg);
+      }
     } else {
       const detailText = document.getElementById('google-ws-detail')?.textContent || '';
       const why = detailText.replace(/^Failed:\s*/, '');
-      msg.textContent =
-        '✓ Saved — but reconnecting to Google Workspace failed' +
-        (why ? ': ' + why : '') +
-        '. Use Connect to try again.';
-      msg.style.color = 'var(--warning)';
+      _setSignInMsg(msg, 'warn', "Saved, but Google Workspace didn't reconnect. Try again.", why);
     }
     _refreshGoogleWsCredentials();
   } catch (err) {
-    msg.textContent = '✗ ' + err.message;
-    msg.style.color = 'var(--danger)';
+    _setSignInMsg(msg, 'error', "Google sign-in didn't work. Try again.", err.message);
   }
   saveBtn.disabled = false;
 }
@@ -23944,18 +24703,22 @@ function _showGoogleWsProgress(msg) {
   icon.textContent = '🐊';
   const label = document.createElement('span');
   label.setAttribute('role', 'status');
+  // Until the connect writes a stage, the row still holds its earlier status.
+  const before = document.getElementById('google-ws-detail')?.textContent;
   const paint = () => {
-    const stage = document.getElementById('google-ws-detail')?.textContent || '';
+    const now = document.getElementById('google-ws-detail')?.textContent;
+    const stage = now === before ? '' : now;
     const slow = Date.now() - started > 15000 ? ' The first start can take a minute.' : '';
     label.textContent = ' Saved. ' + (stage || 'Connecting…') + slow;
   };
+  _setSignInMsg(msg, 'progress', '');
   msg.textContent = '';
   msg.append(icon, label);
   paint();
   const timer = setInterval(paint, 500);
   return () => {
     clearInterval(timer);
-    msg.textContent = '';
+    _setSignInMsg(msg, '');
   };
 }
 
@@ -24289,6 +25052,10 @@ function _initGoogleWorkspaceSettings() {
   _refreshGoogleWsCredentials();
   const credSaveBtn = document.getElementById('google-ws-cred-save-btn');
   if (credSaveBtn) credSaveBtn.addEventListener('click', () => _saveGoogleWsCredentials());
+  document.getElementById('google-ws-change-client')?.addEventListener('click', () => {
+    document.getElementById('google-ws-entry')?.classList.remove('si-saved-client');
+    document.getElementById('google-ws-client-id-input')?.focus();
+  });
   document.getElementById('google-ws-add-account')?.addEventListener('click', () => {
     const input = addGoogleAccountRow();
     if (input) input.focus();

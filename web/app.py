@@ -31,6 +31,9 @@ ROOT = Path(__file__).parent.parent
 _web_dir = str(Path(__file__).parent)
 if _web_dir not in sys.path:
     sys.path.insert(0, _web_dir)
+# `from app import ...` must get this module: running the file again under that
+# name re-applies the startup config and undoes a provider switch.
+sys.modules.setdefault("app", sys.modules[__name__])
 
 from logging_setup import configure_production_logging
 
@@ -79,10 +82,14 @@ from routes.actions import router as actions_router
 from routes.aigator import router as aigator_router
 from routes.usage_sharing import router as usage_sharing_router
 from routes.config_routes import router as config_router
+from routes.subscription_routes import router as subscription_router
 from routes.host_shell_routes import router as host_shell_router
 from routes.runs_routes import router as runs_router
 from routes.permissions_routes import router as permissions_router
+from routes.workflow import router as workflow_router
 from routes.sandbox_routes import router as sandbox_router
+from routes.relay_routes import router as relay_router
+from routes.remote_control import router as remote_control_router
 from routes.auth import router as auth_router
 from routes.health import router as health_router
 from routes.chat import router as chat_router
@@ -111,6 +118,7 @@ from routes.dictation import router as dictation_router
 from routes.demo_clips import router as demo_clips_router
 from routes.demo_projects import router as demo_projects_router
 import agent_mcp
+from llm.subscriptions.copilot import bridge as copilot_bridge
 import updater as _updater
 
 # ── Apply config to environment ──────────────────────────────────────────────
@@ -156,7 +164,7 @@ if _web_dir not in sys.path:
 import browser_agent  # noqa: F401 -- confirms ANONYMIZED_TELEMETRY=False (web/ now on path)
 
 # LLM provider abstraction
-from llm import get_provider, get_active_model, set_active_model
+from llm import available_models, get_provider, get_active_model, set_active_model
 from config import migrate_llm_config, save_config, sync_active_llm_profile
 
 # ── Migrate legacy api_key → llm_profiles if needed ─────────────────────────
@@ -680,6 +688,25 @@ async def lifespan(app):
         if job_info:
             label = f"{job_info['name']} {'completed' if status == 'done' else 'failed'}"
             msg["job_name"] = job_info["name"]
+
+            # Feed completed task into temporal memory (fire-and-forget)
+            if job_info.get("memory_enabled") and status == "done":
+                try:
+                    from task_queue import get_task as _get_task
+                    task_row = await _get_task(task_id)
+                    if task_row:
+                        import graphiti_memory as _gm
+                        engine = _gm.get_memory_engine()
+                        engine.toggle(True)
+                        asyncio.create_task(
+                            engine.ingest_turn(
+                                job_id=job_info["job_id"],
+                                prompt=task_row.get("prompt", ""),
+                                result_text=task_row.get("result", ""),
+                            )
+                        )
+                except Exception:
+                    logger.exception("Memory ingest failed for task %s", task_id)
         else:
             label = "complete" if status == "done" else "failed"
         waiting = 0
@@ -708,7 +735,9 @@ async def lifespan(app):
     import loop_watchdog
     loop_watchdog.start(asyncio.get_running_loop())
 
-    async def _bg_run_fn(prompt: str, skills: list[str] | None = None):
+    async def _bg_run_fn(
+        prompt: str, skills: list[str] | None = None, model: str | None = None
+    ):
         import json as _json
         from agent_loop import _single_agent_loop
         from routes.chat import (
@@ -717,8 +746,17 @@ async def lifespan(app):
         )
         from skill_router import match_intent, execute_direct
         from tool_pipeline import expand_google_umbrella, select_tools_with_budget
-        provider = get_provider()
-        model = get_active_model()
+        # Per-job model: the scheduler enqueues a task with the job's pinned
+        # model (set in the builder). Unknown model (registry changed, profile
+        # switched since) → warn and run on the active model rather than fail
+        # an unattended run nobody is watching.
+        if model and model not in available_models():
+            logger.warning(
+                "[bg] job model %r not in registry — running on active model", model
+            )
+            model = None
+        provider = get_provider(model)
+        model = model or get_active_model()
         _now = datetime.now()
         system = shared.get_system_prompt().replace("{date}", _now.strftime("%B %d, %Y")).replace(
             "{unix_ts}", str(int(_now.timestamp()))
@@ -811,6 +849,39 @@ async def lifespan(app):
         ):
             yield chunk
 
+    async def _graph_judge_call(
+        question: str, context: str, strict: bool = False, model: str | None = None
+    ) -> str:
+        """The If step: a no-tools Yes/No call (same shape as the skill-router branch above)."""
+        from agent_loop import _single_agent_loop
+        from workflow_exec import collect_final_text
+
+        if model and model not in available_models():
+            model = None
+        provider = get_provider(model)
+        model = model or get_active_model()
+        system = (
+            "You decide a Yes/No question about the text you are given. Do not use any tools. "
+            "Start your reply with the single word Yes or No."
+        )
+        if strict:
+            system += " Your whole reply must be exactly one word: Yes or No. No punctuation, no explanation."
+        collected = await collect_final_text(
+            _single_agent_loop(
+                provider=provider, model=model, system=system,
+                msgs=[{"role": "user", "content": f"Question: {question}\n\nText to judge:\n{context}"}],
+                normalized_tools=[],
+                execute_tool=execute_tool, COM_BOUND_TOOLS=shared.COM_BOUND_TOOLS,
+                TOOL_STATUS=shared.TOOL_STATUS, _tool_toast=_tool_toast,
+                _SLACK_SAFE_MSG=shared._SLACK_SAFE_MSG,
+            )
+        )
+        return collected.text
+
+    from workflow_exec import make_graph_run_fn
+
+    _graph_run_fn = make_graph_run_fn(_bg_run_fn, _graph_judge_call)
+
     cleanup_old_outputs()  # remove stale code_runner output dirs
 
     # Clean up orphaned Chrome processes from previous sessions
@@ -824,7 +895,7 @@ async def lifespan(app):
     if sys.platform != "darwin":
         asyncio.create_task(asyncio.to_thread(warmup_native_dialogs))
 
-    await start_worker(_bg_run_fn)
+    await start_worker(_bg_run_fn, _graph_run_fn)
     await sched.init_scheduler()
 
     async def _logging_retention_loop():
@@ -852,6 +923,8 @@ async def lifespan(app):
 
     import agent_suspend as _agent_suspend
     _agent_suspend_task = asyncio.create_task(_agent_suspend.run())
+    from remote import away as _remote_away
+    _remote_away.warm()
     _cleanup_task = asyncio.create_task(_chat_store_cleanup())
     _logging_retention_task = asyncio.create_task(_logging_retention_loop())
 
@@ -878,6 +951,9 @@ async def lifespan(app):
 
     from teams_remote_control import teams_remote_control_loop
     _teams_remote_control_task = asyncio.create_task(teams_remote_control_loop())
+
+    from remote.loop import remote_control_loop
+    _remote_control_task = asyncio.create_task(remote_control_loop())
 
     # Remove AppContainer ACEs left by a crashed sandboxed run (Windows; no-op elsewhere), end MCP servers a dead backend
     # left running and delete the sandbox folders of connections that no longer exist.
@@ -907,8 +983,9 @@ async def lifespan(app):
     _logging_retention_task.cancel()
     _catalog_sync_task.cancel()
     _teams_remote_control_task.cancel()
+    _remote_control_task.cancel()
     _agent_suspend_task.cancel()
-    for _t in (_update_check_task, _usage_report_task, _cleanup_task, _logging_retention_task, _catalog_sync_task, _teams_remote_control_task, _agent_suspend_task):
+    for _t in (_update_check_task, _usage_report_task, _cleanup_task, _logging_retention_task, _catalog_sync_task, _teams_remote_control_task, _remote_control_task, _agent_suspend_task):
         try:
             await _t
         except asyncio.CancelledError:
@@ -929,6 +1006,11 @@ async def lifespan(app):
         pass
     await shutdown_browser()
     await sched.shutdown_scheduler()
+    try:
+        from graphiti_memory import shutdown_memory_engine
+        await shutdown_memory_engine()
+    except Exception:
+        pass
     await stop_worker()
     try:
         import turn_telemetry
@@ -953,6 +1035,7 @@ app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), na
 # outside the CSRF inventory: CSRF guards browser calls made with ambient credentials, and this
 # door takes none. Every request needs the bearer token Gator issued to that one agent session.
 app.mount(agent_mcp.MOUNT_PATH, agent_mcp.app)
+app.mount(copilot_bridge.MOUNT_PATH, copilot_bridge.app)
 
 # ── Routers ──────────────────────────────────────────────────────────────────
 app.include_router(email_router)
@@ -969,11 +1052,14 @@ app.include_router(actions_router)
 app.include_router(aigator_router)
 app.include_router(usage_sharing_router)
 app.include_router(config_router)
+app.include_router(subscription_router)
 app.include_router(auth_router)
 app.include_router(sandbox_router)
 app.include_router(host_shell_router)
 app.include_router(runs_router)
 app.include_router(permissions_router)
+app.include_router(relay_router)
+app.include_router(remote_control_router)
 app.include_router(health_router)
 app.include_router(chat_router)
 app.include_router(tasks_router)
@@ -1000,6 +1086,7 @@ app.include_router(dictation_router)
 app.include_router(demo_clips_router)
 app.include_router(demo_projects_router)
 app.include_router(code_agent_router, prefix="/api/code_agent")
+app.include_router(workflow_router)
 
 
 def sweep_sandbox_leftovers() -> None:
@@ -1010,9 +1097,11 @@ def sweep_sandbox_leftovers() -> None:
     every server's state folder. Runs on a worker thread from the lifespan (see there)."""
     from marketplace import mcp_service
     from mcp.manager import _load_connections
+    from routes.mcp_routes import saved_preset_ids
 
     try:
         live = [c["id"] for c in _load_connections() if c.get("transport") == "stdio" and c.get("id")]
+        live += saved_preset_ids()  # preset servers are saved spawn specs, not connections; their folders are in use
     except Exception as exc:  # an unreadable store must never read as "no connections"
         logger.warning("Sandbox sweep skipped: %s", exc)
         return

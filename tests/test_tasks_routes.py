@@ -16,6 +16,17 @@ def task_db(tmp_path, monkeypatch):
     db_path = tmp_path / "tasks.db"
     monkeypatch.setattr(tq, "DB_PATH", db_path)
     asyncio.run(tq.init_db())
+
+    import scheduler as sched
+
+    monkeypatch.setattr(sched, "DB_PATH", tmp_path / "scheduler.db")
+
+    async def _init_sched():
+        async with aiosqlite.connect(sched.DB_PATH) as db:
+            await db.execute(sched._DDL_JOB_RUN_NODES)
+            await db.commit()
+
+    asyncio.run(_init_sched())
     return db_path
 
 

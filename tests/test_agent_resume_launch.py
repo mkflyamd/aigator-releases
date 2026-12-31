@@ -5,10 +5,12 @@ from fastapi.testclient import TestClient
 import agent_mcp
 import agent_sessions as ags
 import agent_state
+import claude_model_picker
 import generic_agent
 from routes import generic_agent_routes
 from security import verify_csrf
 
+REAL_BUILD_RESUME = generic_agent.build_resume_command
 BODY = {"agent": "claude", "project_id": "demo", "repo_path": "C:\\work\\app", "resume_id": "abc-1"}
 
 
@@ -67,6 +69,16 @@ def test_resume_spawns_the_resume_command_and_pins_the_session(env):
     assert agent_mcp.caller_for(token)["pty_id"] == r.json()["pty_session_id"]
     assert spawn["env"] == {"K": "v", **agent_state.launch_env(r.json()["pty_session_id"])}
     assert generic_agent.pinned_session_id(r.json()["pty_session_id"]) == "abc-1"
+
+
+def test_a_saved_model_does_not_turn_a_resume_into_a_new_session(env, monkeypatch):
+    monkeypatch.setattr(claude_model_picker, "sync_model_picker", lambda: False)
+    monkeypatch.setattr(claude_model_picker, "launch_model", lambda override: "GLM-5", raising=False)
+    monkeypatch.setattr(claude_model_picker, "saved_model", lambda: "GLM-5")
+    client().post("/api/generic-agent/terminal", json=BODY)
+    command = env["spawn"][-1]["command"]
+    assert command[1:3] == ["--resume", "abc-1"]
+    assert command[command.index("--model") + 1] == "GLM-5"
 
 
 def test_resume_of_a_worktree_session_spawns_in_that_worktree(env, monkeypatch, tmp_path):
@@ -183,13 +195,28 @@ def test_resuming_after_the_terminal_exited_spawns_again(env, monkeypatch):
 
 def test_a_resumed_crush_terminal_keeps_the_gateway_env_and_links_its_session(env, monkeypatch):
     monkeypatch.setattr(generic_agent, "build_crush_env", lambda: {"CRUSH_GLOBAL_CONFIG": "cfg"})
+    monkeypatch.setattr(agent_state, "crush_supports_hooks", lambda exe: True)
+    monkeypatch.setattr(generic_agent, "find_agent_binary", lambda agent: f"C:\\bin\\{agent}.exe")
     r = client().post("/api/generic-agent/terminal", json={**BODY, "agent": "crush"})
     assert r.status_code == 200
     assert env["resume"][-1]["agent"] == "crush" and env["resume"][-1]["id"] == "abc-1"
     spawn = env["spawn"][-1]
     assert spawn["command"] == ["C:\\bin\\crush.exe", "--resume", "abc-1"]
-    assert spawn["env"] == {"CRUSH_GLOBAL_CONFIG": "cfg", **agent_state.launch_env(r.json()["pty_session_id"])}
-    assert generic_agent.linked_session_id(r.json()["pty_session_id"]) == "abc-1"
+    pty = r.json()["pty_session_id"]
+    token = spawn["env"].pop(agent_mcp.TOKEN_ENV)
+    assert agent_mcp.caller_for(token) == {"pty_id": pty, "project_id": "demo", "agent": "crush"}
+    assert spawn["env"] == {"CRUSH_GLOBAL_CONFIG": "cfg", **agent_state.launch_env(pty)}
+    assert generic_agent.linked_session_id(pty) == "abc-1"
+
+
+def test_a_crush_terminal_gets_no_token_when_its_hooks_cannot_be_confirmed(env, monkeypatch):
+    monkeypatch.setattr(generic_agent, "build_crush_env", lambda: {"CRUSH_GLOBAL_CONFIG": "cfg"})
+    monkeypatch.setattr(agent_state, "crush_supports_hooks", lambda exe: False)
+    monkeypatch.setattr(generic_agent, "find_agent_binary", lambda agent: f"C:\\bin\\{agent}.exe")
+    r = client().post("/api/generic-agent/terminal", json={**BODY, "agent": "crush"})
+    assert r.status_code == 200
+    assert agent_mcp.TOKEN_ENV not in env["spawn"][-1]["env"]
+    assert not agent_mcp.holds_token(r.json()["pty_session_id"])
 
 
 def test_a_resumed_opencode_terminal_passes_the_session_to_the_bare_command(env, monkeypatch):
@@ -201,11 +228,28 @@ def test_a_resumed_opencode_terminal_passes_the_session_to_the_bare_command(env,
 
     monkeypatch.setattr(generic_agent, "build_opencode_bare_command", fake_bare)
     monkeypatch.setattr(generic_agent, "build_opencode_bare_env", lambda: {"OPENCODE_CONFIG_CONTENT": "{}"})
+    monkeypatch.setattr(agent_state, "opencode_supports_plugin", lambda exe: True)
+    monkeypatch.setattr(generic_agent, "find_agent_binary", lambda agent: f"C:\\bin\\{agent}.exe")
     r = client().post("/api/generic-agent/terminal", json={**BODY, "agent": "opencode-bare"})
     assert r.status_code == 200
     assert seen == [("C:\\work\\app", "abc-1")]
-    assert env["spawn"][-1]["env"] == {"OPENCODE_CONFIG_CONTENT": "{}", **agent_state.launch_env(r.json()["pty_session_id"])}
-    assert generic_agent.linked_session_id(r.json()["pty_session_id"]) == "abc-1"
+    pty = r.json()["pty_session_id"]
+    spawn_env = dict(env["spawn"][-1]["env"])
+    token = spawn_env.pop(agent_mcp.TOKEN_ENV)
+    assert agent_mcp.caller_for(token) == {"pty_id": pty, "project_id": "demo", "agent": "opencode-bare"}
+    assert spawn_env == {"OPENCODE_CONFIG_CONTENT": "{}", **agent_state.launch_env(pty)}
+    assert generic_agent.linked_session_id(pty) == "abc-1"
+
+
+def test_an_opencode_terminal_gets_no_token_when_plugins_cannot_be_confirmed(env, monkeypatch):
+    monkeypatch.setattr(generic_agent, "build_opencode_bare_command", lambda repo, sid=None: ["C:\\bin\\opencode.exe", repo])
+    monkeypatch.setattr(generic_agent, "build_opencode_bare_env", lambda: {"OPENCODE_CONFIG_CONTENT": "{}"})
+    monkeypatch.setattr(agent_state, "opencode_supports_plugin", lambda exe: False)
+    monkeypatch.setattr(generic_agent, "find_agent_binary", lambda agent: f"C:\\bin\\{agent}.exe")
+    r = client().post("/api/generic-agent/terminal", json={**BODY, "agent": "opencode-bare"})
+    assert r.status_code == 200
+    assert agent_mcp.TOKEN_ENV not in env["spawn"][-1]["env"]
+    assert not agent_mcp.holds_token(r.json()["pty_session_id"])
 
 
 def test_a_resumed_codex_terminal_is_linked_to_its_session(env, monkeypatch):
@@ -272,6 +316,7 @@ async def test_a_wake_resumes_under_the_old_terminal_id_and_marks_who_woke_it(en
     spawn = env["spawn"][-1]
     assert spawn["sid"] == old
     assert spawn["meta"]["woken_by"] == "Turn issues" and spawn["meta"]["woken_preview"] == "please look"
+    assert spawn["meta"]["woken_at"].isdigit()
     assert spawn["meta"]["project_id"] == "demo" and spawn["meta"]["agent"] == "claude"
     assert cleared == [old]
     assert generic_agent.pinned_session_id(old) == "abc-1"
@@ -295,6 +340,91 @@ async def test_a_wake_of_a_session_that_is_already_running_returns_that_terminal
     result = await generic_agent_routes.resume_suspended(req, "old-pty", "Turn issues")
     assert (result["pty_session_id"], result["created"]) == ("live-1", False)
     assert env["spawn"] == []
+
+
+OLD_PTY = "11111111-2222-3333-4444-555555555555"
+
+
+@pytest.fixture
+def real_command(env, monkeypatch):
+    monkeypatch.setattr(generic_agent, "build_resume_command", REAL_BUILD_RESUME)
+    monkeypatch.setattr(generic_agent, "find_agent_binary", lambda agent: f"C:/bin/{agent}.exe")
+    recorded = []
+    monkeypatch.setattr(agent_state, "record_launch_mode", lambda pty, mode: recorded.append((pty, mode)))
+    return recorded
+
+
+@pytest.mark.parametrize("saved, flag", [("default", "manual"), ("plan", "plan"), ("auto", "auto")])
+async def test_a_wake_resumes_in_the_saved_mode_with_the_flag_before_the_resume_verb(real_command, env, saved, flag):
+    req = generic_agent_routes.GenericAgentTerminalRequest(**BODY)
+    await generic_agent_routes.resume_suspended(req, OLD_PTY, "Teams chat", permission_mode=saved)
+    command = env["spawn"][-1]["command"]
+    assert command[command.index("--permission-mode") + 1] == flag
+    assert command.index("--permission-mode") < command.index("--resume")
+    assert command[command.index("--resume") + 1] == "abc-1"
+    assert real_command == [(OLD_PTY, saved)]
+
+
+@pytest.mark.parametrize("saved", ["bypassPermissions", "acceptEdits", "dontAsk", "nonsense", None])
+async def test_a_wake_never_passes_a_mode_it_has_not_vetted(real_command, env, saved):
+    req = generic_agent_routes.GenericAgentTerminalRequest(**BODY)
+    await generic_agent_routes.resume_suspended(req, OLD_PTY, "Teams chat", permission_mode=saved)
+    assert "--permission-mode" not in env["spawn"][-1]["command"]
+    assert real_command == []
+
+
+def test_a_resume_from_the_desk_takes_no_mode_flag(real_command, env):
+    client().post("/api/generic-agent/terminal", json=BODY)
+    assert "--permission-mode" not in env["spawn"][-1]["command"]
+    assert real_command == []
+
+
+@pytest.fixture
+def remote_list(monkeypatch, tmp_path):
+    from remote import state as remote_state
+    from remote.master import Master
+
+    stored = remote_state.State(tmp_path / "remote.json")
+    monkeypatch.setattr(remote_state, "_shared", stored)
+
+    def put(mode, session_id="abc-1", on=True):
+        entry = {"session_id": session_id, "mode": mode}
+        stored.update_away(lambda _: {"set_at": 1.0, "seen": [], "sessions": [entry]})
+        Master(stored).arm() if on else Master(stored).disarm()
+
+    return put
+
+
+@pytest.mark.parametrize("saved, flag", [("default", "manual"), ("plan", "plan"), ("auto", "auto")])
+def test_a_session_on_the_remote_list_is_reopened_in_its_saved_mode(real_command, env, remote_list, saved, flag):
+    remote_list(saved)
+    pty_id = client().post("/api/generic-agent/terminal", json=BODY).json()["pty_session_id"]
+    command = env["spawn"][-1]["command"]
+    assert command[command.index("--permission-mode") + 1] == flag
+    assert real_command == [(pty_id, saved)]
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        {"mode": "bypassPermissions"},
+        {"mode": None},
+        {"mode": "default", "on": False},
+        {"mode": "default", "session_id": "someone-else"},
+    ],
+)
+def test_other_reopened_sessions_take_no_mode_flag(real_command, env, remote_list, listed):
+    remote_list(**listed)
+    client().post("/api/generic-agent/terminal", json=BODY)
+    assert "--permission-mode" not in env["spawn"][-1]["command"]
+    assert real_command == []
+
+
+async def test_the_mode_a_wake_saved_wins_over_the_remote_list(real_command, env, remote_list):
+    remote_list("auto")
+    req = generic_agent_routes.GenericAgentTerminalRequest(**BODY)
+    await generic_agent_routes.resume_suspended(req, OLD_PTY, "Teams chat", permission_mode="plan")
+    assert real_command == [(OLD_PTY, "plan")]
 
 
 LIVE_PROC = {
