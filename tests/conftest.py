@@ -34,7 +34,28 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "web"))
 
 import pytest
 
+from .stall_dump import StallWatch
+
 _JIRA_TEST_URL = "https://ci-default.atlassian.net"
+
+# Below CI's faulthandler_timeout, so the task report comes first.
+_STALL_SECONDS = 90
+_STALL_OUT = pytest.StashKey()
+
+
+def pytest_configure(config):
+    # A duplicate of the real stderr: pytest captures fd 2 while a test runs, and a killed run loses the capture.
+    config.stash[_STALL_OUT] = os.fdopen(os.dup(sys.__stderr__.fileno()), "w", encoding="utf-8", errors="replace")
+
+
+def pytest_unconfigure(config):
+    config.stash[_STALL_OUT].close()
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_teardown(item):
+    with StallWatch(item.nodeid, item.config.stash[_STALL_OUT], _STALL_SECONDS):
+        yield
 
 
 @pytest.fixture(autouse=True)
