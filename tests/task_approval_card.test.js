@@ -24,12 +24,13 @@ const appSource = pull(read('app.js'), [
   '_approvalPageChange',
   '_buildApprovalCard',
 ]);
-const paneSource = pull(read('agents-pane.js'), [
+const paneSource = read('agents-pane.js').match(/\nconst _AP_SEEN_KEY = [^\n]*/)[0] + pull(read('agents-pane.js'), [
   '_updateAgentsBadge',
   '_apStatusTasks',
   '_apNeedsApproval',
   '_apApprovalTotal',
   '_apBadgeCounts',
+  '_apSeenAt',
 ]);
 
 class El {
@@ -168,8 +169,8 @@ const ok = (body) => ({ ok: true, json: async () => body });
     'message plus a link to the file',
   );
   assert(
-    t.calls.some((c) => c[0] === 'badge' && c[1] === false),
-    'a decision refreshes the dock badge without bringing back finished tasks',
+    t.calls.some((c) => c[0] === 'badge'),
+    'a decision refreshes the dock badge',
   );
   t = build(
     open,
@@ -475,48 +476,10 @@ const ok = (body) => ({ ok: true, json: async () => body });
   badge.classList.add('hidden');
   const ctx = { document: { getElementById: () => badge }, console };
   vm.runInNewContext(paneSource, ctx);
-  const set = (count, approvals) =>
-    vm.runInContext(`_updateAgentsBadge(${count}, ${approvals})`, ctx);
-  set(3, 2);
-  assert.strictEqual(badge.textContent, '!');
-  assert(badge.classList.contains('is-attention') && !badge.classList.contains('hidden'));
-  assert.strictEqual(badge.title, '2 actions need your approval');
-  set(3, 0);
-  assert.strictEqual(badge.textContent, '3');
-  assert(!badge.classList.contains('is-attention'));
-  set(0, 0);
-  assert(badge.classList.contains('hidden'));
-
-  const tasks = [
-    { status: 'done', pending_approvals: 2 },
-    { status: 'done', pending_approvals: 0 },
-    { status: 'failed', pending_approvals: 3 },
-    { status: 'running' },
-  ];
-  const counts = vm.runInContext(
-    'JSON.stringify(_apBadgeCounts(' + JSON.stringify(tasks) + ', 1))',
-    ctx,
-  );
-  assert.deepStrictEqual(JSON.parse(counts), { count: 4, approvals: 5 });
-
-  // Closing the pane means the finished tasks were seen; only approvals stay on the dock.
-  const painted = [];
-  const afterClose = {
-    document: { getElementById: () => null },
-    fetch: async () => ok([{ status: 'done' }, { status: 'done', pending_approvals: 2 }]),
-    console,
-  };
-  vm.createContext(afterClose);
-  vm.runInContext(paneSource + pull(read('agents-pane.js'), ['_apRefreshBadge']), afterClose);
-  afterClose._updateAgentsBadge = (count, approvals) => painted.push([count, approvals]);
-  afterClose._apRenderAttentionChips = () => {};
-  await vm.runInContext('_apRefreshBadge(false)', afterClose);
-  assert.deepStrictEqual(painted.pop(), [0, 2]);
-  await vm.runInContext('_apRefreshBadge()', afterClose);
-  assert.deepStrictEqual(painted.pop(), [2, 2]);
+  // Closing the pane is remembered; the badge states are covered in agents_dock_badge.test.js.
   assert(
-    read('agents-pane.js').includes('setTimeout(() => _apRefreshBadge(false), 320)'),
-    'closing the pane refreshes the badge without finished tasks',
+    read('agents-pane.js').includes('setTimeout(() => _apRefreshBadge(), 320)'),
+    'closing the pane refreshes the badge',
   );
   assert(read('agents-pane.js').includes('Tasks that need you are kept.'));
   // The card says where the file is taken from, and links to it.
@@ -551,8 +514,9 @@ const ok = (body) => ({ ok: true, json: async () => body });
     'its current folder',
   );
 
-  // A decision made with the pane closed does not bring finished tasks back to the dock.
+  // A decision made with the pane closed does not bring seen tasks back to the dock.
   const dock = new El('span');
+  const seen = { status: 'done', completed_at: '2026-12-31T11:00:00+00:00' };
   const decided = {
     document: {
       createElement: (tag) => new El(tag),
@@ -561,7 +525,8 @@ const ok = (body) => ({ ok: true, json: async () => body });
     fetch: async (url) =>
       url.includes('/approve')
         ? ok({ status: 'approved', result: { message: 'Moved.' } })
-        : ok(url.includes('tasks') ? [{ status: 'done' }, { status: 'done' }] : []),
+        : ok(url.includes('tasks') ? [seen, seen] : []),
+    localStorage: { getItem: () => '2026-12-31T12:00:00+00:00' },
     _apNewFormOpen: false,
     _apSelectedJobId: null,
     _rebuildSections: () => {},
@@ -581,7 +546,7 @@ const ok = (body) => ({ ok: true, json: async () => body });
   last.find((el) => el.className === 'approval-actions')[0].children[0].listeners.click();
   for (let i = 0; i < 10; i++) await tick();
   assert.strictEqual(last.dataset.state, 'approved');
-  assert(dock.classList.contains('hidden'), 'finished tasks stay seen');
+  assert(dock.classList.contains('hidden'), 'seen tasks stay seen');
 
   // A clear that did not happen says so.
   const completed = new El('div');

@@ -26,7 +26,7 @@ const paneSource = pull(read('agents-pane.js'), [
   '_apApprovalTotal',
   '_apBadgeCounts',
 ]);
-const appSource = pull(read('app.js'), ['_taskDoneTitle', '_showSystemCard', '_openTaskResult']);
+const appSource = pull(read('app.js'), ['_taskDoneTitle', '_taskDoneIcon', '_showSystemCard', '_openTaskResult']);
 
 class El {
   constructor(tag) {
@@ -115,7 +115,7 @@ const task = (status, extra = {}) => ({
   assert(texts.includes('which market?'), 'reason not shown');
   assert(texts.includes('View in this chat') && texts.includes('Delete'), 'cannot open or delete');
   assert(!texts.includes('Clear completed'), 'Clear completed offered for a task that needs you');
-  assert(!texts.some((t) => t.startsWith('✅')), 'shown as success');
+  assert(texts.includes('⚠️ needs_you job'), 'no warning icon on the card');
 }
 
 // A waiting approval is already named by the label, so its reason is not repeated.
@@ -129,6 +129,7 @@ const task = (status, extra = {}) => ({
 {
   const { list } = pane([task('failed', { reason: 'The AI model returned an error.' })]);
   assert(list.texts().includes('The AI model returned an error.'), 'failed reason not shown');
+  assert(list.texts().includes('❌ failed job'), 'no failure icon on the card');
 }
 
 // Needs you sorts with what waits on the user and is never cut off.
@@ -143,7 +144,8 @@ const task = (status, extra = {}) => ({
 // The badge and the approval count include it.
 {
   const { context } = pane([]);
-  assert.strictEqual(context._apBadgeCounts([task('needs_you'), task('failed')]).count, 2);
+  const counts = context._apBadgeCounts([task('needs_you'), task('failed')]);
+  assert.deepStrictEqual([counts.needsYou, counts.failed, counts.done], [1, 1, 0]);
   assert.strictEqual(context._apNeedsApproval(task('needs_you', { pending_approvals: 1 })), true);
 }
 
@@ -153,7 +155,7 @@ const task = (status, extra = {}) => ({
   const line = (status) => context._apRunLine({ status, completed_at: 'x' });
   assert.strictEqual(line('done'), '✅ Dec 31 · 10 tokens');
   assert.strictEqual(line('needs_you'), '⚠️ Needs you · Dec 31 · 10 tokens');
-  assert.strictEqual(line('failed'), '⚠️ Failed · Dec 31 · 10 tokens');
+  assert.strictEqual(line('failed'), '❌ Failed · Dec 31 · 10 tokens');
   assert.strictEqual(line('cancelled'), '⚠️ Cancelled · Dec 31 · 10 tokens');
 }
 
@@ -195,6 +197,16 @@ function app({ response } = {}) {
     'Task needs you',
     'Task cancelled',
   ]);
+}
+
+// The chat notice uses the same icon as the card and the run line.
+{
+  const { context } = app();
+  assert.deepStrictEqual(
+    ['done', 'failed', 'needs_you', 'cancelled'].map((s) => context._taskDoneIcon(s)),
+    ['✅', '❌', '⚠️', '⚠️'],
+  );
+  assert(read('app.js').includes('icon: _taskDoneIcon(msg.status),'));
 }
 
 // Needs you and Failed cards can be opened and stay until handled; a done card goes by itself.

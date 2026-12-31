@@ -4,6 +4,7 @@ let _apRefreshTimer = null;
 let _apSelectedJobId = null;
 let _apSchedEditorOpen = false; // true while inline schedule editor is expanded
 let _apNewFormOpen = false; // true while the inline "New Scheduled Task" form is open
+const _AP_SEEN_KEY = 'gator.agentsSeenAt'; // when the pane last showed its runs
 
 // User-friendly labels for scheduler trigger types. The API contract uses the
 // raw keys (cron/interval/date); the UI shows these everywhere (new form + edit)
@@ -22,7 +23,8 @@ function openAgentsPane() {
   requestAnimationFrame(() => pane.classList.add('is-open'));
 
   // Clear badge — user has opened the pane, results are visible
-  _updateAgentsBadge(0);
+  _apMarkSeen();
+  _updateAgentsBadge();
   // Show skeleton while first load is in flight
   _apShowSkeleton();
   // Initial load + 60s safety-net poll (SSE task_done drives real-time updates)
@@ -47,7 +49,8 @@ function closeAgentsPane() {
   _apNewFormOpen = false;
   document.getElementById('ap-flowchart')?.classList.add('hidden');
   _apSetSubview(false);
-  setTimeout(() => _apRefreshBadge(false), 320);
+  _apMarkSeen();
+  setTimeout(() => _apRefreshBadge(), 320);
 }
 
 /* A sub-view (job detail, new task) swaps the pane's title for a Back button; X never moves. */
@@ -177,11 +180,8 @@ async function _apRefresh() {
       _renderBackgroundProcs(bgProcs);
     }
 
-    // Badge: running bg procs + completed tasks (when pane closed)
     const _paneOpen = document.getElementById('agents-pane')?.classList.contains('is-open');
-    const _runningBg = bgProcs.filter((p) => p.running).length;
-    const _badge = _apBadgeCounts(tasks, _runningBg);
-    _updateAgentsBadge(_paneOpen ? 0 : _badge.count, _paneOpen ? 0 : _badge.approvals);
+    _updateAgentsBadge(_paneOpen ? undefined : _apBadgeCounts(tasks, _apSeenAt()));
     _apRenderAttentionChips(_apApprovalTotal(tasks));
   } catch (e) {
     console.warn('[agents-pane] refresh failed:', e);
@@ -321,8 +321,8 @@ function _renderStatus(tasks) {
       running: '\u23F3 ',
       pending: '\u23F3 ',
       done: '\u2705 ',
-      failed: '\u26A0\uFE0F ',
-      needs_you: '',
+      failed: '\u274C ',
+      needs_you: '\u26A0\uFE0F ',
     };
     const statusLabels = {
       running: 'Running',
@@ -1380,33 +1380,40 @@ async function _apCancel(taskId) {
 
 /* ── Badge ───────────────────────────────────────────── */
 
-// An action waiting for the user's approval outranks every other signal: an amber "!" beats the
-// red count of finished tasks, which beats nothing.
-function _updateAgentsBadge(count, approvals = 0) {
+// One badge, most urgent wins: needs you, then failed, then finished. Each has its own shape.
+function _updateAgentsBadge({ approvals = 0, needsYou = 0, failed = 0, done = 0 } = {}) {
   const badge = document.getElementById('dock-agents-badge');
   if (!badge) return;
-  badge.classList.toggle('is-attention', approvals > 0);
+  const tasks = (n) => (n === 1 ? '1 task' : n + ' tasks');
+  let tone, text, title;
   if (approvals > 0) {
-    badge.textContent = '!';
-    const label = approvals === 1 ? '1 action needs' : approvals + ' actions need';
-    badge.title = label + ' your approval';
-    badge.setAttribute('aria-label', badge.title);
-    badge.classList.remove('hidden');
-  } else if (count > 0) {
-    badge.textContent = String(count);
-    badge.title = count === 1 ? '1 task finished' : count + ' tasks finished';
-    badge.setAttribute('aria-label', badge.title);
-    badge.classList.remove('hidden');
-  } else {
-    badge.classList.add('hidden');
+    [tone, text] = ['is-attention', '!'];
+    title = (approvals === 1 ? '1 action needs' : approvals + ' actions need') + ' your approval';
+  } else if (needsYou > 0) {
+    [tone, text] = ['is-attention', '!'];
+    title = tasks(needsYou) + (needsYou === 1 ? ' needs you' : ' need you');
+  } else if (failed > 0) {
+    [tone, text] = ['is-failed', '\u2715'];
+    title = tasks(failed) + ' failed' + (done ? ', ' + done + ' finished' : '');
+  } else if (done > 0) {
+    [tone, text] = ['is-done', String(done)];
+    title = tasks(done) + ' finished';
   }
+  badge.classList.remove('is-attention', 'is-failed', 'is-done');
+  if (!tone) return badge.classList.add('hidden');
+  badge.classList.add(tone);
+  badge.textContent = text;
+  badge.title = title;
+  badge.setAttribute('aria-label', title);
+  badge.classList.remove('hidden');
 }
 
 // How a job's last run ended, when and at what cost.
 function _apRunLine(run) {
   const word = { failed: 'Failed', needs_you: 'Needs you', cancelled: 'Cancelled' }[run.status];
   const parts = [word, _fmtDate(run.completed_at), _fmtTokens(run) + ' tokens'].filter(Boolean);
-  return (run.status === 'done' ? '\u2705 ' : '\u26A0\uFE0F ') + parts.join(' \u00B7 ');
+  const icon = { done: '\u2705', failed: '\u274C' }[run.status] || '\u26A0\uFE0F';
+  return icon + ' ' + parts.join(' \u00B7 ');
 }
 
 function _apNeedsApproval(task) {
@@ -1418,26 +1425,38 @@ function _apApprovalTotal(tasks) {
   return tasks.reduce((sum, t) => sum + (_apNeedsApproval(t) ? t.pending_approvals : 0), 0);
 }
 
-function _apBadgeCounts(tasks, runningBg = 0) {
+// Approvals count until answered; runs count only if they ended after the pane last showed them.
+function _apBadgeCounts(tasks, seenAt = 0) {
+  const fresh = tasks.filter((t) => !_apNeedsApproval(t) && !(Date.parse(t.completed_at) <= seenAt));
+  const ended = (status) => fresh.filter((t) => t.status === status).length;
   return {
-    count:
-      runningBg + tasks.filter((t) => ['done', 'failed', 'needs_you'].includes(t.status)).length,
     approvals: _apApprovalTotal(tasks),
+    needsYou: ended('needs_you'),
+    failed: ended('failed'),
+    done: ended('done'),
   };
+}
+
+function _apMarkSeen() {
+  localStorage.setItem(_AP_SEEN_KEY, new Date().toISOString());
+}
+
+function _apSeenAt() {
+  try {
+    return Date.parse(localStorage.getItem(_AP_SEEN_KEY)) || 0;
+  } catch {
+    return 0; // storage blocked: count every ended run
+  }
 }
 
 // Recompute the dock badge from the server. The badge stays hidden while the pane is open,
 // because the list itself is the notification.
-function _apRefreshBadge(countFinished = true) {
+function _apRefreshBadge() {
   return fetch('/api/tasks?limit=30')
     .then((r) => (r.ok ? r.json() : []))
     .then((tasks) => {
       const paneOpen = document.getElementById('agents-pane')?.classList.contains('is-open');
-      const badge = _apBadgeCounts(tasks);
-      _updateAgentsBadge(
-        paneOpen || !countFinished ? 0 : badge.count,
-        paneOpen ? 0 : badge.approvals,
-      );
+      _updateAgentsBadge(paneOpen ? undefined : _apBadgeCounts(tasks, _apSeenAt()));
       _apRenderAttentionChips(_apApprovalTotal(tasks));
     })
     .catch(() => {});

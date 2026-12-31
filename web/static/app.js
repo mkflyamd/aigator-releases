@@ -7084,9 +7084,8 @@ function _buildApprovalCard(a) {
 }
 
 function _refreshWaitingApprovals() {
-  // Finished tasks were already seen; only the approvals left can have changed.
-  if (typeof _apRefreshBadge === 'function') _apRefreshBadge(false);
-  // A closed pane's refresh would count the finished tasks on the dock again.
+  if (typeof _apRefreshBadge === 'function') _apRefreshBadge();
+  // An open pane also repaints its cards.
   const paneOpen = document.getElementById('agents-pane')?.classList.contains('is-open');
   if (paneOpen && typeof _apRefresh === 'function') _apRefresh();
 }
@@ -7174,6 +7173,10 @@ function _taskDoneTitle(jobName, status) {
   if (jobName) return jobName + ' ' + (word || 'failed');
   if (status === 'done') return 'Background task complete';
   return 'Task ' + (word || 'failed');
+}
+
+function _taskDoneIcon(status) {
+  return { done: '\u2705', failed: '\u274C' }[status] || '\u26A0\uFE0F';
 }
 
 function _showSystemCard(opts) {
@@ -21662,7 +21665,7 @@ function _initNotificationStream() {
       }
       if (msg.type === 'task_done') {
         _showSystemCard({
-          icon: msg.status === 'done' ? '\u26A1' : '\u26A0\uFE0F',
+          icon: _taskDoneIcon(msg.status),
           title: _taskDoneTitle(msg.job_name, msg.status),
           subtitle: msg.summary || '',
           taskId: msg.task_id,

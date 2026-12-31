@@ -22931,6 +22931,14 @@ a.approval-target {
   background: #f59e0b;
   color: #000;
 }
+.dock-badge.is-failed {
+  background: #dc2626;
+  color: #fff;
+}
+.dock-badge.is-done {
+  background: #22c55e;
+  color: #000;
+}
 .ap-card-attention {
   border-color: var(--warn);
 }
