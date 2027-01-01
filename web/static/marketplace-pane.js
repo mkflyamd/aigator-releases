@@ -1268,12 +1268,14 @@
   }
 
   const _ADD_ICONS = {
-    link: '🔗',
-    folder: '📁',
-    people: '👥',
-    pencil: '✏️',
-    doc: '📄',
-    check: '✓',
+    link: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></svg>',
+    folder: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+    people: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.5-3.5 3-5.5 6.5-5.5s6 2 6.5 5.5"/><path d="M16 4.7a3.5 3.5 0 0 1 0 6.6M18 14.8c2 .6 3.3 2.4 3.5 5.2"/></svg>',
+    pencil: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4L17 4a2 2 0 0 1 3 3L8 19z"/></svg>',
+    doc: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>',
+    check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+    back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>',
+    chev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>',
   };
 
   function _addBack(content) {
@@ -1281,7 +1283,11 @@
     back.type = 'button';
     back.className = 'mp-add-back';
     back.dataset.addAction = 'back';
-    back.textContent = '‹ Add a skill';
+    const arrow = document.createElement('span');
+    arrow.className = 'mp-add-chev';
+    arrow.innerHTML = _ADD_ICONS.back;
+    back.appendChild(arrow);
+    back.appendChild(document.createTextNode('Add a skill'));
     back.addEventListener('click', () => {
       if (_addFlow.status === 'installing') return;
       _resetAddFlow(null);
@@ -1318,7 +1324,7 @@
       row.dataset.addDoor = door;
       const tile = document.createElement('span');
       tile.className = 'mp-add-tile';
-      tile.textContent = _ADD_ICONS[icon];
+      tile.innerHTML = _ADD_ICONS[icon];
       const text = document.createElement('span');
       text.className = 'mp-add-opt-text';
       const b = document.createElement('b');
@@ -1329,6 +1335,7 @@
       text.appendChild(span);
       const chev = document.createElement('span');
       chev.className = 'mp-add-chev';
+      chev.innerHTML = _ADD_ICONS.chev;
       row.appendChild(tile);
       row.appendChild(text);
       row.appendChild(chev);
@@ -1434,7 +1441,7 @@
     reviewBtn.type = 'button';
     const cardUp =
       flow.status === 'ready' || flow.status === 'installing' || flow.status === 'failed';
-    reviewBtn.className = cardUp ? 'ap-card-btn' : 'ap-card-btn primary';
+    reviewBtn.className = cardUp ? 'btn-secondary' : 'btn-primary';
     reviewBtn.textContent = flow.status === 'checking' ? 'Checking…' : 'Review';
     reviewBtn.disabled =
       flow.status === 'checking' || flow.status === 'installing' || !String(input.value).trim();
@@ -1489,7 +1496,7 @@
     head.className = 'mp-add-review-head';
     const tile = document.createElement('span');
     tile.className = 'mp-add-tile';
-    tile.textContent = _ADD_ICONS.doc;
+    tile.innerHTML = _ADD_ICONS.doc;
     const tx = document.createElement('span');
     const name = document.createElement('b');
     name.textContent = body.name || body.skill_id || 'Skill';
@@ -1579,7 +1586,7 @@
     actions.className = 'mp-add-actions';
     const cancel = document.createElement('button');
     cancel.type = 'button';
-    cancel.className = 'ap-card-btn';
+    cancel.className = 'btn-secondary';
     cancel.textContent = 'Cancel';
     cancel.disabled = busy;
     cancel.addEventListener('click', () => {
@@ -1589,7 +1596,7 @@
     });
     const install = document.createElement('button');
     install.type = 'button';
-    install.className = 'ap-card-btn primary';
+    install.className = 'btn-primary';
     install.textContent = busy ? 'Installing…' : failed ? 'Try again' : 'Install';
     const refreshInstall = () => {
       install.disabled = busy ? true : !(cb.checked && _orphanReady(flow, body));
@@ -1645,7 +1652,7 @@
     head.className = 'mp-add-review-head';
     const tile = document.createElement('span');
     tile.className = 'mp-add-tile mp-add-tile-ok';
-    tile.textContent = _ADD_ICONS.check;
+    tile.innerHTML = _ADD_ICONS.check;
     const tx = document.createElement('span');
     const b = document.createElement('b');
     b.textContent = name || flow.doneSkillId || 'Skill';
@@ -1666,7 +1673,7 @@
     actions.className = 'mp-add-actions';
     const another = document.createElement('button');
     another.type = 'button';
-    another.className = 'ap-card-btn';
+    another.className = 'btn-secondary';
     another.textContent = 'Add another';
     another.dataset.addAction = 'add-another';
     another.addEventListener('click', () => {
@@ -1675,7 +1682,7 @@
     });
     const view = document.createElement('button');
     view.type = 'button';
-    view.className = 'ap-card-btn primary';
+    view.className = 'btn-primary';
     view.textContent = 'View in Installed';
     view.dataset.addAction = 'view-installed';
     view.addEventListener('click', () => {
@@ -1724,12 +1731,12 @@
       btns.className = 'mp-add-btns';
       const zip = document.createElement('button');
       zip.type = 'button';
-      zip.className = 'ap-card-btn';
+      zip.className = 'btn-secondary';
       zip.textContent = 'Choose file';
       zip.addEventListener('click', () => _installLocalPicked('zip'));
       const folder = document.createElement('button');
       folder.type = 'button';
-      folder.className = 'ap-card-btn';
+      folder.className = 'btn-secondary';
       folder.textContent = 'Choose folder';
       folder.addEventListener('click', () => _installLocalPicked('folder'));
       btns.appendChild(zip);
@@ -1788,7 +1795,7 @@
 
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
-    saveBtn.className = 'ap-card-btn primary';
+    saveBtn.className = 'btn-primary';
     saveBtn.textContent = 'Save skill';
     saveBtn.disabled = !_writeReady(saved);
     saveBtn.addEventListener('click', () => _writeSkill(saved));
@@ -1835,7 +1842,7 @@
     if (saved.upload) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'ap-card-btn';
+      btn.className = 'btn-secondary';
       btn.textContent = 'Choose file';
       btn.addEventListener('click', () => _chooseWriteFile(saved));
       instrFld.appendChild(btn);
