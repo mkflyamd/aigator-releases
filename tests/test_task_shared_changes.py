@@ -61,6 +61,8 @@ class FakeGraph:
             if path.endswith(OWN_ITEM):
                 return {"id": OWN_ITEM}
             raise RuntimeError("itemNotFound")
+        if path.startswith("/drives/"):
+            return {"webDavUrl": TEAM_URL if path.endswith(TEAM_ITEM) else ARCHIVE_URL}
         if "/pages/" in path:
             return {"title": "Team status", "lastModifiedDateTime": self.modified,
                     "links": {"oneNoteWebUrl": {"href": PAGE_URL}}}
@@ -722,3 +724,173 @@ async def test_a_word_table_cell_that_is_not_there_is_told_to_the_run_not_saved(
 
     assert "row 9" in res["error"]
     assert await ta.list_for_task("task-1") == []
+
+
+# Folders OneDrive keeps in sync: writing a local file there changes what other people see.
+
+OWN_LIBRARY = "https://contoso-my.sharepoint.test/personal/me/Documents/"
+TEAM_LIBRARY = "https://contoso.sharepoint.test/sites/Sales/Shared%20Documents/"
+ARCHIVE_URL = TEAM_LIBRARY + "Archive/Status.pptx"
+
+
+@pytest.fixture
+def synced(tmp_path, monkeypatch):
+    """The user's OneDrive folder, with a team library synced inside it as OneDrive does."""
+    import shared_changes
+
+    own = tmp_path / "OneDrive"
+    team = own / "Sales - Documents"
+    team.mkdir(parents=True)
+    monkeypatch.setattr(shared_changes, "_sync_mounts",
+                        lambda: [(str(own), OWN_LIBRARY), (str(team), TEAM_LIBRARY)], raising=False)
+    return SimpleNamespace(own=own, team=team)
+
+
+def _file_tools_really_run(world, monkeypatch):
+    from skills.file_ops import tools as files
+
+    async def execute_tool(name, inputs, **kwargs):
+        world.calls.append((name, inputs))
+        return getattr(files, "_tool_" + name)(**inputs)
+
+    monkeypatch.setattr(app, "execute_tool", execute_tool)
+
+
+def _writes(path):
+    return {
+        "write_file": {"path": str(path), "content": "Owner: Sam\nDue: Friday\n"},
+        "edit_file": {"path": str(path), "old_str": "Priya", "new_str": "Sam"},
+        "append_file": {"path": str(path), "content": "Due: Friday"},
+    }
+
+
+def _notes(folder):
+    path = folder / "notes.md"
+    path.write_bytes(b"Owner: Priya\n")
+    return path
+
+
+@pytest.mark.parametrize("tool", ["write_file", "edit_file", "append_file"])
+async def test_a_file_in_a_synced_team_folder_is_not_changed_unasked(world, synced, tool):
+    notes = _notes(synced.team)
+
+    res = await _run(world, tool, _writes(notes)[tool])
+
+    assert res["error"] == "saved_for_approval" and world.calls == []
+    assert notes.read_bytes() == b"Owner: Priya\n"
+    assert (await _only_saved())["tool"] == tool
+
+
+@pytest.mark.parametrize("where", ["OneDrive/notes.md", "OneDrive/Sales - Documents-old.md", "elsewhere/notes.md"])
+async def test_ones_own_files_are_written_without_asking(world, synced, tmp_path, where):
+    await _run(world, "write_file", {"path": str(tmp_path / where), "content": "hello"})
+
+    assert [c[0] for c in world.calls] == ["write_file"] and await ta.list_for_task("task-1") == []
+
+
+@pytest.mark.parametrize("tool, removed, added", [
+    ("write_file", ["Owner: Priya"], ["Owner: Sam", "Due: Friday"]),
+    ("edit_file", ["Owner: Priya"], ["Owner: Sam"]),
+    ("append_file", [], ["Due: Friday"]),
+])
+async def test_the_card_shows_the_lines_the_change_removes_and_adds(world, synced, tool, removed, added):
+    await _run(world, tool, _writes(_notes(synced.team))[tool])
+
+    row = await _only_saved()
+    assert (_changes(row, "remove"), _changes(row, "add")) == (removed, added)
+    assert row["details"]["title"] == "Update notes.md"
+    assert row["details"]["link_url"] == TEAM_LIBRARY + "notes.md"
+
+
+@pytest.mark.parametrize("tool, left", [
+    ("write_file", b"Owner: Sam\nDue: Friday\n"),
+    ("edit_file", b"Owner: Sam\n"),
+    ("append_file", b"Owner: Priya\nDue: Friday"),
+])
+async def test_approving_makes_the_change(world, synced, monkeypatch, tool, left):
+    _file_tools_really_run(world, monkeypatch)
+    notes = _notes(synced.team)
+    await _run(world, tool, _writes(notes)[tool])
+
+    assert await _approve(await _only_saved()) == ta.APPROVED
+    assert notes.read_bytes().replace(b"\r\n", b"\n") == left
+
+
+@pytest.mark.parametrize("existed", [True, False])
+async def test_a_rewrite_never_replaces_text_its_card_did_not_show(world, synced, monkeypatch, existed):
+    _file_tools_really_run(world, monkeypatch)
+    notes = _notes(synced.team) if existed else synced.team / "notes.md"
+    await _run(world, "write_file", _writes(notes)["write_file"])
+    notes.write_bytes(b"A colleague's words\n")
+
+    assert await _approve(await _only_saved()) == ta.FAILED
+    assert notes.read_bytes() == b"A colleague's words\n" and world.calls == []
+
+
+async def test_adding_to_the_end_keeps_what_others_added_meanwhile(world, synced, monkeypatch):
+    _file_tools_really_run(world, monkeypatch)
+    notes = _notes(synced.team)
+    await _run(world, "append_file", _writes(notes)["append_file"])
+    notes.write_bytes(b"Owner: Priya\nTheirs\n")
+
+    assert await _approve(await _only_saved()) == ta.APPROVED
+    assert notes.read_bytes() == b"Owner: Priya\nTheirs\nDue: Friday"
+
+
+async def test_a_change_that_cannot_be_made_is_said_at_once_and_not_saved(world, synced):
+    res = await _run(world, "edit_file",
+                     {"path": str(_notes(synced.team)), "old_str": "nobody", "new_str": "x"})
+
+    assert "old_str not found" in res["error"] and await ta.list_for_task("task-1") == []
+
+
+@pytest.mark.parametrize("tool, inputs", [
+    ("create_docx", {"file_path": "new.docx", "content": []}),
+    ("create_excel", {"file_path": "new.xlsx", "sheets": []}),
+    ("create_pptx", {"file_path": "new.pptx", "slides": []}),
+    ("update_excel", {"file_path": "new.xlsx", "cell": "A1", "values": [["x"]]}),
+])
+async def test_office_files_in_a_synced_team_folder_wait_for_the_user(world, synced, tool, inputs):
+    res = await _run(world, tool, {**inputs, "file_path": str(synced.team / inputs["file_path"])})
+
+    assert res["error"] == "irreversible_not_allowed_unattended" and world.calls == []
+
+
+async def test_a_deck_edited_by_its_synced_path_is_asked_for_by_its_reference(world, synced):
+    res = await _run(world, "update_pptx", _deck(str(synced.team / "Status.pptx")))
+
+    assert res.get("pass_reference") and world.calls == []
+
+
+@pytest.mark.parametrize("own", [True, False])
+async def test_an_open_file_reported_by_its_synced_path_is_judged_by_its_folder(world, synced, monkeypatch, own):
+    _open_as(monkeypatch, str((synced.own if own else synced.team) / "Status.pptx"))
+
+    await _run(world, "update_pptx", _deck("open"))
+
+    assert bool(world.calls) is own
+
+
+async def test_saving_a_same_named_file_elsewhere_keeps_the_warning_for_the_open_one(world, monkeypatch):
+    _open_as(monkeypatch, TEAM_URL)
+    refused = {}
+    run_outcome.refused_in_run.set(refused)
+
+    await _run(world, "update_pptx", _deck("open"))
+    await _run(world, "update_pptx", _deck("onedrive://01ARCHIVEDECKCCCCCCCCCCCC"))
+
+    assert len(refused) == 1
+
+
+async def test_an_approved_write_that_onedrive_does_not_upload_is_not_called_saved(world, synced, monkeypatch):
+    import save_check
+
+    _file_tools_really_run(world, monkeypatch)
+    await _run(world, "append_file", _writes(_notes(synced.team))["append_file"])
+    monkeypatch.setattr(save_check, "WAIT_SECONDS", 0)
+    monkeypatch.setattr(save_check, "_provider_state", lambda path: 4)
+
+    out = await task_routes.approve_saved_action((await _only_saved())["approval_id"])
+
+    assert out["status"] == ta.FAILED and "has not uploaded notes.md" in out["result"]["message"]
+    assert out["result"]["unconfirmed"] is True
