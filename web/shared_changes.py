@@ -12,7 +12,7 @@ import json
 import logging
 import os
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import page_approvals
 import task_approvals
@@ -25,7 +25,15 @@ _log = logging.getLogger(__name__)
 _NOTEBOOK_TOOLS = frozenset({
     "create_onenote_notebook", "create_onenote_section", "create_onenote_page", "update_onenote_page",
 })
-TOOLS = _NOTEBOOK_TOOLS | {"file_upload", "update_pptx"}
+_DECK_TOOLS = frozenset({
+    "update_pptx", "pptx_write_table_cell", "pptx_add_table_row", "pptx_replace_picture", "pptx_add_autoshape",
+    "pptx_set_shape", "pptx_add_hyperlink", "pptx_apply_theme",
+})
+_FILE_TOOLS = _DECK_TOOLS | {"update_docx"}  # every tool that writes a OneDrive file back
+TOOLS = _NOTEBOOK_TOOLS | _FILE_TOOLS | {"file_upload"}
+# The Office app each tool edits when its target is the file open there.
+_OPEN_APPS = {**dict.fromkeys(_DECK_TOOLS, ("ppt", "presentation")),
+              "update_docx": ("word", "document"), "update_excel": ("excel", "workbook")}
 _TRANSFERS = frozenset({"file_transfer", "move_onedrive_file", "copy_onedrive_file"})
 _ONENOTE_SCRIPTS = Path(__file__).parent / "skills" / "m365-onenote" / "scripts"
 _ONEDRIVE_SCRIPTS = Path(__file__).parent / "skills" / "m365-onedrive" / "scripts"
@@ -50,12 +58,42 @@ def _note_own_drive() -> None:
         actions.note_own_drive(own)
 
 
-def _deck_id(inputs: dict) -> str:
-    """The OneDrive item a deck edit targets, or "" for a file on this computer or the open one."""
+def _item_id(inputs: dict) -> str:
+    """The OneDrive item a file edit targets, or "" for a file on this computer or the open one."""
     from skills.ppt.tools import _is_onedrive_ref, _parse_onedrive_ref
 
     ref = str(inputs.get("file_path") or "open")
     return _parse_onedrive_ref(ref) if _is_onedrive_ref(ref) else ""
+
+
+def _open_file_address(tool: str, ref: str) -> str:
+    """Where the file open in Office lives, or "" when there is none to change."""
+    try:
+        import pythoncom
+    except ImportError:
+        return ""
+    from skills import _office_com
+
+    app_name, kind = _OPEN_APPS[tool]
+    pythoncom.CoInitialize()
+    try:
+        app, error = getattr(_office_com, f"get_{app_name}_app")()
+        if error:
+            return ""
+        opened, error = getattr(_office_com, f"get_{app_name}_{kind}")(app, ref)
+        address = "" if error else str(opened.FullName)
+        app = opened = None  # let go before COM is torn down
+        return address
+    finally:
+        pythoncom.CoUninitialize()
+
+
+def _is_shared_address(address: str) -> bool:
+    """True for a web address outside the user's own OneDrive."""
+    if not address.lower().startswith(("http://", "https://")):
+        return False
+    own = _client(_ONEDRIVE_SCRIPTS).get("/me/drive", params={"$select": "webUrl"}).get("webUrl") or ""
+    return not (own and unquote(address).lower().startswith(unquote(own).rstrip("/").lower() + "/"))
 
 
 def _in_own_drive(item_id: str) -> bool:
@@ -71,9 +109,12 @@ def needs_approval(tool: str, inputs: dict) -> bool:
     try:
         if tool in _NOTEBOOK_TOOLS:
             return bool(str(inputs.get("site_id") or "").strip())
-        if tool == "update_pptx":
-            item = _deck_id(inputs)
-            return bool(item) and not _in_own_drive(item)
+        if tool in _OPEN_APPS:
+            item = _item_id(inputs) if tool in _FILE_TOOLS else ""
+            if item:
+                return not _in_own_drive(item)
+            ref = str(inputs.get("file_path") or "open")
+            return ref.startswith("open") and _is_shared_address(_open_file_address(tool, ref))
         if tool == "file_upload" or tool in _TRANSFERS:
             _note_own_drive()
             if tool == "file_upload":  # or reading the file would ask, and a background run has nobody to ask
@@ -92,8 +133,8 @@ def prepare(tool: str, inputs: dict) -> tuple[dict | None, dict | None]:
     try:
         if tool == "file_upload":
             return _upload_card(inputs)
-        if tool == "update_pptx":
-            return _deck_card(inputs)
+        if tool in _FILE_TOOLS:
+            return _file_card(tool, inputs)
         return _notebook_card(tool, inputs)
     except Exception:
         _log.warning("could not describe the %s call", tool, exc_info=True)
@@ -158,25 +199,55 @@ def _upload_card(inputs: dict) -> tuple[dict | None, dict | None]:
     ), None
 
 
-def _deck_card(inputs: dict) -> tuple[dict | None, dict | None]:
+def _field_lines(inputs: dict) -> list[dict]:
+    return [{"op": "add", "text": task_approvals._plain(f"{key}: {value}")}
+            for key, value in inputs.items()
+            if key not in ("file_path", "operations", "slide_locator") and value not in (None, "", [])]
+
+
+def _changes_of(tool: str, inputs: dict, item: dict) -> list[dict]:
+    batched = "batch" in (inputs.get("update_type"), inputs.get("action"))
+    operations = (inputs.get("operations") or []) if batched else [inputs]
+    changes: list[dict] = []
+    if tool == "update_pptx":
+        from skills.ppt.tools import text_a_rewrite_removes
+
+        overwritten = [""] * len(operations)
+        if any((op.get("update_type") or "title") != "replace" for op in operations):
+            overwritten = text_a_rewrite_removes(item["id"], item["drive_id"], operations)
+        for op, old in zip(operations, overwritten):
+            changes.append({"op": "context", "text": f"Slide {op.get('slide_number')}"})
+            changes += _lines("remove", op.get("find_text") or old) + _lines("add", op.get("new_text"))
+        return changes
+    for op in operations:
+        if op.get("slide_locator") is not None:
+            changes.append({"op": "context", "text": task_approvals._plain(f"Slide {op['slide_locator']}")})
+        if op.get("action") == "find_replace":
+            changes += _lines("remove", op.get("find_text")) + _lines("add", op.get("replace_text"))
+        else:
+            changes += _field_lines(op)
+    return changes
+
+
+def _file_card(tool: str, inputs: dict) -> tuple[dict | None, dict | None]:
     from skills.onedrive.tools import _try_direct_lookup_with_download_url
 
-    item = _try_direct_lookup_with_download_url(_client(_ONEDRIVE_SCRIPTS), _deck_id(inputs), "")
+    ref = _item_id(inputs)
+    if not ref:
+        return None, {"error": "The file open here is shared with other people, and nobody is here to approve "
+                               "changing it. Pass its OneDrive reference (onedrive://...) as file_path so the "
+                               "change can be saved for approval."}
+    item = _try_direct_lookup_with_download_url(_client(_ONEDRIVE_SCRIPTS), ref, "")
     if not item or not item.get("drive_id"):
         return _UNDESCRIBED
     version = _provider().version({"drive_id": item["drive_id"], "item_id": item["id"]})
     if not version or version.get("missing"):
         return _UNDESCRIBED
-    changes: list[dict] = []
-    batch = inputs.get("update_type") == "batch"
-    for op in (inputs.get("operations") or []) if batch else [inputs]:
-        changes.append({"op": "context", "text": f"Slide {op.get('slide_number')}"})
-        changes += _lines("remove", op.get("find_text")) + _lines("add", op.get("new_text"))
     name = task_approvals._plain(item["name"])
     owner = task_approvals._owner_of(item["drive_id"], version.get("parent", ""))
     return _card(
-        f"Update {name}", "update", f"in {owner}" if owner else "in a shared folder", changes,
-        json.dumps(inputs, indent=2),
+        f"Update {name}", "update", f"in {owner}" if owner else "in a shared folder",
+        _changes_of(tool, inputs, item), json.dumps(inputs, indent=2),
         {"drive_id": item["drive_id"], "item_id": item["id"], "content": version["content"]},
         link_name=name, link_url=item.get("web_url", ""),
     ), None
@@ -264,14 +335,14 @@ def problem(row: dict) -> str:
         return "" if same else changed.format("The file on this computer")
     if not saved:
         return ""
-    if row["tool"] == "update_pptx":
+    if row["tool"] in _FILE_TOOLS:
         now = None
         with contextlib.suppress(Exception):
             now = _provider().version({"drive_id": saved["drive_id"], "item_id": saved["item_id"]})
         if now is None:
             raise task_approvals.SourceUnreadable()
         same = now.get("content") == saved["content"]
-        return "" if same else changed.format("The deck")
+        return "" if same else changed.format("The deck" if row["tool"] in _DECK_TOOLS else "The document")
     try:
         page = _page(inputs["page_id"], inputs["site_id"])
     except Exception as exc:

@@ -2,6 +2,7 @@
 notebook or editing a shared deck is saved with what it would do, and happens only when approved."""
 
 import asyncio
+import contextlib
 import pathlib
 import sys
 from types import SimpleNamespace
@@ -54,6 +55,8 @@ class FakeGraph:
         self.modified, self.html = "2026-12-01T00:00:00Z", '<body><p id="p1">Owner: Priya</p></body>'
 
     def get(self, path, params=None):
+        if path == "/me/drive":
+            return {"webUrl": "https://contoso-my.sharepoint.test/personal/me/Documents"}
         if path.startswith("/me/drive/items/"):
             if path.endswith(OWN_ITEM):
                 return {"id": OWN_ITEM}
@@ -323,3 +326,87 @@ def test_an_expired_or_failed_change_is_not_called_a_copy():
 
     assert task_queue._outcome_once_decided([change], [], None) == ("failed", run_outcome.CHANGE_EXPIRED)
     assert task_queue._outcome_once_decided([broken], [], None) == ("failed", run_outcome.CHANGE_FAILED)
+
+
+_DECK_EDITS = {
+    "pptx_write_table_cell": {"slide_locator": 2, "table_locator": 0, "row": 1, "col": 1, "text": "98%"},
+    "pptx_add_table_row": {"slide_locator": 2, "table_locator": 0},
+    "pptx_replace_picture": {"slide_locator": 2, "picture_locator": 0, "new_image_path": "C:/Users/x/chart.png"},
+    "pptx_add_autoshape": {"slide_locator": 2, "shape_type": "rect", "left": 1, "top": 1, "width": 2, "height": 1},
+    "pptx_set_shape": {"slide_locator": 2, "shape_locator": 0, "left": 3},
+    "pptx_add_hyperlink": {"slide_locator": 2, "shape_locator": 0, "run_match": "Q4", "url": "https://contoso.test"},
+    "pptx_apply_theme": {"bg_hex": "FFFFFF"},
+    "update_docx": {"action": "find_replace", "find_text": "Count 1", "replace_text": "Count 2"},
+}
+
+
+@pytest.mark.parametrize("tool", sorted(_DECK_EDITS))
+async def test_every_tool_that_writes_a_shared_file_waits_for_approval(world, tool):
+    res = await _run(world, tool, {"file_path": "onedrive://" + TEAM_ITEM, **_DECK_EDITS[tool]})
+
+    assert res["error"] == "saved_for_approval" and world.calls == []
+    row = await _only_saved()
+    assert row["details"]["changes"]
+    assert (await task_routes.approve_saved_action(row["approval_id"]))["status"] != "failed"
+    assert [c[0] for c in world.calls] == [tool]
+
+
+@pytest.mark.parametrize("tool", sorted(_DECK_EDITS))
+async def test_every_tool_that_writes_ones_own_file_runs(world, tool):
+    await _run(world, tool, {"file_path": "onedrive://" + OWN_ITEM, **_DECK_EDITS[tool]})
+
+    assert [c[0] for c in world.calls] == [tool]
+
+
+TEAM_URL = "https://contoso.sharepoint.test/sites/Sales/Shared%20Documents/Status.pptx"
+OWN_URL = "https://contoso-my.sharepoint.test/personal/me/Documents/Status.pptx"
+
+
+def _open_as(monkeypatch, address):
+    import shared_changes
+
+    monkeypatch.setattr(shared_changes, "_open_file_address", lambda tool, ref: address, raising=False)
+
+
+@pytest.mark.parametrize("tool", ["update_pptx", "update_docx", "update_excel", "pptx_set_shape"])
+async def test_a_shared_file_open_in_office_is_not_changed_unasked(world, monkeypatch, tool):
+    _open_as(monkeypatch, TEAM_URL)
+
+    res = await _run(world, tool, {"file_path": "open"})
+
+    assert res.get("error") and world.calls == []
+
+
+@pytest.mark.parametrize("address", [OWN_URL, "C:/Users/x/Status.pptx", ""])
+async def test_ones_own_file_open_in_office_is_changed(world, monkeypatch, address):
+    _open_as(monkeypatch, address)
+
+    await _run(world, "update_pptx", _deck("open"))
+
+    assert [c[0] for c in world.calls] == ["update_pptx"]
+
+
+@pytest.mark.parametrize("update_type, shape_index", [("title", 0), ("body", 0), ("shape", 1)])
+async def test_the_card_shows_the_text_a_rewrite_removes(world, monkeypatch, tmp_path, update_type, shape_index):
+    from pptx import Presentation
+    from skills.ppt import tools as ppt
+
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[1])
+    slide.shapes.title.text = "Old words" if update_type == "title" else "Status"
+    slide.placeholders[1].text = "Old words"
+    path = tmp_path / "deck.pptx"
+    deck.save(path)
+
+    @contextlib.contextmanager
+    def download(item_id, drive_id="", readonly=False):
+        assert readonly
+        yield str(path), "Status.pptx"
+
+    monkeypatch.setattr(ppt, "_onedrive_pptx_context", download)
+
+    await _run(world, "update_pptx", {"file_path": "onedrive://" + TEAM_ITEM, "update_type": update_type,
+                                      "slide_number": 1, "shape_index": shape_index, "new_text": "New words"})
+
+    row = await _only_saved()
+    assert (_changes(row, "remove"), _changes(row, "add")) == (["Old words"], ["New words"])

@@ -999,6 +999,31 @@ def _replace_on_com_slide(slide, slide_number: int, find_text: str, new_text: st
     return None
 
 
+def _text_target(slide, update_type: str, shape_index: int):
+    """The shape whose whole text a title, body or shape update replaces."""
+    if update_type == "title":
+        return slide.shapes.title
+    if update_type == "body":
+        return next((ph for ph in slide.placeholders if ph.placeholder_format.idx != 0), None)
+    return slide.shapes[shape_index] if update_type == "shape" else None
+
+
+def text_a_rewrite_removes(item_id: str, drive_id: str, operations: list) -> list[str]:
+    """For each update, the text it would overwrite in the deck as it is now ("" when it removes none)."""
+    from pptx import Presentation
+
+    with _onedrive_pptx_context(item_id, drive_id=drive_id, readonly=True) as (local, _):
+        deck = Presentation(local)
+        found = []
+        for op in operations:
+            kind = op.get("update_type") or "title"
+            target = None
+            if kind != "replace" and op.get("slide_number"):
+                target = _text_target(deck.slides[op["slide_number"] - 1], kind, op.get("shape_index") or 0)
+            found.append(target.text_frame.text if target is not None and target.has_text_frame else "")
+        return found
+
+
 def _tool_update_pptx(
     update_type: str,
     slide_number: int = None,
@@ -1102,15 +1127,7 @@ def _tool_update_pptx(
                 if error:
                     return error
             else:
-                target = None
-                if update_type == "title":
-                    target = slide.shapes.title
-                elif update_type == "body":
-                    target = next(
-                        (ph for ph in slide.placeholders if ph.placeholder_format.idx != 0), None
-                    )
-                elif update_type == "shape":
-                    target = slide.shapes[shape_index]
+                target = _text_target(slide, update_type, shape_index)
                 if target is None or not target.has_text_frame:
                     return {
                         "error": f"Slide {slide_number} has no {update_type} text to write to. Nothing was changed."

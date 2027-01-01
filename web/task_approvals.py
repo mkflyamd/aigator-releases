@@ -24,6 +24,8 @@ DEFERRABLE_TOOLS = frozenset({
     "file_transfer", "move_onedrive_file", "copy_onedrive_file",
     "create_confluence_page", "update_confluence_page", "patch_confluence_page",
     "file_upload", "update_pptx",
+    "pptx_write_table_cell", "pptx_add_table_row", "pptx_replace_picture", "pptx_add_autoshape",
+    "pptx_set_shape", "pptx_add_hyperlink", "pptx_apply_theme", "update_docx",
     "create_onenote_notebook", "create_onenote_section", "create_onenote_page", "update_onenote_page",
 })
 APPROVAL_TTL_SECONDS = 7 * 24 * 3600
