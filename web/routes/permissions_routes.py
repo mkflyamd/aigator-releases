@@ -10,6 +10,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+import data_sources
 import permissions
 from permissions import auto_approve, registry
 from security import verify_csrf
@@ -114,3 +115,14 @@ def set_auto_approve_entry(body: AutoApproveEntry):
 @router.delete("/api/auto-approve/kinds", dependencies=[Depends(verify_csrf)])
 def reset_auto_approve_list():
     return _change_list(auto_approve.reset_settings)
+
+
+class AskFirst(BaseModel):
+    context_id: str
+
+
+@router.post("/api/auto-approve/ask-first", dependencies=[Depends(verify_csrf)])
+def ask_first(body: AskFirst):
+    """The chat switched to Ask first: what countdowns approved in it is asked again."""
+    data_sources.revoke_countdown_grants(body.context_id)
+    return {"ok": True}

@@ -358,6 +358,7 @@ def _register_dep_approval(context_id: str, dep_ids: list[str]) -> str:
 class ApproveDepsRequest(BaseModel):
     approval_id: str
     scope: Literal["always", "tab"] | None = None
+    countdown: bool = False  # the card pressed Allow itself
 
 
 @router.post("/api/chat/approve-deps", dependencies=[Depends(verify_csrf)])
@@ -374,9 +375,9 @@ async def approve_deps(body: ApproveDepsRequest):
     applied = "tab"
     for dep in dep_ids:
         key = f"capability:{dep}"
-        applied = permissions.apply_scope(context_id, key, "", body.scope)
+        applied = permissions.apply_scope(context_id, key, "", body.scope, by_countdown=body.countdown)
         if applied == "once":
-            data_sources.allow(context_id, key)
+            data_sources.allow(context_id, key, by_countdown=body.countdown)
             applied = "tab"
     return {"approved": dep_ids, "scope": applied}
 

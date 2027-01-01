@@ -11,7 +11,14 @@ import pytest
 
 import app  # noqa: F401  (builds the tool registry)
 import data_sources as ds
-from agent_loop import _failover_allowed, _make_tool_runner, _open_failover_consent, _tool_event_sse
+from agent_loop import (
+    _await_failover_consent,
+    _failover_allowed,
+    _make_tool_runner,
+    _open_failover_consent,
+    _tool_event_sse,
+    resolve_failover_consent,
+)
 from browser_agent import resolve_browser_confirm
 from permissions import auto_approve
 from routes.chat import ChatRequest, _permission_gate_response, _ungranted_gated_deps
@@ -49,8 +56,8 @@ def _runner(calls, *, context_id=TAB, offered=None, execute_tool=None):
     return run
 
 
-async def _call(name, inputs=None, *, calls=None, allow=False, execute_tool=None):
-    """(result, events) for one tool call; any card is answered with `allow`."""
+async def _call(name, inputs=None, *, calls=None, allow=False, countdown=False, execute_tool=None):
+    """(result, events) for one tool call; any card is answered with `allow`, by the countdown or by hand."""
     queue, events = asyncio.Queue(), []
     run = _runner(calls if calls is not None else [], execute_tool=execute_tool)
     task = asyncio.ensure_future(run(SimpleNamespace(id="c1", name=name, inputs=inputs or {}), queue))
@@ -61,7 +68,7 @@ async def _call(name, inputs=None, *, calls=None, allow=False, execute_tool=None
             continue
         events.append(event)
         if event["kind"] == "browser_confirm":
-            resolve_browser_confirm(event["confirm_id"], allow)
+            resolve_browser_confirm(event["confirm_id"], allow, countdown=countdown)
     return await task, events
 
 
@@ -241,3 +248,46 @@ def test_uploading_a_local_file_follows_the_shared_entry(tmp_path):
     assert upload()[1]["_sandbox_approval"]["auto_note"] == LIST_SAYS_ASK
     auto_approve.set_setting("shared", "allow")
     assert upload()[1]["_sandbox_approval"]["countdown"] == ONCE
+
+
+@pytest.mark.parametrize("first,then", [
+    ("search_email", "search_email"),
+    ("search_contacts", "search_people"),  # one card grants the whole scheduling group
+])
+@pytest.mark.parametrize("countdown", [True, False])
+async def test_ask_first_takes_back_only_what_a_countdown_approved(first, then, countdown):
+    await _call(first, allow=True, countdown=countdown)
+    assert _cards((await _call(then))[1]) == []
+    ds.revoke_countdown_grants(TAB)
+    for name in (first, then):
+        ds._DENIED.clear()  # the card below is denied, which would silence the next one
+        assert bool(_cards((await _call(name))[1])) is countdown
+
+
+@pytest.mark.parametrize("countdown", [True, False])
+async def test_ask_first_takes_back_a_runner_a_countdown_approved(countdown):
+    await _call("request_skill", {"skill": "code_runner", "reason": "maths"}, allow=True, countdown=countdown)
+    assert ds.is_allowed(TAB, "capability:code_runner")
+    ds.revoke_countdown_grants(TAB)
+    assert ds.is_allowed(TAB, "capability:code_runner") is not countdown
+
+
+@pytest.mark.parametrize("countdown", [True, False])
+async def test_ask_first_takes_back_a_model_switch_a_countdown_approved(countdown):
+    consent_id, _ = _open_failover_consent(TAB, "fallback-model")
+    assert resolve_failover_consent(consent_id, True, "tab", countdown=countdown)
+    assert await _await_failover_consent(consent_id, TAB)
+    assert _failover_allowed(TAB)
+    ds.revoke_countdown_grants(TAB)
+    assert _failover_allowed(TAB) is not countdown
+
+
+def test_a_countdown_never_takes_over_what_the_user_clicked():
+    ds.allow(TAB, "clicked-first")
+    ds.allow(TAB, "clicked-first", by_countdown=True)
+    ds.allow(TAB, "clicked-later", by_countdown=True)
+    ds.allow(TAB, "clicked-later")
+    ds.allow("tab-b", "other-chat", by_countdown=True)
+    ds.revoke_countdown_grants(TAB)
+    assert ds.is_allowed(TAB, "clicked-first") and ds.is_allowed(TAB, "clicked-later")
+    assert ds.is_allowed("tab-b", "other-chat")

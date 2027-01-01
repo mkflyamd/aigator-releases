@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app as app_module
+import data_sources
 import secure_store
 from permissions import auto_approve
 from sandbox.policy import Policy
@@ -18,8 +19,10 @@ HOST = "127.0.0.1:8000"
 @pytest.fixture(autouse=True)
 def _fresh():
     auto_approve._reset()
+    data_sources._reset()
     yield
     auto_approve._reset()
+    data_sources._reset()
 
 
 @pytest.fixture
@@ -51,7 +54,7 @@ def test_the_state_lists_every_entry_in_order(api):
                                     "description": "Search and read mail, files, tickets and pages."}
     assert all(k["description"] for k in state["kinds"] if not k["locked"])
     assert [k["label"] for k in state["kinds"] if k["locked"]] == [
-        "Sending messages and invites", "Jira changes", "Connected tools that may send", "Controlling the browser",
+        "Sending messages and invites", "Jira changes", "GitHub and Confluence changes", "Connected tools that may send", "Controlling the browser",
         "Running outside the sandbox", "Connecting servers and extensions"]
     assert _kind(state, "messages")["locked"] is True and _kind(state, "messages")["setting"] == "ask"
 
@@ -100,7 +103,40 @@ def test_reset_recovers_an_unreadable_list(api):
     ("GET", "/api/auto-approve", None),
     ("POST", "/api/auto-approve/kinds", {"id": "shared", "setting": "allow"}),
     ("DELETE", "/api/auto-approve/kinds", None),
+    ("POST", "/api/auto-approve/ask-first", {"context_id": "tab-a"}),
 ])
 def test_the_routes_need_the_csrf_token(api, method, path, body):
     assert api.request(method, path, json=body, headers={"X-CSRF-Token": ""}).status_code == 403
     assert auto_approve.setting("shared") == "ask"
+
+
+def test_ask_first_takes_back_the_countdown_approvals_of_that_chat(api):
+    data_sources.allow("tab-a", "data:x:read", by_countdown=True)
+    data_sources.allow("tab-a", "data:y:read")
+    assert api.post("/api/auto-approve/ask-first", json={"context_id": "tab-a"}).status_code == 200
+    assert not data_sources.is_allowed("tab-a", "data:x:read")
+    assert data_sources.is_allowed("tab-a", "data:y:read")
+
+
+@pytest.mark.parametrize("path,target", [
+    ("/api/browser/confirm/c1", "browser_agent.resolve_browser_confirm"),
+    ("/api/failover/confirm/c1", "agent_loop.resolve_failover_consent"),
+])
+@pytest.mark.parametrize("countdown", [True, False])
+def test_an_answered_card_says_whether_the_countdown_pressed_it(api, monkeypatch, path, target, countdown):
+    seen = []
+    monkeypatch.setattr(target, lambda *a, **kw: seen.append(kw["countdown"]) or True)
+    body = {"scope": "tab", **({"countdown": True} if countdown else {})}
+    assert api.post(path, json=body).json() == {"ok": True}
+    assert seen == [countdown]
+
+
+@pytest.mark.parametrize("countdown", [True, False])
+def test_a_runner_card_says_whether_the_countdown_pressed_it(api, countdown):
+    from routes.chat import _register_dep_approval
+
+    body = {"approval_id": _register_dep_approval("tab-a", ["code_runner"]), "scope": "tab"}
+    body.update({"countdown": True} if countdown else {})
+    assert api.post("/api/chat/approve-deps", json=body).status_code == 200
+    data_sources.revoke_countdown_grants("tab-a")
+    assert data_sources.is_allowed("tab-a", "capability:code_runner") is not countdown

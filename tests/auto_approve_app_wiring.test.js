@@ -83,7 +83,7 @@ test('a counted-down browser card posts its scope and leaves the tab', async () 
   p.ctx._pendingTabCards.set('there', new Map([['c1', {}]]));
   p.ctx._autoApproveBrowserConfirm({ confirm_id: 'c1' }, 'there');
   assert.equal(await p.counting.get('c1').approve('once'), true);
-  assert.deepEqual(p.posts, [{ url: '/api/browser/confirm/c1', body: { scope: 'once' } }]);
+  assert.deepEqual(p.posts, [{ url: '/api/browser/confirm/c1', body: { scope: 'once', countdown: true } }]);
   assert.equal(p.ctx._pendingTabCards.get('there').has('c1'), false);
 });
 
@@ -102,7 +102,7 @@ test('a counted-down model switch posts to the failover route', async () => {
   p.ctx._pendingTabCards.set('here', new Map([['failover:f1', {}]]));
   p.ctx._autoApproveFailover({ consent_id: 'f1' }, 'here');
   assert.equal(await p.counting.get('failover:f1').approve('tab'), true);
-  assert.deepEqual(p.posts, [{ url: '/api/failover/confirm/f1', body: { scope: 'tab' } }]);
+  assert.deepEqual(p.posts, [{ url: '/api/failover/confirm/f1', body: { scope: 'tab', countdown: true } }]);
   assert.equal(p.ctx._pendingTabCards.get('here').size, 0);
 });
 
@@ -326,4 +326,24 @@ test('a failed turn keeps the list of what already ran', () => {
     },
   );
   assert.equal(shown.at(-1), 'Auto-approved: Python');
+});
+
+test('only a countdown tells the server that no click was made', async () => {
+  const p = load(CARDS);
+  p.ctx._autoApproveBrowserConfirm({ confirm_id: 'c1' }, 'here');
+  await p.counting.get('c1').approve('once', true);
+  p.ctx._autoApproveFailover({ consent_id: 'f1' }, 'here');
+  await p.counting.get('failover:f1').approve('tab', true);
+  assert.deepEqual(
+    p.posts.map((post) => post.body.countdown),
+    [false, false],
+  );
+  assert.match(APP, /JSON\.stringify\(\{ approval_id: msg\.approval_id, scope, countdown \}\)/);
+  assert.match(APP, /await _grantPermission\(scope, !byHand\)/);
+  assert.match(APP, /const grant = await _grantPermission\(scope\);/);
+});
+
+test('a switch that failed is said where it can be seen', () => {
+  const init = APP.slice(APP.indexOf('window.GatorAutoApprove?.init({'));
+  assert.match(init, /notify: \(text\) => _showConnectivityToast\(text, 'error'\)/);
 });

@@ -98,11 +98,11 @@ def card_options(category_id: str) -> dict | None:
     return {"scopes": scopes, "primary": primary}
 
 
-def allow_for_tab(context_id: str, category_id: str, subject: str = "") -> None:
+def allow_for_tab(context_id: str, category_id: str, subject: str = "", *, by_countdown: bool = False) -> None:
     category = registry.get(category_id)
     if category is None or "tab" not in category.scopes:
         raise ValueError("this permission cannot be allowed for a tab")
-    data_sources.allow(context_id, grant_key(category, _rule_subject(category, subject)))
+    data_sources.allow(context_id, grant_key(category, _rule_subject(category, subject)), by_countdown=by_countdown)
 
 
 def remember(category_id: str, subject: str = "") -> dict:
@@ -118,7 +118,8 @@ def remember(category_id: str, subject: str = "") -> dict:
     return store.add(category.id, rule_subject)
 
 
-def apply_scope(context_id: str, category_id: str, subject: str, scope: str | None, default: str = "tab") -> str:
+def apply_scope(context_id: str, category_id: str, subject: str, scope: str | None, default: str = "tab",
+                *, by_countdown: bool = False) -> str:
     """Record what the user chose on a card and return the scope that took effect.
 
     A click that names no scope (an older page) gets `default`, what that card's Allow meant before scopes existed.
@@ -140,7 +141,7 @@ def apply_scope(context_id: str, category_id: str, subject: str, scope: str | No
         except (ValueError, RuntimeError):
             pass
     try:
-        allow_for_tab(context_id, category_id, subject)
+        allow_for_tab(context_id, category_id, subject, by_countdown=by_countdown)
         return "tab"
     except ValueError:
         return "once"

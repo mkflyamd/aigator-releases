@@ -13,8 +13,8 @@ from sandbox.policy import Policy
 
 TAB = "tab-1"
 DEFAULT_ALLOW = ["read", "private", "websites", "python", "shell", "failover"]
-DEFAULT_ASK = ["shared", "access", "each_time", "notifying", "schedule"]
-LOCKED = ["messages", "jira", "mcp_other", "browser", "host", "setup"]
+DEFAULT_ASK = ["shared", "access", "each_time", "schedule"]
+LOCKED = ["messages", "jira", "notifying", "mcp_other", "browser", "host", "setup"]
 
 
 @pytest.fixture(autouse=True)

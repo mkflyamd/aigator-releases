@@ -108,9 +108,11 @@ _pending_failover_consents: dict[str, tuple[asyncio.Event, list[bool]]] = {}
 
 
 _failover_scopes: dict[str, str] = {}
+_failover_countdowns: set[str] = set()
 
 
-def resolve_failover_consent(consent_id: str, allowed: bool, scope: str | None = None) -> bool:
+def resolve_failover_consent(consent_id: str, allowed: bool, scope: str | None = None,
+                             *, countdown: bool = False) -> bool:
     """Called by REST endpoint to resolve a pending failover consent gate.
 
     `scope` is what the user chose on the card ("always", "tab", "once").
@@ -121,6 +123,8 @@ def resolve_failover_consent(consent_id: str, allowed: bool, scope: str | None =
     event, result = _pending_failover_consents[consent_id]
     if allowed and scope:
         _failover_scopes[consent_id] = scope
+    if allowed and countdown:
+        _failover_countdowns.add(consent_id)
     result.append(allowed)
     event.set()
     return True
@@ -155,11 +159,13 @@ async def _await_failover_consent(consent_id: str, context_id: str | None) -> bo
         if not (result and result[0]):
             return False
         if context_id:
-            permissions.apply_scope(context_id, "failover", "", _failover_scopes.get(consent_id), "once")
+            permissions.apply_scope(context_id, "failover", "", _failover_scopes.get(consent_id), "once",
+                                    by_countdown=consent_id in _failover_countdowns)
         return True
     finally:
         _pending_failover_consents.pop(consent_id, None)
         _failover_scopes.pop(consent_id, None)
+        _failover_countdowns.discard(consent_id)
 
 
 def _failover_allowed(context_id: str | None) -> bool:
@@ -826,14 +832,15 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
     async def _request_browser_confirm(action: str, event_queue, *, title=None,
                                        allow_label=None, deny_label=None, diagram=None,
                                        category=None, subject="", default_scope="tab",
-                                       auto_kind: str | None, auto_label: str = "", call_id: str = "") -> str:
+                                       auto_kind: str | None, auto_label: str = "", call_id: str = "",
+                                       also: tuple[str, ...] = ()) -> str:
         """Suspend execution, ask user to allow/cancel.
 
         Returns "" when denied, else the scope that took effect ("always", "tab", "once"),
         or "allowed" when the card has no permission category.
         auto_kind is the card's entry in auto_approve.KINDS; None means it never counts down.
         """
-        from browser_agent import _pending_confirms, pop_confirm_scope
+        from browser_agent import _pending_confirms, pop_confirm_countdown, pop_confirm_scope
         confirm_id = str(uuid.uuid4())
         event = asyncio.Event()
         result: list[bool] = []
@@ -861,10 +868,17 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 return ""
             if not card:
                 return "allowed"
-            return permissions.apply_scope(context_id, category, subject, pop_confirm_scope(confirm_id), default_scope)
+            by_countdown = pop_confirm_countdown(confirm_id)
+            granted = permissions.apply_scope(context_id, category, subject, pop_confirm_scope(confirm_id),
+                                              default_scope, by_countdown=by_countdown)
+            if granted == "tab":
+                for key in also:
+                    data_sources.allow(context_id, key, by_countdown=by_countdown)
+            return granted
         finally:
             _pending_confirms.pop(confirm_id, None)
             pop_confirm_scope(confirm_id)
+            pop_confirm_countdown(confirm_id)
 
     async def _early_error(tc, event_queue, result: dict, summary: str):
         await event_queue.put({"kind": "tool_result", "call_id": tc.id, "status": "error", "summary": summary})
@@ -896,11 +910,9 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                     category=None if source.per_call else category, subject=subject,
                     auto_kind=auto_kind,
                     auto_label=auto_approve.source_label(source.group_label or source.label, auto_kind),
-                    call_id=tc.id,
+                    call_id=tc.id, also=source.group_keys or (),
                 )
                 if granted:
-                    if granted == "tab" and source.group_keys:
-                        data_sources.allow_source(context_id, source)
                     note = _SCOPE_NOTE.get(granted, "allowed")
                     await event_queue.put({"kind": "status", "status": f"{source.group_label or source.label}: {note}"})
                     return None

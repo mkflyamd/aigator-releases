@@ -626,9 +626,11 @@ _pending_confirms: dict[str, tuple[asyncio.Event, list[bool]]] = {}
 
 
 _confirm_scopes: dict[str, str] = {}
+_countdown_confirms: set[str] = set()
 
 
-def resolve_browser_confirm(confirm_id: str, allowed: bool, scope: str | None = None) -> bool:
+def resolve_browser_confirm(confirm_id: str, allowed: bool, scope: str | None = None,
+                            *, countdown: bool = False) -> bool:
     """Called by REST endpoints to resolve a pending browser confirm gate.
 
     `scope` is what the user chose on the card ("always", "tab"); the gate decides what it may mean.
@@ -639,6 +641,8 @@ def resolve_browser_confirm(confirm_id: str, allowed: bool, scope: str | None = 
     event, result = _pending_confirms[confirm_id]
     if allowed and scope:
         _confirm_scopes[confirm_id] = scope
+    if allowed and countdown:
+        _countdown_confirms.add(confirm_id)
     result.append(allowed)
     event.set()
     return True
@@ -646,6 +650,13 @@ def resolve_browser_confirm(confirm_id: str, allowed: bool, scope: str | None = 
 
 def pop_confirm_scope(confirm_id: str) -> str | None:
     return _confirm_scopes.pop(confirm_id, None)
+
+
+def pop_confirm_countdown(confirm_id: str) -> bool:
+    """True when the countdown on the card pressed Allow, not the user."""
+    pressed = confirm_id in _countdown_confirms
+    _countdown_confirms.discard(confirm_id)
+    return pressed
 
 
 # Max consecutive steps with no screenshot (proxy for tab-detach cascade).

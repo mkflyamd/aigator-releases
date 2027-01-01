@@ -18,6 +18,7 @@ router = APIRouter()
 
 class ConfirmScope(BaseModel):
     scope: Literal["always", "tab", "once"] | None = None
+    countdown: bool = False  # the card pressed Allow itself
 
 
 @router.get("/api/notifications/stream")
@@ -241,7 +242,8 @@ async def browser_confirm_allow(confirm_id: str, body: ConfirmScope | None = Non
     """Allow a pending browser confirm gate. The scope says how long: "always", "tab" or "once"."""
     from browser_agent import resolve_browser_confirm
 
-    if not resolve_browser_confirm(confirm_id, allowed=True, scope=body.scope if body else None):
+    if not resolve_browser_confirm(confirm_id, allowed=True, scope=body.scope if body else None,
+                                   countdown=bool(body and body.countdown)):
         return {"ok": False, "expired": True}
     return {"ok": True}
 
@@ -260,7 +262,8 @@ async def browser_confirm_cancel(confirm_id: str):
 async def failover_confirm_allow(consent_id: str, body: ConfirmScope | None = None):
     """Allow a pending failover consent gate — user clicked 'Switch to fallback'."""
     from agent_loop import resolve_failover_consent
-    if not resolve_failover_consent(consent_id, allowed=True, scope=body.scope if body else None):
+    if not resolve_failover_consent(consent_id, allowed=True, scope=body.scope if body else None,
+                                    countdown=bool(body and body.countdown)):
         return {"ok": False, "expired": True}
     return {"ok": True}
 

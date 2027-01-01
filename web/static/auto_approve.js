@@ -15,6 +15,7 @@
     'In Auto approve mode, a request set to Allow approves itself after 5 seconds. Ask waits for you.';
   const LOCKED_TEXT = 'Your administrator set this list.';
   const SAVE_FAILED = 'Could not save. Try again.';
+  const SWITCH_FAILED = 'Still auto approving. Could not switch.';
   const SCOPE_WORDS = { once: 'Allow once', tab: 'Allow in this tab' };
   const CHOICES = [
     ['ask', 'Ask'],
@@ -22,7 +23,7 @@
   ];
 
   const state = { available: false, editable: true, kinds: [] };
-  let app = { activeTabId: () => 'default', openSettings() {}, suggesting: () => false };
+  let app = { activeTabId: () => 'default', openSettings() {}, suggesting: () => false, notify() {} };
   let latest = 0;
   let saveFailed = null;
 
@@ -99,9 +100,26 @@
     const tabId = app.activeTabId();
     const ask = !asks(tabId);
     setAsk(tabId, ask);
-    if (ask) stop(tabId);
+    if (ask) {
+      stop(tabId);
+      takeBack(tabId);
+    }
     renderMode();
     write($('aa-announce'), ask ? ASK_SPOKEN : AUTO_SPOKEN);
+  }
+
+  // Ask first also takes back what countdowns already approved in that chat.
+  async function takeBack(tabId) {
+    // An approval already on its way has to land first.
+    await Promise.all([...timers.values()].filter((e) => e.tabId === tabId).map((e) => e.settled));
+    try {
+      await call('POST', '/api/auto-approve/ask-first', { context_id: tabId });
+    } catch {
+      setAsk(tabId, false);
+      renderMode();
+      write($('aa-announce'), SWITCH_FAILED);
+      app.notify(SWITCH_FAILED);
+    }
   }
 
   function renderMode() {
@@ -176,18 +194,14 @@
     ui.note.remove();
   }
 
-  async function fire(cardId) {
+  async function fire(cardId, byHand = false) {
     const entry = timers.get(cardId);
     if (!entry || entry.firing) return;
     entry.firing = true;
     clearInterval(entry.interval);
     if (entry.ui) disable(entry.ui, true);
-    let ok = false;
-    try {
-      ok = await entry.approve(entry.scope);
-    } catch {
-      ok = false;
-    }
+    entry.settled = (async () => entry.approve(entry.scope, byHand))().catch(() => false);
+    const ok = await entry.settled;
     timers.delete(cardId);
     if (!ok) {
       if (entry.ui) {
@@ -196,15 +210,18 @@
       }
       return;
     }
-    if (entry.callId) approvedCalls.add(entry.callId);
-    if (entry.label) {
-      if (!taken.has(entry.tabId)) taken.set(entry.tabId, new Set());
-      taken.get(entry.tabId).add(entry.label);
+    if (!byHand) {
+      if (entry.callId) approvedCalls.add(entry.callId);
+      if (entry.label) {
+        if (!taken.has(entry.tabId)) taken.set(entry.tabId, new Set());
+        taken.get(entry.tabId).add(entry.label);
+      }
     }
     if (entry.ui) {
       entry.ui.actions.remove();
       entry.ui.also?.remove();
-      write(entry.ui.note, DONE_TEXT);
+      if (byHand) entry.ui.note.remove();
+      else write(entry.ui.note, DONE_TEXT);
     }
   }
 
@@ -222,7 +239,7 @@
       button.style.cssText = buttons[0].style.cssText;
       button.addEventListener('click', (e) => {
         e.stopPropagation();
-        fire(cardId);
+        fire(cardId, true);
       });
       actions.prepend(button);
     }

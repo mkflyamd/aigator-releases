@@ -177,9 +177,9 @@ async function page({ storage = new Map(), ...overrides } = {}) {
         editable: server.editable,
         kinds: server.kinds.map((k) => ({ ...k })),
       };
-    } else if (method === 'POST') {
+    } else if (method === 'POST' && url === '/api/auto-approve/kinds') {
       server.kinds.find((k) => k.id === body.id).setting = body.setting;
-    } else {
+    } else if (method === 'DELETE') {
       server.kinds.forEach((k) => (k.setting = k.default));
     }
     return { ok: true, status: 200, json: async () => data };
@@ -211,12 +211,13 @@ async function page({ storage = new Map(), ...overrides } = {}) {
     },
     clearInterval: (id) => clock.timers.delete(id),
   });
-  const app = { tab: 'tab-a', opened: 0, suggesting: false };
+  const app = { tab: 'tab-a', opened: 0, suggesting: false, notices: [] };
   const api = window.GatorAutoApprove;
   api.init({
     activeTabId: () => app.tab,
     openSettings: () => (app.opened += 1),
     suggesting: () => app.suggesting,
+    notify: (text) => app.notices.push(text),
   });
   await flush();
 
@@ -732,4 +733,73 @@ test('the footer says when the countdown grants the whole tab', async () => {
   p.start('one', { countdown: { seconds: 5, scope: 'tab' } });
   p.api.attach('one', c);
   assert.equal(p.foot(c), 'Approves itself for this tab after 5 seconds. Deny to stop.');
+});
+
+const takenBack = (p) =>
+  p.calls.filter((c) => c.url === '/api/auto-approve/ask-first').map((c) => c.body.context_id);
+
+test('switching to Ask first takes back what countdowns approved in that chat', async () => {
+  const p = await page();
+  p.el('aa-mode').click();
+  await flush();
+  assert.deepEqual(takenBack(p), ['tab-a']);
+  const call = p.calls.find((c) => c.url === '/api/auto-approve/ask-first');
+  assert.equal(call.method, 'POST');
+  assert.equal(call.headers['X-CSRF-Token'], 'aigator-fake-api-key');
+  p.shiftTab();
+  await flush();
+  assert.deepEqual(takenBack(p), ['tab-a']);
+});
+
+test('an approval already on its way lands before it is taken back', async () => {
+  const p = await page();
+  let finish;
+  p.start('one', {}, 'tab-a', () => new Promise((resolve) => (finish = resolve)));
+  await p.advance(5000);
+  p.el('aa-mode').click();
+  await flush();
+  assert.deepEqual(takenBack(p), []);
+  finish(true);
+  await flush();
+  assert.deepEqual(takenBack(p), ['tab-a']);
+});
+
+test('if it cannot be taken back the chat stays in Auto approve and says so', async () => {
+  const p = await page();
+  p.server.fail.add('POST /api/auto-approve/ask-first');
+  p.el('aa-mode').click();
+  await flush();
+  const said = 'Still auto approving. Could not switch.';
+  assert.equal(p.api.isAuto('tab-a'), true);
+  assert.equal(p.el('aa-mode-label').textContent, 'Auto approve');
+  assert.equal(p.el('aa-announce').textContent, said);
+  assert.deepEqual(p.app.notices, [said]);
+});
+
+test('the countdown and a click on the added button are told apart', async () => {
+  const p = await page();
+  const pressed = [];
+  const register = (cardId) =>
+    p.api.countdown(
+      cardId,
+      'tab-a',
+      { countdown: { seconds: 5, scope: 'once' }, auto_label: 'Gmail (read)', call_id: cardId },
+      async (scope, byHand) => pressed.push([cardId, byHand]) > 0,
+    );
+  const c = p.card(['always', 'tab']);
+  register('clicked');
+  p.api.attach('clicked', c);
+  c.actions.children[0].click();
+  await flush();
+  assert.equal(p.api.wasApproved('clicked'), false);
+  assert.deepEqual([...p.api.take('tab-a')], []);
+  assert.equal(p.foot(c), undefined);
+  assert.equal(c.card.children.includes(c.actions), false);
+  register('timed');
+  await p.advance(5000);
+  assert.deepEqual(pressed, [
+    ['clicked', true],
+    ['timed', false],
+  ]);
+  assert.equal(p.api.wasApproved('timed'), true);
 });

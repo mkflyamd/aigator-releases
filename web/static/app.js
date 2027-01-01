@@ -19629,11 +19629,11 @@ form.addEventListener('submit', async (e) => {
             } else if (msg.type === 'permission_required') {
               const _permCardId = `permission:${msg.approval_id}`;
               // The server records the grant for this tab; the client cannot grant itself.
-              const _grantPermission = (scope) =>
+              const _grantPermission = (scope, countdown) =>
                 fetch('/api/chat/approve-deps', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ approval_id: msg.approval_id, scope }),
+                  body: JSON.stringify({ approval_id: msg.approval_id, scope, countdown }),
                 }).catch(() => null);
               // The saved request is sent once: a click and a countdown cannot both send it.
               const _takeResend = () => {
@@ -19641,8 +19641,8 @@ form.addEventListener('submit', async (e) => {
                 _permissionResendPayload = null;
                 return payload;
               };
-              window.GatorAutoApprove?.countdown(_permCardId, requestTabId, msg, async (scope) => {
-                const grant = await _grantPermission(scope);
+              window.GatorAutoApprove?.countdown(_permCardId, requestTabId, msg, async (scope, byHand) => {
+                const grant = await _grantPermission(scope, !byHand);
                 if (!grant || !grant.ok) return false;
                 _resolveTabCard(requestTabId, _permCardId);
                 _renderQueue();
@@ -22379,12 +22379,12 @@ async function _renderConfirmDiagram(box, diagram) {
 }
 
 // Answers a browser or model-switch card without the card. False when the server no longer holds it.
-async function _postConfirm(url, scope) {
+async function _postConfirm(url, scope, countdown) {
   try {
     const resp = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ scope }),
+      body: JSON.stringify({ scope, countdown }),
     });
     const data = await resp.json().catch(() => null);
     return !_confirmReplyExpired(resp, data);
@@ -22396,8 +22396,8 @@ async function _postConfirm(url, scope) {
 // Counts a browser card down from the moment it arrives, whether or not it is on screen.
 function _autoApproveBrowserConfirm(data, tabId) {
   const cardId = data.confirm_id;
-  window.GatorAutoApprove?.countdown(cardId, tabId, data, async (scope) => {
-    const ok = await _postConfirm(`/api/browser/confirm/${cardId}`, scope);
+  window.GatorAutoApprove?.countdown(cardId, tabId, data, async (scope, byHand) => {
+    const ok = await _postConfirm(`/api/browser/confirm/${cardId}`, scope, !byHand);
     if (ok) _resolveTabCard(tabId, cardId);
     else {
       _expireTabCard(tabId, cardId);
@@ -22409,8 +22409,8 @@ function _autoApproveBrowserConfirm(data, tabId) {
 
 function _autoApproveFailover(data, tabId) {
   const cardId = `failover:${data.consent_id}`;
-  window.GatorAutoApprove?.countdown(cardId, tabId, data, async (scope) => {
-    const ok = await _postConfirm(`/api/failover/confirm/${data.consent_id}`, scope);
+  window.GatorAutoApprove?.countdown(cardId, tabId, data, async (scope, byHand) => {
+    const ok = await _postConfirm(`/api/failover/confirm/${data.consent_id}`, scope, !byHand);
     if (ok) _resolveTabCard(tabId, cardId);
     return ok;
   });
@@ -26006,4 +26006,5 @@ window.GatorAutoApprove?.init({
   },
   // Shift+Tab belongs to an open suggestion list first.
   suggesting: () => !!(_mentionDropdown || _channelDropdown || _pinDropdown),
+  notify: (text) => _showConnectivityToast(text, 'error'),
 });
