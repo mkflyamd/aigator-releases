@@ -627,7 +627,7 @@ def _onedrive_pptx_context(item_id: str, drive_id: str = "", readonly: bool = Fa
     try:
         yield local_path, name
 
-        if not readonly:
+        if not readonly and Path(local_path).read_bytes() != raw:  # an edit that saved nothing
             # Upload modified file back to OneDrive
             with open(local_path, "rb") as fh:
                 updated = fh.read()

@@ -580,7 +580,7 @@ def _onedrive_docx_context(item_id: str, readonly: bool = False):
     try:
         yield local_path, name
 
-        if not readonly:
+        if not readonly and Path(local_path).read_bytes() != raw:  # an edit that saved nothing
             # Upload modified file back to OneDrive
             with open(local_path, "rb") as fh:
                 updated = fh.read()
@@ -1079,17 +1079,22 @@ def _add_runs(paragraph, runs_data):
 
 
 def _table_cell(tbl, row: int, col: int):
-    """The cell a table write at (row, col) lands in; IndexError when the table has no such cell."""
+    """The cell a table write at (row, col) lands in; IndexError when that row has no such cell."""
     from docx.oxml.ns import qn
     from docx.table import _Cell
 
-    col_els = _get_row_col_elements(tbl._tbl.findall(qn("w:tr"))[row], qn)
-    if col < len(col_els):
-        kind, el = col_els[col]
-        return _Cell(el if kind == "tc" else el.find(".//" + qn("w:tc")), tbl)
-    if col >= len(tbl.columns):  # python-docx would carry on into the next row
-        raise IndexError(f"the table has {len(tbl.columns)} column(s)")
-    return tbl.cell(row, col)  # a grid column number on a row with merged cells
+    tr = tbl._tbl.findall(qn("w:tr"))[row]
+    cells = [el if kind == "tc" else el.find(".//" + qn("w:tc")) for kind, el in _get_row_col_elements(tr, qn)]
+    if col < len(cells):
+        return _Cell(cells[col], tbl)
+    # A grid column number on a row with merged cells. Counted in this row only:
+    # python-docx's table-wide grid runs on into the next row.
+    end = tr.grid_before
+    for tc in cells:
+        end += tc.grid_span
+        if col < end:
+            return _Cell(tc, tbl)
+    raise IndexError(f"row {row} has no column {col}")
 
 
 def text_a_table_write_removes(item_id: str, table_index: int, cells: list) -> list[str]:
@@ -1103,8 +1108,12 @@ def text_a_table_write_removes(item_id: str, table_index: int, cells: list) -> l
             raise ValueError(f"table_index {table_index} out of range (document has {len(tables)} table(s))")
         found = []
         for cell in cells:
-            with contextlib.suppress(IndexError, TypeError, AttributeError):  # no such cell: nothing to lose
-                element = _table_cell(tables[table_index], cell.get("row", 0), cell.get("col", 0))._tc
+            with contextlib.suppress(TypeError, AttributeError):  # not a cell the writer can use either
+                row, col = cell.get("row", 0), cell.get("col", 0)
+                try:
+                    element = _table_cell(tables[table_index], row, col)._tc
+                except IndexError as exc:  # no edit adds a row or a column
+                    raise ValueError(f"the table has no cell at row {row}, col {col}") from exc
                 found.append("".join(node.text or "" for node in element.iter(qn("w:t"))))
         return found
 
@@ -1209,9 +1218,14 @@ def _tool_update_docx(
             succeeded = sum(1 for r in results if r.get("ok"))
             failed = next((r for r in results if r.get("error")), None)
             if failed:
+                made = (
+                    f"{succeeded} of {len(operations)} changes were made, and operation {failed['op']} "
+                    "was only partly made."
+                    if failed.get("updated")
+                    else f"Only {succeeded} of {len(operations)} changes were made."
+                )
                 return {
-                    "error": f"Only {succeeded} of {len(operations)} changes were made. "
-                    f"Operation {failed['op']}: {failed['error']}",
+                    "error": f"{made} Operation {failed['op']}: {failed['error']}",
                     "results": results,
                 }
             return {
@@ -1451,7 +1465,8 @@ def _tool_update_docx(
                         updated += 1
                     except Exception as ce:
                         errors.append(f"cell({r},{col}): {ce}")
-                doc.save(file_path)
+                if updated:
+                    doc.save(file_path)
                 msg = f"Updated {updated} cell(s) in table {table_index} of {file_path}"
                 if errors:
                     msg += f" ({len(errors)} error(s): {'; '.join(errors[:3])})"

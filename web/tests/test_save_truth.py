@@ -479,8 +479,9 @@ def test_a_word_batch_with_a_failed_operation_is_an_error(tmp_path):
 
 
 def test_a_shared_word_file_is_read_and_saved_in_its_own_drive(onedrive):
-    with docx_tools._onedrive_docx_context("ITEM"):
-        pass
+    with docx_tools._onedrive_docx_context("ITEM") as (local, _name):
+        with open(local, "ab") as edit:
+            edit.write(b" ")
 
     assert onedrive.uploaded
     graph = [url for url in onedrive.urls if url.startswith("https://graph.microsoft.com")]
@@ -584,3 +585,108 @@ def test_a_column_past_the_table_is_not_written_into_the_next_row(tmp_path):
 
     assert "ok" not in result
     assert Document(path).tables[0].cell(1, 0).text == "keep"
+
+
+def _three_columns(path, checkbox_above=False):
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    document = Document()
+    table = document.add_table(rows=3, cols=3)
+    for row, texts in enumerate((("Item", "Done", "Note"), ("Total", "", "500"), ("x", "y", "z"))):
+        for col, text in enumerate(texts):
+            table.cell(row, col).text = text
+    if checkbox_above:  # a content control around a cell, as checkbox cells have, and a merged row below it
+        table.cell(1, 0).merge(table.cell(1, 1))
+        cell = table.rows[0].cells[1]._tc
+        control = cell.makeelement(qn("w:sdt"), {})
+        content = cell.makeelement(qn("w:sdtContent"), {})
+        control.append(content)
+        cell.addprevious(control)
+        content.append(cell)
+    else:  # a row that stops one column short
+        row = table.rows[0]._tr
+        row.remove(row.tc_lst[2])
+        after = row.makeelement(qn("w:gridAfter"), {qn("w:val"): "1"})
+        row.get_or_add_trPr().append(after)
+    document.save(path)
+    return str(path)
+
+
+def _rows(path):
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    return [["".join(t.text or "" for t in cell.iter(qn("w:t"))) for cell in row.iter(qn("w:tc"))]
+            for row in Document(path).tables[0]._tbl.tr_lst]
+
+
+def test_a_column_a_short_row_does_not_reach_is_not_written_into_the_next_row(tmp_path):
+    path = _three_columns(tmp_path / "d.docx")
+    before = _rows(path)
+
+    result = docx_tools._tool_update_docx(path, "table_update", table_index=0,
+                                          cells=[{"row": 0, "col": 2, "text": "new"}])
+
+    assert "ok" not in result
+    assert _rows(path) == before
+
+
+def test_a_grid_column_below_a_checkbox_cell_stays_in_its_own_row(tmp_path):
+    path = _three_columns(tmp_path / "d.docx", checkbox_above=True)
+
+    result = docx_tools._tool_update_docx(path, "table_update", table_index=0,
+                                          cells=[{"row": 1, "col": 2, "text": "600"}])
+
+    assert result.get("ok"), result
+    assert _rows(path)[1][-1] == "600" and _rows(path)[2] == ["x", "y", "z"]
+
+
+def test_a_batch_with_a_partly_written_table_does_not_say_nothing_was_made(tmp_path):
+    path = _word(tmp_path / "d.docx")
+    from docx import Document
+
+    document = Document(path)
+    document.add_table(rows=1, cols=1)
+    document.save(path)
+
+    result = docx_tools._tool_update_docx(path, "batch", operations=[
+        {"action": "table_update", "cells": [{"row": 0, "col": 0, "text": "a"}, {"row": 9, "col": 0, "text": "x"}]}])
+
+    assert "ok" not in result
+    assert "was only partly made" in result["error"]
+
+
+def test_a_refused_deck_edit_uploads_nothing(onedrive):
+    result = ppt_tools._tool_write_table_cell("onedrive://ITEM", 1, 0, 0, 0, text="x")  # the slide has no table
+
+    assert "ok" not in result
+    assert onedrive.uploaded == []
+
+
+def test_a_word_table_write_with_no_cell_written_uploads_nothing(onedrive, tmp_path, monkeypatch):
+    from docx import Document
+
+    document = Document()
+    document.add_table(rows=1, cols=1)
+    document.save(tmp_path / "cloud.docx")
+    raw = open(tmp_path / "cloud.docx", "rb").read()
+    monkeypatch.setattr(httpx.Client, "get",
+                        lambda self, url, **k: httpx.Response(200, content=raw, request=httpx.Request("GET", url)))
+
+    result = docx_tools._tool_update_docx("onedrive://ITEM", "table_update", table_index=0,
+                                          cells=[{"row": 9, "col": 0, "text": "x"}])
+
+    assert "ok" not in result
+    assert onedrive.uploaded == []
+
+
+def test_a_partly_made_change_is_not_noted_as_unchanged():
+    import run_outcome
+
+    refused = {}
+    run_outcome.refused_in_run.set(refused)
+    run_outcome.note_tool_result("update_docx", {"error": "cell(9,0): out of range", "updated": 1},
+                                 {"file_path": "C:/a.docx", "action": "table_update"})
+
+    assert next(iter(refused.values())).startswith("Partly changed:")

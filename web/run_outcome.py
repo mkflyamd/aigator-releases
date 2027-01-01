@@ -150,7 +150,10 @@ def note_tool_result(tool: str, result, inputs: dict | None = None) -> None:
         if saved or not answer.get("error"):
             refused.pop(change, None)
         elif not (is_refusal(answer) or answer.get("approval_required")):
-            refused[change] = short(answer.get("not_saved") or f"Not changed: {answer['error']}")
+            from shared_changes import wrote_something
+
+            made = "Partly changed" if wrote_something(answer) else "Not changed"
+            refused[change] = short(answer.get("not_saved") or f"{made}: {answer['error']}")
             return
     if answer.get("not_saved"):
         refused[call] = short(answer["not_saved"])

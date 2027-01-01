@@ -66,3 +66,8 @@ def test_the_loader_reads_disable_model_invocation(skills, monkeypatch, tmp_path
     monkeypatch.setattr(shared, "_USER_SKILL_DIRS", [tmp_path])
     shared.load_installed_skill_prompts()
     assert shared.SKILL_NO_AUTO_INVOKE == {"by-hand"}
+
+
+def test_a_manual_only_plugin_skill_is_added_by_the_short_slash_name_the_menu_shows(skills):
+    skills("amd-skills__gator-demo", manual_only=True)
+    assert chat._installed_skill_ids_from_message("/gator-demo summarise this") == ["amd-skills__gator-demo"]

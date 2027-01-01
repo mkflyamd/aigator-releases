@@ -243,11 +243,12 @@ def _changes_of(tool: str, inputs: dict, item: dict) -> list[dict]:
                 old = op.get("find_text")
             changes += _lines("remove", old) + _lines("add", op.get("new_text"))
         return changes
-    if tool == "pptx_write_table_cell" and inputs.get("text") is not None:  # no text: only the look changes
+    if tool == "pptx_write_table_cell":
         from skills.ppt.tools import text_a_cell_write_removes
 
-        old = text_a_cell_write_removes(item["id"], item["drive_id"], inputs)
-        changes += [_NOT_THERE_YET] if old is None else _lines("remove", old)
+        old = text_a_cell_write_removes(item["id"], item["drive_id"], inputs)  # refuses a column that is not there
+        if inputs.get("text") is not None:  # no text: only the look changes
+            changes += [_NOT_THERE_YET] if old is None else _lines("remove", old)
     for op in operations:
         if op.get("slide_locator") is not None:
             changes.append({"op": "context", "text": task_approvals._plain(f"Slide {op['slide_locator']}")})

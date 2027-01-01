@@ -693,3 +693,32 @@ def test_the_text_of_the_cell_a_merged_row_write_lands_in_is_shown(tmp_path, mon
     monkeypatch.setattr(word, "_onedrive_docx_context", download)
 
     assert word.text_a_table_write_removes(TEAM_ITEM, 0, [{"row": 0, "col": 2, "text": "0"}]) == ["500"]
+
+
+async def test_a_colour_only_write_to_a_column_that_is_not_there_is_not_saved(world):
+    res = await _run(world, "pptx_write_table_cell", _cell(col=9, fill_hex="00B050"))
+
+    assert "col 9" in res["error"]
+    assert await ta.list_for_task("task-1") == []
+
+
+async def test_a_word_table_cell_that_is_not_there_is_told_to_the_run_not_saved(world, tmp_path, monkeypatch):
+    from docx import Document
+    from skills.docx import tools as word
+
+    document = Document()
+    document.add_table(rows=1, cols=2)
+    path = tmp_path / "team.docx"
+    document.save(path)
+
+    @contextlib.contextmanager
+    def download(item_id, readonly=False):
+        yield str(path), "Status.docx"
+
+    monkeypatch.setattr(word, "_onedrive_docx_context", download)
+
+    res = await _run(world, "update_docx", {"file_path": "onedrive://" + TEAM_ITEM, "action": "table_update",
+                                            "cells": [{"row": 9, "col": 0, "text": "x"}]})
+
+    assert "row 9" in res["error"]
+    assert await ta.list_for_task("task-1") == []

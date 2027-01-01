@@ -1016,7 +1016,8 @@ def _installed_skill_ids_from_message(message: str) -> list[str]:
             if named(sid) or named(sid.replace("-", " ")):
                 matched.append(sid)
             continue
-        if sid in shared.SKILL_NO_AUTO_INVOKE and sid not in slashed:
+        # The slash menu names a plugin skill by its last segment.
+        if sid in shared.SKILL_NO_AUTO_INVOKE and not slashed & {sid, sid.split("__")[-1]}:
             continue
         # Match by skill ID and its human-readable variants. Plugin ids are
         # namespaced ("amd-skills__local-ai-use"); also match the bare last
