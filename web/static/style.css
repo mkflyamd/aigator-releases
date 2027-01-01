@@ -5531,6 +5531,9 @@ body.gator-chat-expanded .gator-expand-btn {
 .system-card-failed {
   border-color: var(--error, #f87171);
 }
+.system-card-needs-you {
+  border-color: var(--warn);
+}
 .system-card-icon {
   font-size: 1.1rem;
   flex-shrink: 0;
@@ -5539,6 +5542,7 @@ body.gator-chat-expanded .gator-expand-btn {
 .system-card-body {
   flex: 1;
   min-width: 120px;
+  overflow-wrap: anywhere;
 }
 .system-card-title {
   font-weight: 600;
@@ -5553,8 +5557,13 @@ body.gator-chat-expanded .gator-expand-btn {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+/* a needs-you / failed / cancelled reason is read whole, from its first word */
+.system-card-reason {
+  display: block;
+  overflow-wrap: anywhere;
+}
 .system-card-actions {
-  flex-shrink: 0;
+  max-width: 100%;
   display: flex;
   gap: 0.35rem;
   flex-wrap: wrap;
@@ -5571,6 +5580,13 @@ body.gator-chat-expanded .gator-expand-btn {
 .system-card-btn:hover {
   background: var(--surface3, #334155);
   color: var(--text);
+}
+/* putting a card away is the quiet choice */
+.system-card-dismiss,
+.system-card-dismiss:hover {
+  border-color: transparent;
+  background: transparent;
+  text-decoration: underline;
 }
 
 /* Browser / website / source approval card */
@@ -5604,6 +5620,37 @@ body.gator-chat-expanded .gator-expand-btn {
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
+.confirm-card-steps {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.confirm-card-steps .confirm-card-steps {
+  margin: 0;
+  padding-left: 14px;
+}
+.confirm-card-hint {
+  margin-top: 8px;
+  font-size: 0.78rem;
+  color: var(--text-dim);
+}
+.schedule-saved-line {
+  margin-top: 0.15rem;
+  font-size: 0.8rem;
+  color: var(--text-sub);
+}
+.schedule-saved-edit {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
 .confirm-card-actions {
   grid-column: 1 / -1;
   display: flex;
@@ -5634,6 +5681,12 @@ body.gator-chat-expanded .gator-expand-btn {
   background: transparent;
   color: var(--text-muted);
   border: 1px solid var(--border, #374151);
+}
+.confirm-card-btn-link {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  text-decoration: underline;
 }
 @container (max-width: 440px) {
   .confirm-card-actions {
@@ -6968,6 +7021,22 @@ body.gator-chat-expanded .gator-expand-btn {
 .gcc-open-outlook-btn:disabled {
   color: var(--text-dim, #888);
   border-color: var(--border2, #444);
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.gcc-skip-btn {
+  background: transparent;
+  color: var(--text-sub, #999);
+  border: 1px solid var(--border2, #444);
+  border-radius: 8px;
+  padding: 7px 17px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.gcc-skip-btn:hover:not(:disabled) {
+  background: var(--surface2, #333);
+}
+.gcc-skip-btn:disabled {
   opacity: 0.6;
   cursor: not-allowed;
 }
@@ -18222,6 +18291,12 @@ body.gator-terminal-pushing .dock {
   gap: 8px;
   flex-wrap: wrap;
 }
+.ap-card-reason {
+  font-size: 0.72rem;
+  color: var(--text-sub);
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
 .ap-card-actions {
   display: flex;
   gap: 6px;
@@ -18304,15 +18379,10 @@ body.gator-terminal-pushing .dock {
 .ap-prompt-read:hover {
   border-color: var(--border-hover, rgba(255, 255, 255, 0.15));
 }
-.ap-prompt-read:hover .ap-prompt-pencil {
-  opacity: 1;
-}
 .ap-prompt-pencil {
   position: absolute;
   top: 6px;
   right: 6px;
-  opacity: 0;
-  transition: opacity 0.15s;
   background: transparent;
   border: none;
   cursor: pointer;
@@ -18520,17 +18590,68 @@ body.gator-terminal-pushing .dock {
 
 /* Back button in toolbar (detail view) */
 .ap-toolbar-btn-back {
-  gap: 3px;
+  display: none;
+  gap: 4px;
   width: auto;
-  padding: 0 8px;
+  padding: 0 8px 0 4px;
   color: var(--text);
+  font-family: inherit;
+  font-size: 0.9rem;
   font-weight: 600;
-  border: 1px solid var(--border);
-  background: var(--surface2);
 }
-.ap-toolbar-btn-back:hover {
-  background: var(--surface3) !important;
-  color: var(--text) !important;
+.ap-title-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* detail view and new-task form: Back takes the title's place, X stays where it is */
+.agents-pane.ap-subview .ap-toolbar-btn-back {
+  display: flex;
+}
+.agents-pane.ap-subview .ap-title-brand,
+.agents-pane.ap-subview .ap-toolbar-btn-new {
+  display: none;
+}
+
+/* job detail actions: run/pause and delete, then the ways to edit */
+.ap-job-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 16px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.ap-job-actions-row {
+  display: flex;
+  gap: 8px;
+}
+.ap-job-actions .ap-card-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 0.75rem;
+}
+.ap-job-actions .ap-card-btn:not(.primary, .danger) {
+  color: var(--text);
+}
+.ap-run-group {
+  display: flex;
+}
+.ap-run-group .ap-card-btn:first-child {
+  border-radius: 5px 0 0 5px;
+}
+.ap-run-group .ap-card-btn:last-child {
+  border-left: 0;
+  border-radius: 0 5px 5px 0;
+}
+.ap-job-actions .ap-job-delete {
+  margin-left: auto;
+}
+.ap-job-actions .ap-job-edit {
+  flex: 1;
 }
 
 .marketplace-search-row {
@@ -23042,6 +23163,231 @@ body.gator-terminal-vertical .main-resize {
   padding: 0.5rem 0;
 }
 
+/* Saved task approvals: the permission card's amber look while a decision is open. */
+.approval-card {
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-sm);
+  padding: 1rem;
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+  margin: 0.5rem 0;
+  flex-shrink: 0;
+  overflow-wrap: anywhere;
+}
+.approval-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.approval-card[data-state='approved'],
+.approval-card[data-state='copying'],
+.approval-card[data-state='skipped'],
+.approval-card[data-state='expired'],
+.approval-card[data-state='closed'] {
+  border-color: var(--border);
+  background: var(--surface1);
+}
+.approval-card[data-state='failed'] {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+.approval-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: color-mix(in srgb, var(--warn) 65%, var(--text));
+}
+.approval-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.approval-card[data-state='approved'] .approval-head {
+  color: color-mix(in srgb, var(--success) 65%, var(--text));
+}
+.approval-card[data-state='copying'] .approval-head,
+.approval-card[data-state='skipped'] .approval-head,
+.approval-card[data-state='expired'] .approval-head,
+.approval-card[data-state='closed'] .approval-head {
+  color: var(--text-dim);
+}
+.approval-card[data-state='failed'] .approval-head {
+  color: color-mix(in srgb, var(--danger) 65%, var(--text));
+}
+.approval-title {
+  font-size: 1rem;
+  font-weight: 600;
+  margin-top: 0.35rem;
+}
+.approval-renamed {
+  font-size: 0.85rem;
+  margin-top: 0.25rem;
+}
+.approval-route {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem;
+  margin-top: 0.25rem;
+  font-size: 0.85rem;
+}
+.approval-route-word {
+  color: var(--text-dim);
+}
+.approval-owner {
+  font-weight: 600;
+}
+.approval-target {
+  color: var(--text);
+}
+.approval-changes {
+  max-height: 14rem;
+  overflow: auto;
+  margin-top: 0.5rem;
+  border: 1px solid var(--border2);
+  border-radius: 6px;
+  font-size: 0.8rem;
+}
+.approval-change {
+  padding: 0.15rem 0.6rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.approval-change-add {
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+}
+.approval-change-remove {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+.approval-change-context,
+.approval-more {
+  color: var(--text-dim);
+}
+.approval-more,
+.approval-link,
+.approval-full {
+  margin-top: 0.4rem;
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+.approval-full summary {
+  cursor: pointer;
+}
+.approval-source {
+  max-height: 14rem;
+  overflow: auto;
+  margin: 0.4rem 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+a.approval-target {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.approval-note,
+.approval-status {
+  font-size: 0.8rem;
+  color: var(--text-dim);
+  margin-top: 0.5rem;
+}
+.approval-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  color: var(--text);
+}
+.approval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+.approval-renamed[hidden],
+.approval-actions[hidden],
+.approval-status[hidden],
+.approval-note[hidden] {
+  display: none;
+}
+.approval-btn {
+  background: transparent;
+  color: var(--text-dim);
+  border: 1px solid var(--border2);
+  border-radius: 6px;
+  padding: 0.4rem 1rem;
+  cursor: pointer;
+}
+.approval-btn:hover:not(:disabled) {
+  color: var(--text);
+}
+.approval-btn-primary,
+.approval-btn-primary:hover:not(:disabled) {
+  background: #f59e0b;
+  border-color: #f59e0b;
+  color: #000;
+  font-weight: 600;
+}
+.approval-btn-primary:hover:not(:disabled) {
+  background: #d97706;
+}
+.approval-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.approval-btn.is-busy {
+  cursor: progress;
+}
+
+/* The same waiting approvals in the dock badge and the Agents pane. */
+.dock-badge.is-attention {
+  background: #f59e0b;
+  color: #000;
+}
+.dock-badge.is-failed {
+  background: #dc2626;
+  color: #fff;
+}
+.dock-badge.is-done {
+  background: #22c55e;
+  color: #000;
+}
+.ap-card-attention {
+  border-color: var(--warn);
+}
+.ap-attn-label {
+  color: color-mix(in srgb, var(--warn) 65%, var(--text));
+}
+.ap-attn-chip {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--warn);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  color: color-mix(in srgb, var(--warn) 65%, var(--text));
+}
+.ap-attn-chip-sm {
+  margin-left: 6px;
+  font-size: 0.66rem;
+  text-transform: none;
+}
+.ap-split-btn.is-attention .ap-split-btn-main {
+  background: #f59e0b;
+  color: #000;
+  font-weight: 600;
+}
+.ap-split-btn.is-attention .ap-split-btn-main:hover {
+  background: #d97706;
+}
+.ap-split-btn.is-attention {
+  border-color: #f59e0b;
+}
+.ap-split-btn.is-attention .ap-split-btn-dest:not(.is-new-tab) {
+  background: color-mix(in srgb, var(--warn) 15%, transparent);
+  color: color-mix(in srgb, var(--warn) 65%, var(--text));
+  border-left-color: #f59e0b;
+}
+
 /* â”€â”€ Phase 4 setup wizard â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 @keyframes ext-modal-in {
   from {
@@ -27422,6 +27768,12 @@ body.tab-fullscreen {
   color: var(--text-muted) !important;
   font-size: 0.82em;
   font-weight: 400;
+}
+.confirm-diagram .edgeLabel,
+.confirm-diagram .edgeLabel p,
+.confirm-diagram .labelBkg {
+  background: var(--surface2) !important;
+  color: var(--text) !important;
 }
 .confirm-diagram .flowchart-link {
   stroke: var(--text-muted) !important;

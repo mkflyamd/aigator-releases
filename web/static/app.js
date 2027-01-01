@@ -1928,12 +1928,14 @@ function _updatePlaceholder() {
   const inp = document.getElementById('chat-input');
   if (!inp || inp.contentEditable === 'false') return;
   // Guide div handles all education — placeholder is empty, except while a reply or command runs or a card waits: Enter queues.
-  inp.dataset.placeholder = _composerView(
+  const { placeholder } = _composerView(
     !!document.getElementById('send-btn')?.classList.contains('is-streaming'),
     false,
     _commandRunning(_activeTabId),
     _queueCardHold(_activeTabId),
-  ).placeholder;
+  );
+  const editing = _tabs.find((t) => t.id === _activeTabId)?.editingSchedule;
+  inp.dataset.placeholder = placeholder || (editing ? 'What should change?' : '');
 }
 
 function _setRailActive(id) {
@@ -4371,6 +4373,7 @@ function _saveTabs() {
         title: t.title,
         createdAt: t.createdAt,
         editingWidget: t.editingWidget,
+        editingSchedule: t.editingSchedule,
       })),
     ),
   );
@@ -4385,7 +4388,16 @@ function _newTabRecord(id, opts) {
   if (target && typeof target.widget_id === 'string' && target.widget_id) {
     tab.editingWidget = { widget_id: target.widget_id, name: String(target.name || '') };
   }
+  const job = opts && opts.editingSchedule;
+  if (job && typeof job.job_id === 'string' && job.job_id) {
+    tab.editingSchedule = { job_id: job.job_id, name: String(job.name || '') };
+  }
   return tab;
+}
+
+function _scheduleEditFields(tabId) {
+  const jobId = _tabs.find((t) => t.id === tabId)?.editingSchedule?.job_id;
+  return jobId ? { editing_schedule: jobId } : {};
 }
 
 function _activeEditingWidget() {
@@ -4624,10 +4636,40 @@ function _placeTabDrafts(tabId, hist) {
   return { byIndex, rest };
 }
 
+// What the approval card turned into: kept with the tab's drafts so it survives a tab switch.
+function _showScheduleSaved({ draft_id, job_id, name, when }, scroll) {
+  const card = document.createElement('div');
+  card.className = 'system-card';
+  card.dataset.draftId = draft_id;
+  const body = document.createElement('div');
+  body.className = 'system-card-body';
+  const title = document.createElement('div');
+  title.className = 'system-card-title';
+  title.textContent = '✓ Scheduled: ' + name;
+  const line = document.createElement('div');
+  line.className = 'schedule-saved-line';
+  const edit = document.createElement('button');
+  edit.type = 'button';
+  edit.className = 'schedule-saved-edit';
+  edit.textContent = 'Edit in builder';
+  edit.addEventListener('click', () => {
+    _openWorkflowBuilder('?job_id=' + encodeURIComponent(job_id));
+  });
+  line.append(when + ' · ', edit);
+  body.append(title, line);
+  card.append(body);
+  document.getElementById('messages')?.append(card);
+  if (scroll) card.scrollIntoView?.({ block: 'nearest' });
+}
+
 function _renderDraftItems(tabId, items, scroll) {
   items.forEach((item) => {
     const draftId = item.data?.draft_id;
     if (!draftId || document.querySelector(`[data-draft-id="${draftId}"]`)) return;
+    if (item.draft === 'schedule-saved') {
+      _showScheduleSaved(item.data, scroll);
+      return;
+    }
     _injectDraftApprovalCard(item.draft, item.data, {
       ownerTabId: tabId,
       persist: false,
@@ -4795,6 +4837,7 @@ function _renderPinChip(tabId) {
   const chipRow = document.getElementById('chat-chip-row');
   if (!chipRow) return;
   chipRow.querySelectorAll('.skill-pin-chip').forEach((el) => el.remove());
+  _renderScheduleChip(tabId, chipRow);
   const pin = _getTabPin(tabId);
   if (!pin) return;
   const label = _pinLabel(pin.skill);
@@ -4812,6 +4855,17 @@ function _renderPinChip(tabId) {
     _setTabPin(tabId, null);
   });
   chip.append(text, remove);
+  chipRow.prepend(chip);
+  chipRow.classList.remove('hidden');
+}
+
+function _renderScheduleChip(tabId, chipRow) {
+  chipRow.querySelectorAll('.schedule-chip').forEach((el) => el.remove());
+  const job = _tabs.find((t) => t.id === tabId)?.editingSchedule;
+  if (!job) return;
+  const chip = document.createElement('span');
+  chip.className = 'skill-pin-chip schedule-chip';
+  chip.textContent = `Schedule: ${job.name}`;
   chipRow.prepend(chip);
   chipRow.classList.remove('hidden');
 }
@@ -5025,6 +5079,7 @@ function createTab(opts) {
   _showChatOrOnboarding();
   _refreshPinOrb();
   _renderPinChip(_activeTabId);
+  _updatePlaceholder();
   if (typeof _switchPinContext === 'function') _switchPinContext();
   _remountCodeAgentTerminalForTab(_activeTabId);
 }
@@ -5046,6 +5101,7 @@ function createTabWithId(id, title) {
   _showChatOrOnboarding();
   _refreshPinOrb();
   _renderPinChip(_activeTabId);
+  _updatePlaceholder();
   if (typeof _switchPinContext === 'function') _switchPinContext();
   _remountCodeAgentTerminalForTab(_activeTabId);
 }
@@ -6607,7 +6663,7 @@ function _showConnectivityToast(message, type = 'success') {
   }, 4000);
 }
 
-function _cleanSubtitleText(s) {
+function _cleanSubtitleText(s, whole) {
   if (!s) return '';
   // Strip markdown noise that shows up raw in the card subtitle.
   let t = s
@@ -6616,7 +6672,7 @@ function _cleanSubtitleText(s) {
     .replace(/[-*_\s|]+$/, '');
   // Take last ~140 chars so we surface the conclusion, not the plan; trim to
   // a word boundary so we don't slice mid-word.
-  if (t.length > 140) {
+  if (!whole && t.length > 140) {
     t = t.slice(-140);
     const sp = t.indexOf(' ');
     if (sp > 0 && sp < 30) t = '\u2026' + t.slice(sp + 1);
@@ -6639,7 +6695,12 @@ async function _openTaskResult(taskId, inNewTab, opts = {}) {
   if (!taskId) return;
   const tabTitle = opts.tabTitle || 'Task Result';
   try {
-    const t = await fetch('/api/tasks/' + taskId).then((r) => r.json());
+    const response = await fetch('/api/tasks/' + taskId);
+    if (response.status === 404) {
+      _showConnectivityToast("This run's result is no longer saved.", 'warn');
+      return;
+    }
+    const t = await response.json();
     const result = t.result || '(no result)';
     if (t.pane_data) {
       try {
@@ -6687,14 +6748,429 @@ async function _openTaskResult(taskId, inNewTab, opts = {}) {
         _renderTaskDraft(d);
       }
     }
+    if (Array.isArray(t.approvals) && t.approvals.length) {
+      _renderTaskApprovals(t.approvals, { focus: Boolean(opts.focusApprovals) });
+    }
   } catch (err) {
     console.warn('Open task failed:', err);
   }
 }
 
+// Actions a scheduled or background run was not allowed to take alone. The run saved each one
+// instead of guessing, and nothing happens until the person clicks Approve here.
+function _renderTaskApprovals(approvals, { focus = false } = {}) {
+  const messages = document.getElementById('messages');
+  if (!messages) return;
+  let first = null;
+  let added = false;
+  for (const a of approvals) {
+    let card = document.querySelector(`[data-approval-id="${a.approval_id}"]`);
+    if (!card) {
+      card = _buildApprovalCard(a);
+      messages.appendChild(card);
+      added = true;
+    }
+    if (!first) first = card;
+  }
+  if (!first) return;
+  if (added) messages.scrollTop = messages.scrollHeight;
+  if (focus) {
+    const calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    first.scrollIntoView({ block: 'nearest', behavior: calm ? 'auto' : 'smooth' });
+    first.focus({ preventScroll: true });
+  }
+}
+
+function _approvalLink(url, text) {
+  if (!url) {
+    const span = document.createElement('span');
+    span.className = 'approval-target';
+    span.textContent = text;
+    return span;
+  }
+  const link = document.createElement('a');
+  link.className = 'approval-target';
+  link.href = url;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.textContent = text;
+  return link;
+}
+
+// What a saved page change would do. Page text is only ever set as text, never as markup.
+function _approvalPageChange(details) {
+  const box = document.createElement('div');
+  box.className = 'approval-page';
+  const add = (parent, tag, cls, text) => {
+    const el = document.createElement(tag);
+    el.className = cls;
+    el.textContent = text;
+    parent.appendChild(el);
+    return el;
+  };
+  const where = details.where || (details.space ? 'in space ' + details.space : '');
+  const route = add(box, 'div', 'approval-route', where);
+  if (details.action === 'upload' && details.link_url) {
+    route.appendChild(_approvalLink(details.link_url, 'Open the folder'));
+  }
+  const changes = details.changes || [];
+  if (changes.length) {
+    const list = add(box, 'div', 'approval-changes', '');
+    // On a saved change the context line is a slide number, not something the text goes after.
+    const after = details.kind === 'change' ? '' : 'After: ';
+    const lead = { add: '+ ', remove: '\u2212 ', context: after };
+    changes.forEach((c) => {
+      add(list, 'div', 'approval-change approval-change-' + c.op, (lead[c.op] || '') + c.text);
+    });
+  } else {
+    add(
+      box,
+      'div',
+      'approval-more',
+      'Only formatting, links or macros change. Open the full source below to see it.',
+    );
+  }
+  if (details.more_changes) {
+    add(
+      box,
+      'div',
+      'approval-more',
+      details.more_changes + ' more lines not shown. They are in the full source below.',
+    );
+  }
+  if ((details.links || []).length) {
+    add(box, 'div', 'approval-more', 'Links and images added:');
+    details.links.forEach((url) => add(box, 'div', 'approval-link', url));
+  }
+  const full = add(box, 'details', 'approval-full', '');
+  const summary =
+    details.action === 'upload' ? "Show the file's location" : 'Show exactly what will be saved';
+  add(full, 'summary', '', summary);
+  add(full, 'pre', 'approval-source', details.source || '');
+  return box;
+}
+
+function _buildApprovalCard(a) {
+  const details = a.details || {};
+  const page = details.kind === 'page';
+  // Something written where others see it: an upload, a team notebook or a shared deck.
+  const shared = details.kind === 'change';
+  const upload = details.action === 'upload';
+  // A saved file move or copy only ever copies.
+  const verbs = shared
+    ? {
+        approve: upload ? 'Approve upload' : 'Approve change',
+        skip: 'Skip',
+        busy: upload ? 'Uploading\u2026' : 'Saving\u2026',
+        done: upload ? 'Uploaded' : 'Saved',
+        note: details.private
+          ? 'A task that runs on its own cannot upload a file from this computer without you. Nothing has been uploaded yet.'
+          : 'A task that runs on its own cannot change what others see without you. Nothing has changed yet.',
+        failedNote: 'If you still want this, check it, then run the task again.',
+      }
+    : page
+      ? {
+          approve: details.action === 'create' ? 'Approve page' : 'Approve change',
+          skip: 'Skip',
+          busy: 'Saving\u2026',
+          done: 'Saved',
+          note: 'A task that runs on its own cannot change a page without you. Nothing has changed yet.',
+          failedNote: 'If you still want this, check the page, then run the task again.',
+        }
+      : {
+          approve: 'Approve copy',
+          skip: "Don't copy",
+          busy: 'Copying\u2026',
+          done: 'Copied',
+          note: 'A task that runs on its own can only copy. The original stays where it is.',
+          failedNote:
+            'If you still want this, check the destination folder, then run the task again.',
+        };
+  const card = document.createElement('section');
+  card.className = 'approval-card';
+  card.dataset.approvalId = a.approval_id;
+  card.tabIndex = -1;
+  card.setAttribute('aria-label', 'Approval needed: ' + (details.title || 'saved action'));
+
+  const head = document.createElement('div');
+  head.className = 'approval-head';
+  const dot = document.createElement('span');
+  dot.className = 'approval-dot';
+  dot.setAttribute('aria-hidden', 'true');
+  const kicker = document.createElement('span');
+  kicker.className = 'approval-kicker';
+  head.append(dot, kicker);
+
+  const title = document.createElement('div');
+  title.className = 'approval-title';
+  const heading = details.title || 'Saved action';
+  const linkName =
+    (shared ? details.link_name : page ? details.page_title : details.file_name) || '';
+  const linkUrl = shared ? details.link_url : page ? details.page_url : details.file_url;
+  if (linkUrl && linkName && heading.endsWith(linkName)) {
+    title.textContent = heading.slice(0, -linkName.length);
+    title.appendChild(_approvalLink(linkUrl, linkName));
+  } else {
+    title.textContent = heading;
+  }
+
+  const renamed = document.createElement('div');
+  renamed.className = 'approval-renamed';
+  renamed.textContent = details.renamed_to
+    ? 'New name: ' + details.renamed_to
+    : details.new_title
+      ? 'New title: ' + details.new_title
+      : '';
+  renamed.hidden = !renamed.textContent;
+
+  const routeLine = (word, url, folder, ownedBy) => {
+    const line = document.createElement('div');
+    line.className = 'approval-route';
+    const lead = document.createElement('span');
+    lead.className = 'approval-route-word';
+    lead.textContent = word;
+    const owner = document.createElement('span');
+    owner.className = 'approval-owner';
+    owner.textContent = ownedBy
+      ? 'in ' + ownedBy
+      : '(Microsoft 365 did not say whose folder this is)';
+    line.append(lead, _approvalLink(url, folder), owner);
+    return line;
+  };
+  const what =
+    page || shared
+      ? [_approvalPageChange(details)]
+      : [
+          routeLine(
+            'from',
+            details.source_folder_url,
+            details.source_folder_name || 'its current folder',
+            details.source_owner,
+          ),
+          routeLine(
+            'to',
+            details.folder_url,
+            details.folder_name || 'the destination folder',
+            details.owner,
+          ),
+        ];
+
+  const note = document.createElement('div');
+  note.className = 'approval-note';
+  note.textContent = verbs.note;
+
+  const actions = document.createElement('div');
+  actions.className = 'approval-actions';
+  const approve = document.createElement('button');
+  approve.type = 'button';
+  approve.className = 'approval-btn approval-btn-primary';
+  const skip = document.createElement('button');
+  skip.type = 'button';
+  skip.className = 'approval-btn';
+  skip.textContent = verbs.skip;
+  actions.append(approve, skip);
+
+  const status = document.createElement('div');
+  status.className = 'approval-status';
+  status.setAttribute('role', 'status');
+  status.setAttribute('aria-live', 'polite');
+
+  card.append(head, title, renamed, ...what, note, actions, status);
+
+  const setState = (state, message, link) => {
+    card.dataset.state = state;
+    const open = state === 'open';
+    const busy = state === 'running';
+    kicker.textContent =
+      {
+        open: 'Needs your approval',
+        failed: "Didn't go through",
+        running: verbs.busy.replace('\u2026', ''),
+        approved: verbs.done,
+        copying: 'Copy started',
+        unconfirmed: 'Not confirmed',
+        skipped: 'Skipped',
+        expired: 'Expired',
+        closed: 'No longer open',
+      }[state] || 'Saved action';
+    actions.hidden = !open && !busy;
+    note.hidden = !open && !busy && state !== 'failed';
+    // No second run after a failure: the change may already have happened.
+    note.textContent = state === 'failed' ? verbs.failedNote : verbs.note;
+    approve.disabled = !open;
+    skip.disabled = !open;
+    approve.classList.toggle('is-busy', busy);
+    approve.textContent = busy ? verbs.busy : verbs.approve;
+    status.textContent = '';
+    if (message) {
+      const text = document.createElement('span');
+      text.textContent = message;
+      status.appendChild(text);
+    }
+    if (link && link.url) status.appendChild(_approvalLink(link.url, link.text));
+    status.hidden = !status.firstChild;
+    // What went wrong reads before what to do about it.
+    card.insertBefore(status, state === 'failed' ? note : null);
+  };
+
+  // What Microsoft 365 says happened, which is not always what was asked for.
+  const showResult = (outcome, r) => {
+    if (shared) {
+      if (r.unconfirmed) {
+        const text = upload ? 'Open the folder' : 'Open it';
+        setState('unconfirmed', 'Check it before you try again.', { url: details.link_url, text });
+      } else if (outcome === 'failed') {
+        setState('failed', r.message || 'It did not go through.');
+      } else {
+        const url = r.dest_url || (upload ? '' : details.link_url);
+        const said = upload ? 'It was uploaded.' : 'It was saved.';
+        setState('approved', said, { url, text: 'Open it' });
+      }
+      return;
+    }
+    if (page) {
+      if (r.unconfirmed) {
+        setState('unconfirmed', 'Check the page before you try again.');
+      } else if (outcome === 'failed') {
+        setState('failed', r.message || 'It did not go through.');
+      } else {
+        const said = details.action === 'create' ? 'created' : 'updated';
+        setState('approved', 'The page was ' + said + '.', {
+          url: r.dest_url,
+          text: 'Open the page',
+        });
+      }
+      return;
+    }
+    const leftover = r.local_copy ? ' A downloaded copy was left at ' + r.local_copy : '';
+    const sentence = (text) => (/[.!?]$/.test(text) ? text : text + '.');
+    const why = {
+      locked: 'The file was open or locked',
+      not_owner: "The file is in another person's OneDrive",
+      owner_unchecked: "The file's owner could not be checked",
+    }[r.reason];
+    if (r.unconfirmed) {
+      setState('unconfirmed', 'Check the destination folder before you try again.' + leftover);
+    } else if (outcome === 'failed') {
+      const said = r.message || 'It did not go through.';
+      setState('failed', leftover ? sentence(said) + leftover : said);
+    } else if (r.status === 'pending') {
+      // A reopened card shows a saved answer, so it cannot claim the copy is still running.
+      setState(
+        'copying',
+        (why ? why + ', so Gator started a copy. ' : '') +
+          'The copy had not finished when Gator last checked. Check the destination folder. ' +
+          'The original is still there.',
+      );
+    } else {
+      // The tool's own "copied" message is written for the model, not for this card.
+      const message =
+        r.status === 'copied'
+          ? (why ? why + ', so Gator copied it. ' : '') + 'The original is still there.'
+          : r.message || 'Done.';
+      setState('approved', message, { url: r.dest_url, text: 'Open the file' });
+    }
+  };
+
+  const decide = async (action) => {
+    setState('running', '');
+    card.focus({ preventScroll: true });
+    try {
+      const resp = await fetch('/api/approvals/' + a.approval_id + '/' + action, {
+        method: 'POST',
+      });
+      const body = await resp.json().catch(() => ({}));
+      if (resp.status === 409) {
+        setState('closed', body.detail || 'This request is no longer open.');
+      } else if (action === 'approve' && resp.status >= 500 && resp.status !== 503) {
+        showResult('failed', { unconfirmed: true });
+      } else if (!resp.ok) {
+        setState('open', body.detail || 'That did not work. Try again.');
+      } else if (action === 'skip') {
+        setState('skipped', 'Nothing was changed.');
+      } else {
+        showResult(body.status, body.result || {});
+      }
+    } catch {
+      if (action === 'skip') setState('open', 'Gator did not answer. Try again.');
+      else showResult('failed', { unconfirmed: true });
+    }
+    _refreshWaitingApprovals();
+  };
+  approve.addEventListener('click', () => decide('approve'));
+  skip.addEventListener('click', () => decide('skip'));
+
+  const prior = a.result || null;
+  if (a.status === 'approved') {
+    showResult(a.status, prior || {});
+  } else if (a.status === 'skipped') {
+    setState('skipped', 'Nothing was changed.');
+  } else if (a.status === 'running') {
+    setState('running', 'This is already running. Check back in a moment.');
+  } else if (a.expired) {
+    setState(
+      'expired',
+      'This request expired. Ask Gator to run the task again if you still want it.',
+    );
+  } else if (a.status === 'failed') {
+    showResult(a.status, prior || {});
+  } else {
+    setState('open');
+  }
+  return card;
+}
+
+function _refreshWaitingApprovals() {
+  if (typeof _apRefreshBadge === 'function') _apRefreshBadge();
+  // An open pane also repaints its cards.
+  const paneOpen = document.getElementById('agents-pane')?.classList.contains('is-open');
+  if (paneOpen && typeof _apRefresh === 'function') _apRefresh();
+}
+
+// A draft from a background run waits on the user until it is sent, handed off or skipped.
+function _closeWaitingDraft(card, data) {
+  if (!data.task_draft) return;
+  card.querySelector('.gcc-skip-btn')?.remove();
+  _refreshWaitingApprovals();
+}
+
+function _wireDraftSkip(card, draftId, ownerTabId) {
+  const skip = card.querySelector('.gcc-skip-btn');
+  if (!skip) return;
+  const approve = card.querySelector('.gcc-approve-btn');
+  skip.addEventListener('click', async () => {
+    skip.disabled = true;
+    approve.disabled = true;
+    let problem = 'Gator did not answer. Try again.';
+    try {
+      const res = await fetch('/api/drafts/' + draftId + '/skip', {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': window.__CSRF_TOKEN__ || '' },
+      });
+      if (res.ok) {
+        approve.textContent = 'Skipped';
+        skip.remove();
+        const refine = card.querySelector('.gcc-refine');
+        if (refine) refine.textContent = 'Nothing was sent.';
+        _removeTabDraft(ownerTabId, draftId);
+        _refreshWaitingApprovals();
+        return;
+      }
+      const body = await res.json().catch(() => ({}));
+      problem = body.detail || 'That did not work. Try again.';
+    } catch {
+      // the message above says what happened
+    }
+    skip.disabled = false;
+    approve.disabled = false;
+    _showConnectivityToast(problem, 'warn');
+  });
+}
+
 function _renderTaskDraft(d) {
   if (!d || !d.draft_data) return;
   if (d.status === 'pending' && !d.expired) {
+    d.draft_data.task_draft = true;
     // Still awaiting approval and within the durable TTL — render the exact
     // same approval card an interactive chat draft gets. persist:true so it
     // survives a subsequent tab switch (_restoreTabDrafts), same as any
@@ -6710,6 +7186,7 @@ function _renderTaskDraft(d) {
     {
       sent: '\u2705 This draft was already sent.',
       handed_off: '\u2709\uFE0F This draft was opened in Outlook - finish or discard it there.',
+      skipped: 'You skipped this draft. Nothing was sent.',
       sending: '\u23F3 This draft is currently being sent - check back in a moment.',
       handing_off:
         '\u23F3 A native Outlook draft is being created for this message - check back in a moment.',
@@ -6728,9 +7205,21 @@ function _renderTaskDraft(d) {
   messages.scrollTop = messages.scrollHeight;
 }
 
+function _taskDoneTitle(jobName, status) {
+  const word = { done: 'completed', needs_you: 'needs you', cancelled: 'cancelled' }[status];
+  if (jobName) return jobName + ' ' + (word || 'failed');
+  if (status === 'done') return 'Background task complete';
+  return 'Task ' + (word || 'failed');
+}
+
+function _taskDoneIcon(status) {
+  return { done: '\u2705', failed: '\u274C' }[status] || '\u26A0\uFE0F';
+}
+
 function _showSystemCard(opts) {
   const card = document.createElement('div');
-  card.className = 'system-card' + (opts.status === 'failed' ? ' system-card-failed' : '');
+  const tone = { failed: ' system-card-failed', needs_you: ' system-card-needs-you' };
+  card.className = 'system-card' + (tone[opts.status] || '');
   if (opts.taskId) card.dataset.taskId = opts.taskId;
 
   const iconEl = document.createElement('span');
@@ -6745,8 +7234,10 @@ function _showSystemCard(opts) {
   body.appendChild(titleEl);
   if (opts.subtitle) {
     const sub = document.createElement('div');
-    sub.className = 'system-card-sub';
-    sub.textContent = _cleanSubtitleText(opts.subtitle);
+    // A finished run shows its conclusion (the tail); a run that did not finish shows why.
+    const isReason = !!tone[opts.status] || opts.status === 'cancelled';
+    sub.className = 'system-card-sub' + (isReason ? ' system-card-reason' : '');
+    sub.textContent = _cleanSubtitleText(opts.subtitle, isReason);
     body.appendChild(sub);
   }
 
@@ -6754,9 +7245,9 @@ function _showSystemCard(opts) {
   actions.className = 'system-card-actions';
 
   // If we have a taskId, offer open-in-this-tab / open-in-new-tab actions.
-  // Otherwise fall back to a single Dismiss button (e.g., failed-task case
-  // where there's no useful result to render).
-  if (opts.taskId && opts.status !== 'failed') {
+  // A cancelled run has no result to render, so it only gets Dismiss.
+  const opens = opts.taskId && opts.status !== 'cancelled';
+  if (opens) {
     const openHere = document.createElement('button');
     openHere.className = 'system-card-btn';
     openHere.textContent = 'Open in this tab';
@@ -6772,9 +7263,11 @@ function _showSystemCard(opts) {
       card.remove();
     });
     actions.append(openHere, openNew);
-  } else {
+  }
+  // A card that stays can be put away without opening it.
+  if (!opens || tone[opts.status]) {
     const btn = document.createElement('button');
-    btn.className = 'system-card-btn';
+    btn.className = 'system-card-btn system-card-dismiss';
     btn.textContent = 'Dismiss';
     btn.addEventListener('click', () => card.remove());
     actions.appendChild(btn);
@@ -6786,7 +7279,8 @@ function _showSystemCard(opts) {
     messages.appendChild(card);
     messages.scrollTop = messages.scrollHeight;
   }
-  if (opts.status !== 'failed')
+  // What needs the person stays until they handle it.
+  if (!tone[opts.status])
     setTimeout(() => {
       if (document.contains(card)) card.remove();
     }, 30000);
@@ -16112,6 +16606,7 @@ function _injectDraftApprovalCard(
         <div class="gcc-actions">
           <button class="gcc-approve-btn" data-draft-id="${draftId}">${config.sendLabel || 'Send'}</button>
           ${config.openButton ? `<button class="gcc-open-outlook-btn" data-draft-id="${draftId}">${config.openLabel}</button>` : ''}
+          ${data.task_draft ? '<button type="button" class="gcc-skip-btn">Skip</button>' : ''}
           ${config.showSchedule ? `<button class="gcc-schedule-btn" disabled title="Scheduling \u2014 coming soon">\u23F0</button>` : ''}
           ${
             !config.hideEditLink && config.viewAvailable !== false && canOpenNativeApp
@@ -16148,6 +16643,8 @@ function _injectDraftApprovalCard(
     if (subjectInput) subjectInput.disabled = locked;
   };
   const approveBtn = card.querySelector('.gcc-approve-btn');
+  const skipBtn = card.querySelector('.gcc-skip-btn');
+  _wireDraftSkip(card, draftId, ownerTabId);
   const editLink = card.querySelector('.gcc-edit-link');
   const editArea = card.querySelector('.gcc-edit-area');
   const inlineMentionEditor = editArea?.classList.contains('gcc-mention-editor');
@@ -16253,6 +16750,7 @@ function _injectDraftApprovalCard(
         const { url } = await res.json();
         handedOffUrl = url;
         _removeTabDraft(ownerTabId, draftId);
+        _closeWaitingDraft(card, data);
         jiraEditFields.forEach((el) => (el.disabled = true));
         approveBtn.disabled = true;
         approveBtn.classList.add('gcc-handed-off');
@@ -16274,6 +16772,7 @@ function _injectDraftApprovalCard(
 
   approveBtn?.addEventListener('click', async () => {
     approveBtn.disabled = true;
+    if (skipBtn) skipBtn.disabled = true;
     lockHeader();
     if (openCalendarBtn) openCalendarBtn.disabled = true;
     approveBtn.textContent =
@@ -16390,6 +16889,7 @@ function _injectDraftApprovalCard(
         .querySelectorAll('.gcc-draft-error, .gcc-tell-gator-btn, .gcc-finish-jira')
         .forEach((el) => el.remove());
       _removeTabDraft(ownerTabId, draftId);
+      _closeWaitingDraft(card, data);
       if (editLink) editLink.style.display = 'none';
       // Post-approval navigation: switch to the relevant native app and
       // inject a 'View in [App]' link so the user can get back easily.
@@ -16406,6 +16906,7 @@ function _injectDraftApprovalCard(
       const repairFields = e && e.message ? _repairFieldsFromDetail(e.message) : [];
       approveBtn.textContent = repairFields.length ? 'Add and create' : 'Failed \u2014 retry?';
       approveBtn.disabled = false;
+      if (skipBtn) skipBtn.disabled = false;
       lockHeader(false);
       if (openCalendarBtn) openCalendarBtn.disabled = false;
       if (!repairFields.length) approveBtn.classList.add('gcc-failed');
@@ -16542,6 +17043,7 @@ function _injectDraftApprovalCard(
           approveBtn.disabled = true;
           approveBtn.textContent = 'Sent from Outlook instead';
           approveBtn.classList.add('gcc-handed-off');
+          _closeWaitingDraft(card, data);
         } else if (config.service === 'teams') {
           if (!data.chat_id || !window.gatorShell?.navigateTeamsPin)
             throw new Error('No Teams conversation');
@@ -18983,6 +19485,7 @@ form.addEventListener('submit', async (e) => {
             model: window._currentModel || '',
             ...(_wSuffix ? { system_prompt_suffix: _wSuffix } : {}),
             ..._sendPinFields,
+            ..._scheduleEditFields(requestContextId),
             ...(queuedSendId ? { queued_id: queuedSendId } : {}),
           };
       // A re-send after an approval must not carry the id: the server removed the queued message when it answered with a turn or a permission card.
@@ -19330,6 +19833,8 @@ form.addEventListener('submit', async (e) => {
               _handlePaneSignal(msg.pane, msg.paneData || {});
             } else if (msg.draft) {
               _routeDraftToTab(requestTabId, msg.draft, msg.draftData || {});
+            } else if (msg.schedule_saved) {
+              _routeDraftToTab(requestTabId, 'schedule-saved', msg.schedule_saved);
             } else if (msg.jira_target_selection) {
               _showJiraTargetSelection(msg.jira_target_selection, requestTabId);
             } else if (msg.availability_grid) {
@@ -20144,6 +20649,7 @@ function _dismissOverlay(existing) {
 }
 
 // opts.cancelFirst: start on Cancel instead of the confirm button (destructive actions).
+// opts.danger: draw the confirm button as a destructive one.
 function _showConfirmModal(title, body, confirmLabel, onConfirm, opts) {
   const existing = document.getElementById('confirm-modal-overlay');
   _dismissOverlay(existing);
@@ -20181,7 +20687,7 @@ function _showConfirmModal(title, body, confirmLabel, onConfirm, opts) {
   cancelBtn.textContent = 'Cancel';
   const okBtn = document.createElement('button');
   okBtn.type = 'button';
-  okBtn.className = 'btn-primary confirm-modal-ok';
+  okBtn.className = (opts && opts.danger ? 'btn-danger' : 'btn-primary') + ' confirm-modal-ok';
   okBtn.textContent = confirmLabel;
   actions.append(cancelBtn, okBtn);
   box.append(titleEl, bodyEl, actions);
@@ -20986,7 +21492,7 @@ function _initNotificationStream() {
   es.onmessage = (e) => {
     try {
       const msg = JSON.parse(e.data);
-      if (msg.type === 'job_created') {
+      if (msg.type === 'job_created' || msg.type === 'job_updated') {
         if (typeof _apRefresh === 'function') _apRefresh();
         return;
       }
@@ -21196,14 +21702,8 @@ function _initNotificationStream() {
       }
       if (msg.type === 'task_done') {
         _showSystemCard({
-          icon: msg.status === 'done' ? '\u26A1' : '\u26A0\uFE0F',
-          title: msg.job_name
-            ? msg.status === 'done'
-              ? msg.job_name + ' completed'
-              : msg.job_name + ' failed'
-            : msg.status === 'done'
-              ? 'Background task complete'
-              : 'Task failed',
+          icon: _taskDoneIcon(msg.status),
+          title: _taskDoneTitle(msg.job_name, msg.status),
           subtitle: msg.summary || '',
           taskId: msg.task_id,
           status: msg.status,
@@ -21212,21 +21712,8 @@ function _initNotificationStream() {
         _refreshUsageBar();
         // Refresh agents pane so run history + token counts update after task completes
         if (typeof _apRefresh === 'function') _apRefresh();
-        // Update agents badge — but not if pane is open (user sees the list directly)
-        if (typeof _updateAgentsBadge === 'function') {
-          const paneOpen = document.getElementById('agents-pane')?.classList.contains('is-open');
-          if (!paneOpen) {
-            fetch('/api/tasks?limit=10')
-              .then((r) => (r.ok ? r.json() : []))
-              .then((tasks) => {
-                const completed = tasks.filter(
-                  (t) => t.status === 'done' || t.status === 'failed',
-                ).length;
-                _updateAgentsBadge(completed);
-              })
-              .catch(() => {});
-          }
-        }
+        // The pane skips its refresh while its new-task form is open; the badge must not.
+        if (typeof _apRefreshBadge === 'function') _apRefreshBadge();
       }
     } catch {}
   };
@@ -22129,6 +22616,12 @@ function _confirmCardText({ title, allow_label, deny_label } = {}) {
   };
 }
 
+// "Not now" is a soft decline, drawn as a link beside the one real button.
+function _confirmCancelClass(denyLabel, hasScopes) {
+  if (hasScopes) return 'confirm-card-btn confirm-card-btn-ghost';
+  return denyLabel === 'Not now' ? 'confirm-card-btn confirm-card-btn-link' : 'confirm-card-btn';
+}
+
 // A confirm id the server no longer holds (card expired after 60 s, or already answered).
 function _confirmReplyExpired(resp, data) {
   return !resp || !resp.ok || Boolean(data && (data.expired || data.ok === false));
@@ -22261,15 +22754,59 @@ async function _renderConfirmDiagram(box, diagram) {
     );
     box.innerHTML = svg;
     box.style.display = 'block';
+    // A wide flow scrolls sideways; below 80% its text stops being readable.
+    const drawn = box.querySelector?.('svg');
+    const width = drawn?.viewBox?.baseVal?.width;
+    if (width) drawn.style.minWidth = `${Math.round(width * 0.8)}px`;
   } catch (e) {
     console.warn('Confirm card diagram not shown:', e);
     box.remove();
   }
 }
 
+// Branching schedules list their steps nested; `action` carries the same list as flat text.
+function _confirmSteps(action, outline) {
+  if (!outline?.length) return { detail: action, list: null };
+  const build = (items) => {
+    const list = document.createElement('ul');
+    list.className = 'confirm-card-steps';
+    for (const item of items) {
+      const row = document.createElement('li');
+      row.textContent = item.text;
+      if (item.children?.length) row.append(build(item.children));
+      list.append(row);
+    }
+    return list;
+  };
+  const at = action.indexOf('\nSteps:\n');
+  return {
+    detail: at < 0 ? action : action.slice(0, at + '\nSteps:'.length),
+    list: build(outline),
+  };
+}
+
+// Page only: a chat on Teams or Slack has no builder to open, so this is not part of the card text.
+function _confirmHint(category, diagram) {
+  if (category !== 'schedule_task' || diagram) return null;
+  const hint = document.createElement('div');
+  hint.className = 'confirm-card-hint';
+  hint.textContent = 'After you allow it, you can see it as a diagram in the builder.';
+  return hint;
+}
+
 function _showBrowserConfirmCard(
   msgDiv,
-  { confirm_id, action, title, allow_label, deny_label, diagram, card: scopeOpts },
+  {
+    confirm_id,
+    action,
+    title,
+    allow_label,
+    deny_label,
+    diagram,
+    outline,
+    category,
+    card: scopeOpts,
+  },
   ownerTabId,
 ) {
   const text = _confirmCardText({ title, allow_label, deny_label });
@@ -22317,9 +22854,13 @@ function _showBrowserConfirmCard(
 
   const detail = document.createElement('div');
   detail.className = 'confirm-card-detail';
-  detail.textContent = action;
+  const steps = _confirmSteps(action, outline);
+  detail.textContent = steps.detail;
 
   textWrap.append(titleEl, detail);
+  if (steps.list) textWrap.append(steps.list);
+  const hint = _confirmHint(category, diagram);
+  if (hint) textWrap.append(hint);
   if (diagram) {
     const diagramBox = document.createElement('div');
     diagramBox.dataset.confirmDiagram = '1';
@@ -22335,9 +22876,7 @@ function _showBrowserConfirmCard(
 
   const cancelBtn = document.createElement('button');
   cancelBtn.textContent = scopeSpecs.length ? deny_label || 'Deny' : text.denyLabel;
-  cancelBtn.className = scopeSpecs.length
-    ? 'confirm-card-btn confirm-card-btn-ghost'
-    : 'confirm-card-btn';
+  cancelBtn.className = _confirmCancelClass(deny_label, scopeSpecs.length > 0);
 
   const allowBtns = scopeSpecs.map((spec) => {
     const btn = document.createElement('button');
@@ -25425,6 +25964,28 @@ function gatorWidgetEditWithGator(widgetId, name) {
   const selection = window.getSelection();
   selection.removeAllRanges();
   selection.addRange(range);
+}
+
+// "Edit in chat" on a schedule. Nothing is sent: the user says what should change.
+function gatorScheduleEditInChat(jobId, name) {
+  const unused = _tabs.find(
+    (t) => t.editingSchedule?.job_id === jobId && !(_loadTabHistory(t.id) || []).length,
+  );
+  const input = document.getElementById('chat-input');
+  if (unused) {
+    switchTab(unused.id);
+  } else {
+    // createTab leaves the box as it is, so park what was typed with its own chat first.
+    const typed = input?.textContent || '';
+    if (typed.trim()) localStorage.setItem('tab-draft-' + _activeTabId, typed);
+    else localStorage.removeItem('tab-draft-' + _activeTabId);
+    if (input) input.textContent = '';
+    createTab({
+      title: 'Edit: ' + (name.length > 24 ? name.slice(0, 23) + '…' : name),
+      editingSchedule: { job_id: jobId, name },
+    });
+  }
+  input?.focus();
 }
 
 function _parseNarrationApproval(text) {

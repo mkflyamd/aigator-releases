@@ -1209,7 +1209,10 @@ def _tool_run_on_host(
     from config import WORK_DIR
 
     if not _context_id:
-        return _shell_error("run_on_host needs a person to click Run, so it cannot be used in an unattended run.")
+        return _shell_error(
+            "run_on_host needs a person to click Run, so it cannot be used in an unattended run.",
+            needs_person=True,
+        )
     policy = load_policy()
     if policy.require_sandbox or policy.host_shell == "deny":
         return _shell_error(_HOST_DISABLED_MSG)

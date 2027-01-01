@@ -21,7 +21,6 @@ import logging
 import os
 import sys
 import time
-from datetime import datetime
 from pathlib import Path
 
 from concurrent.futures import ThreadPoolExecutor
@@ -383,11 +382,26 @@ def _background_has_nonbuiltin_skills(skills: list[str] | None) -> bool:
     )
 
 
-def _direct_intent_in_approved_skills(intent: dict, skills: list[str] | None, prompt: str) -> bool:
+async def _background_inferred_skills(prompt: str, skills: list[str] | None, infer_skills: bool = True) -> list[str]:
+    """The skills a background run loads: the ones it was given, else worked out from the prompt."""
+    if skills:
+        return list(skills)
+    if not infer_skills:
+        return []
+    from routes.chat import _classify_skills_via_llm, _infer_skills_from_message
+
+    inferred = _infer_skills_from_message(prompt)
+    if not inferred and prompt.strip():
+        inferred = await asyncio.to_thread(_classify_skills_via_llm, prompt) or []
+    return inferred
+
+
+def _direct_intent_in_approved_skills(intent: dict, skills: list[str] | None, prompt: str,
+                                      infer_skills: bool = True) -> bool:
     """A scheduled run may dispatch a direct intent only for a skill the job was approved with."""
     from routes.chat import _infer_skills_from_message
 
-    approved = list(skills) if skills else _infer_skills_from_message(prompt)
+    approved = list(skills or []) or (_infer_skills_from_message(prompt) if infer_skills else [])
     allowed = set(shared._ALWAYS_ON_TOOLS)
     for skill_id in approved:
         allowed |= shared.SKILL_TOOLS_MAP.get(skill_id, set())
@@ -657,6 +671,56 @@ def _tool_toast(name: str, result: object) -> dict[str, str] | None:
 
 # ── Lifespan ─────────────────────────────────────────────────────────────────
 
+async def _on_task_done(task_id: str, result_summary: str, status: str,
+                        in_tok: int = 0, out_tok: int = 0):
+    """Record, remember and announce a background run that just ended."""
+    import run_outcome
+    import scheduler as sched
+    from notifications import send_desktop_notification
+
+    msg = {"type": "task_done", "task_id": task_id, "status": status, "summary": result_summary}
+    await sched.update_history_for_task(task_id, status, in_tok, out_tok)
+    job_info = await sched.get_job_for_task(task_id)
+    if job_info:
+        label = f"{job_info['name']} {run_outcome.finished_word(status)}"
+        msg["job_name"] = job_info["name"]
+
+        # Feed completed task into temporal memory (fire-and-forget)
+        if job_info.get("memory_enabled") and status in ("done", "needs_you"):
+            try:
+                from task_queue import get_task as _get_task
+                task_row = await _get_task(task_id)
+                if task_row:
+                    import graphiti_memory as _gm
+                    engine = _gm.get_memory_engine()
+                    engine.toggle(True)
+                    asyncio.create_task(
+                        engine.ingest_turn(
+                            job_id=job_info["job_id"],
+                            prompt=task_row.get("prompt", ""),
+                            result_text=task_row.get("result", ""),
+                        )
+                    )
+            except Exception:
+                logger.exception("Memory ingest failed for task %s", task_id)
+    else:
+        label = "complete" if status == "done" else run_outcome.finished_word(status)
+    waiting = 0
+    try:
+        import task_approvals
+        waiting = (await task_approvals.waiting_counts()).get(task_id, 0)
+    except Exception:
+        logger.warning("could not count the waiting approvals of task %s", task_id, exc_info=True)
+    msg["pending_approvals"] = waiting
+    shared.notify_all(msg)
+    if shared.cfg.get("notifications_enabled"):
+        if waiting and status in ("done", "failed", "needs_you"):
+            what = "1 action needs" if waiting == 1 else f"{waiting} actions need"
+            send_desktop_notification(f"Gator task {label}", f"{what} your approval")
+        else:
+            send_desktop_notification(f"Gator task {label}", result_summary[:80])
+
+
 @asynccontextmanager
 async def lifespan(app):
     # asyncio.to_thread (Graph calls, agent tools, prefetch) shares one default executor that is only
@@ -677,41 +741,7 @@ async def lifespan(app):
     # Migration runs at module import (above `import shared`) — it must happen
     # before shared.cfg is populated by load_config().
     from task_queue import start_worker, stop_worker, set_notify_callback
-    from notifications import send_desktop_notification
     import scheduler as sched
-
-    async def _on_task_done(task_id: str, result_summary: str, status: str,
-                            in_tok: int = 0, out_tok: int = 0):
-        msg = {"type": "task_done", "task_id": task_id, "status": status, "summary": result_summary}
-        await sched.update_history_for_task(task_id, status, in_tok, out_tok)
-        job_info = await sched.get_job_for_task(task_id)
-        if job_info:
-            label = f"{job_info['name']} {'completed' if status == 'done' else 'failed'}"
-            msg["job_name"] = job_info["name"]
-
-            # Feed completed task into temporal memory (fire-and-forget)
-            if job_info.get("memory_enabled") and status == "done":
-                try:
-                    from task_queue import get_task as _get_task
-                    task_row = await _get_task(task_id)
-                    if task_row:
-                        import graphiti_memory as _gm
-                        engine = _gm.get_memory_engine()
-                        engine.toggle(True)
-                        asyncio.create_task(
-                            engine.ingest_turn(
-                                job_id=job_info["job_id"],
-                                prompt=task_row.get("prompt", ""),
-                                result_text=task_row.get("result", ""),
-                            )
-                        )
-                except Exception:
-                    logger.exception("Memory ingest failed for task %s", task_id)
-        else:
-            label = "complete" if status == "done" else "failed"
-        shared.notify_all(msg)
-        if shared.cfg.get("notifications_enabled"):
-            send_desktop_notification(f"Gator task {label}", result_summary[:80])
 
     set_notify_callback(_on_task_done)
 
@@ -725,13 +755,12 @@ async def lifespan(app):
     loop_watchdog.start(asyncio.get_running_loop())
 
     async def _bg_run_fn(
-        prompt: str, skills: list[str] | None = None, model: str | None = None
+        prompt: str, skills: list[str] | None = None, model: str | None = None, infer_skills: bool = True
     ):
         import json as _json
         from agent_loop import _single_agent_loop
         from routes.chat import (
             _GATED_DEP_SKILLS, _append_google_account_context, _filter_tools, _gated_runner_id,
-            _infer_skills_from_message,
         )
         from skill_router import match_intent, execute_direct
         from tool_pipeline import expand_google_umbrella, select_tools_with_budget
@@ -746,15 +775,12 @@ async def lifespan(app):
             model = None
         provider = get_provider(model)
         model = model or get_active_model()
-        _now = datetime.now()
-        system = shared.get_system_prompt().replace("{date}", _now.strftime("%B %d, %Y")).replace(
-            "{unix_ts}", str(int(_now.timestamp()))
-        )
+        system = shared.get_system_prompt_now()
 
         # ── Skill Router: try direct dispatch first ──────────────
         _nonbuiltin_in_play = _background_has_nonbuiltin_skills(skills)
         intent = None if _nonbuiltin_in_play else match_intent(prompt)
-        if intent and not _direct_intent_in_approved_skills(intent, skills, prompt):
+        if intent and not _direct_intent_in_approved_skills(intent, skills, prompt, infer_skills):
             intent = None
         if intent:
             direct = await execute_direct(intent, execute_tool, user_message=prompt)
@@ -777,13 +803,7 @@ async def lifespan(app):
 
         # ── Standard path: filtered tools ────────────────────────
         # Use pre-captured skills from scheduler if available; fall back to inference
-        if skills:
-            inferred = list(skills)
-        else:
-            inferred = _infer_skills_from_message(prompt)
-            if not inferred and prompt.strip():
-                from routes.chat import _classify_skills_via_llm
-                inferred = await asyncio.to_thread(_classify_skills_via_llm, prompt) or []
+        inferred = await _background_inferred_skills(prompt, skills, infer_skills)
         # Always filter — never fall back to ALL tools
         # A runner (Python or shell) runs only if the schedule approval named it; nobody is here to approve one now.
         _approved_runners = {_gated_runner_id(s) for s in (skills or [])}
@@ -843,7 +863,7 @@ async def lifespan(app):
     ) -> str:
         """The If step: a no-tools Yes/No call (same shape as the skill-router branch above)."""
         from agent_loop import _single_agent_loop
-        from workflow_exec import collect_final_text
+        from workflow_exec import collect_judge_reply
 
         if model and model not in available_models():
             model = None
@@ -855,7 +875,7 @@ async def lifespan(app):
         )
         if strict:
             system += " Your whole reply must be exactly one word: Yes or No. No punctuation, no explanation."
-        collected = await collect_final_text(
+        return await collect_judge_reply(
             _single_agent_loop(
                 provider=provider, model=model, system=system,
                 msgs=[{"role": "user", "content": f"Question: {question}\n\nText to judge:\n{context}"}],
@@ -865,7 +885,6 @@ async def lifespan(app):
                 _SLACK_SAFE_MSG=shared._SLACK_SAFE_MSG,
             )
         )
-        return collected.text
 
     from workflow_exec import make_graph_run_fn
 

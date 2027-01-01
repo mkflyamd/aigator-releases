@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, AsyncIterator, Callable
 if TYPE_CHECKING:
     from llm.subscriptions.turn_tools import TurnTools
 
+import run_outcome
+import save_check
 from tool_pipeline import (
     ToolCompatibilityError,
     ToolDefinitionError,
@@ -671,6 +673,16 @@ def _clean_card_text(value, limit: int) -> str:
     return text[:limit] + "..." if len(text) > limit else text
 
 
+def _message_text(msg) -> str:
+    content = (msg or {}).get("content")
+    if isinstance(content, list):
+        content = "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return content if isinstance(content, str) else ""
+
+
+_NO_FLAT_SCHEDULE = ("If what the user asked cannot be expressed as `step`, `if` and `parallel` items, tell them "
+                     "chat cannot build it yet and the workflow builder can. Never schedule a flattened version.")
+
 _ASK_USER_MAX_OPTIONS = 4
 
 _RUNNER_CARD_NAMES = {"code_runner": "the Python code runner", "shell_runner": "the shell runner"}
@@ -761,7 +773,31 @@ async def _stream_with_turn_tools(stream, run_tool_block):
         yield event
 
 
-_CARD_DATA_KINDS = ("jira_target_selection", "availability_grid", "sandbox_approval", "github_sso", "ask_user")
+_CARD_DATA_KINDS = (
+    "jira_target_selection", "availability_grid", "sandbox_approval", "github_sso", "ask_user", "schedule_saved",
+)
+
+# Off while the chat card and the workflow builder draw schedules differently; the card links to the builder.
+SCHEDULE_CARD_DIAGRAM = False
+
+
+def _schedule_when(inputs: dict) -> str:
+    """The time of a requested schedule in plain words. The values are model text, so the result is cleaned."""
+    import schedule_edit
+
+    trigger = str(inputs.get("trigger_type") or "")
+    if trigger not in ("cron", "interval", "date"):
+        return _clean_card_text(trigger, 20) or "(not given)"
+    hour, minute = inputs.get("cron_hour"), inputs.get("cron_minute")
+    args = {
+        "day_of_week": inputs.get("cron_day_of_week"),
+        "hour": "*" if hour is None else hour,
+        "minute": 0 if minute is None else minute,
+        "timezone": inputs.get("cron_timezone"),
+        "minutes": inputs.get("interval_minutes", "?"),
+        "run_date": inputs.get("run_date") or "(not given)",
+    }
+    return _clean_card_text(schedule_edit.when_text(trigger, args), 90)
 
 
 def _tool_event_sse(evt: dict) -> str | None:
@@ -781,7 +817,7 @@ def _tool_event_sse(evt: dict) -> str | None:
     if kind == "browser_hitl":
         return f"data: {json.dumps({'browser_hitl': evt['state']})}\n\n"
     if kind == "browser_confirm":
-        card = {k: evt[k] for k in ("confirm_id", "action", "title", "allow_label", "deny_label", "diagram", "category", "card") if k in evt}
+        card = {k: evt[k] for k in ("confirm_id", "action", "title", "allow_label", "deny_label", "diagram", "outline", "category", "card") if k in evt}
         return f"data: {json.dumps({'browser_confirm': card})}\n\n"
     if kind == "browser_confirm_expired":
         return f"data: {json.dumps({'browser_confirm_expired': evt['confirm_id']})}\n\n"
@@ -791,12 +827,15 @@ def _tool_event_sse(evt: dict) -> str | None:
 
 
 def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _SLACK_SAFE_MSG,
-                      *, context_id: str | None = None, offered_names: frozenset[str] | None = None):
+                      *, context_id: str | None = None, offered_names: frozenset[str] | None = None,
+                      user_text: str = ""):
     """Returns (_run_tool_block, _run_all_into_queue, _SENTINEL) closures."""
     import content_guard
     import data_sources
     import permissions
     import people_context
+    import schedule_edit
+    import schedule_steps
     _people_seen: dict[str, dict] = {}
     _SENTINEL = object()
     _offered = set(offered_names) if offered_names is not None else None
@@ -819,7 +858,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
 
     async def _request_browser_confirm(action: str, event_queue, *, title=None,
                                        allow_label=None, deny_label=None, diagram=None,
-                                       category=None, subject="", default_scope="tab") -> str:
+                                       category=None, subject="", default_scope="tab", outline=None) -> str:
         """Suspend execution, ask user to allow/cancel.
 
         Returns "" when denied, else the scope that took effect ("always", "tab", "once"),
@@ -832,7 +871,8 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         _pending_confirms[confirm_id] = (event, result)
         try:
             evt = {"kind": "browser_confirm", "confirm_id": confirm_id, "action": action}
-            for k, v in (("title", title), ("allow_label", allow_label), ("deny_label", deny_label), ("diagram", diagram)):
+            for k, v in (("title", title), ("allow_label", allow_label), ("deny_label", deny_label),
+                         ("diagram", diagram), ("outline", outline)):
                 if v:
                     evt[k] = v
             card = permissions.card_options(category) if category and context_id else None
@@ -907,15 +947,24 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         import shared as _shared
         return skill_id in _shared.SKILL_TOOLS_MAP or skill_id in _shared.SKILL_PROMPTS
 
-    def _schedule_skill_view(inputs: dict):
+    def _real_skill_name(name):
+        """The installed skill a name like "pptx" means; any other name is left for the card to flag."""
+        if not isinstance(name, str) or _skill_known(name):
+            return name
+        from routes.chat import _SKILL_KEYWORDS
+        wanted = name.strip().lower()
+        return next((sid for sid, words in _SKILL_KEYWORDS.items()
+                     if _skill_known(sid) and (wanted in words or f".{wanted}" in words)), name)
+
+    def _schedule_skill_view(inputs: dict, tree: list | None = None):
         """(skills the job has, how many more were cut, [(skill left out, trigger word)]) - all cleaned."""
-        from routes.chat import _SKILL_KEYWORDS, _infer_skills_from_message
+        from routes.chat import _SKILL_KEYWORDS, _infer_skills_from_message, _without_email_addresses
         skills = inputs.get("skills") or []
         chosen = [_clean_card_text(x, 40) for x in skills[:10]] if isinstance(skills, list) else []
         extra = max(len(skills) - 10, 0) if isinstance(skills, list) else 0
         # The model picks skills; keywords in the instructions can show one it left out.
-        prompt_text = str(inputs.get("prompt") or "")
-        lowered = prompt_text.lower()
+        prompt_text = schedule_steps.all_text(tree) if tree else str(inputs.get("prompt") or "")
+        lowered = _without_email_addresses(prompt_text.lower())
         left_out = []
         for sid in _infer_skills_from_message(prompt_text):
             if sid in chosen or not _skill_known(sid):
@@ -936,6 +985,10 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         from routes.chat import (
             _GATED_DEP_SKILLS, _installed_skill_ids_from_message, _is_gated_runner, _skill_requires,
         )
+        if skills:
+            fixed = [_real_skill_name(s) for s in skills]
+            if fixed != skills:
+                inputs["skills"] = skills = list(dict.fromkeys(fixed))
         have = list(skills or [])
         _, _, left_out = _schedule_skill_view({**inputs, "skills": have})
         named = [sid for sid in _installed_skill_ids_from_message(str(inputs.get("prompt") or ""))
@@ -957,25 +1010,19 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         if any(sid not in have for sid in chosen):
             inputs["skills"] = chosen
 
-    def _schedule_card_action(inputs: dict) -> str:
+    def _skill_name(skill_id: str) -> str:
+        from routes.workflow import _PALETTE_LABELS
+        return _clean_card_text(_PALETTE_LABELS.get(skill_id, skill_id.replace("_", " ").title()), 40)
+
+    def _schedule_card_action(inputs: dict, tree: list | None = None) -> str:
         """Card text for a schedule. Every field is model-controlled: each one is cut, stripped of
         control characters and "|", and shown in a fixed order so a long name cannot fake the rest."""
         clean = _clean_card_text
 
-        trigger = clean(inputs.get("trigger_type", ""), 20)
-        if trigger == "date":
-            when = f"date, runs at {clean(inputs.get('run_date') or '(not given)', 40)}"
-        elif trigger == "interval":
-            when = f"interval, every {clean(inputs.get('interval_minutes', '?'), 10)} minutes"
-        elif trigger == "cron":
-            when = (f"cron, day {clean(inputs.get('cron_day_of_week') or '*', 30)} "
-                    f"at hour {clean(inputs.get('cron_hour', '*'), 5)} minute {clean(inputs.get('cron_minute', 0), 5)}")
-        else:
-            when = trigger or "(not given)"
         import shared as _shared
 
-        chosen, extra, left_out = _schedule_skill_view(inputs)
-        lines = [f"Name: {clean(inputs.get('name', ''), 80)}", f"Trigger: {when}"]
+        chosen, extra, left_out = _schedule_skill_view(inputs, tree)
+        lines = [f"Name: {clean(inputs.get('name', ''), 80)}", f"When: {_schedule_when(inputs)}"]
         if chosen:
             lines.append("Skills this job can use (it gets only these tools):")
             for sid in chosen:
@@ -1008,8 +1055,6 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             )
         if inputs.get("end_date"):
             lines.append(f"Ends: {clean(inputs['end_date'], 40)}")
-        if inputs.get("cron_timezone"):
-            lines.append(f"Timezone: {clean(inputs['cron_timezone'], 40)}")
         if inputs.get("token_budget") is not None:
             lines.append(f"Token budget: {clean(inputs['token_budget'], 10)}")
         memory = inputs.get("memory_enabled")
@@ -1018,11 +1063,20 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 "\U0001f9e0 Memory: enabled — facts from each run are "
                 "stored in a knowledge graph and recalled on future runs"
             )
-        lines.append("It will run on its own later without asking again")
-        lines.append(f"Instructions (first 300 characters): {clean(inputs.get('prompt') or '', 300)}")
+        # The promise holds for built-in and MCP tools, which wait for approval; not for code or commands.
+        wanted = inputs.get("skills") if isinstance(inputs.get("skills"), list) else []
+        own_code = {*_shared.INSTALLED_TOOL_MODULES, *_shared.FAILED_SKILLS}
+        promise = not any(_gated_runner_id(str(s)) or str(s) in own_code for s in wanted)
+        lines.append("It will run on its own later without asking again"
+                     + (". Nothing is sent without your approval." if promise else ""))
+        if tree:
+            outline = schedule_steps.card_outline(tree, clean=clean, name_of=_skill_name)
+            lines += ["Steps:", schedule_steps.outline_text(outline)]
+        else:
+            lines.append(f"Instructions (first 300 characters): {clean(inputs.get('prompt') or '', 300)}")
         return "\n".join(lines)
 
-    def _schedule_card_diagram(inputs: dict) -> str:
+    def _schedule_card_diagram(inputs: dict, tree: list | None = None) -> str:
         """Mermaid text for the schedule card. Only labels from cleaned, allow-listed characters are used and
         node ids are generated here, so model text cannot add nodes, links or directives."""
         import shared as _shared
@@ -1032,7 +1086,8 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
 
         when = "when: " + label(inputs.get("trigger_type") or "not given", 20)
         if inputs.get("trigger_type") == "cron":
-            when = (f"Every {label(inputs.get('cron_day_of_week') or 'day', 30)} at "
+            day = inputs.get("cron_day_of_week")
+            when = (f"Every {label(day if day and day != '*' else 'day', 30)} at "
                     f"{label(inputs.get('cron_hour', '*'), 5)}:{label(str(inputs.get('cron_minute', 0)).zfill(2), 5)}")
         elif inputs.get("trigger_type") == "interval":
             when = f"Every {label(inputs.get('interval_minutes', '?'), 10)} minutes"
@@ -1044,9 +1099,12 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             text = f"<b>{title}</b>" + (f"<br/><small>{sub}</small>" if sub else "")
             return f'  {node_id}("{text}"):::{kind}'
 
-        chosen, extra, left_out = _schedule_skill_view(inputs)
         memory = inputs.get("memory_enabled") is True
-        out = ["flowchart LR", node("trigger", "T", when, "Starts the job")]
+        if tree:
+            return schedule_steps.card_diagram(tree, when=when, memory=memory, clean=_clean_card_text,
+                                               name_of=_skill_name, known=_skill_known)
+        chosen, extra, left_out = _schedule_skill_view(inputs)
+        out = ["flowchart TD", node("trigger", "T", when, "Starts the job")]
         if memory:
             out += [
                 node("memory", "M", "\U0001f9e0 Memory",
@@ -1082,13 +1140,41 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 },
                 "Scheduling is not allowed in an unattended run",
             )
-        _add_inferred_schedule_skills(tc.inputs)
+        inputs = tc.inputs if isinstance(tc.inputs, dict) else {}
+        # Checked before any card or saved rule: what cannot be built as asked is not created at all.
+        tree, steps = None, inputs.get("steps")
+        if steps not in (None, []):
+            try:
+                tree = schedule_steps.check(steps)
+            except schedule_steps.StepsError as e:
+                return await _early_error(
+                    tc, event_queue,
+                    {"error": "schedule_not_built",
+                     "hint": f"{e} Nothing was scheduled. Fix `steps` and call again. {_NO_FLAT_SCHEDULE}"},
+                    "The schedule could not be built",
+                )
+        asked = schedule_steps.asked_flow(f"{inputs.get('prompt') or ''}\n{user_text}")
+        missing = asked - (schedule_steps.kinds_in(tree) if tree else set())
+        if missing:
+            kinds = " and ".join(f"`{kind}`" for kind in sorted(missing))
+            return await _early_error(
+                tc, event_queue,
+                {"error": "schedule_not_built",
+                 "hint": (f"The user asked for {kinds} steps and this call has none, so nothing was created. Call "
+                          f"schedule_task again with `steps` that include {kinds}. {_NO_FLAT_SCHEDULE}")},
+                "The schedule was missing the branches asked for",
+            )
+        if tree:
+            inputs["skills"] = schedule_steps.job_skills(tree)
+        else:
+            _add_inferred_schedule_skills(tc.inputs)
         if _allowed_now("schedule_task"):
             return None
         if await _request_browser_confirm(
-            _schedule_card_action(tc.inputs or {}), event_queue,
+            _schedule_card_action(inputs, tree), event_queue,
             title="Allow AI Gator to schedule a task?", allow_label="Allow", deny_label="Deny",
-            diagram=_schedule_card_diagram(tc.inputs or {}),
+            diagram=_schedule_card_diagram(inputs, tree) if SCHEDULE_CARD_DIAGRAM else None,
+            outline=schedule_steps.card_outline(tree, clean=_clean_card_text, name_of=_skill_name) if tree else None,
             category="schedule_task", default_scope="once",
         ):
             return None
@@ -1102,6 +1188,70 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             },
             "Scheduling was not approved",
         )
+
+    async def _gate_update_schedule(tc, event_queue):
+        """Returns None when the user clicked Save changes, else the error result. Asked every time."""
+        if not context_id:
+            return await _early_error(
+                tc, event_queue,
+                {
+                    "error": "schedule_change_not_allowed_unattended",
+                    "hint": ("An unattended run cannot change schedules without a human. "
+                             "Tell the user to ask for this in a chat tab."),
+                },
+                "Changing a schedule is not allowed in an unattended run",
+            )
+        inputs = tc.inputs if isinstance(tc.inputs, dict) else {}
+        try:
+            change = await schedule_edit.plan(inputs, user_text=user_text, add_skills=_add_inferred_schedule_skills)
+        except schedule_edit.EditError as e:
+            return await _early_error(
+                tc, event_queue,
+                {"error": "schedule_not_changed", "hint": f"{e} Nothing was saved."},
+                "The schedule could not be changed",
+            )
+        if change["skills"]:
+            inputs["skills"] = change["skills"][1]
+        else:
+            inputs.pop("skills", None)  # the card lists no skill change, so saving must make none
+        if await _request_browser_confirm(
+            _schedule_change_card(change), event_queue,
+            title="Save changes to this schedule?", allow_label="Save changes", deny_label="Not now",
+        ):
+            return None
+        return await _early_error(
+            tc, event_queue,
+            {
+                "error": "schedule_change_not_approved",
+                "hint": ("The user chose Not now, so nothing was saved. Do not retry the same change. "
+                         "Tell them nothing changed and ask what they would like instead."),
+            },
+            "The change was not saved",
+        )
+
+    def _schedule_change_card(change: dict) -> str:
+        """One line per change, old → new. Model and job text is cleaned, so it cannot add a line."""
+        clean = _clean_card_text
+        lines = [f"Schedule: {clean(change['name'], 80)}"]
+        if change["new_name"]:
+            lines.append(f"Name: {clean(change['name'], 80)} → {clean(change['new_name'], 80)}")
+        if change["time"]:
+            old, new = change["time"]
+            lines.append(f"Time: {clean(old, 80)} → {clean(new, 80)}")
+        if change["instructions"]:
+            old, new = change["instructions"]
+            was = clean(old, schedule_steps.INSTRUCTION_MAX)
+            if len(was) > schedule_steps.SHOWN_MAX:
+                was = was[:schedule_steps.SHOWN_MAX] + "... (rest not shown)"
+            lines.append(f"Instructions (now): {was}")
+            # The new text is what the user approves, so all of it is shown.
+            lines.append(f"Instructions (new): {clean(new, schedule_steps.INSTRUCTION_MAX)}")
+        if change["skills"]:
+            old, new = (", ".join(_skill_name(s) for s in ids) or "none" for ids in change["skills"])
+            lines.append(f"Skills (it gets only these tools): {old} → {new}")
+        if change["paused"]:
+            lines.append("This job is paused and stays paused.")
+        return "\n".join(lines)
 
     async def _grant_requested_skill(tc, event_queue):
         """request_skill: ask the user for a runner, then offer the skill's tools for the rest of the turn."""
@@ -1210,13 +1360,58 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         await event_queue.put({"kind": "tool_result", "call_id": tc.id, "status": "success", "summary": "Waiting for your answer"})
         return {"asked": True, "_await_answer": card}
 
+    async def _save_for_approval(tc) -> bool | dict:
+        """True once saved, or an answer for the model when the call would not change anything."""
+        import page_approvals
+        import shared_changes
+        import task_approvals
+
+        task_id = task_approvals.current_task_id.get()
+        if not task_id or tc.name not in task_approvals.DEFERRABLE_TOOLS:
+            return False
+        if _input_rejection(tc.name, tc.inputs):
+            return False
+        describer = next((m for m, tools in ((page_approvals, page_approvals.PAGE_TOOLS),
+                                             (shared_changes, shared_changes.TOOLS)) if tc.name in tools), None)
+        if describer:
+            try:
+                details, answer = await asyncio.to_thread(describer.prepare, tc.name, tc.inputs)
+                if details is None:
+                    return answer or False
+                await task_approvals.record(task_id, tc.name, tc.inputs, details)
+                return (details.get("source_version") or {}).get("name") or True
+            except Exception:
+                _log.exception("could not save %s for approval", tc.name)
+                return False
+        if task_approvals.has_hidden_characters(tc.inputs.get("new_name") or ""):
+            _log.warning("not saving %s for approval: the new name has hidden characters", tc.name)
+            return False
+        try:
+            tool, inputs = task_approvals.as_transfer(tc.name, tc.inputs)
+            details = await asyncio.to_thread(task_approvals.describe_call, tool, inputs)
+            version = details.get("source_version")
+            if not version or version.get("missing"):
+                _log.warning("not saving %s for approval: the file could not be read", tc.name)
+                return False
+            if not details.get("folder_name"):
+                _log.warning("not saving %s for approval: the destination folder could not be read", tc.name)
+                return False
+            await task_approvals.record(task_id, tool, inputs, details)
+            return True
+        except Exception:
+            _log.exception("could not save %s for approval", tc.name)
+            return False
+
     async def _run_tool_block(tc, event_queue):
         hits: list[str] = []
         token = _saved_rule_hits.set(hits)
+        since = save_check.started()
         try:
             result = await _run_tool_block_gated(tc, event_queue)
         finally:
             _saved_rule_hits.reset(token)
+        result = await save_check.confirm_upload(result, tc.inputs or {}, since)
+        run_outcome.note_tool_result(tc.name, result, tc.inputs)
         telemetry = result.get("_sandbox_telemetry") if isinstance(result, dict) else None
         if isinstance(telemetry, dict) and telemetry.get("approval") == "saved":
             hits.append("sandbox:shell")
@@ -1254,15 +1449,43 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 if denied is not None:
                     return denied
         else:
+            import shared_changes
+
             source = data_sources.source_for_call(tc.name, tc.inputs)
-            if source is not None and source.per_call:
+            if (source is not None and source.per_call) or await asyncio.to_thread(
+                    shared_changes.needs_approval, tc.name, tc.inputs or {}):
+                saved = await _save_for_approval(tc)
+                if isinstance(saved, dict):
+                    return await _early_error(tc, event_queue, saved, "Checked the change; nothing was written")
+                if saved:
+                    import page_approvals
+                    hint = (
+                        "Nobody is here to approve this, so the page change was saved for the user to review and "
+                        "approve later. It has NOT happened yet. Do not retry it. Carry on with anything else, and "
+                        "in your report say a page change is waiting for their approval."
+                        if tc.name in page_approvals.PAGE_TOOLS else
+                        "Nobody is here to approve this, so it was saved for the user to review and approve "
+                        "later. It has NOT happened yet. Do not retry it. Carry on with anything else, and in "
+                        "your report say a change is waiting for their approval."
+                        if tc.name in shared_changes.TOOLS else
+                        "Nobody is here to approve this, so it was saved as a copy for the user to review "
+                        "and approve later; the original stays where it is. It has NOT happened yet. Do not "
+                        "retry it. Carry on with anything else, and in your report say a copy is waiting for "
+                        "their approval and the original stays."
+                    )
+                    named = {"file": saved} if isinstance(saved, str) else {}
+                    return await _early_error(
+                        tc, event_queue,
+                        {"error": "saved_for_approval", "tool": tc.name, "hint": hint, **named},
+                        f"{tc.name} is waiting for the user's approval",
+                    )
                 return await _early_error(
                     tc, event_queue,
                     {
                         "error": "irreversible_not_allowed_unattended",
                         "tool": tc.name,
-                        "hint": ("This change notifies other people or cannot be undone, and nobody is here to approve "
-                                 "it. Prepare a draft instead, or finish with a first line "
+                        "hint": ("This change is seen by other people or cannot be undone, and nobody is here to "
+                                 "approve it. Prepare a draft instead, or finish with a first line "
                                  "'NEEDS YOUR INPUT: <what needs approval>'."),
                     },
                     f"{tc.name} needs a human's approval and is not allowed in an unattended run",
@@ -1271,7 +1494,22 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             blocked = await _gate_schedule_task(tc, event_queue)
             if blocked is not None:
                 return blocked
+        if tc.name == "update_schedule":
+            blocked = await _gate_update_schedule(tc, event_queue)
+            if blocked is not None:
+                return blocked
         is_browser = tc.name in _BROWSER_TOOLS
+        if is_browser and not context_id and not _allowed_now("browser"):
+            return await _early_error(
+                tc, event_queue,
+                {
+                    "error": "browser_not_allowed_unattended",
+                    "tool": tc.name,
+                    "hint": ("Nobody is here to allow browser use. Do not retry it. Carry on with anything else, or "
+                             "finish with a first line 'NEEDS YOUR INPUT: <what needs the browser>'."),
+                },
+                "Skipped the browser: it needs you there",
+            )
         if is_browser:
             if tc.name == "browser_navigate":
                 action = f"Navigate to {tc.inputs.get('url', 'a website')}"
@@ -1410,11 +1648,24 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             if _read is not None and _read.flow_id:
                 _sources_read.add(_read.label)
                 _source_ids.add(_read.flow_id)
+        if tc.name == "schedule_task" and isinstance(result, dict) and result.get("job_id") and not _is_error:
+            await event_queue.put({"kind": "schedule_saved", "data": {
+                "draft_id": f"schedule:{result['job_id']}", "job_id": result["job_id"],
+                "name": _clean_card_text(tc.inputs.get("name", ""), 80), "when": _schedule_when(tc.inputs),
+            }})
         if isinstance(result, dict) and "_jira_target_selection" in result:
             await event_queue.put({"kind": "jira_target_selection", "data": result["_jira_target_selection"]})
         if isinstance(result, dict) and "_availability_grid" in result:
             await event_queue.put({"kind": "availability_grid", "data": result["_availability_grid"]})
             result = {k: v for k, v in result.items() if k != "_availability_grid"}
+        if isinstance(result, dict) and result.get("approval_required") and not context_id:
+            # The tool's own wording promises a card in the chat; a background run has no chat.
+            result = {
+                "approval_required": True,
+                "message": ("Nobody is here to approve this, and no approval card is shown. Do not ask the user to "
+                            "approve anything and do not retry. Carry on with anything else, and in your report "
+                            "say this step needs to be run from a chat."),
+            }
         if isinstance(result, dict) and "_sandbox_approval" in result:
             await event_queue.put({"kind": "sandbox_approval", "data": result["_sandbox_approval"]})
         if isinstance(result, dict) and "_github_sso" in result:
@@ -1531,11 +1782,13 @@ async def _single_agent_loop(
     _run_tool_block, _run_all_into_queue, _SENTINEL = _make_tool_runner(
         execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _SLACK_SAFE_MSG,
         context_id=context_id, offered_names=_offered_tool_names(normalized_tools),
+        user_text=_message_text(turn_user_msg),
     )
     _total_input = 0
     _total_output = 0
     _last_round_errors: list[str] = []  # failures from the most recent tool round
     _last_round_had_success = False     # did any tool in that round succeed?
+    _last_round_refusal_only = False    # did every failure in it only need a person?
     _bad_tool_streak = 0  # consecutive rounds where ALL tool calls were non-retryable errors
     _last_rejections: list[dict] = []  # {tool, fields} per failed call in the latest all-bad round
     _doom_loop_history: list[tuple[str, str]] = []  # (tool_name, args_json) for doom loop detection
@@ -1657,7 +1910,7 @@ async def _single_agent_loop(
                     continue
                 if isinstance(exc, ToolCompatibilityError):
                     _log.error("[agent] tool compatibility failure: %s", exc)
-                    yield f"data: {json.dumps({'text': f'Tool configuration error: {exc}'})}\n\n"
+                    yield f"data: {json.dumps({'text': f'Tool configuration error: {exc}', 'run_error': run_outcome.TOOL_SETUP})}\n\n"
                     await _log_turn_end_safe(
                         _turn_id, context_id, task_id, _, "single", model,
                         type(provider).__name__, "tool_configuration_error", None,
@@ -1738,7 +1991,7 @@ async def _single_agent_loop(
                             _retry_count = 0  # reset retries for fallback
                             continue
                         else:
-                            yield f"data: {json.dumps({'text': 'LLM stream stalled — failover declined.'})}\n\n"
+                            yield f"data: {json.dumps({'text': 'LLM stream stalled — failover declined.', 'run_error': run_outcome.NO_REPLY})}\n\n"
                             if _bad_tool_streak:
                                 yield stalled_chunk(_last_rejections)
                             await _log_turn_end_safe(
@@ -1757,9 +2010,9 @@ async def _single_agent_loop(
                 _log.exception("[agent] LLM error during stream_turn: %s", exc)
                 print(f"[agent] LLM error during stream_turn: {exc}", flush=True)
                 if _any_text_streamed:
-                    yield f"data: {json.dumps({'text': f'\n\n*(LLM error after partial output — {exc})*'})}\n\n"
+                    yield f"data: {json.dumps({'text': f'\n\n*(LLM error after partial output — {exc})*', 'run_error': run_outcome.MODEL_ERROR})}\n\n"
                 else:
-                    yield f"data: {json.dumps({'text': f'LLM error: {exc}'})}\n\n"
+                    yield f"data: {json.dumps({'text': f'LLM error: {exc}', 'run_error': run_outcome.MODEL_ERROR})}\n\n"
                 if _bad_tool_streak:
                     yield stalled_chunk(_last_rejections)
                 await _log_turn_end_safe(
@@ -1775,7 +2028,7 @@ async def _single_agent_loop(
                 return
 
         if turn is None:
-            yield f"data: {json.dumps({'text': 'No response from model.'})}\n\n"
+            yield f"data: {json.dumps({'text': 'No response from model.', 'run_error': run_outcome.NO_REPLY})}\n\n"
             if _bad_tool_streak:
                 yield stalled_chunk(_last_rejections)
             await _log_turn_end_safe(
@@ -1829,7 +2082,7 @@ async def _single_agent_loop(
         if turn["stop_reason"] != "tool_use":
             yield f"data: {json.dumps({'usage': {'input_tokens': _total_input, 'output_tokens': _total_output}})}\n\n"
             if turn["stop_reason"] == "refusal" and not turn.get("text"):
-                yield f"data: {json.dumps({'token': 'The model declined to answer this request (its own safety filter refused it, so no tool was run). Try rephrasing it, or start a new chat if earlier messages in this one triggered it.'})}\n\n"
+                yield f"data: {json.dumps({'token': 'The model declined to answer this request (its own safety filter refused it, so no tool was run). Try rephrasing it, or start a new chat if earlier messages in this one triggered it.', 'run_error': run_outcome.MODEL_DECLINED})}\n\n"
             # Show the failure banner only when a tool failed AND the model
             # produced no text response — meaning it silently gave up without
             # answering. If the model produced any text it answered the user
@@ -1851,7 +2104,7 @@ async def _single_agent_loop(
                 _detail = _last_round_errors[0]
                 if len(_detail) > 160:
                     _detail = _detail[:160] + "…"
-                yield f"data: {json.dumps({'stalled': True, 'message': f'Gator stopped after a step failed: {_detail} — click Continue to pick up where it left off.'})}\n\n"
+                yield f"data: {json.dumps({'stalled': True, 'refusal_only': _last_round_refusal_only, 'message': f'Gator stopped after a step failed: {_detail} — click Continue to pick up where it left off.'})}\n\n"
             await _log_turn_end_safe(
                 _turn_id, context_id, task_id, _, "single", model,
                 type(provider).__name__, _outcome, turn["stop_reason"],
@@ -1867,7 +2120,7 @@ async def _single_agent_loop(
         tool_calls = turn["tool_calls"]
         _turn_tool_calls = _summarize_tool_calls(tool_calls)  # update for next iteration's telemetry + narration cap
         if not tool_calls:
-            yield f"data: {json.dumps({'text': 'Model requested tool use with no tool calls.'})}\n\n"
+            yield f"data: {json.dumps({'text': 'Model requested tool use with no tool calls.', 'run_error': run_outcome.NO_REPLY})}\n\n"
             await _log_turn_end_safe(
                 _turn_id, context_id, task_id, _, "single", model,
                 type(provider).__name__, "empty_tool_use", turn["stop_reason"],
@@ -1892,7 +2145,7 @@ async def _single_agent_loop(
             _recent = _doom_loop_history[-_DOOM_LOOP_THRESHOLD:]
             if len(set(_recent)) == 1 and _recent[0][0]:
                 _doom_name = _recent[0][0]
-                yield f"data: {json.dumps({'text': f'Gator called {_doom_name} {_DOOM_LOOP_THRESHOLD} times with the same arguments — it appears to be stuck in a loop. Try rephrasing your request or providing more context.'})}\n\n"
+                yield f"data: {json.dumps({'text': f'Gator called {_doom_name} {_DOOM_LOOP_THRESHOLD} times with the same arguments — it appears to be stuck in a loop. Try rephrasing your request or providing more context.', 'run_error': run_outcome.REPEATING})}\n\n"
                 await _log_turn_end_safe(
                     _turn_id, context_id, task_id, _, "single", model,
                     type(provider).__name__, "circuit_breaker", turn["stop_reason"],
@@ -1924,6 +2177,8 @@ async def _single_agent_loop(
                 gather_task.cancel()
         _last_round_errors = _failed_tool_results(results)
         _last_round_had_success = _any_tool_succeeded(results)
+        _failures = [r for r in results if isinstance(r, dict) and r.get("error")]
+        _last_round_refusal_only = bool(_failures) and all(run_outcome.is_refusal(r) for r in _failures)
 
         # Stop only when every result failed and at least one carries a terminal
         # outcome. Mixed parallel rounds may still contain useful results that
@@ -1938,6 +2193,7 @@ async def _single_agent_loop(
             if _terminal_failure:
                 _flag_turn_error(task_id)
                 yield f"data: {json.dumps({'text': _terminal_failure['user_message']})}\n\n"
+            yield f"data: {json.dumps({'run_error': run_outcome.STEP_FAILED})}\n\n"
             yield f"data: {json.dumps({'usage': {'input_tokens': _total_input, 'output_tokens': _total_output}})}\n\n"
             await _log_turn_end_safe(
                 _turn_id, context_id, task_id, _, "single", model,
@@ -2178,6 +2434,7 @@ async def run_three_agent_loop(
     _run_tool_block, _run_all_into_queue, _SENTINEL = _make_tool_runner(
         execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _SLACK_SAFE_MSG,
         context_id=context_id, offered_names=_offered_tool_names(normalized_tools),
+        user_text=_message_text(turn_user_msg),
     )
 
     def _budget_ok():

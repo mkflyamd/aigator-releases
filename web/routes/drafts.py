@@ -1905,6 +1905,28 @@ def _calendar_compose_url(params: dict) -> str:
     return f"https://outlook.office.com/calendar/0/deeplink/compose?{qs}"
 
 
+@router.post("/api/drafts/{draft_id}/skip", dependencies=[Depends(verify_csrf)])
+async def skip_draft(draft_id: str):
+    """The user decided not to send a draft. It can never be sent after this."""
+    from skills._drafts import claim_for_sending, get_draft, pop_draft, release_claim_for_retry
+
+    await _ensure_draft_loaded(draft_id)
+    # The same claim Approve takes, so a draft is either sent or skipped, never both.
+    if claim_for_sending(draft_id) is None:
+        if get_draft(draft_id) is None:
+            raise HTTPException(status_code=404, detail="This draft is no longer available.")
+        raise HTTPException(status_code=409, detail="This draft is already being sent or was opened elsewhere.")
+    try:
+        import task_drafts
+
+        await task_drafts.sync_status(draft_id, "skipped")
+    except Exception:
+        release_claim_for_retry(draft_id)
+        raise HTTPException(status_code=500, detail="Gator could not skip this draft. Try again.")
+    pop_draft(draft_id)
+    return {"ok": True}
+
+
 @router.post("/api/drafts/{draft_id}/open-in-outlook", dependencies=[Depends(verify_csrf)])
 async def open_draft_in_outlook(draft_id: str, body: dict = None):
     """Create a real OWA draft from a pending Gator draft and return its URL.

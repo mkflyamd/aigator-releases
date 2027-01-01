@@ -4,6 +4,7 @@ let _apRefreshTimer = null;
 let _apSelectedJobId = null;
 let _apSchedEditorOpen = false; // true while inline schedule editor is expanded
 let _apNewFormOpen = false; // true while the inline "New Scheduled Task" form is open
+const _AP_SEEN_KEY = 'gator.agentsSeenAt'; // when the pane last showed its runs
 
 // User-friendly labels for scheduler trigger types. The API contract uses the
 // raw keys (cron/interval/date); the UI shows these everywhere (new form + edit)
@@ -22,7 +23,8 @@ function openAgentsPane() {
   requestAnimationFrame(() => pane.classList.add('is-open'));
 
   // Clear badge — user has opened the pane, results are visible
-  _updateAgentsBadge(0);
+  _apMarkSeen();
+  _updateAgentsBadge();
   // Show skeleton while first load is in flight
   _apShowSkeleton();
   // Initial load + 60s safety-net poll (SSE task_done drives real-time updates)
@@ -46,11 +48,14 @@ function closeAgentsPane() {
   _apSchedEditorOpen = false;
   _apNewFormOpen = false;
   document.getElementById('ap-flowchart')?.classList.add('hidden');
-  // Reset toolbar to default state
-  const closeBtn = document.getElementById('ap-close-btn');
-  const backBtn = document.getElementById('ap-back-btn');
-  if (closeBtn) closeBtn.style.display = '';
-  if (backBtn) backBtn.style.display = 'none';
+  _apSetSubview(false);
+  _apMarkSeen();
+  setTimeout(() => _apRefreshBadge(), 320);
+}
+
+/* A sub-view (job detail, new task) swaps the pane's title for a Back button; X never moves. */
+function _apSetSubview(on) {
+  document.getElementById('agents-pane')?.classList.toggle('ap-subview', on);
 }
 
 /* ── Data fetching ───────────────────────────────────── */
@@ -153,14 +158,7 @@ async function _apRefresh() {
     ]);
     const bgProcs = bgData.processes || [];
 
-    // Sort: running first, then pending, then done/failed by recency
-    const statusTasks = tasks
-      .filter((t) => ['running', 'pending', 'done', 'failed'].includes(t.status))
-      .slice(0, 15);
-    statusTasks.sort((a, b) => {
-      const order = { running: 0, pending: 1, done: 2, failed: 2 };
-      return (order[a.status] ?? 3) - (order[b.status] ?? 3);
-    });
+    const statusTasks = _apStatusTasks(tasks);
 
     // If a job detail is open, refresh it — but not while the schedule editor is expanded
     if (_apSelectedJobId) {
@@ -169,6 +167,7 @@ async function _apRefresh() {
         if (!_apSchedEditorOpen) _openJobDetail(selectedJob);
       } else {
         _apSelectedJobId = null;
+        _apSetSubview(false);
         _rebuildSections();
         _renderScheduled(jobs);
         _renderStatus(statusTasks);
@@ -181,20 +180,28 @@ async function _apRefresh() {
       _renderBackgroundProcs(bgProcs);
     }
 
-    // Badge: running bg procs + completed tasks (when pane closed)
     const _paneOpen = document.getElementById('agents-pane')?.classList.contains('is-open');
-    const _runningBg = bgProcs.filter((p) => p.running).length;
-    _updateAgentsBadge(
-      _paneOpen
-        ? 0
-        : _runningBg + tasks.filter((t) => t.status === 'done' || t.status === 'failed').length,
-    );
+    _updateAgentsBadge(_paneOpen ? undefined : _apBadgeCounts(tasks, _apSeenAt()));
+    _apRenderAttentionChips(_apApprovalTotal(tasks));
   } catch (e) {
     console.warn('[agents-pane] refresh failed:', e);
   }
 }
 
 /* ── Section renderers ───────────────────────────────── */
+
+// Waiting on the user, then running, pending, and done/failed by recency.
+function _apStatusTasks(tasks) {
+  const rank = (t) =>
+    _apNeedsApproval(t) || t.status === 'needs_you'
+      ? -1
+      : ({ running: 0, pending: 1, done: 2, failed: 2 }[t.status] ?? 3);
+  const ordered = tasks.filter((t) => rank(t) < 3).sort((a, b) => rank(a) - rank(b));
+  // Never cut off a task that is waiting on the user, or one still running or queued.
+  const live = ordered.filter((t) => rank(t) < 2).length;
+  // One more than the live ones, so a finished task and "Clear completed" stay reachable.
+  return ordered.slice(0, Math.max(15, live + 1));
+}
 
 function _renderBackgroundProcs(procs) {
   const list = document.getElementById('ap-bg-list');
@@ -267,7 +274,9 @@ function _renderStatus(tasks) {
   if (count) count.textContent = String(tasks.length);
 
   // Clear all button (only when there are completed/failed items)
-  const doneCount = tasks.filter((t) => t.status === 'done' || t.status === 'failed').length;
+  const doneCount = tasks.filter(
+    (t) => (t.status === 'done' || t.status === 'failed') && !t.pending_approvals,
+  ).length;
   if (doneCount > 0) {
     const clearBtn = document.createElement('button');
     clearBtn.className = 'ap-card-btn';
@@ -276,7 +285,7 @@ function _renderStatus(tasks) {
     clearBtn.addEventListener('click', () => {
       _showConfirmModal(
         'Clear completed',
-        'Remove all completed and failed tasks?',
+        'Remove all completed and failed tasks? Tasks that need you are kept.',
         'Clear',
         async () => {
           try {
@@ -285,6 +294,7 @@ function _renderStatus(tasks) {
             await _apRefresh();
           } catch (e) {
             console.warn('Clear failed:', e);
+            clearBtn.textContent = 'Could not clear. Try again';
           }
         },
       );
@@ -311,14 +321,27 @@ function _renderStatus(tasks) {
       running: '\u23F3 ',
       pending: '\u23F3 ',
       done: '\u2705 ',
-      failed: '\u26A0\uFE0F ',
+      failed: '\u274C ',
+      needs_you: '\u26A0\uFE0F ',
     };
     const statusLabels = {
       running: 'Running',
       pending: 'Queued',
       done: 'Completed',
       failed: 'Failed',
+      needs_you: 'Needs you',
     };
+    const needsYou = task.status === 'needs_you';
+    const needsApproval = _apNeedsApproval(task);
+    const waiting = task.pending_approvals || 0;
+    if (needsApproval || needsYou) card.classList.add('ap-card-attention');
+    if (needsApproval) {
+      statusIcons[task.status] = '';
+      const ended = { failed: 'Failed', cancelled: 'Cancelled' }[task.status];
+      statusLabels[task.status] = ended
+        ? ended + ' \u00B7 needs your approval'
+        : 'Needs your approval';
+    }
     title.textContent =
       (statusIcons[task.status] || '') + _truncate(task.prompt || task.task_id, 50);
     card.appendChild(title);
@@ -330,10 +353,17 @@ function _renderStatus(tasks) {
     statusSpan.textContent = statusLabels[task.status] || task.status;
     statusSpan.style.fontWeight = '600';
     if (task.status === 'running') statusSpan.style.color = 'var(--accent)';
-    if (task.status === 'failed') statusSpan.style.color = 'var(--error, #f87171)';
+    if (task.status === 'failed' && !needsApproval) {
+      statusSpan.style.color = 'var(--error, #f87171)';
+    }
+    if (needsApproval || needsYou) statusSpan.className = 'ap-attn-label';
     meta.appendChild(statusSpan);
 
-    if (task.status === 'done' || task.status === 'failed') {
+    if (needsApproval) {
+      const waitingSpan = document.createElement('span');
+      waitingSpan.textContent = waiting === 1 ? '1 action waiting' : waiting + ' actions waiting';
+      meta.appendChild(waitingSpan);
+    } else if (['done', 'failed', 'needs_you'].includes(task.status)) {
       const tokensSpan = document.createElement('span');
       tokensSpan.textContent = _fmtTokens(task) + ' tokens';
       meta.appendChild(tokensSpan);
@@ -342,6 +372,13 @@ function _renderStatus(tasks) {
     timeSpan.textContent = _timeAgo(task.completed_at || task.created_at);
     meta.appendChild(timeSpan);
     card.appendChild(meta);
+
+    if (task.reason && (task.status === 'failed' || (needsYou && !needsApproval))) {
+      const reason = document.createElement('div');
+      reason.className = 'ap-card-reason';
+      reason.textContent = task.reason;
+      card.appendChild(reason);
+    }
 
     // Actions based on status
     const actions = document.createElement('div');
@@ -358,16 +395,19 @@ function _renderStatus(tasks) {
       actions.appendChild(cancelBtn);
     }
 
-    if (task.status === 'done' || task.status === 'failed') {
+    if (['done', 'failed', 'needs_you'].includes(task.status) || needsApproval) {
       let _viewInNewTab = false;
 
       // Split button: [View in this chat | ⇅]
       const splitBtn = document.createElement('div');
       splitBtn.className = 'ap-split-btn';
+      const hereLabel = needsApproval ? 'Review and approve' : 'View in this chat';
+      const newTabLabel = needsApproval ? 'Review in new tab' : 'View in new tab';
+      if (needsApproval) splitBtn.classList.add('is-attention');
 
       const mainBtn = document.createElement('button');
       mainBtn.className = 'ap-split-btn-main';
-      mainBtn.textContent = 'View in this chat';
+      mainBtn.textContent = hereLabel;
 
       const destBtn = document.createElement('button');
       destBtn.className = 'ap-split-btn-dest';
@@ -377,7 +417,7 @@ function _renderStatus(tasks) {
       destBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         _viewInNewTab = !_viewInNewTab;
-        mainBtn.textContent = _viewInNewTab ? 'View in new tab' : 'View in this chat';
+        mainBtn.textContent = _viewInNewTab ? newTabLabel : hereLabel;
         destBtn.classList.toggle('is-new-tab', _viewInNewTab);
       });
 
@@ -392,6 +432,7 @@ function _renderStatus(tasks) {
           // draft-card fix).
           await _openTaskResult(task.task_id, _viewInNewTab, {
             tabTitle: _truncate(task.prompt || 'Task Result', 40),
+            focusApprovals: needsApproval,
           });
           closeAgentsPane();
         } catch (err) {
@@ -405,16 +446,30 @@ function _renderStatus(tasks) {
       const delBtn = document.createElement('button');
       delBtn.className = 'ap-card-btn danger';
       delBtn.textContent = 'Delete';
-      delBtn.addEventListener('click', async (e) => {
-        e.stopPropagation();
+      const remove = async () => {
         try {
-          await fetch('/api/tasks/' + task.task_id, { method: 'DELETE' });
+          const resp = await fetch('/api/tasks/' + task.task_id, { method: 'DELETE' });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           card.remove();
           const remaining = list.querySelectorAll('.ap-card').length;
           if (count) count.textContent = String(remaining);
+          if (waiting) await _apRefresh();
         } catch (err) {
           console.warn('Delete failed:', err);
         }
+      };
+      delBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!waiting) return remove();
+        _showConfirmModal(
+          'Delete this task?',
+          waiting === 1
+            ? '1 action is waiting for your approval. Deleting the task cancels it.'
+            : waiting + ' actions are waiting for your approval. Deleting the task cancels them.',
+          'Delete task',
+          remove,
+          { cancelFirst: true, danger: true },
+        );
       });
 
       const btnRow = document.createElement('div');
@@ -528,6 +583,25 @@ function _renderScheduled(jobs) {
 
 /* ── Job Detail View (replaces list when a scheduled job is clicked) ── */
 
+// Every job can be reopened in the builder: graphed jobs hydrate their saved canvas; chat jobs get
+// a graph synthesized from name/skills/prompt (GET /api/workflow/graph). First save persists it.
+function _apEditRow(job, actionBtn) {
+  const builderBtn = actionBtn('ap-card-btn ap-job-edit', 'Edit in builder');
+  builderBtn.addEventListener('click', () => {
+    _openWorkflowBuilder('?job_id=' + encodeURIComponent(job.job_id));
+  });
+  const chatBtn = actionBtn('ap-card-btn ap-job-edit', 'Edit in chat');
+  chatBtn.addEventListener('click', () => {
+    // The pane lies over the chat.
+    closeAgentsPane();
+    gatorScheduleEditInChat(job.job_id, job.name || job.job_id);
+  });
+  const row = document.createElement('div');
+  row.className = 'ap-job-actions-row';
+  row.append(builderBtn, chatBtn);
+  return row;
+}
+
 function _openJobDetail(job) {
   const body = document.getElementById('ap-body');
   if (!body) return;
@@ -535,58 +609,62 @@ function _openJobDetail(job) {
 
   body.textContent = '';
 
-  // Back button
-  // Swap toolbar close button → back button while in detail view
-  const closeBtn = document.getElementById('ap-close-btn');
-  const backBtn = document.getElementById('ap-back-btn');
-  if (closeBtn) closeBtn.style.display = 'none';
-  if (backBtn) backBtn.style.display = 'flex';
-
   const _exitDetail = () => {
-    if (closeBtn) closeBtn.style.display = '';
-    if (backBtn) backBtn.style.display = 'none';
+    _apSetSubview(false);
     _apSelectedJobId = null;
     _apSchedEditorOpen = false;
     _apRefresh();
   };
-  if (backBtn) {
-    backBtn._exitDetail = _exitDetail; // update handler for this job
-  }
+  _apSetSubview(true);
+  const backBtn = document.getElementById('ap-back-btn');
+  if (backBtn) backBtn._exitDetail = _exitDetail; // update handler for this job
 
   // Primary actions — FIRST thing in the detail view, above the job name,
   // per user feedback ("move run, resume, edit, delete all the way up").
   const actions = document.createElement('div');
-  actions.style.cssText =
-    'padding: 4px 16px 10px; border-bottom: 1px solid var(--border); display: flex; gap: 8px;';
+  actions.className = 'ap-job-actions';
 
-  const runBtn = document.createElement('button');
-  runBtn.className = 'ap-card-btn primary';
-  runBtn.textContent = 'Run now';
+  const icon = (paths) =>
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    paths +
+    '</svg>';
+  const actionBtn = (cls, label, svg) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = cls;
+    if (svg) btn.innerHTML = svg;
+    btn.append(label);
+    return btn;
+  };
+
+  // Two buttons drawn as one control: Run now runs once, Pause stops the future runs.
+  const runBtn = actionBtn(
+    'ap-card-btn primary',
+    'Run now',
+    icon('<polygon points="6 4 20 12 6 20 6 4"/>'),
+  );
   runBtn.addEventListener('click', () => _apRunNow(job.job_id));
 
-  const pauseBtn = document.createElement('button');
-  pauseBtn.className = 'ap-card-btn';
-  pauseBtn.textContent = job.paused ? 'Resume' : 'Pause';
+  const pauseBtn = actionBtn(
+    'ap-card-btn',
+    job.paused ? 'Resume' : 'Pause',
+    job.paused
+      ? icon('<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>')
+      : icon('<path d="M9 5v14M15 5v14"/>'),
+  );
   pauseBtn.addEventListener('click', () => _apTogglePause(job.job_id, job.paused));
 
-  const delBtn = document.createElement('button');
-  delBtn.className = 'ap-card-btn danger';
-  delBtn.style.marginLeft = 'auto';
-  delBtn.textContent = 'Delete';
+  const runGroup = document.createElement('div');
+  runGroup.className = 'ap-run-group';
+  runGroup.append(runBtn, pauseBtn);
+
+  const delBtn = actionBtn('ap-card-btn danger ap-job-delete', 'Delete');
   delBtn.addEventListener('click', () => _apDelete(job.job_id));
 
-  actions.append(runBtn, pauseBtn);
-  // Every job can be reopened in the builder: graphed jobs hydrate their
-  // saved canvas; chat jobs get a graph synthesized from name/skills/prompt
-  // (GET /api/workflow/graph). First save persists it.
-  const editBtn = document.createElement('button');
-  editBtn.className = 'ap-card-btn';
-  editBtn.textContent = 'Edit in Builder';
-  editBtn.addEventListener('click', () => {
-    _openWorkflowBuilder('?job_id=' + encodeURIComponent(job.job_id));
-  });
-  actions.append(editBtn);
-  actions.append(delBtn);
+  const runRow = document.createElement('div');
+  runRow.className = 'ap-job-actions-row';
+  runRow.append(runGroup, delBtn);
+  actions.append(runRow, _apEditRow(job, actionBtn));
   body.appendChild(actions);
 
   // Job header
@@ -629,7 +707,8 @@ function _openJobDetail(job) {
     pencilBtn.innerHTML =
       '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>';
     promptReadView.appendChild(promptText);
-    promptReadView.appendChild(pencilBtn);
+    // A job with a saved graph runs the graph, so text saved here would never run.
+    if (!job.graph) promptReadView.appendChild(pencilBtn);
     promptWrap.appendChild(promptReadView);
 
     // Edit view: textarea + save/cancel (hidden by default)
@@ -743,7 +822,7 @@ function _openJobDetail(job) {
   const triggerEditBtn = document.createElement('button');
   triggerEditBtn.className = 'ap-card-btn';
   triggerEditBtn.style.cssText = 'font-size: 0.68rem; padding: 2px 8px;';
-  triggerEditBtn.textContent = 'Edit';
+  triggerEditBtn.textContent = 'Change time';
   triggerLabelRow.append(triggerLabel, triggerEditBtn);
   const triggerSub = document.createElement('div');
   triggerSub.style.cssText = 'font-size: 0.72rem; color: var(--text-dim);';
@@ -1092,7 +1171,7 @@ function _openJobDetail(job) {
           schedSaveBtn.textContent = 'Save schedule';
           schedSaveBtn.disabled = false;
           schedEditor.style.display = 'none';
-          triggerEditBtn.textContent = 'Edit';
+          triggerEditBtn.textContent = 'Change time';
           _apSchedEditorOpen = false;
         }, 1200);
       } else {
@@ -1111,7 +1190,7 @@ function _openJobDetail(job) {
     e.stopPropagation();
     const isOpen = schedEditor.style.display !== 'none';
     schedEditor.style.display = isOpen ? 'none' : 'block';
-    triggerEditBtn.textContent = isOpen ? 'Edit' : 'Cancel';
+    triggerEditBtn.textContent = isOpen ? 'Change time' : 'Cancel';
     _apSchedEditorOpen = !isOpen;
   });
 
@@ -1176,13 +1255,11 @@ function _openJobDetail(job) {
     histSection.appendChild(runningRow);
   } else if (job.last_run) {
     const run = job.last_run;
-    const runIcon = run.status === 'done' ? '\u2705' : '\u26A0\uFE0F';
 
     const lr = document.createElement('div');
     lr.style.cssText =
       'font-size: 0.78rem; color: var(--text-dim); line-height: 1.6; margin-bottom: 8px;';
-    lr.textContent =
-      runIcon + ' ' + _fmtDate(run.completed_at) + ' \u00B7 ' + _fmtTokens(run) + ' tokens';
+    lr.textContent = _apRunLine(run);
     histSection.appendChild(lr);
 
     // View split button — same as in the status list
@@ -1282,6 +1359,7 @@ function _apDelete(jobId) {
     () => {
       // Optimistic: go back to list immediately
       _apSelectedJobId = null;
+      _apSetSubview(false);
       _rebuildSections();
       // Fire-and-forget the API call, refresh after
       fetch('/api/scheduler/jobs/' + jobId, { method: 'DELETE' })
@@ -1302,14 +1380,118 @@ async function _apCancel(taskId) {
 
 /* ── Badge ───────────────────────────────────────────── */
 
-function _updateAgentsBadge(count) {
+// One badge, most urgent wins: needs you, then failed, then finished. Each has its own shape.
+function _updateAgentsBadge({ approvals = 0, needsYou = 0, failed = 0, done = 0 } = {}) {
   const badge = document.getElementById('dock-agents-badge');
   if (!badge) return;
-  if (count > 0) {
-    badge.textContent = String(count);
-    badge.classList.remove('hidden');
-  } else {
-    badge.classList.add('hidden');
+  const tasks = (n) => (n === 1 ? '1 task' : n + ' tasks');
+  let tone, text, title;
+  if (approvals > 0) {
+    [tone, text] = ['is-attention', '!'];
+    title = (approvals === 1 ? '1 action needs' : approvals + ' actions need') + ' your approval';
+  } else if (needsYou > 0) {
+    [tone, text] = ['is-attention', '!'];
+    title = tasks(needsYou) + (needsYou === 1 ? ' needs you' : ' need you');
+  } else if (failed > 0) {
+    [tone, text] = ['is-failed', '\u2715'];
+    title = tasks(failed) + ' failed' + (done ? ', ' + done + ' finished' : '');
+  } else if (done > 0) {
+    [tone, text] = ['is-done', String(done)];
+    title = tasks(done) + ' finished';
+  }
+  badge.classList.remove('is-attention', 'is-failed', 'is-done');
+  if (!tone) return badge.classList.add('hidden');
+  badge.classList.add(tone);
+  badge.textContent = text;
+  badge.title = title;
+  badge.setAttribute('aria-label', title);
+  badge.classList.remove('hidden');
+}
+
+// How a job's last run ended, when and at what cost.
+function _apRunLine(run) {
+  const word = { failed: 'Failed', needs_you: 'Needs you', cancelled: 'Cancelled' }[run.status];
+  const parts = [word, _fmtDate(run.completed_at), _fmtTokens(run) + ' tokens'].filter(Boolean);
+  const icon = { done: '\u2705', failed: '\u274C' }[run.status] || '\u26A0\uFE0F';
+  return icon + ' ' + parts.join(' \u00B7 ');
+}
+
+function _apNeedsApproval(task) {
+  const ended = ['done', 'failed', 'needs_you', 'cancelled'].includes(task.status);
+  return ended && (task.pending_approvals || 0) > 0;
+}
+
+function _apApprovalTotal(tasks) {
+  return tasks.reduce((sum, t) => sum + (_apNeedsApproval(t) ? t.pending_approvals : 0), 0);
+}
+
+// Approvals count until answered; runs count only if they ended after the pane last showed them.
+function _apBadgeCounts(tasks, seenAt = 0) {
+  const fresh = tasks.filter(
+    (t) => !_apNeedsApproval(t) && !(Date.parse(t.completed_at) <= seenAt),
+  );
+  const ended = (status) => fresh.filter((t) => t.status === status).length;
+  return {
+    approvals: _apApprovalTotal(tasks),
+    needsYou: ended('needs_you'),
+    failed: ended('failed'),
+    done: ended('done'),
+  };
+}
+
+function _apMarkSeen() {
+  localStorage.setItem(_AP_SEEN_KEY, new Date().toISOString());
+}
+
+function _apSeenAt() {
+  try {
+    return Date.parse(localStorage.getItem(_AP_SEEN_KEY)) || 0;
+  } catch {
+    return 0; // storage blocked: count every ended run
+  }
+}
+
+// Recompute the dock badge from the server. The badge stays hidden while the pane is open,
+// because the list itself is the notification.
+function _apRefreshBadge() {
+  return fetch('/api/tasks?limit=30')
+    .then((r) => (r.ok ? r.json() : []))
+    .then((tasks) => {
+      const paneOpen = document.getElementById('agents-pane')?.classList.contains('is-open');
+      _updateAgentsBadge(paneOpen ? undefined : _apBadgeCounts(tasks, _apSeenAt()));
+      _apRenderAttentionChips(_apApprovalTotal(tasks));
+    })
+    .catch(() => {});
+}
+
+function _apRenderAttentionChips(total) {
+  const text = total === 1 ? '1 to approve' : total + ' to approve';
+  const title = document.querySelector('#agents-pane .ap-title');
+  let chip = document.getElementById('ap-attn-chip');
+  if (total > 0 && title) {
+    if (!chip) {
+      chip = document.createElement('span');
+      chip.id = 'ap-attn-chip';
+      chip.className = 'ap-attn-chip';
+      chip.setAttribute('role', 'status');
+      title.insertBefore(chip, document.getElementById('ap-new-btn'));
+    }
+    chip.textContent = text;
+  } else if (chip) {
+    chip.remove();
+  }
+  const sectionCount = document.getElementById('ap-status-count');
+  let sectionChip = document.getElementById('ap-status-attn');
+  if (total > 0 && sectionCount) {
+    if (!sectionChip) {
+      sectionChip = document.createElement('span');
+      sectionChip.id = 'ap-status-attn';
+      sectionChip.className = 'ap-attn-chip ap-attn-chip-sm';
+      sectionCount.after(sectionChip);
+    }
+    sectionChip.textContent = text;
+  } else if (sectionChip) {
+    sectionChip.remove();
   }
 }
 
@@ -1409,20 +1591,14 @@ function _apOpenNewScheduleModal(prefill = '') {
   _apNewFormOpen = true;
   apBody.textContent = '';
 
-  // Swap toolbar close button → back button while the form is open (mirrors
-  // _openJobDetail), so the form is scoped within the panel and dismissible.
-  const apCloseBtn = document.getElementById('ap-close-btn');
-  const apBackBtn = document.getElementById('ap-back-btn');
-  if (apCloseBtn) apCloseBtn.style.display = 'none';
-  if (apBackBtn) apBackBtn.style.display = 'flex';
-
   const _exitForm = () => {
-    if (apCloseBtn) apCloseBtn.style.display = '';
-    if (apBackBtn) apBackBtn.style.display = 'none';
+    _apSetSubview(false);
     document.removeEventListener('keydown', _keydown);
     _apNewFormOpen = false;
     _apRefresh();
   };
+  _apSetSubview(true);
+  const apBackBtn = document.getElementById('ap-back-btn');
   if (apBackBtn) apBackBtn._exitDetail = _exitForm;
 
   // Inline section container (matches the dark pane surface).
@@ -1434,7 +1610,7 @@ function _apOpenNewScheduleModal(prefill = '') {
   hdr.className = 'ap-new-sched-hdr';
   const title = document.createElement('div');
   title.className = 'ap-new-sched-title';
-  title.textContent = 'New Scheduled Task';
+  title.textContent = 'New scheduled task';
   hdr.append(title);
   section.appendChild(hdr);
 
@@ -1735,6 +1911,11 @@ function _apOpenNewScheduleModal(prefill = '') {
 
   // Esc to close the inline form (back to the list)
   const _keydown = (e) => {
+    // X can close the pane with the form still open; its Escape handler goes with it.
+    if (!_apNewFormOpen || !section.isConnected) {
+      document.removeEventListener('keydown', _keydown);
+      return;
+    }
     if (e.key === 'Escape') {
       e.preventDefault();
       _exitForm();
@@ -1807,15 +1988,6 @@ document.addEventListener('DOMContentLoaded', () => {
     if (saved) apPane.style.width = saved + 'px';
   }
 
-  // Initial badge count — only completed tasks (results to review)
-  fetch('/api/tasks?limit=10')
-    .then((r) => (r.ok ? r.json() : []))
-    .then((tasks) => {
-      // Badge only when pane is closed — pane list IS the notification when open
-      const _paneOpen = document.getElementById('agents-pane')?.classList.contains('is-open');
-      _updateAgentsBadge(
-        _paneOpen ? 0 : tasks.filter((t) => t.status === 'done' || t.status === 'failed').length,
-      );
-    })
-    .catch(() => {});
+  // Initial badge: actions waiting for approval first, then finished tasks to review
+  _apRefreshBadge();
 });
