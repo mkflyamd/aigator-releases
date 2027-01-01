@@ -4,6 +4,7 @@ Runs on a real APScheduler (in memory, started paused) and a temp job table.
 """
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import aiosqlite
@@ -322,4 +323,4 @@ async def test_saving_does_not_drop_a_skill_the_card_did_not_list():
     result, cards = await _turn({"job_id": job_id, "name": "Morning", "prompt": prompt, "skills": ["email"]})
 
     assert result.get("ok") is True and "Skills" not in cards[0]["action"]
-    assert sorted((await sched.get_job(job_id))["skills"]) == ["calendar", "email"]
+    assert sorted(json.loads((await sched.get_job(job_id))["skills"])) == ["calendar", "email"]
