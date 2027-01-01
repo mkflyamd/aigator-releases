@@ -799,7 +799,7 @@ async def test_the_card_shows_the_lines_the_change_removes_and_adds(world, synce
     row = await _only_saved()
     assert (_changes(row, "remove"), _changes(row, "add")) == (removed, added)
     assert row["details"]["title"] == "Update notes.md"
-    assert row["details"]["link_url"] == TEAM_LIBRARY + "notes.md"
+    assert row["details"]["link_url"] == ""  # a link built from the synced path can point nowhere
 
 
 @pytest.mark.parametrize("tool, left", [
@@ -894,3 +894,181 @@ async def test_an_approved_write_that_onedrive_does_not_upload_is_not_called_sav
 
     assert out["status"] == ta.FAILED and "has not uploaded notes.md" in out["result"]["message"]
     assert out["result"]["unconfirmed"] is True
+
+
+def _spellings(path):
+    full = str(path)
+    return {"long-path": "\\\\?\\" + full, "slashes": "//?/" + full.replace("\\", "/"),
+            "own-share": "\\\\localhost\\" + full[0] + "$" + full[2:]}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows path spellings")
+@pytest.mark.parametrize("spelling", ["long-path", "slashes", "own-share"])
+@pytest.mark.parametrize("existed", [True, False])
+async def test_another_spelling_of_a_team_path_does_not_get_past_the_approval(world, synced, spelling, existed):
+    notes = _notes(synced.team) if existed else synced.team / "new" / "notes.md"
+    path = _spellings(notes)[spelling]
+    if spelling == "own-share" and not pathlib.Path(_spellings(synced.team)[spelling]).exists():
+        pytest.skip("this machine has no administrative share")
+
+    await _run(world, "write_file", {"path": path, "content": "x"})
+
+    assert world.calls == []
+
+
+async def test_a_large_rewrite_shows_every_line_it_removes(world, synced):
+    notes = synced.team / "log.txt"
+    notes.write_text("".join(f"entry {n}\n" for n in range(500)))
+
+    await _run(world, "write_file", {"path": str(notes), "content": "new\n"})
+
+    details = (await _only_saved())["details"]
+    assert details["more_changes"] and all(f"entry {n}\n" in details["source"] + "\n" for n in range(500))
+
+
+def _other_writers(folder):
+    return {"download_onedrive_file": {"file_id": TEAM_ITEM, "local_path": str(folder / "Plan.xlsx")},
+            "recalc_excel": {"file_path": str(folder / "Plan.xlsx")}}
+
+
+@pytest.mark.parametrize("tool", ["download_onedrive_file", "recalc_excel"])
+async def test_other_writers_do_not_change_a_team_file_unasked(world, synced, tool):
+    res = await _run(world, tool, _other_writers(synced.team)[tool])
+
+    assert res["error"] == "irreversible_not_allowed_unattended" and world.calls == []
+
+
+@pytest.mark.parametrize("tool", ["download_onedrive_file", "recalc_excel"])
+async def test_other_writers_change_ones_own_files_without_asking(world, synced, tool):
+    await _run(world, tool, _other_writers(synced.own)[tool])
+
+    assert [c[0] for c in world.calls] == [tool]
+
+
+async def test_a_download_with_no_chosen_place_runs(world, synced):
+    await _run(world, "download_onedrive_file", {"file_id": TEAM_ITEM})
+
+    assert [c[0] for c in world.calls] == ["download_onedrive_file"]
+
+
+async def test_a_team_folder_synced_on_a_mac_is_shared(world, tmp_path, monkeypatch):
+    import shared_changes
+
+    monkeypatch.setattr(shared_changes, "_sync_mounts", lambda: [])
+    folder = tmp_path / "Library" / "CloudStorage" / "OneDrive-SharedLibraries-Contoso" / "Sales - Documents"
+    folder.mkdir(parents=True)
+
+    res = await _run(world, "write_file", {"path": str(_notes(folder)), "content": "x"})
+
+    assert res["error"] == "saved_for_approval" and world.calls == []
+
+
+@pytest.mark.parametrize("theirs, left, outcome", [
+    (b"Owner: Priya (on leave)\n", b"Owner: Priya (on leave)\n", ta.FAILED),
+    (b"Owner: Priya\nTheirs\n", b"Owner: Sam\nTheirs\n", ta.APPROVED),
+])
+async def test_an_edit_never_changes_a_line_its_card_did_not_show(world, synced, monkeypatch, theirs, left, outcome):
+    _file_tools_really_run(world, monkeypatch)
+    notes = _notes(synced.team)
+    await _run(world, "edit_file", _writes(notes)["edit_file"])
+    notes.write_bytes(theirs)
+
+    assert await _approve(await _only_saved()) == outcome
+    assert notes.read_bytes().replace(b"\r\n", b"\n") == left
+
+
+async def test_adding_to_a_file_that_was_renamed_does_not_make_a_second_one(world, synced, monkeypatch):
+    _file_tools_really_run(world, monkeypatch)
+    notes = _notes(synced.team)
+    await _run(world, "append_file", _writes(notes)["append_file"])
+    notes.rename(synced.team / "notes-2026.md")
+
+    assert await _approve(await _only_saved()) == ta.FAILED
+    assert not notes.exists() and world.calls == []
+
+
+async def test_an_argument_the_tool_does_not_take_still_gets_a_card(world, synced):
+    res = await _run(world, "write_file", {**_writes(_notes(synced.team))["write_file"], "reason": "weekly"})
+
+    assert res["error"] == "saved_for_approval"
+
+
+async def test_the_removed_lines_are_readable_whatever_encoding_the_call_names(world, synced):
+    notes = synced.team / "notes.md"
+    notes.write_bytes("Owner: Zoë\n".encode("utf-8"))
+
+    await _run(world, "write_file", {"path": str(notes), "content": "Owner: Sam\n", "encoding": "latin-1"})
+
+    assert _changes(await _only_saved(), "remove") == ["Owner: Zoë"]
+
+
+async def test_two_text_changes_of_one_file_approved_together_are_written_in_turn(world, synced, monkeypatch):
+    running = []
+
+    async def execute_tool(name, inputs, **kwargs):
+        assert not running, "two writes of one file at once lose one of them"
+        running.append(name)
+        await asyncio.sleep(0.05)
+        running.pop()
+        return {"ok": True}
+
+    monkeypatch.setattr(app, "execute_tool", execute_tool)
+    notes = _notes(synced.team)
+    for line in ("one", "two"):
+        await _run(world, "append_file", {"path": str(notes), "content": line})
+
+    outcomes = await asyncio.gather(*map(_approve, await ta.list_for_task("task-1")))
+
+    assert outcomes == [ta.APPROVED, ta.APPROVED]
+
+
+def test_the_synced_folders_are_read_from_the_onedrive_registry_keys(monkeypatch):
+    import shared_changes
+
+    keys = {"a": {"MountPoint": "C:/One","UrlNamespace": "https://one/"}, "broken": {}}
+
+    class Key:
+        def __init__(self, values):
+            self.values = values
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+    def query(key, name):
+        if name not in key.values:
+            raise FileNotFoundError(name)
+        return key.values[name], 1
+
+    fake = SimpleNamespace(
+        HKEY_CURRENT_USER=object(), QueryValueEx=query,
+        OpenKey=lambda parent, name: Key(keys.get(name, {})),
+        QueryInfoKey=lambda root: (len(keys), 0, 0), EnumKey=lambda root, i: list(keys)[i])
+    monkeypatch.setitem(sys.modules, "winreg", fake)
+
+    assert shared_changes._sync_mounts() == [("C:/One","https://one/")]
+
+
+def test_one_file_named_with_and_without_url_escapes_is_one_file():
+    import shared_changes
+
+    assert shared_changes._address(TEAM_URL) == shared_changes._address(TEAM_URL.replace("%20", " "))
+
+
+def test_a_personal_onedrive_address_is_ones_own(world):
+    import shared_changes
+
+    assert not shared_changes.needs_approval("update_pptx", {"file_path": "https://d.docs.live.net/abc/x.pptx"})
+
+
+def test_an_address_that_cannot_be_read_back_is_left_empty(world, monkeypatch):
+    import shared_changes
+
+    def fail(*_, **__):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(world.graph, "get", fail)
+
+    assert shared_changes._item_address({"drive_id": "team", "id": TEAM_ITEM}) == ""

@@ -2,6 +2,7 @@
 (see task_approvals): uploads into a folder that is not the user's own, team notebooks, shared decks
 and text files in a team folder that OneDrive syncs to this computer.
 So is any upload of a file the run would have to ask to read, since it has nobody to ask.
+Downloading onto, or recalculating, a file in a team folder cannot be shown, so the run reports it instead.
 
 The card shows what would be written and where. It runs only if what it changes is still as shown.
 A move or copy inside a shared drive is saved by task_approvals as a copy, like any other file move.
@@ -11,6 +12,7 @@ import asyncio
 import contextlib
 import difflib
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -39,6 +41,10 @@ _FILE_TOOLS = _DECK_TOOLS | {"update_docx"}  # every tool that writes a OneDrive
 TEXT_TOOLS = frozenset({"write_file", "edit_file", "append_file"})
 _NEW_OFFICE_TOOLS = frozenset({"create_pptx", "create_docx", "create_excel"})
 TOOLS = _NOTEBOOK_TOOLS | _FILE_TOOLS | TEXT_TOOLS | {"file_upload"}
+# Tools that change a local file and have no card: the argument that names the file.
+_LOCAL_WRITERS = {"download_onedrive_file": "local_path", "recalc_excel": "file_path"}
+# Where OneDrive on a Mac keeps team folders. There is no registry to ask there.
+_MAC_TEAM_FOLDER = "/library/cloudstorage/onedrive-sharedlibraries"
 _SYNC_KEY = r"Software\SyncEngines\Providers\OneDrive"
 # The Office app each tool edits when its target is the file open there.
 _OPEN_APPS = {**dict.fromkeys(_DECK_TOOLS, ("ppt", "presentation")),
@@ -130,23 +136,35 @@ def _sync_mounts() -> list[tuple[str, str]]:
 
 def _web_address(path: str) -> str:
     """Where OneDrive syncs a local file to, or "" when it does not. The innermost synced folder counts:
-    a team library is often synced inside the user's own OneDrive folder."""
+    a team library is often synced inside the user's own OneDrive folder. Folders are compared as folders,
+    not as text, since one file can be spelled many ways (long-path prefix, network share of this computer)."""
     if not path:
         return ""
-    full = os.path.realpath(path)
-    found = ("", "")
+    mounts = []
     for folder, url in _sync_mounts():
-        root = os.path.realpath(folder)
-        inside = os.path.normcase(full).startswith(os.path.normcase(root).rstrip(os.sep) + os.sep)
-        if inside and len(root) > len(found[0]):
-            found = (root, url)
-    root, url = found
-    return url.rstrip("/") + "/" + quote(os.path.relpath(full, root).replace(os.sep, "/")) if root else ""
+        with contextlib.suppress(OSError):
+            mounts.append((os.stat(folder), url))
+    current, below = os.path.realpath(path), []
+    while mounts and os.path.dirname(current) != current:
+        below.insert(0, os.path.basename(current))
+        current = os.path.dirname(current)
+        try:
+            here = os.stat(current)
+        except OSError:  # a folder the change would create
+            continue
+        for root, url in mounts:
+            if os.path.samestat(here, root):
+                return url.rstrip("/") + "/" + quote("/".join(below))
+    return ""
 
 
 def _is_shared(ref: str) -> bool:
     """True for a file, named by web address or local path, that other people see."""
-    return _is_shared_address(ref if _is_web(ref) else _web_address(ref))
+    if _is_web(ref):
+        return _is_shared_address(ref)
+    if ref and _MAC_TEAM_FOLDER in os.path.realpath(ref).replace(os.sep, "/").lower():
+        return True
+    return _is_shared_address(_web_address(ref))
 
 
 def _address(ref: str) -> str:
@@ -201,6 +219,9 @@ def needs_approval(tool: str, inputs: dict) -> bool:
             return False
         if tool in TEXT_TOOLS:
             return _is_shared(str(inputs.get("path") or ""))
+        if tool in _LOCAL_WRITERS:
+            path = str(inputs.get(_LOCAL_WRITERS[tool]) or "")
+            return _is_shared(os.path.expanduser(path) if tool == "download_onedrive_file" else path)
         if tool in _NEW_OFFICE_TOOLS:
             return _is_shared(str(inputs.get("file_path") or ""))
         if tool in _OPEN_APPS:
@@ -301,8 +322,33 @@ def _text_lines(path: str, encoding: str) -> list[str]:
     except FileNotFoundError:
         return []
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
-        encoding = "utf-16"
-    return data.decode(encoding, errors="replace").splitlines()
+        return data.decode("utf-16", errors="replace").splitlines()
+    try:  # what the file is, not what the call says it is
+        return data.decode("utf-8-sig").splitlines()
+    except UnicodeDecodeError:
+        return data.decode(encoding, errors="replace").splitlines()
+
+
+def _try_on_copy(tool: str, inputs: dict, path: str) -> tuple[str, list[dict]]:
+    """(the tool's own error, the lines it would remove and add), so the card shows exactly what it does."""
+    from skills.file_ops import tools as files
+
+    handler = getattr(files, f"_tool_{tool}")
+    accepted = inspect.signature(handler).parameters  # the app drops other arguments before the call
+    encoding = inputs.get("encoding") or "utf-8"
+    with tempfile.TemporaryDirectory() as scratch:
+        copy = os.path.join(scratch, os.path.basename(path))
+        if os.path.isfile(path):
+            shutil.copyfile(path, copy)
+        out = handler(**{**{k: v for k, v in inputs.items() if k in accepted}, "path": copy})
+        if out.get("error"):
+            return out["error"].replace(copy, path), []
+        before, after = _text_lines(path, encoding), _text_lines(copy, encoding)
+    changes: list[dict] = []
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, before, after).get_opcodes():
+        if op != "equal":
+            changes += _lines("remove", "\n".join(before[i1:i2])) + _lines("add", "\n".join(after[j1:j2]))
+    return "", changes
 
 
 def _text_card(tool: str, inputs: dict) -> tuple[dict | None, dict | None]:
@@ -315,31 +361,26 @@ def _text_card(tool: str, inputs: dict) -> tuple[dict | None, dict | None]:
     name = os.path.basename(path)
     if task_approvals.has_hidden_characters(name):
         return _UNDESCRIBED
-    encoding = inputs.get("encoding") or "utf-8"
     existed = os.path.isfile(path)
     digest = _digest(path) if existed else ""
-    # The change is tried on a copy, so the card has the tool's own errors and exactly what it would do.
-    with tempfile.TemporaryDirectory() as scratch:
-        copy = os.path.join(scratch, name)
-        if existed:
-            shutil.copyfile(path, copy)
-        out = getattr(files, f"_tool_{tool}")(**{**inputs, "path": copy})
-        if out.get("error"):
-            return None, {"error": out["error"].replace(copy, path)}
-        before, after = _text_lines(path, encoding), _text_lines(copy, encoding)
-    changes: list[dict] = []
-    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, before, after).get_opcodes():
-        if op != "equal":
-            changes += _lines("remove", "\n".join(before[i1:i2])) + _lines("add", "\n".join(after[j1:j2]))
-    # Only a whole rewrite depends on the file being as it was: an edit finds its own text again.
-    pinned = {"sha256": digest} if tool == "write_file" else {}
+    error, changes = _try_on_copy(tool, inputs, path)
+    if error:
+        return None, {"error": error}
+    # A rewrite depends on the whole file, an edit on the lines it replaces, an append on neither.
+    pinned = {"existed": existed}
+    if tool == "write_file":
+        pinned["sha256"] = digest
+    elif tool == "edit_file":
+        pinned["removes"] = _removed(changes)
+    source = json.dumps(inputs, indent=2)
+    if len(changes) > page_approvals._CHANGES_SHOWN and _removed(changes):
+        source += "\n\nEvery line this removes:\n" + "\n".join(_removed(changes))
     return _card(
         f"{'Update' if existed else 'Create'} {name}", "update" if existed else "create",
         f"in the shared folder {os.path.basename(os.path.dirname(path))}",
         changes or [{"op": "context", "text": "Only spacing or blank lines change"}],
-        json.dumps(inputs, indent=2),
+        source,
         {"name": name, "path": path, "address": _address(path), **pinned},
-        link_name=name, link_url=_web_address(path) if existed else "",
     ), None
 
 
@@ -512,13 +553,19 @@ def problem(row: dict) -> str:
     if not saved:
         return ""
     if row["tool"] in TEXT_TOOLS:
-        if "sha256" not in saved:
-            return ""
         try:
-            now = _digest(saved["path"]) if os.path.exists(saved["path"]) else ""
+            there = os.path.exists(saved["path"])
+            if saved.get("existed") and not there:
+                return "The file is gone or was renamed, so nothing was done."
+            if "sha256" in saved and (_digest(saved["path"]) if there else "") != saved["sha256"]:
+                return changed.format("The file")
+            if "removes" in saved:
+                error, changes = _try_on_copy(row["tool"], inputs, saved["path"])
+                if error or _removed(changes) != saved["removes"]:
+                    return "The file no longer holds what this request showed it would replace, so nothing was done."
         except OSError as exc:
             raise task_approvals.SourceUnreadable() from exc
-        return "" if now == saved["sha256"] else changed.format("The file")
+        return ""
     if row["tool"] in _FILE_TOOLS:
         now = None
         with contextlib.suppress(Exception):
