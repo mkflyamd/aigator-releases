@@ -479,7 +479,7 @@ def warm_agent_caches() -> None:
 
 def codex_config_routes_to_gateway(profile: dict) -> bool:
     """Whether Codex's own config selects a provider hosted on the profile's
-    gateway (AMD's Codex build is set up this way and refuses other providers,
+    gateway (the bundled Codex build is set up this way and refuses other providers,
     so AI Gator leaves its launch alone)."""
     import tomllib
     from urllib.parse import urlparse
@@ -873,7 +873,7 @@ def build_opencode_bare_env() -> dict[str, str]:
     # options.thinking.blockBinding = False on every Claude model: OpenCode
     # auto-enables Anthropic's "adaptive thinking" block-binding beta
     # (thinking.block_binding on the wire) for Claude models whose version is
-    # 5.1+ (e.g. Claude-Sonnet-5.5), but AMD's Anthropic-native gateway
+    # 5.1+ (e.g. Claude-Sonnet-5.5), but the gateway
     # rejects that field with "thinking.adaptive.block_binding: Extra inputs
     # are not permitted" (confirmed directly against the real gateway with
     # the official anthropic Python SDK - thinking:{type:"adaptive"} alone
@@ -909,7 +909,7 @@ def build_opencode_bare_env() -> dict[str, str]:
         enabled_providers.append("gator-gateway")
         provider["gator-gateway"] = {
             "npm": "@ai-sdk/openai-compatible",
-            "name": "Gator AMD Gateway",
+            "name": "Gator Gateway",
             "options": _provider_options(unified_url),
             "models": {m: {"name": m, "attachment": True,
                            "modalities": {"input": ["text", "image"], "output": ["text"]}}
