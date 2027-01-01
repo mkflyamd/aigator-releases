@@ -153,6 +153,7 @@ function makeEnv(activeTab) {
     window: { __CSRF_TOKEN__: 'aigator-fake-api-key' },
     _activeTabId: activeTab,
     _chatTaskIds: new Map(),
+    _doSendLive: new Set(),
     _pendingSandboxFollowUps: new Map(),
     _pendingSandboxCards: new Map(),
     _tabsWithUpdates: new Set(),
@@ -175,12 +176,14 @@ function makeEnv(activeTab) {
   [
     '_focusApprovalButton',
     '_sandboxFollowUpText',
+    '_holdSandboxFollowUp',
     '_sendSandboxFollowUp',
     '_flushSandboxFollowUp',
     '_markTabNeedsAttention',
     '_scopeLabel',
     '_scopeButtonSpecs',
     '_showSandboxApproval',
+    '_postSandboxAnswer',
     '_renderTabSandboxCards',
   ].forEach((n) => vm.runInContext(extract(n), ctx));
   return { ctx, messages, input, form, toasts, fetches, calls };
@@ -415,6 +418,14 @@ const flush = async () => {
   assert.deepStrictEqual(env8.form.sent, ['follow up A']);
   // The user's draft is back in the composer after the send.
   assert.strictEqual(env8.input.textContent, 'my unfinished draft');
+
+  // A send still waiting for its task id holds the follow-up too: the server would refuse a second turn.
+  const envLive = makeEnv('tab-1');
+  envLive.ctx._doSendLive.add('tab-1');
+  envLive.ctx._sendSandboxFollowUp('tab-1', 'second approval');
+  await flush();
+  assert.strictEqual(envLive.form.submits, 0);
+  assert.strictEqual(envLive.ctx._pendingSandboxFollowUps.get('tab-1'), 'second approval');
 
   // A sandbox follow-up goes first; the queued messages are drained only when none is waiting.
   assert.deepStrictEqual(

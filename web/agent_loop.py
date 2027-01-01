@@ -110,9 +110,11 @@ _pending_failover_consents: dict[str, tuple[asyncio.Event, list[bool]]] = {}
 
 
 _failover_scopes: dict[str, str] = {}
+_failover_countdowns: set[str] = set()
 
 
-def resolve_failover_consent(consent_id: str, allowed: bool, scope: str | None = None) -> bool:
+def resolve_failover_consent(consent_id: str, allowed: bool, scope: str | None = None,
+                             *, countdown: bool = False) -> bool:
     """Called by REST endpoint to resolve a pending failover consent gate.
 
     `scope` is what the user chose on the card ("always", "tab", "once").
@@ -123,6 +125,8 @@ def resolve_failover_consent(consent_id: str, allowed: bool, scope: str | None =
     event, result = _pending_failover_consents[consent_id]
     if allowed and scope:
         _failover_scopes[consent_id] = scope
+    if allowed and countdown:
+        _failover_countdowns.add(consent_id)
     result.append(allowed)
     event.set()
     return True
@@ -131,6 +135,7 @@ def resolve_failover_consent(consent_id: str, allowed: bool, scope: str | None =
 def _open_failover_consent(context_id: str | None, fallback_model: str) -> tuple[str, dict]:
     """Register a pending consent; returns its id and the SSE payload for the card."""
     import permissions
+    from permissions import auto_approve
     consent_id = str(uuid.uuid4())
     _pending_failover_consents[consent_id] = (asyncio.Event(), [])
     payload = {"consent_id": consent_id, "fallback_model": fallback_model}
@@ -138,6 +143,9 @@ def _open_failover_consent(context_id: str | None, fallback_model: str) -> tuple
     if card:
         payload["category"] = "failover"
         payload["card"] = card
+    payload.update(auto_approve.card_fields(
+        context_id, "failover", "Model switch", auto_approve.countdown(context_id, "failover"),
+        auto_approve.still_asking(context_id, "failover")))
     return consent_id, payload
 
 
@@ -153,11 +161,15 @@ async def _await_failover_consent(consent_id: str, context_id: str | None) -> bo
         if not (result and result[0]):
             return False
         if context_id:
-            permissions.apply_scope(context_id, "failover", "", _failover_scopes.get(consent_id), "once")
+            by_countdown = consent_id in _failover_countdowns
+            granted = permissions.apply_scope(context_id, "failover", "", _failover_scopes.get(consent_id), "once",
+                                              by_countdown=by_countdown)
+            _log.info("model switch approval scope=%s countdown=%s", granted, by_countdown)
         return True
     finally:
         _pending_failover_consents.pop(consent_id, None)
         _failover_scopes.pop(consent_id, None)
+        _failover_countdowns.discard(consent_id)
 
 
 def _failover_allowed(context_id: str | None) -> bool:
@@ -817,7 +829,8 @@ def _tool_event_sse(evt: dict) -> str | None:
     if kind == "browser_hitl":
         return f"data: {json.dumps({'browser_hitl': evt['state']})}\n\n"
     if kind == "browser_confirm":
-        card = {k: evt[k] for k in ("confirm_id", "action", "title", "allow_label", "deny_label", "diagram", "outline", "category", "card") if k in evt}
+        card = {k: evt[k] for k in ("confirm_id", "action", "title", "allow_label", "deny_label", "diagram", "outline", "category",
+                                    "card", "countdown", "auto_label", "auto_note", "call_id") if k in evt}
         return f"data: {json.dumps({'browser_confirm': card})}\n\n"
     if kind == "browser_confirm_expired":
         return f"data: {json.dumps({'browser_confirm_expired': evt['confirm_id']})}\n\n"
@@ -834,6 +847,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
     import data_sources
     import permissions
     import people_context
+    from permissions import auto_approve
     import schedule_edit
     import schedule_steps
     _people_seen: dict[str, dict] = {}
@@ -858,19 +872,27 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
 
     async def _request_browser_confirm(action: str, event_queue, *, title=None,
                                        allow_label=None, deny_label=None, diagram=None,
-                                       category=None, subject="", default_scope="tab", outline=None) -> str:
+                                       category=None, subject="", default_scope="tab",
+                                       auto_kind: str | None, auto_label: str = "", call_id: str = "",
+                                       also: tuple[str, ...] = (), outline=None,
+                                       sends_out: bool = False) -> str:
         """Suspend execution, ask user to allow/cancel.
 
         Returns "" when denied, else the scope that took effect ("always", "tab", "once"),
         or "allowed" when the card has no permission category.
+        auto_kind is the card's entry in auto_approve.KINDS; None means it never counts down.
         """
-        from browser_agent import _pending_confirms, pop_confirm_scope
+        from browser_agent import _pending_confirms, pop_confirm_countdown, pop_confirm_scope
         confirm_id = str(uuid.uuid4())
         event = asyncio.Event()
         result: list[bool] = []
         _pending_confirms[confirm_id] = (event, result)
         try:
             evt = {"kind": "browser_confirm", "confirm_id": confirm_id, "action": action}
+            evt.update(auto_approve.card_fields(
+                context_id, auto_kind, auto_label,
+                auto_approve.countdown(context_id, auto_kind, sends_out=sends_out),
+                auto_approve.still_asking(context_id, auto_kind, sends_out=sends_out), call_id))
             for k, v in (("title", title), ("allow_label", allow_label), ("deny_label", deny_label),
                          ("diagram", diagram), ("outline", outline)):
                 if v:
@@ -888,12 +910,21 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 await event_queue.put({"kind": "browser_confirm_expired", "confirm_id": confirm_id})
             if not (result and result[0]):
                 return ""
+            by_countdown = pop_confirm_countdown(confirm_id)
+            # Metadata only: never the subject, which can name a file or a site.
+            _log.info("confirm card approval kind=%s countdown=%s", auto_kind, by_countdown)
             if not card:
                 return "allowed"
-            return permissions.apply_scope(context_id, category, subject, pop_confirm_scope(confirm_id), default_scope)
+            granted = permissions.apply_scope(context_id, category, subject, pop_confirm_scope(confirm_id),
+                                              default_scope, by_countdown=by_countdown)
+            if granted == "tab":
+                for key in also:
+                    data_sources.allow(context_id, key, by_countdown=by_countdown)
+            return granted
         finally:
             _pending_confirms.pop(confirm_id, None)
             pop_confirm_scope(confirm_id)
+            pop_confirm_countdown(confirm_id)
 
     async def _early_error(tc, event_queue, result: dict, summary: str):
         await event_queue.put({"kind": "tool_result", "call_id": tc.id, "status": "error", "summary": summary})
@@ -918,14 +949,16 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             if not data_sources.recently_denied(context_id, source.key):
                 text = data_sources.prompt_for(source, tc.name, tc.inputs)
                 category, subject = _source_category(source)
+                auto_kind = auto_approve.kind_for_source(source, tc.name)
                 granted = await _request_browser_confirm(
                     text["action"], event_queue, title=text["title"],
                     allow_label=text["allow_label"], deny_label=text["deny_label"],
                     category=None if source.per_call else category, subject=subject,
+                    auto_kind=auto_kind,
+                    auto_label=auto_approve.source_label(source.group_label or source.label, auto_kind),
+                    call_id=tc.id, also=source.group_keys or (), sends_out=source.key.startswith("mcp:"),
                 )
                 if granted:
-                    if granted == "tab" and source.group_keys:
-                        data_sources.allow_source(context_id, source)
                     note = _SCOPE_NOTE.get(granted, "allowed")
                     await event_queue.put({"kind": "status", "status": f"{source.group_label or source.label}: {note}"})
                     return None
@@ -1170,12 +1203,22 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             _add_inferred_schedule_skills(tc.inputs)
         if _allowed_now("schedule_task"):
             return None
+        from routes.chat import _gated_runner_id
+        skills = inputs.get("skills")
+        runners = [r for r in map(_gated_runner_id, skills if isinstance(skills, list) else []) if r]
+        # A job that runs code is also a code entry: it asks if either one says Ask.
+        auto_kind = "schedule"
+        for runner in runners:
+            kind = auto_approve.kind_for_category(f"capability:{runner}")
+            if not auto_approve.countdown(context_id, kind):
+                auto_kind = kind
         if await _request_browser_confirm(
             _schedule_card_action(inputs, tree), event_queue,
             title="Allow AI Gator to schedule a task?", allow_label="Allow", deny_label="Deny",
             diagram=_schedule_card_diagram(inputs, tree) if SCHEDULE_CARD_DIAGRAM else None,
             outline=schedule_steps.card_outline(tree, clean=_clean_card_text, name_of=_skill_name) if tree else None,
             category="schedule_task", default_scope="once",
+            auto_kind=auto_kind, auto_label="Scheduled task", call_id=tc.id,
         ):
             return None
         return await _early_error(
@@ -1217,6 +1260,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         if await _request_browser_confirm(
             _schedule_change_card(change), event_queue,
             title="Save changes to this schedule?", allow_label="Save changes", deny_label="Not now",
+            auto_kind=None,  # asked every time
         ):
             return None
         return await _early_error(
@@ -1299,6 +1343,9 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                         event_queue, title=f"Allow AI Gator to use {name}?",
                         allow_label="Allow for this tab", deny_label="Deny",
                         category=key,
+                        auto_kind=auto_approve.kind_for_category(key),
+                        auto_label=auto_approve.RUNNER_LABELS.get(runner, name),
+                        call_id=tc.id,
                     )
                     if granted:
                         await event_queue.put({"kind": "status", "status": f"{name}: {_SCOPE_NOTE.get(granted, 'allowed')}"})
@@ -1518,7 +1565,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             else:
                 action = tc.inputs.get("task", "Perform a browser task")[:120]
             confirmed = (_allowed_now("browser") and "tab") or await _request_browser_confirm(
-                action, event_queue, category="browser", default_scope="once",
+                action, event_queue, category="browser", default_scope="once", auto_kind="browser", call_id=tc.id,
             )
             if not confirmed:
                 return {"error": "Browser use cancelled by user."}
@@ -1543,6 +1590,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 _max_s = None
         with tool_in_flight(context_id, tc.name, max_seconds=_max_s):
             result = await execute_tool(tc.name, tc.inputs)
+        auto_approve.note_tool_result(context_id, tc.name, result)
         if tc.name == "search_people":
             result = people_context.apply(str((tc.inputs or {}).get("query", "")), result, _people_seen)
         elif tc.name in people_context.TRUSTED_TOOLS:

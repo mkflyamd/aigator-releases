@@ -91,7 +91,7 @@ def test_status(client, cfg, monkeypatch):
                    "require_pinned_installs": False, "approved_digests": None, "blocked_data_flows": [],
                    "block_bundle_stdio_mcp": False, "persistent_permissions": "allow",
                    "host_mcp_user_consent": True, "host_mcp_exceptions": [],
-                   "agent_messaging": "allow", "self_chat_autosend": "allow"},
+                   "agent_messaging": "allow", "self_chat_autosend": "allow", "auto_approve": "allow"},
     }
 
 
@@ -123,3 +123,16 @@ def test_status_opted_out_is_effective_value(client, cfg, monkeypatch):
     body = client.get("/api/sandbox/status").json()
     assert body["opted_out"] is False
     assert body["policy"]["require_sandbox"] is True
+
+
+@pytest.mark.parametrize("extra,countdown", [({"countdown": True}, True), ({}, False)])
+def test_an_approval_says_whether_a_countdown_made_it(client, csrf, caplog, extra, countdown):
+    import logging
+
+    req = approvals.create("tab-a", [], [], ["example.com"])
+    with caplog.at_level(logging.INFO):
+        res = client.post(f"/api/sandbox/requests/{req.id}/approve", json={"context_id": "tab-a", **extra},
+                          headers=csrf)
+    assert res.status_code == 200
+    assert approvals.lookup("tab-a", [], [], ["example.com"])[1].by_countdown is countdown
+    assert f"countdown={countdown}" in caplog.text and "example.com" not in caplog.text

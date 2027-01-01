@@ -6163,23 +6163,28 @@ body.gator-chat-expanded .gator-expand-btn {
    widths (skills 40px, people 63px, openfile 92px, pinref 82px, 5.6px gaps,
    24px padding) plus a small buffer, so hints only hide when they'd
    actually stop fitting. */
-@container (max-width: 320px) {
+@container (max-width: 400px) {
   .input-guide-bottom .guide-hint-openfile {
     display: none;
   }
 }
-@container (max-width: 230px) {
+@container (max-width: 310px) {
   .input-guide-bottom .guide-hint-people {
     display: none;
   }
 }
-@container (max-width: 160px) {
+@container (max-width: 240px) {
   .input-guide-bottom .guide-hint-skills {
     display: none;
   }
 }
-@container (max-width: 110px) {
+@container (max-width: 190px) {
   .input-guide-bottom .guide-hint-pinref {
+    display: none;
+  }
+}
+@container (max-width: 110px) {
+  .input-guide-bottom .guide-hint-mode {
     display: none;
   }
 }
@@ -29067,4 +29072,133 @@ body.tab-fullscreen {
   font-size: 0.8rem;
   color: var(--text);
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
+}
+
+/* ── Auto approve ─────────────────────────────────────── */
+/* The mode switch: quiet text at the left of the composer's top row. */
+.aa-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-right: auto;
+  padding: 1px 7px;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-dim);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.aa-mode:hover {
+  background: var(--surface2);
+  border-color: var(--border2);
+  color: var(--text);
+}
+.aa-mode svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.aa-mode .aa-icon-ask,
+.aa-mode.ask .aa-icon-auto {
+  display: none;
+}
+.aa-mode.ask .aa-icon-ask {
+  display: inline;
+}
+.aa-mode.off {
+  opacity: 0.55;
+}
+.aa-mode[hidden],
+#aa-hint[hidden],
+#aa-reset[hidden] {
+  display: none;
+}
+/* The approve button fills up while its card counts down. */
+.aa-count {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  min-width: 128px;
+  font-variant-numeric: tabular-nums;
+  border-color: var(--accent) !important;
+  background: transparent !important;
+  color: var(--text) !important;
+}
+.aa-count::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--aa-p, 0%);
+  background: color-mix(in srgb, var(--accent) 38%, transparent);
+  z-index: -1;
+  transition: width 0.2s linear;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aa-count::before {
+    display: none;
+  }
+}
+.aa-foot {
+  width: 100%;
+  margin-top: 0.6rem;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-size: 0.75rem;
+  color: var(--text-dim);
+}
+.aa-note {
+  margin-top: 6px;
+  font-size: 0.75rem;
+  color: var(--text-dim);
+}
+.aa-error,
+.srow-sub.aa-error {
+  display: block;
+  color: var(--danger);
+}
+.aa-error[hidden] {
+  display: none;
+}
+.permission-mode-desc.aa-error,
+.aa-error {
+  font-size: 0.78rem;
+}
+.aa-value {
+  flex-shrink: 0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text);
+}
+#aa-settings .seg-btn {
+  min-width: 56px;
+}
+.aa-locked-head {
+  margin-top: 10px;
+  color: var(--text);
+}
+.aa-locked-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.aa-tag {
+  margin-left: auto;
+  flex: none;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  font-size: 0.68rem;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.tool-call-card .aa-tag + .tc-detail {
+  margin-left: 0;
 }

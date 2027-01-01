@@ -10,8 +10,10 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+import data_sources
 import permissions
-from permissions import registry
+from permissions import auto_approve, registry
+from sandbox import approvals
 from security import verify_csrf
 
 router = APIRouter()
@@ -76,4 +78,53 @@ def remove_permission_rule(rule_id: str):
 @router.delete("/api/permissions/rules", dependencies=[Depends(verify_csrf)])
 def remove_all_permission_rules():
     permissions.remove_all_rules()
+    return {"ok": True}
+
+
+class AutoApproveEntry(BaseModel):
+    id: str
+    setting: Literal["ask", "allow"]
+
+
+def _change_list(change):
+    if not auto_approve.editable():
+        raise HTTPException(status_code=409, detail="Your administrator has locked this list.")
+    try:
+        change()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return {"ok": True}
+
+
+@router.get("/api/auto-approve", dependencies=[Depends(verify_csrf)])
+def auto_approve_state():
+    return {
+        "available": auto_approve.available(),
+        "editable": auto_approve.editable(),
+        "kinds": [{"id": k.id, "label": k.label, "description": k.description, "default": k.default,
+                   "setting": auto_approve.setting(k.id), "locked": k.locked} for k in auto_approve.KINDS],
+    }
+
+
+@router.post("/api/auto-approve/kinds", dependencies=[Depends(verify_csrf)])
+def set_auto_approve_entry(body: AutoApproveEntry):
+    if not auto_approve.is_editable_kind(body.id):
+        raise HTTPException(status_code=404, detail="That entry cannot be changed.")
+    return _change_list(lambda: auto_approve.set_setting(body.id, body.setting))
+
+
+@router.delete("/api/auto-approve/kinds", dependencies=[Depends(verify_csrf)])
+def reset_auto_approve_list():
+    return _change_list(auto_approve.reset_settings)
+
+
+class AskFirst(BaseModel):
+    context_id: str
+
+
+@router.post("/api/auto-approve/ask-first", dependencies=[Depends(verify_csrf)])
+def ask_first(body: AskFirst):
+    """The chat switched to Ask first: what countdowns approved in it is asked again."""
+    data_sources.revoke_countdown_grants(body.context_id)
+    approvals.drop_countdown(body.context_id)
     return {"ok": True}

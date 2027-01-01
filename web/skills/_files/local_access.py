@@ -9,6 +9,7 @@ import os
 from collections.abc import Callable
 
 import permissions
+from permissions import auto_approve
 from config import OUTPUTS_DIR
 from sandbox import approvals
 from sandbox.paths import PathNotGrantable, is_within, normalize_grant_paths
@@ -59,6 +60,8 @@ def require_local_read(
         return checked, {"error": _DENIED_MSG}
     if status == "expired":
         return checked, {"error": _EXPIRED_MSG}
+    # An upload puts the file where others may see it, so it follows the shared-changes entry.
+    kind = "shared" if tool == "file_upload" else None
     label = destination_label()
     if not label:
         return checked, {"error": "Could not identify the destination folder, so no approval was requested. "
@@ -70,6 +73,9 @@ def require_local_read(
         "network_hosts": [], "context_id": req.context_id, "tool": tool,
         "destination": label, "card": permissions.sandbox_card(tool),
     }
+    card.update(auto_approve.card_fields(
+        context_id, kind, "File upload (change)", auto_approve.countdown(context_id, kind),
+        auto_approve.still_asking(context_id, kind)))
     return checked, {
         "approval_required": True, "request_id": req.id, "read_paths": card["read_paths"],
         "message": _ASK_MSG.format(tool=tool), "_sandbox_approval": card,

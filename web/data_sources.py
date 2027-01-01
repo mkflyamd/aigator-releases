@@ -338,11 +338,16 @@ def sensitivity_markers(data: dict) -> list[str]:
 
 _LOCK = threading.Lock()
 _ALLOWED: set[tuple[str, str]] = set()
+_BY_COUNTDOWN: set[tuple[str, str]] = set()  # grants no click made; "Ask first" takes them back
 _DENIED: dict[tuple[str, str], float] = {}
 
 
-def allow(context_id: str, key: str) -> None:
+def allow(context_id: str, key: str, *, by_countdown: bool = False) -> None:
     with _LOCK:
+        if not by_countdown:
+            _BY_COUNTDOWN.discard((context_id, key))
+        elif (context_id, key) not in _ALLOWED:
+            _BY_COUNTDOWN.add((context_id, key))
         _ALLOWED.add((context_id, key))
         _DENIED.pop((context_id, key), None)
 
@@ -383,9 +388,17 @@ def recently_denied(context_id: str, key: str, window_s: float = _DENY_WINDOW_S)
     return at is not None and (time.monotonic() - at) < window_s
 
 
+def revoke_countdown_grants(context_id: str) -> None:
+    with _LOCK:
+        mine = {e for e in _BY_COUNTDOWN if e[0] == context_id}
+        _ALLOWED.difference_update(mine)
+        _BY_COUNTDOWN.difference_update(mine)
+
+
 def end_for_tab(context_id: str) -> None:
     with _LOCK:
         _ALLOWED.difference_update({e for e in _ALLOWED if e[0] == context_id})
+        _BY_COUNTDOWN.difference_update({e for e in _BY_COUNTDOWN if e[0] == context_id})
         for k in [k for k in _DENIED if k[0] == context_id]:
             del _DENIED[k]
 
@@ -393,4 +406,5 @@ def end_for_tab(context_id: str) -> None:
 def _reset() -> None:
     with _LOCK:
         _ALLOWED.clear()
+        _BY_COUNTDOWN.clear()
         _DENIED.clear()

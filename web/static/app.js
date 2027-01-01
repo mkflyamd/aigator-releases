@@ -4306,7 +4306,8 @@ function saveHistory(hist) {
 const _SLACK_POISON =
   /go to (Settings|the Settings).*slack|refresh your (slack )?token|sign.?in to slack|reconnect slack|your slack session (has )?expired|re-authenticate (with )?slack/i;
 function _sanitizeHistory(hist) {
-  return hist.map((m) => {
+  // autoApproved is what the page lists under a reply; it never goes to the model.
+  return hist.map(({ autoApproved, ...m }) => {
     if (m.role !== 'assistant' || typeof m.content !== 'string') return m;
     if (!_SLACK_POISON.test(m.content)) return m;
     // Replace the poisoned Slack text with corrected info
@@ -4316,6 +4317,28 @@ function _sanitizeHistory(hist) {
     );
     return { ...m, content: cleaned };
   });
+}
+
+function _appendAutoApprovedLine(container, labels) {
+  const text = window.GatorAutoApprove?.savedLine(labels);
+  if (!text) return;
+  const foot = document.createElement('div');
+  foot.className = 'aa-foot';
+  foot.textContent = text;
+  container.appendChild(foot);
+}
+// Why a card still asks while auto-approve is on.
+// Labels approved for this chat since the last look join the reply's own list.
+function _listAutoApproved(tabId, labels) {
+  window.GatorAutoApprove?.take(tabId).forEach((label) => labels.add(label));
+  return [...labels];
+}
+
+function _autoNoteLine(text) {
+  const note = document.createElement('div');
+  note.className = 'aa-note';
+  note.textContent = text;
+  return note;
 }
 
 function clearHistory() {
@@ -4694,16 +4717,19 @@ function _routeCardToTab(tabId, cardId, draw, { survivesTurn = false } = {}) {
     draw();
     return;
   }
+  if (window.GatorAutoApprove?.isCounting(cardId)) return;
   _markTabNeedsAttention(tabId, 'AI Gator needs your approval in another tab.');
 }
 
 function _resolveTabCard(tabId, cardId) {
   _pendingTabCards.get(tabId)?.delete(cardId);
+  window.GatorAutoApprove?.cancel(cardId);
 }
 
 function _expireTabCard(tabId, cardId) {
   const entry = _pendingTabCards.get(tabId)?.get(cardId);
   if (entry) entry.expired = true;
+  window.GatorAutoApprove?.cancel(cardId);
 }
 
 function _renderTabCards(tabId) {
@@ -5002,6 +5028,7 @@ function _initTabSystem() {
         prose.className = 'prose';
         prose.innerHTML = renderMarkdown(m.content || '');
         bubble.appendChild(prose);
+        _appendAutoApprovedLine(bubble, m.autoApproved);
       } else if (m.role === 'user') {
         bubble.innerHTML =
           _displayStore[_userTurnIdx] ||
@@ -5215,6 +5242,7 @@ function switchTab(tabId) {
         prose.className = 'prose';
         prose.innerHTML = renderMarkdown(m.content || '');
         bubble.appendChild(prose);
+        _appendAutoApprovedLine(bubble, m.autoApproved);
       } else if (m.role === 'user') {
         bubble.innerHTML =
           _displayStore[_userTurnIdx] ||
@@ -5380,6 +5408,7 @@ function closeTab(tabId) {
       _chatTaskIds.delete(tabId);
     }
     _inflightRequests.delete(tabId);
+    window.GatorAutoApprove?.forgetTab(tabId);
     _pendingSandboxFollowUps.delete(tabId);
     _pendingSandboxCards.delete(tabId);
     _pendingTabCards.delete(tabId);
@@ -5540,6 +5569,7 @@ function _tabRevealInfo(scroll, el) {
 function _renderTabBar() {
   const bar = document.getElementById('topbar-tabs') || document.getElementById('tab-bar');
   if (!bar) return;
+  window.GatorAutoApprove?.render();
   // Preserve tab bar horizontal scroll position across re-renders
   const prevScroll = bar.querySelector('.tab-scroll');
   const savedScrollLeft = prevScroll ? prevScroll.scrollLeft : 0;
@@ -12228,6 +12258,12 @@ function _sandboxFollowUpText(decision, requestId, tool = 'run_python') {
 // (the submit handler ignores sends while the tab is streaming).
 const _pendingSandboxFollowUps = new Map();
 
+// More than one decision can wait for the same tab; none is dropped.
+function _holdSandboxFollowUp(tabId, text) {
+  const held = _pendingSandboxFollowUps.get(tabId);
+  _pendingSandboxFollowUps.set(tabId, held ? `${held}\n${text}` : text);
+}
+
 async function _sendSandboxFollowUp(tabId, text) {
   if (tabId !== _activeTabId) {
     _showConnectivityToast(
@@ -12236,8 +12272,9 @@ async function _sendSandboxFollowUp(tabId, text) {
     );
     return;
   }
-  if (_chatTaskIds.has(tabId)) {
-    _pendingSandboxFollowUps.set(tabId, text);
+  // A send has no task id until the server answers; a second one would be refused.
+  if (_chatTaskIds.has(tabId) || _doSendLive.has(tabId)) {
+    _holdSandboxFollowUp(tabId, text);
     return;
   }
   const input = document.getElementById('chat-input');
@@ -15233,7 +15270,8 @@ function _showSandboxApproval(data, ownerTabId, reload) {
   if (!_pendingSandboxCards.has(cardTab)) _pendingSandboxCards.set(cardTab, new Map());
   _pendingSandboxCards.get(cardTab).set(requestId, data);
   if (ownerTabId && ownerTabId !== _activeTabId) {
-    _markTabNeedsAttention(ownerTabId, 'AI Gator needs your approval in another tab.');
+    if (!window.GatorAutoApprove?.isCounting(`sandbox:${requestId}`))
+      _markTabNeedsAttention(ownerTabId, 'AI Gator needs your approval in another tab.');
     return;
   }
   const seen = Array.from(document.querySelectorAll('[data-sandbox-request]')).some(
@@ -15336,6 +15374,8 @@ function _showSandboxApproval(data, ownerTabId, reload) {
       'Always allow lets these programs reach any host on the network, not only the ones listed, when working in these folders. Programs such as git and npm run scripts stored in the project, so those scripts get the same access. You can remove it in Settings.';
     body.appendChild(risk);
   }
+  const why = window.GatorAutoApprove?.note(data, cardTab);
+  if (why) body.appendChild(_autoNoteLine(why));
 
   const actions = document.createElement('div');
   actions.className = 'gcc-actions';
@@ -15380,45 +15420,8 @@ function _showSandboxApproval(data, ownerTabId, reload) {
   const decide = async (decision, scope = 'tab') => {
     if (deny.disabled) return;
     setBusy(true);
-    const post = () =>
-      fetch(`/api/sandbox/requests/${encodeURIComponent(requestId)}/${decision}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-CSRF-Token': window.__CSRF_TOKEN__ || '',
-        },
-        body: JSON.stringify({
-          context_id: contextId,
-          ...(decision === 'approve' ? { scope } : {}),
-        }),
-      });
     try {
-      let res = await post();
-      if (res.status === 403) {
-        const fresh = await fetch('/api/csrf')
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null);
-        if (fresh?.csrf_token) window.__CSRF_TOKEN__ = fresh.csrf_token;
-        res = await post();
-      }
-      if (!res.ok) {
-        const detail = await res.json().catch(() => ({}));
-        throw Object.assign(new Error(detail?.detail || `HTTP ${res.status}`), {
-          status: res.status,
-        });
-      }
-      let outcome = 'Denied.';
-      if (decision === 'approve') {
-        if (scope === 'once') outcome = 'Allowed once.';
-        else if (scope === 'always') {
-          const out = await res.json().catch(() => ({}));
-          outcome =
-            out && out.saved
-              ? 'Always allowed. You can remove this in Settings.'
-              : 'Allowed for this tab (it could not be saved).';
-        } else outcome = 'Allowed for this tab.';
-      }
-      footNote.textContent = outcome;
+      footNote.textContent = await _postSandboxAnswer(requestId, contextId, decision, scope);
       actions.remove();
       _pendingSandboxCards.get(cardTab)?.delete(requestId);
       _renderQueue();
@@ -15450,9 +15453,85 @@ function _showSandboxApproval(data, ownerTabId, reload) {
   });
   document.getElementById('messages')?.appendChild(card);
   card.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  _focusApprovalButton(
-    scopeButtons.find((b) => b.className === 'gcc-approve-btn') || scopeButtons[0],
-  );
+  const counting = window.GatorAutoApprove?.attach(`sandbox:${requestId}`, {
+    card: box,
+    buttons: [...scopeButtons, deny],
+    actions,
+    also: footer,
+  });
+  if (!counting)
+    _focusApprovalButton(
+      scopeButtons.find((b) => b.className === 'gcc-approve-btn') || scopeButtons[0],
+    );
+}
+
+// Posts the answer to a sandbox request and returns the line the card shows. Throws, with .status, on refusal.
+async function _postSandboxAnswer(requestId, contextId, decision, scope, countdown) {
+  const post = () =>
+    fetch(`/api/sandbox/requests/${encodeURIComponent(requestId)}/${decision}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': window.__CSRF_TOKEN__ || '',
+      },
+      body: JSON.stringify({
+        context_id: contextId,
+        ...(decision === 'approve' ? { scope } : {}),
+        ...(countdown ? { countdown } : {}),
+      }),
+    });
+  let res = await post();
+  if (res.status === 403) {
+    const fresh = await fetch('/api/csrf')
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+    if (fresh?.csrf_token) window.__CSRF_TOKEN__ = fresh.csrf_token;
+    res = await post();
+  }
+  if (!res.ok) {
+    const detail = await res.json().catch(() => ({}));
+    throw Object.assign(new Error(detail?.detail || `HTTP ${res.status}`), { status: res.status });
+  }
+  if (decision !== 'approve') return 'Denied.';
+  if (scope === 'once') return 'Allowed once.';
+  if (scope !== 'always') return 'Allowed for this tab.';
+  const out = await res.json().catch(() => ({}));
+  return out && out.saved
+    ? 'Always allowed. You can remove this in Settings.'
+    : 'Allowed for this tab (it could not be saved).';
+}
+
+// Counts a sandbox request down from the moment it arrives, whether or not its card is on screen.
+function _autoApproveSandbox(data, tabId) {
+  const requestId = data && typeof data.request_id === 'string' ? data.request_id : '';
+  if (!requestId || data.tool === 'run_on_host') return;
+  const tool = ['run_shell', 'file_upload'].includes(data.tool) ? data.tool : 'run_python';
+  const contextId = typeof data.context_id === 'string' ? data.context_id : tabId;
+  const settled = () => {
+    _pendingSandboxCards.get(tabId)?.delete(requestId);
+    _renderQueue();
+  };
+  window.GatorAutoApprove?.countdown(`sandbox:${requestId}`, tabId, data, async (scope, byHand) => {
+    try {
+      await _postSandboxAnswer(requestId, contextId, 'approve', scope, !byHand);
+    } catch (err) {
+      _showConnectivityToast(`Could not record your decision: ${err.message}`, 'warn');
+      if (err.status === 404 || err.status === 410) {
+        settled();
+        _queueDrain(tabId);
+      }
+      return false;
+    }
+    settled();
+    const text = _sandboxFollowUpText('approve', requestId, tool);
+    // Off screen, the chat goes on when its tab is opened.
+    if (tabId !== _activeTabId) _holdSandboxFollowUp(tabId, text);
+    else
+      _sendSandboxFollowUp(tabId, text).catch((e) =>
+        console.warn('[sandbox] follow-up not sent:', e),
+      );
+    return true;
+  });
 }
 
 // Navigate the relevant native app after a draft is approved and inject
@@ -18149,6 +18228,7 @@ function _addMsgActionBar(msgDiv, rawText, tokens) {
       }).catch(() => {}),
     ]);
 
+    window.GatorAutoApprove?.copyMode(sourceTabId, tab.id);
     _activeTabId = tab.id;
     history = forkedHistory;
     _saveActiveTabHistory();
@@ -18950,6 +19030,7 @@ form.addEventListener('submit', async (e) => {
 
   const requestTabId = _activeTabId || _tabs[0]?.id || 'default';
   const requestContextId = requestTabId || 'default';
+  window.GatorAutoApprove?.refresh();
   const _sendPin = _pinForSend(_getTabPin(requestTabId), finalText);
   const _sendPinFields = _sendPin
     ? {
@@ -19023,6 +19104,7 @@ form.addEventListener('submit', async (e) => {
   let toastLines = [];
   let autoSkills = [];
   let toolCallCards = [];
+  let autoLabels = new Set();
   let fileChipsDiv = null;
   let _streamExhausted = false;
   let _permissionCardShown = false;
@@ -19047,6 +19129,7 @@ form.addEventListener('submit', async (e) => {
     if (_userStopped) return;
     if (_activeTabId !== requestTabId) return;
     _userStopped = true;
+    window.GatorAutoApprove?.stop(requestTabId);
     _pendingSandboxFollowUps.delete(requestTabId);
     _isStreaming = false;
     _streamOver = true; // stops the typing-dots interval so the animation halts
@@ -19133,11 +19216,12 @@ form.addEventListener('submit', async (e) => {
     toastLines = [];
     autoSkills = [];
     toolCallCards = [];
+    autoLabels = new Set();
     _isStreaming = true;
     _streamOver = false;
     _streamTaskId = null;
     msgDiv.classList.add('typing');
-    setStatus('busy');
+    if (_activeTabId === requestTabId) setStatus('busy');
     prose.innerHTML = '';
 
     const renderStatusHtml = () => {
@@ -19250,6 +19334,9 @@ form.addEventListener('submit', async (e) => {
             `<span class="tc-icon">${tcIcon}</span>` +
             `<span class="tc-name">${escapeHtml(tc.toolName)}</span>` +
             `${tcPreview}` +
+            (window.GatorAutoApprove?.wasApproved(tc.callId)
+              ? '<span class="aa-tag" title="Ran without asking because auto-approve is on">Auto-approved</span>'
+              : '') +
             `<span class="tc-detail">${escapeHtml(tcDetail)}</span>` +
             `</div>`;
         }
@@ -19555,6 +19642,8 @@ form.addEventListener('submit', async (e) => {
               _detachStop();
             }
             _doSendLive.delete(requestTabId);
+            if (_pendingSandboxFollowUps.has(requestTabId))
+              setTimeout(() => _flushSandboxFollowUp(requestTabId), 0);
             return;
           }
           if (postRes.status !== 409) queuedSendId = null;
@@ -19576,6 +19665,8 @@ form.addEventListener('submit', async (e) => {
           _detachStop();
         }
         _doSendLive.delete(requestTabId);
+        if (_pendingSandboxFollowUps.has(requestTabId))
+          setTimeout(() => _flushSandboxFollowUp(requestTabId), 0);
         return;
       }
 
@@ -19710,6 +19801,7 @@ form.addEventListener('submit', async (e) => {
               _scheduleRender();
             } else if (msg.browser_confirm) {
               const _confirm = msg.browser_confirm;
+              _autoApproveBrowserConfirm(_confirm, requestTabId);
               _routeCardToTab(requestTabId, _confirm.confirm_id, () =>
                 _showBrowserConfirmCard(msgDiv, _confirm, requestTabId),
               );
@@ -19718,6 +19810,7 @@ form.addEventListener('submit', async (e) => {
               _expireConfirmCardById(msg.browser_confirm_expired);
             } else if (msg.failover_confirm) {
               const _failover = msg.failover_confirm;
+              _autoApproveFailover(_failover, requestTabId);
               _routeCardToTab(requestTabId, `failover:${_failover.consent_id}`, () =>
                 _showFailoverConfirmCard(msgDiv, _failover, requestTabId),
               );
@@ -19840,6 +19933,7 @@ form.addEventListener('submit', async (e) => {
             } else if (msg.availability_grid) {
               _showAvailabilityGrid(msg.availability_grid, requestTabId);
             } else if (msg.sandbox_approval) {
+              _autoApproveSandbox(msg.sandbox_approval, requestTabId);
               _showSandboxApproval(msg.sandbox_approval, requestTabId);
             } else if (msg.github_sso) {
               _showGithubSsoCard(msg.github_sso, requestTabId);
@@ -20051,11 +20145,39 @@ form.addEventListener('submit', async (e) => {
                 'Gator stopped after a step failed. Click Continue to pick up where it left off.';
               _continueRetryNote = typeof msg.retry_note === 'string' ? msg.retry_note : '';
             } else if (msg.type === 'permission_required') {
-              _permissionCardShown = true;
               const _permCardId = `permission:${msg.approval_id}`;
+              // The server records the grant for this tab; the client cannot grant itself.
+              const _grantPermission = (scope, countdown) =>
+                fetch('/api/chat/approve-deps', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ approval_id: msg.approval_id, scope, countdown }),
+                }).catch(() => null);
+              // The saved request is sent once: a click and a countdown cannot both send it.
+              const _takeResend = () => {
+                const payload = _permissionResendPayload;
+                _permissionResendPayload = null;
+                return payload;
+              };
+              window.GatorAutoApprove?.countdown(
+                _permCardId,
+                requestTabId,
+                msg,
+                async (scope, byHand) => {
+                  const grant = await _grantPermission(scope, !byHand);
+                  if (!grant || !grant.ok) return false;
+                  _resolveTabCard(requestTabId, _permCardId);
+                  _renderQueue();
+                  const payload = _takeResend();
+                  // Not awaited: the card is approved now, the reply takes as long as it takes.
+                  if (payload) doSend(payload);
+                  return true;
+                },
+              );
               // The card outlives the turn that asked: answering it re-sends the request. It is drawn
               // again into the tab's chat each time that tab is shown, because the chat is rebuilt
               // from history on every switch.
+              _permissionCardShown = true;
               const _drawPermissionCard = () => {
                 let host = msgDiv;
                 let hostProse = prose;
@@ -20077,15 +20199,9 @@ form.addEventListener('submit', async (e) => {
                   async (scope) => {
                     _resolveTabCard(requestTabId, _permCardId);
                     _renderQueue();
-                    // The server records the grant for this tab; the client cannot grant itself.
-                    const grant = await fetch('/api/chat/approve-deps', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ approval_id: msg.approval_id, scope }),
-                    }).catch(() => null);
+                    const grant = await _grantPermission(scope);
                     if (!grant || !grant.ok) {
-                      const retryPayload = _permissionResendPayload;
-                      _permissionResendPayload = null;
+                      const retryPayload = _takeResend();
                       hostProse.textContent =
                         'That permission request expired before it could be approved. ';
                       if (retryPayload) {
@@ -20103,10 +20219,8 @@ form.addEventListener('submit', async (e) => {
                     }
                     // Re-submit using the saved payload — call doSend fresh so post-stream
                     // work (history, action bar, suggested actions) runs normally
-                    if (!_permissionResendPayload) return;
-                    const resendPayload = _permissionResendPayload;
-                    _permissionResendPayload = null;
-                    await doSend(resendPayload);
+                    const resendPayload = _takeResend();
+                    if (resendPayload) await doSend(resendPayload);
                   },
                   () => {
                     // Deny: card already replaced with hard-stop message, nothing else to do
@@ -20205,17 +20319,23 @@ form.addEventListener('submit', async (e) => {
         prose.appendChild(document.createElement('br'));
         prose.appendChild(fileChipsDiv);
       }
+      _appendAutoApprovedLine(prose, _listAutoApproved(requestTabId, autoLabels));
+      const _replyEntry = () => ({
+        role: 'assistant',
+        content: full,
+        ...(autoLabels.size ? { autoApproved: [...autoLabels] } : {}),
+      });
       // Save to the submitting tab's history, not whatever tab is active now
       if (full && !_streamIntegrityError) {
         if (_activeTabId === _tabKey) {
           // User is still on the submitting tab — use live history/state
-          history.push({ role: 'assistant', content: full });
+          history.push(_replyEntry());
           _saveActiveTabHistory();
           _autoTitleActiveTab();
         } else {
           // User switched tabs while waiting — write directly to the right tab's storage
           const _submittedHist = _loadTabHistory(_tabKey);
-          _submittedHist.push({ role: 'assistant', content: full });
+          _submittedHist.push(_replyEntry());
           _saveTabHistory(_tabKey, _submittedHist);
         }
         if (
@@ -20297,6 +20417,7 @@ form.addEventListener('submit', async (e) => {
           _abortCtrl = new AbortController();
           doSend();
         });
+        _appendAutoApprovedLine(prose, _listAutoApproved(requestTabId, autoLabels));
       }
     }
 
@@ -20348,6 +20469,7 @@ form.addEventListener('submit', async (e) => {
       _stoppedSpan.style.opacity = '.5';
       _stoppedSpan.textContent = 'Generation stopped.';
       prose.replaceChildren(_stoppedSpan);
+      _appendAutoApprovedLine(prose, _listAutoApproved(requestTabId, autoLabels));
     }
     msgDiv.classList.remove('typing');
     _setTabWorking(requestTabId, false);
@@ -20362,7 +20484,7 @@ form.addEventListener('submit', async (e) => {
     // can be sent without racing this turn's cleanup.
     _doSendLive.delete(requestTabId);
     // A send the server refused is asked again on the queue's own schedule, never straight away.
-    if (_queuedUnsent) return;
+    if (_queuedUnsent && !_pendingSandboxFollowUps.has(requestTabId)) return;
     if (!_userStopped) setTimeout(() => _flushSandboxFollowUp(requestTabId), 0);
     else setTimeout(() => _queueRefresh(requestTabId), 600);
   };
@@ -22545,6 +22667,8 @@ function _renderPermissionCard(msgDiv, msg, prose, onApprove, onDeny) {
   warning.textContent =
     'These tools can run any shell command or code — only approve skills you trust.';
   body.appendChild(warning);
+  const why = msg.auto_note && window.GatorAutoApprove?.note(msg, _activeTabId);
+  if (why) body.appendChild(_autoNoteLine(why));
   card.appendChild(body);
 
   const actions = document.createElement('div');
@@ -22601,6 +22725,11 @@ function _renderPermissionCard(msgDiv, msg, prose, onApprove, onDeny) {
 
   prose.textContent = '';
   prose.appendChild(card);
+  window.GatorAutoApprove?.attach(`permission:${msg.approval_id}`, {
+    card,
+    buttons: [...allowBtns, denyBtn],
+    actions,
+  });
 }
 
 /* ── Browser Confirm Gate ────────────────────────────── */
@@ -22764,6 +22893,44 @@ async function _renderConfirmDiagram(box, diagram) {
   }
 }
 
+// Answers a browser or model-switch card without the card. False when the server no longer holds it.
+async function _postConfirm(url, scope, countdown) {
+  try {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope, countdown }),
+    });
+    const data = await resp.json().catch(() => null);
+    return !_confirmReplyExpired(resp, data);
+  } catch (_) {
+    return false;
+  }
+}
+
+// Counts a browser card down from the moment it arrives, whether or not it is on screen.
+function _autoApproveBrowserConfirm(data, tabId) {
+  const cardId = data.confirm_id;
+  window.GatorAutoApprove?.countdown(cardId, tabId, data, async (scope, byHand) => {
+    const ok = await _postConfirm(`/api/browser/confirm/${cardId}`, scope, !byHand);
+    if (ok) _resolveTabCard(tabId, cardId);
+    else {
+      _expireTabCard(tabId, cardId);
+      _expireConfirmCardById(cardId);
+    }
+    return ok;
+  });
+}
+
+function _autoApproveFailover(data, tabId) {
+  const cardId = `failover:${data.consent_id}`;
+  window.GatorAutoApprove?.countdown(cardId, tabId, data, async (scope, byHand) => {
+    const ok = await _postConfirm(`/api/failover/confirm/${data.consent_id}`, scope, !byHand);
+    if (ok) _resolveTabCard(tabId, cardId);
+    return ok;
+  });
+}
+
 // Branching schedules list their steps nested; `action` carries the same list as flat text.
 function _confirmSteps(action, outline) {
   if (!outline?.length) return { detail: action, list: null };
@@ -22803,6 +22970,7 @@ function _showBrowserConfirmCard(
     allow_label,
     deny_label,
     diagram,
+    auto_note,
     outline,
     category,
     card: scopeOpts,
@@ -22861,6 +23029,8 @@ function _showBrowserConfirmCard(
   if (steps.list) textWrap.append(steps.list);
   const hint = _confirmHint(category, diagram);
   if (hint) textWrap.append(hint);
+  const why = auto_note && window.GatorAutoApprove?.note({ auto_note }, _tabId);
+  if (why) textWrap.append(_autoNoteLine(why));
   if (diagram) {
     const diagramBox = document.createElement('div');
     diagramBox.dataset.confirmDiagram = '1';
@@ -22888,6 +23058,7 @@ function _showBrowserConfirmCard(
   });
   if (!allowBtns.length) {
     const allowBtn = document.createElement('button');
+    allowBtn.dataset.scope = 'once';
     allowBtn.textContent = text.allowLabel;
     allowBtn.className = 'confirm-card-btn confirm-card-btn-primary';
     allowBtn.addEventListener('click', () => _answer(`/api/browser/confirm/${confirm_id}`));
@@ -22933,16 +23104,21 @@ function _showBrowserConfirmCard(
     msgDiv.appendChild(card);
   }
   _pinConfirmCardInView(card);
+  const counting = window.GatorAutoApprove?.attach(confirm_id, {
+    card,
+    buttons: [...allowBtns, cancelBtn],
+    actions: btnWrap,
+  });
   const allowBtn =
     allowBtns.find((b) => b.classList.contains('confirm-card-btn-primary')) || allowBtns[0];
-  _focusApprovalButton(allowBtn);
+  if (!counting) _focusApprovalButton(allowBtn);
 }
 
 /* ── Failover Consent Gate ───────────────────────────── */
 
 function _showFailoverConfirmCard(
   msgDiv,
-  { consent_id, fallback_model, card: scopeOpts },
+  { consent_id, fallback_model, auto_note, card: scopeOpts },
   ownerTabId,
 ) {
   const existing = document.getElementById('failover-confirm-card');
@@ -22973,6 +23149,8 @@ function _showFailoverConfirmCard(
   detail.textContent = `The model stopped responding. Switch to ${fallback_model} to continue?`;
 
   textWrap.append(title, detail);
+  const why = auto_note && window.GatorAutoApprove?.note({ auto_note }, ownerTabId || _activeTabId);
+  if (why) textWrap.append(_autoNoteLine(why));
 
   const btnWrap = document.createElement('div');
   btnWrap.style.cssText =
@@ -23038,6 +23216,11 @@ function _showFailoverConfirmCard(
   } else {
     msgDiv.appendChild(card);
   }
+  window.GatorAutoApprove?.attach(`failover:${consent_id}`, {
+    card,
+    buttons: [...allowBtns, cancelBtn],
+    actions: btnWrap,
+  });
 }
 
 /* ── Streaming state (module-level so guard works across submissions) ── */
@@ -24800,7 +24983,10 @@ function _initPermissionSettings() {
     if (!confirm('Remove every Always allow setting? AI Gator will ask again next time.')) return;
     act('DELETE', '/api/permissions/rules');
   });
-  window._refreshPermissionSettings = refresh;
+  window._refreshPermissionSettings = () => {
+    window.GatorAutoApprove?.reopen();
+    return refresh();
+  };
   refresh();
 }
 
@@ -26388,3 +26574,19 @@ document.getElementById('demo-root-change')?.addEventListener('click', async () 
   if (picked && picked.ok) demoRootSet(picked.path);
 });
 document.getElementById('demo-root-reset')?.addEventListener('click', () => demoRootSet(null));
+
+window.GatorAutoApprove?.init({
+  activeTabId: () => _activeTabId || 'default',
+  openSettings: () => {
+    const menu = document.getElementById('model-dropdown');
+    if (menu) menu.style.display = 'none';
+    window.openSettingsPanel?.('permissions');
+    requestAnimationFrame(() =>
+      document.getElementById('aa-settings')?.scrollIntoView({ block: 'start' }),
+    );
+  },
+  // Shift+Tab belongs to an open suggestion list first.
+  suggesting: () => !!(_mentionDropdown || _channelDropdown || _pinDropdown),
+  notify: (text) => _showConnectivityToast(text, 'error'),
+  waiting: (tabId) => _markTabNeedsAttention(tabId, 'AI Gator needs your approval in another tab.'),
+});

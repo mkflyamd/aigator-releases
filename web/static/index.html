@@ -1451,6 +1451,20 @@
               </div>
             </div>
 
+            <div id="aa-settings" hidden>
+              <div class="spanel-divider perm-divider">
+                <span>Auto approve</span>
+                <button type="button" id="aa-reset" class="btn-secondary" disabled>
+                  Reset to defaults
+                </button>
+              </div>
+              <div class="srow-sub" id="aa-settings-sub"></div>
+              <div class="srow-sub aa-error" id="aa-settings-error" role="alert" hidden></div>
+              <div id="aa-settings-list" class="permission-list"></div>
+              <div class="srow-sub aa-locked-head">Always asks, whatever you choose:</div>
+              <ul class="srow-sub aa-locked-list" id="aa-locked-list"></ul>
+            </div>
+
             <div id="permissions-row">
               <div class="spanel-divider perm-divider">
                 <span>Allowed without asking</span>
@@ -1462,8 +1476,8 @@
                 Set this for each app and kind of action: read, save drafts and private changes, or
                 change shared content that can be undone. Anything that notifies someone or cannot
                 be undone, such as sending a message, an invite, a cancellation or a comment, or
-                deleting for good, is always approved by you. Email, Teams, Slack and Jira messages
-                stay drafts until you approve them.
+                deleting for good, is not offered here. Email, Teams, Slack and Jira messages stay
+                drafts until you approve them.
               </div>
               <div class="srow-sub" id="permissions-admin-note" hidden>
                 Your administrator has turned off Always allow.
@@ -1928,6 +1942,16 @@
             <div class="chat-input-box">
               <div class="compose-resize-handle" id="chat-resize-handle"></div>
               <div class="input-guide">
+                <button type="button" id="aa-mode" class="aa-mode" hidden>
+                  <svg class="aa-icon-auto" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M3 4l4 4-4 4M9 4l4 4-4 4" />
+                  </svg>
+                  <svg class="aa-icon-ask" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M5.5 4v8M10.5 4v8" />
+                  </svg>
+                  <span id="aa-mode-label">Auto approve</span>
+                </button>
+                <span class="visually-hidden" id="aa-announce" role="status"></span>
                 <span class="guide-controls" style="position: relative">
                   <button
                     type="button"
@@ -2155,6 +2179,10 @@
                     ><span class="guide-sep">·</span> <span class="guide-key">Shift+?</span> pin
                     ref</span
                   >
+                  <span class="guide-hint guide-hint-mode" id="aa-hint" hidden
+                    ><span class="guide-sep">·</span>
+                    <span class="guide-key">Shift+Tab</span> mode</span
+                  >
                 </span>
               </div>
             </div>
@@ -2334,6 +2362,7 @@
       document.write('<scr' + 'ipt src="/static/speech-capture.js' + _cb + '"><\/scr' + 'ipt>');
       document.write('<scr' + 'ipt src="/static/speech.js' + _cb + '"><\/scr' + 'ipt>');
       document.write('<scr' + 'ipt src="/static/demo-media.js' + _cb + '"><\/scr' + 'ipt>');
+      document.write('<scr' + 'ipt src="/static/auto_approve.js' + _cb + '"><\/scr' + 'ipt>');
       document.write('<scr' + 'ipt src="/static/app.js' + _cb + '"><\/scr' + 'ipt>');
       document.write('<scr' + 'ipt src="/static/usage-sharing.js' + _cb + '"><\/scr' + 'ipt>');
       document.write('<scr' + 'ipt src="/static/third-pane.js' + _cb + '"><\/scr' + 'ipt>');

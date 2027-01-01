@@ -20,6 +20,7 @@ from proc_utils import (
     diff_outputs,
 )
 import permissions
+from permissions import auto_approve
 from runs.inline import RunRefused, launch_supervised, with_run_fields
 import sandbox
 from sandbox import approvals as sandbox_approvals
@@ -429,8 +430,10 @@ def _approval_gate(read_paths, write_paths, hosts, context_id: str, skill_id: st
     def telemetry(decision: str) -> dict:
         return sandbox.telemetry_record("", skill_id, "enforced", bool(hosts), len(read_paths), len(write_paths), decision)
 
-    context_id = context_id or "default"
+    chat_id, context_id = context_id, context_id or "default"
     status, req = sandbox_approvals.lookup(context_id, read_s, write_s, hosts, tool="run_python")
+    if status == "approved" and auto_approve.no_longer_covers(chat_id, req):
+        status, req = "none", None
     if status == "approved":
         return read_paths, write_paths, hosts, "task_approved" if req.scope == "task" else "approved"
     if status == "denied":
@@ -450,6 +453,10 @@ def _approval_gate(read_paths, write_paths, hosts, context_id: str, skill_id: st
         "category": "sandbox:python",
         "card": permissions.sandbox_card("run_python"),
     }
+    card.update(auto_approve.card_fields(
+        chat_id, "access", "Extra folders or network",
+        auto_approve.access_countdown(chat_id, [*read_paths, *write_paths], hosts),
+        auto_approve.access_note(chat_id, [*read_paths, *write_paths], hosts)))
     return {
         "approval_required": True,
         "request_id": req.id,

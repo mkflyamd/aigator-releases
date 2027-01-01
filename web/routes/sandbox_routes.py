@@ -24,6 +24,7 @@ _log = logging.getLogger(__name__)
 class SandboxDecisionRequest(BaseModel):
     context_id: str = ""
     scope: Literal["once", "tab", "always"] = "once"
+    countdown: bool = False
 
 
 class SandboxOptOutRequest(BaseModel):
@@ -34,7 +35,8 @@ def _decide(request_id: str, body: SandboxDecisionRequest, approve: bool) -> dic
     allow_saved = load_policy().saved_permissions != "deny" and permissions.persistent_allowed()
     try:
         req = approvals.decide(request_id, body.context_id, approve,
-                               scope="task" if body.scope == "tab" else body.scope, allow_saved=allow_saved)
+                               scope="task" if body.scope == "tab" else body.scope, allow_saved=allow_saved,
+                               countdown=body.countdown)
     except approvals.ApprovalError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     saved = False
@@ -49,7 +51,8 @@ def _decide(request_id: str, body: SandboxDecisionRequest, approve: bool) -> dic
         if req.scope == "task":
             task_grants.add(req.context_id, req.read_paths, req.write_paths, req.network_hosts)
     # Metadata only: never log the paths, hosts or command.
-    _log.info("sandbox approval decision=%s scope=%s saved=%s", req.status, req.scope, saved)
+    _log.info("sandbox approval decision=%s scope=%s saved=%s countdown=%s",
+              req.status, req.scope, saved, req.by_countdown)
     return {"ok": True, "request_id": req.id, "status": req.status, "scope": "tab" if req.scope == "task" else req.scope, "saved": saved}
 
 

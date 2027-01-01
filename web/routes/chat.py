@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from config import load_config as _load_config
 from conversation_store import index_of_message
+from permissions import auto_approve
 from resume_note import resume_note
 import shared
 from security import verify_csrf
@@ -357,6 +358,7 @@ def _register_dep_approval(context_id: str, dep_ids: list[str]) -> str:
 class ApproveDepsRequest(BaseModel):
     approval_id: str
     scope: Literal["always", "tab"] | None = None
+    countdown: bool = False  # the card pressed Allow itself
 
 
 @router.post("/api/chat/approve-deps", dependencies=[Depends(verify_csrf)])
@@ -373,10 +375,11 @@ async def approve_deps(body: ApproveDepsRequest):
     applied = "tab"
     for dep in dep_ids:
         key = f"capability:{dep}"
-        applied = permissions.apply_scope(context_id, key, "", body.scope)
+        applied = permissions.apply_scope(context_id, key, "", body.scope, by_countdown=body.countdown)
         if applied == "once":
-            data_sources.allow(context_id, key)
+            data_sources.allow(context_id, key, by_countdown=body.countdown)
             applied = "tab"
+    _log.info("runner approval scope=%s countdown=%s", applied, body.countdown)
     return {"approved": dep_ids, "scope": applied}
 
 
@@ -421,6 +424,15 @@ async def _take_queued_for_gate(queued_id: str, context_id: str):
     return None
 
 
+def _dep_countdown(context_id: str, dep_ids: list[str]) -> dict:
+    """The runner card counts down only when every runner it asks for may."""
+    kinds = [auto_approve.kind_for_category(f"capability:{d}") for d in dep_ids]
+    note = next((n for n in (auto_approve.still_asking(context_id, k) for k in kinds) if n), "")
+    timers = [auto_approve.countdown(context_id, k) for k in kinds]
+    label = ", ".join(auto_approve.RUNNER_LABELS.get(d, d) for d in dep_ids)
+    return auto_approve.card_fields(context_id, None, label, timers[0] if all(timers) else None, note)
+
+
 def _permission_gate_response(blocked: list[tuple[str, dict]], context_id: str):
     """Answer the chat POST with a permission_required event instead of running the turn."""
     import asyncio as _asyncio
@@ -451,6 +463,7 @@ def _permission_gate_response(blocked: list[tuple[str, dict]], context_id: str):
     }
     if card:
         payload["card"] = card
+    payload.update(_dep_countdown(context_id, [dep["id"] for _, dep in blocked]))
     chunk = f"data: {json.dumps(payload)}\n\n"
     task_id = str(_uuid.uuid4())
     shared.chat_task_store.create_task(task_id, context_id or "default")
@@ -1766,7 +1779,12 @@ async def chat(req: ChatRequest):
     # Inject pinned context (universal — OneDrive, OneNote, etc.)
     from skills.context.state import get_pins as _get_pins
     _context_id = getattr(req, 'context_id', 'default') or 'default'
+    if isinstance(req.message, list) or req.image_paths or req.jira_attachment_uploads:
+        auto_approve.note_private_read(_context_id)
     _pins = _get_pins(_context_id)
+    # Text put into the instructions is the user's data too, though no tool read it.
+    if _pins or getattr(req, "system_prompt_suffix", None) or req.editing_schedule:
+        auto_approve.note_private_read(_context_id)
     if _pins:
         _pin_lines = []
         for p in _pins:
@@ -1988,6 +2006,7 @@ async def chat(req: ChatRequest):
     if _context_id == 'default' and not _pins:
         from skills.onenote.state import pinned_onenote_pages as _pinned_onenote_pages, pin_site_text as _pin_site_text
         if _pinned_onenote_pages:
+            auto_approve.note_private_read(_context_id)
             pins = "\n".join(f"- \"{p['title']}\" (page_id: {p['page_id']}, notebook: {p.get('notebook','?')}, section: {p.get('section','?')}{_pin_site_text(p.get('site_id'))})"
                              for p in _pinned_onenote_pages.values())
             system += f"\n\n\U0001f4cc PINNED ONENOTE PAGES (use update_onenote_page with these page_ids directly \u2014 no need to re-navigate; when a pin has a site_id, pass it to read_onenote_page and update_onenote_page):\n{pins}"
@@ -2429,6 +2448,9 @@ async def chat(req: ChatRequest):
         _msg_text_raw = req.message if isinstance(req.message, str) else ""
         # Seed store from browser history on first message (backward compat)
         if req.history and not shared.conversation_store.has(context_id):
+            # Restored, forked or added context holds replies; a new chat holds only what the user typed.
+            if any(entry.get("role") != "user" for entry in req.history):
+                auto_approve.note_private_read(context_id)
             await shared.conversation_store.seed(context_id, req.history)
         history_window = await shared.conversation_store.get_window(context_id, model)
         _turn_user_msg = {"role": "user", "content": _with_image_path_note(req.message, req.image_paths, req.image_names)}
@@ -2559,6 +2581,7 @@ async def chat(req: ChatRequest):
             if direct.get("ok"):
                 # ONE LLM call with pre-fetched data, NO tools
                 import data_sources
+                auto_approve.note_tool_result(context_id, intent["tool"])
                 data_summary = _json.dumps(data_sources.mark_direct_data(intent["tool"], direct["data"]), default=str)
                 if len(data_summary) > 8000:
                     data_summary = data_summary[:8000] + "\n... (truncated)"

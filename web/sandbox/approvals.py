@@ -42,6 +42,7 @@ class ApprovalRequest:
     programs: tuple[str, ...] | None = None
     saveable: bool = False
     scope: str = "once"  # once | task | always (always: run_shell only); set by decide
+    by_countdown: bool = False  # approved by the page's countdown, not a click; set by decide
 
 
 _LOCK = threading.Lock()
@@ -109,7 +110,7 @@ def lookup(context_id: str, read_paths, write_paths, network_hosts,
 
 
 def decide(request_id: str, context_id: str, approve: bool, now: float | None = None,
-           scope: str = "once", allow_saved: bool = True) -> ApprovalRequest:
+           scope: str = "once", allow_saved: bool = True, countdown: bool = False) -> ApprovalRequest:
     now = time.time() if now is None else now
     with _LOCK:
         req = _REQUESTS.get(request_id)
@@ -123,11 +124,19 @@ def decide(request_id: str, context_id: str, approve: bool, now: float | None = 
             raise ApprovalError(409, f"This access request was already {req.status}.")
         req.status = "approved" if approve else "denied"
         req.scope = "once"
+        req.by_countdown = approve and countdown
         if approve and scope == "task" and req.tool != "file_upload":
             req.scope = "task"
         elif approve and scope == "always" and req.tool == "run_shell":
             req.scope = "always" if req.saveable and allow_saved else "task"
         return req
+
+
+def drop_countdown(context_id: str) -> None:
+    """Forget what a countdown approved for this tab and no run has used yet."""
+    with _LOCK:
+        for rid in [r.id for r in _REQUESTS.values() if r.by_countdown and r.context_id == context_id]:
+            del _REQUESTS[rid]
 
 
 def _reset() -> None:

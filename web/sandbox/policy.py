@@ -40,6 +40,7 @@ class Policy:
     host_mcp_exceptions: tuple[dict, ...] = ()   # optional stricter override; () = off. See mcp/consent.py for the matching rule
     agent_messaging: str = "allow"   # allow | deny; deny = agents cannot message each other and the user's switch is locked
     self_chat_autosend: str = "allow"   # allow | deny; deny = nothing auto-sends to the user's own Teams/Slack chat
+    auto_approve: str = "allow"        # allow | deny; deny = the per-chat auto-approve switch is hidden and off
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -49,7 +50,7 @@ DEFAULT_POLICY = Policy()
 FAIL_CLOSED_POLICY = Policy(code_runner="enabled", network="deny", filesystem="strict", require_sandbox=True,
                             saved_permissions="deny", host_shell="deny", persistent_permissions="deny", marketplace_allowed_tiers=("Native", "Verified"),
                             require_pinned_installs=True, block_bundle_stdio_mcp=True, host_mcp_user_consent=False,
-                            agent_messaging="deny", self_chat_autosend="deny")
+                            agent_messaging="deny", self_chat_autosend="deny", auto_approve="deny")
 _ALLOWED = {
     "code_runner": {"enabled", "disabled"},
     "network": {"ask", "deny"},
@@ -59,6 +60,7 @@ _ALLOWED = {
     "persistent_permissions": {"allow", "deny"},
     "agent_messaging": {"allow", "deny"},
     "self_chat_autosend": {"allow", "deny"},
+    "auto_approve": {"allow", "deny"},
 }
 _TIERS = {"Native", "Verified", "Community", "Mine"}
 FLOW_SOURCES = {"*", "email", "calendar", "contacts", "people", "teams", "onedrive", "sharepoint", "onenote",
@@ -120,6 +122,7 @@ def parse_policy(text: str) -> Policy:
                 raise ValueError(f"invalid value for {key}")
             values[key] = value
     values.setdefault("host_shell", "deny")  # a managed install opts in to host commands
+    values.setdefault("auto_approve", "deny")  # and to cards that approve themselves
     if "require_sandbox" in data:
         if not isinstance(data["require_sandbox"], bool):
             raise ValueError("require_sandbox must be true or false")

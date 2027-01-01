@@ -8,6 +8,8 @@ email addresses). Only user/assistant text is compressed when overflow occurs.
 from __future__ import annotations
 import asyncio
 
+from permissions import auto_approve
+
 MAX_TURNS = 20
 
 # Assistant messages larger than this are stored as stubs in history. The full
@@ -44,6 +46,11 @@ class ConversationStore:
             self._store[context_id].extend(
                 _repair_openai_tool_pairs(_drop_orphaned_tool_use(messages))
             )
+
+    async def append_outside(self, context_id: str, messages: list[dict]) -> None:
+        """append() for turns that did not happen in this chat, so what they read is unknown."""
+        auto_approve.note_private_read(context_id)
+        await self.append(context_id, messages)
 
     async def get_window(self, context_id: str, model: str | None = None) -> list[dict]:
         """Return active message window. Prepends a text summary if history > MAX_TURNS*2.

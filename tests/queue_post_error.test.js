@@ -58,11 +58,13 @@ function world() {
     },
     _showConnectivityToast: (m, kind) => toasts.push([m, kind]),
     _setTabWorking: () => {},
-    _flushSandboxFollowUp: () => {},
+    flushed: [],
+    _pendingSandboxFollowUps: new Map(),
+    _flushSandboxFollowUp: (id) => ctx.flushed.push(id),
     setStatus: (s) => {
       if (s === 'idle') ctx.idle++;
     },
-    setTimeout: () => {},
+    setTimeout: (fn) => fn(),
     document: { getElementById: () => sendBtn, querySelector: () => null },
     escapeHtml: (s) => s,
     doSend: () => {},
@@ -106,6 +108,41 @@ function world() {
     w._locallyFinishedTasks.add('old');
     w.chatDone({ type: 'chat_done', context_id: 'tab-1', task_id: 'old' });
     assert.deepStrictEqual(w.drained, ['tab-1'], `${label}: chat_done drains the queue`);
+  }
+
+  // A follow-up held behind a send that fails is still sent; nothing else would release it.
+  for (const [label, status, code, queued] of [
+    ['a plain 500', 500, '', false],
+    ['queue_paused', 409, 'queue_paused', true],
+  ]) {
+    const w = world();
+    if (!queued) w.queuedSendId = null;
+    w._pendingSandboxFollowUps.set('tab-1', 'continue');
+    await w.postError(status, code);
+    assert.deepStrictEqual(w.flushed, ['tab-1'], `${label}: the held follow-up is sent`);
+  }
+
+  // A send that got no answer ends at the tail of doSend, which holds the queue back but not a held follow-up.
+  {
+    const from = source.indexOf('// A send the server refused is asked again');
+    const tail = source.slice(from, source.indexOf('await doSend();', from)).replace(/\};\s*$/, '');
+    assert(from > 0, 'tail found');
+    for (const [held, expected] of [
+      [true, ['tab-1']],
+      [false, []],
+    ]) {
+      const w = world();
+      w._queuedUnsent = true;
+      w._userStopped = false;
+      w._queueRefresh = () => {};
+      if (held) w._pendingSandboxFollowUps.set('tab-1', 'continue');
+      vm.runInContext(`(function () { ${tail} })()`, w);
+      assert.deepStrictEqual(
+        w.flushed,
+        expected,
+        `unanswered queued send, follow-up held: ${held}`,
+      );
+    }
   }
 
   // A plain error still shows its error bubble; a refused queued send that stays queued does not.
