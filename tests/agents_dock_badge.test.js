@@ -61,8 +61,7 @@ function setup(tasks = []) {
   const timers = [];
   const context = {
     document: {
-      getElementById: (id) =>
-        ({ 'dock-agents-badge': badge, 'agents-pane': paneEl })[id] || null,
+      getElementById: (id) => ({ 'dock-agents-badge': badge, 'agents-pane': paneEl })[id] || null,
     },
     localStorage: {
       getItem: (k) => (k in store ? store[k] : null),
@@ -80,7 +79,10 @@ function setup(tasks = []) {
     console,
   };
   vm.createContext(context);
-  vm.runInContext('let _apRefreshTimer, _apSelectedJobId, _apSchedEditorOpen, _apNewFormOpen;', context);
+  vm.runInContext(
+    'let _apRefreshTimer, _apSelectedJobId, _apSchedEditorOpen, _apNewFormOpen;',
+    context,
+  );
   vm.runInContext(source, context);
   const paint = (counts) => {
     context._updateAgentsBadge(counts);
@@ -94,7 +96,12 @@ function setup(tasks = []) {
 {
   const { paint, badge } = setup();
   const cases = [
-    [{ approvals: 2, needsYou: 1, failed: 1, done: 3 }, '!', 'is-attention', '2 actions need your approval'],
+    [
+      { approvals: 2, needsYou: 1, failed: 1, done: 3 },
+      '!',
+      'is-attention',
+      '2 actions need your approval',
+    ],
     [{ approvals: 1 }, '!', 'is-attention', '1 action needs your approval'],
     [{ needsYou: 1, failed: 1, done: 1 }, '!', 'is-attention', '1 task needs you'],
     [{ needsYou: 2 }, '!', 'is-attention', '2 tasks need you'],

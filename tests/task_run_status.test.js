@@ -26,7 +26,12 @@ const paneSource = pull(read('agents-pane.js'), [
   '_apApprovalTotal',
   '_apBadgeCounts',
 ]);
-const appSource = pull(read('app.js'), ['_taskDoneTitle', '_taskDoneIcon', '_showSystemCard', '_openTaskResult']);
+const appSource = pull(read('app.js'), [
+  '_taskDoneTitle',
+  '_taskDoneIcon',
+  '_showSystemCard',
+  '_openTaskResult',
+]);
 
 class El {
   constructor(tag) {

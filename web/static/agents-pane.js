@@ -1427,7 +1427,9 @@ function _apApprovalTotal(tasks) {
 
 // Approvals count until answered; runs count only if they ended after the pane last showed them.
 function _apBadgeCounts(tasks, seenAt = 0) {
-  const fresh = tasks.filter((t) => !_apNeedsApproval(t) && !(Date.parse(t.completed_at) <= seenAt));
+  const fresh = tasks.filter(
+    (t) => !_apNeedsApproval(t) && !(Date.parse(t.completed_at) <= seenAt),
+  );
   const ended = (status) => fresh.filter((t) => t.status === status).length;
   return {
     approvals: _apApprovalTotal(tasks),
