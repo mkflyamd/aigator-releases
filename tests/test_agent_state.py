@@ -295,6 +295,30 @@ def test_crush_crushrc_includes_hooks_only_when_supported(monkeypatch):
     assert "hook add" not in rc and "mcp add gator" not in rc and "GATOR_PTY_ID" not in rc
 
 
+def test_crushrc_omits_the_extra_header_when_the_profile_has_no_key_header():
+    profile = {  # pragma: allowlist secret
+        "api_key": "aigator-fake-api-key",
+        "anthropic_url": "https://gw",
+        "base_url": "https://gw.example.com/Unified",
+    }
+    rc = generic_agent._build_crushrc(profile, ["claude-sonnet", "gpt-5.5"])
+    assert "--extra-header" not in rc
+    assert '  --api-key "$GATOR_CRUSH_KEY" \\' not in rc
+    assert '  --api-key "$GATOR_CRUSH_KEY"' in rc
+
+
+def test_crushrc_keeps_the_extra_header_when_the_profile_names_one():
+    profile = {  # pragma: allowlist secret
+        "api_key": "aigator-fake-api-key",
+        "api_key_header": "x-api-key",
+        "anthropic_url": "https://gw",
+        "base_url": "https://gw.example.com/Unified",
+    }
+    rc = generic_agent._build_crushrc(profile, ["claude-sonnet", "gpt-5.5"])
+    assert rc.count('  --extra-header x-api-key "$GATOR_CRUSH_KEY"') == 2
+    assert '  --api-key "$GATOR_CRUSH_KEY" \\' in rc
+
+
 @pytest.mark.parametrize(
     ("version_output", "expected"),
     [("opencode v2.3.0", True), ("2.0.0", True), ("opencode v10.1.0", True), ("opencode v1.14.2", False), ("", False)],

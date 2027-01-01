@@ -888,15 +888,18 @@ def build_opencode_bare_env() -> dict[str, str]:
     # with this option set, including against the global npm install, so it's safe on every Claude model.
     provider = {}
     enabled_providers = []
+
+    def _provider_options(url: str) -> dict:
+        options = {"baseURL": url, "apiKey": "{env:GATOR_OPENCODE_KEY}"}
+        if api_key_header:
+            options["headers"] = {api_key_header: "{env:GATOR_OPENCODE_KEY}"}
+        return options
+
     if claude_models:
         enabled_providers.append("gator-anthropic")
         provider["gator-anthropic"] = {
             "npm": "@ai-sdk/anthropic",
-            "options": {
-                "baseURL": anthropic_url,
-                "apiKey": "{env:GATOR_OPENCODE_KEY}",
-                "headers": {api_key_header: "{env:GATOR_OPENCODE_KEY}"},
-            },
+            "options": _provider_options(anthropic_url),
             "models": {m: {"name": m, "attachment": True,
                            "modalities": {"input": ["text", "image"], "output": ["text"]},
                            "options": {"thinking": {"blockBinding": False}}}
@@ -907,11 +910,7 @@ def build_opencode_bare_env() -> dict[str, str]:
         provider["gator-gateway"] = {
             "npm": "@ai-sdk/openai-compatible",
             "name": "Gator AMD Gateway",
-            "options": {
-                "baseURL": unified_url,
-                "apiKey": "{env:GATOR_OPENCODE_KEY}",
-                "headers": {api_key_header: "{env:GATOR_OPENCODE_KEY}"},
-            },
+            "options": _provider_options(unified_url),
             "models": {m: {"name": m, "attachment": True,
                            "modalities": {"input": ["text", "image"], "output": ["text"]}}
                        for m in other_models},
@@ -999,27 +998,27 @@ def _build_crushrc(profile: dict, models: list[str]) -> str:
             f"--price-input 0 --price-output 0 --price-cache-create 0 --price-cache-hit 0"
         )
 
-    if claude_models:
-        lines += [
-            "provider add gator-anthropic \\",
-            "  --type anthropic \\",
-            f'  --base-url "{anthropic_url}" \\',
-            '  --api-key "$GATOR_CRUSH_KEY" \\',
-            f'  --extra-header {api_key_header} "$GATOR_CRUSH_KEY"',
-            "",
+    def _provider_add_lines(provider_id: str, provider_type: str, url: str) -> list[str]:
+        lines = [
+            f"provider add {provider_id} \\",
+            f"  --type {provider_type} \\",
+            f'  --base-url "{url}" \\',
+            '  --api-key "$GATOR_CRUSH_KEY"',
         ]
+        if api_key_header:
+            lines[-1] += " \\"
+            lines.append(f'  --extra-header {api_key_header} "$GATOR_CRUSH_KEY"')
+        return lines
+
+    if claude_models:
+        lines += _provider_add_lines("gator-anthropic", "anthropic", anthropic_url)
+        lines.append("")
         lines += [_model_add_line("gator-anthropic", m, True) for m in claude_models]
         lines.append("")
 
     if other_models:
-        lines += [
-            "provider add gator-gateway \\",
-            "  --type openai-compat \\",
-            f'  --base-url "{unified_url}" \\',
-            '  --api-key "$GATOR_CRUSH_KEY" \\',
-            f'  --extra-header {api_key_header} "$GATOR_CRUSH_KEY"',
-            "",
-        ]
+        lines += _provider_add_lines("gator-gateway", "openai-compat", unified_url)
+        lines.append("")
         lines += [_model_add_line("gator-gateway", m, False) for m in other_models]
         lines.append("")
 
