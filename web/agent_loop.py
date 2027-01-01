@@ -1379,7 +1379,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 if details is None:
                     return answer or False
                 await task_approvals.record(task_id, tc.name, tc.inputs, details)
-                return (details.get("source_version") or {}).get("name") or True
+                return (details.get("source_version") or {}).get("address") or True
             except Exception:
                 _log.exception("could not save %s for approval", tc.name)
                 return False
@@ -1473,7 +1473,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                         "retry it. Carry on with anything else, and in your report say a copy is waiting for "
                         "their approval and the original stays."
                     )
-                    named = {"file": saved} if isinstance(saved, str) else {}
+                    named = {"address": saved} if isinstance(saved, str) else {}
                     return await _early_error(
                         tc, event_queue,
                         {"error": "saved_for_approval", "tool": tc.name, "hint": hint, **named},

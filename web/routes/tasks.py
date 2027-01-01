@@ -189,6 +189,7 @@ async def approve_saved_action(approval_id: str):
     import task_approvals
 
     import page_approvals
+    import save_check
     import shared_changes
 
     row = await task_approvals.claim(approval_id)
@@ -211,7 +212,13 @@ async def approve_saved_action(approval_id: str):
             elif row["tool"] == "file_upload":  # the tool would ask again for the local file the card showed
                 result = await _asyncio.to_thread(shared_changes.upload, row)
             else:
+                since = save_check.started()
                 result = await execute_tool(row["tool"], row["inputs"], task_id=row["task_id"])
+                if row["tool"] in shared_changes.TEXT_TOOLS:  # saved here is not yet what others see
+                    result = await save_check.confirm_upload(result, row["inputs"], since)
+                    upload = result.get("upload") or {}
+                    if upload.get("confirmed") is False:
+                        result = {"error": upload["reason"], "ambiguous": True}
         except Exception as exc:
             # The call may have reached Microsoft 365 before it broke.
             _log.exception("saved action %s did not return", approval_id)

@@ -1,17 +1,24 @@
 """Changes other people can see, made by a background run, are saved for the user to approve
-(see task_approvals): uploads into a folder that is not the user's own, team notebooks and shared decks.
+(see task_approvals): uploads into a folder that is not the user's own, team notebooks, shared decks
+and text files in a team folder that OneDrive syncs to this computer.
 So is any upload of a file the run would have to ask to read, since it has nobody to ask.
+Downloading onto, or recalculating, a file in a team folder cannot be shown, so the run reports it instead.
 
 The card shows what would be written and where. It runs only if what it changes is still as shown.
 A move or copy inside a shared drive is saved by task_approvals as a copy, like any other file move.
 """
 
 import asyncio
+import collections
 import contextlib
+import difflib
 import hashlib
+import inspect
 import json
 import logging
 import os
+import shutil
+import tempfile
 import weakref
 from pathlib import Path
 from urllib.parse import quote, unquote
@@ -32,7 +39,14 @@ _DECK_TOOLS = frozenset({
     "pptx_set_shape", "pptx_add_hyperlink", "pptx_apply_theme",
 })
 _FILE_TOOLS = _DECK_TOOLS | {"update_docx"}  # every tool that writes a OneDrive file back
-TOOLS = _NOTEBOOK_TOOLS | _FILE_TOOLS | {"file_upload"}
+TEXT_TOOLS = frozenset({"write_file", "edit_file", "append_file"})
+_NEW_OFFICE_TOOLS = frozenset({"create_pptx", "create_docx", "create_excel"})
+TOOLS = _NOTEBOOK_TOOLS | _FILE_TOOLS | TEXT_TOOLS | {"file_upload"}
+# Tools that change a local file and have no card: the argument that names the file.
+_LOCAL_WRITERS = {"download_onedrive_file": "local_path", "recalc_excel": "file_path"}
+# Where OneDrive on a Mac keeps team folders. There is no registry to ask there.
+_MAC_TEAM_FOLDER = "/library/cloudstorage/onedrive-sharedlibraries"
+_SYNC_KEY = r"Software\SyncEngines\Providers\OneDrive"
 # The Office app each tool edits when its target is the file open there.
 _OPEN_APPS = {**dict.fromkeys(_DECK_TOOLS, ("ppt", "presentation")),
               "update_docx": ("word", "document"), "update_excel": ("excel", "workbook")}
@@ -94,19 +108,116 @@ def _open_file_address(tool: str, ref: str) -> str:
 
 def _is_shared_address(address: str) -> bool:
     """True for a web address outside the user's own OneDrive."""
-    if not address.lower().startswith(("http://", "https://")):
+    if not _is_web(address) or address.lower().startswith("https://d.docs.live.net/"):  # a personal OneDrive
         return False
     own = _client(_ONEDRIVE_SCRIPTS).get("/me/drive", params={"$select": "webUrl"}).get("webUrl") or ""
     return not (own and unquote(address).lower().startswith(unquote(own).rstrip("/").lower() + "/"))
 
 
-def _open_file_name(tool: str, ref: str) -> str:
-    """The file name of the document open in Office, or "" when it cannot be read."""
+def _is_web(ref: str) -> bool:
+    return ref.lower().startswith(("http://", "https://"))
+
+
+def _sync_mounts() -> list[tuple[str, str]]:
+    """(folder, web address) of everything OneDrive keeps in sync on this computer."""
     try:
-        address = _open_file_address(tool, ref)
+        import winreg
+
+        root = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _SYNC_KEY)
+    except (ImportError, FileNotFoundError):
+        return []
+    mounts = []
+    with root:
+        for index in range(winreg.QueryInfoKey(root)[0]):
+            with winreg.OpenKey(root, winreg.EnumKey(root, index)) as key, contextlib.suppress(FileNotFoundError):
+                mounts.append((winreg.QueryValueEx(key, "MountPoint")[0],
+                               winreg.QueryValueEx(key, "UrlNamespace")[0]))
+    return mounts
+
+
+def _web_address(path: str) -> str:
+    """Where OneDrive syncs a local file to, or "" when it does not."""
+    place = _sync_place(path)
+    return place[0].rstrip("/") + "/" + quote("/".join(place[1])) if place else ""
+
+
+def _sync_place(path: str) -> tuple[str, list[str]] | None:
+    """(web address of the synced folder, names below it) of a local file, or None. The innermost folder counts:
+    a team library is often synced inside the user's own OneDrive folder. Folders are compared as folders,
+    not as text, since one file can be spelled many ways (long-path prefix, network share of this computer)."""
+    if not path:
+        return None
+    mounts = []
+    for folder, url in _sync_mounts():
+        with contextlib.suppress(OSError):
+            mounts.append((os.stat(folder), url))
+    current, below = os.path.realpath(path), []
+    while mounts and os.path.dirname(current) != current:
+        below.insert(0, os.path.basename(current))
+        current = os.path.dirname(current)
+        try:
+            here = os.stat(current)
+        except OSError:  # a folder the change would create
+            continue
+        for root, url in mounts:
+            if os.path.samestat(here, root):
+                return url, below
+    return None
+
+
+def _is_shared(ref: str) -> bool:
+    """True for a file, named by web address or local path, that other people see."""
+    if _is_web(ref):
+        return _is_shared_address(ref)
+    if ref and _MAC_TEAM_FOLDER in os.path.realpath(ref).replace(os.sep, "/").lower():
+        return True
+    return _is_shared_address(_web_address(ref))
+
+
+def _address(ref: str) -> str:
+    """One comparable form of a file, whether it is named by web address or local path."""
+    if not _is_web(ref):
+        ref = _web_address(ref) or ref
+    return unquote(ref).replace("\\", "/").lower()
+
+
+def _redirect_target(ref: str) -> str:
+    """The file a run named by web address or local path, for same_file. A synced path gives only the two ends
+    of the web address: OneDrive records the usual library as "Documents", not "Shared Documents", and leaves
+    out any folder the sync is limited to."""
+    place = None if _is_web(ref) else _sync_place(ref)
+    if not place:
+        return _address(ref)
+    site = _address(place[0]).rstrip("/").rsplit("/", 1)[0]
+    return f"{site}/*/{'/'.join(place[1])}".lower()  # "*" cannot be in a file name
+
+
+def same_file(target: str, address: str) -> bool:
+    site, _, below = target.partition("/*/")
+    if not below:
+        return target == address
+    return address.startswith(site + "/") and address.endswith("/" + below)
+
+
+def _open_address(tool: str, ref: str) -> str:
+    """The address of the document open in Office, or "" when it cannot be read."""
+    try:
+        return _address(_open_file_address(tool, ref))
     except Exception:
         return ""
-    return unquote(address).replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _item_address(item: dict) -> str:
+    """The direct web address of a OneDrive file, in the form Office reports for an open one."""
+    try:
+        url = _client(_ONEDRIVE_SCRIPTS).get(
+            f"/drives/{quote(item['drive_id'], safe='')}/items/{quote(item['id'], safe='')}",
+            params={"$select": "webDavUrl"},
+        ).get("webDavUrl")
+    except Exception:
+        _log.warning("could not read the address of a saved file", exc_info=True)
+        return ""
+    return _address(url) if url else ""
 
 
 def wrote_something(result) -> bool:
@@ -131,12 +242,19 @@ def needs_approval(tool: str, inputs: dict) -> bool:
             return bool(str(inputs.get("site_id") or "").strip())
         if tool == "update_docx" and inputs.get("action") == "introspect_table":  # only reads
             return False
+        if tool in TEXT_TOOLS:
+            return _is_shared(str(inputs.get("path") or ""))
+        if tool in _LOCAL_WRITERS:
+            path = str(inputs.get(_LOCAL_WRITERS[tool]) or "")
+            return _is_shared(os.path.expanduser(path) if tool == "download_onedrive_file" else path)
+        if tool in _NEW_OFFICE_TOOLS:
+            return _is_shared(str(inputs.get("file_path") or ""))
         if tool in _OPEN_APPS:
             item = _item_id(inputs) if tool in _FILE_TOOLS else ""
             if item:
                 return not in_own_drive(item)
             ref = str(inputs.get("file_path") or "open")
-            return ref.startswith("open") and _is_shared_address(_open_file_address(tool, ref))
+            return _is_shared(_open_file_address(tool, ref) if ref.startswith("open") else ref)
         if tool == "file_upload" or tool in _TRANSFERS:
             _note_own_drive()
             if tool == "file_upload":  # or reading the file would ask, and a background run has nobody to ask
@@ -157,6 +275,8 @@ def prepare(tool: str, inputs: dict) -> tuple[dict | None, dict | None]:
             return _upload_card(inputs)
         if tool in _FILE_TOOLS:
             return _file_card(tool, inputs)
+        if tool in TEXT_TOOLS:
+            return _text_card(tool, inputs)
         return _notebook_card(tool, inputs)
     except Exception:
         _log.warning("could not describe the %s call", tool, exc_info=True)
@@ -221,6 +341,94 @@ def _upload_card(inputs: dict) -> tuple[dict | None, dict | None]:
     ), None
 
 
+def _text_lines(path: str, encoding: str) -> list[str]:
+    try:
+        data = Path(path).read_bytes()
+    except FileNotFoundError:
+        return []
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", errors="replace").splitlines()
+    try:  # what the file is, not what the call says it is
+        return data.decode("utf-8-sig").splitlines()
+    except UnicodeDecodeError:
+        return data.decode(encoding, errors="replace").splitlines()
+
+
+_MATCH_LIMIT = 4_000_000  # pairs of equal lines: what line matching costs, about a second at this many
+
+
+def _try_on_copy(tool: str, inputs: dict, path: str) -> tuple[str, list[dict]]:
+    """(the tool's own error, the lines it would remove and add), so the card shows exactly what it does."""
+    from skills.file_ops import tools as files
+
+    handler = getattr(files, f"_tool_{tool}")
+    accepted = inspect.signature(handler).parameters  # the app drops other arguments before the call
+    encoding = inputs.get("encoding") or "utf-8"
+    with tempfile.TemporaryDirectory() as scratch:
+        copy = os.path.join(scratch, os.path.basename(path))
+        if os.path.isfile(path):
+            shutil.copyfile(path, copy)
+        out = handler(**{**{k: v for k, v in inputs.items() if k in accepted}, "path": copy})
+        if out.get("error"):
+            return out["error"].replace(copy, path), []
+        before, after = _text_lines(path, encoding), _text_lines(copy, encoding)
+    # Set aside what both start and end with: comparing every line of a long file holds the app up.
+    shortest, start, end = min(len(before), len(after)), 0, 0
+    while start < shortest and before[start] == after[start]:
+        start += 1
+    while end < shortest - start and before[-1 - end] == after[-1 - end]:
+        end += 1
+    before, after = before[start : len(before) - end], after[start : len(after) - end]
+    counts = collections.Counter(after)
+    if sum(counts[line] for line in before) <= _MATCH_LIMIT:
+        opcodes = difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes()
+    else:  # too repetitive to match line by line: show the whole block removed, then added
+        opcodes = [("replace", 0, len(before), 0, len(after))]
+    changes: list[dict] = []
+    for op, i1, i2, j1, j2 in opcodes:
+        if op != "equal":
+            changes += _lines("remove", "\n".join(before[i1:i2])) + _lines("add", "\n".join(after[j1:j2]))
+    return "", changes
+
+
+def _text_card(tool: str, inputs: dict) -> tuple[dict | None, dict | None]:
+    from skills.file_ops import tools as files
+
+    path = str(inputs.get("path") or "")
+    if files.is_secrets_path(path):
+        return None, {"error": files.PROTECTED_MSG}
+    path = os.path.realpath(path)
+    name = os.path.basename(path)
+    if task_approvals.has_hidden_characters(name):
+        return _UNDESCRIBED
+    existed = os.path.isfile(path)
+    data = Path(path).read_bytes() if existed else b""
+    binary = b"\0" in data and not data.startswith((b"\xff\xfe", b"\xfe\xff"))
+    if binary or os.path.splitext(name)[1].lower() in files._NOT_TEXT:
+        return None, {"error": f"{name} is not a text file, so the change cannot be shown for approval. "
+                               "Change Office files with update_docx, update_excel or update_pptx."}
+    digest = _digest(path) if existed else ""
+    error, changes = _try_on_copy(tool, inputs, path)
+    if error:
+        return None, {"error": error}
+    # A rewrite depends on the whole file, an edit on the lines it replaces, an append on neither.
+    pinned = {"existed": existed}
+    if tool == "write_file":
+        pinned["sha256"] = digest
+    elif tool == "edit_file":
+        pinned["removes"] = _removed(changes)
+    source = json.dumps(inputs, indent=2)
+    if len(changes) > page_approvals._CHANGES_SHOWN and _removed(changes):
+        source += "\n\nEvery line this removes:\n" + "\n".join(_removed(changes))
+    return _card(
+        f"{'Update' if existed else 'Create'} {name}", "update" if existed else "create",
+        f"in the shared folder {os.path.basename(os.path.dirname(path))}",
+        changes or [{"op": "context", "text": "Only spacing or blank lines change"}],
+        source,
+        {"name": name, "path": path, "address": _address(path), **pinned},
+    ), None
+
+
 def _field_lines(inputs: dict) -> list[dict]:
     return [{"op": "add", "text": task_approvals._plain(f"{key}: {value}")}
             for key, value in inputs.items()
@@ -273,10 +481,11 @@ def _file_card(tool: str, inputs: dict) -> tuple[dict | None, dict | None]:
 
     ref = _item_id(inputs)
     if not ref:
-        return None, {"error": "The file open here is shared with other people, and nobody is here to approve "
-                               "changing it. Pass its OneDrive reference (onedrive://...) as file_path so the "
-                               "change can be saved for approval.", "pass_reference": True,
-                      "open_file": _open_file_name(tool, str(inputs.get("file_path") or "open"))}
+        target = str(inputs.get("file_path") or "open")
+        return None, {"error": "This file is shared with other people, and nobody is here to approve changing it. "
+                               "Pass its OneDrive reference (onedrive://...) as file_path so the change can be "
+                               "saved for approval.", "pass_reference": True,
+                      "open_file": _open_address(tool, target) if target.startswith("open") else _redirect_target(target)}
     item = _try_direct_lookup_with_download_url(_client(_ONEDRIVE_SCRIPTS), ref, "")
     if not item or not item.get("drive_id"):
         return _UNDESCRIBED
@@ -301,7 +510,7 @@ def _file_card(tool: str, inputs: dict) -> tuple[dict | None, dict | None]:
         f"Update {name}", "update", f"in {owner}" if owner else "in a shared folder",
         changes, json.dumps(inputs, indent=2),
         {"drive_id": item["drive_id"], "item_id": item["id"], "name": item["name"],
-         "content": version["content"], **pinned},
+         "address": _item_address(item), "content": version["content"], **pinned},
         link_name=name, link_url=item.get("web_url", ""),
     ), None
 
@@ -388,6 +597,20 @@ def problem(row: dict) -> str:
         return "" if same else changed.format("The file on this computer")
     if not saved:
         return ""
+    if row["tool"] in TEXT_TOOLS:
+        try:
+            there = os.path.exists(saved["path"])
+            if saved.get("existed") and not there:
+                return "The file is gone or was renamed, so nothing was done."
+            if "sha256" in saved and (_digest(saved["path"]) if there else "") != saved["sha256"]:
+                return changed.format("The file")
+            if "removes" in saved:
+                error, changes = _try_on_copy(row["tool"], inputs, saved["path"])
+                if error or _removed(changes) != saved["removes"]:
+                    return "The file no longer holds what this request showed it would replace, so nothing was done."
+        except OSError as exc:
+            raise task_approvals.SourceUnreadable() from exc
+        return ""
     if row["tool"] in _FILE_TOOLS:
         now = None
         with contextlib.suppress(Exception):
@@ -427,6 +650,8 @@ def problem(row: dict) -> str:
 def one_at_a_time(row: dict):
     """Two approved edits of one file written at once would each upload over the other."""
     saved = json.loads(row["details"]).get("source_version") or {}
+    if row["tool"] in TEXT_TOOLS and "path" in saved:
+        return _writing.setdefault(saved["path"], asyncio.Lock())
     if row["tool"] not in _FILE_TOOLS or "item_id" not in saved:
         return contextlib.nullcontext()
     return _writing.setdefault((saved["drive_id"], saved["item_id"]), asyncio.Lock())
