@@ -71,6 +71,30 @@ def test_resume_spawns_the_resume_command_and_pins_the_session(env):
     assert generic_agent.pinned_session_id(r.json()["pty_session_id"]) == "abc-1"
 
 
+def test_a_codex_cold_start_on_a_subscription_profile_uses_its_own_config(monkeypatch, env):
+    import llm.registry
+    from routes import terminal as terminal_routes
+
+    monkeypatch.setattr(
+        llm.registry, "get_active_profile",
+        lambda: {"id": "s", "name": "ChatGPT", "type": "subscription", "provider": "chatgpt"},
+    )
+    monkeypatch.setattr(terminal_routes, "_list_host_sessions", lambda strict=False: [])
+    monkeypatch.setattr(generic_agent, "effective_binding", lambda agent: None)
+    monkeypatch.setattr(generic_agent, "build_command", lambda agent, repo, extra=(): [agent, repo])
+    r = client().post(
+        "/api/generic-agent/terminal",
+        json={"agent": "codex", "project_id": "demo", "repo_path": "C:\\work\\app"},
+    )
+    assert r.status_code == 200 and r.json()["created"] is True
+    spawn = env["spawn"][-1]
+    assert spawn["command"][:1] == ["codex"]
+    assert not any(
+        k.startswith("ANTHROPIC_") or k in ("OPENCODE_CONFIG_CONTENT", "GATOR_OPENCODE_KEY")
+        for k in spawn["env"]
+    )
+
+
 def test_a_saved_model_does_not_turn_a_resume_into_a_new_session(env, monkeypatch):
     monkeypatch.setattr(claude_model_picker, "sync_model_picker", lambda: False)
     monkeypatch.setattr(claude_model_picker, "launch_model", lambda override: "GLM-5", raising=False)
