@@ -9,6 +9,8 @@ from __future__ import annotations
 import contextvars
 import json
 
+from permissions import actions
+
 MODEL_ERROR = "The AI model returned an error."
 NO_REPLY = "The AI model sent no reply."
 MODEL_DECLINED = "The AI model declined to answer."
@@ -43,6 +45,7 @@ _REFUSALS = {
     "irreversible_not_allowed_unattended": REFUSED_CHANGE,
     "browser_not_allowed_unattended": REFUSED_BROWSER,
     "schedule_not_allowed_unattended": REFUSED_SCHEDULE,
+    "schedule_change_not_allowed_unattended": REFUSED_SCHEDULE,
 }
 
 # {call: reason} for the actions this run tried and was refused because nobody was there.
@@ -100,8 +103,21 @@ def is_refusal(result) -> bool:
     return bool(result.get("needs_person")) or error in _REFUSALS or error == "saved_for_approval"
 
 
-# Tools that edit a file: a failed edit stays on the run until that file is edited, whatever the other inputs.
-_FILE_EDITS = frozenset({"update_pptx", "update_docx", "update_excel", "edit_file", "write_file", "append_file"})
+# Tools that write a file and have no entry in the permission table.
+_FILE_WRITES = frozenset({
+    "update_pptx", "update_docx", "update_excel", "edit_file", "write_file", "append_file",
+    "create_pptx", "create_docx", "create_excel", "pptx_write_table_cell", "pptx_add_table_row",
+    "pptx_replace_picture", "pptx_add_autoshape", "pptx_set_shape", "pptx_add_hyperlink", "pptx_apply_theme",
+})
+# The input that names what a change is aimed at, most specific first.
+_TARGETS = ("file_path", "path", "local_path", "page_id", "issue_key", "source_item_id", "event_id",
+            "contact_id", "email", "title", "name")
+
+
+def _changes_something(tool: str, inputs: dict) -> bool:
+    if tool in _FILE_WRITES:
+        return True
+    return tool in actions.BUILTIN_ACTIONS and actions.action_for_call(tool, inputs) != actions.READ
 
 
 def note_tool_result(tool: str, result, inputs: dict | None = None) -> None:
@@ -117,13 +133,14 @@ def note_tool_result(tool: str, result, inputs: dict | None = None) -> None:
             refused.pop(f"upload {upload.get('file')}", None)
         else:
             refused[f"upload {upload.get('file')}"] = short(upload["reason"])
-    if tool in _FILE_EDITS:
-        target = (inputs or {}).get("file_path") or (inputs or {}).get("path") or "open"
-        edit = f"edit {target}"
+    # A failed change stays on the run until one aimed at the same thing works, whatever its other inputs.
+    if _changes_something(tool, inputs or {}):
+        target = next((str(inputs[key]) for key in _TARGETS if (inputs or {}).get(key)), tool)
+        change = f"change {target}"
         if not answer.get("error"):
-            refused.pop(edit, None)
+            refused.pop(change, None)
         elif not (is_refusal(answer) or answer.get("approval_required")):
-            refused[edit] = short(answer.get("not_saved") or f"Not changed: {answer['error']}")
+            refused[change] = short(answer.get("not_saved") or f"Not changed: {answer['error']}")
             return
     if answer.get("not_saved"):
         refused[call] = short(answer["not_saved"])

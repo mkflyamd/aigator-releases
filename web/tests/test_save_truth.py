@@ -368,3 +368,34 @@ def test_a_failed_read_does_not_mark_the_run(refused):
     run_outcome.note_tool_result("read_file", {"error": "missing"}, {"path": "d.txt"})
 
     assert refused == {}
+
+
+@pytest.mark.parametrize("tool, inputs", [
+    ("file_upload", {"local_path": "C:/r.xlsx"}),
+    ("create_onenote_page", {"section_id": "s", "title": "Notes"}),
+    ("create_contact", {"email": "a@contoso.test"}),
+    ("update_confluence_page", {"page_id": "1"}),
+    ("file_transfer", {"source_item_id": "a", "dest_folder_id": "f"}),
+    ("jira_mutate", {"issue_key": "AB-1"}),
+    ("pptx_write_table_cell", {"file_path": "d.pptx"}),
+    ("create_docx", {"file_path": "d.docx"}),
+])
+def test_a_failed_change_stays_on_the_run_until_it_succeeds(refused, tool, inputs):
+    run_outcome.note_tool_result(tool, {"error": "The server said no."}, inputs)
+    assert list(refused.values()) == ["Not changed: The server said no."]
+
+    run_outcome.note_tool_result(tool, {"ok": True}, {**inputs, "retry": 1})
+    assert refused == {}
+
+
+def test_a_refused_schedule_change_marks_the_run(refused):
+    run_outcome.note_tool_result("update_schedule", {"error": "schedule_change_not_allowed_unattended"}, {"n": 1})
+
+    assert list(refused.values()) == [run_outcome.REFUSED_SCHEDULE]
+
+
+@pytest.mark.parametrize("tool", ["read_email", "jira_search", "run_command"])
+def test_a_failed_lookup_does_not_mark_the_run(refused, tool):
+    run_outcome.note_tool_result(tool, {"error": "nothing found"}, {"n": 1})
+
+    assert refused == {}
