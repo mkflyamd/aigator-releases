@@ -831,12 +831,29 @@ def build_opencode_bare_env() -> dict[str, str]:
     connectivity issue this is testing). Raises RuntimeError with the same
     "no API key configured" message instance_manager uses if the profile
     isn't set up, so the route layer's existing error handling applies as-is.
+
+    A subscription profile (ChatGPT/Copilot sign-in) has no API key at all,
+    so there is nothing to inject: opencode starts with an empty config (plus
+    the Gator plugin/MCP wiring when the machine supports it) and signs in
+    through its own /auth flow.
     """
+    import json
+
     from llm.registry import get_active_profile, available_models
 
     profile = get_active_profile()
-    if not profile.get("api_key"):
+    subscription = profile.get("type") == "subscription"
+    if not subscription and not profile.get("api_key"):
         raise RuntimeError("No API key configured — set one up in Gator's Settings first.")
+
+    if subscription:
+        config = {"$schema": "https://opencode.ai/config.json"}
+        if agent_capabilities.relayable(OPENCODE_BARE_AGENT):
+            import agent_mcp
+
+            config["plugins"] = [agent_state.opencode_plugin_dir()]
+            config["mcp"] = {"servers": {agent_mcp.SERVER_NAME: agent_mcp.opencode_mcp_server()}}
+        return {"OPENCODE_CONFIG_CONTENT": json.dumps(config, ensure_ascii=False)}
 
     models = available_models()
     api_key_header = profile.get("api_key_header", "")
@@ -916,7 +933,6 @@ def build_opencode_bare_env() -> dict[str, str]:
                        for m in other_models},
         }
 
-    import json
     config = {
         "$schema": "https://opencode.ai/config.json",
         "enabled_providers": enabled_providers,
@@ -1025,10 +1041,13 @@ def _build_crushrc(profile: dict, models: list[str]) -> str:
     lines += [
         "option default-providers false",
         "option provider-auto-update false",
-        "",
-        f"model large {default_ref}",
-        f"model small {small_ref}",
     ]
+    if models:
+        lines += [
+            "",
+            f"model large {default_ref}",
+            f"model small {small_ref}",
+        ]
     if agent_state.crush_supports_hooks(find_agent_binary("crush")):
         import agent_mcp
 
@@ -1046,21 +1065,26 @@ def build_crush_env() -> dict[str, str]:
     at that directory, so nothing is written into the user's repo. Raises
     RuntimeError with the same "no API key configured" message the other
     agents use if the profile isn't set up.
+
+    A subscription profile (ChatGPT/Copilot sign-in) has no API key: the
+    crushrc carries no gateway wiring and GATOR_CRUSH_KEY is omitted, so
+    Crush signs in through its own `crush login` flow.
     """
     from llm.registry import get_active_profile, available_models
 
     profile = get_active_profile()
-    if not profile.get("api_key"):
+    subscription = profile.get("type") == "subscription"
+    if not subscription and not profile.get("api_key"):
         raise RuntimeError("No API key configured — set one up in Gator's Settings first.")
 
-    models = available_models()
+    models = [] if subscription else available_models()
     crushrc = _build_crushrc(profile, models)
     _CRUSH_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     (_CRUSH_CONFIG_DIR / "crushrc").write_text(crushrc, encoding="utf-8")
-    return {
-        "CRUSH_GLOBAL_CONFIG": str(_CRUSH_CONFIG_DIR),
-        "GATOR_CRUSH_KEY": profile["api_key"],
-    }
+    env = {"CRUSH_GLOBAL_CONFIG": str(_CRUSH_CONFIG_DIR)}
+    if not subscription:
+        env["GATOR_CRUSH_KEY"] = profile["api_key"]
+    return env
 
 
 def _claude_env_from_profile(profile: dict, models: list[str]) -> dict[str, str] | None:

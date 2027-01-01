@@ -40,6 +40,44 @@ def test_claude_is_left_unbound_without_a_key_or_anthropic_endpoint(change):
     assert generic_agent._claude_env_from_profile({**PROFILE, **change}, MODELS) is None
 
 
+def _subscription_profile() -> dict:
+    return {
+        "id": "sub1",
+        "name": "ChatGPT",
+        "type": "subscription",
+        "provider": "chatgpt",
+        "models": ["gpt-5.5"],
+        "active_model": "gpt-5.5",
+    }
+
+
+def test_opencode_on_a_subscription_profile_skips_gateway_config(monkeypatch, tmp_path):
+    import json
+
+    import agent_capabilities
+    import llm.registry
+
+    profile = _subscription_profile()
+    monkeypatch.setattr(llm.registry, "get_active_profile", lambda: profile)
+    monkeypatch.setattr(llm.registry, "available_models", lambda: ["gpt-5.5"])
+    monkeypatch.setattr(agent_state, "OPENCODE_DIR", tmp_path / "relay-plugin")
+    monkeypatch.setattr(agent_capabilities, "relayable", lambda agent: True)
+    env = generic_agent.build_opencode_bare_env()
+    config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
+    assert "provider" not in config and "enabled_providers" not in config and "model" not in config
+    assert "GATOR_OPENCODE_KEY" not in env
+    assert config["plugins"] == [(tmp_path / "relay-plugin").as_posix()]
+
+
+def test_opencode_still_requires_a_key_outside_subscriptions(monkeypatch):
+    import llm.registry
+
+    profile = {"type": "openai-compatible", "base_url": "https://x.example.com", "api_key": ""}
+    monkeypatch.setattr(llm.registry, "get_active_profile", lambda: profile)
+    with pytest.raises(RuntimeError, match="No API key configured"):
+        generic_agent.build_opencode_bare_env()
+
+
 def test_wsl_launch_forwards_the_variables(monkeypatch):
     monkeypatch.setenv("WSLENV", "KEEP/p")
     env = generic_agent.with_wsl_env(["wsl.exe", "-d", "Ubuntu"], {"A": "1", "B": "2"})
