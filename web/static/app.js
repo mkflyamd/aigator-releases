@@ -19642,6 +19642,7 @@ form.addEventListener('submit', async (e) => {
               _detachStop();
             }
             _doSendLive.delete(requestTabId);
+            if (_pendingSandboxFollowUps.has(requestTabId)) setTimeout(() => _flushSandboxFollowUp(requestTabId), 0);
             return;
           }
           if (postRes.status !== 409) queuedSendId = null;
@@ -19663,6 +19664,7 @@ form.addEventListener('submit', async (e) => {
           _detachStop();
         }
         _doSendLive.delete(requestTabId);
+        if (_pendingSandboxFollowUps.has(requestTabId)) setTimeout(() => _flushSandboxFollowUp(requestTabId), 0);
         return;
       }
 
@@ -20480,7 +20482,7 @@ form.addEventListener('submit', async (e) => {
     // can be sent without racing this turn's cleanup.
     _doSendLive.delete(requestTabId);
     // A send the server refused is asked again on the queue's own schedule, never straight away.
-    if (_queuedUnsent) return;
+    if (_queuedUnsent && !_pendingSandboxFollowUps.has(requestTabId)) return;
     if (!_userStopped) setTimeout(() => _flushSandboxFollowUp(requestTabId), 0);
     else setTimeout(() => _queueRefresh(requestTabId), 600);
   };
@@ -26584,4 +26586,5 @@ window.GatorAutoApprove?.init({
   // Shift+Tab belongs to an open suggestion list first.
   suggesting: () => !!(_mentionDropdown || _channelDropdown || _pinDropdown),
   notify: (text) => _showConnectivityToast(text, 'error'),
+  waiting: (tabId) => _markTabNeedsAttention(tabId, 'AI Gator needs your approval in another tab.'),
 });

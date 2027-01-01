@@ -211,13 +211,14 @@ async function page({ storage = new Map(), ...overrides } = {}) {
     },
     clearInterval: (id) => clock.timers.delete(id),
   });
-  const app = { tab: 'tab-a', opened: 0, suggesting: false, notices: [] };
+  const app = { tab: 'tab-a', opened: 0, suggesting: false, notices: [], waiting: [] };
   const api = window.GatorAutoApprove;
   api.init({
     activeTabId: () => app.tab,
     openSettings: () => (app.opened += 1),
     suggesting: () => app.suggesting,
     notify: (text) => app.notices.push(text),
+    waiting: (tabId) => app.waiting.push(tabId),
   });
   await flush();
 
@@ -858,4 +859,27 @@ test('setting a row to Allow leaves running countdowns alone', async () => {
   rows(p)[1].children[1].children[1].click();
   await p.advance(6000);
   assert.deepEqual(p.approved, [['c1', 'once']]);
+});
+
+test('a countdown stopped or failed off screen marks its tab as waiting', async () => {
+  const stops = {
+    'a row set to Ask': (p) => rows(p)[0].children[1].children[0].click(),
+    'another window': (p) => {
+      p.storage.set('tab-mode-tab-b', 'ask');
+      p.windowListeners.storage.forEach((fn) => fn({ key: 'tab-mode-tab-b', newValue: 'ask' }));
+    },
+  };
+  for (const [label, act] of Object.entries(stops)) {
+    const p = await page();
+    p.start('c1', {}, 'tab-b');
+    p.start('c2', {}, 'tab-a');
+    act(p);
+    await p.advance(100);
+    assert.deepEqual(p.app.waiting, ['tab-b'], label);
+  }
+  const p = await page();
+  p.start('c1', {}, 'tab-b', false);
+  p.start('c2', {}, 'tab-a', false);
+  await p.advance(6000);
+  assert.deepEqual(p.app.waiting, ['tab-b'], 'a refused approval');
 });

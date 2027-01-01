@@ -28,6 +28,7 @@
     openSettings() {},
     suggesting: () => false,
     notify() {},
+    waiting() {},
   };
   let latest = 0;
   let saveFailed = null;
@@ -215,6 +216,7 @@
         disable(entry.ui, false);
         restore(entry.ui);
       }
+      markWaiting(entry);
       return;
     }
     if (!byHand) {
@@ -280,6 +282,19 @@
     if (entry.ui) restore(entry.ui);
   }
 
+  // A card left waiting in a chat that is not on screen has to say so.
+  function markWaiting({ tabId }) {
+    if (tabId !== app.activeTabId()) app.waiting(tabId);
+  }
+
+  // Stops a countdown the person did not answer.
+  function halt(cardId) {
+    const entry = timers.get(cardId);
+    if (!entry || entry.firing) return;
+    cancel(cardId);
+    markWaiting(entry);
+  }
+
   function stop(tabId) {
     [...timers].forEach(([cardId, entry]) => {
       if (entry.tabId === tabId) cancel(cardId);
@@ -330,7 +345,7 @@
   async function save(kindId, method, body) {
     saveFailed = null;
     // Anything but a change to Allow may take a countdown's permission away.
-    if (body?.setting !== 'allow') [...timers.keys()].forEach(cancel);
+    if (body?.setting !== 'allow') [...timers.keys()].forEach(halt);
     try {
       await call(method, '/api/auto-approve/kinds', body);
     } catch {
@@ -444,7 +459,9 @@
       if (!e.key?.startsWith(modeKey('')) || e.newValue === null) return;
       const tabId = e.key.slice(modeKey('').length);
       asking.delete(tabId);
-      if (asks(tabId)) stop(tabId);
+      if (asks(tabId)) {
+        [...timers].filter(([, t]) => t.tabId === tabId).forEach(([cardId]) => halt(cardId));
+      }
       renderMode();
     });
     return refresh();
