@@ -83,7 +83,9 @@ test('a counted-down browser card posts its scope and leaves the tab', async () 
   p.ctx._pendingTabCards.set('there', new Map([['c1', {}]]));
   p.ctx._autoApproveBrowserConfirm({ confirm_id: 'c1' }, 'there');
   assert.equal(await p.counting.get('c1').approve('once'), true);
-  assert.deepEqual(p.posts, [{ url: '/api/browser/confirm/c1', body: { scope: 'once', countdown: true } }]);
+  assert.deepEqual(p.posts, [
+    { url: '/api/browser/confirm/c1', body: { scope: 'once', countdown: true } },
+  ]);
   assert.equal(p.ctx._pendingTabCards.get('there').has('c1'), false);
 });
 
@@ -102,7 +104,9 @@ test('a counted-down model switch posts to the failover route', async () => {
   p.ctx._pendingTabCards.set('here', new Map([['failover:f1', {}]]));
   p.ctx._autoApproveFailover({ consent_id: 'f1' }, 'here');
   assert.equal(await p.counting.get('failover:f1').approve('tab'), true);
-  assert.deepEqual(p.posts, [{ url: '/api/failover/confirm/f1', body: { scope: 'tab', countdown: true } }]);
+  assert.deepEqual(p.posts, [
+    { url: '/api/failover/confirm/f1', body: { scope: 'tab', countdown: true } },
+  ]);
   assert.equal(p.ctx._pendingTabCards.get('here').size, 0);
 });
 

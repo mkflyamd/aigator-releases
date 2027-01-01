@@ -23,7 +23,12 @@
   ];
 
   const state = { available: false, editable: true, kinds: [] };
-  let app = { activeTabId: () => 'default', openSettings() {}, suggesting: () => false, notify() {} };
+  let app = {
+    activeTabId: () => 'default',
+    openSettings() {},
+    suggesting: () => false,
+    notify() {},
+  };
   let latest = 0;
   let saveFailed = null;
 

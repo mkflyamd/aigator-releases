@@ -20146,16 +20146,21 @@ form.addEventListener('submit', async (e) => {
                 _permissionResendPayload = null;
                 return payload;
               };
-              window.GatorAutoApprove?.countdown(_permCardId, requestTabId, msg, async (scope, byHand) => {
-                const grant = await _grantPermission(scope, !byHand);
-                if (!grant || !grant.ok) return false;
-                _resolveTabCard(requestTabId, _permCardId);
-                _renderQueue();
-                const payload = _takeResend();
-                // Not awaited: the card is approved now, the reply takes as long as it takes.
-                if (payload) doSend(payload);
-                return true;
-              });
+              window.GatorAutoApprove?.countdown(
+                _permCardId,
+                requestTabId,
+                msg,
+                async (scope, byHand) => {
+                  const grant = await _grantPermission(scope, !byHand);
+                  if (!grant || !grant.ok) return false;
+                  _resolveTabCard(requestTabId, _permCardId);
+                  _renderQueue();
+                  const payload = _takeResend();
+                  // Not awaited: the card is approved now, the reply takes as long as it takes.
+                  if (payload) doSend(payload);
+                  return true;
+                },
+              );
               // The card outlives the turn that asked: answering it re-sends the request. It is drawn
               // again into the tab's chat each time that tab is shown, because the chat is rebuilt
               // from history on every switch.
