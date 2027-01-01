@@ -251,7 +251,8 @@ def _extract_error_message(body_text: str, fallback: str) -> str:
         return fallback
     try:
         err = json.loads(body_text)
-        v2 = (err.get("errors") or [{}])[0]
+        errors = err.get("errors")
+        v2 = errors[0] if isinstance(errors, list) and errors else {}
         return (
             err.get("message")
             or (err.get("errorMessages") or [None])[0]

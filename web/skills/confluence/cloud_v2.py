@@ -63,9 +63,9 @@ def _limit(value) -> int:
     return min(int(value), 250)  # v2 answers 400 above this; v1 took any size
 
 
-def _children(send, page_id: str, limit) -> list[dict]:
+def _children(send, page_id: str, limit) -> dict:
     reply = send("GET", f"api/v2/pages/{page_id}/children?{urlencode({'limit': _limit(limit)})}", None)
-    return [_summary(child) for child in reply.get("results", [])]
+    return {"results": [_summary(child) for child in reply.get("results", [])], "_links": reply.get("_links", {})}
 
 
 def _read(send, page_id, *, query, body):
@@ -77,15 +77,18 @@ def _read(send, page_id, *, query, body):
         viewed, _ = _content(send, "GET", page_id, "?body-format=view")
         out["body"] = {**out["body"], **viewed.get("body", {})}
     if "space" in expand and page.get("spaceId"):
-        space = send("GET", f"api/v2/spaces/{page['spaceId']}", None)
-        out["space"] = {"key": space.get("key", ""), "name": space.get("name", "")}
+        try:
+            space = send("GET", f"api/v2/spaces/{page['spaceId']}", None)
+            out["space"] = {"key": space.get("key", ""), "name": space.get("name", "")}
+        except RuntimeError:
+            pass  # like the author's name, not worth failing the read over
     if "history.lastUpdated" in expand:
         version = page.get("version", {})
         by = {"displayName": _display_name(send, version.get("authorId", ""))}
         out["version"] = {**out.get("version", {}), "by": by}
         out["history"] = {"lastUpdated": {"when": version.get("createdAt", ""), "by": by}}
     if "children.page" in expand and kind == "page":
-        out["children"] = {"page": {"results": _children(send, page_id, 25)}}
+        out["children"] = {"page": _children(send, page_id, 25)}
     return out
 
 
@@ -121,7 +124,7 @@ def _create(send, *, query, body):
 
 
 def _child_pages(send, page_id, *, query, body):
-    return {"results": _children(send, page_id, query.get("limit", 25))}
+    return _children(send, page_id, query.get("limit", 25))
 
 
 def _attachments(send, page_id, *, query, body):

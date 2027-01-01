@@ -878,6 +878,7 @@ def _tool_get_confluence_child_pages(page_id: str, limit: int = 25) -> dict:
     data = confluence_api("GET", f"content/{page_id}/child/page?limit={limit}")
     wiki = confluence_browse_url()
     results = data.get("results", [])
+    has_more = bool(data.get("_links", {}).get("next")) or len(results) >= limit
     return {
         "parent_id": page_id,
         "children": [
@@ -888,10 +889,8 @@ def _tool_get_confluence_child_pages(page_id: str, limit: int = 25) -> dict:
             }
             for p in results
         ],
-        "has_more": len(results) >= limit,
-        "next_start": data.get("start", 0) + len(results)
-        if len(results) >= limit
-        else None,
+        "has_more": has_more,
+        "next_start": data.get("start", 0) + len(results) if has_more else None,
     }
 
 

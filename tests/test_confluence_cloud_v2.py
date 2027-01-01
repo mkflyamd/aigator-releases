@@ -284,3 +284,27 @@ def test_a_child_page_link_can_be_read_back(cloud):
     (child,) = _tool("get_confluence_child_pages", page_id="12")["children"]
 
     assert tools._resolve_page_id_from_url(child["url"]) == "13"
+
+
+def test_a_capped_child_list_still_says_there_is_more(cloud, monkeypatch):
+    reply = (200, {"results": [{"id": "13", "title": "Child"}], "_links": {"next": "/wiki/api/v2/pages/12/children?cursor=x"}})
+    _answering(cloud, monkeypatch, lambda m, p, q: p == "/api/v2/pages/12/children", reply)
+
+    out = _tool("get_confluence_child_pages", page_id="12", limit=500)
+
+    assert (out["has_more"], out["next_start"]) == (True, 1)
+
+
+def test_a_page_still_reads_when_the_space_lookup_is_down(cloud, monkeypatch):
+    _answering(cloud, monkeypatch, lambda m, p, q: p == "/api/v2/spaces/900", (503, {"message": "busy"}))
+
+    page = _tool("read_confluence_page", page_id="12")
+
+    assert "error" not in page, page
+    assert (page["title"], page["space_key"]) == ("Runbook", "")
+
+
+def test_an_errors_object_does_not_hide_the_message():
+    body = json.dumps({"message": "Title already exists", "errors": {"title": "taken"}})
+
+    assert api._extract_error_message(body, "fallback") == "Title already exists"
