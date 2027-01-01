@@ -2012,6 +2012,8 @@
       flow.status = '';
       if (flow !== _addFlow || _activeTab !== 'add') return;
       _redrawAdd();
+      // Settings may have closed while the link was being checked.
+      if (_addHost && _addHost.closest && _addHost.closest('.hidden')) return;
       _showUrlPluginConsentModal(body, url);
       return;
     }

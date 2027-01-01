@@ -289,6 +289,8 @@ function makeCtx(dom, overrides) {
     '_loadWriteFile',
     '_installUrlPlugin',
     '_uninstall',
+    '_applyPendingHighlight',
+    '_findInstalledRow',
   ];
   // Provide module state the extracted functions read.
   vm.runInContext('var _addFlow = null;', ctx);
@@ -1058,7 +1060,7 @@ assert(
   }
 
   // ── A plugin link opens the consent dialog, not the review card ─────────
-  for (const leave of ['stay', 'back', 'tab']) {
+  for (const leave of ['stay', 'back', 'tab', 'closed']) {
     const dom = makeDom();
     const opened = [];
     let answer;
@@ -1076,6 +1078,7 @@ assert(
     const pending = ctx._reviewLink();
     if (leave === 'back') ctx._resetAddFlow(null);
     if (leave === 'tab') ctx._activeTab = 'installed';
+    if (leave === 'closed') content.closest = (sel) => (sel === '.hidden' ? {} : null);
     answer(ok({ ...preview, is_plugin: true }));
     await pending;
     assert.strictEqual(opened.length, leave === 'stay' ? 1 : 0, leave);
@@ -1161,6 +1164,47 @@ assert(
     /mp-installed-plugin-bundle[^\n]*\n\s*row\.dataset\.skillId = skill\.id;/.test(source),
     'the bundle row carries the skill id "View in Installed" looks for',
   );
+
+  // ── Local install failures say what went wrong ──────────────────────────
+  {
+    const dom = makeDom();
+    const ctx = makeCtx(dom, {
+      window: {
+        gatorShell: {
+          pickLocalSkill: async () => {
+            throw new Error('no window');
+          },
+        },
+      },
+    });
+    ctx._resetAddFlow('file', { desktop: true });
+    const content = dom.document.createElement('div');
+    ctx._renderAdd(content);
+    await ctx._installLocalPicked('zip');
+    assert(allText(content).includes('Could not open file dialog: no window'));
+    ctx._addLocalResult(ctx._addFlow, refused('No SKILL.md in the archive'), { name: 'A' });
+    assert.strictEqual(ctx._addFlow.error, 'Not a skill');
+    assert(
+      allText(content).includes(
+        "We couldn't find a SKILL.md in that. A skill folder has one at its top.",
+      ),
+    );
+  }
+
+  // ── "View in Installed" marks the new row ───────────────────────────────
+  {
+    const dom = makeDom();
+    const ctx = makeCtx(dom);
+    const marked = [];
+    const row = (id) => ({
+      dataset: { skillId: id },
+      classList: { add: (c) => marked.push([id, c]) },
+    });
+    ctx._pendingHighlight = 'b';
+    ctx._applyPendingHighlight({ querySelectorAll: () => [row('a'), row('b')] });
+    assert.deepStrictEqual(marked, [['b', 'mp-installed-row-new']]);
+    assert.strictEqual(ctx._pendingHighlight, null, 'marked once');
+  }
 
   // ── Permission dialog uses the normal buttons ───────────────────────────
   {
