@@ -35,6 +35,35 @@ def _body(path):
     return Presentation(path).slides[0].placeholders[1].text_frame
 
 
+class _PowerPointText:
+    """A PowerPoint TextRange: Characters() counts UTF-16 units from 1, not Python characters."""
+
+    def __init__(self, text):
+        self.units = bytearray(text.encode("utf-16-le"))
+
+    @property
+    def Text(self):
+        return self.units.decode("utf-16-le")
+
+    def Characters(self, start, length):
+        units, cut = self.units, slice((start - 1) * 2, (start - 1 + length) * 2)
+
+        class _Span:
+            Text = property(None, lambda _, value: units.__setitem__(cut, value.encode("utf-16-le")))
+
+        return _Span()
+
+
+@pytest.mark.parametrize("find, new", [("Count: 13", "Count: 14"), ("🚀 ready", "🚀 done")])
+def test_replace_in_an_open_deck_edits_the_right_characters_after_an_emoji(find, new):
+    text = _PowerPointText("📈 Status 🚀 ready, Count: 13")
+    shape = SimpleNamespace(Type=1, HasTable=False, HasTextFrame=True, TextFrame=SimpleNamespace(TextRange=text))
+    expected = text.Text.replace(find, new)
+
+    assert ppt_tools._replace_on_com_slide(SimpleNamespace(Shapes=[shape]), 1, find, new) is None
+    assert text.Text == expected
+
+
 # ── OneDrive upload ──────────────────────────────────────────────────────────
 
 

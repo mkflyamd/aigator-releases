@@ -116,6 +116,20 @@ async def test_a_new_link_is_listed_because_its_address_is_not_in_the_text(wiki)
     assert (await _only_saved())["details"]["links"] == ["https://other.example.test/x?d=1"]
 
 
+async def test_a_rewrite_shows_the_images_and_macros_it_deletes(wiki):
+    wiki.body = (
+        BODY + '<p><ac:image ac:width="300"><ri:attachment ri:filename="chart.png" /></ac:image></p>'
+        '<p><ac:structured-macro ac:name="toc" ac:schema-version="1" /></p>'
+        '<p><ac:link><ri:user ri:account-id="abc123" /></ac:link></p>'
+    )
+
+    await _run("update_confluence_page", {"page_id": "101", "body": BODY, "title": "Team status"})
+
+    assert _changes(await _only_saved(), "remove") == [
+        "[image] [attachment chart.png]", "[toc macro]", "[user abc123]",
+    ]
+
+
 async def test_a_new_page_is_saved_and_created_only_on_approval(wiki):
     inputs = {"space_key": "ENG", "title": "Release notes", "body": "<p>First.</p>"}
 

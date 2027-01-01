@@ -24,12 +24,29 @@ _CHANGES_SHOWN = 200
 _LINE_BREAKS = re.compile(r"(?i)</(?:p|li|tr|h[1-6]|div|table|ul|ol|blockquote|pre)\s*>|<br\s*/?>")
 _CELL_ENDS = re.compile(r"(?i)</(?:td|th)\s*>")
 _CDATA = re.compile(r"<!\[CDATA\[(.*?)\]\]>", re.DOTALL)
+_SHOWN_WITHOUT_TEXT = re.compile(
+    r"<(ac:structured-macro|ac:macro|ac:image|ac:emoticon|ri:[\w-]+|img|iframe|hr|time)\b([^<>]*)>", re.IGNORECASE
+)
+_ATTRIBUTE = re.compile(r"""([\w:-]+)\s*=\s*(["'])(.*?)\2""", re.DOTALL)
+_NAMES_IT = (
+    "ri:filename", "ri:value", "src", "ri:content-title", "ri:account-id", "ri:userkey", "ri:space-key",
+    "datetime", "ac:name",
+)
 _LINK = re.compile(r"""(?:href|src|ri:value)\s*=\s*(["'])(.*?)\1""", re.DOTALL)
+
+
+def _marker(tag: re.Match) -> str:
+    """What a tag that shows something without any text of its own is called on the card."""
+    name, attrs = tag[1].lower(), {k.lower(): v for k, _, v in _ATTRIBUTE.findall(tag[2])}
+    kind = f"{attrs.get('ac:name', '')} macro" if name.endswith("macro") else name.split(":")[-1]
+    value = "" if name.endswith("macro") else next((attrs[key] for key in _NAMES_IT if key in attrs), "")
+    return f" [{kind} {value}] ".replace(" ]", "]") + tag[0]
 
 
 def _lines(storage: str) -> list[str]:
     """Storage-format HTML as the lines a reader would see."""
     text = _CDATA.sub(lambda m: html.escape(m.group(1)), storage or "")
+    text = _SHOWN_WITHOUT_TEXT.sub(_marker, text)
     text = _CELL_ENDS.sub(" | ", _LINE_BREAKS.sub("\n", text))
     text = html.unescape(re.sub(r"<[^>]+>", "", text))
     lines = (task_approvals._plain(" ".join(line.split())) for line in text.split("\n"))

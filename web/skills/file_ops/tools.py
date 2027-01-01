@@ -4,6 +4,7 @@ import base64
 import fnmatch
 import glob as _glob
 import mimetypes
+import codecs
 import os
 import re
 import time
@@ -224,7 +225,8 @@ def _tool_append_file(path: str, content: str, encoding: str = "utf-8") -> dict:
         added = content.replace("\r\n", "\n").replace("\n", newline)
         if text and not text.endswith("\n"):
             added = newline + added
-        data = added.encode(encoding)
+        # utf-8-sig would put a second byte order mark in the middle of the file
+        data = added.encode("utf-8" if old and codecs.lookup(encoding).name == "utf-8-sig" else encoding)
         p.parent.mkdir(parents=True, exist_ok=True)
         with p.open("ab") as f:
             f.write(data)

@@ -995,7 +995,10 @@ def _replace_on_com_slide(slide, slide_number: int, find_text: str, new_text: st
         return _not_one_match(find_text, count, slide_number)
     text_range, text = next(r for r in ranges if find_text in r[1])
     head, length, middle = _edit_span(find_text, new_text)
-    text_range.Characters(text.index(find_text) + head + 1, length).Text = middle
+    index = text.index(find_text) + head
+    # PowerPoint counts UTF-16 units: an emoji is two of them and one Python character
+    start, length = (len(part.encode("utf-16-le")) // 2 for part in (text[:index], text[index : index + length]))
+    text_range.Characters(start + 1, length).Text = middle
     return None
 
 

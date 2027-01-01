@@ -1,3 +1,4 @@
+import codecs
 import os
 import sys, pathlib
 from pathlib import Path
@@ -322,6 +323,16 @@ def test_append_keeps_a_utf16_file_readable(tmp_path):
     _append(f, "café,2\n")
 
     assert f.read_text(encoding="utf-16") == "a,b\ncafé,2\n"
+
+
+def test_append_writes_a_byte_order_mark_only_at_the_start(tmp_path):
+    f = tmp_path / "excel-export.csv"
+
+    _append(f, "a,b\n", encoding="utf-8-sig")
+    _append(f, "c,2\n", encoding="utf-8-sig")
+
+    data = f.read_bytes()
+    assert data.startswith(codecs.BOM_UTF8) and data.count(codecs.BOM_UTF8) == 1
 
 
 @pytest.mark.parametrize("name,data", [
