@@ -1089,14 +1089,21 @@ def build_crush_env() -> dict[str, str]:
 
 
 def _claude_env_from_profile(profile: dict, models: list[str]) -> dict[str, str] | None:
-    """Env that points Claude Code at the profile's provider, or None when the
-    provider isn't known to accept Claude-format requests."""
+    """Env that points Claude Code at the active profile — directly when the
+    provider accepts Claude-format requests, otherwise through the local
+    Anthropic-format bridge (agent_llm_bridge.py), so any profile works.
+    None only when there is nothing to serve at all (no key, not a subscription)."""
+    from agent_llm_bridge import bridge_base_url, bridge_token
     from llm.gateway import claude_format_key, claude_format_root, profile_headers, speaks_claude_format
 
-    if profile.get("type") == "subscription":
-        return None
     anthropic_url = (profile.get("anthropic_url") or "").strip()
-    if anthropic_url:
+    via_bridge = False
+    if profile.get("type") == "subscription":
+        # Served by the bridge through the subscription provider (the user's
+        # own ChatGPT/Copilot sign-in); the agent never sees those tokens.
+        root, key, via_bridge = bridge_base_url(), bridge_token(), True
+        claude_models = []
+    elif anthropic_url:
         root, key = claude_format_root(anthropic_url), profile.get("api_key")
         claude_models = [m for m in models if "claude" in m.lower()]
     elif speaks_claude_format(profile):
@@ -1105,8 +1112,13 @@ def _claude_env_from_profile(profile: dict, models: list[str]) -> dict[str, str]
         root, key = claude_format_root(profile.get("base_url")), claude_format_key(profile)
         checked_claude = "claude" in (profile.get("active_model") or "").lower()
         claude_models = [m for m in models if "claude" in m.lower()] if checked_claude else []
-    else:
+    elif not profile.get("api_key"):
         return None
+    else:
+        # An OpenAI-format provider (or anything else the provider layer
+        # serves): translate Anthropic requests in the backend.
+        root, key, via_bridge = bridge_base_url(), bridge_token(), True
+        claude_models = []
     if not key:
         return None
 
@@ -1117,12 +1129,13 @@ def _claude_env_from_profile(profile: dict, models: list[str]) -> dict[str, str]
     def _family(name: str) -> str:
         return next((m for m in claude_models if name in m.lower()), default)
 
-    headers = profile_headers(profile)
+    headers = {} if via_bridge else profile_headers(profile)
     env = {
         "ANTHROPIC_BASE_URL": root,
         "ANTHROPIC_API_KEY": key,
-        "ANTHROPIC_CUSTOM_HEADERS": "\n".join(f"{k}: {v}" for k, v in headers.items()),
     }
+    if headers:
+        env["ANTHROPIC_CUSTOM_HEADERS"] = "\n".join(f"{k}: {v}" for k, v in headers.items())
     if default:
         env["ANTHROPIC_MODEL"] = default
         env["ANTHROPIC_DEFAULT_OPUS_MODEL"] = _family("opus")

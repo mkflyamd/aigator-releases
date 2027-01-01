@@ -36,9 +36,27 @@ def test_claude_env_points_at_the_anthropic_endpoint_with_gateway_headers():
     assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "Claude-Haiku-4-5"
 
 
-@pytest.mark.parametrize("change", [{"api_key": ""}, {"anthropic_url": ""}])
-def test_claude_is_left_unbound_without_a_key_or_anthropic_endpoint(change):
-    assert generic_agent._claude_env_from_profile({**PROFILE, **change}, MODELS) is None
+@pytest.mark.parametrize("extra", [{"api_key": ""}, {"api_key": "", "anthropic_url": ""}])
+def test_claude_is_left_unbound_without_a_key(extra):
+    assert generic_agent._claude_env_from_profile({**PROFILE, **extra}, MODELS) is None
+
+
+def test_claude_bridges_openai_format_profiles():
+    env = generic_agent._claude_env_from_profile({**PROFILE, "anthropic_url": ""}, MODELS)
+    assert env["ANTHROPIC_BASE_URL"].startswith("http://127.0.0.1:")
+    assert env["ANTHROPIC_BASE_URL"].endswith("/agent-llm")
+    assert env["ANTHROPIC_API_KEY"]
+    assert env["ANTHROPIC_MODEL"] == "Claude-Sonnet-5"
+    assert "ANTHROPIC_CUSTOM_HEADERS" not in env
+
+
+def test_claude_bridges_subscription_profiles():
+    profile = {"type": "subscription", "provider": "chatgpt", "name": "ChatGPT",
+               "models": ["gpt-5.5"], "active_model": "gpt-5.5"}
+    env = generic_agent._claude_env_from_profile(profile, profile["models"])
+    assert env["ANTHROPIC_BASE_URL"].endswith("/agent-llm")
+    assert env["ANTHROPIC_API_KEY"]
+    assert env["ANTHROPIC_MODEL"] == "gpt-5.5"
 
 
 def _subscription_profile() -> dict:
@@ -87,7 +105,8 @@ def test_subscription_profiles_make_the_injected_agents_unmanaged(monkeypatch):
     )
     assert generic_agent.is_gateway_routed("crush") is False
     assert generic_agent.is_gateway_routed(generic_agent.OPENCODE_BARE_AGENT) is False
-    assert generic_agent.is_gateway_routed("claude") is False
+    # Claude Code is still managed on a subscription: the local bridge serves it.
+    assert generic_agent.is_gateway_routed("claude") is True
 
 
 def test_api_profiles_keep_the_injected_agents_managed(monkeypatch):
@@ -109,11 +128,29 @@ def test_installed_reports_why_claude_is_unavailable(monkeypatch):
     monkeypatch.setattr(generic_agent, "redetect_wsl_agents", lambda: None)
     monkeypatch.setattr(generic_agent, "is_installed", lambda a: True)
     monkeypatch.setattr(
+        llm_registry, "get_active_profile",
+        lambda: {"type": "openai-compatible", "base_url": "https://x", "api_key": ""},
+    )
+    body = asyncio.run(generic_agent_routes.installed_generic_agents())
+    assert "profile" in body["unavailable"]["claude"]
+    assert "codex" not in body["unavailable"] and "crush" not in body["unavailable"]
+
+
+def test_installed_leaves_claude_available_on_subscription(monkeypatch):
+    import asyncio
+
+    from routes import generic_agent_routes
+
+    monkeypatch.setattr(
+        generic_agent, "launchable_agents", lambda: ["claude", generic_agent.TERMINAL_AGENT]
+    )
+    monkeypatch.setattr(generic_agent, "redetect_wsl_agents", lambda: None)
+    monkeypatch.setattr(generic_agent, "is_installed", lambda a: True)
+    monkeypatch.setattr(
         llm_registry, "get_active_profile", lambda: {"type": "subscription", "provider": "chatgpt"}
     )
     body = asyncio.run(generic_agent_routes.installed_generic_agents())
-    assert "Anthropic" in body["unavailable"]["claude"]
-    assert "codex" not in body["unavailable"] and "crush" not in body["unavailable"]
+    assert "claude" not in body["unavailable"]
 
 
 def test_wsl_launch_forwards_the_variables(monkeypatch):

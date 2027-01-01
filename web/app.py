@@ -117,6 +117,7 @@ from routes.dictation import router as dictation_router
 from routes.demo_clips import router as demo_clips_router
 from routes.demo_projects import router as demo_projects_router
 import agent_mcp
+import agent_llm_bridge
 from llm.subscriptions.copilot import bridge as copilot_bridge
 import updater as _updater
 
@@ -1043,6 +1044,7 @@ app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), na
 # outside the CSRF inventory: CSRF guards browser calls made with ambient credentials, and this
 # door takes none. Every request needs the bearer token Gator issued to that one agent session.
 app.mount(agent_mcp.MOUNT_PATH, agent_mcp.app)
+app.mount(agent_llm_bridge.MOUNT_PATH, agent_llm_bridge.app)
 app.mount(copilot_bridge.MOUNT_PATH, copilot_bridge.app)
 
 # ── Routers ──────────────────────────────────────────────────────────────────

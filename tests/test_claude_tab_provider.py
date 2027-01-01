@@ -148,8 +148,12 @@ def test_asking_where_claude_runs_checks_the_provider_first(monkeypatch):
     assert len(calls) == 1
 
 
-def test_an_unchecked_provider_leaves_the_tab_alone():
-    assert generic_agent._claude_env_from_profile(CLOUD, CLOUD["models"]) is None
+def test_an_unchecked_provider_bridges_the_tab():
+    # An OpenAI-format provider that was never probed still serves the tab —
+    # through the local Anthropic-format bridge.
+    env = generic_agent._claude_env_from_profile(CLOUD, CLOUD["models"])
+    assert env["ANTHROPIC_BASE_URL"].endswith("/agent-llm")
+    assert env["ANTHROPIC_API_KEY"]
 
 
 def test_a_local_server_needs_no_key(monkeypatch):
@@ -225,6 +229,8 @@ def test_a_saved_model_of_a_third_party_provider_is_dropped_on_the_gateway(monke
 
 def test_an_unusable_provider_lists_the_models_of_the_users_own_server(monkeypatch):
     _own_settings()
+    # A profile with nothing to serve leaves the tab on the user's own setup.
+    monkeypatch.setattr(registry, "get_active_profile", lambda: {**CLOUD, "api_key": ""})
 
     assert claude_model_picker.tab_models() == GATEWAY["models"]
     monkeypatch.setattr(claude_model_picker, "_configured_profiles", lambda: [CLOUD])
@@ -305,7 +311,7 @@ def test_a_new_tab_is_pointed_at_the_provider_through_its_settings_file(monkeypa
     assert "pinned_model" not in body
 
 
-def test_a_provider_without_claude_format_keeps_the_users_own_setup(monkeypatch, spawn):
+def test_a_provider_without_claude_format_is_bridged(monkeypatch, spawn):
     _own_settings()
     _server(monkeypatch, status=404)
 
@@ -313,6 +319,7 @@ def test_a_provider_without_claude_format_keeps_the_users_own_setup(monkeypatch,
 
     command = spawn.spawns[-1]
     with open(_value_after(command, "--settings"), encoding="utf-8") as handle:
-        assert "env" not in json.load(handle)
-    assert "--model" not in command
-    assert body["pinned_model"] == "claude-sonnet-5-5"
+        settings = json.load(handle)
+    assert settings["env"]["ANTHROPIC_BASE_URL"].endswith("/agent-llm")
+    assert _value_after(command, "--model") == "Qwen4"
+    assert body["provider_model"] == "Qwen4"

@@ -172,10 +172,8 @@ async def prepare_agent_handoff(req: HandoffPrepareRequest):
 
 def _claude_unavailable_reason() -> str | None:
     """Why the + menu should refuse Claude Code, or None when it can launch."""
-    from llm.registry import get_active_profile
-
-    if get_active_profile().get("type") == "subscription":
-        return "Claude Code can't use this sign-in — activate an Anthropic-compatible provider"
+    if generic_agent.effective_binding("claude") is None:
+        return "Claude Code needs an LLM profile — set one up in Settings > LLM"
     return None
 
 
