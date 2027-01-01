@@ -194,30 +194,39 @@ async def approve_saved_action(approval_id: str):
     row = await task_approvals.claim(approval_id)
     if row is None:
         raise HTTPException(409, "This request is no longer open. It was already handled, or it expired.")
-    try:
-        problem = await _asyncio.to_thread(task_approvals.source_problem, row)
-    except task_approvals.SourceUnreadable:
-        await task_approvals.release(approval_id)
-        thing = "page" if row["tool"] in page_approvals.PAGE_TOOLS | {"update_onenote_page"} else "file"
-        raise HTTPException(503, f"Gator could not check the {thing} just now, so nothing was done. Try again.")
-    try:
-        from app import execute_tool
+    async with shared_changes.one_at_a_time(row):
+        # read again: an edit written while this one waited may have moved its version
+        row["details"] = (await task_approvals.get(approval_id))["details"]
+        try:
+            problem = await _asyncio.to_thread(task_approvals.source_problem, row)
+        except task_approvals.SourceUnreadable:
+            await task_approvals.release(approval_id)
+            thing = "page" if row["tool"] in page_approvals.PAGE_TOOLS | {"update_onenote_page"} else "file"
+            raise HTTPException(503, f"Gator could not check the {thing} just now, so nothing was done. Try again.")
+        try:
+            from app import execute_tool
 
-        if problem:
-            result = {"error": problem}
-        elif row["tool"] == "file_upload":  # the tool would ask again for the local file the card showed
-            result = await _asyncio.to_thread(shared_changes.upload, row)
-        else:
-            result = await execute_tool(row["tool"], row["inputs"], task_id=row["task_id"])
-    except Exception as exc:
-        # The call may have reached Microsoft 365 before it broke.
-        _log.exception("saved action %s did not return", approval_id)
-        result = {"error": str(exc), "ambiguous": True}
-    outcome = task_approvals.outcome_of(result)
-    try:
-        await task_approvals.finish(approval_id, outcome["outcome"], outcome)
-    except Exception:
-        _log.exception("could not save the outcome of approval %s", approval_id)
+            if problem:
+                result = {"error": problem}
+            elif row["tool"] == "file_upload":  # the tool would ask again for the local file the card showed
+                result = await _asyncio.to_thread(shared_changes.upload, row)
+            else:
+                result = await execute_tool(row["tool"], row["inputs"], task_id=row["task_id"])
+        except Exception as exc:
+            # The call may have reached Microsoft 365 before it broke.
+            _log.exception("saved action %s did not return", approval_id)
+            result = {"error": str(exc), "ambiguous": True}
+        outcome = task_approvals.outcome_of(result)
+        try:
+            await task_approvals.finish(approval_id, outcome["outcome"], outcome)
+        except Exception:
+            _log.exception("could not save the outcome of approval %s", approval_id)
+        if outcome["outcome"] == task_approvals.APPROVED:
+            try:
+                await shared_changes.follow_own_write(row)
+            except Exception:
+                _log.warning("could not move the other saved edits on from approval %s", approval_id,
+                             exc_info=True)
     await _settle_decided_runs()
     return {"approval_id": approval_id, "status": outcome["outcome"], "result": outcome}
 

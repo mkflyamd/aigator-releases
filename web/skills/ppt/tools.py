@@ -1027,6 +1027,15 @@ def text_a_rewrite_removes(item_id: str, drive_id: str, operations: list) -> lis
         return found
 
 
+def text_a_cell_write_removes(item_id: str, drive_id: str, inputs: dict) -> str:
+    """The text a table cell write would overwrite in the deck as it is now."""
+    from pptx import Presentation
+
+    with _onedrive_pptx_context(item_id, drive_id=drive_id, readonly=True) as (local, _):
+        slide = _resolve_slide(Presentation(local), inputs["slide_locator"])
+        return _resolve_table(slide, inputs["table_locator"]).cell(inputs["row"], inputs["col"]).text
+
+
 def _tool_update_pptx(
     update_type: str,
     slide_number: int = None,

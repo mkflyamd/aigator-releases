@@ -69,6 +69,26 @@ class FakeGraph:
         raise AssertionError(path)
 
 
+def _serve_deck(tmp_path, monkeypatch):
+    """The team deck: three slides, with a table on the second."""
+    from pptx import Presentation
+    from pptx.util import Inches
+    from skills.ppt import tools as ppt
+
+    deck = Presentation()
+    slides = [deck.slides.add_slide(deck.slide_layouts[5]) for _ in range(3)]
+    table = slides[1].shapes.add_table(2, 2, Inches(1), Inches(2), Inches(4), Inches(1)).table
+    table.cell(1, 1).text = "Old cell"
+    path = tmp_path / "team.pptx"
+    deck.save(path)
+
+    @contextlib.contextmanager
+    def download(item_id, drive_id="", readonly=False):
+        yield str(path), "Status.pptx"
+
+    monkeypatch.setattr(ppt, "_onedrive_pptx_context", download)
+
+
 @pytest.fixture(autouse=True)
 def world(tmp_path, monkeypatch):
     fake = SimpleNamespace(drive=FakeDrive(), graph=FakeGraph(), calls=[])
@@ -91,6 +111,7 @@ def world(tmp_path, monkeypatch):
         fake.calls.append((name, inputs))
         return {"updated": True}
 
+    _serve_deck(tmp_path, monkeypatch)
     monkeypatch.setattr(app, "execute_tool", execute_tool)
     asyncio.run(task_queue.init_db())
     ta.current_task_id.set("task-1")
@@ -284,7 +305,8 @@ async def test_editing_a_shared_deck_waits_for_approval(world):
 
 
 @pytest.mark.parametrize("ref", ["onedrive://" + OWN_ITEM, OWN_ITEM, "C:/Users/x/Deck.pptx", "open"])
-async def test_editing_ones_own_deck_runs(world, ref):
+async def test_editing_ones_own_deck_runs(world, monkeypatch, ref):
+    _open_as(monkeypatch, "")
     await _run(world, "update_pptx", _deck(ref))
 
     assert [c[0] for c in world.calls] == ["update_pptx"]
@@ -340,9 +362,16 @@ _DECK_EDITS = {
 }
 
 
+def _edit(tool, image):
+    inputs = dict(_DECK_EDITS[tool])
+    if "new_image_path" in inputs:
+        inputs["new_image_path"] = str(image)
+    return inputs
+
+
 @pytest.mark.parametrize("tool", sorted(_DECK_EDITS))
-async def test_every_tool_that_writes_a_shared_file_waits_for_approval(world, tool):
-    res = await _run(world, tool, {"file_path": "onedrive://" + TEAM_ITEM, **_DECK_EDITS[tool]})
+async def test_every_tool_that_writes_a_shared_file_waits_for_approval(world, report, tool):
+    res = await _run(world, tool, {"file_path": "onedrive://" + TEAM_ITEM, **_edit(tool, report)})
 
     assert res["error"] == "saved_for_approval" and world.calls == []
     row = await _only_saved()
@@ -352,8 +381,8 @@ async def test_every_tool_that_writes_a_shared_file_waits_for_approval(world, to
 
 
 @pytest.mark.parametrize("tool", sorted(_DECK_EDITS))
-async def test_every_tool_that_writes_ones_own_file_runs(world, tool):
-    await _run(world, tool, {"file_path": "onedrive://" + OWN_ITEM, **_DECK_EDITS[tool]})
+async def test_every_tool_that_writes_ones_own_file_runs(world, report, tool):
+    await _run(world, tool, {"file_path": "onedrive://" + OWN_ITEM, **_edit(tool, report)})
 
     assert [c[0] for c in world.calls] == [tool]
 
@@ -406,7 +435,105 @@ async def test_the_card_shows_the_text_a_rewrite_removes(world, monkeypatch, tmp
     monkeypatch.setattr(ppt, "_onedrive_pptx_context", download)
 
     await _run(world, "update_pptx", {"file_path": "onedrive://" + TEAM_ITEM, "update_type": update_type,
-                                      "slide_number": 1, "shape_index": shape_index, "new_text": "New words"})
+                                      "slide_number": 1, "shape_index": shape_index, "new_text": "New words",
+                                      "find_text": "Old"})  # a rewrite ignores it and replaces everything
 
     row = await _only_saved()
     assert (_changes(row, "remove"), _changes(row, "add")) == (["Old words"], ["New words"])
+
+
+def _writes_change_the_file(world, monkeypatch):
+    running = []
+
+    async def execute_tool(name, inputs, **kwargs):
+        assert not running, "two writes of one file at once lose one of them"
+        running.append(name)
+        await asyncio.sleep(0.05)
+        running.pop()
+        world.calls.append((name, inputs))
+        world.drive.content += "+"
+        return {"ok": True}
+
+    monkeypatch.setattr(app, "execute_tool", execute_tool)
+
+
+async def _save_cells(world, *cols, task="task-1"):
+    ta.current_task_id.set(task)
+    for col in cols:
+        await _run(world, "pptx_write_table_cell", {"file_path": "onedrive://" + TEAM_ITEM, "slide_locator": 2,
+                                                    "table_locator": 0, "row": 1, "col": col, "text": "98%"})
+    return await ta.list_for_task(task)
+
+
+async def _approve(row):
+    return (await task_routes.approve_saved_action(row["approval_id"]))["status"]
+
+
+async def test_approving_one_edit_leaves_the_runs_other_edits_of_that_file_approvable(world, monkeypatch):
+    _writes_change_the_file(world, monkeypatch)
+    first, second = await _save_cells(world, 0, 1)
+
+    assert [await _approve(first), await _approve(second)] == [ta.APPROVED, ta.APPROVED]
+
+
+async def test_edits_of_one_file_approved_together_are_written_one_after_the_other(world, monkeypatch):
+    _writes_change_the_file(world, monkeypatch)
+    rows = await _save_cells(world, 0, 1)
+
+    assert await asyncio.gather(*map(_approve, rows)) == [ta.APPROVED, ta.APPROVED]
+
+
+async def test_someone_elses_change_between_two_approvals_is_still_refused(world, monkeypatch):
+    _writes_change_the_file(world, monkeypatch)
+    first, second = await _save_cells(world, 0, 1)
+    await _approve(first)
+    world.drive.content = "theirs"
+
+    assert await _approve(second) == ta.FAILED
+
+
+async def test_another_runs_saved_edit_of_the_file_is_still_refused(world, monkeypatch):
+    _writes_change_the_file(world, monkeypatch)
+    (mine,) = await _save_cells(world, 0)
+    (older,) = await _save_cells(world, 1, task="task-2")
+    await _approve(mine)
+
+    assert await _approve(older) == ta.FAILED
+
+
+async def test_the_card_shows_what_a_cell_write_overwrites(world):
+    await _save_cells(world, 1)
+
+    assert _changes(await _only_saved(), "remove") == ["Old cell"]
+
+
+async def test_a_picture_changed_after_it_was_shown_is_not_inserted(world, report):
+    await _run(world, "pptx_replace_picture",
+               {"file_path": "onedrive://" + TEAM_ITEM, **_edit("pptx_replace_picture", report)})
+    report.write_bytes(b"another picture")
+
+    out = await task_routes.approve_saved_action((await _only_saved())["approval_id"])
+
+    assert out["status"] == ta.FAILED and "picture" in out["result"]["message"]
+    assert world.calls == []
+
+
+@pytest.mark.parametrize("ref", ["onedrive://" + TEAM_ITEM, "open"])
+async def test_reading_a_table_in_a_shared_word_file_needs_no_approval(world, monkeypatch, ref):
+    _open_as(monkeypatch, TEAM_URL)
+
+    await _run(world, "update_docx", {"file_path": ref, "action": "introspect_table"})
+
+    assert [c[0] for c in world.calls] == ["update_docx"] and await ta.list_for_task("task-1") == []
+
+
+async def test_following_the_shared_open_file_hint_leaves_only_the_saved_change(world, monkeypatch):
+    _open_as(monkeypatch, TEAM_URL)
+    refused = {}
+    run_outcome.refused_in_run.set(refused)
+
+    await _run(world, "update_pptx", _deck("open"))
+    assert refused  # with no retry the run must still say the change was not made
+    await _run(world, "update_pptx", _deck("onedrive://" + TEAM_ITEM))
+
+    assert refused == {}

@@ -1,12 +1,15 @@
 """A change that did not reach the file is never reported as saved."""
 
 import asyncio
+import contextlib
 import json
 import os
-from types import SimpleNamespace
+import sys
+from types import ModuleType, SimpleNamespace
 
 import httpx
 import pytest
+from docx import Document
 from pptx import Presentation
 from pptx.util import Inches
 
@@ -71,7 +74,10 @@ def test_replace_in_an_open_deck_edits_the_right_characters_after_an_emoji(find,
 def onedrive(tmp_path, monkeypatch):
     """A fake Graph for one deck; set `.put_status` / `.session_status` to refuse."""
     raw = open(_deck(tmp_path / "cloud.pptx"), "rb").read()
-    fake = SimpleNamespace(put_status=200, session_status=200, uploaded=[])
+    fake = SimpleNamespace(put_status=200, session_status=200, uploaded=[], urls=[])
+
+    def not_in_my_drive(*a, **k):
+        raise RuntimeError("itemNotFound")
 
     class Client:
         def __init__(self, *a, **k):
@@ -81,9 +87,11 @@ def onedrive(tmp_path, monkeypatch):
             pass
 
         def get(self, url, **k):
+            fake.urls.append(url)
             return httpx.Response(200, content=raw, request=httpx.Request("GET", url))
 
         def post(self, url, **k):
+            fake.urls.append(url)
             return httpx.Response(
                 fake.session_status, json={"uploadUrl": "https://upload.invalid/1"},
                 request=httpx.Request("POST", url))
@@ -96,7 +104,7 @@ def onedrive(tmp_path, monkeypatch):
     import skills._m365.helpers as helpers
     import skills.onedrive.tools as od
     monkeypatch.setattr(helpers, "get_skill_client",
-                        lambda _dir: SimpleNamespace(get_token=lambda: "aigator-fake-api-key"))
+                        lambda _dir: SimpleNamespace(get_token=lambda: "aigator-fake-api-key", get=not_in_my_drive))
     monkeypatch.setattr(od, "_try_direct_lookup_with_download_url",
                         lambda *a: {"meta": {"id": "ITEM", "name": "deck.pptx"}, "drive_id": "D"})
     return fake
@@ -428,3 +436,82 @@ def test_a_failed_lookup_does_not_mark_the_run(refused, tool):
     run_outcome.note_tool_result(tool, {"error": "nothing found"}, {"n": 1})
 
     assert refused == {}
+
+
+def test_another_edit_of_the_same_file_does_not_hide_a_failed_one(refused):
+    run_outcome.note_tool_result("pptx_write_table_cell", {"error": "no such cell"}, {"file_path": "d.pptx"})
+    run_outcome.note_tool_result("pptx_set_shape", {"ok": True}, {"file_path": "d.pptx"})
+
+    assert list(refused.values()) == ["Not changed: no such cell"]
+
+
+@pytest.mark.parametrize("key", ["to", "chat_id", "channel_id"])
+def test_a_message_to_someone_else_does_not_hide_a_failed_one(refused, key):
+    run_outcome.note_tool_result("send_email", {"error": "refused"}, {key: "first"})
+    run_outcome.note_tool_result("send_email", {"ok": True}, {key: "second"})
+
+    assert list(refused.values()) == ["Not changed: refused"]
+
+
+def test_reading_a_word_table_is_not_a_change(refused):
+    run_outcome.note_tool_result("update_docx", {"error": "out of range"},
+                                 {"file_path": "d.docx", "action": "introspect_table"})
+
+    assert refused == {}
+
+
+def _word(path, text="Hello"):
+    doc = Document()
+    doc.add_paragraph(text)
+    doc.add_table(rows=1, cols=1)
+    doc.save(path)
+    return str(path)
+
+
+def test_a_word_batch_with_a_failed_operation_is_an_error(tmp_path):
+    result = docx_tools._tool_update_docx(_word(tmp_path / "d.docx"), "batch", operations=[
+        {"action": "find_replace", "find_text": "Hello", "replace_text": "Hi"},
+        {"action": "insert_after", "find_text": "absent", "text": "Done"},
+    ])
+
+    assert "ok" not in result
+    assert result["error"].startswith("Only 1 of 2 changes were made.")
+
+
+def test_a_shared_word_file_is_read_and_saved_in_its_own_drive(onedrive):
+    with docx_tools._onedrive_docx_context("ITEM"):
+        pass
+
+    assert onedrive.uploaded
+    graph = [url for url in onedrive.urls if url.startswith("https://graph.microsoft.com")]
+    assert graph and all("/drives/D/items/ITEM/" in url for url in graph)
+
+
+def test_reading_a_word_table_saves_nothing_back(tmp_path, monkeypatch):
+    path, opened = _word(tmp_path / "d.docx"), []
+
+    @contextlib.contextmanager
+    def download(item_id, readonly=False):
+        opened.append(readonly)
+        yield path, "d.docx"
+
+    monkeypatch.setattr(docx_tools, "_onedrive_docx_context", download)
+
+    result = docx_tools._tool_update_docx("onedrive://ITEM", "introspect_table")
+
+    assert opened == [True]
+    assert "error" not in result
+
+
+def test_an_upload_check_that_cannot_run_says_so_in_the_log(monkeypatch, caplog):
+    def broken():
+        raise OSError("no property store")
+
+    win32com, propsys = ModuleType("win32com"), ModuleType("win32com.propsys")
+    propsys.propsys = None
+    monkeypatch.setitem(sys.modules, "pythoncom", SimpleNamespace(CoInitialize=broken, CoUninitialize=broken))
+    monkeypatch.setitem(sys.modules, "win32com", win32com)
+    monkeypatch.setitem(sys.modules, "win32com.propsys", propsys)
+
+    assert save_check._provider_state("C:/Users/x/note.txt") is None
+    assert "no property store" in caplog.text

@@ -531,10 +531,20 @@ def _onedrive_docx_context(item_id: str, readonly: bool = False):
     ONEDRIVE_SKILLS_DIR = Path(__file__).parent.parent / "m365-onedrive" / "scripts"
     gc = get_skill_client(ONEDRIVE_SKILLS_DIR)
 
-    # Resolve metadata to get the pre-auth downloadUrl and filename
-    meta = gc.get(
-        f"/me/drive/items/{_eid(item_id)}",
-        params={"$select": "id,name,@microsoft.graph.downloadUrl"},
+    # A file shared with the user lives in someone else's drive, as for decks
+    from skills.onedrive.tools import _try_direct_lookup_with_download_url
+
+    direct = _try_direct_lookup_with_download_url(gc, item_id, "")
+    if not direct:
+        raise RuntimeError(
+            f"Could not resolve OneDrive item {item_id}. Use search_onedrive_files first."
+        )
+    meta = direct["meta"]
+    drive_id = direct.get("drive_id", "")
+    item_url = "https://graph.microsoft.com/v1.0" + (
+        f"/drives/{_eid(drive_id)}/items/{_eid(meta.get('id', item_id))}"
+        if drive_id
+        else f"/me/drive/items/{_eid(item_id)}"
     )
     name = meta.get("name", "document.docx")
     direct_url = meta.get("@microsoft.graph.downloadUrl", "")
@@ -547,7 +557,7 @@ def _onedrive_docx_context(item_id: str, readonly: bool = False):
             r = client.get(direct_url)
         else:
             r = client.get(
-                f"https://graph.microsoft.com/v1.0/me/drive/items/{_eid(item_id)}/content",
+                f"{item_url}/content",
                 headers={"Authorization": f"Bearer {token}"},
             )
         r.raise_for_status()
@@ -582,7 +592,7 @@ def _onedrive_docx_context(item_id: str, readonly: bool = False):
             )
             try:
                 sess_resp = sess_client.post(
-                    f"https://graph.microsoft.com/v1.0/me/drive/items/{_eid(item_id)}/createUploadSession",
+                    f"{item_url}/createUploadSession",
                     headers={
                         "Authorization": f"Bearer {token}",
                         "Content-Type": "application/json",
@@ -616,7 +626,7 @@ def _onedrive_docx_context(item_id: str, readonly: bool = False):
                 )
                 try:
                     resp = put_client.put(
-                        f"https://graph.microsoft.com/v1.0/me/drive/items/{_eid(item_id)}/content",
+                        f"{item_url}/content",
                         headers={
                             "Authorization": f"Bearer {token}",
                             "Content-Type": "application/octet-stream",
@@ -1082,7 +1092,8 @@ def _tool_update_docx(
     if _is_onedrive_ref(file_path):
         try:
             item_id = _parse_onedrive_ref(file_path)
-            with _onedrive_docx_context(item_id, readonly=False) as (local, name):
+            reading = action == "introspect_table"
+            with _onedrive_docx_context(item_id, readonly=reading) as (local, name):
                 result = _tool_update_docx(
                     local,
                     action,
@@ -1096,7 +1107,8 @@ def _tool_update_docx(
                 )
             if result.get("ok"):
                 result["file"] = f"OneDrive: {name}"
-                result["message"] = result.get("message", "") + " (saved to OneDrive)"
+                if not reading:
+                    result["message"] = result.get("message", "") + " (saved to OneDrive)"
             return result
         except _OneDriveLocked as locked:
             # File is locked — try COM fallback only if Word is actually running
@@ -1161,6 +1173,13 @@ def _tool_update_docx(
                 if r.get("error"):
                     break
             succeeded = sum(1 for r in results if r.get("ok"))
+            failed = next((r for r in results if r.get("error")), None)
+            if failed:
+                return {
+                    "error": f"Only {succeeded} of {len(operations)} changes were made. "
+                    f"Operation {failed['op']}: {failed['error']}",
+                    "results": results,
+                }
             return {
                 "ok": True,
                 "message": f"Batch: {succeeded}/{len(operations)} operations completed",

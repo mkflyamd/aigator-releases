@@ -6,11 +6,13 @@ The card shows what would be written and where. It runs only if what it changes 
 A move or copy inside a shared drive is saved by task_approvals as a copy, like any other file move.
 """
 
+import asyncio
 import contextlib
 import hashlib
 import json
 import logging
 import os
+import weakref
 from pathlib import Path
 from urllib.parse import quote, unquote
 
@@ -38,6 +40,7 @@ _TRANSFERS = frozenset({"file_transfer", "move_onedrive_file", "copy_onedrive_fi
 _ONENOTE_SCRIPTS = Path(__file__).parent / "skills" / "m365-onenote" / "scripts"
 _ONEDRIVE_SCRIPTS = Path(__file__).parent / "skills" / "m365-onedrive" / "scripts"
 _UNDESCRIBED = (None, None)
+_writing: weakref.WeakValueDictionary = weakref.WeakValueDictionary()  # (drive, item) -> asyncio.Lock
 
 
 def _client(scripts: Path):
@@ -109,6 +112,8 @@ def needs_approval(tool: str, inputs: dict) -> bool:
     try:
         if tool in _NOTEBOOK_TOOLS:
             return bool(str(inputs.get("site_id") or "").strip())
+        if tool == "update_docx" and inputs.get("action") == "introspect_table":  # only reads
+            return False
         if tool in _OPEN_APPS:
             item = _item_id(inputs) if tool in _FILE_TOOLS else ""
             if item:
@@ -217,8 +222,14 @@ def _changes_of(tool: str, inputs: dict, item: dict) -> list[dict]:
             overwritten = text_a_rewrite_removes(item["id"], item["drive_id"], operations)
         for op, old in zip(operations, overwritten):
             changes.append({"op": "context", "text": f"Slide {op.get('slide_number')}"})
-            changes += _lines("remove", op.get("find_text") or old) + _lines("add", op.get("new_text"))
+            if op.get("update_type") == "replace":  # a rewrite replaces everything, whatever find_text says
+                old = op.get("find_text")
+            changes += _lines("remove", old) + _lines("add", op.get("new_text"))
         return changes
+    if tool == "pptx_write_table_cell":
+        from skills.ppt.tools import text_a_cell_write_removes
+
+        changes += _lines("remove", text_a_cell_write_removes(item["id"], item["drive_id"], inputs))
     for op in operations:
         if op.get("slide_locator") is not None:
             changes.append({"op": "context", "text": task_approvals._plain(f"Slide {op['slide_locator']}")})
@@ -236,19 +247,25 @@ def _file_card(tool: str, inputs: dict) -> tuple[dict | None, dict | None]:
     if not ref:
         return None, {"error": "The file open here is shared with other people, and nobody is here to approve "
                                "changing it. Pass its OneDrive reference (onedrive://...) as file_path so the "
-                               "change can be saved for approval."}
+                               "change can be saved for approval.", "pass_reference": True}
     item = _try_direct_lookup_with_download_url(_client(_ONEDRIVE_SCRIPTS), ref, "")
     if not item or not item.get("drive_id"):
         return _UNDESCRIBED
     version = _provider().version({"drive_id": item["drive_id"], "item_id": item["id"]})
     if not version or version.get("missing"):
         return _UNDESCRIBED
+    pinned = {}
+    if tool == "pptx_replace_picture":
+        picture = str(inputs.get("new_image_path") or "")
+        if not os.path.isfile(picture):
+            return None, {"error": f"Picture not found: {picture}"}
+        pinned = {"image_sha256": _digest(picture)}
     name = task_approvals._plain(item["name"])
     owner = task_approvals._owner_of(item["drive_id"], version.get("parent", ""))
     return _card(
         f"Update {name}", "update", f"in {owner}" if owner else "in a shared folder",
         _changes_of(tool, inputs, item), json.dumps(inputs, indent=2),
-        {"drive_id": item["drive_id"], "item_id": item["id"], "content": version["content"]},
+        {"drive_id": item["drive_id"], "item_id": item["id"], "content": version["content"], **pinned},
         link_name=name, link_url=item.get("web_url", ""),
     ), None
 
@@ -341,13 +358,42 @@ def problem(row: dict) -> str:
             now = _provider().version({"drive_id": saved["drive_id"], "item_id": saved["item_id"]})
         if now is None:
             raise task_approvals.SourceUnreadable()
-        same = now.get("content") == saved["content"]
-        return "" if same else changed.format("The deck" if row["tool"] in _DECK_TOOLS else "The document")
+        if now.get("content") != saved["content"]:
+            return changed.format("The deck" if row["tool"] in _DECK_TOOLS else "The document")
+        if "image_sha256" not in saved:
+            return ""
+        try:
+            same = _digest(inputs["new_image_path"]) == saved["image_sha256"]
+        except FileNotFoundError:
+            return "The picture on this computer is gone, so nothing was done."
+        except OSError as exc:
+            raise task_approvals.SourceUnreadable() from exc
+        return "" if same else changed.format("The picture on this computer")
     try:
         page = _page(inputs["page_id"], inputs["site_id"])
     except Exception as exc:
         raise task_approvals.SourceUnreadable() from exc
     return "" if page.get("lastModifiedDateTime", "") == saved["modified"] else changed.format("The page")
+
+
+def one_at_a_time(row: dict):
+    """Two approved edits of one file written at once would each upload over the other."""
+    saved = json.loads(row["details"]).get("source_version") or {}
+    if row["tool"] not in _FILE_TOOLS or "item_id" not in saved:
+        return contextlib.nullcontext()
+    return _writing.setdefault((saved["drive_id"], saved["item_id"]), asyncio.Lock())
+
+
+async def follow_own_write(row: dict) -> None:
+    """After one of a run's edits is written, its other edits of that file, saved against the same
+    version, are pinned to the version it wrote. Anyone else's change still differs from that."""
+    saved = json.loads(row["details"]).get("source_version") or {}
+    if row["tool"] not in _FILE_TOOLS or "item_id" not in saved:
+        return
+    now = await asyncio.to_thread(_provider().version, {"drive_id": saved["drive_id"], "item_id": saved["item_id"]})
+    if not now or now.get("missing"):
+        return
+    await task_approvals.repin(row["task_id"], saved, now["content"])
 
 
 def upload(row: dict) -> dict:

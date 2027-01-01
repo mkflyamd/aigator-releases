@@ -329,6 +329,25 @@ async def finish(approval_id: str, status: str, result: dict) -> None:
         await db.commit()
 
 
+async def repin(task_id: str, written: dict, content: str) -> None:
+    """Move a task's open edits of the file version `written` over to `content`."""
+    same = ("drive_id", "item_id", "content")
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT approval_id, details FROM task_approvals WHERE task_id=? AND status IN (?, ?)",
+            (task_id, PENDING, RUNNING),
+        ) as cur:
+            rows = await cur.fetchall()
+        for approval_id, raw in rows:
+            details = json.loads(raw)
+            version = details.get("source_version") or {}
+            if all(version.get(key) == written[key] for key in same):
+                version["content"] = content
+                await db.execute("UPDATE task_approvals SET details=? WHERE approval_id=?",
+                                 (json.dumps(details), approval_id))
+        await db.commit()
+
+
 async def discard_for_task(task_id: str) -> None:
     """Forget a deleted task's saved actions, except one that is running right now."""
     async with aiosqlite.connect(DB_PATH) as db:

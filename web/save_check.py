@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import time
 
 from skills._files.errors import may_have_happened
+
+_log = logging.getLogger(__name__)
 
 WAIT_SECONDS = 20
 _UPLOADED = {1, 2, 3}  # System.StorageProviderState: online only, in sync, always available
@@ -45,7 +48,9 @@ def _provider_state(path: str) -> int | None:
     try:
         import pythoncom
         from win32com.propsys import propsys
-
+    except ImportError:
+        return None
+    try:
         pythoncom.CoInitialize()
         try:
             key = propsys.PSGetPropertyKeyFromName("System.StorageProviderState")
@@ -53,6 +58,7 @@ def _provider_state(path: str) -> int | None:
         finally:
             pythoncom.CoUninitialize()
     except Exception:
+        _log.warning("could not read the upload state of %s", path, exc_info=True)
         return None
 
 
