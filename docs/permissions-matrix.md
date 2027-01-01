@@ -96,25 +96,25 @@ Each chat is in **Auto approve** (the default) or **Ask first**. Shift+Tab in th
 
 Settings → Access → Auto approve holds one list of what may count down. Anything not listed asks, and `tests/test_auto_approve.py` fails when a category or per-call tool has no entry.
 
-| Kind                                     | Default | What a countdown allows |
-| ---------------------------------------- | ------- | ----------------------- |
-| Look things up in your apps              | Allow   | This tab                |
-| Change things only you see               | Allow   | This request            |
-| Open websites                            | Allow   | This request            |
-| Run Python in the sandbox                | Allow   | This tab                |
-| Run commands in the sandbox              | Allow   | This tab                |
-| Switch models if one fails               | Allow   | This tab                |
-| Change shared pages and files            | Ask     | This request            |
-| Give code more folders or network        | Ask     | This request            |
-| Changes that can't be undone             | Ask     | This request            |
-| Schedule tasks                           | Ask     | This request            |
-| Sending messages and invites             | Locked  | Never                   |
-| Jira changes                             | Locked  | Never                   |
-| GitHub and Confluence changes            | Locked  | Never                   |
-| Connected tools that may send            | Locked  | Never                   |
-| Controlling the browser                  | Locked  | Never                   |
-| Running outside the sandbox              | Locked  | Never                   |
-| Connecting servers and extensions        | Locked  | Never                   |
+| Kind                              | Default | What a countdown allows |
+| --------------------------------- | ------- | ----------------------- |
+| Look things up in your apps       | Allow   | This tab                |
+| Change things only you see        | Allow   | This request            |
+| Open websites                     | Allow   | This request            |
+| Run Python in the sandbox         | Allow   | This tab                |
+| Run commands in the sandbox       | Allow   | This tab                |
+| Switch models if one fails        | Allow   | This tab                |
+| Change shared pages and files     | Ask     | This request            |
+| Give code more folders or network | Ask     | This request            |
+| Changes that can't be undone      | Ask     | This request            |
+| Schedule tasks                    | Ask     | This request            |
+| Sending messages and invites      | Locked  | Never                   |
+| Jira changes                      | Locked  | Never                   |
+| GitHub and Confluence changes     | Locked  | Never                   |
+| Connected tools that may send     | Locked  | Never                   |
+| Controlling the browser           | Locked  | Never                   |
+| Running outside the sandbox       | Locked  | Never                   |
+| Connecting servers and extensions | Locked  | Never                   |
 
 A card waits, and says why, when:
 
