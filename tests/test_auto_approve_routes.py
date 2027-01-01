@@ -140,3 +140,23 @@ def test_a_runner_card_says_whether_the_countdown_pressed_it(api, countdown):
     assert api.post("/api/chat/approve-deps", json=body).status_code == 200
     data_sources.revoke_countdown_grants("tab-a")
     assert data_sources.is_allowed("tab-a", "capability:code_runner") is not countdown
+
+
+def test_ask_first_drops_sandbox_approvals_a_countdown_made_and_nothing_ran_yet(api):
+    from sandbox import approvals
+
+    approvals._reset()
+    made = [approvals.create("tab-a", [], [], [host]) for host in ("a.com", "b.com")]
+    approvals.decide(made[0].id, "tab-a", True, countdown=True)
+    approvals.decide(made[1].id, "tab-a", True)
+    assert api.post("/api/auto-approve/ask-first", json={"context_id": "tab-a"}).status_code == 200
+    assert approvals.lookup("tab-a", [], [], ["a.com"])[0] == "none"
+    assert approvals.lookup("tab-a", [], [], ["b.com"])[0] == "approved"
+    approvals._reset()
+
+
+def test_the_changing_routes_are_listed_as_sensitive():
+    from security import SENSITIVE_ROUTES
+
+    assert {"POST /api/auto-approve/kinds", "DELETE /api/auto-approve/kinds",
+            "POST /api/auto-approve/ask-first"} <= SENSITIVE_ROUTES

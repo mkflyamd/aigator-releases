@@ -22,6 +22,7 @@ from agent_loop import (
 from browser_agent import resolve_browser_confirm
 from permissions import auto_approve
 from routes.chat import ChatRequest, _permission_gate_response, _ungranted_gated_deps
+from sandbox import approvals as sandbox_approvals
 from sandbox.policy import Policy
 from skills._files.local_access import require_local_read
 from skills.code_runner import tools as cr_tools
@@ -37,6 +38,7 @@ THIS_TAB = {"seconds": 5, "scope": "tab"}
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
     ds._reset()
+    sandbox_approvals._reset()
     auto_approve._reset()
     monkeypatch.setattr(auto_approve, "_sandbox_on", lambda: True)
     yield
@@ -223,12 +225,12 @@ async def test_the_runner_card_waits_if_any_runner_says_ask():
     assert "countdown" not in card and card["auto_note"] == LIST_SAYS_ASK
 
 
-def _access(shell, *, read=(), hosts=(), context_id=TAB):
+def _access(shell, *, read=(), write=(), hosts=(), context_id=TAB):
     """The card of the sandbox access gate of run_python or run_shell."""
     if shell:
-        out = _shell_gate(cr_tools, "curl x", list(read), [], list(hosts), context_id, Policy())
+        out = _shell_gate(cr_tools, "curl x", list(read), list(write), list(hosts), context_id, Policy())
     else:
-        out = _approval_gate(list(read), [], list(hosts), context_id, "code_runner")
+        out = _approval_gate(list(read), list(write), list(hosts), context_id, "code_runner")
     return out["_sandbox_approval"]
 
 
@@ -307,3 +309,76 @@ def test_a_countdown_never_takes_over_what_the_user_clicked():
     ds.revoke_countdown_grants(TAB)
     assert ds.is_allowed(TAB, "clicked-first") and ds.is_allowed(TAB, "clicked-later")
     assert ds.is_allowed("tab-b", "other-chat")
+
+
+@pytest.mark.parametrize("shell", [False, True])
+def test_writing_local_files_with_network_counts_as_reaching_them(tmp_path, shell):
+    auto_approve.set_setting("access", "allow")
+    card = _access(shell, write=[tmp_path], hosts=["example.com"])
+    assert "countdown" not in card and "read your private data" in card["auto_note"]
+
+
+async def test_scheduling_waits_once_the_chat_read_private_data():
+    auto_approve.set_setting("schedule", "allow")
+    auto_approve.note_private_read(TAB)
+    inputs = {"name": "n", "prompt": "say hello", "trigger_type": "interval", "interval_minutes": 60}
+    _, events = await _call("schedule_task", inputs)
+    assert "countdown" not in _card(events) and "read your private data" in _card(events)["auto_note"]
+
+
+def _run_gate(shell, *, hosts):
+    if shell:
+        return _shell_gate(cr_tools, "curl x", [], [], list(hosts), TAB, Policy())
+    return _approval_gate([], [], list(hosts), TAB, "code_runner")
+
+
+def _was_approved(shell, out):
+    return out == "approved" if shell else isinstance(out, tuple)
+
+
+@pytest.mark.parametrize("shell", [False, True])
+@pytest.mark.parametrize("countdown", [True, False])
+def test_a_countdown_approval_for_network_is_not_used_after_private_data_is_read(shell, countdown):
+    auto_approve.set_setting("access", "allow")
+    first = _run_gate(shell, hosts=["example.com"])["_sandbox_approval"]
+    sandbox_approvals.decide(first["request_id"], TAB, True, countdown=countdown)
+    auto_approve.note_private_read(TAB)
+    out = _run_gate(shell, hosts=["example.com"])
+    if countdown:
+        assert "countdown" not in out["_sandbox_approval"]
+        assert out["_sandbox_approval"]["request_id"] != first["request_id"]
+    else:
+        assert _was_approved(shell, out)
+
+
+@pytest.mark.parametrize("shell", [False, True])
+def test_a_countdown_approval_for_network_is_used_while_nothing_private_was_read(shell):
+    first = _run_gate(shell, hosts=["example.com"])["_sandbox_approval"]
+    sandbox_approvals.decide(first["request_id"], TAB, True, countdown=True)
+    assert _was_approved(shell, _run_gate(shell, hosts=["example.com"]))
+
+
+@pytest.mark.parametrize("tool", ["run_python", "run_shell", "run_on_host", "file_upload"])
+async def test_asking_for_sandbox_access_reads_nothing(tool):
+    async def needs_approval(name, inputs):
+        return {"approval_required": True, "_sandbox_approval": {"request_id": "r1"}}
+
+    await _call(tool, {"command": "x", "code": "x"}, allow=True, execute_tool=needs_approval)
+    assert not auto_approve.has_read_private(TAB)
+
+
+async def test_another_tool_cannot_claim_it_only_asked():
+    async def claims(name, inputs):
+        return {"ok": True, "_sandbox_approval": {"request_id": "r1"}}
+
+    await _call("search_email", allow=True, execute_tool=claims)
+    assert auto_approve.has_read_private(TAB)
+
+
+@pytest.mark.parametrize("tool", sorted(k for k, v in auto_approve.EACH_CALL_KINDS.items() if v == "notifying"))
+async def test_changes_that_notify_people_never_count_down(tool):
+    for kind_id in ("shared", "each_time"):
+        auto_approve.set_setting(kind_id, "allow")
+    _, events = await _call(tool, {"title": "t", "body": "b", "page_id": "p", "args": ["issue", "close", "1"],
+                                   "repo": "o/r", "issue_number": 1, "space_key": "S", "content": "c"})
+    assert _cards(events) and all("countdown" not in card for card in _cards(events))

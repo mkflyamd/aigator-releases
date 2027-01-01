@@ -701,6 +701,8 @@ def _shell_gate(cr, command, read_paths, write_paths, hosts, context_id, policy)
                                         len(read_paths), len(write_paths), decision)
 
     status, req = sandbox_approvals.lookup(tab, read_s, write_s, hosts, tool="run_shell", command=command)
+    if status == "approved" and auto_approve.no_longer_covers(context_id, req):
+        status, req = "none", None
     if status == "approved":
         return {"once": "approved", "task": "task_approved", "always": "saved_created"}[req.scope]
     if status == "denied":
@@ -728,8 +730,8 @@ def _shell_gate(cr, command, read_paths, write_paths, hosts, context_id, policy)
     }
     card.update(auto_approve.card_fields(
         context_id, "access", "Extra folders or network",
-        auto_approve.access_countdown(context_id, read_paths, hosts),
-        auto_approve.access_note(context_id, read_paths, hosts)))
+        auto_approve.access_countdown(context_id, [*read_paths, *write_paths], hosts),
+        auto_approve.access_note(context_id, [*read_paths, *write_paths], hosts)))
     return {
         "approval_required": True, "request_id": req.id, "read_paths": card["read_paths"],
         "write_paths": card["write_paths"], "network_hosts": card["network_hosts"],

@@ -13,6 +13,7 @@ from pydantic import BaseModel
 import data_sources
 import permissions
 from permissions import auto_approve, registry
+from sandbox import approvals
 from security import verify_csrf
 
 router = APIRouter()
@@ -125,4 +126,5 @@ class AskFirst(BaseModel):
 def ask_first(body: AskFirst):
     """The chat switched to Ask first: what countdowns approved in it is asked again."""
     data_sources.revoke_countdown_grants(body.context_id)
+    approvals.drop_countdown(body.context_id)
     return {"ok": True}

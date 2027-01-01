@@ -110,7 +110,12 @@ test('a counted-down model switch posts to the failover route', async () => {
   assert.equal(p.ctx._pendingTabCards.get('here').size, 0);
 });
 
-const SANDBOX = ['_sandboxFollowUpText', '_postSandboxAnswer', '_autoApproveSandbox'];
+const SANDBOX = [
+  '_sandboxFollowUpText',
+  '_postSandboxAnswer',
+  '_holdSandboxFollowUp',
+  '_autoApproveSandbox',
+];
 const request = (extra) => ({
   request_id: 'r1',
   context_id: 'ctx',
@@ -129,7 +134,10 @@ test('a counted-down sandbox request is approved and the chat goes on', async ()
   const p = sandbox('here');
   assert.equal(await p.counting.get('sandbox:r1').approve('tab'), true);
   assert.deepEqual(p.posts, [
-    { url: '/api/sandbox/requests/r1/approve', body: { context_id: 'ctx', scope: 'tab' } },
+    {
+      url: '/api/sandbox/requests/r1/approve',
+      body: { context_id: 'ctx', scope: 'tab', countdown: true },
+    },
   ]);
   assert.equal(p.ctx._pendingSandboxCards.get('here').size, 0);
   assert.match(p.did('followUp')[0][2], /Approved .* request r1/);
@@ -350,4 +358,86 @@ test('only a countdown tells the server that no click was made', async () => {
 test('a switch that failed is said where it can be seen', () => {
   const init = APP.slice(APP.indexOf('window.GatorAutoApprove?.init({'));
   assert.match(init, /notify: \(text\) => _showConnectivityToast\(text, 'error'\)/);
+});
+
+test('a sandbox card pressed by hand is not sent as a countdown', async () => {
+  const p = sandbox('here');
+  await p.counting.get('sandbox:r1').approve('once', true);
+  assert.deepEqual(p.posts[0].body, { context_id: 'ctx', scope: 'once' });
+});
+
+test('two requests approved off screen both reach the model', async () => {
+  const p = sandbox('there');
+  p.ctx._autoApproveSandbox(request({ request_id: 'r2' }), 'there');
+  await p.counting.get('sandbox:r1').approve('once');
+  await p.counting.get('sandbox:r2').approve('once');
+  const held = p.ctx._pendingSandboxFollowUps.get('there');
+  assert.match(held, /request r1/);
+  assert.match(held, /request r2/);
+});
+
+function closing() {
+  const forgot = [];
+  let confirm;
+  const p = load(['closeTab'], {
+    _tabs: [{ id: 'here', title: 'Chat' }],
+    _loadTabHistory: () => [{ role: 'user', content: 'hi' }],
+    _showConfirmModal: (title, text, label, onYes) => (confirm = onYes),
+    _inflightRequests: new Map(),
+    _chatTaskIds: new Map(),
+    _runsByTab: new Map(),
+    _runsWatchStop() {},
+    _queuePurgeTab() {},
+    _tabPins: new Map(),
+    localStorage: { removeItem() {} },
+    document: { querySelector: () => null },
+    createTab() {},
+  });
+  p.ctx.window.GatorAutoApprove.forgetTab = (tabId) => forgot.push(tabId);
+  p.ctx.closeTab('here');
+  return { forgot, confirm: () => confirm() };
+}
+
+test('cancelling "Close tab" keeps the chat\'s Ask first', () => {
+  assert.deepEqual(closing().forgot, []);
+});
+
+test('closing the tab forgets its mode', () => {
+  const tab = closing();
+  tab.confirm();
+  assert.deepEqual(tab.forgot, ['here']);
+});
+
+test('a counted-down permission card sends the saved request exactly once', async () => {
+  const block = APP.match(
+    /^ +const _permCardId = `permission:[\s\S]*?^ +window\.GatorAutoApprove\?\.countdown\([\s\S]*?^ +\);$/m,
+  );
+  assert.ok(block);
+  const sent = [];
+  let approve;
+  vm.runInNewContext(block[0], {
+    window: {
+      GatorAutoApprove: {
+        countdown: (cardId, tabId, data, callback) => (approve = callback),
+      },
+    },
+    fetch: async () => ({ ok: true }),
+    msg: { approval_id: 'a1' },
+    requestTabId: 'here',
+    _permissionResendPayload: { message: 'hi' },
+    _resolveTabCard() {},
+    _renderQueue() {},
+    doSend: (payload) => sent.push(payload),
+  });
+  assert.equal(await approve('tab', false), true);
+  await approve('tab', false);
+  assert.deepEqual(sent, [{ message: 'hi' }]);
+});
+
+test('the fallback Allow button is the "once" button, so a countdown does not add a second', () => {
+  assert.match(source('_showBrowserConfirmCard'), /dataset\.scope = 'once'/);
+});
+
+test('a fork keeps the mode of the chat it came from', () => {
+  assert.match(APP, /GatorAutoApprove\?\.copyMode\(sourceTabId, tab\.id\)/);
 });

@@ -94,6 +94,8 @@
     }
   }
 
+  const copyMode = (from, to) => setAsk(to, asks(from));
+
   const isAuto = (tabId) => state.available && !nothingAllowed() && !asks(tabId);
 
   function toggle() {
@@ -435,6 +437,14 @@
       save('reset', 'DELETE');
     });
     window.addEventListener('focus', () => refresh());
+    // Another window changed a chat's mode.
+    window.addEventListener('storage', (e) => {
+      if (!e.key?.startsWith(modeKey(''))) return;
+      const tabId = e.key.slice(modeKey('').length);
+      asking.delete(tabId);
+      if (asks(tabId)) stop(tabId);
+      renderMode();
+    });
     return refresh();
   }
 
@@ -453,6 +463,7 @@
     cancel,
     stop,
     forgetTab,
+    copyMode,
     note,
     take,
     wasApproved,

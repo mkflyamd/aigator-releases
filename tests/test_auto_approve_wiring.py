@@ -118,3 +118,74 @@ def test_closing_the_tab_forgets_what_it_read(api):
     auto_approve.note_private_read(ctx)
     api.delete(f"/api/conversation/{ctx}")
     assert not auto_approve.has_read_private(ctx)
+
+
+def _run_turn(monkeypatch, api, ctx, **body):
+    async def no_reply(**kwargs):
+        if False:
+            yield ""
+
+    monkeypatch.setattr(skill_router, "match_intent", lambda *a, **k: None)
+    monkeypatch.setattr(agent_loop, "_single_agent_loop", no_reply)
+    payload = {"message": "hello", "context_id": ctx, **body}
+    task_id = api.post("/api/chat", json=payload).json()["task_id"]
+    api.get(f"/api/chat/stream/{task_id}")
+    assert shared.conversation_store.has(ctx)
+
+
+def test_the_page_sending_a_new_chats_own_message_as_history_does_not_count(monkeypatch, api):
+    ctx = _ctx()
+    _run_turn(monkeypatch, api, ctx, history=[{"role": "user", "content": "hello"}])
+    assert not auto_approve.has_read_private(ctx)
+
+
+@pytest.mark.parametrize("history", [
+    [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}, {"role": "user", "content": "hello"}],
+    [{"role": "assistant", "content": "a task result"}],
+])
+def test_earlier_history_the_page_restores_counts(monkeypatch, api, history):
+    ctx = _ctx()
+    _run_turn(monkeypatch, api, ctx, history=history)
+    assert auto_approve.has_read_private(ctx)
+
+
+def test_pinned_items_count(monkeypatch, api):
+    import skills.context.state as pin_state
+
+    _hold_turns_open(monkeypatch)
+    ctx = _ctx()
+    pin = {"source": "onedrive", "id": "d1", "label": "Plan", "meta": {}}
+    monkeypatch.setattr(pin_state, "get_pins", lambda context_id="default", **_: [pin] if context_id == ctx else [])
+    api.post("/api/chat", json={"message": "hello", "context_id": ctx})
+    assert auto_approve.has_read_private(ctx)
+
+
+def test_legacy_pinned_onenote_pages_count(monkeypatch, api):
+    import skills.context.state as pin_state
+    from skills.onenote import state as onenote_state
+
+    _hold_turns_open(monkeypatch)
+    monkeypatch.setattr(pin_state, "get_pins", lambda *a, **k: [])
+    monkeypatch.setitem(onenote_state.pinned_onenote_pages, "p1", {"title": "t", "page_id": "p1"})
+    api.post("/api/chat", json={"message": "hello"})
+    assert auto_approve.has_read_private("default")
+
+
+def test_text_the_page_adds_to_the_instructions_counts(monkeypatch, api):
+    _hold_turns_open(monkeypatch)
+    ctx = _ctx()
+    api.post("/api/chat", json={"message": "hello", "context_id": ctx, "system_prompt_suffix": "<h1>my widget</h1>"})
+    assert auto_approve.has_read_private(ctx)
+
+
+def test_editing_a_schedule_counts(monkeypatch, api):
+    import schedule_edit
+
+    async def chat_context(job_id):
+        return "the job"
+
+    monkeypatch.setattr(schedule_edit, "chat_context", chat_context)
+    _hold_turns_open(monkeypatch)
+    ctx = _ctx()
+    api.post("/api/chat", json={"message": "hello", "context_id": ctx, "editing_schedule": "j1"})
+    assert auto_approve.has_read_private(ctx)

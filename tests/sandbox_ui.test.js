@@ -175,6 +175,7 @@ function makeEnv(activeTab) {
   [
     '_focusApprovalButton',
     '_sandboxFollowUpText',
+    '_holdSandboxFollowUp',
     '_sendSandboxFollowUp',
     '_flushSandboxFollowUp',
     '_markTabNeedsAttention',

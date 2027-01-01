@@ -5390,7 +5390,6 @@ function _remountCodeAgentTerminalForTab(tabId) {
 }
 
 function closeTab(tabId) {
-  window.GatorAutoApprove?.forgetTab(tabId);
   const tab = _tabs.find((t) => t.id === tabId);
   if (!tab) return;
   const tabHist = _loadTabHistory(tabId);
@@ -5409,6 +5408,7 @@ function closeTab(tabId) {
       _chatTaskIds.delete(tabId);
     }
     _inflightRequests.delete(tabId);
+    window.GatorAutoApprove?.forgetTab(tabId);
     _pendingSandboxFollowUps.delete(tabId);
     _pendingSandboxCards.delete(tabId);
     _pendingTabCards.delete(tabId);
@@ -12258,6 +12258,12 @@ function _sandboxFollowUpText(decision, requestId, tool = 'run_python') {
 // (the submit handler ignores sends while the tab is streaming).
 const _pendingSandboxFollowUps = new Map();
 
+// More than one decision can wait for the same tab; none is dropped.
+function _holdSandboxFollowUp(tabId, text) {
+  const held = _pendingSandboxFollowUps.get(tabId);
+  _pendingSandboxFollowUps.set(tabId, held ? `${held}\n${text}` : text);
+}
+
 async function _sendSandboxFollowUp(tabId, text) {
   if (tabId !== _activeTabId) {
     _showConnectivityToast(
@@ -12267,7 +12273,7 @@ async function _sendSandboxFollowUp(tabId, text) {
     return;
   }
   if (_chatTaskIds.has(tabId)) {
-    _pendingSandboxFollowUps.set(tabId, text);
+    _holdSandboxFollowUp(tabId, text);
     return;
   }
   const input = document.getElementById('chat-input');
@@ -15459,7 +15465,7 @@ function _showSandboxApproval(data, ownerTabId, reload) {
 }
 
 // Posts the answer to a sandbox request and returns the line the card shows. Throws, with .status, on refusal.
-async function _postSandboxAnswer(requestId, contextId, decision, scope) {
+async function _postSandboxAnswer(requestId, contextId, decision, scope, countdown) {
   const post = () =>
     fetch(`/api/sandbox/requests/${encodeURIComponent(requestId)}/${decision}`, {
       method: 'POST',
@@ -15470,6 +15476,7 @@ async function _postSandboxAnswer(requestId, contextId, decision, scope) {
       body: JSON.stringify({
         context_id: contextId,
         ...(decision === 'approve' ? { scope } : {}),
+        ...(countdown ? { countdown } : {}),
       }),
     });
   let res = await post();
@@ -15503,9 +15510,9 @@ function _autoApproveSandbox(data, tabId) {
     _pendingSandboxCards.get(tabId)?.delete(requestId);
     _renderQueue();
   };
-  window.GatorAutoApprove?.countdown(`sandbox:${requestId}`, tabId, data, async (scope) => {
+  window.GatorAutoApprove?.countdown(`sandbox:${requestId}`, tabId, data, async (scope, byHand) => {
     try {
-      await _postSandboxAnswer(requestId, contextId, 'approve', scope);
+      await _postSandboxAnswer(requestId, contextId, 'approve', scope, !byHand);
     } catch (err) {
       _showConnectivityToast(`Could not record your decision: ${err.message}`, 'warn');
       if (err.status === 404 || err.status === 410) {
@@ -15517,7 +15524,7 @@ function _autoApproveSandbox(data, tabId) {
     settled();
     const text = _sandboxFollowUpText('approve', requestId, tool);
     // Off screen, the chat goes on when its tab is opened.
-    if (tabId !== _activeTabId) _pendingSandboxFollowUps.set(tabId, text);
+    if (tabId !== _activeTabId) _holdSandboxFollowUp(tabId, text);
     else
       _sendSandboxFollowUp(tabId, text).catch((e) =>
         console.warn('[sandbox] follow-up not sent:', e),
@@ -18220,6 +18227,7 @@ function _addMsgActionBar(msgDiv, rawText, tokens) {
       }).catch(() => {}),
     ]);
 
+    window.GatorAutoApprove?.copyMode(sourceTabId, tab.id);
     _activeTabId = tab.id;
     history = forkedHistory;
     _saveActiveTabHistory();
@@ -23045,6 +23053,7 @@ function _showBrowserConfirmCard(
   });
   if (!allowBtns.length) {
     const allowBtn = document.createElement('button');
+    allowBtn.dataset.scope = 'once';
     allowBtn.textContent = text.allowLabel;
     allowBtn.className = 'confirm-card-btn confirm-card-btn-primary';
     allowBtn.addEventListener('click', () => _answer(`/api/browser/confirm/${confirm_id}`));

@@ -1781,6 +1781,9 @@ async def chat(req: ChatRequest):
     if isinstance(req.message, list) or req.image_paths or req.jira_attachment_uploads:
         auto_approve.note_private_read(_context_id)
     _pins = _get_pins(_context_id)
+    # Text put into the instructions is the user's data too, though no tool read it.
+    if _pins or getattr(req, "system_prompt_suffix", None) or req.editing_schedule:
+        auto_approve.note_private_read(_context_id)
     if _pins:
         _pin_lines = []
         for p in _pins:
@@ -2002,6 +2005,7 @@ async def chat(req: ChatRequest):
     if _context_id == 'default' and not _pins:
         from skills.onenote.state import pinned_onenote_pages as _pinned_onenote_pages, pin_site_text as _pin_site_text
         if _pinned_onenote_pages:
+            auto_approve.note_private_read(_context_id)
             pins = "\n".join(f"- \"{p['title']}\" (page_id: {p['page_id']}, notebook: {p.get('notebook','?')}, section: {p.get('section','?')}{_pin_site_text(p.get('site_id'))})"
                              for p in _pinned_onenote_pages.values())
             system += f"\n\n\U0001f4cc PINNED ONENOTE PAGES (use update_onenote_page with these page_ids directly \u2014 no need to re-navigate; when a pin has a site_id, pass it to read_onenote_page and update_onenote_page):\n{pins}"
@@ -2443,6 +2447,9 @@ async def chat(req: ChatRequest):
         _msg_text_raw = req.message if isinstance(req.message, str) else ""
         # Seed store from browser history on first message (backward compat)
         if req.history and not shared.conversation_store.has(context_id):
+            # A new chat's history is the message being sent; anything more was restored or forked.
+            if len(req.history) > 1 or req.history[0].get("role") != "user":
+                auto_approve.note_private_read(context_id)
             await shared.conversation_store.seed(context_id, req.history)
         history_window = await shared.conversation_store.get_window(context_id, model)
         _turn_user_msg = {"role": "user", "content": _with_image_path_note(req.message, req.image_paths, req.image_names)}

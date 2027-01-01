@@ -234,13 +234,25 @@ _NO_PRIVATE_DATA = frozenset({"fetch_webpage", "web_search", "read_skill", "requ
                               "list_schedules", "mcp_connection_status", "schedule_task"})
 
 
-def note_tool_result(context_id: str | None, tool_name: str) -> None:
-    if tool_name not in _NO_PRIVATE_DATA:
+# The tools whose gate answers with a card instead of running.
+_SANDBOX_TOOLS = frozenset({"run_python", "run_shell", "run_on_host", "file_upload"})
+
+
+def note_tool_result(context_id: str | None, tool_name: str, result=None) -> None:
+    only_asked = tool_name in _SANDBOX_TOOLS and isinstance(result, dict) and "_sandbox_approval" in result
+    if tool_name not in _NO_PRIVATE_DATA and not only_asked:
         note_private_read(context_id)
+
+
+def no_longer_covers(context_id: str | None, request) -> bool:
+    """A countdown's sandbox approval for network, unused while the chat has since read private data."""
+    return request.by_countdown and _could_leak(context_id, (), request.network_hosts)
 
 
 _PRIVATE_DATA_NOTE = ("No countdown: this chat has read your private data, "
                       "and a website could receive it.")
+_PRIVATE_TASK_NOTE = ("No countdown: this chat has read your private data, "
+                      "and a scheduled task could send it on.")
 
 
 def still_asking(context_id: str | None, kind_id: str | None) -> str:
@@ -252,6 +264,8 @@ def still_asking(context_id: str | None, kind_id: str | None) -> str:
         return "No countdown: your list says Ask for this."
     if kind_id == "websites" and has_read_private(context_id):
         return _PRIVATE_DATA_NOTE
+    if kind_id == "schedule" and has_read_private(context_id):
+        return _PRIVATE_TASK_NOTE
     if kind_id in ("python", "shell") and not _sandbox_on():
         return "No countdown: the code sandbox is off."
     return ""

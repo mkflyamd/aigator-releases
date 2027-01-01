@@ -35,5 +35,6 @@ async def seed_conversation(context_id: str, req: SeedRequest):
         raise HTTPException(
             status_code=409, detail="Conversation already exists for this context_id"
         )
+    auto_approve.note_private_read(context_id)
     await shared.conversation_store.seed(context_id, req.history)
     return {"seeded": context_id, "turns": len(req.history)}

@@ -803,3 +803,25 @@ test('the countdown and a click on the added button are told apart', async () =>
   ]);
   assert.equal(p.api.wasApproved('timed'), true);
 });
+
+test("Ask first set in another window stops this window's countdown", async () => {
+  const p = await page();
+  assert.equal(p.api.isAuto('tab-a'), true);
+  p.start('c1');
+  p.storage.set('tab-mode-tab-a', 'ask');
+  (p.windowListeners.storage || []).forEach((fn) => fn({ key: 'tab-mode-tab-a' }));
+  await p.advance(6000);
+  assert.deepEqual(p.approved, []);
+  assert.equal(p.api.isAuto('tab-a'), false);
+  assert.equal(p.el('aa-mode-label').textContent, 'Ask first');
+});
+
+test('a forked chat takes the mode of its source', async () => {
+  const p = await page();
+  p.shiftTab();
+  await flush();
+  p.api.copyMode('tab-a', 'tab-b');
+  assert.equal(p.api.isAuto('tab-b'), false);
+  p.api.copyMode('tab-c', 'tab-d');
+  assert.equal(p.api.isAuto('tab-d'), true);
+});

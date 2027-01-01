@@ -1584,7 +1584,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 _max_s = None
         with tool_in_flight(context_id, tc.name, max_seconds=_max_s):
             result = await execute_tool(tc.name, tc.inputs)
-        auto_approve.note_tool_result(context_id, tc.name)
+        auto_approve.note_tool_result(context_id, tc.name, result)
         if tc.name == "search_people":
             result = people_context.apply(str((tc.inputs or {}).get("query", "")), result, _people_seen)
         elif tc.name in people_context.TRUSTED_TOOLS:

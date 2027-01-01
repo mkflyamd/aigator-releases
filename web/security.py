@@ -61,6 +61,9 @@ async def verify_csrf(request: Request, x_csrf_token: str | None = Header(defaul
 # Add every new send/create/delete route here and give it dependencies=[Depends(verify_csrf)].
 SENSITIVE_ROUTES: frozenset[str] = frozenset({
     "POST /api/agent-keep-open",
+    "DELETE /api/auto-approve/kinds",
+    "POST /api/auto-approve/ask-first",
+    "POST /api/auto-approve/kinds",
     "POST /api/aigator/create-docx",
     "POST /api/aigator/create-excel",
     "POST /api/aigator/create-pptx",

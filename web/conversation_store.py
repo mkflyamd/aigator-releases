@@ -119,7 +119,6 @@ class ConversationStore:
 
     async def seed(self, context_id: str, history: list[dict]) -> None:
         """Seed from browser-sent history (backward compat, first message only)."""
-        auto_approve.note_private_read(context_id)
         async with self._lock:
             if context_id not in self._store:
                 self._store[context_id] = list(history)
