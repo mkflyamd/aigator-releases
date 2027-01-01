@@ -1212,12 +1212,21 @@ async function _genAgentMarkMissingInMenu(menu, items, addItem) {
   Object.keys(_GEN_EXTRA_AGENT_LABELS)
     .filter((a) => installed[a] === true)
     .forEach(addItem);
+  const signin = {
+    'opencode-bare': 'opencode: /connect',
+    crush: 'crush: crush login',
+    codex: 'codex: sign in with ChatGPT on first launch',
+  };
   items.forEach((item) => {
     if (item.disabled || routed[item.dataset.agent] !== false) return;
     const badge = document.createElement('span');
     badge.className = 'gtp-new-menu-badge';
     badge.textContent = 'Unmanaged';
-    badge.title = 'Runs on its own configuration, outside the AI Gator gateway';
+    badge.title =
+      'Runs on its own configuration, outside the AI Gator gateway' +
+      ' — sign in inside the tab (' +
+      (signin[item.dataset.agent] || 'the agent asks on first launch') +
+      ')';
     item.appendChild(badge);
   });
   if (document.activeElement && document.activeElement.disabled) {

@@ -1,8 +1,8 @@
 # Coding agents × LLM profiles
 
 Which coding agent works with which LLM profile type, and how each one is
-wired. Every combination in the table below works; rows describe *how*, not
-*whether*.
+wired. Every combination in the table below works; rows describe _how_, not
+_whether_.
 
 ## Profile types
 
@@ -15,19 +15,20 @@ wired. Every combination in the table below works; rows describe *how*, not
 
 ## Matrix
 
-| Agent | API-key profile | Subscription profile |
-|---|---|---|
-| Claude Code | direct (Anthropic-format provider) or local bridge | local bridge |
-| Codex | its own config; gateway-routed when its config points at the gateway | its own config (native ChatGPT sign-in) |
-| OpenCode | injected gateway providers (`OPENCODE_CONFIG_CONTENT`) | unmanaged — sign in with `/auth` inside the tab |
-| Crush | injected crushrc (`CRUSH_GLOBAL_CONFIG`) | unmanaged — sign in with `crush login` |
-| Pi | pi extension registering the gateway | unmanaged — sign in with `/login` |
-| Catalog agents (copilot, gemini, goose, …) | own config | own config |
+| Agent                                      | API-key profile                                                      | Subscription profile                               |
+| ------------------------------------------ | -------------------------------------------------------------------- | -------------------------------------------------- |
+| Claude Code                                | direct (Anthropic-format provider) or local bridge                   | local bridge                                       |
+| Codex                                      | its own config; gateway-routed when its config points at the gateway | its own config (native ChatGPT sign-in)            |
+| OpenCode                                   | injected gateway providers (`OPENCODE_CONFIG_CONTENT`)               | unmanaged — sign in with `/connect` inside the tab |
+| Crush                                      | injected crushrc (`CRUSH_GLOBAL_CONFIG`)                             | unmanaged — sign in with `crush login`             |
+| Pi                                         | pi extension registering the gateway                                 | unmanaged — sign in with `/login`                  |
+| Catalog agents (copilot, gemini, goose, …) | own config                                                           | own config                                         |
 
 "Unmanaged" means Gator starts the agent with no injected LLM config: the agent
 uses its own credentials and update flow, exactly as it would outside Gator.
-The **+** menu marks these rows and disables agents that genuinely cannot start
-with the active profile, with the reason.
+The **+** menu marks these rows with an "Unmanaged" badge whose tooltip names
+the sign-in step, and disables agents that genuinely cannot start with the
+active profile, with the reason.
 
 ## The local Anthropic bridge (`/agent-llm`)
 
