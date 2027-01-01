@@ -12,7 +12,9 @@ from urllib.parse import urlparse
 
 import httpx
 
-log = logging.getLogger("confluence")
+from skills.confluence import cloud_v2
+
+log =logging.getLogger("confluence")
 
 _MAX_RETRIES = 3
 _BACKOFF_BASE = 1  # seconds
@@ -155,13 +157,24 @@ def confluence_api(method: str, path: str, body: dict | None = None) -> dict:
         )
     creds = base64.b64encode(f"{email}:{token}".encode()).decode()
     base = confluence_browse_url()
-    url = f"{base}/rest/api/{path.lstrip('/')}"
     headers = {
         "Authorization": f"Basic {creds}",
         "Content-Type": "application/json",
         "Accept": "application/json",
         "User-Agent": "Gator/1.0 (Confluence integration)",
     }
+
+    def send(verb: str, route: str, payload: dict | None = None) -> dict:
+        return _send(verb, f"{base}/{route}", route, headers, payload)
+
+    if (urlparse(base).hostname or "").lower().endswith(_SHARED_TOKEN_HOST_SUFFIXES):
+        reply = cloud_v2.translate(send, method, path, body)
+        if reply is not None:
+            return reply
+    return send(method, f"rest/api/{path.lstrip('/')}", body)
+
+
+def _send(method: str, url: str, path: str, headers: dict, body: dict | None) -> dict:
     pool = _get_pool()
     last_err = None
     for attempt in range(1, _MAX_RETRIES + 1):
@@ -223,7 +236,7 @@ def confluence_api(method: str, path: str, body: dict | None = None) -> dict:
                 ) from e
 
             log.warning("Confluence %d on %s %s: %s", code, method, path, user_msg)
-            raise RuntimeError(f"Confluence API {code}: {user_msg}") from e
+            raise cloud_v2.ConfluenceError(code, user_msg) from e
         except Exception as e:
             log.error("Confluence request failed: %s %s — %s", method, path, e)
             raise RuntimeError(str(e)) from e
