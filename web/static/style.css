@@ -18952,6 +18952,21 @@ body.gator-terminal-pushing .dock {
   min-height: 120px;
   line-height: 1.5;
 }
+.mp-add-drop {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.mp-add-drop.drag-over {
+  border-color: var(--accent);
+  background: var(--surface2);
+}
+
 .mp-add-field > .btn-secondary {
   align-self: flex-start;
 }

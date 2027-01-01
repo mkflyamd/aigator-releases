@@ -167,7 +167,7 @@ def test_message_lists_the_three_steps_with_the_link_under_step_one():
     assert [l[:2] for l in lines if l[:1].isdigit()] == ["1.", "2.", "3."]
     assert lines[lines.index(next(l for l in lines if l.startswith("1."))) + 1].strip() == "aigator-link"
     for name in (
-        '"Skill Marketplace"', "hammer-and-screwdriver", '"+ Add"', '"Import from URL"',
+        '"Skill Marketplace"', "hammer-and-screwdriver", '"+ Add"', '"Shared with you"',
         '"Share link"', '"Review"', '"Install"',
     ):
         assert name in text
@@ -183,7 +183,7 @@ def test_html_message_has_three_steps_and_survives_the_draft_sanitizer():
     assert kept == html
     assert kept.count("<h2") == 3
     assert "<table" not in kept and "<code" not in kept
-    for name in ("Skill Marketplace", "+ Add", "Import from URL", "Share link", "Review", "Install"):
+    for name in ("Skill Marketplace", "+ Add", "Shared with you", "Share link", "Review", "Install"):
         assert f"<b>{name}</b>" in kept
     assert "aigator://share?d=abc" in kept
     assert "&lt;b&gt;Report&lt;/b&gt;" in kept

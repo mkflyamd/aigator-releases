@@ -118,6 +118,7 @@ function makeDom() {
   const bodyEl = new FakeEl('body');
   const document = {
     createElement: (tag) => new FakeEl(tag),
+    getElementById: () => null,
     createTextNode(text) {
       const el = new FakeEl('#text');
       el._textContent = String(text);
@@ -281,6 +282,10 @@ function makeCtx(dom, overrides) {
     '_markInstalledSkill',
     '_installLocalPicked',
     '_errorMessage',
+    '_isBundleContainer',
+    '_chooseWriteFile',
+    '_loadWriteFile',
+    '_installUrlPlugin',
   ];
   // Provide module state the extracted functions read.
   vm.runInContext('var _addFlow = null;', ctx);
@@ -515,10 +520,7 @@ assert(
     const chip = findByClass(content, 'mp-add-chip');
     assert(chip, 'error shows a status chip');
     assert(chip.textContent.includes('Not recognised'), 'chip word is "Not recognised"');
-    assert(
-      allText(content).includes("That isn't a GitHub link. Paste the address of a repo or folder."),
-      'one sentence under the field',
-    );
+    assert(allText(content).includes('bad url'), "the route's own sentence under the field");
     assert.strictEqual(input.value, 'https://example.com/skills', 'the field keeps what was typed');
   }
 
@@ -847,6 +849,210 @@ assert(
       assert.strictEqual(keep.checked, true, 'Keep them on disk is preselected');
       assert.strictEqual(sent.orphan_resolution, 'keep');
     }
+  }
+
+  // ── Escape does nothing while the pane is not on screen ─────────────────
+  for (const door of [null, 'github']) {
+    const dom = makeDom();
+    const ctx = makeCtx(dom);
+    ctx._resetAddFlow(door, { desktop: true });
+    const content = dom.document.createElement('div');
+    ctx._renderAdd(content);
+    content.closest = (sel) => (sel === '.hidden' ? {} : null); // drawer closed
+    dom.document.addEventListener('keydown', ctx._addEscape, true);
+    const e = dom.document.dispatchEscape();
+    assert.strictEqual(e._stopped, false, 'Escape reaches the rest of the app');
+    assert.strictEqual(e._prevented, false);
+    assert.strictEqual(ctx._addFlow.door, door, 'the step is kept for next time');
+  }
+
+  const preview = {
+    skill_id: 'a',
+    name: 'A',
+    files_count: 1,
+    total_size: 100,
+    warnings: [],
+    orphans: [],
+  };
+  const ok = (body) => ({ resp: { ok: true, status: 200 }, body });
+  const refused = (detail) => ({ resp: { ok: false, status: 400 }, body: { detail } });
+
+  // ── Install uses the link that was reviewed ─────────────────────────────
+  {
+    const dom = makeDom();
+    const posted = [];
+    const ctx = makeCtx(dom, {
+      _confirmPermissions: async () => false,
+      _postJson: async (url, payload) => {
+        posted.push({ url, payload });
+        return url === '/api/marketplace/preview' ? ok(preview) : ok({ consent_required: true });
+      },
+    });
+    ctx._resetAddFlow('github', { desktop: true });
+    const content = dom.document.createElement('div');
+    ctx._renderAdd(content);
+    type(content, 'https://github.com/a/b/tree/main/reviewed');
+    await ctx._reviewLink();
+    type(content, 'https://github.com/x/y/tree/main/other');
+    await ctx._installFromReview();
+    const sent = posted.find((p) => p.url === '/api/marketplace/install').payload;
+    assert.strictEqual(sent.install_url, 'https://github.com/a/b/tree/main/reviewed');
+  }
+
+  // ── A failed bundle install says so ─────────────────────────────────────
+  for (const failure of [
+    async () => refused('No room left'),
+    async () => {
+      throw new Error('offline');
+    },
+  ]) {
+    const dom = makeDom();
+    const alerts = [];
+    const ctx = makeCtx(dom, {
+      _showAlert: (msg, kind) => alerts.push([msg, kind]),
+    });
+    ctx._postWithApproval = failure;
+    await ctx._installUrlPlugin('p', 'https://github.com/a/b', { name: 'P' });
+    assert.strictEqual(alerts.length, 1, 'one error alert');
+    assert.strictEqual(alerts[0][1], 'error');
+    assert(/No room left|offline/.test(alerts[0][0]), alerts[0][0]);
+  }
+
+  // ── A file install finishes MCP setup and reports MCP errors ────────────
+  for (const [extra, handled] of [
+    [{}, false],
+    [{ mcp_error: 'uv is missing' }, true],
+    [{ mcp_connection_ids: ['c1'] }, true],
+    [{ commands: [{ name: 'x' }] }, true],
+    [{ skill_ids: ['a__one'] }, true],
+  ]) {
+    const dom = makeDom();
+    const outcomes = [];
+    const registered = [];
+    const ctx = makeCtx(dom, {
+      _handleInstallOutcome: (okFlag, body) => outcomes.push(body),
+      window: { registerUserSkill: (id) => registered.push(id) },
+    });
+    ctx._resetAddFlow('file', { desktop: true });
+    const content = dom.document.createElement('div');
+    ctx._renderAdd(content);
+    ctx._addLocalResult(ctx._addFlow, ok({ ok: true, skill_id: 'a', ...extra }), { name: 'A' });
+    assert.strictEqual(outcomes.length, handled ? 1 : 0, JSON.stringify(extra));
+    assert.deepStrictEqual(
+      registered,
+      extra.skill_ids ? [] : ['a'],
+      'a bundle container gets no "/" row of its own',
+    );
+    assert(findByClass(content, 'mp-add-done'), 'done card');
+  }
+
+  // ── Object details read as their sentence ───────────────────────────────
+  {
+    const detail = { error: 'content_changed', message: 'The package changed.' };
+    const dom = makeDom();
+    const ctx = makeCtx(dom, { _postJson: async () => refused(detail) });
+    const content = dom.document.createElement('div');
+
+    ctx._resetAddFlow('github', { desktop: true });
+    ctx._renderAdd(content);
+    ctx._addFlow.preview = preview;
+    ctx._addInstallResult(ctx._addFlow, refused(detail), preview);
+    assert.strictEqual(ctx._addFlow.installError, 'The package changed.');
+
+    ctx._resetAddFlow('file', { desktop: true });
+    ctx._addLocalResult(ctx._addFlow, refused(detail), { name: 'A' });
+    assert.strictEqual(ctx._addFlow.message, 'The package changed.');
+
+    ctx._resetAddFlow('write', { desktop: true });
+    await ctx._writeSkill({ name: 'n', description: '', instructions: 'i' });
+    assert.strictEqual(ctx._addFlow.message, 'The package changed.');
+  }
+
+  // ── A late reply does not draw over another tab ─────────────────────────
+  {
+    const dom = makeDom();
+    let answer;
+    const ctx = makeCtx(dom, {
+      _postJson: () =>
+        new Promise((r) => {
+          answer = r;
+        }),
+    });
+    ctx._resetAddFlow('github', { desktop: true });
+    const content = dom.document.createElement('div');
+    ctx._renderAdd(content);
+    type(content, 'https://github.com/a/b/tree/main/c');
+    const pending = ctx._reviewLink();
+    ctx._activeTab = 'installed';
+    content.textContent = 'installed list';
+    answer(ok(preview));
+    await pending;
+    assert.strictEqual(content.textContent, 'installed list');
+    assert.strictEqual(ctx._addFlow.status, 'ready', 'the result waits on the Add tab');
+  }
+
+  // ── Write your own: drop a .md file, refuse anything else ───────────────
+  {
+    const dom = makeDom();
+    const ctx = makeCtx(dom, {
+      FileReader: class {
+        readAsText(file) {
+          this.onload({ target: { result: file.text } });
+        }
+      },
+    });
+    ctx._resetAddFlow('write', { desktop: true });
+    ctx._addFlow.form = { name: 'n', description: '', instructions: '', upload: true };
+    const content = dom.document.createElement('div');
+    ctx._renderAdd(content);
+    const drop = (file) => {
+      let prevented = false;
+      const zone = findByClass(content, 'mp-add-drop');
+      zone.fire('dragover', { preventDefault() {} });
+      zone.fire('drop', {
+        preventDefault() {
+          prevented = true;
+        },
+        dataTransfer: { files: [file] },
+      });
+      assert(prevented, 'the browser does not open the file');
+    };
+    drop({ name: 'notes.txt', text: 'nope' });
+    assert.strictEqual(ctx._addFlow.form.instructions, '');
+    assert(allText(content).includes('Only .md files are supported.'));
+    drop({ name: 'skill.MD', text: 'Do the thing' });
+    assert.strictEqual(ctx._addFlow.form.instructions, 'Do the thing');
+    assert(!allText(content).includes('Only .md files are supported.'), 'error cleared');
+    assert(allText(content).includes('skill.MD'));
+  }
+
+  // ── Save skill posts once ───────────────────────────────────────────────
+  {
+    const dom = makeDom();
+    let posts = 0;
+    let answer;
+    const ctx = makeCtx(dom, {
+      _postJson: () => {
+        posts += 1;
+        return new Promise((r) => {
+          answer = r;
+        });
+      },
+    });
+    ctx._resetAddFlow('write', { desktop: true });
+    const content = dom.document.createElement('div');
+    ctx._renderAdd(content);
+    const saved = ctx._addFlow.form;
+    saved.name = 'n';
+    saved.instructions = 'i';
+    const first = ctx._writeSkill(saved);
+    assert.strictEqual(findByText(content, 'Save skill').disabled, true, 'locked while saving');
+    const second = ctx._writeSkill(saved);
+    answer(ok({ ok: true, skill_id: 'n' }));
+    await Promise.all([first, second]);
+    assert.strictEqual(posts, 1);
+    await ctx._writeSkill(saved);
+    assert.strictEqual(posts, 1, 'nothing more after Done');
   }
 
   // ── Permission dialog uses the normal buttons ───────────────────────────

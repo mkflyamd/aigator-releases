@@ -1236,7 +1236,7 @@
   }
 
   function _redrawAdd() {
-    if (!_addHost) return;
+    if (!_addHost || _activeTab !== 'add') return;
     while (_addHost.firstChild) _addHost.removeChild(_addHost.firstChild);
     _renderAdd(_addHost);
   }
@@ -1794,17 +1794,29 @@
     input.type = 'file';
     input.accept = '.md,text/markdown';
     input.addEventListener('change', () => {
-      const file = input.files && input.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        saved.instructions = String(e.target.result || '');
-        saved.fileName = file.name;
-        _redrawAdd();
-      };
-      reader.readAsText(file);
+      _loadWriteFile(saved, input.files && input.files[0]);
     });
     input.click();
+  }
+
+  function _loadWriteFile(saved, file) {
+    const flow = _addFlow;
+    if (!flow || !file) return;
+    if (!/\.md$/i.test(file.name)) {
+      flow.error = "Can't open";
+      flow.message = 'Only .md files are supported.';
+      _redrawAdd();
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      saved.instructions = String(e.target.result || '');
+      saved.fileName = file.name;
+      flow.error = '';
+      flow.message = '';
+      _redrawAdd();
+    };
+    reader.readAsText(file);
   }
 
   function _renderWriteStep(content) {
@@ -1835,7 +1847,7 @@
     saveBtn.type = 'button';
     saveBtn.className = 'btn-primary';
     saveBtn.textContent = 'Save skill';
-    saveBtn.disabled = !_writeReady(saved);
+    saveBtn.disabled = _addBusy(flow) || !_writeReady(saved);
     saveBtn.addEventListener('click', () => _writeSkill(saved));
 
     const mkField = (key, label, placeholder, isArea) => {
@@ -1851,7 +1863,7 @@
       inp.value = saved[key] || '';
       inp.addEventListener('input', () => {
         saved[key] = inp.value;
-        saveBtn.disabled = !_writeReady(saved);
+        saveBtn.disabled = _addBusy(flow) || !_writeReady(saved);
       });
       fld.appendChild(inp);
       return fld;
@@ -1883,7 +1895,26 @@
       btn.className = 'btn-secondary';
       btn.textContent = 'Choose file';
       btn.addEventListener('click', () => _chooseWriteFile(saved));
-      instrFld.appendChild(btn);
+      const drop = document.createElement('div');
+      drop.className = 'mp-add-drop';
+      drop.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        drop.className = 'mp-add-drop drag-over';
+      });
+      drop.addEventListener('dragleave', (e) => {
+        if (!drop.contains(e.relatedTarget)) drop.className = 'mp-add-drop';
+      });
+      drop.addEventListener('drop', (e) => {
+        e.preventDefault();
+        drop.className = 'mp-add-drop';
+        _loadWriteFile(saved, e.dataTransfer.files[0]);
+      });
+      const hint = document.createElement('span');
+      hint.className = 'mp-add-meta';
+      hint.textContent = 'or drop a .md file here';
+      drop.appendChild(btn);
+      drop.appendChild(hint);
+      instrFld.appendChild(drop);
       if (saved.fileName) {
         const note = document.createElement('div');
         note.className = 'mp-add-meta';
@@ -1900,7 +1931,7 @@
       area.value = saved.instructions || '';
       area.addEventListener('input', () => {
         saved.instructions = area.value;
-        saveBtn.disabled = !_writeReady(saved);
+        saveBtn.disabled = _addBusy(flow) || !_writeReady(saved);
       });
       instrFld.appendChild(area);
     }
@@ -1958,20 +1989,20 @@
     } catch (e) {
       flow.status = '';
       flow.error = "Can't open";
-      flow.message = "We couldn't open that link. Check that the repo is public.";
+      flow.message = e && e.message ? e.message : 'Network error';
       _redrawAdd();
       return;
     }
     const body = (out && out.body) || {};
     if (!out || !out.resp || !out.resp.ok) {
       flow.status = '';
-      if (/^https?:\/\/github\.com\//i.test(url)) {
-        flow.error = "Can't open";
-        flow.message = "We couldn't open that link. Check that the repo is public.";
-      } else {
-        flow.error = 'Not recognised';
-        flow.message = "That isn't a GitHub link. Paste the address of a repo or folder.";
-      }
+      const github = /^https?:\/\/github\.com\//i.test(url);
+      flow.error = github ? "Can't open" : 'Not recognised';
+      flow.message = body.detail
+        ? _errorMessage(body)
+        : github
+          ? "We couldn't open that link. Check that the repo is public."
+          : "That isn't a GitHub link. Paste the address of a repo or folder.";
       _redrawAdd();
       return;
     }
@@ -1983,6 +2014,7 @@
       return;
     }
     flow.preview = body;
+    flow.previewUrl = url;
     flow.orphan = body.orphans && body.orphans.length ? 'keep' : '';
     flow.status = 'ready';
     _redrawAdd();
@@ -1994,8 +2026,7 @@
     if (!ok) {
       flow.status = 'failed';
       // Design Head call (d): the route's detail is the one sentence, verbatim.
-      flow.installError =
-        data && data.detail !== undefined ? String(data.detail) : _errorMessage(data);
+      flow.installError = _errorMessage(data);
       _redrawAdd();
       return;
     }
@@ -2018,7 +2049,7 @@
     const flow = _addFlow;
     if (!flow || _addBusy(flow) || flow.status === 'done') return;
     const body = flow.preview || {};
-    const url = String(flow.url || '').trim();
+    const url = String(flow.previewUrl || flow.url || '').trim();
     flow.status = 'approving';
     flow.installError = '';
     _redrawAdd();
@@ -2055,7 +2086,7 @@
     const data = (out && out.body) || {};
     const ok = out && out.resp && out.resp.ok && data.ok !== false && !data.consent_required;
     if (!ok) {
-      const raw = data && data.detail !== undefined ? String(data.detail) : _errorMessage(data);
+      const raw = _errorMessage(data);
       flow.status = '';
       if (/No SKILL\.md/i.test(raw)) {
         flow.error = 'Not a skill';
@@ -2070,10 +2101,12 @@
     const skillId = data.skill_id || '';
     const name = picked.name || skillId || 'Skill';
     _markInstalledSkill(skillId, name);
-    if (typeof window.registerUserSkill === 'function' && skillId) {
+    const container = _isBundleContainer(data, skillId);
+    if (!container && typeof window.registerUserSkill === 'function' && skillId) {
       window.registerUserSkill(skillId, name, 'Community');
     }
-    if (data.tools_error) {
+    const followUp = ['mcp_compatibility_warnings', 'mcp_connection_ids', 'skill_ids', 'commands'];
+    if (data.tools_error || data.mcp_error || followUp.some((k) => (data[k] || []).length)) {
       _handleInstallOutcome(true, data, { id: skillId, name, tier: 'Community' });
     }
     flow.status = 'done';
@@ -2134,7 +2167,7 @@
 
   async function _writeSkill(saved) {
     const flow = _addFlow;
-    if (!flow || !_writeReady(saved)) return;
+    if (!flow || _addBusy(flow) || flow.status === 'done' || !_writeReady(saved)) return;
     flow.status = 'installing';
     flow.error = '';
     _redrawAdd();
@@ -2156,7 +2189,7 @@
     if (!out || !out.resp || !out.resp.ok || data.ok !== true) {
       flow.status = '';
       flow.error = 'Save failed';
-      flow.message = data.detail !== undefined ? String(data.detail) : _errorMessage(data);
+      flow.message = _errorMessage(data);
       _redrawAdd();
       return;
     }
@@ -2178,6 +2211,7 @@
   function _addEscape(e) {
     if (!e || e.key !== 'Escape') return false;
     if (_activeTab !== 'add' || !_addFlow) return false;
+    if (_addHost && _addHost.closest && _addHost.closest('.hidden')) return false;
     if (typeof e.stopPropagation === 'function') e.stopPropagation();
     if (typeof e.preventDefault === 'function') e.preventDefault();
     if (!_addFlow.door) return true; // picker: still swallow, so the drawer stays up
@@ -2322,7 +2356,7 @@
 
   // Review a pasted share link. Nothing installs until the user clicks Install
   // in the review modal; a successful install is registered the same way the
-  // local-file install is (see _pickLocalSkill).
+  // local-file install is (see _addLocalResult).
   function _reviewSharedLink(text, errorArea) {
     if (errorArea) errorArea.textContent = '';
     const sharing = window.SkillSharing;
@@ -2359,106 +2393,6 @@
         else _switchTab('installed');
       },
     });
-  }
-
-  async function _pickLocalSkill(kind, errorArea) {
-    if (errorArea) errorArea.textContent = '';
-    let picked;
-    try {
-      picked = await window.gatorShell.pickLocalSkill(kind);
-    } catch (e) {
-      if (errorArea) errorArea.textContent = 'Could not open file dialog: ' + e.message;
-      return;
-    }
-    if (!picked || picked.cancelled) return;
-
-    const payload = { kind: picked.kind, name: picked.name || '' };
-    if (picked.kind === 'zip') {
-      payload.b64 = picked.b64;
-    } else {
-      payload.files = picked.files || [];
-    }
-
-    if (errorArea) errorArea.textContent = '';
-    const previewArea = document.getElementById('mp-import-preview');
-    if (previewArea) {
-      previewArea.classList.remove('active');
-      while (previewArea.firstChild) previewArea.removeChild(previewArea.firstChild);
-      const installing = document.createElement('div');
-      installing.textContent = 'Installing \u201C' + (picked.name || 'skill') + '\u201D\u2026';
-      installing.style.padding = '8px 0';
-      previewArea.appendChild(installing);
-      previewArea.classList.add('active');
-    }
-
-    try {
-      const out = await _postWithApproval(
-        '/api/marketplace/install-local',
-        payload,
-        'Install “' + (picked.name || 'skill') + '”?',
-        'Install',
-      );
-      if (previewArea) {
-        previewArea.classList.remove('active');
-        while (previewArea.firstChild) previewArea.removeChild(previewArea.firstChild);
-      }
-      if (out.cancelled) return;
-      const data = out.body || {};
-      if (!out.resp.ok || !data.ok) {
-        if (errorArea) errorArea.textContent = _errorMessage(data);
-        return;
-      }
-      const skill = { id: data.skill_id, name: picked.name || data.skill_id, tier: 'Community' };
-      if (!_isBundleContainer(data, skill.id) && typeof window.registerUserSkill === 'function') {
-        window.registerUserSkill(skill.id, skill.name, skill.tier);
-      }
-      _handleInstallOutcome(true, data, skill);
-      _switchTab('installed');
-    } catch (e) {
-      if (previewArea) {
-        previewArea.classList.remove('active');
-        while (previewArea.firstChild) previewArea.removeChild(previewArea.firstChild);
-      }
-      if (errorArea) errorArea.textContent = 'Network error: ' + e.message;
-    }
-  }
-
-  async function _importFetchPreview() {
-    const urlInput = document.querySelector('.mp-import-url');
-    const errorArea = document.getElementById('mp-import-error');
-    const previewArea = document.getElementById('mp-import-preview');
-    const url = (urlInput.value || '').trim();
-    errorArea.textContent = '';
-    previewArea.classList.remove('active');
-    while (previewArea.firstChild) previewArea.removeChild(previewArea.firstChild);
-    if (!url) {
-      errorArea.textContent = 'Enter a URL.';
-      return;
-    }
-
-    try {
-      const resp = await fetch('/api/marketplace/preview', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url }),
-      });
-      const body = await resp.json();
-      if (!resp.ok) {
-        errorArea.textContent = body.detail || 'Preview failed.';
-        return;
-      }
-      // P1 MVP: if the preview detected a plugin bundle (has MCP or commands),
-      // show the same consent modal used for Verified catalog plugins instead
-      // of the simple trust-checkbox flow.
-      if (body.is_plugin) {
-        _showUrlPluginConsentModal(body, url);
-      } else {
-        _renderImportPreview(previewArea, body, url);
-        previewArea.classList.add('active');
-      }
-    } catch (e) {
-      errorArea.textContent = 'Network error: ' + e.message;
-    }
   }
 
   // Show the consent modal for a URL-imported plugin bundle — mirrors
@@ -2609,7 +2543,6 @@
 
   // Install a URL-imported plugin bundle after consent.
   async function _installUrlPlugin(skillId, url, previewBody) {
-    const errorArea = document.getElementById('mp-import-error');
     const skill = { id: skillId, name: previewBody.name, tier: 'Unverified' };
     try {
       const out = await _postWithApproval(
@@ -2621,196 +2554,12 @@
       if (out.cancelled) return;
       const data = out.body || {};
       if (!out.resp.ok || data.ok !== true) {
-        if (errorArea) errorArea.textContent = _errorMessage(data);
+        _showAlert('Install failed: ' + _errorMessage(data), 'error');
         return;
       }
       _handleInstallOutcome(true, data, skill);
     } catch (e) {
-      if (errorArea) errorArea.textContent = 'Network error: ' + e.message;
-    }
-  }
-
-  function _renderImportPreview(previewArea, body, url) {
-    // Skill name + description
-    const head = document.createElement('div');
-    const h = document.createElement('strong');
-    h.textContent = body.name || body.skill_id;
-    head.appendChild(h);
-    if (body.description) {
-      const d = document.createElement('div');
-      d.style.fontSize = '12px';
-      d.style.color = 'var(--text-sub, #888)';
-      d.textContent = body.description;
-      head.appendChild(d);
-    }
-    previewArea.appendChild(head);
-
-    // Warning banner
-    const warn = document.createElement('div');
-    warn.className = 'mp-import-warning';
-    const strong = document.createElement('strong');
-    strong.textContent = '⚠️ UNVERIFIED SOURCE — ';
-    warn.appendChild(strong);
-    warn.appendChild(
-      document.createTextNode(
-        'This skill is from an unverified source. It can run code on your machine. Only install from sources you trust.',
-      ),
-    );
-    previewArea.appendChild(warn);
-
-    // Overwrite notice
-    if ((body.warnings || []).includes('overwrite')) {
-      const ow = document.createElement('div');
-      ow.className = 'mp-import-warning';
-      ow.textContent =
-        'A skill with id "' +
-        body.skill_id +
-        '" is already installed. Installing will overwrite it.';
-      previewArea.appendChild(ow);
-    }
-
-    // File summary
-    const sizeKB = (n) => (n / 1024).toFixed(1) + ' KB';
-    const fileCount = body.files_count || (body.files || []).length;
-    const filesHdr = document.createElement('div');
-    filesHdr.style.fontSize = '12px';
-    filesHdr.textContent =
-      'Will install (Community, Unverified) — ' +
-      fileCount +
-      ' file(s), ' +
-      sizeKB(body.total_size) +
-      ' total.';
-    previewArea.appendChild(filesHdr);
-
-    // Orphan section: shown only when re-importing a skill that drops files.
-    if (body.orphans && body.orphans.length > 0) {
-      const orphansBox = document.createElement('div');
-      orphansBox.className = 'mp-import-orphans';
-
-      const heading = document.createElement('div');
-      heading.className = 'mp-import-orphans-heading';
-      heading.textContent =
-        '⚠ You already have this skill installed. The new version removes ' +
-        body.orphans.length +
-        ' file(s):';
-      orphansBox.appendChild(heading);
-
-      const ul = document.createElement('ul');
-      ul.className = 'mp-import-orphans-list';
-      for (const name of body.orphans) {
-        const li = document.createElement('li');
-        li.textContent = name;
-        ul.appendChild(li);
-      }
-      orphansBox.appendChild(ul);
-
-      const radioWrap = document.createElement('div');
-      radioWrap.className = 'mp-import-orphans-radio';
-
-      const makeRadio = (value, label) => {
-        const wrapLabel = document.createElement('label');
-        const input = document.createElement('input');
-        input.type = 'radio';
-        input.name = 'mp-orphan-resolution';
-        input.value = value;
-        wrapLabel.appendChild(input);
-        wrapLabel.appendChild(document.createTextNode(' ' + label));
-        return wrapLabel;
-      };
-      radioWrap.appendChild(makeRadio('keep', 'Keep removed files on disk'));
-      radioWrap.appendChild(makeRadio('delete', 'Delete them'));
-      orphansBox.appendChild(radioWrap);
-
-      previewArea.appendChild(orphansBox);
-    }
-
-    // Trust checkbox
-    const trustRow = document.createElement('label');
-    trustRow.className = 'mp-import-trust';
-    const cb = document.createElement('input');
-    cb.type = 'checkbox';
-    cb.id = 'mp-import-trust-cb';
-    trustRow.appendChild(cb);
-    trustRow.appendChild(document.createTextNode('I trust this source'));
-    previewArea.appendChild(trustRow);
-
-    // Actions
-    const actions = document.createElement('div');
-    actions.className = 'mp-import-actions';
-    const cancel = document.createElement('button');
-    cancel.type = 'button';
-    cancel.className = 'mp-btn';
-    cancel.textContent = 'Cancel';
-    cancel.dataset.action = 'mp-import-cancel';
-    const install = document.createElement('button');
-    install.type = 'button';
-    install.className = 'ap-card-btn primary';
-    install.textContent = 'Install';
-    install.disabled = true;
-    install.dataset.action = 'mp-import-install';
-    install.dataset.skillId = body.skill_id;
-    install.dataset.url = url;
-    const updateInstallEnabled = () => {
-      const trustOk = cb.checked;
-      const orphansRequired = body.orphans && body.orphans.length > 0;
-      const radioOk =
-        !orphansRequired ||
-        !!previewArea.querySelector('input[name="mp-orphan-resolution"]:checked');
-      install.disabled = !(trustOk && radioOk);
-    };
-    cb.addEventListener('change', updateInstallEnabled);
-    previewArea
-      .querySelectorAll('input[name="mp-orphan-resolution"]')
-      .forEach((r) => r.addEventListener('change', updateInstallEnabled));
-    actions.appendChild(cancel);
-    actions.appendChild(install);
-    previewArea.appendChild(actions);
-    // Call once to set initial state (disabled when orphans exist + nothing picked).
-    updateInstallEnabled();
-  }
-
-  async function _importInstall(btn) {
-    const skillId = btn.dataset.skillId;
-    const url = btn.dataset.url;
-    btn.disabled = true;
-    btn.textContent = 'Installing…';
-    const orphanRadio = document.querySelector('input[name="mp-orphan-resolution"]:checked');
-    const payload = { skill_id: skillId, install_url: url, tier: 'Community' };
-    if (orphanRadio) {
-      payload.orphan_resolution = orphanRadio.value;
-    }
-    try {
-      const out = await _postWithApproval(
-        '/api/marketplace/install',
-        payload,
-        'Install “' + skillId + '”?',
-        'Install',
-      );
-      if (out.cancelled) {
-        btn.disabled = false;
-        btn.textContent = 'Install';
-        return;
-      }
-      const body = out.body || {};
-      if (!out.resp.ok || body.ok !== true) {
-        const err = document.getElementById('mp-import-error');
-        if (err) err.textContent = _errorMessage(body);
-        btn.disabled = false;
-        btn.textContent = 'Install';
-        return;
-      }
-      // A skill that installed but whose tool list could not be read: reuse the shared warning.
-      if (body.tools_error) {
-        _handleInstallOutcome(true, body, { id: skillId, name: skillId, tier: 'Community' });
-      }
-      // Success → refresh installed list and switch tab
-      await refresh();
-      _switchTab('installed');
-    } catch (e) {
-      const err = document.getElementById('mp-import-error');
-      if (err) err.textContent = 'Network error: ' + e.message;
-      btn.disabled = false;
-      btn.textContent = 'Install';
+      _showAlert('Network error: ' + e.message, 'error');
     }
   }
 
@@ -3580,7 +3329,7 @@
       _showAlert(
         'Saved ' +
           skillId +
-          '.skill. Send it to a colleague; they install it from Marketplace → Import → Choose ZIP/.skill.',
+          '.skill. Send it to a colleague; they install it from Marketplace → + Add → File or folder.',
         'success',
       );
     } catch (err) {
