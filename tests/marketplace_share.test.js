@@ -88,14 +88,15 @@ test('Share gets a JSON GET helper that returns the response and the parsed body
 });
 
 test('the Share link field keeps only the link when the whole message is pasted', () => {
-  const at = source.indexOf("shareInput.addEventListener('paste'");
+  const step = source.indexOf('function _renderLinkStep(');
+  const at = source.indexOf("input.addEventListener('paste'", step);
   assert(at > 0, 'paste handler exists');
-  const handler = source.slice(at, source.indexOf('shareRow.appendChild(shareInput)', at));
+  const handler = source.slice(at, source.indexOf('row.appendChild(input)', at));
   assert(handler.includes("getData('text')"));
   assert(handler.includes('sharing.extractLink(pasted)'));
   assert(handler.includes('if (!link) return;'), 'text without a link is pasted as typed');
   assert(handler.includes('e.preventDefault()'));
-  assert(handler.includes('shareInput.value = link'));
+  assert(handler.includes('input.value = link'));
 });
 
 // ── updates for received skills and the edited-since chip ────────────────
@@ -503,6 +504,7 @@ function renderContext(content, active, overrides) {
         _pendingFocusKey: null,
         _renderBrowse: () => {},
         _renderAdd: () => {},
+        _applyPendingHighlight: () => {},
         _renderInstalled: (c) => {
           ['disable', 'check-update', 'remove'].forEach((action) => {
             ['a', 'b'].forEach((id) => c.children.push(rowButton(id, action)));

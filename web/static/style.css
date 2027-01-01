@@ -18801,6 +18801,429 @@ body.gator-terminal-pushing .dock {
   border-radius: 2px;
 }
 
+/* Skills > + Add: picker, one step per door, review and done cards. */
+.mp-add-picker,
+.mp-add-step {
+  max-width: 592px;
+  padding: 4px 16px 16px;
+}
+.mp-add-title {
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+.mp-add-sub {
+  margin: 2px 0 16px;
+  font-size: 0.82rem;
+  color: var(--text-dim);
+}
+.mp-add-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mp-add-opt {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 12px 14px;
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+  transition: var(--transition);
+}
+.mp-add-opt:hover {
+  border-color: var(--accent);
+}
+.mp-add-opt-text {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+.mp-add-opt-text b {
+  font-size: 0.9rem;
+}
+.mp-add-opt-text span {
+  font-size: 0.8rem;
+  color: var(--text-dim);
+}
+.mp-add-tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  color: var(--text-dim);
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+.mp-add-tile-ok {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.mp-add-tile svg,
+.mp-add-chev svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.mp-add-chev {
+  display: flex;
+  flex: none;
+  color: var(--text-dim);
+}
+.mp-add-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 8px 8px;
+  padding: 4px 10px 4px 4px;
+  font: inherit;
+  font-size: 0.82rem;
+  color: var(--text-dim);
+  background: none;
+  border: none;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.mp-add-back:hover {
+  color: var(--text);
+  background: var(--surface2);
+}
+.mp-add-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  margin-bottom: 14px;
+}
+.mp-add-field label {
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.mp-add-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.mp-add-row,
+.mp-add-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mp-add-input,
+.mp-add-link-input {
+  min-width: 0;
+  padding: 7px 10px;
+  font-family: inherit;
+  font-size: 0.82rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border2);
+  border-radius: var(--radius-sm);
+}
+.mp-add-link-input {
+  flex: 1 1 240px;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+}
+.mp-add-input::placeholder,
+.mp-add-link-input::placeholder {
+  color: var(--text-sub);
+}
+.mp-add-link-input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+.mp-add-back:disabled,
+.mp-add-link-input:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.mp-add-textarea {
+  resize: vertical;
+  min-height: 120px;
+  line-height: 1.5;
+}
+.mp-add-drop {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.mp-add-drop.drag-over {
+  border-color: var(--accent);
+  background: var(--surface2);
+}
+
+.mp-add-field > .btn-secondary {
+  align-self: flex-start;
+}
+.mp-add-link {
+  padding: 2px;
+  font: inherit;
+  font-size: 0.78rem;
+  color: var(--text-dim);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+.mp-add-link:hover {
+  color: var(--text);
+}
+.mp-add-opt:focus-visible,
+.mp-add-back:focus-visible,
+.mp-add-link:focus-visible,
+.mp-add-input:focus-visible,
+.mp-add-link-input:focus-visible,
+.mp-add-trust input:focus-visible,
+.mp-add-orphans input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.mp-add-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px 2px 8px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  background: color-mix(in srgb, currentColor 13%, transparent);
+  border-radius: 99px;
+}
+.mp-add-chip::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  background: currentColor;
+  border-radius: 50%;
+}
+.mp-add-chip-idle {
+  color: var(--text-dim);
+}
+.mp-add-chip-ok {
+  color: color-mix(in srgb, var(--accent) 80%, var(--text));
+}
+.mp-add-chip-warn {
+  color: color-mix(in srgb, var(--warn) 65%, var(--text));
+}
+.mp-add-chip-err {
+  color: color-mix(in srgb, var(--danger) 70%, var(--text));
+}
+.mp-add-pulse::before {
+  animation: mp-add-pulse 1.1s ease-in-out infinite;
+}
+@keyframes mp-add-pulse {
+  50% {
+    opacity: 0.25;
+  }
+}
+.mp-add-error,
+.mp-add-wait {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  font-size: 0.8rem;
+}
+.mp-add-wait {
+  color: var(--text-dim);
+}
+.mp-add-error {
+  color: color-mix(in srgb, var(--danger) 70%, var(--text));
+}
+.mp-add-error > span:last-child {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.mp-add-progress {
+  width: min(260px, 100%);
+  height: 6px;
+  margin-top: 10px;
+  overflow: hidden;
+  background: var(--surface2);
+  border-radius: 99px;
+}
+.mp-add-progress i {
+  display: block;
+  width: 35%;
+  height: 100%;
+  background: var(--accent);
+  border-radius: 99px;
+  animation: mp-add-slide 1.2s ease-in-out infinite;
+}
+@keyframes mp-add-slide {
+  from {
+    margin-left: -35%;
+  }
+  to {
+    margin-left: 100%;
+  }
+}
+.mp-add-review,
+.mp-add-done {
+  padding: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.mp-add-review {
+  margin-top: 16px;
+}
+.mp-add-done {
+  max-width: 560px;
+  margin: 0 16px;
+}
+.mp-add-review-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.mp-add-review-head > span:last-child {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+.mp-add-review-head > span:last-child > span:not(.mp-add-chip) {
+  font-size: 0.8rem;
+  color: var(--text-dim);
+}
+.mp-add-done p {
+  margin: 12px 0 14px;
+  font-size: 0.82rem;
+  color: var(--text-dim);
+}
+.mp-add-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 10px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  font-size: 0.8rem;
+  color: var(--text-dim);
+  background: var(--surface1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.mp-add-note-warn {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+}
+.mp-add-note > span:last-child {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.mp-add-meta {
+  margin: 14px 0 6px;
+  font-size: 0.78rem;
+  color: var(--text-dim);
+}
+.mp-add-files {
+  margin: 0;
+  padding: 8px 12px;
+  list-style: none;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  color: var(--text-dim);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.mp-add-orphans {
+  margin-top: 12px;
+  font-size: 0.8rem;
+}
+.mp-add-orphans b {
+  display: block;
+  margin-bottom: 4px;
+}
+.mp-add-orphan-list {
+  margin-bottom: 6px;
+}
+.mp-add-orphans label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  cursor: pointer;
+}
+.mp-add-trust {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 14px 0;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+.mp-add-trust input,
+.mp-add-orphans input {
+  margin: 0;
+  accent-color: var(--accent);
+  color-scheme: dark;
+}
+[data-theme='light'] .mp-add-trust input,
+[data-theme='light'] .mp-add-orphans input {
+  color-scheme: light;
+}
+.mp-add-trust input {
+  width: 16px;
+  height: 16px;
+}
+.mp-add-review .mp-add-wait {
+  margin-top: 0;
+}
+.mp-add-review .mp-add-progress {
+  width: 100%;
+  margin: 8px 0 14px;
+}
+.mp-add-review .mp-add-error {
+  margin: 0 0 14px;
+}
+.mp-add-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.mp-add-actions-start {
+  justify-content: flex-start;
+}
+.mp-add-step > .mp-add-error {
+  margin-top: 12px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mp-add-pulse::before,
+  .mp-add-progress i {
+    animation: none;
+  }
+}
+
 .mp-card-top {
   display: flex;
   align-items: center;
@@ -18890,6 +19313,10 @@ body.gator-terminal-pushing .dock {
 .mp-installed-row:hover {
   background: var(--surface2);
   border-color: var(--border2);
+}
+.mp-installed-row.mp-installed-row-new {
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface1));
+  border-color: var(--accent);
 }
 
 .mp-installed-text {

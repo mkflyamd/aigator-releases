@@ -364,7 +364,7 @@ async function postJsonCase(initialToken, script) {
     !/fetch\('\/api\/marketplace\/install(?:-local)?'/.test(source),
     'an install call still uses raw fetch',
   );
-  for (const name of ['_pickLocalSkill', '_importInstall', '_installUrlPlugin']) {
+  for (const name of ['_installFromReview', '_installLocalPicked', '_installUrlPlugin']) {
     assert(
       fnSource(name).includes('_postWithApproval('),
       name + ' must go through _postWithApproval',
@@ -381,7 +381,7 @@ async function postJsonCase(initialToken, script) {
   assert(fnSource('_showVerifiedConsentModal').includes('_appendPermissionList('));
   assert(fnSource('_showInstallModal').includes('_appendPermissionList('));
   assert(
-    fnSource('_importInstall').includes('body.tools_error'),
+    fnSource('_addInstallResult').includes('data.tools_error'),
     'URL import must surface tools_error',
   );
   const click = fnSource('_handleContentClick');

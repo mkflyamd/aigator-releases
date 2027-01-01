@@ -366,14 +366,14 @@ Include:
 You can install a skill straight from a GitHub folder URL without waiting for
 it to land in a curated catalog.
 
-1. Open the Marketplace pane → **+ Import from URL** tab.
+1. Open the Marketplace pane → **+ Add** tab → **GitHub link**.
 2. Paste a URL. Supported formats:
    - GitHub folder: `https://github.com/<owner>/<repo>/tree/<branch>/<path>`
    - GitHub file pointing at `SKILL.md`: `https://github.com/<owner>/<repo>/blob/<branch>/<path>/SKILL.md`
    - Raw `SKILL.md`: `https://raw.githubusercontent.com/...`
    - Direct `.zip` / `.gator` archive URL
-3. Click **Fetch preview**. The file list and skill metadata appear.
-4. Read the warning banner. URL-imported skills are always installed at
+3. Click **Review**. The skill's name, description and size appear.
+4. Read the warning. URL-imported skills are always installed at
    **Community** tier and run inside the sandbox — but they can still run
    code on your machine. Only install from sources you trust.
 5. Tick **I trust this source** and click **Install**.
@@ -383,16 +383,16 @@ marketplace source.
 
 ## Importing a skill from a local file or folder
 
-Marketplace pane → **+ Import from URL** tab → **or install from local file**:
+Marketplace pane → **+ Add** tab → **File or folder** (desktop app only):
 
-- **Choose ZIP/.skill…** — opens a native file picker filtered to
+- **Choose file** — opens a native file picker filtered to
   `.zip` / `.skill` / `.gator`. All three are the same ZIP archive format
   under the hood — `install_skill_md()` detects them by magic bytes
   (`PK\x03\x04`), not by extension — so a `.skill` package produced by
   Claude's skill-creator (or any other Agent Skills tool) installs the same
   way a hand-zipped skill does. Requires a top-level (or single-nested)
   `SKILL.md`.
-- **Choose Folder…** — opens a native directory picker. Point this at an
+- **Choose folder** — opens a native directory picker. Point this at an
   already-unzipped skill folder instead.
 
 Both paths go through `/api/marketplace/install-local`, register the skill in
@@ -404,4 +404,4 @@ list immediately without a restart.
 
 Marketplace pane -> **Installed** -> **Share** on any **Mine** skill downloads it as a
 `<skill-id>.skill` file (a ZIP of the skill folder). Send the file to a colleague; they install it
-with **Choose ZIP/.skill...** above. It installs at **Community** tier on their machine.
+with **+ Add** → **File or folder** above. It installs at **Community** tier on their machine.

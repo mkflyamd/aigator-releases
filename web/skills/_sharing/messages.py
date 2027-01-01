@@ -114,7 +114,7 @@ _STEPS = (
     (
         "Open AI Gator",
         "Click the [[Skill Marketplace]] button (a hammer-and-screwdriver icon, in the row just above the box where you "
-        "type your prompt). Then click the [[+ Add]] tab and choose [[Import from URL]].",
+        "type your prompt). Then click the [[+ Add]] tab and choose [[Shared with you]].",
     ),
     (
         "Paste it to review the skill",
