@@ -119,6 +119,8 @@ function makeDom() {
   const document = {
     createElement: (tag) => new FakeEl(tag),
     getElementById: () => null,
+    querySelector: (sel) =>
+      domState.openDialog && sel.includes('.' + domState.openDialog) ? {} : null,
     createTextNode(text) {
       const el = new FakeEl('#text');
       el._textContent = String(text);
@@ -286,6 +288,7 @@ function makeCtx(dom, overrides) {
     '_chooseWriteFile',
     '_loadWriteFile',
     '_installUrlPlugin',
+    '_uninstall',
   ];
   // Provide module state the extracted functions read.
   vm.runInContext('var _addFlow = null;', ctx);
@@ -734,6 +737,7 @@ assert(
     release();
     await approved;
     assert(findByClass(content, 'mp-add-done'), 'done card');
+    assert.strictEqual(posted[posted.length - 1].payload.orphan_resolution, 'delete');
   }
 
   // Same for File or folder.
@@ -1030,13 +1034,11 @@ assert(
   {
     const dom = makeDom();
     let posts = 0;
-    let answer;
+    const answers = [];
     const ctx = makeCtx(dom, {
       _postJson: () => {
         posts += 1;
-        return new Promise((r) => {
-          answer = r;
-        });
+        return new Promise((r) => answers.push(r));
       },
     });
     ctx._resetAddFlow('write', { desktop: true });
@@ -1048,12 +1050,117 @@ assert(
     const first = ctx._writeSkill(saved);
     assert.strictEqual(findByText(content, 'Save skill').disabled, true, 'locked while saving');
     const second = ctx._writeSkill(saved);
-    answer(ok({ ok: true, skill_id: 'n' }));
+    answers.forEach((answer) => answer(ok({ ok: true, skill_id: 'n' })));
     await Promise.all([first, second]);
     assert.strictEqual(posts, 1);
     await ctx._writeSkill(saved);
     assert.strictEqual(posts, 1, 'nothing more after Done');
   }
+
+  // ── A plugin link opens the consent dialog, not the review card ─────────
+  for (const leave of ['stay', 'back', 'tab']) {
+    const dom = makeDom();
+    const opened = [];
+    let answer;
+    const ctx = makeCtx(dom, {
+      _showUrlPluginConsentModal: (body, url) => opened.push(url),
+      _postJson: () =>
+        new Promise((r) => {
+          answer = r;
+        }),
+    });
+    ctx._resetAddFlow('github', { desktop: true });
+    const content = dom.document.createElement('div');
+    ctx._renderAdd(content);
+    type(content, 'https://github.com/a/plugin');
+    const pending = ctx._reviewLink();
+    if (leave === 'back') ctx._resetAddFlow(null);
+    if (leave === 'tab') ctx._activeTab = 'installed';
+    answer(ok({ ...preview, is_plugin: true }));
+    await pending;
+    assert.strictEqual(opened.length, leave === 'stay' ? 1 : 0, leave);
+    assert.strictEqual(ctx._addFlow.preview, null, 'no review card for a plugin');
+    assert.strictEqual(ctx._addFlow.status, '', 'nothing left checking: ' + leave);
+  }
+
+  // ── Escape belongs to an open dialog ────────────────────────────────────
+  for (const cls of ['mp-modal-overlay', 'confirm-modal-overlay', 'mcp-modal-overlay']) {
+    const dom = makeDom();
+    const ctx = makeCtx(dom);
+    ctx._resetAddFlow('github', { desktop: true });
+    ctx._renderAdd(dom.document.createElement('div'));
+    dom.domState.openDialog = cls;
+    dom.document.addEventListener('keydown', ctx._addEscape, true);
+    const e = dom.document.dispatchEscape();
+    assert.strictEqual(e._stopped, false, 'the dialog gets Escape: ' + cls);
+    assert.strictEqual(ctx._addFlow.door, 'github', 'the step stays: ' + cls);
+  }
+
+  // ── A rejected request leaves a step the user can leave or retry ────────
+  {
+    const offline = async () => {
+      throw new Error('offline');
+    };
+    const dom = makeDom();
+    const ctx = makeCtx(dom, {
+      _postJson: offline,
+      _postWithApproval: null,
+      window: { gatorShell: { pickLocalSkill: async () => ({ kind: 'zip', name: 'a.zip' }) } },
+    });
+    ctx._postWithApproval = offline; // makeCtx re-declares it from source
+    const content = dom.document.createElement('div');
+    const check = (message) => {
+      assert.strictEqual(ctx._addBusy(ctx._addFlow), false, 'controls unlocked');
+      assert(allText(content).includes(message), message);
+    };
+
+    ctx._resetAddFlow('github', { desktop: true });
+    ctx._renderAdd(content);
+    type(content, 'https://github.com/a/b');
+    await ctx._reviewLink();
+    check('offline');
+
+    ctx._addFlow.preview = preview;
+    await ctx._installFromReview();
+    assert.strictEqual(ctx._addFlow.status, 'failed');
+    assert.strictEqual(ctx._addFlow.installError, 'offline');
+    assert.strictEqual(ctx._addBusy(ctx._addFlow), false);
+
+    ctx._resetAddFlow('file', { desktop: true });
+    ctx._renderAdd(content);
+    await ctx._installLocalPicked('zip');
+    check('offline');
+
+    ctx._resetAddFlow('write', { desktop: true });
+    ctx._renderAdd(content);
+    await ctx._writeSkill({ name: 'n', description: '', instructions: 'i' });
+    check('offline');
+  }
+
+  // ── Removing the skill just added clears its Done card ──────────────────
+  for (const [removed, cleared] of [
+    ['a', true],
+    ['other', false],
+  ]) {
+    const dom = makeDom();
+    const ctx = makeCtx(dom, {
+      _showAlert: () => {},
+      fetch: async () => ({ ok: true, json: async () => ({ ok: true }) }),
+    });
+    ctx._resetAddFlow('file', { desktop: true });
+    ctx._addFlow.status = 'done';
+    ctx._addFlow.doneSkillId = 'a';
+    const pending = ctx._uninstall(removed);
+    findByText(dom.bodyEl, 'Remove').fire('click');
+    await pending;
+    assert.strictEqual(ctx._addFlow.status !== 'done', cleared, removed);
+  }
+
+  // ── A plugin bundle row can be highlighted ──────────────────────────────
+  assert(
+    /mp-installed-plugin-bundle[^\n]*\n\s*row\.dataset\.skillId = skill\.id;/.test(source),
+    'the bundle row carries the skill id "View in Installed" looks for',
+  );
 
   // ── Permission dialog uses the normal buttons ───────────────────────────
   {
@@ -1071,9 +1178,19 @@ assert(
     assert.strictEqual(await answer, true);
   }
 })().then(
-  () => console.log('marketplace_add_picker.test.js: ok'),
+  () => {
+    finished = true;
+    console.log('marketplace_add_picker.test.js: ok');
+  },
   (err) => {
     console.error(err);
     process.exit(1);
   },
 );
+
+let finished = false;
+process.on('exit', () => {
+  if (finished) return;
+  console.error('marketplace_add_picker.test.js: stopped before the last assertion');
+  process.exitCode = 1;
+});

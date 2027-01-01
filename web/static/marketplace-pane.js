@@ -998,6 +998,7 @@
       pluginBundles.forEach((skill) => {
         const row = document.createElement('div');
         row.className = 'mp-installed-row mp-installed-plugin-bundle tier-verified';
+        row.dataset.skillId = skill.id;
 
         const text = document.createElement('div');
         text.className = 'mp-installed-text';
@@ -2009,6 +2010,7 @@
     if (body.is_plugin) {
       // Plugin bundles keep today's consent dialog, not this card.
       flow.status = '';
+      if (flow !== _addFlow || _activeTab !== 'add') return;
       _redrawAdd();
       _showUrlPluginConsentModal(body, url);
       return;
@@ -2212,6 +2214,8 @@
     if (!e || e.key !== 'Escape') return false;
     if (_activeTab !== 'add' || !_addFlow) return false;
     if (_addHost && _addHost.closest && _addHost.closest('.hidden')) return false;
+    const dialogs = '.mp-modal-overlay, .confirm-modal-overlay, .mcp-modal-overlay';
+    if (document.querySelector(dialogs)) return false;
     if (typeof e.stopPropagation === 'function') e.stopPropagation();
     if (typeof e.preventDefault === 'function') e.preventDefault();
     if (!_addFlow.door) return true; // picker: still swallow, so the drawer stays up
@@ -3218,6 +3222,7 @@
         });
         const data = await resp.json();
         if (resp.ok && data.ok) {
+          if (_addFlow && _addFlow.doneSkillId === skillId) _resetAddFlow(null);
           // Purge commands and skills from the client-side dropdowns
           // immediately so they disappear without waiting for a page reload.
           // Look up the entry in _installed (still present before refresh())
