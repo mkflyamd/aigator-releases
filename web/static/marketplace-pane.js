@@ -1269,9 +1269,12 @@
 
   const _ADD_ICONS = {
     link: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></svg>',
-    folder: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
-    people: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.5-3.5 3-5.5 6.5-5.5s6 2 6.5 5.5"/><path d="M16 4.7a3.5 3.5 0 0 1 0 6.6M18 14.8c2 .6 3.3 2.4 3.5 5.2"/></svg>',
-    pencil: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4L17 4a2 2 0 0 1 3 3L8 19z"/></svg>',
+    folder:
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+    people:
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.5-3.5 3-5.5 6.5-5.5s6 2 6.5 5.5"/><path d="M16 4.7a3.5 3.5 0 0 1 0 6.6M18 14.8c2 .6 3.3 2.4 3.5 5.2"/></svg>',
+    pencil:
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4L17 4a2 2 0 0 1 3 3L8 19z"/></svg>',
     doc: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>',
     check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
     back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>',
@@ -1547,7 +1550,9 @@
       ' KB';
     card.appendChild(meta);
 
-    const paths = (body.files || []).map((f) => (typeof f === 'string' ? f : f.path)).filter(Boolean);
+    const paths = (body.files || [])
+      .map((f) => (typeof f === 'string' ? f : f.path))
+      .filter(Boolean);
     if (paths.length) {
       const files = document.createElement('ul');
       files.className = 'mp-add-files';
@@ -1566,7 +1571,7 @@
     trust.className = 'mp-add-trust';
     const cb = document.createElement('input');
     cb.type = 'checkbox';
-    cb.checked = busy || failed;
+    cb.checked = busy || failed || !!flow.trusted;
     cb.disabled = busy;
     trust.appendChild(cb);
     trust.appendChild(document.createTextNode(' I trust this source'));
@@ -1602,7 +1607,10 @@
       install.disabled = busy ? true : !(cb.checked && _orphanReady(flow, body));
     };
     refreshInstall();
-    cb.addEventListener('change', refreshInstall);
+    cb.addEventListener('change', () => {
+      flow.trusted = cb.checked;
+      refreshInstall();
+    });
     install.addEventListener('click', () => {
       if (install.disabled || busy) return;
       _installFromReview();
@@ -1631,6 +1639,7 @@
       r.type = 'radio';
       r.name = 'mp-add-orphan';
       r.value = value;
+      r.checked = flow.orphan === value;
       r.addEventListener('change', () => {
         flow.orphan = value;
         _redrawAdd();
@@ -1882,9 +1891,12 @@
     if (!flow || flow.status === 'checking' || flow.status === 'installing') return;
     const url = String(flow.url || '').trim();
     const kind = _linkKindFor(flow.door);
+    const hadError = !!flow.error;
     flow.error = '';
     flow.message = '';
     flow.preview = null;
+    flow.trusted = false;
+    flow.orphan = '';
     if (!url) {
       flow.error = 'Not recognised';
       flow.message =
@@ -1896,7 +1908,17 @@
     }
     if (kind === 'shared') {
       // #134 owns the shared-link review and install; hand the link to it.
-      _reviewSharedLink(url);
+      const notice = { textContent: '' };
+      _reviewSharedLink(url, notice);
+      if (notice.textContent) {
+        const sharing = window.SkillSharing;
+        const unavailable = !sharing || typeof sharing.openLinkReview !== 'function';
+        flow.error = unavailable ? "Can't open" : 'Not recognised';
+        flow.message = unavailable
+          ? notice.textContent
+          : "That isn't a Gator share link. It starts with ai-gator-skill://";
+      }
+      if (hadError || flow.error) _redrawAdd();
       return;
     }
     flow.status = 'checking';
@@ -1975,28 +1997,22 @@
     if (flow.orphan) payload.orphan_resolution = flow.orphan;
     let out;
     try {
-      out = await _postJson('/api/marketplace/install', payload);
+      out = await _postWithApproval(
+        '/api/marketplace/install',
+        payload,
+        'Install “' + (body.name || body.skill_id || 'skill') + '”?',
+        'Install',
+      );
     } catch (e) {
       flow.status = 'failed';
       flow.installError = e && e.message ? e.message : 'Network error';
       _redrawAdd();
       return;
     }
-    const data = (out && out.body) || {};
-    if (out && out.resp && out.resp.ok && data.consent_required) {
-      let second;
-      try {
-        second = await _postJson(
-          '/api/marketplace/install',
-          _consentPayload(payload, data),
-        );
-      } catch (e) {
-        flow.status = 'failed';
-        flow.installError = e && e.message ? e.message : 'Network error';
-        _redrawAdd();
-        return;
-      }
-      return _addInstallResult(flow, second, body);
+    if (out.cancelled) {
+      flow.status = 'ready';
+      _redrawAdd();
+      return;
     }
     return _addInstallResult(flow, out, body);
   }
@@ -2056,7 +2072,12 @@
 
     let out;
     try {
-      out = await _postJson('/api/marketplace/install-local', payload);
+      out = await _postWithApproval(
+        '/api/marketplace/install-local',
+        payload,
+        'Install “' + (picked.name || 'skill') + '”?',
+        'Install',
+      );
     } catch (e) {
       flow.status = '';
       flow.error = 'Install failed';
@@ -2064,22 +2085,10 @@
       _redrawAdd();
       return;
     }
-    const data = (out && out.body) || {};
-    if (out && out.resp && out.resp.ok && data.consent_required) {
-      let second;
-      try {
-        second = await _postJson(
-          '/api/marketplace/install-local',
-          _consentPayload(payload, data),
-        );
-      } catch (e) {
-        flow.status = '';
-        flow.error = 'Install failed';
-        flow.message = e && e.message ? e.message : 'Network error';
-        _redrawAdd();
-        return;
-      }
-      return _addLocalResult(flow, second, picked);
+    if (out.cancelled) {
+      flow.status = '';
+      _redrawAdd();
+      return;
     }
     return _addLocalResult(flow, out, picked);
   }

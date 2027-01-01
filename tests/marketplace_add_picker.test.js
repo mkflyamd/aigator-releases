@@ -207,6 +207,12 @@ function countByClass(el, cls) {
   return findAllByClass(el, cls).length;
 }
 
+// Typing fires "input", which is what stores the link.
+function type(content, value) {
+  const input = findByClass(content, 'mp-add-link-input');
+  input.value = value;
+  input.fire('input');
+}
 // ── Context builder ──────────────────────────────────────────────────────
 // Pulls the Add-flow functions out of the IIFE and wires the module state they
 // read (_addFlow, _installed, ...) so they run as in the page.
@@ -228,6 +234,14 @@ function makeCtx(dom, overrides) {
         Date,
         encodeURIComponent,
         setTimeout: (fn) => fn(),
+        refresh: () => {},
+        _desktopPickers: () => true,
+        window: {
+          SkillSharing: {
+            extractLink: (text) => (/ai-gator-skill:\/\/\S+/.exec(text) || [''])[0],
+            openLinkReview: () => {},
+          },
+        },
       },
       overrides || {},
     ),
@@ -249,6 +263,10 @@ function makeCtx(dom, overrides) {
     '_addOrphanChoice',
     '_linkKindFor',
     '_reviewLink',
+    '_reviewSharedLink',
+    '_postWithApproval',
+    '_consentPayload',
+    '_orphanReady',
     '_installFromReview',
     '_installLocalPicked',
     '_writeSkill',
@@ -269,6 +287,9 @@ function makeCtx(dom, overrides) {
   vm.runInContext('var _installed = [];', ctx);
   vm.runInContext('var _pendingHighlight = null;', ctx);
   vm.runInContext('var _activeTab = "add";', ctx);
+  const icons = source.match(/const _ADD_ICONS = \{[\s\S]*?\n  \};/);
+  assert(icons, '_ADD_ICONS not found in marketplace-pane.js');
+  vm.runInContext(icons[0].replace('const', 'var'), ctx);
   for (const name of names) {
     const body =
       '(function(){ try { ' +
@@ -305,6 +326,7 @@ const REQUIRED = [
   '_installFromReview',
   '_addEscape',
   '_markInstalledSkill',
+  '_onAddKeydown',
 ];
 for (const name of REQUIRED) {
   assert(
@@ -313,6 +335,11 @@ for (const name of REQUIRED) {
   );
 }
 
+assert(
+  source.includes("document.addEventListener('keydown', _onAddKeydown, true)"),
+  'mount() registers the Escape handler',
+);
+
 // ── Picker ───────────────────────────────────────────────────────────────
 {
   const dom = makeDom();
@@ -320,7 +347,7 @@ for (const name of REQUIRED) {
   const content = dom.document.createElement('div');
 
   // Desktop app: all four rows, each with a tile + label + one-line blurb.
-  ctx._resetAddFlow('picker', { desktop: true });
+  ctx._resetAddFlow(null, { desktop: true });
   ctx._renderAdd(content);
   const rows = findAllByClass(content, 'mp-add-opt');
   assert.strictEqual(rows.length, 4, 'four picker rows in the desktop app');
@@ -329,10 +356,7 @@ for (const name of REQUIRED) {
     assert(labels.includes(label), 'picker row "' + label + '"');
   }
   assert(labels.includes('Pick how you want to start'), 'picker subline');
-  assert(
-    labels.includes('A skill or plugin from a repo or folder on GitHub'),
-    'GitHub row blurb',
-  );
+  assert(labels.includes('A skill or plugin from a repo or folder on GitHub'), 'GitHub row blurb');
   assert(labels.includes('A .zip, .skill or folder on this computer'), 'file row blurb');
   assert(labels.includes('A link someone sent you'), 'shared row blurb');
   assert(labels.includes('Describe it in plain words, no code'), 'write row blurb');
@@ -344,14 +368,11 @@ for (const name of REQUIRED) {
 
   // Browser: no File or folder row (the picker is an app capability).
   const browser = dom.document.createElement('div');
-  ctx._resetAddFlow('picker', { desktop: false });
+  ctx._resetAddFlow(null, { desktop: false });
   ctx._renderAdd(browser);
   const bRows = findAllByClass(browser, 'mp-add-opt');
   assert.strictEqual(bRows.length, 3, 'browser hides File or folder');
-  assert(
-    !allText(browser).includes('File or folder'),
-    'File or folder is gone in the browser',
-  );
+  assert(!allText(browser).includes('File or folder'), 'File or folder is gone in the browser');
 }
 
 // ── Link step: Review → card → Install ───────────────────────────────────
@@ -359,7 +380,13 @@ for (const name of REQUIRED) {
   {
     const dom = makeDom();
     const posted = [];
+    const asked = [];
+    let approve = false;
     const ctx = makeCtx(dom, {
+      _confirmPermissions: async (title) => {
+        asked.push(title);
+        return approve;
+      },
       _postJson: async (url, payload) => {
         posted.push({ url, payload });
         if (url === '/api/marketplace/preview') {
@@ -377,7 +404,16 @@ for (const name of REQUIRED) {
             },
           };
         }
-        return { resp: { ok: true, status: 200 }, body: { ok: true, skill_id: 'quarterly-report' } };
+        if (!payload.consent) {
+          return {
+            resp: { ok: true, status: 200 },
+            body: { ok: false, consent_required: true, summary: { digest: 'abc123' } },
+          };
+        }
+        return {
+          resp: { ok: true, status: 200 },
+          body: { ok: true, skill_id: 'quarterly-report' },
+        };
       },
     });
     ctx._resetAddFlow('github', { desktop: true });
@@ -387,7 +423,7 @@ for (const name of REQUIRED) {
     const input = findByClass(content, 'mp-add-link-input');
     assert(input, 'GitHub link step has a mono input');
     assert.strictEqual(
-      input.getAttribute('placeholder'),
+      input.placeholder,
       'https://github.com/owner/repo/tree/main/my-skill-or-plugin',
       'placeholder matches the mock',
     );
@@ -396,6 +432,7 @@ for (const name of REQUIRED) {
     assert(!allText(content).includes('Fetch'), 'no Fetch anywhere');
 
     input.value = 'https://github.com/acme/finance-skills/tree/main/quarterly-report';
+    input.fire('input');
     await ctx._reviewLink();
 
     assert.strictEqual(posted[0].url, '/api/marketplace/preview', 'Review previews the URL');
@@ -415,24 +452,40 @@ for (const name of REQUIRED) {
     );
     // After the card appears Review is a plain button and Install is the only primary.
     const reviewAfter = findByText(content, 'Review');
-    assert(!/ap-card-btn primary/.test(reviewAfter.className), 'Review is no longer primary');
+    assert(!/btn-primary/.test(reviewAfter.className), 'Review is no longer primary');
     const install = findByText(content, 'Install');
     assert(install, 'Install button appears');
-    assert(/ap-card-btn primary/.test(install.className), 'Install is the primary');
+    assert(/btn-primary/.test(install.className), 'Install is the primary');
     assert(install.disabled === true, 'Install is off until the trust box is ticked');
 
     // Tick trust → Install enabled.
     const trust = findByClass(content, 'mp-add-trust');
     assert(trust, 'I trust this source box');
-    trust.checked = true;
-    trust.fire('change');
+    const box = trust.children[0];
+    box.checked = true;
+    box.fire('change');
     assert.strictEqual(install.disabled, false, 'trust tick enables Install');
 
-    // Install: the card stays, locks, shows the indeterminate progress.
+    // Declining the permission dialog installs nothing and keeps the card.
     await ctx._installFromReview();
-    const installPost = posted.find((p) => p.url === '/api/marketplace/install');
-    assert(installPost, 'Install posts to the install route');
+    const installs = () => posted.filter((p) => p.url === '/api/marketplace/install');
+    assert.strictEqual(asked.length, 1, 'the permission dialog is shown before installing');
+    assert.strictEqual(installs().length, 1);
+    assert(!installs()[0].payload.consent, 'the first call does not consent for the user');
+    assert.strictEqual(ctx._addFlow.status, 'ready');
+    assert(findByClass(content, 'mp-add-review'), 'the card is still up');
+    assert.strictEqual(
+      findByClass(content, 'mp-add-trust').children[0].checked,
+      true,
+      'the trust tick survives',
+    );
+
+    approve = true;
+    await ctx._installFromReview();
+    const installPost = installs()[2];
+    assert(installPost, 'Install posts again once approved');
     assert.strictEqual(installPost.payload.consent, true, 'install carries consent');
+    assert.strictEqual(installPost.payload.digest, 'abc123', 'and the approved digest');
     assert.strictEqual(installPost.payload.skill_id, 'quarterly-report');
     const done = findByClass(content, 'mp-add-done');
     assert(done, 'Done card replaces the review card in place');
@@ -447,18 +500,22 @@ for (const name of REQUIRED) {
   // ── Error chip: field keeps what was typed ─────────────────────────────
   {
     const dom = makeDom();
-    const ctx = makeCtx(dom);
+    const ctx = makeCtx(dom, {
+      // The preview route refuses an address that is not a repo.
+      _postJson: async () => ({ resp: { ok: false, status: 400 }, body: { detail: 'bad url' } }),
+    });
     ctx._resetAddFlow('github', { desktop: true });
     const content = dom.document.createElement('div');
     ctx._renderAdd(content);
     const input = findByClass(content, 'mp-add-link-input');
     input.value = 'https://example.com/skills';
+    input.fire('input');
     await ctx._reviewLink();
     const chip = findByClass(content, 'mp-add-chip');
     assert(chip, 'error shows a status chip');
     assert(chip.textContent.includes('Not recognised'), 'chip word is "Not recognised"');
     assert(
-      allText(content).includes('That isn\'t a GitHub link. Paste the address of a repo or folder.'),
+      allText(content).includes("That isn't a GitHub link. Paste the address of a repo or folder."),
       'one sentence under the field',
     );
     assert.strictEqual(input.value, 'https://example.com/skills', 'the field keeps what was typed');
@@ -472,9 +529,10 @@ for (const name of REQUIRED) {
     const content = dom.document.createElement('div');
     ctx._renderAdd(content);
     const input = findByClass(content, 'mp-add-link-input');
-    assert.strictEqual(input.getAttribute('placeholder'), 'ai-gator-skill://…', 'shared placeholder');
+    assert.strictEqual(input.placeholder, 'ai-gator-skill://…', 'shared placeholder');
     assert(findByText(content, 'Review'), 'shared step has its own Review');
     input.value = 'https://gator.example/s/7f3k2q9x';
+    input.fire('input');
     await ctx._reviewLink();
     assert(
       allText(content).includes("That isn't a Gator share link. It starts with ai-gator-skill://"),
@@ -491,7 +549,14 @@ for (const name of REQUIRED) {
         if (url === '/api/marketplace/preview') {
           return {
             resp: { ok: true, status: 200 },
-            body: { skill_id: 'a', name: 'A', files_count: 1, total_size: 100, warnings: [], orphans: [] },
+            body: {
+              skill_id: 'a',
+              name: 'A',
+              files_count: 1,
+              total_size: 100,
+              warnings: [],
+              orphans: [],
+            },
           };
         }
         return { resp: { ok: false, status: 400 }, body: { detail } };
@@ -500,9 +565,9 @@ for (const name of REQUIRED) {
     ctx._resetAddFlow('github', { desktop: true });
     const content = dom.document.createElement('div');
     ctx._renderAdd(content);
-    findByClass(content, 'mp-add-link-input').value = 'https://github.com/a/b/tree/main/c';
+    type(content, 'https://github.com/a/b/tree/main/c');
     await ctx._reviewLink();
-    findByClass(content, 'mp-add-trust').checked = true;
+    findByClass(content, 'mp-add-trust').children[0].checked = true;
     await ctx._installFromReview();
     const card = findByClass(content, 'mp-add-review');
     assert(card, 'the card stays on failure');
@@ -528,7 +593,14 @@ for (const name of REQUIRED) {
         if (url === '/api/marketplace/preview') {
           return {
             resp: { ok: true, status: 200 },
-            body: { skill_id: 'a', name: 'A', files_count: 1, total_size: 100, warnings: [], orphans: [] },
+            body: {
+              skill_id: 'a',
+              name: 'A',
+              files_count: 1,
+              total_size: 100,
+              warnings: [],
+              orphans: [],
+            },
           };
         }
         await gate;
@@ -538,10 +610,12 @@ for (const name of REQUIRED) {
     ctx._resetAddFlow('github', { desktop: true });
     const content = dom.document.createElement('div');
     ctx._renderAdd(content);
-    findByClass(content, 'mp-add-link-input').value = 'https://github.com/a/b/tree/main/c';
+    type(content, 'https://github.com/a/b/tree/main/c');
     await ctx._reviewLink();
-    findByClass(content, 'mp-add-trust').checked = true;
+    findByClass(content, 'mp-add-trust').children[0].checked = true;
     const installPromise = ctx._installFromReview();
+    // The pane registers this in mount(), which the sandbox does not run.
+    dom.document.addEventListener('keydown', ctx._addEscape, true);
     // Installing: the button reads "Installing…", chip + indeterminate bar show.
     assert(findByText(content, 'Installing…'), 'button reads Installing…');
     assert(findByText(content, 'Installing'), 'a pulsing Installing chip');
