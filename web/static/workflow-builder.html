@@ -2359,7 +2359,8 @@
               nu = 'u' + ++uidSeq;
             if (s.type === 'unsupported') return;
             commit(function () {
-              var c = { uid: nu, id: s.id, ins: s.ins, holder: s.holder };
+              var c = { uid: nu, id: s.id, ins: s.ins, holder: s.holder, noSkill: s.noSkill };
+              if (s.tools) c.tools = s.tools;
               if (s.type) c.type = s.type;
               if (s.q !== undefined) c.q = s.q;
               S.steps.splice(i + 1, 0, c);
@@ -3920,10 +3921,10 @@
           }
         }
         canvasEl.addEventListener('pointerup', syncNoteSizes);
-        canvasEl.addEventListener(
+        document.addEventListener(
           'error',
           function (e) {
-            // error events do not bubble: capture phase
+            // error events do not bubble: capture phase; the inspector and pickers sit outside the canvas
             var im = e.target;
             if (
               !im ||
@@ -4726,7 +4727,7 @@
               if (S.run !== run) return;
               run.nodes = runRows(d.nodes);
               run.status = d.status;
-              var over = d.status === 'done' || d.status === 'failed' || d.status === 'cancelled';
+              var over = ['done', 'failed', 'needs_you', 'cancelled'].indexOf(d.status) !== -1;
               if (over || ++run.polls > 1300) {
                 run.active = false;
                 setToast(
@@ -4734,10 +4735,12 @@
                     ? 'Test run finished.'
                     : d.status === 'failed'
                       ? 'Test run failed. See the step marked Failed.'
-                      : d.status === 'cancelled'
-                        ? 'Test run was cancelled.'
-                        : 'Stopped waiting for the test run.',
-                  d.status === 'done' ? 'ok' : 'err',
+                      : d.status === 'needs_you'
+                        ? 'Test run needs you. See it in Agents.'
+                        : d.status === 'cancelled'
+                          ? 'Test run was cancelled.'
+                          : 'Stopped waiting for the test run.',
+                  d.status === 'done' ? 'ok' : d.status === 'needs_you' ? 'warn' : 'err',
                 );
               } else setToast('Test run in progress…');
               render();
@@ -4784,7 +4787,7 @@
                 position: pos,
                 data:
                   t === 'skill'
-                    ? { id: s.id, instruction: s.ins }
+                    ? skillData(s)
                     : t === 'if'
                       ? { question: s.q || '' }
                       : t === 'merge'
@@ -4821,6 +4824,13 @@
           }
           return g;
         }
+        // A step approved in chat as "no skill" stays that way until a skill is picked for it.
+        function skillData(s) {
+          var data = { id: s.id, instruction: s.ins };
+          if (s.noSkill && !s.id) data.skill_free = true;
+          if (s.tools) data.skills = s.tools; // tools a chat job carries on its one step
+          return data;
+        }
         function emitGraph() {
           if (S.edges) return emitFlowGraph();
           var nodes = [],
@@ -4838,7 +4848,7 @@
               id: id,
               type: 'skill',
               position: nodePos(s.uid, i + 1),
-              data: { id: s.id, instruction: s.ins },
+              data: skillData(s),
             });
             edges.push({ id: 'e' + i, source: prev, target: id });
             prev = id;
@@ -5029,7 +5039,13 @@
             } else {
               var st;
               if (t === 'skill' || t === 'step')
-                st = { id: d.id || '', ins: d.instruction || '', holder: !d.id };
+                st = {
+                  id: d.id || '',
+                  ins: d.instruction || '',
+                  holder: !d.id,
+                  noSkill: d.skill_free === true,
+                  tools: d.skills,
+                };
               else if (t === 'if')
                 st = { type: 'if', q: typeof d.question === 'string' ? d.question : '' };
               else if (t === 'parallel') st = { type: 'parallel' };
@@ -5148,6 +5164,8 @@
                 id: (n.data && n.data.id) || '',
                 ins: (n.data && n.data.instruction) || '',
                 holder: !(n.data && n.data.id),
+                noSkill: !!(n.data && n.data.skill_free === true),
+                tools: n.data && n.data.skills,
               }); // id-less prompt holder (chat jobs)
               if (validPos(n.position)) saved[su] = asPos(n.position);
               else okPos = false;

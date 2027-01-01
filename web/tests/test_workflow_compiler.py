@@ -393,3 +393,33 @@ class TestFormatMarkers:
         job = {"name": "J", "prompt": "do it", "trigger_type": "interval",
                "trigger_args": {"minutes": 5}, "skills": ["email"], "memory_enabled": 1}
         assert compile_workflow(workflow_graph_from_job(job))["skills"] == ["email"]
+
+
+_MANY = {"name": "Counter", "prompt": "Add the next count to the last slide", "trigger_type": "interval",
+         "trigger_args": {"minutes": 2}, "skills": ["onedrive", "docx", "ppt"], "memory_enabled": 0}
+
+
+def test_a_chat_job_with_several_skills_opens_as_one_step():
+    from workflow_compiler import workflow_graph_from_job
+
+    steps = [n["data"] for n in workflow_graph_from_job(_MANY)["nodes"] if n["type"] == "skill"]
+    assert steps == [{"id": "", "instruction": _MANY["prompt"], "skills": ["onedrive", "docx", "ppt"]}]
+
+
+def test_saving_that_step_keeps_every_skill_and_adds_no_empty_instructions():
+    from workflow_compiler import compile_workflow, workflow_graph_from_job
+
+    saved = compile_workflow(workflow_graph_from_job(_MANY))
+    assert saved["skills"] == ["onedrive", "docx", "ppt"]
+    assert "Run the" not in saved["prompt"]
+
+
+def test_the_tools_of_a_step_survive_a_graph_that_needs_the_runner():
+    from workflow_compiler import _compile_branching
+
+    graph = {"nodes": [
+        {"id": "n1", "type": "trigger", "data": {"label": "Counter", "type": "interval", "minutes": 2}},
+        {"id": "n2", "type": "skill", "data": {"id": "", "instruction": "Count", "skills": ["onedrive", "ppt"]}},
+        {"id": "n3", "type": "skill", "data": {"id": "email", "instruction": "Tell me"}},
+    ], "edges": [{"source": "n1", "target": "n2"}, {"source": "n1", "target": "n3"}]}
+    assert _compile_branching(graph)["skills"] == ["onedrive", "ppt", "email"]

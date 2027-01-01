@@ -6,12 +6,15 @@ result dict, never raises: failures carry ``error`` and an ``error_code``. Nothi
 deletes anything, locally or in OneDrive.
 """
 
+import logging
 import os
 from pathlib import Path
 from urllib.parse import quote
 
 from .._files.errors import classify_graph_error, http_status, may_have_happened
 from . import file_transfer as ft
+
+_log = logging.getLogger(__name__)
 
 
 def _q(value: str) -> str:
@@ -44,17 +47,71 @@ class OneDriveProvider:
             return _failure("Could not get the file", e)
 
     def is_foreign_owner(self, ref):
-        """True when the file sits in another person's OneDrive, or that cannot be checked."""
+        """True when the file sits in another person's OneDrive, None when that cannot be checked."""
         try:
             gc = self._client()
             drive = gc.get(f"/drives/{_q(ref['drive_id'])}", params={"$select": "id,driveType"})
             mine = gc.get("/me/drive", params={"$select": "id"})
         except Exception:
-            return True
+            _log.warning("could not check whose drive the file is in", exc_info=True)
+            return None
         from permissions import actions
 
         actions.note_own_drive(mine.get("id", ""))
         return drive.get("driveType") in ("business", "personal") and drive.get("id") != mine.get("id")
+
+    def version(self, ref):
+        """The file's content, name and place right now: {"missing": True} when it is gone,
+        None when it cannot be read."""
+        try:
+            item = self._client().get(
+                f"/drives/{_q(ref['drive_id'])}/items/{_q(ref['item_id'])}",
+                params={"$select": "name,size,cTag,lastModifiedDateTime,parentReference"},
+            )
+        except Exception as e:
+            if http_status(e) == 404:
+                return {"missing": True}
+            _log.warning("could not read the source file", exc_info=True)
+            return None
+        return {
+            "content": item.get("cTag") or f"{item.get('lastModifiedDateTime')}|{item.get('size')}",
+            "name": item.get("name", ""),
+            "parent": (item.get("parentReference") or {}).get("id", ""),
+        }
+
+    def owner_label(self, drive_id, folder_id):
+        """Whose folder this is, in words Graph supplied. "" when Graph does not say."""
+
+        def read(path, select):
+            try:
+                return self._client().get(path, params={"$select": select}) or {}
+            except Exception:
+                _log.warning("could not read whose folder this is", exc_info=True)
+                return {}
+
+        drive = read(f"/drives/{_q(drive_id)}", "id,driveType,owner")
+        if drive.get("id") and drive.get("id") == read("/me/drive", "id").get("id"):
+            return "your OneDrive"
+        owner = drive.get("owner") or {}
+        if drive.get("driveType") == "documentLibrary":
+            # A library's "user" owner is often a system account, so only a group counts here.
+            team = (owner.get("group") or {}).get("displayName")
+            if team:
+                return f"the {team} team's files"
+        else:
+            person = (owner.get("user") or {}).get("displayName")
+            if person:
+                return f"{person}'s OneDrive"
+        # Graph leaves `owner` empty on most drives that are not the user's own; the site is still named.
+        item = read(f"/drives/{_q(drive_id)}/items/{_q(folder_id)}", "parentReference,sharepointIds")
+        site_id = (item.get("parentReference") or {}).get("siteId") or (item.get("sharepointIds") or {}).get("siteId")
+        if not site_id:
+            return ""
+        site = read(f"/sites/{quote(site_id, safe=',')}", "displayName,webUrl")
+        name = site.get("displayName")
+        if not name:
+            return ""
+        return f"{name}'s OneDrive" if "/personal/" in site.get("webUrl", "") else f"the {name} site"
 
     def own_drive_id(self):
         """The id Graph gives the signed-in user's own drive, or "" when it cannot be read."""

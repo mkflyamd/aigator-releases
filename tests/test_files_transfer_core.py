@@ -96,11 +96,43 @@ def test_non_lock_move_error_fails_without_copy():
     assert "copy" not in p.calls and out["original_remains"] is True
 
 
+def test_move_with_no_clear_answer_is_pending_not_failed():
+    p = FakeProvider(move=[{"error": "Move failed: timed out", "error_code": "unknown", "ambiguous": True}])
+    out, _ = run(p)
+    assert out["status"] == "pending" and out["error"] == "Move failed: timed out"
+    assert out["original_remains"] is None and "copy" not in p.calls
+
+
+@pytest.mark.parametrize("status, unsure", [(0, True), (503, True), (403, False), (423, False)])
+def test_move_tool_marks_a_move_that_may_have_happened(monkeypatch, status, unsure):
+    from skills._m365 import helpers
+    from skills.onedrive import tools
+
+    class Broke(Exception):
+        status_code = status
+
+    class Client:
+        def patch(self, *args, **kwargs):
+            raise Broke("no")
+
+    monkeypatch.setattr(helpers, "get_skill_client", lambda *a, **k: Client())
+    out = tools._tool_move_onedrive_file("d1", "i1", "d2", "f2")
+    assert bool(out.get("ambiguous")) is unsure
+
+
 def test_foreign_owner_copies_instead_of_moving():
     p = FakeProvider(foreign=True, copy=DONE)
     out, _ = run(p)
     assert (out["status"], out["method"], out["reason"]) == ("copied", "server_copy", "not_owner")
     assert out["original_remains"] is True and "move" not in p.calls
+
+
+def test_an_unchecked_owner_copies_and_does_not_claim_it_is_someone_elses():
+    p = FakeProvider(foreign=None, copy=DONE)
+    out, _ = run(p)
+    assert (out["status"], out["reason"]) == ("copied", "owner_unchecked")
+    assert "move" not in p.calls and "another person" not in out["message"]
+    assert "could not check" in out["message"]
 
 
 def test_copy_mode_skips_owner_check_and_move():

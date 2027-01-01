@@ -114,6 +114,8 @@ function world({ heads = [], turn = false } = {}) {
     Promise,
     JSON,
     encodeURIComponent,
+    _tabs: [],
+    _activeTabId: 'tab1',
     _syncComposerButton: () => events.push('sync'),
     _renderQueue: () => events.push('render'),
     _queueRefresh: () => calls.push('refresh'),

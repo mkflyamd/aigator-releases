@@ -84,6 +84,7 @@ def test_cancel_interrupts_an_already_running_task(tq):
     row = _run(_scenario())
     assert row["status"] == "cancelled"
     assert row["result"] == "Cancelled by user."
+    assert row["reason"] == "It was cancelled."
     assert not reached_unreachable, (
         "code after the cancellation point ran — the task was not actually "
         "interrupted, just relabeled after the fact"

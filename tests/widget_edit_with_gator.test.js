@@ -115,6 +115,7 @@ function createTabSandbox() {
     _showChatOrOnboarding() {},
     _refreshPinOrb() {},
     _renderPinChip() {},
+    _updatePlaceholder() {},
     _switchPinContext() {},
     _remountCodeAgentTerminalForTab() {},
   };

@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import re
+from datetime import datetime
 from pathlib import Path
 
 log = logging.getLogger("notify")
@@ -230,6 +231,21 @@ def _parse_skill_classify(path: Path) -> bool:
     return True
 
 
+def _parse_skill_manual_only(path: Path) -> bool:
+    """True when SKILL.md frontmatter sets `disable-model-invocation: true`: only the user starts it."""
+    text = path.read_text(encoding="utf-8-sig")
+    if not text.startswith("---"):
+        return False
+    end = text.find("---", 3)
+    if end == -1:
+        return False
+    for line in text[3:end].splitlines():
+        stripped = line.strip().lower()
+        if stripped.startswith("disable-model-invocation:"):
+            return stripped.split(":", 1)[1].strip().strip("'\"") == "true"
+    return False
+
+
 def _parse_skill_output_format(path: Path) -> str:
     """Extract the `output:` field from SKILL.md YAML frontmatter.
 
@@ -327,6 +343,16 @@ def get_system_prompt() -> str:
     return _load_skill_prompt(_AIGATOR_SKILL_PATH)
 
 
+def get_system_prompt_now(now: datetime | None = None) -> str:
+    """The system prompt with the user's local date, clock time and time zone filled in."""
+    now = now or datetime.now().astimezone()
+    offset = now.strftime("%z")
+    local_time = f"{now:%H:%M} ({now.tzname()}, UTC{offset[:3]}:{offset[3:5]})"
+    return (get_system_prompt().replace("{date}", now.strftime("%B %d, %Y"))
+            .replace("{local_time}", local_time)
+            .replace("{unix_ts}", str(int(now.timestamp()))))
+
+
 # Keep SYSTEM_PROMPT as a module-level alias for backwards compatibility — callers
 # that need the live version should call get_system_prompt() instead.
 SYSTEM_PROMPT: str = _load_skill_prompt(_AIGATOR_SKILL_PATH)
@@ -352,6 +378,8 @@ SKILL_OUTPUT_FORMATS: dict[str, str] = {}
 # skill classifier menu leaves out. Every other built-in skill with tools is
 # offered, using its frontmatter description.
 SKILL_CLASSIFY_OPT_OUT: set[str] = set()
+# Installed skills a passing mention must not add; typing /name still does.
+SKILL_NO_AUTO_INVOKE: set[str] = set()
 _skills_root = _WEB_DIR / "skills"
 for _skill_dir in _skills_root.iterdir():
     if _skill_dir.name.startswith("_") or _skill_dir.name == "aigator":
@@ -457,6 +485,10 @@ def load_installed_skill_prompts() -> None:
                     SKILL_OUTPUT_FORMATS[skill_id] = _fmt
                 else:
                     SKILL_OUTPUT_FORMATS.pop(skill_id, None)
+                if _parse_skill_manual_only(candidate):
+                    SKILL_NO_AUTO_INVOKE.add(skill_id)
+                else:
+                    SKILL_NO_AUTO_INVOKE.discard(skill_id)
                 from marketplace.loader import link_skill_mcp_connections
 
                 link_skill_mcp_connections(skill_id)
@@ -473,6 +505,7 @@ def load_installed_skill_prompts() -> None:
             SKILL_REQUIRES.pop(skill_id, None)
             SKILL_OUTPUT_FORMATS.pop(skill_id, None)
             SKILL_DESCRIPTIONS.pop(skill_id, None)
+            SKILL_NO_AUTO_INVOKE.discard(skill_id)
 
 
 load_installed_skill_prompts()
