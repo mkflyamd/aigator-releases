@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import pathlib
 import sys
+import time
 from types import SimpleNamespace
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "web"))
@@ -1125,20 +1126,75 @@ async def test_a_file_that_cannot_be_read_at_approval_keeps_the_request_open(wor
     assert (await _only_saved())["status"] == ta.PENDING and world.calls == []
 
 
-async def test_saving_a_deck_named_by_its_synced_path_clears_the_warning(world, synced):
+async def _warned_for_a_synced_deck(world, synced, monkeypatch):
+    """A run that named a team deck by its synced path. OneDrive records the library as ".../Documents/",
+    without any folder the sync is limited to; Microsoft 365 says ".../Shared Documents/<folder>/"."""
+    import shared_changes
+
+    monkeypatch.setattr(shared_changes, "_sync_mounts", lambda: [
+        (str(synced.own), OWN_LIBRARY), (str(synced.team), "https://contoso.sharepoint.test/sites/Sales/Documents/")])
     refused = {}
     run_outcome.refused_in_run.set(refused)
     deck = synced.team / "Status.pptx"
     deck.write_bytes(b"x")
-
     await _run(world, "update_pptx", _deck(str(deck)))
+    assert refused
+    return refused
+
+
+def _saved_at(url):
     import shared_changes
 
-    # what the run saves next is the same file, at the web address Microsoft 365 gives for it
-    saved = {"error": "saved_for_approval", "address": shared_changes._address(TEAM_URL)}
+    saved = {"error": "saved_for_approval", "address": shared_changes._address(url)}
     run_outcome.note_tool_result("update_pptx", saved, _deck("onedrive://x"))
 
+
+@pytest.mark.parametrize("url", [TEAM_URL, TEAM_LIBRARY + "Plans/Status.pptx"])  # whole library, one folder of it
+async def test_saving_a_deck_named_by_its_synced_path_clears_the_warning(world, synced, monkeypatch, url):
+    refused = await _warned_for_a_synced_deck(world, synced, monkeypatch)
+
+    _saved_at(url)
+
     assert refused == {}
+
+
+@pytest.mark.parametrize("url", [
+    TEAM_LIBRARY + "OldStatus.pptx",
+    TEAM_URL.replace("/sites/Sales/", "/sites/Marketing/"),
+])
+async def test_saving_another_deck_keeps_the_synced_path_warning(world, synced, monkeypatch, url):
+    refused = await _warned_for_a_synced_deck(world, synced, monkeypatch)
+
+    _saved_at(url)
+
+    assert refused
+
+
+async def test_adding_to_a_long_journal_does_not_hold_the_app_up(world, synced):
+    journal = synced.team / "journal.md"
+    journal.write_bytes(b"".join(b"\n" if i % 3 == 0 else b"entry %d\n" % (i % 50) for i in range(40_000)))
+
+    started = time.monotonic()
+    await _run(world, "append_file", {"path": str(journal), "content": "Done today"})
+
+    assert time.monotonic() - started < 10  # 39 s when every line is compared with every other
+    assert _changes(await _only_saved(), "add") == ["Done today"]
+
+
+async def test_rewriting_a_long_repetitive_file_shows_every_line_without_holding_the_app_up(world, synced):
+    journal = synced.team / "journal.md"
+    journal.write_bytes(b"".join(b"\n" if i % 3 == 0 else b"entry %d\n" % (i % 50) for i in range(40_000)))
+    rewritten = "".join("\n" if i % 3 == 0 else f"note {i % 7}\n" for i in range(3_000))
+
+    started = time.monotonic()
+    await _run(world, "write_file", {"path": str(journal), "content": rewritten})
+
+    assert time.monotonic() - started < 15  # minutes when the lines are matched one against another
+    card = await _only_saved()
+    removed = [f"entry {i % 50}" for i in range(40_000) if i % 3]
+    assert _changes(card, "remove") == removed[:200]
+    assert card["details"]["more_changes"] == len(removed) + 2_000 - 200  # nothing left uncounted
+    assert card["details"]["source"].count("note ") == 2_000
 
 
 async def test_the_warning_for_a_file_named_by_path_does_not_say_it_is_open(world, synced):

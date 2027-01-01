@@ -144,7 +144,11 @@ def note_tool_result(tool: str, result, inputs: dict | None = None) -> None:
             return
         saved = answer.get("error") == "saved_for_approval"
         if saved and answer.get("address"):  # the whole address: a same-named file elsewhere is another file
-            refused.pop(f"redirect {tool} {answer['address']}", None)
+            from shared_changes import same_file
+
+            prefix = f"redirect {tool} "
+            for key in [k for k in refused if k.startswith(prefix) and same_file(k[len(prefix):], answer["address"])]:
+                del refused[key]
         if saved or not answer.get("error"):
             refused.pop(change, None)
         elif not (is_refusal(answer) or answer.get("approval_required")):

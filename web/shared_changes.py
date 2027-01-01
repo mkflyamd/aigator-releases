@@ -135,11 +135,17 @@ def _sync_mounts() -> list[tuple[str, str]]:
 
 
 def _web_address(path: str) -> str:
-    """Where OneDrive syncs a local file to, or "" when it does not. The innermost synced folder counts:
+    """Where OneDrive syncs a local file to, or "" when it does not."""
+    place = _sync_place(path)
+    return place[0].rstrip("/") + "/" + quote("/".join(place[1])) if place else ""
+
+
+def _sync_place(path: str) -> tuple[str, list[str]] | None:
+    """(web address of the synced folder, names below it) of a local file, or None. The innermost folder counts:
     a team library is often synced inside the user's own OneDrive folder. Folders are compared as folders,
     not as text, since one file can be spelled many ways (long-path prefix, network share of this computer)."""
     if not path:
-        return ""
+        return None
     mounts = []
     for folder, url in _sync_mounts():
         with contextlib.suppress(OSError):
@@ -154,8 +160,8 @@ def _web_address(path: str) -> str:
             continue
         for root, url in mounts:
             if os.path.samestat(here, root):
-                return url.rstrip("/") + "/" + quote("/".join(below))
-    return ""
+                return url, below
+    return None
 
 
 def _is_shared(ref: str) -> bool:
@@ -172,6 +178,24 @@ def _address(ref: str) -> str:
     if not _is_web(ref):
         ref = _web_address(ref) or ref
     return unquote(ref).replace("\\", "/").lower()
+
+
+def _redirect_target(ref: str) -> str:
+    """The file a run named by web address or local path, for same_file. A synced path gives only the two ends
+    of the web address: OneDrive records the usual library as "Documents", not "Shared Documents", and leaves
+    out any folder the sync is limited to."""
+    place = None if _is_web(ref) else _sync_place(ref)
+    if not place:
+        return _address(ref)
+    site = _address(place[0]).rstrip("/").rsplit("/", 1)[0]
+    return f"{site}/*/{'/'.join(place[1])}".lower()  # "*" cannot be in a file name
+
+
+def same_file(target: str, address: str) -> bool:
+    site, _, below = target.partition("/*/")
+    if not below:
+        return target == address
+    return address.startswith(site + "/") and address.endswith("/" + below)
 
 
 def _open_address(tool: str, ref: str) -> str:
@@ -329,6 +353,9 @@ def _text_lines(path: str, encoding: str) -> list[str]:
         return data.decode(encoding, errors="replace").splitlines()
 
 
+_MATCH_LIMIT = 4_000_000  # line pairs: under a second even for very repetitive files
+
+
 def _try_on_copy(tool: str, inputs: dict, path: str) -> tuple[str, list[dict]]:
     """(the tool's own error, the lines it would remove and add), so the card shows exactly what it does."""
     from skills.file_ops import tools as files
@@ -344,8 +371,19 @@ def _try_on_copy(tool: str, inputs: dict, path: str) -> tuple[str, list[dict]]:
         if out.get("error"):
             return out["error"].replace(copy, path), []
         before, after = _text_lines(path, encoding), _text_lines(copy, encoding)
+    # Set aside what both start and end with: comparing every line of a long file holds the app up.
+    shortest, start, end = min(len(before), len(after)), 0, 0
+    while start < shortest and before[start] == after[start]:
+        start += 1
+    while end < shortest - start and before[-1 - end] == after[-1 - end]:
+        end += 1
+    before, after = before[start : len(before) - end], after[start : len(after) - end]
+    if len(before) * len(after) <= _MATCH_LIMIT:
+        opcodes = difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes()
+    else:  # too big to match line by line: show the whole block removed, then added
+        opcodes = [("replace", 0, len(before), 0, len(after))]
     changes: list[dict] = []
-    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
+    for op, i1, i2, j1, j2 in opcodes:
         if op != "equal":
             changes += _lines("remove", "\n".join(before[i1:i2])) + _lines("add", "\n".join(after[j1:j2]))
     return "", changes
@@ -445,7 +483,7 @@ def _file_card(tool: str, inputs: dict) -> tuple[dict | None, dict | None]:
         return None, {"error": "This file is shared with other people, and nobody is here to approve changing it. "
                                "Pass its OneDrive reference (onedrive://...) as file_path so the change can be "
                                "saved for approval.", "pass_reference": True,
-                      "open_file": _open_address(tool, target) if target.startswith("open") else _address(target)}
+                      "open_file": _open_address(tool, target) if target.startswith("open") else _redirect_target(target)}
     item = _try_direct_lookup_with_download_url(_client(_ONEDRIVE_SCRIPTS), ref, "")
     if not item or not item.get("drive_id"):
         return _UNDESCRIBED
