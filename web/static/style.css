@@ -18821,6 +18821,11 @@ body.gator-terminal-pushing .dock {
 .mp-add-link-input[aria-invalid='true'] {
   border-color: var(--danger);
 }
+.mp-add-back:disabled,
+.mp-add-link-input:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
 .mp-add-textarea {
   resize: vertical;
   min-height: 120px;
@@ -19016,6 +19021,9 @@ body.gator-terminal-pushing .dock {
 .mp-add-orphans b {
   display: block;
   margin-bottom: 4px;
+}
+.mp-add-orphan-list {
+  margin-bottom: 6px;
 }
 .mp-add-orphans label {
   display: flex;

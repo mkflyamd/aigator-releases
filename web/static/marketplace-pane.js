@@ -485,10 +485,10 @@
       const actions = document.createElement('div');
       actions.className = 'mp-modal-actions';
       const cancelBtn = document.createElement('button');
-      cancelBtn.className = 'ap-card-btn';
+      cancelBtn.className = 'btn-secondary';
       cancelBtn.textContent = 'Cancel';
       const approveBtn = document.createElement('button');
-      approveBtn.className = 'ap-card-btn primary';
+      approveBtn.className = 'btn-primary';
       approveBtn.textContent = confirmLabel || 'Install';
 
       const finish = (approved) => {
@@ -532,11 +532,12 @@
   // First call without consent, card, second call with consent and the digest.
   // Anything that is not a consent answer (an error, an unexpected success) is
   // returned untouched for the caller to handle.
-  async function _postWithApproval(url, payload, title, confirmLabel) {
+  async function _postWithApproval(url, payload, title, confirmLabel, onApproved) {
     const first = await _postJson(url, payload);
     if (!first.resp.ok || !first.body || !first.body.consent_required) return first;
     const approved = await _confirmPermissions(title, first.body.summary, confirmLabel);
     if (!approved) return { cancelled: true };
+    if (onApproved) onApproved();
     return _postJson(url, _consentPayload(payload, first.body));
   }
 
@@ -1281,18 +1282,23 @@
     chev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>',
   };
 
+  function _addBusy(flow) {
+    return flow.status === 'approving' || flow.status === 'installing';
+  }
+
   function _addBack(content) {
     const back = document.createElement('button');
     back.type = 'button';
     back.className = 'mp-add-back';
     back.dataset.addAction = 'back';
+    back.disabled = _addBusy(_addFlow);
     const arrow = document.createElement('span');
     arrow.className = 'mp-add-chev';
     arrow.innerHTML = _ADD_ICONS.back;
     back.appendChild(arrow);
     back.appendChild(document.createTextNode('Add a skill'));
     back.addEventListener('click', () => {
-      if (_addFlow.status === 'installing') return;
+      if (_addBusy(_addFlow)) return;
       _resetAddFlow(null);
       _redrawAdd();
     });
@@ -1438,16 +1444,16 @@
     input.setAttribute('autocomplete', 'off');
     input.setAttribute('spellcheck', 'false');
     input.value = flow.url || '';
+    input.disabled = _addBusy(flow);
     if (flow.error) input.setAttribute('aria-invalid', 'true');
 
     const reviewBtn = document.createElement('button');
     reviewBtn.type = 'button';
-    const cardUp =
-      flow.status === 'ready' || flow.status === 'installing' || flow.status === 'failed';
+    const cardUp = flow.status === 'ready' || flow.status === 'failed' || _addBusy(flow);
     reviewBtn.className = cardUp ? 'btn-secondary' : 'btn-primary';
     reviewBtn.textContent = flow.status === 'checking' ? 'Checking…' : 'Review';
     reviewBtn.disabled =
-      flow.status === 'checking' || flow.status === 'installing' || !String(input.value).trim();
+      flow.status === 'checking' || _addBusy(flow) || !String(input.value).trim();
     input.addEventListener('input', () => {
       flow.url = input.value;
       reviewBtn.disabled = !String(input.value).trim();
@@ -1533,7 +1539,9 @@
         '” is installed. Installing will overwrite it.';
       ow.appendChild(owText);
       card.appendChild(ow);
-      card.appendChild(_addOrphanChoice(flow));
+    }
+    if (body.orphans && body.orphans.length) {
+      card.appendChild(_addOrphanChoice(flow, body.orphans));
     }
 
     const fileCount = body.files_count || (body.files || []).length || 0;
@@ -1564,7 +1572,8 @@
       card.appendChild(files);
     }
 
-    const busy = flow.status === 'installing';
+    const busy = _addBusy(flow);
+    const installing = flow.status === 'installing';
     const failed = flow.status === 'failed';
 
     const trust = document.createElement('label');
@@ -1577,7 +1586,7 @@
     trust.appendChild(document.createTextNode(' I trust this source'));
     card.appendChild(trust);
 
-    if (busy) {
+    if (installing) {
       const wait = document.createElement('div');
       wait.className = 'mp-add-wait';
       wait.setAttribute('role', 'status');
@@ -1602,7 +1611,13 @@
     const install = document.createElement('button');
     install.type = 'button';
     install.className = 'btn-primary';
-    install.textContent = busy ? 'Installing…' : failed ? 'Try again' : 'Install';
+    install.textContent = installing
+      ? 'Installing…'
+      : busy
+        ? 'Waiting for approval'
+        : failed
+          ? 'Try again'
+          : 'Install';
     const refreshInstall = () => {
       install.disabled = busy ? true : !(cb.checked && _orphanReady(flow, body));
     };
@@ -1627,12 +1642,20 @@
     return !!flow.orphan;
   }
 
-  function _addOrphanChoice(flow) {
+  function _addOrphanChoice(flow, orphans) {
     const box = document.createElement('div');
     box.className = 'mp-add-orphans';
     const b = document.createElement('b');
     b.textContent = 'Files the new version no longer has';
     box.appendChild(b);
+    const list = document.createElement('ul');
+    list.className = 'mp-add-files mp-add-orphan-list';
+    orphans.forEach((fileName) => {
+      const li = document.createElement('li');
+      li.textContent = fileName;
+      list.appendChild(li);
+    });
+    box.appendChild(list);
     const mk = (value, label) => {
       const wrap = document.createElement('label');
       const r = document.createElement('input');
@@ -1640,6 +1663,7 @@
       r.name = 'mp-add-orphan';
       r.value = value;
       r.checked = flow.orphan === value;
+      r.disabled = _addBusy(flow);
       r.addEventListener('change', () => {
         flow.orphan = value;
         _redrawAdd();
@@ -1741,12 +1765,17 @@
       const zip = document.createElement('button');
       zip.type = 'button';
       zip.className = 'btn-secondary';
-      zip.textContent = 'Choose file';
+      const waiting = flow.status === 'approving';
+      zip.textContent =
+        waiting && flow.pickedKind === 'zip' ? 'Waiting for approval' : 'Choose file';
+      zip.disabled = waiting;
       zip.addEventListener('click', () => _installLocalPicked('zip'));
       const folder = document.createElement('button');
       folder.type = 'button';
       folder.className = 'btn-secondary';
-      folder.textContent = 'Choose folder';
+      folder.textContent =
+        waiting && flow.pickedKind === 'folder' ? 'Waiting for approval' : 'Choose folder';
+      folder.disabled = waiting;
       folder.addEventListener('click', () => _installLocalPicked('folder'));
       btns.appendChild(zip);
       btns.appendChild(folder);
@@ -1888,7 +1917,7 @@
 
   async function _reviewLink() {
     const flow = _addFlow;
-    if (!flow || flow.status === 'checking' || flow.status === 'installing') return;
+    if (!flow || flow.status === 'checking' || _addBusy(flow)) return;
     const url = String(flow.url || '').trim();
     const kind = _linkKindFor(flow.door);
     const hadError = !!flow.error;
@@ -1954,6 +1983,7 @@
       return;
     }
     flow.preview = body;
+    flow.orphan = body.orphans && body.orphans.length ? 'keep' : '';
     flow.status = 'ready';
     _redrawAdd();
   }
@@ -1986,10 +2016,10 @@
 
   async function _installFromReview() {
     const flow = _addFlow;
-    if (!flow || flow.status === 'installing' || flow.status === 'done') return;
+    if (!flow || _addBusy(flow) || flow.status === 'done') return;
     const body = flow.preview || {};
     const url = String(flow.url || '').trim();
-    flow.status = 'installing';
+    flow.status = 'approving';
     flow.installError = '';
     _redrawAdd();
 
@@ -2002,6 +2032,10 @@
         payload,
         'Install “' + (body.name || body.skill_id || 'skill') + '”?',
         'Install',
+        () => {
+          flow.status = 'installing';
+          _redrawAdd();
+        },
       );
     } catch (e) {
       flow.status = 'failed';
@@ -2050,7 +2084,7 @@
 
   async function _installLocalPicked(kind) {
     const flow = _addFlow;
-    if (!flow || flow.status === 'installing') return;
+    if (!flow || _addBusy(flow)) return;
     flow.error = '';
     flow.message = '';
     let picked;
@@ -2064,7 +2098,8 @@
     }
     if (!picked || picked.cancelled) return;
     flow.pickedName = picked.name || '';
-    flow.status = 'installing';
+    flow.pickedKind = kind;
+    flow.status = 'approving';
     _redrawAdd();
     const payload = { kind: picked.kind, name: picked.name || '' };
     if (picked.kind === 'zip') payload.b64 = picked.b64;
@@ -2077,6 +2112,10 @@
         payload,
         'Install “' + (picked.name || 'skill') + '”?',
         'Install',
+        () => {
+          flow.status = 'installing';
+          _redrawAdd();
+        },
       );
     } catch (e) {
       flow.status = '';
@@ -2142,7 +2181,7 @@
     if (typeof e.stopPropagation === 'function') e.stopPropagation();
     if (typeof e.preventDefault === 'function') e.preventDefault();
     if (!_addFlow.door) return true; // picker: still swallow, so the drawer stays up
-    if (_addFlow.status === 'installing') return true; // inert while installing
+    if (_addBusy(_addFlow)) return true; // inert while waiting or installing
     _resetAddFlow(null);
     _redrawAdd();
     return true;

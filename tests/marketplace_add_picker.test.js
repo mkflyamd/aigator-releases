@@ -259,6 +259,7 @@ function makeCtx(dom, overrides) {
     '_renderReviewCard',
     '_renderDoneCard',
     '_addBack',
+    '_addBusy',
     '_addErrorRow',
     '_addOrphanChoice',
     '_linkKindFor',
@@ -589,7 +590,8 @@ assert(
       release = r;
     });
     const ctx = makeCtx(dom, {
-      _postJson: async (url) => {
+      _confirmPermissions: async () => true,
+      _postJson: async (url, payload) => {
         if (url === '/api/marketplace/preview') {
           return {
             resp: { ok: true, status: 200 },
@@ -603,6 +605,9 @@ assert(
             },
           };
         }
+        if (!payload.consent) {
+          return { resp: { ok: true, status: 200 }, body: { consent_required: true } };
+        }
         await gate;
         return { resp: { ok: true, status: 200 }, body: { ok: true, skill_id: 'a' } };
       },
@@ -614,6 +619,7 @@ assert(
     await ctx._reviewLink();
     findByClass(content, 'mp-add-trust').children[0].checked = true;
     const installPromise = ctx._installFromReview();
+    await new Promise(setImmediate);
     // The pane registers this in mount(), which the sandbox does not run.
     dom.document.addEventListener('keydown', ctx._addEscape, true);
     // Installing: the button reads "Installing…", chip + indeterminate bar show.
@@ -629,6 +635,234 @@ assert(
     // On Done, Escape returns to the picker (does not close the pane).
     dom.document.dispatchEscape();
     assert.strictEqual(ctx._addFlow.door, null, 'Escape on Done goes back to the picker');
+  }
+
+  // ── Nothing says "Installing" until the user approves ───────────────────
+  {
+    const dom = makeDom();
+    const posted = [];
+    let answer;
+    let release;
+    const gate = new Promise((r) => {
+      release = r;
+    });
+    const ctx = makeCtx(dom, {
+      _confirmPermissions: () =>
+        new Promise((r) => {
+          answer = r;
+        }),
+      _postJson: async (url, payload) => {
+        posted.push({ url, payload });
+        if (url === '/api/marketplace/preview') {
+          return {
+            resp: { ok: true, status: 200 },
+            body: {
+              skill_id: 'a',
+              name: 'A',
+              files_count: 1,
+              total_size: 100,
+              warnings: ['overwrite'],
+              orphans: ['old_helper.py'],
+            },
+          };
+        }
+        if (!payload.consent) {
+          return {
+            resp: { ok: true, status: 200 },
+            body: { consent_required: true, summary: { digest: 'abc123' } },
+          };
+        }
+        await gate;
+        return { resp: { ok: true, status: 200 }, body: { ok: true, skill_id: 'a' } };
+      },
+    });
+    ctx._resetAddFlow('github', { desktop: true });
+    const content = dom.document.createElement('div');
+    ctx._renderAdd(content);
+    type(content, 'https://github.com/a/b/tree/main/c');
+    await ctx._reviewLink();
+    dom.document.addEventListener('keydown', ctx._addEscape, true);
+    const box = () => findByClass(content, 'mp-add-trust').children[0];
+    const radios = () =>
+      findByClass(content, 'mp-add-orphans')
+        .children.filter((c) => c.tag === 'label')
+        .map((c) => c.children[0]);
+    box().checked = true;
+    box().fire('change');
+    radios()[1].checked = true;
+    radios()[1].fire('change');
+
+    const assertWaiting = () => {
+      const waiting = findByText(content, 'Waiting for approval');
+      assert(waiting && waiting.disabled, 'the button reads Waiting for approval and is off');
+      assert(!findByText(content, 'Installing'), 'no Installing chip before approval');
+      assert(!findByText(content, 'Installing…'), 'no Installing… before approval');
+      assert(!findByClass(content, 'mp-add-progress'), 'no progress bar before approval');
+      assert(findByText(content, 'Cancel').disabled, 'Cancel locked');
+      assert(box().disabled, 'trust box locked');
+      assert(
+        radios().every((r) => r.disabled),
+        'orphan choice locked',
+      );
+      assert(findByClass(content, 'mp-add-link-input').disabled, 'link field locked');
+      assert(findByText(content, 'Review').disabled, 'Review locked');
+      assert(findByClass(content, 'mp-add-back').disabled, 'Back locked');
+    };
+
+    const cancelled = ctx._installFromReview();
+    await new Promise(setImmediate);
+    assertWaiting();
+    findByClass(content, 'mp-add-back').fire('click');
+    dom.document.dispatchEscape();
+    assert.strictEqual(ctx._addFlow.door, 'github', 'Back and Escape are inert while waiting');
+    answer(false);
+    await cancelled;
+    assert.strictEqual(ctx._addFlow.status, 'ready', 'cancel returns to the card');
+    assert.strictEqual(box().checked, true, 'trust tick intact');
+    assert.strictEqual(radios()[1].checked, true, 'Delete choice intact');
+    assert.strictEqual(findByText(content, 'Install').disabled, false);
+
+    const approved = ctx._installFromReview();
+    await new Promise(setImmediate);
+    answer(true);
+    await new Promise(setImmediate);
+    assert(findByText(content, 'Installing…'), 'Installing… only after approval');
+    assert(findByText(content, 'Installing'), 'Installing chip after approval');
+    assert(findByClass(content, 'mp-add-progress'), 'progress bar after approval');
+    release();
+    await approved;
+    assert(findByClass(content, 'mp-add-done'), 'done card');
+  }
+
+  // Same for File or folder.
+  {
+    const dom = makeDom();
+    let answer;
+    let release;
+    const gate = new Promise((r) => {
+      release = r;
+    });
+    const ctx = makeCtx(dom, {
+      window: {
+        gatorShell: {
+          pickLocalSkill: async () => ({ kind: 'zip', name: 'my-skill.zip', b64: '' }),
+        },
+      },
+      _confirmPermissions: () =>
+        new Promise((r) => {
+          answer = r;
+        }),
+      _postJson: async (url, payload) => {
+        if (!payload.consent) {
+          return {
+            resp: { ok: true, status: 200 },
+            body: { consent_required: true, summary: { digest: 'abc123' } },
+          };
+        }
+        await gate;
+        return { resp: { ok: true, status: 200 }, body: { ok: true, skill_id: 'a' } };
+      },
+    });
+    ctx._resetAddFlow('file', { desktop: true });
+    const content = dom.document.createElement('div');
+    ctx._renderAdd(content);
+
+    const cancelled = ctx._installLocalPicked('folder');
+    await new Promise(setImmediate);
+    const waiting = findByText(content, 'Waiting for approval');
+    assert(waiting && waiting.disabled, 'the chosen button reads Waiting for approval');
+    assert(findByText(content, 'Choose file').disabled, 'the other button is locked');
+    assert(findByClass(content, 'mp-add-back').disabled, 'Back locked');
+    assert(!findByText(content, 'Installing'), 'no Installing chip before approval');
+    assert(!findByClass(content, 'mp-add-progress'), 'no progress bar before approval');
+    answer(false);
+    await cancelled;
+    assert.strictEqual(findByText(content, 'Choose folder').disabled, false, 'buttons come back');
+
+    const approved = ctx._installLocalPicked('zip');
+    await new Promise(setImmediate);
+    answer(true);
+    await new Promise(setImmediate);
+    assert(findByText(content, 'Installing'), 'Installing chip after approval');
+    assert(findByClass(content, 'mp-add-progress'), 'progress bar after approval');
+    release();
+    await approved;
+    assert(findByClass(content, 'mp-add-done'), 'done card');
+  }
+
+  // ── Overwrite: the orphan choice only exists when files would be dropped ─
+  for (const orphans of [[], ['old_helper.py', '<img src=x>.md']]) {
+    const dom = makeDom();
+    const posted = [];
+    const ctx = makeCtx(dom, {
+      _confirmPermissions: async () => false,
+      _postJson: async (url, payload) => {
+        posted.push({ url, payload });
+        if (url === '/api/marketplace/preview') {
+          return {
+            resp: { ok: true, status: 200 },
+            body: {
+              skill_id: 'a',
+              name: 'A',
+              files_count: 1,
+              total_size: 100,
+              warnings: ['overwrite'],
+              orphans,
+            },
+          };
+        }
+        return { resp: { ok: true, status: 200 }, body: { consent_required: true } };
+      },
+    });
+    ctx._resetAddFlow('github', { desktop: true });
+    const content = dom.document.createElement('div');
+    ctx._renderAdd(content);
+    type(content, 'https://github.com/a/b/tree/main/c');
+    await ctx._reviewLink();
+    assert(findByText(content, 'Already installed'), 'the overwrite note stays');
+    const box = findByClass(content, 'mp-add-trust').children[0];
+    box.checked = true;
+    box.fire('change');
+    assert.strictEqual(
+      findByText(content, 'Install').disabled,
+      false,
+      'trust alone enables Install',
+    );
+    const choice = findByClass(content, 'mp-add-orphans');
+    await ctx._installFromReview();
+    const sent = posted.find((p) => p.url === '/api/marketplace/install').payload;
+    if (!orphans.length) {
+      assert(!choice, 'no orphan choice without orphans');
+      assert(!('orphan_resolution' in sent));
+    } else {
+      assert(choice, 'orphan choice with orphans');
+      const list = findByClass(choice, 'mp-add-orphan-list');
+      assert.deepStrictEqual(
+        list.children.map((li) => li.textContent),
+        orphans,
+        'the dropped files are listed as text',
+      );
+      const keep = choice.children.filter((c) => c.tag === 'label')[0].children[0];
+      assert.strictEqual(keep.value, 'keep');
+      assert.strictEqual(keep.checked, true, 'Keep them on disk is preselected');
+      assert.strictEqual(sent.orphan_resolution, 'keep');
+    }
+  }
+
+  // ── Permission dialog uses the normal buttons ───────────────────────────
+  {
+    const dom = makeDom();
+    const ctx = vm.createContext({ document: dom.document, Date, Promise, Array });
+    for (const name of ['_permissionLines', '_appendPermissionList', '_confirmPermissions']) {
+      vm.runInContext(fnSource(name), ctx);
+    }
+    const answer = ctx._confirmPermissions('Install “A”?', { lines: [] }, 'Install');
+    const cancel = findByText(dom.bodyEl, 'Cancel');
+    const install = findByText(dom.bodyEl, 'Install');
+    assert.strictEqual(cancel.className, 'btn-secondary');
+    assert.strictEqual(install.className, 'btn-primary');
+    install.fire('click');
+    assert.strictEqual(await answer, true);
   }
 })().then(
   () => console.log('marketplace_add_picker.test.js: ok'),
