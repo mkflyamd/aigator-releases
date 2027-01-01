@@ -556,3 +556,17 @@ def test_session_end_and_clear_remove_the_mode_with_the_state():
     _run_hook("Stop", json.dumps({"permission_mode": "plan"}))
     agent_state.clear(PTY)
     assert agent_state.read_mode(PTY) is None
+
+
+def test_forgetting_a_mode_leaves_a_word_that_says_it_is_not_known():
+    _run_hook("Stop", json.dumps({"permission_mode": "default"}))
+    agent_state.forget_mode(PTY)
+    assert agent_state.read_mode(PTY) == agent_state.UNKNOWN_MODE
+    _run_hook("Stop", json.dumps({"permission_mode": "plan"}))
+    assert agent_state.read_mode(PTY) == "plan"
+
+
+def test_forgetting_the_mode_of_a_terminal_that_never_reported_writes_nothing():
+    agent_state.forget_mode(PTY)
+    agent_state.forget_mode("not-a-uuid")
+    assert agent_state.read_mode(PTY) is None

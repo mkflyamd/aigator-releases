@@ -23,6 +23,17 @@ _DENIED_MSG = "The user denied reading this file. Do not retry; continue without
 _EXPIRED_MSG = "This approval expired (approvals last 10 minutes). Ask the user before requesting it again."
 
 
+def read_needs_approval(local_path: str) -> bool:
+    """True when a file tool would ask the user before reading this file."""
+    if not os.path.exists(os.path.expanduser(local_path)):
+        return False
+    try:
+        (path,) = normalize_grant_paths(local_path)
+    except PathNotGrantable:
+        return False  # the tool refuses it without asking
+    return not is_within(path, OUTPUTS_DIR)
+
+
 def require_local_read(
     context_id: str, local_path: str, tool: str, destination: str = "",
     destination_label: Callable[[], str] = lambda: "",

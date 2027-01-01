@@ -335,3 +335,22 @@ def test_the_stop_notices_list_what_was_asleep_and_what_was_waiting_for_an_answe
     assert "Still waiting for an answer, now unanswered: c." in text
     assert commands.timed_out(3600, waiting=["c"]).count("c.") == 1
     assert commands.stopped(1) == commands.stopped(1, asleep=[], waiting=[])
+
+
+@pytest.mark.parametrize(
+    "typed, kind, name, text",
+    [
+        ("`@gator/resume TestSession`", "resume", "testsession", ""),
+        ("`@gator/resume` TestSession", "resume", "testsession", ""),
+        ("```@gator/list```", "list", None, ""),
+        ("`@gator/TestSession` run `ls`", "shortcut", "TestSession", "run `ls`"),
+    ],
+)
+def test_a_command_pasted_with_its_code_formatting_is_still_a_command(typed, kind, name, text):
+    found = commands.parse(typed)
+    assert (found.kind, found.name, found.text) == (kind, name, text)
+
+
+@pytest.mark.parametrize("typed", ["`ls -la`", "`@gator stop`", "run `@gator/stop` for me"])
+def test_other_code_formatted_text_is_not_a_command(typed):
+    assert commands.parse(typed) is None

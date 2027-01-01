@@ -4,7 +4,6 @@ import asyncio
 import json
 import logging
 import os
-from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Request
@@ -273,6 +272,7 @@ class ChatRequest(BaseModel):
     context_id: str = "default"  # tab-scoped context for pins
     model: str = ""  # model selected in prompt bar; sent explicitly so server never relies on global state
     system_prompt_suffix: str | None = None   # extra rules appended to system prompt (e.g. wizard scope)
+    editing_schedule: str | None = None       # job_id of an "Edit in chat" tab
     scoped_skill: str | None = None           # skill ID injected into active_skills for this request
     pinned_skill: str | None = None           # per-tab skill pin (client); activates and locks skill selection
     pinned_project_id: str | None = None      # project the pinned skill is working on
@@ -631,8 +631,7 @@ def _append_google_account_context(system: str, active_skill_ids: list[str], acc
 _SKILL_KEYWORDS = {
     "docx": ["word doc", "word document", ".docx", "write a doc", "create a doc",
              "open word", "in word", "to word", "into word",
-             "fill out", "fill in", "fill this", "skills chart", "perm chart",
-             "the form", "the template", "the table"],
+             "fill out", "fill in", "fill this", "skills chart", "perm chart"],
     "excel": ["excel", "spreadsheet", ".xlsx", "workbook", "worksheet",
               "open excel", "in excel", "to excel", "into excel"],
     "ppt": ["powerpoint", "presentation", ".pptx", "slide deck",
@@ -705,6 +704,7 @@ _SKILL_KEYWORDS = {
         "list files", "list folder", "list directory",
         "what files", "what's in", "find files", "search files",
         "grep", "glob", "file contents", "local file", "local folder",
+        "append to", "append a ", "append the ", "append each",
     ],
 }
 
@@ -774,6 +774,14 @@ def _ensure_image_fetch_skill(message: str, inferred: list[str], available: set[
     return result
 
 
+_EMAIL_ADDRESS_RE = _re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def _without_email_addresses(text: str) -> str:
+    """An address names a person, not a web page: its ".com" must not count as a keyword."""
+    return _EMAIL_ADDRESS_RE.sub(" ", text)
+
+
 def _infer_skills_from_message(message: str) -> list[str]:
     """Scan user message for keywords AND structural patterns to auto-activate skills.
 
@@ -781,7 +789,7 @@ def _infer_skills_from_message(message: str) -> list[str]:
     handles bare issue keys (ABC-123) and Atlassian URLs that carry no keyword.
     MCP connections and installed skills are routed by the LLM classifier.
     """
-    msg_lower = message.lower()
+    msg_lower = _without_email_addresses(message.lower())
     found = [skill_id for skill_id, keywords in _SKILL_KEYWORDS.items()
              if any(kw in msg_lower for kw in keywords)]
 
@@ -996,7 +1004,13 @@ def _installed_skill_ids_from_message(message: str) -> list[str]:
     Only matches skills that are in SKILL_PROMPTS (installed and loaded).
     """
     from marketplace.installer import load_installed
-    msg_lower = message.lower()
+    msg_lower = _without_email_addresses(message.lower())
+    slashed = set(_SKILL_SLASH_IN_TEXT.findall(msg_lower))
+
+    def named(token: str) -> bool:
+        # Whole words only: a skill called "review" is not named by "preview".
+        return bool(_re.search(rf"(?<![\w-]){_re.escape(token)}(?![\w-])", msg_lower))
+
     # Display names live in installed-skills.json; plugin-cache skills have none.
     # Build the lookup once, then iterate ALL loaded non-builtin skills (which
     # includes plugin-cache skills absent from installed-skills.json) so a plain
@@ -1011,8 +1025,11 @@ def _installed_skill_ids_from_message(message: str) -> list[str]:
             # code_runner) must never be self-granted by name.
             if sid.startswith("_") or "-" not in sid:
                 continue
-            if sid in msg_lower or sid.replace("-", " ") in msg_lower:
+            if named(sid) or named(sid.replace("-", " ")):
                 matched.append(sid)
+            continue
+        # The slash menu names a plugin skill by its last segment.
+        if sid in shared.SKILL_NO_AUTO_INVOKE and not slashed & {sid, sid.split("__")[-1]}:
             continue
         # Match by skill ID and its human-readable variants. Plugin ids are
         # namespaced ("amd-skills__local-ai-use"); also match the bare last
@@ -1023,7 +1040,7 @@ def _installed_skill_ids_from_message(message: str) -> list[str]:
         display = _display.get(sid, "")
         if display:
             tokens.add(display.lower())
-        if any(t in msg_lower for t in tokens):
+        if any(named(t) for t in tokens):
             matched.append(sid)
     return matched
 
@@ -1497,6 +1514,7 @@ async def chat(req: ChatRequest):
     import asyncio as _asyncio
     from fastapi.responses import JSONResponse
     from llm import get_provider, get_active_model
+    import schedule_edit
     from routes.config_routes import (
         _get_active_persona_prompt,
         _get_user_profile_prompt,
@@ -1560,10 +1578,7 @@ async def chat(req: ChatRequest):
             "message": slash_cmd["message"],
         })
 
-    _now = datetime.now()
-    system = shared.get_system_prompt().replace("{date}", _now.strftime("%B %d, %Y")).replace(
-        "{unix_ts}", str(int(_now.timestamp()))
-    )
+    system = shared.get_system_prompt_now()
 
     # Prepend active persona prompt
     _persona_prompt = _get_active_persona_prompt()
@@ -2363,6 +2378,8 @@ async def chat(req: ChatRequest):
     # Append wizard/scoped suffix (e.g. extra rules injected by setup wizard)
     if getattr(req, "system_prompt_suffix", None):
         system = system + "\n\n---\n\n" + req.system_prompt_suffix
+    if req.editing_schedule:
+        system = system + "\n\n" + await schedule_edit.chat_context(req.editing_schedule)
 
     context_id = getattr(req, "context_id", None) or "default"
     # Bind context_id into execute_tool so handlers that opt-in by accepting

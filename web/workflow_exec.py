@@ -14,7 +14,10 @@ import logging
 from dataclasses import dataclass
 from typing import AsyncIterator, Awaitable, Callable
 
+import run_outcome
 import scheduler as sched
+import task_approvals
+from workflow_compiler import node_tool_skills
 from workflow_runner import (
     OFFICE_SKILLS,
     PlanNode,
@@ -28,7 +31,6 @@ _log = logging.getLogger(__name__)
 MEMORY_MAX = 3000
 UPSTREAM_MAX = 12000
 RESULT_STORE_MAX = 20000
-NEEDS_INPUT = "NEEDS YOUR INPUT"
 
 BgRunFn = Callable[..., AsyncIterator[str]]
 JudgeCall = Callable[..., Awaitable[str]]
@@ -40,6 +42,7 @@ class Collected:
     input_tokens: int = 0
     output_tokens: int = 0
     exhausted: int | None = None
+    failure: str | None = None
 
 
 async def collect_final_text(chunks, on_signal: Callable[[str], None] | None = None) -> Collected:
@@ -62,6 +65,7 @@ async def collect_final_text(chunks, on_signal: Callable[[str], None] | None = N
             continue
         if msg.get("phase") == "tool_round":
             parts = []
+        out.failure = out.failure or run_outcome.stream_failure(msg)
         if msg.get("exhausted"):
             out.exhausted = msg.get("iterations") or 0
         if "token" in msg:
@@ -75,6 +79,14 @@ async def collect_final_text(chunks, on_signal: Callable[[str], None] | None = N
             on_signal(chunk)
     out.text = "".join(parts)
     return out
+
+
+async def collect_judge_reply(chunks) -> str:
+    """The If step's answer; a failed call must not be read as Yes or No."""
+    collected = await collect_final_text(chunks)
+    if collected.failure:
+        raise RuntimeError(collected.failure)
+    return collected.text
 
 
 def _sse(obj: dict) -> str:
@@ -103,7 +115,12 @@ def build_step_prompt(node: PlanNode, upstream: str, memory: str, pins_prefix: s
 
 def step_skills(node: PlanNode, pin_skills: list[str]) -> list[str]:
     skills = [node.skill_id] if node.skill_id else []
-    for sid in pin_skills:
+    if node.skill_id:
+        from routes.chat import _is_gated_runner, _skill_requires
+
+        # What the skill's own steps need, as a flat schedule gets; a runner is only ever chosen, never implied.
+        skills += [d for d in _skill_requires(node.skill_id) if d not in skills and not _is_gated_runner(d)]
+    for sid in (*node_tool_skills(node.data), *pin_skills):
         if sid not in skills:
             skills.append(sid)
     if "browser" not in skills and sched.wants_browser(step_task(node)):
@@ -122,12 +139,18 @@ def node_label(node: PlanNode) -> str:
     return node.type.title()
 
 
+APPROVAL_WAIT = (
+    "Waiting for your approval. The steps that depend on this one did not run, "
+    "and approving will not start them."
+)
+
+
 def failure_message(plan, result) -> str:
     if result.status == "timeout":
         head = "The workflow ran out of time."
     else:
         failed = [
-            f'"{node_label(plan.nodes[nid])}" failed: {err}'
+            f'"{node_label(plan.nodes[nid])}"{":" if err == APPROVAL_WAIT else " failed:"} {err}'
             for nid, err in result.errors.items()
             if nid in plan.nodes
         ]
@@ -189,6 +212,8 @@ def make_graph_run_fn(bg_run_fn: BgRunFn, judge_call: JudgeCall):
         stats: dict[str, Collected] = {}
         texts: dict[str, str] = {}
         running: set[str] = set()
+        waiting: dict[str, str] = {}  # node id -> why it needs the user (not a failure)
+        questions: list[str] = []  # kept apart: a step can save an approval and ask as well
 
         async def step_fn(node: PlanNode, upstream: str, memory: str) -> str:
             texts[node.id] = await run_step(node, upstream, memory)
@@ -197,20 +222,46 @@ def make_graph_run_fn(bg_run_fn: BgRunFn, judge_call: JudgeCall):
         async def run_step(node: PlanNode, upstream: str, memory: str) -> str:
             if not step_task(node):
                 return upstream
-            collected = await collect_final_text(
-                bg_run_fn(
-                    build_step_prompt(node, upstream, memory, pins_prefix),
-                    skills=step_skills(node, pin_skills),
-                    model=model,
-                ),
-                on_signal=lambda chunk: queue.put_nowait(("chunk", chunk)),
-            )
+            saved: list[str] = []
+            refused: dict[str, str] = {}
+            run_refused = run_outcome.refused_in_run.get()
+            run_saved = task_approvals.saved_in_step.get()
+            token = task_approvals.saved_in_step.set(saved)
+            refused_token = run_outcome.refused_in_run.set(refused)
+            skills = step_skills(node, pin_skills)
+            # Approved from chat as "no skill": the run must not work some out from the text.
+            pinned = {"infer_skills": False} if not skills and node.data.get("skill_free") else {}
+            try:
+                collected = await collect_final_text(
+                    bg_run_fn(
+                        build_step_prompt(node, upstream, memory, pins_prefix),
+                        skills=skills,
+                        model=model,
+                        **pinned,
+                    ),
+                    on_signal=lambda chunk: queue.put_nowait(("chunk", chunk)),
+                )
+            finally:
+                task_approvals.saved_in_step.reset(token)
+                run_outcome.refused_in_run.reset(refused_token)
+                if run_refused is not None:
+                    run_refused.update(refused)
+                if run_saved is not None:
+                    run_saved.extend(saved)
             stats[node.id] = collected
             if collected.exhausted is not None:
                 raise RuntimeError(f"Stopped at the {collected.exhausted}-step limit before finishing.")
-            first_line = collected.text.strip().splitlines()[0:1]
-            if first_line and first_line[0].upper().startswith(NEEDS_INPUT):
-                raise RuntimeError(first_line[0].strip())
+            if collected.failure:
+                raise RuntimeError(collected.failure)
+            question = run_outcome.question_in(collected.text)
+            if question:
+                questions.append(question)
+            if saved:
+                waiting[node.id] = run_outcome.APPROVAL_WAITING
+                raise RuntimeError(APPROVAL_WAIT)
+            if question:
+                waiting[node.id] = question
+                raise RuntimeError(collected.text.strip().splitlines()[0])
             return collected.text
 
         async def judge_fn(question: str, context: str, strict: bool = False) -> str:
@@ -288,7 +339,22 @@ def make_graph_run_fn(bg_run_fn: BgRunFn, judge_call: JudgeCall):
             await record(nid, state, result.errors.get(nid), result.outputs)
 
         if result.status != "ok":
-            raise RuntimeError(failure_message(plan, result))
+            message = failure_message(plan, result)
+            if result.status == "timeout":
+                raise run_outcome.RunFailed(message, "The workflow ran out of time.")
+            failed = [nid for nid in result.errors if nid not in waiting and nid in plan.nodes]
+            if failed:
+                first = failed[0]
+                raise run_outcome.RunFailed(
+                    message, run_outcome.short(f'"{node_label(plan.nodes[first])}" failed: {result.errors[first]}')
+                )
+            if waiting:
+                asks = list(waiting.values())
+                approval = run_outcome.APPROVAL_WAITING if run_outcome.APPROVAL_WAITING in asks else None
+                refused = (run_outcome.refused_in_run.get() or {}).values()
+                other = next(iter(questions), None) or next(iter(refused), None)
+                raise run_outcome.NeedsYou(message, approval or other, later=other if approval else None)
+            raise RuntimeError(message)
         yield _sse({"phase": "final"})
         yield _sse({"token": result.text or "The workflow finished with nothing to report."})
         yield _sse(

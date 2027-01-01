@@ -708,7 +708,8 @@ async def test_messages_queued_during_a_wake_follow_the_first_to_the_terminal_it
     pw.host.elsewhere[lane.pty_id] = "pty-open"
     gate.set()
     await woken(pw)
-    assert [text for _, text, _ in pw.gateway.sent] == ["second task", "third task", "fourth task"]
+    burst = "second task [next message] third task [next message] fourth task"
+    assert [text for _, text, _ in pw.gateway.sent] == [burst]
     assert lane.queued == []
 
 

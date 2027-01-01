@@ -48,11 +48,13 @@ class _FakePool:
 
     def request(self, method, url, headers=None, content=None):
         self.calls.append((method, url, headers))
-        site = url.split("/rest/")[0]
+        site = url.split("/rest/")[0].split("/api/v2/")[0]
         if site not in self.pages:
             return _Resp(404, {"message": "No content found"})
         if "content/search" in url:
             return _Resp(200, {"results": [{"id": "7", "title": f"hit on {site}", "_links": {"webui": "/x"}}]})
+        if "/api/v2/spaces" in url:
+            return _Resp(200, {"results": [{"id": "900", "key": "S"}]})
         return _Resp(200, {"id": "123", "title": "T", "version": {"number": 1}, "_links": {"webui": "/spaces/S/pages/123"}})
 
 
@@ -97,7 +99,7 @@ def test_api_uses_extra_host_with_the_primary_credentials(monkeypatch):
     with api.use_site(EXTRA):
         api.confluence_api("GET", "content/123")
     _, url, headers = pool.calls[0]
-    assert url == f"{EXTRA}/rest/api/content/123"
+    assert url == f"{EXTRA}/api/v2/pages/123"
     expected = "Basic " + base64.b64encode(b"user@example.com:aigator-fake-api-key").decode()
     assert headers["Authorization"] == expected
 

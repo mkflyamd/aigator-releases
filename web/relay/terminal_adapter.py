@@ -30,6 +30,9 @@ class TerminalAdapter:
             found = await asyncio.to_thread(agent_wake.find_targets, ref, sender.project_id, allow_cross_project)
         return [_endpoint(entry) for entry in found]
 
+    async def names(self, sender: Endpoint) -> list[str]:
+        return await asyncio.to_thread(agent_wake.usable_names, sender.project_id)
+
     async def deliver(self, sender: Endpoint, target: Endpoint, text: str, mode: str) -> tuple[str, dict]:
         if mode == DRAFT:
             raise Refused("unsupported", "Terminal agents take submitted messages only.")
@@ -40,5 +43,6 @@ class TerminalAdapter:
         try:
             result = await agent_wake.deliver_entry(who, entry, text, spend_slot=False)
         except agent_wake.WakeRefused as exc:
-            raise Refused(exc.code, exc.reason, permanent=exc.code in _PERMANENT, **exc.extra) from exc
+            extra = {key: value for key, value in exc.extra.items() if key != "prompt"}
+            raise Refused(exc.code, exc.reason, permanent=exc.code in _PERMANENT, **extra) from exc
         return "submitted", {"woke": result["woke"]}

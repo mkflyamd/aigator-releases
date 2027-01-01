@@ -3,7 +3,7 @@
 Schema (tasks.db):
   task_id       TEXT PRIMARY KEY
   prompt        TEXT NOT NULL
-  status        TEXT NOT NULL  -- pending | running | done | failed | cancelled
+  status        TEXT NOT NULL  -- pending | running | done | failed | needs_you | cancelled
   created_at    TEXT NOT NULL  -- ISO8601
   completed_at  TEXT
   result        TEXT
@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 import aiosqlite
 
 from config import TASKS_DB as DB_PATH
+import run_outcome
 
 _log = logging.getLogger(__name__)
 
@@ -72,6 +73,11 @@ async def init_db():
             # instead of `prompt`. Stored (not in memory) so a restart cannot turn
             # a pending graph run into its flat fallback prompt.
             "ALTER TABLE tasks ADD COLUMN graph_job_id TEXT",
+            "ALTER TABLE tasks ADD COLUMN reason TEXT",
+            # Why the run still needs the user once its saved actions are decided.
+            "ALTER TABLE tasks ADD COLUMN later_reason TEXT",
+            # Set by "Clear completed" on a scheduled run: hidden from lists, still openable from its job.
+            "ALTER TABLE tasks ADD COLUMN cleared INTEGER DEFAULT 0",
         ]:
             try:
                 await db.execute(col_sql)
@@ -95,6 +101,11 @@ async def init_db():
         await task_drafts.init_table()
     except Exception:
         pass
+    try:
+        import task_approvals
+        await task_approvals.init_table()
+    except Exception:
+        _log.warning("could not prepare the saved approvals table", exc_info=True)
 
 
 async def enqueue(
@@ -190,7 +201,7 @@ async def list_tasks(limit: int = 50) -> list:
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
-            "SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?", (limit,)
+            "SELECT * FROM tasks WHERE cleared IS NOT 1 ORDER BY created_at DESC LIMIT ?", (limit,)
         ) as cur:
             return [dict(r) for r in await cur.fetchall()]
 
@@ -209,8 +220,8 @@ async def cancel_task(task_id: str) -> bool:
     """
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute(
-            "UPDATE tasks SET status='cancelled' WHERE task_id=? AND status='pending'",
-            (task_id,),
+            "UPDATE tasks SET status='cancelled', reason=? WHERE task_id=? AND status='pending'",
+            (run_outcome.CANCELLED, task_id),
         )
         await db.commit()
         if cur.rowcount > 0:
@@ -220,6 +231,87 @@ async def cancel_task(task_id: str) -> bool:
         running.cancel()
         return True
     return False
+
+
+async def _waiting_reason(task_id: str, saved: list) -> str | None:
+    try:
+        import task_approvals
+
+        if (await task_approvals.waiting_counts(include_running=True)).get(task_id):
+            return run_outcome.APPROVAL_WAITING
+    except Exception:
+        _log.warning("could not count the waiting approvals of task %s", task_id, exc_info=True)
+        if saved:  # this run saved one, so it must not be reported as Done
+            return run_outcome.APPROVAL_WAITING
+    return None
+
+
+def _only(kind: str, rows: list[dict]) -> bool:
+    return all((r.get("details") or {}).get("kind") == kind for r in rows)
+
+
+def _worded(rows: list[dict], page: str, change: str, copy: str) -> str:
+    return page if _only("page", rows) else change if _only("change", rows) else copy
+
+
+def _outcome_once_decided(rows: list[dict], nodes: list[dict], later_reason: str | None) -> tuple[str, str | None]:
+    expired = [r for r in rows if r["expired"]]
+    if expired:
+        if all("draft_id" in r for r in expired):
+            return "failed", run_outcome.DRAFT_EXPIRED
+        return "failed", _worded(
+            expired, run_outcome.PAGE_EXPIRED, run_outcome.CHANGE_EXPIRED, run_outcome.APPROVAL_EXPIRED)
+    broken = [r for r in rows if r["status"] == "failed"]
+    unconfirmed = [r for r in broken if (r["result"] or {}).get("unconfirmed")]
+    if unconfirmed:
+        return "failed", _worded(
+            unconfirmed, run_outcome.PAGE_UNCONFIRMED, run_outcome.CHANGE_UNCONFIRMED, run_outcome.ACTION_UNCONFIRMED)
+    if broken:
+        return "failed", _worded(
+            broken, run_outcome.PAGE_FAILED, run_outcome.CHANGE_FAILED, run_outcome.ACTION_FAILED)
+    if any(n["status"] == "blocked" for n in nodes):
+        return "failed", run_outcome.STEPS_NOT_RUN
+    return ("needs_you", later_reason) if later_reason else ("done", None)
+
+
+async def settle_decided_runs() -> None:
+    """Give each run its final outcome once none of its saved actions can still be decided."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT task_id, later_reason, graph_job_id FROM tasks WHERE status='needs_you' AND reason=?",
+            (run_outcome.APPROVAL_WAITING,),
+        ) as cur:
+            tasks = [dict(r) for r in await cur.fetchall()]
+    if not tasks:
+        return
+    import scheduler as sched
+    import task_approvals
+    import task_drafts
+
+    still_open = await task_approvals.waiting_counts(include_running=True)
+    for task in tasks:
+        task_id = task["task_id"]
+        if task_id in still_open:
+            continue
+        rows = await task_approvals.list_for_task(task_id)
+        # A sent draft also ages past its limit; only an open one can have expired.
+        rows += [
+            {**d, "expired": d["expired"] and d["status"] in task_drafts.OPEN_STATUSES}
+            for d in await task_drafts.list_for_task(task_id)
+        ]
+        if not rows:
+            continue
+        nodes = await sched.list_run_nodes(task_id) if task["graph_job_id"] else []
+        status, reason = _outcome_once_decided(rows, nodes, task["later_reason"])
+        # History first: if it fails, the task is still waiting and the next read tries both again.
+        await sched.set_history_status(task_id, status)
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute(
+                "UPDATE tasks SET status=?, reason=?, later_reason=NULL WHERE task_id=? AND status='needs_you'",
+                (status, reason, task_id),
+            )
+            await db.commit()
 
 
 async def _run_task(
@@ -233,7 +325,17 @@ async def _run_task(
     result_parts, in_tok, out_tok, status = [], 0, 0, "done"
     _final_start = 0
     _pane_data = None  # capture last pane signal for "View in chat" replay
+    reason = None
+    failure = None
+    later_reason = None
+    refused: dict[str, str] = {}
+    saved: list[str] = []
     try:
+        import task_approvals
+
+        task_approvals.current_task_id.set(task_id)
+        task_approvals.saved_in_step.set(saved)
+        run_outcome.refused_in_run.set(refused)
         # Deliberately the FIRST thing inside this try (not before it): a
         # cancel() landing in this narrow window, before the try/except
         # below existed, would raise CancelledError here uncaught (it's a
@@ -257,6 +359,7 @@ async def _run_task(
                     # "[Data from read_calendar]: {...}" leaking into briefings.)
                     if msg.get("phase") == "tool_round":
                         result_parts = []
+                    failure = failure or run_outcome.stream_failure(msg)
                     if msg.get("exhausted"):
                         result_parts = [
                             f"Stopped at the {msg.get('iterations')}-step limit before finishing, "
@@ -340,9 +443,14 @@ async def _run_task(
         # through to that same completion code (with status='cancelled')
         # is what actually makes a user's Cancel click visible anywhere.
         status = "cancelled"
+        reason = run_outcome.CANCELLED
         result_parts = []
+    except run_outcome.NeedsYou as exc:
+        status, reason, later_reason = "needs_you", exc.reason, exc.later
+        result_parts = [str(exc)]
     except Exception as exc:
         status = "failed"
+        reason = getattr(exc, "run_reason", run_outcome.UNEXPECTED)
         result_parts = [f"Error: {exc}"]
 
     # result_parts holds only the final post-tool answer: every completed tool
@@ -351,6 +459,16 @@ async def _run_task(
     result_text = "".join(result_parts)
     if status == "cancelled":
         result_text = "Cancelled by user."
+    elif status == "done":
+        if failure:
+            status, reason = "failed", failure
+        else:
+            waiting = await _waiting_reason(task_id, saved)
+            other = run_outcome.question_in(result_text) or next(iter(refused.values()), None)
+            reason = waiting or other
+            later_reason = other if waiting else None
+            if reason:
+                status = "needs_you"
 
     # Seed conversation_store so "view this chat" follow-ups have server-side history.
     if context_id and result_text:
@@ -371,8 +489,9 @@ async def _run_task(
     pane_json = json.dumps(_pane_data) if _pane_data else None
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
-            "UPDATE tasks SET status=?, completed_at=?, result=?, input_tokens=?, output_tokens=?, pane_data=? WHERE task_id=?",
-            (status, done_at, result_text, in_tok, out_tok, pane_json, task_id),
+            "UPDATE tasks SET status=?, reason=?, later_reason=?, completed_at=?, result=?, input_tokens=?, "
+            "output_tokens=?, pane_data=? WHERE task_id=?",
+            (status, reason, later_reason, done_at, result_text, in_tok, out_tok, pane_json, task_id),
         )
         await db.commit()
 
@@ -388,6 +507,8 @@ async def _run_task(
             _summary = (
                 result_text.strip()[-200:] if len(result_text) > 200 else result_text
             )
+            if status in ("failed", "needs_you", "cancelled"):
+                _summary = reason
             await _notify_callback(task_id, _summary, status, in_tok, out_tok)
         except Exception:
             pass
@@ -443,7 +564,16 @@ async def worker(run_fn, graph_run_fn=None):
                 )
                 _RUNNING_TASKS[task_id] = running
                 try:
-                    await running
+                    # Not `await running`: that forwards the worker's own cancel
+                    # into _run_task, which swallows it, and the loop never ends.
+                    try:
+                        await asyncio.wait({running})
+                    except asyncio.CancelledError:
+                        running.cancel()
+                        await asyncio.wait({running})
+                        raise
+                    if not running.cancelled():
+                        running.result()
                 finally:
                     _RUNNING_TASKS.pop(task_id, None)
             else:

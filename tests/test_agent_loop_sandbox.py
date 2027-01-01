@@ -31,13 +31,14 @@ import asyncio
 from agent_loop import _make_tool_runner
 
 
-def test_runner_emits_sandbox_approval_event():
+def _run_python_needing_approval(context_id):
     card = {"request_id": "abc", "read_paths": ["C:/data"], "write_paths": [], "network_hosts": [], "context_id": "tab-1"}
 
     async def fake_execute(name, inputs, **kw):
         return {"approval_required": True, "request_id": "abc", "_sandbox_approval": card}
 
-    run_tool_block, _, _ = _make_tool_runner(fake_execute, set(), {}, lambda n, r: None, "__slack_safe__")
+    run_tool_block, _, _ = _make_tool_runner(
+        fake_execute, set(), {}, lambda n, r: None, "__slack_safe__", context_id=context_id)
 
     async def go():
         q = asyncio.Queue()
@@ -46,11 +47,20 @@ def test_runner_emits_sandbox_approval_event():
 
     loop = asyncio.new_event_loop()
     try:
-        events = loop.run_until_complete(go())
+        return card, loop.run_until_complete(go())
     finally:
         loop.close()
         asyncio.set_event_loop(asyncio.new_event_loop())
+
+
+def test_runner_emits_sandbox_approval_event():
+    card, events = _run_python_needing_approval("tab-1")
     assert {"kind": "sandbox_approval", "data": card} in events
+
+
+def test_a_run_with_no_chat_shows_no_sandbox_approval_card():
+    _, events = _run_python_needing_approval(None)
+    assert not [e for e in events if e.get("kind") == "sandbox_approval"]
 
 
 def test_a_sandbox_approval_card_reaches_the_chat_as_its_own_frame():

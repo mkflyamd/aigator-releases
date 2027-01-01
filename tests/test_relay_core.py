@@ -1,6 +1,7 @@
 """The relay core: switches, sender stamping, idempotency, hop depth, limits, links, audit."""
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -30,6 +31,7 @@ class FakeAdapter:
         self.gate = None
         self.error = None
         self.lookup_error = None
+        self.name_list = []
 
     async def resolve(self, ref, sender, *, allow_cross_project):
         if self.lookup_error is not None:
@@ -38,6 +40,9 @@ class FakeAdapter:
         if allow_cross_project or self.leaky:
             return found
         return [e for e in found if e.project_id == sender.project_id]
+
+    async def names(self, sender):
+        return list(self.name_list)
 
     async def deliver(self, sender, target, text, mode):
         if self.gate is not None:
@@ -229,6 +234,13 @@ async def test_other_project_is_not_found_without_a_link(world):
     task = await world.relay.submit(A, "Gamma", "Hello")
     assert state_of(task) == FAILED and code_of(task) == "not_found"
     assert world.adapter.delivered == []
+
+
+async def test_a_name_that_matches_nothing_lists_the_names_the_adapter_can_reach(world):
+    world.adapter.name_list = ["Beta", "Delta"]
+    task = await world.relay.submit(A, "Gamma", "Hello")
+    assert code_of(task) == "not_found"
+    assert "No agent with that name or id in this project. Names you can use: Beta, Delta." in json.dumps(task)
 
 
 async def test_core_refuses_cross_project_even_if_an_adapter_leaks_it(world):

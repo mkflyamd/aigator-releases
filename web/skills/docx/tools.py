@@ -6,6 +6,7 @@ import os
 import re
 import tempfile
 import contextlib
+import save_check
 
 SKILL_ID = "docx"
 SKILL_ALIASES = ["docx_skill"]
@@ -530,10 +531,20 @@ def _onedrive_docx_context(item_id: str, readonly: bool = False):
     ONEDRIVE_SKILLS_DIR = Path(__file__).parent.parent / "m365-onedrive" / "scripts"
     gc = get_skill_client(ONEDRIVE_SKILLS_DIR)
 
-    # Resolve metadata to get the pre-auth downloadUrl and filename
-    meta = gc.get(
-        f"/me/drive/items/{_eid(item_id)}",
-        params={"$select": "id,name,@microsoft.graph.downloadUrl"},
+    # A file shared with the user lives in someone else's drive, as for decks
+    from skills.onedrive.tools import _try_direct_lookup_with_download_url
+
+    direct = _try_direct_lookup_with_download_url(gc, item_id, "")
+    if not direct:
+        raise RuntimeError(
+            f"Could not resolve OneDrive item {item_id}. Use search_onedrive_files first."
+        )
+    meta = direct["meta"]
+    drive_id = direct.get("drive_id", "")
+    item_url = "https://graph.microsoft.com/v1.0" + (
+        f"/drives/{_eid(drive_id)}/items/{_eid(meta.get('id', item_id))}"
+        if drive_id
+        else f"/me/drive/items/{_eid(item_id)}"
     )
     name = meta.get("name", "document.docx")
     direct_url = meta.get("@microsoft.graph.downloadUrl", "")
@@ -546,7 +557,7 @@ def _onedrive_docx_context(item_id: str, readonly: bool = False):
             r = client.get(direct_url)
         else:
             r = client.get(
-                f"https://graph.microsoft.com/v1.0/me/drive/items/{_eid(item_id)}/content",
+                f"{item_url}/content",
                 headers={"Authorization": f"Bearer {token}"},
             )
         r.raise_for_status()
@@ -569,7 +580,7 @@ def _onedrive_docx_context(item_id: str, readonly: bool = False):
     try:
         yield local_path, name
 
-        if not readonly:
+        if not readonly and Path(local_path).read_bytes() != raw:  # an edit that saved nothing
             # Upload modified file back to OneDrive
             with open(local_path, "rb") as fh:
                 updated = fh.read()
@@ -581,7 +592,7 @@ def _onedrive_docx_context(item_id: str, readonly: bool = False):
             )
             try:
                 sess_resp = sess_client.post(
-                    f"https://graph.microsoft.com/v1.0/me/drive/items/{_eid(item_id)}/createUploadSession",
+                    f"{item_url}/createUploadSession",
                     headers={
                         "Authorization": f"Bearer {token}",
                         "Content-Type": "application/json",
@@ -615,7 +626,7 @@ def _onedrive_docx_context(item_id: str, readonly: bool = False):
                 )
                 try:
                     resp = put_client.put(
-                        f"https://graph.microsoft.com/v1.0/me/drive/items/{_eid(item_id)}/content",
+                        f"{item_url}/content",
                         headers={
                             "Authorization": f"Bearer {token}",
                             "Content-Type": "application/octet-stream",
@@ -627,7 +638,8 @@ def _onedrive_docx_context(item_id: str, readonly: bool = False):
 
             if resp.status_code == 423:
                 raise _OneDriveLocked(name)
-            resp.raise_for_status()
+            if not resp.is_success:
+                raise save_check.SaveRefused(name, resp.status_code, sent=True)
     finally:
         try:
             os.unlink(local_path)
@@ -1066,6 +1078,46 @@ def _add_runs(paragraph, runs_data):
             )
 
 
+def _table_cell(tbl, row: int, col: int):
+    """The cell a table write at (row, col) lands in; IndexError when that row has no such cell."""
+    from docx.oxml.ns import qn
+    from docx.table import _Cell
+
+    tr = tbl._tbl.findall(qn("w:tr"))[row]
+    cells = [el if kind == "tc" else el.find(".//" + qn("w:tc")) for kind, el in _get_row_col_elements(tr, qn)]
+    if col < len(cells):
+        return _Cell(cells[col], tbl)
+    # A grid column number on a row with merged cells. Counted in this row only:
+    # python-docx's table-wide grid runs on into the next row.
+    end = tr.grid_before
+    for tc in cells:
+        end += tc.grid_span
+        if col < end:
+            return _Cell(tc, tbl)
+    raise IndexError(f"row {row} has no column {col}")
+
+
+def text_a_table_write_removes(item_id: str, table_index: int, cells: list) -> list[str]:
+    """The text a table write would overwrite in the document as it is now."""
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    with _onedrive_docx_context(item_id, readonly=True) as (local, _):
+        tables = Document(local).tables
+        if not 0 <= table_index < len(tables):
+            raise ValueError(f"table_index {table_index} out of range (document has {len(tables)} table(s))")
+        found = []
+        for cell in cells:
+            with contextlib.suppress(TypeError, AttributeError):  # not a cell the writer can use either
+                row, col = cell.get("row", 0), cell.get("col", 0)
+                try:
+                    element = _table_cell(tables[table_index], row, col)._tc
+                except IndexError as exc:  # no edit adds a row or a column
+                    raise ValueError(f"the table has no cell at row {row}, col {col}") from exc
+                found.append("".join(node.text or "" for node in element.iter(qn("w:t"))))
+        return found
+
+
 def _tool_update_docx(
     file_path: str,
     action: str,
@@ -1080,7 +1132,8 @@ def _tool_update_docx(
     if _is_onedrive_ref(file_path):
         try:
             item_id = _parse_onedrive_ref(file_path)
-            with _onedrive_docx_context(item_id, readonly=False) as (local, name):
+            reading = action == "introspect_table"
+            with _onedrive_docx_context(item_id, readonly=reading) as (local, name):
                 result = _tool_update_docx(
                     local,
                     action,
@@ -1094,7 +1147,8 @@ def _tool_update_docx(
                 )
             if result.get("ok"):
                 result["file"] = f"OneDrive: {name}"
-                result["message"] = result.get("message", "") + " (saved to OneDrive)"
+                if not reading:
+                    result["message"] = result.get("message", "") + " (saved to OneDrive)"
             return result
         except _OneDriveLocked as locked:
             # File is locked — try COM fallback only if Word is actually running
@@ -1106,14 +1160,14 @@ def _tool_update_docx(
             except Exception:
                 word_available = False
 
-            if not word_available:
-                return {
-                    "error": (
-                        f"'{locked.filename}' is exclusively checked out in Word by someone — "
-                        "the upload session could not acquire a lock. "
-                        "Ask the other user to close the file, or try again in a few minutes."
-                    )
-                }
+            refused = save_check.failed_result(
+                save_check.SaveRefused(locked.filename, 423), "OneDrive update failed"
+            )
+            import shared_changes
+
+            # The open window is found by file name, which cannot tell someone else's file from one's own.
+            if not word_available or not shared_changes.in_own_drive(item_id):
+                return refused
 
             result = _tool_update_docx(
                 f"open:{locked.filename}",
@@ -1126,13 +1180,14 @@ def _tool_update_docx(
                 cells=cells,
                 operations=operations,
             )
-            if result.get("ok"):
+            if shared_changes.wrote_something(result):
                 result["_via"] = (
-                    "COM fallback (file open in Word — OneDrive will sync automatically)"
+                    "Edited the copy open in Word; OneDrive has not confirmed the upload. Do not say OneDrive is updated."
                 )
-            return result
+                return result
+            return refused
         except Exception as ex:
-            return {"error": f"OneDrive update failed: {ex}"}
+            return save_check.failed_result(ex, "OneDrive update failed")
     try:
         if action == "batch":
             if not operations:
@@ -1161,6 +1216,18 @@ def _tool_update_docx(
                 if r.get("error"):
                     break
             succeeded = sum(1 for r in results if r.get("ok"))
+            failed = next((r for r in results if r.get("error")), None)
+            if failed:
+                made = (
+                    f"{succeeded} of {len(operations)} changes were made, and operation {failed['op']} "
+                    "was only partly made."
+                    if failed.get("updated")
+                    else f"Only {succeeded} of {len(operations)} changes were made."
+                )
+                return {
+                    "error": f"{made} Operation {failed['op']}: {failed['error']}",
+                    "results": results,
+                }
             return {
                 "ok": True,
                 "message": f"Batch: {succeeded}/{len(operations)} operations completed",
@@ -1296,6 +1363,7 @@ def _tool_update_docx(
                 msg = f"Updated {updated} cell(s) in table {table_index} of {finfo['file_name']}"
                 if errors:
                     msg += f" ({len(errors)} error(s): {'; '.join(errors[:3])})"
+                    return {"error": msg, **finfo, "updated": updated}
                 return {"ok": True, **finfo, "message": msg, "updated": updated}
 
             else:
@@ -1393,27 +1461,16 @@ def _tool_update_docx(
                         continue
                     r, col, val = c.get("row", 0), c.get("col", 0), c.get("text", "")
                     try:
-                        col_els = _get_row_col_elements(
-                            tbl._tbl.findall(qn("w:tr"))[r], qn
-                        )
-                        if col < len(col_els):
-                            kind, el = col_els[col]
-                            # Wrap raw tc element to get a python-docx Cell object
-                            from docx.table import _Cell
-
-                            cell_obj = _Cell(
-                                el if kind == "tc" else el.find(".//" + qn("w:tc")), tbl
-                            )
-                            _safe_write_cell(cell_obj, val)
-                        else:
-                            tbl.cell(r, col).text = val
+                        _safe_write_cell(_table_cell(tbl, r, col), val)
                         updated += 1
                     except Exception as ce:
                         errors.append(f"cell({r},{col}): {ce}")
-                doc.save(file_path)
+                if updated:
+                    doc.save(file_path)
                 msg = f"Updated {updated} cell(s) in table {table_index} of {file_path}"
                 if errors:
                     msg += f" ({len(errors)} error(s): {'; '.join(errors[:3])})"
+                    return {"error": msg, "updated": updated}
                 return {"ok": True, "message": msg, "updated": updated}
 
             elif action == "introspect_table":

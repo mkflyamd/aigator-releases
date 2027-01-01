@@ -139,7 +139,7 @@ TOOL_DEFS = [
     },
     {
         "name": "schedule_task",
-        "description": "Create a recurring or one-shot scheduled task. Use when the user asks for something to run at a specific time or on a recurring basis (e.g. 'every Monday at 9am', 'every 30 minutes', 'at 5pm today'). Parse the user's natural language schedule into the structured parameters below.\n\nIMPORTANT — resolve skills BEFORE scheduling: a scheduled task runs unattended later, so it must already know which tools it needs. Determine the skills the prompt requires (email, calendar, teams, slack, jira, etc.). If the request is vague about its data sources — e.g. 'give me a brief', 'daily digest', 'catch me up', 'summarize my day' — do NOT guess or pass an empty skills list. First ASK the user which sources to include (e.g. 'Should the daily brief cover your email, calendar, and Teams?'), then schedule with the confirmed skills. Only skip asking when the needed skills are unambiguous from the request.\n\nAlso settle any other open choice (which notebook, folder, account, recipient) with the user via ask_user before scheduling, and write the chosen values into the prompt: the run is unattended and cannot ask.",
+        "description": "Create a recurring or one-shot scheduled task. Use when the user asks for something to run at a specific time or on a recurring basis (e.g. 'every Monday at 9am', 'every 30 minutes', 'at 5pm today'). Parse the user's natural language schedule into the structured parameters below.\n\nIMPORTANT — resolve skills BEFORE scheduling: a scheduled task runs unattended later, so it must already know which tools it needs. Determine the skills the prompt requires (email, calendar, teams, slack, jira, etc.). If the request is vague about its data sources — e.g. 'give me a brief', 'daily digest', 'catch me up', 'summarize my day' — do NOT guess or pass an empty skills list. First ASK the user which sources to include (e.g. 'Should the daily brief cover your email, calendar, and Teams?'), then schedule with the confirmed skills. Only skip asking when the needed skills are unambiguous from the request.\n\nAlso check that every value each step needs is in the request or can be looked up by a tool, and ask the user via ask_user for anything missing (which notebook, file, folder, account, recipient, what each entry should contain) before scheduling. Write the chosen values into the prompt: the run is unattended and cannot ask. It is told the local date, time and time zone itself.\n\nCONDITIONS AND PARALLEL PATHS: when the request has a decision (\"If ... Yes path ... No path\") or work that runs in parallel, you MUST pass `steps`. Never write a condition or branches into `prompt` instead: that saves one flat step with no decision in it. Loops, for-each, retries, waiting for a reply and approval steps cannot be built from chat: tell the user so (the workflow builder is where to look) and do not call this tool with a flattened version.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -156,8 +156,30 @@ TOOL_DEFS = [
                 "token_budget": {"type": "integer", "description": "Max tokens per run. Default 50000.", "default": 50000},
                 "skills": {"type": "array", "items": {"type": "string"}, "description": "Skill IDs this job needs when it runs (e.g. ['teams'], ['email', 'calendar']). REQUIRED and must be non-empty for any task that reads or sends data. If you cannot confidently determine the skills from the user's request, do NOT call this tool with an empty or guessed list — ask the user which data sources to include first, then schedule. Briefings/digests typically need ['email', 'calendar', 'teams']."},
                 "memory_enabled": {"type": "boolean", "description": "Enable temporal memory: facts from each run are stored in a knowledge graph and recalled on future runs. Use when the user wants the workflow to remember context across executions. Default false.", "default": False},
+                "steps": {"type": "array", "items": {"type": "object"}, "description": "Only for jobs with a condition or parallel paths. The steps in order, each one of:\n{\"type\": \"step\", \"instruction\": \"...\", \"skill\": \"email\"}  (one skill; omit `skill` when the step only writes text from earlier results)\n{\"type\": \"if\", \"question\": \"Is the number greater than 0?\", \"yes\": [steps], \"no\": [steps]}  (a Yes/No question about the previous results; one path may be empty)\n{\"type\": \"parallel\", \"branches\": [[steps], [steps]]}  (2 to 5 paths; what follows runs after all of them)\nPut every instruction in the steps and give each step the skill it needs, and no other. `prompt` is then a one-line summary and is not run; `skills` is worked out from the steps."},
             },
             "required": ["name", "prompt", "trigger_type", "skills"],
+        },
+    },
+    {
+        "name": "update_schedule",
+        "description": "Change an existing schedule's name, time or instructions. Use when the user asks to rename, move, retime or reword a schedule they already have (find its job_id with list_schedules). Pass job_id and ONLY the fields that change. Gator shows the user each old and new value and saves only if they click Save changes. A schedule with steps (conditions or parallel paths, or anything saved in the workflow builder) can only have its name and time changed here: for its steps tell the user \"To change the steps, use Edit in builder.\" Do not delete and recreate a schedule to change it.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "The schedule to change."},
+                "name": {"type": "string", "description": "New name."},
+                "prompt": {"type": "string", "description": "New full instructions, replacing the old ones. Write them as for schedule_task: self-contained, since the run is unattended."},
+                "trigger_type": {"type": "string", "enum": ["cron", "interval", "date"], "description": "Only when the kind of schedule changes."},
+                "cron_day_of_week": {"type": "string", "description": "For cron: day(s) of week, e.g. 'mon', 'mon-fri', '*'."},
+                "cron_hour": {"type": "integer", "description": "For cron: hour (0-23)"},
+                "cron_minute": {"type": "integer", "description": "For cron: minute (0-59)"},
+                "cron_timezone": {"type": "string", "description": "For cron: IANA timezone name."},
+                "interval_minutes": {"type": "integer", "description": "For interval: minutes between runs"},
+                "run_date": {"type": "string", "description": "For date (one-shot): ISO8601 datetime"},
+                "skills": {"type": "array", "items": {"type": "string"}, "description": "Only when new instructions need different skills: the full list of skill ids the job needs."},
+            },
+            "required": ["job_id"],
         },
     },
     {
@@ -1029,7 +1051,7 @@ def _tool_read_skill(skill_id: str, file: str = "") -> dict:
     return result
 
 
-async def _tool_schedule_task(name, prompt, trigger_type, **kwargs):
+async def _tool_schedule_task(name, prompt="", trigger_type="", **kwargs):
     """Create a scheduled job via the scheduler module."""
     import scheduler as sched
 
@@ -1048,7 +1070,8 @@ async def _tool_schedule_task(name, prompt, trigger_type, **kwargs):
     # guidance (the teams skill's own SKILL.md) already says not to do
     # this — this is the code-level backstop, since that guidance alone
     # demonstrably wasn't followed once already.
-    if "19:preview-" in prompt:
+    steps = kwargs.get("steps") or None
+    if "19:preview-" in prompt or "19:preview-" in str(steps or ""):
         return {
             "error": (
                 "This schedule's instructions hardcode a Teams 'preview' "
@@ -1086,15 +1109,33 @@ async def _tool_schedule_task(name, prompt, trigger_type, **kwargs):
     # to avoid binding ad-hoc chats with no real tab identity.
     _ctx = kwargs.get("_context_id")
     tab_context_id = _ctx if _ctx and _ctx != "default" else None
-    job = await sched.add_job(name=name, prompt=prompt, trigger_type=trigger_type,
-                               trigger_args=trigger_args, token_budget=kwargs.get("token_budget", 50000),
-                               end_date=end_date, skills=skills,
-                               tab_context_id=tab_context_id,
-                               memory_enabled=kwargs.get("memory_enabled", False))
+    job_kwargs = {"name": name, "prompt": prompt, "trigger_type": trigger_type, "trigger_args": trigger_args,
+                  "end_date": end_date, "skills": skills, "memory_enabled": kwargs.get("memory_enabled", False)}
+    if steps is not None:
+        from schedule_steps import StepsError, build_job
+        try:
+            graph, job_kwargs = build_job(name, trigger_type, trigger_args, end_date,
+                                          bool(kwargs.get("memory_enabled", False)), steps)
+        except StepsError as e:
+            return {"error": f"{e} Nothing was scheduled."}
+        job_kwargs["graph"] = graph
+    job = await sched.add_job(token_budget=kwargs.get("token_budget", 50000),
+                              tab_context_id=tab_context_id, **job_kwargs)
     end_note = f" (runs until {end_date})" if end_date else ""
     return {"ok": True, "job_id": job["job_id"], "name": name,
             "next_run_time": job.get("next_run_time"),
             "message": f"Scheduled '{name}' successfully{end_note}. View in the Agents pane."}
+
+
+async def _tool_update_schedule(**kwargs):
+    """Save a change the agent loop has already had approved."""
+    import schedule_edit
+
+    try:
+        await schedule_edit.apply(await schedule_edit.plan(kwargs))
+    except schedule_edit.EditError as e:
+        return {"error": f"{e} Nothing was saved."}
+    return {"ok": True, "message": "Saved. View it in the Agents pane."}
 
 
 async def _tool_list_schedules():
@@ -1348,6 +1389,7 @@ TOOL_HANDLERS = {
     "read_skill": _tool_read_skill,
     "schedule_task": _tool_schedule_task,
     "list_schedules": _tool_list_schedules,
+    "update_schedule": _tool_update_schedule,
     "analyze_mcp_server": _tool_analyze_mcp_server,
     "connect_mcp_server": _tool_connect_mcp_server,
     "mcp_connection_status": _tool_mcp_connection_status,

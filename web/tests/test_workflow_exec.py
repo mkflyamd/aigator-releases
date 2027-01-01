@@ -544,3 +544,229 @@ async def test_run_route_lists_node_rows(dbs):
     with pytest.raises(HTTPException) as exc:
         await rw.get_workflow_run("nope")
     assert exc.value.status_code == 404
+
+
+async def test_a_step_waiting_for_approval_does_not_let_its_dependents_run(dbs, monkeypatch):
+    import task_approvals as ta
+
+    monkeypatch.setattr(ta, "DB_PATH", dbs / "approvals.db")
+    await ta.init_table()
+    await add_job("j", citrus_graph())
+    prompts = []
+
+    async def saving(prompt, skills=None, model=None):
+        prompts.append(prompt)
+        await ta.record("task-1", "file_transfer", {"source_item_id": "i"}, {})
+        yield sse({"token": "Saved for you to approve."})
+
+    _, error = await run("j", saving, FakeJudge("Yes"))
+    assert (
+        '": Waiting for your approval. The steps that depend on this one did not run, '
+        "and approving will not start them."
+    ) in error
+    assert "failed:" not in error
+    assert len(prompts) == 1
+    r = await rows()
+    assert r["a"]["status"] == "failed" and r["c"]["status"] == "blocked"
+    assert ta.saved_in_step.get() is None
+
+
+# ── how a run ends ───────────────────────────────────────────────────────────
+
+
+async def raised(job_id, agent, judge=None):
+    try:
+        async for _ in wx.make_graph_run_fn(agent, judge or FakeJudge("Yes"))(job_id, "task-1"):
+            pass
+    except RuntimeError as exc:
+        return exc
+    return None
+
+
+def fork_graph():
+    return stamped(
+        [
+            n("t", "trigger", label="Fruit", type="interval", minutes="30"),
+            n("a", "skill", id="web", instruction="List apples"),
+            n("b", "skill", id="web", instruction="List pears"),
+            n("m", "merge", mode="all"),
+            n("o", "output"),
+        ],
+        [e("t", "a"), e("t", "b"), e("a", "m"), e("b", "m"), e("m", "o")],
+    )
+
+
+async def test_a_model_error_fails_the_step_and_its_dependents_do_not_run(dbs):
+    await add_job("j", citrus_graph())
+    prompts = []
+
+    async def broken(prompt, skills=None, model=None):
+        prompts.append(prompt)
+        yield sse({"text": "LLM error: 529", "run_error": "The AI model returned an error."})
+
+    exc = await raised("j", broken)
+    assert exc.run_reason == '"web" failed: The AI model returned an error.'
+    assert len(prompts) == 1
+    r = await rows()
+    assert r["a"]["status"] == "failed" and r["c"]["status"] == "blocked"
+
+
+async def test_a_failed_model_call_is_not_read_as_yes_or_no():
+    chunks = stream(sse({"text": "LLM error: no", "run_error": "The AI model returned an error."}))
+    with pytest.raises(RuntimeError, match="The AI model returned an error."):
+        await wx.collect_judge_reply(chunks)
+
+
+async def test_a_step_that_asks_for_input_needs_you(dbs):
+    await add_job("j", citrus_graph())
+    exc = await raised("j", FakeAgent({"List three fruits": "NEEDS YOUR INPUT: which market?"}))
+    assert isinstance(exc, wx.run_outcome.NeedsYou) and exc.reason == "which market?"
+
+
+async def test_a_step_with_a_saved_approval_needs_you(dbs, monkeypatch):
+    import task_approvals as ta
+
+    monkeypatch.setattr(ta, "DB_PATH", dbs / "approvals.db")
+    await ta.init_table()
+    await add_job("j", citrus_graph())
+
+    async def saving(prompt, skills=None, model=None):
+        await ta.record("task-1", "file_transfer", {"source_item_id": "i"}, {})
+        yield sse({"token": "Saved for you to approve."})
+
+    exc = await raised("j", saving)
+    assert isinstance(exc, wx.run_outcome.NeedsYou) and exc.reason == wx.run_outcome.APPROVAL_WAITING
+
+
+async def test_a_real_failure_beats_a_question_in_another_branch(dbs):
+    await add_job("j", fork_graph())
+    agent = FakeAgent({"List apples": "NEEDS YOUR INPUT: which?", "List pears": RuntimeError("provider down")})
+    exc = await raised("j", agent)
+    assert exc.run_reason == '"web" failed: provider down'
+
+
+async def test_a_refusal_in_one_step_is_not_cleared_by_another(dbs):
+    await add_job("j", citrus_graph())
+
+    async def acting(prompt, skills=None, model=None):
+        first = "List three fruits" in prompt
+        result = {"error": "irreversible_not_allowed_unattended"} if first else {"ok": True}
+        wx.run_outcome.note_tool_result("send_email", result)
+        yield sse({"token": "ok"})
+
+    refused = {}
+    token = wx.run_outcome.refused_in_run.set(refused)
+    try:
+        assert await raised("j", acting) is None
+    finally:
+        wx.run_outcome.refused_in_run.reset(token)
+    assert refused == {"send_email": wx.run_outcome.REFUSED_CHANGE}
+
+
+async def test_a_question_in_another_branch_is_still_asked_after_the_approval(dbs, monkeypatch):
+    import task_approvals as ta
+
+    monkeypatch.setattr(ta, "DB_PATH", dbs / "approvals.db")
+    await ta.init_table()
+    await add_job("j", fork_graph())
+
+    async def acting(prompt, skills=None, model=None):
+        if "List apples" in prompt:
+            yield sse({"token": "NEEDS YOUR INPUT: which?"})
+            return
+        await ta.record("task-1", "file_transfer", {"source_item_id": "i"}, {})
+        yield sse({"token": "Saved for you to approve."})
+
+    exc = await raised("j", acting)
+    assert (exc.reason, exc.later) == (wx.run_outcome.APPROVAL_WAITING, "which?")
+
+
+async def test_a_step_that_saves_and_asks_keeps_the_question(dbs, monkeypatch):
+    import task_approvals as ta
+
+    monkeypatch.setattr(ta, "DB_PATH", dbs / "approvals.db")
+    await ta.init_table()
+    await add_job("j", citrus_graph())
+
+    async def acting(prompt, skills=None, model=None):
+        await ta.record("task-1", "file_transfer", {"source_item_id": "i"}, {})
+        yield sse({"token": "NEEDS YOUR INPUT: which market?"})
+
+    saved = []
+    token = ta.saved_in_step.set(saved)
+    try:
+        exc = await raised("j", acting)
+    finally:
+        ta.saved_in_step.reset(token)
+    assert (exc.reason, exc.later) == (wx.run_outcome.APPROVAL_WAITING, "which market?")
+    assert saved == ["file_transfer"]  # the run as a whole still knows that it saved one
+
+
+async def test_a_workflow_that_runs_out_of_time_says_so(dbs, monkeypatch):
+    real = wx.run_plan
+    monkeypatch.setattr(wx, "run_plan", lambda plan, **kw: real(plan, run_timeout=0.05, **kw))
+    await add_job("j", citrus_graph())
+
+    async def slow(prompt, skills=None, model=None):
+        await asyncio.sleep(5)
+        yield sse({"token": "late"})
+
+    exc = await raised("j", slow)
+    assert exc.run_reason == "The workflow ran out of time."
+
+
+# ── steps approved from chat run with the skills the card showed, no others ──
+
+
+async def test_a_step_approved_with_no_skill_does_not_get_skills_inferred(dbs):
+    seen = []
+
+    async def agent(prompt, skills=None, model=None, **kwargs):
+        seen.append((list(skills or []), kwargs))
+        yield sse({"token": "ok"})
+
+    graph = stamped(
+        [
+            n("t", "trigger", label="Fruit", type="interval", minutes="30"),
+            n("i", "if", question="Is there a citrus fruit?"),
+            n("a", "skill", id="", instruction="Say the calendar is quiet", skill_free=True),
+            n("b", "skill", id="", instruction="Read the calendar"),
+        ],
+        [e("t", "i"), e("i", "a", "yes"), e("i", "b", "no")],
+    )
+    await add_job("j", graph)
+    for task_id, answer in (("task-yes", "Yes"), ("task-no", "No")):
+        _, error = await run("j", agent, FakeJudge(answer), task_id=task_id)
+        assert error is None
+    # A builder step with no skill keeps today's behaviour; only the approved one is pinned to none.
+    assert seen == [([], {"infer_skills": False}), ([], {})]
+
+
+def test_a_step_gets_the_skills_its_skill_requires_but_no_runner(monkeypatch):
+    import shared
+    from workflow_runner import PlanNode
+
+    monkeypatch.setitem(shared.SKILL_REQUIRES, "email", ["calendar", "code_runner"])
+    node = PlanNode(id="a", type="skill", data={}, rank=0)
+    node.skill_id, node.instruction = "email", "Summarise it."
+    assert wx.step_skills(node, []) == ["email", "calendar"]
+
+
+def test_a_step_that_carries_tools_runs_with_them():
+    from workflow_runner import PlanNode
+
+    node = PlanNode(id="a", type="skill", data={"id": "", "skills": ["onedrive", "ppt"]}, rank=0)
+    node.skill_id, node.instruction = "", "Add the next count."
+    assert wx.step_skills(node, []) == ["onedrive", "ppt"]
+
+
+async def test_a_background_run_told_not_to_infer_picks_no_skills():
+    import app
+
+    prompt = "Read my unread email"
+    assert await app._background_inferred_skills(prompt, [], infer_skills=False) == []
+    assert "email" in await app._background_inferred_skills(prompt, [])
+    assert await app._background_inferred_skills(prompt, ["calendar"]) == ["calendar"]
+    intent = {"skill": "email", "tool": "search_email"}
+    assert not app._direct_intent_in_approved_skills(intent, [], prompt, infer_skills=False)
+    assert app._direct_intent_in_approved_skills(intent, [], prompt)

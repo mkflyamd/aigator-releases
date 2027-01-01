@@ -1703,6 +1703,7 @@
               innerWidth: () => window.innerWidth,
               onResize: (fn) => window.addEventListener('resize', fn),
               every: () => {},
+              after: (fn, ms) => setTimeout(fn, ms),
               storage: (() => {
                 try {
                   return window.localStorage;

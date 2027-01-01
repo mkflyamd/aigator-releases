@@ -151,6 +151,22 @@ async def test_a_requested_runner_only_asks_while_the_sandbox_is_off(monkeypatch
     assert "countdown" not in _card(events) and "sandbox is off" in _card(events)["auto_note"]
 
 
+async def test_saving_a_schedule_change_always_waits_for_a_click(monkeypatch):
+    import schedule_edit
+
+    async def plan(inputs, **_):
+        return {"name": "Digest", "new_name": "Daily digest", "time": None, "instructions": None,
+                "skills": None, "paused": None}
+
+    monkeypatch.setattr(schedule_edit, "plan", plan)
+    auto_approve.set_setting("schedule", "allow")
+    calls = []
+    _, events = await _call("update_schedule", {"name": "Digest"}, calls=calls)
+    card = _card(events)
+    assert card["allow_label"] == "Save changes" and "countdown" not in card
+    assert calls == []
+
+
 def test_every_confirm_card_names_its_list_entry():
     """A new card must say which entry of the list times it, or None for always ask."""
     source = (pathlib.Path(__file__).parent.parent / "web" / "agent_loop.py").read_text(encoding="utf-8")

@@ -1,5 +1,6 @@
 """Confluence skill — tools."""
 
+import contextvars
 import functools
 import html as _html_mod
 import inspect
@@ -455,9 +456,9 @@ def _resolve_page_id_from_url(url: str) -> str:
     - Long URLs: /wiki/spaces/SPACE/pages/12345/Title -> '12345'
     - Short URLs: /wiki/x/VF5Ya -> follow redirect, parse from Location header
     """
-    m = re.search(r'/pages/(\d+)', url)
+    m = re.search(r'/pages/(\d+)|[?&]pageId=(\d+)', url)
     if m:
-        return m.group(1)
+        return m.group(1) or m.group(2)
     # Short URL — resolve by following the redirect (Confluence redirects to long URL)
     import base64, httpx, os
     if url.startswith("http") and site_for_url(url) is None:
@@ -771,7 +772,7 @@ def _tool_create_confluence_page(
 
 
 def _tool_update_confluence_page(page_id: str, body: str, title: str = "") -> dict:
-    current = confluence_api("GET", f"content/{page_id}?expand=version,space")
+    current = confluence_api("GET", f"content/{page_id}?expand=version")
     cur_version = current.get("version", {}).get("number", 1)
     cur_title = current.get("title", "")
     payload = {
@@ -878,6 +879,7 @@ def _tool_get_confluence_child_pages(page_id: str, limit: int = 25) -> dict:
     data = confluence_api("GET", f"content/{page_id}/child/page?limit={limit}")
     wiki = confluence_browse_url()
     results = data.get("results", [])
+    has_more = bool(data.get("_links", {}).get("next")) or len(results) >= limit
     return {
         "parent_id": page_id,
         "children": [
@@ -888,10 +890,8 @@ def _tool_get_confluence_child_pages(page_id: str, limit: int = 25) -> dict:
             }
             for p in results
         ],
-        "has_more": len(results) >= limit,
-        "next_start": data.get("start", 0) + len(results)
-        if len(results) >= limit
-        else None,
+        "has_more": has_more,
+        "next_start": data.get("start", 0) + len(results) if has_more else None,
     }
 
 
@@ -1626,7 +1626,7 @@ def _tool_patch_confluence_page(
 ) -> dict:
     """Smart surgical edit with flexible matching and multiple modes."""
     current = confluence_api(
-        "GET", f"content/{page_id}?expand=body.storage,version,space"
+        "GET", f"content/{page_id}?expand=body.storage,version"
     )
     cur_version = current.get("version", {}).get("number", 1)
     cur_title = current.get("title", "")
@@ -1838,6 +1838,21 @@ def _tool_patch_confluence_page(
     return result
 
 
+# Set while previewing a patch, to hand the page body before and after back to the caller.
+_preview_bodies: contextvars.ContextVar[dict | None] = contextvars.ContextVar("confluence_preview", default=None)
+
+
+def preview_patch(inputs: dict) -> tuple[dict, str, str]:
+    """What patch_confluence_page would do, without writing: (dry-run result, body before, body after)."""
+    bodies: dict = {}
+    token = _preview_bodies.set(bodies)
+    try:
+        result = TOOL_HANDLERS["patch_confluence_page"](**{**inputs, "dry_run": True})
+    finally:
+        _preview_bodies.reset(token)
+    return result, bodies.get("before", ""), bodies.get("after", "")
+
+
 def _validate_and_apply(
     page_id,
     cur_body,
@@ -1953,6 +1968,9 @@ def _validate_and_apply(
             ),
         }
     if dry_run:
+        bodies = _preview_bodies.get()
+        if bodies is not None:
+            bodies.update(before=cur_body, after=new_body)
         return {
             "patch_applied": False,
             "dry_run": True,
@@ -2118,6 +2136,21 @@ def _site_scoped(handler, *, write: bool = False):
             return handler(*bound.args, **bound.kwargs)
 
     return wrapper
+
+
+def _page_snapshot(page_id: str) -> dict:
+    current = confluence_api("GET", f"content/{page_id}?expand=body.storage,version,space")
+    return {
+        "version": current.get("version", {}).get("number", 1),
+        "title": current.get("title", ""),
+        "body": current.get("body", {}).get("storage", {}).get("value", ""),
+        "space": current.get("space", {}).get("name", ""),
+        "url": f"{confluence_browse_url()}{current.get('_links', {}).get('webui', '')}",
+    }
+
+
+# The page as it is now, resolved to its site the same way a write is.
+page_snapshot = _site_scoped(_page_snapshot, write=True)
 
 
 def _search_all_sites(query: str, limit: int = 10) -> dict:

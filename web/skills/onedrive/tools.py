@@ -544,7 +544,7 @@ TOOL_DEFS.extend([
             "if the file is locked (open in Word or Teams) or lives in someone else's OneDrive, it copies instead and "
             "tells you so. Gator never deletes files, so when original_remains is true the original is still in place "
             "and the user can remove it themselves. Result: status (moved|copied|pending|failed), method, "
-            "original_remains, reason (locked|not_owner|null), dest {drive_id,item_id,name,web_url}, local_copy (only set when a failed upload leaves the downloaded file), message."
+            "original_remains, reason (locked|not_owner|owner_unchecked|null), dest {drive_id,item_id,name,web_url}, local_copy (only set when a failed upload leaves the downloaded file), message."
         ),
         "input_schema": {
             "type": "object",
@@ -564,7 +564,9 @@ TOOL_DEFS.extend([
         "description": (
             "Upload a local file into a OneDrive/SharePoint folder identified by drive_id and folder item ID. "
             "Never overwrites: if the name is taken the upload is renamed. Handles large files. "
-            "Returns item_id, drive_id, name, web_url, size. Use list_onedrive_files to find folder IDs."
+            "Returns item_id, drive_id, name, web_url, size. Use list_onedrive_files to find folder IDs. "
+            "To add to or change an existing text file that is synced to this computer, do not upload a new "
+            "copy: use append_file or edit_file (skill file_ops) on its local path."
         ),
         "input_schema": {
             "type": "object",
@@ -1551,7 +1553,7 @@ def _tool_move_onedrive_file(source_drive_id: str, source_item_id: str,
                               new_name: str = "") -> dict:
     """Move a file to a different drive/folder using Graph's native PATCH with parentReference."""
     from .._m365.helpers import get_skill_client
-    from .._files.errors import classify_graph_error
+    from .._files.errors import classify_graph_error, http_status, may_have_happened
     gc = get_skill_client(ONEDRIVE_SKILLS_DIR)
     patch_body: dict = {
         "parentReference": {
@@ -1567,7 +1569,10 @@ def _tool_move_onedrive_file(source_drive_id: str, source_item_id: str,
             patch_body,
         )
     except Exception as e:
-        return {"error": f"Move failed: {e}", "error_code": classify_graph_error(e)}
+        out = {"error": f"Move failed: {e}", "error_code": classify_graph_error(e)}
+        if may_have_happened(http_status(e)):
+            out["ambiguous"] = True  # no answer or a 5xx: the file may already have moved
+        return out
     pr = result.get("parentReference") or {}
     return {
         "item_id": result.get("id", source_item_id),

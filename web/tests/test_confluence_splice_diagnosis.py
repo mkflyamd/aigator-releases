@@ -154,7 +154,7 @@ def test_exact_anchor_dry_run_never_issues_put():
     assert result["dry_run"] is True
     assert result["would_change"] is True
     assert result["match_type"] == "local-id"
-    assert calls == [("GET", "content/123?expand=body.storage,version,space")]
+    assert calls == [("GET", "content/123?expand=body.storage,version")]
 
 
 def test_identity_splice_short_circuits_before_put():

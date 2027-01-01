@@ -53,12 +53,12 @@ def test_sharepoint_library_is_not_foreign():
     assert p.is_foreign_owner({"drive_id": "lib", "item_id": "i"}) is False
 
 
-def test_unverifiable_owner_is_treated_as_foreign():
+def test_an_owner_that_cannot_be_checked_is_reported_as_unknown():
     p, gc = provider()
     gc.get.side_effect = Err(403)
-    assert p.is_foreign_owner({"drive_id": "x", "item_id": "i"}) is True
+    assert p.is_foreign_owner({"drive_id": "x", "item_id": "i"}) is None
     p, _ = provider(client=_broken_client)
-    assert p.is_foreign_owner({"drive_id": "x", "item_id": "i"}) is True
+    assert p.is_foreign_owner({"drive_id": "x", "item_id": "i"}) is None
 
 
 def test_foreign_owner_drive_path_is_encoded():

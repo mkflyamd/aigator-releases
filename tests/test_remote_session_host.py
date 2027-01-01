@@ -197,7 +197,8 @@ BASH = {"tool_name": "Bash", "cwd": "C:/repo", "tool_input": {"command": "echo h
 # The tail of a real Claude Code 2.1.283 Bash permission dialog (ANSI stripped, spaces painted as cursor moves).
 BASH_DIALOG = (
     "● Bash(echo hi) ⎿  Waiting…\n"
-    "────────────\nDoyouwanttoproceed?\n❯1.Yes\n2.Yes,andalwaysallowaccesstoC:\\repoduringthissession\n"
+    "────────────\nBash command\necho hi\nRun shell command\nDoyouwanttoproceed?\n❯1.Yes\n"
+    "2.Yes,andalwaysallowaccesstoC:\\repoduringthissession\n"
     "3.Yes,andswitchtoautomode\n4.No\n\nEsctocancel·Tabtoamend"
 )
 AFTER_ENTER = BASH_DIALOG + "\n●\n✢Marinating…\n*Marinating…3"
@@ -287,6 +288,33 @@ async def test_typed_words_go_down_onto_the_other_row_of_a_real_question_screen(
     assert [key for _, key in typed] == list(keys)
 
 
+# What Claude Code 2.1.283 draws under a dialog's footer in a named session: a rule carrying the name, then
+# charset and keyboard-mode codes it repeats while it waits.
+NAMED_SESSION_END = (
+    "\r\n\x1b[38;2;136;136;136m" + "─" * 97 + "\x1b[99GTestSession\x1b[111G─\x1b[39m\r\n\x1b[14A\x1b[?2026l"
+    + "\x1b(B\x0f\x1b[?2004h\x1b[<u\x1b[>5u\x1b[>4;2m" * 5
+)
+
+
+async def test_typed_words_are_typed_into_a_question_in_a_named_session(typed, screen):
+    screen.text = _real_screen("two_options.txt").rstrip() + NAMED_SESSION_END
+    _show(_ask("Red", "Blue", question="Which color?"))
+    host = LocalPtyHost()
+    shown = await host.prompt(PTY)
+    keys = (prompts.DOWN, prompts.DOWN, "Purple", prompts.ENTER)
+    await host.answer(PTY, shown.id, keys)
+    assert [key for _, key in typed] == list(keys)
+
+
+async def test_a_permission_in_a_named_session_is_answered(typed, screen):
+    screen.text = BASH_DIALOG + NAMED_SESSION_END
+    _show(BASH)
+    host = LocalPtyHost()
+    shown = await host.prompt(PTY)
+    await host.answer(PTY, shown.id, (prompts.ENTER,))
+    assert typed == [(PTY, prompts.ENTER)]
+
+
 @pytest.mark.parametrize("name", ["with_previews.txt", "four_options.txt"])
 async def test_typed_words_are_refused_when_the_screen_has_no_row_for_them(typed, screen, name):
     screen.text = _real_screen(name)
@@ -307,6 +335,46 @@ async def test_typed_words_are_refused_when_an_older_plain_dialog_has_the_same_c
     with pytest.raises(NoTypedAnswer):
         await host.answer(PTY, shown.id, (prompts.DOWN, prompts.DOWN, "Purple", prompts.ENTER))
     assert typed == []
+
+
+async def test_typed_words_go_onto_the_other_row_of_a_pick_several_screen(typed, screen):
+    screen.text = _real_screen("multi_select.txt")
+    payload = _ask("Toyota Supra", "Porsche 911", "Ford Mustang", question="Which cars do you like?")
+    payload["tool_input"]["questions"][0]["multiSelect"] = True
+    _show(payload)
+    host = LocalPtyHost()
+    shown = await host.prompt(PTY)
+    keys = prompts.resolve(shown, "a Fiat", free_text=True).keys
+    await host.answer(PTY, shown.id, keys)
+    assert [key for _, key in typed] == list(keys)
+
+
+def _ask_two():
+    payload = _ask("Red", "Blue", question="Which color?")
+    payload["tool_input"]["questions"] += _ask("Small", "Large", question="Which size?")["tool_input"]["questions"]
+    return payload
+
+
+async def test_several_questions_are_typed_into_their_real_first_tab(typed, screen):
+    screen.text = _real_screen("tabbed_two.txt")
+    _show(_ask_two())
+    host = LocalPtyHost()
+    shown = await host.prompt(PTY)
+    keys = prompts.resolve(shown, "2; 1").keys
+    await host.answer(PTY, shown.id, keys)
+    assert [key for _, key in typed] == list(keys)
+
+
+async def test_several_questions_type_nothing_when_their_first_tab_is_not_on_screen(typed, screen):
+    screen.text = _real_screen("two_options.txt").replace("Which color?", "Which fruit?")
+    _show(_ask_two())
+    host = LocalPtyHost()
+    shown = await host.prompt(PTY)
+    with pytest.raises(NoTypedAnswer):
+        await host.answer(PTY, shown.id, prompts.resolve(shown, "2; 1").keys)
+    assert typed == [] and agent_state.read_prompt(PTY) is not None
+    reason = prompts.no_typed_answer(shown)
+    assert "Reply again" in reason and "`@gator/esc`" in reason
 
 
 async def test_a_numbered_pick_does_not_need_the_other_row(typed, screen):
@@ -466,7 +534,7 @@ async def test_an_oversize_prompt_file_is_an_app_only_prompt_that_cannot_be_answ
     shown = await LocalPtyHost().prompt(PTY)
     assert shown.kind == prompts.APP_ONLY and not shown.answerable
     message = prompts.waiting_message("a", "p", shown)
-    assert "it is too large to show here" in message and prompts.OPEN_APP_QUESTION in message
+    assert "it is too large to show here" in message and "`@gator/esc`" in message
     assert isinstance(prompts.resolve(shown, "allow"), prompts.Refused)
 
 
@@ -538,3 +606,37 @@ async def test_an_allow_for_a_terminal_remote_did_not_start_is_not_typed_after_i
     with pytest.raises(PromptGone):
         await service.answer_session(session, "allow")
     assert typed == []
+
+
+async def test_esc_cancels_a_dialog_that_left_no_prompt_file(typed):
+    agent_state.set_state(PTY, "asking")
+    host = LocalPtyHost()
+    shown = prompts.unreadable((await host.state(PTY))["at"], prompts.UNSEEN_WHY)
+    await host.answer(PTY, shown.id, (prompts.ESCAPE,), ends_turn=True)
+    assert typed == [(PTY, prompts.ESCAPE)]
+
+
+async def test_esc_with_no_prompt_file_types_nothing_when_no_dialog_is_on_screen(typed, screen):
+    screen.text = "? for shortcuts"
+    agent_state.set_state(PTY, "asking")
+    host = LocalPtyHost()
+    shown = prompts.unreadable((await host.state(PTY))["at"], prompts.UNSEEN_WHY)
+    with pytest.raises(StalePrompt):
+        await host.answer(PTY, shown.id, (prompts.ESCAPE,))
+    assert typed == []
+
+
+async def test_an_allow_is_not_typed_when_the_dialog_shows_a_longer_command(typed, screen):
+    from remote.service import PromptRefused
+
+    command = "cd C:/repo/a-rather-long-folder-name/inside/another/one/and/more && ls -la"
+    _show({"tool_name": "Bash", "cwd": "C:/repo", "tool_input": {"command": command}})
+    service, session = _terminal_remote_did_not_start()
+    screen.text = BASH_DIALOG.replace("echo hi", command.replace("ls -la", "rm -rf build"))
+    with pytest.raises(PromptRefused) as refused:
+        await service.answer_session(session, "allow")
+    assert prompts.UNPROVEN in str(refused.value) + str(getattr(refused.value, "reason", ""))
+    assert typed == []
+    assert session.waiting and session.prompt is not None
+    await service.answer_session(session, "deny")
+    assert typed == [(PTY, prompts.ESCAPE)]

@@ -12,6 +12,7 @@ from remote.settings import SWITCH_KEYS
 from remote.state import State
 
 WARN_HOUR_SECONDS = 3600.0
+RECENT_POLL_SECONDS = 30.0
 REASONS = {
     "not_set_up": "Turn on Teams or Slack in Settings first.",
     "replies_blocked_admin": "Your administrator has switched off replies to your own chat, so remote control cannot answer you.",
@@ -43,6 +44,32 @@ def reason(state: str) -> str | None:
     return REASONS.get(state)
 
 
+def _link(state: State, channel: str, armed_at: float | None, now: float) -> str:
+    """Whether the chat can reach this computer: a failure wins, and "ok" needs a poll that worked in this window
+    or in the last few seconds before it, since the chats are also polled while the window is closed."""
+    down = state.channel_value(channel, "connection")
+    if down:
+        return "signed_out" if down.get("signed_out") else "unreachable"
+    if armed_at is not None and state.channel_value(channel, "connected") == armed_at:
+        return "ok"
+    polled = state.channel_value(channel, "polled_at")
+    if polled is not None and now - polled <= RECENT_POLL_SECONDS:
+        return "ok"
+    return "checking"
+
+
+def _down_reason(armed: list[dict], down: list[dict]) -> str:
+    """Our words, never the provider's."""
+    if len(down) == len(armed):
+        return "Messages from chat are not reaching this computer."
+    said = [
+        f"{c['name'].title()} is signed out." if c["link"] == "signed_out" else f"Gator can't reach {c['name'].title()}."
+        for c in down
+    ]
+    said += [f"{c['name'].title()} still works." for c in armed if c["link"] == "ok"]
+    return " ".join(said)
+
+
 def compute(state: State, clock: Callable[[], float] = time.time, config: dict | None = None) -> dict:
     config = load_config() if config is None else config
     master = Master(state, clock)
@@ -50,15 +77,16 @@ def compute(state: State, clock: Callable[[], float] = time.time, config: dict |
     enabled = _enabled_channels(config)
     window = master.active()
     blocked = blocker(config)
+    now = clock()
     channels = [
         {
             "name": name,
             "enabled": name in enabled,
             "armed": window and name in enabled and not state.disarmed(name),
+            "link": _link(state, name, record["armed_at"] if window else None, now),
         }
         for name in CHANNELS
     ]
-    now = clock()
     if record is not None and not window:
         pending = any(state.channel_value(name, "expiry_handled") != record["deadline"] for name in enabled)
         name = "expiring" if pending else "expired"
@@ -78,11 +106,10 @@ def compute(state: State, clock: Callable[[], float] = time.time, config: dict |
         name = blocked or "off"
     text = reason(name)
     if name in ("on", "warn_1h", "warn_15m"):
-        for channel in channels:
-            down = state.channel_value(channel["name"], "connection") if channel["armed"] else None
-            if down:
-                name, text = "connection_failed", f"Cannot reach {channel['name'].title()}: {down['reason']}"
-                break
+        armed = [c for c in channels if c["armed"]]
+        down = [c for c in armed if c["link"] in ("signed_out", "unreachable")]
+        if down:
+            name, text = "connection_failed", _down_reason(armed, down)
     return {
         "state": name,
         "reason": text,

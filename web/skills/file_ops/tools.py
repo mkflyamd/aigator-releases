@@ -4,6 +4,7 @@ import base64
 import fnmatch
 import glob as _glob
 import mimetypes
+import codecs
 import os
 import re
 import time
@@ -185,6 +186,67 @@ def _tool_edit_file(
     except Exception as exc:
         return {"error": f"Could not write file: {exc}"}
     return {"ok": True, "path": str(p), "size_bytes": p.stat().st_size}
+
+
+# Text added at the end would break these: they are archives or other binary formats.
+_NOT_TEXT = frozenset(
+    ".doc .docx .docm .xls .xlsx .xlsm .ppt .pptx .pptm .one .odt .ods .odp .pdf .zip .png .jpg .jpeg .gif".split()
+)
+# And these end with a closing tag or bracket, so new content belongs inside it.
+_HAS_AN_END = frozenset(".html .htm .xml .svg .json".split())
+
+
+def _tool_append_file(path: str, content: str, encoding: str = "utf-8") -> dict:
+    """Add text to the end of a plain-text file without rewriting what is there."""
+    if is_secrets_path(path):
+        return {"ok": False, "error": PROTECTED_MSG}
+    p = Path(path)
+    suffix = p.suffix.lower()
+    if suffix in _NOT_TEXT:
+        return {"ok": False, "error": f"append_file only adds to plain-text files, not {suffix} files."}
+    if suffix in _HAS_AN_END:
+        return {
+            "ok": False,
+            "error": f"Text added after the end of a {suffix} file would break it. Use edit_file to insert it "
+            "inside, for example just before </body> in an HTML page.",
+        }
+    try:
+        existed = p.exists()
+        old = p.read_bytes() if existed else b""
+        if old.startswith((b"\xff\xfe", b"\xfe\xff")):
+            encoding = "utf-16-le" if old.startswith(b"\xff\xfe") else "utf-16-be"
+        try:
+            text = old.decode(encoding)
+        except UnicodeDecodeError:
+            text = None
+        if text is None or "\x00" in text:
+            return {"ok": False, "error": f"{path} is not {encoding} text, so nothing was added."}
+        newline = "\r\n" if "\r\n" in text else "\n" if "\n" in text else os.linesep
+        added = content.replace("\r\n", "\n").replace("\n", newline)
+        if text and not text.endswith("\n"):
+            added = newline + added
+        # utf-8-sig would put a second byte order mark in the middle of the file
+        data = added.encode("utf-8" if old and codecs.lookup(encoding).name == "utf-8-sig" else encoding)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("ab") as f:
+            f.write(data)
+        return {"ok": True, "path": str(p), "size_bytes": p.stat().st_size, "created": not existed}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _append_description(work_onedrive: str) -> str:
+    text = (
+        "Add text to the end of a plain-text file (txt, md, csv, log, jsonl), creating it if missing. "
+        "What is already in the file stays as it is. Use this for running logs and journals that get a "
+        "new entry each time, instead of rewriting the file with write_file."
+    )
+    if work_onedrive:
+        text += (
+            f" The user's work OneDrive syncs to {work_onedrive}: files there are ordinary local files "
+            "you can read and change, and OneDrive uploads the change by itself."
+        )
+    return text
 
 
 def _tool_write_file(path: str, content: str, encoding: str = "utf-8") -> dict:
@@ -436,6 +498,22 @@ TOOL_DEFS = [
         },
     },
     {
+        "name": "append_file",
+        "description": _append_description(os.environ.get("OneDriveCommercial", "")),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Absolute path to the file"},
+                "content": {"type": "string", "description": "Text to add at the end"},
+                "encoding": {
+                    "type": "string",
+                    "description": "Text encoding of the file (default utf-8)",
+                },
+            },
+            "required": ["path", "content"],
+        },
+    },
+    {
         "name": "list_dir",
         "description": (
             "List directory contents. Returns name, type (file/dir), size_bytes, modified_iso. "
@@ -508,6 +586,7 @@ TOOL_STATUS = {
     "read_file": "Reading file...",
     "edit_file": "Editing file...",
     "write_file": "Writing file...",
+    "append_file": "Adding to file...",
     # "delete_file": "Deleting file...",  # disabled
     "list_dir": "Listing directory...",
     "glob_files": "Searching files...",
@@ -518,6 +597,7 @@ TOOL_HANDLERS = {
     "read_file": _tool_read_file,
     "edit_file": _tool_edit_file,
     "write_file": _tool_write_file,
+    "append_file": _tool_append_file,
     # "delete_file": _tool_delete_file,  # disabled
     "list_dir": _tool_list_dir,
     "glob_files": _tool_glob_files,

@@ -2,6 +2,7 @@
 
 import asyncio as _asyncio
 import json
+import logging
 
 from fastapi import APIRouter, HTTPException, Request, Depends
 from security import verify_csrf
@@ -9,11 +10,41 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from typing import Literal
 
-from task_queue import enqueue, get_task, list_tasks, cancel_task, get_usage_summary
+from task_queue import enqueue, get_task, list_tasks, cancel_task, get_usage_summary, settle_decided_runs
 import scheduler as sched
 import shared
 
 router = APIRouter()
+_log = logging.getLogger(__name__)
+
+
+async def _waiting_approvals() -> dict[str, int]:
+    try:
+        import task_approvals
+
+        return await task_approvals.waiting_counts()
+    except Exception:
+        _log.warning("could not count the waiting approvals", exc_info=True)
+        return {}
+
+
+async def _settle_decided_runs() -> None:
+    try:
+        await settle_decided_runs()
+    except Exception:
+        _log.warning("could not update the runs whose approvals were decided", exc_info=True)
+
+
+async def _discard_approvals(task_ids: list[str]) -> None:
+    try:
+        import task_approvals
+        import task_drafts
+
+        for task_id in task_ids:
+            await task_approvals.discard_for_task(task_id)
+            await task_drafts.discard_for_task(task_id)
+    except Exception:
+        _log.warning("could not discard saved approvals", exc_info=True)
 
 
 class ConfirmScope(BaseModel):
@@ -54,7 +85,7 @@ async def create_task_endpoint(request: Request):
 async def tasks_summary():
     tasks = await list_tasks(limit=20)
     running = [t for t in tasks if t["status"] == "running"]
-    recent_done = [t for t in tasks if t["status"] in ("done", "failed")][:5]
+    recent_done = [t for t in tasks if t["status"] in ("done", "failed", "needs_you")][:5]
     return {
         "running_count": len(running),
         "recent": [
@@ -71,23 +102,49 @@ async def tasks_summary():
 
 @router.get("/api/tasks")
 async def get_tasks_endpoint():
-    return await list_tasks()
+    await _settle_decided_runs()  # also covers approvals that expired since the last read
+    tasks = await list_tasks()
+    counts = await _waiting_approvals()
+    # A task still waiting on the user stays listed however many newer ones there are.
+    for task_id in counts.keys() - {t["task_id"] for t in tasks}:
+        older = await get_task(task_id)
+        if older:
+            tasks.append(older)
+    for task in tasks:
+        task["pending_approvals"] = counts.get(task["task_id"], 0)
+    return tasks
 
 
 @router.delete("/api/tasks/completed", dependencies=[Depends(verify_csrf)])
 async def clear_completed_tasks():
-    """Delete all completed (done/failed) tasks from the database."""
+    """Clear completed (done/failed) tasks, keeping those with an approval still waiting.
+
+    A scheduled run is only hidden, so its result stays openable from its job.
+    """
     import aiosqlite
     from task_queue import DB_PATH
 
+    # Not _waiting_approvals: an unreadable count must stop the delete, not read as "none waiting".
+    try:
+        import task_approvals
+
+        waiting = await task_approvals.waiting_counts(include_running=True)
+    except Exception:
+        _log.warning("could not count the waiting approvals", exc_info=True)
+        raise HTTPException(503, "Gator could not check for waiting approvals. Nothing was cleared.")
     async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute("SELECT task_id FROM tasks WHERE status IN ('done', 'failed')") as rows:
-            ids = [r[0] for r in await rows.fetchall()]
-        cur = await db.execute("DELETE FROM tasks WHERE status IN ('done', 'failed')")
+        query = "SELECT task_id FROM tasks WHERE status IN ('done', 'failed') AND cleared IS NOT 1"
+        async with db.execute(query) as rows:
+            ids = [r[0] for r in await rows.fetchall() if r[0] not in waiting]
+        scheduled = await sched.scheduled_task_ids()
+        kept = [i for i in ids if i in scheduled]
+        removed = [i for i in ids if i not in scheduled]
+        await db.executemany("UPDATE tasks SET cleared = 1 WHERE task_id = ?", [(i,) for i in kept])
+        await db.executemany("DELETE FROM tasks WHERE task_id = ?", [(i,) for i in removed])
         await db.commit()
-        deleted = cur.rowcount
-    await sched.delete_run_nodes(ids)
-    return {"deleted": deleted}
+    await _discard_approvals(removed)
+    await sched.delete_run_nodes(removed)
+    return {"deleted": len(ids)}
 
 
 @router.get("/api/tasks/{task_id}")
@@ -117,7 +174,73 @@ async def get_task_status(task_id: str):
         task["drafts"] = await task_drafts.list_for_task(task_id)
     except Exception:
         task["drafts"] = []
+    try:
+        import task_approvals
+
+        task["approvals"] = await task_approvals.list_for_task(task_id)
+    except Exception:
+        _log.warning("could not list the saved approvals of task %s", task_id, exc_info=True)
+        task["approvals"] = []
     return task
+
+
+@router.post("/api/approvals/{approval_id}/approve", dependencies=[Depends(verify_csrf)])
+async def approve_saved_action(approval_id: str):
+    """Run an action a background run saved for approval. The user's click is the approval."""
+    import task_approvals
+
+    import page_approvals
+    import shared_changes
+
+    row = await task_approvals.claim(approval_id)
+    if row is None:
+        raise HTTPException(409, "This request is no longer open. It was already handled, or it expired.")
+    async with shared_changes.one_at_a_time(row):
+        # read again: an edit written while this one waited may have moved its version
+        row["details"] = (await task_approvals.get(approval_id))["details"]
+        try:
+            problem = await _asyncio.to_thread(task_approvals.source_problem, row)
+        except task_approvals.SourceUnreadable:
+            await task_approvals.release(approval_id)
+            thing = "page" if row["tool"] in page_approvals.PAGE_TOOLS | {"update_onenote_page"} else "file"
+            raise HTTPException(503, f"Gator could not check the {thing} just now, so nothing was done. Try again.")
+        try:
+            from app import execute_tool
+
+            if problem:
+                result = {"error": problem}
+            elif row["tool"] == "file_upload":  # the tool would ask again for the local file the card showed
+                result = await _asyncio.to_thread(shared_changes.upload, row)
+            else:
+                result = await execute_tool(row["tool"], row["inputs"], task_id=row["task_id"])
+        except Exception as exc:
+            # The call may have reached Microsoft 365 before it broke.
+            _log.exception("saved action %s did not return", approval_id)
+            result = {"error": str(exc), "ambiguous": True}
+        outcome = task_approvals.outcome_of(result)
+        try:
+            await task_approvals.finish(approval_id, outcome["outcome"], outcome)
+        except Exception:
+            _log.exception("could not save the outcome of approval %s", approval_id)
+        # a partly written edit failed, and still moved the file on
+        if outcome["outcome"] == task_approvals.APPROVED or shared_changes.wrote_something(result):
+            try:
+                await shared_changes.follow_own_write(row)
+            except Exception:
+                _log.warning("could not move the other saved edits on from approval %s", approval_id,
+                             exc_info=True)
+    await _settle_decided_runs()
+    return {"approval_id": approval_id, "status": outcome["outcome"], "result": outcome}
+
+
+@router.post("/api/approvals/{approval_id}/skip", dependencies=[Depends(verify_csrf)])
+async def skip_saved_action(approval_id: str):
+    import task_approvals
+
+    if not await task_approvals.skip(approval_id):
+        raise HTTPException(409, "This request is no longer open. It was already handled, or it expired.")
+    await _settle_decided_runs()
+    return {"approval_id": approval_id, "status": task_approvals.SKIPPED}
 
 
 @router.post("/api/tasks/{task_id}/cancel")
@@ -136,6 +259,7 @@ async def delete_task(task_id: str):
         await db.commit()
         if cur.rowcount == 0:
             raise HTTPException(404, "task not found")
+    await _discard_approvals([task_id])
     await sched.delete_run_nodes([task_id])
     return {"deleted": True}
 

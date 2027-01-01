@@ -1,0 +1,15 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────
+Bash command
+ Tip: auto mode handles these prompts for you — choose "switch to auto mode" below
+
+   echo one > a.txt
+ Write "one" t a.txt
+
+Doyouwanttoproceed?
+❯1.Yes
+2.Yes,andalwaysallowaccesstoC:\repo
+fromthisproject
+3.Yes,andswitchtoautomode ·automodehandlesthesepromptsforyou
+4.No
+
+Esctocancel·Tabtoamend

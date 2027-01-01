@@ -84,18 +84,23 @@ async def test_the_greeting_has_the_tips_and_help_repeats_them_under_a_fresh_pre
     await say(w, "@gator hi")
     await say(w, "@gator help")
     greeting, helped = w.channel.posted
-    assert greeting.startswith(f"[{commands.CROC} Gator] On watch. Type a request, no @gator needed.\n\n• @gator/hi to ")
+    assert greeting.startswith(
+        f"[{commands.CROC} Gator] On watch. Type a request, no @gator needed.\n\n"
+        "No other agents are running. You are talking to Gator.\n\nAlso:\n• @gator/summon to "
+    )
     assert greeting.endswith("It closes after 30 minutes of quiet.")
-    assert helped.startswith("[\U0001F40A Gator] Here is what you can type.\n\nNext:\n")
+    assert helped.startswith("[\U0001F40A Gator] Here is what you can type.\n\nEvery day:\n• @gator/list ")
     assert "On watch" not in helped and helped.count(commands.CROC) == 1
-    assert helped.endswith("• @gator/bye to close this chat.")
+    assert helped.endswith("• @gator/say to send text that looks like a command.")
 
 
 async def test_help_with_the_chat_closed_tells_the_user_to_tag_every_message(w):
     await baselined(w)
     await say(w, "@gator help")
     helped = w.channel.posted[-1]
-    assert helped.startswith("[\U0001F40A Gator] This chat is closed, so start each message with @gator.\n\nNext:\n")
+    assert helped.startswith("[\U0001F40A Gator] This chat is closed, so start each message with @gator.\n\n• @gator/hi ")
+    assert "Next:" not in helped and "Every day:\n" in helped and "Held messages:\n" in helped
+    assert "Less often:\n" in helped
     assert "• @gator/hi to open this chat, then skip @gator." in helped
     assert "• @gator/stopall to stop everything and turn Remote control off." in helped
     assert "30 minutes" not in helped
@@ -106,7 +111,9 @@ async def test_hi_while_the_chat_is_open_says_so_and_extends_the_window(w):
     w.clock.now += 20 * MINUTE
     await say(w, "@gator hi")
     assert w.channel.posted == [commands.greeting(False), commands.already_open()]
-    assert w.channel.posted[-1].startswith("[\U0001F40A Gator] This chat is already open.\n\nNext:\n")
+    assert w.channel.posted[-1].startswith(
+        "[\U0001F40A Gator] This chat is already open.\n\nNo other agents are running. You are talking to Gator.\n\nNext:\n"
+    )
     w.clock.now += 20 * MINUTE
     await say(w, "run the tests")
     assert w.host.delivered == [("pty-1", "run the tests")]
@@ -277,7 +284,7 @@ async def test_a_message_after_the_quiet_period_is_ignored_and_the_closed_notice
     await say(w, "run the tests")
     await say(w, "run it again")
     assert w.host.delivered == []
-    assert w.channel.posted == [commands.greeting(False), commands.chat_closed_quiet()]
+    assert w.channel.posted == [commands.greeting(False), commands.chat_closed_quiet(), commands.chat_closed_hint(False)]
     assert window_of(w) is None
 
 
@@ -306,15 +313,41 @@ async def test_a_quiet_window_can_be_opened_again(w):
     assert w.host.delivered == [("pty-1", "run the tests")]
 
 
-async def test_a_stale_untagged_message_is_skipped_with_the_notice_and_does_not_extend_the_window(w):
+async def test_a_stale_untagged_message_is_skipped_with_the_notice_and_the_notice_extends_the_window(w):
     await opened(w)
     w.clock.now += 20 * MINUTE
     await say(w, "too old", age=16 * MINUTE)
     assert w.host.delivered == []
     assert w.channel.posted[-1] == commands.stale_skipped(1, 900)
+    assert window_of(w)[1] == pytest.approx(w.clock.now + WINDOW)
     w.clock.now += 11 * MINUTE
     await w.runner.tick()
+    assert window_of(w) is not None
+
+
+async def test_a_waiting_prompt_keeps_the_window_open(w):
+    await opened(w)
+    await say(w, "run the tests")
+    w.clock.now += 5 * MINUTE
+    w.host.states["pty-1"] = {"state": "asking", "at": w.clock.now}
+    w.host.last["pty-1"] = "Which one?"
+    await w.runner.tick()
+    w.clock.now += PROMPT_GRACE_SECONDS
+    await w.runner.tick()
+    assert any("Which one?" in p for p in w.channel.posted)
+    assert window_of(w)[1] == pytest.approx(w.clock.now + WINDOW)
+
+
+async def test_a_keepalive_never_revives_an_expired_window(w):
+    await opened(w)
+    until = window_of(w)[1]
+    w.clock.now += WINDOW + 1
+    w.runner._keep_open()
+    assert window_of(w)[1] == until
+    await w.runner.tick()
     assert window_of(w) is None
+    await say(w, "run the tests")
+    assert w.host.delivered == []
 
 
 # ---------------------------------------------------------------- bye, stop, stop all, switches
@@ -361,6 +394,35 @@ async def test_the_12_hour_deadline_closes_the_window_and_posts_only_the_timeout
     await w.runner.tick()
     assert w.channel.posted == [commands.greeting(False), commands.timed_out(12 * 3600)]
     assert window_of(w) is None
+
+
+async def test_the_12_hour_cap_still_closes_a_window_that_posts_keep_open(w):
+    await opened(w)
+    deadline = w.runner._master.record()["deadline"]
+    while w.clock.now < deadline - 45 * MINUTE:
+        w.clock.now += 25 * MINUTE
+        await w.runner._post("Still working.")
+    assert window_of(w) is not None
+    assert w.runner._master.record()["deadline"] == deadline
+    w.clock.now = deadline + 1
+    await w.runner.tick()
+    assert w.channel.posted[-1] == commands.timed_out(12 * 3600)
+    assert window_of(w) is None
+
+
+async def test_the_turns_off_soon_notice_does_not_extend_the_window(w):
+    await opened(w)
+    deadline = w.runner._master.record()["deadline"]
+    while w.clock.now < deadline - 45 * MINUTE:
+        w.clock.now += 25 * MINUTE
+        await w.runner._post("Still working.")
+    w.clock.now = deadline - 20 * MINUTE
+    await w.runner._post("Still working.")
+    until = window_of(w)[1]
+    w.clock.now = deadline - 10 * MINUTE
+    await w.runner.tick()
+    assert w.channel.posted[-1] == commands.turns_off_soon(900)
+    assert window_of(w)[1] == until
 
 
 # ---------------------------------------------------------------- restart
@@ -586,13 +648,12 @@ def test_every_message_ends_with_a_next_block_of_one_to_three_options(key):
     if key in NO_NEXT_KEYS:
         assert "Next:" not in _deck()[key]
         return
-    options, rest = _next_block(_deck()[key])
     if key in TIPS_KEYS:
-        assert len(options) == len(commands.SPECS) + (0 if key == "help_open" else 1)
-        assert rest == []
-    else:
-        assert 1 <= len(options) <= 3
-        assert rest == []
+        assert "Next:" not in _deck()[key] and "Held messages:\n" in _deck()[key]
+        return
+    options, rest = _next_block(_deck()[key])
+    assert 1 <= len(options) <= 3
+    assert rest == []
 
 
 @pytest.mark.parametrize("key", list(_deck()))
@@ -614,10 +675,13 @@ def test_wordplay_lives_only_in_the_greeting_and_bye_lines():
 def test_the_deck_texts_match_the_copy():
     deck = _deck()
     reopen = "Next:\n• `@gator/hi` to open it again."
-    assert deck["closed"] == f"[{commands.CROC} Gator] Chat closed after 30 minutes of quiet.\n\n{reopen}"
+    assert deck["closed"] == (
+        f"[{commands.CROC} Gator] Chat closed after 30 minutes of quiet. Start messages with @gator until you reopen it.\n\n{reopen}"
+    )
     assert deck["bye"] == f"[{commands.CROC} Gator] Chat closed. Gator out.\n\n{reopen}"
     assert deck["already_open"] == (
-        "[\U0001F40A Gator] This chat is already open.\n\nNext:\n• Type a request to run it.\n• `@gator/help` to see all options."
+        "[\U0001F40A Gator] This chat is already open.\n\nNo other agents are running. You are talking to Gator.\n\n"
+        "Next:\n• Type a request to run it.\n• `@gator/help` to see all options."
     )
     assert deck["stale_one"] == (
         "[\U0001F40A Gator] Not sent: a message you sent while AI Gator was off, because it was more than 15 minutes old.\n\n"
@@ -742,7 +806,11 @@ async def test_everything_a_whole_session_posts_carries_the_prefix_and_a_next_bl
     assert agent_replies == [commands.agent_result("Claude", "remote-1", "Waiting for your answer.", "Which one?", True, project="Budget")[0]]
     no_next = [p for p in w.channel.posted if "\n\nNext:\n" not in p]
     assert all(
-        p.startswith(_AGENT) or p.startswith(_BASE + "] 1 session") or p.startswith(_BASE + "] On watch.")
+        p.startswith(_AGENT)
+        or p.startswith(_BASE + "] 1 session")
+        or p.startswith(_BASE + "] On watch.")
+        or p.startswith(_BASE + "] Here is what you can type.")
+        or p.startswith(_BASE + "] This chat is closed, so start each message with @gator.")
         for p in no_next
     )
 
@@ -874,7 +942,7 @@ async def test_on_each_channel_untagged_text_is_ignored_before_hi_and_after_bye(
     after = chat.say(4, "run the tests", clock.now)
     await _history(runner, chat, after, bye, hi, before)
     assert host.delivered == []
-    assert len(chat.posts()) == 2
+    assert len(chat.posts()) == 3
 
 
 async def test_on_each_channel_with_the_gate_off_the_window_works_and_nothing_is_posted(tmp_path, chat, autosend_gate):
@@ -958,7 +1026,7 @@ def test_the_adapters_send_a_multi_line_croc_message_intact(tmp_path, chat):
         assert lines[-1] == QUIET_NOTE
     else:
         assert sent[1]["text"] == text
-        assert text.count("\n") == sent[1]["text"].count("\n") == len(commands.SPECS) + 3
+        assert text.count("\n") == sent[1]["text"].count("\n") == len(commands.GREETING_LINES) + 6
 
 
 def test_tp_teams_send_survives_an_emoji_under_a_cp1252_console(monkeypatch):
@@ -1116,14 +1184,12 @@ async def test_too_long_is_said_every_time_and_the_attachment_line_once_per_wind
     assert w.host.delivered == []
 
 
-async def test_a_held_back_message_does_not_slide_the_window(w):
+async def test_a_held_back_message_is_not_run_and_its_notice_keeps_the_window_open(w):
     await opened(w)
     w.clock.now += 20 * MINUTE
     await say(w, LONG)
-    w.clock.now += 11 * MINUTE
-    await say(w, "run the tests")
     assert w.host.delivered == []
-    assert commands.chat_closed_quiet() in w.channel.posted
+    assert window_of(w)[1] == pytest.approx(w.clock.now + WINDOW)
 
 
 async def test_the_plain_line_is_not_posted_once_remote_control_is_stopped(w):
@@ -1237,3 +1303,12 @@ async def test_slack_reads_the_users_own_message(tmp_path, slack):
     hi = await _window_on(runner, slack, clock)
     await _history(runner, slack, slack.say(2, "run the tests", clock.now), hi)
     assert host.delivered == [("pty-1", "run the tests")]
+
+
+async def test_progress_notes_do_not_keep_a_stuck_turns_chat_open_for_good(w):
+    await opened(w)
+    await say(w, "go")
+    for _ in range(3 * 12):
+        w.clock.now += 5 * MINUTE
+        await w.runner.tick()
+    assert window_of(w) is None

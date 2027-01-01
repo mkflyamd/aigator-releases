@@ -1,5 +1,7 @@
 """Summon: the numbered list, picking an agent by number or name, the sticky target, and every way it lets go."""
 
+import re
+
 import pytest
 
 from remote import commands
@@ -122,6 +124,26 @@ async def test_a_number_picks_a_live_agent_and_plain_text_goes_to_it(pw):
     await pw.say("please rebase")
     assert pw.gateway.sent == [("MergeBrain", "please rebase", "Teams chat")]
     assert pw.host.n == 0
+
+
+async def test_hi_numbers_the_agents_so_a_number_in_the_greeting_picks_one(pw):
+    await baselined(pw)
+    await pw.say("@gator/hi")
+    text = last(pw)
+    assert "1. Gator · live\n2. MergeBrain · live\n3. Design Head · asleep" in text
+    assert "Reply with a number, or a name without spaces." in text
+    await pw.say("2")
+    assert last(pw) == commands.summon_now_talking("MergeBrain")
+
+
+async def test_hi_with_nobody_left_running_drops_an_older_pick_list(pw):
+    await baselined(pw)
+    await pw.say("@gator/summon")
+    pw.gateway.listed.clear()
+    await pw.say("@gator/hi")
+    await pw.say("2")
+    assert commands.summon_now_talking("MergeBrain") not in pw.channel.posted
+    assert pw.gateway.sent == []
 
 
 async def test_a_name_picks_without_a_list_being_asked_for_first(pw):
@@ -431,10 +453,19 @@ def test_the_word_after_the_tag_is_a_command_only_if_the_table_has_it():
     assert {"summon", "summonall"} <= set(commands.COMMAND_WORDS)
 
 
+def test_help_files_each_command_under_its_group_heading():
+    blocks = commands.help_text(chat_open=True, ticks=False).split("\n\n")
+    for group in commands.HELP_GROUPS:
+        block = next(b for b in blocks if b.startswith(f"{group}:\n"))
+        listed = set(re.findall(r"@gator/([\w-]+) to ", block))
+        assert listed == {spec.word for spec in commands.SPECS if spec.group == group}
+    assert "@gator/hi" not in commands.help_text(chat_open=True) and "@gator/help" not in commands.help_text(True)
+
+
 def test_hi_says_open_this_chat_only_while_it_is_closed():
     assert "`@gator/hi` to open this chat, then skip @gator." in commands.help_text(chat_open=False).replace("\n• ", "\n")
     open_text = commands.help_text(chat_open=True)
-    assert "open this chat" not in open_text and "keep this chat open" in open_text
+    assert "open this chat" not in open_text and "@gator/hi" not in open_text
 
 
 def test_a_word_after_cancel_or_send_anyway_is_text_unless_it_follows_the_second_at():
