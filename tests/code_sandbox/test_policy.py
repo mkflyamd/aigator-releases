@@ -30,14 +30,28 @@ def test_no_policy_file_allows_host_commands(policy_file):
     assert pol.load_policy().host_shell == "allow"
 
 
+def test_managed_policy_without_auto_approve_turns_it_off(policy_file):
+    policy_file.write_text('{"network": "deny"}')
+    assert pol.load_policy().auto_approve == "deny"
+
+
+def test_managed_policy_can_allow_auto_approve(policy_file):
+    policy_file.write_text('{"auto_approve": "allow"}')
+    assert pol.load_policy().auto_approve == "allow"
+
+
+def test_no_policy_file_allows_auto_approve(policy_file):
+    assert pol.load_policy().auto_approve == "allow"
+
+
 def test_valid_file_is_parsed(policy_file):
     policy_file.write_text('{"code_runner": "disabled", "network": "deny", "filesystem": "strict", "require_sandbox": true}')
-    assert pol.load_policy() == pol.Policy("disabled", "deny", "strict", True, host_shell="deny")
+    assert pol.load_policy() == pol.Policy("disabled", "deny", "strict", True, host_shell="deny", auto_approve="deny")
 
 
 def test_partial_file_keeps_defaults_for_missing_keys(policy_file):
     policy_file.write_text('{"network": "deny"}')
-    assert pol.load_policy() == pol.Policy("enabled", "deny", "ask", False, host_shell="deny")
+    assert pol.load_policy() == pol.Policy("enabled", "deny", "ask", False, host_shell="deny", auto_approve="deny")
 
 
 @pytest.mark.parametrize("text", [
@@ -113,7 +127,7 @@ def test_cache_follows_mtime(policy_file):
     policy_file.write_text('{"network": "ask", "filesystem": "strict"}')
     st = policy_file.stat()
     os.utime(policy_file, ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000))
-    assert pol.load_policy() == pol.Policy("enabled", "ask", "strict", False, host_shell="deny")
+    assert pol.load_policy() == pol.Policy("enabled", "ask", "strict", False, host_shell="deny", auto_approve="deny")
 
 
 def test_policy_paths_per_platform(monkeypatch):

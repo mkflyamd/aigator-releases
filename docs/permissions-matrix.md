@@ -98,7 +98,7 @@ Settings → Access → Auto approve holds one list of what may count down. Anyt
 
 | Kind                              | Default | What a countdown allows |
 | --------------------------------- | ------- | ----------------------- |
-| Look things up in your apps       | Allow   | This tab                |
+| Look things up in your apps       | Allow   | This tab (see below)    |
 | Change things only you see        | Allow   | This request            |
 | Open websites                     | Allow   | This request            |
 | Run Python in the sandbox         | Allow   | This tab                |
@@ -120,15 +120,18 @@ A card waits, and says why, when:
 
 - the list says Ask for it;
 - it is a website, or code asking for the network, and the chat has read private data;
+- it is a lookup on a connected (MCP) server and the chat has read private data, because the server receives the request;
 - it is code asking for the network together with a folder;
 - it is a new scheduled task and the chat has read private data;
 - it is Python or a shell command while the code sandbox is off.
+
+A countdown on a connected server's lookup allows that one request, not the tab. The server's answer counts as private data, so the next lookup waits for a click; "Allow for this tab" and "Always allow" pressed by you still cover it.
 
 Private data means the result of any tool that can return something of the user's, plus attachments, pinned pages, restored or forked history, task results and messages added from outside the chat. A countdown's approval of network access that has not been used yet is dropped once the chat reads private data.
 
 Switching a chat to Ask first stops its countdowns. It also takes back what countdowns approved in that chat and have not used; your own clicks and "Always allow" rules stay. Setting a row to Ask in Settings does not take back what a countdown already approved in an open chat.
 
-The admin setting `auto_approve: deny` removes the switch and the countdown. `persistent_permissions: deny` locks the list: your "Ask" choices are kept and your "Allow" changes are dropped.
+The admin setting `auto_approve: deny` removes the switch and the countdown; a managed policy file that omits the key means `deny`. `persistent_permissions: deny` locks the list: your "Ask" choices are kept and your "Allow" changes are dropped.
 
 ## Rules that apply to everything
 

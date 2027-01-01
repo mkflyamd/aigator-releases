@@ -150,6 +150,14 @@ def test_runners_ask_while_the_sandbox_is_off(monkeypatch, kind):
     assert auto_approve.still_asking(TAB, kind) == "No countdown: the code sandbox is off."
 
 
+def test_a_lookup_that_sends_to_a_server_stops_counting_down_after_private_data():
+    assert auto_approve.countdown(TAB, "read", sends_out=True) == ONCE
+    auto_approve.note_private_read(TAB)
+    assert auto_approve.countdown(TAB, "read", sends_out=True) is None
+    assert auto_approve.still_asking(TAB, "read", sends_out=True).startswith("No countdown: this chat has read")
+    assert auto_approve.countdown(TAB, "read") == THIS_TAB
+
+
 def test_extra_access_counts_down_unless_data_could_leave():
     auto_approve.set_setting("access", "allow")
     assert auto_approve.access_countdown(TAB, ["f"], []) == ONCE

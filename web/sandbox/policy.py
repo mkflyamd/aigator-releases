@@ -122,6 +122,7 @@ def parse_policy(text: str) -> Policy:
                 raise ValueError(f"invalid value for {key}")
             values[key] = value
     values.setdefault("host_shell", "deny")  # a managed install opts in to host commands
+    values.setdefault("auto_approve", "deny")  # and to cards that approve themselves
     if "require_sandbox" in data:
         if not isinstance(data["require_sandbox"], bool):
             raise ValueError("require_sandbox must be true or false")

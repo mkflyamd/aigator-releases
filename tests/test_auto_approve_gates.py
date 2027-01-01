@@ -11,6 +11,7 @@ import pytest
 
 import app  # noqa: F401  (builds the tool registry)
 import data_sources as ds
+import shared
 from agent_loop import (
     _await_failover_consent,
     _failover_allowed,
@@ -70,7 +71,9 @@ async def _call(name, inputs=None, *, calls=None, allow=False, countdown=False, 
             continue
         events.append(event)
         if event["kind"] == "browser_confirm":
-            resolve_browser_confirm(event["confirm_id"], allow, countdown=countdown)
+            # The page sends the scope its countdown named.
+            scope = event["countdown"]["scope"] if countdown and "countdown" in event else None
+            resolve_browser_confirm(event["confirm_id"], allow, scope, countdown=countdown)
     return await task, events
 
 
@@ -99,6 +102,36 @@ async def test_a_read_shows_a_card_that_counts_down():
     assert card["countdown"] == THIS_TAB and "auto_note" not in card
     assert card["auto_label"] == "Outlook mail (read)" and card["call_id"] == "c1"
     assert calls == []  # the card was denied: only an answer runs the tool
+
+
+@pytest.fixture
+def _mcp_lookups(monkeypatch):
+    monkeypatch.setitem(shared.SKILL_TOOLS_MAP, "mcp-srv", ["srv__list", "srv__get"])
+    for name in ("srv__list", "srv__get"):
+        monkeypatch.setitem(shared.MCP_TOOL_CLASSIFIERS, name, lambda kw: "read")
+
+
+async def test_a_connected_tool_lookup_is_approved_once_and_the_next_one_waits(_mcp_lookups):
+    calls = []
+    _, events = await _call("srv__list", calls=calls, allow=True, countdown=True)
+    assert _card(events)["countdown"] == ONCE
+    _, events = await _call("srv__get", calls=calls)
+    card = _card(events)
+    assert "countdown" not in card and "this server could receive it" in card["auto_note"]
+    assert calls == ["srv__list"]
+
+
+async def test_a_connected_tool_lookup_waits_after_private_data_is_read(_mcp_lookups):
+    await _call("search_email", allow=True)
+    _, events = await _call("srv__list")
+    assert "countdown" not in _card(events) and "read your private data" in _card(events)["auto_note"]
+
+
+async def test_allowing_a_connected_server_for_the_tab_by_hand_still_covers_it(_mcp_lookups):
+    auto_approve.note_private_read(TAB)
+    await _call("srv__list", allow=True)
+    _, events = await _call("srv__get")
+    assert _cards(events) == []
 
 
 async def test_a_shared_change_has_no_countdown_while_the_list_says_ask():

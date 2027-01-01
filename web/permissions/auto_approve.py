@@ -197,11 +197,17 @@ def _sandbox_on() -> bool:
 _FOR_THE_TAB = frozenset({"read", "python", "shell", "failover"})
 
 
-def countdown(context_id: str | None, kind_id: str | None) -> dict | None:
-    """How a card of this kind may approve itself in this chat; None when it must wait."""
-    if not context_id or not available() or setting(kind_id) != ALLOW or still_asking(context_id, kind_id):
+def countdown(context_id: str | None, kind_id: str | None, *, sends_out: bool = False) -> dict | None:
+    """How a card of this kind may approve itself in this chat; None when it must wait.
+
+    `sends_out`: the call hands its arguments to a connected (MCP) server.
+    """
+    if (not context_id or not available() or setting(kind_id) != ALLOW
+            or still_asking(context_id, kind_id, sends_out=sends_out)):
         return None
-    return {"seconds": SECONDS, "scope": "tab" if kind_id in _FOR_THE_TAB else "once"}
+    # A server lookup's result is private data, so a countdown may not cover the next one.
+    for_tab = kind_id in _FOR_THE_TAB and not sends_out
+    return {"seconds": SECONDS, "scope": "tab" if for_tab else "once"}
 
 
 def card_fields(context_id, kind_id, label: str, timer: dict | None, note: str, call_id: str = "") -> dict:
@@ -256,11 +262,13 @@ def no_longer_covers(context_id: str | None, request) -> bool:
 _PRIVATE_DATA_NOTE = ("No countdown: this chat has read your private data, "
                       "and a website could receive it.")
 _FILES_AND_NETWORK_NOTE = "No countdown: this code gets your files and the network together."
+_PRIVATE_SERVER_NOTE = ("No countdown: this chat has read your private data, "
+                        "and this server could receive it.")
 _PRIVATE_TASK_NOTE = ("No countdown: this chat has read your private data, "
                       "and a scheduled task could send it on.")
 
 
-def still_asking(context_id: str | None, kind_id: str | None) -> str:
+def still_asking(context_id: str | None, kind_id: str | None, *, sends_out: bool = False) -> str:
     """Why a card has no countdown; "" when there is nothing to explain."""
     kind = _BY_ID.get(kind_id)
     if not context_id or not available() or kind is None or kind.locked:
@@ -269,6 +277,8 @@ def still_asking(context_id: str | None, kind_id: str | None) -> str:
         return "No countdown: your list says Ask for this."
     if kind_id == "websites" and has_read_private(context_id):
         return _PRIVATE_DATA_NOTE
+    if sends_out and kind_id == "read" and has_read_private(context_id):
+        return _PRIVATE_SERVER_NOTE
     if kind_id == "schedule" and has_read_private(context_id):
         return _PRIVATE_TASK_NOTE
     if kind_id in ("python", "shell") and not _sandbox_on():

@@ -874,7 +874,8 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                                        allow_label=None, deny_label=None, diagram=None,
                                        category=None, subject="", default_scope="tab",
                                        auto_kind: str | None, auto_label: str = "", call_id: str = "",
-                                       also: tuple[str, ...] = (), outline=None) -> str:
+                                       also: tuple[str, ...] = (), outline=None,
+                                       sends_out: bool = False) -> str:
         """Suspend execution, ask user to allow/cancel.
 
         Returns "" when denied, else the scope that took effect ("always", "tab", "once"),
@@ -889,8 +890,9 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         try:
             evt = {"kind": "browser_confirm", "confirm_id": confirm_id, "action": action}
             evt.update(auto_approve.card_fields(
-                context_id, auto_kind, auto_label, auto_approve.countdown(context_id, auto_kind),
-                auto_approve.still_asking(context_id, auto_kind), call_id))
+                context_id, auto_kind, auto_label,
+                auto_approve.countdown(context_id, auto_kind, sends_out=sends_out),
+                auto_approve.still_asking(context_id, auto_kind, sends_out=sends_out), call_id))
             for k, v in (("title", title), ("allow_label", allow_label), ("deny_label", deny_label),
                          ("diagram", diagram), ("outline", outline)):
                 if v:
@@ -954,7 +956,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                     category=None if source.per_call else category, subject=subject,
                     auto_kind=auto_kind,
                     auto_label=auto_approve.source_label(source.group_label or source.label, auto_kind),
-                    call_id=tc.id, also=source.group_keys or (),
+                    call_id=tc.id, also=source.group_keys or (), sends_out=source.key.startswith("mcp:"),
                 )
                 if granted:
                     note = _SCOPE_NOTE.get(granted, "allowed")
