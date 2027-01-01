@@ -361,19 +361,54 @@ const ok = (body) => ({ ok: true, json: async () => body });
     0,
     shared,
   );
-  assert.deepStrictEqual([t.kicker, t.said], ['Saved', 'It was saved.']);
+  assert.deepStrictEqual([t.kicker, t.said], ['Uploaded', 'It was uploaded.']);
   assert.strictEqual(t.byClass('approval-status')[0].children[1].href, 'https://x/report');
+  const summaryOf = (c) => c.byClass('approval-full')[0].children[0].textContent;
+  assert.strictEqual(summaryOf(build(shared, ok({}))), "Show the file's location");
+  // An upload still in flight says so.
+  t = build(shared, new Promise(() => {}));
+  t.byClass('approval-actions')[0].children[0].listeners.click();
+  await tick();
+  assert.deepStrictEqual(
+    [
+      t.byClass('approval-actions')[0].children[0].textContent,
+      t.byClass('approval-kicker')[0].textContent,
+    ],
+    ['Uploading\u2026', 'Uploading'],
+  );
+  // Not knowing whether it went through, there is somewhere to look.
+  const noAnswer = ok({ status: 'failed', result: { unconfirmed: true } });
+  const linkAfter = (c) => {
+    const a = c.byClass('approval-status')[0].children[1];
+    return [a.textContent, a.href];
+  };
+  assert.deepStrictEqual(linkAfter(await kickerAfter(noAnswer, 0, shared)), [
+    'Open the folder',
+    'https://contoso.sharepoint.com/reports',
+  ]);
 
   const edit = { ...shared, details: { ...shared.details, action: 'update' } };
   t = build(edit, ok({}));
   assert.strictEqual(t.byClass('approval-actions')[0].children[0].textContent, 'Approve change');
+  assert.strictEqual(summaryOf(t), 'Show exactly what will be saved');
   t = await kickerAfter(ok({ status: 'approved', result: {} }), 0, edit);
+  assert.deepStrictEqual([t.kicker, t.said], ['Saved', 'It was saved.']);
   assert.strictEqual(
     t.byClass('approval-status')[0].children[1].href,
     'https://contoso.sharepoint.com/reports',
   );
   t = await kickerAfter(ok({ status: 'failed', result: { unconfirmed: true } }), 0, edit);
   assert.strictEqual(t.said, 'Check it before you try again.');
+  assert.deepStrictEqual(linkAfter(t), ['Open it', 'https://contoso.sharepoint.com/reports']);
+  // A slide number names the place; it is not something the text goes after.
+  const deck = {
+    ...edit,
+    details: { ...edit.details, changes: [{ op: 'context', text: 'Slide 3' }] },
+  };
+  assert.strictEqual(
+    build(deck, ok({})).byClass('approval-change-context')[0].textContent,
+    'Slide 3',
+  );
 
   // Asking again for a card that is already in the chat still takes the user to it.
   const existing = new El('section');

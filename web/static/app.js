@@ -6816,7 +6816,9 @@ function _approvalPageChange(details) {
   const changes = details.changes || [];
   if (changes.length) {
     const list = add(box, 'div', 'approval-changes', '');
-    const lead = { add: '+ ', remove: '\u2212 ', context: 'After: ' };
+    // On a saved change the context line is a slide number, not something the text goes after.
+    const after = details.kind === 'change' ? '' : 'After: ';
+    const lead = { add: '+ ', remove: '\u2212 ', context: after };
     changes.forEach((c) => {
       add(list, 'div', 'approval-change approval-change-' + c.op, (lead[c.op] || '') + c.text);
     });
@@ -6841,7 +6843,9 @@ function _approvalPageChange(details) {
     details.links.forEach((url) => add(box, 'div', 'approval-link', url));
   }
   const full = add(box, 'details', 'approval-full', '');
-  add(full, 'summary', '', 'Show exactly what will be saved');
+  const summary =
+    details.action === 'upload' ? "Show the file's location" : 'Show exactly what will be saved';
+  add(full, 'summary', '', summary);
   add(full, 'pre', 'approval-source', details.source || '');
   return box;
 }
@@ -6851,13 +6855,14 @@ function _buildApprovalCard(a) {
   const page = details.kind === 'page';
   // Something written where others see it: an upload, a team notebook or a shared deck.
   const shared = details.kind === 'change';
+  const upload = details.action === 'upload';
   // A saved file move or copy only ever copies.
   const verbs = shared
     ? {
-        approve: details.action === 'upload' ? 'Approve upload' : 'Approve change',
+        approve: upload ? 'Approve upload' : 'Approve change',
         skip: 'Skip',
-        busy: 'Saving\u2026',
-        done: 'Saved',
+        busy: upload ? 'Uploading\u2026' : 'Saving\u2026',
+        done: upload ? 'Uploaded' : 'Saved',
         note: 'A task that runs on its own cannot change what others see without you. Nothing has changed yet.',
         failedNote: 'If you still want this, check it, then run the task again.',
       }
@@ -7010,12 +7015,14 @@ function _buildApprovalCard(a) {
   const showResult = (outcome, r) => {
     if (shared) {
       if (r.unconfirmed) {
-        setState('unconfirmed', 'Check it before you try again.');
+        const text = upload ? 'Open the folder' : 'Open it';
+        setState('unconfirmed', 'Check it before you try again.', { url: details.link_url, text });
       } else if (outcome === 'failed') {
         setState('failed', r.message || 'It did not go through.');
       } else {
-        const url = r.dest_url || (details.action === 'upload' ? '' : details.link_url);
-        setState('approved', 'It was saved.', { url, text: 'Open it' });
+        const url = r.dest_url || (upload ? '' : details.link_url);
+        const said = upload ? 'It was uploaded.' : 'It was saved.';
+        setState('approved', said, { url, text: 'Open it' });
       }
       return;
     }

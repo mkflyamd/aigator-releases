@@ -137,6 +137,15 @@ async def test_an_upload_to_a_shared_folder_waits_for_approval(world, report):
     assert details["source"] == str(report.resolve())
 
 
+async def test_an_upload_card_says_when_the_folders_owner_is_unknown(world, report, monkeypatch):
+    monkeypatch.setattr(world.drive, "owner_label", lambda *_: "")
+
+    await _run(world, "file_upload", _upload(report))
+
+    where = (await _only_saved())["details"]["where"]
+    assert where == "to Reports (Microsoft 365 did not say whose folder this is)"
+
+
 async def test_an_upload_to_the_users_own_onedrive_runs(world, report):
     await _run(world, "file_upload", _upload(report, "mine"))
 

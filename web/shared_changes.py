@@ -146,7 +146,8 @@ def _upload_card(inputs: dict) -> tuple[dict | None, dict | None]:
     owner = task_approvals._owner_of(drive, folder_id)
     size = os.path.getsize(path)
     return _card(
-        f"Upload {name}", "upload", f"to {folder_name}" + (f" in {owner}" if owner else ""),
+        f"Upload {name}", "upload",
+        f"to {folder_name}" + (f" in {owner}" if owner else " (Microsoft 365 did not say whose folder this is)"),
         [{"op": "add", "text": f"New file {name} ({max(1, round(size / 1024))} KB)"}],
         str(path), {"sha256": _digest(str(path))},
         link_name=task_approvals._plain(folder_name), link_url=folder.get("web_url", ""), upload_name=name,
