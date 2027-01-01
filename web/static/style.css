@@ -19036,6 +19036,11 @@ body.gator-terminal-pushing .dock {
 .mp-add-orphans input {
   margin: 0;
   accent-color: var(--accent);
+  color-scheme: dark;
+}
+[data-theme='light'] .mp-add-trust input,
+[data-theme='light'] .mp-add-orphans input {
+  color-scheme: light;
 }
 .mp-add-trust input {
   width: 16px;
@@ -19159,6 +19164,10 @@ body.gator-terminal-pushing .dock {
 .mp-installed-row:hover {
   background: var(--surface2);
   border-color: var(--border2);
+}
+.mp-installed-row.mp-installed-row-new {
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface1));
+  border-color: var(--accent);
 }
 
 .mp-installed-text {
