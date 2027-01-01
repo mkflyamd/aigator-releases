@@ -1034,6 +1034,9 @@ def text_a_cell_write_removes(item_id: str, drive_id: str, inputs: dict) -> str 
     with _onedrive_pptx_context(item_id, drive_id=drive_id, readonly=True) as (local, _):
         slide = _resolve_slide(Presentation(local), inputs["slide_locator"])
         table = _resolve_table(slide, inputs["table_locator"])
+        columns = len(table.columns)
+        if inputs["col"] >= columns:  # no edit adds a column
+            raise ValueError(f"col {inputs['col']} is out of range (the table has {columns} columns)")
         try:
             return table.cell(inputs["row"], inputs["col"]).text
         except IndexError:

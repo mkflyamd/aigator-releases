@@ -568,3 +568,19 @@ def test_a_word_table_cell_that_could_not_be_written_is_an_error(tmp_path, batch
         result = docx_tools._tool_update_docx(path, "table_update", **write)
 
     assert "ok" not in result and "cell(9,0)" in result["error"]
+
+
+def test_a_column_past_the_table_is_not_written_into_the_next_row(tmp_path):
+    from docx import Document
+
+    document = Document()
+    table = document.add_table(rows=2, cols=2)
+    table.cell(1, 0).text = "keep"
+    path = tmp_path / "d.docx"
+    document.save(path)
+
+    result = docx_tools._tool_update_docx(str(path), "table_update", table_index=0,
+                                          cells=[{"row": 0, "col": 2, "text": "x"}])
+
+    assert "ok" not in result
+    assert Document(path).tables[0].cell(1, 0).text == "keep"

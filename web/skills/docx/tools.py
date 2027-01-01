@@ -1078,6 +1078,20 @@ def _add_runs(paragraph, runs_data):
             )
 
 
+def _table_cell(tbl, row: int, col: int):
+    """The cell a table write at (row, col) lands in; IndexError when the table has no such cell."""
+    from docx.oxml.ns import qn
+    from docx.table import _Cell
+
+    col_els = _get_row_col_elements(tbl._tbl.findall(qn("w:tr"))[row], qn)
+    if col < len(col_els):
+        kind, el = col_els[col]
+        return _Cell(el if kind == "tc" else el.find(".//" + qn("w:tc")), tbl)
+    if col >= len(tbl.columns):  # python-docx would carry on into the next row
+        raise IndexError(f"the table has {len(tbl.columns)} column(s)")
+    return tbl.cell(row, col)  # a grid column number on a row with merged cells
+
+
 def text_a_table_write_removes(item_id: str, table_index: int, cells: list) -> list[str]:
     """The text a table write would overwrite in the document as it is now."""
     from docx import Document
@@ -1087,11 +1101,10 @@ def text_a_table_write_removes(item_id: str, table_index: int, cells: list) -> l
         tables = Document(local).tables
         if not 0 <= table_index < len(tables):
             raise ValueError(f"table_index {table_index} out of range (document has {len(tables)} table(s))")
-        rows = tables[table_index]._tbl.findall(qn("w:tr"))
         found = []
         for cell in cells:
             with contextlib.suppress(IndexError, TypeError, AttributeError):  # no such cell: nothing to lose
-                element = _get_row_col_elements(rows[cell.get("row", 0)], qn)[cell.get("col", 0)][1]
+                element = _table_cell(tables[table_index], cell.get("row", 0), cell.get("col", 0))._tc
                 found.append("".join(node.text or "" for node in element.iter(qn("w:t"))))
         return found
 
@@ -1158,8 +1171,7 @@ def _tool_update_docx(
                 cells=cells,
                 operations=operations,
             )
-            parts = [result, *result.get("results", [])]
-            if any(part.get("ok") or part.get("updated") for part in parts):  # something did change
+            if shared_changes.wrote_something(result):
                 result["_via"] = (
                     "Edited the copy open in Word; OneDrive has not confirmed the upload. Do not say OneDrive is updated."
                 )
@@ -1435,20 +1447,7 @@ def _tool_update_docx(
                         continue
                     r, col, val = c.get("row", 0), c.get("col", 0), c.get("text", "")
                     try:
-                        col_els = _get_row_col_elements(
-                            tbl._tbl.findall(qn("w:tr"))[r], qn
-                        )
-                        if col < len(col_els):
-                            kind, el = col_els[col]
-                            # Wrap raw tc element to get a python-docx Cell object
-                            from docx.table import _Cell
-
-                            cell_obj = _Cell(
-                                el if kind == "tc" else el.find(".//" + qn("w:tc")), tbl
-                            )
-                            _safe_write_cell(cell_obj, val)
-                        else:
-                            tbl.cell(r, col).text = val
+                        _safe_write_cell(_table_cell(tbl, r, col), val)
                         updated += 1
                     except Exception as ce:
                         errors.append(f"cell({r},{col}): {ce}")

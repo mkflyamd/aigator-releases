@@ -137,13 +137,16 @@ def note_tool_result(tool: str, result, inputs: dict | None = None) -> None:
     if _changes_something(tool, inputs or {}):
         target = next((str(inputs[key]) for key in _TARGETS if (inputs or {}).get(key)), tool)
         change = f"change {tool} {target}"
-        # Sent back to name the file by reference: answered once the same tool is saved for approval.
+        # Sent back to name the file by reference: answered once the same tool saves that file for approval.
         if answer.get("pass_reference"):
-            refused[f"redirect {tool}"] = "Not changed: the file open in Office is shared, and nobody was here to approve it."
+            opened = str(answer.get("open_file") or "").lower()
+            refused[f"redirect {tool} {opened}"] = (
+                "Not changed: the file open in Office is shared, and nobody was here to approve it.")
             return
         saved = answer.get("error") == "saved_for_approval"
         if saved:
-            refused.pop(f"redirect {tool}", None)
+            for opened in (str(answer.get("file") or "").lower(), ""):  # "": its name could not be read
+                refused.pop(f"redirect {tool} {opened}", None)
         if saved or not answer.get("error"):
             refused.pop(change, None)
         elif not (is_refusal(answer) or answer.get("approval_required")):

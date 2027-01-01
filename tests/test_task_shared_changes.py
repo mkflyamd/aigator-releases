@@ -637,3 +637,59 @@ async def test_the_card_of_a_word_table_write_shows_what_it_overwrites(world, tm
                                       "cells": [{"row": 0, "col": 1, "text": "98%"}]})
 
     assert _changes(await _only_saved(), "remove") == ["42%"]
+
+
+async def test_saving_another_shared_deck_does_not_clear_the_skipped_open_one(world, monkeypatch):
+    _open_as(monkeypatch, TEAM_URL.replace("Status.pptx", "Other%20deck.pptx"))
+    refused = {}
+    run_outcome.refused_in_run.set(refused)
+
+    await _run(world, "update_pptx", _deck("open"))
+    await _run(world, "update_pptx", _deck("onedrive://" + TEAM_ITEM))
+
+    assert refused
+
+
+async def test_a_column_the_table_does_not_have_is_told_to_the_run_not_saved(world):
+    res = await _run(world, "pptx_write_table_cell", _cell(col=9, text="x"))
+
+    assert "col 9" in res["error"]
+    assert await ta.list_for_task("task-1") == []
+
+
+async def test_a_partly_written_edit_still_moves_the_other_saved_ones_on(world, monkeypatch):
+    async def execute_tool(name, inputs, **kwargs):
+        world.calls.append((name, inputs))
+        world.drive.content += "+"
+        return {"error": "Only 1 of 2 changes were made.", "updated": 1}
+
+    monkeypatch.setattr(app, "execute_tool", execute_tool)
+    await _run(world, "pptx_add_table_row", {"file_path": "onedrive://" + TEAM_ITEM, "slide_locator": 2,
+                                             "table_locator": 0})
+    await _run(world, "pptx_write_table_cell", _cell(text="98%"))
+    one, two = await ta.list_for_task("task-1")
+
+    assert await _approve(one) == ta.FAILED
+    await _approve(two)
+
+    assert [name for name, _ in world.calls] == ["pptx_add_table_row", "pptx_write_table_cell"]
+
+
+def test_the_text_of_the_cell_a_merged_row_write_lands_in_is_shown(tmp_path, monkeypatch):
+    from docx import Document
+    from skills.docx import tools as word
+
+    document = Document()
+    table = document.add_table(rows=1, cols=3)
+    table.cell(0, 0).merge(table.cell(0, 1)).text = "Total"
+    table.cell(0, 2).text = "500"
+    path = tmp_path / "team.docx"
+    document.save(path)
+
+    @contextlib.contextmanager
+    def download(item_id, readonly=False):
+        yield str(path), "Status.docx"
+
+    monkeypatch.setattr(word, "_onedrive_docx_context", download)
+
+    assert word.text_a_table_write_removes(TEAM_ITEM, 0, [{"row": 0, "col": 2, "text": "0"}]) == ["500"]

@@ -221,7 +221,8 @@ async def approve_saved_action(approval_id: str):
             await task_approvals.finish(approval_id, outcome["outcome"], outcome)
         except Exception:
             _log.exception("could not save the outcome of approval %s", approval_id)
-        if outcome["outcome"] == task_approvals.APPROVED:
+        # a partly written edit failed, and still moved the file on
+        if outcome["outcome"] == task_approvals.APPROVED or shared_changes.wrote_something(result):
             try:
                 await shared_changes.follow_own_write(row)
             except Exception:

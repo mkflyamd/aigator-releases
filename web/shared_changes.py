@@ -100,6 +100,22 @@ def _is_shared_address(address: str) -> bool:
     return not (own and unquote(address).lower().startswith(unquote(own).rstrip("/").lower() + "/"))
 
 
+def _open_file_name(tool: str, ref: str) -> str:
+    """The file name of the document open in Office, or "" when it cannot be read."""
+    try:
+        address = _open_file_address(tool, ref)
+    except Exception:
+        return ""
+    return unquote(address).replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def wrote_something(result) -> bool:
+    """True when any part of a tool's answer says a change was made."""
+    result = result if isinstance(result, dict) else {}
+    parts = [result, *(result.get("results") or [])]
+    return any(part.get("ok") or part.get("updated") for part in parts if isinstance(part, dict))
+
+
 def in_own_drive(item_id: str) -> bool:
     try:
         _client(_ONEDRIVE_SCRIPTS).get(f"/me/drive/items/{quote(item_id, safe='')}", params={"$select": "id"})
@@ -258,7 +274,8 @@ def _file_card(tool: str, inputs: dict) -> tuple[dict | None, dict | None]:
     if not ref:
         return None, {"error": "The file open here is shared with other people, and nobody is here to approve "
                                "changing it. Pass its OneDrive reference (onedrive://...) as file_path so the "
-                               "change can be saved for approval.", "pass_reference": True}
+                               "change can be saved for approval.", "pass_reference": True,
+                      "open_file": _open_file_name(tool, str(inputs.get("file_path") or "open"))}
     item = _try_direct_lookup_with_download_url(_client(_ONEDRIVE_SCRIPTS), ref, "")
     if not item or not item.get("drive_id"):
         return _UNDESCRIBED
@@ -282,7 +299,8 @@ def _file_card(tool: str, inputs: dict) -> tuple[dict | None, dict | None]:
     return _card(
         f"Update {name}", "update", f"in {owner}" if owner else "in a shared folder",
         changes, json.dumps(inputs, indent=2),
-        {"drive_id": item["drive_id"], "item_id": item["id"], "content": version["content"], **pinned},
+        {"drive_id": item["drive_id"], "item_id": item["id"], "name": item["name"],
+         "content": version["content"], **pinned},
         link_name=name, link_url=item.get("web_url", ""),
     ), None
 
