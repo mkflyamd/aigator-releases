@@ -1462,9 +1462,9 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                         "approve later. It has NOT happened yet. Do not retry it. Carry on with anything else, and "
                         "in your report say a page change is waiting for their approval."
                         if tc.name in page_approvals.PAGE_TOOLS else
-                        "Nobody is here to approve a change other people see, so it was saved for the user to "
-                        "review and approve later. It has NOT happened yet. Do not retry it. Carry on with "
-                        "anything else, and in your report say a change is waiting for their approval."
+                        "Nobody is here to approve this, so it was saved for the user to review and approve "
+                        "later. It has NOT happened yet. Do not retry it. Carry on with anything else, and in "
+                        "your report say a change is waiting for their approval."
                         if tc.name in shared_changes.TOOLS else
                         "Nobody is here to approve this, so it was saved as a copy for the user to review "
                         "and approve later; the original stays where it is. It has NOT happened yet. Do not "
@@ -1655,6 +1655,14 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
         if isinstance(result, dict) and "_availability_grid" in result:
             await event_queue.put({"kind": "availability_grid", "data": result["_availability_grid"]})
             result = {k: v for k, v in result.items() if k != "_availability_grid"}
+        if isinstance(result, dict) and result.get("approval_required") and not context_id:
+            # The tool's own wording promises a card in the chat; a background run has no chat.
+            result = {
+                "approval_required": True,
+                "message": ("Nobody is here to approve this, and no approval card is shown. Do not ask the user to "
+                            "approve anything and do not retry. Carry on with anything else, and in your report "
+                            "say this step needs to be run from a chat."),
+            }
         if isinstance(result, dict) and "_sandbox_approval" in result:
             await event_queue.put({"kind": "sandbox_approval", "data": result["_sandbox_approval"]})
         if isinstance(result, dict) and "_github_sso" in result:

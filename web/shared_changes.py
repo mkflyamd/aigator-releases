@@ -1,5 +1,6 @@
 """Changes other people can see, made by a background run, are saved for the user to approve
 (see task_approvals): uploads into a folder that is not the user's own, team notebooks and shared decks.
+So is any upload of a file the run would have to ask to read, since it has nobody to ask.
 
 The card shows what would be written and where. It runs only if what it changes is still as shown.
 A move or copy inside a shared drive is saved by task_approvals as a copy, like any other file move.
@@ -17,6 +18,7 @@ import page_approvals
 import task_approvals
 from permissions import actions
 from sandbox.paths import PathNotGrantable, normalize_grant_paths
+from skills._files import local_access
 
 _log = logging.getLogger(__name__)
 
@@ -74,8 +76,9 @@ def needs_approval(tool: str, inputs: dict) -> bool:
             return bool(item) and not _in_own_drive(item)
         if tool == "file_upload" or tool in _TRANSFERS:
             _note_own_drive()
-            if tool == "file_upload":
-                return not actions._is_own_drive(inputs.get("dest_drive_id"))
+            if tool == "file_upload":  # or reading the file would ask, and a background run has nobody to ask
+                return (not actions._is_own_drive(inputs.get("dest_drive_id"))
+                        or local_access.read_needs_approval(str(inputs.get("local_path") or "")))
             return actions.action_for_call(tool, inputs) != actions.WRITE_PRIVATE
         return False
     except Exception:
@@ -151,6 +154,7 @@ def _upload_card(inputs: dict) -> tuple[dict | None, dict | None]:
         [{"op": "add", "text": f"New file {name} ({max(1, round(size / 1024))} KB)"}],
         str(path), {"sha256": _digest(str(path))},
         link_name=task_approvals._plain(folder_name), link_url=folder.get("web_url", ""), upload_name=name,
+        private=actions._is_own_drive(drive),
     ), None
 
 

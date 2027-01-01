@@ -387,6 +387,13 @@ const ok = (body) => ({ ok: true, json: async () => body });
     'https://contoso.sharepoint.com/reports',
   ]);
 
+  // Nobody else sees a file put in the user's own OneDrive; what needs them is reading it.
+  const own = { ...shared, details: { ...shared.details, private: true } };
+  assert.strictEqual(
+    build(own, ok({})).byClass('approval-note')[0].textContent,
+    'A task that runs on its own cannot send a file from this computer without you. Nothing has been uploaded yet.',
+  );
+
   const edit = { ...shared, details: { ...shared.details, action: 'update' } };
   t = build(edit, ok({}));
   assert.strictEqual(t.byClass('approval-actions')[0].children[0].textContent, 'Approve change');

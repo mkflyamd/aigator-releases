@@ -18,6 +18,7 @@ import task_queue
 from agent_loop import _make_tool_runner
 from permissions import actions
 from routes import tasks as task_routes
+from skills._files import local_access
 from skills._m365 import helpers as m365
 from skills.onedrive import tools as onedrive
 
@@ -146,11 +147,40 @@ async def test_an_upload_card_says_when_the_folders_owner_is_unknown(world, repo
     assert where == "to Reports (Microsoft 365 did not say whose folder this is)"
 
 
-async def test_an_upload_to_the_users_own_onedrive_runs(world, report):
+async def test_a_file_gator_made_goes_to_the_users_own_onedrive_unasked(world, report, monkeypatch):
+    monkeypatch.setattr(local_access, "OUTPUTS_DIR", report.parent)
+
     await _run(world, "file_upload", _upload(report, "mine"))
 
     assert [c[0] for c in world.calls] == ["file_upload"]
     assert await ta.list_for_task("task-1") == []
+
+
+async def test_sending_the_users_file_to_their_own_onedrive_waits_for_one_click(world, report):
+    res = await _run(world, "file_upload", _upload(report, "mine"))
+
+    assert res["error"] == "saved_for_approval" and world.calls == []
+    row = await _only_saved()
+    assert row["details"]["private"] is True
+    assert row["details"]["where"] == "to Reports in your OneDrive"
+
+    out = await task_routes.approve_saved_action(row["approval_id"])
+
+    assert out["status"] == "approved" and len(world.drive.uploads) == 1
+
+
+async def test_an_approval_nobody_can_give_is_not_announced_as_a_card(world):
+    async def execute_tool(name, args):
+        return {"approval_required": True, "request_id": "r1", "message": "an approval card is now shown",
+                "_sandbox_approval": {"request_id": "r1"}}
+
+    events = asyncio.Queue()
+    run, _, _ = _make_tool_runner(execute_tool, frozenset(), {}, lambda n, r: None, "safe", context_id=None)
+    res = await run(SimpleNamespace(id="c1", name="read_file", inputs={"path": "x"}), events)
+
+    assert res["approval_required"] is True  # the run still ends as needing the user
+    assert "no approval card" in res["message"] and "_sandbox_approval" not in res
+    assert all(events.get_nowait()["kind"] != "sandbox_approval" for _ in range(events.qsize()))
 
 
 async def test_approving_an_upload_uploads_the_file_that_was_shown(world, report):

@@ -6863,7 +6863,9 @@ function _buildApprovalCard(a) {
         skip: 'Skip',
         busy: upload ? 'Uploading\u2026' : 'Saving\u2026',
         done: upload ? 'Uploaded' : 'Saved',
-        note: 'A task that runs on its own cannot change what others see without you. Nothing has changed yet.',
+        note: details.private
+          ? 'A task that runs on its own cannot send a file from this computer without you. Nothing has been uploaded yet.'
+          : 'A task that runs on its own cannot change what others see without you. Nothing has changed yet.',
         failedNote: 'If you still want this, check it, then run the task again.',
       }
     : page
