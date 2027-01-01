@@ -342,7 +342,7 @@ async def repin(task_id: str, written: dict, content: str) -> None:
             details = json.loads(raw)
             version = details.get("source_version") or {}
             if all(version.get(key) == written[key] for key in same):
-                version["content"] = content
+                version["content"], version["moved"] = content, True
                 await db.execute("UPDATE task_approvals SET details=? WHERE approval_id=?",
                                  (json.dumps(details), approval_id))
         await db.commit()

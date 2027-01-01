@@ -41,6 +41,7 @@ _ONENOTE_SCRIPTS = Path(__file__).parent / "skills" / "m365-onenote" / "scripts"
 _ONEDRIVE_SCRIPTS = Path(__file__).parent / "skills" / "m365-onedrive" / "scripts"
 _UNDESCRIBED = (None, None)
 _writing: weakref.WeakValueDictionary = weakref.WeakValueDictionary()  # (drive, item) -> asyncio.Lock
+_NOT_THERE_YET = {"op": "context", "text": "A cell the table does not have yet"}
 
 
 def _client(scripts: Path):
@@ -99,7 +100,7 @@ def _is_shared_address(address: str) -> bool:
     return not (own and unquote(address).lower().startswith(unquote(own).rstrip("/").lower() + "/"))
 
 
-def _in_own_drive(item_id: str) -> bool:
+def in_own_drive(item_id: str) -> bool:
     try:
         _client(_ONEDRIVE_SCRIPTS).get(f"/me/drive/items/{quote(item_id, safe='')}", params={"$select": "id"})
         return True
@@ -117,7 +118,7 @@ def needs_approval(tool: str, inputs: dict) -> bool:
         if tool in _OPEN_APPS:
             item = _item_id(inputs) if tool in _FILE_TOOLS else ""
             if item:
-                return not _in_own_drive(item)
+                return not in_own_drive(item)
             ref = str(inputs.get("file_path") or "open")
             return ref.startswith("open") and _is_shared_address(_open_file_address(tool, ref))
         if tool == "file_upload" or tool in _TRANSFERS:
@@ -226,18 +227,28 @@ def _changes_of(tool: str, inputs: dict, item: dict) -> list[dict]:
                 old = op.get("find_text")
             changes += _lines("remove", old) + _lines("add", op.get("new_text"))
         return changes
-    if tool == "pptx_write_table_cell":
+    if tool == "pptx_write_table_cell" and inputs.get("text") is not None:  # no text: only the look changes
         from skills.ppt.tools import text_a_cell_write_removes
 
-        changes += _lines("remove", text_a_cell_write_removes(item["id"], item["drive_id"], inputs))
+        old = text_a_cell_write_removes(item["id"], item["drive_id"], inputs)
+        changes += [_NOT_THERE_YET] if old is None else _lines("remove", old)
     for op in operations:
         if op.get("slide_locator") is not None:
             changes.append({"op": "context", "text": task_approvals._plain(f"Slide {op['slide_locator']}")})
+        if op.get("action") == "table_update":
+            from skills.docx.tools import text_a_table_write_removes
+
+            for old in text_a_table_write_removes(item["id"], op.get("table_index") or 0, op.get("cells") or []):
+                changes += _lines("remove", old)
         if op.get("action") == "find_replace":
             changes += _lines("remove", op.get("find_text")) + _lines("add", op.get("replace_text"))
         else:
             changes += _field_lines(op)
     return changes
+
+
+def _removed(changes: list[dict]) -> list[str]:
+    return [change["text"] for change in changes if change["op"] == "remove"]
 
 
 def _file_card(tool: str, inputs: dict) -> tuple[dict | None, dict | None]:
@@ -260,11 +271,17 @@ def _file_card(tool: str, inputs: dict) -> tuple[dict | None, dict | None]:
         if not os.path.isfile(picture):
             return None, {"error": f"Picture not found: {picture}"}
         pinned = {"image_sha256": _digest(picture)}
+    try:
+        changes = _changes_of(tool, inputs, item)
+    except ValueError as exc:  # a slide or table that is not there: say that, it is not a refusal
+        return None, {"error": str(exc)}
+    if _NOT_THERE_YET not in changes:
+        pinned["removes"] = _removed(changes)
     name = task_approvals._plain(item["name"])
     owner = task_approvals._owner_of(item["drive_id"], version.get("parent", ""))
     return _card(
         f"Update {name}", "update", f"in {owner}" if owner else "in a shared folder",
-        _changes_of(tool, inputs, item), json.dumps(inputs, indent=2),
+        changes, json.dumps(inputs, indent=2),
         {"drive_id": item["drive_id"], "item_id": item["id"], "content": version["content"], **pinned},
         link_name=name, link_url=item.get("web_url", ""),
     ), None
@@ -358,8 +375,20 @@ def problem(row: dict) -> str:
             now = _provider().version({"drive_id": saved["drive_id"], "item_id": saved["item_id"]})
         if now is None:
             raise task_approvals.SourceUnreadable()
+        what = "The deck" if row["tool"] in _DECK_TOOLS else "The document"
         if now.get("content") != saved["content"]:
-            return changed.format("The deck" if row["tool"] in _DECK_TOOLS else "The document")
+            return changed.format(what)
+        # Moved on past the run's own writes: one of them may have rewritten what this one replaces.
+        if saved.get("moved") and "removes" in saved:
+            try:
+                item = {"id": saved["item_id"], "drive_id": saved["drive_id"]}
+                removes = _removed(_changes_of(row["tool"], inputs, item))
+            except ValueError:
+                removes = None
+            except Exception as exc:
+                raise task_approvals.SourceUnreadable() from exc
+            if removes != saved["removes"]:
+                return f"{what} no longer holds what this request showed it would replace, so nothing was done."
         if "image_sha256" not in saved:
             return ""
         try:

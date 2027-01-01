@@ -445,7 +445,7 @@ def test_another_edit_of_the_same_file_does_not_hide_a_failed_one(refused):
     assert list(refused.values()) == ["Not changed: no such cell"]
 
 
-@pytest.mark.parametrize("key", ["to", "chat_id", "channel_id"])
+@pytest.mark.parametrize("key", ["to", "chat_id", "channel_id", "user_id"])
 def test_a_message_to_someone_else_does_not_hide_a_failed_one(refused, key):
     run_outcome.note_tool_result("send_email", {"error": "refused"}, {key: "first"})
     run_outcome.note_tool_result("send_email", {"ok": True}, {key: "second"})
@@ -515,3 +515,56 @@ def test_an_upload_check_that_cannot_run_says_so_in_the_log(monkeypatch, caplog)
 
     assert save_check._provider_state("C:/Users/x/note.txt") is None
     assert "no property store" in caplog.text
+
+
+def _locked_word(monkeypatch, own_drive, open_result):
+    """A Word file OneDrive refuses with 423 while Word is running."""
+    import shared_changes
+    import skills._office_com as office
+
+    real, in_word = docx_tools._tool_update_docx, []
+
+    @contextlib.contextmanager
+    def download(item_id, readonly=False):
+        raise docx_tools._OneDriveLocked("Status.docx")
+        yield
+
+    def update(file_path, action, **kwargs):
+        in_word.append(file_path)
+        return dict(open_result)
+
+    monkeypatch.setattr(docx_tools, "_onedrive_docx_context", download)
+    monkeypatch.setattr(docx_tools, "_tool_update_docx", update)
+    monkeypatch.setattr(office, "get_word_app", lambda: (object(), None))
+    monkeypatch.setattr(shared_changes, "in_own_drive", lambda item_id: own_drive, raising=False)
+    return real, in_word
+
+
+def test_a_partly_applied_batch_on_a_locked_file_does_not_say_nothing_changed(monkeypatch):
+    partial = {"error": "Only 1 of 2 changes were made.", "results": [{"op": 1, "ok": True}, {"op": 2, "error": "x"}]}
+    real, _ = _locked_word(monkeypatch, True, partial)
+
+    result = real("onedrive://ITEM", "batch", operations=[{}, {}])
+
+    assert result["error"].startswith("Only 1 of 2") and "_via" in result
+
+
+def test_a_locked_shared_word_file_is_not_edited_in_whatever_window_has_its_name(monkeypatch):
+    real, in_word = _locked_word(monkeypatch, False, {"ok": True})
+
+    result = real("onedrive://ITEM", "append", text="x")
+
+    assert in_word == [] and result["error"]
+
+
+@pytest.mark.parametrize("batch", [True, False])
+def test_a_word_table_cell_that_could_not_be_written_is_an_error(tmp_path, batch):
+    path = _word(tmp_path / "d.docx")
+    write = {"table_index": 0, "cells": [{"row": 9, "col": 0, "text": "x"}]}
+
+    if batch:
+        result = docx_tools._tool_update_docx(path, "batch", operations=[{"action": "table_update", **write}])
+    else:
+        result = docx_tools._tool_update_docx(path, "table_update", **write)
+
+    assert "ok" not in result and "cell(9,0)" in result["error"]

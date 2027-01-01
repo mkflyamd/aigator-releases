@@ -1078,6 +1078,24 @@ def _add_runs(paragraph, runs_data):
             )
 
 
+def text_a_table_write_removes(item_id: str, table_index: int, cells: list) -> list[str]:
+    """The text a table write would overwrite in the document as it is now."""
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    with _onedrive_docx_context(item_id, readonly=True) as (local, _):
+        tables = Document(local).tables
+        if not 0 <= table_index < len(tables):
+            raise ValueError(f"table_index {table_index} out of range (document has {len(tables)} table(s))")
+        rows = tables[table_index]._tbl.findall(qn("w:tr"))
+        found = []
+        for cell in cells:
+            with contextlib.suppress(IndexError, TypeError, AttributeError):  # no such cell: nothing to lose
+                element = _get_row_col_elements(rows[cell.get("row", 0)], qn)[cell.get("col", 0)][1]
+                found.append("".join(node.text or "" for node in element.iter(qn("w:t"))))
+        return found
+
+
 def _tool_update_docx(
     file_path: str,
     action: str,
@@ -1123,7 +1141,10 @@ def _tool_update_docx(
             refused = save_check.failed_result(
                 save_check.SaveRefused(locked.filename, 423), "OneDrive update failed"
             )
-            if not word_available:
+            import shared_changes
+
+            # The open window is found by file name, which cannot tell someone else's file from one's own.
+            if not word_available or not shared_changes.in_own_drive(item_id):
                 return refused
 
             result = _tool_update_docx(
@@ -1137,7 +1158,8 @@ def _tool_update_docx(
                 cells=cells,
                 operations=operations,
             )
-            if result.get("ok"):
+            parts = [result, *result.get("results", [])]
+            if any(part.get("ok") or part.get("updated") for part in parts):  # something did change
                 result["_via"] = (
                     "Edited the copy open in Word; OneDrive has not confirmed the upload. Do not say OneDrive is updated."
                 )
@@ -1315,6 +1337,7 @@ def _tool_update_docx(
                 msg = f"Updated {updated} cell(s) in table {table_index} of {finfo['file_name']}"
                 if errors:
                     msg += f" ({len(errors)} error(s): {'; '.join(errors[:3])})"
+                    return {"error": msg, **finfo, "updated": updated}
                 return {"ok": True, **finfo, "message": msg, "updated": updated}
 
             else:
@@ -1433,6 +1456,7 @@ def _tool_update_docx(
                 msg = f"Updated {updated} cell(s) in table {table_index} of {file_path}"
                 if errors:
                     msg += f" ({len(errors)} error(s): {'; '.join(errors[:3])})"
+                    return {"error": msg, "updated": updated}
                 return {"ok": True, "message": msg, "updated": updated}
 
             elif action == "introspect_table":

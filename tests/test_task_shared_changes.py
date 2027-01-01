@@ -537,3 +537,103 @@ async def test_following_the_shared_open_file_hint_leaves_only_the_saved_change(
     await _run(world, "update_pptx", _deck("onedrive://" + TEAM_ITEM))
 
     assert refused == {}
+
+
+def _writes_really_happen(world, monkeypatch):
+    """An approved edit writes the fake team deck, as the real tool would."""
+    from skills.ppt import tools as ppt
+
+    writers = {"pptx_write_table_cell": ppt._tool_write_table_cell,
+               "pptx_add_table_row": ppt._tool_add_table_row, "update_pptx": ppt._tool_update_pptx}
+
+    async def execute_tool(name, inputs, **kwargs):
+        world.calls.append((name, inputs))
+        result = writers[name](**inputs)
+        world.drive.content += "+"
+        return result
+
+    monkeypatch.setattr(app, "execute_tool", execute_tool)
+
+
+def _cell(**inputs):
+    return {"file_path": "onedrive://" + TEAM_ITEM, "slide_locator": 2, "table_locator": 0, "row": 1, "col": 1,
+            **inputs}
+
+
+def _retitle(text):
+    return {"file_path": "onedrive://" + TEAM_ITEM, "update_type": "title", "slide_number": 1, "new_text": text}
+
+
+@pytest.mark.parametrize("tool, first, second", [
+    ("pptx_write_table_cell", _cell(text="Hire A"), _cell(text="Hire B")),
+    ("update_pptx", _retitle("Hire A"), _retitle("Hire B")),
+])
+async def test_a_second_rewrite_of_one_place_is_not_run_over_the_first(world, monkeypatch, tool, first, second):
+    _writes_really_happen(world, monkeypatch)
+    await _run(world, tool, first)
+    await _run(world, tool, second)
+    one, two = await ta.list_for_task("task-1")
+
+    assert await _approve(one) == ta.APPROVED
+    assert await _approve(two) == ta.FAILED
+    assert len(world.calls) == 1
+
+
+async def test_cells_of_a_row_an_earlier_edit_adds_are_saved_and_written(world, monkeypatch):
+    _writes_really_happen(world, monkeypatch)
+    await _run(world, "pptx_add_table_row", {"file_path": "onedrive://" + TEAM_ITEM, "slide_locator": 2,
+                                             "table_locator": 0})
+    res = await _run(world, "pptx_write_table_cell", _cell(row=2, text="98%"))
+
+    assert res["error"] == "saved_for_approval"
+    one, two = await ta.list_for_task("task-1")
+    assert [await _approve(one), await _approve(two)] == [ta.APPROVED, ta.APPROVED]
+
+
+async def test_a_colour_only_cell_write_removes_nothing(world):
+    await _run(world, "pptx_write_table_cell", _cell(fill_hex="00B050"))
+
+    assert _changes(await _only_saved(), "remove") == []
+
+
+async def test_a_wrong_table_name_is_reported_as_itself_and_a_corrected_call_clears_it(world):
+    refused = {}
+    run_outcome.refused_in_run.set(refused)
+
+    res = await _run(world, "pptx_write_table_cell", _cell(table_locator="nope", text="98%"))
+
+    assert "no table" in res["error"] and refused
+    await _run(world, "pptx_write_table_cell", _cell(text="98%"))
+    assert refused == {}
+
+
+async def test_saving_ones_own_deck_does_not_clear_a_skipped_shared_change(world, monkeypatch):
+    _open_as(monkeypatch, TEAM_URL)
+    refused = {}
+    run_outcome.refused_in_run.set(refused)
+
+    await _run(world, "update_pptx", _deck("open"))
+    await _run(world, "update_pptx", _deck("onedrive://" + OWN_ITEM))
+
+    assert refused
+
+
+async def test_the_card_of_a_word_table_write_shows_what_it_overwrites(world, tmp_path, monkeypatch):
+    from docx import Document
+    from skills.docx import tools as word
+
+    document = Document()
+    document.add_table(rows=1, cols=2).cell(0, 1).text = "42%"
+    path = tmp_path / "team.docx"
+    document.save(path)
+
+    @contextlib.contextmanager
+    def download(item_id, readonly=False):
+        yield str(path), "Status.docx"
+
+    monkeypatch.setattr(word, "_onedrive_docx_context", download)
+
+    await _run(world, "update_docx", {"file_path": "onedrive://" + TEAM_ITEM, "action": "table_update",
+                                      "cells": [{"row": 0, "col": 1, "text": "98%"}]})
+
+    assert _changes(await _only_saved(), "remove") == ["42%"]

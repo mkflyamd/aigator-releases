@@ -111,7 +111,7 @@ _FILE_WRITES = frozenset({
 })
 # The input that names what a change is aimed at, most specific first.
 _TARGETS = ("file_path", "path", "local_path", "page_id", "issue_key", "source_item_id", "event_id",
-            "contact_id", "to", "chat_id", "channel_id", "message_id", "email", "title", "name")
+            "contact_id", "to", "chat_id", "channel_id", "user_id", "message_id", "email", "title", "name")
 
 
 def _changes_something(tool: str, inputs: dict) -> bool:
@@ -137,13 +137,14 @@ def note_tool_result(tool: str, result, inputs: dict | None = None) -> None:
     if _changes_something(tool, inputs or {}):
         target = next((str(inputs[key]) for key in _TARGETS if (inputs or {}).get(key)), tool)
         change = f"change {tool} {target}"
-        # Sent back to name the file by reference: answered once the same tool is saved or works.
+        # Sent back to name the file by reference: answered once the same tool is saved for approval.
         if answer.get("pass_reference"):
             refused[f"redirect {tool}"] = "Not changed: the file open in Office is shared, and nobody was here to approve it."
             return
-        if answer.get("error") == "saved_for_approval" or not answer.get("error"):
+        saved = answer.get("error") == "saved_for_approval"
+        if saved:
             refused.pop(f"redirect {tool}", None)
-        if not answer.get("error"):
+        if saved or not answer.get("error"):
             refused.pop(change, None)
         elif not (is_refusal(answer) or answer.get("approval_required")):
             refused[change] = short(answer.get("not_saved") or f"Not changed: {answer['error']}")
