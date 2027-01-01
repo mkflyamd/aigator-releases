@@ -391,7 +391,7 @@ const ok = (body) => ({ ok: true, json: async () => body });
   const own = { ...shared, details: { ...shared.details, private: true } };
   assert.strictEqual(
     build(own, ok({})).byClass('approval-note')[0].textContent,
-    'A task that runs on its own cannot send a file from this computer without you. Nothing has been uploaded yet.',
+    'A task that runs on its own cannot upload a file from this computer without you. Nothing has been uploaded yet.',
   );
 
   const edit = { ...shared, details: { ...shared.details, action: 'update' } };
