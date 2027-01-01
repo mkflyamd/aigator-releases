@@ -91,7 +91,7 @@ def test_status(client, cfg, monkeypatch):
                    "require_pinned_installs": False, "approved_digests": None, "blocked_data_flows": [],
                    "block_bundle_stdio_mcp": False, "persistent_permissions": "allow",
                    "host_mcp_user_consent": True, "host_mcp_exceptions": [],
-                   "agent_messaging": "allow", "self_chat_autosend": "allow"},
+                   "agent_messaging": "allow", "self_chat_autosend": "allow", "auto_approve": "allow"},
     }
 
 
