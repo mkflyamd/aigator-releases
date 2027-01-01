@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import re
 import urllib.error
@@ -18,17 +19,21 @@ from config import (
     update_config as _update_config,
     CONFIG_FILE,
     PATCHABLE_CONFIG_KEYS,
+    llm_profiles_with_plans,
 )
 from google_accounts import (
     configured_accounts,
+    has_sign_in,
     is_valid_email,
     normalize_accounts,
     probe_google_client,
     signed_in_accounts,
 )
 import shared
+from mcp.manager import google_sign_in_url
 
 router = APIRouter()
+_log = logging.getLogger(__name__)
 
 # ── Pydantic models ───────────────────────────────────────────────────────────
 
@@ -232,14 +237,36 @@ async def toggle_optional_skill(request: Request):
     }
 
 
+def _sync_remote_window(cfg: dict, switched_on: list[str]) -> None:
+    """Turning a channel switch on opens the 12 hour window; turning the last one off closes it."""
+    from remote import settings as remote_settings, status
+    from remote.state import shared
+
+    if not any(cfg.get(k) for k in remote_settings.SWITCH_KEYS):
+        status.disarm(shared())
+    elif switched_on:
+        status.arm(shared())
+
+
 @router.patch("/api/config")
 async def patch_config(request: Request):
     body = await request.json()
-    cfg = _load_config()
-    for k, v in body.items():
-        if k in PATCHABLE_CONFIG_KEYS:
-            cfg[k] = v
-    _save_config(cfg)
+    from remote import settings as remote_settings
+
+    refusal = remote_settings.validate(body)
+    if refusal:
+        raise HTTPException(status_code=400, detail=refusal)
+    switched_on: list[str] = []
+
+    def _apply(cfg):
+        for k, v in body.items():
+            if k in PATCHABLE_CONFIG_KEYS:
+                if k in remote_settings.SWITCH_KEYS and v is True and not cfg.get(k):
+                    switched_on.append(k)
+                cfg[k] = v
+
+    cfg = _update_config(_apply)
+    _sync_remote_window(cfg, switched_on)
     from log_sanitizer import refresh_privacy_mode
 
     refresh_privacy_mode()
@@ -310,7 +337,7 @@ async def set_model(req: ModelRequest):
     cfg["model"] = req.model
     # Also persist into the active profile so it survives restarts
     active_id = cfg.get("llm_active_profile", "")
-    for p in cfg.get("llm_profiles", []):
+    for p in llm_profiles_with_plans(cfg):
         if p.get("id") == active_id:
             p["active_model"] = req.model
             break
@@ -848,11 +875,28 @@ def google_workspace_credentials_status():
     return {
         "configured": configured,
         "client_id_preview": preview if configured else "",
+        "signed_in": has_sign_in(cfg),
         "accounts": [
             {"email": email, "default": i == 0, "signed_in": email in signed_in}
             for i, email in enumerate(configured_accounts(cfg))
         ],
     }
+
+
+class GoogleSignInRequest(BaseModel):
+    email: str
+
+
+@router.post("/api/config/google/signin", dependencies=[Depends(verify_csrf)])
+def start_google_sign_in(req: GoogleSignInRequest):  # sync: the MCP client runs its own event loop
+    email = req.email.strip().lower()
+    if not is_valid_email(email):
+        raise HTTPException(status_code=400, detail=f"Not a valid email address: {email}")
+    try:
+        return {"url": google_sign_in_url(email)}
+    except Exception as e:
+        _log.warning("Google sign-in did not start", exc_info=True)
+        raise HTTPException(status_code=502, detail=f"Could not start Google sign-in: {e}")
 
 
 @router.get("/api/config/github/status")
@@ -1184,9 +1228,10 @@ def _fetch_profile_models(profile: dict) -> list[str]:
     except Exception as e:
         raise HTTPException(status_code=502, detail=str(e))
     if resp.status_code == 401:
-        raise HTTPException(
-            status_code=401, detail="Invalid API key — check your credentials"
-        )
+        detail = "Invalid API key — check your credentials"
+        if profile.get("type") == "gateway" and not profile.get("api_key_header"):
+            detail += ". If your gateway uses its own key header, fill in Key Header."
+        raise HTTPException(status_code=401, detail=detail)
     if resp.status_code == 404:
         raise HTTPException(
             status_code=404, detail="Endpoint not found — check the base URL"
@@ -1337,7 +1382,7 @@ def _persist_profile_models(
     if not profile_id:
         return
     cfg = _load_config()
-    for p in cfg.get("llm_profiles", []):
+    for p in llm_profiles_with_plans(cfg):
         if p.get("id") == profile_id:
             changed = False
             if p.get("models") != models:
@@ -1358,7 +1403,7 @@ def _persist_profile_models(
 async def list_llm_profiles():
     cfg = _load_config()
     return {
-        "profiles": cfg.get("llm_profiles", []),
+        "profiles": llm_profiles_with_plans(cfg),
         "active": cfg.get("llm_active_profile", ""),
     }
 
@@ -1428,8 +1473,8 @@ async def create_or_update_llm_profile(req: dict = Body(...)):
     else:
         profiles.append(profile)
 
-    # Auto-activate when this is the very first profile ever added
-    if is_new and len(profiles) == 1:
+    # Auto-activate when this is the very first profile ever added, plans included
+    if is_new and len(llm_profiles_with_plans(cfg)) == 1:
         cfg["llm_active_profile"] = profile["id"]
         _save_config(cfg)
         load_profile(profile)
@@ -1442,9 +1487,13 @@ async def create_or_update_llm_profile(req: dict = Body(...)):
 @router.delete("/api/config/llm/profiles/{profile_id}", dependencies=[Depends(verify_csrf)])
 async def delete_llm_profile(profile_id: str):
     cfg = _load_config()
+    profiles: list = cfg.get("llm_profiles", [])
+    target = next((p for p in llm_profiles_with_plans(cfg) if p.get("id") == profile_id), None)
+    if target is not None and target.get("type") == "subscription":
+        raise HTTPException(status_code=409,
+                            detail="Remove this plan from Subscriptions, where its sign-in is also cleared")
     if cfg.get("llm_active_profile") == profile_id:
         raise HTTPException(status_code=400, detail="Cannot delete the active profile")
-    profiles: list = cfg.get("llm_profiles", [])
     updated = [p for p in profiles if p.get("id") != profile_id]
     if len(updated) == len(profiles):
         raise HTTPException(status_code=404, detail="Profile not found")
@@ -1459,8 +1508,7 @@ async def activate_llm_profile(profile_id: str):
     from llm.registry import load_profile
 
     cfg = _load_config()
-    profiles: list = cfg.get("llm_profiles", [])
-    profile = next((p for p in profiles if p.get("id") == profile_id), None)
+    profile = next((p for p in llm_profiles_with_plans(cfg) if p.get("id") == profile_id), None)
     if profile is None:
         raise HTTPException(status_code=404, detail="Profile not found")
     cfg["llm_active_profile"] = profile_id
@@ -1468,6 +1516,7 @@ async def activate_llm_profile(profile_id: str):
 
     # Refresh model list + context windows from the live endpoint so the
     # registry has accurate context sizes immediately on activation.
+    _model_list_cache["models"] = []  # the previous profile's list must not outlive the switch
     try:
         live = await asyncio.wait_for(
             asyncio.to_thread(_fetch_profile_models, profile), _PROFILE_CHECK_DEADLINE
@@ -1490,8 +1539,7 @@ async def activate_llm_profile(profile_id: str):
 @router.get("/api/config/llm/profiles/{profile_id}/models")
 def get_llm_profile_models(profile_id: str):
     cfg = _load_config()
-    profiles: list = cfg.get("llm_profiles", [])
-    profile = next((p for p in profiles if p.get("id") == profile_id), None)
+    profile = next((p for p in llm_profiles_with_plans(cfg) if p.get("id") == profile_id), None)
     if profile is None:
         raise HTTPException(status_code=404, detail="Profile not found")
     models = _fetch_profile_models(profile)

@@ -329,6 +329,281 @@ function _genAgentSyncHeaderTabStripOnTabSwitch(tabId) {
 
 let _genAgentDragId = null; // pty id of the tab being dragged, else null
 
+// The ribbon floating over the first row of a Claude tab's terminal (tab-model-chip.js builds the
+// DOM): model dropdown, Keep open switch, idle countdown. It reserves no height, so it never
+// changes the row count. /model is global to Claude, so it shows the model this tab's own
+// confirmation set, else the saved choice.
+const GEN_AGENT_MODEL_TIMEOUT_MS = 3000;
+const GEN_AGENT_MODEL_CONFIRM = /set\s+model\s+to/i;
+const GEN_AGENT_ANSI_MOVE = /\x1b\[[0-9;?]*[ -/]*[CGHdf]/g;
+const GEN_AGENT_ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+const GEN_AGENT_MODEL_TAIL_CHARS = 256;
+let _genAgentModelChoices = null;
+let _genAgentRibbonTimer = null;
+
+function _genAgentSessAgent(sess) {
+  if (sess.agent) return sess.agent;
+  const state = _genAgentTerminals[_caSessionKey(sess.tabId)];
+  return (state && state.agent) || '';
+}
+
+function _genAgentRibbonOptions(sess) {
+  const hook = sess._hookState || null;
+  const choices = _genAgentModelChoices || {};
+  return {
+    model: sess._model || choices.current || '',
+    source: sess._modelSource || '',
+    pinned: !!choices.pinned,
+    loading: !!sess._modelPending,
+    failed: !!sess._modelFailed,
+    busy: !!hook && hook.state !== 'idle',
+    keepOpen: !!sess._keepOpen,
+    keepFailed: !!sess._keepFailed,
+    keptCount: sess._keptTabs || 0,
+    remaining: window.tabModelChip.idleRemaining(hook, Date.now()),
+    onOpenMenu: () => _genAgentOpenModelMenu(sess),
+    onKeepOpen: (keep) => {
+      void _genAgentSetKeepOpen(sess, keep);
+    },
+  };
+}
+
+// What the ribbon shows, so a tick that changes nothing visible does not touch it.
+function _genAgentRibbonSig(sess) {
+  const opts = _genAgentRibbonOptions(sess);
+  return JSON.stringify({ ...opts, remaining: window.tabModelChip.countdownText(opts.remaining) });
+}
+
+function _genAgentMountRibbon(sess) {
+  if (!window.tabModelChip || !sess.container || _genAgentSessAgent(sess) !== 'claude') return;
+  _genAgentUnmountRibbon(sess);
+  const ribbon = window.tabModelChip.buildRibbon(_genAgentRibbonOptions(sess));
+  sess._ribbon = ribbon;
+  sess._ribbonSig = _genAgentRibbonSig(sess);
+  sess.container.classList.add('gtp-term--ribbon');
+  sess.container.appendChild(ribbon.el);
+  _genAgentEnsureRibbonTicker();
+  if (!_genAgentModelChoices) {
+    void _genAgentLoadModelChoices().then(() => _genAgentRefreshRibbon(sess));
+  }
+  void _genAgentLoadKeepOpen(sess).then(() => _genAgentRefreshRibbon(sess));
+}
+
+function _genAgentUnmountRibbon(sess) {
+  if (sess._modelMenu) sess._modelMenu._close(false);
+  if (sess._ribbon) {
+    sess._ribbon.el.remove();
+    sess._ribbon = null;
+  }
+  if (sess.container) sess.container.classList.remove('gtp-term--ribbon');
+}
+
+function _genAgentRefreshRibbon(sess) {
+  if (!sess._ribbon) return;
+  sess._ribbon.update(_genAgentRibbonOptions(sess));
+  sess._ribbonSig = _genAgentRibbonSig(sess);
+}
+
+function _genAgentTickRibbons() {
+  let any = false;
+  Object.values(_genAgentTerminals).forEach((state) => {
+    Object.values(state.sessions || {}).forEach((sess) => {
+      if (!sess._ribbon || !sess._ribbon.el.isConnected) return;
+      any = true;
+      if (_genAgentRibbonSig(sess) !== sess._ribbonSig) _genAgentRefreshRibbon(sess);
+    });
+  });
+  if (!any && _genAgentRibbonTimer) {
+    clearInterval(_genAgentRibbonTimer);
+    _genAgentRibbonTimer = null;
+  }
+}
+
+function _genAgentEnsureRibbonTicker() {
+  if (_genAgentRibbonTimer) return;
+  _genAgentRibbonTimer = setInterval(_genAgentTickRibbons, 1000);
+  _genAgentRibbonTimer.unref?.();
+}
+
+async function _genAgentLoadModelChoices() {
+  try {
+    const resp = await fetch('/api/agent-model-choices?agent=claude');
+    if (resp.ok) _genAgentModelChoices = await resp.json();
+  } catch (_) {
+    // keep the last answer; the ribbon falls back to the tab's own model
+  }
+  return _genAgentModelChoices;
+}
+
+async function _genAgentLoadKeepOpen(sess) {
+  const seq = sess._keepSeq || 0;
+  try {
+    const resp = await fetch('/api/agent-keep-open?pty=' + encodeURIComponent(sess.ptySessionId));
+    if (!resp.ok) return;
+    const data = await resp.json();
+    // A switch flipped while this was in flight is newer than the answer.
+    if ((sess._keepSeq || 0) !== seq) return;
+    sess._keepOpen = !!data.keep_open;
+    sess._keptTabs = data.kept_tabs || 0;
+  } catch (_) {
+    // keep the last known switch position
+  }
+}
+
+function _genAgentFinishModelChange(sess, ok) {
+  clearTimeout(sess._modelTimer);
+  sess._modelPending = false;
+  sess._modelFailed = !ok;
+  if (ok) {
+    sess._model = sess._modelTarget;
+    sess._modelSource = '';
+    if (_genAgentModelChoices) _genAgentModelChoices.current = sess._model;
+  }
+  _genAgentRefreshRibbon(sess);
+}
+
+function _genAgentPickModel(sess, modelId) {
+  if (sess._modelPending) return;
+  sess._modelTarget = modelId;
+  if (!sess.ws || sess.ws.readyState !== 1) {
+    sess._modelFailed = true;
+    _genAgentRefreshRibbon(sess);
+    return;
+  }
+  sess._modelPending = true;
+  sess._modelFailed = false;
+  sess._modelTail = '';
+  _genAgentRefreshRibbon(sess);
+  sess._modelTimer = setTimeout(
+    () => _genAgentFinishModelChange(sess, false),
+    GEN_AGENT_MODEL_TIMEOUT_MS,
+  );
+  sess.ws.send(JSON.stringify({ type: 'input', data: '/model ' + modelId + '\r' }));
+}
+
+function _genAgentWatchModelOutput(sess, data) {
+  // The whole chunk is searched: a redraw can put hundreds of characters after the confirmation.
+  // Only the tail carries over, for a confirmation split across two chunks.
+  const joined = (sess._modelTail || '') + String(data || '');
+  sess._modelTail = joined.slice(-GEN_AGENT_MODEL_TAIL_CHARS);
+  // Claude Code paints each word at an absolute column rather than with spaces, so a cursor move
+  // is the gap between words.
+  const text = joined.replace(GEN_AGENT_ANSI_MOVE, ' ').replace(GEN_AGENT_ANSI, '');
+  if (GEN_AGENT_MODEL_CONFIRM.test(text)) {
+    _genAgentFinishModelChange(sess, true);
+  }
+}
+
+async function _genAgentSetKeepOpen(sess, keep) {
+  const before = !!sess._keepOpen;
+  sess._keepSeq = (sess._keepSeq || 0) + 1;
+  sess._keepOpen = keep;
+  sess._keepFailed = false;
+  _genAgentRefreshRibbon(sess);
+  let ok = true;
+  try {
+    const resp = await _ocFetch('/api/agent-keep-open', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pty_session_id: sess.ptySessionId, keep }),
+    });
+    if (!resp.ok) throw new Error('keep open ' + resp.status);
+    if (keep !== before) sess._keptTabs = Math.max(0, (sess._keptTabs || 0) + (keep ? 1 : -1));
+  } catch (e) {
+    console.warn('Keep open failed:', e);
+    ok = false;
+    sess._keepOpen = before;
+    sess._keepFailed = true;
+  }
+  _genAgentRefreshRibbon(sess);
+  return ok;
+}
+
+function _genAgentOpenModelMenu(sess) {
+  if (sess._modelMenu) {
+    sess._modelMenu._close(true);
+    return;
+  }
+  if (sess._modelMenuOpening || !sess._ribbon) return;
+  _genAgentCloseNewMenu();
+  sess._modelMenuOpening = true;
+  sess._ribbon.setExpanded(true);
+  sess._modelFailed = false;
+  _genAgentRefreshRibbon(sess);
+  void Promise.all([_genAgentLoadModelChoices(), _genAgentLoadKeepOpen(sess)]).then(() => {
+    sess._modelMenuOpening = false;
+    if (!sess._ribbon || !sess._ribbon.el.isConnected) return;
+    _genAgentShowModelMenu(sess);
+  });
+}
+
+function _genAgentShowModelMenu(sess) {
+  const ribbon = sess._ribbon;
+  const models = (_genAgentModelChoices && _genAgentModelChoices.models) || [];
+  const built = window.tabModelChip.buildMenu({
+    ..._genAgentRibbonOptions(sess),
+    models: models.map((id) => ({ id })),
+    close: () => close(true),
+    onPick: (id) => _genAgentPickModel(sess, id),
+  });
+  const menu = built.menu;
+  const onOutside = (e) => {
+    if (!menu.contains(e.target) && !ribbon.el.contains(e.target)) close(false);
+  };
+  const onKey = (e) => {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    close(true);
+  };
+  function close(restoreFocus) {
+    document.removeEventListener('mousedown', onOutside, true);
+    document.removeEventListener('keydown', onKey, true);
+    menu.remove();
+    sess._modelMenu = null;
+    ribbon.setExpanded(false);
+    if (restoreFocus && ribbon.el.isConnected) ribbon.modelBtn.focus();
+  }
+  menu._close = close;
+  sess._modelMenu = menu;
+  document.body.appendChild(menu);
+  const rect = ribbon.modelBtn.getBoundingClientRect();
+  const left = Math.min(rect.left, window.innerWidth - menu.offsetWidth - 4);
+  menu.style.left = Math.max(4, left) + 'px';
+  menu.style.top = rect.bottom + 2 + 'px';
+  document.addEventListener('mousedown', onOutside, true);
+  document.addEventListener('keydown', onKey, true);
+  built.search.focus();
+  built.reveal();
+}
+
+function _genAgentSuspendedOverlay(sess) {
+  let box = null;
+  const resume = async () => {
+    const buttons = [...box.querySelectorAll('button')];
+    buttons.forEach((b) => (b.disabled = true));
+    if (await _genAgentRestartSession(sess.tabId, sess.ptySessionId)) {
+      box.remove();
+      return;
+    }
+    buttons.forEach((b) => (b.disabled = false));
+    box.querySelector('.oc-restart-msg').textContent =
+      'Could not close the old session. Check the backend, then try again.';
+  };
+  box = window.tabModelChip.buildSuspended({
+    claude: _genAgentSessAgent(sess) === 'claude',
+    keptCount: () => sess._keptTabs || 0,
+    onResume: resume,
+    onKeepAndResume: async () => {
+      if (!(await _genAgentSetKeepOpen(sess, true))) {
+        box.querySelector('.oc-restart-msg').textContent = "Couldn't turn on Keep open. Try again.";
+        return;
+      }
+      await resume();
+    },
+  });
+  return box;
+}
+
 function _genAgentRenderTabs(tabId) {
   const state = _genAgentTerminals[_caSessionKey(tabId)];
   if (!state || state.order.filter((id) => state.sessions[id]).length === 0) {
@@ -400,6 +675,7 @@ function _genAgentRenderTabs(tabId) {
       wt.textContent = 'worktree';
       tab.appendChild(wt);
     }
+    _genAgentDecorateWokenTab(tab, sess);
     tab.appendChild(kebab);
     tab.appendChild(x);
     const activate = () => {
@@ -761,6 +1037,7 @@ function _genAgentActivateSession(tabId, ptyId) {
     if (s && s.container) s.container.style.display = id === ptyId ? '' : 'none';
   });
   _genAgentUpdateActiveTab(tabId);
+  _genAgentClearWokenMark(tabId, ptyId);
   state.order.forEach((id) => _genAgentReportVisible(state.sessions[id]));
   const sess = state.sessions[ptyId];
   if (sess) sess._viewedAt = Date.now();
@@ -1136,106 +1413,6 @@ function _genAgentHideLoadingState(tabId, ownerEl) {
   owner.querySelectorAll('.oc-loading-term').forEach((loading) => loading.remove());
 }
 
-// Why this terminal came up on that model — a floating status line over the
-// first row, the same way the "Woken by" strip floats. It reserves no band (a
-// band changes the row count and makes the agent repaint its scrollback), so it
-// self-clears after 8s on screen and can be dismissed early. The full reason
-// rides in the tooltip.
-//
-// Two cases, both about a tab starting (or coming back after a restart):
-//   saved=true  — the model the user last picked in /model. Gator passes it to
-//                 the CLI as --model, so the tab truly starts on it.
-//   saved=false — no /model choice saved yet, so the ANTHROPIC_MODEL pin in
-//                 settings.json decided.
-const GEN_AGENT_MODEL_NOTE_MS = 8000;
-const GEN_AGENT_MODEL_NOTE_FADE_MS = 150;
-const GEN_AGENT_MODEL_NOTE_TITLE_SAVED =
-  'Your /model choice, kept across restarts. Outside Gator the env pin wins.';
-const GEN_AGENT_MODEL_NOTE_TITLE_PINNED =
-  'No /model choice saved yet, so the pin decided. Pick one in /model inside Gator.';
-
-function _genAgentShowModelNote(sess, modelId, saved) {
-  if (!sess || !sess.container || sess._modelNote) return;
-  const el = document.createElement('div');
-  el.className = 'gtp-model-note';
-  el.setAttribute('role', 'status');
-  el.title = saved ? GEN_AGENT_MODEL_NOTE_TITLE_SAVED : GEN_AGENT_MODEL_NOTE_TITLE_PINNED;
-  const lead = document.createElement('span');
-  lead.className = 'gtp-model-note-lead';
-  lead.textContent = saved ? 'Model ' : 'Model pinned to ';
-  const name = document.createElement('span');
-  name.className = 'gtp-model-note-name';
-  name.textContent = modelId;
-  name.title = modelId;
-  const tail = document.createElement('span');
-  tail.className = 'gtp-model-note-tail';
-  tail.textContent = saved
-    ? ' from your /model choice'
-    : ' by ANTHROPIC_MODEL (outside Gator only)';
-  const dismiss = document.createElement('button');
-  dismiss.type = 'button';
-  dismiss.className = 'gtp-model-note-dismiss';
-  dismiss.setAttribute('aria-label', 'Dismiss');
-  dismiss.textContent = '×';
-  el.append(lead, name, tail, dismiss);
-
-  const note = { el, timer: null, visible: false, held: false, io: null };
-  sess._modelNote = note;
-  dismiss.addEventListener('click', () => _genAgentModelNoteDismiss(sess, true));
-  const hold = (held) => {
-    note.held = held;
-    _genAgentModelNoteArm(sess);
-  };
-  el.addEventListener('mouseenter', () => hold(true));
-  el.addEventListener('mouseleave', () => hold(el.matches(':focus-within')));
-  el.addEventListener('focusin', () => hold(true));
-  el.addEventListener('focusout', () => hold(el.matches(':hover')));
-
-  sess.container.appendChild(el);
-
-  // Start the countdown only once the strip is actually on screen, so it is
-  // still there when the user switches to a background tab.
-  if (typeof IntersectionObserver === 'function') {
-    note.io = new IntersectionObserver((entries) => {
-      note.visible = entries[entries.length - 1].isIntersecting;
-      _genAgentModelNoteArm(sess);
-    });
-    note.io.observe(el);
-  } else {
-    note.visible = true;
-    _genAgentModelNoteArm(sess);
-  }
-}
-
-function _genAgentModelNoteArm(sess) {
-  const note = sess._modelNote;
-  if (!note) return;
-  clearTimeout(note.timer);
-  note.timer = null;
-  if (!note.visible || note.held) return;
-  note.timer = setTimeout(() => _genAgentModelNoteDismiss(sess, false), GEN_AGENT_MODEL_NOTE_MS);
-}
-
-function _genAgentModelNoteDismiss(sess, immediate) {
-  const note = sess._modelNote;
-  if (!note) return;
-  clearTimeout(note.timer);
-  if (note.io) note.io.disconnect();
-  sess._modelNote = null;
-  const finish = () => {
-    note.el.classList.remove('gtp-model-note--leaving');
-    note.el.remove();
-  };
-  const reduced =
-    window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (immediate || reduced || !sess.container) {
-    finish();
-    return;
-  }
-  note.el.classList.add('gtp-model-note--leaving');
-  setTimeout(finish, GEN_AGENT_MODEL_NOTE_FADE_MS * 2);
-}
-
 // opts.forceNew: this is the "+" button - add a tab, never reattach an
 // existing PTY (each tab is its own process).
 async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
@@ -1277,6 +1454,7 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
       _retryDelay: 0,
     };
     _ocSpawnTerm(sess);
+    if (agent !== 'terminal') globalThis.agentStartup?.begin(sess, base);
     // Loading belongs to this session container, not the shared .gtp-terms
     // wrapper. Switching to another terminal hides this container and its
     // overlay together, so one session can never cover another.
@@ -1355,6 +1533,7 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
     const current = _genAgentTerminals[_caSessionKey(tabId)];
     if (!current || current.projectId !== projectId || current.agent !== stateAgent) {
       // Clean up the pre-created terminal
+      globalThis.agentStartup?.end(sess);
       try {
         sess.term && sess.term.dispose();
       } catch (_) {}
@@ -1385,6 +1564,7 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
     if (existing) {
       // The server reattached to a PTY this tab already shows ({created:false}).
       // Activate it instead of stacking a second xterm and tab entry on it.
+      globalThis.agentStartup?.end(sess);
       try {
         sess.term && sess.term.dispose();
       } catch (_) {}
@@ -1399,6 +1579,7 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
       return data.pty_session_id;
     }
     sess.ptySessionId = data.pty_session_id;
+    globalThis.agentStartup?.mark(sess, 'spawned', base + ' process started');
     // Adopt the cwd the server reports (authoritative for an adopted session,
     // which it matched by folder). Falls back to what we asked for.
     if (data.cwd) sess.cwd = data.cwd;
@@ -1406,16 +1587,12 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
     state.sessions[data.pty_session_id] = sess;
     state.order.push(data.pty_session_id);
     state.activeId = data.pty_session_id;
-    // Say which model this new session came up on, and why. It describes this
-    // terminal's process, so say it here in the pane — floating over the first
-    // row, self-clearing — not in Gator chat. This runs only on a real spawn
-    // (created:true carries the fields); a reattach has nothing to report.
+    // The ribbon says which model this new session came up on, and why (created:true carries
+    // the fields; a reattach has nothing to report).
     if (agent === 'claude') {
-      if (data.saved_model) {
-        _genAgentShowModelNote(sess, data.saved_model, true);
-      } else if (data.pinned_model) {
-        _genAgentShowModelNote(sess, data.pinned_model, false);
-      }
+      sess._model = data.saved_model || data.provider_model || data.pinned_model || null;
+      sess._modelSource = data.saved_model ? 'saved' : data.pinned_model ? 'pinned' : '';
+      _genAgentMountRibbon(sess);
     }
     _genAgentConnect(sess);
     if (data.handoff_prompt && window.agentHandoff) {
@@ -1426,6 +1603,7 @@ async function _genAgentStart(tabId, agent, projectId, repoPath, opts) {
     _genAgentRenderTabs(tabId);
     return data.pty_session_id;
   } catch (err) {
+    globalThis.agentStartup?.end(sess);
     // Clean up the pre-created terminal
     try {
       sess && sess.term && sess.term.dispose();
@@ -1512,6 +1690,7 @@ function _genAgentAttachTerminal(tabId, ptySessionId, agent) {
   state.order.push(ptySessionId);
   state.activeId = ptySessionId;
   _ocSpawnTerm(sess); // shared, session-agnostic xterm setup (see file header)
+  _genAgentMountRibbon(sess);
   // Fit synchronously so xterm measures the real container dimensions and
   // sends the correct resize to the PTY BEFORE the WebSocket connects and
   // Crush starts painting. A requestAnimationFrame defer lets the browser
@@ -1657,6 +1836,7 @@ function _genAgentDetachSession(tabId, ptyId) {
   const sess = state && state.sessions[ptyId];
   if (!sess) return;
   sess._closing = true;
+  globalThis.agentStartup?.end(sess);
   clearTimeout(sess._resizeDebounce);
   clearTimeout(sess._noOutputTimer);
   clearTimeout(sess._paintReadyTimer);
@@ -1672,6 +1852,8 @@ function _genAgentDetachSession(tabId, ptyId) {
   try {
     sess.ws && sess.ws.close();
   } catch (_) {}
+  _genAgentWokenDrop(sess);
+  _genAgentUnmountRibbon(sess);
   try {
     sess.term && sess.term.dispose();
   } catch (_) {}
@@ -1811,16 +1993,15 @@ function _genAgentConnect(sess) {
     '&seq=' +
     (sess._outputSeq || 0);
 
+  sess._sentSize = null;
   sess.ws = new WebSocket(url);
   sess.ws.onopen = () => {
     _ocNoteEcho(sess);
+    globalThis.agentStartup?.mark(sess, 'connected', 'Connected to the terminal');
     _genAgentClearReconnecting(sess);
     _genAgentReportVisible(sess, true);
-    // Force a size push to the PTY on every (re)connect, even when xterm's own
-    // size is unchanged: the PTY's size is independent of xterm's and may be
-    // stale (a reattached shell keeps its previous viewer's size). The resize
-    // also makes a TUI fully redraw without writing text into its alternate screen.
-    _ocFit(sess, true);
+    _ocFit(sess);
+    if (sess._ocFitted) _ocSendSize(sess);
     if (sess._redrawOnOpen && sess.term) {
       // Back from a pop-out: the PTY may already be this size, and a resize to
       // the same size makes no app redraw. Nudge it so the app repaints.
@@ -1829,6 +2010,7 @@ function _genAgentConnect(sess) {
       const resize = (c) => sess.ws.send(JSON.stringify({ type: 'resize', cols: c, rows }));
       resize(Math.max(cols - 1, 2));
       resize(cols);
+      sess._sentSize = { cols, rows };
     }
     // The wake watch re-attaches a suspended tab every few seconds; it must not take focus.
     if (!sess._resumeId) sess.term && sess.term.focus();
@@ -1847,6 +2029,7 @@ function _genAgentConnect(sess) {
       if (typeof msg.seq === 'number') sess._outputSeq = msg.seq;
       sess._outputChars = (sess._outputChars || 0) + String(msg.data || '').length;
       sess._lastRawOutputAt = Date.now();
+      if (sess._modelPending) _genAgentWatchModelOutput(sess, msg.data);
       if (Date.now() >= (sess._quietUntil || 0) && window.agentHistory) {
         agentHistory.noteOutput(sess, Date.now());
         if (agentHistory.isViewing(sess)) sess._viewedAt = sess._lastOutputAt;
@@ -1865,6 +2048,7 @@ function _genAgentConnect(sess) {
         window.agentLimitDetect.feed(sess, msg.data, (s) => agentHandoff.offerOnLimit(s));
       }
       const hasVisibleOutput = _genAgentIsVisibleOutput(msg.data);
+      globalThis.agentStartup?.noteOutput(sess, msg.data, hasVisibleOutput);
       // A WebSocket opening only proves it reached the backend. Keep retrying
       // through `notready` responses until the PTY produces real visible
       // output; resetting in onopen made every notready reconnect start back
@@ -1873,6 +2057,7 @@ function _genAgentConnect(sess) {
       // Always write - mode-setting sequences still have to reach the terminal.
       // Only a chunk that paints something counts as the session having started,
       // so a PTY that emits its preamble and dies can't disarm the watchdog.
+      if (sess._trimArmed) _ocTrimSoon(sess);
       if (!sess._hasOutput && hasVisibleOutput) {
         sess._hasOutput = true;
         clearTimeout(sess._noOutputTimer);
@@ -1894,7 +2079,12 @@ function _genAgentConnect(sess) {
         const resize = (c) => sess.ws.send(JSON.stringify({ type: 'resize', cols: c, rows }));
         resize(Math.max(cols - 1, 2));
         resize(cols);
+        sess._sentSize = { cols, rows };
       }
+    } else if (msg.type === 'replay_size') {
+      _ocReplaySize(sess, msg.cols, msg.rows);
+    } else if (msg.type === 'replay_end') {
+      _ocReplayEnd(sess);
     } else if (msg.type === 'notready') {
       // Transient: PTY not spawned yet, or reaped while we held its id. Do NOT
       // set _dead — onclose then runs the normal backoff reconnect. After a few
@@ -1915,7 +2105,7 @@ function _genAgentConnect(sess) {
       sess._outputSeq = 0;
       sess._awaitingWake = true;
       clearTimeout(sess._noOutputTimer);
-      _genAgentShowRestartOverlay(sess, msg.data || 'Suspended - click to resume');
+      _genAgentShowRestartOverlay(sess, msg.data || 'Suspended - click to resume', true);
       if (msg.failed) _genAgentShowWakeFailure(sess, msg.failed);
       _genAgentWatchForWake(sess);
     } else if (msg.type === 'woken') {
@@ -1923,13 +2113,21 @@ function _genAgentConnect(sess) {
       sess._dead = false;
       sess._resumeId = null;
       clearTimeout(sess._wakeWatch);
-      if (sess._awaitingWake && sess.term) sess.term.reset();
+      if (sess._awaitingWake && sess.term) {
+        sess.term.reset();
+        // The woken agent was spawned at the default size, not this terminal's.
+        // A never-fitted xterm still holds its 80x24 default, which is not a real size.
+        sess._sentSize = null;
+        if (sess._ocFitted) _ocSendSize(sess);
+      }
       sess._awaitingWake = false;
       const overlay = sess.container && sess.container.querySelector('.oc-restart-overlay');
       if (overlay) overlay.remove();
+      _genAgentMountRibbon(sess);
       _genAgentShowWokenBanner(sess, msg);
     } else if (msg.type === 'exit') {
       sess._dead = true;
+      globalThis.agentStartup?.end(sess);
       clearTimeout(sess._noOutputTimer);
       sess.term &&
         sess.term.write('\r\n\x1b[33m[' + (msg.data || 'Session ended') + ']\x1b[0m\r\n');
@@ -1997,29 +2195,210 @@ function _genAgentShowWakeFailure(sess, failed) {
   }
 }
 
+const GEN_AGENT_WOKEN_MS = 8000;
+const GEN_AGENT_WOKEN_FADE_MS = 150;
+
+// A read-only status line saying why this agent started typing. The message itself is already
+// in the terminal under its "from another agent" prefix, so it is never repeated here.
 function _genAgentShowWokenBanner(sess, msg) {
-  if (!sess.container || sess.container.querySelector('.gtp-woken-banner')) return;
-  const banner = document.createElement('div');
-  banner.className = 'gtp-woken-banner';
-  banner.setAttribute('role', 'status');
-  const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  banner.textContent =
-    (msg.data || 'woken by another agent') +
-    ' at ' +
-    time +
-    (msg.preview ? ': ' + msg.preview : '');
-  banner.addEventListener('click', () => banner.remove());
-  sess.container.appendChild(banner);
+  if (!sess.container) return;
+  const at = Number(msg.at) || Date.now();
+  // A reconnect replays the same wake; only a new wake is news.
+  if (sess._wokenLastAt === at || _genAgentWokenSeenAt(sess) === String(at)) return;
+  sess._wokenLastAt = at;
+  const by = msg.by || String(msg.data || '').replace(/^woken by /i, '') || 'another agent';
+  const existing = sess._woken;
+  if (existing && existing.by === by) {
+    existing.count += 1;
+    existing.at = at;
+    _genAgentWokenRenderText(existing);
+    _genAgentWokenArm(sess);
+    return;
+  }
+  if (existing) _genAgentWokenDrop(sess);
+
+  const el = document.createElement('div');
+  el.className = 'gtp-woken-strip';
+  el.setAttribute('role', 'status');
+  const dot = document.createElement('span');
+  dot.className = 'gtp-woken-dot';
+  dot.setAttribute('aria-hidden', 'true');
+  const text = document.createElement('span');
+  text.className = 'gtp-woken-text';
+  const dismiss = document.createElement('button');
+  dismiss.type = 'button';
+  dismiss.className = 'gtp-woken-dismiss';
+  dismiss.textContent = 'Dismiss';
+  el.append(dot, text, dismiss);
+
+  const w = { el, text, by, at, count: 1, timer: null, visible: false, held: false, io: null };
+  sess._woken = w;
+  dismiss.addEventListener('click', () => _genAgentWokenDismiss(sess, true));
+  const hold = (held) => {
+    w.held = held;
+    _genAgentWokenArm(sess);
+  };
+  el.addEventListener('mouseenter', () => hold(true));
+  el.addEventListener('mouseleave', () => hold(el.matches(':focus-within')));
+  el.addEventListener('focusin', () => hold(true));
+  el.addEventListener('focusout', () => hold(el.matches(':hover')));
+  _genAgentWokenRenderText(w);
+
+  sess.container.classList.remove('gtp-term--woken-leaving');
+  sess.container.classList.add('gtp-term--woken');
+  sess.container.appendChild(el);
+
+  // The timer starts only once the strip is actually on screen, so a wake that lands on a
+  // background tab is still there when the user switches to it.
+  if (typeof IntersectionObserver === 'function') {
+    w.io = new IntersectionObserver((entries) => {
+      w.visible = entries[entries.length - 1].isIntersecting;
+      _genAgentWokenArm(sess);
+    });
+    w.io.observe(el);
+  } else {
+    w.visible = true;
+    _genAgentWokenArm(sess);
+  }
+  _genAgentSetWokenMark(sess, by);
 }
 
-function _genAgentShowRestartOverlay(sess, reason) {
+// The backend replays its wake notice on every connect, so a reload would show the strip again.
+// Remember which wake the user has already had on screen long enough to read.
+function _genAgentWokenSeenKey(sess) {
+  return 'gtp-woken-seen:' + sess.ptySessionId;
+}
+
+function _genAgentWokenSeenAt(sess) {
+  try {
+    return sessionStorage.getItem(_genAgentWokenSeenKey(sess));
+  } catch (_) {
+    return null;
+  }
+}
+
+function _genAgentWokenMarkSeen(sess, at) {
+  try {
+    sessionStorage.setItem(_genAgentWokenSeenKey(sess), String(at));
+  } catch (_) {}
+}
+
+function _genAgentWokenRenderText(w) {
+  const time = new Date(w.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const lead = document.createElement('span');
+  lead.className = 'gtp-woken-lead';
+  lead.textContent = 'Woken by ';
+  const name = document.createElement('span');
+  name.className = 'gtp-woken-name';
+  name.textContent = w.by;
+  name.title = w.by;
+  const tail = document.createElement('span');
+  tail.className = 'gtp-woken-tail';
+  tail.textContent = ' · ' + time + (w.count > 1 ? ' (' + w.count + ' messages)' : '');
+  w.text.replaceChildren(lead, name, tail);
+}
+
+function _genAgentWokenArm(sess) {
+  const w = sess._woken;
+  if (!w) return;
+  clearTimeout(w.timer);
+  w.timer = null;
+  if (!w.visible || w.held) return;
+  w.timer = setTimeout(() => _genAgentWokenDismiss(sess, false), GEN_AGENT_WOKEN_MS);
+}
+
+function _genAgentWokenDrop(sess) {
+  const w = sess._woken;
+  if (!w) return;
+  clearTimeout(w.timer);
+  if (w.io) w.io.disconnect();
+  w.el.remove();
+  sess._woken = null;
+  if (sess.container) sess.container.classList.remove('gtp-term--woken', 'gtp-term--woken-leaving');
+}
+
+function _genAgentWokenDismiss(sess, immediate) {
+  const w = sess._woken;
+  if (!w) return;
+  clearTimeout(w.timer);
+  if (w.io) w.io.disconnect();
+  sess._woken = null;
+  _genAgentWokenMarkSeen(sess, w.at);
+  const finish = () => {
+    w.el.remove();
+    if (sess.container && !sess._woken)
+      sess.container.classList.remove('gtp-term--woken', 'gtp-term--woken-leaving');
+  };
+  const reduced =
+    window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (immediate || reduced || !sess.container) {
+    finish();
+    return;
+  }
+  sess.container.classList.add('gtp-term--woken-leaving');
+  setTimeout(finish, GEN_AGENT_WOKEN_FADE_MS * 2);
+}
+
+// The only thing visible when the woken tab is not selected: a dot plus the word "Woken"
+// (tooltip and screen-reader text), cleared when the user selects the tab.
+function _genAgentDecorateWokenTab(tabEl, sess) {
+  tabEl.querySelectorAll('.gtp-tab-woken').forEach((n) => n.remove());
+  if (!sess._wokenMark) return;
+  const mark = document.createElement('span');
+  mark.className = 'gtp-tab-woken';
+  const dot = document.createElement('span');
+  dot.className = 'gtp-tab-woken-dot';
+  dot.setAttribute('aria-hidden', 'true');
+  const word = document.createElement('span');
+  word.className = 'visually-hidden';
+  word.textContent = 'Woken';
+  mark.append(dot, word);
+  const label = tabEl.querySelector('.gtp-tab-label');
+  if (label) label.after(mark);
+  if (tabEl.dataset.titleBeforeWoken === undefined) tabEl.dataset.titleBeforeWoken = tabEl.title;
+  tabEl.title = 'Woken by ' + sess._wokenMark;
+}
+
+function _genAgentSetWokenMark(sess, by) {
+  const state = _genAgentTerminals[_caSessionKey(sess.tabId)];
+  if (!state || state.activeId === sess.ptySessionId) return;
+  sess._wokenMark = by;
+  const tabEl = document.querySelector(
+    '#' + _genAgentHeaderTabStripId() + ' .gtp-tab[data-sid="' + sess.ptySessionId + '"]',
+  );
+  if (tabEl) _genAgentDecorateWokenTab(tabEl, sess);
+}
+
+function _genAgentClearWokenMark(tabId, ptyId) {
+  const state = _genAgentTerminals[_caSessionKey(tabId)];
+  const sess = state && state.sessions[ptyId];
+  if (!sess || !sess._wokenMark) return;
+  sess._wokenMark = null;
+  const tabEl = document.querySelector(
+    '#' + _genAgentHeaderTabStripId() + ' .gtp-tab[data-sid="' + ptyId + '"]',
+  );
+  if (tabEl) {
+    tabEl.querySelectorAll('.gtp-tab-woken').forEach((n) => n.remove());
+    const before = tabEl.dataset.titleBeforeWoken;
+    delete tabEl.dataset.titleBeforeWoken;
+    if (before) tabEl.title = before;
+    else tabEl.removeAttribute('title');
+  }
+}
+
+function _genAgentShowRestartOverlay(sess, reason, suspended = false) {
   if (!sess.container) return;
   _genAgentClearReconnecting(sess);
+  _genAgentUnmountRibbon(sess);
   if (sess.container.querySelector('.oc-restart-overlay')) return;
   // A process can exit before its first visible paint. In that case the
   // cold-start loading layer is still present at z-index 10 and otherwise
   // intercepts every click intended for this recovery control.
   _genAgentHideLoadingState(sess.tabId, sess.container);
+  if (suspended && window.tabModelChip) {
+    sess.container.appendChild(_genAgentSuspendedOverlay(sess));
+    return;
+  }
   const overlay = document.createElement('div');
   overlay.className = 'oc-restart-overlay';
   const msg = document.createElement('div');

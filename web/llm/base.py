@@ -44,6 +44,7 @@ class LLMProvider(ABC):
 
     supports_thinking: bool = False
     supports_vision: bool = True
+    is_subscription: bool = False
     # True only when build_tool_result_message forwards tool-result images to the model.
     receives_tool_images: bool = False
     # Conservative gateway defaults. Providers/profiles may override these.

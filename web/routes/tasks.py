@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from typing import Literal
 
 from task_queue import enqueue, get_task, list_tasks, cancel_task, get_usage_summary
+import scheduler as sched
 import shared
 
 router = APIRouter()
@@ -79,9 +80,13 @@ async def clear_completed_tasks():
     from task_queue import DB_PATH
 
     async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute("SELECT task_id FROM tasks WHERE status IN ('done', 'failed')") as rows:
+            ids = [r[0] for r in await rows.fetchall()]
         cur = await db.execute("DELETE FROM tasks WHERE status IN ('done', 'failed')")
         await db.commit()
-        return {"deleted": cur.rowcount}
+        deleted = cur.rowcount
+    await sched.delete_run_nodes(ids)
+    return {"deleted": deleted}
 
 
 @router.get("/api/tasks/{task_id}")
@@ -130,7 +135,8 @@ async def delete_task(task_id: str):
         await db.commit()
         if cur.rowcount == 0:
             raise HTTPException(404, "task not found")
-        return {"deleted": True}
+    await sched.delete_run_nodes([task_id])
+    return {"deleted": True}
 
 
 @router.get("/api/usage")

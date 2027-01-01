@@ -1218,6 +1218,7 @@ function _caPopulateTopbar() {
     if (typeof GatorChat !== 'undefined' && GatorChat.toggle) GatorChat.toggle();
     else if (typeof _tpToggleExpand === 'function') _tpToggleExpand();
   };
+  if (window.remoteHeader?.button) spacer.appendChild(window.remoteHeader.button());
   spacer.appendChild(collapseBtn);
 
   // Right drag spacer — matches shell's .tb-drag-spacer-right (8px grab zone)

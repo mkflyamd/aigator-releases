@@ -28,6 +28,7 @@
     theme: xtermTheme(),
     scrollback: 5000,
     convertEol: false,
+    linkHandler: window.gatorTermLinkHandler,
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
@@ -37,18 +38,50 @@
   let seq = 0;
   let attempt = 0;
   let ended = false;
+  let sentSize = null;
 
   function send(obj) {
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify(obj));
+    return true;
+  }
+
+  // While a reconnect replays, the terminal holds the sizes the output was drawn at (see
+  // tp-term-helpers.js); the pane's own size is kept here and comes back when the replay ends.
+  let replayPane = null;
+
+  function replaySize(cols, rows) {
+    if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 2 || rows < 1) return;
+    if (!replayPane) replayPane = { cols: term.cols, rows: term.rows };
+    term.write('', () => term.resize(cols, rows));
+  }
+
+  function replayEnd() {
+    if (!replayPane) return;
+    term.write('', () => {
+      let size = null;
+      try {
+        size = fit.proposeDimensions();
+      } catch {
+        /* not visible yet */
+      }
+      if (!size || !(size.cols > 0) || !(size.rows > 0)) size = replayPane;
+      replayPane = null;
+      if (size.cols !== term.cols || size.rows !== term.rows) term.resize(size.cols, size.rows);
+      refit();
+    });
   }
 
   function refit() {
+    if (replayPane) return;
     try {
       fit.fit();
     } catch {
       return;
     }
-    send({ type: 'resize', cols: term.cols, rows: term.rows });
+    const { cols, rows } = term;
+    if (sentSize && sentSize.cols === cols && sentSize.rows === rows) return;
+    if (send({ type: 'resize', cols, rows })) sentSize = { cols, rows };
   }
 
   function connect() {
@@ -64,6 +97,8 @@
     );
     ws.onopen = () => {
       statusEl.textContent = '';
+      sentSize = null;
+      replayPane = null;
       refit();
       term.focus();
     };
@@ -83,6 +118,11 @@
         const { cols, rows } = term;
         send({ type: 'resize', cols: Math.max(cols - 1, 2), rows });
         send({ type: 'resize', cols, rows });
+        sentSize = { cols, rows };
+      } else if (msg.type === 'replay_size') {
+        replaySize(msg.cols, msg.rows);
+      } else if (msg.type === 'replay_end') {
+        replayEnd();
       } else if (msg.type === 'exit') {
         ended = true;
         term.write('\r\n\x1b[33m[' + (msg.data || 'Session ended') + ']\x1b[0m\r\n');

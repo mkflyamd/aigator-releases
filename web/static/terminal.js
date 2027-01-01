@@ -469,6 +469,7 @@
       minimumContrastRatio: _xtermMinContrast(),
       scrollback: 5000,
       convertEol: true,
+      linkHandler: window.gatorTermLinkHandler,
     });
     sess.fitAddon = new FitAddon.FitAddon();
     sess.term.loadAddon(sess.fitAddon);
@@ -531,6 +532,8 @@
     const delay = retryDelay || 0;
 
     sess.ws = new WebSocket(url);
+    // Each connection spawns a fresh shell at the default size, so it needs the first frame.
+    sess._sentSize = null;
     sess.ws.onopen = () => {
       sess._retryDelay = 0;
       _fit(sess);

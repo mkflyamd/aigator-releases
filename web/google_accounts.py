@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import pathlib
 import re
+import shutil
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -12,6 +14,7 @@ import urllib.request
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _TOKEN_URL = "https://oauth2.googleapis.com/token"
 _REDIRECT_URI = "http://localhost:8080/oauth2callback"
+_log = logging.getLogger(__name__)
 
 
 class GoogleAccountError(Exception):
@@ -44,11 +47,73 @@ def credentials_dir() -> pathlib.Path:
     return pathlib.Path.home() / ".google_workspace_mcp" / "credentials"
 
 
-def signed_in_accounts() -> list[str]:
-    directory = credentials_dir()
+# Where a host-started server keeps its sign-ins when it is not told otherwise, relative to its home.
+_SERVER_CREDENTIALS = pathlib.Path(".google_workspace_mcp", "credentials")
+
+
+def _token_files(directory: pathlib.Path | None = None) -> list[pathlib.Path]:
+    directory = directory or credentials_dir()
     if not directory.is_dir():
         return []
-    return sorted(p.stem.lower() for p in directory.glob("*.json"))
+    # workspace-mcp keeps its pending sign-ins beside the per-account tokens.
+    return [p for p in directory.glob("*.json") if p.stem != "oauth_states"]
+
+
+def _server_token_files(state: pathlib.Path) -> list[pathlib.Path]:
+    # A contained server can write `state`: a link there would point us at files it has no access to.
+    directory = state / _SERVER_CREDENTIALS
+    if any(_is_link(part) for part in (state, directory.parent, directory)):
+        return []
+    return [path for path in _token_files(directory) if not _is_link(path)]
+
+
+def _is_link(path: pathlib.Path) -> bool:
+    return os.path.islink(path) or os.path.isjunction(path)
+
+
+def signed_in_accounts() -> list[str]:
+    return sorted(urllib.parse.unquote(p.stem).lower() for p in _token_files())
+
+
+def has_sign_in(cfg: dict) -> bool:
+    signed_in = signed_in_accounts()
+    accounts = configured_accounts(cfg)
+    return any(a in signed_in for a in accounts) if accounts else bool(signed_in)
+
+
+def forget_sign_ins() -> None:
+    from mcp.containment import mcp_root
+
+    for path in _token_files():
+        path.unlink(missing_ok=True)
+    # A server writes its own folder, so nothing in one may keep the other tokens from being cleared.
+    for state in mcp_root().glob("*/state"):
+        try:
+            for path in _server_token_files(state):
+                path.unlink(missing_ok=True)
+        except OSError:
+            _log.warning("Could not clear Google sign-ins in %s", state, exc_info=True)
+
+
+def host_start_env(args: list, state: pathlib.Path) -> dict[str, str]:
+    """A host start moves the server's home into `state`, so workspace-mcp is told to use the folder we read."""
+    if not any(re.split(r"[@=<>~]", str(a))[0] == "workspace-mcp" for a in args):
+        return {}
+    directory = credentials_dir()
+    # Sign-ins that earlier starts left in the server's own home.
+    for path in _server_token_files(state):
+        target = directory / path.name
+        if target.exists() and target.stat().st_mtime >= path.stat().st_mtime:
+            path.unlink()  # a copy left behind would come back after Clear credentials
+        else:
+            directory.mkdir(parents=True, exist_ok=True)
+            shutil.move(path, target)
+    return {"WORKSPACE_MCP_CREDENTIALS_DIR": str(directory)}
+
+
+def auth_url_in(reply: str) -> str:
+    match = re.search(r"https://accounts\.google\.com/o/oauth2/auth\?[^\s<>\"')\]]+", reply or "")
+    return match.group(0) if match else ""
 
 
 def _unknown_account(wanted: str, known: list[str]) -> GoogleAccountError:

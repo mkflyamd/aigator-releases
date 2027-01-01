@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import threading
 import urllib.request
 import zipfile
@@ -108,6 +109,56 @@ def _write_files_atomically(dest_dir: Path, files: dict[str, bytes]) -> None:
         os.replace(part, target)
 
 
+def _folder_in_use(name: str) -> str:
+    return (f"Something on this computer is still using the files of '{name}', so it was left as it is. "
+            "Close any window or program open in its folder, or restart AI Gator, then try again.")
+
+
+class FolderInUse(ValueError):
+    """A skill folder something else still holds: the request can be repeated once it is closed."""
+
+
+def _move_aside(folder: Path, aside: Path, name: str) -> None:
+    """Move a skill folder out of the way, or refuse before anything in it changes."""
+    from mcp.stdio_client import release_under
+
+    release_under(folder)  # only processes Gator started; anything else holding the folder is left alone
+    try:
+        os.replace(folder, aside)
+    except PermissionError as exc:
+        logger.warning("Skill folder %s is in use: %s", folder, exc)
+        raise FolderInUse(_folder_in_use(name)) from exc
+
+
+def _move_all_aside(folders: list[tuple[Path, Path]], name: str) -> list[tuple[Path, Path]]:
+    """Move each existing `folder` into its trash root. All or nothing: a refusal puts the earlier ones back."""
+    moved: list[tuple[Path, Path]] = []
+    try:
+        for folder, trash_root in folders:
+            if not folder.exists():
+                continue
+            trash_root.mkdir(parents=True, exist_ok=True)
+            aside = trash_root / uuid4().hex
+            _move_aside(folder, aside, name)
+            moved.append((folder, aside))
+    except Exception:
+        for folder, aside in reversed(moved):
+            os.replace(aside, folder)
+        raise
+    return moved
+
+
+def _delete_moved(aside: Path) -> None:
+    def writable_then_retry(func, path, _exc):  # Windows refuses to delete a read-only file, such as a git object
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+
+    try:
+        shutil.rmtree(aside, onexc=writable_then_retry)
+    except OSError as exc:
+        logger.warning("Could not delete %s: %s", aside, exc)
+
+
 def _replace_plugin_bundle_directory(plugin_dir: Path, files: dict[str, bytes]) -> None:
     """Stage a complete bundle outside the scanned cache tree, then replace it.
 
@@ -132,7 +183,7 @@ def _replace_plugin_bundle_directory(plugin_dir: Path, files: dict[str, bytes]) 
             raise ValueError("No SKILL.md found in staged plugin bundle")
         with _BUNDLE_SWAP_LOCK:
             if plugin_dir.exists():
-                os.replace(plugin_dir, backup)
+                _move_aside(plugin_dir, backup, plugin_dir.parent.name)
                 moved_old = True
             try:
                 os.replace(staging, plugin_dir)
@@ -179,7 +230,7 @@ def _swap_skill_directory(skill_dir: Path, files: dict[str, bytes], replace: boo
         skill_dir.parent.mkdir(parents=True, exist_ok=True)
         with _BUNDLE_SWAP_LOCK:
             if had_old:
-                os.replace(skill_dir, backup)
+                _move_aside(skill_dir, backup, skill_dir.name)
                 moved_old = True
             os.replace(staging, skill_dir)
             swapped = True
@@ -413,6 +464,8 @@ def install_skill_md(
     with _SKILL_OPS_LOCK:
         try:
             _swap_skill_directory(skill_dir, files, replace_files, commit)
+        except FolderInUse as exc:
+            return {"ok": False, "busy": True, "error": str(exc)}
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
         except Exception as exc:
@@ -478,27 +531,20 @@ def _install_github_folder(
             "orphans": orphans,
         }
 
-    created_now = not skill_dir.exists()
+    def commit() -> None:
+        if orphans and orphan_resolution == "delete":
+            delete_orphans(skill_dir, orphans)
+        _upsert_installed_entry(skill_id, version, "Community", "url", install_url, "tools.py" in files)
+
     try:
-        skill_dir.mkdir(parents=True, exist_ok=True)
-        _write_files_atomically(skill_dir, files)
+        _swap_skill_directory(skill_dir, files, False, commit)
+    except FolderInUse as exc:
+        return {"ok": False, "busy": True, "error": str(exc)}
     except ValueError as exc:
-        if created_now:
-            shutil.rmtree(skill_dir, ignore_errors=True)
         return {"ok": False, "error": str(exc)}
     except Exception as exc:
-        if created_now:
-            shutil.rmtree(skill_dir, ignore_errors=True)
         logger.warning("Codeload install write failed: %s", exc)
         return {"ok": False, "error": f"Install failed: {exc}"}
-
-    if orphans and orphan_resolution == "delete":
-        delete_orphans(skill_dir, orphans)
-
-    has_tools = "tools.py" in files
-    _upsert_installed_entry(
-        skill_id, version, "Community", "url", install_url, has_tools
-    )
     return {"ok": True, "skill_id": skill_id}
 
 
@@ -609,37 +655,39 @@ def _uninstall_skill_unlocked(skill_id: str) -> dict:
     entries = load_installed()
     entry = next((e for e in entries if e.get("id") == skill_id), None)
 
-    # A server shipped by a local import runs with the skill folder as its working
-    # directory, so stop it before the folder is deleted (Windows cannot delete a
-    # folder a process is running in).
+    # Plugin-bundle install (decision #3): also remove the versioned cache tree covering all its registered skills.
+    # Keyed on "skill_ids" presence rather than tier/source alone, since that's the field unique to bundle installs
+    # (a single-skill install via install_plugin() has no such key).
+    bundle = entry is not None and entry.get("skill_ids") is not None and bool(entry.get("source"))
+    skill_trash = INSTALLED_SKILLS_DIR.parent / ".skill-backups"
+    folders = [(skill_dir, skill_trash), (mine_dir, skill_trash)]
+    if bundle:
+        try:
+            folders.append((_safe_skill_dir(PLUGINS_DIR / "cache", entry["source"], skill_id),
+                            PLUGINS_DIR / ".plugin-backups"))
+        except ValueError:
+            pass
+
+    # Stop the skill's own servers so they release the folders, but keep their records and sign-ins until every
+    # folder has moved: a refused uninstall must change nothing.
+    from mcp.manager import release_plugin_mcp_processes
+
+    release_plugin_mcp_processes(skill_id)
+    try:
+        moved = _move_all_aside(folders, skill_id)
+    except FolderInUse as exc:
+        return {"ok": False, "busy": True, "error": str(exc)}
+    removed = bool(moved)
+
     stop_inferred_mcp_server(skill_id, uninstalling=True)
-
-    removed = False
-    for d in [skill_dir, mine_dir]:
-        if d.exists():
-            shutil.rmtree(d)
-            removed = True
-
-    # Plugin-bundle install (decision #3): also remove the versioned cache
-    # tree covering all its registered skills. Keyed on "skill_ids" presence
-    # rather than tier/source alone, since that's the field unique to bundle
-    # installs (a single-skill install via install_plugin() has no such key).
-    if entry is not None and entry.get("skill_ids") is not None and entry.get("source"):
+    if bundle:
         _teardown_plugin_mcp(skill_id)
 
         from marketplace import commands as _commands
 
         _commands.deregister_plugin_commands(entry.get("command_ids") or [])
-
-        try:
-            plugin_cache_dir = _safe_skill_dir(
-                PLUGINS_DIR / "cache", entry["source"], skill_id
-            )
-        except ValueError:
-            plugin_cache_dir = None
-        if plugin_cache_dir is not None and plugin_cache_dir.exists():
-            shutil.rmtree(plugin_cache_dir)
-            removed = True
+    for _folder, aside in moved:
+        _delete_moved(aside)
 
     with _INSTALL_INDEX_LOCK:
         entries = load_installed()
@@ -2175,8 +2223,12 @@ def install_github_url_plugin(
         ),
         None,
     )
+    from mcp.manager import release_plugin_mcp_processes
+    release_plugin_mcp_processes(plugin_id)  # its server may hold files in the folder being replaced
     try:
         _replace_plugin_bundle_directory(plugin_dir, files)
+    except FolderInUse as exc:
+        return {"ok": False, "busy": True, "error": str(exc)}
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
     except Exception as exc:

@@ -34,6 +34,9 @@ Write-Host "=== AI Gator (dev :$Port) ===" -ForegroundColor Cyan
 # Only the LISTENING owner is killed: the shell's own connections to the port
 # also show up in netstat, and killing those would close the window.
 Write-Host "Clearing any stale dev backend on :$Port ..." -ForegroundColor Yellow
+# The old window first: left running, it restarts its server and the new one is refused.
+. (Join-Path $projectDir "tools\dev_instance.ps1")
+Stop-DevInstance -Port $Port
 $stalePids = (netstat -ano | Select-String "^\s*TCP\s+\S+:$Port\s+\S+\s+LISTENING" | ForEach-Object { ($_ -split '\s+')[-1] }) |
     Where-Object { $_ -match '^\d+$' -and $_ -ne '0' } | Sort-Object -Unique
 foreach ($id in $stalePids) {

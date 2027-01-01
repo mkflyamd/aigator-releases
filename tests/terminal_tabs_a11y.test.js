@@ -136,6 +136,17 @@ class El {
   closest() {
     return null;
   }
+  get isConnected() {
+    let el = this;
+    while (el.parentElement) el = el.parentElement;
+    return el === this.doc.body;
+  }
+  replaceWith(next) {
+    const parent = this.parentElement;
+    if (!parent) return;
+    parent.insertBefore(next, this);
+    this.remove();
+  }
   // A key pressed while `target` has focus: fires on the target, then bubbles to its ancestors.
   press(key) {
     const event = {
@@ -231,8 +242,9 @@ function agentStrip(order = ['a', 'b', 'c'], activeId = 'a', { popOut = false } 
   const header = ctx.document.createElement('div');
   header.id = 'tp-detail-header';
   ctx.document.body.appendChild(header);
-  // index.html loads tp-term-helpers.js before tp-generic-agent-terminal.js; keep that order.
+  // index.html loads tp-term-helpers.js and tab-model-chip.js before tp-generic-agent-terminal.js; keep that order.
   vm.runInContext(read('tp-term-helpers.js'), ctx);
+  vm.runInContext(read('tab-model-chip.js'), ctx);
   vm.runInContext(read('tp-generic-agent-terminal.js'), ctx);
   const calls = [];
   ctx.calls = calls;
@@ -336,6 +348,145 @@ test('the session actions and close buttons have explicit names, as does the new
   );
   assert.equal(buttons[0].getAttribute('aria-haspopup'), 'menu');
   assert.equal(strip.querySelector('.gtp-tab-new').getAttribute('aria-label'), 'New terminal');
+});
+
+test('a Claude tab keeps its plain name; the model lives in the ribbon, not the tab', () => {
+  const { ctx, strip, sessions } = agentStrip(['a'], 'a');
+  const tab = tabsOf(strip)[0];
+  assert.equal(
+    tab.children.filter((c) => c.tag === 'button').length,
+    2,
+    'only the actions and close buttons',
+  );
+  ctx.__sess = sessions.a;
+  vm.runInContext(`_genAgentMountRibbon(__sess)`, ctx);
+  const btn = sessions.a._ribbon.modelBtn;
+  assert.equal(btn.getAttribute('aria-haspopup'), 'listbox');
+  assert.equal(btn.getAttribute('aria-expanded'), 'false');
+  assert.ok(sessions.a.container.children.includes(sessions.a._ribbon.el));
+});
+
+test('mounting the ribbon twice leaves one ribbon, and unmounting removes it', () => {
+  const { ctx, sessions } = agentStrip(['a'], 'a');
+  ctx.__sess = sessions.a;
+  vm.runInContext(`_genAgentMountRibbon(__sess)`, ctx);
+  const first = sessions.a._ribbon.el;
+  vm.runInContext(`_genAgentMountRibbon(__sess)`, ctx);
+  const ribbons = sessions.a.container.children.filter((c) => c.className.includes('gtp-ribbon'));
+  assert.equal(ribbons.length, 1);
+  assert.notEqual(ribbons[0], first);
+  assert.ok(sessions.a.container.classList.contains('gtp-term--ribbon'));
+  vm.runInContext(`_genAgentUnmountRibbon(__sess)`, ctx);
+  assert.equal(sessions.a._ribbon, null);
+  assert.equal(sessions.a.container.children.length, 0);
+  assert.ok(!sessions.a.container.classList.contains('gtp-term--ribbon'));
+});
+
+test('a non-Claude terminal gets no ribbon', () => {
+  const { ctx, sessions } = agentStrip(['a'], 'a');
+  sessions.a.agent = 'codex';
+  ctx.__sess = sessions.a;
+  vm.runInContext(`_genAgentMountRibbon(__sess)`, ctx);
+  assert.ok(!sessions.a._ribbon);
+  assert.equal(sessions.a.container.children.length, 0);
+});
+
+test('picking a model sends /model to the terminal and confirms when the CLI says so', () => {
+  const { ctx, sessions } = agentStrip(['a'], 'a');
+  const sent = [];
+  sessions.a.ws = { readyState: 1, send: (d) => sent.push(JSON.parse(d)) };
+  ctx.__sess = sessions.a;
+  vm.runInContext(`_genAgentPickModel(__sess, 'claude-opus-5-5');`, ctx);
+  assert.deepEqual(sent, [{ type: 'input', data: '/model claude-opus-5-5\r' }]);
+  assert.equal(sessions.a._modelPending, true);
+  vm.runInContext(`_genAgentWatchModelOutput(__sess, 'noise\x1b[0m');`, ctx);
+  assert.equal(sessions.a._modelPending, true, 'unrelated output does not confirm');
+  vm.runInContext(`_genAgentWatchModelOutput(__sess, '\x1b[1mSet model to Opus 5.5\x1b[0m');`, ctx);
+  assert.equal(sessions.a._modelPending, false);
+  assert.equal(sessions.a._model, 'claude-opus-5-5');
+  assert.equal(sessions.a._modelFailed, false);
+});
+
+test('a model change the CLI never confirms shows the failure on the ribbon', () => {
+  const { ctx, sessions } = agentStrip(['a'], 'a');
+  sessions.a.ws = { readyState: 1, send: () => {} };
+  ctx.__sess = sessions.a;
+  vm.runInContext(`_genAgentMountRibbon(__sess)`, ctx);
+  vm.runInContext(`_genAgentPickModel(__sess, 'claude-opus-5-5');`, ctx);
+  vm.runInContext(`_genAgentFinishModelChange(__sess, false);`, ctx);
+  assert.equal(sessions.a._modelPending, false);
+  assert.equal(sessions.a._modelFailed, true);
+  const full = sessions.a._ribbon.modelBtn.querySelector('.gtp-ribbon-name-full');
+  assert.equal(full.textContent, "Couldn't change model. Try again.");
+});
+
+test('the confirmation Claude Code really paints (words placed by cursor column) still confirms', () => {
+  const { ctx, sessions } = agentStrip(['a'], 'a');
+  sessions.a.ws = { readyState: 1, send: () => {} };
+  ctx.__sess = sessions.a;
+  vm.runInContext(`_genAgentPickModel(__sess, 'Claude-Haiku-5.5');`, ctx);
+  const painted =
+    '\x1b[3G\x1b[38;2;153;153;153m⎿\x1b[6G\x1b[39mSet\x1b[10Gmodel\x1b[16Gto\x1b[19G' +
+    '\x1b[38;2;177;185;249mClaude-Haiku-5.5\x1b[39m and saved as your default';
+  vm.runInContext(`_genAgentWatchModelOutput(__sess, ${JSON.stringify(painted)});`, ctx);
+  assert.equal(sessions.a._modelPending, false);
+  assert.equal(sessions.a._modelFailed, false);
+  assert.equal(sessions.a._model, 'Claude-Haiku-5.5');
+});
+
+test('a confirmation followed by a long redraw in the same chunk still confirms', () => {
+  const { ctx, sessions } = agentStrip(['a'], 'a');
+  sessions.a.ws = { readyState: 1, send: () => {} };
+  ctx.__sess = sessions.a;
+  vm.runInContext(`_genAgentPickModel(__sess, 'Claude-Sonnet-5-5');`, ctx);
+  const painted =
+    '\x1b[3G\x1b[38;2;153;153;153m⎿\x1b[6G\x1b[39mSet\x1b[10Gmodel\x1b[16Gto\x1b[19G' +
+    '\x1b[38;2;177;185;249mClaude-Sonnet-5-5\x1b[39m and saved as your default for new sessions' +
+    '\x1b[2K\x1b[1A'.repeat(120);
+  assert.ok(painted.length > 900);
+  vm.runInContext(`_genAgentWatchModelOutput(__sess, ${JSON.stringify(painted)});`, ctx);
+  assert.equal(sessions.a._modelPending, false);
+  assert.equal(sessions.a._modelFailed, false);
+  assert.equal(sessions.a._model, 'Claude-Sonnet-5-5');
+});
+
+test('a model confirmation split across two output chunks still confirms', () => {
+  const { ctx, sessions } = agentStrip(['a'], 'a');
+  sessions.a.ws = { readyState: 1, send: () => {} };
+  ctx.__sess = sessions.a;
+  vm.runInContext(`_genAgentPickModel(__sess, 'claude-opus-5-5');`, ctx);
+  vm.runInContext(`_genAgentWatchModelOutput(__sess, '\x1b[1mSet model');`, ctx);
+  assert.equal(sessions.a._modelPending, true);
+  vm.runInContext(`_genAgentWatchModelOutput(__sess, ' to Opus 5.5\x1b[0m');`, ctx);
+  assert.equal(sessions.a._modelPending, false);
+  assert.equal(sessions.a._model, 'claude-opus-5-5');
+});
+
+test('a keep-open request that fails leaves the switch off and says so in the ribbon', async () => {
+  const { ctx, sessions } = agentStrip(['a'], 'a');
+  ctx.fetch = () => Promise.reject(new Error('network down'));
+  ctx.AbortSignal = { timeout: () => undefined };
+  ctx.__sess = sessions.a;
+  vm.runInContext(`_genAgentMountRibbon(__sess)`, ctx);
+  const kept = await vm.runInContext(`_genAgentSetKeepOpen(__sess, true)`, ctx);
+  assert.equal(kept, false);
+  assert.equal(sessions.a._keepOpen, false);
+  assert.equal(sessions.a._keepFailed, true);
+  const note = sessions.a._ribbon.el.querySelector('.gtp-ribbon-note');
+  assert.equal(note.textContent, "Couldn't change Keep open. Try again.");
+  assert.equal(sessions.a._ribbon.keepInput.checked, false);
+});
+
+test('a keep-open request that succeeds reports success and clears the failure', async () => {
+  const { ctx, sessions } = agentStrip(['a'], 'a');
+  sessions.a._keepFailed = true;
+  ctx.fetch = () => Promise.resolve({ ok: true });
+  ctx.AbortSignal = { timeout: () => undefined };
+  ctx.__sess = sessions.a;
+  const kept = await vm.runInContext(`_genAgentSetKeepOpen(__sess, true)`, ctx);
+  assert.equal(kept, true);
+  assert.equal(sessions.a._keepOpen, true);
+  assert.equal(sessions.a._keepFailed, false);
 });
 
 test('re-rendering the agent strip keeps the selected state in step with the active session', () => {

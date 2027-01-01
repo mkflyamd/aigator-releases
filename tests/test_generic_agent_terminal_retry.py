@@ -55,7 +55,7 @@ def test_suspended_terminal_offers_resume_and_restart_resumes_the_stored_session
     )[0]
     assert "sess._dead = true;" in handler
     assert "sess._resumeId = msg.session_id || null;" in handler
-    assert "_genAgentShowRestartOverlay(sess, msg.data || 'Suspended - click to resume');" in handler
+    assert "_genAgentShowRestartOverlay(sess, msg.data || 'Suspended - click to resume', true);" in handler
     restart = SOURCE.split("async function _genAgentRestartSession", 1)[1].split(
         "function _genAgentShowStartPrompt", 1
     )[0]

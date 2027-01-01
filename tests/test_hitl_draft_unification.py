@@ -831,7 +831,7 @@ class TestJiraApprove:
         body = r.json()
         assert body.get("ok") == "partial"
         warnings = body.get("warnings", [])
-        assert any("PROJ-10" in w for w in warnings), \
+        assert any("did not confirm parent" in w for w in warnings), \
             "parent mismatch must be reported in warnings"
 
     def test_assignee_mismatch_reported_as_warning(self):
@@ -850,7 +850,7 @@ class TestJiraApprove:
         assert r.status_code == 200, r.text
         body = r.json()
         assert body.get("ok") == "partial"
-        assert any("acc123" in w for w in body.get("warnings", []))
+        assert any("did not confirm assignee" in w for w in body.get("warnings", []))
 
     def test_jira_api_failure_returns_500_and_draft_survives(self):
         """If the Jira API call fails, approve must return 500 and leave the

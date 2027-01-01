@@ -7,7 +7,9 @@ it back with the agent's own resume command.
 
 Only terminals whose state the agent itself reports (see agent_state) and whose
 stored session is known are touched: a working or asking agent, an agent with no
-hooks, and the plain terminal are never suspended.
+hooks, and the plain terminal are never suspended. A remote-control terminal is
+suspended like any other: its lane keeps the record, and the next chat message
+wakes it (see remote/service.py).
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import agent_capabilities
 import agent_state
 import generic_agent
 
@@ -55,16 +58,17 @@ def choose(
     watched: set[str],
     unwatched_since: dict[str, float],
     now: float,
+    kept: frozenset[str] | set[str] = frozenset(),
 ) -> list[str]:
     """Terminals to suspend, oldest idle first: those idle and unwatched for
     IDLE_SUSPEND_SECONDS, then as many more of the least recently active idle ones
-    as it takes to get back to MAX_LIVE_AGENT_TERMINALS."""
+    as it takes to get back to MAX_LIVE_AGENT_TERMINALS. A kept session is never one."""
     suspendable = []
     for pty, meta in live.items():
         state = states.get(pty)
         if not _counts_as_agent(meta) or not meta.get("session_id"):
             continue
-        if not state or state["state"] != "idle" or pty in watched:
+        if not state or state["state"] != "idle" or pty in watched or meta["session_id"] in kept:
             continue
         suspendable.append((state["at"], pty))
     suspendable.sort()
@@ -109,7 +113,7 @@ def _write_targets(records: dict[str, dict]) -> None:
             "suspended_since": datetime.fromtimestamp(r["at"], timezone.utc).isoformat(timespec="seconds"),
         }
         for r in records.values()
-        if r.get("agent") == "claude" and r.get("session_id") and not r.get("failed")
+        if agent_capabilities.relayable(r.get("agent")) and r.get("session_id") and not r.get("failed")
     ]
     _write_atomic(targets_file(), json.dumps(targets, indent=2))
 
@@ -120,6 +124,37 @@ def _save(records: dict[str, dict]) -> None:
         _write_targets(records)
     except (OSError, KeyError, TypeError, ValueError):
         logger.warning("could not write the wake targets file", exc_info=True)
+
+
+def _keep_open_file() -> Path:
+    return STATE_FILE.parent / "keep-open.json"
+
+
+def _load_keep_open() -> dict[str, bool]:
+    try:
+        data = json.loads(_keep_open_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def keep_open_sessions() -> set[str]:
+    with _file_lock:
+        return {k for k, v in _load_keep_open().items() if v is True}
+
+
+def is_kept(session_id: str) -> bool:
+    return session_id in keep_open_sessions()
+
+
+def set_keep_open(session_id: str, keep: bool) -> None:
+    with _file_lock:
+        kept = {k: True for k, v in _load_keep_open().items() if v is True}
+        if keep:
+            kept[session_id] = True
+        else:
+            kept.pop(session_id, None)
+        _write_atomic(_keep_open_file(), json.dumps(kept))
 
 
 def suspended_record(pty_id: str) -> dict | None:
@@ -152,6 +187,18 @@ def clear_failed(pty_id: str) -> None:
             _save(records)
 
 
+def set_mode(pty_id: str, mode: str) -> dict | None:
+    """Gives a record the permission mode to resume in. None when the record is gone."""
+    with _file_lock:
+        records = _load()
+        record = records.get(pty_id)
+        if not isinstance(record, dict):
+            return None
+        record["mode"] = mode
+        _save(records)
+    return record
+
+
 def forget(pty_id: str) -> None:
     with _file_lock:
         records = _load()
@@ -168,6 +215,15 @@ def _remember(pty_id: str, record: dict, now: float) -> None:
         }
         records[pty_id] = record
         _save(records)
+
+
+def remember_ended(record: dict, now: float | None = None) -> str:
+    """Keep a session that is no longer running as a wake target, under a new terminal id. `record`
+    is {agent, project_id, session_id, title, mode?}. Returns the id the record is kept under."""
+    now = time.time() if now is None else now
+    pty_id = generic_agent.new_session_id()
+    _remember(pty_id, {**record, "at": now, "ended": True}, now)
+    return pty_id
 
 
 def _current_session(meta: dict, idle_at: float) -> dict | None:
@@ -214,7 +270,7 @@ def _suspend_claimed(pty_id: str, meta: dict, idle_at: float, now: float) -> boo
         return False
     # Last look before the kill: it was viewed, or the agent moved on, while the
     # lookup above ran.
-    if terminal.has_viewer(pty_id, VIEWED_GRACE_SECONDS):
+    if terminal.has_viewer(pty_id, VIEWED_GRACE_SECONDS) or is_kept(meta["session_id"]):
         return False
     state = agent_state.read_states([pty_id]).get(pty_id)
     if not state or state["state"] != "idle" or state["at"] != idle_at:
@@ -227,6 +283,13 @@ def _suspend_claimed(pty_id: str, meta: dict, idle_at: float, now: float) -> boo
         "title": stored.get("title") or "",
         "at": now,
     }
+    # A remote-control lane keeps its labels, so whoever wakes it (a peer, not only the lane's
+    # own channel) brings it back pinned and tracked, never as a plain terminal.
+    if meta.get("remote_pinned"):
+        record["labels"] = {k: v for k, v in meta.items() if k.startswith("remote_") and k != "remote_pinned"}
+    mode = agent_state.read_mode(pty_id)
+    if mode:
+        record["mode"] = mode
     _remember(pty_id, record, now)
     if not terminal.close_pty_session(pty_id):
         logger.warning("could not suspend terminal %s", pty_id)
@@ -254,7 +317,8 @@ def sweep(now: float | None = None) -> list[str]:
         if pty not in watched:
             _unwatched_since.setdefault(pty, now)
     suspended = []
-    for pty in choose(live, states, watched, _unwatched_since, now):
+    kept = keep_open_sessions()
+    for pty in choose(live, states, watched, _unwatched_since, now, kept):
         if _suspend(pty, live[pty], states[pty]["at"], now):
             suspended.append(pty)
             _unwatched_since.pop(pty, None)

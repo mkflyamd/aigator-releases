@@ -5,7 +5,7 @@ High-signal guidance for agents working in the **AI Gator** repo. Supplement to 
 ## Project rules (from CLAUDE.md — non-negotiable)
 
 - **Name**: "AI Gator" — never "POC".
-- **LLM gateway**: every LLM call goes through `web/llm/gateway.py` (`from llm.gateway import ...` works because `web/` is on `sys.path`). Never construct gateway headers/URLs inline. See `docs/gateway-setup.md`.
+- **LLM gateway**: every LLM call goes through `web/llm/gateway.py` (`from llm.gateway import ...` works because `web/` is on `sys.path`). Never construct gateway headers/URLs inline. See `docs/gateway-setup.md`. Subscription plans (`web/llm/subscriptions/`) are the exception: they call the ChatGPT and GitHub Copilot vendors directly with the user's own sign-in.
 - **Commits**: no `Co-Authored-By` lines.
 - **Git verification**: never use `--no-verify` or otherwise bypass, disable, skip, or suppress Git hooks when committing or pushing code, under any circumstances. If a hook fails, fix the failure before continuing.
 - **Human-in-the-loop**: email, Teams, and Slack messages are **draft-only** — never auto-send.
@@ -16,6 +16,8 @@ Two runtime components, run separately in dev:
 
 - `web/` — FastAPI backend. Entrypoint `web.app:app` (uvicorn). `web/app.py` injects `truststore` into SSL **before** any TLS module loads (corporate MITM roots) and runs config migration (`~/.config/teamspoc` → `~/.gator`) before importing `shared`.
 - `shell/` — Electron desktop app (`shell/main.js`). No browser; the UI is the Electron shell. Receives `GATOR_URL` to attach to a dev backend instead of spawning its packaged sidecar.
+
+A third, separate piece is `sidebar/`: the context sidebar as a React + TypeScript package (`aigator-sidebar`) for embedding in other web apps. It has its own `package.json`, takes all data and pins from the host through props, and must not reference `window.gatorShell`, `app.js` globals or `/api/*` outside `sidebar/src/adapters/`. The desktop app does not load it; `web/static/third-pane.js` is still the desktop sidebar. See `sidebar/README.md`.
 
 Mutable shared state lives in `web/shared.py` (`shared.cfg`, `shared.TOOLS`, `shared.TOOL_DISPATCH`, …). Route modules under `web/routes/` import `shared` to avoid circular deps with `app.py`.
 
@@ -69,6 +71,7 @@ Reload behavior: `web/*.py` → uvicorn hot-reloads; `web/static/` → Ctrl+R in
 uv run pytest -q                                    # whole suite
 uv run pytest tests/<area>/test_x.py::test_y -v     # single test
 uv run pytest -q tests/test_desktop_packaging.py    # pre-release packaging checks
+npm --prefix sidebar ci && npm --prefix sidebar run typecheck && npm --prefix sidebar test   # sidebar package
 ```
 
 - `pytest.ini`: `asyncio_mode = auto` (async tests need no marker).

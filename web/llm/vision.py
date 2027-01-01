@@ -99,7 +99,8 @@ def _persist_probe(model_id: str, value: bool) -> None:
         return
 
     def mutate(cfg: dict) -> None:
-        for profile in cfg.get("llm_profiles", []):
+        from config import llm_profiles_with_plans
+        for profile in llm_profiles_with_plans(cfg):
             if profile.get("id") == profile_id:
                 seen = profile.get("model_vision")
                 seen = dict(seen) if isinstance(seen, dict) else {}

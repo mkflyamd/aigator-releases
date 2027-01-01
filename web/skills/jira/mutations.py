@@ -26,6 +26,7 @@ import json
 import logging
 import re
 import time
+import datetime
 
 from config import load_config
 from . import api
@@ -1006,6 +1007,16 @@ def verified_result(target: JiraTarget, requested: dict, applied: dict, verified
     return result
 
 
+def _same_instant(expected, observed) -> bool:
+    if not (isinstance(expected, str) and isinstance(observed, str)):
+        return False
+    try:
+        fmt = "%Y-%m-%dT%H:%M:%S.%f%z"
+        return datetime.datetime.strptime(expected, fmt) == datetime.datetime.strptime(observed, fmt)
+    except ValueError:
+        return False
+
+
 def compare_jira_fields(requested: dict, actual: dict) -> tuple[dict, dict]:
     """Return exact, evidence-backed field matches and mismatches.
 
@@ -1035,7 +1046,10 @@ def compare_jira_fields(requested: dict, actual: dict) -> tuple[dict, dict]:
                 else:
                     return False
             return True
-        return expected == observed
+        if expected == observed:
+            return True
+        # Jira returns a datetime in its own offset; the same instant is a match.
+        return _same_instant(expected, observed)
 
     confirmed: dict = {}
     rejected: dict = {}

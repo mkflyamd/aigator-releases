@@ -123,6 +123,14 @@ PATCHABLE_CONFIG_KEYS = frozenset({
     # Teams remote control of the OpenCode terminal - off by default, see
     # web/teams_remote_control.py
     "teams_remote_control_enabled",
+    # Slack self-DM remote control, same switch semantics - see web/remote/slack_channel.py
+    "slack_remote_control_enabled",
+    # Remote control settings, checked on save by remote/settings.py
+    "remote_default_project",
+    "remote_agent_name",
+    "remote_session_idle_hours",
+    "remote_stale_minutes",
+    "remote_peer_messages_per_hour",
     # Global kill-switch for agent-completed browser payments - default False,
     # deliberately not surfaced as a Settings UI toggle (see issue #152:
     # product decision is "not ready to let this app move money"). Enforced
@@ -440,6 +448,11 @@ def update_config(mutator) -> dict:
         return updated
 
 
+def llm_profiles_with_plans(cfg: dict) -> list[dict]:
+    # Plans sit under their own key so a rolled-back build never reads one as an OpenAI profile.
+    return [*cfg.get("llm_profiles", []), *cfg.get("subscription_profiles", [])]
+
+
 def sync_active_llm_profile(cfg: dict) -> None:
     """Resolve the active LLM profile from *cfg* and load it into the runtime
     registry. Shared by startup (web/app.py) and the /api/config/reload-llm
@@ -475,9 +488,11 @@ def sync_active_llm_profile(cfg: dict) -> None:
         except Exception:
             pass  # best-effort — don't block startup if write fails
 
+    all_profiles = llm_profiles_with_plans(cfg)
     active_profile_id = cfg.get("llm_active_profile", "")
-    active_profile = next((p for p in profiles if p.get("id") == active_profile_id), None)
+    active_profile = next((p for p in all_profiles if p.get("id") == active_profile_id), None)
     if active_profile is None and profiles:
+        # Never a plan here: using one spends the user's subscription, so they have to pick it.
         active_profile = profiles[0]
     if not active_profile:
         return

@@ -82,6 +82,10 @@ See the [development and build guide](docs/BUILD_INSTRUCTIONS.md) for the author
 - automated releases
 - signing and troubleshooting
 
+### Embeddable sidebar
+
+The context sidebar (connected apps, browse and search, pinned items) is also available as a React component for other web apps, in [`sidebar/`](sidebar/README.md). The host application supplies the data and keeps the pins. The desktop app does not use it yet.
+
 ---
 
 ## Contributing

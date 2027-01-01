@@ -8,6 +8,7 @@ Usage: python3 web/watchdog.py
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -141,51 +142,128 @@ def _port_in_use(port: int) -> bool:
         return False
 
 
-def _free_port(port: int):
-    """Kill whatever process is listening on port (best-effort, silent)."""
+_GATOR_LISTENER_RE = re.compile(r"web\.app:app|web[\\/]watchdog\.py")
+
+
+def _listener_pids(port: int) -> list[int]:
     try:
         if sys.platform == "win32":
-            _nw = (
-                subprocess.CREATE_NO_WINDOW
-            )  # don't flash a console window under the tray
             r = subprocess.run(
                 ["netstat", "-ano"],
                 capture_output=True,
                 text=True,
-                creationflags=_nw,
+                creationflags=subprocess.CREATE_NO_WINDOW,
             )
+            pids = []
             for line in r.stdout.splitlines():
                 if f":{port}" in line and "LISTEN" in line:
                     pid = line.strip().split()[-1]
                     if pid.isdigit():
-                        subprocess.run(
-                            ["taskkill", "/PID", pid, "/F"],
-                            capture_output=True,
-                            creationflags=_nw,
-                        )
-        else:
-            # macOS / Linux: lsof prints PIDs owning the port, kill them
+                        pids.append(int(pid))
+            return pids
+        r = subprocess.run(
+            ["lsof", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
+            capture_output=True,
+            text=True,
+        )
+        return [int(p) for p in r.stdout.split() if p.isdigit()]
+    except Exception:
+        return []
+
+
+def _command_line(pid: int) -> str:
+    try:
+        if sys.platform == "win32":
             r = subprocess.run(
-                ["lsof", "-ti", f":{port}"], capture_output=True, text=True
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine",
+                ],
+                capture_output=True,
+                text=True,
+                creationflags=subprocess.CREATE_NO_WINDOW,
             )
-            for pid in r.stdout.split():
-                subprocess.run(["kill", "-9", pid.strip()], capture_output=True)
+        else:
+            r = subprocess.run(
+                ["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True
+            )
+        return r.stdout
+    except Exception:
+        return ""
+
+
+def _process_name(pid: int) -> str:
+    try:
+        if sys.platform == "win32":
+            r = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                capture_output=True,
+                text=True,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            first = r.stdout.strip().splitlines()[:1]
+            if first:
+                return first[0].split(",")[0].strip('"')
+        else:
+            r = subprocess.run(
+                ["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True
+            )
+            if r.stdout.strip():
+                return r.stdout.strip()
     except Exception:
         pass
+    return "unknown program"
 
 
-def _preflight() -> tuple[bool, str]:
-    """Check startup preconditions. Auto-recovers where possible.
+def _stop_pid(pid: int):
+    if sys.platform == "win32":
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            capture_output=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    else:
+        subprocess.run(["kill", "-9", str(pid)], capture_output=True)
+
+
+def _free_port(port: int) -> list[tuple[int, str]]:
+    """Stop AI Gator listeners on port; return (pid, name) of any other process left running."""
+    refused = []
+    for pid in _listener_pids(port):
+        if _GATOR_LISTENER_RE.search(_command_line(pid)):
+            _stop_pid(pid)
+        else:
+            refused.append((pid, _process_name(pid)))
+    return refused
+
+
+def _port_busy_message(port: int, owner: tuple[int, str] | None) -> str:
+    if owner is None:
+        return (
+            "AI Gator couldn't start because something else is using its port. "
+            "Try restarting your computer. If the problem persists, contact support."
+        )
+    pid, name = owner
+    return (
+        f"AI Gator couldn't start: port {port} is in use by {name} (PID {pid}), "
+        "which is not AI Gator. Close that program, then start AI Gator again."
+    )
+
+
+def _preflight(ports: tuple[int, ...] = (8000,)) -> tuple[bool, str]:
+    """Free each port of stale AI Gator listeners. Refuses if another program holds one.
     Returns (ok, user_friendly_error_message)."""
-    # Check port 8000 — auto-kill if occupied, wait, then check again
-    if _port_in_use(8000):
-        _free_port(8000)
+    for port in ports:
+        if not _port_in_use(port):
+            continue
+        refused = _free_port(port)
+        if refused:
+            return False, _port_busy_message(port, refused[0])
         time.sleep(1.5)  # give OS time to release the socket
-        if _port_in_use(8000):
-            return False, (
-                "AI Gator couldn't start because something else is using its port. "
-                "Try restarting your computer. If the problem persists, contact support."
-            )
+        if _port_in_use(port):
+            return False, _port_busy_message(port, None)
     return True, ""
 
 
@@ -357,12 +435,15 @@ def _crash_report(exc: BaseException) -> Path:
 
 
 def _show_crash_dialog(path: Path, exc: BaseException):
-    msg = (
+    _show_startup_error(
         f"AI Gator failed to start.\n\n"
         f"Error: {exc}\n\n"
         f"Crash log: {path}\n\n"
         f"Please send the crash log to support."
     )
+
+
+def _show_startup_error(msg: str):
     if sys.platform == "win32":
         try:
             import ctypes
@@ -376,13 +457,17 @@ def _show_crash_dialog(path: Path, exc: BaseException):
 
 if __name__ == "__main__":
     try:
+        ok, err = _preflight(ports=(8001,))
+        if not ok:
+            _show_startup_error(err)
+            sys.exit(1)
         print("Starting main server...")
         _start()
         print("Watchdog listening on http://localhost:8001")
         print("Main app on     http://localhost:8000")
         print("Press Ctrl+C to stop everything.\n")
         try:
-            _httpd = ThreadingHTTPServer(("0.0.0.0", 8001), Handler)
+            _httpd = ThreadingHTTPServer(("127.0.0.1", 8001), Handler)
             _httpd.serve_forever()
         except KeyboardInterrupt:
             print("\nStopping...")
