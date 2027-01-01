@@ -30,12 +30,13 @@ class SaveRefused(RuntimeError):
             self.reason = f"Not saved: OneDrive refused {name} (error {status})."
             message = f"{self.reason} Nothing changed in OneDrive."
         super().__init__(message)
+        self.unconfirmed = sent and status != 423 and may_have_happened(status)
 
 
 def failed_result(exc: Exception, what: str) -> dict:
     """The tool result for a failed OneDrive read or save."""
     if isinstance(exc, SaveRefused):
-        return {"error": str(exc), "not_saved": exc.reason}
+        return {"error": str(exc), "not_saved": exc.reason, **({"ambiguous": True} if exc.unconfirmed else {})}
     return {"error": f"{what}: {exc}"}
 
 

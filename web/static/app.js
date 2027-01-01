@@ -6808,7 +6808,11 @@ function _approvalPageChange(details) {
     parent.appendChild(el);
     return el;
   };
-  add(box, 'div', 'approval-route', details.space ? 'in space ' + details.space : '');
+  const where = details.where || (details.space ? 'in space ' + details.space : '');
+  const route = add(box, 'div', 'approval-route', where);
+  if (details.action === 'upload' && details.link_url) {
+    route.appendChild(_approvalLink(details.link_url, 'Open the folder'));
+  }
   const changes = details.changes || [];
   if (changes.length) {
     const list = add(box, 'div', 'approval-changes', '');
@@ -6845,25 +6849,36 @@ function _approvalPageChange(details) {
 function _buildApprovalCard(a) {
   const details = a.details || {};
   const page = details.kind === 'page';
-  // A saved file action only ever copies.
-  const verbs = page
+  // Something written where others see it: an upload, a team notebook or a shared deck.
+  const shared = details.kind === 'change';
+  // A saved file move or copy only ever copies.
+  const verbs = shared
     ? {
-        approve: details.action === 'create' ? 'Approve page' : 'Approve change',
+        approve: details.action === 'upload' ? 'Approve upload' : 'Approve change',
         skip: 'Skip',
         busy: 'Saving\u2026',
         done: 'Saved',
-        note: 'A task that runs on its own cannot change a page without you. Nothing has changed yet.',
-        failedNote: 'If you still want this, check the page, then run the task again.',
+        note: 'A task that runs on its own cannot change what others see without you. Nothing has changed yet.',
+        failedNote: 'If you still want this, check it, then run the task again.',
       }
-    : {
-        approve: 'Approve copy',
-        skip: "Don't copy",
-        busy: 'Copying\u2026',
-        done: 'Copied',
-        note: 'A task that runs on its own can only copy. The original stays where it is.',
-        failedNote:
-          'If you still want this, check the destination folder, then run the task again.',
-      };
+    : page
+      ? {
+          approve: details.action === 'create' ? 'Approve page' : 'Approve change',
+          skip: 'Skip',
+          busy: 'Saving\u2026',
+          done: 'Saved',
+          note: 'A task that runs on its own cannot change a page without you. Nothing has changed yet.',
+          failedNote: 'If you still want this, check the page, then run the task again.',
+        }
+      : {
+          approve: 'Approve copy',
+          skip: "Don't copy",
+          busy: 'Copying\u2026',
+          done: 'Copied',
+          note: 'A task that runs on its own can only copy. The original stays where it is.',
+          failedNote:
+            'If you still want this, check the destination folder, then run the task again.',
+        };
   const card = document.createElement('section');
   card.className = 'approval-card';
   card.dataset.approvalId = a.approval_id;
@@ -6882,8 +6897,9 @@ function _buildApprovalCard(a) {
   const title = document.createElement('div');
   title.className = 'approval-title';
   const heading = details.title || 'Saved action';
-  const linkName = (page ? details.page_title : details.file_name) || '';
-  const linkUrl = page ? details.page_url : details.file_url;
+  const linkName =
+    (shared ? details.link_name : page ? details.page_title : details.file_name) || '';
+  const linkUrl = shared ? details.link_url : page ? details.page_url : details.file_url;
   if (linkUrl && linkName && heading.endsWith(linkName)) {
     title.textContent = heading.slice(0, -linkName.length);
     title.appendChild(_approvalLink(linkUrl, linkName));
@@ -6914,22 +6930,23 @@ function _buildApprovalCard(a) {
     line.append(lead, _approvalLink(url, folder), owner);
     return line;
   };
-  const what = page
-    ? [_approvalPageChange(details)]
-    : [
-        routeLine(
-          'from',
-          details.source_folder_url,
-          details.source_folder_name || 'its current folder',
-          details.source_owner,
-        ),
-        routeLine(
-          'to',
-          details.folder_url,
-          details.folder_name || 'the destination folder',
-          details.owner,
-        ),
-      ];
+  const what =
+    page || shared
+      ? [_approvalPageChange(details)]
+      : [
+          routeLine(
+            'from',
+            details.source_folder_url,
+            details.source_folder_name || 'its current folder',
+            details.source_owner,
+          ),
+          routeLine(
+            'to',
+            details.folder_url,
+            details.folder_name || 'the destination folder',
+            details.owner,
+          ),
+        ];
 
   const note = document.createElement('div');
   note.className = 'approval-note';
@@ -6991,6 +7008,17 @@ function _buildApprovalCard(a) {
 
   // What Microsoft 365 says happened, which is not always what was asked for.
   const showResult = (outcome, r) => {
+    if (shared) {
+      if (r.unconfirmed) {
+        setState('unconfirmed', 'Check it before you try again.');
+      } else if (outcome === 'failed') {
+        setState('failed', r.message || 'It did not go through.');
+      } else {
+        const url = r.dest_url || (details.action === 'upload' ? '' : details.link_url);
+        setState('approved', 'It was saved.', { url, text: 'Open it' });
+      }
+      return;
+    }
     if (page) {
       if (r.unconfirmed) {
         setState('unconfirmed', 'Check the page before you try again.');

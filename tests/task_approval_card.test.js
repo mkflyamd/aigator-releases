@@ -24,14 +24,16 @@ const appSource = pull(read('app.js'), [
   '_approvalPageChange',
   '_buildApprovalCard',
 ]);
-const paneSource = read('agents-pane.js').match(/\nconst _AP_SEEN_KEY = [^\n]*/)[0] + pull(read('agents-pane.js'), [
-  '_updateAgentsBadge',
-  '_apStatusTasks',
-  '_apNeedsApproval',
-  '_apApprovalTotal',
-  '_apBadgeCounts',
-  '_apSeenAt',
-]);
+const paneSource =
+  read('agents-pane.js').match(/\nconst _AP_SEEN_KEY = [^\n]*/)[0] +
+  pull(read('agents-pane.js'), [
+    '_updateAgentsBadge',
+    '_apStatusTasks',
+    '_apNeedsApproval',
+    '_apApprovalTotal',
+    '_apBadgeCounts',
+    '_apSeenAt',
+  ]);
 
 class El {
   constructor(tag) {
@@ -324,6 +326,54 @@ const ok = (body) => ({ ok: true, json: async () => body });
   t = build({ ...open, details: { ...open.details, renamed_to: 'Final.xlsx' } }, ok({}));
   assert.strictEqual(t.byClass('approval-renamed')[0].textContent, 'New name: Final.xlsx');
   assert.strictEqual(t.byClass('approval-renamed')[0].hidden, false);
+
+  // A saved change to something others see says what it writes and where, never "copy".
+  const shared = {
+    ...open,
+    details: {
+      kind: 'change',
+      action: 'upload',
+      title: 'Upload report.xlsx',
+      where: "to Reports in the Sales team's files",
+      link_name: 'Reports',
+      link_url: 'https://contoso.sharepoint.com/reports',
+      changes: [{ op: 'add', text: 'New file report.xlsx (1 KB)' }],
+      source: 'C:/out/report.xlsx',
+    },
+  };
+  t = build(shared, ok({}));
+  let [yes, no] = t.byClass('approval-actions')[0].children;
+  assert.deepStrictEqual([yes.textContent, no.textContent], ['Approve upload', 'Skip']);
+  assert.strictEqual(
+    t.byClass('approval-note')[0].textContent,
+    'A task that runs on its own cannot change what others see without you. Nothing has changed yet.',
+  );
+  assert.strictEqual(
+    t.byClass('approval-route')[0].textContent,
+    "to Reports in the Sales team's files",
+  );
+  assert.strictEqual(
+    t.byClass('approval-target')[0].href,
+    'https://contoso.sharepoint.com/reports',
+  );
+  t = await kickerAfter(
+    ok({ status: 'approved', result: { dest_url: 'https://x/report' } }),
+    0,
+    shared,
+  );
+  assert.deepStrictEqual([t.kicker, t.said], ['Saved', 'It was saved.']);
+  assert.strictEqual(t.byClass('approval-status')[0].children[1].href, 'https://x/report');
+
+  const edit = { ...shared, details: { ...shared.details, action: 'update' } };
+  t = build(edit, ok({}));
+  assert.strictEqual(t.byClass('approval-actions')[0].children[0].textContent, 'Approve change');
+  t = await kickerAfter(ok({ status: 'approved', result: {} }), 0, edit);
+  assert.strictEqual(
+    t.byClass('approval-status')[0].children[1].href,
+    'https://contoso.sharepoint.com/reports',
+  );
+  t = await kickerAfter(ok({ status: 'failed', result: { unconfirmed: true } }), 0, edit);
+  assert.strictEqual(t.said, 'Check it before you try again.');
 
   // Asking again for a card that is already in the chat still takes the user to it.
   const existing = new El('section');

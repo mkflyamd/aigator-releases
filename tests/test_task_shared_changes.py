@@ -1,0 +1,286 @@
+"""A background run cannot change what other people see. Uploading to a shared folder, writing a team
+notebook or editing a shared deck is saved with what it would do, and happens only when approved."""
+
+import asyncio
+import pathlib
+import sys
+from types import SimpleNamespace
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "web"))
+
+import pytest
+
+import app
+import data_sources as ds
+import run_outcome
+import task_approvals as ta
+import task_queue
+from agent_loop import _make_tool_runner
+from permissions import actions
+from routes import tasks as task_routes
+from skills._m365 import helpers as m365
+from skills.onedrive import tools as onedrive
+
+SITE = "contoso.sharepoint.test,00000000-0000-0000-0000-000000000000,11111111-1111-1111-1111-111111111111"
+OWN_ITEM = "01OWNDECKAAAAAAAAAAAAAAAA"
+TEAM_ITEM = "01TEAMDECKBBBBBBBBBBBBBBB"
+PAGE_URL = "https://contoso.sharepoint.test/notes/page"
+
+
+class FakeDrive:
+    def __init__(self):
+        self.uploads, self.content, self.missing = [], "v1", False
+
+    def own_drive_id(self):
+        return "mine"
+
+    def owner_label(self, drive_id, folder_id):
+        return "your OneDrive" if drive_id == "mine" else "the Sales team's files"
+
+    def version(self, ref):
+        if self.missing:
+            return {"missing": True}
+        return {"content": self.content, "name": "Status.pptx", "parent": "folder"}
+
+    def upload(self, local_path, dest_folder, name=""):
+        self.uploads.append((local_path, dest_folder, name))
+        return {"item_id": "new", "drive_id": dest_folder["drive_id"], "name": name,
+                "web_url": "https://contoso.sharepoint.test/report.xlsx", "size": 3}
+
+
+class FakeGraph:
+    def __init__(self):
+        self.modified, self.html = "2026-12-01T00:00:00Z", '<body><p id="p1">Owner: Priya</p></body>'
+
+    def get(self, path, params=None):
+        if path.startswith("/me/drive/items/"):
+            if path.endswith(OWN_ITEM):
+                return {"id": OWN_ITEM}
+            raise RuntimeError("itemNotFound")
+        if "/pages/" in path:
+            return {"title": "Team status", "lastModifiedDateTime": self.modified,
+                    "links": {"oneNoteWebUrl": {"href": PAGE_URL}}}
+        if path.startswith("/sites/"):
+            return {"displayName": "Sales"}
+        raise AssertionError(path)
+
+
+@pytest.fixture(autouse=True)
+def world(tmp_path, monkeypatch):
+    fake = SimpleNamespace(drive=FakeDrive(), graph=FakeGraph(), calls=[])
+    ds._reset()
+    actions.forget_own_drive()
+    monkeypatch.setattr(ta, "DB_PATH", tmp_path / "tasks.db")
+    monkeypatch.setattr(task_queue, "DB_PATH", tmp_path / "tasks.db")
+    monkeypatch.setattr(onedrive, "_od_provider", lambda: fake.drive)
+    monkeypatch.setattr(m365, "get_skill_client", lambda *_: fake.graph)
+    monkeypatch.setattr(onedrive, "_tool_get_onedrive_item",
+                        lambda d, i: {"name": "Reports", "web_url": "https://contoso.sharepoint.test/Reports"})
+    monkeypatch.setattr(onedrive, "_try_direct_lookup_with_download_url", lambda gc, item, drive="": {
+        "id": item, "drive_id": "team", "name": "Status.pptx",
+        "web_url": "https://contoso.sharepoint.test/Status.pptx", "meta": {"parentReference": {"id": "folder"}}})
+    import shared_changes
+
+    monkeypatch.setattr(shared_changes, "_page_html", lambda *_: fake.graph.html)
+
+    async def execute_tool(name, inputs, **kwargs):
+        fake.calls.append((name, inputs))
+        return {"updated": True}
+
+    monkeypatch.setattr(app, "execute_tool", execute_tool)
+    asyncio.run(task_queue.init_db())
+    ta.current_task_id.set("task-1")
+    yield fake
+    ds._reset()
+    actions.forget_own_drive()
+    ta.current_task_id.set(None)
+
+
+@pytest.fixture
+def report(tmp_path):
+    path = tmp_path / "report.xlsx"
+    path.write_bytes(b"abc")
+    return path
+
+
+def _run(world, tool, inputs):
+    async def execute_tool(name, args):
+        world.calls.append((name, args))
+        return {"ok": True}
+
+    run, _, _ = _make_tool_runner(execute_tool, frozenset(), {}, lambda n, r: None, "safe", context_id=None)
+    return run(SimpleNamespace(id="c1", name=tool, inputs=inputs), asyncio.Queue())
+
+
+async def _only_saved():
+    saved = await ta.list_for_task("task-1")
+    assert len(saved) == 1
+    return saved[0]
+
+
+def _changes(row, op):
+    return [c["text"] for c in row["details"]["changes"] if c["op"] == op]
+
+
+def _upload(path, drive="team"):
+    return {"local_path": str(path), "dest_drive_id": drive, "dest_folder_id": "folder"}
+
+
+async def test_an_upload_to_a_shared_folder_waits_for_approval(world, report):
+    res = await _run(world, "file_upload", _upload(report))
+
+    assert res["error"] == "saved_for_approval"
+    assert world.calls == [] and world.drive.uploads == []
+    details = (await _only_saved())["details"]
+    assert (details["kind"], details["title"]) == ("change", "Upload report.xlsx")
+    assert details["where"] == "to Reports in the Sales team's files"
+    assert details["source"] == str(report.resolve())
+
+
+async def test_an_upload_to_the_users_own_onedrive_runs(world, report):
+    await _run(world, "file_upload", _upload(report, "mine"))
+
+    assert [c[0] for c in world.calls] == ["file_upload"]
+    assert await ta.list_for_task("task-1") == []
+
+
+async def test_approving_an_upload_uploads_the_file_that_was_shown(world, report):
+    await _run(world, "file_upload", _upload(report))
+
+    out = await task_routes.approve_saved_action((await _only_saved())["approval_id"])
+
+    assert out["status"] == "approved"
+    assert out["result"]["dest_url"] == "https://contoso.sharepoint.test/report.xlsx"
+    assert world.drive.uploads == [(str(report.resolve()), {"drive_id": "team", "folder_id": "folder"}, "report.xlsx")]
+
+
+async def test_a_file_rewritten_since_it_was_saved_is_not_uploaded(world, report):
+    await _run(world, "file_upload", _upload(report))
+    report.write_bytes(b"different")
+
+    out = await task_routes.approve_saved_action((await _only_saved())["approval_id"])
+
+    assert out["status"] == "failed" and "changed since" in out["result"]["message"]
+    assert world.drive.uploads == []
+
+
+async def test_a_missing_file_is_reported_and_nothing_is_saved(world, tmp_path):
+    res = await _run(world, "file_upload", _upload(tmp_path / "gone.xlsx"))
+
+    assert "not found" in res["error"].lower()
+    assert await ta.list_for_task("task-1") == []
+
+
+async def test_a_team_notebook_change_waits_for_approval(world):
+    inputs = {"page_id": "p", "content": "Week 52: shipped.", "site_id": SITE}
+
+    res = await _run(world, "update_onenote_page", inputs)
+
+    assert res["error"] == "saved_for_approval" and world.calls == []
+    row = await _only_saved()
+    assert row["details"]["title"] == "Update Team status"
+    assert row["details"]["where"] == "in the Sales site's notebook"
+    assert _changes(row, "add") == ["Week 52: shipped."]
+
+
+async def test_a_change_in_the_users_own_notebook_runs(world):
+    await _run(world, "update_onenote_page", {"page_id": "p", "content": "note"})
+    await _run(world, "create_onenote_page", {"section_id": "s", "title": "t", "body": "b"})
+
+    assert [c[0] for c in world.calls] == ["update_onenote_page", "create_onenote_page"]
+
+
+async def test_an_added_note_still_applies_after_the_page_changed(world):
+    inputs = {"page_id": "p", "content": "x", "site_id": SITE}
+    await _run(world, "update_onenote_page", inputs)
+    world.graph.modified = "2026-12-02T00:00:00Z"
+
+    out = await task_routes.approve_saved_action((await _only_saved())["approval_id"])
+
+    assert out["status"] == "approved" and world.calls == [("update_onenote_page", inputs)]
+
+
+async def test_a_replacement_shows_the_old_text_and_is_refused_after_a_change(world):
+    await _run(world, "update_onenote_page",
+               {"page_id": "p", "content": "Owner: Sam", "site_id": SITE, "action": "replace", "target": "p1"})
+    row = await _only_saved()
+    assert (_changes(row, "remove"), _changes(row, "add")) == (["Owner: Priya"], ["Owner: Sam"])
+    world.graph.modified = "2026-12-02T00:00:00Z"
+
+    out = await task_routes.approve_saved_action(row["approval_id"])
+
+    assert out["status"] == "failed" and "changed since" in out["result"]["message"]
+    assert world.calls == []
+
+
+async def test_a_new_team_page_is_created_only_on_approval(world):
+    inputs = {"section_id": "s", "title": "Release notes", "body": "First.", "site_id": SITE}
+    await _run(world, "create_onenote_page", inputs)
+    assert world.calls == []
+
+    row = await _only_saved()
+    assert _changes(row, "add") == ["Release notes", "First."]
+    await task_routes.approve_saved_action(row["approval_id"])
+
+    assert world.calls == [("create_onenote_page", inputs)]
+
+
+def _deck(ref):
+    return {"file_path": ref, "update_type": "replace", "slide_number": 3,
+            "find_text": "Count 1", "new_text": "Count 2"}
+
+
+async def test_editing_a_shared_deck_waits_for_approval(world):
+    res = await _run(world, "update_pptx", _deck("onedrive://" + TEAM_ITEM))
+
+    assert res["error"] == "saved_for_approval" and world.calls == []
+    row = await _only_saved()
+    assert row["details"]["title"] == "Update Status.pptx"
+    assert row["details"]["where"] == "in the Sales team's files"
+    assert _changes(row, "context") == ["Slide 3"]
+    assert (_changes(row, "remove"), _changes(row, "add")) == (["Count 1"], ["Count 2"])
+
+
+@pytest.mark.parametrize("ref", ["onedrive://" + OWN_ITEM, OWN_ITEM, "C:/Users/x/Deck.pptx", "open"])
+async def test_editing_ones_own_deck_runs(world, ref):
+    await _run(world, "update_pptx", _deck(ref))
+
+    assert [c[0] for c in world.calls] == ["update_pptx"]
+
+
+async def test_a_deck_that_changed_since_it_was_saved_is_left_alone(world):
+    await _run(world, "update_pptx", _deck(TEAM_ITEM))
+    world.drive.content = "v2"
+
+    out = await task_routes.approve_saved_action((await _only_saved())["approval_id"])
+
+    assert out["status"] == "failed" and "changed since" in out["result"]["message"]
+    assert world.calls == []
+
+
+async def test_moving_a_file_inside_a_team_folder_is_saved_as_a_copy(world):
+    res = await _run(world, "file_transfer", {
+        "source_drive_id": "team", "source_item_id": "a", "dest_drive_id": "team", "dest_folder_id": "folder"})
+
+    assert res["error"] == "saved_for_approval" and world.calls == []
+    assert (await _only_saved())["tool"] == "file_transfer"
+
+
+async def test_a_change_that_cannot_be_described_is_refused(world, monkeypatch):
+    world.drive.missing = True
+
+    res = await _run(world, "update_pptx", _deck(TEAM_ITEM))
+
+    assert res["error"] == "irreversible_not_allowed_unattended" and world.calls == []
+
+
+def test_a_result_that_asks_for_approval_is_not_a_success():
+    assert ta.outcome_of({"approval_required": True, "message": "Allow?"})["outcome"] == "failed"
+
+
+def test_an_expired_or_failed_change_is_not_called_a_copy():
+    change = {"details": {"kind": "change"}, "expired": True, "status": "pending", "result": None}
+    broken = {"details": {"kind": "change"}, "expired": False, "status": "failed", "result": {}}
+
+    assert task_queue._outcome_once_decided([change], [], None) == ("failed", run_outcome.CHANGE_EXPIRED)
+    assert task_queue._outcome_once_decided([broken], [], None) == ("failed", run_outcome.CHANGE_FAILED)

@@ -189,6 +189,7 @@ async def approve_saved_action(approval_id: str):
     import task_approvals
 
     import page_approvals
+    import shared_changes
 
     row = await task_approvals.claim(approval_id)
     if row is None:
@@ -197,16 +198,17 @@ async def approve_saved_action(approval_id: str):
         problem = await _asyncio.to_thread(task_approvals.source_problem, row)
     except task_approvals.SourceUnreadable:
         await task_approvals.release(approval_id)
-        thing = "page" if row["tool"] in page_approvals.PAGE_TOOLS else "file"
+        thing = "page" if row["tool"] in page_approvals.PAGE_TOOLS | {"update_onenote_page"} else "file"
         raise HTTPException(503, f"Gator could not check the {thing} just now, so nothing was done. Try again.")
     try:
         from app import execute_tool
 
-        result = (
-            {"error": problem}
-            if problem
-            else await execute_tool(row["tool"], row["inputs"], task_id=row["task_id"])
-        )
+        if problem:
+            result = {"error": problem}
+        elif row["tool"] == "file_upload":  # the tool would ask again for the local file the card showed
+            result = await _asyncio.to_thread(shared_changes.upload, row)
+        else:
+            result = await execute_tool(row["tool"], row["inputs"], task_id=row["task_id"])
     except Exception as exc:
         # The call may have reached Microsoft 365 before it broke.
         _log.exception("saved action %s did not return", approval_id)

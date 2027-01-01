@@ -1361,6 +1361,7 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
     async def _save_for_approval(tc) -> bool | dict:
         """True once saved, or an answer for the model when the call would not change anything."""
         import page_approvals
+        import shared_changes
         import task_approvals
 
         task_id = task_approvals.current_task_id.get()
@@ -1368,9 +1369,11 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             return False
         if _input_rejection(tc.name, tc.inputs):
             return False
-        if tc.name in page_approvals.PAGE_TOOLS:
+        describer = next((m for m, tools in ((page_approvals, page_approvals.PAGE_TOOLS),
+                                             (shared_changes, shared_changes.TOOLS)) if tc.name in tools), None)
+        if describer:
             try:
-                details, answer = await asyncio.to_thread(page_approvals.prepare, tc.name, tc.inputs)
+                details, answer = await asyncio.to_thread(describer.prepare, tc.name, tc.inputs)
                 if details is None:
                     return answer or False
                 await task_approvals.record(task_id, tc.name, tc.inputs, details)
@@ -1444,11 +1447,14 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 if denied is not None:
                     return denied
         else:
+            import shared_changes
+
             source = data_sources.source_for_call(tc.name, tc.inputs)
-            if source is not None and source.per_call:
+            if (source is not None and source.per_call) or await asyncio.to_thread(
+                    shared_changes.needs_approval, tc.name, tc.inputs or {}):
                 saved = await _save_for_approval(tc)
                 if isinstance(saved, dict):
-                    return await _early_error(tc, event_queue, saved, "Checked the page change; nothing was written")
+                    return await _early_error(tc, event_queue, saved, "Checked the change; nothing was written")
                 if saved:
                     import page_approvals
                     hint = (
@@ -1456,6 +1462,10 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                         "approve later. It has NOT happened yet. Do not retry it. Carry on with anything else, and "
                         "in your report say a page change is waiting for their approval."
                         if tc.name in page_approvals.PAGE_TOOLS else
+                        "Nobody is here to approve a change other people see, so it was saved for the user to "
+                        "review and approve later. It has NOT happened yet. Do not retry it. Carry on with "
+                        "anything else, and in your report say a change is waiting for their approval."
+                        if tc.name in shared_changes.TOOLS else
                         "Nobody is here to approve this, so it was saved as a copy for the user to review "
                         "and approve later; the original stays where it is. It has NOT happened yet. Do not "
                         "retry it. Carry on with anything else, and in your report say a copy is waiting for "
@@ -1471,8 +1481,8 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                     {
                         "error": "irreversible_not_allowed_unattended",
                         "tool": tc.name,
-                        "hint": ("This change notifies other people or cannot be undone, and nobody is here to approve "
-                                 "it. Prepare a draft instead, or finish with a first line "
+                        "hint": ("This change is seen by other people or cannot be undone, and nobody is here to "
+                                 "approve it. Prepare a draft instead, or finish with a first line "
                                  "'NEEDS YOUR INPUT: <what needs approval>'."),
                     },
                     f"{tc.name} needs a human's approval and is not allowed in an unattended run",

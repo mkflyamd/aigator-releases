@@ -1,0 +1,284 @@
+"""Changes other people can see, made by a background run, are saved for the user to approve
+(see task_approvals): uploads into a folder that is not the user's own, team notebooks and shared decks.
+
+The card shows what would be written and where. It runs only if what it changes is still as shown.
+A move or copy inside a shared drive is saved by task_approvals as a copy, like any other file move.
+"""
+
+import contextlib
+import hashlib
+import json
+import logging
+import os
+from pathlib import Path
+from urllib.parse import quote
+
+import page_approvals
+import task_approvals
+from permissions import actions
+from sandbox.paths import PathNotGrantable, normalize_grant_paths
+
+_log = logging.getLogger(__name__)
+
+_NOTEBOOK_TOOLS = frozenset({
+    "create_onenote_notebook", "create_onenote_section", "create_onenote_page", "update_onenote_page",
+})
+TOOLS = _NOTEBOOK_TOOLS | {"file_upload", "update_pptx"}
+_TRANSFERS = frozenset({"file_transfer", "move_onedrive_file", "copy_onedrive_file"})
+_ONENOTE_SCRIPTS = Path(__file__).parent / "skills" / "m365-onenote" / "scripts"
+_ONEDRIVE_SCRIPTS = Path(__file__).parent / "skills" / "m365-onedrive" / "scripts"
+_UNDESCRIBED = (None, None)
+
+
+def _client(scripts: Path):
+    from skills._m365.helpers import get_skill_client
+
+    return get_skill_client(scripts)
+
+
+def _provider():
+    from skills.onedrive.tools import _od_provider
+
+    return _od_provider()
+
+
+def _note_own_drive() -> None:
+    own = _provider().own_drive_id()
+    if isinstance(own, str) and own:
+        actions.note_own_drive(own)
+
+
+def _deck_id(inputs: dict) -> str:
+    """The OneDrive item a deck edit targets, or "" for a file on this computer or the open one."""
+    from skills.ppt.tools import _is_onedrive_ref, _parse_onedrive_ref
+
+    ref = str(inputs.get("file_path") or "open")
+    return _parse_onedrive_ref(ref) if _is_onedrive_ref(ref) else ""
+
+
+def _in_own_drive(item_id: str) -> bool:
+    try:
+        _client(_ONEDRIVE_SCRIPTS).get(f"/me/drive/items/{quote(item_id, safe='')}", params={"$select": "id"})
+        return True
+    except Exception:
+        return False
+
+
+def needs_approval(tool: str, inputs: dict) -> bool:
+    """True when this call would change something other people see. Not knowing whose it is counts. Never raises."""
+    try:
+        if tool in _NOTEBOOK_TOOLS:
+            return bool(str(inputs.get("site_id") or "").strip())
+        if tool == "update_pptx":
+            item = _deck_id(inputs)
+            return bool(item) and not _in_own_drive(item)
+        if tool == "file_upload" or tool in _TRANSFERS:
+            _note_own_drive()
+            if tool == "file_upload":
+                return not actions._is_own_drive(inputs.get("dest_drive_id"))
+            return actions.action_for_call(tool, inputs) != actions.WRITE_PRIVATE
+        return False
+    except Exception:
+        _log.warning("could not tell who sees the %s call", tool, exc_info=True)
+        return True
+
+
+def prepare(tool: str, inputs: dict) -> tuple[dict | None, dict | None]:
+    """(card details, None) to save the call, (None, answer) to hand back to the model instead,
+    or (None, None) when it cannot be saved. Never raises."""
+    try:
+        if tool == "file_upload":
+            return _upload_card(inputs)
+        if tool == "update_pptx":
+            return _deck_card(inputs)
+        return _notebook_card(tool, inputs)
+    except Exception:
+        _log.warning("could not describe the %s call", tool, exc_info=True)
+        return _UNDESCRIBED
+
+
+def _card(title: str, action: str, where: str, changes: list[dict], source: str, version: dict, **more) -> dict:
+    shown = page_approvals._CHANGES_SHOWN
+    return {
+        "kind": "change",
+        "title": title,
+        "action": action,
+        "where": task_approvals._plain(where),
+        "changes": changes[:shown],
+        "more_changes": max(0, len(changes) - shown),
+        "links": [],
+        "source": page_approvals._source_text(source),
+        "link_name": "",
+        "link_url": "",
+        "source_version": version,
+        **more,
+    }
+
+
+def _lines(op: str, text: str) -> list[dict]:
+    return [{"op": op, "text": task_approvals._plain(line.strip())}
+            for line in str(text or "").splitlines() if line.strip()]
+
+
+def _digest(path: str) -> str:
+    with open(path, "rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _upload_card(inputs: dict) -> tuple[dict | None, dict | None]:
+    from skills.onedrive.tools import _tool_get_onedrive_item
+
+    local = str(inputs.get("local_path") or "")
+    if not os.path.isfile(os.path.expanduser(local)):
+        return None, {"error": f"Local file not found: {local}"}
+    try:
+        (path,) = normalize_grant_paths(local)
+    except PathNotGrantable as exc:
+        return None, {"error": f"{exc} Do not retry with this value."}
+    name = str(inputs.get("name") or os.path.basename(path))
+    if task_approvals.has_hidden_characters(name):
+        return _UNDESCRIBED
+    drive, folder_id = inputs["dest_drive_id"], inputs["dest_folder_id"]
+    folder = _tool_get_onedrive_item(drive, folder_id)
+    if folder.get("error") or not folder.get("name"):
+        return _UNDESCRIBED
+    folder_name = "the top folder" if folder["name"] == "root" else folder["name"]
+    owner = task_approvals._owner_of(drive, folder_id)
+    size = os.path.getsize(path)
+    return _card(
+        f"Upload {name}", "upload", f"to {folder_name}" + (f" in {owner}" if owner else ""),
+        [{"op": "add", "text": f"New file {name} ({max(1, round(size / 1024))} KB)"}],
+        str(path), {"sha256": _digest(str(path))},
+        link_name=task_approvals._plain(folder_name), link_url=folder.get("web_url", ""), upload_name=name,
+    ), None
+
+
+def _deck_card(inputs: dict) -> tuple[dict | None, dict | None]:
+    from skills.onedrive.tools import _try_direct_lookup_with_download_url
+
+    item = _try_direct_lookup_with_download_url(_client(_ONEDRIVE_SCRIPTS), _deck_id(inputs), "")
+    if not item or not item.get("drive_id"):
+        return _UNDESCRIBED
+    version = _provider().version({"drive_id": item["drive_id"], "item_id": item["id"]})
+    if not version or version.get("missing"):
+        return _UNDESCRIBED
+    changes: list[dict] = []
+    batch = inputs.get("update_type") == "batch"
+    for op in (inputs.get("operations") or []) if batch else [inputs]:
+        changes.append({"op": "context", "text": f"Slide {op.get('slide_number')}"})
+        changes += _lines("remove", op.get("find_text")) + _lines("add", op.get("new_text"))
+    name = task_approvals._plain(item["name"])
+    owner = task_approvals._owner_of(item["drive_id"], version.get("parent", ""))
+    return _card(
+        f"Update {name}", "update", f"in {owner}" if owner else "in a shared folder", changes,
+        json.dumps(inputs, indent=2),
+        {"drive_id": item["drive_id"], "item_id": item["id"], "content": version["content"]},
+        link_name=name, link_url=item.get("web_url", ""),
+    ), None
+
+
+def _page(page_id: str, site_id: str) -> dict:
+    from skills.onenote.tools import _eid, _onenote_root
+
+    return _client(_ONENOTE_SCRIPTS).get(
+        f"{_onenote_root(site_id)}/pages/{_eid(page_id)}", params={"$select": "title,lastModifiedDateTime,links"}
+    )
+
+
+def _page_html(page_id: str, site_id: str) -> str:
+    from skills.onenote.tools import _fetch_page_html, _onenote_root
+
+    return _fetch_page_html(_client(_ONENOTE_SCRIPTS), _onenote_root(site_id), page_id, include_ids=True)
+
+
+def _site_name(site_id: str) -> str:
+    with contextlib.suppress(Exception):
+        name = _client(_ONENOTE_SCRIPTS).get(f"/sites/{quote(site_id, safe=',')}",
+                                             params={"$select": "displayName"}).get("displayName")
+        if name:
+            return f"in the {name} site's notebook"
+    return "in a team notebook"
+
+
+def _rewrites(inputs: dict) -> bool:
+    """True when the change depends on the page being as it was; adding to the top or bottom does not."""
+    action, target = inputs.get("action") or "append", inputs.get("target") or "body"
+    return action not in ("append", "prepend") or target != "body"
+
+
+def _notebook_card(tool: str, inputs: dict) -> tuple[dict | None, dict | None]:
+    from skills.onenote import page_edit
+
+    where = _site_name(str(inputs["site_id"]))
+    title = str(inputs.get("title") or inputs.get("name") or "")
+    if task_approvals.has_hidden_characters(title):
+        return _UNDESCRIBED
+    html = bool(inputs.get("html"))
+    text = str(inputs.get("body") or inputs.get("content") or "")
+    added = page_approvals._lines(text) if html else text.splitlines()
+    added = _lines("add", "\n".join(added))
+    links = page_approvals._new_links("", text) if html else []
+    if tool != "update_onenote_page":
+        kind = tool.removeprefix("create_onenote_")
+        return _card(
+            f"Create {kind} {title}", "create", where, _lines("add", title) + added, text or title, {}, links=links,
+        ), None
+
+    page = _page(inputs["page_id"], inputs["site_id"])
+    page_title = task_approvals._plain(page.get("title") or "a page")
+    target = inputs.get("target") or "body"
+    removed: list[dict] = []
+    if inputs.get("action") == "replace":
+        if target == "title":
+            removed = _lines("remove", page_title)
+        else:
+            old = page_edit.element_html(_page_html(inputs["page_id"], inputs["site_id"]), target)
+            if old is None:
+                return None, {"error": "target_not_found", "hint": "Read the page again; element ids change."}
+            removed = _lines("remove", "\n".join(page_approvals._lines(old)))
+    return _card(
+        f"Update {page_title}", "update", where, removed + added, text,
+        {"modified": page.get("lastModifiedDateTime", "")} if _rewrites(inputs) else {},
+        link_name=page_title, link_url=((page.get("links") or {}).get("oneNoteWebUrl") or {}).get("href", ""),
+        links=links,
+    ), None
+
+
+def problem(row: dict) -> str:
+    """Why a claimed change must not run. "" when what it changes is still what the user was shown."""
+    details, inputs = json.loads(row["details"]), row["inputs"]
+    saved = details["source_version"]
+    changed = "{} has changed since Gator saved this request, so nothing was done."
+    if row["tool"] == "file_upload":
+        try:
+            same = _digest(details["source"]) == saved["sha256"]
+        except FileNotFoundError:
+            return "The file on this computer is gone, so nothing was uploaded."
+        except OSError as exc:
+            raise task_approvals.SourceUnreadable() from exc
+        return "" if same else changed.format("The file on this computer")
+    if not saved:
+        return ""
+    if row["tool"] == "update_pptx":
+        now = None
+        with contextlib.suppress(Exception):
+            now = _provider().version({"drive_id": saved["drive_id"], "item_id": saved["item_id"]})
+        if now is None:
+            raise task_approvals.SourceUnreadable()
+        same = now.get("content") == saved["content"]
+        return "" if same else changed.format("The deck")
+    try:
+        page = _page(inputs["page_id"], inputs["site_id"])
+    except Exception as exc:
+        raise task_approvals.SourceUnreadable() from exc
+    return "" if page.get("lastModifiedDateTime", "") == saved["modified"] else changed.format("The page")
+
+
+def upload(row: dict) -> dict:
+    """Upload what the card showed. The click is the approval to read that file and write that folder."""
+    details, inputs = json.loads(row["details"]), row["inputs"]
+    out = _provider().upload(
+        details["source"], {"drive_id": inputs["dest_drive_id"], "folder_id": inputs["dest_folder_id"]},
+        details["upload_name"],
+    )
+    return out if out.get("error") else {**out, "url": out.get("web_url", "")}

@@ -246,8 +246,12 @@ async def _waiting_reason(task_id: str, saved: list) -> str | None:
     return None
 
 
-def _only_pages(rows: list[dict]) -> bool:
-    return all((r.get("details") or {}).get("kind") == "page" for r in rows)
+def _only(kind: str, rows: list[dict]) -> bool:
+    return all((r.get("details") or {}).get("kind") == kind for r in rows)
+
+
+def _worded(rows: list[dict], page: str, change: str, copy: str) -> str:
+    return page if _only("page", rows) else change if _only("change", rows) else copy
 
 
 def _outcome_once_decided(rows: list[dict], nodes: list[dict], later_reason: str | None) -> tuple[str, str | None]:
@@ -255,13 +259,16 @@ def _outcome_once_decided(rows: list[dict], nodes: list[dict], later_reason: str
     if expired:
         if all("draft_id" in r for r in expired):
             return "failed", run_outcome.DRAFT_EXPIRED
-        return "failed", run_outcome.PAGE_EXPIRED if _only_pages(expired) else run_outcome.APPROVAL_EXPIRED
+        return "failed", _worded(
+            expired, run_outcome.PAGE_EXPIRED, run_outcome.CHANGE_EXPIRED, run_outcome.APPROVAL_EXPIRED)
     broken = [r for r in rows if r["status"] == "failed"]
     unconfirmed = [r for r in broken if (r["result"] or {}).get("unconfirmed")]
     if unconfirmed:
-        return "failed", run_outcome.PAGE_UNCONFIRMED if _only_pages(unconfirmed) else run_outcome.ACTION_UNCONFIRMED
+        return "failed", _worded(
+            unconfirmed, run_outcome.PAGE_UNCONFIRMED, run_outcome.CHANGE_UNCONFIRMED, run_outcome.ACTION_UNCONFIRMED)
     if broken:
-        return "failed", run_outcome.PAGE_FAILED if _only_pages(broken) else run_outcome.ACTION_FAILED
+        return "failed", _worded(
+            broken, run_outcome.PAGE_FAILED, run_outcome.CHANGE_FAILED, run_outcome.ACTION_FAILED)
     if any(n["status"] == "blocked" for n in nodes):
         return "failed", run_outcome.STEPS_NOT_RUN
     return ("needs_you", later_reason) if later_reason else ("done", None)

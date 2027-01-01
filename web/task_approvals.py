@@ -23,6 +23,8 @@ _log = logging.getLogger(__name__)
 DEFERRABLE_TOOLS = frozenset({
     "file_transfer", "move_onedrive_file", "copy_onedrive_file",
     "create_confluence_page", "update_confluence_page", "patch_confluence_page",
+    "file_upload", "update_pptx",
+    "create_onenote_notebook", "create_onenote_section", "create_onenote_page", "update_onenote_page",
 })
 APPROVAL_TTL_SECONDS = 7 * 24 * 3600
 
@@ -133,9 +135,12 @@ def _owner_of(drive_id: str, folder_id: str) -> str:
 def source_problem(row: dict) -> str:
     """Why a claimed call must not run: what it changes is no longer what the user was shown. "" when it is."""
     import page_approvals
+    import shared_changes
 
     if row["tool"] in page_approvals.PAGE_TOOLS:
         return page_approvals.problem(row)
+    if row["tool"] in shared_changes.TOOLS:
+        return shared_changes.problem(row)
     saved = json.loads(row["details"]).get("source_version")
     if not saved or saved.get("missing"):
         return "Gator could not read this file when it saved the request, so nothing was done."
@@ -346,6 +351,7 @@ def outcome_of(result: dict) -> dict:
     status = str(result.get("status") or "")
     unconfirmed = bool(result.get("ambiguous") or (status == "pending" and result.get("error")))
     failed = (unconfirmed or bool(result.get("error")) or status == "failed"
+              or bool(result.get("approval_required"))
               or result.get("patch_applied") is False)
     message = result.get("message") or result.get("error") or ("Done." if not failed else "It did not go through.")
     return {
