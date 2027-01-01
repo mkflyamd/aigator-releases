@@ -140,7 +140,7 @@ def note_tool_result(tool: str, result, inputs: dict | None = None) -> None:
         # Sent back to name the file by reference: answered once the same tool saves that file for approval.
         if answer.get("pass_reference"):
             refused[f"redirect {tool} {answer.get('open_file') or ''}"] = (
-                "Not changed: the file open in Office is shared, and nobody was here to approve it.")
+                "Not changed: the file is shared, and nobody was here to approve it.")
             return
         saved = answer.get("error") == "saved_for_approval"
         if saved and answer.get("address"):  # the whole address: a same-named file elsewhere is another file

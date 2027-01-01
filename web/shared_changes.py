@@ -345,7 +345,7 @@ def _try_on_copy(tool: str, inputs: dict, path: str) -> tuple[str, list[dict]]:
             return out["error"].replace(copy, path), []
         before, after = _text_lines(path, encoding), _text_lines(copy, encoding)
     changes: list[dict] = []
-    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, before, after).get_opcodes():
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
         if op != "equal":
             changes += _lines("remove", "\n".join(before[i1:i2])) + _lines("add", "\n".join(after[j1:j2]))
     return "", changes
@@ -362,6 +362,11 @@ def _text_card(tool: str, inputs: dict) -> tuple[dict | None, dict | None]:
     if task_approvals.has_hidden_characters(name):
         return _UNDESCRIBED
     existed = os.path.isfile(path)
+    data = Path(path).read_bytes() if existed else b""
+    binary = b"\0" in data and not data.startswith((b"\xff\xfe", b"\xfe\xff"))
+    if binary or os.path.splitext(name)[1].lower() in files._NOT_TEXT:
+        return None, {"error": f"{name} is not a text file, so the change cannot be shown for approval. "
+                               "Change Office files with update_docx, update_excel or update_pptx."}
     digest = _digest(path) if existed else ""
     error, changes = _try_on_copy(tool, inputs, path)
     if error:

@@ -1072,3 +1072,80 @@ def test_an_address_that_cannot_be_read_back_is_left_empty(world, monkeypatch):
     monkeypatch.setattr(world.graph, "get", fail)
 
     assert shared_changes._item_address({"drive_id": "team", "id": TEAM_ITEM}) == ""
+
+
+@pytest.mark.parametrize("name, data", [
+    ("Report.docx", b"PK\x03\x04words"), ("Budget.xlsx", b"PK\x03\x04"), ("Brief.pdf", b"%PDF-1.7 text"),
+    ("data.bin", b"ab\x00cd"),
+])
+async def test_a_file_whose_text_cannot_be_shown_is_not_offered_for_a_rewrite(world, synced, name, data):
+    target = synced.team / name
+    target.write_bytes(data)
+
+    res = await _run(world, "write_file", {"path": str(target), "content": "Status: done"})
+
+    assert "error" in res and await ta.list_for_task("task-1") == []
+    assert target.read_bytes() == data and world.calls == []
+
+
+async def test_a_utf16_text_file_still_gets_a_card(world, synced):
+    notes = synced.team / "notes.txt"
+    notes.write_bytes("Owner: Priya\n".encode("utf-16"))
+
+    await _run(world, "write_file", {"path": str(notes), "content": "Owner: Sam\n", "encoding": "utf-16"})
+
+    assert _changes(await _only_saved(), "remove") == ["Owner: Priya"]
+
+
+async def test_a_one_line_edit_of_a_long_file_is_shown_as_one_line(world, synced):
+    log = synced.team / "checklist.md"
+    log.write_bytes(b"Owner: Priya\n" + b"- [ ] sign off\n" * 300)
+
+    await _run(world, "edit_file", {"path": str(log), "old_str": "Priya", "new_str": "Sam"})
+
+    row = await _only_saved()
+    assert (_changes(row, "remove"), _changes(row, "add")) == (["Owner: Priya"], ["Owner: Sam"])
+
+
+async def test_a_file_that_cannot_be_read_at_approval_keeps_the_request_open(world, synced, monkeypatch):
+    import shared_changes
+    from fastapi import HTTPException
+
+    _file_tools_really_run(world, monkeypatch)
+    await _run(world, "write_file", _writes(_notes(synced.team))["write_file"])
+
+    def locked(path):
+        raise PermissionError(path)
+
+    monkeypatch.setattr(shared_changes, "_digest", locked)
+    with pytest.raises(HTTPException) as refused:
+        await _approve(await _only_saved())
+
+    assert refused.value.status_code == 503
+    assert (await _only_saved())["status"] == ta.PENDING and world.calls == []
+
+
+async def test_saving_a_deck_named_by_its_synced_path_clears_the_warning(world, synced):
+    refused = {}
+    run_outcome.refused_in_run.set(refused)
+    deck = synced.team / "Status.pptx"
+    deck.write_bytes(b"x")
+
+    await _run(world, "update_pptx", _deck(str(deck)))
+    import shared_changes
+
+    # what the run saves next is the same file, at the web address Microsoft 365 gives for it
+    saved = {"error": "saved_for_approval", "address": shared_changes._address(TEAM_URL)}
+    run_outcome.note_tool_result("update_pptx", saved, _deck("onedrive://x"))
+
+    assert refused == {}
+
+
+async def test_the_warning_for_a_file_named_by_path_does_not_say_it_is_open(world, synced):
+    refused = {}
+    run_outcome.refused_in_run.set(refused)
+
+    await _run(world, "update_pptx", _deck(str(synced.team / "Status.pptx")))
+
+    (message,) = refused.values()
+    assert "open in Office" not in message and "shared" in message
