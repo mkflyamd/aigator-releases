@@ -1197,6 +1197,19 @@ async def test_rewriting_a_long_repetitive_file_shows_every_line_without_holding
     assert card["details"]["source"].count("note ") == 2_000
 
 
+async def test_changing_both_ends_of_a_big_page_shows_only_the_two_changes(world, synced):
+    page = synced.team / "dashboard.html"
+    lines = ["updated Monday", *(f"<td>{i}</td>" for i in range(3_000)), "sent Monday"]
+    page.write_text("\n".join(lines), encoding="utf-8")
+    new = "\n".join(["updated Friday", *lines[1:-1], "sent Friday"])
+
+    await _run(world, "write_file", {"path": str(page), "content": new})
+
+    card = await _only_saved()
+    assert _changes(card, "remove") == ["updated Monday", "sent Monday"]
+    assert _changes(card, "add") == ["updated Friday", "sent Friday"]
+
+
 async def test_the_warning_for_a_file_named_by_path_does_not_say_it_is_open(world, synced):
     refused = {}
     run_outcome.refused_in_run.set(refused)

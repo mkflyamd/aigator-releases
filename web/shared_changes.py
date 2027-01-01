@@ -9,6 +9,7 @@ A move or copy inside a shared drive is saved by task_approvals as a copy, like 
 """
 
 import asyncio
+import collections
 import contextlib
 import difflib
 import hashlib
@@ -353,7 +354,7 @@ def _text_lines(path: str, encoding: str) -> list[str]:
         return data.decode(encoding, errors="replace").splitlines()
 
 
-_MATCH_LIMIT = 4_000_000  # line pairs: under a second even for very repetitive files
+_MATCH_LIMIT = 4_000_000  # pairs of equal lines: what line matching costs, about a second at this many
 
 
 def _try_on_copy(tool: str, inputs: dict, path: str) -> tuple[str, list[dict]]:
@@ -378,9 +379,10 @@ def _try_on_copy(tool: str, inputs: dict, path: str) -> tuple[str, list[dict]]:
     while end < shortest - start and before[-1 - end] == after[-1 - end]:
         end += 1
     before, after = before[start : len(before) - end], after[start : len(after) - end]
-    if len(before) * len(after) <= _MATCH_LIMIT:
+    counts = collections.Counter(after)
+    if sum(counts[line] for line in before) <= _MATCH_LIMIT:
         opcodes = difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes()
-    else:  # too big to match line by line: show the whole block removed, then added
+    else:  # too repetitive to match line by line: show the whole block removed, then added
         opcodes = [("replace", 0, len(before), 0, len(after))]
     changes: list[dict] = []
     for op, i1, i2, j1, j2 in opcodes:
