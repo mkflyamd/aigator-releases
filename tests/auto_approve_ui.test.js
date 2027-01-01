@@ -830,9 +830,7 @@ test('another window dropping Ask first never restarts Auto approve here', async
   const p = await page({ storage: new Map([['tab-mode-tab-a', 'ask']]) });
   assert.equal(p.api.isAuto('tab-a'), false);
   p.storage.delete('tab-mode-tab-a');
-  (p.windowListeners.storage || []).forEach((fn) =>
-    fn({ key: 'tab-mode-tab-a', newValue: null }),
-  );
+  (p.windowListeners.storage || []).forEach((fn) => fn({ key: 'tab-mode-tab-a', newValue: null }));
   assert.equal(p.api.isAuto('tab-a'), false);
   assert.equal(p.el('aa-mode-label').textContent, 'Ask first');
 });
