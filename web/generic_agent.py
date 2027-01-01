@@ -137,15 +137,16 @@ def agent_label(agent: str) -> str:
 
 
 def is_gateway_routed(agent: str) -> bool:
-    if agent in GATEWAY_ROUTED:
-        return True
-    if agent == "codex":
-        from llm.registry import get_active_profile
+    from llm.registry import get_active_profile
 
+    if agent in GATEWAY_ROUTED:
+        # On a subscription profile nothing is injected — the agent signs in
+        # with its own credentials, so "managed" would be a lie.
+        return get_active_profile().get("type") != "subscription"
+    if agent == "codex":
         return codex_config_routes_to_gateway(get_active_profile())
     if agent == "claude":
         from llm.gateway import check_claude_format
-        from llm.registry import get_active_profile
 
         # A launch asks the provider first, so this answer has to as well.
         check_claude_format(get_active_profile())

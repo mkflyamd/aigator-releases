@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 import agent_mcp
 import agent_state
 import generic_agent
+from llm import registry as llm_registry
 from routes import generic_agent_routes
 from security import verify_csrf
 
@@ -76,6 +77,43 @@ def test_opencode_still_requires_a_key_outside_subscriptions(monkeypatch):
     monkeypatch.setattr(llm.registry, "get_active_profile", lambda: profile)
     with pytest.raises(RuntimeError, match="No API key configured"):
         generic_agent.build_opencode_bare_env()
+
+
+def test_subscription_profiles_make_the_injected_agents_unmanaged(monkeypatch):
+    import llm.registry
+
+    monkeypatch.setattr(
+        llm.registry, "get_active_profile", lambda: {"type": "subscription", "provider": "chatgpt"}
+    )
+    assert generic_agent.is_gateway_routed("crush") is False
+    assert generic_agent.is_gateway_routed(generic_agent.OPENCODE_BARE_AGENT) is False
+    assert generic_agent.is_gateway_routed("claude") is False
+
+
+def test_api_profiles_keep_the_injected_agents_managed(monkeypatch):
+    import llm.registry
+
+    monkeypatch.setattr(llm.registry, "get_active_profile", lambda: dict(PROFILE))
+    assert generic_agent.is_gateway_routed("crush") is True
+    assert generic_agent.is_gateway_routed(generic_agent.OPENCODE_BARE_AGENT) is True
+
+
+def test_installed_reports_why_claude_is_unavailable(monkeypatch):
+    import asyncio
+
+    from routes import generic_agent_routes
+
+    monkeypatch.setattr(
+        generic_agent, "launchable_agents", lambda: ["claude", "codex", "crush", generic_agent.TERMINAL_AGENT]
+    )
+    monkeypatch.setattr(generic_agent, "redetect_wsl_agents", lambda: None)
+    monkeypatch.setattr(generic_agent, "is_installed", lambda a: True)
+    monkeypatch.setattr(
+        llm_registry, "get_active_profile", lambda: {"type": "subscription", "provider": "chatgpt"}
+    )
+    body = asyncio.run(generic_agent_routes.installed_generic_agents())
+    assert "Anthropic" in body["unavailable"]["claude"]
+    assert "codex" not in body["unavailable"] and "crush" not in body["unavailable"]
 
 
 def test_wsl_launch_forwards_the_variables(monkeypatch):

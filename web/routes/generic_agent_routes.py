@@ -170,6 +170,15 @@ async def prepare_agent_handoff(req: HandoffPrepareRequest):
     }
 
 
+def _claude_unavailable_reason() -> str | None:
+    """Why the + menu should refuse Claude Code, or None when it can launch."""
+    from llm.registry import get_active_profile
+
+    if get_active_profile().get("type") == "subscription":
+        return "Claude Code can't use this sign-in — activate an Anthropic-compatible provider"
+    return None
+
+
 @router.get("/api/generic-agent/installed")
 async def installed_generic_agents():
     agents = generic_agent.launchable_agents()
@@ -183,7 +192,9 @@ async def installed_generic_agents():
             if ok and a != generic_agent.TERMINAL_AGENT
         }
     )
-    return {"installed": installed, "gateway_routed": routed}
+    claude_reason = await asyncio.to_thread(_claude_unavailable_reason)
+    unavailable = {"claude": claude_reason} if claude_reason else {}
+    return {"installed": installed, "gateway_routed": routed, "unavailable": unavailable}
 
 
 @router.post("/api/generic-agent/takeover", dependencies=[Depends(verify_csrf)])

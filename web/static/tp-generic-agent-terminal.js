@@ -1180,6 +1180,7 @@ function _genAgentOpenNewMenu(tabId, anchor) {
 async function _genAgentMarkMissingInMenu(menu, items, addItem) {
   let installed;
   let routed;
+  let unavailable;
   try {
     const doFetch = typeof _ocFetch === 'function' ? _ocFetch : fetch;
     const headers = await _caHeadersAsync();
@@ -1188,6 +1189,7 @@ async function _genAgentMarkMissingInMenu(menu, items, addItem) {
     const body = await resp.json();
     installed = body.installed || {};
     routed = body.gateway_routed || {};
+    unavailable = body.unavailable || {};
   } catch (_) {
     return;
   }
@@ -1198,6 +1200,14 @@ async function _genAgentMarkMissingInMenu(menu, items, addItem) {
     item.disabled = true;
     item.querySelector('.gtp-new-menu-label').textContent =
       _genAgentLabel(agent) + ' (not installed)';
+  });
+  items.slice().forEach((item) => {
+    const reason = unavailable[item.dataset.agent];
+    if (!reason || item.disabled) return;
+    item.disabled = true;
+    item.title = reason;
+    item.querySelector('.gtp-new-menu-label').textContent =
+      _genAgentLabel(item.dataset.agent) + ' (unavailable)';
   });
   Object.keys(_GEN_EXTRA_AGENT_LABELS)
     .filter((a) => installed[a] === true)
