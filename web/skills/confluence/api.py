@@ -190,8 +190,7 @@ def _send(method: str, url: str, path: str, headers: dict, body: dict | None) ->
             return resp.json() if resp.content else {}
         except httpx.HTTPStatusError as e:
             code = e.response.status_code
-            body_text = e.response.text[:500]
-            user_msg = _extract_error_message(body_text, str(e))
+            user_msg = _extract_error_message(e.response.text, str(e))[:500]
 
             if code == 429:
                 retry_after = int(e.response.headers.get("Retry-After", "60"))
@@ -252,6 +251,12 @@ def _extract_error_message(body_text: str, fallback: str) -> str:
         return fallback
     try:
         err = json.loads(body_text)
-        return err.get("message") or (err.get("errorMessages") or [None])[0] or fallback
-    except (json.JSONDecodeError, IndexError, TypeError):
+        v2 = (err.get("errors") or [{}])[0]
+        return (
+            err.get("message")
+            or (err.get("errorMessages") or [None])[0]
+            or ": ".join(filter(None, (v2.get("title"), v2.get("detail"))))
+            or fallback
+        )
+    except (json.JSONDecodeError, AttributeError, KeyError, IndexError, TypeError):
         return fallback

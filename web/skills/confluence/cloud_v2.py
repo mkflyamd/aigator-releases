@@ -37,8 +37,8 @@ def _content(send, method: str, page_id: str, suffix: str = "", body: dict | Non
             raise
         try:
             return send(method, f"api/v2/blogposts/{page_id}{suffix}", body), "blogpost"
-        except ConfluenceError:
-            raise missing
+        except ConfluenceError as other:
+            raise missing if other.status == 404 else other
 
 
 def _summary(item: dict) -> dict:
@@ -55,12 +55,16 @@ def _display_name(send, account_id: str) -> str:
         return ""
     try:
         return send("GET", f"rest/api/user?{urlencode({'accountId': account_id})}", None).get("displayName", "")
-    except ConfluenceError:
+    except RuntimeError:
         return ""  # a name is not worth failing the read over
 
 
+def _limit(value) -> int:
+    return min(int(value), 250)  # v2 answers 400 above this; v1 took any size
+
+
 def _children(send, page_id: str, limit) -> list[dict]:
-    reply = send("GET", f"api/v2/pages/{page_id}/children?{urlencode({'limit': limit})}", None)
+    reply = send("GET", f"api/v2/pages/{page_id}/children?{urlencode({'limit': _limit(limit)})}", None)
     return [_summary(child) for child in reply.get("results", [])]
 
 
@@ -97,10 +101,11 @@ def _update(send, page_id, *, query, body):
 
 
 def _space(send, key: str) -> dict:
-    found = send("GET", f"api/v2/spaces?{urlencode({'keys': key})}", None).get("results", [])
-    if not found:
-        raise ConfluenceError(404, f"No space with key {key}")
-    return found[0]
+    found = send("GET", f"api/v2/spaces?{urlencode({'keys': key})}", None).get("results", []) if key else []
+    for space in found:
+        if space.get("key", "").lower() == key.lower():
+            return space
+    raise ConfluenceError(404, f"No space with key {key}")
 
 
 def _create(send, *, query, body):
@@ -135,11 +140,15 @@ def _one_space(send, key, *, query, body):
 
 def _spaces(send, *, query, body):
     wanted = {k: query[k] for k in ("type", "limit") if k in query}
+    if "limit" in wanted:
+        wanted["limit"] = _limit(wanted["limit"])
     return send("GET", f"api/v2/spaces?{urlencode(wanted)}", None)
 
 
 def _space_pages(send, key, *, query, body):
     wanted = {k: query[k] for k in ("depth", "limit") if k in query}
+    if "limit" in wanted:
+        wanted["limit"] = _limit(wanted["limit"])
     wanted["status"] = "current"  # without it a large space answers 500 after 30s
     reply = send("GET", f"api/v2/spaces/{_space(send, key)['id']}/pages?{urlencode(wanted)}", None)
     return {"results": [_summary(page) for page in reply.get("results", [])]}

@@ -177,6 +177,7 @@ def test_side_panel_page_and_space(cloud):
     detail = routes.confluence_page_detail("12")
 
     assert detail["body_view"] == "<h2>Steps</h2><p>view</p>" and detail["version"] == 4
+    assert detail["body_html"] == "<h2>Steps</h2><p>storage</p>"
     assert [c["id"] for c in detail["children"]] == ["13"]
     assert [p["title"] for p in routes.confluence_space_pages("DOCS")["pages"]] == ["Runbook"]
     # Without status=current Confluence answers a large space with a 500 after 30s.
@@ -206,3 +207,80 @@ def test_self_hosted_confluence_keeps_the_old_addresses(cloud, monkeypatch):
     _tool("read_confluence_page", page_id="12")
 
     assert [c[1] for c in cloud.calls] == ["/rest/api/content/12"]
+
+
+def _errors(status, title, detail=None):
+    return status, {"errors": [{"status": status, "title": title, "detail": detail}]}
+
+
+def _answering(cloud, monkeypatch, matches, reply):
+    real = cloud._answer
+
+    def answer(method, path, query, sent):
+        return reply if matches(method, path, query) else real(method, path, query, sent)
+
+    monkeypatch.setattr(cloud, "_answer", answer)
+    monkeypatch.setattr(api.time, "sleep", lambda seconds: None)
+
+
+def test_a_rejected_save_says_why(cloud, monkeypatch):
+    why = _errors(400, "Error parsing xhtml", "Unexpected close tag at [row,col]: [1,42]")
+    _answering(cloud, monkeypatch, lambda m, p, q: m == "PUT", why)
+
+    with pytest.raises(RuntimeError, match=r"400: Error parsing xhtml.*\[row,col\]: \[1,42\]"):
+        api.confluence_api("PUT", "content/12", {"title": "T", "version": {"number": 5}, "body": {"storage": {}}})
+
+
+def test_a_page_still_reads_when_the_name_lookup_is_down(cloud, monkeypatch):
+    _answering(cloud, monkeypatch, lambda m, p, q: p == "/rest/api/user", (503, {"message": "busy"}))
+
+    page = _tool("read_confluence_page", page_id="12")
+
+    assert "error" not in page, page
+    assert (page["title"], page["last_modifier"]) == ("Runbook", "")
+
+
+def test_a_broken_blog_post_lookup_is_not_reported_as_missing(cloud, monkeypatch):
+    _answering(cloud, monkeypatch, lambda m, p, q: p.startswith("/api/v2/blogposts/"), _errors(403, "Forbidden"))
+
+    with pytest.raises(RuntimeError, match="403"):
+        api.confluence_api("GET", "content/55")
+
+
+@pytest.mark.parametrize("key,found", [("", "DOCS"), ("OPS", "DOCS")])
+def test_a_page_is_never_created_in_a_space_that_was_not_asked_for(cloud, monkeypatch, key, found):
+    reply = (200, {"results": [{"id": "900", "key": found}]})
+    _answering(cloud, monkeypatch, lambda m, p, q: p == "/api/v2/spaces", reply)
+
+    with pytest.raises(RuntimeError, match="404"):
+        api.confluence_api("POST", "content", {"space": {"key": key}, "title": "New", "body": {"storage": {}}})
+    assert not any(c[0] == "POST" for c in cloud.calls)
+
+
+@pytest.mark.parametrize("name,kwargs", [
+    ("patch_confluence_page", {"content": "<p>x</p>", "mode": "append"}),
+    ("update_confluence_page", {"body": "<p>x</p>"}),
+])
+def test_saving_does_not_depend_on_looking_up_the_space(cloud, monkeypatch, name, kwargs):
+    _answering(cloud, monkeypatch, lambda m, p, q: p.startswith("/api/v2/spaces"), _errors(403, "Forbidden"))
+
+    out = _tool(name, page_id="12", **kwargs)
+
+    assert out["version"] == 5 or out.get("new_version") == 5, out
+
+
+@pytest.mark.parametrize("path", [
+    "content/12/child/page?limit=500",
+    "space?limit=500",
+    "space/DOCS/content/page?limit=500",
+])
+def test_long_lists_ask_for_no_more_than_cloud_allows(cloud, path):
+    api.confluence_api("GET", path)
+
+    assert cloud.calls[-1][2]["limit"] == "250"
+
+
+def test_a_child_page_link_can_be_read_back(cloud):
+    (child,) = _tool("get_confluence_child_pages", page_id="12")["children"]
+
+    assert tools._resolve_page_id_from_url(child["url"]) == "13"
