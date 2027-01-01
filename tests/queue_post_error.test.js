@@ -137,7 +137,11 @@ function world() {
       w._queueRefresh = () => {};
       if (held) w._pendingSandboxFollowUps.set('tab-1', 'continue');
       vm.runInContext(`(function () { ${tail} })()`, w);
-      assert.deepStrictEqual(w.flushed, expected, `unanswered queued send, follow-up held: ${held}`);
+      assert.deepStrictEqual(
+        w.flushed,
+        expected,
+        `unanswered queued send, follow-up held: ${held}`,
+      );
     }
   }
 

@@ -19642,7 +19642,8 @@ form.addEventListener('submit', async (e) => {
               _detachStop();
             }
             _doSendLive.delete(requestTabId);
-            if (_pendingSandboxFollowUps.has(requestTabId)) setTimeout(() => _flushSandboxFollowUp(requestTabId), 0);
+            if (_pendingSandboxFollowUps.has(requestTabId))
+              setTimeout(() => _flushSandboxFollowUp(requestTabId), 0);
             return;
           }
           if (postRes.status !== 409) queuedSendId = null;
@@ -19664,7 +19665,8 @@ form.addEventListener('submit', async (e) => {
           _detachStop();
         }
         _doSendLive.delete(requestTabId);
-        if (_pendingSandboxFollowUps.has(requestTabId)) setTimeout(() => _flushSandboxFollowUp(requestTabId), 0);
+        if (_pendingSandboxFollowUps.has(requestTabId))
+          setTimeout(() => _flushSandboxFollowUp(requestTabId), 0);
         return;
       }
 
