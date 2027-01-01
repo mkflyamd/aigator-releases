@@ -379,6 +379,7 @@ async def approve_deps(body: ApproveDepsRequest):
         if applied == "once":
             data_sources.allow(context_id, key, by_countdown=body.countdown)
             applied = "tab"
+    _log.info("runner approval scope=%s countdown=%s", applied, body.countdown)
     return {"approved": dep_ids, "scope": applied}
 
 
@@ -2447,8 +2448,8 @@ async def chat(req: ChatRequest):
         _msg_text_raw = req.message if isinstance(req.message, str) else ""
         # Seed store from browser history on first message (backward compat)
         if req.history and not shared.conversation_store.has(context_id):
-            # A new chat's history is the message being sent; anything more was restored or forked.
-            if len(req.history) > 1 or req.history[0].get("role") != "user":
+            # Restored, forked or added context holds replies; a new chat holds only what the user typed.
+            if any(entry.get("role") != "user" for entry in req.history):
                 auto_approve.note_private_read(context_id)
             await shared.conversation_store.seed(context_id, req.history)
         history_window = await shared.conversation_store.get_window(context_id, model)

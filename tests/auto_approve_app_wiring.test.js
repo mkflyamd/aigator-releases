@@ -434,6 +434,30 @@ test('a counted-down permission card sends the saved request exactly once', asyn
   assert.deepEqual(sent, [{ message: 'hi' }]);
 });
 
+test('a permission card whose grant is refused sends nothing', async () => {
+  const block = APP.match(
+    /^ +const _permCardId = `permission:[\s\S]*?^ +window\.GatorAutoApprove\?\.countdown\([\s\S]*?^ +\);$/m,
+  );
+  const sent = [];
+  let approve;
+  vm.runInNewContext(block[0], {
+    window: {
+      GatorAutoApprove: {
+        countdown: (cardId, tabId, data, callback) => (approve = callback),
+      },
+    },
+    fetch: async () => ({ ok: false }),
+    msg: { approval_id: 'a1' },
+    requestTabId: 'here',
+    _permissionResendPayload: { message: 'hi' },
+    _resolveTabCard() {},
+    _renderQueue() {},
+    doSend: (payload) => sent.push(payload),
+  });
+  assert.equal(await approve('tab', false), false);
+  assert.deepEqual(sent, []);
+});
+
 test('the fallback Allow button is the "once" button, so a countdown does not add a second', () => {
   assert.match(source('_showBrowserConfirmCard'), /dataset\.scope = 'once'/);
 });

@@ -161,8 +161,10 @@ async def _await_failover_consent(consent_id: str, context_id: str | None) -> bo
         if not (result and result[0]):
             return False
         if context_id:
-            permissions.apply_scope(context_id, "failover", "", _failover_scopes.get(consent_id), "once",
-                                    by_countdown=consent_id in _failover_countdowns)
+            by_countdown = consent_id in _failover_countdowns
+            granted = permissions.apply_scope(context_id, "failover", "", _failover_scopes.get(consent_id), "once",
+                                              by_countdown=by_countdown)
+            _log.info("model switch approval scope=%s countdown=%s", granted, by_countdown)
         return True
     finally:
         _pending_failover_consents.pop(consent_id, None)
@@ -906,9 +908,11 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
                 await event_queue.put({"kind": "browser_confirm_expired", "confirm_id": confirm_id})
             if not (result and result[0]):
                 return ""
+            by_countdown = pop_confirm_countdown(confirm_id)
+            # Metadata only: never the subject, which can name a file or a site.
+            _log.info("confirm card approval kind=%s countdown=%s", auto_kind, by_countdown)
             if not card:
                 return "allowed"
-            by_countdown = pop_confirm_countdown(confirm_id)
             granted = permissions.apply_scope(context_id, category, subject, pop_confirm_scope(confirm_id),
                                               default_scope, by_countdown=by_countdown)
             if granted == "tab":

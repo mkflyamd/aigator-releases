@@ -149,6 +149,13 @@ def test_earlier_history_the_page_restores_counts(monkeypatch, api, history):
     assert auto_approve.has_read_private(ctx)
 
 
+def test_a_denied_card_followed_by_another_message_does_not_count(monkeypatch, api):
+    ctx = _ctx()
+    _run_turn(monkeypatch, api, ctx, history=[{"role": "user", "content": "run it"},
+                                              {"role": "user", "content": "hello"}])
+    assert not auto_approve.has_read_private(ctx)
+
+
 def test_pinned_items_count(monkeypatch, api):
     import skills.context.state as pin_state
 

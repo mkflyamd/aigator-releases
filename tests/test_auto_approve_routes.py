@@ -132,6 +132,17 @@ def test_an_answered_card_says_whether_the_countdown_pressed_it(api, monkeypatch
 
 
 @pytest.mark.parametrize("countdown", [True, False])
+def test_a_runner_approval_is_logged_with_who_pressed_it(api, caplog, countdown):
+    from routes.chat import _register_dep_approval
+
+    caplog.set_level("INFO")
+    body = {"approval_id": _register_dep_approval("tab-a", ["code_runner"]), "scope": "tab"}
+    body.update({"countdown": True} if countdown else {})
+    assert api.post("/api/chat/approve-deps", json=body).status_code == 200
+    assert f"runner approval scope=tab countdown={countdown}" in caplog.text
+
+
+@pytest.mark.parametrize("countdown", [True, False])
 def test_a_runner_card_says_whether_the_countdown_pressed_it(api, countdown):
     from routes.chat import _register_dep_approval
 

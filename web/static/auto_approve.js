@@ -329,6 +329,8 @@
 
   async function save(kindId, method, body) {
     saveFailed = null;
+    // Anything but a change to Allow may take a countdown's permission away.
+    if (body?.setting !== 'allow') [...timers.keys()].forEach(cancel);
     try {
       await call(method, '/api/auto-approve/kinds', body);
     } catch {
@@ -437,9 +439,9 @@
       save('reset', 'DELETE');
     });
     window.addEventListener('focus', () => refresh());
-    // Another window changed a chat's mode.
+    // Another window may only tighten: a removed key also means it closed its copy of the chat.
     window.addEventListener('storage', (e) => {
-      if (!e.key?.startsWith(modeKey(''))) return;
+      if (!e.key?.startsWith(modeKey('')) || e.newValue === null) return;
       const tabId = e.key.slice(modeKey('').length);
       asking.delete(tabId);
       if (asks(tabId)) stop(tabId);

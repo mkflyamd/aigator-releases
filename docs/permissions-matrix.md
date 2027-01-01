@@ -119,7 +119,8 @@ Settings → Access → Auto approve holds one list of what may count down. Anyt
 A card waits, and says why, when:
 
 - the list says Ask for it;
-- it is a website, or code asking for the network together with a folder, or code asking for the network after the chat has read private data;
+- it is a website, or code asking for the network, and the chat has read private data;
+- it is code asking for the network together with a folder;
 - it is a new scheduled task and the chat has read private data;
 - it is Python or a shell command while the code sandbox is off.
 

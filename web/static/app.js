@@ -12272,7 +12272,8 @@ async function _sendSandboxFollowUp(tabId, text) {
     );
     return;
   }
-  if (_chatTaskIds.has(tabId)) {
+  // A send has no task id until the server answers; a second one would be refused.
+  if (_chatTaskIds.has(tabId) || _doSendLive.has(tabId)) {
     _holdSandboxFollowUp(tabId, text);
     return;
   }

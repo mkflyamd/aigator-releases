@@ -78,6 +78,15 @@ def _cards(events):
     return [e for e in events if e["kind"] == "browser_confirm"]
 
 
+@pytest.mark.parametrize("countdown", [True, False])
+async def test_a_browser_card_is_logged_with_who_pressed_it(caplog, countdown):
+    caplog.set_level("INFO")
+    _, events = await _call("github_create_issue", {"title": "t", "body": "b", "repo": "o/r"},
+                            allow=True, countdown=countdown)
+    assert _cards(events)
+    assert f"countdown={countdown}" in caplog.text
+
+
 def _card(events):
     (card,) = _cards(events)
     return card
@@ -256,7 +265,8 @@ def test_a_scheduled_run_gets_no_countdown(tmp_path, shell):
 def test_local_files_and_network_together_never_count_down(tmp_path, shell):
     auto_approve.set_setting("access", "allow")
     card = _access(shell, read=[tmp_path], hosts=["example.com"])
-    assert "countdown" not in card and "read your private data" in card["auto_note"]
+    assert "countdown" not in card
+    assert card["auto_note"] == "No countdown: this code gets your files and the network together."
 
 
 def test_uploading_a_local_file_follows_the_shared_entry(tmp_path):
@@ -291,6 +301,15 @@ async def test_ask_first_takes_back_a_runner_a_countdown_approved(countdown):
 
 
 @pytest.mark.parametrize("countdown", [True, False])
+async def test_a_model_switch_is_logged_with_who_pressed_it(caplog, countdown):
+    caplog.set_level("INFO")
+    consent_id, _ = _open_failover_consent(TAB, "fallback-model")
+    resolve_failover_consent(consent_id, True, "tab", countdown=countdown)
+    assert await _await_failover_consent(consent_id, TAB)
+    assert f"model switch approval scope=tab countdown={countdown}" in caplog.text
+
+
+@pytest.mark.parametrize("countdown", [True, False])
 async def test_ask_first_takes_back_a_model_switch_a_countdown_approved(countdown):
     consent_id, _ = _open_failover_consent(TAB, "fallback-model")
     assert resolve_failover_consent(consent_id, True, "tab", countdown=countdown)
@@ -315,7 +334,16 @@ def test_a_countdown_never_takes_over_what_the_user_clicked():
 def test_writing_local_files_with_network_counts_as_reaching_them(tmp_path, shell):
     auto_approve.set_setting("access", "allow")
     card = _access(shell, write=[tmp_path], hosts=["example.com"])
-    assert "countdown" not in card and "read your private data" in card["auto_note"]
+    assert "countdown" not in card
+    assert card["auto_note"] == "No countdown: this code gets your files and the network together."
+
+
+@pytest.mark.parametrize("shell", [False, True])
+def test_the_note_says_private_data_was_read_only_when_it_was(tmp_path, shell):
+    auto_approve.set_setting("access", "allow")
+    auto_approve.note_private_read(TAB)
+    card = _access(shell, write=[tmp_path], hosts=["example.com"])
+    assert "read your private data" in card["auto_note"]
 
 
 async def test_scheduling_waits_once_the_chat_read_private_data():
@@ -375,7 +403,9 @@ async def test_another_tool_cannot_claim_it_only_asked():
     assert auto_approve.has_read_private(TAB)
 
 
-@pytest.mark.parametrize("tool", sorted(k for k, v in auto_approve.EACH_CALL_KINDS.items() if v == "notifying"))
+# Written out, so that moving one of these to another list entry fails here.
+@pytest.mark.parametrize("tool", ["github_create_issue", "github_add_issue_comment", "github_gh",
+                                  "create_confluence_page", "patch_confluence_page", "update_confluence_page"])
 async def test_changes_that_notify_people_never_count_down(tool):
     for kind_id in ("shared", "each_time"):
         auto_approve.set_setting(kind_id, "allow")

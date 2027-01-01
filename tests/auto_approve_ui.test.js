@@ -809,7 +809,7 @@ test("Ask first set in another window stops this window's countdown", async () =
   assert.equal(p.api.isAuto('tab-a'), true);
   p.start('c1');
   p.storage.set('tab-mode-tab-a', 'ask');
-  (p.windowListeners.storage || []).forEach((fn) => fn({ key: 'tab-mode-tab-a' }));
+  (p.windowListeners.storage || []).forEach((fn) => fn({ key: 'tab-mode-tab-a', newValue: 'ask' }));
   await p.advance(6000);
   assert.deepEqual(p.approved, []);
   assert.equal(p.api.isAuto('tab-a'), false);
@@ -824,4 +824,40 @@ test('a forked chat takes the mode of its source', async () => {
   assert.equal(p.api.isAuto('tab-b'), false);
   p.api.copyMode('tab-c', 'tab-d');
   assert.equal(p.api.isAuto('tab-d'), true);
+});
+
+test('another window dropping Ask first never restarts Auto approve here', async () => {
+  const p = await page({ storage: new Map([['tab-mode-tab-a', 'ask']]) });
+  assert.equal(p.api.isAuto('tab-a'), false);
+  p.storage.delete('tab-mode-tab-a');
+  (p.windowListeners.storage || []).forEach((fn) =>
+    fn({ key: 'tab-mode-tab-a', newValue: null }),
+  );
+  assert.equal(p.api.isAuto('tab-a'), false);
+  assert.equal(p.el('aa-mode-label').textContent, 'Ask first');
+});
+
+test('setting a row to Ask stops the countdowns already running', async () => {
+  const p = await page();
+  p.start('c1');
+  rows(p)[0].children[1].children[0].click();
+  await p.advance(6000);
+  assert.deepEqual(p.approved, []);
+});
+
+test('a reset stops the countdowns already running', async () => {
+  const kinds = KINDS().map((k) => (k.id === 'shared' ? { ...k, setting: 'allow' } : k));
+  const p = await page({ kinds });
+  p.start('c1');
+  p.el('aa-reset').click();
+  await p.advance(6000);
+  assert.deepEqual(p.approved, []);
+});
+
+test('setting a row to Allow leaves running countdowns alone', async () => {
+  const p = await page();
+  p.start('c1');
+  rows(p)[1].children[1].children[1].click();
+  await p.advance(6000);
+  assert.deepEqual(p.approved, [['c1', 'once']]);
 });

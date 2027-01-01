@@ -114,11 +114,15 @@ def _stored() -> dict | None:
     try:
         data = secure_store.get_json(_NAME)
         if data is None:
-            return None if secure_store.exists(_NAME) else {}
+            if not secure_store.exists(_NAME):
+                return {}
+            _log.warning("auto-approve settings are stored but not valid JSON; everything asks")
+            return None
     except Exception as exc:
         _log.warning("auto-approve settings unreadable (%s); everything asks", type(exc).__name__)
         return None
     if not isinstance(data, dict) or data.get("version") != _VERSION or not isinstance(data.get("settings"), dict):
+        _log.warning("auto-approve settings have an unknown shape or version; everything asks")
         return None
     return data["settings"]
 
@@ -226,7 +230,7 @@ def access_note(context_id: str | None, read_paths, hosts) -> str:
     note = still_asking(context_id, "access")
     if note or not (context_id and available() and _could_leak(context_id, read_paths, hosts)):
         return note
-    return _PRIVATE_DATA_NOTE
+    return _PRIVATE_DATA_NOTE if has_read_private(context_id) else _FILES_AND_NETWORK_NOTE
 
 
 # Tools whose result holds nothing of the user's. Anything else counts as private data, so a new tool fails safe.
@@ -251,6 +255,7 @@ def no_longer_covers(context_id: str | None, request) -> bool:
 
 _PRIVATE_DATA_NOTE = ("No countdown: this chat has read your private data, "
                       "and a website could receive it.")
+_FILES_AND_NETWORK_NOTE = "No countdown: this code gets your files and the network together."
 _PRIVATE_TASK_NOTE = ("No countdown: this chat has read your private data, "
                       "and a scheduled task could send it on.")
 

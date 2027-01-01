@@ -64,6 +64,14 @@ def test_a_bad_change_is_refused(kind, value):
         auto_approve.set_setting(kind, value)
 
 
+@pytest.mark.parametrize("stored", [None, {"version": 99, "settings": {}}, {"version": 1, "settings": []}])
+def test_a_stored_list_that_cannot_be_used_is_logged(monkeypatch, caplog, stored):
+    monkeypatch.setattr(secure_store, "get_json", lambda name: stored)
+    monkeypatch.setattr(secure_store, "exists", lambda name: True)
+    assert auto_approve.setting("read") == "ask"
+    assert "everything asks" in caplog.text
+
+
 def test_unreadable_settings_make_everything_ask(monkeypatch):
     def broken(name):
         raise OSError("vault")
