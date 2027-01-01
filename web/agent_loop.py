@@ -1212,6 +1212,8 @@ def _make_tool_runner(execute_tool, COM_BOUND_TOOLS, TOOL_STATUS, _tool_toast, _
             )
         if change["skills"]:
             inputs["skills"] = change["skills"][1]
+        else:
+            inputs.pop("skills", None)  # the card lists no skill change, so saving must make none
         if await _request_browser_confirm(
             _schedule_change_card(change), event_queue,
             title="Save changes to this schedule?", allow_label="Save changes", deny_label="Not now",

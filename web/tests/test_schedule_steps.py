@@ -205,6 +205,8 @@ async def test_the_preview_chat_guard_covers_step_instructions(add_job):
 @pytest.mark.parametrize("text,kind", [
     ("Count mail. If: Is it more than 0? Yes path: summarise. No path: say nothing.", "if"),
     ("if yes, summarise it", "if"),
+    ("On the no branch, say nothing", "if"),
+    ("No path: say nothing", "if"),
     ("Check mail and calendar in parallel", "parallel"),
 ])
 def test_explicit_flow_wording_is_recognised(text, kind):
@@ -216,6 +218,8 @@ def test_explicit_flow_wording_is_recognised(text, kind):
     "If there are no meetings, say so",
     "For each meeting that has a transcript, save the VTT",
     "Reply yes: to nothing, just list the paths to the files",
+    "List the repos with no branch protection",
+    "Report builds that have no path filter",
 ])
 def test_ordinary_wording_is_not_a_flow(text):
     assert schedule_steps.asked_flow(text) == set()

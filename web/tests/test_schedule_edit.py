@@ -313,3 +313,13 @@ async def test_the_chat_request_of_an_edit_chat_reaches_the_model_with_that_job(
 ])
 def test_the_card_names_days_in_words(day, said):
     assert schedule_edit.when_text("cron", {"day_of_week": day, "hour": 8, "minute": 0}) == said
+
+
+async def test_saving_does_not_drop_a_skill_the_card_did_not_list():
+    prompt = "Count my unread email and check my calendar."
+    job_id = await _job(prompt=prompt, skills=["email", "calendar"])
+
+    result, cards = await _turn({"job_id": job_id, "name": "Morning", "prompt": prompt, "skills": ["email"]})
+
+    assert result.get("ok") is True and "Skills" not in cards[0]["action"]
+    assert sorted((await sched.get_job(job_id))["skills"]) == ["calendar", "email"]

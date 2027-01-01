@@ -27,7 +27,9 @@ _KEYS = {
 
 # Only wording that asks for a branch outright; "if there is no mail, say so" is an ordinary instruction.
 _ASKED = {
-    "if": re.compile(r"\bif\s*:|\b(?:yes|no)[\s-]+(?:path|branch)\b|\bif\s+(?:yes|no)\s*[,:]", re.I),
+    # a bare "no branch" is ordinary English ("repos with no branch protection"), so "no" needs more around it
+    "if": re.compile(r"\bif\s*:|\byes[\s-]+(?:path|branch)\b|\bif\s+(?:yes|no)\s*[,:]"
+                     r"|\bno[\s-]+(?:path|branch)\s*:|\b(?:the|on)\s+no[\s-]+(?:path|branch)\b", re.I),
     "parallel": re.compile(r"\bin parallel\b|\bparallel\s+(?:path|branch|step)(?:es|s)?\b", re.I),
 }
 
