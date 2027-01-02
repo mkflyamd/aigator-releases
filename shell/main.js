@@ -677,7 +677,7 @@ function saveLastSlackUrl(url) {
 }
 
 const { createSwitchGate, applyPaneBackground } = require('./pane-switch');
-const { bindMacFullscreen } = require('./mac-fullscreen');
+const { bindMacFullscreen, setMacFullscreenClass } = require('./mac-fullscreen');
 const _switchGate = createSwitchGate();
 const _paneBgStates = new WeakMap();
 const _applyPaneBackground = (view) => applyPaneBackground(view, _effectiveTheme, _paneBgStates);
@@ -1408,6 +1408,7 @@ function createWindow() {
   });
   gatorView.webContents.on('did-finish-load', () => {
     _gatorSplitApplied = null;
+    if (IS_MAC) setMacFullscreenClass(gatorView.webContents, win.isFullScreen());
   });
 
   // Raise the listener cap on the Gator webContents. gatorView gets a dom-ready

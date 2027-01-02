@@ -91,3 +91,8 @@ test('a builder window is bound to full screen changes', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'shell', 'main.js'), 'utf8');
   assert.ok(main.includes('bindMacFullscreen(childWin, childView.webContents)'));
 });
+
+test('the main Gator view gets the full screen state back after each load', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'shell', 'main.js'), 'utf8');
+  assert.ok(main.includes("gatorView.webContents.on('did-finish-load', () => {\n    _gatorSplitApplied = null;\n    if (IS_MAC) setMacFullscreenClass(gatorView.webContents, win.isFullScreen());"));
+});
