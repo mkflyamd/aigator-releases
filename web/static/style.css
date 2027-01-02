@@ -268,6 +268,15 @@ body.platform-darwin:not(.gator-split):not(.gator-squeezed):not(.mac-fullscreen)
   flex-basis: var(--tl-inset);
   min-width: var(--tl-inset);
 }
+/* The drag-grip glyph is centered in the spacer — on macOS that puts it
+   right behind the yellow traffic light. Pin it to the spacer's right end,
+   clear of the lights (which end at ~64px). */
+body.platform-darwin:not(.gator-split):not(.gator-squeezed):not(.mac-fullscreen)
+  .topbar-drag-spacer:not(.ca-topbar-active)::after {
+  justify-content: flex-end;
+  padding-right: 5px;
+  box-sizing: border-box;
+}
 /* Coding-agent toolbar (Code tab) and calendar topbar — inner leading spacer. */
 body.platform-darwin:not(.gator-split):not(.gator-squeezed):not(.mac-fullscreen)
   .ca-tb-drag-spacer {
