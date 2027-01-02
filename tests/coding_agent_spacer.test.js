@@ -3,7 +3,10 @@ const fs = require('fs');
 const path = require('path');
 const { test } = require('node:test');
 
-const src = fs.readFileSync(path.join(__dirname, '..', 'web', 'static', 'tp-code-agent.js'), 'utf8');
+const src = fs.readFileSync(
+  path.join(__dirname, '..', 'web', 'static', 'tp-code-agent.js'),
+  'utf8',
+);
 const start = src.indexOf('function _caSetSpacerRightEdge(');
 const source = src.slice(start, src.indexOf('\n}', start));
 
