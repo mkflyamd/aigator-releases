@@ -3,7 +3,7 @@ _os_early.environ.setdefault("ANONYMIZED_TELEMETRY", "False")  # must be set bef
 del _os_early
 
 # Route stdlib SSL through the OS trust store so corporate MITM roots
-# (e.g. AMD's network proxy) are honored without bundling a custom CA.
+# (e.g. a corporate network proxy) are honored without bundling a custom CA.
 # Must run before any module that opens a TLS socket — that includes httpx,
 # the MCP SDK, anthropic, openai, browser_use, etc.
 try:
@@ -117,6 +117,7 @@ from routes.dictation import router as dictation_router
 from routes.demo_clips import router as demo_clips_router
 from routes.demo_projects import router as demo_projects_router
 import agent_mcp
+import agent_llm_bridge
 from llm.subscriptions.copilot import bridge as copilot_bridge
 import updater as _updater
 
@@ -1043,6 +1044,7 @@ app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), na
 # outside the CSRF inventory: CSRF guards browser calls made with ambient credentials, and this
 # door takes none. Every request needs the bearer token Gator issued to that one agent session.
 app.mount(agent_mcp.MOUNT_PATH, agent_mcp.app)
+app.mount(agent_llm_bridge.MOUNT_PATH, agent_llm_bridge.app)
 app.mount(copilot_bridge.MOUNT_PATH, copilot_bridge.app)
 
 # ── Routers ──────────────────────────────────────────────────────────────────

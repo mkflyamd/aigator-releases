@@ -1,7 +1,7 @@
 ﻿# AI Gator - Run OpenCode with any model from Gator's gateway config
 #
 # Reads ~/.gator/config.json (the same config Gator's chat/coding-agent use)
-# and launches OpenCode pointed at the correct AMD gateway endpoint with the
+# and launches OpenCode pointed at the correct gateway endpoint with the
 # right auth headers for the model you pick.
 #
 # OpenCode is an open-source, provider-agnostic coding agent (MIT licensed,
@@ -151,7 +151,7 @@ $otherModels  = @($allModelNames | Where-Object { $_ -notmatch "claude" })
 
 # OpenCode auto-enables Anthropic's "adaptive thinking" block-binding beta
 # (thinking.block_binding on the wire) for Claude models whose version is
-# 5.1+ (e.g. Claude-Sonnet-5.5), but AMD's Anthropic-native gateway rejects
+# 5.1+ (e.g. Claude-Sonnet-5.5), but the gateway rejects
 # that field with "thinking.adaptive.block_binding: Extra inputs are not
 # permitted" (confirmed directly against the real gateway with the official
 # anthropic Python SDK: thinking:{type:"adaptive"} alone works fine,
@@ -179,7 +179,7 @@ foreach ($m in $otherModels) { $gatewayModelsBlock[$m] = @{ name = $m } }
 
 # OpenCode validates model names against its own built-in catalog (models.dev)
 # before sending the request, and rejects anything it doesn't recognize - even
-# though the actual gateway would accept it fine. Gator/AMD's model names
+# though the actual gateway would accept it fine. Gator's model names
 # (e.g. "Claude-Sonnet-4.6", mixed case with dots) don't match OpenCode's own
 # naming ("claude-sonnet-4-6"). Explicitly declaring every model under the
 # provider's "models" block bypasses that catalog check entirely - unlike
@@ -196,7 +196,7 @@ foreach ($m in $otherModels) { $gatewayModelsBlock[$m] = @{ name = $m } }
 $providerConfig = @{
     "gator-anthropic" = @{
         npm     = "@ai-sdk/anthropic"
-        name    = "Gator AMD Anthropic Gateway"
+        name    = "Gator Anthropic Gateway"
         options = @{
             baseURL = $trimmedAnthropic
             apiKey  = '{env:GATOR_OPENCODE_KEY}'
@@ -206,7 +206,7 @@ $providerConfig = @{
     }
     "gator-gateway" = @{
         npm     = "@ai-sdk/openai-compatible"
-        name    = "Gator AMD Gateway"
+        name    = "Gator Gateway"
         options = @{
             baseURL = $trimmedUnified
             apiKey  = '{env:GATOR_OPENCODE_KEY}'

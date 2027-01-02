@@ -254,7 +254,10 @@
         const newW = Math.max(240, Math.min(window.innerWidth - 200, startSize - dx));
         STATE.panel.style.width = newW + 'px';
       }
-      _fitActive();
+      // No fit() here on purpose (#318): a fit per mousemove hammers xterm and
+      // the PTY with a burst of resize frames — the classic TUI-garble
+      // trigger. The ResizeObserver's 80ms debounce covers interim paints and
+      // onUp fits once the drag settles.
       _updatePush();
       _updateVerticalFlag();
     };
@@ -268,6 +271,7 @@
       } else {
         localStorage.setItem(LS_SIZE_V_KEY, parseInt(STATE.panel.style.width, 10) || 420);
       }
+      _fitActive();
     };
     handle.addEventListener('mousedown', (e) => {
       const rect = STATE.panel.getBoundingClientRect();

@@ -216,7 +216,29 @@ def test_model_choices_for_claude_report_the_list_and_the_current_choice(monkeyp
 
 
 def test_model_choices_for_another_agent_are_empty(monkeypatch):
+    import generic_agent
+
+    monkeypatch.setattr(generic_agent, "codex_config_routes_to_gateway", lambda profile: True)
     app = FastAPI()
     app.include_router(agent_session_routes.router)
     r = TestClient(app).get("/api/agent-model-choices", params={"agent": "codex"})
-    assert r.json() == {"models": [], "current": None, "pinned": False, "saved": False}
+    assert r.json() == {"models": [], "current": None, "pinned": False, "saved": False, "signin_hint": None}
+
+
+def test_model_choices_carry_a_signin_hint_for_unmanaged_agents(monkeypatch):
+    import generic_agent
+    import llm.registry
+
+    monkeypatch.setattr(
+        llm.registry, "get_active_profile", lambda: {"type": "subscription", "provider": "chatgpt"}
+    )
+    app = FastAPI()
+    app.include_router(agent_session_routes.router)
+    client = TestClient(app)
+
+    hint = client.get("/api/agent-model-choices", params={"agent": "opencode-bare"}).json()["signin_hint"]
+    assert "/connect" in hint
+    hint = client.get("/api/agent-model-choices", params={"agent": "crush"}).json()["signin_hint"]
+    assert "crush login" in hint
+    # A plain terminal has no LLM auth screen, so it never gets a hint.
+    assert client.get("/api/agent-model-choices", params={"agent": "terminal"}).json()["signin_hint"] is None

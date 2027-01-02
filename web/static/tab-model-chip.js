@@ -151,9 +151,29 @@
     };
   }
 
+  // Unmanaged agents get a hint-only ribbon: what the tab needs from the user
+  // (its own sign-in) instead of a model dropdown.
+  function buildHintRibbon(o) {
+    const root = el('div', 'gtp-ribbon gtp-ribbon-hint');
+    root.setAttribute('role', 'status');
+    const note = el('span', 'gtp-ribbon-note', o.signinHint);
+    note.title = o.signinHint;
+    root.append(note);
+    return {
+      el: root,
+      update(next) {
+        if (next && next.signinHint !== undefined) {
+          note.textContent = next.signinHint;
+          note.title = next.signinHint;
+        }
+      },
+    };
+  }
+
   // The ribbon: model dropdown button on the left, Keep open switch (with the idle countdown)
   // on the right. update() changes it in place so a focused control keeps its focus.
   function buildRibbon(initial) {
+    if (initial.signinHint) return buildHintRibbon(initial);
     const n = ++seq;
     const tipId = 'gtp-ribbon-tip-' + n;
     let cur = initial;

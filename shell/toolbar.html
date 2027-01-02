@@ -99,10 +99,20 @@
         height: 100%;
       }
       /* Right drag spacer: small grab zone on the right edge. Fixed width so
-     it doesn't compete with the URL bar for leftover space. */
+      it doesn't compete with the URL bar for leftover space. */
       .tb-drag-spacer-right {
         flex: 0 0 8px;
         height: 100%;
+      }
+      /* macOS hiddenInset draws the native traffic lights inside the content
+      area (roughly x=12-70px); this toolbar always sits at the window's top
+      left, so the drag spacer must reserve room for them. Full screen hides
+      the lights — the 'shell:fullscreen' listener below toggles the class. */
+      body.darwin .tb-drag-spacer {
+        flex: 0 0 80px;
+      }
+      body.darwin.fullscreen .tb-drag-spacer {
+        flex: 0 0 48px;
       }
       .tb-btn {
         width: 24px;
@@ -1588,11 +1598,17 @@
           if (typeof state.maximized === 'boolean') renderMaximize(state.maximized);
           if (typeof state.gatorSqueezed === 'boolean') renderCollapse(state.gatorSqueezed);
         });
+        // macOS full screen hides the traffic lights — drop the drag-spacer
+        // inset (main.js pushes this on enter/leave-full-screen).
+        ipcRenderer.on('shell:fullscreen', (fs) => {
+          document.body.classList.toggle('fullscreen', !!fs);
+        });
 
         // ── Window controls (Windows/Linux only) ──────────────────────────────
         // macOS uses native traffic-light buttons — don't render custom controls.
         const elWinControls = document.getElementById('tb-wincontrols');
         const isMac = tb.platform === 'darwin';
+        document.body.classList.toggle('darwin', isMac);
         let isMaximized = false;
 
         function renderMaximize(maximized) {

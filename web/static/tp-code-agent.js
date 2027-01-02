@@ -1110,6 +1110,21 @@ const _CA_SVG_LOCK =
 const _CA_SVG_OVERFLOW =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg>';
 
+// Size the coding-agent toolbar spacer so its right edge (the 1px divider
+// drawn via box-shadow) lands exactly on `rightX` — the visual boundary
+// between the third pane / Gator's view. Measure the spacer's actual left
+// edge rather than subtracting wincontrols.right: on macOS wincontrols are
+// display:none (rect all zeroes) while the topbar's left padding still
+// offsets the spacer, which made the divider sit ~6px right of the seam.
+function _caSetSpacerRightEdge(rightX) {
+  const spacer = document.getElementById('topbar-drag-spacer');
+  if (!spacer || typeof rightX !== 'number') return;
+  const left = spacer.getBoundingClientRect().left;
+  const w = Math.max(0, rightX - left);
+  spacer.style.flex = '0 0 ' + w + 'px';
+  spacer.style.width = w + 'px';
+}
+
 function _caPopulateTopbar() {
   const spacer = document.getElementById('topbar-drag-spacer');
   if (!spacer) return;
@@ -1120,16 +1135,9 @@ function _caPopulateTopbar() {
   // the external app's tile, so the Code tab toolbar covers the third pane.
   // This makes the collapse button land at the same x as the shell's, so
   // switching between Slack and Code tab doesn't move it.
-  // The spacer starts after wincontrols, so its width = thirdPane width -
-  // wincontrols end x (which includes both wincontrols width and its x offset).
   const thirdPane = document.getElementById('third-pane');
-  const wincontrols = document.getElementById('topbar-wincontrols');
-  if (thirdPane && wincontrols) {
-    const wcRect = wincontrols.getBoundingClientRect();
-    const tpRect = thirdPane.getBoundingClientRect();
-    const spacerWidth = tpRect.right - wcRect.right;
-    spacer.style.flex = '0 0 ' + spacerWidth + 'px';
-    spacer.style.width = spacerWidth + 'px';
+  if (thirdPane) {
+    _caSetSpacerRightEdge(thirdPane.getBoundingClientRect().right);
   }
 
   // Leading drag spacer — matches shell's .tb-drag-spacer (48px grab zone
@@ -1244,14 +1252,7 @@ function _caPopulateTopbar() {
         !document.body.classList.contains('gator-squeezed')
       ) {
         const tp = document.getElementById('third-pane');
-        const wc = document.getElementById('topbar-wincontrols');
-        if (tp && wc) {
-          const tpRect = tp.getBoundingClientRect();
-          const wcRect = wc.getBoundingClientRect();
-          const w = tpRect.right - wcRect.right;
-          sp.style.flex = '0 0 ' + w + 'px';
-          sp.style.width = w + 'px';
-        }
+        if (tp) _caSetSpacerRightEdge(tp.getBoundingClientRect().right);
       }
     });
     const tp = document.getElementById('third-pane');
@@ -1295,24 +1296,14 @@ function _caSyncTopbarForExternalApp() {
     // External app active — shell toolbar covers the third-pane area.
     // Snap spacer to the Gator chat tile's left edge.
     const main = document.querySelector('main.main') || document.querySelector('main');
-    const wc = document.getElementById('topbar-wincontrols');
-    if (main && wc) {
-      const mainRect = main.getBoundingClientRect();
-      const wcRect = wc.getBoundingClientRect();
-      const w = Math.max(0, mainRect.left - wcRect.right);
-      spacer.style.flex = '0 0 ' + w + 'px';
-      spacer.style.width = w + 'px';
+    if (main) {
+      _caSetSpacerRightEdge(main.getBoundingClientRect().left);
     }
   } else if (!isExternal && isTopbarActive) {
     // External app closed — restore spacer to third-pane width.
     const tp = document.getElementById('third-pane');
-    const wc = document.getElementById('topbar-wincontrols');
-    if (tp && wc) {
-      const tpRect = tp.getBoundingClientRect();
-      const wcRect = wc.getBoundingClientRect();
-      const w = Math.max(0, tpRect.right - wcRect.right);
-      spacer.style.flex = '0 0 ' + w + 'px';
-      spacer.style.width = w + 'px';
+    if (tp) {
+      _caSetSpacerRightEdge(tp.getBoundingClientRect().right);
     }
     // Repopulate if empty (Code tab needs its toolbar rebuilt)
     if (tpState.type === 'code_agent' && spacer.children.length === 0) {

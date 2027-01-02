@@ -385,6 +385,29 @@ def test_the_opencode_config_is_unchanged_when_plugins_cannot_be_confirmed(openc
     assert not agent_state.OPENCODE_DIR.exists()
 
 
+@pytest.mark.parametrize("header", [None, "x-api-key"])
+def test_the_opencode_provider_headers_follow_the_profile_key_header(
+    opencode_profile, monkeypatch, tmp_path, header
+):
+    import llm.registry
+
+    profile = {"api_key": "aigator-fake-api-key", "anthropic_url": "https://gw"}  # pragma: allowlist secret
+    if header:
+        profile["api_key_header"] = header
+    monkeypatch.setattr(llm.registry, "get_active_profile", lambda: profile)
+    monkeypatch.setattr(llm.registry, "available_models", lambda: ["claude-sonnet", "gpt-5.5"])
+    monkeypatch.setattr(agent_state, "OPENCODE_DIR", tmp_path / "relay-plugin")
+    config = json.loads(generic_agent.build_opencode_bare_env()["OPENCODE_CONFIG_CONTENT"])
+    options = [block["options"] for block in config["provider"].values()]
+    if header:
+        assert all(
+            block.get("headers") == {header: "{env:GATOR_OPENCODE_KEY}"} for block in options
+        )
+    else:
+        assert all("headers" not in block for block in options)
+        assert all(block["apiKey"] == "{env:GATOR_OPENCODE_KEY}" for block in options)
+
+
 def test_opencode_runs_standalone_only_when_plugins_are_confirmed(world, monkeypatch):
     monkeypatch.setattr(generic_agent, "_which", lambda name: "C:/bin/opencode.exe")
     assert generic_agent.build_opencode_bare_command("C:/app", "ses_1") == [

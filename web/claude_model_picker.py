@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 logger = logging.getLogger(__name__)
 
 SETTINGS_PATH = Path.home() / ".claude" / "settings.json"
+CLAUDE_JSON_PATH = Path.home() / ".claude.json"
 
 
 GATEWAY_DESCRIPTION = "via gateway"
@@ -185,12 +186,72 @@ def _file_models() -> list[str]:
     return _own_server_models()
 
 
+def _own_settings_env() -> dict:
+    """The env block of the user's own Claude settings, if any."""
+    try:
+        env = json.loads(SETTINGS_PATH.read_text(encoding="utf-8")).get("env")
+        return env if isinstance(env, dict) else {}
+    except Exception:
+        return {}
+
+
+def ensure_onboarded(api_key: str) -> None:
+    """Make the interactive TUI accept a Gator-provided key without its login flow.
+
+    Claude Code runs onboarding whenever ~/.claude.json lacks a theme or
+    hasCompletedOnboarding — even with ANTHROPIC_API_KEY in the environment
+    (print mode skips the gate, tabs do not) — and then asks once whether to
+    trust that key, approving keys by their last 20 characters in
+    customApiKeyResponses. Gator only calls this for launches it binds itself
+    (bridge token or the profile's gateway key), never for a bare spawn.
+    """
+    if not api_key:
+        return
+    path = Path(CLAUDE_JSON_PATH)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    changed = False
+    if not data.get("theme"):
+        data["theme"] = "dark"
+        changed = True
+    if not data.get("hasCompletedOnboarding"):
+        data["hasCompletedOnboarding"] = True
+        changed = True
+    responses = data.get("customApiKeyResponses") if isinstance(data.get("customApiKeyResponses"), dict) else {}
+    approved = responses.get("approved") if isinstance(responses.get("approved"), list) else []
+    if api_key[-20:] not in approved:
+        responses.setdefault("rejected", [])
+        responses["approved"] = [*approved, api_key[-20:]]
+        data["customApiKeyResponses"] = responses
+        changed = True
+    if not changed:
+        return
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
 def settings_override(env: dict | None) -> dict | None:
     """The env a tab's `--settings` must carry to run on a server other than the
-    user's own. Unused names are blanked so the user's key and headers stay home."""
+    user's own. Names the user's own settings define are blanked so their key
+    and headers stay home; names neither side defines are omitted entirely —
+    a written empty string (e.g. ANTHROPIC_AUTH_TOKEN: "") reads as an auth
+    method to Claude Code and drops the tab into its login flow."""
     if not env or not env.get("ANTHROPIC_BASE_URL") or _on_own_server(env):
         return None
-    return {name: env.get(name, "") for name in _PROVIDER_VARS}
+    own = _own_settings_env()
+    out: dict[str, str] = {}
+    for name in _PROVIDER_VARS:
+        value = env.get(name, "")
+        if value:
+            out[name] = value
+        elif isinstance(own.get(name), str) and own[name]:
+            out[name] = ""
+    return out
 
 
 def tab_settings(env: dict | None) -> dict | None:

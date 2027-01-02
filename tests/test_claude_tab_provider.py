@@ -148,8 +148,12 @@ def test_asking_where_claude_runs_checks_the_provider_first(monkeypatch):
     assert len(calls) == 1
 
 
-def test_an_unchecked_provider_leaves_the_tab_alone():
-    assert generic_agent._claude_env_from_profile(CLOUD, CLOUD["models"]) is None
+def test_an_unchecked_provider_bridges_the_tab():
+    # An OpenAI-format provider that was never probed still serves the tab —
+    # through the local Anthropic-format bridge.
+    env = generic_agent._claude_env_from_profile(CLOUD, CLOUD["models"])
+    assert env["ANTHROPIC_BASE_URL"].endswith("/agent-llm")
+    assert env["ANTHROPIC_API_KEY"]
 
 
 def test_a_local_server_needs_no_key(monkeypatch):
@@ -174,8 +178,59 @@ def test_another_server_outranks_the_users_settings_and_blanks_the_rest():
     assert override["ANTHROPIC_BASE_URL"] == "https://cloud.example.com/api"
     # The user's gateway headers hold the gateway key; they must not travel to another server.
     assert override["ANTHROPIC_CUSTOM_HEADERS"] == ""
+    assert override["ANTHROPIC_MODEL"] == "Qwen4"
+    # Names the user's own settings never defined are omitted, not blanked:
+    # a present-but-empty ANTHROPIC_AUTH_TOKEN reads as "Bearer auth" to Claude
+    # Code and drops the tab into its login flow.
+    assert "ANTHROPIC_AUTH_TOKEN" not in override
+    assert "ANTHROPIC_DEFAULT_SONNET_MODEL" not in override
+
+
+def test_a_user_defined_auth_token_is_blanked_so_it_stays_home():
+    _own_settings(env={**OWN_ENV, "ANTHROPIC_AUTH_TOKEN": "user-token"})  # pragma: allowlist secret
+
+    override = claude_model_picker.settings_override(_tab_env())
+
     assert override["ANTHROPIC_AUTH_TOKEN"] == ""
-    assert override["ANTHROPIC_DEFAULT_SONNET_MODEL"] == ""
+
+
+# ---- onboarding gate -------------------------------------------------------
+
+def test_onboarding_is_marked_for_a_bound_key(monkeypatch, tmp_path):
+    claude_json = tmp_path / "claude.json"
+    claude_json.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(claude_model_picker, "CLAUDE_JSON_PATH", claude_json)
+
+    claude_model_picker.ensure_onboarded("bridge-token-1234567890abcdef")
+
+    data = json.loads(claude_json.read_text(encoding="utf-8"))
+    assert data["hasCompletedOnboarding"] is True and data["theme"]
+    assert data["customApiKeyResponses"]["approved"] == ["bridge-token-1234567890abcdef"[-20:]]
+    assert data["customApiKeyResponses"]["rejected"] == []
+
+
+def test_onboarding_leaves_a_completed_setup_untouched(monkeypatch, tmp_path):
+    claude_json = tmp_path / "claude.json"
+    before = {"hasCompletedOnboarding": True, "theme": "light",
+              "customApiKeyResponses": {"approved": ["bridge-token-1234567890abcdef"[-20:]], "rejected": []}}
+    claude_json.write_text(json.dumps(before), encoding="utf-8")
+    monkeypatch.setattr(claude_model_picker, "CLAUDE_JSON_PATH", claude_json)
+
+    claude_model_picker.ensure_onboarded("bridge-token-1234567890abcdef")
+
+    assert json.loads(claude_json.read_text(encoding="utf-8")) == before
+
+
+def test_a_bound_spawn_marks_onboarding_with_the_tab_key(monkeypatch, spawn, tmp_path):
+    calls = []
+    monkeypatch.setattr(claude_model_picker, "ensure_onboarded", lambda key: calls.append(key))
+
+    _own_settings()
+    _server(monkeypatch)
+    gateway.check_claude_format(CLOUD)
+    spawn()
+
+    assert calls == [FAKE]
 
 
 def test_the_same_server_leaves_the_users_settings_in_charge():
@@ -225,6 +280,8 @@ def test_a_saved_model_of_a_third_party_provider_is_dropped_on_the_gateway(monke
 
 def test_an_unusable_provider_lists_the_models_of_the_users_own_server(monkeypatch):
     _own_settings()
+    # A profile with nothing to serve leaves the tab on the user's own setup.
+    monkeypatch.setattr(registry, "get_active_profile", lambda: {**CLOUD, "api_key": ""})
 
     assert claude_model_picker.tab_models() == GATEWAY["models"]
     monkeypatch.setattr(claude_model_picker, "_configured_profiles", lambda: [CLOUD])
@@ -305,7 +362,7 @@ def test_a_new_tab_is_pointed_at_the_provider_through_its_settings_file(monkeypa
     assert "pinned_model" not in body
 
 
-def test_a_provider_without_claude_format_keeps_the_users_own_setup(monkeypatch, spawn):
+def test_a_provider_without_claude_format_is_bridged(monkeypatch, spawn):
     _own_settings()
     _server(monkeypatch, status=404)
 
@@ -313,6 +370,7 @@ def test_a_provider_without_claude_format_keeps_the_users_own_setup(monkeypatch,
 
     command = spawn.spawns[-1]
     with open(_value_after(command, "--settings"), encoding="utf-8") as handle:
-        assert "env" not in json.load(handle)
-    assert "--model" not in command
-    assert body["pinned_model"] == "claude-sonnet-5-5"
+        settings = json.load(handle)
+    assert settings["env"]["ANTHROPIC_BASE_URL"].endswith("/agent-llm")
+    assert _value_after(command, "--model") == "Qwen4"
+    assert body["provider_model"] == "Qwen4"

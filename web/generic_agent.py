@@ -137,15 +137,16 @@ def agent_label(agent: str) -> str:
 
 
 def is_gateway_routed(agent: str) -> bool:
-    if agent in GATEWAY_ROUTED:
-        return True
-    if agent == "codex":
-        from llm.registry import get_active_profile
+    from llm.registry import get_active_profile
 
+    if agent in GATEWAY_ROUTED:
+        # On a subscription profile nothing is injected — the agent signs in
+        # with its own credentials, so "managed" would be a lie.
+        return get_active_profile().get("type") != "subscription"
+    if agent == "codex":
         return codex_config_routes_to_gateway(get_active_profile())
     if agent == "claude":
         from llm.gateway import check_claude_format
-        from llm.registry import get_active_profile
 
         # A launch asks the provider first, so this answer has to as well.
         check_claude_format(get_active_profile())
@@ -479,7 +480,7 @@ def warm_agent_caches() -> None:
 
 def codex_config_routes_to_gateway(profile: dict) -> bool:
     """Whether Codex's own config selects a provider hosted on the profile's
-    gateway (AMD's Codex build is set up this way and refuses other providers,
+    gateway (the bundled Codex build is set up this way and refuses other providers,
     so AI Gator leaves its launch alone)."""
     import tomllib
     from urllib.parse import urlparse
@@ -831,12 +832,29 @@ def build_opencode_bare_env() -> dict[str, str]:
     connectivity issue this is testing). Raises RuntimeError with the same
     "no API key configured" message instance_manager uses if the profile
     isn't set up, so the route layer's existing error handling applies as-is.
+
+    A subscription profile (ChatGPT/Copilot sign-in) has no API key at all,
+    so there is nothing to inject: opencode starts with an empty config (plus
+    the Gator plugin/MCP wiring when the machine supports it) and signs in
+    through its own /auth flow.
     """
+    import json
+
     from llm.registry import get_active_profile, available_models
 
     profile = get_active_profile()
-    if not profile.get("api_key"):
+    subscription = profile.get("type") == "subscription"
+    if not subscription and not profile.get("api_key"):
         raise RuntimeError("No API key configured — set one up in Gator's Settings first.")
+
+    if subscription:
+        config = {"$schema": "https://opencode.ai/config.json"}
+        if agent_capabilities.relayable(OPENCODE_BARE_AGENT):
+            import agent_mcp
+
+            config["plugins"] = [agent_state.opencode_plugin_dir()]
+            config["mcp"] = {"servers": {agent_mcp.SERVER_NAME: agent_mcp.opencode_mcp_server()}}
+        return {"OPENCODE_CONFIG_CONTENT": json.dumps(config, ensure_ascii=False)}
 
     models = available_models()
     api_key_header = profile.get("api_key_header", "")
@@ -873,7 +891,7 @@ def build_opencode_bare_env() -> dict[str, str]:
     # options.thinking.blockBinding = False on every Claude model: OpenCode
     # auto-enables Anthropic's "adaptive thinking" block-binding beta
     # (thinking.block_binding on the wire) for Claude models whose version is
-    # 5.1+ (e.g. Claude-Sonnet-5.5), but AMD's Anthropic-native gateway
+    # 5.1+ (e.g. Claude-Sonnet-5.5), but the gateway
     # rejects that field with "thinking.adaptive.block_binding: Extra inputs
     # are not permitted" (confirmed directly against the real gateway with
     # the official anthropic Python SDK - thinking:{type:"adaptive"} alone
@@ -888,15 +906,18 @@ def build_opencode_bare_env() -> dict[str, str]:
     # with this option set, including against the global npm install, so it's safe on every Claude model.
     provider = {}
     enabled_providers = []
+
+    def _provider_options(url: str) -> dict:
+        options = {"baseURL": url, "apiKey": "{env:GATOR_OPENCODE_KEY}"}
+        if api_key_header:
+            options["headers"] = {api_key_header: "{env:GATOR_OPENCODE_KEY}"}
+        return options
+
     if claude_models:
         enabled_providers.append("gator-anthropic")
         provider["gator-anthropic"] = {
             "npm": "@ai-sdk/anthropic",
-            "options": {
-                "baseURL": anthropic_url,
-                "apiKey": "{env:GATOR_OPENCODE_KEY}",
-                "headers": {api_key_header: "{env:GATOR_OPENCODE_KEY}"},
-            },
+            "options": _provider_options(anthropic_url),
             "models": {m: {"name": m, "attachment": True,
                            "modalities": {"input": ["text", "image"], "output": ["text"]},
                            "options": {"thinking": {"blockBinding": False}}}
@@ -906,18 +927,13 @@ def build_opencode_bare_env() -> dict[str, str]:
         enabled_providers.append("gator-gateway")
         provider["gator-gateway"] = {
             "npm": "@ai-sdk/openai-compatible",
-            "name": "Gator AMD Gateway",
-            "options": {
-                "baseURL": unified_url,
-                "apiKey": "{env:GATOR_OPENCODE_KEY}",
-                "headers": {api_key_header: "{env:GATOR_OPENCODE_KEY}"},
-            },
+            "name": "Gator Gateway",
+            "options": _provider_options(unified_url),
             "models": {m: {"name": m, "attachment": True,
                            "modalities": {"input": ["text", "image"], "output": ["text"]}}
                        for m in other_models},
         }
 
-    import json
     config = {
         "$schema": "https://opencode.ai/config.json",
         "enabled_providers": enabled_providers,
@@ -999,37 +1015,40 @@ def _build_crushrc(profile: dict, models: list[str]) -> str:
             f"--price-input 0 --price-output 0 --price-cache-create 0 --price-cache-hit 0"
         )
 
-    if claude_models:
-        lines += [
-            "provider add gator-anthropic \\",
-            "  --type anthropic \\",
-            f'  --base-url "{anthropic_url}" \\',
-            '  --api-key "$GATOR_CRUSH_KEY" \\',
-            f'  --extra-header {api_key_header} "$GATOR_CRUSH_KEY"',
-            "",
+    def _provider_add_lines(provider_id: str, provider_type: str, url: str) -> list[str]:
+        lines = [
+            f"provider add {provider_id} \\",
+            f"  --type {provider_type} \\",
+            f'  --base-url "{url}" \\',
+            '  --api-key "$GATOR_CRUSH_KEY"',
         ]
+        if api_key_header:
+            lines[-1] += " \\"
+            lines.append(f'  --extra-header {api_key_header} "$GATOR_CRUSH_KEY"')
+        return lines
+
+    if claude_models:
+        lines += _provider_add_lines("gator-anthropic", "anthropic", anthropic_url)
+        lines.append("")
         lines += [_model_add_line("gator-anthropic", m, True) for m in claude_models]
         lines.append("")
 
     if other_models:
-        lines += [
-            "provider add gator-gateway \\",
-            "  --type openai-compat \\",
-            f'  --base-url "{unified_url}" \\',
-            '  --api-key "$GATOR_CRUSH_KEY" \\',
-            f'  --extra-header {api_key_header} "$GATOR_CRUSH_KEY"',
-            "",
-        ]
+        lines += _provider_add_lines("gator-gateway", "openai-compat", unified_url)
+        lines.append("")
         lines += [_model_add_line("gator-gateway", m, False) for m in other_models]
         lines.append("")
 
     lines += [
         "option default-providers false",
         "option provider-auto-update false",
-        "",
-        f"model large {default_ref}",
-        f"model small {small_ref}",
     ]
+    if models:
+        lines += [
+            "",
+            f"model large {default_ref}",
+            f"model small {small_ref}",
+        ]
     if agent_state.crush_supports_hooks(find_agent_binary("crush")):
         import agent_mcp
 
@@ -1047,32 +1066,44 @@ def build_crush_env() -> dict[str, str]:
     at that directory, so nothing is written into the user's repo. Raises
     RuntimeError with the same "no API key configured" message the other
     agents use if the profile isn't set up.
+
+    A subscription profile (ChatGPT/Copilot sign-in) has no API key: the
+    crushrc carries no gateway wiring and GATOR_CRUSH_KEY is omitted, so
+    Crush signs in through its own `crush login` flow.
     """
     from llm.registry import get_active_profile, available_models
 
     profile = get_active_profile()
-    if not profile.get("api_key"):
+    subscription = profile.get("type") == "subscription"
+    if not subscription and not profile.get("api_key"):
         raise RuntimeError("No API key configured — set one up in Gator's Settings first.")
 
-    models = available_models()
+    models = [] if subscription else available_models()
     crushrc = _build_crushrc(profile, models)
     _CRUSH_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     (_CRUSH_CONFIG_DIR / "crushrc").write_text(crushrc, encoding="utf-8")
-    return {
-        "CRUSH_GLOBAL_CONFIG": str(_CRUSH_CONFIG_DIR),
-        "GATOR_CRUSH_KEY": profile["api_key"],
-    }
+    env = {"CRUSH_GLOBAL_CONFIG": str(_CRUSH_CONFIG_DIR)}
+    if not subscription:
+        env["GATOR_CRUSH_KEY"] = profile["api_key"]
+    return env
 
 
 def _claude_env_from_profile(profile: dict, models: list[str]) -> dict[str, str] | None:
-    """Env that points Claude Code at the profile's provider, or None when the
-    provider isn't known to accept Claude-format requests."""
+    """Env that points Claude Code at the active profile — directly when the
+    provider accepts Claude-format requests, otherwise through the local
+    Anthropic-format bridge (agent_llm_bridge.py), so any profile works.
+    None only when there is nothing to serve at all (no key, not a subscription)."""
+    from agent_llm_bridge import bridge_base_url, bridge_token
     from llm.gateway import claude_format_key, claude_format_root, profile_headers, speaks_claude_format
 
-    if profile.get("type") == "subscription":
-        return None
     anthropic_url = (profile.get("anthropic_url") or "").strip()
-    if anthropic_url:
+    via_bridge = False
+    if profile.get("type") == "subscription":
+        # Served by the bridge through the subscription provider (the user's
+        # own ChatGPT/Copilot sign-in); the agent never sees those tokens.
+        root, key, via_bridge = bridge_base_url(), bridge_token(), True
+        claude_models = []
+    elif anthropic_url:
         root, key = claude_format_root(anthropic_url), profile.get("api_key")
         claude_models = [m for m in models if "claude" in m.lower()]
     elif speaks_claude_format(profile):
@@ -1081,8 +1112,13 @@ def _claude_env_from_profile(profile: dict, models: list[str]) -> dict[str, str]
         root, key = claude_format_root(profile.get("base_url")), claude_format_key(profile)
         checked_claude = "claude" in (profile.get("active_model") or "").lower()
         claude_models = [m for m in models if "claude" in m.lower()] if checked_claude else []
-    else:
+    elif not profile.get("api_key"):
         return None
+    else:
+        # An OpenAI-format provider (or anything else the provider layer
+        # serves): translate Anthropic requests in the backend.
+        root, key, via_bridge = bridge_base_url(), bridge_token(), True
+        claude_models = []
     if not key:
         return None
 
@@ -1093,12 +1129,13 @@ def _claude_env_from_profile(profile: dict, models: list[str]) -> dict[str, str]
     def _family(name: str) -> str:
         return next((m for m in claude_models if name in m.lower()), default)
 
-    headers = profile_headers(profile)
+    headers = {} if via_bridge else profile_headers(profile)
     env = {
         "ANTHROPIC_BASE_URL": root,
         "ANTHROPIC_API_KEY": key,
-        "ANTHROPIC_CUSTOM_HEADERS": "\n".join(f"{k}: {v}" for k, v in headers.items()),
     }
+    if headers:
+        env["ANTHROPIC_CUSTOM_HEADERS"] = "\n".join(f"{k}: {v}" for k, v in headers.items())
     if default:
         env["ANTHROPIC_MODEL"] = default
         env["ANTHROPIC_DEFAULT_OPUS_MODEL"] = _family("opus")

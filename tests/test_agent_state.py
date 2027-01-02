@@ -295,6 +295,57 @@ def test_crush_crushrc_includes_hooks_only_when_supported(monkeypatch):
     assert "hook add" not in rc and "mcp add gator" not in rc and "GATOR_PTY_ID" not in rc
 
 
+def test_crushrc_omits_the_extra_header_when_the_profile_has_no_key_header():
+    profile = {
+        "api_key": "aigator-fake-api-key",  # pragma: allowlist secret
+        "anthropic_url": "https://gw",
+        "base_url": "https://gw.example.com/Unified",
+    }
+    rc = generic_agent._build_crushrc(profile, ["claude-sonnet", "gpt-5.5"])
+    assert "--extra-header" not in rc
+    assert '  --api-key "$GATOR_CRUSH_KEY" \\' not in rc
+    assert '  --api-key "$GATOR_CRUSH_KEY"' in rc
+
+
+def test_crushrc_keeps_the_extra_header_when_the_profile_names_one():
+    profile = {
+        "api_key": "aigator-fake-api-key",  # pragma: allowlist secret
+        "api_key_header": "x-api-key",  # pragma: allowlist secret
+        "anthropic_url": "https://gw",
+        "base_url": "https://gw.example.com/Unified",
+    }
+    rc = generic_agent._build_crushrc(profile, ["claude-sonnet", "gpt-5.5"])
+    assert rc.count('  --extra-header x-api-key "$GATOR_CRUSH_KEY"') == 2
+    assert '  --api-key "$GATOR_CRUSH_KEY" \\' in rc
+
+
+def test_crushrc_on_a_subscription_profile_has_no_gateway_wiring():
+    profile = {"type": "subscription", "provider": "chatgpt", "name": "ChatGPT"}
+    rc = generic_agent._build_crushrc(profile, [])
+    assert "provider add" not in rc
+    assert "model add" not in rc and "model large" not in rc and "model small" not in rc
+
+
+def test_crush_env_on_a_subscription_profile_omits_the_key(monkeypatch, tmp_path):
+    import llm.registry
+
+    monkeypatch.setattr(llm.registry, "get_active_profile", lambda: {"type": "subscription", "provider": "chatgpt"})
+    monkeypatch.setattr(llm.registry, "available_models", lambda: [])
+    monkeypatch.setattr(generic_agent, "_CRUSH_CONFIG_DIR", tmp_path / "crush")
+    env = generic_agent.build_crush_env()
+    assert "GATOR_CRUSH_KEY" not in env
+    assert "provider add" not in (tmp_path / "crush" / "crushrc").read_text(encoding="utf-8")
+
+
+def test_crush_env_still_requires_a_key_outside_subscriptions(monkeypatch):
+    import llm.registry
+
+    profile = {"type": "openai-compatible", "base_url": "https://x.example.com", "api_key": ""}
+    monkeypatch.setattr(llm.registry, "get_active_profile", lambda: profile)
+    with pytest.raises(RuntimeError, match="No API key configured"):
+        generic_agent.build_crush_env()
+
+
 @pytest.mark.parametrize(
     ("version_output", "expected"),
     [("opencode v2.3.0", True), ("2.0.0", True), ("opencode v10.1.0", True), ("opencode v1.14.2", False), ("", False)],

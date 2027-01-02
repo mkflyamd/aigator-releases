@@ -195,6 +195,16 @@ test('the ribbon is a labelled group with a listbox dropdown and a Keep open swi
   assert.match(r.el.text(), /Keep open/);
 });
 
+test('an unmanaged agent gets a hint ribbon instead of the model dropdown', () => {
+  const r = api.buildRibbon({ signinHint: 'Own sign-in — use /connect in this tab' });
+  assert.strictEqual(r.el.attributes.role, 'status');
+  assert.strictEqual(r.modelBtn, undefined);
+  const note = byClass(r.el, 'gtp-ribbon-note');
+  assert.match(note.text(), /\/connect/);
+  r.update({ signinHint: 'Own sign-in — run `crush login` in this tab' });
+  assert.match(note.text(), /crush login/);
+});
+
 test('clicking the model button opens the menu', () => {
   let opened = 0;
   const r = api.buildRibbon(ribbonOpts({ onOpenMenu: () => opened++ }));
