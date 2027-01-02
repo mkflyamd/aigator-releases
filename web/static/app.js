@@ -24468,8 +24468,8 @@ _loadMcpConnections();
     modelDrop.style.right = 'auto';
     modelDrop.style.bottom = 'auto';
     modelDrop.style.display = 'flex';
-    _positionDrop();
     _syncDropUsageRow();
+    _positionDrop();
     if (modelSearchInput) {
       modelSearchInput.value = '';
       _searchQuery = '';

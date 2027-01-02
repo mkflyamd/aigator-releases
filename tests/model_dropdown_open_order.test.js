@@ -1,0 +1,63 @@
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const { test } = require('node:test');
+
+const app = fs.readFileSync(path.join(__dirname, '..', 'web', 'static', 'app.js'), 'utf8');
+
+function fnSource(name) {
+  const start = app.indexOf(`  function ${name}(`);
+  assert.notStrictEqual(start, -1, `${name} exists in app.js`);
+  const end = app.indexOf('\n  }\n', start);
+  return app.slice(start, end + '\n  }\n'.length);
+}
+
+// The usage row adds height to the panel, so it has to be shown before the
+// panel is placed above the model pill; otherwise the panel overlaps the pill.
+function openDropdown({ planActive }) {
+  const usageRow = { style: { display: 'none' } };
+  const planLabel = { hidden: !planActive };
+  const stripLink = { hidden: false, offsetParent: null };
+  const elements = {
+    'gmd-usage-row': usageRow,
+    'model-plan-label': planLabel,
+    'model-plan-usage': stripLink,
+  };
+  const body = { appendChild() {} };
+  const modelBtn = { getBoundingClientRect: () => ({ top: 500, right: 300 }) };
+  const modelDrop = {
+    style: {},
+    offsetWidth: 200,
+    parentElement: body,
+    get offsetHeight() {
+      return usageRow.style.display === 'block' ? 100 : 60;
+    },
+  };
+  const document = { body, getElementById: (id) => elements[id] || null };
+  const code = [
+    fnSource('_positionDrop'),
+    fnSource('_syncDropUsageRow'),
+    fnSource('_openDrop'),
+    'return _openDrop;',
+  ].join('\n');
+  const openDrop = new Function('modelBtn', 'modelDrop', 'modelSearchInput', 'document', code)(
+    modelBtn,
+    modelDrop,
+    null,
+    document,
+  );
+  openDrop();
+  return { top: modelDrop.style.top, usageRow: usageRow.style.display };
+}
+
+test('a narrow composer with a plan shows the usage row before placing the panel', () => {
+  const opened = openDropdown({ planActive: true });
+  assert.strictEqual(opened.usageRow, 'block');
+  assert.strictEqual(opened.top, `${500 - 100 - 8}px`);
+});
+
+test('without a plan the usage row stays hidden and the panel uses its own height', () => {
+  const opened = openDropdown({ planActive: false });
+  assert.strictEqual(opened.usageRow, 'none');
+  assert.strictEqual(opened.top, `${500 - 60 - 8}px`);
+});
