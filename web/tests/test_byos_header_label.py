@@ -36,3 +36,16 @@ def test_the_plan_line_stays_on_the_pill_row_and_the_model_name_truncates():
 
     assert "flex-wrap" not in row
     assert "text-overflow: ellipsis" in name
+
+
+def test_a_narrow_composer_shortens_the_header_texts():
+    css = (STATIC / "style.css").read_text(encoding="utf-8")
+    narrow = css.split("@container composer-top (max-width: 480px) {", 1)[1].split("\n}", 1)[0]
+    hidden, shown = narrow.split("display: none;", 1)
+
+    assert "container: composer-top / inline-size;" in css
+    for selector in ("#aa-mode-label,", "#model-plan-text,", "#model-plan-usage"):
+        assert selector in hidden
+    assert "#aa-mode-label-short," in shown
+    assert "#model-plan-text-short" in shown
+    assert "display: inline;" in shown

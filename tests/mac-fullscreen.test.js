@@ -146,3 +146,18 @@ test('the main Gator view gets the full screen state back after each load', () =
     /gatorView\.webContents\.on\('did-finish-load', \(\) => \{\r?\n\s+_gatorSplitApplied = null;\r?\n\s+if \(IS_MAC\) syncMacFullscreen\(win, gatorView\.webContents\);/,
   );
 });
+
+test('the reloaded main toolbar gets the full screen state back', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'shell', 'main.js'), 'utf8');
+  const start = main.indexOf("toolbarView.webContents.on('did-finish-load'");
+  assert.notStrictEqual(start, -1);
+  const handler = main.slice(start, main.indexOf('win.contentView.addChildView(toolbarView)', start));
+  assert.ok(handler.includes('_pushMacFullscreen(win.isFullScreen())'));
+});
+
+test('the shell toolbar reserves room for the traffic lights, less in full screen', () => {
+  const toolbar = fs.readFileSync(path.join(__dirname, '..', 'shell', 'toolbar.html'), 'utf8');
+  assert.ok(toolbar.includes("document.body.classList.toggle('darwin', isMac);"));
+  assert.match(toolbar, /body\.darwin \.tb-drag-spacer \{\s*flex: 0 0 80px;\s*\}/);
+  assert.match(toolbar, /body\.darwin\.fullscreen \.tb-drag-spacer \{\s*flex: 0 0 48px;\s*\}/);
+});

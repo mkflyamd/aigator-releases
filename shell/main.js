@@ -1582,6 +1582,7 @@ function createWindow() {
     _remoteEyeSync();
     _ensureRemoteEye();
     layout();
+    if (win && !win.isDestroyed()) _pushMacFullscreen(win.isFullScreen());
   });
   win.contentView.addChildView(toolbarView);
   // Hide until an external app activates. _layoutNow() will show it.
@@ -5980,7 +5981,7 @@ ipcMain.handle('win:is-maximized', (event) => {
 const dragStates = new Map(); // sender webContents id -> { window, startCursor, startBounds }
 ipcMain.on('win:drag-start', (event, { screenX, screenY }) => {
   const targetWindow = _windowForSender(event);
-  if (!targetWindow) return;
+  if (!targetWindow || targetWindow.isFullScreen()) return;
   if (targetWindow.isMaximized()) targetWindow.unmaximize();
   dragStates.set(event.sender.id, {
     window: targetWindow,

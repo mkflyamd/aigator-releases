@@ -24524,7 +24524,9 @@ _loadMcpConnections();
   }
 
   window.addEventListener('resize', () => {
-    if (modelDrop.style.display === 'flex') _positionDrop();
+    if (modelDrop.style.display !== 'flex') return;
+    _syncDropUsageRow();
+    _positionDrop();
   });
 
   document.addEventListener('click', (e) => {

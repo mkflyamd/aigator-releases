@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).parent.parent
@@ -71,3 +72,19 @@ def test_both_clients_repaint_when_the_server_reports_a_truncated_replay():
         branch = js.split("msg.type === 'truncated'", 1)[1].split("msg.type ===", 1)[0]
         assert ".reset()" in branch, name
         assert "cols - 1" in branch and "type: 'resize'" in branch, name
+
+
+def test_the_drawer_terminal_keeps_its_webkit_scrollbar():
+    # Either standard property turns the ::-webkit-scrollbar styling off (#321).
+    css = (ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    rules = [
+        body
+        for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+        if ".gtp-terms" in selector and ".xterm-viewport" in selector
+    ]
+
+    assert rules
+    for body in rules:
+        assert "scrollbar-width" not in body
+        assert "scrollbar-color" not in body

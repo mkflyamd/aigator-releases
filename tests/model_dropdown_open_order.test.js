@@ -84,3 +84,26 @@ test('without a plan the usage row stays hidden and the panel uses its own heigh
   assert.strictEqual(opened.usageRow, 'none');
   assert.strictEqual(opened.top, `${500 - 60 - 8}px`);
 });
+
+test('resizing with the panel open shows or hides the usage row', () => {
+  const text = app.replace(/\r\n/g, '\n');
+  const from = text.indexOf(
+    "  window.addEventListener('resize', () => {\n    if (modelDrop.style.display",
+  );
+  assert.notStrictEqual(from, -1);
+  const source = text.slice(from, text.indexOf('\n  });\n', from) + '\n  });\n'.length);
+  const calls = [];
+  let resize;
+  const modelDrop = { style: { display: 'none' } };
+  new Function('window', 'modelDrop', '_syncDropUsageRow', '_positionDrop', source)(
+    { addEventListener: (type, fn) => (resize = fn) },
+    modelDrop,
+    () => calls.push('usage row'),
+    () => calls.push('position'),
+  );
+  resize();
+  assert.deepStrictEqual(calls, []);
+  modelDrop.style.display = 'flex';
+  resize();
+  assert.deepStrictEqual(calls, ['usage row', 'position']);
+});

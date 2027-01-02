@@ -13,12 +13,13 @@ function load(platform) {
   const drags = [];
   const surfaceListeners = {};
   const documentListeners = {};
+  const bodyClasses = [];
   const window = {
     gatorShell: { isShell: true, platform, winDragStart: (x, y) => drags.push([x, y]) },
     addEventListener() {},
   };
   const document = {
-    body: { classList: { add() {} } },
+    body: { classList: { add: (name) => bodyClasses.push(name) } },
     querySelectorAll: (selector) =>
       selector.split(', ').map((name) => ({
         addEventListener: (type, fn) => (surfaceListeners[name] = fn),
@@ -26,7 +27,7 @@ function load(platform) {
     addEventListener: (type, fn) => (documentListeners[type] = fn),
   };
   new Function('window', 'document', source)(window, document);
-  return { drags, surfaceListeners, documentListeners };
+  return { drags, surfaceListeners, documentListeners, bodyClasses };
 }
 
 // `inside` lists what the pressed element sits in, as closest() would find it.
@@ -62,4 +63,34 @@ test('the full screen terminal tab row drags the window on macOS, its tabs do no
   press(mac.documentListeners.mousedown);
   assert.deepStrictEqual(mac.drags, [[5, 6]]);
   assert.strictEqual(load('win32').documentListeners.mousedown, undefined);
+});
+
+test('only macOS marks the page with platform-darwin', () => {
+  assert.deepStrictEqual(load('darwin').bodyClasses, ['platform-darwin']);
+  assert.deepStrictEqual(load('win32').bodyClasses, []);
+  assert.deepStrictEqual(load('linux').bodyClasses, []);
+});
+
+test('a full screen window cannot be dragged', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'shell', 'main.js'), 'utf8');
+  const from = main.indexOf("ipcMain.on('win:drag-start'");
+  const block = main.slice(from, main.indexOf("ipcMain.on('win:drag-move'", from));
+  const states = new Map();
+  let handler;
+  let fullscreen = true;
+  const target = {
+    isFullScreen: () => fullscreen,
+    isMaximized: () => false,
+    getBounds: () => ({ x: 0, y: 0, width: 10, height: 10 }),
+  };
+  new Function('ipcMain', 'dragStates', '_windowForSender', block)(
+    { on: (channel, fn) => (handler = fn) },
+    states,
+    () => target,
+  );
+  handler({ sender: { id: 1 } }, { screenX: 1, screenY: 2 });
+  assert.strictEqual(states.size, 0);
+  fullscreen = false;
+  handler({ sender: { id: 1 } }, { screenX: 1, screenY: 2 });
+  assert.strictEqual(states.size, 1);
 });
