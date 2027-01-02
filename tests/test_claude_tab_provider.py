@@ -178,8 +178,20 @@ def test_another_server_outranks_the_users_settings_and_blanks_the_rest():
     assert override["ANTHROPIC_BASE_URL"] == "https://cloud.example.com/api"
     # The user's gateway headers hold the gateway key; they must not travel to another server.
     assert override["ANTHROPIC_CUSTOM_HEADERS"] == ""
+    assert override["ANTHROPIC_MODEL"] == "Qwen4"
+    # Names the user's own settings never defined are omitted, not blanked:
+    # a present-but-empty ANTHROPIC_AUTH_TOKEN reads as "Bearer auth" to Claude
+    # Code and drops the tab into its login flow.
+    assert "ANTHROPIC_AUTH_TOKEN" not in override
+    assert "ANTHROPIC_DEFAULT_SONNET_MODEL" not in override
+
+
+def test_a_user_defined_auth_token_is_blanked_so_it_stays_home():
+    _own_settings(env={**OWN_ENV, "ANTHROPIC_AUTH_TOKEN": "user-token"})  # pragma: allowlist secret
+
+    override = claude_model_picker.settings_override(_tab_env())
+
     assert override["ANTHROPIC_AUTH_TOKEN"] == ""
-    assert override["ANTHROPIC_DEFAULT_SONNET_MODEL"] == ""
 
 
 def test_the_same_server_leaves_the_users_settings_in_charge():

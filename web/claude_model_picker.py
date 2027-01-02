@@ -185,12 +185,32 @@ def _file_models() -> list[str]:
     return _own_server_models()
 
 
+def _own_settings_env() -> dict:
+    """The env block of the user's own Claude settings, if any."""
+    try:
+        env = json.loads(SETTINGS_PATH.read_text(encoding="utf-8")).get("env")
+        return env if isinstance(env, dict) else {}
+    except Exception:
+        return {}
+
+
 def settings_override(env: dict | None) -> dict | None:
     """The env a tab's `--settings` must carry to run on a server other than the
-    user's own. Unused names are blanked so the user's key and headers stay home."""
+    user's own. Names the user's own settings define are blanked so their key
+    and headers stay home; names neither side defines are omitted entirely —
+    a written empty string (e.g. ANTHROPIC_AUTH_TOKEN: "") reads as an auth
+    method to Claude Code and drops the tab into its login flow."""
     if not env or not env.get("ANTHROPIC_BASE_URL") or _on_own_server(env):
         return None
-    return {name: env.get(name, "") for name in _PROVIDER_VARS}
+    own = _own_settings_env()
+    out: dict[str, str] = {}
+    for name in _PROVIDER_VARS:
+        value = env.get(name, "")
+        if value:
+            out[name] = value
+        elif isinstance(own.get(name), str) and own[name]:
+            out[name] = ""
+    return out
 
 
 def tab_settings(env: dict | None) -> dict | None:
