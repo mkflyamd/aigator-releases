@@ -51,10 +51,11 @@
         background: var(--border2);
         border-radius: 4px;
       }
-      .xterm-viewport {
-        scrollbar-width: thin;
-        scrollbar-color: var(--border2) transparent;
-      }
+      /* No scrollbar-width/scrollbar-color here on purpose: since Chromium 121
+         the standard properties override the ::-webkit-scrollbar rules above,
+         and on macOS they degrade to auto-hiding overlay bars — the scrollbar
+         "disappears". The webkit rules give the same always-visible 4px bar
+         the rest of the app uses. */
       #status {
         position: absolute;
         right: 10px;

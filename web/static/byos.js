@@ -20,6 +20,9 @@
   const USAGE_URL = 'https://chatgpt.com/settings/usage';
 
   const PLAN_LABELS = { chatgpt: 'Using ChatGPT plan', copilot: 'Using GitHub Copilot plan' };
+  // Short variants for narrow composers (#320, composer-top container query
+  // in style.css) — the plan line never hides, only shortens.
+  const SHORT_PLAN_LABELS = { chatgpt: 'ChatGPT plan', copilot: 'Copilot plan' };
 
   const view = {
     plans: [],
@@ -183,6 +186,8 @@
     label.hidden = !text;
     if (!text) return;
     document.getElementById('model-plan-text').textContent = text;
+    const shortText = document.getElementById('model-plan-text-short');
+    if (shortText) shortText.textContent = SHORT_PLAN_LABELS[active.provider];
     document.getElementById('model-plan-usage').hidden = active.provider !== 'chatgpt';
   }
 
@@ -336,7 +341,14 @@
     const head = header(node, TITLES.copilot);
     head.appendChild(copilotChip());
     node.querySelector('.llm-card-body').appendChild(copilotHelperLine());
-    node.appendChild(el('div', 'llm-card-actions'));
+    // Same ⋮ menu as every other card (#319) — Remove (danger) dismisses the
+    // setup row; it only clears the in-memory opt-in, never the CLI install.
+    node.appendChild(
+      actionsFor(null, null, () => {
+        view.copilotWanted = false;
+        render();
+      }),
+    );
     addSteps(node);
     return node;
   }

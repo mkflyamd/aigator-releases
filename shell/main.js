@@ -1336,6 +1336,8 @@ function createWindow() {
     // or the final shutdown), so app.on('activate') recreates it from the dock.
     win = null;
   });
+  win.on('enter-full-screen', () => _pushMacFullscreen(true));
+  win.on('leave-full-screen', () => _pushMacFullscreen(false));
 
   // ΓöÇΓöÇ Gator view ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
   // Gator has no explicit partition, so it (and any window.open() popup it
@@ -4609,6 +4611,25 @@ function _syncGatorSplit(split) {
     .catch(() => {
       _gatorSplitApplied = null;
     });
+}
+
+// macOS full screen hides the traffic lights, so chrome that reserves space
+// for them (the --tl-inset rules in style.css and toolbar.html) must drop the
+// reservation. There is no built-in renderer-visible event for this, so push
+// the state to Gator's view (body class) and the shell toolbar explicitly.
+function _pushMacFullscreen(fullscreen) {
+  if (!IS_MAC) return;
+  if (gatorView && gatorView.webContents && !gatorView.webContents.isDestroyed()) {
+    gatorView.webContents
+      .executeJavaScript('document.body.classList.toggle("mac-fullscreen", ' + !!fullscreen + ');')
+      .catch(() => {});
+  }
+  const toolbarWc = _liveToolbarWebContents();
+  if (toolbarWc) {
+    try {
+      toolbarWc.send('shell:fullscreen', !!fullscreen);
+    } catch {}
+  }
 }
 
 // Generic external-pane IPC ΓÇö used by both Slack and Teams.
