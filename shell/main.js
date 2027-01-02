@@ -330,6 +330,7 @@ function attachToolbarToWindow(childWin) {
   });
   childToolbar.webContents.loadFile(path.join(__dirname, 'toolbar.html'));
   childWin.contentView.addChildView(childToolbar);
+  if (IS_MAC) bindMacToolbarFullscreen(childWin, childToolbar.webContents);
 
   const childWc = childWin.webContents;
   const tbWc = childToolbar.webContents;
@@ -677,6 +678,11 @@ function saveLastSlackUrl(url) {
 }
 
 const { createSwitchGate, applyPaneBackground } = require('./pane-switch');
+const {
+  bindMacFullscreen,
+  bindMacToolbarFullscreen,
+  syncMacFullscreen,
+} = require('./mac-fullscreen');
 const _switchGate = createSwitchGate();
 const _paneBgStates = new WeakMap();
 const _applyPaneBackground = (view) => applyPaneBackground(view, _effectiveTheme, _paneBgStates);
@@ -1336,6 +1342,8 @@ function createWindow() {
     // or the final shutdown), so app.on('activate') recreates it from the dock.
     win = null;
   });
+  win.on('enter-full-screen', () => _pushMacFullscreen(true));
+  win.on('leave-full-screen', () => _pushMacFullscreen(false));
 
   // ΓöÇΓöÇ Gator view ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
   // Gator has no explicit partition, so it (and any window.open() popup it
@@ -1405,6 +1413,7 @@ function createWindow() {
   });
   gatorView.webContents.on('did-finish-load', () => {
     _gatorSplitApplied = null;
+    if (IS_MAC) syncMacFullscreen(win, gatorView.webContents);
   });
 
   // Raise the listener cap on the Gator webContents. gatorView gets a dom-ready
@@ -1573,6 +1582,7 @@ function createWindow() {
     _remoteEyeSync();
     _ensureRemoteEye();
     layout();
+    if (win && !win.isDestroyed()) _pushMacFullscreen(win.isFullScreen());
   });
   win.contentView.addChildView(toolbarView);
   // Hide until an external app activates. _layoutNow() will show it.
@@ -4611,6 +4621,25 @@ function _syncGatorSplit(split) {
     });
 }
 
+// macOS full screen hides the traffic lights, so chrome that reserves space
+// for them (the --tl-inset rules in style.css and toolbar.html) must drop the
+// reservation. There is no built-in renderer-visible event for this, so push
+// the state to Gator's view (body class) and the shell toolbar explicitly.
+function _pushMacFullscreen(fullscreen) {
+  if (!IS_MAC) return;
+  if (gatorView && gatorView.webContents && !gatorView.webContents.isDestroyed()) {
+    gatorView.webContents
+      .executeJavaScript('document.body.classList.toggle("mac-fullscreen", ' + !!fullscreen + ');')
+      .catch(() => {});
+  }
+  const toolbarWc = _liveToolbarWebContents();
+  if (toolbarWc) {
+    try {
+      toolbarWc.send('shell:fullscreen', !!fullscreen);
+    } catch {}
+  }
+}
+
 // Generic external-pane IPC ΓÇö used by both Slack and Teams.
 // The Gator view manages its own spin state (no shellΓåÆview push).
 // If the app is ALREADY active, dock-click reloads its home URL ΓÇö a "take me
@@ -5952,7 +5981,7 @@ ipcMain.handle('win:is-maximized', (event) => {
 const dragStates = new Map(); // sender webContents id -> { window, startCursor, startBounds }
 ipcMain.on('win:drag-start', (event, { screenX, screenY }) => {
   const targetWindow = _windowForSender(event);
-  if (!targetWindow) return;
+  if (!targetWindow || targetWindow.isFullScreen()) return;
   if (targetWindow.isMaximized()) targetWindow.unmaximize();
   dragStates.set(event.sender.id, {
     window: targetWindow,
@@ -6295,6 +6324,7 @@ ipcMain.handle('gator-window:open', (_e, url) => {
   });
   childView.webContents.loadURL(url);
   childWin.contentView.addChildView(childView);
+  if (IS_MAC) bindMacFullscreen(childWin, childView.webContents);
 
   // Full-bleed layout — Gator takes the whole window.
   const layoutChild = () => {

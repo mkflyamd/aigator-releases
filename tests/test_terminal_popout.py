@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).parent.parent
@@ -18,10 +19,14 @@ def test_popout_page_attaches_to_the_shared_agent_session():
 def test_popout_page_follows_the_gator_style_guide():
     html = _read("web", "static", "terminal-popout.html")
     js = _read("web", "static", "terminal-popout.js")
-    # Guide: 4px thin scrollbar on both axes, thumb in --border2.
+    # Guide: 4px thin scrollbar on both axes, thumb in --border2 — styled via
+    # ::-webkit-scrollbar only. scrollbar-width/scrollbar-color must NOT be
+    # set: since Chromium 121 they override the webkit rules and on macOS
+    # degrade to auto-hiding overlay bars (#321 — the scrollbar "disappears").
     assert ".xterm-viewport::-webkit-scrollbar" in html
     assert "height: 4px" in html
-    assert "scrollbar-color: var(--border2) transparent" in html
+    assert "scrollbar-color" not in html
+    assert "scrollbar-width" not in html
     # Same light/dark terminal theme choice as the in-app terminals.
     assert "gator-theme-effective" in html
     # The app theme is the single source of truth: the palette comes from the
@@ -67,3 +72,19 @@ def test_both_clients_repaint_when_the_server_reports_a_truncated_replay():
         branch = js.split("msg.type === 'truncated'", 1)[1].split("msg.type ===", 1)[0]
         assert ".reset()" in branch, name
         assert "cols - 1" in branch and "type: 'resize'" in branch, name
+
+
+def test_the_drawer_terminal_keeps_its_webkit_scrollbar():
+    # Either standard property turns the ::-webkit-scrollbar styling off (#321).
+    css = (ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    rules = [
+        body
+        for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+        if ".gtp-terms" in selector and ".xterm-viewport" in selector
+    ]
+
+    assert rules
+    for body in rules:
+        assert "scrollbar-width" not in body
+        assert "scrollbar-color" not in body

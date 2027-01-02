@@ -38,6 +38,7 @@
       "host-consent.js",
       "hud-preload.js",
       "hud_recorder.js",
+      "mac-fullscreen.js",
       "main.js",
       "media-permissions.js",
       "menu.js",

@@ -58,6 +58,11 @@
       }
 
       /* titlebar, 40px, window controls left = gator shell convention */
+      /* macOS hiddenInset: the native traffic lights sit over the bar's left
+         edge, so the bar's content (logo, title) must start right of them. */
+      body.mac:not(.mac-fullscreen) .tb {
+        padding-left: 80px;
+      }
       .tb {
         height: var(--topbar-h);
         flex: none;
@@ -1485,6 +1490,10 @@
         var shell = window.gatorShell || {};
         var IS_ELECTRON = typeof shell.winClose === 'function';
         var IS_MAC = /Mac|iPhone/i.test(navigator.platform || '');
+        // macOS hiddenInset draws the traffic lights over the bar's left edge
+        // (the custom controls are hidden there) — CSS reserves room, see the
+        // body.mac rule in the stylesheet.
+        if (IS_MAC && IS_ELECTRON && document.body) document.body.classList.add('mac');
         function wireTitlebar() {
           var wc = document.getElementById('wc');
           if (!IS_ELECTRON || IS_MAC) {
@@ -1501,8 +1510,11 @@
             };
           }
           var tb = document.getElementById('tb');
+          // Manual drag works on macOS too (win:drag-* IPC is sender-routed):
+          // with titleBarStyle:'hiddenInset' this window previously had no way
+          // to be moved at all on Mac.
           tb.addEventListener('pointerdown', function (e) {
-            if (!IS_ELECTRON || IS_MAC) return;
+            if (!IS_ELECTRON) return;
             if (e.target.closest('button, input, .status')) return;
             shell.winDragStart(e.screenX, e.screenY);
             var mv = function (ev) {
@@ -1517,8 +1529,7 @@
             document.addEventListener('pointerup', up);
           });
           tb.addEventListener('dblclick', function (e) {
-            if (IS_ELECTRON && !IS_MAC && !e.target.closest('button, input'))
-              shell.winMaximizeToggle();
+            if (IS_ELECTRON && !e.target.closest('button, input')) shell.winMaximizeToggle();
           });
           document.getElementById('btn-cancel').onclick = function () {
             if (S.dirty && !window.__confirmedClose__) {

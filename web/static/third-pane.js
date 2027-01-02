@@ -15148,11 +15148,11 @@ function _populateCalendarTopbar() {
   // the third-pane hasn't received its final width yet when _initCalendar runs.
   const _sizeCalendarTopbar = () => {
     const tp = document.getElementById('third-pane');
-    const wc = document.getElementById('topbar-wincontrols');
-    if (tp && wc) {
-      const tpRect = tp.getBoundingClientRect();
-      const wcRect = wc.getBoundingClientRect();
-      const w = Math.max(0, tpRect.right - wcRect.right);
+    if (tp) {
+      // Measure from the spacer's own left edge — wincontrols are display:none
+      // on macOS, so their rect is all zeroes and subtracting it overshoots.
+      const left = spacer.getBoundingClientRect().left;
+      const w = Math.max(0, tp.getBoundingClientRect().right - left);
       spacer.style.flex = '0 0 ' + w + 'px';
       spacer.style.width = w + 'px';
     }

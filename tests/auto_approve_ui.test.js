@@ -109,6 +109,7 @@ const IDS = [
   'chat-input',
   'aa-mode',
   'aa-mode-label',
+  'aa-mode-label-short',
   'aa-hint',
   'aa-announce',
   'aa-settings',
@@ -286,10 +287,12 @@ test('a chat starts in Auto approve, shown in the composer with its key hint', a
   assert.equal(mode.hidden, false);
   assert.equal(p.el('aa-hint').hidden, false);
   assert.equal(p.el('aa-mode-label').textContent, 'Auto approve');
+  assert.equal(p.el('aa-mode-label-short').textContent, 'Auto');
+  assert.equal(mode.getAttribute('aria-label'), 'Auto approve');
   assert.equal(mode.classList.contains('ask'), false);
   assert.equal(
     mode.title,
-    'Covered requests approve themselves after 5 seconds. Shift+Tab to switch.',
+    'Auto approve. Covered requests approve themselves after 5 seconds. Shift+Tab to switch.',
   );
   assert.equal(p.api.isAuto('tab-a'), true);
 });
@@ -298,8 +301,13 @@ test('clicking the switch asks first in that chat only, and stays that way after
   const p = await page();
   p.el('aa-mode').click();
   assert.equal(p.el('aa-mode-label').textContent, 'Ask first');
+  assert.equal(p.el('aa-mode-label-short').textContent, 'Ask');
+  assert.equal(p.el('aa-mode').getAttribute('aria-label'), 'Ask first');
   assert.equal(p.el('aa-mode').classList.contains('ask'), true);
-  assert.equal(p.el('aa-mode').title, 'Cards wait for your answer. Shift+Tab to switch.');
+  assert.equal(
+    p.el('aa-mode').title,
+    'Ask first. Cards wait for your answer. Shift+Tab to switch.',
+  );
   assert.equal(p.el('aa-announce').textContent, 'Ask first. Cards wait for your answer.');
   assert.equal(p.api.isAuto('tab-a'), false);
   assert.equal(p.api.isAuto('tab-b'), true);
@@ -343,7 +351,10 @@ test('with every entry set to Ask the switch is greyed and leads to Settings', a
   const p = await page({ kinds: allAsk() });
   assert.equal(p.el('aa-mode-label').textContent, 'Ask first');
   assert.equal(p.el('aa-mode').classList.contains('off'), true);
-  assert.equal(p.el('aa-mode').title, 'Nothing is set to Allow. Click to choose in Settings.');
+  assert.equal(
+    p.el('aa-mode').title,
+    'Ask first. Nothing is set to Allow. Click to choose in Settings.',
+  );
   assert.equal(p.api.isAuto('tab-a'), false);
   p.el('aa-mode').click();
   assert.equal(p.app.opened, 1);

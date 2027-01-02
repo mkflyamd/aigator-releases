@@ -21,6 +21,8 @@ function makeContext() {
   const sockets = [];
   const timers = [];
   const observers = [];
+  const elements = [];
+  const documentListeners = {};
   const windowListeners = {};
   const layout = { visible: true, w: 810, h: 340 };
 
@@ -33,6 +35,7 @@ function makeContext() {
       dataset: {},
       parentNode: null,
       className: '',
+      listeners: {},
       classList: {
         add: (...c) => c.forEach((x) => classes.add(x)),
         remove: (...c) => c.forEach((x) => classes.delete(x)),
@@ -47,7 +50,9 @@ function makeContext() {
         return c;
       },
       removeChild() {},
-      addEventListener() {},
+      addEventListener(type, fn) {
+        el.listeners[type] = fn;
+      },
       querySelector: () => ({ textContent: '' }),
       getBoundingClientRect: () => ({ width: layout.w, height: layout.h }),
       scrollIntoView() {},
@@ -62,6 +67,7 @@ function makeContext() {
         return layout.visible ? layout.h : 0;
       },
     };
+    elements.push(el);
     return el;
   };
 
@@ -144,7 +150,8 @@ function makeContext() {
       },
       getElementById: () => null,
       querySelector: () => null,
-      addEventListener() {},
+      addEventListener: (type, fn) => (documentListeners[type] = fn),
+      removeEventListener: (type) => delete documentListeners[type],
     },
     setTimeout: (cb) => timers.push(cb),
     clearTimeout: (id) => {
@@ -165,7 +172,18 @@ function makeContext() {
   };
   const fireWindowResize = () => (windowListeners.resize || []).forEach((fn) => fn());
   const fireObservers = () => observers.forEach((o) => o.cb([]));
-  return { ctx, win, sockets, layout, runTimers, fireWindowResize, fireObservers, observers };
+  return {
+    ctx,
+    win,
+    sockets,
+    layout,
+    runTimers,
+    fireWindowResize,
+    fireObservers,
+    observers,
+    elements,
+    documentListeners,
+  };
 }
 
 const resizes = (ws) => ws.sent.filter((m) => m.type === 'resize');
@@ -257,6 +275,23 @@ function openTerminal() {
   t.fireObservers();
   t.runTimers();
   assert.deepStrictEqual(resizes(ws2), [{ type: 'resize', cols: 90, rows: 20 }]);
+}
+
+// 7. Dragging the resize handle sends the PTY one resize on release, none per mouse move (#318).
+{
+  const t = openTerminal();
+  const handle = t.elements.find((el) => el.className === 'gtp-resize-handle');
+  const before = resizes(t.sockets[0]).length;
+  handle.listeners.mousedown({ clientY: 500, preventDefault() {} });
+  for (const h of [300, 250, 204]) {
+    t.layout.h = h;
+    t.documentListeners.mousemove({ clientY: 500 });
+  }
+  assert.strictEqual(resizes(t.sockets[0]).length, before, 'no resize while the drag is moving');
+  t.documentListeners.mouseup({});
+  assert.deepStrictEqual(resizes(t.sockets[0]).slice(before), [
+    { type: 'resize', cols: 90, rows: 12 },
+  ]);
 }
 
 console.log('terminal_panel_fit_guard: ok');
