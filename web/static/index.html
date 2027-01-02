@@ -1950,6 +1950,7 @@
                     <path d="M5.5 4v8M10.5 4v8" />
                   </svg>
                   <span id="aa-mode-label">Auto approve</span>
+                  <span id="aa-mode-label-short">Auto</span>
                 </button>
                 <span class="visually-hidden" id="aa-announce" role="status"></span>
                 <span class="guide-controls" style="position: relative">
@@ -1988,6 +1989,7 @@
                   </button>
                   <span id="model-plan-label" class="model-plan-label" hidden>
                     <span id="model-plan-text"></span>
+                    <span id="model-plan-text-short"></span>
                     <button type="button" id="model-plan-usage" class="byos-link" hidden>
                       Manage usage
                     </button>
@@ -2021,6 +2023,9 @@
                     </div>
                     <div id="model-opts-list" class="gmd-models-scroll">
                       <!-- options injected by JS -->
+                    </div>
+                    <div class="gmd-usage-row" id="gmd-usage-row" style="display: none">
+                      <button type="button" id="gmd-usage-open">Manage usage</button>
                     </div>
                     <div class="gmd-divider"></div>
                     <div class="gmd-section-header">Swarm Mode</div>

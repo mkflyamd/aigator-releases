@@ -140,7 +140,16 @@
     button.classList.toggle('ask', ask);
     button.classList.toggle('off', none);
     write($('aa-mode-label'), ask ? 'Ask first' : 'Auto approve');
-    button.title = none ? NONE_TITLE : ask ? ASK_TITLE : AUTO_TITLE;
+    // Narrow composers shorten the label to the first word (#320, see the
+    // composer-top container query in style.css) — keep the full name in the
+    // tooltip and aria-label so the mode stays readable where it matters.
+    const shortLabel = $('aa-mode-label-short');
+    if (shortLabel) write(shortLabel, ask ? 'Ask' : 'Auto');
+    button.title =
+      (ask ? 'Ask first' : 'Auto approve') +
+      '. ' +
+      (none ? NONE_TITLE : ask ? ASK_TITLE : AUTO_TITLE);
+    button.setAttribute('aria-label', ask ? 'Ask first' : 'Auto approve');
   }
 
   /* ── Countdown ─────────────────────────────────────── */

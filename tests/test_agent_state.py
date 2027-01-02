@@ -296,8 +296,8 @@ def test_crush_crushrc_includes_hooks_only_when_supported(monkeypatch):
 
 
 def test_crushrc_omits_the_extra_header_when_the_profile_has_no_key_header():
-    profile = {  # pragma: allowlist secret
-        "api_key": "aigator-fake-api-key",
+    profile = {
+        "api_key": "aigator-fake-api-key",  # pragma: allowlist secret
         "anthropic_url": "https://gw",
         "base_url": "https://gw.example.com/Unified",
     }
@@ -308,9 +308,9 @@ def test_crushrc_omits_the_extra_header_when_the_profile_has_no_key_header():
 
 
 def test_crushrc_keeps_the_extra_header_when_the_profile_names_one():
-    profile = {  # pragma: allowlist secret
-        "api_key": "aigator-fake-api-key",
-        "api_key_header": "x-api-key",
+    profile = {
+        "api_key": "aigator-fake-api-key",  # pragma: allowlist secret
+        "api_key_header": "x-api-key",  # pragma: allowlist secret
         "anthropic_url": "https://gw",
         "base_url": "https://gw.example.com/Unified",
     }

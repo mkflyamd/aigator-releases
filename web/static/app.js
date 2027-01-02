@@ -22429,23 +22429,32 @@ document.addEventListener('DOMContentLoaded', () => {
   if (typeof window.gatorShell === 'undefined' || !window.gatorShell.isShell) return;
   if (!window.gatorShell.winDragStart) return;
 
+  // macOS traffic-light inset support (see the --tl-inset rules in style.css,
+  // #316/#317): the platform class is static, fullscreen changes are pushed by
+  // the shell directly onto body (mac-fullscreen) via executeJavaScript.
+  if (window.gatorShell.platform === 'darwin') document.body.classList.add('platform-darwin');
+
   const NO_DRAG_SELECTOR =
     '.topbar-icon-btn, .app-logo, .gator-expand-btn, .topbar-right, ' +
     '.tab-item, .tab-scroll-arrow, .tab-add, .tab-overflow-btn, .tab-expand-btn, ' +
     '.topbar-wincontrols, button, a, input, select, textarea';
 
-  const topbar = document.querySelector('.topbar');
-  if (!topbar) return;
+  // Drag surfaces: the topbar and the Settings drawer header (#317 — the
+  // header sits in the traffic-light inset area, which must stay draggable).
+  const surfaces = document.querySelectorAll('.topbar, .smodal-header');
+  if (!surfaces.length) return;
 
   let dragging = false;
   let rafId = null;
   let pending = null;
 
-  topbar.addEventListener('mousedown', (e) => {
-    if (e.button !== 0 || e.target.closest(NO_DRAG_SELECTOR)) return;
-    dragging = true;
-    window.gatorShell.winDragStart(e.screenX, e.screenY);
-    e.preventDefault();
+  surfaces.forEach((surface) => {
+    surface.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || e.target.closest(NO_DRAG_SELECTOR)) return;
+      dragging = true;
+      window.gatorShell.winDragStart(e.screenX, e.screenY);
+      e.preventDefault();
+    });
   });
   window.addEventListener('mousemove', (e) => {
     if (!dragging) return;
@@ -24339,6 +24348,9 @@ _loadMcpConnections();
   // ── Update pill appearance ──
   function _updatePill() {
     const short = _shortName(_currentModel);
+    // Full name (incl. Swarm suffix) as tooltip — the pill can ellipsize when
+    // the pane is narrow (#320), so the hover must reveal what was truncated.
+    modelBtn.title = short + (_swarmOn ? ' · Swarm' : '');
     if (_swarmOn) {
       modelLabel.textContent = short + ' · Swarm';
       modelIcon.textContent = '🐝';
@@ -24457,12 +24469,29 @@ _loadMcpConnections();
     modelDrop.style.bottom = 'auto';
     modelDrop.style.display = 'flex';
     _positionDrop();
+    _syncDropUsageRow();
     if (modelSearchInput) {
       modelSearchInput.value = '';
       _searchQuery = '';
       _renderModelOpts(_available, _currentModel);
       modelSearchInput.focus();
     }
+  }
+
+  // Narrow composers hide the strip's "Manage usage" link via the composer-top
+  // container query (#320) — surface it as a dropdown row instead. Only when a
+  // ChatGPT plan is active (usage applies only there — byos.js hides the strip
+  // link for other providers) AND the container query hid it from view; the
+  // plan label itself must be visible (its [hidden] is the no-plan case).
+  function _syncDropUsageRow() {
+    const usageRow = document.getElementById('gmd-usage-row');
+    if (!usageRow) return;
+    const planLabel = document.getElementById('model-plan-label');
+    const stripLink = document.getElementById('model-plan-usage');
+    usageRow.style.display =
+      planLabel && !planLabel.hidden && stripLink && !stripLink.hidden && !stripLink.offsetParent
+        ? 'block'
+        : 'none';
   }
   function _closeDrop() {
     modelDrop.style.display = 'none';
@@ -24475,6 +24504,17 @@ _loadMcpConnections();
     if (modelDrop.style.display === 'flex') _closeDrop();
     else _openDrop();
   });
+
+  // Dropdown fallback for the strip's hidden "Manage usage" link (#320):
+  // forward the click to the strip button, which byos.js wires to openUsage.
+  const gmdUsageOpen = document.getElementById('gmd-usage-open');
+  if (gmdUsageOpen) {
+    gmdUsageOpen.addEventListener('click', () => {
+      _closeDrop();
+      const stripLink = document.getElementById('model-plan-usage');
+      if (stripLink) stripLink.click();
+    });
+  }
 
   window.addEventListener('resize', () => {
     if (modelDrop.style.display === 'flex') _positionDrop();

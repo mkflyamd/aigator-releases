@@ -243,6 +243,51 @@ body {
   color: #fff;
 }
 
+/* ── macOS traffic-light inset ──────────────────────────────────────────
+   With titleBarStyle:'hiddenInset' the native traffic lights are drawn
+   inside the window's content area at roughly x=12-70px, so chrome anchored
+   to the window's top-left must reserve room for them (see #316/#317).
+   The inset applies only when Gator's view is at the window's LEFT edge:
+   in split mode (body.gator-split) Gator sits to the right of the external
+   app and the shell toolbar covers the left edge instead; squeezed mode
+   (body.gator-squeezed) puts the external app on the left too. macOS full
+   screen hides the lights entirely — the shell pushes body.mac-fullscreen
+   (shell/main.js _pushMacFullscreen), which zeroes the token. The spacer
+   areas stay draggable: the topbar drives dragging manually and the whole
+   shell toolbar bar is a native drag region. */
+body.platform-darwin {
+  --tl-inset: 80px;
+}
+/* (mac-fullscreen needs no zeroed token: every rule below carries
+   :not(.mac-fullscreen), so the base styles apply untouched in full screen.) */
+/* Main topbar drag spacer. When the Code tab turns the spacer into the
+   coding-agent toolbar its width is set inline, so the inset moves to the
+   inner .ca-tb-drag-spacer instead (rule below). */
+body.platform-darwin:not(.gator-split):not(.gator-squeezed):not(.mac-fullscreen)
+  .topbar-drag-spacer:not(.ca-topbar-active) {
+  flex-basis: var(--tl-inset);
+  min-width: var(--tl-inset);
+}
+/* Coding-agent toolbar (Code tab) and calendar topbar — inner leading spacer. */
+body.platform-darwin:not(.gator-split):not(.gator-squeezed):not(.mac-fullscreen)
+  .ca-tb-drag-spacer {
+  flex-basis: var(--tl-inset);
+}
+/* Full-screen terminal panel covers the window from the top-left corner —
+   its tab row needs the same reservation. */
+body.platform-darwin:not(.gator-split):not(.gator-squeezed):not(.mac-fullscreen)
+  .gator-terminal-panel.fullscreen
+  .gtp-tabs {
+  padding-left: var(--tl-inset);
+}
+/* Settings drawer header — Back button moves right of the lights. */
+body.platform-darwin:not(.gator-split):not(.gator-squeezed):not(.mac-fullscreen) .smodal-header {
+  padding-left: var(--tl-inset);
+}
+body.platform-darwin:not(.gator-split):not(.gator-squeezed):not(.mac-fullscreen) .drawer-back-btn {
+  margin-left: 0;
+}
+
 /* Drag spacer: guaranteed grab zone after the window controls (or at the far
    left when no controls are shown — macOS / split mode). Tabs can fill and
    scroll-capture all remaining topbar space, so this must stay in the flex
@@ -6122,6 +6167,10 @@ body.gator-chat-expanded .gator-expand-btn {
   padding: 0.18rem 0.75rem;
   background: rgba(99, 102, 241, 0.06);
   border-bottom: 1px solid var(--border);
+  /* Container for the narrow-pane degradation below (#320). The model
+     dropdown portals itself to <body> on open, so the containment context
+     can't trap its z-index. */
+  container: composer-top / inline-size;
 }
 
 /* Discovery hints, now a subtle breadcrumb below the textarea rather than
@@ -6217,14 +6266,13 @@ body.gator-chat-expanded .gator-expand-btn {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-shrink: 0;
-}
-.guide-controls:has(.model-plan-label:not([hidden])) {
+  /* Shrinkable at every width (#320): the model pill gives way first (its
+     label ellipsizes), with or without a plan line beside it. */
   flex-shrink: 1;
   min-width: 0;
 }
 /* The model name gives way first; the plan line never wraps or truncates. */
-.guide-controls:has(.model-plan-label:not([hidden])) #model-selector {
+#model-selector {
   min-width: 0;
 }
 #model-selector-label {
@@ -6279,6 +6327,25 @@ body.gator-chat-expanded .gator-expand-btn {
 .guide-caret {
   font-size: 0.55rem;
   opacity: 0.5;
+}
+
+/* "Manage usage" fallback row inside the model dropdown. Shown only when the
+   strip's own link is hidden by the composer-top container query below —
+   app.js toggles it in _openDrop (#320). */
+.gmd-usage-row {
+  padding: 2px 12px 8px;
+}
+.gmd-usage-row button {
+  background: none;
+  border: none;
+  padding: 2px 0;
+  font: inherit;
+  font-size: 0.72rem;
+  color: var(--accent, #4ade80);
+  cursor: pointer;
+}
+.gmd-usage-row button:hover {
+  text-decoration: underline;
 }
 
 /* Rich model+swarm dropdown */
@@ -22960,10 +23027,11 @@ body.gator-terminal-vertical .main-resize {
 .gtp-terms .xterm-viewport::-webkit-scrollbar-thumb:hover {
   background: var(--text-dim, #94a3b8);
 }
-.gtp-terms .xterm-viewport {
-  scrollbar-width: thin;
-  scrollbar-color: var(--border2, #3a4150) transparent;
-}
+/* No scrollbar-width/scrollbar-color here on purpose: since Chromium 121 the
+   standard properties override ::-webkit-scrollbar styles, and on macOS they
+   degrade to auto-hiding overlay bars — the scrollbar "disappears" (#316
+   review set). The webkit rules above give the same always-visible 4px bar
+   the rest of the app uses (e.g. third-pane.js, .tab-scroll). */
 /* Model and Keep open ribbon: floats over the first terminal row like the "Woken by" strip. It
    reserves no height — a band would change the row count and make the agent repaint/ghost its
    scrollback — and stays for as long as the tab lives. */
@@ -29547,6 +29615,33 @@ body.tab-fullscreen {
 #aa-hint[hidden],
 #aa-reset[hidden] {
   display: none;
+}
+/* ── Composer top strip responsiveness (#320) ───────────────────────────
+   Narrow panes overflow the fixed-width strip (a 400px split pane leaves
+   the strip ~315px after the dock). Degrade in one step at 480px:
+   - the mode button keeps its icon but shortens to "Auto"/"Ask" (the full
+     "Auto approve"/"Ask first" stays in the tooltip + aria-label — it is a
+     safety mode and must stay readable);
+   - the plan line drops its "Using" prefix ("ChatGPT plan"/"Copilot plan");
+   - "Manage usage" hides here and app.js surfaces it in the model dropdown
+     instead (gmd-usage-row). The plan text itself never hides.
+   The model pill shrinks with an ellipsis at every width (.guide-controls).
+   Short variants live in their own spans; byos.js/auto_approve.js set both
+   texts. #oc-session-toggle and #terminal-toggle are never degraded. */
+#aa-mode-label-short,
+#model-plan-text-short {
+  display: none;
+}
+@container composer-top (max-width: 480px) {
+  #aa-mode-label,
+  #model-plan-text,
+  #model-plan-usage {
+    display: none;
+  }
+  #aa-mode-label-short,
+  #model-plan-text-short {
+    display: inline;
+  }
 }
 /* The approve button fills up while its card counts down. */
 .aa-count {
