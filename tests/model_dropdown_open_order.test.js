@@ -14,10 +14,10 @@ function fnSource(name) {
 
 // The usage row adds height to the panel, so it has to be shown before the
 // panel is placed above the model pill; otherwise the panel overlaps the pill.
-function openDropdown({ planActive }) {
+function openDropdown({ planActive, linkHidden = false, linkOnScreen = false }) {
   const usageRow = { style: { display: 'none' } };
   const planLabel = { hidden: !planActive };
-  const stripLink = { hidden: false, offsetParent: null };
+  const stripLink = { hidden: linkHidden, offsetParent: linkOnScreen ? {} : null };
   const elements = {
     'gmd-usage-row': usageRow,
     'model-plan-label': planLabel,
@@ -54,6 +54,29 @@ test('a narrow composer with a plan shows the usage row before placing the panel
   const opened = openDropdown({ planActive: true });
   assert.strictEqual(opened.usageRow, 'block');
   assert.strictEqual(opened.top, `${500 - 100 - 8}px`);
+});
+
+test('the usage row stays hidden when the strip link is visible or not offered', () => {
+  assert.strictEqual(openDropdown({ planActive: true, linkOnScreen: true }).usageRow, 'none');
+  assert.strictEqual(openDropdown({ planActive: true, linkHidden: true }).usageRow, 'none');
+});
+
+test('the usage row closes the panel and presses the strip link', () => {
+  const start = app.indexOf("  const gmdUsageOpen = document.getElementById('gmd-usage-open');");
+  const end = app.indexOf('\n  }\n', start);
+  assert.ok(start !== -1 && end !== -1);
+  const done = [];
+  let press;
+  const elements = {
+    'gmd-usage-open': { addEventListener: (type, fn) => (press = fn) },
+    'model-plan-usage': { click: () => done.push('usage') },
+  };
+  const document = { getElementById: (id) => elements[id] };
+  new Function('document', '_closeDrop', app.slice(start, end + '\n  }\n'.length))(document, () =>
+    done.push('close'),
+  );
+  press();
+  assert.deepStrictEqual(done, ['close', 'usage']);
 });
 
 test('without a plan the usage row stays hidden and the panel uses its own height', () => {

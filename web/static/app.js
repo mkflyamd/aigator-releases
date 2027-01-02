@@ -22432,30 +22432,37 @@ document.addEventListener('DOMContentLoaded', () => {
   // macOS traffic-light inset support (see the --tl-inset rules in style.css,
   // #316/#317): the platform class is static, fullscreen changes are pushed by
   // the shell directly onto body (mac-fullscreen) via executeJavaScript.
-  if (window.gatorShell.platform === 'darwin') document.body.classList.add('platform-darwin');
+  const isMac = window.gatorShell.platform === 'darwin';
+  if (isMac) document.body.classList.add('platform-darwin');
 
   const NO_DRAG_SELECTOR =
     '.topbar-icon-btn, .app-logo, .gator-expand-btn, .topbar-right, ' +
     '.tab-item, .tab-scroll-arrow, .tab-add, .tab-overflow-btn, .tab-expand-btn, ' +
     '.topbar-wincontrols, button, a, input, select, textarea';
 
-  // Drag surfaces: the topbar and the Settings drawer header (#317 — the
-  // header sits in the traffic-light inset area, which must stay draggable).
-  const surfaces = document.querySelectorAll('.topbar, .smodal-header');
+  // Drag surfaces: the topbar, and on macOS the Settings drawer header, which
+  // sits in the traffic-light inset area (#317).
+  const surfaces = document.querySelectorAll(isMac ? '.topbar, .smodal-header' : '.topbar');
   if (!surfaces.length) return;
 
   let dragging = false;
   let rafId = null;
   let pending = null;
 
-  surfaces.forEach((surface) => {
-    surface.addEventListener('mousedown', (e) => {
-      if (e.button !== 0 || e.target.closest(NO_DRAG_SELECTOR)) return;
-      dragging = true;
-      window.gatorShell.winDragStart(e.screenX, e.screenY);
-      e.preventDefault();
+  const startDrag = (e) => {
+    if (e.button !== 0 || e.target.closest(NO_DRAG_SELECTOR)) return;
+    dragging = true;
+    window.gatorShell.winDragStart(e.screenX, e.screenY);
+    e.preventDefault();
+  };
+  surfaces.forEach((surface) => surface.addEventListener('mousedown', startDrag));
+  // The full-screen terminal panel is built later and covers the topbar.
+  if (isMac) {
+    document.addEventListener('mousedown', (e) => {
+      const row = e.target.closest('.gator-terminal-panel.fullscreen .gtp-tabs');
+      if (row && !e.target.closest('.gtp-tab')) startDrag(e);
     });
-  });
+  }
   window.addEventListener('mousemove', (e) => {
     if (!dragging) return;
     pending = { x: e.screenX, y: e.screenY };

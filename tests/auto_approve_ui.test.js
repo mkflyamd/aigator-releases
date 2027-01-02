@@ -109,6 +109,7 @@ const IDS = [
   'chat-input',
   'aa-mode',
   'aa-mode-label',
+  'aa-mode-label-short',
   'aa-hint',
   'aa-announce',
   'aa-settings',
@@ -286,6 +287,8 @@ test('a chat starts in Auto approve, shown in the composer with its key hint', a
   assert.equal(mode.hidden, false);
   assert.equal(p.el('aa-hint').hidden, false);
   assert.equal(p.el('aa-mode-label').textContent, 'Auto approve');
+  assert.equal(p.el('aa-mode-label-short').textContent, 'Auto');
+  assert.equal(mode.getAttribute('aria-label'), 'Auto approve');
   assert.equal(mode.classList.contains('ask'), false);
   assert.equal(
     mode.title,
@@ -298,6 +301,8 @@ test('clicking the switch asks first in that chat only, and stays that way after
   const p = await page();
   p.el('aa-mode').click();
   assert.equal(p.el('aa-mode-label').textContent, 'Ask first');
+  assert.equal(p.el('aa-mode-label-short').textContent, 'Ask');
+  assert.equal(p.el('aa-mode').getAttribute('aria-label'), 'Ask first');
   assert.equal(p.el('aa-mode').classList.contains('ask'), true);
   assert.equal(
     p.el('aa-mode').title,

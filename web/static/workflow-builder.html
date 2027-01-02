@@ -1493,7 +1493,7 @@
         // macOS hiddenInset draws the traffic lights over the bar's left edge
         // (the custom controls are hidden there) — CSS reserves room, see the
         // body.mac rule in the stylesheet.
-        if (IS_MAC && document.body) document.body.classList.add('mac');
+        if (IS_MAC && IS_ELECTRON && document.body) document.body.classList.add('mac');
         function wireTitlebar() {
           var wc = document.getElementById('wc');
           if (!IS_ELECTRON || IS_MAC) {

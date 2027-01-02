@@ -2,7 +2,12 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const { setMacFullscreenClass, bindMacFullscreen } = require('../shell/mac-fullscreen');
+const {
+  setMacFullscreenClass,
+  syncMacFullscreen,
+  bindMacFullscreen,
+  bindMacToolbarFullscreen,
+} = require('../shell/mac-fullscreen');
 
 function fakeWebContents() {
   const handlers = {};
@@ -26,6 +31,7 @@ function fakeWebContents() {
 function fakeWindow(fullscreen) {
   const handlers = {};
   return {
+    isDestroyed: () => false,
     isFullScreen: () => fullscreen,
     setFullscreen(value) {
       fullscreen = value;
@@ -78,6 +84,47 @@ test('a reloaded window page gets the current full screen state back', () => {
   assert.deepStrictEqual(wc.scripts, ['document.body.classList.toggle("mac-fullscreen", true);']);
 });
 
+test('a load that arrives after the window closed does nothing', () => {
+  const wc = fakeWebContents();
+  syncMacFullscreen(null, wc);
+  const win = fakeWindow(true);
+  bindMacFullscreen(win, wc);
+  win.isDestroyed = () => true;
+  win.isFullScreen = () => {
+    throw new TypeError('Object has been destroyed');
+  };
+  wc.emit('did-finish-load');
+  assert.deepStrictEqual(wc.scripts, []);
+});
+
+test('a popup toolbar follows its window in and out of full screen', () => {
+  const win = fakeWindow(true);
+  const wc = fakeWebContents();
+  const sent = [];
+  wc.send = (channel, value) => sent.push([channel, value]);
+  bindMacToolbarFullscreen(win, wc);
+  wc.emit('did-finish-load');
+  win.emit('leave-full-screen');
+  win.emit('enter-full-screen');
+  wc.isDestroyed = () => true;
+  win.emit('leave-full-screen');
+  assert.deepStrictEqual(sent, [
+    ['shell:fullscreen', true],
+    ['shell:fullscreen', false],
+    ['shell:fullscreen', true],
+  ]);
+});
+
+test('popup toolbars and the main window are bound to full screen changes', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'shell', 'main.js'), 'utf8');
+  assert.ok(main.includes('bindMacToolbarFullscreen(childWin, childToolbar.webContents)'));
+  assert.ok(main.includes("win.on('enter-full-screen', () => _pushMacFullscreen(true));"));
+  assert.ok(main.includes("win.on('leave-full-screen', () => _pushMacFullscreen(false));"));
+  assert.ok(main.includes("toolbarWc.send('shell:fullscreen', !!fullscreen);"));
+  const toolbar = fs.readFileSync(path.join(__dirname, '..', 'shell', 'toolbar.html'), 'utf8');
+  assert.ok(toolbar.includes("ipcRenderer.on('shell:fullscreen'"));
+});
+
 test('the builder titlebar inset is dropped only outside full screen', () => {
   const html = fs.readFileSync(
     path.join(__dirname, '..', 'web', 'static', 'workflow-builder.html'),
@@ -94,5 +141,8 @@ test('a builder window is bound to full screen changes', () => {
 
 test('the main Gator view gets the full screen state back after each load', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'shell', 'main.js'), 'utf8');
-  assert.ok(main.includes("gatorView.webContents.on('did-finish-load', () => {\n    _gatorSplitApplied = null;\n    if (IS_MAC) setMacFullscreenClass(gatorView.webContents, win.isFullScreen());"));
+  assert.match(
+    main,
+    /gatorView\.webContents\.on\('did-finish-load', \(\) => \{\r?\n\s+_gatorSplitApplied = null;\r?\n\s+if \(IS_MAC\) syncMacFullscreen\(win, gatorView\.webContents\);/,
+  );
 });

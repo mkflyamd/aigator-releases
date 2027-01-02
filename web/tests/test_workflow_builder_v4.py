@@ -88,7 +88,10 @@ const el = () => ({
   getBoundingClientRect() { return { top: 0, left: 0 }; },
   querySelector() { return el(); }, remove() {},
 });
-global.window = { addEventListener() {}, gatorShell: {} };
+const dragStarts = [];
+global.window = { addEventListener() {}, gatorShell: input.electron
+  ? { winClose() {}, winDragStart(x, y) { dragStarts.push([x, y]); }, winDragMove() {}, winDragEnd() {} }
+  : {} };
 const docLs = {};      // document-level listeners the page registered, by event name
 const toasts = [];     // elements the page appended to <body> (setToast), oldest first
 const bodyClasses = [];
@@ -794,12 +797,15 @@ out.holderReady.skillStep = t.isReady();                  // a skill step needs 
   out.testRunNeedsYou = { active: !!(t.S.run && t.S.run.active), toast: needsToast.innerHTML };
 
   out.bodyClasses = bodyClasses;
+  const press = stubs['tb'] && stubs['tb'].ls.pointerdown;
+  if (press) press({ screenX: 11, screenY: 22, target: { closest: () => null } });
+  out.dragStarts = dragStarts;
   process.stdout.write(JSON.stringify(out), () => process.exit(0));   // toast timers must not hold the process
 })();
 """
 
 
-def _run_harness(tmp_path_factory, search, platform="Win32"):
+def _run_harness(tmp_path_factory, search, platform="Win32", electron=False):
     import json
 
     node = shutil.which("node")
@@ -812,7 +818,7 @@ def _run_harness(tmp_path_factory, search, platform="Win32"):
     (d / "input.json").write_text(json.dumps(
         {"script": _inline_scripts()[-1], "GRAPH": GRAPH, "GRAPH_V4": GRAPH_V4,
          "CASES": json.loads(VALIDATION_CASES.read_text(encoding="utf-8")),
-         "search": search, "platform": platform}), encoding="utf-8")
+         "search": search, "platform": platform, "electron": electron}), encoding="utf-8")
     r = subprocess.run([node, str(d / "runner.js"), str(d / "input.json")],
                        capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert r.returncode == 0, r.stderr
@@ -827,6 +833,11 @@ def harness(tmp_path_factory):
 @pytest.fixture(scope="module")
 def harness_mac(tmp_path_factory):
     # navigator.platform is pinned, so the mac branch runs on every CI OS
+    return _run_harness(tmp_path_factory, "", platform="MacIntel", electron=True)
+
+
+@pytest.fixture(scope="module")
+def harness_mac_browser(tmp_path_factory):
     return _run_harness(tmp_path_factory, "", platform="MacIntel")
 
 
@@ -840,6 +851,14 @@ def test_window_chrome_follows_the_platform_the_page_reports(harness, harness_ma
     assert harness["bodyClasses"] == []
     assert harness_mac["bodyClasses"] == ["mac"]
     assert harness_mac["v4Emit"] == harness["v4Emit"]
+
+
+def test_a_mac_browser_tab_gets_no_traffic_light_inset(harness_mac_browser):
+    assert harness_mac_browser["bodyClasses"] == []
+
+
+def test_the_mac_app_window_can_be_dragged_by_its_titlebar(harness_mac):
+    assert harness_mac["dragStarts"] == [[11, 22]]
 
 
 def test_emit_graph_of_legacy_graph_equals_v4_shape(harness):

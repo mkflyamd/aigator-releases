@@ -330,6 +330,7 @@ function attachToolbarToWindow(childWin) {
   });
   childToolbar.webContents.loadFile(path.join(__dirname, 'toolbar.html'));
   childWin.contentView.addChildView(childToolbar);
+  if (IS_MAC) bindMacToolbarFullscreen(childWin, childToolbar.webContents);
 
   const childWc = childWin.webContents;
   const tbWc = childToolbar.webContents;
@@ -677,7 +678,11 @@ function saveLastSlackUrl(url) {
 }
 
 const { createSwitchGate, applyPaneBackground } = require('./pane-switch');
-const { bindMacFullscreen, setMacFullscreenClass } = require('./mac-fullscreen');
+const {
+  bindMacFullscreen,
+  bindMacToolbarFullscreen,
+  syncMacFullscreen,
+} = require('./mac-fullscreen');
 const _switchGate = createSwitchGate();
 const _paneBgStates = new WeakMap();
 const _applyPaneBackground = (view) => applyPaneBackground(view, _effectiveTheme, _paneBgStates);
@@ -1408,7 +1413,7 @@ function createWindow() {
   });
   gatorView.webContents.on('did-finish-load', () => {
     _gatorSplitApplied = null;
-    if (IS_MAC) setMacFullscreenClass(gatorView.webContents, win.isFullScreen());
+    if (IS_MAC) syncMacFullscreen(win, gatorView.webContents);
   });
 
   // Raise the listener cap on the Gator webContents. gatorView gets a dom-ready
