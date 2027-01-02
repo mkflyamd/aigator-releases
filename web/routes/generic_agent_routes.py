@@ -525,7 +525,12 @@ async def _open_terminal(
             )
         if req.agent == "claude":
             # Claude reads settings at start, so refresh its /model list now.
-            claude_model_picker.sync_model_picker()
+            await asyncio.to_thread(claude_model_picker.sync_model_picker)
+            # A bound launch hands the tab Gator's own key; without this mark
+            # the interactive TUI drops it into the login flow first.
+            bound_key = (binding[1] or {}).get("ANTHROPIC_API_KEY") if binding else ""
+            if bound_key:
+                await asyncio.to_thread(claude_model_picker.ensure_onboarded, bound_key)
             tab_settings = claude_model_picker.tab_settings(binding[1] if binding else None)
             # Pass the model saved by /model as argv --model. The env pin in
             # settings/env would otherwise win, so a restarted tab would come

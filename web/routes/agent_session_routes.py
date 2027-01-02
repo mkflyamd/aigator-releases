@@ -159,10 +159,26 @@ async def set_keep_open(req: KeepOpenRequest):
     return {"keep_open": req.keep}
 
 
+_SIGNIN_HINTS = {
+    "opencode-bare": "Own sign-in — use /connect in this tab",
+    "crush": "Own sign-in — run `crush login` in this tab",
+}
+# Only agents with an LLM auth screen get a ribbon hint; a plain Terminal tab has none.
+_HINTED_AGENTS = frozenset({"opencode-bare", "crush", "claude", "codex", "pi"})
+
+
+def _unmanaged_signin_hint(agent: str) -> str | None:
+    """The ribbon hint for an agent the active profile does not manage, or None."""
+    if agent not in _HINTED_AGENTS or generic_agent.is_gateway_routed(agent):
+        return None
+    return _SIGNIN_HINTS.get(agent) or "Runs on its own configuration — sign in inside this tab"
+
+
 @router.get("/api/agent-model-choices")
 async def model_choices_for(agent: str):
     if agent != "claude":
-        return {"models": [], "current": None, "pinned": False, "saved": False}
+        hint = await asyncio.to_thread(_unmanaged_signin_hint, agent)
+        return {"models": [], "current": None, "pinned": False, "saved": False, "signin_hint": hint}
 
     def load() -> dict:
         from llm.registry import get_active_profile

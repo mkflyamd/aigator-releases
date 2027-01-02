@@ -194,6 +194,45 @@ def test_a_user_defined_auth_token_is_blanked_so_it_stays_home():
     assert override["ANTHROPIC_AUTH_TOKEN"] == ""
 
 
+# ---- onboarding gate -------------------------------------------------------
+
+def test_onboarding_is_marked_for_a_bound_key(monkeypatch, tmp_path):
+    claude_json = tmp_path / "claude.json"
+    claude_json.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(claude_model_picker, "CLAUDE_JSON_PATH", claude_json)
+
+    claude_model_picker.ensure_onboarded("bridge-token-1234567890abcdef")
+
+    data = json.loads(claude_json.read_text(encoding="utf-8"))
+    assert data["hasCompletedOnboarding"] is True and data["theme"]
+    assert data["customApiKeyResponses"]["approved"] == ["bridge-token-1234567890abcdef"[-20:]]
+    assert data["customApiKeyResponses"]["rejected"] == []
+
+
+def test_onboarding_leaves_a_completed_setup_untouched(monkeypatch, tmp_path):
+    claude_json = tmp_path / "claude.json"
+    before = {"hasCompletedOnboarding": True, "theme": "light",
+              "customApiKeyResponses": {"approved": ["bridge-token-1234567890abcdef"[-20:]], "rejected": []}}
+    claude_json.write_text(json.dumps(before), encoding="utf-8")
+    monkeypatch.setattr(claude_model_picker, "CLAUDE_JSON_PATH", claude_json)
+
+    claude_model_picker.ensure_onboarded("bridge-token-1234567890abcdef")
+
+    assert json.loads(claude_json.read_text(encoding="utf-8")) == before
+
+
+def test_a_bound_spawn_marks_onboarding_with_the_tab_key(monkeypatch, spawn, tmp_path):
+    calls = []
+    monkeypatch.setattr(claude_model_picker, "ensure_onboarded", lambda key: calls.append(key))
+
+    _own_settings()
+    _server(monkeypatch)
+    gateway.check_claude_format(CLOUD)
+    spawn()
+
+    assert calls == [FAKE]
+
+
 def test_the_same_server_leaves_the_users_settings_in_charge():
     _own_settings()
 

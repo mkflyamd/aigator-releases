@@ -361,6 +361,7 @@ function _genAgentRibbonOptions(sess) {
     keepFailed: !!sess._keepFailed,
     keptCount: sess._keptTabs || 0,
     remaining: window.tabModelChip.idleRemaining(hook, Date.now()),
+    signinHint: sess._signinHint || '',
     onOpenMenu: () => _genAgentOpenModelMenu(sess),
     onKeepOpen: (keep) => {
       void _genAgentSetKeepOpen(sess, keep);
@@ -375,7 +376,12 @@ function _genAgentRibbonSig(sess) {
 }
 
 function _genAgentMountRibbon(sess) {
-  if (!window.tabModelChip || !sess.container || _genAgentSessAgent(sess) !== 'claude') return;
+  if (!window.tabModelChip || !sess.container) return;
+  const agent = _genAgentSessAgent(sess);
+  if (agent !== 'claude' && !sess._signinHint) {
+    void _genAgentLoadSigninHint(sess);
+    return;
+  }
   _genAgentUnmountRibbon(sess);
   const ribbon = window.tabModelChip.buildRibbon(_genAgentRibbonOptions(sess));
   sess._ribbon = ribbon;
@@ -383,10 +389,35 @@ function _genAgentMountRibbon(sess) {
   sess.container.classList.add('gtp-term--ribbon');
   sess.container.appendChild(ribbon.el);
   _genAgentEnsureRibbonTicker();
-  if (!_genAgentModelChoices) {
-    void _genAgentLoadModelChoices().then(() => _genAgentRefreshRibbon(sess));
+  if (agent === 'claude') {
+    if (!_genAgentModelChoices) {
+      void _genAgentLoadModelChoices().then(() => _genAgentRefreshRibbon(sess));
+    }
+    void _genAgentLoadKeepOpen(sess).then(() => _genAgentRefreshRibbon(sess));
   }
-  void _genAgentLoadKeepOpen(sess).then(() => _genAgentRefreshRibbon(sess));
+}
+
+// Non-claude tabs: the ribbon shows the sign-in step when the active profile
+// does not manage this agent. No answer means no ribbon; the + menu badge
+// still explains.
+async function _genAgentLoadSigninHint(sess) {
+  if (sess._signinHintPending) return;
+  sess._signinHintPending = true;
+  const agent = _genAgentSessAgent(sess);
+  try {
+    const resp = await fetch('/api/agent-model-choices?agent=' + encodeURIComponent(agent || ''));
+    if (resp.ok) {
+      const data = await resp.json();
+      if (data.signin_hint) {
+        sess._signinHint = data.signin_hint;
+        _genAgentMountRibbon(sess);
+      }
+    }
+  } catch (_) {
+    // the tab stays without a ribbon; the + menu badge still explains
+  } finally {
+    sess._signinHintPending = false;
+  }
 }
 
 function _genAgentUnmountRibbon(sess) {
