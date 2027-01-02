@@ -151,7 +151,10 @@ test('the reloaded main toolbar gets the full screen state back', () => {
   const main = fs.readFileSync(path.join(__dirname, '..', 'shell', 'main.js'), 'utf8');
   const start = main.indexOf("toolbarView.webContents.on('did-finish-load'");
   assert.notStrictEqual(start, -1);
-  const handler = main.slice(start, main.indexOf('win.contentView.addChildView(toolbarView)', start));
+  const handler = main.slice(
+    start,
+    main.indexOf('win.contentView.addChildView(toolbarView)', start),
+  );
   assert.ok(handler.includes('_pushMacFullscreen(win.isFullScreen())'));
 });
 
