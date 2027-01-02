@@ -91,6 +91,7 @@ const el = () => ({
 global.window = { addEventListener() {}, gatorShell: {} };
 const docLs = {};      // document-level listeners the page registered, by event name
 const toasts = [];     // elements the page appended to <body> (setToast), oldest first
+const bodyClasses = [];
 global.document = {
   getElementById(id) { return stubs[id] || (stubs[id] = el()); },
   addEventListener(n, f) { (docLs[n] = docLs[n] || []).push(f); }, removeEventListener() {}, querySelector() { return null; },
@@ -99,10 +100,10 @@ global.document = {
       this.innerHTML = String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     } };
   },
-  body: { appendChild(n) { toasts.push(n); } },
+  body: { classList: { add(c) { bodyClasses.push(c); } }, appendChild(n) { toasts.push(n); } },
 };
 global.location = { search: input.search || '' };
-global.navigator = { platform: 'Win32' };
+Object.defineProperty(globalThis, 'navigator', { value: { platform: input.platform }, configurable: true });
 global.performance = { now: () => 0 };
 global.fetch = () => new Promise(() => {});
 const body = input.script.replace(/\}\)\(\);\s*$/,
@@ -792,12 +793,13 @@ out.holderReady.skillStep = t.isReady();                  // a skill step needs 
   const needsToast = toasts[toasts.length - 1] || {};
   out.testRunNeedsYou = { active: !!(t.S.run && t.S.run.active), toast: needsToast.innerHTML };
 
+  out.bodyClasses = bodyClasses;
   process.stdout.write(JSON.stringify(out), () => process.exit(0));   // toast timers must not hold the process
 })();
 """
 
 
-def _run_harness(tmp_path_factory, search):
+def _run_harness(tmp_path_factory, search, platform="Win32"):
     import json
 
     node = shutil.which("node")
@@ -810,7 +812,7 @@ def _run_harness(tmp_path_factory, search):
     (d / "input.json").write_text(json.dumps(
         {"script": _inline_scripts()[-1], "GRAPH": GRAPH, "GRAPH_V4": GRAPH_V4,
          "CASES": json.loads(VALIDATION_CASES.read_text(encoding="utf-8")),
-         "search": search}), encoding="utf-8")
+         "search": search, "platform": platform}), encoding="utf-8")
     r = subprocess.run([node, str(d / "runner.js"), str(d / "input.json")],
                        capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert r.returncode == 0, r.stderr
@@ -823,9 +825,21 @@ def harness(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
+def harness_mac(tmp_path_factory):
+    # navigator.platform is pinned, so the mac branch runs on every CI OS
+    return _run_harness(tmp_path_factory, "", platform="MacIntel")
+
+
+@pytest.fixture(scope="module")
 def harness_edit(tmp_path_factory):
     # same page opened as ?job_id=j1: facts / model fetches fire (the stub never resolves them)
     return _run_harness(tmp_path_factory, "?job_id=j1")
+
+
+def test_window_chrome_follows_the_platform_the_page_reports(harness, harness_mac):
+    assert harness["bodyClasses"] == []
+    assert harness_mac["bodyClasses"] == ["mac"]
+    assert harness_mac["v4Emit"] == harness["v4Emit"]
 
 
 def test_emit_graph_of_legacy_graph_equals_v4_shape(harness):
