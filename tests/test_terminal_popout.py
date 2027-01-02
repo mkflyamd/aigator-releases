@@ -18,10 +18,14 @@ def test_popout_page_attaches_to_the_shared_agent_session():
 def test_popout_page_follows_the_gator_style_guide():
     html = _read("web", "static", "terminal-popout.html")
     js = _read("web", "static", "terminal-popout.js")
-    # Guide: 4px thin scrollbar on both axes, thumb in --border2.
+    # Guide: 4px thin scrollbar on both axes, thumb in --border2 — styled via
+    # ::-webkit-scrollbar only. scrollbar-width/scrollbar-color must NOT be
+    # set: since Chromium 121 they override the webkit rules and on macOS
+    # degrade to auto-hiding overlay bars (#321 — the scrollbar "disappears").
     assert ".xterm-viewport::-webkit-scrollbar" in html
     assert "height: 4px" in html
-    assert "scrollbar-color: var(--border2) transparent" in html
+    assert "scrollbar-color" not in html
+    assert "scrollbar-width" not in html
     # Same light/dark terminal theme choice as the in-app terminals.
     assert "gator-theme-effective" in html
     # The app theme is the single source of truth: the palette comes from the

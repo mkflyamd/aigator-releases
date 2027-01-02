@@ -42,9 +42,9 @@ test('dismissed setup row does not come back on refresh while the CLI is missing
   await flush();
   const kebab = page.rows.querySelector('.byos-kebab');
   click(kebab);
-  const remove = Array.from(page.doc.body.querySelector('.byos-menu').querySelectorAll('button')).find(
-    (b) => b.textContent === 'Remove',
-  );
+  const remove = Array.from(
+    page.doc.body.querySelector('.byos-menu').querySelectorAll('button'),
+  ).find((b) => b.textContent === 'Remove');
   click(remove);
   await flush();
   await page.tick();
