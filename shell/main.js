@@ -677,6 +677,7 @@ function saveLastSlackUrl(url) {
 }
 
 const { createSwitchGate, applyPaneBackground } = require('./pane-switch');
+const { bindMacFullscreen } = require('./mac-fullscreen');
 const _switchGate = createSwitchGate();
 const _paneBgStates = new WeakMap();
 const _applyPaneBackground = (view) => applyPaneBackground(view, _effectiveTheme, _paneBgStates);
@@ -6316,6 +6317,7 @@ ipcMain.handle('gator-window:open', (_e, url) => {
   });
   childView.webContents.loadURL(url);
   childWin.contentView.addChildView(childView);
+  if (IS_MAC) bindMacFullscreen(childWin, childView.webContents);
 
   // Full-bleed layout — Gator takes the whole window.
   const layoutChild = () => {

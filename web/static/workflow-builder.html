@@ -60,7 +60,7 @@
       /* titlebar, 40px, window controls left = gator shell convention */
       /* macOS hiddenInset: the native traffic lights sit over the bar's left
          edge, so the bar's content (logo, title) must start right of them. */
-      body.mac .tb {
+      body.mac:not(.mac-fullscreen) .tb {
         padding-left: 80px;
       }
       .tb {
